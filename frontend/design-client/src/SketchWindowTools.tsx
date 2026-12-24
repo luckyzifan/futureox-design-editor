@@ -73,11 +73,12 @@ function saveSketchToolbarGroups(groups: SketchToolbarGroups) {
   }
 }
 
-export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextStyle, onInsertSymbol, onInsertFrameTemplate, onInsertGraphicTemplate, onReplaceTemplate, onImages, onSystems, onVariables, onShapeBuilder, onSection, onEditText, onPreview, previewDisabled = false, onDataPopulate, onDataRefresh, onToggleAgents, onStartAgentSession }: {
+export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextStyle, onInsertLayerStyle, onInsertSymbol, onInsertFrameTemplate, onInsertGraphicTemplate, onReplaceTemplate, onImages, onSystems, onVariables, onShapeBuilder, onSection, onEditText, onPreview, previewDisabled = false, onDataPopulate, onDataRefresh, onToggleAgents, onStartAgentSession }: {
   editor: Editor
   disabled: boolean
   onPresets: () => void
   onInsertTextStyle?: () => void
+  onInsertLayerStyle?: () => void
   onInsertSymbol?: () => void
   onInsertFrameTemplate?: () => void
   onInsertGraphicTemplate?: () => void
@@ -354,6 +355,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {insertMenuItems}
         {onInsertTextStyle && <button type="button" role="menuitem" tabIndex={-1}
           onClick={() => { setOpen(null); onInsertTextStyle() }}>{label('文字样式…', 'Text Style…')}</button>}
+        {onInsertLayerStyle && <button type="button" role="menuitem" tabIndex={-1}
+          onClick={() => { setOpen(null); onInsertLayerStyle() }}>{label('图层样式…', 'Layer Style…')}</button>}
         {onInsertSymbol && <button type="button" role="menuitem" tabIndex={-1}
           onClick={() => { setOpen(null); onInsertSymbol() }}>{label('组件…', 'Component…')}</button>}
         {onInsertFrameTemplate && <button type="button" role="menuitem" tabIndex={-1}
@@ -480,6 +483,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         onClick={() => { setOpen(null); onPreview?.() }}><Play size={17} /></button>
     </div>
     )}
+    <div className="tool-group sketch-library-update-group"><SketchLibraryUpdateNotice editor={editor} enabled={!disabled} /></div>
     <div className="tool-group" data-sketch-tools="overflow">
       {menu('overflow', label('更多工具', 'More Tools'), <MoreHorizontal size={18}/>, <>
         {insertMenuItems}

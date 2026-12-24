@@ -6,7 +6,6 @@ import { figmaPositionOffset, sketchFrameDistance } from './sketch-frame-distanc
 import { FontManagementPanel } from './FontManagementPanel'
 import { FigmaFontPicker, useHostLocalFonts, type ResolvedFontSelection } from './FigmaFontPicker'
 import { FontFaceOptions } from './FontFaceOptions'
-import { applySketchTextStyle } from './sketch-text-style'
 import { applySelectionFont } from './font-management'
 import { unmatchedSourceFontRequests } from './font-matching'
 import { resolveListedFace } from './font-catalog'
@@ -14,7 +13,7 @@ import { installAndApplyImportedFonts, parseImportedFontFiles } from './font-fil
 import { ImportOwner, importStep } from './import-ownership'
 import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { MultiStylePanel } from './MultiStylePanel'
-import { SketchMultiLayerStylePicker } from './SketchMultiLayerStylePicker'
+import { SketchMultiLayerStylePicker, SketchMultiTextStylePicker } from './SketchMultiLayerStylePicker'
 import { FigmaMultiSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { pruneInvalidIndexedBindings } from './paint-row-clipboard'
@@ -745,37 +744,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       <SelectionColorsPanel editor={editor} />
       {!!textNodes.length && <FontManagementPanel editor={editor} ids={textIds} />}
       {!!textNodes.length && <section aria-label={tr("多选文字")}><h3>{tr(sketch ? '字符' : '排版')}{!sketch && <FigmaMultiSharedStylePicker editor={editor} nodes={textNodes} field="textStyle" />}</h3>
-        {sketch && (() => {
-          const styles = Object.entries(editor.state.doc.designSystem?.styles || {}).filter(([, style]) => style.kind === 'text')
-          const current = commonValue(textNodes.map(n => n.styleRefs?.textStyle ?? ''))
-          return <label className="labeled-select">{en ? 'Text Style' : '字符样式'}<AppSelect
-            ariaLabel={en ? 'Text Style' : '字符样式'}
-            triggerTestId="multi-sketch-text-style-select"
-            menuTestId="multi-sketch-text-style-menu"
-            value={current ?? 'mixed'}
-            options={[
-              ...(current === undefined ? [{ value: 'mixed', label: tr('混合'), disabled: true }] : []),
-              { value: '', label: en ? 'No Text Style' : '无字符样式' },
-              ...styles.map(([id, style]) => ({ value: id, label: style.name })),
-            ]}
-            onChange={id => {
-              if (id === 'mixed') return
-              editor.change('应用字符样式', draft => {
-                for (const nodeId of textIds) {
-                  const target = draft.nodes[nodeId]
-                  if (!target || target.kind !== 'text') continue
-                  const style = id ? draft.designSystem?.styles[id] : undefined
-                  if (style?.kind === 'text') applySketchTextStyle(draft, target, id, style)
-                  else {
-                    if (target.styleRefs?.textStyle) delete target.styleRefs.textStyle
-                    if (target.styleRefs && !Object.keys(target.styleRefs).length) delete target.styleRefs
-                    delete target.sketchTextStyleOverridden
-                  }
-                }
-              })
-            }} />
-          </label>
-        })()}
+        {sketch && <SketchMultiTextStylePicker editor={editor} nodes={textNodes} />}
         <SharedTextFontControl editor={editor} nodes={textNodes} sketch={sketch} />
         {textNodes.length >= 2 && (
           <label className="multi-edit-text-field">

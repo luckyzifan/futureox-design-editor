@@ -2217,7 +2217,7 @@ register('pick-import-files', async (value) => {
 })
 registerHostFilePicker({
   register, fileDialog, getWindow: () => window, getLocale: () => interfaceLocale,
-  getText: locale => desktopText[locale], record, cancelled, admitPickedFilePath,
+  getText: locale => desktopText[locale], record, cancelled, admitPickedFilePath, shell,
 })
 register('open-picked-fd', async (value) => {
   const verified = await admitPickedFilePath(record(value, ['path']).path, new Set(['.fd']))

@@ -1,30 +1,110 @@
-import { useSyncExternalStore } from 'react'
+import { useSyncExternalStore, useState } from 'react'
 import { AppSelect } from './AppSelect'
+import { MenuSelect } from './MenuSelect'
+import { cloneValue } from './draft'
+import { emptySystem } from './design-system'
 import type { Editor } from './engine'
-import type { DesignDocument, DesignNode } from './model'
+import { uid, type DesignDocument, type DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
-import { applySketchLayerStyle } from './sketch-layer-style'
+import { editableAsset } from './sketch-assets'
+import { captureSharedCorners } from './sketch-shared-corners'
+import {
+  applySketchLayerStyle,
+  bumpStyleEffectsSchema,
+  captureLayerStyle,
+  copyLayerStyle,
+} from './sketch-layer-style'
+import { readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
+import { applyAssetTextStyle, type Typography } from './sketch-shared-style'
+import { sketchStyleGroup, sketchStyleGroupRank } from './sketch-style-groups'
+import { applySketchTextStyle, captureTextStyle, isSketchTextStyleOverridden } from './sketch-text-style'
+import { inheritSketchTypography } from './sketch-library-resources'
 import { commonValue } from './selection-properties'
 
-/** Sketch multi-select keeps one shared layer style menu for the whole
- * selection (#5838). The Figma per-field shared style picker must not render
- * in the Sketch layout, and applying/detaching mirrors the single-selection
- * Sketch layer style contract (`styleRefs.fills` + override metadata). */
-export function SketchMultiLayerStylePicker({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
+type MultiKind = 'layer' | 'text'
+
+
+function updateLayerStyleFromSource(editor: Editor, styleId: string, sourceId: string) {
+  const doc = editor.state.doc
+  const style = doc.designSystem?.styles[styleId]
+  if (!style || style.kind !== 'paint' || !editableAsset(doc, 'layer', styleId)) return false
+  if (!commitPendingEdits(editor)) return false
+  const res = editor.change('更新共享样式', draft => {
+    const source = draft.nodes[sourceId]
+    const targetStyle = draft.designSystem?.styles[styleId]
+    if (!source || !targetStyle || targetStyle.kind !== 'paint') return
+    const updated = captureLayerStyle(source, targetStyle.name)
+    if (!targetStyle.sketchCorners) delete updated.sketchCorners
+    else updated.sketchCorners = cloneValue(targetStyle.sketchCorners.enabled
+      ? captureSharedCorners(source, targetStyle.sketchCorners) ?? targetStyle.sketchCorners
+      : targetStyle.sketchCorners)
+    const nextFade = source.sketchFade ? cloneValue(source.sketchFade) : undefined
+    Object.assign(targetStyle, updated)
+    writeSharedStyleFade(draft, styleId, nextFade)
+    bumpStyleEffectsSchema(draft, updated.effects, nextFade)
+    for (const node of Object.values(draft.nodes)) {
+      if (node.styleRefs?.fills !== styleId) continue
+      if (node.sketchLayerStyleOverridden && node.id !== sourceId) continue
+      applySketchLayerStyle(node, styleId, targetStyle, draft)
+    }
+  })
+  return res.status === 'committed' || res.status === 'unchanged'
+}
+
+function updateTextStyleFromSource(editor: Editor, styleId: string, sourceId: string) {
+  const doc = editor.state.doc
+  const style = doc.designSystem?.styles[styleId]
+  if (!style || style.kind !== 'text' || !editableAsset(doc, 'text', styleId)) return false
+  if (!commitPendingEdits(editor)) return false
+  const res = editor.change('更新字符样式', draft => {
+    const source = draft.nodes[sourceId]
+    const targetStyle = draft.designSystem?.styles[styleId]
+    if (!source || source.kind !== 'text' || !targetStyle || targetStyle.kind !== 'text') return
+    const previousValue = cloneValue(targetStyle.value) as Typography
+    const next = captureTextStyle(source, targetStyle.name, previousValue)
+    Object.assign(targetStyle, next)
+    source.styleRefs = { ...source.styleRefs, textStyle: styleId }
+    delete source.sketchTextStyleOverridden
+    for (const candidate of Object.values(draft.nodes)) {
+      if (candidate.kind !== 'text' || candidate.instanceOrigin || candidate.styleRefs?.textStyle !== styleId) continue
+      if (candidate.id === source.id || candidate.sketchTextStyleOverridden) continue
+      inheritSketchTypography(candidate, previousValue, next.value as Typography)
+    }
+  })
+  return res.status === 'committed' || res.status === 'unchanged'
+}
+
+function SketchMultiStylePicker({ editor, nodes, kind }: { editor: Editor; nodes: DesignNode[]; kind: MultiKind }) {
   const { locale, tr } = usePropertyText()
   const en = locale === 'en'
   const doc = useSyncExternalStore(editor.subscribe, () => editor.state.doc)
-  const styles = Object.entries(doc.designSystem?.styles || {}).filter(([, style]) => style.kind === 'paint')
-  const targets = nodes.filter(node =>
-    node.kind !== 'text' && node.kind !== 'slice' && !node.instance && !node.instanceOrigin)
+  const styleKind = kind === 'text' ? 'text' : 'paint'
+  const styles = Object.entries(doc.designSystem?.styles || {}).filter(([, style]) => style.kind === styleKind)
+  const grouped = styles
+    .map(([id, style]) => ({ id, style, group: sketchStyleGroup(doc, styleKind, id) }))
+    .sort((a, b) => sketchStyleGroupRank(a.group) - sketchStyleGroupRank(b.group) ||
+      a.group.localeCompare(b.group) || a.style.name.localeCompare(b.style.name) || a.id.localeCompare(b.id))
+  const targets = kind === 'text'
+    ? nodes.filter(node => node.kind === 'text' && !node.locked && !node.instance && !node.instanceOrigin)
+    : nodes.filter(node => node.kind !== 'text' && node.kind !== 'slice' && !node.instance && !node.instanceOrigin)
+  const [creating, setCreating] = useState(false)
+  const [name, setName] = useState('')
+  const [choosingUpdate, setChoosingUpdate] = useState(false)
   if (!targets.length) return null
-  const current = commonValue(targets.map(node => node.styleRefs?.fills ?? '')) ?? ''
+  const values = targets.map(node => kind === 'text' ? node.styleRefs?.textStyle ?? '' : node.styleRefs?.fills ?? '')
+  const common = commonValue(values)
+  const mixed = common === undefined
+  const current = common ?? ''
+  const linkedStyle = current ? doc.designSystem?.styles[current] : undefined
+  const editable = (id: string) => !!id && !!editableAsset(doc, kind === 'text' ? 'text' : 'layer', id)
+  const canMutate = () => !editor.state.busy && !editor.interactionActive && commitPendingEdits(editor)
   const detach = (draft: DesignDocument, target: DesignNode) => {
-    // Keep the displayed values, matching the single-selection detach.
     delete target.sketchLayerStyleOverridden
+    delete target.sketchTextStyleOverridden
     if (target.styleRefs) {
-      delete target.styleRefs.fills
+      if (kind === 'text') delete target.styleRefs.textStyle
+      else delete target.styleRefs.fills
       if (!Object.keys(target.styleRefs).length) delete target.styleRefs
     }
     const meta = draft.designSystem?.sketchContainers?.nodeMetadata as
@@ -34,30 +114,185 @@ export function SketchMultiLayerStylePicker({ editor, nodes }: { editor: Editor;
     if (nodeMeta?.styleRefs) delete nodeMeta.styleRefs.sketchSharedStyleID
   }
   const apply = (id: string) => {
-    if (!commitPendingEdits(editor)) return
-    editor.change(id ? '应用共享样式' : '解除图层样式', draft => {
+    if (!canMutate()) return
+    editor.change(id ? (kind === 'text' ? '应用字符样式' : '应用共享样式') : (kind === 'text' ? '解除字符样式' : '解除图层样式'), draft => {
       const style = id ? draft.designSystem?.styles[id] : undefined
-      if (id && style?.kind !== 'paint') return
+      if (id && style?.kind !== styleKind) return
       for (const node of targets) {
         const target = draft.nodes[node.id]
-        if (!target || target.instance || target.instanceOrigin) continue
-        if (id && style) applySketchLayerStyle(target, id, style, draft)
+        if (!target || target.locked || target.instance || target.instanceOrigin) continue
+        if (kind === 'text') {
+          if (target.kind !== 'text') continue
+          if (id && style && style.kind === 'text') applySketchTextStyle(draft, target, id, style)
+          else detach(draft, target)
+        } else if (id && style && style.kind === 'paint') applySketchLayerStyle(target, id, style, draft)
         else detach(draft, target)
+      }
+      if (id && draft.schemaVersion < 4) draft.schemaVersion = 4
+    })
+  }
+  const create = (title: string) => {
+    if (!title || !canMutate()) return false
+    const first = targets[0]
+    if (!first) return false
+    const result = editor.change(kind === 'text' ? '保存字符样式' : '保存共享样式', draft => {
+      const system = (draft.designSystem ??= emptySystem())
+      const id = uid()
+      if (kind === 'text') {
+        const sample = draft.nodes[first.id]
+        if (!sample || sample.kind !== 'text') return
+        const captured = captureTextStyle(sample, title)
+        system.styles[id] = captured
+        for (const node of targets) {
+          const target = draft.nodes[node.id]
+          if (!target || target.kind !== 'text') continue
+          applySketchTextStyle(draft, target, id, captured)
+        }
+        if (draft.schemaVersion < 4) draft.schemaVersion = 4
+        return
+      }
+      const sample = draft.nodes[first.id]
+      if (!sample) return
+      const previousKey = sample.styleRefs?.fills
+      const previous = previousKey ? system.styles[previousKey] : undefined
+      if (previous?.kind === 'paint' && !sample.sketchLayerStyleOverridden)
+        copyLayerStyle(sample, previous, previousKey ? readSharedStyleFade(draft, previousKey) : undefined, draft)
+      delete sample.sketchLayerStyleOverridden
+      const captured = captureLayerStyle(sample, title)
+      system.styles[id] = captured
+      if (sample.sketchFade) writeSharedStyleFade(draft, id, sample.sketchFade)
+      draft.schemaVersion = Math.max(12, draft.schemaVersion) as DesignDocument['schemaVersion']
+      bumpStyleEffectsSchema(draft, captured.effects, sample.sketchFade)
+      for (const node of targets) {
+        const target = draft.nodes[node.id]
+        if (!target) continue
+        applySketchLayerStyle(target, id, captured, draft)
+      }
+    })
+    if (result.status !== 'committed') return false
+    setCreating(false)
+    setName('')
+    return true
+  }
+  const update = (styleId: string) => {
+    if (!styleId || !editable(styleId) || !targets[0]) return
+    const ok = kind === 'text'
+      ? updateTextStyleFromSource(editor, styleId, targets[0].id)
+      : updateLayerStyleFromSource(editor, styleId, targets[0].id)
+    if (ok) setChoosingUpdate(false)
+  }
+  const reset = () => {
+    if (!canMutate()) return
+    editor.change(kind === 'text' ? '还原字符样式' : '还原共享样式', draft => {
+      for (const node of targets) {
+        const target = draft.nodes[node.id]
+        if (!target || target.locked || target.instance || target.instanceOrigin) continue
+        if (kind === 'text') {
+          if (target.kind !== 'text') continue
+          const styleId = target.styleRefs?.textStyle
+          const style = styleId ? draft.designSystem?.styles[styleId] : undefined
+          if (!styleId || !style || style.kind !== 'text') continue
+          applyAssetTextStyle(draft, target, styleId, style.value as Typography)
+          delete target.sketchTextStyleOverridden
+        } else {
+          const styleId = target.styleRefs?.fills
+          const style = styleId ? draft.designSystem?.styles[styleId] : undefined
+          if (!styleId || !style || style.kind !== 'paint') continue
+          applySketchLayerStyle(target, styleId, style, draft)
+        }
       }
     })
   }
-  return <label className="labeled-select" data-testid="multi-sketch-layer-style">
-    <span>{en ? 'Layer Style' : '图层样式'}</span>
-    <AppSelect
-      ariaLabel={en ? 'Layer style' : '图层样式'}
-      triggerTestId="multi-sketch-layer-style-select"
-      menuTestId="multi-sketch-layer-style-menu"
-      value={current}
-      options={[
-        { value: '', label: en ? 'No Layer Style' : '无图层样式' },
-        ...styles.map(([id, style]) => ({ value: id, label: style.name })),
-      ]}
-      onChange={apply}
-    />
-  </label>
+  const hasOverridden = targets.some(node => kind === 'text'
+    ? !!node.styleRefs?.textStyle && isSketchTextStyleOverridden(doc, node)
+    : !!node.styleRefs?.fills && !!node.sketchLayerStyleOverridden)
+  const hasAnyStyle = targets.some(node => kind === 'text' ? !!node.styleRefs?.textStyle : !!node.styleRefs?.fills)
+  const label = kind === 'text' ? (en ? 'Text Style' : '字符样式') : (en ? 'Layer Style' : '图层样式')
+  const emptyLabel = kind === 'text' ? (en ? 'No Text Style' : '无字符样式') : (en ? 'No Layer Style' : '无图层样式')
+  const mixedLabel = en ? 'Mixed' : tr('混合')
+  const createLabel = kind === 'text' ? (en ? 'Create Text Style' : '创建字符样式') : (en ? 'Create Layer Style' : '创建图层样式')
+  const updateLabel = kind === 'text' ? (en ? 'Update Text Style' : '更新字符样式') : (en ? 'Update Layer Style' : '更新图层样式')
+  const resetLabel = kind === 'text' ? (en ? 'Reset Text Style' : '重置字符样式') : (en ? 'Reset Layer Style' : '重置图层样式')
+  const canUpdateDirect = !mixed && editable(current)
+  return <div className="sketch-multi-style" data-testid={kind === 'text' ? 'multi-sketch-text-style' : 'multi-sketch-layer-style'}>
+    <label className="labeled-select">
+      <span>{label}</span>
+      <AppSelect
+        ariaLabel={label}
+        triggerTestId={kind === 'text' ? 'multi-sketch-text-style-select' : 'multi-sketch-layer-style-select'}
+        menuTestId={kind === 'text' ? 'multi-sketch-text-style-menu' : 'multi-sketch-layer-style-menu'}
+        value={mixed ? 'mixed' : current}
+        options={[
+          ...(mixed ? [{ value: 'mixed', label: mixedLabel, disabled: true }] : []),
+          { value: '', label: emptyLabel },
+          ...grouped.map(({ id, style, group }) => ({ value: id, label: style.name, group })),
+        ]}
+        onChange={apply}
+      />
+    </label>
+    <div className="sketch-layer-style-actions">
+      <button type="button" aria-label={createLabel} title={createLabel}
+        aria-expanded={creating}
+        onClick={() => { setChoosingUpdate(false); setCreating(open => !open); setName('') }}>
+        {en ? 'Create' : '创建'}
+      </button>
+      <button type="button" aria-label={updateLabel} title={updateLabel}
+        aria-expanded={choosingUpdate}
+        disabled={mixed ? !styles.length : !linkedStyle || !canUpdateDirect}
+        onClick={() => {
+          setCreating(false)
+          if (canUpdateDirect) update(current)
+          else setChoosingUpdate(open => !open)
+        }}>
+        {en ? 'Update' : '更新'}
+      </button>
+      <button type="button" aria-label={resetLabel} title={resetLabel}
+        disabled={!hasAnyStyle || !hasOverridden}
+        onClick={reset}>
+        {en ? 'Reset' : '重设'}
+      </button>
+    </div>
+    {choosingUpdate && (
+      <div className="sketch-layer-style-update">
+        <label>{kind === 'text' ? (en ? 'Update Text Style with Selection' : '用所选图层更新字符样式') : (en ? 'Update Layer Style with Selection' : '用所选图层更新图层样式')}
+          <MenuSelect
+            label={updateLabel}
+            value=""
+            options={[
+              { value: '', label, disabled: true },
+              ...grouped.filter(({ id }) => editable(id)).map(({ id, style, group }) => ({ value: id, label: style.name, group })),
+            ]}
+            onChange={id => { if (id) update(id) }}
+          />
+        </label>
+        <button type="button" onClick={() => setChoosingUpdate(false)}>{en ? 'Cancel' : '取消'}</button>
+      </div>
+    )}
+    {creating && (
+      <form className="sketch-layer-style-create" onSubmit={event => {
+        event.preventDefault()
+        create(name.trim())
+      }}>
+        <input autoFocus
+          aria-label={kind === 'text' ? (en ? 'Text style name' : '字符样式名称') : (en ? 'Layer style name' : '图层样式名称')}
+          value={name} maxLength={200}
+          onChange={event => setName(event.target.value)}
+          onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setCreating(false) } }} />
+        <button type="submit" disabled={!name.trim()}>{en ? 'Save' : '保存'}</button>
+        <button type="button" onClick={() => setCreating(false)}>{en ? 'Cancel' : '取消'}</button>
+      </form>
+    )}
+  </div>
+}
+
+/** Sketch multi-select keeps one shared layer style menu for the whole
+ * selection (#5838). The Figma per-field shared style picker must not render
+ * in the Sketch layout, and applying/detaching mirrors the single-selection
+ * Sketch layer style contract (`styleRefs.fills` + override metadata). */
+export function SketchMultiLayerStylePicker({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
+  return <SketchMultiStylePicker editor={editor} nodes={nodes} kind="layer" />
+}
+
+export function SketchMultiTextStylePicker({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
+  return <SketchMultiStylePicker editor={editor} nodes={nodes} kind="text" />
 }

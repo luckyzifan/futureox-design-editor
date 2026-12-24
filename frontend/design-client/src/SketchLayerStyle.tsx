@@ -1,5 +1,5 @@
 import { SketchLibraryActions } from './SketchLibraryActions'
-import { assetLink, unlinkAsset } from './sketch-library-links'
+import { assetLink, editLibrary, unlinkAsset } from './sketch-library-links'
 import { useEffect, useRef, useState } from 'react'
 import { ExternalLink, Layers, Link2Off, Paintbrush, Plus, RotateCcw, Type, Upload } from 'lucide-react'
 import { emptySystem } from './design-system'
@@ -12,6 +12,7 @@ import { applySketchLayerStyle, bumpStyleEffectsSchema, captureLayerStyle, copyL
 import { readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
 import { defaultSharedCorners } from './sketch-shared-corners'
 import { editAssetStyles, type Typography } from './sketch-shared-style'
+import { sketchStyleGroup, sketchStyleGroupRank } from './sketch-style-groups'
 import {
   applySketchTextStyle,
   createSketchTextStyle,
@@ -34,6 +35,14 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
   const category = isText ? 'text' : 'layer'
   const linked = current && assetLink(doc, category, current[0])
   const overridden = !!current && (isText ? isSketchTextStyleOverridden(doc, node) : !!node.sketchLayerStyleOverridden)
+  const groupedStyles = styles
+    .map(([id, style]) => ({
+      id,
+      style,
+      group: sketchStyleGroup(doc, isText ? 'text' : 'paint', id),
+    }))
+    .sort((a, b) => sketchStyleGroupRank(a.group) - sketchStyleGroupRank(b.group) ||
+      a.group.localeCompare(b.group) || a.style.name.localeCompare(b.style.name) || a.id.localeCompare(b.id))
   const rootRef = useRef<HTMLDivElement>(null)
   const [creating, setCreating] = useState(false), [name, setName] = useState('')
   const [choosingUpdateTarget, setChoosingUpdateTarget] = useState(false)
@@ -106,7 +115,9 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
   const detachLabel = isText ? (en ? 'Detach Text Style' : '解除字符样式') : tr('解除图层样式')
   const resetLabel = en ? 'Reset Overrides' : '重设覆盖项'
   const selectLayersLabel = en ? 'Select Layers Using Style' : '选择使用此样式的图层'
-  const openAssetsLabel = en ? 'Open in Assets View' : '在资源视图中打开'
+  const openAssetsLabel = linked
+    ? (en ? 'Open in Library' : '在组件库中打开')
+    : (en ? 'Open in Assets View' : '在资源视图中打开')
 
   const textStyleValue = isText && current ? current[1].value as Typography : undefined
 
@@ -121,7 +132,16 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
         disabled={!canEdit()}
         options={[
           { value: '', label: emptyText },
-          ...styles.map(([id, style]) => ({ value: id, label: style.name })),
+          ...groupedStyles.map(({ id, style, group }) => {
+            const modified = id === currentRef && overridden
+            return {
+              value: id,
+              label: modified ? `${style.name} *` : style.name,
+              group,
+              italic: modified,
+              overridden: modified,
+            }
+          }),
         ]}
         onChange={id => {
           if (!id) { detach(); return }
@@ -217,7 +237,10 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
           <Layers size={13} />{selectLayersLabel}
         </button>
         <button type="button" aria-label={openAssetsLabel} title={openAssetsLabel}
-          onClick={() => requestOpenAssetInView(category, current[0])}>
+          onClick={() => {
+            if (linked) editLibrary(editor, linked)
+            else requestOpenAssetInView(category, current[0])
+          }}>
           <ExternalLink size={13} />{openAssetsLabel}
         </button>
       </div>
@@ -240,7 +263,7 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
               label: labelText,
               disabled: true,
             },
-            ...styles.map(([id, style]) => ({ value: id, label: style.name })),
+            ...groupedStyles.map(({ id, style, group }) => ({ value: id, label: style.name, group })),
           ]}
           onChange={id => { if (id) update(id) }}
         />

@@ -261,6 +261,8 @@ export function useSketchWorkspaceActions({
     return bindSketchWorkspaceActions(editor, action => {
       if (action === 'toggle-agents') openSketchAgentsToggle()
       else if (action === 'start-agent-session') openSketchAgentsSession()
+      else if (action === 'insert-text-style') openSketchInsertion('text')
+      else if (action === 'insert-layer-style') openSketchInsertion('layer')
       else if (action === 'insert-frame-template') openSketchInsertion('frame-template')
       else if (action === 'insert-graphic-template') openSketchInsertion('graphic-template')
       else if (action === 'show-in-assets') showSelectedInAssetsView()

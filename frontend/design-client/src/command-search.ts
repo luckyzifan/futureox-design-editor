@@ -61,6 +61,7 @@ import { canEditSketchPrototype, isSketchPrototypeEdit, sketchPrototypeMenuRows 
 import { sketchWireSources } from './sketch-prototype-actions'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
 import { applySketchLayerStyle } from './sketch-layer-style'
+import { insertSketchSharedStyle } from './sketch-style-insert'
 import { placeSketchTemplate, sketchTemplates } from './sketch-templates'
 import { requestSketchWorkspaceAction, type SketchWorkspaceAction } from './sketch-workspace-actions'
 import { canSetSelectionFillRule } from './vector-fill-rule'
@@ -255,6 +256,7 @@ const catalog: readonly Spec[] = [
   { command: 'sketch-image-replace-with-fill', layout: 'sketch', zh: '将图像替换为填充', en: 'Replace Image with Fill', group: 'geometry', aliases: ['replace image with fill', '图像填充'] },
   { command: 'sketch-reduce-file-size', layout: 'sketch', zh: '减小文件大小…', en: 'Reduce File Size…', group: 'view', aliases: ['reduce file size', '压缩文件'] },
   { command: 'sketch-style-create', layout: 'sketch', zh: '创建样式', en: 'Create Style', group: 'style', aliases: ['create shared style', 'create text style', 'create layer style'] },
+  { command: 'sketch-style-rename', layout: 'sketch', zh: '重命名样式', en: 'Rename Style', group: 'style', aliases: ['rename style', 'rename shared style', '重命名共享样式'] },
   { command: 'sketch-style-detach', layout: 'sketch', zh: '取消样式链接', en: 'Detach from Style', group: 'style', aliases: ['detach style', '解除样式'] },
   { command: 'sketch-style-update', layout: 'sketch', zh: '更新样式', en: 'Update Style', group: 'style', aliases: ['update shared style'] },
   { command: 'sketch-style-reset', layout: 'sketch', zh: '重置覆盖项', en: 'Reset Overrides', group: 'style', aliases: ['reset style', '重置样式'] },
@@ -1003,6 +1005,9 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (command === 'sketch-style-unlink' || command === 'sketch-style-unlink-update') {
       return state.library ? undefined : phrase(locale, '所选样式不是库样式', 'This style is not linked to a library')
     }
+    if (command === 'sketch-style-rename') {
+      return !state.library ? undefined : phrase(locale, '仅本地样式支持重命名', 'Only local styles can be renamed')
+    }
     if (command === 'sketch-style-update') {
       return !state.library ? undefined : phrase(locale, '库样式请先取消库链接后再更新', 'Unlink from library before updating')
     }
@@ -1156,15 +1161,18 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale, context?: Re
         : style.kind === 'effect' ? true
           : style.kind === 'grid' ? supportsLayoutGridStyle(node)
             : fields.some(field => field === 'fills' || field === 'strokes')))
-    const reason = readOnly ?? (!selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
+    const sketchInsert = !selection.length && interfacePreference.getSnapshot().uiMode === 'sketch' &&
+      ['text', 'paint', 'effect', 'grid'].includes(style.kind)
+    const reason = readOnly ?? (sketchInsert ? (editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined)
+      : !selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
       : selectionLocked ? phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor is locked')
         : !fields.length ? phrase(locale, '样式没有可应用的填充或描边', 'This style has no paints to apply')
           : !targets.length ? phrase(locale, '所选图层不能应用此样式', 'The selection cannot use this style')
             : editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined)
     push({
       id: `apply-style-${id}`, label: style.name,
-      aliases: [phrase(locale, '应用共享样式', 'Apply shared style'), style.kind, ...fields],
-      detail: phrase(locale, '共享样式', 'Shared style'), group: 'style',
+      aliases: [phrase(locale, '应用共享样式', 'Apply shared style'), phrase(locale, '插入共享样式', 'Insert shared style'), style.kind, ...fields],
+      detail: sketchInsert ? phrase(locale, '插入共享样式', 'Insert shared style') : phrase(locale, '共享样式', 'Shared style'), group: 'style',
       disabled: !!reason, reason, action: { kind: 'apply-style', styleId: id },
     })
   }
@@ -1317,6 +1325,20 @@ export function commandSearchEntries(
       aliases: ['show prototyping', 'prototyping', '显示原型', '原型连线', '显示原型连线'],
       ...presentedShortcut('sketch-show-prototyping', layoutContext),
       action: { kind: 'toggle-sketch-prototyping' },
+    })
+    push({
+      id: 'sketch-insert-text-style',
+      group: 'component',
+      label: phrase(locale, '插入文字样式…', 'Insert Text Style…'),
+      aliases: ['text style', 'insert text style', '文字样式', '插入文字样式'],
+      action: { kind: 'sketch-action', action: 'insert-text-style' },
+    })
+    push({
+      id: 'sketch-insert-layer-style',
+      group: 'component',
+      label: phrase(locale, '插入图层样式…', 'Insert Layer Style…'),
+      aliases: ['layer style', 'insert layer style', '图层样式', '插入图层样式'],
+      action: { kind: 'sketch-action', action: 'insert-layer-style' },
     })
     push({
       id: 'sketch-insert-frame-template',
@@ -1926,7 +1948,11 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
       const node = editor.state.doc.nodes[id]
       return node && node.kind !== 'slice' && (style.kind !== 'grid' || supportsLayoutGridStyle(node))
     })
-    if (!ids.length) return
+    if (!ids.length) {
+      const inserted = insertSketchSharedStyle(editor, action.styleId)
+      if (inserted) record()
+      return
+    }
     const before = editor.state.version
     editor.change('应用共享样式', draft => {
       for (const id of ids) {

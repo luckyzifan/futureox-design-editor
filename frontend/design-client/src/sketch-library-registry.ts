@@ -2,6 +2,7 @@ import { installLibrary, type LibraryPackage } from './design-system'
 import type { Editor } from './engine'
 import { validateDocument, type DesignDocument } from './model'
 import { isSketchDocumentLibraryDisabled } from './sketch-document-settings'
+import { pickedFileSourceToken } from './host-picked-files'
 
 export const SKETCH_LIBRARY_REGISTRY_KEY = 'forma.sketch-libraries.v1'
 const MAX_RETAINED_FILES = 32
@@ -17,6 +18,7 @@ export type SketchLibraryRecord = {
   sourceSize?: number
   sourceModified?: number
   sourceHash?: string
+  sourceToken?: string
   workingId?: string
   updatedAt: number
   packageJson?: string
@@ -79,6 +81,7 @@ function normalizeStoredRecord(raw: unknown): SketchLibraryRecord | undefined {
   if (typeof value.sourceSize === 'number' && Number.isFinite(value.sourceSize)) record.sourceSize = value.sourceSize
   if (typeof value.sourceModified === 'number' && Number.isFinite(value.sourceModified)) record.sourceModified = value.sourceModified
   if (typeof value.sourceHash === 'string') record.sourceHash = value.sourceHash
+  if (typeof value.sourceToken === 'string' && /^[0-9a-f-]{36}$/i.test(value.sourceToken)) record.sourceToken = value.sourceToken
   if (typeof value.workingId === 'string' && value.workingId) record.workingId = value.workingId
   if (typeof value.packageJson === 'string' && value.packageJson.length <= 32 * 1024 * 1024) {
     try {
@@ -277,6 +280,7 @@ export type SketchLibraryRegistration = {
   workingId?: string
   package?: LibraryPackage
   enabled?: boolean
+  sourceToken?: string
 }
 
 function rememberRetainedPackage(id: string, digest: string, packageJson: string | undefined) {
@@ -313,12 +317,14 @@ export function registerSketchLibrary(input: SketchLibraryRegistration): SketchL
   } else if (input.workingId) {
     updateFileMap(input.id, input.digest, { workingId: input.workingId })
   }
+  const sourceToken = input.sourceToken ?? pickedFileSourceToken(input.file) ?? (sameRelease ? existing?.sourceToken : undefined)
   const record: SketchLibraryRecord = {
     id: input.id,
     name: input.name,
     version: input.version,
     digest: input.digest,
     enabled: input.enabled ?? (sameRelease ? existing?.enabled ?? true : true),
+    ...(sourceToken ? { sourceToken } : {}),
     ...(input.file
       ? {
           sourceName: input.file.name,

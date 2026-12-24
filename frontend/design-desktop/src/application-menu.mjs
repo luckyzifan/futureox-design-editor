@@ -148,6 +148,14 @@ export function applySketchMenuState(menu, state = {}) {
       : ({ en: 'Edit in Library', 'zh-CN': '在组件库中编辑' })[locale]
     if (editSource.label !== label) editSource.label = label
   }
+  const sharedStyleOpen = items.get('sketch-shared-style-open-assets')
+  if (sharedStyleOpen) {
+    matched++
+    const label = state.sketchSharedStyleState?.library
+      ? ({ en: 'Open in Library', 'zh-CN': '在组件库中打开' })[locale]
+      : ({ en: 'Open in Assets View', 'zh-CN': '在资源视图中打开' })[locale]
+    if (sharedStyleOpen.label !== label) sharedStyleOpen.label = label
+  }
   const autoLink = items.get('sketch-auto-link-right')
   if (autoLink) {
     matched++
@@ -427,6 +435,8 @@ export function buildSketchMenus({
       { label: 'Slice', accelerator: 'E', registerAccelerator: false, click: () => sendCommand('set-tool-slice') },
       { label: 'Image…', click: () => sendCommand('place-image') },
       { type: 'separator' },
+      { label: 'Text Style…', click: () => sendCommand('sketch-insert-text-style') },
+      { label: 'Layer Style…', click: () => sendCommand('sketch-insert-layer-style') },
       { label: 'Frame Template…', click: () => sendCommand('sketch-insert-frame-template') },
       { label: 'Graphic Template…', click: () => sendCommand('sketch-insert-graphic-template') },
     ],
@@ -500,6 +510,7 @@ export function buildSketchMenus({
       ] },
       { label: 'Shared Style', submenu: [
         { label: 'Create Style', click: () => sendCommand('sketch-style-create') },
+        { label: 'Rename Style', click: () => sendCommand('sketch-style-rename') },
         { label: 'Detach from Style', click: () => sendCommand('sketch-style-detach') },
         { label: 'Update Style', click: () => sendCommand('sketch-style-update') },
         { label: 'Reset Overrides', accelerator: crossPlatformAccelerator('Control+Alt+S', 'CmdOrCtrl+Alt+Shift+R', platform), registerAccelerator: false, click: () => sendCommand('sketch-style-reset') },
@@ -514,7 +525,7 @@ export function buildSketchMenus({
           click: item => { if (item) item.checked = sketchSharedStyleState?.includeAlignment !== false; sendCommand('sketch-style-include-alignment') } },
         { type: 'separator' },
         { label: 'Select Layers Using Style', click: () => sendCommand('sketch-style-select-layers') },
-        { label: 'Open in Assets View', click: () => sendCommand('sketch-style-open-assets') },
+        { id: 'sketch-shared-style-open-assets', label: sketchSharedStyleState?.library ? 'Open in Library' : 'Open in Assets View', click: () => sendCommand('sketch-style-open-assets') },
       ] },
       { label: 'Corners', submenu: [
         { label: 'Auto', click: () => sendCommand('sketch-corners-auto') },

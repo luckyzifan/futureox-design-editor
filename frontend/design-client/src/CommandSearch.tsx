@@ -11,6 +11,7 @@ import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
 import { hasPendingEdits } from './pending-edits'
+import { beginComponentDrag, endComponentDrag } from './component-drag'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { useFigmaDrawMode } from './figma-toolbelt'
 import { useFigmaDevMode } from './figma-dev-mode'
@@ -282,6 +283,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
         listId={listId}
         label={text.search}
         entries={results}
+        editor={editor}
         activeIndex={index}
         aiSectionLabel={showTabs ? text.aiSection : ''}
         onActivate={(entry, event) => void activate(entry, swapModifier(event))}
@@ -306,10 +308,11 @@ const COMMAND_SECTION_HEIGHT = 26
 const COMMAND_VIRTUALIZE_AFTER = 70
 const COMMAND_OVERSCAN = 8
 
-function CommandSearchOptions({ listId, label, entries, activeIndex, aiSectionLabel, onActivate, onHover }: {
+function CommandSearchOptions({ listId, label, entries, editor, activeIndex, aiSectionLabel, onActivate, onHover }: {
   listId: string
   label: string
   entries: readonly CommandSearchEntry[]
+  editor: Editor
   activeIndex: number
   aiSectionLabel: string
   onActivate(entry: CommandSearchEntry, event: ReactMouseEvent<HTMLButtonElement>): void
@@ -397,6 +400,14 @@ function CommandSearchOptions({ listId, label, entries, activeIndex, aiSectionLa
         <button type="button" id={`${listId}-${entry.id}`} role="option" tabIndex={-1} data-command-index={entryIndex}
           className="command-search-option" data-command={entry.id} data-command-group={entry.group} aria-selected={entryIndex === activeIndex}
           aria-disabled={entry.disabled || undefined} onMouseMove={event => onHover(event, entryIndex)}
+          draggable={!entry.disabled && entry.action.kind === 'insert-component'}
+          onDragStart={event => {
+            if (entry.action.kind !== 'insert-component' || !event.dataTransfer) return
+            beginComponentDrag(editor, entry.action.id)
+            event.dataTransfer.setData('application/x-forma-component', entry.action.id)
+            event.dataTransfer.effectAllowed = 'copy'
+          }}
+          onDragEnd={() => { if (entry.action.kind === 'insert-component') endComponentDrag() }}
           onClick={event => onActivate(entry, event)}
           style={virtualized ? { height: detail ? COMMAND_ROW_HEIGHT_DETAIL : COMMAND_ROW_HEIGHT } : undefined}>
           <b>{entry.label}</b>

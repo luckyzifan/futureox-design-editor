@@ -7,8 +7,9 @@ import { sketchComponentEntries } from './sketch-variants'
 import type { Editor } from './engine'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { insertKeyboardPlacedNode, keyboardPlacedNode } from './keyboard-placement'
-import type { Point } from './model'
+import type { Effect, Point } from './model'
 import { applyAssetTextStyle, type Typography } from './sketch-shared-style'
+import { applySketchLayerStyle } from './sketch-layer-style'
 import { commitPendingEdits } from './pending-edits'
 import { AppSelect } from './AppSelect'
 import { assetLink } from './sketch-library-links'
@@ -19,7 +20,7 @@ export type SketchInsertionAnchor = {
   page: string
   generation: number
   point: Point
-  kind: 'text' | 'symbol' | 'frame-template' | 'graphic-template'
+  kind: 'text' | 'layer' | 'symbol' | 'frame-template' | 'graphic-template'
 }
 
 export function SketchInsertionDialog({ editor, anchor, onClose }: {
@@ -30,6 +31,7 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
   const { locale, sketchHideInsertWindow } = useInterfacePreferences()
   const en = locale === 'en'
   const symbol = anchor.kind === 'symbol'
+  const layerStyle = anchor.kind === 'layer'
   const frameTemplate = anchor.kind === 'frame-template'
   const graphicTemplate = anchor.kind === 'graphic-template'
   const template = frameTemplate || graphicTemplate
@@ -49,8 +51,10 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
     : template
       ? sketchTemplates(doc, graphicTemplate).map(({ node }) => ({ id: node.id, name: node.name }))
       : Object.entries(doc.designSystem?.styles ?? {})
-          .flatMap(([id, style]) => style.kind === 'text' ? [{ id, name: style.name }] : [])
-  const category = symbol ? 'symbols' : frameTemplate ? 'frames' : graphicTemplate ? 'graphics' : 'text'
+          .flatMap(([id, style]) => (layerStyle
+            ? style.kind === 'paint' || style.kind === 'effect' ? [{ id, name: style.name }] : []
+            : style.kind === 'text' ? [{ id, name: style.name }] : []))
+  const category = symbol ? 'symbols' : frameTemplate ? 'frames' : graphicTemplate ? 'graphics' : layerStyle ? 'layer' : 'text'
   const ownerFor = (id: string) => libraries.find(lib => (symbol || template)
     ? lib.componentIds.has(id)
     : (id.startsWith(`${lib.id}/`) || installedStyles?.[id] === lib.id))
@@ -95,9 +99,24 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
       }
       return unavailable
     }
-    const layer = keyboardPlacedNode('text', targetPoint, editor.state.snapPixels)
-    const result = editor.change('置入文字样式', draft => {
+    const layer = layerStyle
+      ? keyboardPlacedNode('rectangle', targetPoint, editor.state.snapPixels)
+      : keyboardPlacedNode('text', targetPoint, editor.state.snapPixels)
+    const result = editor.change(layerStyle ? '置入图层样式' : '置入文字样式', draft => {
       const style = draft.designSystem?.styles[id]
+      if (layerStyle) {
+        if (style?.kind !== 'paint' && style?.kind !== 'effect') throw new Error(en ? 'The layer style is unavailable.' : '此图层样式已不可用。')
+        insertKeyboardPlacedNode(draft, anchor.page, layer)
+        const placed = draft.nodes[layer.id]
+        placed.name = style.name
+        if (style.kind === 'paint') applySketchLayerStyle(placed, id, style, draft)
+        else {
+          placed.effects = structuredClone(style.value as Effect[])
+          placed.styleRefs = { ...placed.styleRefs, effects: id }
+        }
+        if (draft.schemaVersion < 12) draft.schemaVersion = 12
+        return
+      }
       if (style?.kind !== 'text') throw new Error(en ? 'The text style is unavailable.' : '此文字样式已不可用。')
       insertKeyboardPlacedNode(draft, anchor.page, layer)
       const placed = draft.nodes[layer.id]
@@ -145,6 +164,11 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
     floating closeOnChoose={sketchHideInsertWindow}
     headerControls={sourceControl} footerControls={hideToggle}
     searchLabel={en ? 'Search components' : '搜索组件'} emptyLabel={en ? 'No components found' : '没有可置入的组件'}
+    confirmLabel={en ? 'Insert' : '置入'} candidates={candidates} onChoose={insert} onClose={onClose} />
+  if (layerStyle) return <SketchAssetPicker title={en ? 'Insert Layer Style' : '置入图层样式'}
+    floating closeOnChoose={sketchHideInsertWindow}
+    headerControls={sourceControl} footerControls={hideToggle}
+    searchLabel={en ? 'Search layer styles' : '搜索图层样式'} emptyLabel={en ? 'No layer styles found' : '没有匹配的图层样式'}
     confirmLabel={en ? 'Insert' : '置入'} candidates={candidates} onChoose={insert} onClose={onClose} />
   return <SketchAssetPicker title={en ? 'Insert Text Style' : '置入文字样式'}
     floating closeOnChoose={sketchHideInsertWindow}

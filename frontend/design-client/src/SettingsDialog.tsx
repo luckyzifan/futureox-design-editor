@@ -656,8 +656,8 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                 onChange={event => { setMessage(''); sketchLayerPreference.set({ newTextStyleIncludeAlignment: event.target.checked }) }} />
                 <span>{en ? 'Include alignment' : '包含对齐'}</span></label>
               <p className="settings-help">{en
-                ? 'New text styles include color and alignment unless you turn them off.'
-                : '新建文字样式默认包含颜色与对齐，可按需关闭。'}</p>
+                ? 'New text styles exclude color and alignment by default, matching Sketch. Turn these on to include them when creating a style.'
+                : '新建文字样式默认不包含颜色与对齐（与 Sketch 一致）。开启后，新建样式会包含对应选项。'}</p>
             </div>
             <div className="settings-card" data-testid="sketch-layer-style-defaults-card">
               <h3>{en ? 'New Layer Styles' : '新建图层样式'}</h3>

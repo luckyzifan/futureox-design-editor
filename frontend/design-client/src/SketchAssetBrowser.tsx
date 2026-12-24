@@ -69,6 +69,7 @@ export function SketchAssetBrowser({
   commandRef,
   actions,
   insert,
+  insertMany,
   returnToCanvas,
   initialAssetId,
   sourceFilter,
@@ -87,6 +88,7 @@ export function SketchAssetBrowser({
   commandRef?: AssetCommandRef
   actions: (item: Asset) => ReactNode
   insert: (item: Asset) => void
+  insertMany?: (items: Asset[]) => void
   returnToCanvas: () => void
   initialAssetId?: string
   sourceFilter?: ReactNode
@@ -437,14 +439,19 @@ export function SketchAssetBrowser({
         event.stopPropagation()
       }}
     >
-      {targets.length === 1 && editor && (
+      {targets.length > 0 && editor && (
         <button
           type="button"
           className="asset-new asset-place"
           aria-label={t('置入', 'Insert')}
-          title={t('置入', 'Insert')}
+          title={targets.length > 1 ? `${t('置入', 'Insert')} ${targets.length}` : t('置入', 'Insert')}
+          data-count={targets.length > 1 ? targets.length : undefined}
           data-color={category === 'color' || undefined}
-          onClick={() => insert(targets[0])}
+          onClick={() => {
+            if (targets.length === 1) insert(targets[0])
+            else if (insertMany) insertMany(targets)
+            else for (const item of targets) insert(item)
+          }}
         >
           <LogIn size={18} />
         </button>

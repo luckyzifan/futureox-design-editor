@@ -686,6 +686,8 @@ contextBridge.exposeInMainWorld(
     pickImageFiles: () => invoke('pick-import-files', { kind: 'images' }),
     pickFontFiles: () => invoke('pick-import-files', { kind: 'fonts' }),
     pickFiles: request => invoke('pick-files', request),
+    revealPickedFile: value => invoke('reveal-picked-file', value),
+    pickedFileExists: value => invoke('picked-file-exists', value),
     // Only a genuine Chromium file-picker/drop File has a filesystem path.
     // The renderer cannot request arbitrary paths with this capability.
     openPickedFile: file => {
@@ -809,7 +811,7 @@ contextBridge.exposeInMainWorld(
           'align-left-in-frame', 'align-horizontal-center-in-frame', 'align-right-in-frame', 'align-top-in-frame', 'align-vertical-center-in-frame', 'align-bottom-in-frame', 'graphic-selection',
           'fit-frame-content', 'fit-frame-width', 'fit-frame-height', 'size-to-fill', 'size-to-fill-width', 'size-to-fill-height', 'round-to-pixel', 'toggle-pixel-snapping',
           'sketch-image-replace', 'sketch-image-remove-bg-people', 'sketch-image-remove-bg-object', 'sketch-image-trim-transparency', 'sketch-image-reduce-size', 'sketch-image-replace-with-fill',
-          'sketch-style-create', 'sketch-style-detach', 'sketch-style-update', 'sketch-style-reset', 'sketch-style-unlink', 'sketch-style-unlink-update', 'sketch-style-include-corners', 'sketch-style-include-color', 'sketch-style-include-alignment', 'sketch-style-select-layers', 'sketch-style-open-assets',
+          'sketch-style-create', 'sketch-style-rename', 'sketch-style-detach', 'sketch-style-update', 'sketch-style-reset', 'sketch-style-unlink', 'sketch-style-unlink-update', 'sketch-style-include-corners', 'sketch-style-include-color', 'sketch-style-include-alignment', 'sketch-style-select-layers', 'sketch-style-open-assets',
           'sketch-corners-auto', 'sketch-corners-max', 'sketch-corners-rounded', 'sketch-corners-smooth', 'sketch-corners-angled', 'sketch-corners-inside-square', 'sketch-corners-inside-arc', 'sketch-corners-reset',
           'set-tool-section', 'section-selection', 'sketch-container-section', 'set-tool-frame', 'set-tool-graphic', 'set-tool-rectangle', 'insert-rounded-rectangle', 'set-tool-ellipse', 'insert-triangle', 'set-tool-regular-polygon', 'set-tool-star', 'set-tool-line', 'set-tool-arrow', 'set-tool-marquee',
           'set-tool-pen', 'set-tool-pencil', 'set-tool-text', 'set-tool-text-path', 'set-tool-hotspot', 'set-tool-slice',
@@ -828,7 +830,7 @@ contextBridge.exposeInMainWorld(
           'sketch-show-comments', 'sketch-include-resolved', 'sketch-show-prototyping', 'sketch-show-guides', 'sketch-show-highlight', 'sketch-select-next', 'sketch-select-previous', 'sketch-deselect',
           'sketch-assets-symbols', 'sketch-assets-text', 'sketch-assets-layer', 'sketch-assets-color', 'sketch-assets-frames', 'sketch-assets-graphics',
           'sketch-assets-view-grid', 'sketch-assets-view-list',
-          'sketch-insert-frame-template', 'sketch-insert-graphic-template', 'sketch-data-populate', 'sketch-transform', 'sketch-refresh-data',
+          'sketch-insert-text-style', 'sketch-insert-layer-style', 'sketch-insert-frame-template', 'sketch-insert-graphic-template', 'sketch-data-populate', 'sketch-transform', 'sketch-refresh-data',
           'sketch-show-in-assets', 'reset-instance', 'sketch-unlink-from-library', 'sketch-view-external-components',
           'sketch-toggle-agents', 'sketch-start-agent-session', 'sketch-run-script', 'sketch-run-last-plugin', 'sketch-show-plugins-folder', 'sketch-start-mcp-server', 'sketch-copy-layer-id',
           'sketch-add-glass', 'sketch-add-fade', 'sketch-add-layer-blur', 'sketch-add-background-blur', 'sketch-add-motion-zoom-blur',

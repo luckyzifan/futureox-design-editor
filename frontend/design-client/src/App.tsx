@@ -117,7 +117,7 @@ import { type ReplaceSelection } from './sketch-replace-selection'
 import { SketchReplacementDialog, SketchSelectionReplacementDialog, sketchReplacementTarget, type SketchReplacementTarget } from './SketchReplacementDialog'
 import { resetSketchLayerStyle } from './sketch-layer-style'
 import { SketchImageDialogs } from './SketchImageDialogs'
-import { resetSketchTextStyle, subscribeOpenAssetInView } from './sketch-text-style'
+import { resetSketchTextStyle, subscribeOpenAssetInView } from './sketch-text-style'; import { SketchStyleRenameDialog } from './SketchStyleRenameDialog'; import { SketchLibraryUnlinkBanner } from './SketchLibraryUnlinkBanner'; import { insertSketchComponents } from './sketch-insert-components'
 import { matchesTypefaceShortcut, sketchTextStyleInsertionChord } from './typeface-shortcut'
 import { AppStatusFooter, ExportAssetPreviewModal } from './app-status-chrome'
 export { ExportAssetPreviewModal } from './app-status-chrome'
@@ -2114,7 +2114,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       if (editable) return
       const insert = !event.metaKey && !event.altKey && (
-        (event.code === 'KeyC' || event.code === 'KeyY') && !event.ctrlKey ? 'symbol' :
+        ((event.code === 'KeyC' && !event.ctrlKey) || (event.code === 'KeyY' && (!event.ctrlKey || shortcutPlatform() === 'mac'))) ? 'symbol' :
           event.code === 'KeyT' && sketchTextStyleInsertionChord(event, shortcutPlatform(), editor.topSelection().some(id => editor.state.doc.nodes[id]?.kind === 'text')) ? 'text' : undefined
       )
       if (insert) {
@@ -2498,8 +2498,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
         void armSketchShapeTool(editor, name === 'insert-rounded-rectangle' ? 'rounded-rectangle' : 'triangle')
       }
-      else if (name === 'sketch-insert-frame-template' || name === 'sketch-insert-graphic-template') {
-        if (uiMode === 'sketch') openSketchInsertion(name === 'sketch-insert-frame-template' ? 'frame-template' : 'graphic-template')
+      else if (name === 'sketch-insert-text-style' || name === 'sketch-insert-layer-style' || name === 'sketch-insert-frame-template' || name === 'sketch-insert-graphic-template') {
+        if (uiMode === 'sketch') openSketchInsertion(name === 'sketch-insert-frame-template' ? 'frame-template' : name === 'sketch-insert-graphic-template' ? 'graphic-template' : name === 'sketch-insert-layer-style' ? 'layer' : 'text')
       }
       else if (name === 'sketch-show-in-assets') {
         if (uiMode === 'sketch') showSelectedInAssetsView()
@@ -3648,6 +3648,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onSection={section => switchSketchWorkspace(section === 'assets')} onImages={files => void importImageFiles(files)}
           onPresets={() => { if (commitPendingEdits(editor)) setShowFramePresets('create') }}
           onInsertTextStyle={() => openSketchInsertion('text')}
+          onInsertLayerStyle={() => openSketchInsertion('layer')}
           onInsertSymbol={() => openSketchInsertion('symbol')}
           onInsertFrameTemplate={() => openSketchInsertion('frame-template')}
           onInsertGraphicTemplate={() => openSketchInsertion('graphic-template')}
@@ -3972,6 +3973,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'sketch' && selectionReplacement && <SketchSelectionReplacementDialog editor={editor} target={selectionReplacement}
         onClose={() => setSelectionReplacement(undefined)} />}
       {uiMode === 'sketch' && sketchReplacement && <SketchReplacementDialog editor={editor} target={sketchReplacement} onClose={() => setSketchReplacement(null)} />}
+      {uiMode === 'sketch' && <><SketchStyleRenameDialog editor={editor} /><SketchLibraryUnlinkBanner editor={editor} /></>}
       {uiMode === 'sketch' && !showHome && sketchInsertion && sketchInsertion.generation === editor.sessionGeneration && sketchInsertion.documentId === s.doc.id && <SketchInsertionDialog editor={editor} anchor={sketchInsertion} onClose={() => setSketchInsertion(null)} />}
       {uiMode === 'sketch' && sketchSymbol && <SketchSymbolDialog editor={editor} target={sketchSymbol} onClose={() => setSketchSymbol(null)} />}
       {uiMode === 'sketch' && !showHome && showSketchData && <Suspense fallback={null}><SketchDataDialog key={editor.sessionGeneration} editor={editor} onClose={() => setShowSketchData(false)} /></Suspense>}
@@ -4021,9 +4023,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           viewMode={sketchAssetsViewMode} onViewMode={setSketchAssetsViewMode} initialAssetId={sketchInitialAssetId}
           searchField={sketchComponentSearch}
           onReturnToCanvas={() => { switchSketchWorkspace(false) }} onManageLibraries={() => openLibraries()}
-          onInsert={id => {
-            if (switchSketchWorkspace(false)) editor.insertComponent(id)
-          }} /></Suspense>}
+          onInsert={id => { if (switchSketchWorkspace(false)) editor.insertComponent(id) }}
+          onInsertMany={ids => { if (switchSketchWorkspace(false)) insertSketchComponents(editor, ids) }} /></Suspense>}
         <WorkspaceLayers panelRef={leftPanel} inactive={variablesExpanded}
           heading={figmaNameInSidebar && <div className="layers-document-title figma-docked-document">{figmaFileButton(true)}{documentNameField}{uiCollapseButton}</div>}
           rail={<WorkspaceRail section={workspaceSection} onSection={switchWorkspaceSection} dockedSections={figmaNameInSidebar && !showToolPanel}
@@ -4266,7 +4267,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {exportAsset && (
         <ExportAssetPreviewModal asset={exportAsset} locale={locale} onClose={() => exports.close()} />
       )}
-
     </div>
     {hostFileDialogBackdrop}
     {openingOverlay}
