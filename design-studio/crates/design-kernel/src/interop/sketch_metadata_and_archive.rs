@@ -986,6 +986,54 @@ pub fn import_sketch(bytes: &[u8]) -> Result<Document> {
     import_sketch_files(&files)
 }
 
+
+fn sanitize_prototype_actions(
+    actions: &mut Vec<crate::prototype::Action>,
+    nodes: &crate::scene::DocumentNodes,
+) -> usize {
+    let mut dropped = 0;
+    for action in actions.iter_mut() {
+        if let Some(children) = action.then_actions.as_mut() {
+            let before = children.len();
+            dropped += sanitize_prototype_actions(children, nodes);
+            if before > 0 && children.is_empty() {
+                action.then_actions = None;
+            }
+        }
+        if let Some(children) = action.else_actions.as_mut() {
+            let before = children.len();
+            dropped += sanitize_prototype_actions(children, nodes);
+            if before > 0 && children.is_empty() {
+                action.else_actions = None;
+            }
+        }
+    }
+    let before = actions.len();
+    actions.retain(|action| {
+        action
+            .target
+            .as_deref()
+            .is_none_or(|target| nodes.contains_key(target))
+    });
+    dropped += before - actions.len();
+    dropped
+}
+
+/// Drop actions whose target layer was deleted in Sketch. A stale private
+/// userInfo copy must not make import refuse the whole document.
+fn sanitize_prototype_interactions(
+    events: &mut Vec<crate::prototype::Interaction>,
+    nodes: &crate::scene::DocumentNodes,
+) -> usize {
+    let mut dropped = 0;
+    for event in events.iter_mut() {
+        dropped += sanitize_prototype_actions(&mut event.actions, nodes);
+    }
+    let before = events.len();
+    events.retain(|event| !event.actions.is_empty());
+    dropped + (before - events.len())
+}
+
 pub(super) fn import_sketch_files(files: &BTreeMap<String, Vec<u8>>) -> Result<Document> {
     import_sketch_file_roles(files, false)
 }
@@ -1176,6 +1224,7 @@ pub(super) fn import_sketch_parts(
         identities: SketchIdentities::default(),
         uuids: BTreeMap::new(),
         flows: Vec::new(),
+        native_flows: Vec::new(),
         visibility: Vec::new(),
         has_user_prototype: std::collections::HashSet::new(),
         flow_homes: Vec::new(),
@@ -1825,26 +1874,63 @@ pub(super) fn import_sketch_parts(
         .filter(|node| node.bindings.contains_key("sketchOverlay"))
         .map(|node| node.id.clone())
         .collect();
+    let native_flows: BTreeMap<&str, &Value> = importer
+        .native_flows
+        .iter()
+        .map(|(id, flow)| (id.as_str(), flow))
+        .collect();
     for (node_id, payload) in &importer.flows {
-        let Some(node) = doc.nodes.get_mut(node_id) else {
-            continue;
-        };
-        if importer.has_user_prototype.contains(node_id) {
-            // userInfo payload is authoritative; the native flow dict that
-            // rode alongside it is the subset we exported, so skip it.
-            match serde_json::from_value::<Vec<crate::prototype::Interaction>>(payload.clone()) {
-                Ok(events) => {
-                    interactions.insert(node_id.clone(), events);
-                }
-                Err(_) => {
-                    node.bindings.insert(
-                        "sketchFlowUntranslated".into(),
-                        "prototypeInteractions-payload-unreadable".into(),
-                    );
-                }
-            }
+        if !doc.nodes.contains_key(node_id) {
             continue;
         }
+        let mut fallback_native: Option<&Value> = None;
+        if importer.has_user_prototype.contains(node_id) {
+            // userInfo payload is authoritative; the native flow dict that
+            // rode alongside it is the subset we exported, so skip it unless
+            // sanitizing dangling targets removes every private action.
+            match serde_json::from_value::<Vec<crate::prototype::Interaction>>(payload.clone()) {
+                Ok(mut events) => {
+                    let dropped = sanitize_prototype_interactions(&mut events, &doc.nodes);
+                    let had_actions = payload.as_array().is_some_and(|items| {
+                        items.iter().any(|item| {
+                            item.get("actions")
+                                .and_then(Value::as_array)
+                                .is_some_and(|actions| !actions.is_empty())
+                        })
+                    });
+                    if dropped > 0 {
+                        if events.is_empty()
+                            && had_actions
+                            && let Some(native) = native_flows.get(node_id.as_str())
+                        {
+                            fallback_native = Some(*native);
+                        } else {
+                            if let Some(node) = doc.nodes.get_mut(node_id) {
+                                node.bindings.insert(
+                                    crate::sketch_keys::FLOW_UNTRANSLATED.into(),
+                                    "prototypeInteractions-dangling-target-dropped".into(),
+                                );
+                            }
+                            interactions.insert(node_id.clone(), events);
+                            continue;
+                        }
+                    } else {
+                        interactions.insert(node_id.clone(), events);
+                        continue;
+                    }
+                }
+                Err(_) => {
+                    if let Some(node) = doc.nodes.get_mut(node_id) {
+                        node.bindings.insert(
+                            crate::sketch_keys::FLOW_UNTRANSLATED.into(),
+                            "prototypeInteractions-payload-unreadable".into(),
+                        );
+                    }
+                    continue;
+                }
+            }
+        }
+        let payload = fallback_native.unwrap_or(payload);
         let mut notes: Vec<String> = Vec::new();
         let back = payload.get("destinationArtboardID").and_then(Value::as_str) == Some("back");
         let automatic =
@@ -1926,12 +2012,11 @@ pub(super) fn import_sketch_parts(
             }
             None
         };
-        let duration_ms = if modern_duration.is_none()
-            && duration_ms == 0
-            && transition_style
-                .as_deref()
-                .is_some_and(|style| style != "none")
-        {
+        let animated_transition = transition_style
+            .as_deref()
+            .is_some_and(|style| style != "none")
+            || animation == Some(5);
+        let duration_ms = if modern_duration.is_none() && duration_ms == 0 && animated_transition {
             300
         } else {
             duration_ms
@@ -1960,8 +2045,10 @@ pub(super) fn import_sketch_parts(
             }
         };
         if destination.is_some() || back || automatic {
-            node.bindings
-                .insert("sketchFlowModeled".into(), "true".into());
+            if let Some(node) = doc.nodes.get_mut(node_id) {
+                node.bindings
+                    .insert(crate::sketch_keys::FLOW_MODELED.into(), "true".into());
+            }
             interactions
                 .entry(node_id.clone())
                 .or_default()
@@ -2001,7 +2088,7 @@ pub(super) fn import_sketch_parts(
             && let Some(node) = doc.nodes.get_mut(node_id)
         {
             node.bindings.insert(
-                "sketchFlowUntranslated".into(),
+                crate::sketch_keys::FLOW_UNTRANSLATED.into(),
                 serde_json::to_string(&notes).unwrap_or_default(),
             );
         }

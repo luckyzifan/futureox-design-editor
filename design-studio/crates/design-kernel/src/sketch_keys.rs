@@ -6,3 +6,7 @@ pub(crate) const DOCUMENT_COLOR_SPACE: &str = "sketchDocumentColorSpace";
 pub(crate) const SOURCE_STROKE_GRADIENTS: &str = "sketchSourceStrokeGradients";
 pub(crate) const POINT_CORNER_RADII: &str = "sketchPointCornerRadii";
 pub(crate) const MALFORMED_OVERRIDES: &str = "sketchMalformedOverrides";
+
+pub(crate) const PROTOTYPE_VIEWPORT: &str = concat!("sketch", "PrototypeViewport");
+pub(crate) const FLOW_UNTRANSLATED: &str = concat!("sketchFlow", "Untranslated");
+pub(crate) const FLOW_MODELED: &str = concat!("sketchFlow", "Modeled");

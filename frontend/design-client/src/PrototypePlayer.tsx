@@ -104,63 +104,10 @@ import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { presentationFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
 import { useInterfacePreferences } from './interface-preference'
-
-function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDocument, rootId: string): { document: DesignDocument; fromRootId: string } | undefined {
-  if (!settled.nodes[rootId] || !beforeDoc.nodes[rootId]) return undefined
-  const parents = allParents(settled)
-  let pageId = rootId
-  while (parents.has(pageId)) pageId = parents.get(pageId)!
-  const pageIndex = settled.pages.findIndex(p => p.id === pageId)
-  if (pageIndex === -1) return undefined
-  const nodes: Record<string, DesignNode> = { ...settled.nodes }
-  const cloneSubtree = (id: string): string => {
-    const src = beforeDoc.nodes[id]
-    const freshId = uid()
-    const copy: DesignNode = {
-      ...structuredClone(src),
-      id: freshId,
-      children: src.children.filter(child => !!beforeDoc.nodes[child]).map(cloneSubtree),
-    }
-    delete copy.instance
-    delete copy.instanceOrigin
-    delete copy.component
-    delete copy.componentSet
-    delete copy.componentKey
-    delete copy.layout
-    if (copy.kind !== 'text' && copy.sizing) {
-      if (copy.sizing.width === 'hug') copy.sizing.width = 'fixed'
-      if (copy.sizing.height === 'hug') copy.sizing.height = 'fixed'
-    }
-    delete copy.devStatus
-    nodes[freshId] = copy
-    return freshId
-  }
-  const fromRootId = cloneSubtree(rootId)
-  nodes[fromRootId] = { ...nodes[fromRootId], visible: false }
-  const pages = settled.pages.map((p, idx) => idx === pageIndex ? { ...p, children: [...p.children, fromRootId] } : p)
-  return { document: { ...settled, nodes, pages }, fromRootId }
-}
-
-type PressedElementRecord = {
-  element: HTMLElement
-  rect: { left: number; top: number; right: number; bottom: number; width: number; height: number }
-  clickInteractions: Interaction[]
-  ownerKey?: string
-  suppressClick?: boolean
-}
-type HoveredElementRecord = { element: HTMLElement; rect: PressedElementRecord['rect']; ownerKey?: string }
-function elementRect(element: HTMLElement): PressedElementRecord['rect'] {
-  const rect = element.getBoundingClientRect()
-  return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height }
-}
-function isDesignDescendant(parents: ReadonlyMap<string, string>, candidateId: string, ancestorId: string): boolean {
-  let at = parents.get(candidateId)
-  while (at) {
-    if (at === ancestorId) return true
-    at = parents.get(at)
-  }
-  return false
-}
+import { buildChangeToBakeDocument } from './prototype-bake-document'
+import { elementRect, isDesignDescendant, type HoveredElementRecord, type PressedElementRecord } from './prototype-player-types'
+import { StillFrame } from './prototype-still-frame'
+import { applySketchVisibilityRules, collectSketchVisibilityRules, hoverOverlayLeaveSource, installPrototypePointerPan, pruneDeletedOverlays, sameSketchVisibilityRules, type SketchVisibilityMap } from './prototype-player-runtime'
 
 export function PrototypePlayer({
   document: liveDocument,
@@ -315,6 +262,16 @@ export function PrototypePlayer({
     [exporting, setExporting] = useState(false),
     [videoAsset, setVideoAsset] = useState<{ url: string; name: string } | null>(null)
   const source = liveDocument.nodes[state.current] ? liveDocument : openingDocument
+  const sketchVisibilityRulesRef = useRef<SketchVisibilityMap | null>(null)
+  useEffect(() => {
+    if (!sketch) { sketchVisibilityRulesRef.current = null; return }
+    const rules = collectSketchVisibilityRules(liveDocument), previousRules = sketchVisibilityRulesRef.current
+    sketchVisibilityRulesRef.current = rules
+    if (previousRules && !sameSketchVisibilityRules(previousRules, rules)) setState(previousState => applySketchVisibilityRules(previousState, rules, previousRules, liveDocument))
+  }, [sketch, liveDocument])
+  useEffect(() => {
+    if (state.overlays.length) setState(previousState => pruneDeletedOverlays(previousState, liveDocument))
+  }, [liveDocument, state.overlays.length])
   useEffect(() => {
     if (liveDocument.nodes[state.current]) return
     const remaining = orderedPageFrames(liveDocument, startPage ?? liveDocument.pages[0]?.id ?? '', sketch, sketch ? sketchFrameOrder : 'ltr')
@@ -500,6 +457,10 @@ export function PrototypePlayer({
     catch { return { document: settled, error: '' } }
   }, [settled, bakeTarget, bakeTargetJson, progress, bakeSession, state.transitionEasing, state.transitionSpringParams])
   const [nestedOffsets, setNestedOffsets] = useState<Record<string, { x: number; y: number }>>({})
+  const nestedOffsetsRef = useRef(nestedOffsets)
+  nestedOffsetsRef.current = nestedOffsets
+  const nestedHistoryRef = useRef<Record<string, Record<string, { x: number; y: number }>>>({})
+  const previousNestedFrameRef = useRef(state.current)
   // Nested overflow frames scroll in both preview flavours. Figma and Sketch
   // share the same prototype document model; only chrome differs.
   const nested = useMemo(() => nestedPrototypeView(sampled.document, state.current, nestedOffsets, true),
@@ -532,11 +493,14 @@ export function PrototypePlayer({
         overlayScenes.set(pageId, layers)
       }
       const layer = layers.find(e => e.id === id)
-      return layer ? [{ id, index, pageId, layers, box: layer.bounds }] : []
+      if (!layer) return []
+      const viewport = sketch ? sketchViewport(doc, doc.nodes[id]) : undefined
+      const box = viewport ? { ...layer.bounds, width: viewport.width, height: viewport.height } : layer.bounds
+      return [{ id, index, pageId, layers, box }]
     })
     const blockers = visibleOverlays.filter(({ id }) => sketchOverlay(doc, doc.nodes[id])?.interaction !== 2)
     return { visibleOverlays, blockers }
-  }, [doc, parents, page.id, entries, state.overlays])
+  }, [doc, parents, page.id, entries, state.overlays, sketch])
   const { visibleOverlays, blockers } = overlayState
   const blocked = blockers.length > 0
   const blockedOwner = (id: string, index = -1) => blockers.some(layer => {
@@ -562,7 +526,8 @@ export function PrototypePlayer({
   const overflow = n.prototypeOverflow
   const scrollX = overflow === 'horizontal' || overflow === 'both'
   const scrollY = overflow === 'vertical' || overflow === 'both'
-  const screen = sketch && (scrollX || scrollY) ? sketchViewport(doc, n) ?? frame : frame
+  const customSketchViewport = sketch && (scrollX || scrollY) ? sketchViewport(doc, n) : undefined
+  const screen = sketch && (scrollX || scrollY) ? customSketchViewport ?? frame : frame
   const devicePreset = deviceOverride ?? readPrototypeDevicePreset(doc, doc.nodes[current])
   const activeOrientation: DeviceOrientation = manualOrientation ?? (!sketch && !native && devicePreset === 'auto'
     ? (frame.width > frame.height ? 'landscape' : 'portrait')
@@ -655,9 +620,14 @@ export function PrototypePlayer({
         scaleMode: responsive && inline ? 'actual' : figmaScaleMode,
         overflow,
       })
+  // A long scrolling Sketch page without a Custom Viewport fits its width in
+  // Fit mode instead of shrinking the whole scroll content to an unusable scale.
+  const fitHeight = sketch && (scrollX || scrollY) && !customSketchViewport
+    ? Math.min(screen.height, viewport.height / Math.max(1e-6, fitWidth))
+    : screen.height
   const zoom = sketch
     ? displayMode === 'actual' ? 1 : displayMode === 'width' ? fitWidth
-      : Math.min(1, fitWidth, viewport.height / Math.max(1, screen.height))
+      : Math.min(1, fitWidth, viewport.height / Math.max(1, fitHeight))
     : figmaMetrics!.zoom
   const zoomPercent = Math.max(1, Math.round(zoom * 100))
   const width = sketch ? Math.min(viewport.width, Math.ceil(screen.width * zoom)) : figmaMetrics!.width
@@ -739,7 +709,16 @@ export function PrototypePlayer({
   const suppressSyntheticClickRef = useRef<{ id: string; ownerKey?: string } | null>(null)
   const suppressClickIdRef = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
-    if (state.navigation && !state.navigation.preserveScroll) setNestedOffsets({})
+    const departing = previousNestedFrameRef.current
+    const frameChanged = departing !== current
+    if (frameChanged) {
+      nestedHistoryRef.current[departing] = { ...nestedOffsets }
+      previousNestedFrameRef.current = current
+    }
+    if (state.navigation) {
+      if (!state.navigation.preserveScroll) setNestedOffsets({})
+      else if (frameChanged) setNestedOffsets({ ...(nestedHistoryRef.current[current] ?? {}) })
+    }
     touchPoint.current = null
     pointer.current = { gesture: null, suppressClick: false }
     const maintained = stateRef.current.maintainedInteractions ?? {}
@@ -784,6 +763,15 @@ export function PrototypePlayer({
       for (const name of touchTypes) host.removeEventListener(name, touch)
     }
   }, [nested, nestedOffsets, entries, blocked, frame.x, frame.y, height, zoom, deviceFrameCrop, deviceFrameLeft, deviceFrameTop])
+  // Desktop pointer drag pans 2D/map scroll frames and nested overflow frames
+  // (touch already uses its own gesture). Blank space drags; hotspots keep click.
+  useEffect(() => {
+    const host = scroll.current
+    if (!host) return
+    return installPrototypePointerPan({ host, nested, entries, frame, zoom, blocked, deviceFrameCrop, deviceFrameLeft, deviceFrameTop,
+      canDragMainX: scrollX, canDragMainY: scrollY,
+      nestedOffsetsRef, setNestedOffsets, setScrollPosition })
+  }, [overflow, scrollX, scrollY, blocked, nested, entries, frame.x, frame.y, zoom, deviceFrameCrop, deviceFrameLeft, deviceFrameTop])
   const slideProgress = prototypeEase(state.transitionEasing, progress, state.transitionSpringParams)
   const directionalTransition = !!state.transitionStyle && (
     state.transitionStyle.startsWith('slide-') ||
@@ -830,7 +818,7 @@ export function PrototypePlayer({
   const previousScrollRef = useRef<PrototypeScrollOffset>({ left: 0, top: 0 })
   const previous = useMemo(()=> {
     if (state.transitionFrom && settled.nodes[state.transitionFrom]) {
-      const view = prototypeFrameView(settled, state.transitionFrom)
+      const view = prototypeFrameView(settled, state.transitionFrom, true)
       return { key: state.transitionFrom, ...view, entry: scene(view.document, view.pageId).find(e => e.id === state.transitionFrom) }
     }
     if (state.changeToTransition && state.changeToTransition.root === current && beforeChangeDoc?.nodes[current]) {
@@ -1250,6 +1238,13 @@ export function PrototypePlayer({
       // Moving into a child hotspot inside this same component/container must not
       // prematurely end the ancestor's hover hold.
       if (relatedOwner && relatedOwner !== id && isDesignDescendant(parentsRef.current, relatedOwner, id)) return
+      // Entering the hover overlay opened by this source keeps the hold alive.
+      const relatedOverlay = (event.relatedTarget as HTMLElement | null)?.closest?.<HTMLElement>('[data-prototype-overlay]')?.dataset.prototypeOverlay
+      if (relatedOverlay) {
+        const active = stateRef.current
+        if (active.overlays.some((target, index) => target === relatedOverlay &&
+            (active.overlayPositions?.[index]?.sketchSource === id || active.overlayPositions?.[index]?.triggerId === id))) return
+      }
       activeHoveredRef.current.delete(id)
       runPointer({ type: 'leave', id })
       for (const hoveredId of activeHoveredRef.current.keys()) {
@@ -1318,6 +1313,8 @@ export function PrototypePlayer({
       captureScrollSnapshot()
       const previous = stateRef.current
       const next = prototypeEvent(settledRef.current, previous, id, trigger, only, readAnimationInput())
+      if (next !== previous && sketch) for (const position of next.overlayPositions ?? [])
+        if (position?.sketchSource && !position.sketchAnchor) position.sketchAnchor = overlayAnchor(position.sketchSource)
       if (next !== previous) cancelDragRevert()
       setState(next)
       setError('')
@@ -1331,15 +1328,18 @@ export function PrototypePlayer({
     prevNavStateRef.current = state
     if (!state.navigation) return
     previousScrollRef.current = { ...scrollSnapshotRef.current }
-    const result = applyScrollHistoryTransition(scrollHistoryRef.current, previous, state, scrollSnapshotRef.current)
+    // History offsets are authored design coordinates, so restoring after a
+    // zoom change or on a differently sized frame does not drift.
+    const result = applyScrollHistoryTransition(scrollHistoryRef.current, previous, state,
+      { left: scrollSnapshotRef.current.left / zoom, top: scrollSnapshotRef.current.top / zoom })
     scrollHistoryRef.current = result.stack
     const point = result.scroll
     const element = scroll.current
     if (!element) {
-      scrollSnapshotRef.current = point
+      scrollSnapshotRef.current = { left: point.left * zoom, top: point.top * zoom }
       return
     }
-    element.scrollTo({ left: scrollX ? point.left : 0, top: scrollY || overflow === undefined ? point.top : 0, behavior: 'instant' })
+    element.scrollTo({ left: scrollX ? point.left * zoom : 0, top: scrollY || overflow === undefined ? point.top * zoom : 0, behavior: 'instant' })
     const applied = { left: element.scrollLeft, top: element.scrollTop }
     scrollSnapshotRef.current = applied
     setScrollPosition(applied)
@@ -1423,8 +1423,11 @@ export function PrototypePlayer({
   // A pinned layer is drawn on a second, unscrolled surface. Its copy in the
   // scrolling view is hidden so the scroll offset never moves it.
   const fixedViews = useMemo(
-    () => scrolls ? prototypeFixedViews(doc, current, scrollX || scrollY, true, sketch) : null,
-    [doc, current, scrollX, scrollY, scrolls, sketch],
+    () => scrolls ? prototypeFixedViews(doc, current, scrollX || scrollY, true, sketch, {
+      width: Math.max(1, layerWidth / zoom),
+      height: Math.max(1, layerHeight / zoom),
+    }) : null,
+    [doc, current, scrollX, scrollY, scrolls, sketch, layerWidth, layerHeight, zoom],
   )
   const fixedIds = useMemo(() => new Set(fixedViews?.ids ?? []), [fixedViews])
   const fixedEntries = useMemo(() => fixedViews ? scene(fixedViews.fixed, page.id) : null, [fixedViews, page.id])
@@ -1567,6 +1570,8 @@ export function PrototypePlayer({
     scrollSnapshotRef.current = { left: 0, top: 0 }
     previousScrollRef.current = { left: 0, top: 0 }
     prevNavStateRef.current = nextState
+    nestedHistoryRef.current = {}
+    previousNestedFrameRef.current = nextState.current
     setNestedOffsets({})
     setVideoAsset(null)
     setState(nextState)
@@ -1601,7 +1606,7 @@ export function PrototypePlayer({
       ...(base.layerVisibility ? { layerVisibility: base.layerVisibility } : {}),
       ...(base.mediaRuntime ? { mediaRuntime: base.mediaRuntime } : {}),
       history: [...base.history, base.current].slice(-256),
-      navigation: { serial: (base.navigation?.serial ?? 0) + 1, preserveScroll: true },
+      navigation: { serial: (base.navigation?.serial ?? 0) + 1, preserveScroll: false },
     })
     setError('')
     return true
@@ -2304,6 +2309,7 @@ export function PrototypePlayer({
               {collectTextLinkHotspots(doc, entries, descendants, fixedIds, stickyIds, id => effectivePrototypeInteractions(doc, id).length > 0, normalizeSafePrototypeUrl).map(link => (
                 <button type="button" key={`text-link-${link.id}`} aria-label={`${link.name || tr('文字链接')}: ${link.url}`} title={link.url}
                   className="prototype-hotspot prototype-text-link-hotspot" data-testid="prototype-text-link-hotspot" data-link-url={link.url}
+                  disabled={blocked || (!!state.transitionFrom && progress < 1)}
                   style={{ position: 'absolute', left: (link.bounds.x - frame.x) * zoom, top: (link.bounds.y - frame.y) * zoom, width: Math.max(1, link.bounds.width * zoom), height: Math.max(1, link.bounds.height * zoom), zIndex: 2, cursor: 'pointer' }}
                   onClick={event => { event.stopPropagation(); setState(current => ({ ...current, pendingLink: { url: link.url, openInNewTab: true, serial: (current.pendingLink?.serial ?? 0) + 1 } })) }}
                 />
@@ -2458,12 +2464,21 @@ export function PrototypePlayer({
                 zIndex: index + 4,
               }}
             >
-              <div style={{ position: 'absolute', left, top, pointerEvents: position?.sketchHold || position?.figmaHold ? 'none' : 'auto' }}>
+              <div
+                style={{ position: 'absolute', left, top, pointerEvents: 'auto' }}
+                onPointerLeave={event => {
+                  const source = hoverOverlayLeaveSource(event.relatedTarget, id, position)
+                  if (!source) return
+                  activeHoveredRef.current.delete(source); runPointer({ type: 'leave', id: source })
+                }}
+              >
                 <Overlay sketch={sketch} motion={position?.motion} doc={doc} id={id} pageId={pageId}
                   entries={layers} box={box} zoom={zoom}
                   mediaRuntime={state.mediaRuntime} onRuntimeSync={syncVideoRuntime}
                   inactive={blockers.some(layer => layer.index > index)} blocked={owner => blockedOwner(owner, index)}
-                  dispatch={dispatch} hotspotEvents={hotspotEvents} />
+                  dispatch={dispatch} hotspotEvents={hotspotEvents}
+                  onOpenLink={url => setState(currentState => ({ ...currentState,
+                    pendingLink: { url, openInNewTab: true, serial: (currentState.pendingLink?.serial ?? 0) + 1 } }))} />
               </div>
             </div>
           )})}
@@ -2983,16 +2998,3 @@ export function PrototypePlayer({
   )
 }
 
-const StillFrame = memo(function StillFrame({ document, pageId, width, height, x, y, zoom, animation, transparent }: {
-  document: DesignDocument
-  pageId: string
-  width: number
-  height: number
-  x: number
-  y: number
-  zoom: number
-  animation?: AnimationSample | null
-  transparent?: boolean
-}) {
-  return <KernelSurface document={document} pageId={pageId} width={width} height={height} view={{ x, y, zoom }} grid={false} suppressLoadingPlaceholder animation={animation ?? undefined} transparent={transparent} gpuFallbackOnBusy />
-})

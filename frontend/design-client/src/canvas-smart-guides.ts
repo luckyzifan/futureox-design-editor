@@ -4,6 +4,7 @@ import { kernelModuleReady } from './kernel/module'
 import { movingSubtreeIds, worldMatrix, type SceneEntry } from './geometry'
 import {
   layoutColumns,
+  sketchGridDefaults,
   sketchGridFor,
   sketchGridMap,
   type SketchLayoutGrid,
@@ -286,7 +287,9 @@ export function layoutGridSnapTargets(
   const sketchGrids = sketchGridMap(doc)
   for (const id of frameIds) {
     if (excluded?.has(id)) continue
-    const layout = sketchGridFor(sketchGrids, id).layout
+    const pageTarget = doc.pages.some(page => page.id === id)
+    const layout = sketchGridFor(sketchGrids, id).layout ??
+      (pageTarget ? sketchGridDefaults().layout : undefined)
     if (layout) {
       targets.push(...sketchLayoutGuideLines(layout, id, doc))
       continue

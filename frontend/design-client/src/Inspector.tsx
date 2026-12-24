@@ -51,7 +51,8 @@ import { StrokeProfilePanel, syncSingleSideStrokeWeight } from './StrokeProfileP
 import { TextInput } from './TextEditor'
 import { TextStylePanel } from './TextStylePanel'
 import { TextSizingControls } from './TextSizingControls'
-import { clearWholeTextRunColor, setWholeTextFontSize, wholeTextRunValues } from './text'
+import { applyTextFontSizeToRange, applyTextRunColorToRange, clearWholeTextRunColor, setWholeTextFontSize, wholeTextRunValues } from './text'
+import { useActiveTextEditRange } from './text-edit-range'
 import { selectionParentBounds } from './canvas-view'
 import { canAutoPinChild, figmaGroupConstraintMembers, nextConstraint } from './layout-constraints'
 import { isEffectivelyLocked } from './layer-lock'
@@ -211,6 +212,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const ids = s.selection
   const n = s.doc.nodes[ids[0]]
   const activeNodeId = ids.length === 1 ? ids[0] : undefined
+  const activeTextRange = useActiveTextEditRange(editor, activeNodeId)
   const editTargets = (targets: string[], fn: Parameters<Editor['updateProperties']>[1], label: string) =>
     editor.updateProperties(targets, (node, doc) => {
       const styleEdit = sketchStyles ? undefined : beginSharedStyleEdit(node)
@@ -1560,7 +1562,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     max={1024 * units.style}
                     onChange={(v) =>
                       update((n) => {
-                        setWholeTextFontSize(n, v / units.style)
+                        if (n.kind !== 'text') return
+                        if (activeTextRange) applyTextFontSizeToRange(n, activeTextRange.start, activeTextRange.end, v / units.style)
+                        else setWholeTextFontSize(n, v / units.style)
                       })
                     }
                   />
@@ -1698,6 +1702,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 target={p.kind === 'solid' ? { kind: 'solid-fill', nodeId: n.id, fillId: p.id, fillIndex: i } : undefined}
                 onChange={(p) =>
                   update((n, document) => {
+                    if (n.kind === 'text' && activeTextRange && p.kind === 'solid') {
+                      applyTextRunColorToRange(n, activeTextRange.start, activeTextRange.end, p.color)
+                      return
+                    }
                     if (n.fills[i]) {
                       const previousStops = n.fills[i].stops
                       if (p.video && document.schemaVersion < 34) document.schemaVersion = 34

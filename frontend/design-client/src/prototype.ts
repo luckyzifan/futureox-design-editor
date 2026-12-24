@@ -617,8 +617,14 @@ export function assignFixedToViewport(node: DesignNode, pinned: boolean, doc?: D
 /** Split a scrolling frame into a moving view and a pinned overlay.
  * Pinned roots are hidden while the frame scrolls. Ancestors in the overlay
  * lose their own paint so they do not cover the scrolling content. */
-export function prototypeFixedViews(doc: DesignDocument, root: string, allowOverflow = false, nested = false, useSketchViewport = true):
-  { main: DesignDocument; fixed: DesignDocument; pageId: string; ids: string[]; topIds: string[] } | null {
+export function prototypeFixedViews(
+  doc: DesignDocument,
+  root: string,
+  allowOverflow = false,
+  nested = false,
+  useSketchViewport = true,
+  viewportOverride?: Pick<Bounds, 'width' | 'height'>,
+): { main: DesignDocument; fixed: DesignDocument; pageId: string; ids: string[]; topIds: string[] } | null {
   if (!doc.nodes[root]) throw new Error('原型目标已删除')
   const fixed: string[] = []
   const visit = (id: string) => {
@@ -649,7 +655,8 @@ export function prototypeFixedViews(doc: DesignDocument, root: string, allowOver
     if (!keep.has(id)) fixedNodes[id] = { ...fixedNodes[id], visible: false }
     else if (!pinned.has(id)) fixedNodes[id] = { ...fixedNodes[id], fills: [], strokes: [], effects: [] }
   }
-  const viewport = useSketchViewport && allowOverflow ? sketchViewport(doc, doc.nodes[root]) : undefined
+  const viewport = viewportOverride ??
+    (useSketchViewport && allowOverflow ? sketchViewport(doc, doc.nodes[root]) : undefined)
   pinFixedToViewport(base.document, root, top, fixedNodes, parents, viewport)
   for (const id of top) mainNodes[id] = { ...mainNodes[id], visible: false }
   const freezeAutoLayout = (nodes: Record<string, DesignNode>) => {
@@ -1287,8 +1294,12 @@ export function endPrototypeMaintainedTrigger(
   // presents a Sketch overlay only for the lifetime of that gesture.
   if (state.sketch) {
     const slot = state.overlayPositions?.findIndex(p => p?.sketchSource === id && p.sketchHold === trigger) ?? -1
-    if (slot >= 0) state = { ...state, overlays: state.overlays.filter((_, i) => i !== slot),
-      overlayPositions: state.overlayPositions!.filter((_, i) => i !== slot) }
+    if (slot >= 0) {
+      const removed = state.overlays[slot]
+      state = { ...state, overlays: state.overlays.filter((_, i) => i !== slot),
+        overlayPositions: (state.overlayPositions ?? []).filter((_, i) => i !== slot) }
+      if (removed) unwindMaintainedInteractions(doc, state, [removed])
+    }
   }
   const liveDoc = prototypeDocument(doc, state)
   const targetOwnerKey = resolveNodeInstanceOwnerKey(liveDoc, id)
@@ -1383,6 +1394,33 @@ export function endPrototypeMaintainedTrigger(
       if (handedOffTargets.size) {
         remainingActions = remainingActions.filter(act =>
           !(act.kind === 'change-to' && act.target && handedOffTargets.has(act.target)),
+        )
+      }
+    }
+    // Hover-and-press visibility: releasing hover while the press is still
+    // active must not restore the layer early. Hand the revert to the active
+    // while-pressing entry and run it on release instead.
+    if (trigger === 'while-hovering' && entry.visibilityReverts?.length && current.maintainedInteractions) {
+      const handedOffVisibility = new Set<string>()
+      for (const revert of entry.visibilityReverts) {
+        let handedOff = false
+        for (const list of Object.values(current.maintainedInteractions)) {
+          for (const other of list) {
+            if (other.trigger !== 'while-pressing') continue
+            const reverts = (other.visibilityReverts ??= [])
+            if (!reverts.some(item => item.targetId === revert.targetId)) reverts.push(structuredClone(revert))
+            const actions = (other.endActions ??= [])
+            if (!actions.some(act => act.kind === 'set-visibility' && act.target === revert.targetId)) {
+              actions.push({ kind: 'set-visibility', target: revert.targetId, value: revert.visible })
+            }
+            handedOff = true
+          }
+        }
+        if (handedOff) handedOffVisibility.add(revert.targetId)
+      }
+      if (handedOffVisibility.size) {
+        remainingActions = remainingActions.filter(act =>
+          !(act.kind === 'set-visibility' && act.target && handedOffVisibility.has(act.target)),
         )
       }
     }
@@ -1644,6 +1682,7 @@ export function prototypeEvent(
         if (!planned && !style && a.transitionShouldSmartAnimate !== false && next.transitionMs > 0)
           next.transitionFallback = 'opacity'
         next.current = target
+        if (next.overlays.length) unwindMaintainedInteractions(doc, next, next.overlays)
         next.overlays = []; next.overlayPositions = []
         next.scrollTarget = undefined
         next.navigation = { serial: (next.navigation?.serial ?? 0) + 1,
@@ -1663,12 +1702,17 @@ export function prototypeEvent(
             : undefined
         const index = next.overlays.findIndex((target, i) =>
           target === a.target && next.overlayPositions?.[i]?.sketchSource === id)
-        if (index !== -1 && toggle) {
-          next.overlays.splice(index, 1); next.overlayPositions!.splice(index, 1)
+        if (index !== -1) {
+          if (toggle) {
+            const [removed] = next.overlays.splice(index, 1)
+            next.overlayPositions?.splice(index, 1)
+            if (removed) unwindMaintainedInteractions(doc, next, [removed])
+          }
+          // Repeated taps/hovers from the same source must not stack duplicate copies.
           return
         }
-        if (index !== -1 && hold) return
         if (options?.closeExisting === true) {
+          if (next.overlays.length) unwindMaintainedInteractions(doc, next, next.overlays)
           next.overlays = []; next.overlayPositions = []
         }
         if (next.overlays.length >= 16) throw new Error('弹层超过 16 层')
@@ -1792,10 +1836,15 @@ export function prototypeEvent(
             if (previous && a.durationMs === undefined && !a.transitionDurationVar) next.transitionMs=previous.duration
             if (previous && a.easingCurve === undefined && !a.transitionEasingVar) next.transitionEasing=previous.easing
             // Back is a return, not a fresh screen: keep the prior scroll.
-            navigate(target,a.transitionStyle ?? (previous?.style ? reverse[previous.style] : undefined), true)
+            // An explicit Smart Animate back link must not be replaced by the
+            // reverse of the incoming slide/dissolve transition.
+            const backStyle = a.transitionStyle ??
+              (a.transitionShouldSmartAnimate === true ? undefined : previous?.style ? reverse[previous.style] : undefined)
+            navigate(target, backStyle, true)
             if (previous && a.springParams === undefined && a.springPreset === undefined && !a.transitionEasingVar)
               next.transitionSpringParams = previous.springParams
           }
+          if (next.overlays.length) unwindMaintainedInteractions(doc, next, next.overlays)
           next.overlays = []
           next.overlayPositions = []
           break
@@ -2062,8 +2111,9 @@ export function prototypeEvent(
     const holdMatch = trigger === 'leave' ? 'while-hovering' : 'while-pressing'
     const slot = next.overlayPositions?.findIndex(p => p?.sketchSource === id && p.sketchHold === holdMatch) ?? -1
     if (slot >= 0) {
-      next.overlays.splice(slot, 1)
+      const [removedOverlay] = next.overlays.splice(slot, 1)
       next.overlayPositions!.splice(slot, 1)
+      if (removedOverlay) unwindMaintainedInteractions(doc, next, [removedOverlay])
       applied = true
     }
   }
@@ -2241,14 +2291,16 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
         }
         continue
       }
+      // Keep the layer really hidden so auto-layout Stacks reflow their
+      // siblings and hidden subtrees cannot leave ghost GIFs/hotspots/events.
       const opacity = visible ? node.opacity : 0
-      nodes[nodeId] = { ...node, visible: true, opacity }
+      nodes[nodeId] = { ...node, visible, opacity }
       // The layout kernel rematerializes instances from their source. Carry
       // this temporary visibility through the same instance override key.
       const owner = node.instanceOrigin?.owner ?? (node.instance ? nodeId : undefined)
       if (owner && nodes[owner]?.instance) {
         const instance = nodes[owner].instance!, key = node.instanceOrigin?.key ?? '$root'
-        const fields = { ...instance.overrides[key], opacity, ...(node.instanceOrigin ? { visible: true } : {}) }
+        const fields = { ...instance.overrides[key], opacity, visible }
         nodes[owner] = { ...nodes[owner], instance: { ...instance, overrides: { ...instance.overrides, [key]: fields } } }
       }
     }

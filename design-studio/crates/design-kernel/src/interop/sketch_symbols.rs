@@ -201,6 +201,7 @@ pub(super) fn layer_style_parts(
         identities: SketchIdentities::default(),
         uuids: BTreeMap::new(),
         flows: Vec::new(),
+        native_flows: Vec::new(),
         visibility: Vec::new(),
         has_user_prototype: Default::default(),
         flow_homes: Vec::new(),

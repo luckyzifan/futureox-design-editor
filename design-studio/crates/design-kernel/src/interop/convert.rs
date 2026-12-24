@@ -480,6 +480,7 @@ struct Importer<'a> {
     uuids: BTreeMap<String, String>,
     /// (kernel id, raw flow payload) for layers carrying prototype flows.
     flows: Vec<(String, Value)>,
+    native_flows: Vec<(String, Value)>,
     /// Visibility uses its own trigger mask, independent of the navigation flow.
     visibility: Vec<(String, u8, u8)>,
     /// Node ids whose interactions came from the userInfo payload verbatim
@@ -3336,7 +3337,7 @@ impl<'a> Importer<'a> {
                         .find(|f| f.visible)
                         .is_some_and(|f| f.kind == "solid")
                         && sketch_frame_background_already_in_style(layer);
-                    if !carried {
+                    if !carried && !sketch_styles::sketch_fills_only_backdrop(layer.get("style")) {
                         node.fills
                             .insert(0, solid_paint(bg, 1., "normal", self.color_space));
                     }
@@ -3516,7 +3517,7 @@ impl<'a> Importer<'a> {
                     && (1. ..=100_000.).contains(&width)
                     && (1. ..=100_000.).contains(&height)
                 {
-                    node.bindings.insert("sketchPrototypeViewport".into(), json!({
+                    node.bindings.insert(crate::sketch_keys::PROTOTYPE_VIEWPORT.into(), json!({
                         "width":width,"height":height,"name":viewport["name"].as_str().unwrap_or("Custom")
                     }).to_string());
                 } else {
@@ -3551,10 +3552,9 @@ impl<'a> Importer<'a> {
         // Prototype flow: any non-hotspot layer with a flow payload becomes
         // a click interaction (03-layer-tree.md: MSImmutableFlowConnection;
         // hotspots keep their raw-layer limited mapping).
-        if !self.has_user_prototype.contains(&id)
-            && let Some(flow) = layer.get("flow").filter(|f| !f.is_null())
-        {
-            self.flows.push((id.clone(), flow.clone()));
+        if let Some(flow) = layer.get("flow").filter(|f| !f.is_null()) {
+            self.native_flows.push((id.clone(), flow.clone()));
+            if !self.has_user_prototype.contains(&id) { self.flows.push((id.clone(), flow.clone())); }
         }
         if !self.has_user_prototype.contains(&id) && bool_at(layer, "hasCustomPrototypeVisibility")
         {

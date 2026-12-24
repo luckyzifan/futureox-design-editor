@@ -121,7 +121,7 @@ describe('Smart Animate matching, overlay backdrop & device frame presets', () =
     destination.children = [newParent.id, ellipse.id, newCard.id]
     const graph = [source, destination, oldParent, newParent, rectangle, ellipse, oldNested, newNested, oldDuplicate, oldSibling, newCard]
     doc.nodes = Object.fromEntries(graph.map(node => [node.id, node]))
-    expect(smartAnimateMatchedLayers(doc, source.id, destination.id).matchedNames).toEqual([])
+    expect(smartAnimateMatchedLayers(doc, source.id, destination.id).matchedNames).toEqual(['Card'])
   })
 
   test('overlay backdrop config formats rgba CSS and persists cleanly in bindings', () => {

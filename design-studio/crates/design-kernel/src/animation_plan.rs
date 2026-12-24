@@ -125,7 +125,13 @@ fn normalize_text_style_numeric(style: &mut crate::font::TextStyle) {
     style.list_spacing = None;
 }
 
-fn interpolate_text_node(node: &mut Node, old: &Node, new: &Node, t: f64) {
+fn interpolate_text_node(
+    node: &mut Node,
+    old: &Node,
+    new: &Node,
+    t: f64,
+    settings: Option<crate::color::ColorSettings>,
+) {
     node.font_size = mix_finite(old.font_size, new.font_size, t, 1., 4096.);
     if let (Some(a), Some(b)) = (old.text_style.as_deref(), new.text_style.as_deref()) {
         let mut a_discrete = a.clone();
@@ -163,6 +169,7 @@ fn interpolate_text_node(node: &mut Node, old: &Node, new: &Node, t: f64) {
                     run.weight = None;
                     run.letter_spacing = None;
                     run.line_height = None;
+                    run.color = None;
                 }
                 a_discrete == b_discrete
             });
@@ -186,6 +193,9 @@ fn interpolate_text_node(node: &mut Node, old: &Node, new: &Node, t: f64) {
                 }
                 if let (Some(left), Some(right)) = (a.line_height, b.line_height) {
                     out.line_height = Some(mix_finite(left, right, t, 0.1, 10.));
+                }
+                if let (Some(left), Some(right)) = (&a.color, &b.color) {
+                    out.color = Some(crate::animation::color(left, right, t, settings));
                 }
             }
             node.text_runs = mixed.into();
@@ -352,40 +362,41 @@ impl PlanTree {
                 let Some(new) = doc.nodes.get(id) else { return };
                 let a = crate::animation::Pose::from(old);
                 let b = crate::animation::Pose::from(new);
-                let content_compatible =
-                    old.kind != "text" || (new.kind == "text" && old.text == new.text);
-                if content_compatible {
-                    let pose = if crate::animation::compatible(&a, &b) {
-                        crate::animation::interpolate(&a, &b, t, 0.0, doc.color_management)
-                    } else {
-                        // Paint/effect topology changed (for example a container
-                        // gained a fill or shadow). Keep the new style, but still
-                        // tween geometry/opacity and recurse into matched children.
-                        let mut styled_old = a.clone();
-                        styled_old.kind = b.kind.clone();
-                        styled_old.fills = b.fills.clone();
-                        styled_old.strokes = b.strokes.clone();
-                        styled_old.effects = b.effects.clone();
-                        styled_old.network = b.network.clone();
-                        styled_old.vector_geometry = b.vector_geometry.clone();
-                        crate::animation::interpolate(&styled_old, &b, t, 0.0, doc.color_management)
-                    };
-                    let node = output.nodes.get_mut(id).unwrap();
-                    pose.apply(node);
-                    if old.kind == "text" && new.kind == "text" && old.text == new.text {
-                        interpolate_text_node(node, old, new, t);
-                    }
-                    for child in &plan.children {
-                        sample(child, doc, output, t, id, retired);
-                    }
+                let pose = if crate::animation::compatible(&a, &b) {
+                    crate::animation::interpolate(&a, &b, t, 0.0, doc.color_management)
                 } else {
-                    output.nodes.get_mut(id).unwrap().opacity = new.opacity * t.clamp(0., 1.);
-                    if old.id != new.id {
-                        retired.push((old.id.clone(), parent.to_owned(), t));
+                    // Merge compatibility per style section: a compatible fill
+                    // or stroke still tweens even when another section changes
+                    // topology (for example a shadow is added at the same time).
+                    let mut styled_old = a.clone();
+                    styled_old.kind = b.kind.clone();
+                    if !crate::animation::paints_compatible(&a.fills, &b.fills) {
+                        styled_old.fills = b.fills.clone();
                     }
-                    for child in &plan.children {
-                        sample(child, doc, output, t, id, retired);
+                    if !crate::animation::strokes_compatible(&a.strokes, &b.strokes) {
+                        styled_old.strokes = b.strokes.clone();
                     }
+                    if !crate::animation::effects_compatible(&a.effects, &b.effects) {
+                        styled_old.effects = b.effects.clone();
+                    }
+                    if !crate::animation::networks_compatible(
+                        a.network.as_deref(),
+                        b.network.as_deref(),
+                    ) {
+                        styled_old.network = b.network.clone();
+                    }
+                    if a.vector_geometry != b.vector_geometry {
+                        styled_old.vector_geometry = b.vector_geometry.clone();
+                    }
+                    crate::animation::interpolate(&styled_old, &b, t, 0.0, doc.color_management)
+                };
+                let node = output.nodes.get_mut(id).unwrap();
+                pose.apply(node);
+                if old.kind == "text" && new.kind == "text" && old.text == new.text {
+                    interpolate_text_node(node, old, new, t, doc.color_management);
+                }
+                for child in &plan.children {
+                    sample(child, doc, output, t, id, retired);
                 }
             } else if plan.old_canvas_transform.is_some() {
                 // Reparent the old unmatched subtree into the transient target;
@@ -446,33 +457,24 @@ impl PlanTree {
         } else {
             let mut styled_old = old_pose.clone();
             styled_old.kind = new_pose.kind.clone();
-            let same_fills = old_pose.fills.len() == new_pose.fills.len()
-                && old_pose
-                    .fills
-                    .iter()
-                    .zip(&new_pose.fills)
-                    .all(|(x, y)| x.kind == y.kind && x.stops.len() == y.stops.len());
-            if !same_fills {
+            if !crate::animation::paints_compatible(&old_pose.fills, &new_pose.fills) {
                 styled_old.fills = new_pose.fills.clone();
             }
-            let same_strokes = old_pose.strokes.len() == new_pose.strokes.len()
-                && old_pose.strokes.iter().zip(&new_pose.strokes).all(|(x, y)| {
-                    x.paint.kind == y.paint.kind && x.paint.stops.len() == y.paint.stops.len()
-                });
-            if !same_strokes {
+            if !crate::animation::strokes_compatible(&old_pose.strokes, &new_pose.strokes) {
                 styled_old.strokes = new_pose.strokes.clone();
             }
-            let same_effects = old_pose.effects.len() == new_pose.effects.len()
-                && old_pose
-                    .effects
-                    .iter()
-                    .zip(&new_pose.effects)
-                    .all(|(x, y)| x.kind == y.kind);
-            if !same_effects {
+            if !crate::animation::effects_compatible(&old_pose.effects, &new_pose.effects) {
                 styled_old.effects = new_pose.effects.clone();
             }
-            styled_old.network = new_pose.network.clone();
-            styled_old.vector_geometry = new_pose.vector_geometry.clone();
+            if !crate::animation::networks_compatible(
+                old_pose.network.as_deref(),
+                new_pose.network.as_deref(),
+            ) {
+                styled_old.network = new_pose.network.clone();
+            }
+            if old_pose.vector_geometry != new_pose.vector_geometry {
+                styled_old.vector_geometry = new_pose.vector_geometry.clone();
+            }
             crate::animation::interpolate(
                 &styled_old,
                 &new_pose,

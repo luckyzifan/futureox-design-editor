@@ -132,7 +132,7 @@ test('Sketch frame settings and overlay links use the shared prototype and undo 
   await render()
   await setSelect('链接到', '__previous_frame__')
   expect(editor.state.doc.prototype?.interactions[rectangle.id][0].actions).toEqual([
-    { kind: 'back', transitionStyle: 'none' },
+    { kind: 'back' },
   ])
 })
 

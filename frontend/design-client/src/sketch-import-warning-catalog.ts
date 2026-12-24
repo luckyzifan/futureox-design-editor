@@ -456,6 +456,14 @@ export const SKETCH_DIAGNOSTIC_CATALOG: Readonly<Record<string, BilingualMessage
     '部分原型交互数据格式无法读取，已保留原始字段但未转换为可播放交互。',
     'Some prototype interaction metadata could not be parsed; raw data was preserved without creating playable flows.',
   ],
+  'prototypeInteractions-dangling-target-dropped': [
+    '部分兼容元数据中的原型交互指向已删除的图层，这些交互已跳过。',
+    'Some prototype interactions in compatibility metadata targeted deleted layers and were skipped.',
+  ],
+  'flow-hold-trigger-approximated': [
+    '原生 Sketch 连线仅能表达单次悬停/按下触发；按住或悬停期间保持的完整交互已保存在兼容元数据中。',
+    'Native Sketch flow links only express one-shot hover/press triggers; full hold behavior was preserved in compatibility metadata.',
+  ],
   'flow-destination-unresolved': [
     '部分原型跳转连线的目标画板不存在或未解析成功，原始连线数据已保留。',
     'Some prototype flow links point to a missing or unresolved destination artboard; source flow metadata was preserved.',

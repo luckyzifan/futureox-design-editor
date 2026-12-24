@@ -142,6 +142,113 @@ export function clearWholeTextRunColor(node: DesignNode) {
   for (const run of node.textRuns || []) delete run.color
 }
 
+/** Apply a typography edit to a live rich-text subrange while preserving every
+ * run attribute outside the selection. A full-range edit keeps the whole-layer
+ * normalization contract used by Inspector controls. */
+export function applyTextStyleToRange(
+  node: DesignNode,
+  start: number,
+  end: number,
+  patch: Partial<TextStyle> & Partial<Pick<TextRun, 'color' | 'fontSize' | 'underline' | 'strikethrough'>>,
+  source?: FontSourceRecord,
+) {
+  if (node.kind !== 'text') return undefined
+  if (node.text.length === 0 || (start <= 0 && end >= node.text.length)) {
+    applyWholeTextStyle(node, patch as Partial<TextStyle>)
+    return undefined
+  }
+  const from = Math.max(0, Math.min(node.text.length, start))
+  const to = Math.max(0, Math.min(node.text.length, end))
+  if (from >= to) return undefined
+  const directKeys = [
+    'fontId', 'weight', 'italic', 'textCase', 'letterSpacing', 'features', 'variations',
+    'color', 'fontSize', 'underline', 'strikethrough',
+  ] as const
+  const runPatch: Partial<TextRun> = {}
+  for (const key of directKeys) {
+    if (!Object.hasOwn(patch, key)) continue
+    const value = (patch as Record<string, unknown>)[key]
+    if (value !== undefined) (runPatch as Record<string, unknown>)[key] = value
+  }
+  const fonts = styleTextRange(node, from, to, runPatch, source)
+  const paragraphKeys = ['align', 'paragraphSpacing', 'paragraphIndent', 'lineHeight', 'lineHeightPixels', 'lineHeightAuto', 'list', 'listLevel'] as const
+  const touchesParagraph = paragraphKeys.some(key => Object.hasOwn(patch, key))
+  for (const run of node.textRuns || []) {
+    if (run.start < from || run.end > to) continue
+    for (const key of directKeys) {
+      if (Object.hasOwn(patch, key) && (patch as Record<string, unknown>)[key] === undefined) {
+        delete (run as Record<string, unknown>)[key]
+      }
+    }
+    if (patch.fontId !== undefined && !Object.hasOwn(patch, 'variations')) delete run.variations
+    if (!touchesParagraph) continue
+    const paragraph = () => {
+      run.paragraph ??= {
+        align: node.textStyle?.align ?? 'start',
+        minimumLineHeight: 0,
+        maximumLineHeight: 0,
+        spacing: node.textStyle?.paragraphSpacing ?? 0,
+        indent: node.textStyle?.paragraphIndent ?? 0,
+      }
+      return run.paragraph
+    }
+    if (patch.align !== undefined) paragraph().align = patch.align
+    if (patch.paragraphSpacing !== undefined) paragraph().spacing = patch.paragraphSpacing
+    if (patch.paragraphIndent !== undefined) paragraph().indent = patch.paragraphIndent
+    if (Object.hasOwn(patch, 'list')) {
+      if (patch.list) { paragraph().list = patch.list; if (patch.listLevel !== undefined) paragraph().listLevel = patch.listLevel }
+      else { delete paragraph().list; delete paragraph().listLevel }
+    } else if (Object.hasOwn(patch, 'listLevel')) {
+      if (patch.listLevel !== undefined) paragraph().listLevel = patch.listLevel
+      else delete paragraph().listLevel
+    }
+    if (patch.lineHeightAuto === true) {
+      delete run.lineHeight
+      if (run.paragraph) run.paragraph.minimumLineHeight = run.paragraph.maximumLineHeight = 0
+    } else if (patch.lineHeightPixels !== undefined) {
+      const fontSize = run.fontSize ?? node.fontSize
+      run.lineHeight = Math.max(0.1, Math.min(10, patch.lineHeightPixels / Math.max(0.01, fontSize)))
+      if (run.paragraph) run.paragraph.minimumLineHeight = run.paragraph.maximumLineHeight = patch.lineHeightPixels
+    } else if (patch.lineHeight !== undefined) {
+      run.lineHeight = patch.lineHeight
+      if (run.paragraph) {
+        const pixels = patch.lineHeightPixels ?? patch.lineHeight * (run.fontSize ?? node.fontSize)
+        run.paragraph.minimumLineHeight = run.paragraph.maximumLineHeight = Math.min(10000, Math.max(0, pixels))
+      }
+    }
+  }
+  return fonts
+}
+
+export function applyTextFontSizeToRange(node: DesignNode, start: number, end: number, size: number) {
+  if (node.kind !== 'text') return
+  if (node.text.length === 0 || (start <= 0 && end >= node.text.length)) {
+    setWholeTextFontSize(node, size)
+    return
+  }
+  const from = Math.max(0, Math.min(node.text.length, start))
+  const to = Math.max(0, Math.min(node.text.length, end))
+  if (from >= to) return
+  styleTextRange(node, from, to, { fontSize: size })
+}
+
+export function applyTextRunColorToRange(node: DesignNode, start: number, end: number, color?: string) {
+  if (node.kind !== 'text') return
+  if (node.text.length === 0 || (start <= 0 && end >= node.text.length)) {
+    clearWholeTextRunColor(node)
+    return
+  }
+  const from = Math.max(0, Math.min(node.text.length, start))
+  const to = Math.max(0, Math.min(node.text.length, end))
+  if (from >= to) return
+  styleTextRange(node, from, to, color === undefined ? {} : { color })
+  if (color === undefined) {
+    for (const run of node.textRuns || []) {
+      if (run.start >= from && run.end <= to) delete run.color
+    }
+  }
+}
+
 export function importFonts(target: DesignDocument, source: DesignDocument, nodes: DesignNode[]) {
   const ids = new Set(
     nodes

@@ -19,9 +19,6 @@ import { DraftInput } from './DraftInput'
 
 const automatic = '__automatic_frame__'
 const previous = '__previous_frame__'
-const visibilityIndex = (event: Interaction | undefined) =>
-  event?.actions.findIndex(action => action.kind === 'set-visibility') ?? -1
-
 function navigationAction(event: Interaction | undefined): PrototypeAction | undefined {
   const index = navigationIndex(event)
   return index >= 0 ? event!.actions[index] : undefined
@@ -146,8 +143,10 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const visibility = sketchVisibility(doc, layer.id)
   const setVisibility = (rule?: SketchVisibility) =>
     update('修改图层可见性', draft => setSketchVisibility(draft, layer.id, rule))
-  const visIdx = visibilityIndex(event)
-  const visAction = visIdx >= 0 ? event!.actions[visIdx] : undefined
+  const visibilityActions = event
+    ? event.actions.flatMap((action, index) => action.kind === 'set-visibility' ? [{ action, index }] : [])
+    : []
+  const visAction = visibilityActions[0]?.action
   const target = isSketchAutoLink(action, layer.id) ? automatic : action?.kind === 'back' ? previous : action?.target ?? ''
   const targetTitle = target === previous ? (english ? 'Previous frame' : '上一画框')
     : target === automatic ? autoLinkLabel(locale)
@@ -222,13 +221,16 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       {floating && action && canConvertToHotspot(editor) &&
         <button type="button" title={english ? 'Convert to Hotspot' : '转换为热区'}
           onClick={() => convertSelectionToHotspot(editor)}>↝</button>}
-      {!event ? <button type="button" className="sketch-interaction-action" aria-label={addLabel}
+      <button type="button" className="sketch-interaction-action" aria-label={addLabel}
         title={english ? 'Add new interaction to layer.' : '新增交互至图层。'} disabled={layerLocked}
         onClick={() => update('新增交互', (draft, existing) => {
-          if (draft.nodes[layer.id]?.locked || existing) return
-          if (floating) { setSketchNavigation(draft, [layer.id], ''); return }
+          if (draft.nodes[layer.id]?.locked) return
+          if (floating && !existing) { setSketchNavigation(draft, [layer.id], ''); return }
           const interactions = (draft.prototype ??= { interactions: {} }).interactions
           const list = interactions[layer.id] ??= []
+          const usedTriggers = new Set(list.filter(item => item !== existing).map(item => item.trigger))
+          const triggerOrder: Interaction['trigger'][] = ['click', 'hover', 'mouse-down', 'while-hovering', 'while-pressing', 'after-delay', 'key', 'drag', 'mouse-up', 'leave']
+          const trigger = triggerOrder.find(candidate => !usedTriggers.has(candidate)) ?? 'click'
           const parents = editor.parentMap(draft)
           let containingFrame: string | undefined = layer.id
           while (containingFrame && draft.nodes[containingFrame]) {
@@ -243,24 +245,24 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
             ?? allFrames.find(item => item.id !== layer.id && item.id !== containingFrame)
             ?? allFrames.find(item => item.id !== layer.id)
           list.push({
-            trigger: 'click',
+            trigger,
             actions: candidate ? [{ kind: 'navigate', target: candidate.id, transitionStyle: 'none' }] : [],
           })
         })}>+</button>
-        : <button type="button" className="sketch-interaction-action" aria-label={removeLabel}
-            title={english ? 'Remove link from layer.' : '从图层上移除链接。'} disabled={layerLocked}
-            onClick={() => update('移除链接', (draft, existing) => {
-              if (draft.nodes[layer.id]?.locked || !existing || !draft.prototype) return
-              const interactions = draft.prototype.interactions
-              const list = interactions[layer.id]
-              if (!list) return
-              const at = list.indexOf(existing)
-              if (at >= 0) list.splice(at, 1)
-              if (navigationAction(existing)) setSketchFlowOverlay(draft, draft.nodes[layer.id])
-              if (!list.length) delete interactions[layer.id]
-              if (!Object.keys(interactions).length && !draft.prototype.startNode && !draft.prototype.flows?.length)
-                delete draft.prototype
-            })}>−</button>}
+      {event && <button type="button" className="sketch-interaction-action" aria-label={removeLabel}
+        title={english ? 'Remove link from layer.' : '从图层上移除链接。'} disabled={layerLocked}
+        onClick={() => update('移除链接', (draft, existing) => {
+          if (draft.nodes[layer.id]?.locked || !existing || !draft.prototype) return
+          const interactions = draft.prototype.interactions
+          const list = interactions[layer.id]
+          if (!list) return
+          const at = list.indexOf(existing)
+          if (at >= 0) list.splice(at, 1)
+          if (navigationAction(existing)) setSketchFlowOverlay(draft, draft.nodes[layer.id])
+          if (!list.length) delete interactions[layer.id]
+          if (!Object.keys(interactions).length && !draft.prototype.startNode && !draft.prototype.flows?.length)
+            delete draft.prototype
+        })}>−</button>}
     </header>
     {expanded && <>
     <label className="sketch-prototype-target">{floating ? (english ? 'Target' : '目标') : targetLabel}<select aria-label={targetLabel} title={targetTitle}
@@ -458,54 +460,72 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         </select>
       </label>
     </>}
-    {(floating ? !!visAction : expanded) && <>
-    <label>{english ? 'Toggle layer visibility' : '图层显隐动作'}<select aria-label={english ? 'Toggle layer visibility' : '图层显隐动作'}
-      disabled={layerLocked} value={visAction?.target ?? ''}
+    {(floating ? (!!event || visibilityActions.length > 0) : expanded) && <>
+    {visibilityActions.map(({ action: currentAction, index }) => (
+      <div key={`${currentAction.target ?? ''}-${index}`} className="sketch-visibility-row" data-testid="sketch-visibility-row">
+        <label>{english ? 'Toggle layer visibility' : '图层显隐动作'}<select aria-label={english ? 'Toggle layer visibility' : '图层显隐动作'}
+          disabled={layerLocked} value={currentAction.target ?? ''}
+          onChange={change => {
+            const selected = change.currentTarget.value
+            update('修改图层显隐动作', (draft, event) => {
+              if (!event) return
+              const idx = event.actions.findIndex((item, at) => at === index && item.kind === 'set-visibility')
+              if (idx < 0) return
+              if (!selected) {
+                event.actions.splice(idx, 1)
+                const interactions = draft.prototype?.interactions
+                const list = interactions?.[layer.id]
+                if (!event.actions.length && list) {
+                  list.splice(list.indexOf(event), 1)
+                  if (!list.length) delete interactions[layer.id]
+                }
+                return
+              }
+              if (!draft.nodes[selected]) return
+              event.actions[idx].target = selected
+            })
+          }}>
+          <option value="">{english ? 'None' : '无'}</option>
+          {toggleableLayers.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
+        </select></label>
+        <label>{english ? 'Visibility mode' : '显隐方式'}<select aria-label={english ? 'Visibility mode' : '显隐方式'}
+          disabled={layerLocked} value={currentAction.value === 'show' || currentAction.value === true ? 'show' : currentAction.value === 'hide' || currentAction.value === false ? 'hide' : 'toggle'}
+          onChange={change => {
+            const mode = change.currentTarget.value as 'toggle' | 'show' | 'hide'
+            update('修改显隐方式', (_draft, event) => {
+              if (!event) return
+              const idx = event.actions.findIndex((item, at) => at === index && item.kind === 'set-visibility')
+              if (idx >= 0) event.actions[idx].value = mode
+            })
+          }}>
+          <option value="toggle">{english ? 'Toggle' : '切换显隐'}</option>
+          <option value="show">{english ? 'Show' : '显示'}</option>
+          <option value="hide">{english ? 'Hide' : '隐藏'}</option>
+        </select></label>
+      </div>
+    ))}
+    <label>{english ? 'Add visibility target' : '添加显隐目标'}<select aria-label={english ? 'Add visibility target' : '添加显隐目标'}
+      disabled={layerLocked} value=""
       onChange={change => {
         const selected = change.currentTarget.value
-        update('修改图层显隐动作', (draft, event) => {
+        if (!selected) return
+        update('添加图层显隐动作', (draft, event) => {
           const interactions = (draft.prototype ??= { interactions: {} }).interactions
           const list = interactions[layer.id] ??= []
           let current = event
-          if (!selected) {
-            if (!current) return
-            const idx = visibilityIndex(current)
-            if (idx >= 0) current.actions.splice(idx, 1)
-            if (!current.actions.length) {
-              list.splice(list.indexOf(current), 1)
-              if (!list.length) delete interactions[layer.id]
-            }
-            return
-          }
-          if (!draft.nodes[selected]) return
           if (!current) {
             current = { trigger: 'click', actions: [] }
             list.push(current)
           }
-          const idx = visibilityIndex(current)
-          const old = idx >= 0 ? current.actions[idx] : undefined
-          const oldMode = old?.value === 'show' || old?.value === 'hide' || old?.value === 'toggle' ? old.value : 'toggle'
-          const next: PrototypeAction = { kind: 'set-visibility', target: selected, value: oldMode }
-          if (idx >= 0) current.actions[idx] = next
-          else current.actions.push(next)
+          if (!draft.nodes[selected]) return
+          if (!current.actions.some(action => action.kind === 'set-visibility' && action.target === selected)) {
+            current.actions.push({ kind: 'set-visibility', target: selected, value: 'toggle' })
+          }
         })
       }}>
-      <option value="">{english ? 'None' : '无'}</option>
+      <option value="">{english ? 'Add…' : '添加…'}</option>
       {toggleableLayers.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
     </select></label>
-    {visAction && <label>{english ? 'Visibility mode' : '显隐方式'}<select aria-label={english ? 'Visibility mode' : '显隐方式'}
-      disabled={layerLocked} value={visAction.value === 'show' || visAction.value === true ? 'show' : visAction.value === 'hide' || visAction.value === false ? 'hide' : 'toggle'}
-      onChange={change => {
-        const mode = change.currentTarget.value as 'toggle' | 'show' | 'hide'
-        update('修改显隐方式', (_draft, event) => {
-          const idx = visibilityIndex(event)
-          if (idx >= 0) event!.actions[idx].value = mode
-        })
-      }}>
-      <option value="toggle">{english ? 'Toggle' : '切换显隐'}</option>
-      <option value="show">{english ? 'Show' : '显示'}</option>
-      <option value="hide">{english ? 'Hide' : '隐藏'}</option>
-    </select></label>}
     </>}
     {floating && <h3>{english ? 'Scroll behavior' : '滚动行为'}</h3>}
     {expanded && (!floating || action?.kind === 'navigate') && <>

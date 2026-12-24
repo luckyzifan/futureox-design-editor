@@ -30,9 +30,25 @@ export function insertFadeStop(fade: SketchFade, t: number): number {
   return index
 }
 
+function lockPointAngle(anchor: Point, point: Point, increment = 15): Point {
+  const dx = point.x - anchor.x, dy = point.y - anchor.y
+  const length = Math.hypot(dx, dy)
+  if (!(length > 1e-9) || !Number.isFinite(length)) return point
+  const step = (increment * Math.PI) / 180
+  const angle = Math.round(Math.atan2(dy, dx) / step) * step
+  return { x: anchor.x + Math.cos(angle) * length, y: anchor.y + Math.sin(angle) * length }
+}
+
 /** Work in the layer's space. Offsetting the grab point avoids jumps on
  * endpoint stops, whose small knobs sit next to the endpoint handle. */
-export function dragFade(original: SketchFade, size: Size, handle: FadeHandle, index: number, delta: Point): SketchFade {
+export function dragFade(
+  original: SketchFade,
+  size: Size,
+  handle: FadeHandle,
+  index: number,
+  delta: Point,
+  snapAngle = false,
+): SketchFade {
   const fade = structuredClone(original)
   const { width, height } = size
   if (!(width > 0 && height > 0) || !Number.isFinite(delta.x + delta.y)) return original
@@ -48,8 +64,18 @@ export function dragFade(original: SketchFade, size: Size, handle: FadeHandle, i
       point[0] += delta.x / width
       point[1] += delta.y / height
     }
-    if (handle === 'fade-from') move(fade.from)
-    if (handle === 'fade-to' || fade.radial) move(fade.to)
+    const endpoint = handle === 'fade-from' ? fade.from : fade.to
+    const anchorPoint = handle === 'fade-from' ? fade.to : fade.from
+    if (snapAngle && !(handle === 'fade-from' && fade.radial)) {
+      const desired = { x: endpoint[0] * width + delta.x, y: endpoint[1] * height + delta.y }
+      const anchor = { x: anchorPoint[0] * width, y: anchorPoint[1] * height }
+      const snapped = lockPointAngle(anchor, desired)
+      endpoint[0] = snapped.x / width
+      endpoint[1] = snapped.y / height
+    } else {
+      if (handle === 'fade-from') move(fade.from)
+      if (handle === 'fade-to' || fade.radial) move(fade.to)
+    }
     if ([...fade.from,...fade.to].some(v => Math.abs(v) > 1000) ||
         Math.hypot(fade.to[0]-fade.from[0], fade.to[1]-fade.from[1]) <= 1e-6) return original
   }

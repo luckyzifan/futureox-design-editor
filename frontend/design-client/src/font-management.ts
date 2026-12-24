@@ -8,6 +8,8 @@ import { resourceLimits } from './resource-budget'
 import { explicitWeightSlots, hasExplicitRunWeight, lookupMatchedFont, namedInstanceWeight, preserveUnmatchedSourceRuns, resolveSourceFonts, sourceFonts, sourceNameResolved, type FontResource, type SourceFontRequest } from './font-matching'
 import { documentTransition, documentTransitionNodeIds } from './document-patch'
 import { immutableDocument } from './immutable-document'
+import { applyTextStyleToRange } from './text'
+import { activeTextEditRange } from './text-edit-range'
 
 export const FONT_PAGE_SIZE = 40
 export type FontChoice = { id: string; family: string; style?: string; postscript?: string }
@@ -325,9 +327,25 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
     for (const { id } of targets.targets) {
       const n = doc.nodes[id]
       visitedRuns += n.textRuns?.length || 0
-      const resolvedSource = fontId === 'default' && resolveWholeLayerSourceFonts(doc, n) > 0
       const nextWeight = options.weight
       const nextItalic = options.italic
+      const liveRange = activeTextEditRange(editor, id)
+      if (liveRange && n.text) {
+        changedNodes++; changedReferences++
+        if (options.detachSharedStyle) detachTextStyle(n)
+        else if (n.styleRefs?.textStyle &&
+          (options.allowSharedOverride ?? interfacePreference.getSnapshot().uiMode === 'sketch')) {
+          n.sketchTextStyleOverridden = true
+          if (doc.schemaVersion < 26) doc.schemaVersion = 26
+        }
+        applyTextStyleToRange(n, liveRange.start, liveRange.end, {
+          fontId,
+          ...(nextWeight !== undefined ? { weight: nextWeight } : {}),
+          ...(nextItalic !== undefined ? { italic: nextItalic } : {}),
+        }, sourceFonts(doc, n))
+        continue
+      }
+      const resolvedSource = fontId === 'default' && resolveWholeLayerSourceFonts(doc, n) > 0
       const weightChanged = nextWeight !== undefined && ((n.textStyle?.weight ?? 400) !== nextWeight || !!n.textRuns?.some(run => run.weight !== undefined))
       const italicChanged = nextItalic !== undefined &&
         ((n.textStyle?.italic ?? false) !== nextItalic || !!n.textRuns?.some(run => run.italic !== undefined))

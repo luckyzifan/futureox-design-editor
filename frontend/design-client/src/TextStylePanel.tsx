@@ -35,7 +35,8 @@ import { NumberField } from './fields'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { MenuSelect } from './MenuSelect'
 import type { ReactNode } from 'react'
-import { applyWholeTextStyle, styleTextRange, wholeTextCase, wholeTextRunValues } from './text'
+import { applyWholeTextStyle, applyTextStyleToRange, styleTextRange, wholeTextCase, wholeTextRunValues } from './text'
+import { useActiveTextEditRange } from './text-edit-range'
 import { sourceFonts, sourceNameResolved, storeRemappedSourceFonts, unmatchedSourceFontRequests } from './font-matching'
 import { beginSharedStyleEdit, beginTextRunsEdit, detachEditedTextRuns, detachEditedTextStyle } from './inspector-style-edit'
 import { parseEmbeddedFontVariations } from './font-fvar'
@@ -148,6 +149,14 @@ export function TextStylePanel({
   fontSizeField?: ReactNode
 }) {
   const { uiMode, figmaPropertyLabels, letterSpacingUnits } = useInterfacePreferences()
+  const activeTextRange = useActiveTextEditRange(editor, node.kind === 'text' ? node.id : undefined)
+  const applyStyle = (target: DesignNode, patch: Partial<TextStyle>) => {
+    if (activeTextRange && target.kind === 'text') {
+      applyTextStyleToRange(target, activeTextRange.start, activeTextRange.end, patch)
+    } else {
+      applyWholeTextStyle(target, patch)
+    }
+  }
   const letterSpacingUnit = letterSpacingUnits[uiMode]
   const setLetterSpacingUnit = (unit: 'px' | 'percent') =>
     interfacePreference.set({ letterSpacingUnits: { ...letterSpacingUnits, [uiMode]: unit } })
@@ -205,6 +214,10 @@ export function TextStylePanel({
   const variationAxisGesture = useRef<{ pointer: number; session: number } | null>(null)
   const style = { ...defaultTextStyle(), ...node.textStyle }
   const textCase = wholeTextCase(node)
+  const fontIdValues = wholeTextRunValues(node, run => run?.fontId ?? style.fontId)
+  const fontIdMixed = fontIdValues.length > 1
+  const alignValues = wholeTextRunValues(node, run => run?.paragraph?.align ?? style.align)
+  const alignMixed = alignValues.length > 1
   const lineHeightMode: LineHeightMode = style.lineHeightAuto ? 'auto' : style.lineHeightPixels !== undefined ? 'pixels' : 'percent'
   // Drafts for the comma-list fields stay local until blur; the effect
   // re-syncs them whenever the committed value moves (undo, other panels).
@@ -238,7 +251,7 @@ export function TextStylePanel({
       ids,
       (n) => {
         const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
-        applyWholeTextStyle(n, patch)
+        applyStyle(n, patch)
         if (patch.wrap !== undefined) {
           n.sizing = {
             ...defaultSizing(),
@@ -261,7 +274,7 @@ export function TextStylePanel({
       ids,
       (n) => {
         const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
-        applyWholeTextStyle(n, { letterSpacing: Math.round(((pct / 100) * n.fontSize) * 1000) / 1000 })
+        applyStyle(n, { letterSpacing: Math.round(((pct / 100) * n.fontSize) * 1000) / 1000 })
         if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
       },
       '修改文字排版',
@@ -270,14 +283,14 @@ export function TextStylePanel({
     editor.updateProperties(ids, n => {
       const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
       if (mode === 'auto') {
-        applyWholeTextStyle(n, { lineHeightAuto: true, ...(uiMode === 'figma' ? { lineBoxBaseline: 'figma-font-metrics' as const } : {}) })
+        applyStyle(n, { lineHeightAuto: true, ...(uiMode === 'figma' ? { lineBoxBaseline: 'figma-font-metrics' as const } : {}) })
       } else {
         const previous = n.textStyle ?? defaultTextStyle()
         const pixels = previous.lineHeightPixels ?? previous.lineHeight * n.fontSize
         const lineHeightPixels = mode === 'pixels' ? value ?? Math.max(.1, Math.min(40960, Math.round(pixels))) : undefined
         const multiplier = lineHeightPixels !== undefined ? lineHeightPixels / n.fontSize
           : value === undefined ? pixels / n.fontSize : value / 100
-        applyWholeTextStyle(n, {
+        applyStyle(n, {
           lineHeight: Math.max(.1, Math.min(10, multiplier)), lineHeightPixels,
           lineHeightAuto: false, ...(uiMode === 'figma' ? { lineBoxBaseline: 'figma-pixel-leading' as const } : {}),
         })
@@ -289,13 +302,13 @@ export function TextStylePanel({
     editor.updateProperties(ids, n => {
       const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
       if (tag === 'wght') {
-        applyWholeTextStyle(n, { weight: Math.max(1, Math.min(1000, value)) })
+        applyStyle(n, { weight: Math.max(1, Math.min(1000, value)) })
       } else {
         const existing = n.textStyle?.variations ?? []
         const next = existing.some(axis => axis.tag === tag)
           ? existing.map(axis => axis.tag === tag ? { tag, value } : axis)
           : [...existing, { tag, value }]
-        applyWholeTextStyle(n, { variations: next.slice(0, 16) })
+        applyStyle(n, { variations: next.slice(0, 16) })
       }
       if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
     }, '修改文字排版')
@@ -492,6 +505,10 @@ export function TextStylePanel({
   // uniform override shows that value, mixed runs fall back to the Mixed
   // presentation instead of the untouched layer weight.
   const runWeights = wholeTextRunValues(node, run => run?.weight ?? style.weight)
+  const runItalics = wholeTextRunValues(node, run => run?.italic ?? style.italic ?? false)
+  const weightMixed = runWeights.length > 1
+  const italicMixed = runItalics.length > 1
+  const fontStyleMixed = weightMixed || italicMixed || fontIdMixed
   const effectiveWeight = runWeights.length === 1 ? runWeights[0] : style.weight
   const rawWeightField = (
     <MixedNumberField historyLabel="字重" diagnosticFamily={2} unit="number"
@@ -514,19 +531,52 @@ export function TextStylePanel({
   const letterSpacingDisplay = letterSpacingUnit === 'percent'
     ? Math.round(((style.letterSpacing / Math.max(1, node.fontSize)) * 100) * 100) / 100
     : style.letterSpacing
+  const letterSpacingValues = wholeTextRunValues(node, run => {
+    const letterSpacing = run?.letterSpacing ?? style.letterSpacing
+    if (letterSpacingUnit !== 'percent') return letterSpacing * units.style
+    const fontSize = run?.fontSize ?? node.fontSize
+    return Math.round(((letterSpacing / Math.max(1, fontSize)) * 100) * 100) / 100
+  })
+  const letterSpacingMixed = letterSpacingValues.length > 1
+  const letterSpacingPercentLabel = locale === 'en' ? 'Letter spacing (%)' : '字间距（%）'
   const rawLetterSpacingField = (
     <div className="letter-spacing-field-group">
       {letterSpacingUnit === 'percent' ? (
-        <NumberField
-          historyLabel="字间距"
-          diagnosticFamily={2}
-          unit="number"
-          label={locale === 'en' ? 'Letter spacing (%)' : '字间距（%）'}
-          caption={uiMode === 'figma' ? '|A|%' : undefined}
-          value={letterSpacingDisplay}
-          min={-500}
-          max={500}
-          onChange={(pct) => updateLetterSpacingPercent(pct)}
+        letterSpacingMixed ? (
+          <MixedNumberField
+            historyLabel="字间距"
+            diagnosticFamily={2}
+            unit="number"
+            label={letterSpacingPercentLabel}
+            caption={uiMode === 'figma' ? '|A|%' : undefined}
+            value={undefined}
+            bases={letterSpacingValues}
+            min={-500}
+            max={500}
+            onChange={(pct) => updateLetterSpacingPercent(pct)}
+          />
+        ) : (
+          <NumberField
+            historyLabel="字间距"
+            diagnosticFamily={2}
+            unit="number"
+            label={letterSpacingPercentLabel}
+            caption={uiMode === 'figma' ? '|A|%' : undefined}
+            value={letterSpacingDisplay}
+            min={-500}
+            max={500}
+            onChange={(pct) => updateLetterSpacingPercent(pct)}
+          />
+        )
+      ) : letterSpacingMixed ? (
+        <MixedNumberField unitDescription={styleDescription} historyLabel="字间距" diagnosticFamily={2} unit="length"
+          label={tr("字间距")}
+          caption={uiMode === 'figma' ? '|A|' : undefined}
+          value={undefined}
+          bases={letterSpacingValues}
+          min={-1000 * units.style}
+          max={1000 * units.style}
+          onChange={(letterSpacing) => update({ letterSpacing: letterSpacing / units.style })}
         />
       ) : (
         <UnitNumberField unitDescription={styleDescription} historyLabel="字间距" diagnosticFamily={2} unit="length" unitSuffix="px" unitScale={units.style}
@@ -606,6 +656,7 @@ export function TextStylePanel({
           activeFontId={style.fontId}
           activeWeight={effectiveWeight}
           activeItalic={activeItalic}
+          mixed={fontIdMixed}
           hostFont={resolvedHostFont}
           onSelectResolved={applyResolvedFont}
           onImportFiles={importFontFiles}
@@ -636,6 +687,7 @@ export function TextStylePanel({
             activeFontId={style.fontId}
             activeWeight={effectiveWeight}
             activeItalic={activeItalic}
+            mixed={fontStyleMixed}
             hostFont={resolvedHostFont}
             onSelectResolved={applyResolvedFont}
           />
@@ -649,6 +701,7 @@ export function TextStylePanel({
             activeFontId={style.fontId}
             activeWeight={effectiveWeight}
             activeItalic={activeItalic}
+            mixed={fontStyleMixed}
             hostFont={resolvedHostFont}
             onSelectResolved={applyResolvedFont}
           />
@@ -657,6 +710,15 @@ export function TextStylePanel({
       )}
       <div className="field-grid figma-type-metrics">
         {(() => {
+          const lineHeightValues = wholeTextRunValues(node, run => {
+            if (lineHeightMode === 'pixels') {
+              return run?.lineHeight !== undefined
+                ? run.lineHeight * (run.fontSize ?? node.fontSize)
+                : style.lineHeightPixels ?? style.lineHeight * node.fontSize
+            }
+            return (run?.lineHeight ?? style.lineHeight) * 100
+          })
+          const lineHeightMixed = lineHeightValues.length > 1
           const lineHeightCell = (
             <div className="figma-line-height-cell">
               <MenuSelect<LineHeightMode> label={tr('行高模式')} value={lineHeightMode}
@@ -668,15 +730,26 @@ export function TextStylePanel({
                 onChange={mode => {
                   if (commitPendingEdits(editor)) updateLineHeight(mode)
                 }} />
-              <NumberField key={lineHeightMode === 'pixels' ? 'pixels' : 'percent'} historyLabel="行高" diagnosticFamily={2}
-                unit={lineHeightMode === 'pixels' ? 'length' : 'percent'}
-                hideUnitSuffix
-                label={tr(lineHeightMode === 'pixels' ? '行高（px）' : '行高（%）')}
-                caption="↕"
-                displayText={lineHeightMode === 'auto' ? tr('自动') : undefined}
-                value={lineHeightMode === 'pixels' ? style.lineHeightPixels ?? style.lineHeight * node.fontSize : style.lineHeight * 100}
-                min={lineHeightMode === 'pixels' ? .1 : 10} max={lineHeightMode === 'pixels' ? 40960 : 1000}
-                onChange={value => updateLineHeight(lineHeightMode === 'pixels' ? 'pixels' : 'percent', value)} />
+              {lineHeightMixed ? (
+                <MixedNumberField key={lineHeightMode === 'pixels' ? 'pixels' : 'percent'} historyLabel="行高" diagnosticFamily={2}
+                  unit={lineHeightMode === 'pixels' ? 'length' : 'percent'}
+                  label={tr(lineHeightMode === 'pixels' ? '行高（px）' : '行高（%）')}
+                  caption="↕"
+                  value={undefined}
+                  bases={lineHeightValues}
+                  min={lineHeightMode === 'pixels' ? .1 : 10} max={lineHeightMode === 'pixels' ? 40960 : 1000}
+                  onChange={value => updateLineHeight(lineHeightMode === 'pixels' ? 'pixels' : 'percent', value)} />
+              ) : (
+                <NumberField key={lineHeightMode === 'pixels' ? 'pixels' : 'percent'} historyLabel="行高" diagnosticFamily={2}
+                  unit={lineHeightMode === 'pixels' ? 'length' : 'percent'}
+                  hideUnitSuffix
+                  label={tr(lineHeightMode === 'pixels' ? '行高（px）' : '行高（%）')}
+                  caption="↕"
+                  displayText={lineHeightMode === 'auto' ? tr('自动') : undefined}
+                  value={lineHeightMode === 'pixels' ? style.lineHeightPixels ?? style.lineHeight * node.fontSize : style.lineHeight * 100}
+                  min={lineHeightMode === 'pixels' ? .1 : 10} max={lineHeightMode === 'pixels' ? 40960 : 1000}
+                  onChange={value => updateLineHeight(lineHeightMode === 'pixels' ? 'pixels' : 'percent', value)} />
+              )}
             </div>
           )
           return uiMode === 'figma' ? (
@@ -699,11 +772,14 @@ export function TextStylePanel({
               [rtl ? 'start' : 'end', '末尾', AlignRight],
               ['justify', '两端对齐', AlignJustify],
             ] as const
-            return buttons.map(([align, label, Icon]) => <button type="button" key={label}
-              aria-label={tr(label)} title={tr(label)} aria-pressed={style.align === align}
-              onClick={() => update({ align })}><Icon size={14} />
-              {showPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr(label)}</span>}
-            </button>)
+            return <>
+              {alignMixed && <span className="text-align-mixed" data-testid="text-align-mixed" aria-label={tr('混合')}>{tr('混合')}</span>}
+              {buttons.map(([align, label, Icon]) => <button type="button" key={label}
+                aria-label={tr(label)} title={tr(label)} aria-pressed={!alignMixed && style.align === align}
+                onClick={() => update({ align })}><Icon size={14} />
+                {showPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr(label)}</span>}
+              </button>)}
+            </>
           })()}
         </div>
         <MenuSelect label={tr('文本垂直对齐')} value={style.verticalAlign ?? 'top'}

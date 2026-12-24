@@ -290,3 +290,11 @@ path = "tests/handbook_followup_1213.rs"
 [[test]]
 name = "issue_5151_sketch_hierarchy"
 path = "tests/issue_5151_sketch_hierarchy.rs"
+
+[[test]]
+name = "issue_6063_sketch_prototype_roundtrip"
+path = "tests/issue_6063_sketch_prototype_roundtrip.rs"
+
+[[test]]
+name = "issue_6062_smart_animate"
+path = "tests/issue_6062_smart_animate.rs"

@@ -1,6 +1,9 @@
 use super::sketch_canvas_grids;
 #[path = "sketch_export/stack_behavior.rs"]
 mod stack_behavior;
+#[path = "sketch_export/prototype.rs"]
+mod prototype;
+use prototype::*;
 use super::sketch_export_bake::baked_subtree;
 use super::sketch_export_compat::{
     MESH_RASTER_NOTE_PREFIX, NOISE_NOTE, SketchExportOptions, SketchExportRefusal, TEXTURE_NOTE,
@@ -4742,6 +4745,9 @@ pub(super) fn export_prepared_layer(
                 if class == "group" && n.kind == "frame" {
                     export_sketch_layout_grids(doc, id, n, &mut layer, &mut lossy);
                 }
+                if n.graphic && images.flow_homes.contains(&n.id) {
+                    layer.insert("isFlowHome".into(), json!(true));
+                }
             }
         }
         // P1-8: auto-layout stacks. Sketch 2025 expresses them as a
@@ -4911,6 +4917,34 @@ pub(super) fn export_prepared_layer(
                             .as_ref()
                             .is_some_and(|t| doc.nodes.get(t).is_some_and(|n| n.kind == "frame")))
             }) {
+                let animation_code = match action.transition_style.as_deref() {
+                    Some("slide-right") => 0,
+                    Some("slide-left") => 1,
+                    Some("slide-bottom") => 2,
+                    Some("slide-top") => 3,
+                    Some("dissolve") => 4,
+                    None if (action.kind == "navigate"
+                        && action.transition_should_smart_animate != Some(false))
+                        || (action.kind == "back"
+                            && (action.transition_should_smart_animate == Some(true)
+                                || (action.transition_should_smart_animate != Some(false)
+                                    && (action.duration_ms > 0
+                                        || action.easing_curve.is_some())))) =>
+                        5,
+                    _ => -1,
+                };
+                // Animated transitions omitted by the kernel use Sketch's
+                // 300 ms default. Writing an explicit 0 here would turn a
+                // default Smart Animate/Slide/Dissolve into an instant cut on
+                // reimport.
+                let effective_duration_ms = if animation_code != -1 && action.duration_ms == 0 {
+                    300
+                } else {
+                    action.duration_ms
+                };
+                let flow_seconds = effective_duration_ms as f64 / 1000.;
+                let hold_trigger =
+                    matches!(first.trigger.as_str(), "while-hovering" | "while-pressing");
                 let mut flow = Map::new();
                 flow.insert("_class".into(), json!("MSImmutableFlowConnection"));
                 flow.insert(
@@ -4920,13 +4954,15 @@ pub(super) fn export_prepared_layer(
                     } else if action.kind == "back" {
                         Some("back".into())
                     } else {
-                        action.target.as_deref().map(sketch_id)
+                        action
+                            .target
+                            .as_deref()
+                            .map(|target| exported_layer_id(doc, target))
                     }),
                 );
                 flow.insert(
                     "transition".into(),
-                    json!({"_class": "MSTransition",
-                           "duration": action.duration_ms as f64 / 1000.}),
+                    json!({"_class": "MSTransition", "duration": flow_seconds}),
                 );
                 flow.insert("interactionAction".into(), json!(1));
                 flow.insert(
@@ -4937,7 +4973,7 @@ pub(super) fn export_prepared_layer(
                         _ => 1,
                     }),
                 );
-                flow.insert("duration".into(), json!(action.duration_ms as f64 / 1000.));
+                flow.insert("duration".into(), json!(flow_seconds));
                 let timing = match action.easing_curve.as_deref() {
                     Some("linear") => Some(0),
                     Some("ease-in") => Some(1),
@@ -4951,26 +4987,7 @@ pub(super) fn export_prepared_layer(
                 if let Some(code) = timing {
                     flow.insert("animationTiming".into(), json!(code));
                 }
-                flow.insert(
-                    "animationType".into(),
-                    json!(match action.transition_style.as_deref() {
-                        Some("slide-right") => 0,
-                        Some("slide-left") => 1,
-                        Some("slide-bottom") => 2,
-                        Some("slide-top") => 3,
-                        Some("dissolve") => 4,
-                        None if (action.kind == "navigate"
-                            && action.transition_should_smart_animate != Some(false))
-                            || (action.kind == "back"
-                                && (action.transition_should_smart_animate == Some(true)
-                                    || (action.transition_should_smart_animate
-                                        != Some(false)
-                                        && (action.duration_ms > 0
-                                            || action.easing_curve.is_some())))) =>
-                            5,
-                        _ => -1,
-                    }),
-                );
+                flow.insert("animationType".into(), json!(animation_code));
                 // Native flow has one preserve flag; the source action resets
                 // when `transitionResetScrollPosition` is true even if
                 // `transitionPreserveScroll` is also set. Mirror the effective
@@ -5027,8 +5044,15 @@ pub(super) fn export_prepared_layer(
                     && (action.easing_curve.is_none() || timing.is_some())
                     && (action.kind != "back"
                         || action.transition_style.is_some() && action.target.is_none())
+                    && !hold_trigger
                 {
                     modeled += 1;
+                }
+                if hold_trigger {
+                    // Native Sketch flow triggers 2/4 are one-shot hover and
+                    // mouse-down. Keep the full hold semantics in userInfo and
+                    // report the lossy native approximation.
+                    note_lossy(&mut lossy, "flow-hold-trigger-approximated");
                 }
                 if action.easing_curve.is_some() && timing.is_none() {
                     note_lossy(&mut lossy, "flow-easing-curve-not-in-sketch-flow");
@@ -5039,7 +5063,21 @@ pub(super) fn export_prepared_layer(
             }
             if modeled != events.len() {
                 note_lossy(&mut lossy, "prototype-interactions-in-userInfo");
-                pending_user_prototype = Some(serde_json::to_value(events).unwrap_or(Value::Null));
+                // Keep the compatibility copy consistent with the native flow:
+                // animated transitions without an explicit duration use Sketch's
+                // 300 ms default instead of a 0 ms instant cut.
+                let mut stored_events = events.clone();
+                for event in &mut stored_events {
+                    for action in &mut event.actions {
+                        normalize_export_action_duration(action);
+                    }
+                    if let Some(end_actions) = event.end_actions.as_mut() {
+                        for action in end_actions {
+                            normalize_export_action_duration(action);
+                        }
+                    }
+                }
+                pending_user_prototype = Some(serde_json::to_value(&stored_events).unwrap_or(Value::Null));
             }
         }
         // A native symbol record cannot recreate separately authored slot
@@ -5441,7 +5479,7 @@ pub(super) fn export_prepared_layer(
             }
         }
         if n.kind == "frame"
-            && let Some(raw) = sketch_binding(doc, n, "sketchPrototypeViewport")
+            && let Some(raw) = sketch_binding(doc, n, crate::sketch_keys::PROTOTYPE_VIEWPORT)
             && let Ok(viewport) = serde_json::from_str::<Value>(raw)
             && let (Some(w), Some(h)) = (viewport["width"].as_f64(), viewport["height"].as_f64())
             && (1. ..=100_000.).contains(&w)
@@ -6309,234 +6347,6 @@ pub fn export_sketch_source_layers(doc: &Document, links: &SketchImageLinks) -> 
         .ok_or_else(|| Error::MissingPart("working layers".into()))
 }
 
-fn collect_prototype_expr(e: &crate::prototype_logic::Expr, out: &mut BTreeSet<String>) {
-    use crate::prototype_logic::Expr;
-    match e {
-        Expr::Literal { .. } => {}
-        Expr::Variable { id } => {
-            out.insert(id.clone());
-        }
-        Expr::Unary { arg, .. } => collect_prototype_expr(arg, out),
-        Expr::Binary { left, right, .. } => {
-            collect_prototype_expr(left, out);
-            collect_prototype_expr(right, out);
-        }
-        Expr::Ternary {
-            cond,
-            then_expr,
-            else_expr,
-        } => {
-            collect_prototype_expr(cond, out);
-            collect_prototype_expr(then_expr, out);
-            collect_prototype_expr(else_expr, out);
-        }
-    }
-}
-
-fn collect_prototype_action(
-    a: &crate::prototype::Action,
-    variables: &mut BTreeSet<String>,
-    collections: &mut BTreeSet<String>,
-) {
-    if let Some(expression) = &a.expression {
-        collect_prototype_expr(expression, variables);
-    }
-    for id in [
-        a.target_variable.as_deref(),
-        a.transition_duration_var.as_deref(),
-        a.transition_easing_var.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        variables.insert(id.to_string());
-    }
-    let data_id = a
-        .target_variable_data
-        .as_ref()
-        .and_then(|data| data.get("id"))
-        .and_then(Value::as_str);
-    if let Some(id) = data_id {
-        variables.insert(id.to_string());
-    }
-    // `set-variable` also resolves its variable through the plain target slot.
-    let slot_target = if a.kind == "set-variable" {
-        a.target.as_deref()
-    } else {
-        None
-    };
-    if let Some(id) = slot_target {
-        variables.insert(id.to_string());
-    }
-    // A variable-mode switch names its variable set instead of a variable;
-    // `prototype::validate` resolves the collection in exactly this shape.
-    let mode = a
-        .target_variable_mode_id
-        .as_deref()
-        .or_else(|| a.target_variable_data.as_ref()?.get("modeId")?.as_str());
-    if a.target_variable.is_none()
-        && data_id.is_none()
-        && slot_target.is_none()
-        && a.value.is_none()
-        && a.expression.is_none()
-        && mode.is_some()
-    {
-        for id in [
-            a.target_variable_set_id.as_deref(),
-            a.target_variable_set_key.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            collections.insert(id.to_string());
-        }
-    }
-    for list in [a.then_actions.as_ref(), a.else_actions.as_ref()] {
-        if let Some(items) = list {
-            for item in items {
-                collect_prototype_action(item, variables, collections);
-            }
-        }
-    }
-}
-
-/// A native colour swatch round-trips as a variable through `swatches::admit`.
-/// Every other variable has no native Sketch home and must ride our own
-/// document-level `userInfo` namespace.
-fn natively_carried_variable(doc: &Document, id: &str) -> bool {
-    let Some(system) = doc.design_system.as_ref() else {
-        return false;
-    };
-    let native_swatch = system
-        .sketch_containers
-        .get(swatches::IDS)
-        .and_then(Value::as_object)
-        .is_some_and(|ids| ids.contains_key(id));
-    native_swatch
-        && system
-            .variables
-            .get(id)
-            .is_some_and(|variable| variable.kind == "color")
-}
-
-/// The variables a prototype reference needs in the archive, with the
-/// collections that define their modes. `Ok(None)` means the archive carries
-/// nothing extra; an `Err` is a reference this archive cannot make
-/// self-consistent, so the export refuses instead of writing a file this
-/// editor cannot reopen.
-fn prototype_variables_payload(doc: &Document) -> Result<Option<Value>> {
-    let Some(proto) = doc.prototype.as_ref() else {
-        return Ok(None);
-    };
-    let mut refs = BTreeSet::new();
-    let mut set_refs = BTreeSet::new();
-    for interactions in proto.interactions.values() {
-        for interaction in interactions {
-            if let Some(condition) = &interaction.condition {
-                refs.insert(condition.variable.clone());
-            }
-            for action in &interaction.actions {
-                collect_prototype_action(action, &mut refs, &mut set_refs);
-            }
-            if let Some(actions) = &interaction.end_actions {
-                for action in actions {
-                    collect_prototype_action(action, &mut refs, &mut set_refs);
-                }
-            }
-        }
-    }
-    if refs.is_empty() && set_refs.is_empty() {
-        return Ok(None);
-    }
-    let Some(system) = doc.design_system.as_ref() else {
-        return Err(Error::SketchRefusal(
-            SketchExportRefusal::PrototypeVariablesNoDesignSystem,
-        ));
-    };
-    // An aliased value needs its target in the archive too. A natively carried
-    // alias target is re-derived under a swatch-owned key on import, so the
-    // alias could dangle; refuse rather than guess.
-    let mut resolved: BTreeSet<String> = BTreeSet::new();
-    let mut queue: Vec<String> = refs.iter().cloned().collect();
-    while let Some(id) = queue.pop() {
-        if !resolved.insert(id.clone()) {
-            continue;
-        }
-        if resolved.len() > 4096 {
-            return Err(Error::SketchRefusal(
-                SketchExportRefusal::PrototypeVariablesLimit,
-            ));
-        }
-        let Some(variable) = system.variables.get(&id) else {
-            return Err(Error::SketchRefusal(
-                SketchExportRefusal::PrototypeVariableMissing {
-                    variable: id.clone(),
-                },
-            ));
-        };
-        for value in variable.values.values() {
-            let Some(alias) = value.get("alias").and_then(Value::as_str) else {
-                continue;
-            };
-            if natively_carried_variable(doc, alias) {
-                return Err(Error::SketchRefusal(
-                    SketchExportRefusal::PrototypeVariableSwatchAlias {
-                        variable: id.clone(),
-                        alias: alias.to_string(),
-                    },
-                ));
-            }
-            queue.push(alias.to_string());
-        }
-    }
-    let mut collections = Map::new();
-    for id in &set_refs {
-        let Some(collection) = system.collections.get(id) else {
-            return Err(Error::SketchRefusal(
-                SketchExportRefusal::PrototypeVariableModeMissing {
-                    collection: id.clone(),
-                },
-            ));
-        };
-        collections.insert(
-            id.clone(),
-            serde_json::to_value(collection).map_err(|e| Error::Io(e.to_string()))?,
-        );
-    }
-    let mut variables = Map::new();
-    for id in &resolved {
-        if natively_carried_variable(doc, id) {
-            continue;
-        }
-        let variable = &system.variables[id];
-        if !collections.contains_key(&variable.collection) {
-            let Some(collection) = system.collections.get(&variable.collection) else {
-                return Err(Error::SketchRefusal(
-                    SketchExportRefusal::PrototypeVariableCollectionMissing {
-                        variable: id.clone(),
-                        collection: variable.collection.clone(),
-                    },
-                ));
-            };
-            collections.insert(
-                variable.collection.clone(),
-                serde_json::to_value(collection).map_err(|e| Error::Io(e.to_string()))?,
-            );
-        }
-        variables.insert(
-            id.clone(),
-            serde_json::to_value(variable).map_err(|e| Error::Io(e.to_string()))?,
-        );
-    }
-    if collections.is_empty() && variables.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(json!({
-        "collections": Value::Object(collections),
-        "variables": Value::Object(variables),
-    })))
-}
-
 fn encode_sketch(
     doc: &Document,
     source_links: Option<SketchImageLinks>,
@@ -6675,6 +6485,20 @@ fn encode_sketch(
                 || sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true")
                 || sketch_binding(doc, n, SKETCH_FIXED_UNPINNED_AXES).is_some()
                 || sketch_binding(doc, n, "sketchGhentInstanceFill") == Some("true")
+                || n.prototype_overflow.is_some()
+                || sketch_binding(doc, n, crate::sketch_keys::PROTOTYPE_VIEWPORT).is_some()
+        })
+        || doc.prototype.as_ref().is_some_and(|prototype| {
+            prototype.interactions.values().flatten().any(|event| {
+                matches!(
+                    event.trigger.as_str(),
+                    "hover" | "while-hovering" | "while-pressing"
+                ) || event.actions.iter().any(|action| {
+                    action.kind == "set-visibility"
+                        || action.transition_should_smart_animate == Some(true)
+                        || (action.kind == "navigate" && action.transition_style.is_none())
+                })
+            })
         });
     let has_glass = doc
         .nodes

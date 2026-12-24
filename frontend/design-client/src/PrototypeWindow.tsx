@@ -102,9 +102,13 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
             if (!doc || doc.nodes[value.start]?.kind !== 'frame') throw new Error('Missing prototype start frame')
             const replay = previous?.playbackRequest !== value.playbackRequest
             let target = replay ? value.start : current.current ?? value.start
-            // A deliberate Play is independent of Follow Selection.
+            // A deliberate Play is independent of Follow Selection. A canvas
+            // selection refresh must also switch back after the preview moved
+            // to another screen, even when the selected frame id itself did not change.
             if (!replay && value.selection && previous && value.follow &&
-                (!previous.follow || value.selection !== previous.selection)) target = value.selection
+                (!previous.follow || value.selection !== previous.selection || current.current !== value.selection)) {
+              target = value.selection
+            }
             if (doc.nodes[target]?.kind !== 'frame') target = value.start
             const frameName = doc.nodes[target]?.name?.trim()
             const suffix = value.locale === 'en' ? 'Preview' : '预览'

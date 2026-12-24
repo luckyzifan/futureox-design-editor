@@ -17,12 +17,13 @@ export function nestedPrototypeView(doc: DesignDocument, root: string, offsets: 
     const mode = frame.prototypeOverflow
     if (frame.kind === 'frame' && mode && mode !== 'none') {
       const max = { x: 0, y: 0 }
+      const padding = frame.layout && frame.layout.mode !== 'none' ? frame.layout.padding : undefined
       for (const child of frame.children) {
         const layer = doc.nodes[child]
         if (!layer.visible || layer.fixedToViewport) continue
         const rect = selectionParentBounds(doc, child)
-        if (mode !== 'vertical') max.x = Math.max(max.x, rect.x + rect.width - frame.width)
-        if (mode !== 'horizontal') max.y = Math.max(max.y, rect.y + rect.height - frame.height)
+        if (mode !== 'vertical') max.x = Math.max(max.x, rect.x + rect.width + (padding?.[1] ?? 0) - frame.width)
+        if (mode !== 'horizontal') max.y = Math.max(max.y, rect.y + rect.height + (padding?.[2] ?? 0) - frame.height)
       }
       const offset = { x: clamp(offsets[id]?.x || 0, 0, max.x), y: clamp(offsets[id]?.y || 0, 0, max.y) }
       ranges.set(id, { max, offset })
@@ -76,8 +77,16 @@ export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[]
     if (ancestors.some(id => view.doc.nodes[id].clip && !inside(table.get(id)!))) continue
     parentChain = ancestors
     const inv = inverse(entry.matrix)
-    const dx = inv[0] * delta.x + inv[2] * delta.y
-    const dy = inv[1] * delta.x + inv[3] * delta.y
+    const rawDx = inv[0] * delta.x + inv[2] * delta.y
+    const rawDy = inv[1] * delta.x + inv[3] * delta.y
+    const mode = view.doc.nodes[entry.id].prototypeOverflow
+    // A mostly vertical trackpad gesture with a 1px horizontal component must
+    // not be swallowed by a horizontal-only carousel (and vice versa); let the
+    // event bubble to the main page scroll instead.
+    if (mode === 'horizontal' && Math.abs(rawDy) > Math.abs(rawDx)) continue
+    if (mode === 'vertical' && Math.abs(rawDx) > Math.abs(rawDy)) continue
+    const dx = mode === 'vertical' ? 0 : rawDx
+    const dy = mode === 'horizontal' ? 0 : rawDy
     const old = offsets[entry.id] ?? range.offset
     const x = clamp(old.x + dx, 0, range.max.x)
     const y = clamp(old.y + dy, 0, range.max.y)

@@ -33,6 +33,7 @@ import { growStickyNoteToText } from './sticky-note-sizing'
 import { ActionContextMenu } from './ActionContextMenu'
 import { dispatchEditorCommand } from './editor-commands'
 import { applyWholeTextStyle, baselineTextStylePatch, updateTextLayerTitle } from './text'
+import { clearTextEditRange, setTextEditRange } from './text-edit-range'
 import { clearLiveTextGeometry, setLiveTextGeometry } from './live-text-geometry'
 import { richTextRunPatch, type ParsedRichText } from './rich-text-paste'
 
@@ -442,6 +443,20 @@ export function CanvasTextEditor({
     input.current?.setSelectionRange(0, node.text.length)
   }, [node.id])
   useEffect(() => {
+    if (done.current || selection[0] >= selection[1]) {
+      clearTextEditRange(node.id)
+      return
+    }
+    setTextEditRange({
+      nodeId: node.id,
+      start: selection[0],
+      end: selection[1],
+      session: session.current,
+      page: editor.state.page,
+    })
+  }, [node.id, selection, editor, editor.state.page])
+  useEffect(() => () => clearTextEditRange(node.id), [node.id])
+  useEffect(() => {
     const field = input.current
     if (!field) return
     const capture = () => {
@@ -491,6 +506,7 @@ export function CanvasTextEditor({
       pendingFont.current = undefined
       finishAfterFont.current = false
       done.current = true
+      clearTextEditRange(node.id)
       pendingEditsChanged(editor)
       onClose(restoreCanvasFocus)
       return true
@@ -558,6 +574,7 @@ export function CanvasTextEditor({
     pendingFont.current = undefined
     finishAfterFont.current = false
     done.current = true
+    clearTextEditRange(node.id)
     pendingEditsChanged(editor)
     onClose(restoreCanvasFocus)
     return true

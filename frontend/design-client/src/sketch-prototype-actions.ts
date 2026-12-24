@@ -211,7 +211,9 @@ export function setSketchNavigation(doc: DesignDocument, ids: readonly string[],
         : targetIsOverlay
           ? 'overlay'
           : 'navigate'
-    const next: PrototypeAction = old?.kind === kind ? { ...old } : { kind, ...(kind === 'overlay' ? {} : { transitionStyle: 'none' }) }
+    const next: PrototypeAction = old?.kind === kind
+      ? { ...old }
+      : { kind, ...(kind === 'navigate' ? { transitionStyle: 'none' } : {}) }
     if (kind !== 'overlay') delete next.overlayPosition
     if (automatic) {
       next.target = id
