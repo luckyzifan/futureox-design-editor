@@ -1119,6 +1119,90 @@ function layerKey(d: DesignDocument, root: string, id: string) {
   }
   return n.componentKey || id
 }
+/** Figma keeps an overridden layer property across a variant switch only when
+ * both variants gave that property the same default. Placement, layout,
+ * binding and nested-property records are instance-owned and always move.
+ * Text content and formatting keep the documented looser same-name rule. */
+const variantPreservedFields = new Set([
+  'width', 'height', 'transform', 'layout', 'sizing', 'constraints',
+  'bindings', 'styleRefs', 'variableModes', 'prototypeInteractions',
+  'propertyValues', 'slotContents',
+])
+const variantTextOverrideFields = new Set(['text', 'textRuns', 'fontSize', 'textStyle', 'textPath'])
+function normalizedDefaultColor(value: unknown) {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : value
+}
+function variantDefaultPaint(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+  const { id: _id, ...paint } = value as Record<string, unknown>
+  const normalized: Record<string, unknown> = {
+    ...paint,
+    color: normalizedDefaultColor(paint.color),
+  }
+  if (Array.isArray(paint.stops)) normalized.stops = paint.stops.map(stop => {
+    if (!stop || typeof stop !== 'object' || Array.isArray(stop)) return stop
+    const record = stop as Record<string, unknown>
+    return { ...record, color: normalizedDefaultColor(record.color) }
+  })
+  if (paint.mesh && typeof paint.mesh === 'object' && !Array.isArray(paint.mesh)) {
+    const mesh = paint.mesh as Record<string, unknown>
+    normalized.mesh = Array.isArray(mesh.points) ? {
+      ...mesh,
+      points: mesh.points.map(point => point && typeof point === 'object' && !Array.isArray(point) ? {
+        ...(point as Record<string, unknown>),
+        color: normalizedDefaultColor((point as Record<string, unknown>).color),
+      } : point),
+    } : mesh
+  }
+  return normalized
+}
+function variantDefaultEffect(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+  const { id: _id, ...effect } = value as Record<string, unknown>
+  const normalized: Record<string, unknown> = {
+    ...effect,
+    color: normalizedDefaultColor(effect.color),
+  }
+  for (const key of ['glass', 'noise'] as const) {
+    const nested = effect[key]
+    if (!nested || typeof nested !== 'object' || Array.isArray(nested)) continue
+    const record = nested as Record<string, unknown>
+    const colorKey = key === 'glass' ? 'tintColor' : 'secondaryColor'
+    if (colorKey in record)
+      normalized[key] = { ...record, [colorKey]: normalizedDefaultColor(record[colorKey]) }
+  }
+  return normalized
+}
+function variantDefaultList(field: string, value: unknown): unknown {
+  if (value == null) return []
+  if (!Array.isArray(value)) return value
+  if (field === 'fills') return value.map(variantDefaultPaint)
+  if (field === 'strokes') return value.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item
+    const { id: _id, ...stroke } = item as Record<string, unknown>
+    return { ...stroke, paint: variantDefaultPaint(stroke.paint) }
+  })
+  if (field === 'effects') return value.map(variantDefaultEffect)
+  if (field === 'exportSettings') return value.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item
+    const { id: _id, ...setting } = item as Record<string, unknown>
+    return setting
+  })
+  return value
+}
+function variantDefaultsEqual(field: string, oldNode: DesignNode, newNode: DesignNode) {
+  const source = oldNode as unknown as Record<string, unknown>
+  const target = newNode as unknown as Record<string, unknown>
+  if (field === 'fills' || field === 'strokes' || field === 'effects' || field === 'exportSettings')
+    return equalValue(variantDefaultList(field, source[field]), variantDefaultList(field, target[field]))
+  return equalValue(source[field], target[field])
+}
+function variantOverrideFieldSurvives(field: string, oldNode: DesignNode, newNode: DesignNode) {
+  if (oldNode.kind === 'text' && newNode.kind === 'text' && variantTextOverrideFields.has(field)) return true
+  if (variantPreservedFields.has(field)) return true
+  if (field === 'swapComponent') return oldNode.instance?.componentId === newNode.instance?.componentId
+  return variantDefaultsEqual(field, oldNode, newNode)
+}
 export function remapInstance(
   d: DesignDocument,
   spec: ComponentInstance,
@@ -1129,6 +1213,8 @@ export function remapInstance(
     old = d.nodes[spec.componentId],
     fresh = d.nodes[target]
   if (!fresh?.component) throw new Error('替换目标不是主组件')
+  const oldSetId = old?.component ? family(d, old.id)?.id : undefined
+  const variantSwitch = !sketch && !!oldSetId && oldSetId === family(d, target)?.id
   const fail = () => {
     throw new Error(sketch==='en' ? 'No unique matching layer for one or more overrides, properties or slots. Kept the original component.'
       : '部分覆盖、属性或插槽找不到唯一匹配的图层。已保留原组件。')
@@ -1151,14 +1237,17 @@ export function remapInstance(
       b = semanticPaths(d, target,!!sketch),
       targetKeys = templateMap(d, target),
       keys = new Map<string,string>(),
-      moves: { from: string; to: string; value: Record<string, unknown> }[] = []
+      moves: {
+        from: string; to: string; value: Record<string, unknown>;
+        oldNode?: string; newNode?: string; keepVariantDefaults?: boolean;
+      }[] = []
     for (const [path, id] of a) {
       const matching = b.get(path)
       if (!matching) continue
       const from = layerKey(d, old.id, id),
         to = layerKey(d, target, matching)
       keys.set(from,to)
-      if (spec.overrides[from]) moves.push({ from, to, value: spec.overrides[from] })
+      if (spec.overrides[from]) moves.push({ from, to, value: spec.overrides[from], oldNode: id, newNode: matching })
     }
     // A nested replacement projects a different template than the original
     // master's preview. Its descendants belong to the explicitly chosen
@@ -1181,8 +1270,12 @@ export function remapInstance(
         const to = replacementKey + '/' + suffix
         keys.set(from, to)
         const previous = moves.find(move => move.from === from)
-        if (previous) previous.to = to
-        else moves.push({ from, to, value })
+        if (previous) {
+          previous.to = to
+          // Descendants of the explicitly chosen replacement component share
+          // that component's defaults in both variants.
+          previous.keepVariantDefaults = true
+        } else moves.push({ from, to, value, keepVariantDefaults: true })
       }
     }
     if (sketch) {
@@ -1197,11 +1290,40 @@ export function remapInstance(
     }
     const movedFrom = new Set(moves.map(m => m.from))
     const movedTo = new Set(moves.map(m => m.to))
+    const filterVariantFields = (
+      value: Record<string, unknown>,
+      oldNode: DesignNode | undefined,
+      newNode: DesignNode | undefined,
+    ) => {
+      if (!variantSwitch || !oldNode || !newNode) return value
+      const kept: Record<string, unknown> = {}
+      for (const [field, fieldValue] of Object.entries(value)) {
+        if (variantOverrideFieldSurvives(field, oldNode, newNode)) kept[field] = fieldValue
+      }
+      return kept
+    }
     next.overrides = {}
-    for (const m of moves) next.overrides[m.to] = cloneValue(m.value)
+    for (const m of moves) {
+      const value = m.keepVariantDefaults || !variantSwitch
+        ? m.value
+        : filterVariantFields(
+            m.value,
+            m.oldNode ? d.nodes[m.oldNode] : undefined,
+            m.newNode ? d.nodes[m.newNode] : undefined,
+          )
+      if (Object.keys(value).length) next.overrides[m.to] = cloneValue(value)
+    }
+    const oldTemplateKeys = variantSwitch ? templateMap(d, old.id) : undefined
     for (const [from, value] of Object.entries(spec.overrides)) {
       if (!movedFrom.has(from) && !movedTo.has(from) && targetKeys.has(from)) {
-        next.overrides[from] = cloneValue(value)
+        const oldNode = oldTemplateKeys?.get(from)
+        const newNode = targetKeys.get(from)
+        const fields = filterVariantFields(
+          value,
+          oldNode ? d.nodes[oldNode] : undefined,
+          newNode ? d.nodes[newNode] : undefined,
+        )
+        if (Object.keys(fields).length) next.overrides[from] = cloneValue(fields)
       }
     }
     const oldProps = effectiveComponentProperties(d, old.id)
