@@ -14,6 +14,7 @@ import { hasLogic, validateLogicActions } from './prototype-logic'
 import { hasExtendedPrototypeTriggers, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
 export { hasExtendedPrototypeTriggers, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
 import { validateFdCompatibility, type FdCompatibility } from './fd-extensions'
+import { validateDevMeasuresExtension } from './dev-measures'
 import { validateVectorBrush } from './vector-brush'
 import { validStroke, validProfiles } from './stroke-profile'
 import { validateMotionTracks } from './motion-tracks'
@@ -1529,6 +1530,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     throw new Error('无效的设计文件或不支持的格式版本')
   validateFdCompatibility(value.fdCompatibility)
   const d = value as unknown as DesignDocument
+  validateDevMeasuresExtension(d)
   if (!scope) validateSketchDataCatalog(d.designSystem?.sketchDatasets, d.schemaVersion)
   if (d.prototype?.flows !== undefined) {
     if (d.schemaVersion < PROTOTYPE_FLOW_SCHEMA) throw new Error('多原型流程需要设计文件版本 35')

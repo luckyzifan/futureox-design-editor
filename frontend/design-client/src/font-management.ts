@@ -8,6 +8,7 @@ import { resourceLimits } from './resource-budget'
 import { explicitWeightSlots, hasExplicitRunWeight, lookupMatchedFont, namedInstanceWeight, preserveUnmatchedSourceRuns, resolveSourceFonts, sourceFonts, sourceNameResolved, type FontResource, type SourceFontRequest } from './font-matching'
 import { documentTransition, documentTransitionNodeIds } from './document-patch'
 import { immutableDocument } from './immutable-document'
+import { DEFAULT_FONT_FAMILY } from './font-family-resolution'
 
 export const FONT_PAGE_SIZE = 40
 export type FontChoice = { id: string; family: string; style?: string; postscript?: string }
@@ -40,7 +41,7 @@ export function documentFontStyleLabel(font: { family: string; style?: string; p
   return undefined
 }
 export function documentFontChoices(doc: DesignDocument, locale: 'zh-CN' | 'en' = 'zh-CN'): FontChoice[] {
-  return [{ id: 'default', family: 'Noto Sans SC', style: locale === 'en' ? 'Built-in' : '内置' },
+  return [{ id: 'default', family: DEFAULT_FONT_FAMILY, style: locale === 'en' ? 'Built-in' : '内置' },
     ...Object.entries(doc.fonts || {}).map(([id, font]) => ({ id, family: font.family, style: documentFontStyleLabel(font), postscript: font.postscript }))]
 }
 export type FontScope = { kind: 'selection'; ids: readonly string[] } | { kind: 'document' }
@@ -664,7 +665,7 @@ export function auditDocumentFonts(doc: DesignDocument): DocumentFontAudit {
     entries.push({
       key: 'builtin:default',
       fontId: 'default',
-      family: 'Noto Sans SC',
+      family: DEFAULT_FONT_FAMILY,
       status: 'builtin',
       embedded: false,
       unused: false,

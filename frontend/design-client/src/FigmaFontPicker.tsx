@@ -33,6 +33,7 @@ import {
   type UnifiedFontStyleOption,
 } from './font-family-groups'
 import { FONT_IMPORT_ACCEPT, type FontUploadFile } from './font-file-import'
+import { DEFAULT_FONT_FAMILY } from './font-family-resolution'
 import type { FontResource } from './font-matching'
 import { withFontResource } from './font-management'
 import { importStep, ImportOwner, type ImportRequest } from './import-ownership'
@@ -878,7 +879,7 @@ export function FigmaFontPicker({
     ? tr('混合')
     : isInherited
       ? tr('跟随文本样式')
-      : activeFamily?.family || 'Noto Sans SC'
+      : activeFamily?.family || DEFAULT_FONT_FAMILY
 
   const popoverNode = open ? (
     <div

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { EXPORT_LIMITS, exportDesignCode } from './automation/export'
 import { DEV_CODEGEN_LIMITS, generateDevCode, type DevCodePlatform, type DevCodeUnit } from './dev-codegen'
-import { devBoxModel, devExportRows, devHandoffCode, devTokenRows, type DevSyntax } from './dev-handoff'
+import { devBoxModel, devExportRows, devHandoffCode, devTokenRows, discoverDevAssets, type DevAutoAsset, type DevSyntax } from './dev-handoff'
 import { dispatchEditorCommand } from './editor-commands'
 import { selectionParentBounds } from './canvas-view'
 import { desktopBridge } from './desktop'
@@ -34,6 +34,7 @@ import { getNumberFormat } from './intl-text'
 import { useInterfacePreferences } from './interface-preference'
 import { defaultReviewAuthor } from './review-export'
 import { DevCodeConnectEntry } from './CodeConnectPanel'
+import { resolveDocumentFontFamily } from './font-family-resolution'
 
 const DEV_INSPECTOR_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({ maximumFractionDigits: 3 })
 
@@ -246,6 +247,14 @@ function summarizeDevEffect(
   return null
 }
 
+function devValueColor(value: string): string | undefined {
+  const hex = /#[0-9a-f]{3,8}\b/i.exec(value)
+  if (hex) return hex[0]
+  const functional = /(?:rgba?|hsla?|color)\([^)]*\)/i.exec(value)
+  if (functional) return functional[0]
+  return /^(?:transparent|white|black)$/i.test(value.trim()) ? value.trim() : undefined
+}
+
 function BoxModel({ document, node, parents, locale, unit, unitsFor }: {
   document: DesignDocument; node: DesignNode; parents: ParentMap; locale: string; unit: DevUnit; unitsFor: PropertyUnitReader
 }) {
@@ -304,6 +313,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
 }) {
   const en = locale === 'en'
   const [draftText, setDraftText] = useState('')
+  const [composerOpen, setComposerOpen] = useState(false)
   const [categoryId, setCategoryId] = useState('')
   const [pinnedProps, setPinnedProps] = useState<string[]>([])
   const [replyTarget, setReplyTarget] = useState<string | null>(null)
@@ -323,6 +333,9 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
     return pageAnnotations
   }, [document.reviews, page, selectedSet])
 
+  useEffect(() => {
+    if (composerOpen && annotations.length === 0) composer.current?.focus({ preventScroll: true })
+  }, [composerOpen, annotations.length])
   const targetNodeId = selection.find(id => !!document.nodes[id])
 
   const addAnnotation = () => {
@@ -368,14 +381,15 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
 
   return <section aria-label={en ? 'Annotations' : '标注'} data-testid="dev-annotations" className="dev-annotations">
     <h3>{en ? 'Annotations' : '标注'}</h3>
-    {annotations.length === 0 ? (
+    {annotations.length === 0 && !composerOpen && (
       <div className="dev-annotations-empty">
         <p className="muted">{en ? 'No annotations on this selection.' : '当前选中图层暂无标注。'}</p>
-        <button type="button" onClick={() => composer.current?.focus({ preventScroll: true })}>
+        <button type="button" data-testid="dev-add-annotation" onClick={() => setComposerOpen(true)}>
           {en ? 'Add annotation' : '添加标注'}
         </button>
       </div>
-    ) : (
+    )}
+    {annotations.length > 0 && (
       <ul className="dev-annotation-list">
         {annotations.map(ann => {
           const ownerNode = ann.nodeId ? document.nodes[ann.nodeId] : undefined
@@ -435,7 +449,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
         })}
       </ul>
     )}
-    <form className="dev-annotation-composer" data-testid="dev-annotation-composer"
+    {(annotations.length > 0 || composerOpen) && <form className="dev-annotation-composer" data-testid="dev-annotation-composer"
       onSubmit={e => { e.preventDefault(); addAnnotation() }}>
       <AppSelect
         ariaLabel={en ? 'Annotation category' : '标注分类'}
@@ -462,7 +476,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
         defaultValue="" onChange={e => setDraftText(e.currentTarget.value)}
         onCompositionEnd={e => setDraftText(e.currentTarget.value)} maxLength={10000} />
       <button type="submit" disabled={!draftText.trim()}>{en ? 'Add annotation' : '添加标注'}</button>
-    </form>
+    </form>}
   </section>
 }
 
@@ -483,6 +497,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const [customGeneratedLabel, setCustomGeneratedLabel] = useState<string | null>(null)
   const [previewDoc, setPreviewDoc] = useState<string | null>(null)
   const [message, setMessage] = useState('')
+  const [copyNotice, setCopyNotice] = useState('')
   const [exportingKey, setExportingKey] = useState<string | null>(null)
   const [exportStatus, setExportStatus] = useState<{ kind: 'status' | 'alert'; text: string } | null>(null)
   const mounted = useRef(true)
@@ -502,6 +517,31 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     const converted = convertDevLength(px, devUnit)
     return devUnit === 'px' ? formatNumber(converted) : `${formatNumber(converted)}${devUnit}`
   }
+  const copyDevValue = useCallback(async (value: string) => {
+    const copy = async (text: string) => {
+      const clipboard = desktopBridge()?.clipboard
+      if (clipboard) {
+        const result = await clipboard.write({ text })
+        if (result.status === 'ok') {
+          setCopyNotice(en ? 'Copied' : '已复制')
+          return
+        }
+        if (result.status === 'cancelled') {
+          setCopyNotice(en ? 'Copy cancelled' : '已取消复制')
+          return
+        }
+        throw new Error(result.message)
+      }
+      if (!navigator.clipboard?.writeText) throw new Error(en ? 'Clipboard unavailable' : '无法访问剪贴板')
+      await writeClipboardPlainText(text)
+      setCopyNotice(en ? 'Copied' : '已复制')
+    }
+    try {
+      await copy(value)
+    } catch (error) {
+      setCopyNotice(error instanceof Error ? error.message : String(error))
+    }
+  }, [en])
   const layers = selection.flatMap(id => document.nodes[id] ?? [])
   const handoff = layers.filter(devStatusApplies)
   const markedCount = handoff.filter(layer => layer.devStatus === 'ready' || layer.devStatus === 'completed').length
@@ -633,6 +673,39 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     setting: layer.exportSettings?.[index] as ExportSetting,
     settingIndex: index,
   })))
+  const autoAssets = useMemo(() => discoverDevAssets(document, selection), [document, selection])
+  const exportAutoAsset = async (asset: DevAutoAsset) => {
+    const layer = document.nodes[asset.nodeId]
+    if (!layer || exportingKey !== null) return
+    const key = `auto:${asset.nodeId}`
+    setExportingKey(key)
+    setExportStatus(null)
+    try {
+      const [{ exportImage }, { layerPresetTarget, layerExportColorOutput }] = await Promise.all([
+        import('./export'),
+        import('./export-metadata'),
+      ])
+      const format: 'png' | 'svg' = asset.kind === 'image' ? 'png' : 'svg'
+      const target = layerPresetTarget(document, layer, {}, true)
+      const colorOutput = layerExportColorOutput(document, layer.id, 'srgb')
+      const result = await exportImage(document, page, format, 1, colorOutput, undefined, target,
+        format === 'svg' ? { svgOutlineText: false } : undefined)
+      const outName = ensureExportExtension(`${layer.name || asset.nodeId}.${format}`, format)
+      const saved = await saveSingleExport(outName, result.blob, en ? 'en' : 'zh-CN')
+      if (mounted.current) {
+        if (saved.status === 'cancelled') setExportStatus({ kind: 'status', text: en ? 'Export cancelled' : '已取消导出' })
+        else if (saved.status === 'ok') setExportStatus({ kind: 'status', text: en ? `Exported ${saved.displayName}` : `已导出 ${saved.displayName}` })
+        else setExportStatus({ kind: 'alert', text: en ? `Export failed: ${saved.message}` : `导出失败：${saved.message}` })
+      }
+    } catch (error) {
+      if (mounted.current) {
+        const detail = error instanceof Error ? error.message : String(error)
+        setExportStatus({ kind: 'alert', text: en ? `Export failed: ${detail}` : `导出失败：${detail}` })
+      }
+    } finally {
+      if (mounted.current) setExportingKey(null)
+    }
+  }
   const exportPreset = async (row: (typeof exports)[number]) => {
     if (exportingKey !== null || !row.setting) return
     setExportingKey(row.key)
@@ -713,6 +786,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   </div>
   return <div className="dev-inspector" data-ui-mode={uiMode}>
     {unitSelector}
+    {copyNotice && <p role="status" className="dev-copy-status" data-testid="dev-copy-status">{copyNotice}</p>}
     {handoff.length > 0 && <section aria-label={en ? 'Ready for dev' : '待开发'}>
       <h3>{en ? 'Ready for dev' : '待开发'}</h3>
       <label className="dev-status-toggle">
@@ -771,7 +845,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           ...(layer.layout && layer.layout.mode !== 'none'
             ? [[en ? 'Gap' : '间距', formatLength(layer.layout.gap * (layer.layout.mode === 'vertical' ? units.y : units.x))]] : []),
           ...(layer.kind === 'text' ? [
-            [en ? 'Font' : '字体', document.fonts?.[layer.textStyle?.fontId ?? 'default']?.family ?? 'Inter'],
+            [en ? 'Font' : '字体', resolveDocumentFontFamily(document, layer.textStyle?.fontId)],
             [en ? 'Font size' : '字号', formatLength(layer.fontSize * units.style)],
           ] : []),
           ...layer.fills.flatMap(fill => {
@@ -792,8 +866,25 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
             ...(token.ios ? [['iOS', token.ios]] : []),
             ...(token.android ? [['Android', token.android]] : []),
           ]),
-        ].map(([label, value], index) => <div key={`${label}:${index}`}><dt>{label}</dt>
-          <dd>{typeof value === 'number' ? formatNumber(value) : value}</dd></div>)
+        ].map(([label, rawValue], index) => {
+          const value = typeof rawValue === 'number' ? formatNumber(rawValue) : String(rawValue)
+          const color = devValueColor(value)
+          return <div key={`${label}:${index}`} className="dev-property-row" role="button" tabIndex={0}
+            data-testid="dev-property-row" data-copy-value={value} data-copy-color={color}
+            title={en ? `Copy ${value}` : `复制 ${value}`}
+            onClick={() => void copyDevValue(value)}
+            onKeyDown={event => {
+              if (event.key !== 'Enter' && event.key !== ' ') return
+              event.preventDefault()
+              void copyDevValue(value)
+            }}>
+            <dt>{label}</dt>
+            <dd>{color && <button type="button" className="dev-color-swatch" data-testid="dev-color-swatch"
+              aria-label={en ? `Copy color ${color}` : `复制颜色 ${color}`}
+              style={{ background: color }}
+              onClick={event => { event.stopPropagation(); void copyDevValue(color) }} />}{value}</dd>
+          </div>
+        })
         })()}
       </dl>
     </section>)}
@@ -954,6 +1045,22 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         }}>{en ? 'Copy ' + activeCodeLabel : '复制 ' + activeCodeLabel}</button>
       </>}
       {message && <p role="status">{message}</p>}
+    </section>
+    <section aria-label={en ? 'Assets' : '资源'} data-testid="dev-assets" className="dev-assets">
+      <h3>{en ? 'Assets' : '资源'}</h3>
+      {autoAssets.length > 0 ? <ul>{autoAssets.map(asset => {
+        const key = `auto:${asset.nodeId}`
+        return <li key={asset.id} className="dev-export-row" data-testid="dev-auto-asset"
+          data-asset-node-id={asset.nodeId} data-asset-kind={asset.kind}>
+          <span>{asset.kind === 'image' ? (en ? 'Image' : '图片') : (en ? 'Icon' : '图标')} · {asset.name} · {asset.format.toUpperCase()}</span>
+          <button type="button" className="dev-export-btn" data-testid={`dev-auto-asset-export-${asset.nodeId}`}
+            disabled={exportingKey !== null}
+            aria-label={en ? `Export ${asset.name} ${asset.format.toUpperCase()}` : `导出 ${asset.name} ${asset.format.toUpperCase()}`}
+            onClick={() => void exportAutoAsset(asset)}>
+            {exportingKey === key ? (en ? 'Exporting…' : '导出中…') : (en ? 'Export' : '导出')}
+          </button>
+        </li>
+      })}</ul> : <p className="muted">{en ? 'No icons or images discovered in this selection.' : '所选内容中未发现图标或图片资源。'}</p>}
     </section>
     <section aria-label={en ? 'Export' : '切图'} className="dev-export">
       <h3>{en ? 'Export' : '切图'}</h3>
