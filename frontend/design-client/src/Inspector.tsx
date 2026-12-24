@@ -602,10 +602,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       </aside>
     )
   }
-  const layerKind = tr(n.connector ? '连接器' : n.graphic ? '图形容器' : uiMode === 'figma' && n.instance ? '实例' : uiMode === 'figma' && n.componentSet ? '组件集' : uiMode === 'figma' && n.component ? '组件' : {
-    slice: '切片', frame: uiMode === 'sketch' ? '画框' : '画板', section: '分区', group: '编组', rectangle: '矩形', ellipse: '椭圆',
-    polygon: '多边形', star: '星形', line: '直线', vector: '矢量', text: '文字',
-  }[n.kind])
+  const layerKind = uiMode === 'figma' && n.booleanOperation
+    ? booleanOperationLabel(n.booleanOperation, locale, uiMode)
+    : tr(n.connector ? '连接器' : n.graphic ? '图形容器' : uiMode === 'figma' && n.instance ? '实例' : uiMode === 'figma' && n.componentSet ? '组件集' : uiMode === 'figma' && n.component ? '组件' : {
+      slice: '切片', frame: uiMode === 'sketch' ? '画框' : '画板', section: '分区', group: '编组', rectangle: '矩形', ellipse: '椭圆',
+      polygon: '多边形', star: '星形', line: '直线', vector: '矢量', text: '文字',
+    }[n.kind])
   const hasAutoLayout = n.layout !== undefined && n.layout.mode !== 'none'
   const autoLayoutLabel = tr(uiMode === 'sketch'
     ? (hasAutoLayout ? '移除层叠布局' : '添加层叠布局')
@@ -1521,11 +1523,15 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   onMenuMouseOut={onBlendMenuMouseOut}
                 /></label>
             )
-            const hasCorners = ['rectangle', 'frame', 'section'].includes(n.kind)
+            const booleanCorners = !!n.booleanOperation
+            const roundedCorners = ['rectangle', 'frame', 'section'].includes(n.kind)
+            const hasCorners = roundedCorners || (uiMode === 'figma' && booleanCorners)
             if (uiMode === 'figma' && hasCorners) {
-              const showMore = n.smoothing > 0
+              const showMore = roundedCorners && n.smoothing > 0
               return <>
-                <CornerRadiusFields editor={editor} nodeId={n.id} radii={n.radii} tr={tr} update={update} leadingField={opacityControl} unitDescription={styleDescription} unitScale={units.style} />
+                <CornerRadiusFields editor={editor} nodeId={n.id} radii={n.radii} tr={tr} update={update}
+                  leadingField={opacityControl} unitDescription={styleDescription} unitScale={units.style}
+                  uniformOnly={booleanCorners} />
                 <div className="field-grid figma-appearance-pair">
                   <AppSelect<NodeBlend>
                     ariaLabel={tr("混合模式")}
@@ -1538,7 +1544,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     onChange={(value) => update((node) => { node.blend = value })}
                   />
                 </div>
-                <details className="layout-options figma-appearance-more" open={showMore || undefined}>
+                {roundedCorners && <details className="layout-options figma-appearance-more" open={showMore || undefined}>
                   <summary>{{ en: 'Corner smoothing', 'zh-CN': '圆角平滑' }[locale]}</summary>
                   <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2} unit="percent"
                     label={tr("圆角平滑 %")}
@@ -1552,7 +1558,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       })
                     }
                   />
-                </details>
+                </details>}
               </>
             }
             if (uiMode === 'figma') {

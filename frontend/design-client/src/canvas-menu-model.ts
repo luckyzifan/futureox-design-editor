@@ -3,6 +3,7 @@ import { interfacePreference, type UiMode } from './interface-preference'
 import { figmaDevMode } from './figma-dev-mode'
 import { figmaDrawMode } from './figma-toolbelt'
 import { canvasCommandLabel, canvasText } from './canvas-interface-messages'
+import { booleanOperationLabel } from './property-interface-messages'
 import type { Editor } from './engine'
 import type { EditorCommand } from './editor-commands'
 import { container, type DesignNode, type Point } from './model'
@@ -676,10 +677,13 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     })
   }
   if (sketchSelectionCommands(editor).canCombine) {
-    addFigma('boolean-union', '合并所选', 'Union selection', true, 'boolean')
-    addFigma('boolean-subtract', '减去顶层', 'Subtract selection', true, 'boolean')
-    addFigma('boolean-intersect', '交集所选', 'Intersect selection', true, 'boolean')
-    addFigma('boolean-exclude', '差集所选', 'Exclude selection', true, 'boolean')
+    const addFigmaBoolean = (command: EditorCommand, operation: 'union' | 'subtract' | 'intersect' | 'exclude') =>
+      addFigma(command, booleanOperationLabel(operation, 'zh-CN', 'figma'),
+        booleanOperationLabel(operation, 'en', 'figma'), true, 'boolean')
+    addFigmaBoolean('boolean-union', 'union')
+    addFigmaBoolean('boolean-subtract', 'subtract')
+    addFigmaBoolean('boolean-intersect', 'intersect')
+    addFigmaBoolean('boolean-exclude', 'exclude')
   }
   if ((context.figmaDraw ?? figmaDrawMode()) && single?.kind === 'vector')
     addFigma('split-vector', '拆分矢量', 'Split vector', editable && splitVectorPaths(single) !== null, 'geometry')
