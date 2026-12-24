@@ -1434,20 +1434,25 @@ vec4 motionBlurPixel(vec2 p){
  }
  return vec4(divideRN(sum.x,header.y),divideRN(sum.y,header.y),divideRN(sum.z,header.y),divideRN(sum.w,header.y));
 }
-vec4 zoomSample(vec2 p,uint tap){
- vec4 header=motionKernelTap(0u);uvec2 pixel=uvec2(floor(p-u[1].xy));
- vec4 x=motionKernelTap(1u+pixel.x*64u+tap),y=motionKernelTap(uint(header.w)+pixel.y*64u+tap);
+vec4 zoomSample(uvec2 pixel,uint tap,uint count,uint yBase){
+ vec4 x=motionKernelTap(1u+pixel.x*count+tap),y=motionKernelTap(yBase+pixel.y*count+tap);
  vec2 q=u[1].xy+vec2(x.x,y.x)+.5;
  return bsBilinear4(at(sourceA,q,u[1]),at(sourceA,q+vec2(1,0),u[1]),at(sourceA,q+vec2(0,1),u[1]),at(sourceA,q+vec2(1,1),u[1]),vec2(x.y,y.y),19u,9u);
 }
 vec4 zoomBlurPixel(vec2 p){
- uint count=min(64u,uint(motionKernelTap(0u).x));if(count==0u)return at(sourceA,p,u[1]);
- vec4 samples[4],quads[4],groups[4];
- for(uint i=0u;i<count;i++){samples[i%4u]=zoomSample(p,i);
-  if(i%4u==3u){quads[(i/4u)%4u]=meanFourRN(samples[0],samples[1],samples[2],samples[3]);
-   if(i%16u==15u)groups[i/16u]=meanFourRN(quads[0],quads[1],quads[2],quads[3]);
+ vec4 header=motionKernelTap(0u);uint count=uint(header.x);
+ if(count!=64u&&count!=100u)return at(sourceA,p,u[1]);
+ uvec2 pixel=uvec2(floor(p-u[1].xy));
+ vec4 samples[4],quads[4],groups[4];vec4 total=vec4(0);
+ for(uint i=0u;i<count;i++){samples[i%4u]=zoomSample(pixel,i,count,uint(header.w));
+  if(i%4u==3u){vec4 mean=meanFourRN(samples[0],samples[1],samples[2],samples[3]);
+   if(count==100u){total=addRN4(total,mean);}
+   else{quads[(i/4u)%4u]=mean;
+    if(i%16u==15u)groups[i/16u]=meanFourRN(quads[0],quads[1],quads[2],quads[3]);}
   }
- }return meanFourRN(groups[0],groups[1],groups[2],groups[3]);
+ }
+ if(count==100u)return mulRN4(total,vec4(0.04));
+ return meanFourRN(groups[0],groups[1],groups[2],groups[3]);
 }
 vec2 sketchBlurStop(int index){vec4 pair=u[16+index/2];return index%2==0?pair.xy:pair.zw;}
 vec4 sketchBlurBox(vec2 p){
@@ -1486,8 +1491,12 @@ vec4 sketchBlurBox(vec2 p){
    if(sigma<=lo)return keep;
    vec4 upper=at(sourceB,p,u[2]);
    if(sigma>=hi)return upper;
-   float lower=lo>0.?lo:hi*0.5;
-   float t=clamp(log2(sigma/lower)/log2(hi/lower),0.,1.);
+   if(lo>0.){
+    float t=clamp(log2(sigma/lo)/log2(hi/lo),0.,1.);
+    return mix(keep,upper,t);
+   }
+   float lower=hi*(0.7/1.5);
+   float t=clamp((sigma-lower)/(hi-lower),0.,1.);
    return mix(keep,upper,t);
   }
   if(sigma<hi){
