@@ -3125,10 +3125,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (editor.selectSibling(e.shiftKey ? -1 : 1) || hasSelection) e.preventDefault()
         return
       }
-      if (penRef.current && mod && e.key.toLowerCase() === 'z') {
+      if (penRef.current && (mod && e.key.toLowerCase() === 'z' || mode === 'sketch' && !penRef.current.id && !mod && !e.altKey && !e.shiftKey && e.key === 'Backspace')) {
         e.preventDefault()
         if (drag.current?.kind === 'vertex' && !drag.current.node) drag.current = null
-        const next = e.shiftKey ? redoPenDraft(penRef.current) : undoPenDraft(penRef.current)
+        const next = mod && e.shiftKey ? redoPenDraft(penRef.current) : undoPenDraft(penRef.current)
         if (next) {
           // Keep the empty draft alive so ⌘⇧Z can replay the first point.
           penRef.current = next
