@@ -1,0 +1,54 @@
+# The parent supplies an isolated working directory and only fixed case names.
+# Read peak working set from the render process, never a system-wide counter.
+param(
+    [Parameter(Mandatory)][string] $Renderer,
+    [Parameter(Mandatory)][ValidateSet('cpu', 'dx12', 'vulkan')][string] $Backend,
+    [Parameter(Mandatory)][int] $LimitSeconds,
+    [Parameter(Mandatory)][int] $LimitMiB
+)
+$ErrorActionPreference = 'Stop'
+$start = [System.Diagnostics.ProcessStartInfo]::new()
+$start.FileName = $Renderer
+$start.Arguments = "--backend $Backend --no-tile-cache --input request.json --output frame.png --rgba frame.rgba"
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$start.RedirectStandardOutput = $true
+$start.RedirectStandardError = $true
+$timer = [System.Diagnostics.Stopwatch]::StartNew()
+$child = [System.Diagnostics.Process]::Start($start)
+try {
+    # The small CPU fixture can finish before the first polling interval.
+    $peak = $child.PeakWorkingSet64
+    $report = $child.StandardOutput.ReadToEndAsync()
+    $errors = $child.StandardError.ReadToEndAsync()
+    $loaded = $false
+    $status = 'ok'
+    do {
+        $child.Refresh()
+        if ($child.HasExited) { break }
+        $peak = [Math]::Max($peak, $child.PeakWorkingSet64)
+        if ($peak -gt $LimitMiB * 1MB) { $status = 'memory'; break }
+        if ($timer.Elapsed.TotalSeconds -gt $LimitSeconds) { $status = 'timeout'; break }
+        # The compiler label alone describes the requested policy. Check
+        # that the SDK module really loaded (wgpu can fall back to FXC).
+        if (!$loaded -and $env:FUTUREOX_DX12_COMPILER -like 'dxc:*') {
+            $loaded = $child.Modules.FileName -contains $env:FUTUREOX_DX12_COMPILER.Substring(4)
+        }
+    } while (!$child.WaitForExit(25))
+    if ($status -ne 'ok' -and !$child.HasExited) { $child.Kill() }
+    $child.WaitForExit()
+    $timer.Stop()
+    if ($status -eq 'ok' -and $child.ExitCode -ne 0) { $status = 'renderer failed' }
+    if ($status -eq 'ok') {
+        [System.IO.File]::WriteAllText((Join-Path $PWD 'report.json'), $report.GetAwaiter().GetResult())
+    }
+    $null = $errors.GetAwaiter().GetResult()
+    @{ status = $status; elapsedMs = $timer.ElapsedMilliseconds; peakBytes = $peak; dxcLoaded = $loaded } |
+        ConvertTo-Json -Compress
+} finally {
+    if (!$child.HasExited) {
+        $child.Kill()
+        $child.WaitForExit()
+    }
+    $child.Dispose()
+}

@@ -114,15 +114,19 @@ fn diagnostic_switches_default_off_and_accept_explicit_true_tokens() {
 }
 
 #[test]
-fn per_mode_compose_defaults_off_on_metal_vulkan_and_always_on_for_dx12() {
-    assert!(!use_per_mode_compose(wgpu::Backend::Metal, false, false));
-    assert!(!use_per_mode_compose(wgpu::Backend::Vulkan, false, false));
-    assert!(use_per_mode_compose(wgpu::Backend::Metal, false, true));
-    assert!(use_per_mode_compose(wgpu::Backend::Vulkan, false, true));
-    // DX12 always specializes per mode and never falls back to the all-mode program.
-    assert!(use_per_mode_compose(wgpu::Backend::Dx12, true, false));
-    assert!(use_per_mode_compose(wgpu::Backend::Dx12, false, false));
-    assert!(use_per_mode_compose(wgpu::Backend::Dx12, true, true));
+fn per_mode_compose_respects_host_backend_and_negative_control() {
+    use wgpu::Backend::{Dx12, Metal, Vulkan};
+    assert!(!use_per_mode_compose(Metal, false, false, false));
+    assert!(!use_per_mode_compose(Vulkan, false, false, false));
+    assert!(use_per_mode_compose(Metal, false, true, false));
+    assert!(use_per_mode_compose(Vulkan, false, true, false));
+    assert!(use_per_mode_compose(Vulkan, true, false, false));
+    assert!(!use_per_mode_compose(Vulkan, true, true, true));
+    assert!(!use_per_mode_compose(Metal, false, true, true));
+    // DX12 cannot use the all-mode shader, even with the negative control.
+    assert!(use_per_mode_compose(Dx12, true, false, false));
+    assert!(use_per_mode_compose(Dx12, false, false, false));
+    assert!(use_per_mode_compose(Dx12, true, true, true));
 }
 
 #[test]

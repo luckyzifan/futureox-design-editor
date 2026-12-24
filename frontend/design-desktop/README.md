@@ -71,11 +71,22 @@ npm run test:smoke
 npm run start
 # Everything that passes on this runner, with each excluded suite named:
 npm run test:windows-ci
+# Hardware acceptance on a Windows x64 desktop with Vulkan and Windows SDK DXC
+npm run test:windows-render
 ```
 
 `test:windows-ci` runs every `test/*.test.mjs` suite that works on Windows and
 prints each excluded suite (or single excluded case) with its measured reason in
 `test/windows-ci-exclusions.mjs`; excluded work is never counted as passing.
+
+`test:windows-render` refreshes the desktop build, runs the native checks below,
+checks Windows appearance, then runs both isolated Electron profiles with byte-box
+readback. To repeat just the native checks on a current build, use
+`npm run test:windows-native-gpu`. It compares CPU, DX12/FXC, Vulkan and DX12/DXC
+PNG and RGBA bytes for a solid fill, linear gradient and glass with texture.
+It verifies physical adapters and the loaded SDK compiler. Each fresh process
+has a 1536 MiB working-set limit and a 60 s wall-clock limit (180 s for glass
+with texture). The OS graphics driver may reuse its shader cache.
 
 Run the same FIG fixture in two isolated Electron profiles from this directory.
 The first launch uses `--core-cpu-only` and requires a nonempty CPU bitmap.

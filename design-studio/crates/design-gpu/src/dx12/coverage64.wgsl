@@ -98,3 +98,18 @@ fn cvWidth(integer:u32,right:vec2<u32>,left:vec2<u32>)->vec3<u32>{
  }
  return cvRound128(ab,abTopLocal,q+i32(abTopLocal),forceSticky,tailBorrow);
 }
+// DX12 function
+fn cvAxis(pixel:i32,range:vec4<f32>,firstEndpoint:u32)->vec3<u32>{
+ let lo = i32(range.x);
+ let hi = i32(range.y);
+ if(pixel < lo || pixel > hi){return vec3<u32>(0);}
+ if(pixel > lo && pixel < hi){return vec3<u32>(0u,0x100000u,52u);}
+ // Select operands before calling the exact 128-bit width calculation.
+ // FXC and DXC otherwise inline its full body at every endpoint branch.
+ var left = vec2<u32>(0);
+ var right = vec2<u32>(0);
+ if(pixel == lo){left = cvBits(cvFetch(firstEndpoint));}
+ if(pixel == hi){right = cvBits(cvFetch(firstEndpoint+1u));}
+ let integer = select(1.,range.w,pixel==hi) - select(0.,range.z,pixel==lo);
+ return cvWidth(u32(integer), right, left);
+}

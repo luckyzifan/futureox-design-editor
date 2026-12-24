@@ -1,0 +1,53 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { backends, nativeEnvironment, verifyFrame, verifyProcess } from '../scripts/lib/windows-native-gpu.mjs'
+
+const [cpu, fxc, vulkan, dxc] = backends
+const stats = { status: 'ok', elapsedMs: 2000, peakBytes: 268435456, dxcLoaded: true }
+const options = { width: 1, height: 1 }
+const frame = { rgba: Buffer.alloc(4), png: Buffer.from('89504e470d0a1a0a00', 'hex') }
+const report = {
+  cpu: false, tileCache: { enabled: false, fallbacks: 0 },
+  backend: { backend: 'Dx12', device_type: 'DiscreteGpu', shader_compiler: 'fxc' },
+  frame: { ...options, draw_calls: 1, submissions: 1 },
+}
+
+test('Windows GPU acceptance uses fresh host defaults even with inherited compiler overrides', () => {
+  assert.deepEqual(nativeEnvironment({
+    SystemRoot: 'Windows', Path: 'tools', WGPU_BACKEND: 'vulkan', CORE_CPU_ONLY: '1',
+    FUTUREOX_NATIVE_PER_MODE_COMPOSE: '1', futureox_native_generic_compose: '1', DESIGN_GPU_PLANE_FUSION: '1',
+    FUTUREOX_DX12_COMPILER: 'static', VK_DRIVER_FILES: 'test',
+  }), { SystemRoot: 'Windows', Path: 'tools' })
+})
+
+test('renderer monitor rejects timeout, missing measurements and memory overruns', () => {
+  verifyProcess(stats, 60, 1536)
+  for (const fault of [{ status: 'memory' }, { status: 'timeout' }, { elapsedMs: 60001 }, { peakBytes: 0 },
+    { peakBytes: 1536 * 1024 ** 2 + 1 }, { elapsedMs: undefined }]) {
+    assert.throws(() => verifyProcess({ ...stats, ...fault }, 60, 1536))
+  }
+})
+
+test('a fallback adapter, wrong backend or unobserved DXC cannot satisfy hardware acceptance', () => {
+  const check = (target, result, measured = stats) => verifyFrame(target, measured, result, frame, frame, options)
+  const software = { ...report, cpu: true, backend: null }
+  check(cpu, software)
+  check(fxc, report)
+  check(vulkan, { ...report, backend: { backend: 'Vulkan', device_type: 'IntegratedGpu' } })
+  const dynamic = { ...report, backend: { ...report.backend, shader_compiler: 'dynamic-dxc' } }
+  check(dxc, dynamic)
+  assert.throws(() => check(vulkan, report))
+  assert.throws(() => check(fxc, software))
+  assert.throws(() => check(fxc, { ...report, backend: { ...report.backend, device_type: 'Cpu' } }))
+  assert.throws(() => check(dxc, report))
+  assert.throws(() => check(dxc, dynamic, { ...stats, dxcLoaded: false }))
+  assert.throws(() => check(fxc, { ...report, tileCache: { enabled: false, fallbacks: 1 } }))
+  assert.throws(() => check(fxc, { ...report, frame: { ...report.frame, submissions: 0 } }))
+})
+
+test('a short readback or one different RGBA or PNG byte fails acceptance', () => {
+  for (const delta of [{ rgba: Buffer.alloc(3) }, { rgba: Buffer.from([0, 0, 0, 1]) },
+    { png: Buffer.from('89504e470d0a1a0a01', 'hex') }]) {
+    assert.throws(() => verifyFrame(fxc, stats, report, { ...frame, ...delta }, frame, options))
+  }
+})
