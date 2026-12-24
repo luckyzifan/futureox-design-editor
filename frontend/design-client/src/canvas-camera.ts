@@ -106,8 +106,9 @@ export function fitSketchTopLevelFrameBounds(bounds: Bounds, size: CanvasSize): 
  * CSS-pixel margin, keeping the zoom untouched — the layer-list reveal
  * behaviour: selecting from a panel scrolls, it never re-scales. Returns null
  * when the bounds are already visible, so clicks on visible layers never move
- * a pixel; selections larger than the viewport centre instead of hugging an
- * edge. */
+ * a pixel; a wholly off-screen selection larger than the viewport centres so
+ * its mass becomes visible, while a partly visible oversized selection never
+ * re-centres — that would evict the visible selected layers (#5807). */
 export function revealInView(
   view: CanvasCamera,
   bounds: Bounds,
@@ -135,11 +136,20 @@ export function revealInView(
     if (bounds.x < left + pad) nextLeft = bounds.x - pad
     else if (bounds.x + bounds.width > left + width - pad)
       nextLeft = bounds.x + bounds.width + pad - width
+  } else if (bounds.x < left + width && bounds.x + bounds.width > left) {
+    // A selection wider than the viewport cannot be revealed on this axis
+    // without hiding part of itself. While some of it already intersects the
+    // viewport the camera stays put (#5807): re-centring the union moved the
+    // camera to the empty middle between distant selected layers and evicted
+    // every selected stroke from the screen while the zoom stayed unchanged.
   } else nextLeft = bounds.x + bounds.width / 2 - width / 2
   if (bounds.height + topPad + pad <= height) {
     if (bounds.y < top + topPad) nextTop = bounds.y - topPad
     else if (bounds.y + bounds.height > top + height - pad)
       nextTop = bounds.y + bounds.height + pad - height
+  } else if (bounds.y < top + height && bounds.y + bounds.height > top) {
+    // Same rule vertically: a taller-than-viewport selection that is partly
+    // visible keeps its camera axis instead of re-centring.
   } else nextTop = bounds.y + bounds.height / 2 - (topPad + height - pad) / 2
   // Selections larger than the viewport re-centre; when one is already
   // centred there is nothing left to improve and the camera must stay put.
