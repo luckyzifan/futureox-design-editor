@@ -33,23 +33,27 @@ function GridFields({ grid, update, unitScale }: {
         // Uniform grids need a fixed square block size and never stretch across
         // unequal axes; initializing alignment + sectionSize + zero gutter/count keeps crisp square grid lines.
         update(axis === 'uniform'
-          ? { axis, alignment: grid.alignment === 'stretch' ? 'start' : (grid.alignment ?? 'start'), sectionSize: grid.sectionSize ?? 10, count: 0, gutter: 0 }
+          ? { axis, alignment: grid.alignment === 'stretch' ? 'start' : (grid.alignment ?? 'start'), sectionSize: grid.sectionSize ?? 32, count: 0, gutter: 0 }
           : { axis })
       }} /></label>
-    {grid.axis !== 'uniform' && <label className="labeled-select">{tr('网格对齐')}<MenuSelect
+    <label className="labeled-select">{tr('网格对齐')}<MenuSelect
       label={tr('网格对齐')}
       value={alignmentValue}
       options={[
         { value: 'start' as const, label: tr('起点') },
         { value: 'center' as const, label: tr('居中') },
         { value: 'end' as const, label: tr('终点') },
-        { value: 'stretch' as const, label: tr('拉伸') },
+        { value: 'stretch' as const, label: tr('拉伸'), disabled: grid.axis === 'uniform' },
       ]}
       onChange={alignment => {
+        if (grid.axis === 'uniform') {
+          update({ alignment: alignment === 'stretch' ? 'start' : alignment, sectionSize: grid.sectionSize ?? 32 })
+          return
+        }
         update(alignment === 'stretch'
           ? { alignment, sectionSize: undefined, count: grid.count || 12 }
           : { alignment, sectionSize: grid.sectionSize ?? 32 })
-      }} /></label>}
+      }} /></label>
     <div className="field-grid">
       {grid.axis !== 'uniform' && <NumberField historyLabel="数量" diagnosticFamily={2} unit="number"
         label={tr(grid.sectionSize === undefined ? '数量' : '数量（0 为自动）')} value={grid.count}

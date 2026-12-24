@@ -72,14 +72,22 @@ export function editableNetwork(source: DesignNode, sketch = false): Network {
     edges: draft.edges.map((edge, index) => ({ ...edge, id: edgeId(index), from: ids.get(edge.from)!, to: ids.get(edge.to)! })),
     fillRule: draft.fillRule,
   }
-  // The kernel's rectangle contour begins at the top-right corner. In the
-  // Ghent editor Tab walks clockwise from top-left. Keep the stable IDs and
-  // edge connectivity if the user switches layouts while editing.
-  const [first, , , last] = network.vertices
-  if (sketch && source.kind === 'rectangle' && network.vertices.length === 4 &&
-      first.x === source.width && first.y === 0 && last.x === 0 && last.y === 0) {
-    network.vertices.unshift(network.vertices.pop()!)
-    if (network.edges.at(-1)?.from === last.id) network.edges.unshift(network.edges.pop()!)
+  // The kernel's rectangle contour begins at the top-right corner while the
+  // primitive contour now begins at the top-left. Normalize to top-right first
+  // for Figma and let Sketch Tab walk clockwise from top-left, keeping stable
+  // IDs and edge connectivity if the user switches layouts while editing.
+  if (source.kind === 'rectangle' && network.vertices.length === 4) {
+    const [first, second] = network.vertices
+    if (first.x === 0 && first.y === 0 && second?.x === source.width && second?.y === 0) {
+      network.vertices = [...network.vertices.slice(1), first]
+      if (network.edges.length === 4 && network.edges[0].from === first.id)
+        network.edges = [...network.edges.slice(1), network.edges[0]]
+    }
+    const [head, , , tail] = network.vertices
+    if (sketch && head.x === source.width && head.y === 0 && tail.x === 0 && tail.y === 0) {
+      network.vertices.unshift(network.vertices.pop()!)
+      if (network.edges.at(-1)?.from === tail.id) network.edges.unshift(network.edges.pop()!)
+    }
   }
   return network
 }

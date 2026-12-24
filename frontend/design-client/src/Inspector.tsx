@@ -203,6 +203,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     snap: panel.snap,
     pencil: panel.pencil,
     frameCrop: panel.frameCrop,
+    editingVertex: panel.editingVertex,
+    editingVertices: panel.editingVertices,
+    sketchPointSnap: panel.sketchPointSnap,
+    snapPixels: panel.snapPixels,
   }))
   const ids = s.selection
   const n = s.doc.nodes[ids[0]]

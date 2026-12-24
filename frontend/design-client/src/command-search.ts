@@ -593,13 +593,15 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
       const hasAny = action.target === 'fill' ? nodes.some(node => node.fills.length > 0) : nodes.some(node => node.strokes.length > 0)
       return hasAny ? undefined : phrase(locale, action.target === 'fill' ? '所选图层没有填充' : '所选图层没有描边', action.target === 'fill' ? 'Selected layers have no fills' : 'Selected layers have no strokes')
     }
-    if (action.target === 'fill' && nodes.every(node => node.fills.length >= resourceLimits().maxFillsPerLayer)) {
-      const limit = resourceLimits().maxFillsPerLayer
-      return phrase(locale, `填充数量已达上限（${limit}）`, `Fill limit reached (${limit})`)
+    if (action.target === 'fill') {
+      const limit = Math.min(16, resourceLimits().maxFillsPerLayer)
+      if (nodes.every(node => node.fills.length >= limit))
+        return phrase(locale, `填充数量已达上限（${limit}）`, `Fill limit reached (${limit})`)
     }
-    if (action.target === 'stroke' && nodes.every(node => node.strokes.length >= resourceLimits().maxStrokesPerLayer)) {
-      const limit = resourceLimits().maxStrokesPerLayer
-      return phrase(locale, `描边数量已达上限（${limit}）`, `Stroke limit reached (${limit})`)
+    if (action.target === 'stroke') {
+      const limit = Math.min(16, resourceLimits().maxStrokesPerLayer)
+      if (nodes.every(node => node.strokes.length >= limit))
+        return phrase(locale, `描边数量已达上限（${limit}）`, `Stroke limit reached (${limit})`)
     }
     return undefined
   }
@@ -977,6 +979,11 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command === 'style-add-tint' || command === 'style-add-fill' || command === 'style-add-border') {
     const owned = mutable()
     if (owned) return owned
+    const fills = command !== 'style-add-border'
+    const limit = Math.min(16, fills ? resourceLimits().maxFillsPerLayer : resourceLimits().maxStrokesPerLayer)
+    if (nodes.every(node => (fills ? node.fills.length : node.strokes.length) >= limit))
+      return phrase(locale, fills ? `填充数量已达上限（${limit}）` : `描边数量已达上限（${limit}）`,
+        fills ? `Fill limit reached (${limit})` : `Stroke limit reached (${limit})`)
   }
   if (command === 'sketch-transform') {
     if (nodes.length !== 1) return phrase(locale, '请选择单个图层', 'Select one layer')
@@ -1674,6 +1681,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     const { target, op } = action
     const before = editor.state.version
     if (target === 'fill') {
+      const limit = Math.min(16, resourceLimits().maxFillsPerLayer)
       editor.update(ids, node => {
         if (node.kind === 'slice') return
         if (op === 'clear') {
@@ -1686,9 +1694,10 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
             for (const key of Object.keys(node.bindings)) if (key.startsWith('fills.')) delete node.bindings[key]
             if (!Object.keys(node.bindings).length) delete node.bindings
           }
-        } else if (node.fills.length < resourceLimits().maxFillsPerLayer) node.fills.push(paint('#d9d9d9'))
+        } else if (node.fills.length < limit) node.fills.push(paint('#d9d9d9'))
       }, op === 'clear' ? '清除填充' : '添加填充')
     } else {
+      const limit = Math.min(16, resourceLimits().maxStrokesPerLayer)
       editor.update(ids, node => {
         if (node.kind === 'slice') return
         if (op === 'clear') {
@@ -1704,7 +1713,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
             }
             if (!Object.keys(node.bindings).length) delete node.bindings
           }
-        } else if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(stroke('#000000', 1))
+        } else if (node.strokes.length < limit) node.strokes.push(stroke('#000000', 1))
       }, op === 'clear' ? '清除描边' : '添加描边')
     }
     if (editor.state.version !== before) record()
