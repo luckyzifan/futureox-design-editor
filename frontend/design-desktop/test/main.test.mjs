@@ -6,7 +6,7 @@ import { desktopText } from '../src/native-locale.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { readFile, mkdtemp, rm, mkdir, writeFile, rename, realpath, symlink, readdir, stat } from 'node:fs/promises'
+import { readFile, mkdtemp, rm, mkdir, writeFile, rename, realpath, symlink, readdir, stat, chmod } from 'node:fs/promises'
 import { makeFd, productZip } from './product-export-fixtures.mjs'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
@@ -1935,6 +1935,55 @@ test('invalid Finder input reports failure without blocking the next item, while
     state.openFailure = undefined
     assert.equal((await state.invoke('open-pending')).displayName, 'valid.fd')
   } finally { await state.dispose() }
+})
+
+test('#6214 permission and size failures advance the Finder queue instead of blocking later files', async () => {
+  for (const code of ['EACCES', 'ENOENT', 'TOO_LARGE', 'DOCUMENT_RESOURCE_LIMIT', 'SKETCH_ARCHIVE_TOO_LARGE']) {
+    const state = await host({ startupFiles: ['/tmp/blocked.fd', '/tmp/valid.fd'] })
+    try {
+      state.openFailure = code
+      const failed = await state.invoke('open-pending')
+      assert.equal(failed.status, 'error', code)
+      assert.equal(failed.code, code)
+      state.openFailure = undefined
+      const next = await state.invoke('open-pending')
+      assert.equal(next.status, 'ok', code)
+      assert.equal(next.displayName, 'valid.fd', code)
+      assert.equal((await state.invoke('document-accept', { handle: next.handle })).status, 'ok')
+      assert.equal((await state.invoke('open-pending')).status, 'cancelled')
+    } finally { await state.dispose() }
+  }
+})
+
+test('#6214 an unreadable native import reports EACCES once and does not block the next Finder file', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const state = await host()
+  const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-6214-queue-')))
+  try {
+    const blocked = path.join(outside, 'blocked.sketch')
+    const valid = path.join(outside, 'valid.svg')
+    await writeFile(blocked, 'not-readable')
+    await writeFile(valid, '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>')
+    await chmod(blocked, 0)
+    const emitOpenFile = filePath => {
+      let prevented = false
+      state.electron.app.emit('open-file', { preventDefault() { prevented = true } }, filePath)
+      assert.equal(prevented, true)
+    }
+    emitOpenFile(blocked)
+    emitOpenFile(valid)
+    const failed = await state.invoke('open-pending-import')
+    assert.equal(failed.status, 'error')
+    assert.equal(failed.code, 'EACCES')
+    const next = await state.invoke('open-pending-import')
+    assert.equal(next.status, 'ok')
+    assert.equal(next.displayName, 'valid.svg')
+    assert.equal(next.kind, 'import')
+    assert.deepEqual(await state.invoke('open-pending-import'), { status: 'cancelled' })
+  } finally {
+    await chmod(path.join(outside, 'blocked.sketch'), 0o600).catch(() => {})
+    await rm(outside, { recursive: true, force: true })
+    await state.dispose()
+  }
 })
 
 

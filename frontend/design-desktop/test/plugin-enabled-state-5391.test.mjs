@@ -6,10 +6,11 @@ import path from 'node:path'
 import test from 'node:test'
 import { createDesktopPluginHost } from '../src/ipc-plugin-handlers.mjs'
 import { NATIVE_PLUGIN_SCHEMA, nativePlatformKey } from '../src/native-plugin-host.mjs'
+import { APP_URL } from '../src/security.mjs'
 
 function makeHost(root, requests, source) {
   const handlers = new Map(), listeners = new Map(), messages = []
-  const win = { isDestroyed: () => false, webContents: { send: (...args) => messages.push(args) } }
+  const win = { isDestroyed: () => false, webContents: { send: (...args) => messages.push(args), mainFrame: { url: APP_URL } } }
   const host = createDesktopPluginHost({
     app: { getPath: () => root }, BrowserWindow: class {},
     dialog: { showOpenDialog: async () => ({ canceled: !source, filePaths: source ? [source] : [] }) },
@@ -85,7 +86,7 @@ test('installed plugins can be disabled persistently without purging storage; gu
       await assert.rejects(entry.call('plugins-ui-open', { grant: plugin.grant, html: '<p>hello</p>' }), { code: 'PLUGIN_DISABLED' })
       await assert.rejects(entry.call('plugins-fetch', { grant: plugin.grant, url: 'https://example.com', method: 'GET' }), { code: 'PLUGIN_DISABLED' })
       await assert.rejects(entry.call('plugins-native-run', { grant: plugin.grant }), { code: 'PLUGIN_DISABLED' })
-      const evt = { sender: entry.win.webContents }
+      const evt = { sender: entry.win.webContents, senderFrame: entry.win.webContents.mainFrame }
       entry.listeners.get('design-desktop:plugins-exec')(evt, { grant: plugin.grant, file: 'tool' })
       assert.equal(evt.returnValue.code, 'PLUGIN_DISABLED')
     }

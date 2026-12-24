@@ -164,10 +164,19 @@ function writeItems(storage: PluginStorage, pluginId: string, items: Record<stri
   else storage.set(stored, JSON.stringify({ __v: 2, items } satisfies Stored))
 }
 
-function decodedLength(base64: string) {
-  if (base64.length > BYTE_PART_CHARS || base64.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(base64))
-    throw new PluginApiError('invalid_value', 'clientStorage bytes are not valid base64')
-  return atob(base64).length
+function invalidBase64(): never {
+  throw new PluginApiError('invalid_value', 'clientStorage bytes are not valid base64')
+}
+
+function decodedLength(base64: unknown) {
+  if (typeof base64 !== 'string' || base64.length > BYTE_PART_CHARS || base64.length % 4 !== 0 ||
+      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(base64))
+    invalidBase64()
+  try {
+    return atob(base64 as string).length
+  } catch {
+    invalidBase64()
+  }
 }
 
 export function clientStorageGet(storage: PluginStorage, pluginId: string, key: unknown): { found: boolean; kind?: 'json' | 'undefined' | 'bytes'; value: unknown; parts?: string[] } {

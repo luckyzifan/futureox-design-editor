@@ -27,7 +27,7 @@ export function parseFontStyle(style: string): { weight: number; italic: boolean
   const italic = /\b(?:italic|oblique)\b/i.test(trimmed)
   const base = trimmed.replace(/\b(?:italic|oblique)\b/gi, '').replace(/\s+/g, ' ').trim()
   if (!base && italic) return { weight: 400, italic: true }
-  const weight = WEIGHTS[base]
+  const weight = Object.hasOwn(WEIGHTS, base) ? WEIGHTS[base] : undefined
   if (!weight) return null
   return { weight, italic }
 }

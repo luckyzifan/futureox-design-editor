@@ -36,8 +36,9 @@ export function toFigmaTextCase(value: TextCase | undefined): string {
 }
 
 export function parseFigmaTextCase(value: unknown): TextCase {
-  const mapped = FIGMA_TEXT_CASE_TO_MODEL[String(value)]
-  if (!mapped) throw new PluginApiError('unsupported_api', `textCase ${String(value)} is not available`)
+  const raw = String(value)
+  const mapped = Object.hasOwn(FIGMA_TEXT_CASE_TO_MODEL, raw) ? FIGMA_TEXT_CASE_TO_MODEL[raw] : undefined
+  if (!mapped) throw new PluginApiError('unsupported_api', `textCase ${raw} is not available`)
   return mapped
 }
 

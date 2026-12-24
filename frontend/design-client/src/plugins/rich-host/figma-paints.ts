@@ -252,8 +252,9 @@ export function mapEffects(value: unknown, colorSpace: FigmaColorSpace = 'srgb')
       made.radius = finite(effectValue.radius ?? 0, 'effect.radius', 0, 1000)
       made.spread = finite(effectValue.spread ?? 0, 'effect.spread', -1e7, 1e7)
       if (effectValue.blendMode !== undefined) {
-        const blend = FIGMA_TO_BLEND[String(effectValue.blendMode)]
-        if (!blend) throw new PluginApiError('invalid_value', `effect.blendMode ${String(effectValue.blendMode)} is not supported`)
+        const rawBlend = String(effectValue.blendMode)
+        const blend = Object.hasOwn(FIGMA_TO_BLEND, rawBlend) ? FIGMA_TO_BLEND[rawBlend] : undefined
+        if (!blend) throw new PluginApiError('invalid_value', `effect.blendMode ${rawBlend} is not supported`)
         made.blend = (blend === 'pass-through' ? 'normal' : blend) as Effect['blend']
       }
       if (effectValue.showShadowBehindNode !== undefined) {
@@ -363,7 +364,7 @@ export function mapEffects(value: unknown, colorSpace: FigmaColorSpace = 'srgb')
         DUOTONE: 'duotone',
         MULTITONE: 'multitone',
       }
-      const mode = noiseModes[rawType]
+      const mode = Object.hasOwn(noiseModes, rawType) ? noiseModes[rawType] : undefined
       if (!mode) throw new PluginApiError('invalid_value', 'effect.noiseType must be MONOTONE, DUOTONE, or MULTITONE')
       const density = finite(effectValue.density ?? 0.5, 'effect.density', 0, 1)
       const noiseSize = parseNoiseSize(effectValue.noiseSize, [4, 4])

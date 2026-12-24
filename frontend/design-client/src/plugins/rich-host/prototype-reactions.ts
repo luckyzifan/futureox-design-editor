@@ -108,7 +108,7 @@ export function writeNavigationReactions(value: unknown): Interaction[] {
         if (duration === null) throw Object.assign(new Error('Reaction transition duration is invalid'), { code: 'invalid_value' })
         const easingRaw = transition.easing && typeof transition.easing === 'object' && !Array.isArray(transition.easing)
           ? String((transition.easing as Record<string, unknown>).type ?? '') : ''
-        const easing = EASING_TO_MODEL[easingRaw]
+        const easing = Object.hasOwn(EASING_TO_MODEL, easingRaw) ? EASING_TO_MODEL[easingRaw] : undefined
         if (!easing) throw Object.assign(new Error('Reaction transition easing is not supported'), { code: 'unsupported_api' })
         if (duration > 0) {
           next.durationMs = Math.round(duration * 1000)
