@@ -109,7 +109,7 @@ import { breakOpenPageMaskChain, creationToolStaysArmed } from './shape-creation
 import { isEmptyLeafAlphaMask } from './mask-coverage'
 import { deeperSelectionHit, interactivePath, navigateSelection, shallowSelectionHit, sketchDeleteSuccessor } from './selection-hierarchy'
 import * as Components from './components'
-import { allParents, worldMatrix, multiply, inverse, translate, apply, scene, unionBounds, boxPoints, bounds, contours, contoursToNetwork, SpatialIndex, hiddenActiveMaskSelectionEntry, type SceneEntry, type ParentMap, contains, pointInContours } from './geometry'
+import { allParents, worldMatrix, multiply, inverse, translate, apply, scene, subtreeWorldBox, unionBounds, boxPoints, bounds, contours, contoursToNetwork, SpatialIndex, hiddenActiveMaskSelectionEntry, type SceneEntry, type ParentMap, contains, pointInContours } from './geometry'
 import { restorePreservedMoveParents } from './canvas-preserved-parent'
 import {
   kernelSpatialDocument,
@@ -4745,8 +4745,8 @@ export class Editor {
     return ids.filter(id => {
       const n = source.nodes[id]
       if (!n) return false
-      const box = bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
-        .map(corner => apply(multiply(basis, worldMatrix(source, id, parents)), corner)))
+      const box = subtreeWorldBox(source, id, parents, basis) ?? // #5833 stale group frames
+        bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(corner => apply(multiply(basis, worldMatrix(source, id, parents)), corner)))
       // A non-finite pose proves nothing; such a member keeps its container.
       return [box.x, box.y, box.width, box.height].every(Number.isFinite) &&
         box.x <= target.width && box.x + box.width >= 0 && box.y <= target.height && box.y + box.height >= 0
