@@ -45,6 +45,31 @@ export function compatibleSharedStyle(field: SharedStyleField, style: SharedStyl
   return style.kind === 'effect'
 }
 
+function sharedStyleBindingsForField(field: SharedStyleField, style: SharedStyleRecord): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [path, variableId] of Object.entries(style.bindings || {})) {
+    if (!variableId) continue
+    if (field === 'fills') {
+      if (path.startsWith('fills.') ||
+          (!!style.strokes?.length && path.startsWith('strokes.')) ||
+          (!!style.effects?.length && path.startsWith('effects.'))) out[path] = variableId
+    } else if (field === 'strokes') {
+      if (style.strokes?.length) {
+        if (path.startsWith('strokes.')) out[path] = variableId
+      } else if (path.startsWith('fills.')) {
+        const rest = path.slice('fills.'.length)
+        const dot = rest.indexOf('.')
+        if (dot > 0) out[`strokes.${rest.slice(0, dot)}.paint.${rest.slice(dot + 1)}`] = variableId
+      }
+    } else if (field === 'effects') {
+      if (path.startsWith('effects.')) out[path] = variableId
+    } else if (field === 'textStyle') {
+      if (path === 'opacity' || path === 'fontSize' || path.startsWith('textStyle.')) out[path] = variableId
+    }
+  }
+  return out
+}
+
 /** Drop one resolved style reference inside an existing draft edit. Local
  * edits made while a Figma style is linked must detach that field in the same
  * undo step; otherwise the kernel re-applies the style and the edit appears to
@@ -55,19 +80,40 @@ export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedS
   const styleId = target.styleRefs?.[field]
   if (!styleId) return false
   const style = doc?.designSystem?.styles[styleId]
+  const materialized: Record<string, unknown> = {}
+  let appliedStyleBindings: Record<string, string> = {}
   if (style) {
     if (field === 'fills' && style.kind === 'paint' && Array.isArray(style.value)) {
       target.fills = cloneValue(style.value)
+      materialized.fills = cloneValue(target.fills)
+      if (style.strokes?.length) {
+        target.strokes = cloneValue(style.strokes)
+        materialized.strokes = cloneValue(target.strokes)
+      }
+      if (style.effects?.length) {
+        target.effects = cloneValue(style.effects)
+        materialized.effects = cloneValue(target.effects)
+      }
     } else if (field === 'strokes' && style.kind === 'paint') {
       materializePaintStyleStrokes(target, style)
+      materialized.strokes = cloneValue(target.strokes)
     } else if (field === 'effects' && style.kind === 'effect' && Array.isArray(style.value)) {
       target.effects = cloneValue(style.value)
+      materialized.effects = cloneValue(target.effects)
     } else if (field === 'textStyle' && style.kind === 'text' && style.value && typeof style.value === 'object') {
       const { fontSize, includeAlignment: _ia, ...rest } = style.value as Record<string, unknown>
       if (typeof fontSize === 'number') target.fontSize = fontSize
       target.textStyle = { ...target.textStyle, ...(cloneValue(rest) as NonNullable<DesignNode['textStyle']>) }
+      if (target.textStyle) materialized.textStyle = cloneValue(target.textStyle)
+      if (typeof target.fontSize === 'number') materialized.fontSize = target.fontSize
     } else if (field === 'layoutGrids' && style.kind === 'grid' && Array.isArray(style.value)) {
       target.layoutGrids = cloneValue(style.value)
+      materialized.layoutGrids = cloneValue(target.layoutGrids)
+    }
+    appliedStyleBindings = sharedStyleBindingsForField(field, style)
+    if (Object.keys(appliedStyleBindings).length) {
+      target.bindings = { ...appliedStyleBindings, ...(target.bindings || {}) }
+      materialized.bindings = cloneValue(target.bindings)
     }
   }
   delete target.styleRefs![field]
@@ -81,21 +127,124 @@ export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedS
     if (ownerId && owner?.instance) {
       const overrides = { ...owner.instance.overrides }
       const nextFields: Record<string, unknown> = overrides[key] ? { ...overrides[key] } : {}
-      if (field === 'fills') nextFields.fills = cloneValue(target.fills)
-      else if (field === 'strokes') nextFields.strokes = cloneValue(target.strokes)
-      else if (field === 'effects') nextFields.effects = cloneValue(target.effects)
-      else if (field === 'textStyle') {
-        if (target.textStyle) nextFields.textStyle = cloneValue(target.textStyle)
-        nextFields.fontSize = target.fontSize
-      } else if (field === 'layoutGrids' && target.layoutGrids) {
-        nextFields.layoutGrids = cloneValue(target.layoutGrids)
-      }
+      for (const [name, value] of Object.entries(materialized)) nextFields[name] = value
       if (target.styleRefs && Object.keys(target.styleRefs).length) nextFields.styleRefs = { ...target.styleRefs }
       else nextFields.styleRefs = {}
       overrides[key] = nextFields as (typeof overrides)[string]
       doc.nodes[ownerId] = { ...owner, instance: { ...owner.instance, overrides } }
     }
   }
+  return true
+}
+
+function resolveOverrideBase(doc: DesignDocument, owner: DesignNode, key: string): DesignNode | undefined {
+  if (key === '$root') return owner
+  for (const candidate of Object.values(doc.nodes)) {
+    if (candidate.instanceOrigin?.owner === owner.id && candidate.instanceOrigin.key === key) return candidate
+  }
+  const componentId = owner.instance?.componentId
+  if (!componentId) return undefined
+  const segments = key.split('/')
+  let currentComponentId: string | undefined = componentId
+  for (let index = 0; index < segments.length; index++) {
+    const component = currentComponentId ? doc.nodes[currentComponentId] : undefined
+    if (!component) return undefined
+    const segment = segments[index]
+    const stack = [...component.children]
+    let matched: DesignNode | undefined
+    while (stack.length) {
+      const id = stack.pop()
+      if (id === undefined) continue
+      const node = doc.nodes[id]
+      if (!node) continue
+      if ((node.componentKey || node.id) === segment) { matched = node; break }
+      if (!node.instance) for (const child of node.children) stack.push(child)
+    }
+    if (!matched) return undefined
+    if (index === segments.length - 1) return matched
+    const prefix = segments.slice(0, index + 1).join('/')
+    const swapped = owner.instance?.overrides[prefix]?.swapComponent
+    currentComponentId = typeof swapped === 'string' ? swapped : matched.instance?.componentId
+  }
+  return undefined
+}
+
+function materializeStyleOverrideField(
+  doc: DesignDocument,
+  owner: DesignNode,
+  key: string,
+  fields: Record<string, unknown>,
+  field: SharedStyleField,
+  style: SharedStyleRecord,
+) {
+  const base = resolveOverrideBase(doc, owner, key)
+  const put = (name: string, value: unknown) => {
+    if (Object.hasOwn(fields, name)) return
+    fields[name] = value
+  }
+  if (field === 'fills' && style.kind === 'paint' && Array.isArray(style.value)) {
+    put('fills', cloneValue(style.value))
+    if (style.strokes?.length) put('strokes', cloneValue(style.strokes))
+    if (style.effects?.length) put('effects', cloneValue(style.effects))
+  } else if (field === 'strokes' && style.kind === 'paint') {
+    if (!Object.hasOwn(fields, 'strokes')) {
+      if (style.strokes?.length) fields.strokes = cloneValue(style.strokes)
+      else {
+        const target = { strokes: base ? cloneValue(base.strokes) : [] } as DesignNode
+        materializePaintStyleStrokes(target, style)
+        fields.strokes = target.strokes
+      }
+    }
+  } else if (field === 'effects' && style.kind === 'effect' && Array.isArray(style.value)) {
+    put('effects', cloneValue(style.value))
+  } else if (field === 'textStyle' && style.kind === 'text' && style.value && typeof style.value === 'object') {
+    const { fontSize, includeAlignment: _ia, ...rest } = style.value as Record<string, unknown>
+    if (!Object.hasOwn(fields, 'textStyle')) {
+      fields.textStyle = { ...(base?.textStyle ? cloneValue(base.textStyle) : {}), ...(cloneValue(rest) as Record<string, unknown>) }
+    }
+    if (typeof fontSize === 'number') put('fontSize', fontSize)
+  } else if (field === 'layoutGrids' && style.kind === 'grid' && Array.isArray(style.value)) {
+    put('layoutGrids', cloneValue(style.value))
+  }
+  const styleBindings = sharedStyleBindingsForField(field, style)
+  if (Object.keys(styleBindings).length) {
+    const existing = fields.bindings && typeof fields.bindings === 'object' && !Array.isArray(fields.bindings)
+      ? fields.bindings as Record<string, string> : {}
+    fields.bindings = { ...styleBindings, ...existing }
+  }
+}
+
+/** Delete one shared style atomically, materialising every direct and
+ * instance-override reference before removing the style definition. */
+export function deleteSharedStyleInDraft(doc: DesignDocument, styleId: string): boolean {
+  const system = doc.designSystem
+  const style = system?.styles[styleId]
+  if (!system || !style) return false
+  const fields: SharedStyleField[] = ['fills', 'strokes', 'textStyle', 'effects', 'layoutGrids']
+  for (const candidate of Object.values(doc.nodes)) {
+    if (candidate.styleRefs) {
+      for (const field of fields) {
+        if (candidate.styleRefs?.[field] === styleId) detachSharedStyleFieldInDraft(candidate, field, doc)
+      }
+    }
+    const overrides = candidate.instance?.overrides
+    if (!overrides) continue
+    for (const [key, fieldsValue] of Object.entries(overrides)) {
+      if (!fieldsValue || typeof fieldsValue !== 'object') continue
+      const overrideFields = fieldsValue as Record<string, unknown>
+      const refs = overrideFields.styleRefs
+      if (!refs || typeof refs !== 'object' || Array.isArray(refs)) continue
+      for (const field of fields) {
+        if ((refs as Record<string, string>)[field] === styleId) {
+          materializeStyleOverrideField(doc, candidate, key, overrideFields, field, style)
+          delete (refs as Record<string, string>)[field]
+        }
+      }
+      if (!Object.keys(refs).length) delete overrideFields.styleRefs
+      if (!Object.keys(overrideFields).length) delete overrides[key]
+    }
+  }
+  delete system.styles[styleId]
   return true
 }
 

@@ -171,7 +171,7 @@ export function selectedDocument(
   const includedIds=new Set(Object.keys(content.nodes))
   const mapping=new Map(Object.keys(content.nodes).map(id=>[id,id]))
   const dependencies=Components.importClipboardDependencies(document,content.document,clipboardDependencyNodes(Object.values(content.nodes),semantics),mapping)
-  copyReferencedRasterAssets(document,content.document,[...Object.values(content.nodes),...Object.values(document.nodes)])
+  copyReferencedRasterAssets(document,content.document,[...Object.values(content.nodes),...Object.values(document.nodes)],[],semantics.animations)
   if (remappedSources) {
     for (const [sourceId, exportedId] of dependencies.nodeIds) {
       if (sourceId !== exportedId) remappedSources.set(exportedId, sourceId)
@@ -254,6 +254,7 @@ export function planNodePaste(snapshot:DesignDocument,serialized:string,options:
   const semantics=captureClipboardSemantics(content.document,Object.values(content.nodes),content.roots,{external:true})
   if(content.roots.length===1&&content.nodes[content.roots[0]].component&&!hasClipboardSemantics(semantics)){
     const source=content.nodes[content.roots[0]],componentId=Components.importDefinitions(candidate,content.document,source.id)
+    copyReferencedRasterAssets(candidate,content.document,Object.values(content.nodes),[],semantics.animations)
     const created=Components.insertInstance(candidate,componentId,options.pageId,{x:source.transform[4]+delta.x,y:source.transform[5]+delta.y})
     // Explicit page-root coordinate semantics retain rotation/scale, unlike UI smart paste.
     candidate.nodes[created].transform=multiply(translate(delta.x,delta.y),source.transform)
@@ -262,6 +263,7 @@ export function planNodePaste(snapshot:DesignDocument,serialized:string,options:
   const includedIds=new Set(Object.keys(content.nodes))
   const mapping=new Map(Object.keys(content.nodes).map(id=>[id,uid()]))
   const dependencies=Components.importClipboardDependencies(candidate,content.document,clipboardDependencyNodes(Object.values(content.nodes),semantics),mapping)
+  copyReferencedRasterAssets(candidate,content.document,Object.values(content.nodes),[],semantics.animations)
   for(const [id,source]of Object.entries(content.nodes)){
     const n=cloneValue(source);Components.remapReferences(n,dependencies.nodeIds,content.document);remapDesignDependencies(n,dependencies.designSystem)
     remapCopiedConnector(n, content.document, includedIds, mapping, delta)

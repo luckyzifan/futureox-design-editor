@@ -1,4 +1,5 @@
 import type { DesignDocument, DesignNode, Paint } from './model'
+import type { AnimationClip } from './animation'
 import type { DesignSystem } from './design-system'
 import { isEmbeddedRasterUri } from './embedded-raster'
 
@@ -190,6 +191,7 @@ export function copyReferencedRasterAssets(
   source: DesignDocument,
   nodes: Iterable<DesignNode>,
   extraStyleIds: Iterable<string> = [],
+  animations?: Iterable<AnimationClip>,
 ): void {
   const sourceTable = source.designSystem?.rasterAssets
   if (!sourceTable) return
@@ -238,6 +240,30 @@ export function copyReferencedRasterAssets(
     }
   }
   for (const styleId of extraStyleIds) scanStyle(styleId)
+  const scanKeyframe = (keyframe: unknown) => {
+    if (!keyframe || typeof keyframe !== 'object') return
+    const value = (keyframe as { value?: unknown }).value
+    if (!value || typeof value !== 'object') return
+    const pose = value as { fills?: unknown; strokes?: unknown }
+    scanPaints(pose.fills)
+    scanStrokes(pose.strokes)
+  }
+  for (const clip of animations ?? source.animations ?? []) {
+    for (const track of clip.tracks) {
+      for (const keyframe of track.keyframes) scanKeyframe(keyframe)
+      for (const keyframe of track.authoredKeyframes ?? []) scanKeyframe(keyframe)
+      if (track.properties) {
+        for (const [channel, entries] of Object.entries(track.properties)) {
+          if ((channel !== 'fills' && channel !== 'strokes') || !Array.isArray(entries)) continue
+          for (const entry of entries) {
+            if (!entry || typeof entry !== 'object' || !('value' in entry)) continue
+            if (channel === 'fills') scanPaints((entry as { value?: unknown }).value)
+            else scanStrokes((entry as { value?: unknown }).value)
+          }
+        }
+      }
+    }
+  }
   if (!refs.size) return
   const system = target.designSystem ??= {
     collections: {},

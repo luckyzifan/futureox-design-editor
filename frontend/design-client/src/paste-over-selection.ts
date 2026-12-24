@@ -69,7 +69,7 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
         const ids = new Map(copied.map(n => [n.id, uid()]))
         connectorIds = ids
         const dependencies = importClipboardDependencies(d, source, clipboardDependencyNodes(copied, semantics), ids)
-        copyReferencedRasterAssets(d, source, copied)
+        copyReferencedRasterAssets(d, source, copied, [], semantics.animations)
         for (const original of copied) {
           const n = cloneValue(original)
           remapReferences(n, dependencies.nodeIds, source); remapDesignDependencies(n, dependencies.designSystem)

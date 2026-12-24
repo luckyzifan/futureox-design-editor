@@ -116,7 +116,7 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
     if (localCatalogs.categories !== undefined) system.annotationCategories = localCatalogs.categories
     if (localCatalogs.motion !== undefined) system.motionTextStyles = localCatalogs.motion
   }
-  copyReferencedRasterAssets(target, source, nodes)
+  copyReferencedRasterAssets(target, source, nodes, [], semantics.animations)
   // An unstamped component template uses its source UUID as the semantic key.
   // Keep that key when its actual target node ID changes.
   const sourceKeys = new Set<string>()

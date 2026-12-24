@@ -43,7 +43,7 @@ export { strokeHasInk } from './stroke-ink'
 import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
 import { validColor } from './color'
-import { copyReferencedRasterAssets } from './raster-assets'
+import { copyReferencedRasterAssets } from './raster-assets'; import { cleanupDeletedDocumentReferences } from './pattern-source-cleanup'
 import { sanitizeDocumentColorsForUnmanaged } from './unmanaged-colors'
 import { clearWholeTextRunColor } from './text'
 import type { PaintColorTarget, SolidFillDraft, PropertyPreviewLease, PropertyPreviewResult, PropertyPreviewBoundary } from './property-preview'
@@ -1495,7 +1495,7 @@ export class Editor {
           for(const r of draft.reviews)if(r.nodeId&&!draft.nodes[r.nodeId]){if(projectedNode(before.doc,r.nodeId))r.position=apply(worldMatrix(before.doc,r.nodeId),r.position);delete r.nodeId}
         }
         if (draft.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf(authored), featureNodesOf(authored)) || hasLayerExports(featureDocOf(authored), featureNodesOf(authored)))) draft.schemaVersion = Math.max(8,draft.schemaVersion) as 8 | 9 | 10
-        if (!skipDeletedScan || hasInvalidMotionPathTrim(draft as DesignDocument)) pruneAnimations(draft as DesignDocument)
+        if (!skipDeletedScan || hasInvalidMotionPathTrim(draft as DesignDocument)) pruneAnimations(draft as DesignDocument); if (!skipDeletedScan) cleanupDeletedDocumentReferences(before.doc, authored, draft as DesignDocument)
         if (!skipDeletedScan) prunePrototypeReferences(before.doc, draft as DesignDocument)
       }))
       const paused = this.pausesSmartLayout
@@ -3902,7 +3902,7 @@ export class Editor {
     const includedIds = new Set(Object.keys(content.nodes))
     const ids = new Map(Object.keys(content.nodes).map(id => [id, id]))
     const dependencies = Components.importClipboardDependencies(document, content.document, clipboardDependencyNodes(Object.values(content.nodes), semantics), ids)
-    copyReferencedRasterAssets(document, content.document, Object.values(content.nodes))
+    copyReferencedRasterAssets(document, content.document, Object.values(content.nodes), [], semantics.animations)
     for (const [id, original] of Object.entries(content.nodes)) {
       const n = cloneValue(original)
       Components.remapReferences(n, dependencies.nodeIds, content.document)
@@ -4380,7 +4380,7 @@ export class Editor {
       let created = ''
       this.change('粘贴组件实例', (d) => {
         const componentId = Components.importDefinitions(d, content.document, source.id)
-        copyReferencedRasterAssets(d, content.document, Object.values(content.nodes))
+        copyReferencedRasterAssets(d, content.document, Object.values(content.nodes), [], semantics.animations)
         created = Components.insertInstance(d, componentId, this.state.page, {
           x: source.transform[4] + delta.x,
           y: source.transform[5] + delta.y,
@@ -4425,7 +4425,7 @@ export class Editor {
           clipboardDependencyNodes(Object.values(content.nodes), semantics),
           ids,
         )
-        copyReferencedRasterAssets(d, content.document, Object.values(content.nodes))
+        copyReferencedRasterAssets(d, content.document, Object.values(content.nodes), [], semantics.animations)
         for (const [id, source] of Object.entries(content.nodes)) {
           const n = cloneValue(source)
           Components.remapReferences(n, dependencies.nodeIds, content.document)

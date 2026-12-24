@@ -6,7 +6,7 @@ import { syncSketchSwatchTables } from './sketch-swatch'
 import { cloneValue } from './draft'
 import { emptySystem, isMotionVariable, MOTION_VARIABLE_SCHEMA, variableValue, type DesignSystem, type VariableValue } from './design-system'
 import { uid, type DesignDocument, type DesignNode } from './model'
-import { isPrototypeEasing, type PrototypeAction } from './prototype'
+import { isPrototypeEasing, type Interaction, type PrototypeAction } from './prototype'
 import { utf8ByteLength } from './shared/encoding'
 import { VARIANT_BINDING_PREFIX, variantBindingAxis } from './variant-binding-paths'
 
@@ -195,6 +195,13 @@ export function collectionReferences(doc: DesignDocument, id: string, locale: 'z
   const result: string[] = []
   for (const v of Object.values(doc.designSystem?.variables || {}))
     if (v.collection === id) result.push(locale === 'en' ? `Variable “${v.name}”` : `变量「${v.name}」`)
+  for (const [childId, col] of Object.entries(doc.designSystem?.collections || {})) {
+    if (childId === id || col.extendsCollectionId !== id) continue
+    result.push(({
+      en: `Extended collection “${col.name}”`,
+      'zh-CN': `扩展集合「${col.name}」`,
+    } as const)[locale])
+  }
   for (const page of doc.pages)
     if (Object.hasOwn(page.variableModes || {}, id))
       result.push(locale === 'en' ? `Page “${page.name}” · Page mode` : `页面「${page.name}」· 页面模式`)
@@ -218,6 +225,14 @@ export function modeReferences(doc: DesignDocument, id: string, mode: string, lo
   for (const n of Object.values(doc.nodes)) for (const { label, value } of refs(n, locale))
     if (value.variableModes?.[id] === mode)
       result.push(locale === 'en' ? `${label} · Local mode` : `${label} · 局部模式`)
+  for (const [varId, modes] of Object.entries(c.overrides || {}))
+    if (modes && typeof modes === 'object' && Object.hasOwn(modes, mode)) {
+      const variableName = doc.designSystem?.variables[varId]?.name || varId
+      result.push(({
+        en: `Extended collection “${c.name}” override · ${variableName} / ${mode}`,
+        'zh-CN': `扩展集合「${c.name}」覆盖 · ${variableName} / ${mode}`,
+      } as const)[locale])
+    }
   return result.concat(prototypeVariableModeReferences(doc, id, mode, locale))
 }
 /** Includes both imported metadata references and the player's independently resolved target/mode. */
@@ -382,26 +397,84 @@ export function deleteVariableMode(doc: DesignDocument, id: string, mode: string
   for (const v of Object.values(doc.designSystem!.variables)) if (v.collection === id) delete v.values[mode]
   syncSketchSwatchTables(doc)
 }
+function prunePrototypeActions(
+  doc: DesignDocument,
+  removeAction: (action: PrototypeAction) => boolean,
+  removeEvent: (event: Interaction) => boolean = () => false,
+) {
+  const prototype = doc.prototype
+  if (!prototype) return
+  const prune = (items: PrototypeAction[]): PrototypeAction[] => items.flatMap(action => {
+    if (action.kind === 'if') {
+      if (removeAction(action)) return []
+      const thenActions = prune(action.thenActions || [])
+      const elseActions = prune(action.elseActions || [])
+      if (!thenActions.length && !elseActions.length) return []
+      return [{ ...action, thenActions, elseActions }]
+    }
+    return removeAction(action) ? [] : [action]
+  })
+  for (const [ownerId, events] of Object.entries(prototype.interactions)) {
+    const retained = events.flatMap(event => {
+      if (removeEvent(event)) return []
+      const actions = prune(event.actions)
+      const endActions = event.endActions ? prune(event.endActions) : undefined
+      if (!actions.length && !endActions?.length) return []
+      const next: Interaction = { ...event, actions }
+      if (endActions?.length) next.endActions = endActions
+      else delete next.endActions
+      return [next]
+    })
+    if (retained.length) prototype.interactions[ownerId] = retained
+    else delete prototype.interactions[ownerId]
+  }
+}
+function actionUsesVariable(action: PrototypeAction, id: string) {
+  return action.targetVariable === id ||
+    action.targetVariableData?.id === id ||
+    (action.kind === 'set-variable' && action.target === id) ||
+    expressionVariables(action.expression).some(ref => ref.id === id)
+}
+function remapDeletedPrototypeMode(doc: DesignDocument, id: string, mode: string, fallback: string) {
+  const sys = doc.designSystem
+  if (!sys) return
+  for (const { action } of actions(doc)) {
+    const targetId = actionVariable(action), dataId = actionDataVariable(action)
+    const targetHere = !!targetId && sys.variables[targetId]?.collection === id
+    const dataHere = !!dataId && sys.variables[dataId]?.collection === id
+    const setHere = action.targetVariableSetId === id || action.targetVariableSetKey === id
+    if (action.targetVariableModeId === mode && (targetHere || setHere)) action.targetVariableModeId = fallback
+    if (action.targetVariableData?.modeId === mode &&
+        (dataHere || (targetHere && !action.targetVariableModeId) || (setHere && !dataId)))
+      action.targetVariableData.modeId = fallback
+  }
+}
 /** Figma-compatible force delete: unbinds references cleanly (materializing
  * aliases/overrides) and deletes the variable in one atomic step. */
 export function forceDeleteVariable(doc: DesignDocument, id: string) {
   const sys = doc.designSystem
   if (!sys || !Object.hasOwn(sys.variables, id)) return
+  // Resolve every alias materialization before mutating so a broken alias
+  // chain fails closed without leaving a required mode key missing.
+  const replacements: Array<{ values: Record<string, VariableValue>; mode: string; value: string | number | boolean }> = []
   for (const [otherId, v] of Object.entries(sys.variables)) {
     if (otherId === id) continue
     for (const [mode, val] of Object.entries(v.values)) {
       if (typeof val === 'object' && val.alias === id) {
-        try { v.values[mode] = variableValue(sys, id, { ...sys.activeModes, [v.collection]: mode }) } catch { delete v.values[mode] }
+        replacements.push({ values: v.values, mode, value: variableValue(sys, id, { ...sys.activeModes, [v.collection]: mode }) })
       }
     }
   }
+  for (const replacement of replacements) replacement.values[replacement.mode] = replacement.value
   for (const col of Object.values(sys.collections)) {
     if (!col.overrides) continue
     delete col.overrides[id]
-    for (const modes of Object.values(col.overrides)) {
+    for (const [varId, modes] of Object.entries(col.overrides)) {
+      if (!modes || typeof modes !== 'object') continue
       for (const [mode, val] of Object.entries(modes)) {
         if (typeof val === 'object' && val !== null && val.alias === id) delete modes[mode]
       }
+      if (!Object.keys(modes).length) delete col.overrides[varId]
     }
     if (!Object.keys(col.overrides).length) delete col.overrides
   }
@@ -415,8 +488,11 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
     stripBindings(node.bindings)
     if (node.bindings && !Object.keys(node.bindings).length) delete node.bindings
     if (node.instance?.overrides) {
-      for (const fields of Object.values(node.instance.overrides)) {
-        stripBindings(fields.bindings as Record<string, string> | undefined)
+      for (const [key, fields] of Object.entries(node.instance.overrides)) {
+        const bindings = fields.bindings as Record<string, string> | undefined
+        stripBindings(bindings)
+        if (bindings && typeof bindings === 'object' && !Array.isArray(bindings) && !Object.keys(bindings).length) delete fields.bindings
+        if (!Object.keys(fields).length) delete node.instance.overrides[key]
       }
     }
   }
@@ -424,14 +500,26 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
     stripBindings(style.bindings)
     if (style.bindings && !Object.keys(style.bindings).length) delete style.bindings
   }
+  for (const { action } of actions(doc)) {
+    if (action.transitionDurationVar === id) delete action.transitionDurationVar
+    if (action.transitionEasingVar === id) delete action.transitionEasingVar
+  }
+  prunePrototypeActions(doc, action => actionUsesVariable(action, id), event => event.condition?.variable === id)
   delete sys.variables[id]
   syncSketchSwatchTables(doc)
 }
 export function forceDeleteVariableCollection(doc: DesignDocument, id: string) {
   const sys = doc.designSystem
   if (!sys || !Object.hasOwn(sys.collections, id)) return
+  const targetCollection = sys.collections[id]
   const memberIds = Object.entries(sys.variables).filter(([, v]) => v.collection === id).map(([vid]) => vid)
   for (const vid of memberIds) forceDeleteVariable(doc, vid)
+  prunePrototypeActions(doc, action => action.targetVariableSetId === id || action.targetVariableSetKey === id)
+  for (const col of Object.values(sys.collections)) {
+    if (col === targetCollection || col.extendsCollectionId !== id) continue
+    delete col.extendsCollectionId
+    delete col.overrides
+  }
   for (const page of doc.pages) {
     if (page.variableModes && Object.hasOwn(page.variableModes, id)) {
       delete page.variableModes[id]
@@ -444,9 +532,11 @@ export function forceDeleteVariableCollection(doc: DesignDocument, id: string) {
       if (!Object.keys(node.variableModes).length) delete node.variableModes
     }
     if (node.instance?.overrides) {
-      for (const fields of Object.values(node.instance.overrides)) {
+      for (const [key, fields] of Object.entries(node.instance.overrides)) {
         const vm = fields.variableModes as Record<string, string> | undefined
         if (vm && Object.hasOwn(vm, id)) delete vm[id]
+        if (vm && typeof vm === 'object' && !Array.isArray(vm) && !Object.keys(vm).length) delete fields.variableModes
+        if (!Object.keys(fields).length) delete node.instance.overrides[key]
       }
     }
   }
@@ -460,18 +550,35 @@ export function forceDeleteVariableMode(doc: DesignDocument, id: string, mode: s
   const fallback = c.modes.find(m => m !== mode) ?? c.modes[0]
   if (c.defaultMode === mode) c.defaultMode = fallback
   if (doc.designSystem && doc.designSystem.activeModes[id] === mode) doc.designSystem.activeModes[id] = fallback
+  if (c.overrides) {
+    for (const [varId, modes] of Object.entries(c.overrides)) {
+      if (!modes || typeof modes !== 'object') continue
+      if (Object.hasOwn(modes, mode)) delete modes[mode]
+      if (!Object.keys(modes).length) delete c.overrides[varId]
+    }
+    if (!Object.keys(c.overrides).length) delete c.overrides
+  }
   for (const page of doc.pages) {
-    if (page.variableModes?.[id] === mode) delete page.variableModes[id]
+    if (page.variableModes?.[id] === mode) {
+      delete page.variableModes[id]
+      if (!Object.keys(page.variableModes).length) delete page.variableModes
+    }
   }
   for (const node of Object.values(doc.nodes)) {
-    if (node.variableModes?.[id] === mode) delete node.variableModes[id]
+    if (node.variableModes?.[id] === mode) {
+      delete node.variableModes[id]
+      if (!Object.keys(node.variableModes).length) delete node.variableModes
+    }
     if (node.instance?.overrides) {
-      for (const fields of Object.values(node.instance.overrides)) {
+      for (const [key, fields] of Object.entries(node.instance.overrides)) {
         const vm = fields.variableModes as Record<string, string> | undefined
         if (vm?.[id] === mode) delete vm[id]
+        if (vm && typeof vm === 'object' && !Array.isArray(vm) && !Object.keys(vm).length) delete fields.variableModes
+        if (!Object.keys(fields).length) delete node.instance.overrides[key]
       }
     }
   }
+  remapDeletedPrototypeMode(doc, id, mode, fallback)
   c.modes = c.modes.filter(m => m !== mode)
   for (const v of Object.values(doc.designSystem!.variables)) if (v.collection === id) delete v.values[mode]
   syncSketchSwatchTables(doc)

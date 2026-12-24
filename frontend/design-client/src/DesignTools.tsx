@@ -7,7 +7,7 @@ import { normalizePrototypeKey, type PrototypeTrigger } from './prototype-trigge
 import { validatePrototype } from './automation/interactions'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { useInterfacePreferences } from './interface-preference'
-import { applySharedStyleInDraft, type SharedStyleField } from './shared-style-apply'
+import { applySharedStyleInDraft, deleteSharedStyleInDraft, type SharedStyleField } from './shared-style-apply'
 import { ColorSwatchPicker } from './ColorInput'
 import { DeferredPanel } from './deferred-panel'
 import { loadPrototypePlayer, loadVariablesPanel } from './design-tools-loaders'
@@ -81,16 +81,6 @@ function styleKindBadgeLabel(kind: string, locale: 'zh-CN' | 'en'): string {
 
 function styleFieldForKind(kind: string): SharedStyleField {
   return kind === 'paint' ? 'fills' : kind === 'effect' ? 'effects' : kind === 'grid' ? 'layoutGrids' : 'textStyle'
-}
-
-function clearRemovedStyleRefs(refs: Record<string, string>, styleId: string): string[] {
-  const removed: string[] = []
-  for (const [refField, refId] of Object.entries(refs)) {
-    if (refId !== styleId) continue
-    delete refs[refField]
-    removed.push(refField)
-  }
-  return removed
 }
 
 export function DesignTools({ editor, onClose, initialTab = 'variables', embedded = false, allowPrototype = true, onPresent }: { editor: Editor; onClose: () => void; initialTab?: DesignToolsTab; embedded?: boolean; allowPrototype?: boolean; onPresent?: (startNode?: string) => void }) {
@@ -324,26 +314,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                       setRenamingStyleId(null)
                     }
                     const removeStyle = () => {
-                      editor.change('删除共享样式', draft => {
-                        if (!draft.designSystem?.styles[id]) return
-                        delete draft.designSystem.styles[id]
-                        for (const candidate of Object.values(draft.nodes)) {
-                          if (candidate.styleRefs) {
-                            const removed = clearRemovedStyleRefs(candidate.styleRefs, id)
-                            if (removed.includes('fills')) delete candidate.sketchLayerStyleOverridden
-                            if (!Object.keys(candidate.styleRefs).length) delete candidate.styleRefs
-                          }
-                          const overrides = candidate.instance?.overrides
-                          if (!overrides) continue
-                          for (const [overrideKey, fields] of Object.entries(overrides)) {
-                            const refs = fields.styleRefs
-                            if (!refs || typeof refs !== 'object' || Array.isArray(refs)) continue
-                            clearRemovedStyleRefs(refs as Record<string, string>, id)
-                            if (!Object.keys(refs).length) delete fields.styleRefs
-                            if (!Object.keys(fields).length) delete overrides[overrideKey]
-                          }
-                        }
-                      })
+                      editor.change('删除共享样式', draft => { deleteSharedStyleInDraft(draft, id) })
                       if (renamingStyleId === id) setRenamingStyleId(null)
                     }
                     return (
