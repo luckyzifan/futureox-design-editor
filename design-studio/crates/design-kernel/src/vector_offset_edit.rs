@@ -203,7 +203,11 @@ fn joined_paths(source: &Node, amount: f64, join: OffsetJoin) -> Result<(Path, P
         let open = offset_open_contours(&lines, amount, join, TOLERANCE)?;
         return Ok((Path::default(), open));
     }
-    let stroke_join = if join == OffsetJoin::Bevel { "bevel" } else { "miter" };
+    let stroke_join = if join == OffsetJoin::Bevel {
+        "bevel"
+    } else {
+        "miter"
+    };
     let outline = outline(&lines, amount.abs() * 2., "square", stroke_join, TOLERANCE)?;
     let operation = if amount > 0. {
         Operation::Union
@@ -350,15 +354,26 @@ mod tests {
             }
         });
         let err = crate::validate_document_json(&bad_doc.to_string()).unwrap_err();
-        assert!(err.contains("Open paths require a positive offset"), "{err}");
+        assert!(
+            err.contains("Open paths require a positive offset"),
+            "{err}"
+        );
 
         // Positive offset on a 2-vertex horizontal line stays a 2-vertex open parallel path
         // (NOT a 108-vertex closed round capsule).
         let mut positive = line.clone();
         positive.path_offset = 10.;
         let (fill, stroke) = positive.paths().unwrap();
-        assert!(fill.commands.is_empty(), "open path offset must stay open (no closed fill)");
-        assert_eq!(stroke.commands.len(), 2, "2-vertex line stays 2 commands: {:?}", stroke.commands);
+        assert!(
+            fill.commands.is_empty(),
+            "open path offset must stay open (no closed fill)"
+        );
+        assert_eq!(
+            stroke.commands.len(),
+            2,
+            "2-vertex line stays 2 commands: {:?}",
+            stroke.commands
+        );
         let prepared_round = prepare(&line, 10., false).unwrap();
         let prepared_square = prepare(&line, 10., true).unwrap();
         assert!(prepared_round.geometry.fill.is_empty());

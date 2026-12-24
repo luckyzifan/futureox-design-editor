@@ -3894,7 +3894,10 @@ pub(super) fn export_prepared_layer(
                             }
                             let canonical = crate::components::FIELDS.contains(&field.as_str())
                                 || matches!(field.as_str(), "swapComponent" | "propertyValues");
-                            let mut native_value = crate::interop::sketch_text_markup::override_native_value(field, value, fields, &mut lossy);
+                            let mut native_value =
+                                crate::interop::sketch_text_markup::override_native_value(
+                                    field, value, fields, &mut lossy,
+                                );
                             let name = if canonical {
                                 let native_field = match field.as_str() {
                                     "text" => "stringValue",

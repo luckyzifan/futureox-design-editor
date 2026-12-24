@@ -293,8 +293,7 @@ pub fn fig_image_data_uri_limit() -> usize {
     scaled_usize(12 * MIB, 32, 64 * MIB)
 }
 pub fn fig_image_dimension_limit() -> u32 {
-    let scaled = (8192.0
-        * (memory_budget_bytes() as f64 / (512.0 * MIB as f64)).sqrt()) as u32;
+    let scaled = (8192.0 * (memory_budget_bytes() as f64 / (512.0 * MIB as f64)).sqrt()) as u32;
     scaled.clamp(8192, 32_768)
 }
 pub fn fig_image_pixels_limit() -> u64 {
@@ -585,10 +584,7 @@ mod tests {
     fn fig_image_limits_follow_memory_budget() {
         let memory = memory_budget_bytes();
         let dimension = (8192.0 * (memory as f64 / (512.0 * MIB as f64)).sqrt()) as u32;
-        assert_eq!(
-            fig_image_dimension_limit(),
-            dimension.clamp(8192, 32_768)
-        );
+        assert_eq!(fig_image_dimension_limit(), dimension.clamp(8192, 32_768));
         assert_eq!(
             fig_image_pixels_limit(),
             (memory / 16).clamp(16_777_216, 268_435_456)
@@ -602,11 +598,28 @@ mod tests {
     #[test]
     fn product_limits_scale_with_pinned_memory_in_child_processes() {
         const CHILD: &str = "CAPACITY_LIMIT_CHILD";
-        const TEST: &str = "capacity::tests::product_limits_scale_with_pinned_memory_in_child_processes";
+        const TEST: &str =
+            "capacity::tests::product_limits_scale_with_pinned_memory_in_child_processes";
         if std::env::var_os(CHILD).is_none() {
             for (memory, paint, gradient, pixels, side, fonts, tiles) in [
-                (512u64 * 1024 * 1024, 16usize, 64usize, 64_000_000u64, 16384u64, 31usize, 512usize),
-                (4u64 * 1024 * 1024 * 1024, 128, 256, 256 * 1024 * 1024, 32768, 64, 4096),
+                (
+                    512u64 * 1024 * 1024,
+                    16usize,
+                    64usize,
+                    64_000_000u64,
+                    16384u64,
+                    31usize,
+                    512usize,
+                ),
+                (
+                    4u64 * 1024 * 1024 * 1024,
+                    128,
+                    256,
+                    256 * 1024 * 1024,
+                    32768,
+                    64,
+                    4096,
+                ),
             ] {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", TEST, "--nocapture"])
@@ -620,13 +633,20 @@ mod tests {
                     .env("CAPACITY_LIMIT_TILES", tiles.to_string())
                     .output()
                     .unwrap();
-                assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+                assert!(
+                    output.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
             }
             return;
         }
         let read = |name: &str| std::env::var(name).unwrap().parse::<u64>().unwrap();
         assert_eq!(paint_stack_limit() as u64, read("CAPACITY_LIMIT_PAINT"));
-        assert_eq!(gradient_stops_limit() as u64, read("CAPACITY_LIMIT_GRADIENT"));
+        assert_eq!(
+            gradient_stops_limit() as u64,
+            read("CAPACITY_LIMIT_GRADIENT")
+        );
         assert_eq!(export_max_pixels(), read("CAPACITY_LIMIT_PIXELS"));
         assert_eq!(u64::from(export_max_side()), read("CAPACITY_LIMIT_SIDE"));
         assert_eq!(pdf_import_font_limit() as u64, read("CAPACITY_LIMIT_FONTS"));

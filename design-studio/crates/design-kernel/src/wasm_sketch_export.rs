@@ -104,8 +104,9 @@ pub fn export_sketch_image_appearance_compatible_json(
     let options =
         interop::SketchExportOptions::from_json(options_json).map_err(|e| JsValue::from_str(&e))?;
     let document = validated_document_json(json)?;
-    let (bytes, diagnostics, notices) = interop::export_sketch_image_appearance_compatible(&document, options)
-        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let (bytes, diagnostics, notices) =
+        interop::export_sketch_image_appearance_compatible(&document, options)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
     let diagnostics =
         serde_json::to_string(&diagnostics).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let bytes = js_sys::Uint8Array::from(bytes.as_slice());

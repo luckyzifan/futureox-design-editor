@@ -1081,7 +1081,13 @@ fn reflow_with_plan(
             std::collections::HashMap::new();
         for (b_idx, slot) in baseline_to_child.iter().enumerate() {
             if let Some(cid) = slot.as_deref() {
-                baseline_order.insert(cid, (archived_span(&model.baseline[b_idx], axis, declared).0, b_idx));
+                baseline_order.insert(
+                    cid,
+                    (
+                        archived_span(&model.baseline[b_idx], axis, declared).0,
+                        b_idx,
+                    ),
+                );
             }
         }
         items.sort_by(|a, b| {
@@ -1093,9 +1099,16 @@ fn reflow_with_plan(
                 .get(b.1.as_str())
                 .map(|&(p, _)| p)
                 .unwrap_or_else(|| main_position(&doc.nodes[&b.1], axis));
-            let ord_a = baseline_order.get(a.1.as_str()).map_or(usize::MAX, |&(_, i)| i);
-            let ord_b = baseline_order.get(b.1.as_str()).map_or(usize::MAX, |&(_, i)| i);
-            pos_a.total_cmp(&pos_b).then(ord_a.cmp(&ord_b)).then(a.0.cmp(&b.0))
+            let ord_a = baseline_order
+                .get(a.1.as_str())
+                .map_or(usize::MAX, |&(_, i)| i);
+            let ord_b = baseline_order
+                .get(b.1.as_str())
+                .map_or(usize::MAX, |&(_, i)| i);
+            pos_a
+                .total_cmp(&pos_b)
+                .then(ord_a.cmp(&ord_b))
+                .then(a.0.cmp(&b.0))
         });
         let content = items.iter().map(|(_, _, size)| *size).sum::<f64>()
             + plan.gap * items.len().saturating_sub(1) as f64;

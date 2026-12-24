@@ -646,8 +646,12 @@ pub(crate) fn outline_with_miter_limit(
     outline_geometry(cs, width, cap, join, limit, tolerance, &mut 0)
 }
 // Internal normalized units must not be tested against authored width limits.
-pub(crate) fn resolved_start_cap(s: &crate::scene::Stroke) -> &str { s.start_cap.as_deref().unwrap_or(&s.cap) }
-pub(crate) fn resolved_end_cap(s: &crate::scene::Stroke) -> &str { s.end_cap.as_deref().unwrap_or(&s.cap) }
+pub(crate) fn resolved_start_cap(s: &crate::scene::Stroke) -> &str {
+    s.start_cap.as_deref().unwrap_or(&s.cap)
+}
+pub(crate) fn resolved_end_cap(s: &crate::scene::Stroke) -> &str {
+    s.end_cap.as_deref().unwrap_or(&s.cap)
+}
 pub(super) fn outline_geometry(
     cs: &[Contour],
     width: f64,

@@ -25,8 +25,12 @@ pub fn validate(s: &Stroke) -> Result<(), String> {
         || !(0. ..=10000.).contains(&s.width)
         || !["center", "inside", "outside"].contains(&s.align.as_str())
         || !["butt", "round", "square"].contains(&s.cap.as_str())
-        || s.start_cap.as_deref().is_some_and(|cap| !["butt", "round", "square"].contains(&cap))
-        || s.end_cap.as_deref().is_some_and(|cap| !["butt", "round", "square"].contains(&cap))
+        || s.start_cap
+            .as_deref()
+            .is_some_and(|cap| !["butt", "round", "square"].contains(&cap))
+        || s.end_cap
+            .as_deref()
+            .is_some_and(|cap| !["butt", "round", "square"].contains(&cap))
         || !["miter", "round", "bevel"].contains(&s.join.as_str())
         || !s.miter_limit.is_finite()
         || !(1. ..=MITER_LIMIT_MAX).contains(&s.miter_limit)
@@ -1127,7 +1131,11 @@ fn emit(
             let left = p.p + normal * p.left;
             let right = p.p - normal * p.right;
             let r = (p.left + p.right) / 2.;
-            let cap = if i == 0 { super::resolved_start_cap(s) } else { super::resolved_end_cap(s) };
+            let cap = if i == 0 {
+                super::resolved_start_cap(s)
+            } else {
+                super::resolved_end_cap(s)
+            };
             if cap == "round" && r > 0. {
                 push(arc(
                     (left + right) * 0.5,

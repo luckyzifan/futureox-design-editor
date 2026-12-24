@@ -619,10 +619,8 @@ impl Projection<'_> {
         if !inline_inner_shadows.is_empty() {
             push_shadow_entries(inline_inner_shadows, "innerShadows", "inner-shadow")?;
         } else {
-            let inner: Vec<(usize, &Value)> = array(style, "innerShadows")
-                .iter()
-                .enumerate()
-                .collect();
+            let inner: Vec<(usize, &Value)> =
+                array(style, "innerShadows").iter().enumerate().collect();
             push_shadow_entries(inner, "innerShadows", "inner-shadow")?;
         }
         for (i, blur) in crate::interop::sketch_blurs(style).into_iter().enumerate() {

@@ -126,7 +126,13 @@ impl<'a> Parser<'a> {
         !(is_alnum(before) && is_alnum(Some(self.chars[content_start])))
     }
 
-    fn can_close(&self, content_start: usize, marker: usize, token_length: usize, end: usize) -> bool {
+    fn can_close(
+        &self,
+        content_start: usize,
+        marker: usize,
+        token_length: usize,
+        end: usize,
+    ) -> bool {
         if marker <= content_start {
             return false;
         }
@@ -169,19 +175,14 @@ impl<'a> Parser<'a> {
         let mut i = start;
         while i < end {
             let ch = self.chars[i];
-            if ch == '\\'
-                && i + 1 < end
-                && is_markup_char(self.chars[i + 1])
-                && self.escaped[i + 1]
+            if ch == '\\' && i + 1 < end && is_markup_char(self.chars[i + 1]) && self.escaped[i + 1]
             {
                 self.emit_char(self.chars[i + 1], style);
                 i += 2;
                 continue;
             }
             if (ch == '*' || ch == '_') && !self.escaped[i] && depth < 32 {
-                let double = i + 1 < end
-                    && self.chars[i + 1] == ch
-                    && !self.escaped[i + 1];
+                let double = i + 1 < end && self.chars[i + 1] == ch && !self.escaped[i + 1];
                 let lengths: &[usize] = if double { &[2, 1] } else { &[1] };
                 let mut matched = false;
                 for &token_length in lengths {
@@ -436,7 +437,13 @@ mod tests {
 
     #[test]
     fn leaves_ordinary_symbol_text_literal_and_round_trips_markup() {
-        for literal in ["2 * 3 + 4", "snake_case_name", "a_b_c", "arr[0]", "plain [draft"] {
+        for literal in [
+            "2 * 3 + 4",
+            "snake_case_name",
+            "a_b_c",
+            "arr[0]",
+            "plain [draft",
+        ] {
             let parsed = parse(literal);
             assert_eq!(parsed.text, literal);
             assert!(parsed.runs.is_empty(), "{literal}");

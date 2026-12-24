@@ -539,7 +539,10 @@ mod tests {
     fn exact_rectangles_share_outlines_across_owners() {
         let rectangle = |w, h| {
             let path = Path::rectangle(w, h, [0.; 4], 0.);
-            Arc::new(crate::path::LocalPaths::Owned(Box::new((path.clone(), path))))
+            Arc::new(crate::path::LocalPaths::Owned(Box::new((
+                path.clone(),
+                path,
+            ))))
         };
         let stroke: Stroke = serde_json::from_value(serde_json::json!({
             "paint": {"kind":"solid","color":"#113355"}, "width": 3., "dash": "4 2"

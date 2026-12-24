@@ -376,8 +376,7 @@ impl From<BTreeMap<String, Property>> for OrderedPropertyMap {
 }
 impl PartialEq for OrderedPropertyMap {
     fn eq(&self, other: &Self) -> bool {
-        self.inner.as_deref() == other.inner.as_deref()
-            || (self.is_empty() && other.is_empty())
+        self.inner.as_deref() == other.inner.as_deref() || (self.is_empty() && other.is_empty())
     }
 }
 impl PartialEq<BTreeMap<String, Property>> for OrderedPropertyMap {
@@ -1226,8 +1225,8 @@ fn validated_templates_seeded<'a>(
                 let Some(value) = fields.get("bindings") else {
                     continue;
                 };
-                let bindings: BTreeMap<String, String> =
-                    serde_json::from_value(value.clone()).map_err(|_| "Invalid instance override")?;
+                let bindings: BTreeMap<String, String> = serde_json::from_value(value.clone())
+                    .map_err(|_| "Invalid instance override")?;
                 let root = path == "$root";
                 validate_variant_bindings(
                     d,

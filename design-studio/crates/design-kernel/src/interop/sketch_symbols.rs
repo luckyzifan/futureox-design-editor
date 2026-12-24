@@ -1683,7 +1683,9 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
                 };
                 match effective_field {
                     "stringValue" if value.is_string() => {
-                        let parsed = crate::interop::sketch_text_markup::parse(value.as_str().unwrap_or_default());
+                        let parsed = crate::interop::sketch_text_markup::parse(
+                            value.as_str().unwrap_or_default(),
+                        );
                         push_override(
                             &mut overrides,
                             key.clone(),
