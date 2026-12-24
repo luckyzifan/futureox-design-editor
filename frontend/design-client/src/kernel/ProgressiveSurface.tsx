@@ -33,7 +33,7 @@ import { bridgeDisplayCapability } from './host-display-policy'
 import { displayPresentationPlan } from './display-presentation-plan'
 import { TILE_SIDE, budgetTileLimit, displayTileBudget, lodBucketScale, tilesCoverBounds, type RasterTile } from './tile-cache'
 import { clipAlignedTile, planTilesAligned, planTilesWithPrefetchRim, tilePrefetchRings } from './tile-plan-aligned'
-import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingScale, motionRasterScale, nativeTileMotionScale, gestureRasterScale, gestureViewportCapture } from './canvas-raster-plan'
+import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingDpr, canvasSamplingScale, motionRasterScale, nativeTileMotionScale, gestureRasterScale, gestureViewportCapture } from './canvas-raster-plan'
 import { needsEffectViewport, pageHasFilteredContent, pageHasSketchBackdrop } from './canvas-effect-sampling'
 import { scenePoseSource } from '../pose-document'
 import { frameTransform, presentationMatches, useDevicePixelRatio, useDisplayCapability } from './presentation'
@@ -608,7 +608,7 @@ export function ProgressiveSurfaceImpl(
     : nativeSampling || filteredContent ? detailLevel : zooming && !cameraDependent && singleCanvas
     ? motionRasterScale(view, dpr, width, height)
     : canvasSamplingScale(view, dpr, width, height, stableDensity, hdrCompositing && !!doc.colorManagement))
-  const samplingDpr = nativeSampling ? dpr : samplingScale / view.zoom
+  const samplingDpr = nativeSampling ? dpr : canvasSamplingDpr(view, dpr, samplingScale)
   // Pending work may temporarily clear activePlan. A completed frame still
   // owns the same exact sample lattice; don't switch that pan to phase zero.
   const panCandidates=import.meta.env.VITE_DESIGN_PAN_TILE_CONTINUATION!=='0'?[activePlan.current,displayed]:[activePlan.current]
