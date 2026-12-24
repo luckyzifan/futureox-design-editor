@@ -57,8 +57,14 @@ test('clearNonLayoutSizing clears grid placement while preserving non-grid sizin
     columnSpan: 3,
     rowSpan: 2,
   }
-  expect(clearNonLayoutSizing(defaultSizing())).toBeNull()
-  expect(clearNonLayoutSizing({ ...defaultSizing(), alignSelf: 'end' })).toBeNull()
+  // #5813: the canonical authored default includes explicit justifySelf:null.
+  // A detached/free sizing record is clean once that grid-only slot is gone.
+  const detachedDefault = clearNonLayoutSizing(defaultSizing())
+  expect(detachedDefault).not.toBeNull()
+  expect(detachedDefault).not.toHaveProperty('justifySelf')
+  if (!detachedDefault) throw new Error('expected explicit grid default to be removed')
+  expect(clearNonLayoutSizing(detachedDefault)).toBeNull()
+  expect(clearNonLayoutSizing({ ...detachedDefault, alignSelf: 'end' })).toBeNull()
 
   const cleaned = clearNonLayoutSizing(dirty)
   if (!cleaned) throw new Error('expected dirty sizing to be cleaned')

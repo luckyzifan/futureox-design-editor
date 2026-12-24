@@ -7,7 +7,9 @@ import { blank } from './model'
 import { ExportPanel } from './ExportPanel'
 import { canvasActions, CanvasAction, ActionOutcome } from './canvas-action-diagnostics'
 const exporter = vi.hoisted(() => ({ run: vi.fn() }))
-vi.mock('./export', () => ({ exportRasterBatch: (...args: unknown[]) => exporter.run(...args) }))
+// The menu contract is exercised with an AVIF-capable encoder; the actual
+// export bytes remain a controlled boundary in these tests.
+vi.mock('./export', () => ({ exportRasterBatch: (...args: unknown[]) => exporter.run(...args), supportsAvifEncode: () => true }))
 test('the top export offers TIFF and explains bit depth and transparency', async () => {
   const dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent'], '<html><body><div id="root"></div></body></html>', 'https://design.invalid')
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
