@@ -21,6 +21,7 @@ mod bindings;
 mod gradients;
 mod grid;
 mod retention;
+mod tint;
 use bindings::{
     attach_color_binding, attach_effect_bindings, attach_paint_bindings,
     has_unrepresentable_paint_binding, override_bindings_attached,
@@ -3386,7 +3387,6 @@ impl<'a> FigExporter<'a> {
                 );
             }
         }
-
         // Fills & Strokes
         if source_vector_brush && let Some(brush) = n.vector_brush.as_deref() {
             let brush_gid = self.ensure_brush_master(brush)?;
@@ -3462,10 +3462,8 @@ impl<'a> FigExporter<'a> {
                 );
             }
         }
-
         // Auto-layout & child sizing/constraints
         self.encode_layout_and_sizing(node_id, n, parent_node, &mut m);
-
         // Component definitions & refs
         let active_comp = if n.component.is_some() {
             Some(node_id)
@@ -3621,7 +3619,6 @@ impl<'a> FigExporter<'a> {
                 m.insert("componentPropRefs".into(), Value::Array(refs));
             }
         }
-
         // Component Instance (`symbolData` + `componentPropAssignments`)
         if let Some(inst) = &n.instance
             && let Some(&sym_gid) = self.node_guids.get(&inst.component_id)
@@ -3637,6 +3634,15 @@ impl<'a> FigExporter<'a> {
             // stays on componentPropAssignments and comes back as the master
             // string. Explicit child text still wins.
             let mut export_overrides = inst.overrides.clone();
+            if let Some((path, fills)) =
+                tint::simple_legacy_tint_override(self.doc, n, &export_overrides)
+            {
+                export_overrides.entry(path).or_default().insert("fills".into(), fills);
+                // The tint is paint on the child, not a rectangular instance fill.
+                m.insert("fillPaints".into(), json!([]));
+            } else if n.fills.iter().any(|fill| fill.id == crate::interop::SKETCH_INSTANCE_TINT) {
+                self.note_fidelity("sketch-instance-tint-omitted-in-fig");
+            }
             // Match kernel precedence: placement binding wins over $root.
             let mut component_aliases = BTreeMap::<String, String>::new();
             if let Some(bindings) = inst.overrides.get("$root")
@@ -3794,14 +3800,12 @@ impl<'a> FigExporter<'a> {
                 }
             }
         }
-
         // Variable Consumption Map (`bindings`) and explicit collection modes
         self.encode_variable_bindings(n, &mut m);
         self.encode_variable_modes(n, &mut m);
         if has_unrepresentable_paint_binding(n) {
             self.note_fidelity("paint-variable-binding-not-expressible-in-fig");
         }
-
         if let Some(derived) = self.overlay_frame_settings.get(node_id) {
             m.extend(derived.clone());
         } else if let Some(settings) = crate::interop::sketch_binding(
@@ -3814,7 +3818,6 @@ impl<'a> FigExporter<'a> {
         {
             m.extend(crate::fig_prototype::fig_overlay_frame_fields(&record));
         }
-
         // Prototype Interactions
         if let Some(proto) = &self.doc.prototype
             && let Some(events) = proto.interactions.get(node_id)
@@ -3827,7 +3830,6 @@ impl<'a> FigExporter<'a> {
         if let Some(point) = self.prototype_starting_points.get(node_id) {
             m.insert("prototypeStartingPoint".into(), point.clone());
         }
-
         let annotations = self.annotations.as_deref().map_or_else(
             || encode_fig_annotations(self.doc, None, Some(node_id)),
             |index| index.node(node_id),
@@ -3835,9 +3837,7 @@ impl<'a> FigExporter<'a> {
         if !annotations.is_empty() {
             m.insert("annotations".into(), Value::Array(annotations));
         }
-
         out.push(Value::Object(m));
-
         // Emit authored children (skipping materialized instance_origin children on INSTANCE nodes).
         if n.instance.is_none() {
             // Walk the authored child ids in place; a reversed flow only changes
