@@ -443,6 +443,9 @@ function __installSketchLegacyCommandCompat(options) {
         return obj
       }
     }
+    if (node.type === 'TEXT' && typeof obj.adjustFrameToFit !== 'function') {
+      obj.adjustFrameToFit = function () { host('fitSketchText', { id: node.id }); return obj }
+    }
     // The legacy dictionary view is limited to explicit editable text values.
     // Other override types, defaults and disabled values are not deleted or rewritten.
     if (node.type === 'INSTANCE' && !Object.prototype.hasOwnProperty.call(obj, 'overrides')) {

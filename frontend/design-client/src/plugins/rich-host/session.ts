@@ -99,7 +99,7 @@ import { handleSketchPathHostOp } from './sketch-path-compat'
 import { handleSketchNativeGeometryHostOp, sketchNativeGeometryExtension } from './sketch-native-geometry'
 import { readNodeSummaryBatch } from './node-summary-batch'
 import { runSketchCreateSymbolFromLayers, sketchSymbolCreateExtension } from './sketch-symbol-creator'
-import { handleSketchTextBaselineHostOp } from './sketch-text-baseline'
+import { handleSketchTextBaselineHostOp, sketchTextFitDimensions } from './sketch-text-baseline'
 import { handleSketchModelArchiveHostOp } from './sketch-model-archive'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
@@ -2415,6 +2415,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           for (let i = layer.children.length - 1; i >= 0; i--) stack.push(layer.children[i])
         }
         return ids
+      }
+      if (op === 'fitSketchText') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        const document = stagedView().document
+        const size = sketchTextFitDimensions(document, id)
+        const node = document.nodes[id]
+        if (size.width !== node.width) write(id, 'width', size.width)
+        if (size.height !== node.height) write(id, 'height', size.height)
+        return null
       }
       if (op === 'fitSketchGroup') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')

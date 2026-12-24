@@ -873,7 +873,8 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       adjustToFit: function () {
         const kind = sketchTypeOf(node)
-        if (node.type !== 'SECTION' && (kind === 'Group' || kind === 'Artboard')) host('fitSketchGroup', { id: node.id })
+        if (node.type === 'TEXT') host('fitSketchText', { id: node.id })
+        else if (node.type !== 'SECTION' && (kind === 'Group' || kind === 'Artboard')) host('fitSketchGroup', { id: node.id })
         return this
       },
       scale: function (factor, options) {
