@@ -1478,8 +1478,13 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       isLocked: function () { return !!node.locked },
       isSelected: function () { return (figma.currentPage.selection || []).some(function (item) { return item && item.id === node.id }) },
       containsLayers: function () {
-        return node.type === 'PAGE' || node.type === 'GROUP' || node.type === 'FRAME' ||
-          node.type === 'COMPONENT' || node.type === 'INSTANCE' || node.type === 'SECTION'
+        // A container's ability to hold layers is distinct from having any.
+        // Respect the visible legacy child list, including transient ordering
+        // and detach operations, without materializing wrappers on the normal path.
+        if (virtualChildOrder.has(node.id)) return obj.layers().length > 0
+        return Array.isArray(node.children) && node.children.some(function (child) {
+          return !detachedLegacyNodes.has(child.id)
+        })
       },
       sharedStyleID: function () { return host('readSketchSharedStyle', { id: node.id })?.id || null },
       stringValue: function () { return node.type === 'TEXT' ? node.characters : '' },
