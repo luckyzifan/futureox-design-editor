@@ -59,6 +59,7 @@ import { sketchComponentAction, sketchComponentActionLabel, sketchComponentEntri
 import { canEditSketchPrototype, isSketchPrototypeEdit, sketchPrototypeMenuRows } from './sketch-prototype-menu'
 import { sketchWireSources } from './sketch-prototype-actions'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
+import { applySketchLayerStyle } from './sketch-layer-style'
 import { placeSketchTemplate, sketchTemplates } from './sketch-templates'
 import { requestSketchWorkspaceAction, type SketchWorkspaceAction } from './sketch-workspace-actions'
 import { canSetSelectionFillRule } from './vector-fill-rule'
@@ -1744,6 +1745,10 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
         } else if (style.kind === 'grid') {
           if (!supportsLayoutGridStyle(target)) continue
           applySharedStyleInDraft(draft, id, 'layoutGrids', action.styleId)
+        } else if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+          // Sketch layer styles replace the whole style stack (borders,
+          // shadows, fade) under the single fills ref, like the inspector.
+          applySketchLayerStyle(target, action.styleId, style, draft)
         } else {
           if (Array.isArray(style.value) && style.value.length) {
             applySharedStyleInDraft(draft, id, 'fills', action.styleId)

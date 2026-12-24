@@ -72,7 +72,10 @@ export function toggleSketchPaintVisibility(editor: Editor, stack: PaintStack) {
     hiddenPaint.set(editor, remembered)
   }
   const targets = editor.topSelection().map(id => doc.nodes[id])
-    .filter(node => node[stack].length && (!node.styleRefs?.[stack] || stack === 'fills' && node.sketchLayerStyleOverridden))
+    // A shared-style link never blocks the F shortcut: toggling paint
+    // visibility is a local override, so the fill stack always admits it and
+    // only a linked Figma stroke-style ref still excludes the border stack.
+    .filter(node => node[stack].length && (stack === 'fills' || !node.styleRefs?.[stack]))
   const hide = targets.some(node => node[stack].some(row => row.visible))
   const changes = new Map<string, VisibilityRow[]>()
   const saved = new Map<string, VisibilityRow[]>()

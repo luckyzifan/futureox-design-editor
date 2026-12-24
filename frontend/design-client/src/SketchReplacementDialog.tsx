@@ -65,7 +65,7 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
       : editor.change('应用共享样式', draft => {
           const style = draft.designSystem?.styles[id], node = draft.nodes[target.id]
           if (!style || style.kind !== target.kind) throw new Error(en ? 'The style is unavailable.' : '此样式已不可用。')
-          if (style.kind === 'paint') applySketchLayerStyle(node, id, style)
+          if (style.kind === 'paint') applySketchLayerStyle(node, id, style, draft)
           else node.styleRefs = { ...node.styleRefs, textStyle: id }
         })
     if (result.status !== 'committed' && result.status !== 'unchanged')

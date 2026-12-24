@@ -535,9 +535,13 @@ function SketchSymbolOverridesSection({
                       if (styleId && (!doc.designSystem?.styles[styleId] || doc.designSystem.styles[styleId].kind !== 'paint')) return
                       updateOverrideMapEntry(fields, 'styleRefs', sourceRefs, 'fills', styleId)
                       if (styleId) {
+                        // A layer-style override owns the full style stack: the
+                        // explicit borders/shadows stop inheriting the master's,
+                        // so a fill-only style clears them (#5837).
+                        const style = doc.designSystem?.styles[styleId]
+                        fields.strokes = cloneValue(style?.strokes ?? [])
+                        fields.effects = cloneValue(style?.effects ?? [])
                         delete fields.fills
-                        delete fields.strokes
-                        delete fields.effects
                         delete fields.radii
                         delete fields.cornerStyle
                         delete fields.cornerStyles

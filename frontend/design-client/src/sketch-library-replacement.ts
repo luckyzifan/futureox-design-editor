@@ -307,7 +307,7 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
     }
     if (kind==='layer') {
       n.strokes=[];n.effects=[]
-      applySketchLayerStyle(n,to!,doc.designSystem!.styles[to!])
+      applySketchLayerStyle(n,to!,doc.designSystem!.styles[to!],doc)
       continue
     }
     swapInstance(doc,id,to!,locale,keepSize)
