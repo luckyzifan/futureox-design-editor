@@ -3,6 +3,7 @@ import { allParents } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 import { styleSpecimen } from './sketch-shared-style'
 import { colorFields, type Asset } from './sketch-assets'
+import { variableValue } from './design-system'
 import type { SketchComponentCategory } from './SketchComponentsView'
 
 export function assetPage(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string> = allParents(doc)) {
@@ -276,12 +277,21 @@ export function SketchAssetPreview({
   parents?: ReadonlyMap<string, string>
   backdrop?: 'checker' | 'light' | 'dark'
 }) {
-  if (item.color) {
-    const fields = colorFields(item.color, doc.colorManagement?.documentSpace)
+  let resolvedColor = item.color
+  if (!resolvedColor && category === 'color' && doc.designSystem) {
+    try {
+      const value = variableValue(doc.designSystem, item.id)
+      if (typeof value === 'string') resolvedColor = value
+    } catch (error) {
+      void error
+    }
+  }
+  if (resolvedColor) {
+    const fields = colorFields(resolvedColor, doc.colorManagement?.documentSpace)
     const color =
       fields?.space === 'display-p3'
         ? 'color(display-p3 ' + fields.channels.join(' ') + ' / ' + fields.alpha + ')'
-        : item.color
+        : resolvedColor
     return <span className="asset-color-chip" data-preview-backdrop={backdrop} style={{ backgroundColor: color }} />
   }
   if (category === 'symbols' || category === 'frames' || category === 'graphics')

@@ -80,6 +80,9 @@ import { openLocalComponentSearch } from './design-ai/local-component-search'
 import { componentVisualSearchAliases } from './design-ai/local-visual-search'
 import { pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
 import { pinyinSearchVariants } from './pinyin-search'
+import { appMenuLabel, buildAppMenuBarModel } from './app-menu-bar'
+import { assetDescription } from './sketch-assets'
+import type { SketchComponentCategory } from './sketch-component-categories'
 
 export { OPEN_PANEL_EVENT, requestOpenPanel, commandSearchText, commandSearchCopy, type CommandPanelTarget } from './command-search-copy'
 import { commandSearchText, requestOpenPanel, type CommandPanelTarget } from './command-search-copy'
@@ -136,6 +139,33 @@ export function commandSearchGroupLabel(group: string, locale: InterfaceLocale):
   return label ? label[locale === 'en' ? 1 : 0] : group
 }
 
+const commandMenuPathCache = new Map<string, ReadonlyMap<string, readonly string[]>>()
+function commandMenuPaths(mode: UiMode, locale: InterfaceLocale): ReadonlyMap<string, readonly string[]> {
+  const key = `${mode}:${locale}`
+  const cached = commandMenuPathCache.get(key)
+  if (cached) return cached
+  const paths = new Map<string, readonly string[]>()
+  for (const menu of buildAppMenuBarModel(mode)) {
+    const top = appMenuLabel(menu.label, locale)
+    for (const item of menu.items) {
+      if (item.type !== 'command' || paths.has(item.command)) continue
+      paths.set(item.command, [
+        top,
+        ...(item.group ? [appMenuLabel(item.group, locale)] : []),
+        appMenuLabel(item.label, locale),
+      ])
+    }
+  }
+  commandMenuPathCache.set(key, paths)
+  return paths
+}
+
+export type CommandSearchAssetPreview = {
+  category: SketchComponentCategory
+  id: string
+  name: string
+}
+
 export type CommandSearchEntry = {
   id: string
   label: string
@@ -146,6 +176,10 @@ export type CommandSearchEntry = {
   disabled: boolean
   reason?: string
   detail?: string
+  /** Localized top-level menu path, e.g. `['Edit', 'Copy']`. */
+  menuPath?: readonly string[]
+  /** Document asset shown as a row thumbnail and in the Sketch preview pane. */
+  asset?: CommandSearchAssetPreview
   action: CommandSearchAction
   order: number
 }
@@ -1161,10 +1195,15 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale, context?: Re
         : !fields.length ? phrase(locale, '样式没有可应用的填充或描边', 'This style has no paints to apply')
           : !targets.length ? phrase(locale, '所选图层不能应用此样式', 'The selection cannot use this style')
             : editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined)
+    const styleCategory: SketchComponentCategory = style.kind === 'text' ? 'text' : 'layer'
+    const styleKeywords = assetDescription(doc, styleCategory, id)
+    const styleAliases = [phrase(locale, '应用共享样式', 'Apply shared style'), style.kind, ...fields]
+    if (styleKeywords?.trim()) styleAliases.push(styleKeywords)
     push({
       id: `apply-style-${id}`, label: style.name,
-      aliases: [phrase(locale, '应用共享样式', 'Apply shared style'), style.kind, ...fields],
+      aliases: styleAliases,
       detail: phrase(locale, '共享样式', 'Shared style'), group: 'style',
+      ...(style.kind !== 'grid' ? { asset: { category: styleCategory, id, name: style.name } } : {}),
       disabled: !!reason, reason, action: { kind: 'apply-style', styleId: id },
     })
   }
@@ -1181,10 +1220,14 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale, context?: Re
           ? phrase(locale, '此变量类型不能直接应用', 'This variable type cannot be applied directly')
           : !targets.length ? phrase(locale, '所选图层没有兼容的可绑定属性', 'The selection has no compatible binding')
             : editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined)
+    const variableKeywords = assetDescription(doc, 'color', id)
+    const variableAliases = [phrase(locale, '应用变量', 'Apply variable'), variable.kind, variable.collection]
+    if (variableKeywords?.trim()) variableAliases.push(variableKeywords)
     push({
       id: `bind-variable-${id}`, label: variable.name,
-      aliases: [phrase(locale, '应用变量', 'Apply variable'), variable.kind, variable.collection],
+      aliases: variableAliases,
       detail: phrase(locale, '变量', 'Variable'), group: 'variables',
+      ...(variable.kind === 'color' ? { asset: { category: 'color' as const, id, name: variable.name } } : {}),
       disabled: !!reason, reason, action: { kind: 'bind-variable', variableId: id },
     })
   }
@@ -1192,11 +1235,16 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale, context?: Re
     for (const graphic of [false, true]) for (const { node, library } of sketchTemplates(doc, graphic)) {
       const reason = readOnly ?? (busy || editor.interactionActive
         ? phrase(locale, '请先结束当前操作', 'Finish the current operation first') : undefined)
+      const templateCategory: SketchComponentCategory = graphic ? 'graphics' : 'frames'
+      const templateKeywords = assetDescription(doc, templateCategory, node.id)
+      const templateAliases = [phrase(locale, graphic ? '图形模板' : '画框模板', graphic ? 'Graphic template' : 'Frame template'), library ?? '']
+      if (templateKeywords?.trim()) templateAliases.push(templateKeywords)
       push({
         id: `place-template-${node.id}`, label: node.name,
-        aliases: [phrase(locale, graphic ? '图形模板' : '画框模板', graphic ? 'Graphic template' : 'Frame template'), library ?? ''],
+        aliases: templateAliases,
         detail: phrase(locale, graphic ? '图形模板' : '画框模板', graphic ? 'Graphic template' : 'Frame template'),
         group: 'templates', disabled: !!reason, reason,
+        asset: { category: templateCategory, id: node.id, name: node.name },
         action: { kind: 'place-template', templateId: node.id },
       })
     }
@@ -1218,10 +1266,12 @@ export function commandSearchEntries(
   // this synchronous build runs, so the three callers below share one answer.
   const lockedIds = lockedSelectionIds(editor)
   const lockedParent = lockedIds.some(id => !editor.state.selection.includes(id))
+  const menuPaths = commandMenuPaths(mode, locale)
   const entries: CommandSearchEntry[] = []
   const push = (entry: Omit<CommandSearchEntry, 'order' | 'disabled' | 'reason'> & { action: CommandSearchAction; menuDisabled?: boolean }) => {
     const state = availability(editor, entry.action, layoutContext, locale, entry.menuDisabled)
-    entries.push({ ...entry, ...state, order: entries.length })
+    const menuPath = entry.menuPath ?? (entry.action.kind === 'command' ? menuPaths.get(entry.action.command) : undefined)
+    entries.push({ ...entry, ...state, ...(menuPath ? { menuPath } : {}), order: entries.length })
   }
   for (const spec of catalog) {
     if (!supportsCatalogCommand(spec.command, mode, layoutContext.profile, layoutContext.figmaDraw === true, layoutContext.figmaDev === true)) continue
@@ -1552,11 +1602,16 @@ function componentSearchRows(editor: Editor, locale: InterfaceLocale, mode: UiMo
     const source = libraries.get(node.id) || phrase(locale, '本地组件', 'Local component')
     const variant = Object.values(node.component!.variants).join(' / ')
     const aliases = [source, parent?.componentSet ? parent.name : '', variant]
-    if (sketch) aliases.push('symbol', 'symbols', 'component', 'components', '符号', '组件')
+    if (sketch) {
+      aliases.push('symbol', 'symbols', 'component', 'components', '符号', '组件')
+      const keywords = assetDescription(doc, 'symbols', node.id, parents)
+      if (keywords?.trim()) aliases.push(keywords)
+    }
     aliases.push(...componentVisualSearchAliases(editor, node.id, locale))
     return {
       id: `insert-${node.id}`, label: name, aliases,
       detail: variant ? `${source} · ${variant}` : source, group: 'component', order: orderStart + index,
+      asset: { category: 'symbols', id: node.id, name },
       disabled: busy || editor.interactionActive || !!readOnlyReason,
       reason: readOnlyReason,
       action: { kind: 'insert-component', id: node.id, session: editor.sessionGeneration, page },
@@ -1911,8 +1966,10 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     if (editor.sessionGeneration !== session || editor.state.page !== page || !editor.state.doc.nodes[id]?.component) return
     const before = editor.state.version
     if (swapTarget) {
-      if (interfacePreference.getSnapshot().uiMode === 'figma' && quickInsertSwapTarget(editor) === swapTarget)
-        editor.swapInstance(swapTarget,id)
+      if (quickInsertSwapTarget(editor) === swapTarget) {
+        const preferences = interfacePreference.getSnapshot()
+        editor.swapInstance(swapTarget, id, preferences.uiMode === 'sketch' ? preferences.sketchPreserveInstanceSize : undefined)
+      }
     } else editor.insertComponent(id)
     if (editor.state.version !== before) record()
     return

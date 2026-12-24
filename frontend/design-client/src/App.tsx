@@ -2114,7 +2114,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       if (editable) return
       const insert = !event.metaKey && !event.altKey && (
-        (event.code === 'KeyC' || event.code === 'KeyY') && !event.ctrlKey ? 'symbol' :
+        (event.code === 'KeyC' || event.code === 'KeyY') && !event.ctrlKey && !event.shiftKey ? 'symbol' :
           event.code === 'KeyT' && sketchTextStyleInsertionChord(event, shortcutPlatform(), editor.topSelection().some(id => editor.state.doc.nodes[id]?.kind === 'text')) ? 'text' : undefined
       )
       if (insert) {

@@ -89,10 +89,12 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
       return result.status === 'rejected' ? result.message : en ? 'Finish the current edit and try again.' : '请先完成当前编辑。'
   }
 
+  const category = target.kind === 'symbol' ? 'symbols' : target.kind === 'paint' ? 'layer' : 'text'
   return <SketchAssetPicker title={title} searchLabel={en ? 'Search replacements' : '搜索替换项'}
     emptyLabel={en ? 'No replacements found' : '没有匹配的替换项'} confirmLabel={en ? 'Replace' : '替换'}
+    doc={doc} category={category}
     candidates={candidates.filter(({ id }) => id !== target.source).map(item=>({...item,
-      keywords:assetDescription(doc, target.kind==='symbol'?'symbols':target.kind==='paint'?'layer':'text', item.id),
+      keywords:assetDescription(doc, category, item.id),
     }))} onChoose={replace} onClose={onClose} />
 }
 
@@ -105,10 +107,12 @@ export function SketchSelectionReplacementDialog({editor,target,onClose}:{
   const title=target.kind==='paint' ? (en?'Replace Layer Style':'替换图层样式')
     : target.kind==='text' ? (en?'Replace Text Style':'替换文字样式')
     : (en?'Replace with Component':'替换为组件')
+  const category = target.kind==='paint' ? 'layer' : target.kind==='text' ? 'text' : 'symbols'
   return <SketchAssetPicker title={title} searchLabel={en?'Search replacements':'搜索替换项'}
     emptyLabel={en?'No replacements found':'没有匹配的替换项'} confirmLabel={en?'Replace':'替换'}
+    doc={target.base} category={category}
     candidates={sketchReplacementCandidates(target).map(item=>({...item,
-      keywords:assetDescription(target.base,target.kind==='paint'?'layer':target.kind==='text'?'text':'symbols',item.id),
+      keywords:assetDescription(target.base,category,item.id),
     }))}
     onChoose={id=>replaceSketchSelection(editor,target,id)} onClose={onClose}/>
 }
