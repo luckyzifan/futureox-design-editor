@@ -525,6 +525,16 @@ export function handleSketchNativeGeometryHostOp(
   if (op !== 'sketchNativeGeometry') return { handled: false }
   if (!ctx.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
   const action = String(body.action || '')
+  if (action === 'shouldConstrainProportions' || action === 'setShouldConstrainProportions') {
+    ctx.syncQueued()
+    const node = getNode(ctx.stagedDocument(), body.id)
+    if (action === 'shouldConstrainProportions') return { handled: true, value: !!node.constrainProportions }
+    ctx.requireDesignWrite()
+    if (typeof body.value !== 'boolean') throw new PluginApiError('invalid_value', 'constrainProportions requires a boolean')
+    if (!!node.constrainProportions !== body.value)
+      ctx.batch([{ method: 'node.update', params: { ids: [node.id], patch: { constrainProportions: body.value } } }])
+    return { handled: true, value: null }
+  }
   if (action === 'rotation') {
     const id = shortText(body.id, 'id', 80)
     ctx.syncQueued()
@@ -769,6 +779,12 @@ export const SKETCH_NATIVE_GEOMETRY_SHIM = String.raw`
       put('frame', function () { return __makeSketchNativeFrame(node) })
     }
     put('class', function () { return legacyClassToken(node) })
+    put('shouldConstrainProportions', function () { return !!__sketchNativeGeometryCall('shouldConstrainProportions', { id: node.id }) })
+    put('setShouldConstrainProportions', function (value) {
+      if (typeof value !== 'boolean') throw new Error('invalid_value: constrainProportions requires a boolean')
+      __sketchNativeGeometryCall('setShouldConstrainProportions', { id: node.id, value: value })
+      return target
+    })
     put('rotation', function () { return __sketchNativeGeometryCall('rotation', { id: node.id }) })
     put('setRotation', function (degrees) {
       const value = Number(degrees)
