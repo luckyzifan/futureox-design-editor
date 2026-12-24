@@ -69,6 +69,7 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
       const vector = flattened.vector
       const position = siblings.indexOf(stack === 'front' ? named.id : ordered[0])
       editor.change('展平', next => {
+        if (vector.mask && next.schemaVersion < 4) next.schemaVersion = 4
         const removeTree = (id: string) => {
           if (preservedSet.has(id)) return
           for (const child of [...(next.nodes[id]?.children || [])]) removeTree(child)
@@ -138,6 +139,7 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
     copyFlattenStyleMetadata(vector, named)
     const position = siblings.indexOf(stack === 'front' ? named.id : ordered[0])
     editor.change('展平', next => {
+      if (vector.mask && next.schemaVersion < 4) next.schemaVersion = 4
       const removeTree = (id: string) => {
         if (preservedSet.has(id)) return
         for (const child of [...(next.nodes[id]?.children || [])]) removeTree(child)

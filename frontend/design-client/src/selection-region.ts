@@ -10,7 +10,9 @@ import {
   type ParentMap,
   type SceneEntry,
 } from './geometry'
-import { maskChild, type Bounds, type DesignDocument, type Point } from './model'
+import { owningSiblingMask } from './mask-chain'
+import { isEmptyLeafAlphaMask } from './mask-coverage'
+import { type Bounds, type DesignDocument, type Point } from './model'
 
 export type SelectionFillRule = 'evenodd' | 'nonzero'
 export type SelectionLoop = { points: Point[]; closed: boolean }
@@ -140,9 +142,12 @@ export function entryOutline(document: DesignDocument, entry: SceneEntry): Selec
 }
 
 /** Clip regions are the filling geometry of every `clip: true` ancestor AND
- * any sibling mask (`mask: true`) clipping the entry or its ancestors in world
- * space. Paint visibility never disables a `clip: true` frame clip, while an
- * alpha mask with opacity <= 0 clips to an empty region (#4968). */
+ * the sibling mask chain clipping the entry or its ancestors in world space.
+ * The owning mask resolves like engine click picking (#5834): the nearest
+ * active sibling mask below the layer (a hidden `shape` mask still clips),
+ * honouring `maskChain: 'break'`, page-level masks included. Paint visibility
+ * never disables a `clip: true` frame clip, while an alpha mask with
+ * opacity <= 0 clips to an empty region (#4968). */
 export function entryClipConstraints(document: DesignDocument, entry: SceneEntry, parents: ParentMap,
   cache?: Map<string, SelectionConstraint>): SelectionConstraint[] {
   const constraints: SelectionConstraint[] = []
@@ -172,17 +177,11 @@ export function entryClipConstraints(document: DesignDocument, entry: SceneEntry
   for (const id of chain) {
     const node = document.nodes[id]
     if (!node || node.maskChain === 'break') continue
-    const parentId = parents.get(id)
-    const parent = parentId ? document.nodes[parentId] : undefined
-    const mask = parent ? maskChild(document, parent) : undefined
-    if (!parent || !mask || mask.id === id) continue
-    const at = parent.children.indexOf(id), maskAt = parent.children.indexOf(mask.id)
-    if (at <= maskAt) continue
-    const breakAt = parent.children.findIndex((child, index) =>
-      index > maskAt && document.nodes[child]?.maskChain === 'break')
-    if (breakAt >= 0 && at >= breakAt) continue
+    const owner = owningSiblingMask(document, parents.get(id), id)
+    if (!owner || owner.self) continue
+    const mask = owner.mask
     const outlineMask = mask.maskType === 'outline' || mask.maskType === 'shape'
-    const emptyAlpha = !outlineMask && mask.opacity <= 0
+    const emptyAlpha = !outlineMask && (mask.opacity <= 0 || isEmptyLeafAlphaMask(mask))
     constraints.push(nodeConstraint(mask.id, `mask:${mask.id}:${emptyAlpha ? 'empty' : 'solid'}`, emptyAlpha))
   }
   return constraints
