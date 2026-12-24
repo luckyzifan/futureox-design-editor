@@ -382,18 +382,16 @@ pub(super) fn grid_node_tracks(
             );
         }
     }
-    for &(c_idx, _, col, _, span) in &slots {
-        if span > 1 && !col_tracks[col..col + span].iter().any(|t| t.is_flex()) {
-            distribute_hug_span_deficit(
-                &col_tracks,
-                &mut col_widths,
-                col,
-                span,
-                l.gap,
-                grid_intrinsic_extent(&nodes[&ids[c_idx]], 0, outset(c_idx)),
-            );
-        }
-    }
+    distribute_hug_span_deficits(
+        &col_tracks,
+        &mut col_widths,
+        l.gap,
+        slots.iter().filter(|&&(_, _, _, _, span)| span > 1).map(
+            |&(c_idx, _, col, _, span)| {
+                (col, span, grid_intrinsic_extent(&nodes[&ids[c_idx]], 0, outset(c_idx)))
+            },
+        ),
+    );
     if !slots.is_empty() && sizing.width == SizeMode::Hug {
         let mut unit_fr = 0.0_f64;
         for &(c_idx, _, col, _, span) in &slots {
@@ -471,18 +469,16 @@ pub(super) fn grid_node_tracks(
             )));
         }
     }
-    for &(c_idx, row, _, span, _) in &slots {
-        if span > 1 && !row_tracks[row..row + span].iter().any(|t| t.is_flex()) {
-            distribute_hug_span_deficit(
-                &row_tracks,
-                &mut heights,
-                row,
-                span,
-                l.line_gap,
-                grid_intrinsic_extent(&nodes[&ids[c_idx]], 1, outset(c_idx)),
-            );
-        }
-    }
+    distribute_hug_span_deficits(
+        &row_tracks,
+        &mut heights,
+        l.line_gap,
+        slots.iter().filter(|&&(_, _, _, span, _)| span > 1).map(
+            |&(c_idx, row, _, span, _)| {
+                (row, span, grid_intrinsic_extent(&nodes[&ids[c_idx]], 1, outset(c_idx)))
+            },
+        ),
+    );
     if !slots.is_empty() && sizing.height == SizeMode::Hug {
         let mut unit_fr = 0.0_f64;
         for &(c_idx, row, _, span, _) in &slots {
@@ -552,6 +548,45 @@ pub(super) fn grid_node_tracks(
     }
     enforce_node_layout_invariants(nodes, id, &children_before)?;
     Ok((col_widths, heights))
+}
+
+/// Resolve intrinsic contributions in increasing span order; each group
+/// plans its track growth against the same base sizes. This preserves explicit
+/// grid positions when only paint order changes (#5920).
+/// See CSS Grid 2 §12.5, https://www.w3.org/TR/css-grid-2/#algo-content
+fn distribute_hug_span_deficits(
+    tracks: &[GridTrack],
+    sizes: &mut [f64],
+    gap: f64,
+    contributions: impl Iterator<Item = (usize, usize, f64)>,
+) {
+    let mut groups = BTreeMap::<usize, Vec<(usize, f64)>>::new();
+    for (start, span, required) in contributions {
+        if !tracks[start..start + span].iter().any(|t| t.is_flex()) {
+            groups.entry(span).or_default().push((start, required));
+        }
+    }
+    let mut planned = Vec::<f64>::new();
+    let mut scratch = Vec::<f64>::new();
+    for (span, group) in groups {
+        if group.len() == 1 {
+            let (start, required) = group[0];
+            distribute_hug_span_deficit(tracks, sizes, start, span, gap, required);
+            continue;
+        }
+        planned.clear();
+        planned.extend_from_slice(sizes);
+        for (start, required) in group {
+            let end = start + span;
+            scratch.clear();
+            scratch.extend_from_slice(&sizes[start..end]);
+            distribute_hug_span_deficit(&tracks[start..end], &mut scratch, 0, span, gap, required);
+            for (size, estimate) in planned[start..end].iter_mut().zip(&scratch) {
+                *size = size.max(*estimate);
+            }
+        }
+        sizes.copy_from_slice(&planned);
+    }
 }
 
 /// Iteratively distribute a spanning item's deficit across `Hug` tracks,
