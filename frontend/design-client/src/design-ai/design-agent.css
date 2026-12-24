@@ -1458,6 +1458,36 @@
 .nomi-task-step.is-failed .nomi-task-icon { color: var(--cd-color-danger); }
 .nomi-task-step-body { display: flex; flex-direction: column; gap: 1px; }
 .nomi-task-step-note { font-size: 10px; color: var(--cd-color-text-subtle); text-decoration: none; }
+.nomi-task-plan-body { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.nomi-task-plan-section { font-size: 10px; font-weight: 600; color: var(--cd-color-text-subtle); }
+.nomi-task-plan-field { display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--cd-color-text-subtle); }
+.nomi-task-plan input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 3px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--cd-color-border);
+  background: var(--cd-color-surface);
+  color: var(--cd-color-text);
+  font: inherit;
+  font-size: 11px;
+}
+.nomi-task-plan .nomi-task-step { align-items: center; }
+.nomi-task-plan .nomi-task-step-body { flex: 1; min-width: 0; }
+.nomi-task-plan-constraints .nomi-task-step-icon { width: 13px; text-align: center; }
+.nomi-task-plan-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
+.nomi-task-plan-approve {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-size: 11px;
+}
+.nomi-task-plan-approve:disabled { opacity: 0.5; cursor: default; }
 
 /* Figma Design Changes Diff Drawer */
 .nomi-changes-drawer {

@@ -1,7 +1,6 @@
 import { loadStoredSessions, saveStoredSessions, MAX_STORED_SESSIONS } from './agent-session-storage'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from '../editor-selectors'
-import { createPortal } from 'react-dom'
 import {
   AppWindow,
   ArrowDown,
@@ -98,14 +97,14 @@ import {
   type MentionableLayer,
 } from './layer-references'
 import { PermissionCard } from './PermissionCard'
-import { ModelPickerPopover, placeFixedPopoverAboveAnchor, type PickerProvider } from './ModelPickerPopover'
+import { ModelPickerPopover, type PickerProvider } from './ModelPickerPopover'
 import { peekImageAssistantRequest, subscribeImageAssistant } from './image-assistant-session'
 import { assistantWindowHost } from '../assistant-window'
 import { assistantWindowMessages, assistantWindowPlan, assistantWindowTransient } from './assistant-window-projection'
 import { ContextCompactionBar, DesignChangesPanel, TaskPlanCard } from './DesignChangesPanel'
 import { truncateLlmMessagesBeforeUser, truncateLlmMessagesThroughRow } from './conversation-history'
 import { ContextUsageRing } from './ContextUsageRing'
-import { AgentSettings, type AgentSettingsSectionId } from './AgentSettings'
+import type { AgentSettingsSectionId } from './AgentSettings'
 import { ImageAssistantDialog } from './ImageAssistantDialog'
 import {
   createUnsupportedFeatureDiagnostic,
@@ -125,7 +124,6 @@ import {
   revertDesignChanges,
   type DesignChangeItem,
 } from './design-changes'
-import { modalKeyDown, useModalOwnership } from '../modal-keyboard'
 import { extractDesignSystemFromCanvas } from './design-system-extract'
 import {
   addDesignKnowledge,
@@ -140,6 +138,10 @@ import {
 } from './local-ai-store'
 import './design-agent.css'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
+import { AgentSettingsModal, ComposerPalette, ImageLightbox } from './DesignAgentOverlays'
+import { buildLocalTaskPlan, executeApprovedLocalPlan, planExecutionPrompt, planExecutedMessage, type PendingLocalPlan } from './plan-mode'
+import { openAnnotationQueue } from './annotation-queue'
+import { AnnotationQueueHost } from './AnnotationQueueHost'
 
 type SystemCardData = {
   title: string
@@ -289,6 +291,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [localWritePrompt, setLocalWritePrompt] = useState<LocalWritePrompt | null>(null)
   const [activeSkillNote, setActiveSkillNote] = useState('')
   const [taskPlan, setTaskPlan] = useState<TaskPlanState | null>(null)
+  const pendingLocalPlanRef = useRef<PendingLocalPlan | null>(null)
   const [designChanges, setDesignChanges] = useState<DesignChangeItem[]>([])
   const [turnChangeIds, setTurnChangeIds] = useState<string[]>([])
   const [showChanges, setShowChanges] = useState(false)
@@ -550,6 +553,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setGapLabel('')
     setComparisonFile(null); setLightboxSrc(null)
     setActiveSkillNote('')
+    pendingLocalPlanRef.current = null
     setTaskPlan(null)
     setDesignChanges([])
     setTurnChangeIds([])
@@ -742,6 +746,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setGaps([])
     setGapLabel('')
     setActiveSkillNote('')
+    pendingLocalPlanRef.current = null
     setTaskPlan(null)
     setDesignChanges([])
     setShowChanges(false)
@@ -1164,6 +1169,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       return true
     }
 
+    if (cmd.name === 'annotate') {
+      openAnnotationQueue(editor)
+      return true
+    }
+
     if (cmd.name === 'compact') {
       const compacted = compactLlmMessages(llmMessages.current, 2)
       if (!compacted) {
@@ -1249,10 +1259,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       editCut?: { rows: Row[]; llmMessages: LlmMessage[] }
       selection?: readonly string[]
       skillNote?: string
+      permissionOverride?: PermissionMode
     },
   ) => {
     const text = message.trim()
     if (!text) return
+    const turnPermissionMode = options?.permissionOverride ?? permissionMode
 
     // Nomi Pending Message Queue: if already generating, queue this follow-up instead of dropping it
     if (busy) {
@@ -1370,7 +1382,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           bridge,
           gate: gateRef.current,
           selection: requestedSelection,
-          permissionMode,
+          permissionMode: turnPermissionMode,
           sessionAutoApproved: sessionAutoApprovedRef.current,
           sessionTainted: sessionTaintedRef.current,
           useKnowledgeBase,
@@ -1412,7 +1424,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               updateAgentRow(row => ({ ...row, usage }))
             },
             onTaskPlan: plan => {
-              if (ticket === generation.current) setTaskPlan(plan)
+              if (ticket === generation.current) { pendingLocalPlanRef.current = null; setTaskPlan(plan) }
             },
             onChanges: newChanges => {
               if (ticket === generation.current && newChanges.length > 0) {
@@ -1530,9 +1542,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       }
       if (turn.operations.length) {
         const plannedChanges = summarizeAgentOperations(editor, turn.operations, 20, locale)
-        if (permissionMode === 'plan') {
-          // Plan mode is a read-only preview. Never submit the batch, so node
-          // properties, the current page and the undo stack stay untouched.
+        if (turnPermissionMode === 'plan') {
+          // Plan mode is a read-only preview. Stage the deterministic batch for
+          // explicit one-click approval; never submit it from Plan Mode itself.
+          const plan = buildLocalTaskPlan(plannedChanges, locale)
+          pendingLocalPlanRef.current = { planUpdatedAt: plan.updatedAt, operations: turn.operations, mutationId: turn.mutationId, fence, pageId }
+          setTaskPlan(plan)
           setActor(assistantStatus(turn.assistant, null))
           finishLocalRows(turn, [{
             id: `plan-${crypto.randomUUID()}`,
@@ -1541,7 +1556,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           }])
           return
         }
-        if (permissionMode === 'ask') {
+        if (turnPermissionMode === 'ask') {
           const allowed = await requestLocalWriteConfirmation(plannedChanges, page?.name || pageId)
           if (ticket !== generation.current || localController.signal.aborted) return
           if (!allowed) {
@@ -1587,7 +1602,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       })
       const failed = !turn.operations.length ? turn.items.find(item => String(item.type) === 'McpToolCall' && String(item.status) === 'Failed') : undefined
       if (failed) setError(String(failed.error || turn.summary || '操作没有执行'))
-      if (permissionMode !== 'plan' && turn.targetPageId && (pinned !== null || turn.targetPageId !== editor.state.page) && editor.state.doc.pages.some(item => item.id === turn.targetPageId)) {
+      if (turnPermissionMode !== 'plan' && turn.targetPageId && (pinned !== null || turn.targetPageId !== editor.state.page) && editor.state.doc.pages.some(item => item.id === turn.targetPageId)) {
         pinnedDocument.current = editor.state.doc.id
         setPinned(turn.targetPageId)
       }
@@ -1609,6 +1624,45 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   // A per-prompt exclusion never outlives the canvas selection it referred to.
   const selectionKey = snapshot.selection.join('\n')
   useEffect(() => { setExcludedSelection([]) }, [selectionKey])
+
+  const approveTaskPlan = useCallback(async (edited: TaskPlanState) => {
+    if (busy) return
+    const pending = pendingLocalPlanRef.current
+    if (pending && pending.planUpdatedAt === edited.updatedAt) {
+      setBusy(true)
+      setError('')
+      try {
+        const outcome = await executeApprovedLocalPlan(editor, pending, edited, locale)
+        if (!outcome.ok) {
+          setError(outcome.reason)
+          return
+        }
+        pendingLocalPlanRef.current = null
+        permissionTouchedRef.current = true
+        setPermissionMode('auto')
+        if (outcome.diff.length > 0) {
+          setDesignChanges(prev => [...outcome.diff, ...prev].slice(0, 120))
+          setTurnChangeIds(outcome.diff.map(change => change.id))
+        }
+        setTaskPlan({ ...edited, steps: edited.steps.map(step => ({ ...step, status: 'completed' as const })) })
+        const message = planExecutedMessage(edited, outcome.diff.length, locale)
+        setRows(current => {
+          const next = [...current, { id: `plan-done-${crypto.randomUUID()}`, role: 'agent' as const, text: message }]
+          persistCurrentSession(next, sessionUsage)
+          return next
+        })
+      } catch (failure) {
+        setError(failure instanceof Error ? failure.message : String(failure))
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+    permissionTouchedRef.current = true
+    setPermissionMode('auto')
+    setTaskPlan(edited)
+    void send(planExecutionPrompt(edited, locale), target, { selection: contextSelection, permissionOverride: 'auto' })
+  }, [busy, contextSelection, editor, locale, persistCurrentSession, send, sessionUsage, target])
 
   const submitComposer = (text: string, pageId = target) => {
     if (editingDraft) {
@@ -1735,13 +1789,14 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const pageId = initial.pageId
     const action = initial.selectionAction
     const prompt = initial.prompt
+    const initialSendOptions = initial.selection ? { selection: initial.selection } : undefined
     if (action) {
       const block = (message: string) => {
         setError(message)
         setModelSetupNeeded(true)
       }
       if (!desktop?.designAgent) {
-        if (prompt) void send(prompt, pageId)
+        if (prompt) void send(prompt, pageId, initialSendOptions)
         return
       }
       void desktop.designAgent.status().then(result => {
@@ -1753,13 +1808,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           block(selectionAiLocalBlockedMessage(action, locale))
           return
         }
-        if (prompt) void send(prompt, pageId)
+        if (prompt) void send(prompt, pageId, initialSendOptions)
       }).catch(failure => {
         block(failure instanceof Error ? failure.message : tr('设计助手不可用'))
       })
       return
     }
-    if (prompt) void send(prompt, pageId)
+    if (prompt) void send(prompt, pageId, initialSendOptions)
     else queueMicrotask(() => composerRef.current?.focus({ preventScroll: true }))
   }, [initial])
 
@@ -1778,6 +1833,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setError('')
     setModelSetupNeeded(false)
     setFailurePrompt(null)
+    pendingLocalPlanRef.current = null
     setTaskPlan(null)
     setEditingDraft(null)
     setExcludedSelection([])
@@ -2372,7 +2428,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         )}
       </div>
 
-      {taskPlan && <TaskPlanCard plan={taskPlan} onDismiss={() => setTaskPlan(null)} />}
+      {taskPlan && <TaskPlanCard plan={taskPlan} onDismiss={() => { pendingLocalPlanRef.current = null; setTaskPlan(null) }} locale={locale} busy={busy} onApprove={permissionMode === 'plan' ? approveTaskPlan : undefined} />}
 
       {showChanges && (
         <DesignChangesPanel
@@ -2718,6 +2774,17 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               </button>
               <button
                 type="button"
+                className="nomi-pill-btn"
+                data-testid="annotation-queue-toggle"
+                title={tr('打开 AI 标注队列')}
+                aria-label={tr('打开 AI 标注队列')}
+                onClick={() => openAnnotationQueue(editor)}
+              >
+                <Pencil size={12} />
+                <span>{tr('标注队列')}</span>
+              </button>
+              <button
+                type="button"
                 className="nomi-icon-btn"
                 title={locale === 'en' ? 'Upload reference image' : '上传参考图'}
                 aria-label={locale === 'en' ? 'Upload reference image' : '上传参考图'}
@@ -2872,123 +2939,10 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       </form>
 
       {active && lightboxSrc && <ImageLightbox src={lightboxSrc} locale={locale} onClose={() => setLightboxSrc(null)} />}
+      <AnnotationQueueHost editor={editor} />
 
       {imageAssistantOpen && <ImageAssistantDialog editor={editor} desktop={desktop} locale={locale} onClose={() => setImageAssistantOpen(false)} />}
       {settingsOpen && <AgentSettingsModal section={settingsOpen} editor={editor} locale={locale} onClose={() => setSettingsOpen(null)} />}
     </aside>
-  )
-}
-
-/** Settings dialog: owns focus, traps Tab, closes on Escape and restores the opener. */
-function AgentSettingsModal({ section, editor, locale, onClose }: {
-  section: AgentSettingsSectionId
-  editor: Editor
-  locale: 'zh-CN' | 'en'
-  onClose(): void
-}) {
-  const modal = useRef<HTMLElement>(null)
-  const closeButton = useRef<HTMLButtonElement>(null)
-  useModalOwnership(modal, closeButton)
-  return createPortal(
-    <div className="nomi-settings-backdrop" role="presentation"
-      onClick={event => { if (event.target === event.currentTarget) onClose() }}>
-      <section ref={modal} className="nomi-settings-modal" role="dialog" aria-modal="true"
-        aria-label={locale === 'en' ? 'AI Design Assistant Local Settings' : 'AI 设计助手本地设置'} tabIndex={-1}
-        onKeyDown={event => modalKeyDown(event, onClose)}>
-        <header className="nomi-settings-modal-head">
-          <div className="nomi-settings-modal-title">
-            <Sparkles size={15} />
-            <h2>{locale === 'en' ? 'AI Design Assistant Settings (Local-first)' : 'AI 设计助手设置（本地优先）'}</h2>
-          </div>
-          <button ref={closeButton} type="button" className="nomi-icon-btn"
-            aria-label={locale === 'en' ? 'Close settings' : '关闭设置'} onClick={onClose}>
-            <X size={14} />
-          </button>
-        </header>
-        <div className="nomi-settings-modal-body">
-          <AgentSettings initialSection={section} editor={editor} />
-        </div>
-      </section>
-    </div>,
-    document.body,
-  )
-}
-
-/** Image lightbox uses the same modal keyboard contract: Escape closes, focus stays inside.
- * Portaled to <body> so the floating dock's `overflow: hidden` and its scroll
- * containers cannot clip the viewport-fixed overlay (#3090). */
-function ImageLightbox({ src, locale, onClose }: { src: string; locale: 'zh-CN' | 'en'; onClose(): void }) {
-  const dialog = useRef<HTMLDivElement>(null)
-  const closeButton = useRef<HTMLButtonElement>(null)
-  useModalOwnership(dialog, closeButton)
-  return createPortal(<div ref={dialog} className="nomi-lightbox" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Image preview' : '图片预览'} tabIndex={-1}
-    onKeyDown={event => modalKeyDown(event, onClose)}
-    onClick={event => { if (event.target === event.currentTarget) onClose() }}>
-    <img src={src} alt={locale === 'en' ? 'Full-size preview' : '大图预览'} />
-    <button ref={closeButton} type="button" className="nomi-lightbox-close" aria-label={locale === 'en' ? 'Close image preview' : '关闭图片预览'} onClick={onClose}>×</button>
-  </div>, document.body)
-}
-
-/** Composer `/` and `@` completion palettes open upwards above the input box.
- * The composer is its own `overflow-y: auto` scroll container capped at 48% of
- * the panel, so an absolutely positioned palette was clipped by that container
- * (the top rows were invisible and could not be clicked). Like the model picker,
- * the palette is portaled to <body> and placed in viewport coordinates; CSS owns
- * `position: fixed`, this component owns `left`/`top`/`width` and re-measures on
- * scroll, resize and while the match list shrinks. */
-function ComposerPalette({ anchor, active, className, label, children }: {
-  anchor: RefObject<HTMLDivElement | null>
-  active: boolean
-  className?: string
-  label: string
-  children: ReactNode
-}) {
-  const palette = useRef<HTMLDivElement>(null)
-  const [box, setBox] = useState<{ left: number; top: number; width: number | null } | null>(null)
-  const measure = useCallback(() => {
-    const anchorElement = anchor.current
-    if (!active || !anchorElement) return
-    const rect = anchorElement.getBoundingClientRect()
-    const own = palette.current?.getBoundingClientRect()
-    // The palette spans the composer box. Height comes from the rendered list so
-    // a shrinking match count keeps the palette flush with the input; jsdom and
-    // the first layout pass report zero rects, so fall back to the 260px cap.
-    const width = Math.round(rect.width)
-    const height = Math.round(own && own.height > 0 ? own.height : 260)
-    const placed = placeFixedPopoverAboveAnchor(
-      rect,
-      { width, height },
-      { width: window.innerWidth, height: window.innerHeight },
-      'left',
-      6,
-      8,
-    )
-    setBox(current => current && current.left === placed.left && current.top === placed.top && current.width === (width > 0 ? width : null)
-      ? current
-      : { ...placed, width: width > 0 ? width : null })
-  }, [active, anchor])
-  useLayoutEffect(() => { if (active) measure() })
-  useEffect(() => {
-    if (!active) return
-    window.addEventListener('resize', measure)
-    document.addEventListener('scroll', measure, true)
-    return () => {
-      window.removeEventListener('resize', measure)
-      document.removeEventListener('scroll', measure, true)
-    }
-  }, [active, measure])
-  if (!active) return null
-  return createPortal(
-    <div
-      ref={palette}
-      className={`nomi-slash-palette${className ? ` ${className}` : ''}`}
-      role="listbox"
-      aria-label={label}
-      data-composer-palette=""
-      style={box ? { left: box.left, top: box.top, width: box.width ?? undefined } : undefined}
-    >
-      {children}
-    </div>,
-    document.body,
   )
 }

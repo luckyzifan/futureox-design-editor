@@ -74,6 +74,7 @@ import {
   selectionAiReason,
   type SelectionAiAction,
 } from './design-ai/selection-ai-actions'
+import { annotationQueueLabel, openAnnotationQueue } from './design-ai/annotation-queue'
 import { openSelectionAiOptions } from './design-ai/selection-ai-options-session'
 import { openFirstDraft } from './design-ai/first-draft-session'
 import { openLocalComponentSearch } from './design-ai/local-component-search'
@@ -104,6 +105,7 @@ export type CommandSearchAction =
   | { kind: 'sketch-action'; action: SketchWorkspaceAction }
   | { kind: 'toggle-sketch-prototyping' }
   | { kind: 'agent-open' }
+  | { kind: 'annotation-queue' }
   | { kind: 'first-draft' }
   | { kind: 'local-visual-search' }
   | { kind: 'selection-ai'; action: SelectionAiAction }
@@ -502,7 +504,7 @@ function isWriteAction(action: CommandSearchAction): boolean {
   }
   return ![
     'open-panel', 'go-to-page', 'run-plugin', 'open-plugins', 'sketch-action',
-    'toggle-sketch-prototyping', 'agent-open', 'first-draft', 'local-visual-search',
+    'toggle-sketch-prototyping', 'agent-open', 'annotation-queue', 'first-draft', 'local-visual-search',
   ].includes(action.kind)
 }
 
@@ -600,7 +602,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   const block = editor.state.busy ? phrase(locale, '正在处理其他操作', 'Another operation is still running')
     : editor.interactionActive ? phrase(locale, '请先结束拖动，或按 Esc 取消', 'Finish the drag or press Esc') : undefined
   if (block) return block
-  if (action.kind === 'agent-open' || action.kind === 'first-draft' || action.kind === 'local-visual-search') return undefined
+  if (action.kind === 'agent-open' || action.kind === 'annotation-queue' || action.kind === 'first-draft' || action.kind === 'local-visual-search') return undefined
   if (action.kind === 'selection-ai') return selectionAiReason(editor, action.action, locale)
   if (action.kind === 'image-ai') return imageAiMenuReason(editor, action.action, locale)
   if (action.kind === 'insert-component' || action.kind === 'find-color' || action.kind === 'open-plugins' || action.kind === 'toggle-sketch-prototyping') return undefined
@@ -1468,6 +1470,14 @@ export function commandSearchEntries(
     group: 'ai',
     action: { kind: 'agent-open' },
   })
+  push({
+    id: 'ai-annotation-queue',
+    label: annotationQueueLabel(locale),
+    aliases: ['AI', 'annotation', 'annotations', 'annotate', 'annotation queue', 'batch annotate', '标注', '标注队列', '批量标注', '画布标注', 'AI 标注'],
+    detail: phrase(locale, '多图层锚点标注，一键合并发送', 'Anchor notes across layers and send them in one batch'),
+    group: 'ai',
+    action: { kind: 'annotation-queue' },
+  })
   const selectionAiAliases: Readonly<Record<SelectionAiAction, readonly string[]>> = {
     'rename-layers': ['AI', 'agent', 'rename', 'rename layers', '智能重命名', '重命名图层', '批量重命名', '重命名'],
     'rewrite-text': ['AI', 'rewrite', 'rewrite this', '改写', '重写', '润色', '改写文本'],
@@ -1766,6 +1776,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     return
   }
   if (action.kind === 'agent-open') { requestOpenDesignAssistant(editor); record(); return }
+  if (action.kind === 'annotation-queue') { openAnnotationQueue(editor); record(); return }
   if (action.kind === 'first-draft') { openFirstDraft(); record(); return }
   if (action.kind === 'local-visual-search') { openLocalComponentSearch(); record(); return }
   if (action.kind === 'selection-ai') {

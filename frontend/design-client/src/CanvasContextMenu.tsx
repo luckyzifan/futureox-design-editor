@@ -24,6 +24,7 @@ import { pluginLaunchGrant, requestOpenPlugins, requestOpenWidgetCatalog } from 
 import { commandSearchCopy } from './command-search-copy'
 import { requestCommandSearch } from './command-search-session'
 import { designImageAiMenuLabel, imageAiMenuReason, runDesignImageAiMenu, type DesignImageAiMenuAction } from './design-ai/image-ai-actions'
+import { annotationQueueActionLabel, openAnnotationQueue } from './design-ai/annotation-queue'
 import { autoLayoutContentContext, requestOpenDesignAssistant, requestSelectionAi, selectionAiLabel, selectionAiNeedsOptions, selectionAiReason, type SelectionAiAction } from './design-ai/selection-ai-actions'
 import { SelectionAiOptionsDialog } from './design-ai/SelectionAiOptionsDialog'
 import { selectedDesignAiImage } from './design-ai/import-layers'
@@ -522,6 +523,10 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     <button type="button" role="menuitem" data-menu-command="ai-open-assistant"
       onClick={() => closeForAi(() => { requestOpenDesignAssistant(editor) })}>
       <span className="context-label">{locale === 'en' ? 'AI assistant…' : 'AI 设计助手…'}</span>
+    </button>
+    <button type="button" role="menuitem" data-menu-command="ai-annotation-queue"
+      onClick={() => closeForAi(() => { openAnnotationQueue(editor) })}>
+      <span className="context-label">{annotationQueueActionLabel(locale)}</span>
     </button>
     {aiSelectionActions.map(action => {
       const reason = selectionAiReason(editor, action, locale)

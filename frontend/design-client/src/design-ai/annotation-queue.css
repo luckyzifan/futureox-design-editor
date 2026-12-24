@@ -1,0 +1,179 @@
+/* Canvas AI annotation queue markers and floating queue panel. */
+.ai-annotation-pin {
+  position: fixed;
+  z-index: 71;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  transform: translate(-50%, -100%);
+  border-radius: 9999px 9999px 9999px 3px;
+  border: 1px solid var(--cd-color-accent-strong, #0d99ff);
+  background: var(--cd-color-accent, #0d99ff);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+}
+.ai-annotation-pin.is-active {
+  outline: 2px solid var(--cd-color-accent-soft, rgba(13, 153, 255, 0.28));
+  outline-offset: 1px;
+}
+.ai-annotation-queue {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(420px, 64vh);
+  padding: 10px;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--cd-color-border, rgba(0, 0, 0, 0.12));
+  background: var(--cd-color-surface, var(--workspace-panel, #ffffff));
+  color: var(--cd-color-text, #1f2329);
+  box-shadow: var(--workspace-shadow, 0 14px 36px rgba(0, 0, 0, 0.24));
+  font-size: 11px;
+}
+.ai-annotation-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ai-annotation-queue-head strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+}
+.ai-annotation-queue-count {
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background: var(--cd-color-accent-soft, rgba(13, 153, 255, 0.12));
+  color: var(--cd-color-accent-strong, #0d99ff);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.ai-annotation-queue-hint {
+  margin: 0;
+  color: var(--cd-color-text-subtle, #616675);
+  font-size: 10px;
+  line-height: 1.45;
+}
+.ai-annotation-queue-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.ai-annotation-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  min-height: 0;
+}
+.ai-annotation-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--cd-color-border, rgba(0, 0, 0, 0.12));
+  background: var(--cd-color-surface-sunken, #f7f8fa);
+}
+.ai-annotation-item.is-active {
+  border-color: var(--cd-color-accent, #0d99ff);
+}
+.ai-annotation-item.is-missing {
+  border-color: var(--cd-color-danger, #b8382f);
+}
+.ai-annotation-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ai-annotation-layer {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--cd-color-text, #1f2329);
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+}
+.ai-annotation-layer span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 150px;
+}
+.ai-annotation-layer code {
+  color: var(--cd-color-text-subtle, #616675);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.ai-annotation-item textarea {
+  width: 100%;
+  min-height: 44px;
+  resize: vertical;
+  box-sizing: border-box;
+  padding: 5px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--cd-color-border, rgba(0, 0, 0, 0.14));
+  background: var(--cd-color-surface, #ffffff);
+  color: var(--cd-color-text, #1f2329);
+  font: inherit;
+  line-height: 1.4;
+}
+.ai-annotation-missing {
+  color: var(--cd-color-danger, #b8382f);
+  font-size: 10px;
+}
+.ai-annotation-queue-empty {
+  margin: 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--cd-color-surface-sunken, #f7f8fa);
+  color: var(--cd-color-text-subtle, #616675);
+  line-height: 1.45;
+}
+.ai-annotation-queue-status {
+  margin: 0;
+  color: var(--cd-color-danger, #b8382f);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.ai-annotation-queue-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 2px;
+}
+.ai-annotation-queue-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-size: 11px;
+}
+.ai-annotation-queue-send:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
