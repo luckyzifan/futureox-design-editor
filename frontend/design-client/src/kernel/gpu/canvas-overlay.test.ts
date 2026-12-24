@@ -153,11 +153,22 @@ test('sketch selections draw circular handles on corners and edge midpoints', ()
 })
 
 test('zero-size selections retain visible finite resize handles', () => {
-  const data=overlayVertices({pixelGrid:false,selection:{corners:Array.from({length:4},()=>({x:10,y:20})),handles:true}}, {x:0,y:0,zoom:1}, 800,600)
-  const xs=Array.from({length:data.length/8},(_,i)=>data[i*8]), ys=Array.from({length:data.length/8},(_,i)=>data[i*8+1])
+  const point=overlayVertices({pixelGrid:false,selection:{corners:Array.from({length:4},()=>({x:10,y:20})),handles:true}}, {x:0,y:0,zoom:1}, 800,600)
+  const xs=Array.from({length:point.length/8},(_,i)=>point[i*8]), ys=Array.from({length:point.length/8},(_,i)=>point[i*8+1])
   // A zero-length outline emits no segment. The visible span is the 8px corner square.
   expect(Math.max(...xs)-Math.min(...xs)).toBe(8)
   expect(Math.max(...ys)-Math.min(...ys)).toBe(8)
+  // Degenerate horizontal and vertical lines keep full handles on their
+  // non-zero axis instead of shrinking or disappearing (#5904).
+  for (const [corners, thinAxis] of [
+    [[{x:10,y:20},{x:50,y:20},{x:50,y:20},{x:10,y:20}], 1],
+    [[{x:10,y:20},{x:10,y:20},{x:10,y:50},{x:10,y:50}], 0],
+  ] as const) {
+    const data=overlayVertices({pixelGrid:false,selection:{corners:[...corners],handles:true}}, {x:0,y:0,zoom:1}, 800,600)
+    const values=Array.from({length:data.length/8},(_,i)=>data[i*8+thinAxis])
+    expect(Array.from(data).every(Number.isFinite)).toBe(true)
+    expect(Math.max(...values)-Math.min(...values)).toBe(8)
+  }
 })
 
 test('pose offsets move the selection and its labels but not unrelated chrome',()=>{
