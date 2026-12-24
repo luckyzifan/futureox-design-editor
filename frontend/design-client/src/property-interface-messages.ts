@@ -1080,6 +1080,8 @@ export function stylePropertyLabel(field: 'fills' | 'strokes' | 'effects', index
     '磨砂': 'frost', '折射 %': 'refraction %', '色散 %': 'dispersion %', '光线角度': 'light angle', '照明 %': 'light intensity',
     '角度': 'angle',
     '纹理宽': 'texture width', '纹理高': 'texture height',
+    '色相 °': 'hue °', '饱和度': 'saturation', '亮度': 'brightness', '对比度': 'contrast',
+    '扭曲': 'distortion', '色差': 'chromatic aberration',
   }
   const stop = /^色标 (\d+)$/.exec(detailSuffix), offset = /^色标位置 (\d+) %$/.exec(detailSuffix)
   const detail = stop ? `color stop ${stop[1]}` : offset ? `color stop ${offset[1]} position %` : details[detailSuffix] ?? translateProperty(detailSuffix, locale, uiMode)
