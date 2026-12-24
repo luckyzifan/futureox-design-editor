@@ -33,6 +33,7 @@ import {
 } from '../../../../design-desktop/src/sketch-manifest-admission.mjs'
 import { adaptOriginalSketchPalettesFiles } from './sketch-palettes'
 import { SKETCH_PALETTE_SHIM } from './sketch-palette-shim'
+import { SKETCH_SYNC_PROMPT_COMPAT_SOURCE } from './sketch-sync-prompt-compat'
 
 export type { SketchCommandIndex, SketchCommandSpec, SketchManifestSubsetInfo }
 
@@ -58,6 +59,7 @@ export function parseSketchManifest(raw: unknown): {
 }
 
 const SKETCH_RUNTIME_SHIM = String.raw`${SKETCH_GUEST_FOUNDATION}
+${SKETCH_SYNC_PROMPT_COMPAT_SOURCE}
 function __createSketchRuntime(figma, onApiActivity, meta) {
   const __touchApi = typeof onApiActivity === 'function' ? onApiActivity : function () {}
   __installSketchNativeTask(host)
@@ -2101,28 +2103,8 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   }
 
   const UI = {
-    // Legacy synchronous prompt: the run suspends, the host shows its existing
-    // async prompt, and the replayed run returns the memoized answer
-    // synchronously — the same bounded replay bridge as UI.getInputFromUser;
-    // it never blocks the render thread or bypasses the sandbox (#5787).
-    getStringFromUser: function (msg, initialValue) {
-      __touchApi()
-      const fallback = initialValue === undefined || initialValue === null ? '' : String(initialValue)
-      let syncResult = null
-      try {
-        syncResult = host('promptInputSync', { message: String(msg ?? ''), options: { type: 'string', ...(fallback === '' ? {} : { initialValue: fallback }) } })
-      } catch (error) {
-        if (isPromptSuspendError(error)) throw error
-        throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompts are unavailable; use UI.getInputFromUser')
-      }
-      if (syncResult && syncResult.resolved) {
-        const outcome = syncResult.outcome
-        if (outcome && outcome.ok) return String(outcome.value ?? '')
-        if (outcome && outcome.code === 'user_cancelled') return fallback
-        throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompt failed (' + ((outcome && outcome.code) || 'prompt_failed') + '); use UI.getInputFromUser')
-      }
-      throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompts are unavailable after unflushed host work; use UI.getInputFromUser')
-    },
+    // Legacy synchronous prompt through the bounded replay bridge in sketch-sync-prompt-compat (#5787).
+    getStringFromUser: function (msg, initialValue) { __touchApi(); return __sketchGetStringFromUserBridge(isPromptSuspendError, msg, initialValue) },
     INPUT_TYPE: { string: 'string', selection: 'selection' },
     getTheme: function () { __touchApi(); return 'light' },
     message: function (msg) { __touchApi(); figma.notify(String(msg ?? '')) },

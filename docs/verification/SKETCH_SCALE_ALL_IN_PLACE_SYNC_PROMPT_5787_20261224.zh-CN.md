@@ -24,6 +24,10 @@
 
 ## 验证命令与结果（worktree @ fix/sketch-scale-5787-1224）
 
+### 追加提交（跨 PR 行数预算，2026-12-24）
+
+三个并行 Sketch PR 都给共享的 `sketch-plugin.ts` 加行，三者合并后会超出 3000 行硬上限（该文件不在 ratchet `fileLines` 记录里）。追加提交把 `getStringFromUser` 桥接实现按文件既有模式挪到新模块 `sketch-sync-prompt-compat.ts`（导出 `SKETCH_SYNC_PROMPT_COMPAT_SOURCE` 模板字符串，由 `sketch-plugin.ts` 在 guest shim 顶部插值；函数体逐字不变，`host` 仍用 guest prelude 全局、`isPromptSuspendError` 由 runtime 闭包传入），本 PR 对 `sketch-plugin.ts` 的净增降为 **+1 行**（2981 行）。重跑 #5787 全部定向测试（4 项）、`sketch-plugin.test.ts`、real-plugin-compat、prompt-abort、panel/runtime 套件（合计 85 通过 / 0 失败）、tsc、契约与 ratchet，结果不变。
+
 - 定向 Vitest（5787 新文件 + sketch-plugin.test.ts + real-plugin-compat.test.ts）：**64 通过 / 0 失败 / 0 跳过**；plugin-prompt-abort-5243 + sketch-panel-5303-5304-5305 + runtime.test：**21 通过 / 0 失败**。新测试在未改动 main 代码上 **3/4 失败**（stash 验证），改后 **4/4 通过**。
 - `bun x tsc --noEmit`：通过。
 - `node scripts/check-repo-contracts.mjs`：PASSED（0 违规）；`node scripts/check-ratchets.mjs`：PASSED（sketch-plugin.ts 2999 行 < 3000，其余计数 held）。
