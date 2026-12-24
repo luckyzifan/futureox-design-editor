@@ -69,7 +69,7 @@ export type Drag = {
   movePlacementPoint?: Point
   /** null means a frame whose contents cannot be preserved independently. */
   commandCropFrame?: string | null
-  kind: 'pan' | 'zoom' | 'move' | 'scale' | 'resize' | 'rotate' | 'pivot' | 'marquee' | 'create' | 'vertex' | 'handle' | 'bend' | 'width' | 'parameter' | 'crop'
+  kind: 'pan' | 'zoom' | 'move' | 'scale' | 'resize' | 'rotate' | 'pivot' | 'marquee' | 'create' | 'vertex' | 'handle' | 'insert' | 'bend' | 'width' | 'parameter' | 'crop'
   restoreToolAfterZoom?: Tool
   start: Point
   screen: Point
@@ -105,6 +105,13 @@ export type Drag = {
   control?: 'c1' | 'c2'
   /** Fixed curve parameter of a quick-bend gesture. */
   bendParameter?: number
+  /** Edge-insertion gesture baseline split and latest dragged-curve network. */
+  insertSplit?: Network
+  insertNetwork?: Network
+  insertVertex?: string
+  /** Vector-edit marquee selects anchors instead of layers. */
+  vectorMarquee?: boolean
+  vertexOrigin?: string[]
   widthHandle?: StrokeHandle
   widthSide?: 'left' | 'right'
   widthIndex?: number

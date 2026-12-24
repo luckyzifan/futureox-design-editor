@@ -24,6 +24,7 @@ import { beginSketchActualSizePreview } from './sketch-actual-size-preview'
 import { figmaDevMode, setFigmaDevMode } from './figma-dev-mode'
 import { figmaDrawMode, setFigmaDrawMode } from './figma-toolbelt'
 import { cancelToolActivation } from './tool-activation'
+import { selectionHasOpenVectorPath } from './vector-multi-edit'
 import { cancelComponentPlacement } from './component-placement'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   const state = editor.state
@@ -47,6 +48,7 @@ export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, contex
   }
   if (binding?.command === 'join-paths' && editor.state.tool !== 'vector') return null
   if (binding?.command === 'set-tool-marquee' && editor.state.tool === 'vector') {
+    if (context.uiMode === 'sketch' && selectionHasOpenVectorPath(editor.state.doc, editor.state.selection, true)) return null
     return { ...binding, command: 'set-tool-cut' }
   }
   // Sketch also assigns this chord to a large frame crop. A nested frame uses
