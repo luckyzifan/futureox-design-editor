@@ -854,12 +854,12 @@ pub(super) fn effect_needs_legacy_model(effect: &Effect) -> bool {
 }
 
 pub(super) struct SketchStyleParts {
-    borders: Vec<Value>,
-    shadows: Vec<Value>,
-    inner_shadows: Vec<Value>,
-    blur: Value,
-    additional_blurs: Vec<Value>,
-    border_options: Value,
+    pub(super) borders: Vec<Value>,
+    pub(super) shadows: Vec<Value>,
+    pub(super) inner_shadows: Vec<Value>,
+    pub(super) blur: Value,
+    pub(super) additional_blurs: Vec<Value>,
+    pub(super) border_options: Value,
 }
 
 /// Kernel strokes/effects → Sketch border/shadow/blur parts. Shared by the
