@@ -63,3 +63,30 @@ applies to 117.sketch. If a drawing lacks enough contrast or camera movement,
 inspect it separately and report the failure. The projected live X coordinate
 can demonstrate motion while a worker acknowledgement remains stationary.
 The window samples still determine the observed change rate.
+
+## Paired local acceptance
+
+For a desktop-dev run set `FUTUREOX_METER_DEV=1` and pass this checkout's
+Electron executable as `EDITOR`. The runner verifies the current build before
+launch. Leave the variable unset for a packaged executable. Use the same mode,
+fixture, machine, display settings and sampling grid for both builds.
+
+```sh
+node tools/canvas-frame-meter/compare.mjs base-1.json candidate-1.json base-2.json candidate-2.json
+```
+
+Run the second pair in the opposite launch order. Keep the baseline first
+in each argument pair. Compare files separately. The check fails on a different
+opening or returned canvas, an incompatible capture, a drop in changing-window
+rate over 3%, a p95 gap increase over 2 ms, additional gaps over 250 ms, or a
+median first-change or settle delay increase over 16.67 ms. These are local
+triage thresholds. Inspect the reported maximum gap and number over 50 ms too.
+First change includes the capture handshake. It cannot establish input-to-photon
+latency. Use the sustained modes to investigate borderline results.
+
+In a separate run set `FUTUREOX_METER_SUBMITS=1` for a build that supports
+developer diagnostics. Use `--matrix` or `--sustained`. Only complete, in-gesture
+counter windows contribute to rates. The input latency field is the median of
+nonempty window p95 histogram bounds for input to worker submission. Missing
+correlations report null. The collector holds at most 180 records. Never mix
+these observations with normal timing pairs.
