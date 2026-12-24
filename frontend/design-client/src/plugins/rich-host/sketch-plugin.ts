@@ -425,7 +425,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
       alertIcon: function () { return null },
     },
     scriptPath: 'Contents/Sketch/' + __selected.script,
-    api: function() { return __rt.sketch },
+    api: function() { return __rt.legacyContextApi },
   }
   globalThis.context = __context
   // CocoaScript's scriptURL is bundle-relative metadata, not an OS path.

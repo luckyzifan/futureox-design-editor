@@ -2368,6 +2368,15 @@ ${SKETCH_FIND_SOURCE}
   // released plugins such as Groupie (#4249). Defined as a getter so every read
   // sees the current active document facade.
   Object.defineProperty(sketch, 'selectedDocument', { enumerable: true, get: makeDocument })
+  // CocoaScript context.api() historically returns nil when a modal is cancelled
+  // (Paddy 1.0.7 checks it explicitly). Keep the separate Sketch JS UI default
+  // semantics for require('sketch') / require('sketch/ui').
+  const legacyContextApi = Object.create(Object.getPrototypeOf(sketch), Object.getOwnPropertyDescriptors(sketch))
+  legacyContextApi.getStringFromUser = function (msg, initialValue) {
+    __touchApi()
+    return __sketchGetStringFromUserBridge(isPromptSuspendError, msg, initialValue, true)
+  }
+
 
   const __cocoaTextOf = function (value) {
     if (value && typeof value === 'object' && typeof value.__sketchText === 'string') return value.__sketchText
@@ -2423,6 +2432,7 @@ ${SKETCH_MODEL_ARCHIVE_SHIM}${SKETCH_TEXT_BASELINE_SHIM}${SKETCH_PATH_SHIM}${SKE
   const palette = __createSketchPaletteApi(host, __touchApi)
   return {
     sketch: sketch,
+    legacyContextApi: legacyContextApi,
     dom: dom,
     ui: UI,
     settings: Settings,
