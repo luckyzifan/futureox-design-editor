@@ -853,9 +853,10 @@ pub(super) fn box_metrics(n: &Node, border: [f64; 4], sketch_stack: bool) -> [f6
         metrics(n, border)
     }
 }
-// Relative sizing sets the local dimension corresponding to the container
-// axis (swapped for 90°/270° rotated layers in Figma AABB mode so visual X
-// always tracks container width and visual Y tracks container height).
+// Relative sizing sets the local dimension authored on the container axis.
+// The returned projected extent follows the rotated AABB for line space
+// accounting, but the resize target is always the authored local axis so
+// quarter-turned children never mutate a Fixed orthogonal axis (#4617).
 // Returns `(local_axis, local_size, projected_extent, local_axis_coeff)`.
 fn relative_size_with_mode(
     n: &Node,
@@ -881,22 +882,17 @@ fn relative_size_with_mode(
         let size = (available * ratio - local_border).clamp(min, max);
         return Some((axis, size, size + local_border, 1.));
     }
-    let quarter = is_quarter_turn(n.transform);
-    let local_axis = if quarter { 1 - axis } else { axis };
-    let (min, max, a, b, other, local_border) = if local_axis == 0 {
+    // The authored relative axis is the only axis a Relative child may resize.
+    // Rotated layers still contribute their projected AABB extent for line
+    // accounting below, but a 90°/270° turn never redirects the resize onto
+    // the orthogonal axis, which stays Fixed (#4617, #5813: rotated children
+    // must not have their Fixed width rewritten to the relative share).
+    let (min, max, a, b, other, local_border) = if axis == 0 {
         (
             s.min_width,
             s.max_width,
-            if axis == 0 {
-                n.transform.0[0]
-            } else {
-                n.transform.0[1]
-            },
-            if axis == 0 {
-                n.transform.0[2]
-            } else {
-                n.transform.0[3]
-            },
+            n.transform.0[0],
+            n.transform.0[2],
             n.height,
             border[3] + border[1],
         )
@@ -904,16 +900,8 @@ fn relative_size_with_mode(
         (
             s.min_height,
             s.max_height,
-            if axis == 0 {
-                n.transform.0[2]
-            } else {
-                n.transform.0[3]
-            },
-            if axis == 0 {
-                n.transform.0[0]
-            } else {
-                n.transform.0[1]
-            },
+            n.transform.0[3],
+            n.transform.0[1],
             n.width,
             border[0] + border[2],
         )
@@ -922,21 +910,21 @@ fn relative_size_with_mode(
     let outset = projected_outset_span(n, border)[axis];
     // The ratio covers the whole layout box, while the stored size is the
     // content dimension the inspector and renderer use.
-    let size = if quarter && coeff > 1e-9 {
-        ((available * ratio - outset) / coeff).clamp(min, max)
-    } else {
-        (available * ratio - local_border).clamp(min, max)
-    };
+    let size = (available * ratio - local_border).clamp(min, max);
     Some((
-        local_axis,
+        axis,
         size,
         coeff * size + b.abs() * other + outset,
         coeff,
     ))
 }
-fn relative_size(n: &Node, axis: usize, available: f64, border: [f64; 4]) -> Option<(f64, f64)> {
+fn relative_size(
+    n: &Node,
+    axis: usize,
+    available: f64,
+    border: [f64; 4],
+) -> Option<(usize, f64, f64, f64)> {
     relative_size_with_mode(n, axis, available, border, false)
-        .map(|(_, size, extent, _)| (size, extent))
 }
 fn resize_axis(n: &mut Node, axis: usize, size: f64) {
     if axis == 0 {
@@ -2396,16 +2384,14 @@ fn constrain(
         let n = doc.nodes.get_mut(&id).unwrap();
         let [relative_width, relative_height] = if relative_in_frame {
             let s = n.sizing_ref();
-            let quarter = is_quarter_turn(n.transform);
-            let (min_x, max_x, min_y, max_y) = if quarter {
-                (s.min_height, s.max_height, s.min_width, s.max_width)
-            } else {
-                (s.min_width, s.max_width, s.min_height, s.max_height)
-            };
+            // Relative sizing scales with the container axis extent. The
+            // quarter-turn visual box below converts the solved extent back to
+            // the local axis it projects onto, so the authored ratio always
+            // tracks the parent axis it was authored against (#4941, #4947).
             let rw = relative_size(n, 0, w, [0.; 4])
-                .map(|(size, extent)| (if quarter { extent } else { size }, min_x, max_x));
+                .map(|(_, size, _, _)| (size, s.min_width, s.max_width));
             let rh = relative_size(n, 1, h, [0.; 4])
-                .map(|(size, extent)| (if quarter { extent } else { size }, min_y, max_y));
+                .map(|(_, size, _, _)| (size, s.min_height, s.max_height));
             [rw, rh]
         } else {
             [None; 2]

@@ -588,6 +588,14 @@ fn issue_4617_rotated_stack_children_unrotated_frame_and_90deg_relative_converge
             "Fixed width must never be mutated (sibling_relative={sibling_relative}): {}",
             figma_doc.nodes["c1"].width
         );
+        // The relative ratio applies to the authored local height axis
+        // (0.5 * 150 capacity); the orthogonal Fixed width stays untouched
+        // even when the projected extents overrun the line (#5813).
+        assert!(
+            (figma_doc.nodes["c1"].height - 75.).abs() < 1e-6,
+            "Relative height must size the authored local axis (sibling_relative={sibling_relative}): {}",
+            figma_doc.nodes["c1"].height
+        );
     }
 
     // 3. Defect 2: Sketch Stack C7_Rot_30/45/90 and M6_Rot45_Check lay out by unrotated local frame.
