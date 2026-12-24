@@ -289,7 +289,7 @@ export function StrokeProfilePanel({
             {tr('在画布调整宽度')}
           </button>
           {ps.map((p, i) => (
-            <div className="profile-point" key={`${i}-${p.position}`}>
+            <div className="profile-point" key={`${n.id}-${index}-${ps.length}-${i}`}>
               <div className="field-grid">
                 <NumberField
                   label={en ? `Position ${i + 1} (%)` : `位置 ${i + 1} (%)`}
