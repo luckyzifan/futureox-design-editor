@@ -50,7 +50,7 @@ test('compact authored JSON omits only canonical defaults and hydrates exact edi
   expect(solid.fills[0]).toMatchObject({ kind: 'solid', opacity: 1, visible: true, fit: 'cover', blend: 'normal' })
   expect(solid.fills[0].stops).toEqual([{ offset: 0, color: '#112233' }, { offset: 1, color: '#f5b8dc' }])
   expect(solid.strokes[0]).toMatchObject({ align: 'center', cap: 'round', join: 'round', dash: '', visible: true })
-  expect(solid.sizing).toEqual({ width: 'fixed', height: 'fixed', minWidth: 0.01, minHeight: 0.01, maxWidth: 1e7, maxHeight: 1e7, absolute: false, alignSelf: null, columnSpan: 1, rowSpan: 1 })
+  expect(solid.sizing).toEqual({ width: 'fixed', height: 'fixed', minWidth: 0.01, minHeight: 0.01, maxWidth: 1e7, maxHeight: 1e7, absolute: false, alignSelf: null, justifySelf: null, columnSpan: 1, rowSpan: 1 })
   const gradient = Object.values(parsed.nodes).find(node => node.kind === 'rectangle' && node.width === 24 && node.fills[0].kind === 'linear')!
   expect(gradient.fills[0].stops).toEqual([{ offset: 0, color: '#ff0000' }, { offset: 1, color: '#0000ff' }])
   const text = Object.values(parsed.nodes).find(node => node.kind === 'text')!

@@ -115,7 +115,7 @@ const PAINT_DEFAULTS = { opacity: 1, visible: true, stops: [], fit: 'cover', ble
 const STROKE_DEFAULTS = { align: 'center', cap: 'round', join: 'round', dash: '', visible: true }
 const SIZING_DEFAULTS = {
   width: 'fixed', height: 'fixed', minWidth: 0.01, minHeight: 0.01, maxWidth: 1e7, maxHeight: 1e7,
-  absolute: false, alignSelf: null, columnSpan: 1, rowSpan: 1,
+  absolute: false, alignSelf: null, justifySelf: null, columnSpan: 1, rowSpan: 1,
 }
 const LAYOUT_DEFAULTS = {
   mode: 'horizontal', gap: 12, lineGap: 12, padding: [16, 16, 16, 16], wrap: false,

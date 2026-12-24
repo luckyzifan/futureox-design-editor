@@ -172,7 +172,7 @@ function isDefaultOmission(mode, key, value, holder) {
       if (key === 'minWidth' || key === 'minHeight') return value === 0.01
       if (key === 'maxWidth' || key === 'maxHeight') return value === 1e7
       if (key === 'absolute') return value === false
-      if (key === 'alignSelf') return value === null
+      if (key === 'alignSelf' || key === 'justifySelf') return value === null
       if (key === 'columnSpan' || key === 'rowSpan') return value === 1
       return false
     case 'layout':
