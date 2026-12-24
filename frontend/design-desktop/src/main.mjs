@@ -1414,7 +1414,7 @@ register('printers-list', async value => {
 }, false)
 register('print-document', async value => runHostPrint({
   BrowserWindow,
-  dialog: fileDialog,
+  dialog: fileDialog, messageBox: hostMessageBox,
   parentWindow: window,
   session: session.fromPartition('persist:forma-desktop'),
   text: desktopText[interfaceLocale],
