@@ -31,6 +31,7 @@ import { AutomationError } from '../../automation/types'
 import { emptySystem, effectiveVariableModesForNode, setEffectiveNodeVariableMode, setPageVariableMode, variableValue as resolveVariableValue } from '../../design-system'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, translate, unionBounds, worldMatrix } from '../../geometry'
 import { fitBounds } from '../../canvas-camera'
+import { activeTextEditSession } from '../../active-text-edit'
 import { readSketchNodeBinding, sketchOrdinaryGroupBinding } from '../../sketch-node-bindings'
 import { sketchGroupFitPatches, sketchOrdinaryGroupExtension } from './sketch-ordinary-group'
 import { prepareSelectionScaleBake, SelectionScaleError } from '../../selection-scale'
@@ -2353,6 +2354,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         commands.push(...added)
         markCommandsDirty()
         return null
+      }
+      if (op === 'sketchActiveTextRange') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        if (editor.state.selection.length !== 1 || editor.state.selection[0] !== id || editor.state.doc.nodes[id]?.kind !== 'text') return null
+        const session = activeTextEditSession(editor, id)
+        if (!session) return null
+        const [start, end] = session.selection()
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > 100_000)
+          throw new PluginApiError('invalid_value', 'Active text range is invalid')
+        return { location: start, length: end - start }
       }
       const sketchTextBaseline = handleSketchTextBaselineHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, ensureRoom, queueTextResult })
       if (sketchTextBaseline.handled) return sketchTextBaseline.value

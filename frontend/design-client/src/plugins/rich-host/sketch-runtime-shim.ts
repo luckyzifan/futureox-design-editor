@@ -1483,6 +1483,15 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       sharedStyleID: function () { return host('readSketchSharedStyle', { id: node.id })?.id || null },
       stringValue: function () { return node.type === 'TEXT' ? node.characters : '' },
+      isEditingText: function () { return node.type === 'TEXT' && host('sketchActiveTextRange', { id: node.id }) !== null },
+      editingDelegate: function () {
+        if (node.type !== 'TEXT') throw new Error('invalid_value: editingDelegate requires a text layer')
+        return { textView: function () { return { selectedRange: function () {
+          const range = host('sketchActiveTextRange', { id: node.id })
+          if (!range) throw new Error('invalid_value: text layer has no active edit range')
+          return range
+        } } } }
+      },
       insertLayer_atIndex: function (child, index) {
         if (!child || child.__transient) return
         const target = child._figmaNode || child
