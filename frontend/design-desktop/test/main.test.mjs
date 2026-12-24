@@ -3609,6 +3609,27 @@ test('#1946: export-assets-directory writes nested relative subdirectories safel
     assert.deepEqual(await readFile(path.join(outDir, 'mdpi', 'Icon.png')), Buffer.from(pngBytes))
     assert.deepEqual(await readFile(path.join(outDir, 'xhdpi', 'Icon.png')), Buffer.from(pngBytes))
 
+    // Existing same-name files require explicit confirmation before overwrite.
+    const sentinel = Uint8Array.from([7, 8, 9, 10])
+    await writeFile(path.join(outDir, 'mdpi', 'Icon.png'), sentinel)
+    const promptsBefore = state.prompts.length
+    state.messages.push({ response: 0 })
+    const declined = await state.invoke('export-assets-directory', {
+      entries: [{ path: 'mdpi/Icon.png', bytes: pngBytes }],
+    })
+    assert.deepEqual(declined, { status: 'cancelled' })
+    assert.equal(state.prompts.length, promptsBefore + 1)
+    assert.equal(state.prompts.at(-1).defaultId, 0)
+    assert.deepEqual(await readFile(path.join(outDir, 'mdpi', 'Icon.png')), Buffer.from(sentinel))
+
+    state.messages.push({ response: 1 })
+    const replaced = await state.invoke('export-assets-directory', {
+      entries: [{ path: 'mdpi/Icon.png', bytes: pngBytes }],
+    })
+    assert.equal(replaced.status, 'ok')
+    assert.equal(replaced.count, 1)
+    assert.deepEqual(await readFile(path.join(outDir, 'mdpi', 'Icon.png')), Buffer.from(pngBytes))
+
     const bad = await state.invoke('export-assets-directory', {
       entries: [{ path: '../escape.png', bytes: pngBytes }],
     })
