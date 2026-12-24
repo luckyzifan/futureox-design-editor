@@ -56,4 +56,36 @@ describe('trusted renderer workspace factory with real Editor', () => {
     const running = f.call(); f.editor.load(blank('Different design')); finish({ opened: true })
     await expect(running).rejects.toMatchObject({ code: 'STALE_SESSION' })
   })
+  it('#5978 returns the switched editor context for a trusted workspace.open/restore result', async () => {
+    const f = fixture(), target = blank('Target saved design')
+    f.execute.mockImplementationOnce(async () => {
+      f.editor.load(target)
+      return { id: target.id, name: target.name, revision: 4, hash: 'a'.repeat(64), updatedAt: 7, deleted: false }
+    })
+    const result = await f.call(f.payload('workspace.open', { id: target.id }))
+    const session = f.editor.sessionGeneration
+    expect(session).toBeGreaterThan(0)
+    expect(result).toMatchObject({
+      id: target.id, revision: 4, sessionContext: { documentId: target.id, session, revision: f.editor.state.version, storageRevision: 2 },
+    })
+    const history = fixture(), document = history.editor.state.doc
+    history.execute.mockImplementationOnce(async () => {
+      history.editor.load({ ...blank('Restored snapshot'), id: document.id })
+      return { id: document.id, name: 'Restored snapshot', revision: 5, hash: 'b'.repeat(64), updatedAt: 8, deleted: false }
+    })
+    const restored = await history.call(history.payload('workspace.restore', {
+      id: document.id, revision: 1, expectedStorageRevision: 2, mutationId: 'restore-1',
+    }))
+    const restoredSession = history.editor.sessionGeneration
+    expect(restoredSession).toBeGreaterThan(0)
+    expect(restored).toMatchObject({
+      id: document.id, revision: 5, sessionContext: { documentId: document.id, session: restoredSession, revision: history.editor.state.version, storageRevision: 2 },
+    })
+  })
+  it('#5978 refuses to report success when navigation did not switch to the requested document', async () => {
+    const f = fixture(), target = blank('Requested target')
+    f.execute.mockResolvedValueOnce({ id: target.id, name: target.name, revision: 4, updatedAt: 7, deleted: false })
+    await expect(f.call(f.payload('workspace.open', { id: target.id }))).rejects.toMatchObject({ code: 'STALE_SESSION' })
+    expect(f.editor.state.doc.id).not.toBe(target.id)
+  })
 })

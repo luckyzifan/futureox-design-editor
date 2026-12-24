@@ -409,7 +409,7 @@ export function linuxCommandMenu({
     sketchView, pendingFiles: [], editHistory, sketchLibrarySwap, sketchPrototypeMenu,
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
     sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides, viewMenu,
-    localPlugins: [], automationMenu: { label: 'Automation', submenu: [] }, sendCommand,
+    localPlugins: [], automationMenu: { label: 'Automation', submenu: [{ label: 'MCP connection and permissions…', click: () => sendCommand('automation-settings') }] }, sendCommand,
     openFromFileMenu: async () => sendCommand('open'),
     onCloseTab: () => sendCommand('close-tab'),
     onCloseWindow: () => sendCommand('close-window'),

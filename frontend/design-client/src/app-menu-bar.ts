@@ -627,6 +627,7 @@ const trailingMenus = (sketch = false): AppMenu[] => [
       cmd('sketch-show-plugins-folder', '显示插件文件夹', 'Show Plugins Folder', 'sketch-show-plugins-folder'),
       sep,
       cmd('sketch-start-mcp-server', '启动 MCP 服务器', 'Start MCP Server', 'sketch-start-mcp-server', mcpGroup),
+      cmd('automation-settings', 'MCP 连接与权限…', 'MCP connection and permissions…', 'automation-settings', mcpGroup),
       cmd('sketch-copy-layer-id', '拷贝图层 ID', 'Copy Layer ID', 'sketch-copy-layer-id', developerGroup),
     ] : [
       cmd('plugins', '打开插件宿主…', 'Open plugin host…', 'plugins'),

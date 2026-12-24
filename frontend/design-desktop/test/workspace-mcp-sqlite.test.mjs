@@ -87,17 +87,18 @@ test('MCP tools/list/call reaches root-bound workspace CAS and history in real t
       }
       if (method === 'workspace.restore') {
         const restored = await sidecar.request('workspace.restore', { id: params.id, revision: params.revision, expectedRevision: params.expectedStorageRevision, mutationId: params.mutationId })
-        document = restored.document; state.storageRevision = restored.revision; return restored
+        document = restored.document; state.storageRevision = restored.revision; state.session++; state.revision = 0
+        return { ...restored, sessionContext: { documentId: state.documentId, session: state.session, revision: state.revision, storageRevision: state.storageRevision } }
       }
       if (method === 'workspace.open') {
-        const opened = await sidecar.request('workspace.open', { id: params.id }); document = opened.document; state.storageRevision = opened.revision
-        return { id: opened.id, revision: opened.revision, opened: true }
+        const opened = await sidecar.request('workspace.open', { id: params.id }); document = opened.document; state.storageRevision = opened.revision; state.documentId = opened.id; state.session++; state.revision = 0
+        return { id: opened.id, revision: opened.revision, opened: true, sessionContext: { documentId: state.documentId, session: state.session, revision: state.revision, storageRevision: state.storageRevision } }
       }
       assert.fail(`Unexpected host operation ${method}`)
     } })
   await host.grant(owner, { workspace: 'write', settings: 'write' })
   const backend = new OperationBackend({ capabilities: { version: 1, methods: host.methods(owner) }, scope: 'read', grants: { workspace: 'write', settings: 'write' }, target: { documentId: document.id, session: 0 },
-    execute: (request, context) => host.execute({ kind: 'execute', request, sessionId: owner, scope: 'read', documentId: state.documentId, session: 0, deadline: Date.now() + 15000 }, context.signal ?? new AbortController().signal) })
+    execute: (request, context) => host.execute({ kind: 'execute', request, sessionId: owner, scope: 'read', documentId: state.documentId, session: state.session, deadline: Date.now() + 15000 }, context.signal ?? new AbortController().signal) })
   const input = new PassThrough(), output = new PassThrough(), diagnostics = new PassThrough(), replies = new Map(); let buffer = '', nextId = 0
   diagnostics.resume()
   output.on('data', bytes => { buffer += bytes.toString(); let newline; while ((newline = buffer.indexOf('\n')) >= 0) { const response = JSON.parse(buffer.slice(0, newline)); buffer = buffer.slice(newline + 1); replies.get(response.id)?.(response); replies.delete(response.id) } })
@@ -110,7 +111,7 @@ test('MCP tools/list/call reaches root-bound workspace CAS and history in real t
   assert.equal(catalog.length, 11)
   assert(catalog.every(tool => !JSON.stringify(tool).includes('filePath')))
   const call = async (method, params = {}, fences = {}) => {
-    const response = await rpc('tools/call', { name: `design_${method.replaceAll('.', '_')}`, arguments: { params, ...(method.match(/\.(save|open|restore|update|select|activate)$/) ? { documentId: state.documentId, session: 0, expectedRevision: state.revision } : {}), ...fences } })
+    const response = await rpc('tools/call', { name: `design_${method.replaceAll('.', '_')}`, arguments: { params, ...(method.match(/\.(save|open|restore|update|select|activate)$/) ? { documentId: state.documentId, session: state.session, expectedRevision: state.revision } : {}), ...fences } })
     assert.equal(response.error, undefined); return response.result
   }
   const read = async (method, params) => { const response = await call(method, params); assert.equal(response.isError, false, JSON.stringify(response)); return response.structuredContent.result }

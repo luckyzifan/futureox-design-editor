@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
+import { changeAnnotation, changeComment } from './editor-mutation-policy'
 import { translateProfessional, useProfessionalDialogText } from './professional-dialog-messages'
 import { uid, type AnnotationCategory, type DesignNode, type LocalReview, type Point, type ReviewCategory } from './model'
 import {
@@ -104,7 +105,7 @@ function saveLocalReview(
   const message = { id: uid(), author, text: trimmed, createdAt: Date.now() }
   if (draft) {
     const id = uid()
-    const result = editor.change(draft.kind === 'annotation' ? '添加标注' : '添加本地评论', (doc) => {
+    const result = (draft.kind === 'annotation' ? changeAnnotation : changeComment)(editor, draft.kind === 'annotation' ? '添加标注' : '添加本地评论', (doc) => {
       const targetPageId = draft.pageId && doc.pages.some(p => p.id === draft.pageId) ? draft.pageId : state.page
       const nodeId = draft.nodeId && doc.nodes[draft.nodeId] ? draft.nodeId : undefined
       const position = nodeId ? apply(inverse(worldMatrix(doc, nodeId)), draft.position) : draft.position
@@ -133,7 +134,7 @@ function saveLocalReview(
     return true
   }
   if (!current) return false
-  const result = editor.change(current.kind === 'annotation' ? '回复标注' : '回复本地评论', (doc) => {
+  const result = (current.kind === 'annotation' ? changeAnnotation : changeComment)(editor, current.kind === 'annotation' ? '回复标注' : '回复本地评论', (doc) => {
     doc.reviews!.find((review) => review.id === current.id)!.messages.push(message)
   })
   return result.status !== 'rejected'
@@ -252,7 +253,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
   function saveEditedMessage(reviewId: string, messageId: string) {
     const nextText = editText.trim()
     if (!nextText || nextText.length > 10000) return
-    const result = editor.change('编辑本地评论', (d) => {
+    const result = changeComment(editor, '编辑本地评论', (d) => {
       const target = d.reviews?.find(r => r.id === reviewId)?.messages.find(m => m.id === messageId)
       if (target) target.text = nextText
     })
@@ -265,13 +266,13 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
     const targetReview = s.doc.reviews?.find(r => r.id === reviewId)
     if (!targetReview) return
     if (targetReview.messages.length <= 1) {
-      editor.change('删除本地评论', (d) => {
+      changeComment(editor, '删除本地评论', (d) => {
         d.reviews = d.reviews!.filter(r => r.id !== reviewId)
       })
       editor.set({ commentSelection: undefined })
       return
     }
-    editor.change('删除评论回复', (d) => {
+    changeComment(editor, '删除评论回复', (d) => {
       const review = d.reviews?.find(r => r.id === reviewId)
       if (review) review.messages = review.messages.filter(m => m.id !== messageId)
     })
@@ -486,7 +487,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
                     value={currentCatId}
                     onChange={(e) => {
                       const nextCat = e.target.value as ReviewCategory
-                      editor.change('更新标注分类', (d) => {
+                      changeAnnotation(editor, '更新标注分类', (d) => {
                         const target = d.reviews?.find((r) => r.id === current.id)
                         if (target) {
                           const foundObj = resolveAnnotationCategory(nextCat, d.designSystem?.annotationCategories)
@@ -515,7 +516,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
                               data-testid={`annotation-pin-${prop.id}`}
                               checked={pinned}
                               onChange={(e) => {
-                                editor.change('更新锚定属性', (d) => {
+                                changeAnnotation(editor, '更新锚定属性', (d) => {
                                   const target = d.reviews?.find((r) => r.id === current.id)
                                   if (!target) return
                                   const next = new Set(target.pinnedProperties ?? target.properties ?? [])
@@ -621,7 +622,9 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
           <button
             onClick={() => {
               const nextResolved = !current.resolved
-              editor.change(
+              const applyReview = current.kind === 'annotation' ? changeAnnotation : changeComment
+              applyReview(
+                editor,
                 current.kind === 'annotation'
                   ? (current.resolved ? '重新打开标注' : '解决标注')
                   : (current.resolved ? '重新打开评论' : '解决评论'),
@@ -641,7 +644,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
           </button>
           <button
             onClick={() => {
-              editor.change(current.kind === 'annotation' ? '删除标注' : '删除本地评论', (d) => {
+              (current.kind === 'annotation' ? changeAnnotation : changeComment)(editor, current.kind === 'annotation' ? '删除标注' : '删除本地评论', (d) => {
                 d.reviews = d.reviews!.filter((r) => r.id !== current.id)
               })
               editor.set({ commentSelection: undefined })
@@ -1061,13 +1064,13 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
       <div className="comment-actions">
         <button type="button" onClick={() => {
           const nextResolved = !review.resolved
-          editor.change(review.resolved ? '重新打开评论' : '解决评论', (d) => {
+          changeComment(editor, review.resolved ? '重新打开评论' : '解决评论', (d) => {
             const target = d.reviews?.find(r => r.id === review.id)
             if (target) target.resolved = nextResolved
           })
         }}>{tr(review.resolved ? '重新打开' : '标为已解决')}</button>
         <button type="button" onClick={() => {
-          editor.change('删除本地评论', (d) => {
+          changeComment(editor, '删除本地评论', (d) => {
             d.reviews = d.reviews?.filter(r => r.id !== review.id)
           })
           close()

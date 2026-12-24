@@ -112,7 +112,16 @@ export class LocalAutomationBridge {
     const next = value == null ? null : validateEditor(value)
     const same = next && this.editor && next.documentId === this.editor.documentId && next.session === this.editor.session
     if (same) return
-    void this.close().catch(() => {})
+    const state = this.active
+    if (state && state.navigations?.size) {
+      // The renderer registered the new editor session while a native-confirmed
+      // workspace.open/restore is still returning its truthful result. Revoke
+      // access now, but keep that one reply alive until it flushes.
+      state.closing = true
+      this.workspaceHost?.revoke(state.sessionId)
+      for (const pending of state.pending) if (!state.navigations.has(pending)) pending.abort(fail('SESSION_CLOSED', 'Local automation was disabled'))
+      this.onChange()
+    } else void this.close().catch(() => {})
     this.editor = next
     this.onChange()
   }
@@ -201,14 +210,21 @@ export class LocalAutomationBridge {
     const state = this.active
     this.active = null // revoke synchronously before any awaited cleanup
     if (state) {
+      const graceful = state.closing === true
       this.workspaceHost?.revoke(state.sessionId)
       this.audit(state, { method: 'bridge.disable', status: 'ok' })
       for (const pending of state.pending) pending.abort(fail('SESSION_CLOSED', 'Local automation was disabled'))
-      for (const socket of state.sockets) socket.destroy()
+      for (const socket of state.sockets) {
+        if (graceful) { try { socket.end() } catch {} }
+        else socket.destroy()
+      }
       const cleanup = async () => {
+        const timer = graceful ? setTimeout(() => { for (const socket of state.sockets) socket.destroy() }, 250) : undefined
+        timer?.unref?.()
         try {
           await new Promise(resolve => state.server.close(resolve))
         } finally {
+          if (timer) clearTimeout(timer)
           if (state.directory) await this.removeDirectory(state.directory)
         }
       }
@@ -287,6 +303,8 @@ export class LocalAutomationBridge {
       if (heavy) heavyPending++
       const requestTimeoutMs = usesCaptureExportTimeout(kind, request) ? this.captureTimeoutMs : this.timeoutMs
       const controller = new AbortController()
+      const navigation = kind === 'execute' && (request?.method === 'workspace.open' || request?.method === 'workspace.restore')
+      if (navigation) { state.navigations ??= new Set(); state.navigations.add(controller) }
       const timer = setTimeout(() => controller.abort(fail('TIMEOUT', 'Automation request timed out; inspect the revision before retrying a write')), requestTimeoutMs)
       pending.set(id, controller); state.pending.add(controller)
       this.onChange()
@@ -295,14 +313,18 @@ export class LocalAutomationBridge {
           Promise.resolve().then(() => { if (controller.signal.aborted) throw controller.signal.reason; const payload = { kind, request, scope: state.scope, sessionId: state.sessionId, documentId: state.editor.documentId, session: state.editor.session, deadline: Date.now() + requestTimeoutMs }; return kind === 'execute' && isWorkspaceAutomationMethod(request?.method) ? this.workspaceHost.execute(payload, controller.signal) : this.dispatch(payload, controller.signal) }),
           new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })),
         ])
-        if (this.active !== state) throw fail('SESSION_CLOSED', 'Local automation was disabled')
+        if (this.active !== state || (state.closing && !navigation)) throw fail('SESSION_CLOSED', 'Local automation was disabled')
         return result
       } finally {
-        clearTimeout(timer); pending.delete(id); state.pending.delete(controller)
+        clearTimeout(timer); pending.delete(id); state.pending.delete(controller); state.navigations?.delete(controller)
         state.pendingBytes -= bytes
         if (heavy) heavyPending--
         this.onChange()
       }
+    }
+    const closeWhenClosing = () => {
+      if (!state.closing) return
+      queueMicrotask(() => { if (this.active === state) void this.close().catch(() => {}) })
     }
     const handle = async (message, frameBytes) => {
       let id = message?.id
@@ -318,7 +340,7 @@ export class LocalAutomationBridge {
         }
         if (!validId(id)) { id = null; throw fail('INVALID_REQUEST', 'A bounded string request id is required') }
         if (pending.has(id)) throw fail('DUPLICATE_REQUEST', 'Request id is already pending')
-        if (this.active !== state || state.editor !== this.editor) throw fail('SESSION_CLOSED', 'The selected editor session is no longer active')
+        if (this.active !== state || state.editor !== this.editor || state.closing) throw fail('SESSION_CLOSED', 'The selected editor session is no longer active')
         if (!authenticated) {
           if (authenticating) throw fail('AUTH_REQUIRED', 'Wait for the capability handshake')
           if (message.method !== 'capabilities' || !ownKeys(message.params, ['protocolVersion', 'sessionId', 'token'])) throw fail('AUTH_REQUIRED', 'An authenticated capability handshake is required')
@@ -373,10 +395,12 @@ export class LocalAutomationBridge {
         this.audit(state, { method: request.method, scope: method.grant ? state.grants[method.grant] : state.scope, requestId: id, status: result?.ok === false ? 'error' : 'ok', ...(result?.ok === false ? { code: result.error?.code || 'API_ERROR' } : {}), ...(Number.isSafeInteger(result?.revision) ? { revision: result.revision } : {}), durationMs: Date.now() - started })
         audited = true
         send({ id, result }, LARGE_OUTPUT_METHODS.has(request.method))
+        closeWhenClosing()
       } catch (error) {
         if (authenticated && !audited && message?.method === 'execute') this.audit(state, { method: validMethod(message.params?.method) ? message.params.method : 'bridge.execute', requestId: validId(id) ? id : undefined, status: 'error', code: wireError(error).code, durationMs: Date.now() - started })
         send({ id: validId(id) ? id : null, error: wireError(error) })
         if (!authenticated) socket.end()
+        closeWhenClosing()
       }
     }
     socket.on('data', chunk => {

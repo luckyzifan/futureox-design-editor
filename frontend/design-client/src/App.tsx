@@ -299,7 +299,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const documentChooser = useRef(documentChooserActive)
   documentChooser.current = documentChooserActive
   const showHomeRef = useRef(showHome); showHomeRef.current = showHome
-  useEffect(() => { if (showHome) preloadEditorChunks() }, [showHome])
+  useEffect(() => { if (showHome) { preloadEditorChunks(); setShowAutomation(false) } }, [showHome])
   const enteredCanvas = useRef(false)
   const [homeOpenedSession, setHomeOpenedSession] = useState(-1)
   useLayoutEffect(() => {
@@ -1935,7 +1935,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   useEffect(() => {
     const automation = desktop?.automation
-    if (!ready || !automation || source || largeDocument) return
+    if (!ready || !automation || source || largeDocument || showHome) return
     let cancelled = false
     let cleanup: (() => void) | undefined
     void Promise.all([
@@ -1962,7 +1962,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       cancelled = true
       cleanup?.()
     }
-  }, [ready, desktop, editor, desktopSession, source, largeDocument])
+  }, [ready, desktop, editor, desktopSession, source, largeDocument, showHome])
   useEffect(() => {
     if (!ready || !desktop?.rendererReady) return
     let active = true
@@ -2378,7 +2378,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (prototypePlaybackReady(editor.state.doc, editor.state.page)) setShowPrototype({ kind: 'present' })
         return
       }
-      if (name === 'automation-settings') { setMenu(false); setShowAutomation(true); return }
+      if (name === 'automation-settings') { setMenu(false); if (ready && !showHome && !source && !largeDocument && !switching && !desktopStatus.busy && !desktopStatus.transitioning && !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) setShowAutomation(true); return }
       if (handleSketchPluginCommand(name, { editor, desktop, uiMode, setMenu, setPluginPanelView, setPluginLaunch, pluginLaunchToken })) return
       if (name === 'export-all-assets') {
         if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
@@ -2812,7 +2812,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (!ready || switching || desktopStatus.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
     setMenu(false); setShowMove(false); setShowRegions(false); setShowShapes(false); setShowDrawing(false); setShowUtility(false)
     if(source){void source.leave();return false}
-    setHomeImportError(''); setShowHome(true)
+    setHomeImportError(''); setShowHome(true); setShowAutomation(false)
     return true
   }
   function openFigmaNewTab() {
@@ -4288,7 +4288,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </section>
         </div>
       )}
-      {showAutomation && desktop?.automation && !source && !largeDocument && <NativeAutomationDialog editor={editor} desktop={desktop} onDismiss={()=>setShowAutomation(false)} onHistory={()=>setShowHistory(true)} />}
+      {showAutomation && !showHome && desktop?.automation && !source && !largeDocument && <NativeAutomationDialog editor={editor} desktop={desktop} onDismiss={()=>setShowAutomation(false)} onHistory={()=>setShowHistory(true)} />}
       <EditableContextMenuHost />
       <AppStatusFooter editor={editor} uiMode={uiMode} locale={locale} figmaScreenReader={figmaScreenReader} />
       {exportAsset && (

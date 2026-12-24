@@ -88,6 +88,8 @@ const phrases = {
   connectionEvent: ['连接', 'Connection'],
   recordMetadata: ['记录操作元数据', 'Record operation metadata'],
   retentionDays: ['保留天数', 'Days to keep'],
+  retentionRange: ['保留天数必须是 1–90 的整数', 'Days to keep must be an integer from 1 to 90'],
+  desktopActionFailed: ['桌面操作未完成，请稍后重试', 'The desktop action could not be completed. Try again.'],
   saveAuditSettings: ['保存记录设置', 'Save record settings'],
   cancelAction: ['取消当前操作', 'Cancel the current action'],
   previewAlt: ['当前设计页面预览', 'Preview of the current page'],

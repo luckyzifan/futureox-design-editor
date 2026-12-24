@@ -101,6 +101,44 @@ test('in-memory stale selection synchronously revokes connections and pending re
   assert.equal(f.journal.at(-1).method, 'bridge.disable')
 })
 
+test('#5978 navigation reply flushes its fresh session before the superseded editor closes automation', async t => {
+  const { WorkspaceAutomationHost } = await import('../src/workspace-automation.mjs')
+  const state = { documentId: 'doc-one', session: 3, revision: 7, storageRevision: 2, dirty: false, busy: false, pendingEdits: false, interactionActive: false }
+  const root = {}
+  let f
+  const host = new WorkspaceAutomationHost({
+    getRoot: () => root, status: () => ({ displayName: 'Local' }), confirm: async () => true,
+    storage: async (method, params) => method === 'workspace.list' ? { documents: [] } : { revisions: [{ id: params.id, name: 'old', revision: 1, updatedAt: 1 }], hasMore: false },
+    dispatch: async payload => {
+      const { method, params } = payload.hostOperation
+      if (method === 'inspect') return { ...state }
+      if (method === 'workspace.open') {
+        f.bridge.setEditor({ ...editor, documentId: 'doc-two', session: 4 })
+        state.documentId = 'doc-two'; state.session = 4; state.revision = 0; state.storageRevision = 5
+        return { id: params.id, name: 'two', revision: 5, updatedAt: 2, hash: 'a'.repeat(64), deleted: false,
+          sessionContext: { documentId: 'doc-two', session: 4, revision: 0, storageRevision: 5 } }
+      }
+      throw new Error(`Unexpected host method ${method}`)
+    },
+  })
+  f = fixture(t, { workspaceHost: host }); f.state.grants = { workspace: 'write' }
+  const grant = await host.grant(f.state.sessionId, { workspace: 'write' })
+  const documentHandle = host.issue(grant, 'document', 'doc-two', 'doc-two')
+  await f.auth()
+  const reply = await f.send('execute', { method: 'workspace.open', documentId: editor.documentId, session: editor.session, expectedRevision: 7,
+    params: { rootHandle: grant.rootHandle, documentHandle, mutationId: 'open-nav' } })
+  assert.equal(reply.result?.ok, true, JSON.stringify(reply))
+  assert.equal(reply.result.documentId, 'doc-two')
+  assert.equal(reply.result.session, 4)
+  assert.equal(reply.result.revision, 0)
+  assert.equal(reply.result.result.opened, true)
+  assert.equal(host.grants.has(f.state.sessionId), false)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(f.bridge.active, null)
+  assert.equal(f.socket.destroyed, true)
+  assert.equal(f.journal.at(-1).method, 'bridge.disable')
+})
+
 test('in-memory rejects excessive frames and rejects excessive responses without dropping the connection', async t => {
   const f = fixture(t, { frameBytes: 2048, dispatch: async payload => payload.kind === 'capabilities' ? caps : { result: 'x'.repeat(3000) } }); await f.auth()
   assert.equal((await f.send('execute', request())).error.code, 'FRAME_TOO_LARGE')

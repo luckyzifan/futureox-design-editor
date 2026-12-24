@@ -12,7 +12,8 @@ const editor = {
 }
 
 test('published Figma MCP status omits the bridge token and closes with the session', async () => {
-  const bridge = new LocalAutomationBridge({ dispatch: async () => ({}) })
+  const changes = []
+  const bridge = new LocalAutomationBridge({ dispatch: async () => ({}), onChange: () => changes.push('changed') })
   let closed = 0
   const figma = attachFigmaMcp(bridge, async config => {
     assert.equal(config.token, 'secret-token-value')
@@ -24,6 +25,7 @@ test('published Figma MCP status omits the bridge token and closes with the sess
   }
   const shown = await figma.afterEnable({ sessionId: 'session-1', token: 'secret-token-value', endpoint: '/tmp/bridge.sock' })
   assert.equal(shown.figmaMcp.url, 'http://127.0.0.1:9/mcp')
+  assert.equal(changes.length, 1, 'afterEnable must publish the Figma MCP status change')
   assert.equal(JSON.stringify(bridge.status()).includes('secret-token-value'), false)
   assert.equal(bridge.connection().token, 'secret-token-value')
   assert.equal(bridge.connection().figmaMcp.url, 'http://127.0.0.1:9/mcp')

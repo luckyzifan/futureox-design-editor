@@ -279,6 +279,7 @@ export function attachFigmaMcp(bridge, start) {
     if (!value || !published || published.sessionId !== value.sessionId || !published.info.url) return value
     return { ...value, figmaMcp: { url: published.info.url, transport: 'http', protocol: '2025-11-25' } }
   }
+  const changed = () => { if (typeof bridge.onChange === 'function') bridge.onChange() }
   return {
     async afterEnable(config) {
       let host
@@ -292,13 +293,14 @@ export function attachFigmaMcp(bridge, start) {
         if (host?.url) hosts.set(config.sessionId, host)
         const info = host?.url ? { url: host.url, transport: 'http' } : { available: false, reason: host?.reason || 'unavailable' }
         published = { sessionId: config.sessionId, info }
+        changed()
         return { ...config, figmaMcp: host?.url ? { ...info, protocol: '2025-11-25' } : info }
       } catch (error) {
         await host?.close?.()
         reportFigmaMcpHostError('figma-mcp-start')
         const reason = safeFigmaMcpFailureReason(error, config.token)
         const info = { available: false, reason }
-        if (bridge.active?.sessionId === config.sessionId) published = { sessionId: config.sessionId, info }
+        if (bridge.active?.sessionId === config.sessionId) { published = { sessionId: config.sessionId, info }; changed() }
         return { ...config, figmaMcp: info }
       }
     },

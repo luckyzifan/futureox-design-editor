@@ -3,6 +3,8 @@ import { createHash, randomUUID } from 'node:crypto'
 
 const fail = (code, message) => Object.assign(new Error(message), { code })
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype
+const UNSAFE_DISPLAY_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
+const safeDisplayName = value => Array.from(String(value ?? '').replace(UNSAFE_DISPLAY_CHARS, ' ').replace(/\s+/g, ' ').trim()).slice(0, 256).join('')
 const boundedId = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value)
 const validMutation = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value)
 const integer = (value, min = 0) => Number.isSafeInteger(value) && value >= min
@@ -196,8 +198,15 @@ export class WorkspaceAutomationHost {
         return state
       }
       let state = await inspect()
-      const envelope = result => ({ ...(request.id === undefined ? {} : { id: request.id }), method: method.name,
-        documentId: state.documentId, session: state.session, revision: state.revision, ok: true, result })
+      const envelope = (result, context = state) => ({ ...(request.id === undefined ? {} : { id: request.id }), method: method.name,
+        documentId: context.documentId, session: context.session, revision: context.revision, ok: true, result })
+      const navigationContext = value => {
+        const context = plain(value) ? value.sessionContext : undefined
+        if (!plain(context) || typeof context.documentId !== 'string' || !context.documentId.length || context.documentId.length > 256 ||
+            !integer(context.session) || !integer(context.revision) || !(context.storageRevision === null || integer(context.storageRevision, 1)))
+          throw fail('INVALID_RESPONSE', 'The navigation result is missing a valid editor session context')
+        return context
+      }
       const approval = async (action, detail) => {
         if (typeof this.confirm !== 'function' || !(await this.confirm(action, detail))) throw fail('CANCELLED', 'The native confirmation was declined')
         state = await inspect()
@@ -216,7 +225,7 @@ export class WorkspaceAutomationHost {
         const sorted = [...rows].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)), page = sorted.slice(offset, offset + limit)
         const stamp = createHash('sha256').update(JSON.stringify(sorted.map(row => [row.id, row.revision, row.deleted]))).digest('hex')
         if (cursor && cursor.stamp !== stamp) throw fail('STALE_CURSOR', 'The workspace listing changed; restart pagination')
-        for (const row of page) grant.names.set(row.id, String(row.name ?? '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 256))
+        for (const row of page) grant.names.set(row.id, safeDisplayName(row.name))
         return envelope({ rootHandle: grant.rootHandle, documents: page.map(row => metadata(row, this.issue(grant, 'document', row.id, row.id))),
           nextCursor: offset + limit < sorted.length ? this.issue(grant, 'cursor', { offset: offset + limit, includeDeleted: !!params.includeDeleted, stamp }) : null })
       }
@@ -239,7 +248,8 @@ export class WorkspaceAutomationHost {
           ? `Open “${grant.names.get(id) || 'the selected saved design'}”? Current-document automation access will end.`
           : `打开“${grant.names.get(id) || '所选已保存设计'}”？当前文档的自动化访问将结束。`, documentHandle: params.documentHandle })
         const opened = await call('workspace.open', { id })
-        return envelope({ opened: true, documentHandle: params.documentHandle, ...(integer(opened?.revision, 1) ? { storageRevision: opened.revision } : {}), requiresFreshApproval: true })
+        const context = navigationContext(opened)
+        return envelope({ opened: true, documentHandle: params.documentHandle, ...(integer(opened?.revision, 1) ? { storageRevision: opened.revision } : {}), requiresFreshApproval: true }, context)
       }
       if (method.name === 'workspace.importCopy') {
         const receipt = grant.receipts.get(params.mutationId)
@@ -320,7 +330,7 @@ export class WorkspaceAutomationHost {
           throw fail('IMPORT_COPY_COMMITTED_ACCESS_ENDED', 'The independent copy was saved, but access ended before its handle could be returned. Do not import it again; reconcile after fresh approval.')
         }
         const handle = this.issue(grant, 'document', saved.id, saved.id)
-        grant.names.set(saved.id, saved.name.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 256))
+        grant.names.set(saved.id, safeDisplayName(saved.name))
         return envelope({ ...metadata(saved, handle), ...importReport, activated: false, completion: { ...receipt.completion } })
       }
       if (method.name === 'workspace.save') {
@@ -335,7 +345,8 @@ export class WorkspaceAutomationHost {
           ? `Restore “${grant.names.get(value.id) || 'the selected saved design'}” to saved revision ${value.revision}? This creates a new saved revision and ends current-document automation access.`
           : `将“${grant.names.get(value.id) || '所选已保存设计'}”恢复到已保存修订 ${value.revision}？这会创建新的已保存修订，并结束当前文档的自动化访问。`, revision: value.revision })
         const result = await call('workspace.restore', { ...value, expectedStorageRevision: params.expectedStorageRevision, mutationId: params.mutationId })
-        return envelope(metadata(result, this.issue(grant, 'document', value.id, value.id)))
+        const context = navigationContext(result)
+        return envelope(metadata(result, this.issue(grant, 'document', value.id, value.id)), context)
       }
       if (method.name === 'workspace.root.select') {
         await approval('workspace.root.select', { message: this.locale() === 'en'

@@ -85,6 +85,56 @@ test('native confirmations are cancelled or re-fenced before navigation, restore
   await rejects(f.run('workspace.open', { ...base, documentHandle: doc, mutationId: 'revoked' }), 'SESSION_CLOSED')
 })
 
+test('#5978 navigation reports the switched session context and sanitizes confirmation names', async () => {
+  const f = await fixture(), base = { rootHandle: f.grant.rootHandle }
+  f.rows[1].name = 'Safe\u202eName\u2066\u2028'
+  await f.run('workspace.list', base)
+  const handle = f.host.issue(f.grant, 'document', 'doc-two', 'doc-two')
+  let confirmation
+  f.host.confirm = async (_action, detail) => { confirmation = detail; return true }
+  f.host.dispatch = async payload => {
+    const { method, params } = payload.hostOperation
+    if (method === 'inspect') return { ...f.state }
+    if (method === 'workspace.open') {
+      f.state.documentId = 'doc-two'; f.state.session++; f.state.revision = 0; f.state.storageRevision = 5
+      return { id: 'doc-two', name: f.rows[1].name, revision: 5, updatedAt: 2, hash: 'd'.repeat(64), deleted: false,
+        sessionContext: { documentId: 'doc-two', session: f.state.session, revision: 0, storageRevision: 5 } }
+    }
+    if (method === 'workspace.restore') {
+      f.state.session++; f.state.revision = 0; f.state.storageRevision = 6
+      return { id: params.id, name: 'Restored', revision: 6, updatedAt: 3, hash: 'e'.repeat(64), deleted: false,
+        sessionContext: { documentId: f.state.documentId, session: f.state.session, revision: 0, storageRevision: 6 } }
+    }
+    throw new Error(`Unexpected host method ${method}`)
+  }
+  const opened = await f.run('workspace.open', { ...base, documentHandle: handle, mutationId: 'open-ok' })
+  assert.equal(opened.documentId, 'doc-two')
+  assert.equal(opened.session, f.state.session)
+  assert.equal(opened.revision, 0)
+  assert.equal(opened.result.opened, true)
+  assert.equal(opened.result.requiresFreshApproval, true)
+  assert.equal(/[\u202a-\u202e\u2066-\u2069\u2028\u2029]/.test(confirmation.message), false)
+  assert.match(confirmation.message, /Safe Name/)
+  const restore = await fixture(), restoreRoot = restore.grant.rootHandle
+  const restoreDoc = (await restore.run('workspace.root.status')).result.activeDocumentHandle
+  const revision = (await restore.run('workspace.revisions', { rootHandle: restoreRoot, documentHandle: restoreDoc })).result.revisions[0].revisionHandle
+  restore.host.dispatch = async payload => {
+    const { method, params } = payload.hostOperation
+    if (method === 'inspect') return { ...restore.state }
+    if (method === 'workspace.restore') {
+      restore.state.session++; restore.state.revision = 0; restore.state.storageRevision = 6
+      return { id: params.id, name: 'Restored', revision: 6, updatedAt: 3, hash: 'e'.repeat(64), deleted: false,
+        sessionContext: { documentId: restore.state.documentId, session: restore.state.session, revision: 0, storageRevision: 6 } }
+    }
+    throw new Error(`Unexpected host method ${method}`)
+  }
+  restore.host.confirm = async () => true
+  const restored = await restore.run('workspace.restore', { rootHandle: restoreRoot, revisionHandle: revision, expectedStorageRevision: 2, mutationId: 'restore-ok' })
+  assert.equal(restored.documentId, restore.state.documentId)
+  assert.equal(restored.session, restore.state.session)
+  assert.equal(restored.result.storageRevision, 6)
+})
+
 test('bounded mutation receipts deduplicate concurrent retries and retain uncertain outcomes', async () => {
   let release, saves = 0
   const f = await fixture(), original = f.host.dispatch
