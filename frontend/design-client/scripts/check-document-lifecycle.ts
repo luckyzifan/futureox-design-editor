@@ -1,5 +1,5 @@
 import { chromium, expect } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,7 +8,7 @@ import { emptySystem } from '../src/design-system'
 import { defaultColorSettings } from '../src/color'
 
 const output = process.env.DESIGN_TEST_OUTPUT || (await mkdtemp(join(tmpdir(), 'forma-lifecycle-')))
-const server = spawn('bun', ['x', 'vite', '--host', '127.0.0.1', '--port', '0', '--strictPort'], {
+const server = spawnViteServer({
   cwd: new URL('..', import.meta.url),
   stdio: ['ignore', 'pipe', 'pipe'],
 })

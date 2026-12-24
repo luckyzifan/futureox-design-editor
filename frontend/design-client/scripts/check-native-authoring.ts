@@ -3,7 +3,7 @@
  * IndexedDB and DOM are read only as evidence. A frozen source copy avoids HMR
  * changes from other work during the run. */
 import { chromium, expect, type Page } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { createHash } from 'node:crypto'
 import { cp, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -24,7 +24,7 @@ const sourceHashes: Record<string, string> = {}
 for (const name of ['Canvas.tsx', 'engine.ts', 'Layers.tsx', 'App.tsx', 'modal-keyboard.ts', 'canvas-pointer-intent.ts', 'selection-hierarchy.ts', 'styles.css', 'PageList.tsx', 'duplicate-graph.ts', 'fields.tsx', 'numeric-expression.ts', 'model.ts', 'Inspector.tsx', 'MixedNumberField.tsx', 'MultiSelectionInspector.tsx', 'selection-colors.ts', 'SelectionColorsPanel.tsx', 'selection-properties.ts', 'kernel/picking.ts', 'generated/design-kernel/design_kernel_bg.wasm'])
   sourceHashes[name] = createHash('sha256').update(await readFile(join(snapshot, 'src', name))).digest('hex')
 await writeFile(join(output, 'source-hashes.json'), JSON.stringify(sourceHashes, null, 2))
-const server = spawn('bun', ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '0', '--strictPort'], {
+const server = spawnViteServer({
   cwd: snapshot, stdio: ['ignore', 'pipe', 'pipe'],
 })
 let log = '', browser: Awaited<ReturnType<typeof chromium.launch>> | undefined, page: Page | undefined

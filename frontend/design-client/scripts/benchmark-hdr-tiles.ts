@@ -1,7 +1,7 @@
 /** Frozen local GPU benchmark: compare tile sizes at identical exact camera,
  * sampling and float output. Nothing is injected into a third-party browser. */
 import { chromium, expect } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { cp, mkdir, mkdtemp, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -70,11 +70,7 @@ for (const file of [
     .update(await readFile(join(output, file)))
     .digest('hex')
 await writeFile(join(output, 'source-hashes.json'), JSON.stringify(hashes, null, 2))
-const server = spawn(
-  'bun',
-  ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '0', '--strictPort'],
-  { cwd: output, stdio: ['ignore', 'pipe', 'pipe'], env: process.env },
-)
+const server = spawnViteServer({ cwd: output, stdio: ['ignore', 'pipe', 'pipe'], env: process.env })
 let log = '',
   browser: any
 const profiles: any[] = [],

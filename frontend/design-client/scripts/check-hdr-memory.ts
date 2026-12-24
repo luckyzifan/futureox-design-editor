@@ -1,6 +1,6 @@
 /** Frozen production GPU workload: exact Figma profile, HDR, DPR 2, 100/200% camera. */
 import { chromium } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { cp, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -68,18 +68,14 @@ const input = process.env.DESIGN_BENCH_FIXTURE
   ? JSON.parse(await readFile(process.env.DESIGN_BENCH_FIXTURE, 'utf8'))
   : undefined
 console.log(JSON.stringify({ output }))
-const server = spawn(
-  'bun',
-  ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '0', '--strictPort'],
-  {
-    cwd: root,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    // The frozen workload exists to gate the HDR float path, which the app
-    // now ships disabled by default. Force the opt-in bit for this server so
-    // the assertion still exercises managed RGBA32F compositing.
-    env: { ...process.env, VITE_DESIGN_HDR: '1' },
-  },
-)
+const server = spawnViteServer({
+  cwd: root,
+  stdio: ['ignore', 'pipe', 'pipe'],
+  // The frozen workload exists to gate the HDR float path, which the app
+  // now ships disabled by default. Force the opt-in bit for this server so
+  // the assertion still exercises managed RGBA32F compositing.
+  env: { ...process.env, VITE_DESIGN_HDR: '1' },
+})
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
 try {
   const base = await new Promise<string>((resolve, reject) => {

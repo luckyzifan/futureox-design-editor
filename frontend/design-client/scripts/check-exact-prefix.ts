@@ -1,6 +1,6 @@
 /** Small real-GPU gate for default-on and explicit-off prefix configuration. */
 import { chromium } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -92,15 +92,11 @@ try {
     delete env.VITE_PRIVATE_PREFIX
     if (mode === 'off') env.VITE_DESIGN_EXACT_PREFIX = '0'
     else delete env.VITE_DESIGN_EXACT_PREFIX
-    const server = spawn(
-      'bun',
-      ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '0', '--strictPort'],
-      {
-        cwd: new URL('..', import.meta.url),
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    )
+    const server = spawnViteServer({
+      cwd: new URL('..', import.meta.url),
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
     let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
     const counters: { acceptedPixels: number }[] = []
     try {

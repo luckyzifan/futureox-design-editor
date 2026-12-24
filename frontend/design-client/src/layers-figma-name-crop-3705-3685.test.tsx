@@ -126,6 +126,8 @@ function nameTrackWidth(rowElement: HTMLElement) {
   const paddingLeft = px(rowElement.style.paddingLeft, 'paddingLeft')
   const paddingRight = px(rowElement.style.paddingRight || listRow['padding-right'], 'paddingRight')
   const buttonWidth = px(actionButton.width, 'action button width')
+  expect(buttonWidth).toBeGreaterThanOrEqual(24)
+  expect(px(actionButton['min-width'], 'action button min-width')).toBeGreaterThanOrEqual(24)
   const buttonGap = px(actions.gap ?? '0px', 'action gap')
   const actionsRight = px(actions.right ?? '0px', 'actions right')
   const disclosureWidth = px(disclosure.width, 'disclosure width')
@@ -226,7 +228,7 @@ test('#3685 shutterstock keeps a usable truncated track (not "s.") and non-cropp
   // Existing CSS selectors must still target the wrapped controls.
   expect(figmaCss).toContain('.layer-row.selected:not(:hover):not(:focus-within) > .layer-actions > button:not(.always):not(:focus-visible)')
   expect(figmaCss).toContain('.layer-row:is(:hover, :focus-within) > .layer-actions > button')
-  expect(listRow['padding-right']).toBe('48px')
+  expect(listRow['padding-right']).toBe('56px')
   expect(actions.position).toBe('absolute')
   expect(baseRow.gap).toBeTruthy()
 })

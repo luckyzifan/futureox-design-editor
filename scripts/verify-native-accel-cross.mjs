@@ -80,6 +80,7 @@ export const AARCH64_ASM_CONSUMERS = Object.freeze([
   'simd_scan.c',
   'surface_ops_simd.c',
   'gpu_buffer_simd.cpp',
+  'image_mipmap_simd.cpp',
   'scanline_simd.cpp',
   'box_blur_simd.cpp',
   'vector_color_simd.cpp',

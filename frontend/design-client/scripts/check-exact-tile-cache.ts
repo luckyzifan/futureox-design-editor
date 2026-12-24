@@ -1,7 +1,8 @@
 /** Exact tile cache regression with a caller-supplied local document.
  * Each run snapshots current sources and reads the prior worker from Git. */
 import { chromium } from '@playwright/test'
-import { spawn, execFileSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { cp, mkdir, mkdtemp, readFile, readdir, symlink, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -95,7 +96,7 @@ await writeFile(join(output, 'source-hashes.json'), JSON.stringify(hashes, null,
 await writeFile(join(output, 'run.json'), JSON.stringify({ phase, baseline, fixture: relative(repository, fixturePath), fixtureSha256: digest(fixtureBytes), platform: process.platform, node: process.version, sourceManifestSha256: digest(JSON.stringify(hashes, null, 2)), prepareOnly: process.env.DESIGN_CACHE_PREPARE_ONLY === '1' }, null, 2))
 console.log(JSON.stringify({ output, phase, baseline, fontSkipReason }))
 if (process.env.DESIGN_CACHE_PREPARE_ONLY === '1') process.exit(0)
-const server = spawn('bun', ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '0', '--strictPort'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] })
+const server = spawnViteServer({ cwd: root, stdio: ['ignore', 'pipe', 'pipe'] })
 const errors: string[] = []
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
 

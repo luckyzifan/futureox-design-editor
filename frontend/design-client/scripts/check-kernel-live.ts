@@ -1,11 +1,11 @@
 /** Actual worker WebGPU/WebGL2 and Rust reference for the newly connected effects. */
 import {chromium,expect} from '@playwright/test'
-import {spawn} from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import {mkdtemp,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 const output=await mkdtemp(join(tmpdir(),'forma-kernel-live-'))
-const server=spawn('bun',['node_modules/vite/bin/vite.js','--host','127.0.0.1','--port','0','--strictPort'],{cwd:new URL('..',import.meta.url),stdio:['ignore','pipe','pipe']})
+const server=spawnViteServer({cwd:new URL('..',import.meta.url),stdio:['ignore','pipe','pipe']})
 let log='',browser:any;server.stdout.on('data',d=>log+=d);server.stderr.on('data',d=>log+=d)
 try{
  const base=await new Promise<string>((resolve,reject)=>{const t=setTimeout(()=>reject(Error(log)),20000);server.stdout.on('data',()=>{const m=log.match(/http:\/\/127.0.0.1:\d+/);if(m){clearTimeout(t);resolve(m[0])}})})

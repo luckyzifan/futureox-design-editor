@@ -1,6 +1,7 @@
 /** Test-only isolation and evidence utilities. No production imports or writes. */
 import { chromium, type Page } from '@playwright/test'
 import { spawn } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -92,15 +93,11 @@ export async function runProof(
       prepareOnly: process.argv.includes('--prepare-only'),
       write,
       async browser(work) {
-        const server = spawn(
-          'bun',
-          ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '0', '--strictPort'],
-          {
-            cwd: project,
-            env: { ...process.env, VITE_DESIGN_EXACT_PREFIX: '1' },
-            stdio: ['ignore', 'pipe', 'pipe'],
-          },
-        )
+        const server = spawnViteServer({
+          cwd: project,
+          env: { ...process.env, VITE_DESIGN_EXACT_PREFIX: '1' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        })
         let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
         try {
           const base = await new Promise<string>((resolve, reject) => {

@@ -1,13 +1,9 @@
 /** Owned browser input and actual WebGPU; no user browser/profile attached. */
 import { chromium } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { fileURLToPath } from 'node:url'
 const cwd = fileURLToPath(new URL('..', import.meta.url))
-const server = spawn(
-  'bun',
-  ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '0', '--strictPort'],
-  { cwd, stdio: ['ignore', 'pipe', 'pipe'] },
-)
+const server = spawnViteServer({ cwd, stdio: ['ignore', 'pipe', 'pipe'] })
 let log = ''
 server.stdout.on('data', (d) => (log += d))
 server.stderr.on('data', (d) => (log += d))

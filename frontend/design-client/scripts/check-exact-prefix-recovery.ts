@@ -1,7 +1,8 @@
 /** Real GPU recovery gate with explicitly labelled admission/finish faults.
  * --prepare-only compiles the actual fixture with WASM but never starts a GPU. */
 import { chromium } from '@playwright/test'
-import { spawn, type ChildProcess } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -121,8 +122,7 @@ try {
     const env = { ...process.env }
     delete env.VITE_PRIVATE_PREFIX
     delete env.VITE_DESIGN_EXACT_PREFIX
-    const server = spawn('bun', ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '0', '--strictPort'],
-      { cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    const server = spawnViteServer({ cwd: project, env, stdio: ['ignore', 'pipe', 'pipe'] })
     let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
     try {
       server.stdout.on('data', data => serverLogs.push(String(data)))

@@ -14,11 +14,11 @@
       "filesMustMatch": [
         {
           "path": "testing/fixtures/design/io/provenance.json",
-          "sha256": "bdd10ec6c5cbc64c4b8e8884f75f88a7f60382c605a1eda1b51a66b52a6ba5ac"
+          "sha256": "97ed612281ff8c63327ea9f2cbc6383c09833cd74ac277606b595334cbaa74ac"
         },
         {
           "path": "testing/fixtures/design/io/generate.py",
-          "sha256": "3418225dd43bd614367fc57f0b7c18460ced15f7c81e4d3ea8698fc72d3f9676"
+          "sha256": "89bc848ca383574ab0af897e523f1671826385d1cba2bb080deffe2c18b0cf63"
         },
         {
           "path": "frontend/design-client/public/color-fixtures/p3-red-icc.png",
@@ -37,11 +37,11 @@
       "filesMustMatch": [
         {
           "path": "testing/fixtures/design/io/provenance.json",
-          "sha256": "bdd10ec6c5cbc64c4b8e8884f75f88a7f60382c605a1eda1b51a66b52a6ba5ac"
+          "sha256": "97ed612281ff8c63327ea9f2cbc6383c09833cd74ac277606b595334cbaa74ac"
         },
         {
           "path": "testing/fixtures/design/io/generate.py",
-          "sha256": "3418225dd43bd614367fc57f0b7c18460ced15f7c81e4d3ea8698fc72d3f9676"
+          "sha256": "89bc848ca383574ab0af897e523f1671826385d1cba2bb080deffe2c18b0cf63"
         }
       ]
     },
@@ -56,11 +56,11 @@
       "filesMustMatch": [
         {
           "path": "testing/fixtures/design/io/provenance.json",
-          "sha256": "bdd10ec6c5cbc64c4b8e8884f75f88a7f60382c605a1eda1b51a66b52a6ba5ac"
+          "sha256": "97ed612281ff8c63327ea9f2cbc6383c09833cd74ac277606b595334cbaa74ac"
         },
         {
           "path": "testing/fixtures/design/io/generate.py",
-          "sha256": "3418225dd43bd614367fc57f0b7c18460ced15f7c81e4d3ea8698fc72d3f9676"
+          "sha256": "89bc848ca383574ab0af897e523f1671826385d1cba2bb080deffe2c18b0cf63"
         }
       ]
     }

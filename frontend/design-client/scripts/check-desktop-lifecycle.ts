@@ -1,6 +1,6 @@
 /** Real React/WASM UI against a capability mock; native IPC/filesystem is tested by design-desktop. */
 import { chromium, expect } from '@playwright/test'
-import { spawn } from 'node:child_process'
+import { spawnViteServer } from './lib/vite-process'
 import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,7 +24,7 @@ declare global { interface Window { __desktopTest: TestState } }
 
 
 const output = process.env.DESIGN_TEST_OUTPUT || await mkdtemp(join(tmpdir(), 'forma-desktop-ui-'))
-const server = spawn('bun', ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '0', '--strictPort'], {
+const server = spawnViteServer({
   cwd: new URL('..', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
 })
 let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
