@@ -94,7 +94,7 @@ function expandTokens(template: string, values: TokenValues, matchedText?: strin
 /** Fail closed on patterns that could backtrack catastrophically or that the
  * replacement syntax cannot express safely. The message never echoes the
  * pattern or the engine error text. */
-function safeRegex(pattern: string) {
+export function safeRegex(pattern: string) {
   if (/\\[1-9]/.test(pattern) || /\(\?<[=!]/.test(pattern)) return false
   // Reject any group that already contains a quantifier and is quantified
   // again, at any nesting depth. A flat regex could not see `((a+))+` or an

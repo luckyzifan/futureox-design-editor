@@ -2671,13 +2671,39 @@ footer button {
 .tool-popover-content > button[aria-checked=true]::before { content: '✓'; }
 
 .scale-inspector h3 { display: flex; align-items: center; justify-content: space-between; }
-.scale-inspector .field-grid > label { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--workspace-muted); }
+.scale-inspector .field-grid > label,
+.scale-inspector .scale-factor-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--workspace-muted); }
 .scale-inspector input { width: 100%; min-width: 0; padding: 8px; color: var(--workspace-text); }
 .scale-inspector .app-select { width: 100%; min-width: 0; }
 .scale-inspector .app-select-trigger { width: 100%; min-height: 29px; padding: 5px 6px; font-size: 10px; border-radius: 5px; }
+/* Compact Figma-style multiplier + preset combo: one joined row with the
+   preset chevron attached to the editable factor input. */
+.scale-factor-combo { display: flex; align-items: stretch; min-width: 0; }
+.scale-factor-combo > input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.scale-factor-combo > .scale-factor-preset { flex: 0 0 26px; width: 26px; min-width: 26px; }
+.scale-factor-combo > .scale-factor-preset > .app-select-trigger {
+  width: 100%;
+  min-height: 29px;
+  padding: 0;
+  justify-content: center;
+  border-left: 0;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.scale-factor-combo .scale-factor-preset .app-select-label { display: none; }
+.scale-factor-combo .scale-factor-preset .app-select-chevron { font-size: 10px; }
 .scale-anchor { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--workspace-hover); border-radius: 6px; }
-.scale-anchor button { padding: 3px; min-height: 24px; color: var(--workspace-muted); }
+.scale-anchor button { display: inline-flex; align-items: center; justify-content: center; padding: 3px; min-height: 24px; color: var(--workspace-muted); }
 .scale-anchor [aria-checked=true] { color: var(--workspace-accent); }
+.scale-anchor-icon { display: block; pointer-events: none; }
+.scale-inspector-embedded { margin: 0; padding: 14px 14px 12px; border-bottom: 1px solid var(--workspace-border); box-sizing: border-box; }
+.scale-inspector-embedded h3 { margin: 0 0 8px; }
+.scale-inspector-embedded .field-grid { margin: 0; }
 
 /* One shared local editor shell is used by the browser and Electron.
    Row 2 is the single window bar. Figma 126.10.13 fills about 36pt with

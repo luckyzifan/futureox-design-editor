@@ -4,10 +4,11 @@ import { Search } from 'lucide-react'
 import type { Editor } from './engine'
 import { useInterfacePreferences, useInterfaceText } from './interface-preference'
 import {
-  adjacentLayerFindResult, canReplaceLayerFindTarget, createLayerFindIndex, layerFindExclusions, layerFindResultsFromIndex, layerFindTextExcerpt, layerFindTextSpans, layerFindTypes, locateLayerFindResult, replaceLayerFindTextDetailed,
+  adjacentLayerFindResult, canReplaceLayerFindTarget, createLayerFindIndex, layerFindExclusions, layerFindRegexStatus, layerFindResultsFromIndex, layerFindTextExcerpt, layerFindTextSpans, layerFindTypes, locateLayerFindResult, replaceLayerFindTextDetailed,
   type LayerFindScope, type LayerFindType,
 } from './layer-find'
 import { closeLayerFind, layerFindMode } from './layer-find-session'
+import { clearLayerFindHighlight, setLayerFindHighlight } from './layer-find-highlight'
 
 const typeTextKey = {
   text: 'findTypeText', frame: 'findTypeFrame', group: 'findTypeGroup', component: 'findTypeComponent',
@@ -38,6 +39,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const [scope, setScope] = useState<LayerFindScope>('page')
   const [matchCase, setMatchCase] = useState(false)
   const [wholeWords, setWholeWords] = useState(false)
+  const [useRegex, setUseRegex] = useState(false)
   const [types, setTypes] = useState<ReadonlySet<LayerFindType>>(() => new Set())
   const [filterOpen, setFilterOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -50,11 +52,15 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   useMemo(() => {
     findIndex.entries('page', s.page)
   }, [findIndex, s.page])
+  const regexStatus = useMemo(
+    () => layerFindRegexStatus(deferredQuery, matchCase, wholeWords, useRegex),
+    [deferredQuery, matchCase, wholeWords, useRegex],
+  )
   const results = useMemo(() => layerFindResultsFromIndex(findIndex, {
-    query: deferredQuery, scope, pageId: s.page, matchCase, wholeWords,
-    types: mode === 'replace' ? new Set() : types,
+    query: deferredQuery, scope, pageId: s.page, matchCase, wholeWords, useRegex,
+    types,
     textOnly: mode === 'replace',
-  }), [findIndex, s.page, deferredQuery, scope, matchCase, wholeWords, types, mode])
+  }), [findIndex, s.page, deferredQuery, scope, matchCase, wholeWords, useRegex, types, mode])
   const rows = useMemo(() => {
     const built: FindRow[] = []
     let lastPage = ''
@@ -111,8 +117,8 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   }, [rows, selectedIndex, height])
   // Only a new search should reposition the selection. Navigating across
   // pages, undoing an edit or revealing a hit must not restart the search.
-  const search = useMemo(() => ({ query: deferredQuery, scope, types, matchCase, wholeWords, mode }),
-    [deferredQuery, scope, types, matchCase, wholeWords, mode])
+  const search = useMemo(() => ({ query: deferredQuery, scope, types, matchCase, wholeWords, useRegex, mode }),
+    [deferredQuery, scope, types, matchCase, wholeWords, useRegex, mode])
   const previousSearch = useRef(search)
   useLayoutEffect(() => {
     if (previousSearch.current === search) return
@@ -132,12 +138,58 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   )
   const [replaceNotice, setReplaceNotice] = useState('')
   const replaceCursorRef = useRef<{ nodeId: string; offset: number } | null>(null)
+  const [replaceCursorOffset, setReplaceCursorOffset] = useState<number | null>(null)
+  const selectedTextNode = selectedResult?.type === 'text' && selectedResult ? s.doc.nodes[selectedResult.id] : undefined
+  const selectedTextSpans = useMemo(() => {
+    if (selectedResult?.type !== 'text' || selectedTextNode?.kind !== 'text') return []
+    return layerFindTextSpans(selectedTextNode.text, deferredQuery, matchCase, wholeWords, useRegex)
+  }, [selectedResult?.type, selectedTextNode, deferredQuery, matchCase, wholeWords, useRegex])
+  const occurrenceIndex = useMemo(() => {
+    if (!selectedTextSpans.length) return -1
+    const offset = replaceCursorOffset ?? 0
+    const index = selectedTextSpans.findIndex(([start]) => start >= offset)
+    return index >= 0 ? index : 0
+  }, [selectedTextSpans, replaceCursorOffset])
+  const currentSpan = occurrenceIndex >= 0 ? selectedTextSpans[occurrenceIndex] : null
+  const setReplaceCursor = (cursor: { nodeId: string; offset: number } | null) => {
+    replaceCursorRef.current = cursor
+    setReplaceCursorOffset(cursor?.offset ?? null)
+  }
   useEffect(() => { setReplaceNotice('') }, [query, replacement, mode, selectedIndex, s.doc])
-  useEffect(() => { replaceCursorRef.current = null }, [query, replacement, matchCase, wholeWords, mode, selectedResult?.id])
+  useEffect(() => { setReplaceCursor(null) }, [query, replacement, matchCase, wholeWords, useRegex, mode, selectedResult?.id])
+  useEffect(() => {
+    if (!deferredQuery || !results.length) {
+      clearLayerFindHighlight(editor)
+      return
+    }
+    setLayerFindHighlight(editor, {
+      pageId: s.page,
+      query: deferredQuery,
+      matchCase,
+      wholeWords,
+      useRegex,
+      results: results.map(result => ({ id: result.id, pageId: result.pageId })),
+      current: selectedResult ? { id: selectedResult.id, pageId: selectedResult.pageId } : null,
+      currentSpan: currentSpan ? [currentSpan[0], currentSpan[1]] as const : null,
+    })
+  }, [editor, deferredQuery, results, s.page, matchCase, wholeWords, useRegex, selectedResult?.id, selectedResult?.pageId, currentSpan?.[0], currentSpan?.[1]])
+  useEffect(() => () => { clearLayerFindHighlight(editor) }, [editor])
   function move(direction: 1 | -1) {
-    replaceCursorRef.current = null
+    setReplaceCursor(null)
     const result = adjacentLayerFindResult(results, selectedIndex >= 0 ? results[selectedIndex] : null, direction)
     if (result) locateLayerFindResult(editor, result)
+  }
+  function selectAllMatches() {
+    if (!results.length || editor.state.busy || editor.interactionActive) return
+    const pageId = results.some(result => result.pageId === s.page) ? s.page : results[0].pageId
+    if (editor.state.page !== pageId && !editor.switchPage(pageId)) return
+    const ids = results
+      .filter(result => result.pageId === pageId && editor.state.doc.nodes[result.id])
+      .map(result => result.id)
+    if (!ids.length) return
+    editor.select(ids)
+    editor.requestReveal(ids)
+    setReplaceCursor(null)
   }
   function replaceMatches(which: 'one' | 'all') {
     const selected = selectedIndex >= 0 ? results[selectedIndex] : null
@@ -147,7 +199,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     const fromOffset = which === 'one' && selected && replaceCursorRef.current?.nodeId === selected.id
       ? replaceCursorRef.current.offset
       : 0
-    const outcome = replaceLayerFindTextDetailed(editor, targets, deferredQuery, replacement, matchCase, wholeWords, which, fromOffset)
+    const outcome = replaceLayerFindTextDetailed(editor, targets, deferredQuery, replacement, matchCase, wholeWords, which, fromOffset, useRegex)
     if (outcome.rejection) {
       // A transaction rejected by grapheme protection is not a lock. Keep the
       // editor's structured reason instead of mislabeling it as locked.
@@ -160,24 +212,24 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
         if (outcome.changed > 0 && outcome.nextOffset !== undefined) {
           const target = editor.state.doc.nodes[selected.id]
           const remainingAfter = target?.kind === 'text'
-            ? layerFindTextSpans(target.text, deferredQuery, matchCase, wholeWords).some(([start]) => start >= outcome.nextOffset!)
+            ? layerFindTextSpans(target.text, deferredQuery, matchCase, wholeWords, useRegex).some(([start]) => start >= outcome.nextOffset!)
             : false
           if (remainingAfter) {
-            replaceCursorRef.current = { nodeId: selected.id, offset: outcome.nextOffset }
+            setReplaceCursor({ nodeId: selected.id, offset: outcome.nextOffset })
           } else if (next && next.id !== selected.id) {
-            replaceCursorRef.current = null
+            setReplaceCursor(null)
             locateLayerFindResult(editor, next)
           } else {
             // Keep the cursor past the just-replaced span so a superstring
             // replacement (e.g. "Button" -> "Primary Button") does not loop.
-            replaceCursorRef.current = { nodeId: selected.id, offset: outcome.nextOffset }
+            setReplaceCursor({ nodeId: selected.id, offset: outcome.nextOffset })
           }
         } else if (next && next.id !== selected.id) {
-          replaceCursorRef.current = null
+          setReplaceCursor(null)
           locateLayerFindResult(editor, next)
         }
       } else {
-        replaceCursorRef.current = null
+        setReplaceCursor(null)
       }
     }
   }
@@ -257,11 +309,11 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
         <button type="button" aria-pressed={scope === 'file'} onClick={() => setScope('file')}>{text.findAllPages}</button>
       </div>
       <div role="group" aria-label={text.findFilterGroup} className="layer-find-group layer-find-filter-group">
-        <button type="button" disabled={mode === 'replace'} aria-expanded={mode !== 'replace' && filterOpen} aria-controls="layer-find-types" onClick={() => { setFilterOpen(open => !open); setSettingsOpen(false) }}>{text.findFilterTypes}</button>
+        <button type="button" aria-expanded={filterOpen} aria-controls="layer-find-types" onClick={() => { setFilterOpen(open => !open); setSettingsOpen(false) }}>{text.findFilterTypes}</button>
         <button type="button" aria-expanded={settingsOpen} aria-controls="layer-find-settings" onClick={() => { setSettingsOpen(open => !open); setFilterOpen(false) }}>{text.findSettings}</button>
       </div>
     </div>
-    {filterOpen && mode !== 'replace' && <div id="layer-find-types" className="layer-find-options">
+    {filterOpen && <div id="layer-find-types" className="layer-find-options">
       {layerFindTypes.map(type => <label key={type}>
         <input type="checkbox" checked={types.has(type)} onChange={() => toggleType(type)} />
         {text[typeTextKey[type]]}
@@ -270,6 +322,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     {settingsOpen && <div id="layer-find-settings" className="layer-find-options">
       <label><input type="checkbox" checked={matchCase} onChange={() => setMatchCase(value => !value)} />{text.findMatchCase}</label>
       <label><input type="checkbox" checked={wholeWords} onChange={() => setWholeWords(value => !value)} />{text.findWholeWords}</label>
+      <label><input type="checkbox" data-find-option="regex" checked={useRegex} onChange={() => setUseRegex(value => !value)} />{text.findRegex}</label>
     </div>}
     {mode === 'replace' && <div className="layer-find-nav" data-find-actions>
       <button type="button" data-find-action="replace" disabled={!query || !selectedEditable || s.busy || editor.interactionActive}
@@ -287,7 +340,19 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     <div className="layer-find-nav">
       <button type="button" aria-label={text.findPrevious} disabled={!results.length} onMouseDown={event => event.preventDefault()} onClick={() => move(-1)}>{text.findPrevious}</button>
       <button type="button" aria-label={text.findNext} disabled={!results.length} onMouseDown={event => event.preventDefault()} onClick={() => move(1)}>{text.findNext}</button>
-      <span role="status">{query ? (results.length ? (selectedIndex >= 0 ? `${selectedIndex + 1} / ${results.length}` : `${results.length}`) : text.findEmpty) : text.findPrompt}</span>
+      <span role="status">{regexStatus === 'invalid'
+        ? text.findInvalidRegex
+        : regexStatus === 'unsafe'
+          ? text.findUnsafeRegex
+          : query ? (results.length ? (selectedIndex >= 0 ? `${selectedIndex + 1} / ${results.length}` : `${results.length}`) : text.findEmpty) : text.findPrompt}
+        {selectedTextSpans.length > 1 && occurrenceIndex >= 0 && <span className="layer-find-occurrence" data-find-occurrence={occurrenceIndex + 1}>
+          {en ? ` · Match ${occurrenceIndex + 1} / ${selectedTextSpans.length}` : ` · 第 ${occurrenceIndex + 1} / ${selectedTextSpans.length} 处`}
+        </span>}
+      </span>
+    </div>
+    <div className="layer-find-nav layer-find-select-all-nav">
+      <button type="button" data-find-action="select-all" disabled={!results.length || s.busy || editor.interactionActive}
+        onMouseDown={event => event.preventDefault()} onClick={selectAllMatches}>{text.findSelectAll}</button>
     </div>
     <div className="layer-list" role="listbox" aria-label={text.findResults} ref={list} onScroll={event => setScroll(event.currentTarget.scrollTop)}>
       <div style={{ height: rows.length * rowHeight, position: 'relative' }}>
@@ -300,7 +365,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
           // Text layers show a one-line excerpt with the keyword highlighted,
           // so same-named hits stay distinguishable at a glance.
           const excerpt = result.type === 'text'
-            ? layerFindTextExcerpt(node?.kind === 'text' ? node.text : '', deferredQuery, matchCase, wholeWords)
+            ? layerFindTextExcerpt(node?.kind === 'text' ? node.text : '', deferredQuery, matchCase, wholeWords, 120, useRegex)
             : undefined
           const excerptText = excerpt?.map(segment => segment.text).join('')
           return <button key={row.key} type="button" role="option" className="layer-row" data-find-type={result.type} data-find-id={result.id}

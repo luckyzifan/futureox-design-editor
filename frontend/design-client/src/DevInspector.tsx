@@ -639,7 +639,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     setExportStatus(null)
     try {
       const [{ exportImage, filename, layerExportTarget, rasterExportBounds }, {
-        fitSketchExport, formatLayerExportStem, layerExportColorOutput, readLayerExportOptions,
+        fitSketchExport, formatLayerExportStem, layerExportColorOutput, readLayerExportOptions, exportPdfQualityScale,
         readSketchExportAffixMode, readSketchExportSize, SKETCH_EPS_REASON, sketchExportScale,
       }, { layerExportEncoder, layerExportNamingSetting }] =
         await Promise.all([
@@ -665,6 +665,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         svgIncludeId: encoder === 'svg' ? rowOptions.svgIncludeId : undefined,
         svgOutlineText: encoder === 'svg' ? rowOptions.svgOutlineText : undefined,
         svgSimplifyStroke: encoder === 'svg' ? rowOptions.svgSimplifyStroke : undefined,
+        pdfRasterScale: encoder === 'pdf-vector' ? exportPdfQualityScale(rowOptions.pdfQuality) : undefined,
       }
       const asset = await exportImage(document, page, encoder, scale, colorOutput, undefined, target, runOptions)
       const affixMode = readSketchExportAffixMode(document, row.layer, row.settingIndex)

@@ -1285,6 +1285,8 @@ export type LayerExportRunOptions = {
   svgIncludeId?: boolean
   svgOutlineText?: boolean
   svgSimplifyStroke?: boolean
+  /** Raster fallback resolution for vector PDF; bounded to the UI presets. */
+  pdfRasterScale?: number
 }
 
 export const MAX_RASTER_BATCH_PIXELS = resourceLimits().maxRasterBatchPixels
@@ -1303,6 +1305,7 @@ export type ExportSession = {
     pageId: string,
     target?: ExportTarget,
     colorOutput?: import('./color').ColorOutput,
+    rasterFallbackScale?: number,
   ) => Promise<VectorPdfExportAsset>
   exportRasterBatch: (
     pageId: string,
@@ -1622,7 +1625,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     pageId: string,
     target: ExportTarget = { kind: 'page' },
     colorOutput?: ColorOutput,
+    rasterFallbackScale?: number,
   ) => {
+    const fallbackScale = rasterFallbackScale === 2 ? 2 : rasterFallbackScale === 1.5 ? 1.5 : 1
     if (inputDoc.colorManagement?.compositingSpace === 'display-p3' && colorOutput && colorOutput.space !== 'display-p3')
       throw new Error('矢量 PDF 保留文档的 Display P3 配置，请选择 Display P3 或导出位图 PDF')
     const { authored: preparedAuthored, repeatedVisual } = await ensurePrepared(pageId)
@@ -1637,8 +1642,8 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     const output = colorOutput ?? (authored.colorManagement?.compositingSpace === 'display-p3'
       ? {space:'display-p3',toneMap:'none'} as const : undefined)
     if (requiresSpatialRaster(authored, target.kind === 'selection' ? target.nodeIds : [])) {
-      const bitmap = (await runRasterBatch(pageId, [1], originalTarget, output, 'pdf'))[0]
-      return { ...bitmap, scale: 1, vector: true as const, fallback: true as const }
+      const bitmap = (await runRasterBatch(pageId, [fallbackScale], originalTarget, output, 'pdf'))[0]
+      return { ...bitmap, scale: fallbackScale, vector: true as const, fallback: true as const }
     }
     let doc: DesignDocument
     ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
@@ -1660,8 +1665,8 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     if (issues.includes('线性光广色域/HDR 合成'))
       throw new Error('矢量 PDF 无法保留广色域或 HDR 的蒙版合成，请选择输出编码并导出 PNG 或位图 PDF')
     if (issues.length) {
-      const bitmap = (await runRasterBatch(pageId, [1], originalTarget, output, 'pdf'))[0]
-      return { ...bitmap, scale: 1, vector: true as const, fallback: true as const }
+      const bitmap = (await runRasterBatch(pageId, [fallbackScale], originalTarget, output, 'pdf'))[0]
+      return { ...bitmap, scale: fallbackScale, vector: true as const, fallback: true as const }
     }
     const viewport = targetBoundsWithCache(doc, pageId, target, sessionScenes)
     const clip = sketchSiblingClip(doc, target)
@@ -1739,7 +1744,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     const quality = typeof qualityOrRunOptions === 'number' ? qualityOrRunOptions : runOptions?.jpegQuality
     if (!['png', 'svg', 'jpeg', 'webp', 'avif', 'pdf', 'pdf-vector', 'tiff', 'heic'].includes(format))
       throw new Error(`不支持的导出格式 ${String(format)}`)
-    if (format === 'pdf-vector') return runPdfVector(pageId, target, colorOutput)
+    if (format === 'pdf-vector') return runPdfVector(pageId, target, colorOutput, runOptions?.pdfRasterScale)
     if (format !== 'svg')
       return (await runRasterBatch(pageId, [scale], target, colorOutput, format, undefined, undefined, pngDepth, quality))[0]
     if (inputDoc.colorManagement?.compositingSpace === 'display-p3' && colorOutput && colorOutput.space !== 'display-p3')
@@ -1784,10 +1789,11 @@ export async function exportPdfVector(
   target: ExportTarget = { kind: 'page' },
   signal?: AbortSignal,
   colorOutput?: ColorOutput,
+  rasterFallbackScale?: number,
 ): Promise<VectorPdfExportAsset> {
   const session = createExportSession(doc, signal)
   try {
-    return await session.exportPdfVector(pageId, target, colorOutput)
+    return await session.exportPdfVector(pageId, target, colorOutput, rasterFallbackScale)
   } finally {
     session.dispose()
   }

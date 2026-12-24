@@ -2674,17 +2674,21 @@
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   margin: 4px 0;
 }
+/* Within the ~236px Figma inspector row, reserve a readable suffix/prefix
+   field: compact scale combo, compact format menu, and 20px action buttons
+   leave at least 44px for the affix input so the "后缀" placeholder is not
+   clipped to "后|" (#6090). */
 .node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo {
   display: inline-flex;
   align-items: center;
-  flex: 0 0 74px;
-  min-width: 70px;
+  flex: 0 0 70px;
+  min-width: 68px;
 }
 .node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo > .number-field {
-  flex: 1 1 54px;
+  flex: 1 1 52px;
   min-width: 50px;
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
@@ -2693,8 +2697,8 @@
   display: none;
 }
 .node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo > .number-field input {
-  min-width: 24px;
-  padding-inline: 4px;
+  min-width: 20px;
+  padding-inline: 3px;
   font-size: 11px;
 }
 .node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo > .node-export-scale-preset {
@@ -2714,19 +2718,25 @@
   display: none;
 }
 .node-export-panel[data-ui-mode="figma"] .node-export-setting > .node-export-affix-input {
-  flex: 1 1 36px;
-  min-width: 32px;
+  flex: 1 1 48px;
+  min-width: 44px;
+  padding-inline: 4px;
+  box-sizing: border-box;
+}
+.node-export-panel[data-ui-mode="figma"] .node-export-setting > .node-export-affix-input::placeholder {
+  overflow: visible;
+  text-overflow: clip;
 }
 .node-export-panel[data-ui-mode="figma"] .node-export-setting > .menu-select-trigger:not(.node-export-scale-preset) {
   flex: 0 0 auto;
   width: auto;
-  min-width: 58px;
-  padding-inline: 4px;
+  min-width: 46px;
+  padding-inline: 3px;
 }
 .node-export-panel[data-ui-mode="figma"] .node-export-setting > button:not(.menu-select-trigger) {
-  flex: 0 0 22px;
-  width: 22px;
-  min-width: 22px;
+  flex: 0 0 20px;
+  width: 20px;
+  min-width: 20px;
   padding: 0;
 }
 .node-export-panel[data-ui-mode="figma"] .node-export-handoff-disclosure {

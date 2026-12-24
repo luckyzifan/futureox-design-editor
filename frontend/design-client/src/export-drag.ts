@@ -7,6 +7,7 @@ import {
   layerPresetTarget,
   pdfVectorIssues,
   readLayerExportOptions,
+  exportPdfQualityScale,
   readSketchExportAffixMode,
   readSketchExportSize,
   sketchExportScale,
@@ -118,6 +119,7 @@ export async function buildLayerDragExportFiles(
         svgIncludeId: format === 'svg' ? rowOpts.svgIncludeId : undefined,
         svgOutlineText: format === 'svg' ? rowOpts.svgOutlineText : undefined,
         svgSimplifyStroke: format === 'svg' ? rowOpts.svgSimplifyStroke : undefined,
+        pdfRasterScale: format === 'pdf-vector' ? exportPdfQualityScale(rowOpts.pdfQuality) : undefined,
       } : undefined)
       let blob = asset.blob
       if (customPng || customJpeg || customWebp) {

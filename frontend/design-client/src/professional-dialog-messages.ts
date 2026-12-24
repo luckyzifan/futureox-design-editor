@@ -371,8 +371,8 @@ export function batchRenameOverflow(total: number, locale: InterfaceLocale) {
 }
 export function batchRenameStatus(changed: number, locale: InterfaceLocale) {
   return locale === 'en'
-    ? `${changed} ${changed === 1 ? 'name' : 'names'} will change in one undo step. Locked layers and layers inherited inside instances cannot be batch renamed.`
-    : `${changed} 个名称将改变，可一次撤销。锁定图层及实例内部继承图层不可批量重命名。`
+    ? `${changed} ${changed === 1 ? 'name' : 'names'} will change in one undo step. Locked layers can be renamed; layers inherited inside instances stay tied to their main component.`
+    : `${changed} 个名称将改变，可一次撤销。锁定图层可以重命名；实例内部继承图层跟随主组件，无法单独批量重命名。`
 }
 export function fillHeading(name: string, locale: InterfaceLocale) {
   return locale === 'en' ? `${name} · Fill 1` : `${name} · 填充 1`
@@ -713,6 +713,11 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '重命名连接器': 'Rename Connector',
   '重命名颜色变量': 'Rename Color Variable',
   '批量重命名': 'Batch Rename',
+  '留空保留原名（例如 %* %nn）': 'Leave empty to keep current name (e.g. %* %nn)',
+  '留空保留原名（例如 $& $nn）': 'Leave empty to keep current name (e.g. $& $nn)',
+  '应用于模板中的 $n / $N。': 'Applied to $n / $N in the template.',
+  '重命名模板、前缀、后缀与替换栏支持 Sketch 占位符（%* 当前名称、%n 升序、%N 降序、%w/%h 尺寸、%p 父级）。查找和替换可区分大小写或使用正则表达式（$1 引用捕获组）。': 'Rename, prefix, suffix and replace fields support Sketch tokens (%* current name, %n ascending, %N descending, %w/%h size, %p parent). Find and replace can match case exactly or use a regular expression with $1 capture groups.',
+  '重命名模板、前缀、后缀与替换栏支持 Figma 占位符（$& 当前名称、$n 升序、$N 降序、$W 宽度、$H 高度）。查找和替换可区分大小写或使用正则表达式（$1 引用捕获组）。': 'Rename, prefix, suffix and replace fields support Figma tokens ($& current name, $n ascending, $N descending, $W width, $H height). Find and replace can match case exactly or use a regular expression with $1 capture groups.',
   '切换锁定': 'Toggle Lock',
   '切换可见性': 'Toggle Visibility',
   '隐藏图层': 'Hide Layer',

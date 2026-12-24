@@ -181,6 +181,13 @@ export function setSketchExportAffixMode(doc: DesignDocument, node: DesignNode, 
 }
 
 export type LayerExportColorProfile = 'DOCUMENT' | 'SRGB' | 'DISPLAY_P3'
+export type ExportPdfQuality = 'low' | 'medium' | 'high'
+
+/** Raster fallback resolution for vector PDF rows (1× preserves the legacy
+ * exact bitmap output when vector PDF falls back). */
+export function exportPdfQualityScale(quality: ExportPdfQuality): number {
+  return quality === 'high' ? 2 : quality === 'medium' ? 1.5 : 1
+}
 
 export function supportsLayerRasterRegion(format: string) {
   return format === 'png' || format === 'jpeg' || format === 'jpg'
@@ -195,6 +202,8 @@ export type LayerExportFormatOptions = {
   svgIncludeId: boolean
   svgOutlineText: boolean
   svgSimplifyStroke: boolean
+  /** Figma PDF row raster-fallback resolution. Default low (1×). */
+  pdfQuality: ExportPdfQuality
   jpegQuality: number
   /** Sketch per-preset Save for the web (strip EXIF/ICC/metadata). Default false. */
   saveForWeb: boolean
@@ -236,6 +245,7 @@ export function readLayerExportOptions(doc: DesignDocument, node: DesignNode, in
     svgIncludeId: fields?.svgIncludeId === true,
     svgOutlineText: fields?.svgOutlineText !== false,
     svgSimplifyStroke: fields?.svgSimplifyStroke !== false,
+    pdfQuality: fields?.pdfQuality === 'medium' || fields?.pdfQuality === 'high' ? fields.pdfQuality : 'low',
     jpegQuality,
     saveForWeb: fields?.saveForWeb === true,
     interlacePng: fields?.interlaced === true,
@@ -282,6 +292,10 @@ export function setLayerExportOptions(
   if (patch.svgSimplifyStroke !== undefined) {
     if (patch.svgSimplifyStroke) delete entry.fields.svgSimplifyStroke
     else entry.fields.svgSimplifyStroke = false
+  }
+  if (patch.pdfQuality !== undefined) {
+    if (patch.pdfQuality === 'low') delete entry.fields.pdfQuality
+    else entry.fields.pdfQuality = patch.pdfQuality
   }
   if (patch.jpegQuality !== undefined && Number.isFinite(patch.jpegQuality)) {
     const clamped = Math.max(1, Math.min(100, Math.round(patch.jpegQuality)))
