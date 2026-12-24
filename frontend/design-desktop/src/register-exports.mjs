@@ -3,7 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { record, validHandle } from './security.mjs'
 import { DOCUMENT_BYTE_LIMIT } from './document-capacity.mjs'
-import { FD_EXPORT_BYTE_LIMIT, exportDialogName, normalizeExportChoice, publishAssetExportFolder, publishAssetsDirectory, publishPdfSet, publishProductExport, validateAssetDirectoryEntries, validatePdfSet, readAssetExportFolder, validateProductExport } from './product-export.mjs'
+import { FD_EXPORT_BYTE_LIMIT, existingAssetDirectoryTargets, exportDialogName, normalizeExportChoice, publishAssetExportFolder, publishAssetsDirectory, publishPdfSet, publishProductExport, validateAssetDirectoryEntries, validatePdfSet, readAssetExportFolder, validateProductExport } from './product-export.mjs'
 import { buildDragExportIcon, commitFolderExport, folderExportFailure, exportFileByteLimit, inspectFolderExportTargets, normalizeSingleExportChoice, publishSingleExportFile, sanitizeDefaultExportName, stageDragExportFiles, startValidatedExportDrag, validateExportBytes, validateExportContent, validateExportFilters, validateFolderExportFiles } from './export-save.mjs'
 import { applyWindowProgress } from './window-integration.mjs'
 import { createHostMessageBox } from './dialog-box.mjs'
@@ -59,6 +59,22 @@ export function registerExports({ register, fileDialog, cancelled, app, dialog, 
     })
     if (selection.canceled || selection.filePaths.length !== 1) return cancelled()
     try {
+      const existingNames = await existingAssetDirectoryTargets(selection.filePaths[0], validated)
+      if (existingNames.length > 0) {
+        const preview = existingNames.slice(0, 5).join(', ') +
+          (existingNames.length > 5 ? ` (+${existingNames.length - 5})` : '')
+        const answer = await showMessage(currentWindow(), {
+          type: 'warning',
+          title: text.exportFolderReplaceTitle,
+          message: text.exportFolderReplaceMessage(existingNames.length),
+          detail: text.exportFolderReplaceDetail(preview),
+          buttons: [text.cancel, text.replace],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        })
+        if (answer.response !== 1) return cancelled()
+      }
       const published = await publishAssetsDirectory(selection.filePaths[0], validated)
       return { status: 'ok', count: published.count, displayName: published.displayName }
     } catch (error) {

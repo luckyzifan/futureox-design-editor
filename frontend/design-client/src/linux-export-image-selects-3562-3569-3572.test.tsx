@@ -287,6 +287,41 @@ test('#3727 page export format is an in-app AppSelect listbox in both layouts an
   }
 })
 
+test('#5942 vector PDF keeps the color space listbox and forwards explicit sRGB/Display P3', async () => {
+  mountEditor()
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:vector-pdf')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  const vectorSpy = vi.spyOn(exportApi, 'exportPdfVector').mockResolvedValue({
+    name: 'Export selects.pdf',
+    blob: new Blob(['%PDF-1.7']),
+    width: 60,
+    height: 40,
+    scale: 1,
+    vector: true,
+  })
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  await act(async () => { root!.render(<ExportPanel editor={editor!} onClose={() => {}} />) })
+  await flush()
+  await choose('导出图像格式', 'pdf-vector')
+  expect(labelOf('导出色彩空间')).toBe('sRGB')
+  await choose('导出色彩空间', 'display-p3')
+  expect(labelOf('导出色彩空间')).toBe('Display P3')
+  const generate = async () => {
+    await act(async () => {
+      [...dialog().querySelectorAll<HTMLButtonElement>('button')]
+        .find(button => button.textContent === '生成 PDF（矢量）')!.click()
+    })
+  }
+  await generate()
+  await vi.waitFor(() => expect(vectorSpy).toHaveBeenCalledTimes(1))
+  expect(vectorSpy.mock.calls[0][4]).toEqual({ space: 'display-p3', toneMap: 'clip' })
+
+  await choose('导出色彩空间', 'srgb')
+  await generate()
+  await vi.waitFor(() => expect(vectorSpy).toHaveBeenCalledTimes(2))
+  expect(vectorSpy.mock.calls[1][4]).toEqual({ space: 'srgb', toneMap: 'clip' })
+})
+
 test('English export-image listbox labels and option order stay intact', async () => {
   // Exercise menu order on a host reporting AVIF capability; jsdom cannot encode it.
   vi.spyOn(exportApi, 'supportsAvifEncode').mockReturnValue(true)

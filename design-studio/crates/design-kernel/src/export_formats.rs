@@ -179,6 +179,11 @@ pub fn transcode_with_full_options(
         }
         "jpeg" => {
             let [mr, mg, mb] = matte.unwrap_or([255, 255, 255]);
+            let [mr, mg, mb] = if space == crate::color::ColorSpace::DisplayP3 {
+                crate::export::convert_srgb8_to_display_p3([mr, mg, mb])
+            } else {
+                [mr, mg, mb]
+            };
             let mut rgb: Vec<u8> = Vec::with_capacity(rgba.len() / 4 * 3);
             for p in rgba.chunks_exact(4) {
                 let a = u32::from(p[3]);
@@ -1203,6 +1208,51 @@ pub(crate) mod tests {
         assert!(
             opaque_red[0] > 230 && opaque_red[1] < 30 && opaque_red[2] < 30,
             "opaque pixel should remain unaffected by matte, got {opaque_red:?}"
+        );
+    }
+
+    #[test]
+    fn display_p3_jpeg_matte_converts_srgb_before_compositing_5942() {
+        let expected = crate::export::convert_srgb8_to_display_p3([255, 0, 0]);
+        assert_eq!(expected, [234, 51, 35]);
+        let (width, height) = (16u32, 16u32);
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for _ in 0..height {
+            for x in 0..width {
+                pixels.extend_from_slice(&[255, 0, 0, if x < 8 { 255 } else { 128 }]);
+            }
+        }
+        let p3_png = crate::export::encode_tagged_rgba(
+            width,
+            height,
+            &pixels,
+            crate::color::ColorSpace::DisplayP3,
+        )
+        .unwrap();
+        let jpeg =
+            transcode_with_options(&p3_png, "jpeg", 1.0, Some(100), Some([255, 0, 0])).unwrap();
+        let decoded = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+        assert_eq!(
+            decoded.get_pixel(2, 2).0,
+            expected,
+            "opaque #ff0000 should decode to the converted P3 bytes"
+        );
+        assert_eq!(
+            decoded.get_pixel(12, 2).0,
+            expected,
+            "50% foreground over #ff0000 matte must have no seam in P3"
+        );
+        // The sRGB encode path keeps its raw matte and authored bytes unchanged.
+        let srgb_png = crate::export::encode_rgba(width, height, &pixels).unwrap();
+        let srgb_jpeg =
+            transcode_with_options(&srgb_png, "jpeg", 1.0, Some(100), Some([255, 0, 0])).unwrap();
+        let srgb_decoded = image::load_from_memory(&srgb_jpeg).unwrap().to_rgb8();
+        let srgb_opaque = srgb_decoded.get_pixel(2, 2).0;
+        let srgb_blended = srgb_decoded.get_pixel(12, 2).0;
+        assert_eq!(srgb_blended, srgb_opaque);
+        assert!(
+            srgb_opaque[0] > 250 && srgb_opaque[1] < 5 && srgb_opaque[2] < 5,
+            "sRGB matte must stay raw #ff0000, got {srgb_opaque:?}"
         );
     }
 }

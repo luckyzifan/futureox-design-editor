@@ -671,6 +671,37 @@ function sameExportFile(actual, expected) {
     actual.size === expected.size && actual.mtimeMs === expected.mtimeMs
 }
 
+export async function existingAssetDirectoryTargets(rootDirectory, entries) {
+  const root = await realpath(rootDirectory)
+  const rootInfo = await lstat(root)
+  if (!rootInfo.isDirectory()) reject('path')
+  const validated = validateAssetDirectoryEntries(entries)
+  const existingNames = []
+  for (const entry of validated) {
+    const parts = entry.path.split('/')
+    const basename = parts.pop()
+    let directory = root
+    let complete = true
+    for (const part of parts) {
+      directory = path.join(directory, part)
+      let info
+      try { info = await lstat(directory) }
+      catch (error) { if (error?.code !== 'ENOENT') throw error }
+      if (!info) { complete = false; break }
+      if (info.isSymbolicLink() || !info.isDirectory() || await realpath(directory) !== directory) reject('path')
+    }
+    if (!complete) continue
+    try {
+      const info = await lstat(path.join(directory, basename))
+      if (info.isSymbolicLink() || !info.isFile()) reject('path')
+      existingNames.push(entry.path)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+  }
+  return existingNames
+}
+
 export async function publishAssetsDirectory(rootDirectory, entries) {
   const root = await realpath(rootDirectory)
   const rootInfo = await lstat(root)

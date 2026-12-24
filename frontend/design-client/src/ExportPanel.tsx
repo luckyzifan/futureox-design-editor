@@ -780,7 +780,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         // Vector PDF is resolution-independent; one file covers every scale.
         if ('bindExportSource' in exportModule) exportModule.bindExportSource?.(document, committed.doc)
         const { exportPdfVector } = exportModule
-        const asset = await exportPdfVector(document, page, target, controller.signal)
+        const pdfColorOutput = { space: gamut, toneMap: 'clip' as const }
+        const asset = await exportPdfVector(document, page, target, controller.signal, pdfColorOutput)
         if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
         const url = URL.createObjectURL(asset.blob)
         urls.current.push(url)
@@ -1580,7 +1581,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                     />
                   </label>
                 )}
-                {(format === 'png' || format === 'jpeg' || format === 'webp' || format === 'avif' || format === 'tiff' || format === 'heic' || format === 'pdf') && (
+                {(format === 'png' || format === 'jpeg' || format === 'webp' || format === 'avif' || format === 'tiff' || format === 'heic' || format === 'pdf' || format === 'pdf-vector') && (
                   <label className="dialog-field">
                     <span>{tx('色彩空间', 'Color space')}</span>
                     <AppSelect
@@ -1756,6 +1757,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   />
                   <span>{tx('透明背景（导出时隐藏页面/画框底色，缩略图以棋盘格显示透明区域）', 'Transparent background (omit page/frame fill; checkerboard previews alpha)')}</span>
                 </label>
+              )}
+              {format === 'pdf-vector' && s.doc.colorManagement?.compositingSpace === 'display-p3' && gamut !== 'display-p3' && (
+                <p className="dialog-status-note" role="note">{tx('文档使用 Display P3 合成；矢量 PDF 需选择 Display P3（或改用精确位图 PDF）。', 'This document uses Display P3 compositing; vector PDF requires Display P3 (or use exact bitmap PDF).')}</p>
               )}
               {vectorCheckError && <p className="dialog-status-note" role="alert">{tx(`矢量 PDF 预检异常（${vectorCheckError}），为确保输出安全已禁用矢量 PDF 选项；可导出 PDF（精确位图）。`, `Vector PDF preflight failed (${vectorCheckError}); vector PDF is disabled fail-closed. Exact bitmap PDF remains available.`)}</p>}
               {!vectorCheckError && vectorIssues.length>0 && <p className="dialog-status-note" role="note">{tx(`当前导出内容包含${vectorIssues.join('、')}，矢量 PDF 暂不支持，该项已禁用；可导出 PDF（精确位图）。`, `This export includes ${vectorIssues.map(issue => translateProperty(issue, 'en')).join(', ')}. Vector PDF cannot keep that yet, so the option is disabled. Exact bitmap PDF is available.`)}</p>}
@@ -2033,7 +2037,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
               {format === 'tiff' && <p>{tx(`TIFF 导出未压缩的 8 位图像，保留透明度以及 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} 配置。16 位样本会量化为 8 位；文档里的 HDR 数值保持不变。`, `TIFF exports an uncompressed 8-bit image with transparency and a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} profile. 16-bit samples are quantized to 8-bit; authored HDR values stay in the document.`)}</p>}
               {format === 'heic' && <p>{tx(`HEIC 是无损 HEVC（I_PCM，4:4:4，不抽样、不量化），保留直线透明度，并写入 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC。16 位样本会量化为 8 位；文档里的 HDR 数值保持不变。在 Windows 上使用系统照片查看器打开 HEIC 需安装 Microsoft HEVC 视频扩展。`, `HEIC is lossless HEVC (I_PCM, 4:4:4, no subsampling or quantisation), keeps straight transparency, and writes a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC profile. 16-bit samples are quantized to 8-bit; authored HDR values stay in the document. Viewing HEIC in Windows Photos requires Microsoft HEVC Video Extensions.`)}</p>}
               {format === 'pdf' && <p>{tx(`PDF 保留当前导出倍率的像素与透明度，页面按设计尺寸保存，并用 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICCBased 标记颜色。使用 Futureox Design 文件继续编辑图层。`, `PDF keeps the pixels and transparency of the chosen scale, stores the page at the design size, and tags colors with a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICCBased space. Keep the Futureox Design file to edit layers.`)}</p>}
-              {format === 'pdf-vector' && <p>{tx('矢量 PDF 把路径、渐变与文字轮廓写为原生 PDF 对象，按设计尺寸保存（1 设计单位 = 1 pt）。', 'Vector PDF writes paths, gradients and text outlines as native PDF objects at the design size (1 design unit = 1 pt).')}</p>}
+              {format === 'pdf-vector' && <p>{tx(`矢量 PDF 把路径、渐变与文字轮廓写为原生 PDF 对象，按设计尺寸保存（1 设计单位 = 1 pt），并用 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICCBased 标记颜色。`, `Vector PDF writes paths, gradients and text outlines as native PDF objects at the design size (1 design unit = 1 pt) and tags colors with a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICCBased space.`)}</p>}
               {format === 'png' && <p>{tx(gamut === 'display-p3' ? 'PNG 使用 CPU 导出。未启用色彩管理时，8 位样本从 sRGB 换算到 Display P3，并写入 ICC 与 cICP，不写 sRGB 色彩块。已启用色彩管理的文档仍走 16 位色彩输出。' : 'PNG 使用 CPU 导出。8 位 sRGB 写入 sRGB 色彩块和 sRGB ICC。已启用色彩管理时，显式色彩输出再写入 16 位 ICC 与 cICP。画布上的 HDR / 广色域数值仍留在文档里。', gamut === 'display-p3' ? 'PNG is exported on the CPU. Without color management, 8-bit samples are converted from sRGB to Display P3 and tagged with ICC and cICP, and no sRGB chunk is written. A color-managed document still uses the 16-bit color output.' : 'PNG is exported on the CPU. 8-bit sRGB writes an sRGB chunk and an sRGB ICC profile. A color-managed document still writes 16-bit ICC and cICP when a color output is explicit. HDR and wide-gamut values stay in the document.')}</p>}
               <p>{format === 'svg' ? tx('SVG 是分辨率无关的矢量输出；SVGZ 可下载后使用支持 gzip 的查看器打开。', 'SVG is resolution-independent. SVGZ opens in a viewer that supports gzip.') : format === 'pdf-vector'
                 ? tx('矢量输出与倍率无关，文件按设计尺寸保存。', 'Vector output ignores scale and is stored at the design size.')
