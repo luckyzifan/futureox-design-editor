@@ -289,6 +289,11 @@ export function resolveDesktopEditorCommand(name: string): EditorCommand | undef
   return editorCommands.includes(canonical as EditorCommand) ? canonical as EditorCommand : undefined
 }
 const copiedPackets = new WeakMap<Editor, string>()
+type CutReceipt = {
+  doc: Editor['state']['doc']; page: string; version: number; session: number;
+  selection: string; sequence: number
+}
+const pendingClipboardCuts = new WeakMap<Editor, { promise: Promise<CutReceipt | undefined>; signal: AbortSignal }>()
 const pendingClipboardWrites = new WeakMap<Editor, Promise<void>>()
 /** The lossless packet is complete before optional cross-app SVG/PNG
  * representations are rendered or the OS clipboard write settles. A paste in
@@ -1006,6 +1011,28 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     }
     return
   }
+  // Copy can expose its complete packet while optional representations render.
+  // Cut cannot: a paste would change the selection and cancel its own removal.
+  // Wait only for a graph cut, before capturing the paste's mutation fence.
+  const pendingCut = pendingClipboardCuts.get(editor)
+  if (pendingCut && !pendingCut.signal.aborted &&
+      (command === 'paste' || command === 'paste-in-place' || command === 'paste-here')) {
+    const mode = interfacePreference.getSnapshot().uiMode
+    let receipt: CutReceipt | undefined
+    try { receipt = await cancelableClipboard(pendingCut.promise, pendingCut.signal) }
+    catch { action.result(ActionOutcome.cancelled, ActionReason.superseded); return }
+    const state = editor.state
+    const focus = typeof document === 'undefined' ? null : document.activeElement
+    if (!receipt || state.doc !== receipt.doc || state.version !== receipt.version ||
+        state.page !== receipt.page || editor.sessionGeneration !== receipt.session ||
+        state.selection.join('\n') !== receipt.selection ||
+        clipboardWriteSequence.get(editor) !== receipt.sequence ||
+        interfacePreference.getSnapshot().uiMode !== mode ||
+        editableOwnsKeyboard(focus) || modalOwnsKeyboard(focus)) {
+      action.result(ActionOutcome.cancelled, ActionReason.superseded)
+      return
+    }
+  }
   if (editor.state.busy) { action.result(ActionOutcome.blocked, ActionReason.busy); return }
   if (editor.interactionActive) { action.result(ActionOutcome.blocked, ActionReason.wrongOwner); editor.notify('请先结束拖动，或按 Esc 取消', { key: 'finishOrCancelDrag' }); return }
   if (!commitPendingEdits(editor)) { action.result(ActionOutcome.blocked, ActionReason.validation); return }
@@ -1393,21 +1420,30 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (clipboardWriteSequence.get(editor) === writeSeq) copiedPackets.set(editor, forma)
       }
       const pending = writeClipboard()
+      // The cut receipt includes removal, not just successful clipboard write.
+      const cutResult = command === 'cut' ? pending.then(() => {
+        if (!current()) throw new Error('复制期间选择已变化，原图层已保留')
+        if (signal.aborted || clipboardWriteSequence.get(editor) !== writeSeq) return undefined
+        const version = editor.state.version
+        editor.removeClipboardCut(forma)
+        const state = editor.state
+        action.result(state.version !== version ? ActionOutcome.committed : ActionOutcome.unchanged)
+        if (state.version === version) return undefined
+        return { doc: state.doc, page: state.page, version: state.version, session: editor.sessionGeneration,
+          selection: state.selection.join('\n'), sequence: writeSeq }
+      }) : undefined
+      if (cutResult) pendingClipboardCuts.set(editor, { promise: cutResult, signal })
       pendingClipboardWrites.set(editor, pending)
-      try { await pending } catch (error) {
+      try {
+        if (cutResult) await cutResult
+        else { await pending; action.result(ActionOutcome.observed) }
+      } catch (error) {
         if (copiedPackets.get(editor) === forma) copiedPackets.delete(editor)
         throw error
       } finally {
         if (pendingClipboardWrites.get(editor) === pending) pendingClipboardWrites.delete(editor)
         if (pendingClipboardPackets.get(editor) === forma) pendingClipboardPackets.delete(editor)
-      }
-      action.result(command === 'copy' ? ActionOutcome.observed : ActionOutcome.unchanged)
-      if (command === 'cut') {
-        if (!current()) throw new Error('复制期间选择已变化，原图层已保留')
-        if (signal.aborted || clipboardWriteSequence.get(editor) !== writeSeq) return
-        const version = editor.state.version
-        editor.removeClipboardCut(forma)
-        action.result(editor.state.version !== version ? ActionOutcome.committed : ActionOutcome.unchanged)
+        if (cutResult && pendingClipboardCuts.get(editor)?.promise === cutResult) pendingClipboardCuts.delete(editor)
       }
       return
     }
