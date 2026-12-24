@@ -35,6 +35,21 @@ const MAX_MISSING_ROWS = 8
 const localFontChoice = (font: LocalFontItem) => `${LOCAL_FONT_PREFIX}${font.id}`
 const localFontLabel = (font: LocalFontItem) => `${font.family}${font.style ? ` · ${font.style}` : ''}`
 const bundledFontChoice = (sha: string) => `${BUNDLED_FONT_PREFIX}${sha}-0`
+const bundledSearchEntries = bundledImportFonts.map(face => ({
+  choice: bundledFontChoice(face.sha),
+  fontId: `${face.sha}-0`,
+  label: `${face.family} · ${face.style}`,
+  search: `${face.family} ${face.style} ${face.postscript}`.toLowerCase(),
+}))
+const localFontSearchCache = new WeakMap<LocalFontItem, { fields: string; text: string }>()
+function localFontSearchText(font: LocalFontItem): string {
+  const fields = `${font.family}\u0000${font.style ?? ''}\u0000${font.postscript ?? ''}`
+  const cached = localFontSearchCache.get(font)
+  if (cached && cached.fields === fields) return cached.text
+  const text = `${font.family} ${font.style} ${font.postscript}`.toLowerCase()
+  localFontSearchCache.set(font, { fields, text })
+  return text
+}
 
 /** Metadata-only panel: no eager font loading, glyph previews, or camera subscriptions. */
 export function FontManagementPanel({ editor, ids, includeNative = true, detachSharedStyle, onDetachSharedStyleChange }: { editor: Editor; ids?: string[]; includeNative?: boolean; detachSharedStyle?: boolean; onDetachSharedStyleChange?: (value: boolean) => void }) {
@@ -65,19 +80,13 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
   )
   const bundledChoices = useMemo(() => {
     const q = missingQuery.trim().toLowerCase()
-    return bundledImportFonts
-      .map(face => ({
-        choice: bundledFontChoice(face.sha),
-        fontId: `${face.sha}-0`,
-        label: `${face.family} · ${face.style}`,
-        search: `${face.family} ${face.style} ${face.postscript}`.toLowerCase(),
-      }))
-      .filter(entry => !q || entry.search.includes(q))
+    if (!q) return bundledSearchEntries
+    return bundledSearchEntries.filter(entry => entry.search.includes(q))
   }, [missingQuery])
   const filteredLocalFonts = useMemo(() => {
     const q = missingQuery.trim().toLowerCase()
     if (!q) return visibleLocalFonts
-    return visibleLocalFonts.filter(font => `${font.family} ${font.style} ${font.postscript}`.toLowerCase().includes(q))
+    return visibleLocalFonts.filter(font => localFontSearchText(font).includes(q))
   }, [missingQuery, visibleLocalFonts])
   const localChoices = useMemo(() => filteredLocalFonts.slice(0, MAX_LOCAL_FONT_OPTIONS), [filteredLocalFonts])
   const bundledChoiceOptions = useMemo(
@@ -107,7 +116,8 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
       choice,
       fontId: `${face.sha}-0`,
       label: `${face.family} · ${face.style}`,
-      search: `${face.family} ${face.style} ${face.postscript}`.toLowerCase(),
+      search: bundledSearchEntries.find(entry => entry.choice === choice)?.search ??
+        `${face.family} ${face.style} ${face.postscript}`.toLowerCase(),
     }, ...bundledChoiceOptions]
   }
   const faces = useMemo(

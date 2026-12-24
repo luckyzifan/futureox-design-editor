@@ -1057,3 +1057,51 @@ fn replacement_after_typed_op_does_not_reuse_uncertain_float_bits() {
         .unwrap();
     assert_eq!(api.store.arc_ptr("f1").unwrap(), restored);
 }
+
+
+#[test]
+fn derived_parent_and_page_indexes_match_scan_precedence_and_invalidate() {
+    let mut doc: Document = serde_json::from_str(&document_json()).unwrap();
+    let child = sample_node("child", "rectangle");
+    let mut grandchild = sample_node("grandchild", "rectangle");
+    grandchild.id = "grandchild".into();
+    let mut a_parent = sample_node("a-parent", "frame");
+    a_parent.children = vec!["child".into()];
+    let mut z_parent = sample_node("z-parent", "frame");
+    z_parent.children = vec!["child".into()];
+    doc.nodes.insert("child".into(), child);
+    doc.nodes.insert("grandchild".into(), grandchild);
+    doc.nodes.insert("a-parent".into(), a_parent);
+    doc.nodes.insert("z-parent".into(), z_parent);
+    // Page projection wins over a store node with the same id for kind/name/children.
+    let page_node = doc.nodes.get("p1").unwrap().clone();
+    doc.nodes.insert("p1".into(), page_node);
+    doc.pages[0].children = vec!["child".into(), "grandchild".into()];
+    let mut api = GraphApi::new(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let child_handle = api.node_handle("child");
+    let a = api.node_handle("a-parent");
+    let z = api.node_handle("z-parent");
+    let page = api.node_handle("p1");
+    let grandchild_handle = api.node_handle("grandchild");
+    assert_eq!(api.node_parent(child_handle).unwrap(), a);
+    assert_eq!(api.node_parent(grandchild_handle).unwrap(), page);
+    // Both store parents contain child; the lexicographically first id wins.
+    assert_ne!(api.node_parent(child_handle).unwrap(), z);
+    assert_eq!(api.node_kind(page).unwrap(), "page");
+    assert_eq!(api.node_children(page).unwrap(), vec![child_handle, grandchild_handle]);
+    // Moving the node through a whole-document replacement invalidates the
+    // derived index; undo restores the previous parent map.
+    let before = api.document_json();
+    let mut next: Document = serde_json::from_str(&before).unwrap();
+    next.pages[0].children = vec!["grandchild".into()];
+    next.nodes.get_mut("a-parent").unwrap().children.clear();
+    next.nodes.get_mut("z-parent").unwrap().children = vec!["child".into()];
+    next.nodes.get_mut("child").unwrap().children.clear();
+    api.replace_document(&serde_json::to_string(&next).unwrap())
+        .unwrap();
+    assert_eq!(api.node_parent(child_handle).unwrap(), z);
+    assert_eq!(api.node_parent(grandchild_handle).unwrap(), page);
+    assert!(api.node_children(page).unwrap().contains(&grandchild_handle));
+    assert!(api.undo().unwrap());
+    assert_eq!(api.node_parent(child_handle).unwrap(), a);
+}

@@ -753,6 +753,65 @@ impl DiskIndex {
         self.edits.push(Edit { span, length });
         Ok(())
     }
+    /// Apply a batch of disjoint scalar replacements in one monotone span pass.
+    /// Falls back to the sequential path for overlapping/empty edits so every
+    /// historical rejection and boundary rule remains identical.
+    pub(super) fn apply_scalar_edits(&mut self, edits: &[(Span, Vec<u8>)]) -> Result<()> {
+        if edits.is_empty() {
+            return Ok(());
+        }
+        if edits.len() == 1 {
+            return self.scalar_edit(edits[0].0, &edits[0].1);
+        }
+        let mut sorted: Vec<(Span, u64)> = edits
+            .iter()
+            .map(|(span, bytes)| (*span, bytes.len() as u64))
+            .collect();
+        sorted.sort_unstable_by_key(|(span, _)| (span.start, span.end));
+        let disjoint = sorted.iter().all(|(span, _)| span.start < span.end)
+            && sorted.windows(2).all(|pair| pair[0].0.end <= pair[1].0.start);
+        if !disjoint {
+            for (span, bytes) in edits {
+                self.scalar_edit(*span, bytes)?;
+            }
+            return Ok(());
+        }
+        let mut offsets: Vec<(Span, i128)> = Vec::with_capacity(sorted.len());
+        let mut delta = 0i128;
+        for (span, length) in &sorted {
+            delta += i128::from(*length) - i128::from(span.len());
+            offsets.push((*span, delta));
+        }
+        let translate = |point: u64| -> Result<u64> {
+            let index = offsets.partition_point(|(span, _)| span.end <= point);
+            if offsets
+                .get(index)
+                .is_some_and(|(span, _)| span.start < point)
+            {
+                return Err(issue("Source anchor intersects a scalar edit"));
+            }
+            let shift = if index == 0 { 0 } else { offsets[index - 1].1 };
+            u64::try_from(i128::from(point) + shift).map_err(issue)
+        };
+        for entry in &mut self.entries {
+            entry.span.start = translate(entry.span.start)?;
+            entry.span.end = translate(entry.span.end)?;
+            entry.member.start = translate(entry.member.start)?;
+            entry.member.end = translate(entry.member.end)?;
+        }
+        let mut bytes = self.bytes;
+        for (span, length) in &sorted {
+            bytes = (bytes as i128 + i128::from(*length) - i128::from(span.len()))
+                .try_into()
+                .map_err(issue)?;
+        }
+        self.bytes = bytes;
+        self.edits.extend(edits.iter().map(|(span, data)| Edit {
+            span: *span,
+            length: data.len() as u64,
+        }));
+        Ok(())
+    }
     pub fn replace_branch(&self, n: usize, bytes: &[u8], directory: &Path) -> Result<Self> {
         let span = self.entries[n].span;
         let local = large_json::index_subtree(bytes, MAX_FRAGMENT_BYTES, self.entries[n].depth)
@@ -2063,6 +2122,110 @@ mod edit_log_replay_tests {
                     "filteredUs": {"min": new_min, "median": new_median},
                 })
             );
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod batch_scalar_edit_tests {
+    use super::*;
+
+    struct Directory(PathBuf);
+    impl Directory {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let p = std::env::temp_dir().join(format!(
+                "futureox-index-batch-{label}-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn span_at(bytes: &[u8], needle: &[u8], all: usize) -> Span {
+        let mut found = 0usize;
+        for (start, window) in bytes.windows(needle.len()).enumerate() {
+            if window == needle {
+                if found == all {
+                    return Span {
+                        start: start as u64,
+                        end: (start + needle.len()) as u64,
+                    };
+                }
+                found += 1;
+            }
+        }
+        panic!("needle not found at occurrence {all}");
+    }
+
+    fn same_index(a: &DiskIndex, b: &DiskIndex) {
+        assert_eq!(a.bytes, b.bytes);
+        assert_eq!(a.entries.len(), b.entries.len());
+        for (x, y) in a.entries.iter().zip(&b.entries) {
+            assert_eq!((&x.id, &x.name, &x.kind, x.parent, x.depth), (&y.id, &y.name, &y.kind, y.parent, y.depth));
+            assert_eq!((x.span.start, x.span.end, x.member.start, x.member.end), (y.span.start, y.span.end, y.member.start, y.member.end));
+        }
+        assert_eq!(a.locations.len(), b.locations.len());
+        assert_eq!(a.generations, b.generations);
+        assert_eq!(a.data, b.data);
+        assert_eq!(a.edits.len(), b.edits.len());
+        for (x, y) in a.edits.iter().zip(&b.edits) {
+            assert_eq!((x.span.start, x.span.end, x.length), (y.span.start, y.span.end, y.length));
+        }
+    }
+
+    #[test]
+    fn batched_disjoint_scalar_edits_match_sequential_spans_and_fallback_on_overlap() {
+        let dir = Directory::new("scalar");
+        let source = br#"{"layers":[{"id":"a","name":"alpha-1","kind":"rectangle"},{"id":"b","name":"beta-2","kind":"frame"},{"id":"c","name":"gamma-3","kind":"text"}]}"#;
+        let index = DiskIndex::build(&source[..], 1024 * 1024, &dir.0).unwrap();
+        let s1 = span_at(source, b"alpha-1", 0);
+        let s2 = span_at(source, b"beta-2", 0);
+        let s3 = span_at(source, b"gamma-3", 0);
+        let edits = vec![
+            (s3, b"GAMMA-longer-333".to_vec()),
+            (s1, b"ALPHA".to_vec()),
+            (s2, b"BET".to_vec()),
+        ];
+        let mut sequenced = index.clone();
+        for (span, bytes) in &edits {
+            sequenced.scalar_edit(*span, bytes).unwrap();
+        }
+        let mut batched = index.clone();
+        batched.apply_scalar_edits(&edits).unwrap();
+        same_index(&sequenced, &batched);
+
+        // Overlapping batches retain the sequential rejection behavior.
+        let overlapping = vec![
+            (s1, b"one".to_vec()),
+            (Span { start: s1.start + 2, end: s1.end }, b"two".to_vec()),
+        ];
+        let mut seq_overlap = index.clone();
+        let seq_err = seq_overlap
+            .apply_scalar_edits(&overlapping)
+            .err()
+            .map(|e| e.to_string());
+        let mut manual = index.clone();
+        let manual_err = overlapping
+            .iter()
+            .try_for_each(|(span, bytes)| manual.scalar_edit(*span, bytes))
+            .err()
+            .map(|e| e.to_string());
+        assert_eq!(seq_err, manual_err);
+        if seq_err.is_none() {
+            same_index(&seq_overlap, &manual);
         }
     }
 }

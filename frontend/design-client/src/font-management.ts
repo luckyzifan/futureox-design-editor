@@ -12,11 +12,21 @@ import { immutableDocument } from './immutable-document'
 export const FONT_PAGE_SIZE = 40
 export type FontChoice = { id: string; family: string; style?: string; postscript?: string }
 const normalized = (value: string) => value.normalize('NFKC').toLocaleLowerCase().trim()
+const fontSearchTextCache = new WeakMap<FontChoice, { fields: string; text: string }>()
+function fontSearchText(font: FontChoice): string {
+  const fields = `${font.family}\u0000${font.style ?? ''}\u0000${font.postscript ?? ''}`
+  const cached = fontSearchTextCache.get(font)
+  if (cached && cached.fields === fields) return cached.text
+  const text = normalized(`${font.family} ${font.style || ''} ${font.postscript || ''}`)
+  fontSearchTextCache.set(font, { fields, text })
+  return text
+}
 /** Metadata only: searching/paging never reads bytes or creates font previews. */
 export function searchFontChoices<T extends FontChoice>(fonts: readonly T[], query: string): T[] {
   const tokens = normalized(query).split(/\s+/).filter(Boolean)
+  if (!tokens.length) return fonts.slice()
   return fonts.filter(font => {
-    const text = normalized(`${font.family} ${font.style || ''} ${font.postscript || ''}`)
+    const text = fontSearchText(font)
     return tokens.every(token => text.includes(token))
   })
 }

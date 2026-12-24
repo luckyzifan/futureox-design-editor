@@ -102,6 +102,7 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
       ? doc.content.length
       : Number.isSafeInteger(doc.charCount) && doc.charCount > 0 ? doc.charCount : 0
     let analyzedChars = 0
+    let totalLen = 0
     const analyzedChunks = new Array(chunks.length)
     for (let i = 0; i < chunks.length; i += 1) {
       const ch = chunks[i]
@@ -110,13 +111,38 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
       const textTerms = termsOf(source)
       const tf = new Map()
       for (const t of textTerms) tf.set(t, (tf.get(t) || 0) + 1)
-      analyzedChunks[i] = { tf, len: textTerms.length || 1, textLower: ch.text.toLowerCase() }
+      const len = textTerms.length || 1
+      totalLen += len
+      analyzedChunks[i] = { tf, len, textLower: ch.text.toLowerCase() }
     }
     return {
       titleLower: doc.title.toLowerCase(),
       chunks: analyzedChunks,
+      postings: null,
+      totalLen,
       sourceChars: Math.max(declaredChars, analyzedChars),
     }
+  }
+
+  // Inverted shard built lazily on the first cache hit. Documents that are
+  // re-analyzed every query (oversized or beyond the strict LRU budget) never
+  // pay to build postings that would be discarded immediately.
+  function ensurePostings(analysis) {
+    if (analysis.postings) return analysis.postings
+    const postings = new Map()
+    const chunks = analysis.chunks
+    for (let i = 0; i < chunks.length; i += 1) {
+      for (const t of chunks[i].tf.keys()) {
+        let list = postings.get(t)
+        if (!list) {
+          list = []
+          postings.set(t, list)
+        }
+        list.push(i)
+      }
+    }
+    analysis.postings = postings
+    return postings
   }
 
   function pruneDocAnalysisCache(docs) {
@@ -136,6 +162,7 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
       // Refresh LRU position.
       docAnalysisCache.delete(doc)
       docAnalysisCache.set(doc, cached)
+      ensurePostings(cached)
       return cached
     }
     const analysis = buildDocAnalysis(doc)
@@ -259,63 +286,113 @@ export function createDesignKnowledgeHost({ storePath } = {}) {
         const qTerms = [...new Set(termsOf(query))]
         if (!qTerms.length) return { status: 'ok', hits: [] }
 
-        const allChunks = []
+        const shards = []
+        let totalChunks = 0
+        let totalLen = 0
         for (const doc of enabledDocs) {
           const analysis = analyzeDoc(doc)
-          for (let i = 0; i < analysis.chunks.length; i += 1) {
-            const ch = doc.chunks[i]
-            const analyzed = analysis.chunks[i]
-            allChunks.push({
-              doc,
-              chunk: ch,
-              index: i,
-              tf: analyzed.tf,
-              len: analyzed.len,
-              textLower: analyzed.textLower,
-              titleLower: analysis.titleLower,
-            })
-          }
+          const count = analysis.chunks.length
+          if (!count) continue
+          shards.push({ doc, analysis, offset: totalChunks, count })
+          totalChunks += count
+          totalLen += analysis.totalLen
         }
-        if (!allChunks.length) return { status: 'ok', hits: [] }
-
-        const avgLen = allChunks.reduce((s, c) => s + c.len, 0) / allChunks.length
-        const df = new Map()
-        for (const term of qTerms) {
-          let count = 0
-          for (const c of allChunks) if (c.tf.has(term)) count += 1
-          df.set(term, count)
-        }
+        if (!totalChunks) return { status: 'ok', hits: [] }
 
         const k1 = 1.5
         const b = 0.75
-        const N = allChunks.length
+        const N = totalChunks
+        const avgLen = totalLen / N
+        const idfByTerm = new Map()
+        for (const term of qTerms) {
+          let n = 0
+          for (const shard of shards) {
+            const postings = shard.analysis.postings
+            if (postings) {
+              const list = postings.get(term)
+              if (list) n += list.length
+            } else {
+              const chunks = shard.analysis.chunks
+              for (let i = 0; i < chunks.length; i += 1) {
+                if (chunks[i].tf.has(term)) n += 1
+              }
+            }
+          }
+          idfByTerm.set(term, Math.log(1 + (N - n + 0.5) / (n + 0.5)))
+        }
+
         const qLower = query.toLowerCase()
-        const scored = allChunks
-          .map(entry => {
-            let score = 0
-            for (const term of qTerms) {
-              const f = entry.tf.get(term) || 0
-              if (!f) continue
-              const n = df.get(term) || 0
-              const idf = Math.log(1 + (N - n + 0.5) / (n + 0.5))
-              score += idf * ((f * (k1 + 1)) / (f + k1 * (1 - b + b * (entry.len / avgLen))))
+        const candidates = new Uint8Array(N)
+        const bonusFlags = new Uint8Array(N)
+        for (const term of qTerms) {
+          for (const shard of shards) {
+            const postings = shard.analysis.postings
+            const offset = shard.offset
+            if (postings) {
+              const list = postings.get(term)
+              if (list) {
+                for (let i = 0; i < list.length; i += 1) candidates[offset + list[i]] = 1
+              }
+            } else {
+              const chunks = shard.analysis.chunks
+              for (let i = 0; i < chunks.length; i += 1) {
+                if (chunks[i].tf.has(term)) candidates[offset + i] = 1
+              }
             }
-            if (entry.textLower.includes(qLower) || entry.titleLower.includes(qLower)) {
-              score += 3
+          }
+        }
+        // Exact substring bonus candidates are not implied by token postings
+        // (e.g. "sign" inside "design"), so keep the direct scan for parity.
+        for (const shard of shards) {
+          const { analysis, offset, count } = shard
+          if (analysis.titleLower.includes(qLower)) {
+            for (let i = 0; i < count; i += 1) {
+              const ordinal = offset + i
+              candidates[ordinal] = 1
+              bonusFlags[ordinal] = 1
             }
-            return { entry, score }
-          })
-          .filter(x => x.score > 0)
-          .sort((a, b2) => b2.score - a.score)
-          .slice(0, limit)
-          .map(({ entry, score }) => ({
-            docId: entry.doc.id,
-            title: entry.doc.title,
-            heading: entry.chunk.heading,
-            text: entry.chunk.text,
+          } else {
+            const chunks = analysis.chunks
+            for (let i = 0; i < count; i += 1) {
+              if (chunks[i].textLower.includes(qLower)) {
+                const ordinal = offset + i
+                candidates[ordinal] = 1
+                bonusFlags[ordinal] = 1
+              }
+            }
+          }
+        }
+        const scored = []
+        let shardIndex = 0
+        for (let ordinal = 0; ordinal < N; ordinal += 1) {
+          if (!candidates[ordinal]) continue
+          while (ordinal >= shards[shardIndex].offset + shards[shardIndex].count) {
+            shardIndex += 1
+          }
+          const shard = shards[shardIndex]
+          const entry = shard.analysis.chunks[ordinal - shard.offset]
+          let score = bonusFlags[ordinal] ? 3 : 0
+          for (const term of qTerms) {
+            const f = entry.tf.get(term) || 0
+            if (!f) continue
+            score += idfByTerm.get(term) *
+              ((f * (k1 + 1)) / (f + k1 * (1 - b + b * (entry.len / avgLen))))
+          }
+          if (score > 0) scored.push({ shard, local: ordinal - shard.offset, score })
+        }
+        if (!scored.length) return { status: 'ok', hits: [] }
+        scored.sort((a, b2) => b2.score - a.score)
+        const hits = scored.slice(0, limit).map(({ shard, local, score }) => {
+          const chunk = shard.doc.chunks[local]
+          return {
+            docId: shard.doc.id,
+            title: shard.doc.title,
+            heading: chunk.heading,
+            text: chunk.text,
             score: Math.round(score * 100) / 100,
-          }))
-        return { status: 'ok', hits: scored }
+          }
+        })
+        return { status: 'ok', hits }
       } catch (err) {
         return fail(err)
       }

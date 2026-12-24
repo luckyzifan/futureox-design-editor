@@ -155,6 +155,29 @@ function writeLocal(key: string, value: unknown) {
   } catch {}
 }
 
+// Search-only parsed-value cache keyed by the exact stored JSON string. Writes
+// (or another tab) change that string, so stale values are never reused and
+// the cache retains at most one parsed snapshot per key.
+const localSearchValueCache = new Map<string, { raw: string; value: unknown }>()
+function readLocalForSearch<T>(key: string, fallback: T): T {
+  let raw: string | null = null
+  try {
+    raw = typeof window !== 'undefined' ? window.localStorage?.getItem(key) ?? null : null
+  } catch {
+    return fallback
+  }
+  if (raw === null) return fallback
+  const cached = localSearchValueCache.get(key)
+  if (cached && cached.raw === raw) return cached.value as T
+  try {
+    const value = JSON.parse(raw) as T
+    localSearchValueCache.set(key, { raw, value })
+    return value
+  } catch {
+    return fallback
+  }
+}
+
 function tokenizeCjk(text: string): string[] {
   const lower = String(text || '').toLowerCase()
   const latin = lower.match(/[a-z0-9_#.-]{2,}/g) || []
@@ -163,6 +186,21 @@ function tokenizeCjk(text: string): string[] {
   for (let i = 0; i + 1 < cjk.length; i += 1) out.push(cjk[i] + cjk[i + 1])
   if (cjk.length === 1) out.push(cjk[0])
   return out
+}
+
+type MemorySearchAnalysis = { category: string; content: string; tokens: Set<string>; contentLower: string }
+const memorySearchAnalysisCache = new WeakMap<DesignMemoryItem, MemorySearchAnalysis>()
+function memorySearchAnalysis(item: DesignMemoryItem): MemorySearchAnalysis {
+  const cached = memorySearchAnalysisCache.get(item)
+  if (cached && cached.category === item.category && cached.content === item.content) return cached
+  const next: MemorySearchAnalysis = {
+    category: item.category,
+    content: item.content,
+    tokens: new Set(tokenizeCjk(`${item.category} ${item.content}`)),
+    contentLower: item.content.toLowerCase(),
+  }
+  memorySearchAnalysisCache.set(item, next)
+  return next
 }
 
 // ============================================================================
@@ -320,7 +358,7 @@ export async function searchDesignMemories(
     if (res.status === 'ok') return res.hits
     throw hostFailure(res, '设计记忆检索失败')
   }
-  const state = readLocal<LocalMemoryState>(MEMORY_KEY, { enabled: true, items: [] })
+  const state = readLocalForSearch<LocalMemoryState>(MEMORY_KEY, { enabled: true, items: [] })
   if (state.enabled === false) return []
   const active = (state.items || []).filter(i => i.enabled !== false)
   const clean = query.trim()
@@ -328,23 +366,24 @@ export async function searchDesignMemories(
     return [...active]
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)
       .slice(0, limit)
+      .map(item => ({ ...item }))
   }
   const qSet = new Set(tokenizeCjk(clean))
+  const qLower = clean.toLowerCase()
   return active
     .map(item => {
-      const hay = new Set(tokenizeCjk(`${item.category} ${item.content}`))
+      const analysis = memorySearchAnalysis(item)
       let score = item.pinned ? 1.5 : 0
-      if (item.content.toLowerCase().includes(clean.toLowerCase())) score += 4
-      for (const t of qSet) if (hay.has(t)) score += 1
+      if (analysis.contentLower.includes(qLower)) score += 4
+      for (const t of qSet) if (analysis.tokens.has(t)) score += 1
       return { item, score }
     })
     .filter(x => x.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
-    .map(x => x.item)
+    .map(x => ({ ...x.item }))
 }
 
-// ============================================================================
 // 2. Local Design Knowledge Base Store (Offline Markdown Chunking + BM25)
 // ============================================================================
 
@@ -358,6 +397,59 @@ interface StoredKbDoc {
   enabled: boolean
   createdAt: number
   updatedAt: number
+}
+
+type KbChunkAnalysis = { tf: Map<string, number>; len: number; textLower: string }
+type KbDocAnalysis = {
+  title: string
+  chunksRef: Array<{ heading: string; text: string }>
+  chunks: KbChunkAnalysis[]
+  titleLower: string
+  postings: Map<string, number[]> | null
+  totalLen: number
+}
+const kbDocAnalysisCache = new WeakMap<StoredKbDoc, KbDocAnalysis>()
+function ensureKbPostings(analysis: KbDocAnalysis): Map<string, number[]> {
+  if (analysis.postings) return analysis.postings
+  const postings = new Map<string, number[]>()
+  for (let i = 0; i < analysis.chunks.length; i += 1) {
+    for (const term of analysis.chunks[i].tf.keys()) {
+      let list = postings.get(term)
+      if (!list) { list = []; postings.set(term, list) }
+      list.push(i)
+    }
+  }
+  analysis.postings = postings
+  return postings
+}
+function analyzeKbDoc(doc: StoredKbDoc): KbDocAnalysis {
+  const cached = kbDocAnalysisCache.get(doc)
+  if (cached && cached.title === doc.title && cached.chunksRef === doc.chunks) {
+    ensureKbPostings(cached)
+    return cached
+  }
+  const chunks = doc.chunks || []
+  const analyzed: KbChunkAnalysis[] = new Array(chunks.length)
+  let totalLen = 0
+  for (let i = 0; i < chunks.length; i += 1) {
+    const ch = chunks[i]
+    const terms = tokenizeCjk(`${doc.title} ${doc.tags.join(' ')} ${ch.heading} ${ch.text}`)
+    const tf = new Map<string, number>()
+    for (const t of terms) tf.set(t, (tf.get(t) || 0) + 1)
+    const len = terms.length || 1
+    totalLen += len
+    analyzed[i] = { tf, len, textLower: ch.text.toLowerCase() }
+  }
+  const next: KbDocAnalysis = {
+    title: doc.title,
+    chunksRef: chunks,
+    chunks: analyzed,
+    titleLower: doc.title.toLowerCase(),
+    postings: null,
+    totalLen,
+  }
+  kbDocAnalysisCache.set(doc, next)
+  return next
 }
 
 function chunkMarkdownClient(title: string, content: string): Array<{ heading: string; text: string }> {
@@ -510,53 +602,102 @@ export async function searchDesignKnowledge(
     throw hostFailure(res, '知识库检索失败')
   }
   const clean = query.trim()
-  const docs = readLocal<StoredKbDoc[]>(KB_KEY, []).filter(d => d.enabled !== false)
+  const docs = readLocalForSearch<StoredKbDoc[]>(KB_KEY, []).filter(d => d.enabled !== false)
   if (!clean || !docs.length) return []
   const qTerms = [...new Set(tokenizeCjk(clean))]
   if (!qTerms.length) return []
-  const entries: Array<{ doc: StoredKbDoc; heading: string; text: string; tf: Map<string, number>; len: number }> = []
+  const shards: Array<{ doc: StoredKbDoc; analysis: KbDocAnalysis; offset: number; count: number }> = []
+  let totalChunks = 0
+  let totalLen = 0
   for (const doc of docs) {
-    for (const ch of doc.chunks) {
-      const terms = tokenizeCjk(`${doc.title} ${doc.tags.join(' ')} ${ch.heading} ${ch.text}`)
-      const tf = new Map<string, number>()
-      for (const t of terms) tf.set(t, (tf.get(t) || 0) + 1)
-      entries.push({ doc, heading: ch.heading, text: ch.text, tf, len: terms.length || 1 })
-    }
+    const analysis = analyzeKbDoc(doc)
+    const count = analysis.chunks.length
+    if (!count) continue
+    shards.push({ doc, analysis, offset: totalChunks, count })
+    totalChunks += count
+    totalLen += analysis.totalLen
   }
-  if (!entries.length) return []
-  const avgLen = entries.reduce((s, e) => s + e.len, 0) / entries.length
-  const df = new Map<string, number>()
-  for (const t of qTerms) df.set(t, entries.filter(e => e.tf.has(t)).length)
+  if (!totalChunks) return []
+  const avgLen = totalLen / totalChunks
   const k1 = 1.5
   const b = 0.75
-  const N = entries.length
-  const qLower = clean.toLowerCase()
-  return entries
-    .map(e => {
-      let score = 0
-      for (const t of qTerms) {
-        const f = e.tf.get(t) || 0
-        if (!f) continue
-        const n = df.get(t) || 0
-        const idf = Math.log(1 + (N - n + 0.5) / (n + 0.5))
-        score += idf * ((f * (k1 + 1)) / (f + k1 * (1 - b + b * (e.len / avgLen))))
+  const N = totalChunks
+  const idfByTerm = new Map<string, number>()
+  for (const t of qTerms) {
+    let n = 0
+    for (const shard of shards) {
+      const postings = shard.analysis.postings
+      if (postings) {
+        const list = postings.get(t)
+        if (list) n += list.length
+      } else {
+        for (const chunk of shard.analysis.chunks) if (chunk.tf.has(t)) n += 1
       }
-      if (e.text.toLowerCase().includes(qLower) || e.doc.title.toLowerCase().includes(qLower)) score += 3
-      return { e, score }
-    })
-    .filter(x => x.score > 0)
-    .sort((a, b2) => b2.score - a.score)
-    .slice(0, limit)
-    .map(({ e, score }) => ({
-      docId: e.doc.id,
-      title: e.doc.title,
-      heading: e.heading,
-      text: e.text,
+    }
+    idfByTerm.set(t, Math.log(1 + (N - n + 0.5) / (n + 0.5)))
+  }
+  const qLower = clean.toLowerCase()
+  const candidates = new Uint8Array(N)
+  const bonusFlags = new Uint8Array(N)
+  for (const t of qTerms) {
+    for (const shard of shards) {
+      const postings = shard.analysis.postings
+      const offset = shard.offset
+      if (postings) {
+        const list = postings.get(t)
+        if (list) for (let i = 0; i < list.length; i += 1) candidates[offset + list[i]] = 1
+      } else {
+        for (let i = 0; i < shard.count; i += 1) {
+          if (shard.analysis.chunks[i].tf.has(t)) candidates[offset + i] = 1
+        }
+      }
+    }
+  }
+  for (const shard of shards) {
+    const { analysis, offset, count } = shard
+    if (analysis.titleLower.includes(qLower)) {
+      for (let i = 0; i < count; i += 1) {
+        candidates[offset + i] = 1
+        bonusFlags[offset + i] = 1
+      }
+    } else {
+      for (let i = 0; i < count; i += 1) {
+        if (analysis.chunks[i].textLower.includes(qLower)) {
+          candidates[offset + i] = 1
+          bonusFlags[offset + i] = 1
+        }
+      }
+    }
+  }
+  const scored: Array<{ shard: (typeof shards)[number]; local: number; score: number }> = []
+  let shardIndex = 0
+  for (let ordinal = 0; ordinal < N; ordinal += 1) {
+    if (!candidates[ordinal]) continue
+    while (ordinal >= shards[shardIndex].offset + shards[shardIndex].count) shardIndex += 1
+    const shard = shards[shardIndex]
+    const local = ordinal - shard.offset
+    const entry = shard.analysis.chunks[local]
+    let score = bonusFlags[ordinal] ? 3 : 0
+    for (const t of qTerms) {
+      const f = entry.tf.get(t) || 0
+      if (!f) continue
+      score += (idfByTerm.get(t) ?? 0) * ((f * (k1 + 1)) / (f + k1 * (1 - b + b * (entry.len / avgLen))))
+    }
+    if (score > 0) scored.push({ shard, local, score })
+  }
+  scored.sort((a, b2) => b2.score - a.score)
+  return scored.slice(0, limit).map(({ shard, local, score }) => {
+    const chunk = shard.doc.chunks[local]
+    return {
+      docId: shard.doc.id,
+      title: shard.doc.title,
+      heading: chunk.heading,
+      text: chunk.text,
       score: Math.round(score * 100) / 100,
-    }))
+    }
+  })
 }
 
-// ============================================================================
 // 3. Gateway Routing & Privacy Config Store
 // ============================================================================
 
