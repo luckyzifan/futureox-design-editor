@@ -3127,3 +3127,128 @@ fn checklist_draws_checked_and_unchecked_markers() {
         .collect();
     assert_eq!(markers, ["\u{2610}", "\u{2611}"]);
 }
+
+#[test]
+fn fig_transform_repeat_host_round_trips_without_wrapper_and_keeps_radial_pivot() {
+    let id = |local: u32| json!({"sessionID": 1, "localID": local});
+    let parent = |local: u32, position: &str| json!({"guid": id(local), "position": position});
+    let input = json!({"nodeChanges": [
+        {"guid": id(1), "type": "DOCUMENT", "documentColorProfile": "SRGB"},
+        {"guid": id(2), "type": "CANVAS", "parentIndex": {"guid": id(1), "position": "a"}},
+        {"guid": id(10), "type": "TRANSFORM", "name": "Radial Repeater", "parentIndex": parent(2, "a"),
+            "size": {"x": 637.0, "y": 637.0},
+            "transformModifiers": [{
+                "type": "REPEAT", "visible": true, "repeatType": "RADIAL", "count": 12, "order": "FORWARD"
+            }]},
+        {"guid": id(11), "type": "RECTANGLE", "name": "Tile", "parentIndex": parent(10, "a"),
+            "size": {"x": 16.0, "y": 16.0}},
+        {"guid": id(20), "type": "TRANSFORM", "name": "Two Modifiers", "parentIndex": parent(2, "b"),
+            "size": {"x": 200.0, "y": 100.0},
+            "transform": {"m00": 2.0, "m01": 0.0, "m02": 10.0, "m10": 0.0, "m11": 2.0, "m12": 20.0},
+            "transformModifiers": [
+                {"type": "REPEAT", "visible": true, "repeatType": "LINEAR", "axis": "X", "count": 4,
+                    "offset": {"x": 30.0, "y": 0.0}, "unitType": "PIXELS", "order": "FORWARD"},
+                {"type": "REPEAT", "visible": true, "repeatType": "RADIAL", "count": 8, "order": "REVERSE"}
+            ]},
+        {"guid": id(21), "type": "RECTANGLE", "name": "Dot", "parentIndex": parent(20, "a"),
+            "size": {"x": 10.0, "y": 10.0}}
+    ]});
+    let doc = fig::document_from_canvas(&input, BTreeMap::new(), vec![]).unwrap();
+    doc.validate().unwrap();
+    let node_count = doc.nodes.len();
+    let archive = fig::export_fig(&doc).unwrap();
+    let (exported, _, _) = fig::read_fig(&archive).unwrap();
+    let rows = exported["nodeChanges"].as_array().unwrap();
+    let transforms: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["type"] == "TRANSFORM")
+        .collect();
+    assert_eq!(
+        transforms.len(),
+        2,
+        "host TRANSFORM nodes must not get wrapper layers"
+    );
+    let radial = transforms
+        .iter()
+        .find(|row| row["name"] == "Radial Repeater")
+        .unwrap();
+    assert_eq!(radial["size"], json!({"x": 637.0, "y": 637.0}));
+    assert_eq!(radial["transformModifiers"].as_array().unwrap().len(), 1);
+    assert_eq!(radial["transformModifiers"][0]["repeatType"], "RADIAL");
+    let two = transforms
+        .iter()
+        .find(|row| row["name"] == "Two Modifiers")
+        .unwrap();
+    assert_eq!(two["size"], json!({"x": 200.0, "y": 100.0}));
+    let modifiers = two["transformModifiers"].as_array().unwrap();
+    assert_eq!(modifiers.len(), 2);
+    assert_eq!(modifiers[0]["repeatType"], "LINEAR");
+    assert!((modifiers[0]["offset"]["x"].as_f64().unwrap() - 30.0).abs() < 1e-9);
+    assert_eq!(modifiers[1]["repeatType"], "RADIAL");
+    assert_eq!(modifiers[1]["order"], "REVERSE");
+    let reopened = fig::import_fig_native(&archive).unwrap();
+    assert_eq!(reopened.nodes.len(), node_count);
+    let radial_host = reopened
+        .nodes
+        .values()
+        .find(|node| node.name == "Radial Repeater")
+        .unwrap();
+    assert_eq!(radial_host.kind, "group");
+    assert_eq!(radial_host.width, 637.0);
+    let tile = &reopened.nodes[&radial_host.children[0]];
+    let repeat = tile.repeat.as_ref().expect("radial repeat on child");
+    assert!((repeat.pivot.x - 318.5).abs() < 1e-6);
+    assert!((repeat.pivot.y - 318.5).abs() < 1e-6);
+}
+
+#[test]
+fn fig_variant_name_axis_order_survives_roundtrip() {
+    let id = |local: u32| json!({"sessionID": 1, "localID": local});
+    let parent = |local: u32, position: &str| json!({"guid": id(local), "position": position});
+    let input = json!({"nodeChanges": [
+        {"guid": id(1), "type": "DOCUMENT", "documentColorProfile": "SRGB"},
+        {"guid": id(2), "type": "CANVAS", "parentIndex": {"guid": id(1), "position": "a"}},
+        {"guid": id(3), "type": "COMPONENT_SET", "name": "Control", "parentIndex": parent(2, "a"),
+            "size": {"x": 200.0, "y": 80.0}},
+        {"guid": id(4), "type": "SYMBOL", "name": "Type=Segmented, State=Selected Default",
+            "parentIndex": parent(3, "a"), "size": {"x": 80.0, "y": 24.0}, "componentKey": "seg"},
+        {"guid": id(5), "type": "SYMBOL", "name": "State=Default, Type=Input",
+            "parentIndex": parent(3, "b"), "size": {"x": 80.0, "y": 24.0}, "componentKey": "inp"}
+    ]});
+    let doc = fig::document_from_canvas(&input, BTreeMap::new(), vec![]).unwrap();
+    assert_eq!(
+        doc.nodes["fig-1-4"].component.as_ref().unwrap().variants["Type"],
+        "Segmented"
+    );
+    let archive = fig::export_fig(&doc).unwrap();
+    let (tree, _, _) = fig::read_fig(&archive).unwrap();
+    let rows = tree["nodeChanges"].as_array().unwrap();
+    let symbol = |local: u32| rows.iter().find(|row| row["guid"] == id(local)).unwrap();
+    assert_eq!(symbol(4)["name"], "Type=Segmented, State=Selected Default");
+    assert_eq!(symbol(5)["name"], "State=Default, Type=Input");
+    let reopened = fig::import_fig_native(&archive).unwrap();
+    let second = fig::export_fig(&reopened).unwrap();
+    let (tree, _, _) = fig::read_fig(&second).unwrap();
+    let rows = tree["nodeChanges"].as_array().unwrap();
+    let symbol = |local: u32| rows.iter().find(|row| row["guid"] == id(local)).unwrap();
+    assert_eq!(symbol(4)["name"], "Type=Segmented, State=Selected Default");
+    assert_eq!(symbol(5)["name"], "State=Default, Type=Input");
+}
+
+#[test]
+fn fig_archive_metadata_includes_client_meta_and_developer_links() {
+    let doc = import(json!({}));
+    let archive = fig::export_fig(&doc).unwrap();
+    let files = futureox_design_kernel::interop::read_zip_public(&archive).unwrap();
+    let meta: Value = serde_json::from_slice(&files["meta.json"]).unwrap();
+    assert_eq!(meta["developer_related_links"], json!([]));
+    let client = &meta["client_meta"];
+    for key in ["r", "g", "b", "a"] {
+        assert!(client["background_color"][key].is_number());
+    }
+    assert!(client["thumbnail_size"]["width"].as_u64().unwrap() > 0);
+    assert!(client["thumbnail_size"]["height"].as_u64().unwrap() > 0);
+    for key in ["x", "y", "width", "height"] {
+        assert!(client["render_coordinates"][key].is_number());
+    }
+}

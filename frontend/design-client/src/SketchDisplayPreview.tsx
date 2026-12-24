@@ -42,7 +42,7 @@ export function SketchDisplayPreview({snapshot}:{snapshot:SketchDisplaySnapshot}
     <p role="status">{error?tr(importWarningText(error,locale)):(!document?tr('正在准备原生图层…'):ready?tr('原生图层已完成绘制；拖动平移，滚轮导航，⌘/Ctrl＋滚轮缩放'):tr('正在按文档精度绘制…'))}</p>
     {snapshot.warnings.map((warning,i)=><p className="muted" key={i}>{tr(importWarningText(warning,locale))}</p>)}
     <div ref={host} className="sketch-native-canvas" role="application" aria-label={tr('Sketch 原生只读画布')} data-camera-x={view.x} data-camera-y={view.y} data-camera-zoom={view.zoom} data-testid="sketch-native-canvas" tabIndex={-1}
-      onKeyDown={e=>{e.stopPropagation();if(e.key==='0'){e.preventDefault();zoom(1)}if(e.key==='1'){e.preventDefault();fit()}}}
+      onKeyDown={e=>{if(e.key==='Escape'||e.key==='Tab')return;e.stopPropagation();if(e.key==='0'){e.preventDefault();zoom(1)}if(e.key==='1'){e.preventDefault();fit()}}}
       onPointerDown={e=>{e.stopPropagation();if(e.button!==0&&e.button!==1)return;e.preventDefault();e.currentTarget.focus();e.currentTarget.setPointerCapture(e.pointerId);navigated.current=true;drag.current={pointer:e.pointerId,x:e.clientX,y:e.clientY,view}}}
       onPointerMove={e=>{e.stopPropagation();const a=drag.current;if(a?.pointer===e.pointerId)setView({...a.view,x:a.view.x+e.clientX-a.x,y:a.view.y+e.clientY-a.y})}}
       onPointerUp={e=>{e.stopPropagation();const a=drag.current;if(a?.pointer===e.pointerId){setView({...a.view,x:a.view.x+e.clientX-a.x,y:a.view.y+e.clientY-a.y});drag.current=null}}}

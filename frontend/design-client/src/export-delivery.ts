@@ -26,6 +26,7 @@ const FILTER_LABELS: Record<string, readonly [string, string]> = {
   svg: ['SVG 矢量图', 'SVG Vector'],
   svgz: ['SVGZ 压缩矢量图', 'SVGZ Compressed Vector'],
   pdf: ['PDF 文档', 'PDF Document'],
+  eps: ['EPS 矢量图', 'EPS Vector'],
   tiff: ['TIFF 图像', 'TIFF Image'],
   tif: ['TIFF 图像', 'TIFF Image'],
   heic: ['HEIC 图像', 'HEIC Image'],

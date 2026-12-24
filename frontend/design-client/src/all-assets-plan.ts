@@ -1,7 +1,7 @@
 import { layerExportTarget, rasterExportBounds, type ExportSceneCache } from './export'
 import { filename, safeAssetRelativePath } from './export-names'
 import { kernelExportPlan } from './kernel/picking'
-import { SKETCH_EPS_REASON, formatLayerExportPath, layerPresetTarget, readLayerExportOptions, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, type ExportAffixMode, type SketchExportSize } from './export-metadata'
+import { formatLayerExportPath, layerPresetTarget, readLayerExportOptions, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, type ExportAffixMode, type SketchExportSize } from './export-metadata'
 import type { DesignDocument, DesignNode, ExportSetting } from './model'
 import { resourceLimits } from './resource-budget'
 
@@ -53,7 +53,7 @@ export type AllAssetPlan = {
 }
 
 const RASTER = new Set<ExportSetting['format']>(['png', 'jpeg', 'jpg', 'webp', 'avif', 'pdf', 'tiff', 'heic'])
-const RUNNABLE = new Set<ExportSetting['format']>([...RASTER, 'svg', 'pdf-vector'])
+const RUNNABLE = new Set<ExportSetting['format']>([...RASTER, 'svg', 'eps', 'pdf-vector'])
 
 /** Same stem as the single-layer preset download: authored suffix, or `@scale x` when the suffix is empty and the scale is not 1. */
 export function allAssetPath(
@@ -82,7 +82,6 @@ export function allAssetScaleFilterValue(task: Pick<AllAssetTask, 'absoluteSize'
 
 function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, index: number, size: SketchExportSize, hidden: boolean, figmaMode: boolean, sessionScenes?: ExportSceneCache): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount' | 'width' | 'height'> & { scale?: number } {
   if (hidden) return { executable: false, blockReason: ALL_ASSETS_HIDDEN_REASON, pixelCount: 0 }
-  if (setting.format === 'eps') return { executable: false, blockReason: SKETCH_EPS_REASON, pixelCount: 0 }
   if (size.value === 0) return { executable: false, blockReason: ALL_ASSETS_ROUND_TRIP_REASON, pixelCount: 0 }
   if (!RUNNABLE.has(setting.format)) return { executable: false, blockReason: `不支持的导出格式 ${setting.format}`, pixelCount: 0 }
   try {

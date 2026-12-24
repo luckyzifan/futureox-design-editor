@@ -115,11 +115,11 @@ test('#3562-#3565 format, rendering reference, color space and color depth are a
 
     const formatMenu = await openMenu('导出图像格式')
     expect(options(formatMenu).map(option => option.dataset.value)).toEqual([
-      'png', 'jpeg', 'webp', 'avif', 'svg', 'pdf-vector', 'pdf', 'tiff', 'heic', 'fig', 'sketch',
+      'png', 'jpeg', 'webp', 'avif', 'svg', 'pdf-vector', 'pdf', 'tiff', 'heic', 'fig', 'sketch', 'fd',
     ])
     expect(options(formatMenu).map(option => option.textContent)).toEqual([
       'PNG', 'JPEG', 'WebP（无损 / 有损）', 'AVIF', 'SVG / SVGZ（矢量）', 'PDF（矢量）',
-      'PDF（精确位图）', 'TIFF', 'HEIC', 'Figma（原生 .fig）', 'Sketch（可编辑）',
+      'PDF（精确位图）', 'TIFF', 'HEIC', 'Figma（原生 .fig）', 'Sketch（可编辑）', 'Futureox Design（无损 .fd）',
     ])
     expect(options(formatMenu)[0].getAttribute('aria-selected')).toBe('true')
     expect(options(formatMenu).find(option => option.dataset.value === 'sketch')?.disabled).toBe(false)
@@ -251,7 +251,7 @@ test('#3566-#3569 #3572 SVG text mode, coordinate precision and compression are 
   }
 })
 
-test('#3727 page export format is an in-app AppSelect listbox in both layouts and disables Sketch without a selection', async () => {
+test('#3727 page export format is an in-app AppSelect listbox in both layouts and allows Sketch without a selection', async () => {
   // Exercise menu order on a host reporting AVIF capability; jsdom cannot encode it.
   vi.spyOn(exportApi, 'supportsAvifEncode').mockReturnValue(true)
   mountEditor()
@@ -273,14 +273,14 @@ test('#3727 page export format is an in-app AppSelect listbox in both layouts an
     expect(formatMenu.className).toContain('app-select-menu')
     expect(formatMenu.closest('[role="dialog"]')).toBe(dialog())
     expect(options(formatMenu).map(option => option.dataset.value)).toEqual([
-      'png', 'jpeg', 'webp', 'avif', 'svg', 'pdf-vector', 'pdf', 'tiff', 'heic', 'fig', 'sketch',
+      'png', 'jpeg', 'webp', 'avif', 'svg', 'pdf-vector', 'pdf', 'tiff', 'heic', 'fig', 'sketch', 'fd',
     ])
     expect(options(formatMenu).map(option => option.textContent)).toEqual([
       'PNG', 'JPEG', 'WebP（无损 / 有损）', 'AVIF', 'SVG / SVGZ（矢量）', 'PDF（矢量）',
-      'PDF（精确位图）', 'TIFF', 'HEIC', 'Figma（原生 .fig）', 'Sketch（可编辑）',
+      'PDF（精确位图）', 'TIFF', 'HEIC', 'Figma（原生 .fig）', 'Sketch（可编辑）', 'Futureox Design（无损 .fd）',
     ])
     expect(options(formatMenu)[0].getAttribute('aria-selected')).toBe('true')
-    expect(options(formatMenu).find(option => option.dataset.value === 'sketch')?.disabled).toBe(true)
+    expect(options(formatMenu).find(option => option.dataset.value === 'sketch')?.disabled).toBe(false)
     await act(async () => { options(formatMenu).find(option => option.dataset.value === 'jpeg')!.click() })
     expect(dialog().querySelector('[role="listbox"][aria-label="导出图像格式"]')).toBeNull()
     expect(labelOf('导出图像格式')).toBe('JPEG')
@@ -337,7 +337,7 @@ test('English export-image listbox labels and option order stay intact', async (
   const formatMenu = await openMenu('Export image format')
   expect(options(formatMenu).map(option => option.textContent)).toEqual([
     'PNG', 'JPEG', 'WebP (lossless / lossy)', 'AVIF', 'SVG / SVGZ (vector)', 'PDF (vector)',
-    'PDF (exact bitmap)', 'TIFF', 'HEIC', 'Figma (native .fig)', 'Sketch (editable)',
+    'PDF (exact bitmap)', 'TIFF', 'HEIC', 'Figma (native .fig)', 'Sketch (editable)', 'Futureox Design (lossless .fd)',
   ])
   await act(async () => { options(formatMenu)[4].click() })
 
@@ -371,7 +371,7 @@ test('Both layouts hide AVIF in image export when host encoding is unavailable',
     await flush()
     const menu=await openMenu('导出图像格式')
     expect(options(menu).map(option=>option.dataset.value)).toEqual([
-      'png','jpeg','webp','svg','pdf-vector','pdf','tiff','heic','fig','sketch',
+      'png','jpeg','webp','svg','pdf-vector','pdf','tiff','heic','fig','sketch','fd',
     ])
     await act(async()=>options(menu)[0].click())
   }

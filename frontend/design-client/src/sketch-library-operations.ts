@@ -14,6 +14,7 @@ import type { Editor } from './engine'
 import { exportSketchInWorker, importFileInWorker } from './import-file-worker'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { commitPendingEdits } from './pending-edits'
+import { stripPrototypeVariableReferences } from './prototype-logic'
 import type { InterfaceLocale } from './interface-preference'
 import { interfacePreference } from './interface-preference'
 import { validateDocument, type DesignDocument } from './model'
@@ -450,6 +451,7 @@ export function detachAndUninstallLibrary(editor: Editor, base: DesignDocument, 
           if (!Object.keys(page.variableModes).length) delete page.variableModes
         }
       }
+      stripPrototypeVariableReferences(draft.prototype?.interactions, foreign)
       let detached = true
       let guard = 0
       while (detached && guard++ < 64) {
@@ -462,6 +464,13 @@ export function detachAndUninstallLibrary(editor: Editor, base: DesignDocument, 
             detached = true
           }
         }
+      }
+      // Materialized descendants inherit a nested library instance through
+      // instanceOrigin and cannot be detached independently; drop the live
+      // foreign instance so the kernel rematerializes them from cleaned templates.
+      for (const node of Object.values(draft.nodes)) {
+        if (!node.instanceOrigin || !node.instance || !foreign(node.instance.componentId)) continue
+        delete node.instance
       }
       for (const node of Object.values(draft.nodes)) {
         if (libraryNodes.has(node.id)) continue

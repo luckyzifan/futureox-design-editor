@@ -1,5 +1,5 @@
 import type { Editor } from './engine'
-import { editableOwnsKeyboard } from './modal-keyboard'
+import { editableOwnsKeyboard, modalOwnsKeyboard } from './modal-keyboard'
 import { paintRowOwnsKeyboard } from './paint-row-keyboard'
 import { applyInterfaceLayout, interfaceLayoutFromShortcut, sketchLayerFindOwnsChord } from './interface-layout'
 import { interfacePreference } from './interface-preference'
@@ -11,7 +11,7 @@ import { getShortcutProfile } from './shortcut-preference'
  * Option+Command+F before this runs. */
 export function applyInterfaceLayoutShortcut(event: KeyboardEvent, editor?: Editor): boolean {
   if (event.getModifierState?.('AltGraph') || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-      editableOwnsKeyboard(event.target) || paintRowOwnsKeyboard(event.target)) return false
+      editableOwnsKeyboard(event.target) || paintRowOwnsKeyboard(event.target) || modalOwnsKeyboard(event.target)) return false
   if (sketchLayerFindOwnsChord(event, getShortcutProfile(), interfacePreference.getSnapshot().uiMode)) {
     event.preventDefault()
     return false

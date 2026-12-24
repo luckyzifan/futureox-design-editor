@@ -80,7 +80,11 @@ function fakeSession(initialTabs: WorkspaceTab[], options: { closeResults?: bool
     replace: vi.fn(async () => false),
     duplicateDocument: vi.fn(async () => true),
   }
-  return { session: session as unknown as DesktopSession, calls, getTabs: () => tabs }
+  return {
+    session: session as unknown as DesktopSession, calls, getTabs: () => tabs, rejectOpens,
+    status: session.status,
+    openTab: (tab: WorkspaceTab) => { tabs = [...tabs.filter(item => item.id !== tab.id), tab]; notify() },
+  }
 }
 
 function keydown(target: EventTarget, init: KeyboardEventInit) {
@@ -252,6 +256,35 @@ test('#6157 non-busy reopen failure and BUSY retry keep the closed history intac
   await act(async () => keydown(window, { key: 'T', code: 'KeyT', metaKey: true, shiftKey: true }))
   await act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve() })
   expect(fake.calls.filter(call => call.startsWith('switch:'))).toEqual(['switch:gamma-id', 'switch:gamma-id'])
+})
+
+test('#6157 a queued BUSY retry that opens the tab leaves earlier closed tabs reopenable', async () => {
+  const alpha = editor!.state.doc.id
+  const initial: WorkspaceTab[] = [
+    { id: alpha, name: 'Alpha', persisted: true },
+    { id: 'beta-id', name: 'Beta', persisted: true },
+    { id: 'gamma-id', name: 'Gamma', persisted: true },
+  ]
+  const fake = fakeSession(initial, { rejectOpens: ['gamma-id'], busy: true })
+  await act(async () => { root!.render(<WorkspaceTabs session={fake.session} activeId={alpha} editor={editor} />) })
+  const middle = () => new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })
+  await act(async () => { document.querySelectorAll<HTMLElement>('.workspace-tab')[1].dispatchEvent(middle()) })
+  await act(async () => { await Promise.resolve() })
+  await act(async () => { document.querySelectorAll<HTMLElement>('.workspace-tab')[1].dispatchEvent(middle()) })
+  await act(async () => { await Promise.resolve() })
+  expect(fake.getTabs().map(tab => tab.id)).toEqual([alpha])
+  await act(async () => keydown(window, { key: 'T', code: 'KeyT', metaKey: true, shiftKey: true }))
+  await act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve() })
+  expect(fake.calls.filter(call => call.startsWith('switch:'))).toEqual(['switch:gamma-id'])
+  // The queued BUSY retry completes later and opens gamma without consulting this list.
+  fake.rejectOpens.delete('gamma-id')
+  fake.status.busy = false
+  fake.openTab({ id: 'gamma-id', name: 'Gamma', persisted: true })
+  await act(async () => { root!.render(<WorkspaceTabs session={fake.session} activeId="gamma-id" editor={editor} />) })
+  await act(async () => keydown(window, { key: 'T', code: 'KeyT', metaKey: true, shiftKey: true }))
+  await act(async () => { for (let i = 0; i < 6; i++) await Promise.resolve() })
+  expect(fake.calls.filter(call => call.startsWith('switch:'))).toEqual(['switch:gamma-id', 'switch:beta-id'])
+  expect(fake.getTabs().map(tab => tab.id)).toEqual([alpha, 'gamma-id', 'beta-id'])
 })
 
 test('#4451 failed stale closed entry is popped so an earlier valid tab reopens', async () => {

@@ -6,6 +6,7 @@ import { figLayoutGrids } from './import-fig-properties'
 import { isFigCodeLayerRecord, isFigShaderPaint } from './import-fig-nodes'
 import type { UnsupportedFeatureDiagnostic } from './import-svg'
 import { validVariableCode, validVariableDescription, type Variable } from './variable-editing'
+import { validVariantAxisName, validVariantMap, validVariantValue } from './variant-names'
 
 type FigRecord = Record<string, any>
 type Warnings = { add(message: string): unknown }
@@ -49,11 +50,11 @@ export function figGuides(record: FigRecord, pageId: string) {
 function variantMap(name: string): Record<string, string> | undefined {
   if (!name.includes('=')) return undefined
   const map: Record<string, string> = {}
-  for (const part of name.split(',')) {
-    const split = part.trim().split('=')
-    if (split.length !== 2) return undefined
-    const [key, value] = split.map(item => item.trim())
-    if (!key || !value || key.length > 128 || value.length > 128 || Object.hasOwn(map, key) || /[\u0000-\u001f\u007f]/.test(key + value))
+  for (const part of name.split(', ')) {
+    const at = part.indexOf('=')
+    if (at <= 0 || at === part.length - 1) return undefined
+    const key = part.slice(0, at).trim(), value = part.slice(at + 1).trim()
+    if (!validVariantAxisName(key) || !validVariantValue(value) || Object.hasOwn(map, key))
       return undefined
     map[key] = value
   }
@@ -330,8 +331,14 @@ export function applyFigDocumentSemantics(
     for (const child of node.children) {
       const variant = doc.nodes[child]
       if (!variant?.component) { promoted = false; break }
-      const map = Object.keys(variant.component.variants).length ? variant.component.variants : variantMap(variant.name)
-      if (!map) { promoted = false; break }
+      const existing = Object.keys(variant.component.variants).length ? variant.component.variants : undefined
+      if (existing && !validVariantMap(existing)) {
+        variant.component.variants = {}
+        promoted = false
+        break
+      }
+      const map = existing ?? variantMap(variant.name)
+      if (!map || !validVariantMap(map)) { promoted = false; break }
       parsed.push([child, map])
     }
     const allAxesSet = new Set<string>()
@@ -359,7 +366,16 @@ export function applyFigDocumentSemantics(
       remember(notes, `component set ${node.name} was kept as a frame; variant names must be unique Key=Value pairs on main components`)
       continue
     }
-    for (const [child, map] of normalizedParsed) doc.nodes[child].component!.variants = map
+    for (const [child, map] of normalizedParsed) {
+      doc.nodes[child].component!.variants = map
+      const metadata = (system(doc).sketchContainers!.nodeMetadata ??= {}) as FigRecord
+      const receipt = (metadata[child] ??= { format: 'fig', bindings: {} }) as {
+        format?: string
+        bindings?: Record<string, string>
+      }
+      receipt.bindings ??= {}
+      receipt.bindings.figVariantOrder = JSON.stringify(Object.keys(map))
+    }
     delete node.component
     node.componentSet = true
   }

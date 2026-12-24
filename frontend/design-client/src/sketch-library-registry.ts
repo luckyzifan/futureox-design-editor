@@ -294,8 +294,6 @@ export function registerSketchLibrary(input: SketchLibraryRegistration): SketchL
   refreshFromStorage()
   const existing = records.find(record => record.id.toLowerCase() === input.id.toLowerCase())
   const sameRelease = existing?.digest === input.digest && existing.version === input.version
-  if (existing && !sameRelease) rememberRetainedPackage(existing.id, existing.digest, existing.packageJson)
-  if (input.package) rememberRetainedPackage(input.id, input.digest, JSON.stringify(input.package))
   const packageJson = input.package ? JSON.stringify(input.package) : sameRelease ? existing?.packageJson : undefined
   const keepExistingVersion = !sameRelease && existing && existing.version > input.version
   if (keepExistingVersion && existing) {
@@ -308,6 +306,8 @@ export function registerSketchLibrary(input: SketchLibraryRegistration): SketchL
     updateRecord(updated)
     return updated
   }
+  if (existing && !sameRelease) rememberRetainedPackage(existing.id, existing.digest, existing.packageJson)
+  if (input.package) rememberRetainedPackage(input.id, input.digest, JSON.stringify(input.package))
   if (input.file) {
     updateFileMap(input.id, input.digest, { file: input.file, workingId: input.workingId })
   } else if (input.workingId) {

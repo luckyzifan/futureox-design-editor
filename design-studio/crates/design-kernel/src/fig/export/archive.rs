@@ -1,7 +1,14 @@
 use super::{Document, Error, FigFiles, Point};
 use serde_json::json;
 
-pub(super) fn page_thumbnail(doc: Document, font: &[u8]) -> Option<Vec<u8>> {
+pub(super) struct PageThumbnail {
+    png: Vec<u8>,
+    width: u32,
+    height: u32,
+    bounds: [f64; 4],
+}
+
+pub(super) fn page_thumbnail(doc: Document, font: &[u8]) -> Option<PageThumbnail> {
     if doc.nodes.len() > 100_000 {
         return None;
     }
@@ -29,13 +36,19 @@ pub(super) fn page_thumbnail(doc: Document, font: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let id = page.id.clone();
+    let bounds = [x0, y0, x1 - x0, y1 - y0];
     let mut engine = crate::Engine::new();
     if !font.is_empty() {
         engine.load_font(font).ok()?;
     }
-    crate::navigation_image::render_fit(&mut engine, doc, id, [x0, y0, x1 - x0, y1 - y0], 128)
+    crate::navigation_image::render_fit(&mut engine, doc, id, bounds, 128)
         .ok()
-        .map(|preview| preview.png)
+        .map(|preview| PageThumbnail {
+            png: preview.png,
+            width: preview.width,
+            height: preview.height,
+            bounds,
+        })
 }
 
 // Sketch's FIG reader expects an uncompressed canvas and an actual PNG.
@@ -44,7 +57,25 @@ const APP_ICON: &[u8] = include_bytes!(
     "../../../../../../frontend/design-desktop/assets/branding/futureox-desgin-32.png"
 );
 
-pub(super) fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<Vec<u8>, Error> {
+pub(super) fn archive_fig(
+    files: FigFiles,
+    thumbnail: Option<&PageThumbnail>,
+) -> Result<Vec<u8>, Error> {
+    let thumbnail_bytes = thumbnail.map_or(APP_ICON, |preview| preview.png.as_slice());
+    let (thumbnail_width, thumbnail_height) = thumbnail.map_or((32, 32), |preview| {
+        (preview.width, preview.height)
+    });
+    let render_coordinates = thumbnail.map_or(
+        json!({ "x": 0.0, "y": 0.0, "width": 0.0, "height": 0.0 }),
+        |preview| {
+            json!({
+                "x": preview.bounds[0],
+                "y": preview.bounds[1],
+                "width": preview.bounds[2],
+                "height": preview.bounds[3],
+            })
+        },
+    );
     let mut meta = json!({
         "file_name": files.name,
         "exported_at": "2026-12-01T00:00:00Z",
@@ -53,15 +84,20 @@ pub(super) fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<V
         // the native derived-text cache that cannot be synthesized safely.
         "generator": "futureox-design",
         "thumbnail_source": if thumbnail.is_some() { "first-page" } else { "application-icon" },
+        "developer_related_links": [],
+        "client_meta": {
+            "background_color": {
+                "r": 0.9607843160629272,
+                "g": 0.9607843160629272,
+                "b": 0.9607843160629272,
+                "a": 1.0,
+            },
+            "thumbnail_size": { "width": thumbnail_width, "height": thumbnail_height },
+            "render_coordinates": render_coordinates,
+        },
     });
     if !files.retained_line_box_baselines.is_empty() {
         meta["futureox_text_line_box_baselines"] = json!(files.retained_line_box_baselines);
-    }
-    if !files.retained_font_sources.is_empty() {
-        meta["futureox_font_sources"] = json!(files.retained_font_sources);
-    }
-    if !files.retained_font_sources.is_empty() {
-        meta["futureox_font_sources"] = json!(files.retained_font_sources);
     }
     if !files.retained_font_sources.is_empty() {
         meta["futureox_font_sources"] = json!(files.retained_font_sources);
@@ -124,7 +160,7 @@ pub(super) fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<V
     std::io::Write::write_all(&mut zip, &files.canvas).map_err(|e| Error::Io(e.to_string()))?;
     zip.start_file("thumbnail.png", stored)
         .map_err(|e| Error::Io(e.to_string()))?;
-    std::io::Write::write_all(&mut zip, thumbnail.unwrap_or(APP_ICON))
+    std::io::Write::write_all(&mut zip, thumbnail_bytes)
         .map_err(|e| Error::Io(e.to_string()))?;
     for (hash, img_bytes) in &files.images {
         // Embedded raster images (PNG/JPEG/WebP/GIF) are already compressed; storing

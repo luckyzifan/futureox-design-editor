@@ -3082,28 +3082,19 @@ pub(super) fn export_prepared_layer(
         let bitmap_paint = (class == "bitmap")
             .then(|| n.fills.iter().position(|p| p.kind == "image"))
             .flatten();
-        // Official Sketch overrides every per-run `MSAttributedStringColorAttribute`
-        // when a text layer also carries an enabled `style.fills` entry. When a
-        // text layer has multiple distinct run colors and only solid fallback
-        // fills (no gradient/image paint), keep `style.fills` empty so per-run
-        // colors survive in Sketch (#4658).
-        let omit_multicolor_text_solid_fills =
-            class == "text" && n.fills.iter().all(|p| !p.visible || p.kind == "solid") && {
-                let mut distinct_run_colors = BTreeSet::new();
-                for run in &n.text_runs {
-                    if let Some(c) = run.color.as_deref().filter(|c| !c.is_empty()) {
-                        distinct_run_colors.insert(c);
-                    }
-                }
-                distinct_run_colors.len() > 1
-            };
+        // Official Sketch overrides per-run `MSAttributedStringColorAttribute`
+        // and multiplies alpha when a text layer also carries an enabled
+        // `style.fills` entry. Solid normal text paints use only the attributed
+        // color (#4658); gradients, images and blend paints keep style fills.
         let fills: Vec<Value> = n
             .fills
             .iter()
             .enumerate()
             .map(|(index, p)| -> Result<Option<Value>> {
+                let omit_text_solid_fill =
+                    class == "text" && p.kind == "solid" && p.blend == "normal";
                 if Some(index) == bitmap_paint
-                    || omit_multicolor_text_solid_fills
+                    || omit_text_solid_fill
                     || (class == "symbolInstance"
                         && (matches!(
                             p.id.as_str(),
@@ -4388,6 +4379,10 @@ pub(super) fn export_prepared_layer(
                     sketch_binding(doc, n, "sketchUnderlineStyles")
                         .and_then(|raw| serde_json::from_str(raw).ok())
                         .unwrap_or_default();
+                let explicit_kerning: BTreeMap<String, Value> =
+                    sketch_binding(doc, n, crate::sketch_keys::TEXT_KERNING)
+                        .and_then(|raw| serde_json::from_str(raw).ok())
+                        .unwrap_or_default();
                 let saved_line_spacings: BTreeMap<String, f64> =
                     sketch_binding(doc, n, "sketchParagraphLineSpacing")
                         .and_then(|raw| serde_json::from_str(raw).ok())
@@ -4466,7 +4461,8 @@ pub(super) fn export_prepared_layer(
                             hex_to_rgba(c, alpha, images.color_settings.unwrap_or_default())?,
                         );
                     }
-                    if letter_spacing != 0. || kerning != 0. {
+                    let kerning_key = run_index.map_or_else(|| "default".into(), |index| index.to_string());
+                    if letter_spacing != 0. || kerning != 0. || explicit_kerning.contains_key(&kerning_key) {
                         attrs.insert("kerning".into(), json!(letter_spacing));
                     }
                     if underline {
@@ -4737,6 +4733,10 @@ pub(super) fn export_prepared_layer(
                 // TextBehaviour is a sizing contract, not a wrap switch. A
                 // node without Sizing has fixed authored extents in the kernel.
                 let behaviour = sketch_text_behaviour(n);
+                if n.sizing.is_none() && matches!(behaviour, 0..=2) {
+                    layer.insert("horizontalSizing".into(), json!(if behaviour == 0 { 1 } else { 0 }));
+                    layer.insert("verticalSizing".into(), json!(if behaviour == 2 { 0 } else { 1 }));
+                }
                 if n.sizing.as_ref().is_some_and(|s| {
                     use crate::layout::SizeMode;
                     s.width == SizeMode::Fill

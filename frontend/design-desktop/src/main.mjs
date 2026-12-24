@@ -703,8 +703,8 @@ let activeHandle
 const recoveryGrants = new Map()
 const recoveredSources = new Map()
 const fileFilters = () => [{ name: desktopText[interfaceLocale].designFileFilter, extensions: ['fd'] }]
-const IMPORT_DESIGN_EXTENSIONS = new Set(['.json', '.svg', '.svgz', '.fig', '.jam', '.deck', '.sketch', '.pdf'])
-const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.tif', '.tiff', '.heic', '.heif'])
+const IMPORT_DESIGN_EXTENSIONS = new Set(['.json', '.svg', '.svgz', '.ai', '.fig', '.jam', '.deck', '.sketch', '.pdf'])
+const IMPORT_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.tif', '.tiff', '.heic', '.heif', '.avif', '.psd'])
 const IMPORT_FONT_EXTENSIONS = new Set(['.ttf', '.otf', '.ttc', '.otc', '.woff', '.woff2'])
 const RASTER_IMPORT_BYTE_LIMIT = 8 * 1024 * 1024
 const IMPORT_FONT_BYTE_LIMIT = hostResourceLimits().maxDocumentFontBytes
@@ -721,15 +721,15 @@ const PERMANENT_PENDING_ERROR_CODES = new Set([
   'UNSUPPORTED_FORMAT',
 ])
 const openFileFilters = () => [
-  { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },
+  { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'ai', 'pdf', 'json'] },
   ...fileFilters(),
-  { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },
+  { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'ai', 'pdf', 'json'] },
   { name: desktopText[interfaceLocale].imageFilesFilter, extensions: [...IMPORT_IMAGE_EXTENSIONS].map(ext => ext.slice(1)) },
 ]
 const openDesignFileFilters = () => [
-  { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },
+  { name: desktopText[interfaceLocale].allDesignFilesFilter, extensions: ['fd', 'sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'ai', 'pdf', 'json'] },
   ...fileFilters(),
-  { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'pdf', 'json'] },
+  { name: desktopText[interfaceLocale].importFilesFilter, extensions: ['sketch', 'fig', 'jam', 'deck', 'svg', 'svgz', 'ai', 'pdf', 'json'] },
 ]
 let sketchInspectionEpoch = 0
 function grant(filePath, hash, directoryHandle, pendingPath, sourcePath = filePath, access = {}) {

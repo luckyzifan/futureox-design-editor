@@ -17,7 +17,7 @@ import { commitPendingEdits, hasPendingEdits, registerPendingEdit, pendingEditsC
 import { prepareDocumentJson, prepareDocumentJsonInWorker } from './prepared-document'
 import { nativeDesignJson } from './native-design-json'
 import { documentPreparationRuntime } from './document-preparation-identity'
-import { dispatchEditorCommand, resolveDesktopEditorCommand } from './editor-commands'
+import { dispatchEditorCommand, resolveDesktopEditorCommand, setEditorSourceFitBounds } from './editor-commands'
 import { desktopBridge, type LargeDocumentBridge, type LargeDocumentRow, type LargeDocumentPageRange, type LargeDocumentStatus, type DesktopResult } from './desktop'
 import { apply, bounds, boxPoints, scene, SpatialIndex, unionBounds } from './geometry'
 import { selectionPointerDown } from './canvas-pointer-intent'
@@ -45,6 +45,13 @@ export type SourcePointInteraction = {
   onEditText?: (id: string) => void
 }
 const sceneRequest=(row:CanvasSelection)=>({key:row.key,...(row.sceneOffset?{offset:row.sceneOffset}:{}),...(row.sceneLimit===undefined?{}:{limit:row.sceneLimit})})
+const catalogueOpening=(owner:LargeDocumentStatus['owner'],items:SourceCanvasItem[],bounds?:SourceCanvasItem['placed']):OpeningView=>{
+  const groups=new Map<string,[string,string,number]>()
+  for(const item of items){const page=groups.get(item.pageId);if(page)page[2]++;else groups.set(item.pageId,[item.pageId,item.pageName,1])}
+  const placed=items.length?unionBounds(items.map(item=>item.placed)):bounds
+  return {owner:{documentId:owner.documentId,sessionEpoch:owner.sessionEpoch},bounds:placed??{x:0,y:0,width:1,height:1},
+    items,pages:[...groups.values()],images:new Map(),finished:true,cacheHit:false,rendered:0}
+}
 export type SourceFailureStage = 'directory' | 'preview' | 'refine' | 'edit'
 export type SourceStageStatus = 'idle' | 'ready' | 'partial' | 'rejected'
 export type SourceStageSnapshot = Readonly<{ status: SourceStageStatus; detail: string }>
@@ -70,11 +77,12 @@ export type SourceWorkspace = {
   pickMaterial?:(point:Point)=>SourceCanvasItem|undefined
   navigatingMaterials?:boolean
   prepareSourceDisplay?:boolean;openingPreview?:OpeningView; openingPage?:string; catalogueItems?:readonly SourceCanvasItem[]; focusedMaterial?:number; onDetail?:(roots:number[])=>void; hideNative?:boolean;parkNative?:boolean; pageBoxes?:SourceCanvasItem['placed'][]; onSourcePresented?(view:{x:number;y:number;zoom:number}):void; openPreviewPoint?(point:Point):void
+  fitCanvas?:(onlySelection?:boolean)=>void; history?:(kind:'undo'|'redo')=>void
   nativeCanvas?:{snapshot:SourceCanvasSnapshot;status?:NativeSourceStatus;onStatus(status:NativeSourceStatus):void;openPoint(point:Point):void}
 }
 /** Source storage owns the full archive and commits only its admitted workset.
  * UI is the ordinary App workbench; no separate Canvas/Inspector implementation. */
-export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentEditor,onExit,onWindowClose,onPrepareWindowClose,renderWorkbench,onInitialOpening,outerOpeningOverlayActive}:{bridge:LargeDocumentBridge;initialFile?:File;initialResult?:DesktopResult<LargeDocumentStatus>;parentEditor:Editor;onExit:(file?:File)=>void;onWindowClose:(requestId:string)=>Promise<void>;onPrepareWindowClose?:(requestId:string)=>Promise<boolean>;renderWorkbench:(source:SourceWorkspace)=>ReactNode;onInitialOpening?:(stage:DocumentOpeningStage)=>void;outerOpeningOverlayActive?:boolean}) {
+export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentEditor,onExit,onWindowClose,onPrepareWindowClose,renderWorkbench,onInitialOpening,outerOpeningOverlayActive}:{bridge:LargeDocumentBridge;initialFile?:File;initialResult?:DesktopResult<LargeDocumentStatus>;parentEditor:Editor;onExit:(file?:File)=>void;onWindowClose:(requestId:string)=>Promise<boolean|void>;onPrepareWindowClose?:(requestId:string)=>Promise<boolean>;renderWorkbench:(source:SourceWorkspace)=>ReactNode;onInitialOpening?:(stage:DocumentOpeningStage)=>void;outerOpeningOverlayActive?:boolean}) {
   const { locale, tr } = useProfessionalDialogText()
   const { uiMode } = useInterfacePreferences()
   const boardNoun = uiMode === 'sketch' ? (locale === 'en' ? 'Artboard' : '画框') : tr('画板')
@@ -233,11 +241,11 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     if((activeRef.current&&editor.authoredDocument!==baseline.current)||hasPendingEdits(editor)||editor.interactionActive)
       throw Error('源文件已变化，但当前画布还有未保存修改；请先撤销这些修改，当前画布已保留。')
   }
-  const invalidateCanvas=()=>{
+  const invalidateCanvas=(announce=true)=>{
     // Call only after saving/dirty checks. Keep the Editor and its history in
     // memory; a new source selection is required before any further source edit.
     baseline.current=null;initialNodeMetadataRef.current=undefined;editor.setPasteRootContainer(undefined);activeRef.current=null;setActive(null);updatePageRange(null);setViewTab('source')
-    setNotice('源文件版本已变化。请重新选择页面或对象，避免使用旧的源对象位置。')
+    if(announce)setNotice('源文件版本已变化。请重新选择页面或对象，避免使用旧的源对象位置。')
   }
   const materialRows=catalogue.length?catalogue:(opening?.items??[])
   const pages=useMemo(()=>{
@@ -269,6 +277,11 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     editor.set({selection:[],view:fitBounds(fitBox,{width:host.clientWidth,height:host.clientHeight})})
   },[opening,editor])
   const request=()=>{const value=statusRef.current;if(!value)throw Error('源文件尚未打开');return {owner:value.owner,expectedRevision:value.revision}}
+  const drainQueuedNavigation=()=>{
+    if(!alive.current)return
+    if(queuedLoad.current&&!drainingLoads.current)queueMicrotask(()=>void drainLoads())
+    else if(pendingPage.current)queueMicrotask(flushPendingPage)
+  }
   const run=async(work:()=>Promise<void>,lockEditor=false)=>{
     if(busyRef.current)return;busyRef.current=true;setBusy(true);setEditorLocked(lockEditor);setError('');failureStageRef.current=undefined
     try{await work()}catch(error){if(alive.current&&!(queuedLoad.current&&(/取消|cancel|abort/i.test(String(error))))){
@@ -283,8 +296,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       closeAfterRead.current?.(alive.current)
       if(alive.current){
         setBusy(false);setEditorLocked(false)
-        if(queuedLoad.current&&!drainingLoads.current)queueMicrotask(()=>void drainLoads())
-        else if(pendingPage.current)queueMicrotask(flushPendingPage)
+        drainQueuedNavigation()
       }else queueMicrotask(()=>{if(alive.current)setBusy(false)})
     }
   }
@@ -305,7 +317,10 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     if(drainingLoads.current||busyRef.current)return
     drainingLoads.current=true
     try{while(alive.current&&queuedLoad.current){const row=queuedLoad.current;queuedLoad.current=null;await run(()=>load(row))}}
-    finally{drainingLoads.current=false}
+    finally{
+      drainingLoads.current=false
+      if(alive.current&&pendingPage.current&&!busyRef.current)queueMicrotask(flushPendingPage)
+    }
   }
   const requestLoad=(row:CanvasSelection)=>{
     pendingPage.current=null
@@ -536,9 +551,11 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     const owner=request(), current=statusRef.current
     const known=sameSource(current,catalogueStatus.current)
     const items:SourceCanvasItem[]=known?itemsForSnapshot.current:[]
+    let catalogueBounds:SourceCanvasItem['placed']|undefined
     if(!known)for(;;){
       const batch=admitted(await bridge.canvasLayout({...owner,offset:items.length,limit:200}))
       items.push(...batch.items)
+      catalogueBounds??=batch.bounds
       if(!batch.hasMore)break
     }
     if(!alive.current||!sameSource(current,statusRef.current))return
@@ -562,13 +579,22 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       requestDetail([])
       quick.focus(nextPage||undefined,undefined,false)
     }
-    const provisional=openingRef.current
-    const canBrowse=!!provisional && provisional.owner.documentId===owner.owner.documentId &&
-      provisional.owner.sessionEpoch===owner.owner.sessionEpoch &&
-      provisional.items.length===items.length && items.every((row,i)=>{
-        const early=provisional.items[i],a=row.placed,b=early.placed
+    let provisional=openingRef.current
+    const matchesCatalogue=(candidate:OpeningView|undefined)=>!!candidate&&candidate.owner.documentId===owner.owner.documentId&&
+      candidate.owner.sessionEpoch===owner.owner.sessionEpoch&&candidate.items.length===items.length&&items.every((row,i)=>{
+        const early=candidate.items[i],a=row.placed,b=early.placed
         return row.id===early.id && row.pageId===early.pageId && a.x===b.x && a.y===b.y && a.width===b.width && a.height===b.height
       })
+    let canBrowse=matchesCatalogue(provisional)
+    if(!canBrowse&&owner.expectedRevision>0){
+      // Reopened edited sources and source-history undo/redo have no revision-0
+      // opening preview. Build a catalogue-backed provisional so overview still
+      // refines only the active page/viewport instead of forcing a full snapshot.
+      const synthetic=catalogueOpening(owner.owner,items,catalogueBounds??provisional?.bounds??nativeSnapshotRef.current?.bounds)
+      provisional=synthetic;openingRef.current=synthetic
+      setRetainedOpening(synthetic);setEditedMaterials(new Set())
+      canBrowse=true
+    }
     if(provisional&&!canBrowse){setRetainedOpening(undefined);setEditedMaterials(new Set());openingRef.current=undefined;setOpeningGeneration(undefined);setShowOpening(false)}
     let snapshot=nativeSnapshotRef.current
     if(canBrowse&&!forceFull){
@@ -805,14 +831,14 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     },value=>{if(alive.current)setError(value instanceof Error?value.message:String(value))},()=>!editing())
     const schedule=()=>{
       if(!alive.current||!activeRef.current||busyRef.current)return
-      if(error){
-        // Do not repeatedly retry a rejected snapshot. A corrected edit or
-        // undo owns a new attempt without requiring a manual Save action.
-        if(rejectedAutosave.current&&editor.authoredDocument!==rejectedAutosave.current){
-          rejectedAutosave.current=undefined;setError('')
-        }
-        return
+      if(rejectedAutosave.current&&editor.authoredDocument===rejectedAutosave.current)return
+      if(rejectedAutosave.current){
+        // A corrected edit or undo owns a new attempt without requiring a
+        // manual Save action; dismissing the error alone never retries.
+        rejectedAutosave.current=undefined
+        if(error)setError('')
       }
+      if(error)return
       if(editor.authoredDocument!==baseline.current)buffer.schedule()
     }
     let wasEditing=editing()
@@ -869,7 +895,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
         })
         if(!ready || !alive.current || queuedLoad.current){await rejectClose();return}
       }
-      let handedOff=false
+      let handedOff=false,prepared=false
       await afterAutosave(async()=>{
         void desktop.acknowledgeClose?.({requestId,state:'saving'}).catch(error => { recordLocalError('desktop', error) })
         await save()
@@ -880,10 +906,18 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
           finally{if(!approved){suspendingParentEdit.current=false;pendingEditsChanged(parentEditor)}}
           if(!approved){handedOff=true;return}
         }
+        prepared=true
+        // Wait for the host close handshake (including native Sketch session
+        // discard confirmation) before destroying the backend session or
+        // unmounting the workbench.
+        const closed=await onWindowClose(requestId)
+        handedOff=true
+        if(closed===false){
+          if(prepared&&suspendingParentEdit.current){suspendingParentEdit.current=false;pendingEditsChanged(parentEditor)}
+          return
+        }
         if(statusRef.current)admitted(await bridge.close(request()))
         flushSync(onExit)
-        await onWindowClose(requestId)
-        handedOff=true
       },true)
       if(!handedOff)await rejectClose()
     })
@@ -895,8 +929,13 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     requireCleanCanvas();updateStatus(next)
     if(nativeSnapshotRef.current || (next.format==='sketch' && typeof bridge.canvasSnapshot==='function')){
       // Keep activeRef until enterOverview reloads blank so an undone source
-      // board cannot remain visible in overview.
-      setOverview(false);await enterOverview()
+      // board cannot remain visible in overview. Invalidate even when the
+      // overview fails or returns early so no stale baseline/ordinal survives.
+      setOverview(false)
+      let failure:unknown,failed=false
+      try{await enterOverview()}catch(error){failed=true;failure=error}
+      invalidateCanvas(failed)
+      if(failed)throw failure
     }else invalidateCanvas()
   },true)
   const openFile=(file:File)=>afterAutosave(async()=>{
@@ -957,6 +996,17 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     }
   },[pages,materialRows.length,opening,nativeSnapshot,active,stageRejection])
   const pageBoxes=useMemo(()=>activeSourcePage?materialRows.filter(row=>row.pageId===activeSourcePage).map(row=>row.placed):undefined,[materialRows,activeSourcePage])
+  const sourceFitBox=useMemo(()=>pageBoxes?.length?unionBounds(pageBoxes):opening?.bounds??nativeSnapshot?.bounds,[pageBoxes,opening?.bounds,nativeSnapshot?.bounds])
+  useEffect(()=>{
+    setEditorSourceFitBounds(editor,!active&&(overview||!!opening||!!nativeSnapshot)?sourceFitBox:undefined)
+    return()=>setEditorSourceFitBounds(editor,undefined)
+  },[editor,active,overview,opening,nativeSnapshot,sourceFitBox])
+  const fitCanvas=(onlySelection=false)=>{
+    void onlySelection
+    const host=canvas.current
+    if(!sourceFitBox||!host||host.clientWidth<=0||host.clientHeight<=0)return
+    editor.set({view:fitBounds(sourceFitBox,{width:host.clientWidth,height:host.clientHeight})})
+  }
   const navigate=(pageId:string,item?:SourceCanvasItem)=>{
     const host=canvas.current
     pendingPage.current=null
@@ -990,9 +1040,11 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const selectPage=(pageId:string)=>{
     setQuery('')
     if(browsing){navigate(pageId);return}
-    pendingPage.current=null
-    if(busyRef.current&&!autosave.current){pendingPage.current=pageId;return}
-    void afterAutosave(()=>enterOverview(false,pageId),true)
+    pendingPage.current=pageId
+    if(busyRef.current)return
+    const waiting=autosave.current
+    if(waiting){void waiting.then(()=>{if(alive.current&&!busyRef.current&&pendingPage.current)flushPendingPage()});return}
+    flushPendingPage()
   }
   const editMaterial=(row:SourceCanvasItem,afterLoad?:(id:string)=>void,preserveCameraOffset?:Point)=>{
     pendingPage.current=null
@@ -1081,23 +1133,36 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   }
   const exportSelectedSketch=async():Promise<string|undefined>=>{
     const row=activeRef.current,source=statusRef.current
-    if(!source||source.format!=='sketch'||!row||busyRef.current)throw Error('请先打开要导出的 Sketch 图层')
+    if(!source||source.format!=='sketch'||!row||(busyRef.current&&!autosave.current))throw Error('请先打开要导出的 Sketch 图层')
     if(!commitPendingEdits(editor)||editor.interactionActive)throw Error('请先完成当前编辑')
     const ids=editor.topSelection(),doc=editor.authoredDocument,epoch=editor.sessionGeneration
     if(!ids.length)throw Error('请选择要导出的图层或画板')
     const pageId=row.kind==='page'?row.id:row.pageId
     if(!pageId)throw Error('无法确定所选图层的源页面')
     const name=ids.length===1?doc.nodes[ids[0]].name:'选区'
+    if(autosave.current){
+      await autosave.current
+      if(!alive.current)return
+      if(busyRef.current)throw Error('请先等待当前操作完成后再导出')
+    }
+    const liveRow=activeRef.current,liveSource=statusRef.current
+    if(!liveSource||liveSource.format!=='sketch'||!liveRow||busyRef.current)throw Error('请先打开要导出的 Sketch 图层')
+    const livePageId=liveRow.kind==='page'?liveRow.id:liveRow.pageId
+    if(!livePageId)throw Error('无法确定所选图层的源页面')
+    if(editor.authoredDocument!==doc||editor.sessionGeneration!==epoch)throw Error('选区已改变，请重新导出')
     busyRef.current=true;setBusy(true)
     try{
       await save()
       const selected=editor.topSelection()
-      if(editor.authoredDocument!==doc || editor.sessionGeneration!==epoch || activeRef.current?.id!==row.id ||
+      if(editor.authoredDocument!==doc || editor.sessionGeneration!==epoch || activeRef.current?.id!==liveRow.id ||
           !ids.every((id,i)=>selected[i]===id) || selected.length!==ids.length)throw Error('选区已改变，请重新导出')
-      const result=await bridge.export({...request(),selection:{pageId,nodeIds:ids},selectionName:name})
+      const result=await bridge.export({...request(),selection:{pageId:livePageId,nodeIds:ids},selectionName:name})
       if(result.status==='cancelled')return
       const exported=admitted(result);setNotice(`选区已导出：${exported.displayName}`);return exported.displayName
-    }finally{busyRef.current=false;if(alive.current)setBusy(false)}
+    }finally{
+      busyRef.current=false
+      if(alive.current){setBusy(false);drainQueuedNavigation()}else queueMicrotask(()=>{if(alive.current)setBusy(false)})
+    }
   }
   const scopedBoxes=useMemo(()=>{
     const keys=nativeSnapshot?.materialKeys
@@ -1166,7 +1231,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     onOpeningStatus:onInitialOpening?onOpeningStatus:undefined,
     openingOverlayActive:Boolean(outerOpeningOverlayActive||(onInitialOpening&&openingOverlayPending)),
     name:status?.name||initialFile?.name||'正在打开文件',notice:opening&&busy&&!active?`${pages.length} 页，素材预览 ${opening.images.size}/${materialRows.length}。可切页、平移和缩放，原始图层正在后台准备。`:notice,error,failureStage,stageReport,canvas,navigation,showLayers:!!active&&!overview,editingCanvas:!!active&&!overview,warnings,
-    prepareExport,exportSelectedSketch:status?.format==='sketch'?exportSelectedSketch:undefined,
+    prepareExport,fitCanvas,history:(kind:'undo'|'redo')=>void history(kind),exportSelectedSketch:status?.format==='sketch'?exportSelectedSketch:undefined,
     selectMaterialAt:browsing?point=>setSelectedMaterialId(pickMaterial(point)?.id):undefined,
     interactCanvasPoint:browsing?interactCanvasPoint:undefined,
     selectedMaterialBox:browsing?chosenMaterial?.placed:undefined,

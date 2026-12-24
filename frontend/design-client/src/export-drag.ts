@@ -38,6 +38,7 @@ const MIME_BY_EXT: Record<string, string> = {
   svg: 'image/svg+xml',
   svgz: 'image/svg+xml',
   pdf: 'application/pdf',
+  eps: 'application/postscript',
   tiff: 'image/tiff',
   heic: 'image/heic',
 }
@@ -84,14 +85,13 @@ export async function buildLayerDragExportFiles(
       continue
     }
     const presets: ExportSetting[] = layer.exportSettings?.length
-      ? layer.exportSettings.filter(s => s.format !== 'eps')
+      ? layer.exportSettings
       : [{ id: 'drag-default', format: 'png', scale: 1, suffix: '' }]
     for (let i = 0; i < presets.length; i++) {
       if (files.length >= 16) break
       const setting = presets[i]
       const settingIndex = layer.exportSettings?.findIndex(s => s.id === setting.id) ?? -1
       const format = layerExportEncoder(setting.format, figmaMode)
-      if (format === 'eps') continue
       const rowOpts = settingIndex >= 0 ? readLayerExportOptions(doc, layer, settingIndex) : undefined
       const target = settingIndex >= 0 && rowOpts && (layer.kind === 'slice' || !rowOpts.contentsOnly || rowOpts.useAbsoluteBounds)
         ? layerExportTarget(doc, pageId, layer, settingIndex, figmaMode)
@@ -99,7 +99,7 @@ export async function buildLayerDragExportFiles(
       const size = settingIndex >= 0 ? readSketchExportSize(doc, layer, settingIndex) : { unit: 'x' as const, value: setting.scale }
       if (size.value === 0) continue
       const box = rasterExportBounds(doc, pageId, target, format)
-      const isVector = format === 'svg' || format === 'pdf-vector'
+      const isVector = format === 'svg' || format === 'eps' || format === 'pdf-vector'
       const scale = sketchExportScale(size, box)
       const fitted = isVector ? target : fitSketchExport(target, size, remaining)
       const rowEnc = rowOpts?.colorProfile === 'DISPLAY_P3' ? 'display-p3' : 'srgb'
@@ -154,7 +154,7 @@ export async function buildPreviewDragExportFile(
   target: ExportTarget,
   options: {
     name: string
-    format: 'png' | 'jpeg' | 'webp' | 'avif' | 'svg' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
+    format: 'png' | 'jpeg' | 'webp' | 'avif' | 'svg' | 'eps' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
     scale: number
     colorOutput?: import('./color').ColorOutput
     quality?: number

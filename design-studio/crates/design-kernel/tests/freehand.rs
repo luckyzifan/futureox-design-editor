@@ -88,6 +88,28 @@ fn pressure_peak_survives_straight_geometry_reduction() {
     assert_eq!(f.width_profile[1].left, 2.);
 }
 #[test]
+fn close_pressure_controls_merge_instead_of_failing_long_strokes() {
+    let f = fit_samples(Request {
+        samples: vec![
+            sample(0., 0., 0.2),
+            sample(0.0005, 0., 0.9),
+            sample(1000., 0., 0.2),
+        ],
+        tolerance: 0.8,
+        pressure_tolerance: 0.015,
+    })
+    .unwrap();
+    assert_eq!(f.width_profile.len(), 2);
+    assert_eq!(f.width_profile[0].position, 0.);
+    assert_eq!(f.width_profile[1].position, 1.);
+    assert!((f.width_profile[0].left.max(f.width_profile[1].left) - 1.8).abs() < 1e-12);
+    assert!(
+        f.width_profile
+            .windows(2)
+            .all(|p| p[1].position - p[0].position >= 1e-6)
+    );
+}
+#[test]
 fn pressure_tracks_distance_not_sample_count() {
     let f = fit_samples(request(vec![
         sample(0., 0., 0.),

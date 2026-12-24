@@ -5,7 +5,7 @@ import { referenceFrameBytes } from './reference-frame-bytes'
 import { ProgressiveSurface } from './ProgressiveSurface'
 import { retainedPressureError, retainedPreviewStatus } from './navigation-coverage'
 import { documentLayerCount } from './document-layer-count'
-import { acceptFinishedReferenceFrame, coveringReferenceIndex, nextReferenceSlot } from './reference-zoom-frame'
+import { acceptFinishedReferenceFrame, coveringReferenceIndex, nextReferenceSlot, referenceResizePreviewMaxPixels } from './reference-zoom-frame'
 import { displayQueries } from './host-display-policy'
 import type { ColorPresenter } from './color-presenter'
 import { allowsColorPresentation, effectiveBackend, canvasSamplingProfile } from './render-policy'
@@ -48,6 +48,10 @@ type Request = {
   width: number
   height: number
   quality: number
+  /** Complete low-density preview for an uncovered resize strip. */
+  preview?: { maxPixels: number }
+  /** Exact frame queued directly behind this preview, superseding older work. */
+  followUp?: Request
   viewportWidth: number
   viewportHeight: number
   budgetAttempts?: number
@@ -253,8 +257,8 @@ export function ReferenceSurface(
     const camera = props.requestedView || view
     props.onPresentation?.(displayed ? {
       view: camera,
-      preview: displayed.request.viewportView.x !== camera.x || displayed.request.viewportView.y !== camera.y ||
-        displayed.request.viewportView.zoom !== camera.zoom,
+      preview: !!displayed.request.preview || displayed.request.viewportView.x !== camera.x ||
+        displayed.request.viewportView.y !== camera.y || displayed.request.viewportView.zoom !== camera.zoom,
       document: displayed.request.document,
       pageId: displayed.request.options.pageId,
       epoch: displayed.request.epoch,
@@ -293,7 +297,9 @@ export function ReferenceSurface(
         request.viewportWidth,
         request.viewportHeight,
         request.quality,
-        { maxPixels: Infinity, maxDimension: Infinity },
+        request.preview
+          ? { maxPixels: request.preview.maxPixels, maxDimension: Infinity }
+          : { maxPixels: Infinity, maxDimension: Infinity },
       )
       request.width = metrics.cssWidth
       request.height = metrics.cssHeight
@@ -569,6 +575,9 @@ export function ReferenceSurface(
           // or a newer request owns the canvas status. Never paint the internal
           // cancellation code as a red error while a file opens.
           if (isPreviewCancelledError(e)) continue
+          // The bounded resize preview is only a head start for the queued
+          // exact frame; its refusal must not surface over that exact render.
+          if (request.preview) continue
           const message = e instanceof Error ? e.message : String(e)
           // A native preparation session that retires mid-edit is recoverable:
           // retry once through the exact local engine instead of painting the
@@ -601,6 +610,7 @@ export function ReferenceSurface(
         }
       } finally {
         bitmap?.close()
+        if (request.followUp && !pending.current) pending.current = request.followUp
       }
     }
     active.current = false
@@ -703,10 +713,10 @@ export function ReferenceSurface(
     // does that; rendering this unused border can exceed the CPU pixel budget
     // on Retina when the sidebars collapse. Keep every visible device pixel.
     const padding = 0
-    const request = (quality: number) => {
+    const makeRequest = (quality: number, preview?: { maxPixels: number }): Request => {
       const camera = { ...view, x: view.x + padding, y: view.y + padding }
       const presentation = referencePresentationPolicy(renderExecutionPolicy, backend, props.fallbackFrom)
-      pending.current = {
+      return {
         presentationBackend: presentation.backend,
         displayCapability,
         requireManaged: presentation.requireManaged,
@@ -735,13 +745,29 @@ export function ReferenceSurface(
         viewportWidth: width + 2 * padding,
         viewportHeight: height + 2 * padding,
         quality,
+        ...(preview ? { preview } : {}),
         revision: requestedRevision,
         history: historyEpoch.current,
       }
-      void pump()
     }
     const dpr = devicePixelRatio
-    request(dpr)
+    const exact = makeRequest(dpr)
+    const previous = displayedRef.current
+    const previewPixels = referenceResizePreviewMaxPixels({
+      requested: view,
+      frame: previous ? { view: previous.view, width: previous.width, height: previous.height } : null,
+      width,
+      height,
+      pixelRatio: dpr,
+    })
+    if (previewPixels !== undefined) {
+      const preview = makeRequest(dpr, { maxPixels: previewPixels })
+      preview.followUp = exact
+      pending.current = preview
+    } else {
+      pending.current = exact
+    }
+    void pump()
     return () => { releaseSchedule() }
   }, [
     document,
@@ -776,7 +802,7 @@ export function ReferenceSurface(
   ])
   const liveCamera = props.requestedView || view
   const retainedCandidates = retainedFrames.current.map(frame =>
-    frame && frame.request.document === document &&
+    frame && !frame.request.preview && frame.request.document === document &&
     frame.request.document === displayed?.request.document &&
     frame.request.options.pageId === pageId &&
     frame.request.epoch === (props.presentationEpoch || 0) &&
@@ -807,7 +833,7 @@ export function ReferenceSurface(
   useLayoutEffect(() => {
     hasVisiblePicture.current = !!frameValid && showPlaced && props.visible !== false
   }, [frameValid, showPlaced, props.visible])
-  const detailReady = !!displayed && presentationMatches({
+  const detailReady = !!displayed && !displayed.request.preview && presentationMatches({
     document: displayed.request.document, pageId: displayed.request.options.pageId,
     epoch: displayed.request.epoch, view: displayed.request.viewportView,
     width: displayed.request.visibleWidth, height: displayed.request.visibleHeight,

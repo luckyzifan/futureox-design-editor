@@ -5,6 +5,7 @@ import { allParents, type ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { renameVariantAxisBindingPaths } from './variant-binding-paths'
+import { validVariantAxisName, validVariantValue } from './variant-names'
 
 export const SKETCH_VARIANT_PROPERTIES = 'sketchVariantProperties'
 export const SKETCH_INACTIVE_SPECS = 'sketchInactiveVariantSpecs'
@@ -174,7 +175,7 @@ export function sketchSymbolItems(doc: DesignDocument, parents: ParentMap = allP
 
 export function setSketchVariantValue(editor: Editor, id: string, axis: string, value: string) {
   const { doc, page } = editor.state, parents = editor.parentMap()
-  if (!value.trim() || !doc.nodes[id]?.component || !Object.hasOwn(doc.nodes[id].component!.variants, axis) ||
+  if (!validVariantValue(value) || !doc.nodes[id]?.component || !Object.hasOwn(doc.nodes[id].component!.variants, axis) ||
       !interactivePath(doc, page, id, false, parents).length) return false
   const result = editor.change('修改变体值', draft => {
     const node = draft.nodes[id]
@@ -191,7 +192,7 @@ export function setSketchVariantValue(editor: Editor, id: string, axis: string, 
 export function renameSketchVariantAxis(editor: Editor, setId: string, axis: string, next: string) {
   const { doc, page } = editor.state, parents = editor.parentMap(), owner = doc.nodes[setId]
   const members = owner?.componentSet ? variantMembers(doc, owner) : []
-  if (!owner?.componentSet || !next.trim() || ['__proto__', 'constructor', 'prototype'].includes(next) ||
+  if (!owner?.componentSet || !validVariantAxisName(next) ||
       !interactivePath(doc, page, setId, false, parents).length || members.some(id =>
         !interactivePath(doc, page, id, false, parents).length || Object.hasOwn(doc.nodes[id].component!.variants, next))) return
   editor.change('重命名变体属性', draft => {
@@ -209,7 +210,7 @@ export function renameSketchVariantAxis(editor: Editor, setId: string, axis: str
       component.variants = Object.fromEntries(Object.entries(component.variants).map(([name, value]) =>
         [name === axis ? next : name, value]))
     }
-    renameVariantAxisBindingPaths(draft, axis, next)
+    renameVariantAxisBindingPaths(draft, setId, axis, next)
   })
 }
 

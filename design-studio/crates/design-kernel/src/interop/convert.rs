@@ -2413,9 +2413,9 @@ impl<'a> Importer<'a> {
                         node.bindings
                             .insert("sketchSourceTextFrameRaw".into(), frame.to_string());
                     }
-                    if legacy.is_none()
-                        && (sketch_layout_value(layer, "horizontalSizing").is_none()
-                            || sketch_layout_value(layer, "verticalSizing").is_none())
+                    if self.ghent_symbols
+                        && legacy.is_none()
+                        && (sketch_layout_value(layer, "horizontalSizing").is_none() || sketch_layout_value(layer, "verticalSizing").is_none())
                     {
                         node.bindings.insert(
                             "sketchSourceTextSizingRaw".into(),
@@ -2488,7 +2488,7 @@ impl<'a> Importer<'a> {
                         &mut import_lossy,
                         &mut self.opentype_receipt_bytes,
                     );
-                    let mut run_extras: Vec<(Option<i64>, Option<f64>)> = Vec::new();
+                    let mut run_extras: Vec<(Option<i64>, Option<f64>, bool)> = Vec::new();
                     for run in runs.iter() {
                         let a = run.get("attributes").unwrap_or(&Value::Null);
                         let start =
@@ -2519,10 +2519,8 @@ impl<'a> Importer<'a> {
                             }
                             gradient_stop_color(c, self.color_space)
                         });
-                        let kerning = a
-                            .get("kerning")
-                            .and_then(Value::as_f64)
-                            .or(from_archive.then_some(0.));
+                        let raw_kerning = a.get("kerning").and_then(Value::as_f64);
+                        let kerning = raw_kerning.or(from_archive.then_some(0.));
                         let run_spacing = kerning.filter(|value| {
                             !node.text_runs.is_empty() && *value != style.letter_spacing
                         });
@@ -2623,7 +2621,7 @@ impl<'a> Importer<'a> {
                             line_height: None,
                             baseline_offset: None,
                         });
-                        run_extras.push((underline_extra, run_line_spacing));
+                        run_extras.push((underline_extra, run_line_spacing, raw_kerning.is_some_and(f64::is_finite)));
                         // first run fills the defaults
                         if node.text_runs.len() == 1 {
                             if let Some(font) = node.text_runs[0].font_id.as_ref() {
@@ -2773,7 +2771,9 @@ impl<'a> Importer<'a> {
                             }
                         }
                     }
-                    text_features::normalize_sketch_text_runs(&mut node, run_extras);
+                    let kerning_default = layer.pointer("/style/textStyle/encodedAttributes/kerning").and_then(Value::as_f64).is_some_and(f64::is_finite)
+                        || run_extras.first().is_some_and(|extra| extra.2);
+                    text_features::normalize_sketch_text_runs(&mut node, run_extras, kerning_default);
                 }
                 // Equivalent unconstrained paragraphs need no new schema facet.
                 if node.text_runs.iter().all(|r| {
@@ -2893,12 +2893,9 @@ impl<'a> Importer<'a> {
                             style.list_level = level;
                         }
                     }
-                    if let Some(kerning) = encoded
-                        .get("kerning")
-                        .and_then(Value::as_f64)
-                        .filter(|v| v.is_finite())
-                    {
+                    if let Some(kerning) = encoded.get("kerning").and_then(Value::as_f64).filter(|v| v.is_finite()) {
                         style.letter_spacing = kerning.clamp(-1000., 1000.);
+                        node.bindings.insert(crate::sketch_keys::TEXT_KERNING.into(), json!({"default": true}).to_string());
                     }
                     if let Some(vertical) = sketch_vertical_alignment(layer, encoded) {
                         match vertical {

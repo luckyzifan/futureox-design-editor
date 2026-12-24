@@ -274,11 +274,19 @@ fn profile(samples: &[Sample], ts: &[f64], tolerance: f64) -> Result<Vec<WidthPo
             left: s.pressure * 2.,
             right: s.pressure * 2.,
         };
-        if out
-            .last()
-            .is_some_and(|prev| p.position - prev.position < 1e-6)
+        if let Some(prev) = out.last_mut()
+            && p.position - prev.position < 1e-6
         {
-            return Err("Pressure controls are too close along path".into());
+            // Pixel-deduped samples can collapse below the normalized arc-length
+            // resolution on long strokes. Merge them (keeping peak pressure like
+            // push_dedup) instead of failing the whole stroke; preserve the 1.0
+            // endpoint when the final sample is the one being merged.
+            prev.left = prev.left.max(p.left);
+            prev.right = prev.right.max(p.right);
+            if i + 1 == samples.len() {
+                prev.position = p.position;
+            }
+            continue;
         }
         out.push(p);
     }

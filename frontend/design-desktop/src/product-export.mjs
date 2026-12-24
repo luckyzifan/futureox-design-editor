@@ -372,9 +372,9 @@ function assertTailwindBundle(files) {
   }
 }
 
-const ASSET_EXPORT_EXTENSIONS = { png: 'png', jpeg: 'jpg', jpg: 'jpg', webp: 'webp', avif: 'avif', svg: 'svg', pdf: 'pdf', 'pdf-vector': 'pdf', tiff: 'tiff', heic: 'heic' }
+const ASSET_EXPORT_EXTENSIONS = { png: 'png', jpeg: 'jpg', jpg: 'jpg', webp: 'webp', avif: 'avif', svg: 'svg', pdf: 'pdf', 'pdf-vector': 'pdf', eps: 'eps', tiff: 'tiff', heic: 'heic' }
 const WINDOWS_RESERVED_ASSET_SEGMENT = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(?= *(?:\.|$))/i
-const ALLOWED_DIRECTORY_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.avif', '.svg', '.pdf', '.tiff', '.heic'])
+const ALLOWED_DIRECTORY_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.avif', '.svg', '.pdf', '.eps', '.tiff', '.heic'])
 
 function assetSegments(name) {
   const parts = name.split('/')

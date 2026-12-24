@@ -38,6 +38,7 @@ import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { layerExpanded } from './layer-tree'
 import { bindVariantAxisVariable, unbindVariantAxisVariable } from './variant-bindings'
+import { validVariantAxisName } from './variant-names'
 import { permitsFigmaDevMutation, type FigmaDevMutationExemption } from './editor-mutation-policy'
 export { strokeHasInk } from './stroke-ink'
 import { applyTransformPlan } from './commands/apply-plan'
@@ -3314,11 +3315,7 @@ export class Editor {
   addVariantAxis(setId: string, name: string) {
     this.change('添加变体属性', (d) => {
       const set = d.nodes[setId]
-      if (
-        !set?.componentSet ||
-        !name.trim() ||
-        ['__proto__', 'constructor', 'prototype'].includes(name)
-      )
+      if (!set?.componentSet || !validVariantAxisName(name))
         throw new Error('变体属性名称无效')
       const members = Components.variantMembers(d, set)
       const figma = interfacePreference.getSnapshot().uiMode !== 'sketch'

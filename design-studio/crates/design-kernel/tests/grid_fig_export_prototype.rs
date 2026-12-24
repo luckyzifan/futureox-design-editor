@@ -1126,6 +1126,43 @@ fn fig_conditional_branches_keep_variables_nested_actions_and_destinations() {
 }
 
 #[test]
+fn fig_set_variable_exports_modern_target_variable_reference() {
+    let mut doc = base_doc();
+    let mut frame = sample_node("Start", "frame");
+    frame.name = "Start".into();
+    doc.nodes.insert("Start".into(), frame);
+    doc.pages[0].children.push("Start".into());
+    doc.design_system = Some(serde_json::from_value(json!({
+        "collections": {"c": {"name": "Modes", "modes": ["Default"], "defaultMode": "Default"}},
+        "variables": {"gift": {"name": "Gift wrap selected", "collection": "c", "kind": "boolean", "values": {"Default": false}}}
+    })).unwrap());
+    doc.prototype = Some(serde_json::from_value(json!({
+        "interactions": {"Start": [{"trigger": "click", "actions": [
+            {"kind": "set-variable", "target": "gift", "value": true},
+            {"kind": "if", "expression": {"kind": "variable", "id": "gift"},
+             "thenActions": [{"kind": "back"}], "elseActions": []}
+        ]}]}
+    })).unwrap());
+    let bytes = fig::export_fig(&doc).unwrap();
+    let (message, _, _) = fig::read_fig(&bytes).unwrap();
+    let rows = message["nodeChanges"].as_array().unwrap();
+    let variable_guid = rows
+        .iter()
+        .find(|record| record["type"] == "VARIABLE")
+        .unwrap()["guid"]
+        .clone();
+    let action = rows
+        .iter()
+        .find(|record| record["name"] == "Start")
+        .unwrap()["prototypeInteractions"][0]["actions"][0]
+        .clone();
+    assert_eq!(action["connectionType"], "SET_VARIABLE");
+    assert_eq!(action["targetVariable"]["id"]["guid"], variable_guid);
+    assert_eq!(action["targetVariableID"], variable_guid);
+    assert_eq!(action["targetVariableData"]["value"]["boolValue"], json!(true));
+}
+
+#[test]
 fn conditional_else_does_not_consume_an_extra_level_of_the_fig_action_budget() {
     let mut doc = base_doc();
     let start = sample_node("start", "frame");

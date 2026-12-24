@@ -477,9 +477,16 @@ pub(super) fn restore_editable_text(
 /// UTF-16 grapheme boundaries while keeping per-run native receipts aligned.
 pub(super) fn normalize_sketch_text_runs(
     node: &mut Node,
-    run_extras: Vec<(Option<i64>, Option<f64>)>,
+    run_extras: Vec<(Option<i64>, Option<f64>, bool)>,
+    default_kerning: bool,
 ) {
     if node.text_runs.is_empty() {
+        if default_kerning {
+            node.bindings.insert(
+                crate::sketch_keys::TEXT_KERNING.into(),
+                json!({"default": true}).to_string(),
+            );
+        }
         return;
     }
     use unicode_segmentation::UnicodeSegmentation;
@@ -502,13 +509,13 @@ pub(super) fn normalize_sketch_text_runs(
         }
     };
     let mut normalized = Vec::with_capacity(node.text_runs.len());
-    let mut normalized_extras: Vec<(Option<i64>, Option<f64>)> = Vec::new();
+    let mut normalized_extras: Vec<(Option<i64>, Option<f64>, bool)> = Vec::new();
     let mut prev_end = 0usize;
     let pending_runs = std::mem::take(&mut node.text_runs);
     let mut indexed: Vec<_> = pending_runs
         .into_iter()
         .enumerate()
-        .map(|(index, run)| (run, run_extras.get(index).copied().unwrap_or((None, None))))
+        .map(|(index, run)| (run, run_extras.get(index).copied().unwrap_or((None, None, false))))
         .collect();
     indexed.sort_by_key(|(run, _)| run.start);
     for (mut run, extra) in indexed {
@@ -525,13 +532,20 @@ pub(super) fn normalize_sketch_text_runs(
     node.text_runs = normalized.into();
     let mut underline_styles = serde_json::Map::new();
     let mut run_line_spacings = serde_json::Map::new();
-    for (index, (underline, line_spacing)) in normalized_extras.into_iter().enumerate() {
+    let mut explicit_kerning = serde_json::Map::new();
+    for (index, (underline, line_spacing, kerning)) in normalized_extras.into_iter().enumerate() {
         if let Some(code) = underline {
             underline_styles.insert(index.to_string(), json!(code));
         }
         if let Some(value) = line_spacing {
             run_line_spacings.insert(index.to_string(), json!(value));
         }
+        if kerning {
+            explicit_kerning.insert(index.to_string(), json!(true));
+        }
+    }
+    if default_kerning {
+        explicit_kerning.insert("default".into(), json!(true));
     }
     if !underline_styles.is_empty() {
         node.bindings.insert(
@@ -543,6 +557,12 @@ pub(super) fn normalize_sketch_text_runs(
         node.bindings.insert(
             "sketchParagraphLineSpacing".into(),
             Value::Object(run_line_spacings).to_string(),
+        );
+    }
+    if !explicit_kerning.is_empty() {
+        node.bindings.insert(
+            crate::sketch_keys::TEXT_KERNING.into(),
+            Value::Object(explicit_kerning).to_string(),
         );
     }
 }

@@ -8,6 +8,7 @@ import {
   isGifImportFile,
 } from './embedded-raster'
 import { base64ToBytes } from './shared/encoding'
+import { flattenPsdToPngDataUrl } from './psd-flatten'
 export {
   EMBEDDED_RASTER_PREFIXES,
   GIF_FIRST_FRAME_RULE,
@@ -18,7 +19,9 @@ export {
   isGifImportFile,
 }
 
-const STILL_MIME = new Set(['image/png', 'image/jpeg', 'image/webp'])
+const PSD_MIME = 'image/vnd.adobe.photoshop'
+const AI_MIME = 'application/illustrator'
+const STILL_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/avif', AI_MIME])
 const TRUSTED_MIME = new Set(['image/gif', 'image/tiff', 'image/heic'])
 const EXTENSION_MIME: Readonly<Record<string, string>> = {
   png: 'image/png',
@@ -30,6 +33,9 @@ const EXTENSION_MIME: Readonly<Record<string, string>> = {
   tiff: 'image/tiff',
   heic: 'image/heic',
   heif: 'image/heic',
+  avif: 'image/avif',
+  psd: PSD_MIME,
+  ai: AI_MIME,
 }
 
 export function rasterMimeFromName(name: string): string | null {
@@ -64,6 +70,38 @@ export async function imageData(
     throw new Error('仅支持 PNG、JPEG、WebP、GIF、TIFF 或 HEIC 图片格式')
   if (file.size > 8 * 1024 * 1024)
     throw new Error('请使用不超过 8 MB 的 PNG、JPEG、WebP、GIF、TIFF 或 HEIC 图片')
+  if (mime === PSD_MIME) {
+    if (typeof (file as Blob).arrayBuffer === 'function') {
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      return flattenPsdToPngDataUrl(bytes, maxPixels)
+    }
+    const raw = await readDataUrl(file)
+    const comma = raw.indexOf(',')
+    const bytes = comma >= 0 ? base64ToBytes(raw.slice(comma + 1)) : new Uint8Array()
+    if (bytes.length >= 4 && bytes[0] === 0x38 && bytes[1] === 0x42 && bytes[2] === 0x50 && bytes[3] === 0x53)
+      return flattenPsdToPngDataUrl(bytes, maxPixels)
+    const data = canonicalDataUrl(raw, mime)
+    if (data.length > 12 * 1024 * 1024) throw new Error('图片数据超过 12 MB 上限；未修改原图')
+    const size = await browserSize(data)
+    if (!Number.isSafeInteger(size.width) || !Number.isSafeInteger(size.height) || size.width < 1 || size.height < 1)
+      throw new Error('图片尺寸无效')
+    if (size.width * size.height > maxPixels)
+      throw new Error('图片超过像素预算；为保持原图精度，未自动缩小或重新编码')
+    return { data, width: size.width, height: size.height }
+  }
+  if (mime === 'image/avif') {
+    const raw = await readDataUrl(file)
+    const data = canonicalDataUrl(raw, mime)
+    if (data.length > 12 * 1024 * 1024) throw new Error('图片数据超过 12 MB 上限；未修改原图')
+    const image = await loadImage(data)
+    const pixelWidth = image.naturalWidth, pixelHeight = image.naturalHeight
+    if (!Number.isSafeInteger(pixelWidth) || !Number.isSafeInteger(pixelHeight) || pixelWidth < 1 || pixelHeight < 1)
+      throw new Error('图片尺寸无效')
+    if (pixelWidth * pixelHeight > maxPixels)
+      throw new Error('图片超过像素预算；为保持原图精度，未自动缩小或重新编码')
+    const png = await avifToPngDataUrl(image, pixelWidth, pixelHeight)
+    return { data: png ?? data, width: pixelWidth, height: pixelHeight }
+  }
   const raw = await readDataUrl(file)
   if (raw.length > 12 * 1024 * 1024) throw new Error('图片数据超过 12 MB 上限；未修改原图')
   const data = canonicalDataUrl(raw, mime)
@@ -253,9 +291,44 @@ function declaredMime(file: File): string | null {
   if (file.type === 'image/x-png') return 'image/png'
   if (file.type === 'image/jpg') return 'image/jpeg'
   if (file.type === 'image/heif') return 'image/heic'
+  if (file.type === PSD_MIME || file.type === 'image/x-psd') return PSD_MIME
+  if (file.type === 'application/pdf') return AI_MIME
+  if (file.type === 'application/postscript') return AI_MIME
   if (STILL_MIME.has(file.type) || TRUSTED_MIME.has(file.type)) return file.type
   if (file.type && file.type !== 'application/octet-stream') return null
   return rasterMimeFromName(file.name)
+}
+
+async function avifToPngDataUrl(image: HTMLImageElement, width: number, height: number): Promise<string | null> {
+  if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return null
+  try {
+    if (typeof OffscreenCanvas !== 'undefined') {
+      const canvas = new OffscreenCanvas(width, height)
+      const context = canvas.getContext('2d')
+      if (context) {
+        context.drawImage(image, 0, 0)
+        const blob = await canvas.convertToBlob({ type: 'image/png' })
+        const buffer = new Uint8Array(await blob.arrayBuffer())
+        let binary = ''
+        for (let index = 0; index < buffer.length; index += 32768)
+          binary += String.fromCharCode(...buffer.subarray(index, index + 32768))
+        return `data:image/png;base64,${btoa(binary)}`
+      }
+    }
+    if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const context = canvas.getContext('2d')
+      if (!context) return null
+      context.drawImage(image, 0, 0)
+      const converted = canvas.toDataURL('image/png')
+      return converted.startsWith('data:image/png;base64,') ? converted : null
+    }
+  } catch {
+    return null
+  }
+  return null
 }
 
 function readDataUrl(file: File): Promise<string> {
@@ -275,15 +348,20 @@ function canonicalDataUrl(data: string, mime: string): string {
   if (comma < 0 || !header.includes('base64')) throw new Error('图片读取结果无效')
   const prefix = `data:${mime};base64,`
   if (data.startsWith(prefix)) return data
-  if (mime === 'image/gif' || mime === 'image/tiff' || mime === 'image/heic') return prefix + data.slice(comma + 1)
+  if (mime === 'image/gif' || mime === 'image/tiff' || mime === 'image/heic' || mime === 'image/avif' || mime === PSD_MIME || mime === AI_MIME) return prefix + data.slice(comma + 1)
   if (!EMBEDDED_RASTER_PREFIXES.some(known => data.startsWith(known))) return prefix + data.slice(comma + 1)
   return data
 }
 
-async function browserSize(data: string): Promise<{ width: number; height: number }> {
+async function loadImage(data: string): Promise<HTMLImageElement> {
   const image = new Image()
   image.src = data
   await image.decode()
+  return image
+}
+
+async function browserSize(data: string): Promise<{ width: number; height: number }> {
+  const image = await loadImage(data)
   return { width: image.naturalWidth, height: image.naturalHeight }
 }
 

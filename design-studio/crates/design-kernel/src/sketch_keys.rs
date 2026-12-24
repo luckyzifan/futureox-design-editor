@@ -6,3 +6,4 @@ pub(crate) const DOCUMENT_COLOR_SPACE: &str = "sketchDocumentColorSpace";
 pub(crate) const SOURCE_STROKE_GRADIENTS: &str = "sketchSourceStrokeGradients";
 pub(crate) const POINT_CORNER_RADII: &str = "sketchPointCornerRadii";
 pub(crate) const MALFORMED_OVERRIDES: &str = "sketchMalformedOverrides";
+pub(crate) const TEXT_KERNING: &str = "sketchTextKerning.explicit";

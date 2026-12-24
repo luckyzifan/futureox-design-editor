@@ -4,8 +4,8 @@ import { interactivePath } from './selection-hierarchy'
 import { allParents } from './geometry'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { SKETCH_INACTIVE_SPECS, SKETCH_VARIANT_PROPERTIES, setVariantAxisOrder, toggleVariantValues, variantAxisOrder, variantMembers } from './sketch-variants'
-import { removeVariantAxisBindingPaths } from './variant-binding-paths'
-import { utf8ByteLength } from './shared/encoding'
+import { removeVariantAxisBindingPaths, renameVariantAxisBindingPaths } from './variant-binding-paths'
+import { validVariantAxisName, validVariantValue } from './variant-names'
 
 type NamedId = { do_objectID: string; name: string; _class?: string }
 type Property = NamedId & { values: NamedId[] }
@@ -15,10 +15,8 @@ export type VariantDraft = {
   rows: { id: string; values: string[] }[]
 }
 
-const label = (name: unknown): name is string =>
-  typeof name === 'string' && !!name.trim() && utf8ByteLength(name) <= 128
-const axis = (name: string) => label(name) && !['__proto__','constructor','prototype'].includes(name) &&
-  !/[\u0000-\u001F\u007F-\u009F]/.test(name)
+const label = (name: unknown): name is string => validVariantValue(name)
+const axis = (name: string) => validVariantAxisName(name)
 export const newProperty = (name: string): Property => ({
   _class: 'variantProperty', do_objectID: uid().toUpperCase(), name, values: [],
 })
@@ -162,6 +160,10 @@ export function commitVariantDraft(editor: Editor, setId: string, base: DesignDo
   if (members.length !== changes.rows.length || members.some((id,i) =>
       changes.rows[i].id !== id || !interactivePath(base,editor.state.page,id,false,parents).length)) return false
   const { properties, rows } = structuredClone(changes)
+  const previousProperties = readVariantDraft(base, base.nodes[setId])?.properties.map(property => ({
+    id: property.do_objectID, name: property.name,
+  })) ?? [...new Set(members.flatMap(id => Object.keys(base.nodes[id]?.component?.variants ?? {})))]
+    .map(name => ({ id: undefined as string | undefined, name }))
   const result = editor.change('编辑变体属性', doc => {
     const owner = doc.nodes[setId]
     for (const row of rows) {
@@ -176,6 +178,24 @@ export function commitVariantDraft(editor: Editor, setId: string, base: DesignDo
       member.component!.variants = Object.fromEntries(next)
     }
     owner.componentSet = true
+    const nextNames = new Set(properties.map(property => property.name))
+    const previousNames = new Set(previousProperties.map(property => property.name))
+    previousProperties.forEach((old, index) => {
+      const byId = old.id !== undefined
+        ? properties.find(property => property.do_objectID === old.id)
+        : undefined
+      if (byId) {
+        if (byId.name !== old.name) renameVariantAxisBindingPaths(doc, setId, old.name, byId.name)
+        return
+      }
+      if (nextNames.has(old.name)) return
+      const candidate = properties[index]
+      if (candidate && !previousNames.has(candidate.name)) {
+        renameVariantAxisBindingPaths(doc, setId, old.name, candidate.name)
+      } else {
+        removeVariantAxisBindingPaths(doc, setId, old.name)
+      }
+    })
     setSketchNodeBinding(doc, owner, SKETCH_VARIANT_PROPERTIES, JSON.stringify(properties))
     deleteSketchNodeBinding(doc,owner,SKETCH_INACTIVE_SPECS)
   })
@@ -283,7 +303,7 @@ export function removeVariantAxisInDoc(doc: DesignDocument, setId: string, axis:
     delete comp.variants[axis]
     if (sketch) doc.nodes[id].name = order.map(key => comp.variants[key]).join('/')
   }
-  removeVariantAxisBindingPaths(doc, axis)
+  removeVariantAxisBindingPaths(doc, setId, axis)
   if (!sketch) setVariantAxisOrder(doc, set, order)
 }
 

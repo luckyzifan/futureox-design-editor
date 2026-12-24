@@ -2,13 +2,12 @@
  * storage helpers. Pure document mutations; callers run them inside an
  * Editor change so validation, history and persistence remain atomic. */
 import type { DesignDocument, DesignNode } from './model'
+import { validVariantAxisName } from './variant-names'
 
 export const VARIANT_BINDING_PREFIX = 'componentVariants.'
-const FORBIDDEN_AXES = new Set(['__proto__', 'constructor', 'prototype'])
 
 export function validVariantBindingAxis(axis: string): boolean {
-  return !!axis && axis.trim().length > 0 && axis.length <= 128 &&
-    !FORBIDDEN_AXES.has(axis) && !/[\u0000-\u001f\u007f]/.test(axis)
+  return validVariantAxisName(axis)
 }
 
 export function variantBindingPath(axis: string): string {
@@ -132,60 +131,154 @@ export function eraseVariantAxisBinding(doc: DesignDocument, instanceId: string,
   return changed
 }
 
-/** Rename every binding path referring to an axis after the variant axis is
- * renamed. */
-export function renameVariantAxisBindingPaths(doc: DesignDocument, oldAxis: string, newAxis: string) {
-  if (oldAxis === newAxis) return
-  const oldPath = variantBindingPath(oldAxis)
-  const newPath = variantBindingPath(newAxis)
-  for (const node of Object.values(doc.nodes)) {
-    if (node.bindings) {
-      let changed = false
-      const next = { ...node.bindings }
-      if (Object.hasOwn(next, oldPath)) {
-        const value = next[oldPath]
-        delete next[oldPath]
-        next[newPath] = value
-        changed = true
-      }
-      if (changed) setNodeBindings(node, next)
+function variantSetMemberIds(doc: DesignDocument, setId: string): Set<string> {
+  const members = new Set<string>()
+  const set = doc.nodes[setId]
+  if (!set) return members
+  const queue = [...set.children].reverse()
+  const visited = new Set<string>()
+  while (queue.length) {
+    const id = queue.pop()
+    if (id === undefined) continue
+    if (visited.has(id)) continue
+    visited.add(id)
+    const node = doc.nodes[id]
+    if (!node) continue
+    if (node.component) {
+      members.add(id)
+      continue
     }
-    if (node.instance?.overrides) {
-      for (const fields of Object.values(node.instance.overrides)) {
-        if (!fields || typeof fields !== 'object' || Array.isArray(fields)) continue
-        const current = plainRecord((fields as { bindings?: unknown }).bindings)
-        if (!current || !Object.hasOwn(current, oldPath)) continue
-        const next = { ...current }
-        const value = next[oldPath]
-        delete next[oldPath]
-        next[newPath] = value
-        ;(fields as { bindings?: Record<string, string> }).bindings = next
+    if (node.kind === 'section' && !node.componentSet && !node.instance && !node.instanceOrigin) {
+      for (let i = node.children.length - 1; i >= 0; i--) queue.push(node.children[i])
+    }
+  }
+  return members
+}
+
+/** Mirror the authored template path aliases used by nested overrides. */
+function templateMapFor(doc: DesignDocument, root: string, depth = 0): Map<string, string> {
+  const result = new Map<string, string>()
+  if (depth > 16) return result
+  const visit = (id: string, key: string, level: number) => {
+    const node = doc.nodes[id]
+    if (!node || level > 16) return
+    result.set(key, id)
+    result.set(id, id)
+    if (!node.instance) {
+      for (const child of node.children) {
+        const childNode = doc.nodes[child]
+        if (childNode) visit(child, childNode.componentKey || child, level + 1)
       }
+    } else if (key !== '$root') {
+      if (node.children.length) {
+        const walkNested = (childId: string, innerDepth: number) => {
+          const child = doc.nodes[childId]
+          if (!child || innerDepth > 16) return
+          const innerKey = child.instanceOrigin?.owner === id ? child.instanceOrigin.key : (child.componentKey || childId)
+          result.set(`${key}/${innerKey}`, childId)
+          for (const grand of child.children) walkNested(grand, innerDepth + 1)
+        }
+        for (const child of node.children) walkNested(child, depth + 1)
+      } else if (doc.nodes[node.instance.componentId]?.component && node.instance.componentId !== root) {
+        for (const [subKey, subId] of templateMapFor(doc, node.instance.componentId, depth + 1)) {
+          if (subKey === '$root') continue
+          const nestedPath = `${key}/${subKey}`
+          if (!result.has(nestedPath)) result.set(nestedPath, subId)
+        }
+      }
+    }
+  }
+  visit(root, '$root', 0)
+  return result
+}
+
+type ScopedBindingUpdate = (bindings: Record<string, string>) => Record<string, string> | undefined
+
+/** Mutate only binding storage whose target component belongs to `setId`.
+ * Overrides on unrelated nested instances must never be rewritten. */
+function updateVariantSetBindingPaths(doc: DesignDocument, setId: string, update: ScopedBindingUpdate) {
+  const members = variantSetMemberIds(doc, setId)
+  if (!members.size) return
+  const materialized = new Map<string, string>()
+  for (const node of Object.values(doc.nodes)) {
+    const origin = node.instanceOrigin
+    if (!origin || !node.instance) continue
+    const key = `${origin.owner}\0${origin.key}`
+    if (!materialized.has(key)) materialized.set(key, node.instance.componentId)
+  }
+  const templates = new Map<string, Map<string, string>>()
+  const overrideTarget = (node: DesignNode, path: string, fields: Record<string, unknown>): string | undefined => {
+    if (path === '$root') return node.instance?.componentId
+    const swapped = fields.swapComponent
+    if (typeof swapped === 'string' && doc.nodes[swapped]?.component) return swapped
+    const direct = materialized.get(`${node.id}\0${path}`)
+    if (direct) return direct
+    const origin = node.instanceOrigin
+    if (origin && materialized.has(`${origin.owner}\0${origin.key}/${path}`))
+      return materialized.get(`${origin.owner}\0${origin.key}/${path}`)
+    const componentId = node.instance?.componentId
+    if (!componentId) return undefined
+    let map = templates.get(componentId)
+    if (!map) {
+      map = templateMapFor(doc, componentId)
+      templates.set(componentId, map)
+    }
+    const targetId = map.get(path)
+    if (!targetId) return undefined
+    const target = doc.nodes[targetId]
+    if (target?.instance) return target.instance.componentId
+    return undefined
+  }
+  for (const node of Object.values(doc.nodes)) {
+    if (!node.instance) continue
+    const ownBelongs = members.has(node.instance.componentId)
+    if (ownBelongs && node.bindings) {
+      const current = plainRecord(node.bindings)
+      if (current) {
+        const next = update(current)
+        if (next) setNodeBindings(node, next)
+      }
+    }
+    const overrides = node.instance.overrides
+    if (!overrides) continue
+    for (const [path, fields] of Object.entries(overrides)) {
+      if (!fields || typeof fields !== 'object' || Array.isArray(fields)) continue
+      const current = plainRecord((fields as { bindings?: unknown }).bindings)
+      if (!current) continue
+      const belongs = path === '$root' ? ownBelongs : members.has(overrideTarget(node, path, fields) || '')
+      if (!belongs) continue
+      const next = update(current)
+      if (!next) continue
+      if (Object.keys(next).length) (fields as { bindings?: Record<string, string> }).bindings = next
+      else delete (fields as { bindings?: Record<string, string> }).bindings
     }
   }
 }
 
-/** Drop every binding for a deleted variant axis from nodes and overrides. */
-export function removeVariantAxisBindingPaths(doc: DesignDocument, axis: string) {
+/** Rename binding paths for one component set axis after an axis rename. */
+export function renameVariantAxisBindingPaths(doc: DesignDocument, setId: string, oldAxis: string, newAxis: string) {
+  if (oldAxis === newAxis) return
+  const oldPath = variantBindingPath(oldAxis)
+  const newPath = variantBindingPath(newAxis)
+  updateVariantSetBindingPaths(doc, setId, bindings => {
+    if (!Object.hasOwn(bindings, oldPath)) return undefined
+    const next = { ...bindings }
+    const value = next[oldPath]
+    delete next[oldPath]
+    next[newPath] = value
+    return next
+  })
+}
+
+/** Drop every binding for a deleted variant axis from one component set. */
+export function removeVariantAxisBindingPaths(doc: DesignDocument, setId: string, axis: string) {
   const path = variantBindingPath(axis)
-  for (const node of Object.values(doc.nodes)) {
-    if (node.bindings && Object.hasOwn(node.bindings, path)) {
-      const next = { ...node.bindings }
-      delete next[path]
-      setNodeBindings(node, next)
-    }
-    if (node.instance?.overrides) {
-      for (const fields of Object.values(node.instance.overrides)) {
-        if (!fields || typeof fields !== 'object' || Array.isArray(fields)) continue
-        const current = plainRecord((fields as { bindings?: unknown }).bindings)
-        if (!current || !Object.hasOwn(current, path)) continue
-        const next = { ...current }
-        delete next[path]
-        if (Object.keys(next).length) (fields as { bindings?: Record<string, string> }).bindings = next
-        else delete (fields as { bindings?: Record<string, string> }).bindings
-      }
-    }
-  }
+  updateVariantSetBindingPaths(doc, setId, bindings => {
+    if (!Object.hasOwn(bindings, path)) return undefined
+    const next = { ...bindings }
+    delete next[path]
+    return next
+  })
 }
 
 /** Remove variant bindings whose axis is absent from a replacement component. */

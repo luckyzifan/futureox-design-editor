@@ -1,8 +1,10 @@
 import { selectedDocument } from './clipboard-core'
 import { emptySystem, effectiveVariableModesForNode, type DesignSystem, type VariableValue } from './design-system'
 import { cloneValue } from './draft'
-import { uid, validateDocument, type DesignDocument, type DesignNode, type Page } from './model'
+import { blank, uid, validateDocument, type DesignDocument, type DesignNode, type Page } from './model'
 import { allParents } from './geometry'
+import { filename } from './export-names'
+import type { PrototypeAction } from './prototype'
 
 const layerBindings = [
   'sketchExportFormatFields', 'sketchExportLayerOptions', 'sketchExportIncludedLayerIds',
@@ -17,8 +19,104 @@ const symbolBindings = [...layerBindings, 'sketchIncludeBackgroundInInstance', '
 type SketchNodeMetadata = Record<string, { bindings?: Record<string, unknown> }>
 
 /** Project the native fields needed to export the selected layers and their component definitions. */
-export function selectedSketchDocument(source: DesignDocument, nodeIds: string[], name: string) {
-  return selectedLayerDocument(source, nodeIds, name).document
+export function selectedSketchDocument(source: DesignDocument, nodeIds: string[], name: string, pageId?: string) {
+  return selectedLayerDocument(source, nodeIds, name, pageId).document
+}
+
+/** Project the native fields needed for one page, including its background,
+ * guides, variable modes and local catalogs. */
+export function pageSketchDocument(source: DesignDocument, pageId: string, name: string) {
+  const page = source.pages.find(candidate => candidate.id === pageId)
+  if (!page) throw new Error('页面已不存在')
+  if (!page.children.length) return emptyPageDocument(source, page, name)
+  const document = selectedSketchDocument(pageScopedSource(source, page), page.children, name, pageId)
+  document.pages[0].name = page.name
+  return validateDocument(document)
+}
+
+const nodeTargetActions = new Set([
+  'navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to',
+  'scroll-to', 'set-visibility', 'media',
+])
+
+/** A page-scoped export owns only the active page's layers. Drop prototype
+ * actions and animation references that would leave that page instead of
+ * failing or retaining an unresolvable cross-page link. */
+function pageScopedSource(source: DesignDocument, page: Page): DesignDocument {
+  if (!source.prototype) return source
+  const allowed = new Set<string>()
+  const pending = [...page.children]
+  while (pending.length) {
+    const id = pending.pop()!
+    if (allowed.has(id)) continue
+    allowed.add(id)
+    pending.push(...(source.nodes[id]?.children ?? []))
+  }
+  const clips = new Set((source.animations ?? []).filter(clip => clip.pageId === page.id).map(clip => clip.id))
+  const available = (action: PrototypeAction) => {
+    if (action.kind === 'play-animation' || action.kind === 'pause-animation' || action.kind === 'stop-animation')
+      return !action.clipId || clips.has(action.clipId)
+    if (nodeTargetActions.has(action.kind)) return !action.target || allowed.has(action.target)
+    return true
+  }
+  const prune = (actions: PrototypeAction[]): PrototypeAction[] => actions.flatMap(action => {
+    if (!available(action)) return []
+    const next = cloneValue(action)
+    const hadBranches = !!action.thenActions?.length || !!action.elseActions?.length
+    if (next.thenActions) next.thenActions = prune(next.thenActions)
+    if (next.elseActions) next.elseActions = prune(next.elseActions)
+    if (next.kind === 'if' && hadBranches && !next.thenActions?.length && !next.elseActions?.length) return []
+    return [next]
+  })
+  const interactions: NonNullable<DesignDocument['prototype']>['interactions'] = {}
+  for (const [id, events] of Object.entries(source.prototype.interactions)) {
+    if (!allowed.has(id)) continue
+    const kept = events.flatMap(event => {
+      const actions = prune(event.actions)
+      const endActions = event.endActions ? prune(event.endActions) : undefined
+      if (!actions.length && !endActions?.length) return []
+      return [{ ...cloneValue(event), actions, ...(endActions?.length ? { endActions } : {}) }]
+    })
+    if (kept.length) interactions[id] = kept
+  }
+  const startNode = source.prototype.startNode && allowed.has(source.prototype.startNode)
+    ? source.prototype.startNode : undefined
+  const flows = source.prototype.flows?.filter(flow => allowed.has(flow.startNode))
+  if (!startNode && !flows?.length && !Object.keys(interactions).length) {
+    const rest = { ...source }
+    delete rest.prototype
+    return rest
+  }
+  return {
+    ...source,
+    prototype: {
+      ...(startNode ? { startNode } : {}),
+      interactions,
+      ...(flows?.length ? { flows: cloneValue(flows) } : {}),
+    },
+  }
+}
+
+function emptyPageDocument(source: DesignDocument, page: Page, name: string) {
+  const document = blank(typeof name === 'string' ? filename(name) : 'design')
+  document.schemaVersion = source.schemaVersion
+  document.colorManagement = cloneValue(source.colorManagement)
+  document.rasterProfile = source.rasterProfile
+  const target = document.pages[0]
+  target.name = page.name
+  target.background = page.background
+  if (page.guides?.length) target.guides = cloneValue(page.guides)
+  const sourceSystem = source.designSystem
+  if (page.variableModes && Object.keys(page.variableModes).length && sourceSystem) {
+    const system = document.designSystem = emptySystem()
+    retainSelectedPageCollections(system, sourceSystem, page.variableModes)
+    target.variableModes = cloneValue(page.variableModes)
+  }
+  if (sourceSystem?.motionTextStyles && Object.keys(sourceSystem.motionTextStyles).length) {
+    const system = document.designSystem ??= emptySystem()
+    system.motionTextStyles = cloneValue(sourceSystem.motionTextStyles)
+  }
+  return validateDocument(document)
 }
 
 function patternSourceRefs(document: DesignDocument): Set<string> {
@@ -98,17 +196,25 @@ export function selectedFigDocument(source: DesignDocument, nodeIds: string[], n
     if (sourcePage.guides?.length) page.guides = cloneValue(sourcePage.guides)
     if (sourcePage.variableModes && Object.keys(sourcePage.variableModes).length) page.variableModes = cloneValue(sourcePage.variableModes)
   }
+  let retainedReviews: DesignDocument['reviews']
   if (source.reviews?.length) {
     const reviews = source.reviews.flatMap(review => {
       if (review.nodeId) return originalNodes.has(review.nodeId) ? [{ ...cloneValue(review), pageId: page.id }] : []
       return sourcePage && review.pageId === sourcePage.id ? [{ ...cloneValue(review), pageId: page.id }] : []
     })
-    if (reviews.length) document.reviews = reviews
+    if (reviews.length) retainedReviews = document.reviews = reviews
   }
   const sourceSystem = source.designSystem
   if (sourceSystem) {
     const system = document.designSystem ??= emptySystem()
-    if (sourceSystem.annotationCategories?.length) system.annotationCategories = cloneValue(sourceSystem.annotationCategories)
+    if (sourceSystem.annotationCategories?.length && retainedReviews?.length) {
+      const used = new Set<string>()
+      for (const review of retainedReviews) {
+        if (review.category && typeof review.category === 'object') used.add(review.category.id)
+      }
+      const categories = sourceSystem.annotationCategories.filter(category => used.has(category.id))
+      if (categories.length) system.annotationCategories = cloneValue(categories)
+    }
     retainSelectedPageCollections(system, sourceSystem, sourcePage?.variableModes)
     const containers = sourceSystem.sketchContainers
     for (const exportedId of Object.keys(document.nodes)) {
@@ -128,11 +234,35 @@ export function selectedFigDocument(source: DesignDocument, nodeIds: string[], n
       const fontSource = sourceSystem.fontSources?.[sourceIdForMetadata]
       if (fontSource) (system.fontSources ??= {})[exportedId] = cloneValue(fontSource)
     }
-    if (containers?.figDocument) {
-      const target = (system.sketchContainers ??= {})
-      target.figDocument = cloneValue(containers.figDocument)
+    if (containers?.figDocument && typeof containers.figDocument === 'object' && !Array.isArray(containers.figDocument)) {
+      const receipt = containers.figDocument as Record<string, unknown>
+      const scoped: Record<string, unknown> = {}
+      if (typeof receipt.source === 'string') scoped.source = receipt.source
+      if (typeof receipt.colorProfile === 'string') scoped.colorProfile = receipt.colorProfile
+      if (sourcePage && Array.isArray(receipt.internalPages) && receipt.internalPages.includes(sourcePage.id)) {
+        scoped.internalPages = [page.id]
+      }
+      if (Object.keys(scoped).length) {
+        const target = (system.sketchContainers ??= {})
+        target.figDocument = scoped
+      }
     }
   }
+  return validateDocument(document)
+}
+
+/** Selected layers for a lossless .fd copy. */
+export function selectedFdDocument(source: DesignDocument, nodeIds: string[], name: string, pageId?: string) {
+  return selectedFigDocument(source, nodeIds, name, pageId)
+}
+
+/** One page for a lossless .fd copy. */
+export function pageFdDocument(source: DesignDocument, pageId: string, name: string) {
+  const page = source.pages.find(candidate => candidate.id === pageId)
+  if (!page) throw new Error('页面已不存在')
+  if (!page.children.length) return emptyPageDocument(source, page, name)
+  const document = selectedFigDocument(pageScopedSource(source, page), page.children, name, pageId)
+  document.pages[0].name = page.name
   return validateDocument(document)
 }
 
@@ -208,9 +338,27 @@ function selectedLayerDocument(source: DesignDocument, nodeIds: string[], name: 
   const remappedSources = new Map<string, string>()
   const { document } = selectedDocument(source, nodeIds, name, undefined, remappedSources)
   const sourcePage = selectionSourcePage(source, nodeIds, pageId)
-  if (sourcePage) document.pages[0].background = sourcePage.background
   const sourceSystem = source.designSystem
-  if (!sourceSystem) return { document, remappedSources, sourcePage }
+  if (sourcePage) {
+    document.pages[0].background = sourcePage.background
+    if (sourcePage.guides?.length) document.pages[0].guides = cloneValue(sourcePage.guides)
+    if (sourcePage.variableModes && Object.keys(sourcePage.variableModes).length && sourceSystem) {
+      const system = document.designSystem ??= emptySystem()
+      retainSelectedPageCollections(system, sourceSystem, sourcePage.variableModes)
+      document.pages[0].variableModes = cloneValue(sourcePage.variableModes)
+    }
+  }
+  if (sourceSystem?.motionTextStyles && Object.keys(sourceSystem.motionTextStyles).length) {
+    const system = document.designSystem ??= emptySystem()
+    system.motionTextStyles = cloneValue(sourceSystem.motionTextStyles)
+  }
+  if (!sourceSystem) return { document: validateDocument(document), remappedSources, sourcePage }
+  if (document.designSystem?.sketchContainers) {
+    const containers = document.designSystem.sketchContainers
+    delete containers.nodeMetadata
+    delete containers.textSourceLayouts
+    if (!Object.keys(containers).length) delete document.designSystem.sketchContainers
+  }
   const sourceMetadata = sourceSystem.sketchContainers?.nodeMetadata as SketchNodeMetadata | undefined
   for (const [id, exported] of Object.entries(document.nodes)) {
     const sourceId = remappedSources.get(id) ?? id

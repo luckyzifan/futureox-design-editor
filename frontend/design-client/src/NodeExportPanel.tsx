@@ -21,7 +21,6 @@ import {
   type LayerExportColorProfile,
   type SketchExportSize,
   hasSubpixelExportBounds,
-  SKETCH_EPS_REASON,
   sketchTrimsExport,
   setSketchExportTrim,
   isSketchFrameFillIncludedInExport,
@@ -233,13 +232,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       return
     }
     const settings = node.exportSettings || []
-    const firstIndex = settings.findIndex(item => item.format !== 'eps')
-    if (firstIndex < 0) {
-      revokeLive()
-      setLivePreview(null)
-      setLivePreviewError(SKETCH_EPS_REASON)
-      return
-    }
+    const firstIndex = 0
     const setting = settings[firstIndex]
     if (!setting) {
       revokeLive()
@@ -277,7 +270,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           const outW = out.width, outH = out.height
           const previewScale = Math.max(0.05, Math.min(scale, 240 / Math.max(1, Math.max(box.width, box.height))))
           const previewMode: 'png' | 'jpeg' | 'webp' | 'svg' =
-            format === 'svg' ? 'svg' : format === 'jpeg' ? 'jpeg' : format === 'webp' ? 'webp' : 'png'
+            format === 'svg' || format === 'eps' ? 'svg' : format === 'jpeg' ? 'jpeg' : format === 'webp' ? 'webp' : 'png'
           const rowEnc = row.colorProfile === 'SRGB' ? 'srgb' : row.colorProfile === 'DISPLAY_P3' ? 'display-p3' : selected
           const colorOutput = layerExportColorOutput(editor.state.doc, node.id, rowEnc)
           const effectiveJpegQuality = figmaMode ? jpegQuality : row.jpegQuality
@@ -375,7 +368,6 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       const {exportImage,compatibleSketchSvg,layerExportTarget,rasterExportBounds}=await import('./export')
       const batch = settings.map((setting, i) => {
         const format = layerExportEncoder(setting.format, figmaMode)
-        if (format === 'eps') throw new Error(SKETCH_EPS_REASON)
         const rowOpts = readLayerExportOptions(request.document, layer, i)
         const target = (layer.kind === 'slice' || !rowOpts.contentsOnly || rowOpts.useAbsoluteBounds)
           ? layerExportTarget(request.document, request.page, layer, i, figmaMode)
@@ -384,7 +376,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         const size = readSketchExportSize(request.document, layer, i)
         if (size.value === 0)
           throw new Error('包含仅用于 Sketch 往返的格式或零倍率设置；请改用可执行格式和正倍率')
-        const isVector = format === 'svg' || format === 'pdf-vector'
+        const isVector = format === 'svg' || format === 'eps' || format === 'pdf-vector'
         const scale = sketchExportScale(size, box)
         const pixels = isVector
           ? 0 : Math.ceil(box.width * scale) * Math.ceil(box.height * scale)
@@ -417,7 +409,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           const { figDocument: _, ...rest } = source.designSystem.sketchContainers
           document = { ...source, designSystem: { ...source.designSystem, sketchContainers: rest } }
         }
-        const fitted = format === 'svg' || format === 'pdf-vector' ? target : fitSketchExport(target, size, remaining + pixels)
+        const fitted = format === 'svg' || format === 'eps' || format === 'pdf-vector' ? target : fitSketchExport(target, size, remaining + pixels)
         const effectiveJpegQuality = figmaMode ? jpegQuality : rowOpts.jpegQuality
         const rasterOpts = {
           jpegQuality: effectiveJpegQuality,
@@ -768,9 +760,9 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
               item.format = nextFormat
               const nextEncoder = layerExportEncoder(nextFormat, figmaMode)
               const previousEncoder = layerExportEncoder(previousFormat, figmaMode)
-              const nextVector = nextEncoder === 'svg' || nextEncoder === 'pdf-vector'
+              const nextVector = nextEncoder === 'svg' || nextEncoder === 'eps' || nextEncoder === 'pdf-vector'
               const resetVector = figmaMode ? isFigmaVectorExportFormat(nextFormat)
-                : nextVector && previousEncoder !== 'svg' && previousEncoder !== 'pdf-vector'
+                : nextVector && previousEncoder !== 'svg' && previousEncoder !== 'eps' && previousEncoder !== 'pdf-vector'
               if (resetVector) {
                 const previous = readSketchExportSize(doc, target, index)
                 const fixed: SketchExportSize = { unit: 'x', value: 1 }
@@ -1129,7 +1121,6 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         )}
       </details>
     )}
-    {node.exportSettings?.some(s => s.format === 'eps') && <p role="note" className="muted">{tr(SKETCH_EPS_REASON)}</p>}
     {colorNotice && <p role="note" className="muted">{colorNotice}</p>}
     {p3Svg && svgMode==='none' && !colorNotice && <p role="note" className="muted">{en
       ? 'SVG preserves Display P3 values. Use a viewer that supports CSS Color 4.'

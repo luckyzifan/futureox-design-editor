@@ -1,4 +1,5 @@
 import { validateSketchDataBinding, validateSketchDataCatalog } from './sketch-data-contract'
+import { validVariantMap } from './variant-names'
 import { utf8ByteLength } from './shared/encoding'
 import { graphemeBoundaryChecker } from './intl-text'
 import { validOpenTypeFeature } from './opentype-features'
@@ -1541,6 +1542,23 @@ function scanSchemaFeatures(d: DesignDocument, featureDoc: DesignDocument, nodes
 }
 /** Page-scoped admission of an already valid document. Cold pages are not rechecked. */
 export type DocumentValidationScope = { pageId: string; ids: readonly string[] }
+export const TABLE_MAX_ROWS = 50
+export const TABLE_MAX_COLUMNS = 30
+export const TABLE_MAX_CELLS = 600
+const boardKinds = [
+  'sticky',
+  'table',
+  'code-block',
+  'spec',
+  'shape-whiteboard-square',
+  'shape-whiteboard-ellipse',
+  'shape-whiteboard-rounded-rectangle',
+  'shape-whiteboard-triangle-up',
+  'shape-whiteboard-triangle-down',
+  'shape-whiteboard-diamond',
+  'sites-responsive-set',
+]
+const codeLanguages = ['plain', 'javascript', 'typescript', 'rust', 'python', 'json']
 export function validateDocument(value: unknown, scope?: DocumentValidationScope): DesignDocument {
   if (
     !isObject(value) ||
@@ -2194,9 +2212,24 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       !finite(n.fontSize, 1, 4096)
     )
       throw localizedRuntimeError(`图层数据无效：${id}`)
-    if (n.board?.kind === 'spec' && (d.schemaVersion < 10 || n.kind !== 'text' ||
-        n.board.rows !== undefined || n.board.columns !== undefined || n.board.language !== undefined))
-      throw new Error('规格文档需要 Markdown 文本图层')
+    if (n.board !== undefined) {
+      const board = n.board
+      if (!isObject(board) || typeof board.kind !== 'string' || !boardKinds.includes(board.kind) ||
+          Object.keys(board).some((key) => !['kind', 'rows', 'columns', 'language'].includes(key)))
+        throw new Error('白板内容无效')
+      if (board.kind === 'spec' && (d.schemaVersion < 10 || n.kind !== 'text' ||
+          board.rows !== undefined || board.columns !== undefined || board.language !== undefined))
+        throw new Error('规格文档需要 Markdown 文本图层')
+      if (board.language !== undefined &&
+          (typeof board.language !== 'string' || !codeLanguages.includes(board.language)))
+        throw new Error('无效的代码语言')
+      const rows = board.rows, columns = board.columns
+      if (board.kind === 'table' && (
+          typeof rows !== 'number' || !Number.isInteger(rows) || rows < 1 || rows > TABLE_MAX_ROWS ||
+          typeof columns !== 'number' || !Number.isInteger(columns) || columns < 1 || columns > TABLE_MAX_COLUMNS ||
+          rows * columns > TABLE_MAX_CELLS))
+        throw new Error('表格尺寸无效：最多 50 行、30 列且不超过 600 个单元格')
+    }
     if (n.layout !== undefined) {
       if (!isObject(n.layout) || !container(n)) throw new Error('自动布局只能应用于容器')
       const l = { ...defaultLayout(), ...n.layout }
@@ -2358,7 +2391,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         n.componentSet
       )
         throw localizedRuntimeError('主组件数据无效')
-      if (n.component.variants !== undefined && !isObject(n.component.variants))
+      if (n.component.variants !== undefined &&
+        (!isObject(n.component.variants) || !validVariantMap(n.component.variants)))
         throw localizedRuntimeError('变体属性无效')
       if (n.component.properties !== undefined && !isObject(n.component.properties))
         throw localizedRuntimeError('组件属性无效')

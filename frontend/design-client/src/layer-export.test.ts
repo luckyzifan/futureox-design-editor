@@ -101,7 +101,7 @@ test('Sketch export settings accept source-only formats and zero scale without a
   expect(()=>validateDocument(d)).toThrow('图层导出设置无效')
  }
 })
-test('TIFF is an executable layer preset while EPS stays round-trip only', () => {
+test('TIFF, HEIC and vector EPS are executable layer presets', () => {
   const d = blank(), shape = node('rectangle', 0, 0, 120, 90)
   shape.exportSettings = [
     { id: uid(), format: 'tiff', scale: 2, suffix: '@2x' },
@@ -114,8 +114,8 @@ test('TIFF is an executable layer preset while EPS stays round-trip only', () =>
   const layer = renderToStaticMarkup(createElement(NodeExportPanel, { editor, node: editor.state.doc.nodes[shape.id] }))
   expect(layer).toContain('value="tiff"')
   expect(layer).toContain('value="heic"')
-  expect(layer).not.toContain('TIFF（仅 Sketch 往返）')
-  expect(layer).toContain('EPS（仅 Sketch 往返）')
+  expect(layer).not.toContain('仅 Sketch 往返')
+  expect(layer).toContain('EPS')
   expect(layer).toContain('未压缩的 8 位')
   expect(layer).toContain('透明度')
   expect(layer).toContain('无损 HEVC')

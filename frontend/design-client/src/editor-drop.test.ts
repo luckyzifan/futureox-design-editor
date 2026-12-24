@@ -24,7 +24,11 @@ test('an open canvas imports images, tracks skipped unsupported files, and rejec
   expect(classifyEditorDrop(names('notes.txt'), false)).toEqual({ kind: 'reject', reason: 'unsupported-format' })
   expect(classifyEditorDrop(names('board.jam'), false)).toEqual({ kind: 'open-design', index: 0 })
   expect(classifyEditorDrop(names('deck.deck'), true)).toEqual({ kind: 'open-design', index: 0 })
-  expect(classifyEditorDrop(names('art.psd', 'vec.ai', 'ui.xd', 'pic.avif', 'README'), false)).toEqual({ kind: 'reject', reason: 'unsupported-format' })
+  expect(classifyEditorDrop(names('art.psd', 'vec.ai', 'ui.xd', 'pic.avif', 'README'), false)).toEqual({
+    kind: 'import-layers', indexes: [0, 1, 3], skippedIndexes: [2, 4],
+  })
+  expect(classifyEditorDrop(names('ui.xd', 'README'), false)).toEqual({ kind: 'reject', reason: 'unsupported-format' })
+  expect(classifyEditorDrop(names('vec.ai'), true)).toEqual({ kind: 'open-design', index: 0 })
   expect(classifyEditorDrop([], false)).toEqual({ kind: 'ignore' })
 })
 

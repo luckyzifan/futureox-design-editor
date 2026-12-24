@@ -1,9 +1,24 @@
-import { memo, useMemo, useRef } from 'react'
+import { Component, memo, useId, useMemo, useRef, type ReactNode } from 'react'
 import type { Editor, View } from './engine'
 import { unionBounds, type SceneEntry } from './geometry'
-import type { Bounds } from './model'
+import type { Bounds, DesignDocument } from './model'
+import { Scene } from './Renderer'
 
 const SIZE = { width: 156, height: 112 }
+
+/** Fail closed to the root boxes when an exotic layer cannot be expressed in
+ * the SVG thumbnail renderer. The minimap must never take down the canvas. */
+class OverviewPreviewBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  render() { return this.state.failed ? null : this.props.children }
+}
+
+/** Isolated from camera updates: panning only changes the surrounding SVG
+ * transform, not the document preview tree. */
+const OverviewPreview = memo(function OverviewPreview({ doc, pageId }: { doc: DesignDocument; pageId: string }) {
+  return <Scene doc={doc} pageId={pageId} exporting textMode="outlines" simplifyStroke />
+})
 
 export const CanvasOverview = memo(function CanvasOverview({ editor, entries, view, size, contentBounds, label }: {
   editor: Editor
@@ -14,20 +29,31 @@ export const CanvasOverview = memo(function CanvasOverview({ editor, entries, vi
   label: string
 }) {
   const draggingPointer = useRef<number | null>(null)
-  const roots = useMemo(() => {
-    const nodes = editor.state.doc.nodes
-    return entries.filter(entry => entry.depth === 0 ||
-      (nodes[entry.id]?.kind === 'frame' && nodes[entry.parent]?.kind === 'section'))
-  }, [entries, editor.state.doc])
+  const clipId = `canvas-overview-clip-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
+  const nodes = editor.state.doc.nodes
+  const roots = useMemo(() => entries.filter(entry => {
+    if (entry.depth === 0) return true
+    if (nodes[entry.id]?.kind !== 'frame') return false
+    // Sketch sections are containers; their child frames are the visible
+    // boards and must be drawn instead of one anonymous top-level box.
+    if (nodes[entry.parent]?.kind === 'section') return true
+    let section = false
+    for (const ancestor of entry.ancestors) {
+      const kind = nodes[ancestor]?.kind
+      if (kind === 'frame') return false
+      if (kind === 'section') section = true
+    }
+    return section
+  }), [entries, nodes])
   const base = useMemo(() => contentBounds ?? unionBounds(roots.map(entry => entry.bounds)), [contentBounds, roots])
   const viewportWorld = view.zoom > 0
     ? { x: -view.x / view.zoom, y: -view.y / view.zoom, width: size.width / view.zoom, height: size.height / view.zoom }
     : null
   const content = useMemo(() => {
-    if (!(base.width > 0 || base.height > 0)) return base
+    const hasBase = base.width > 0 || base.height > 0
+    if (!hasBase) return viewportWorld ?? { x: 0, y: 0, width: 1, height: 1 }
     return viewportWorld ? unionBounds([base, viewportWorld]) : base
   }, [base, viewportWorld?.x, viewportWorld?.y, viewportWorld?.width, viewportWorld?.height])
-  if (!(content.width > 0 || content.height > 0)) return null
   const zoom = Math.min((SIZE.width - 16) / Math.max(content.width, 1), (SIZE.height - 16) / Math.max(content.height, 1))
   const camera = {
     zoom,
@@ -48,7 +74,7 @@ export const CanvasOverview = memo(function CanvasOverview({ editor, entries, vi
     const current = editor.flushPendingView()
     editor.set({ view: { ...current, x: size.width / 2 - x * current.zoom, y: size.height / 2 - y * current.zoom } })
   }
-  const viewport = map({ x: -view.x / view.zoom, y: -view.y / view.zoom, width: size.width / view.zoom, height: size.height / view.zoom })
+  const viewport = viewportWorld ? map(viewportWorld) : null
   return <svg className="canvas-overview" width={SIZE.width} height={SIZE.height}
     role="group" aria-label={label} data-testid="canvas-overview" tabIndex={0}
     onPointerDown={event => {
@@ -85,9 +111,17 @@ export const CanvasOverview = memo(function CanvasOverview({ editor, entries, vi
       const current = editor.flushPendingView()
       editor.set({ view: { ...current, x: current.x + x * size.width * .25, y: current.y + y * size.height * .25 } })
     }}>
-    {!contentBounds && roots.length <= 256
-      ? roots.map(entry => <rect key={entry.id} {...map(entry.bounds)} className="canvas-overview-layer" />)
+    <defs><clipPath id={clipId}><rect width={SIZE.width} height={SIZE.height} /></clipPath></defs>
+    {roots.length
+      ? roots.map(entry => <rect key={entry.id} data-node-id={entry.id} {...map(entry.bounds)} className="canvas-overview-layer" />)
       : <rect {...map(content)} className="canvas-overview-layer" />}
-    <rect {...viewport} className="canvas-overview-viewport" data-testid="canvas-overview-viewport" />
+    <g className="canvas-overview-thumbnail" data-testid="canvas-overview-thumbnail" aria-hidden="true"
+      pointerEvents="none" clipPath={`url(#${clipId})`}
+      transform={`translate(${camera.x} ${camera.y}) scale(${camera.zoom})`}>
+      <OverviewPreviewBoundary>
+        <OverviewPreview doc={editor.state.doc} pageId={editor.state.page} />
+      </OverviewPreviewBoundary>
+    </g>
+    {viewport && <rect {...viewport} className="canvas-overview-viewport" data-testid="canvas-overview-viewport" />}
   </svg>
 })

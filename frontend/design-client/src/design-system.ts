@@ -18,6 +18,7 @@ import { applySharedCorners } from './sketch-shared-corners'
 import { importFonts } from './text'
 import { copyReferencedRasterAssets } from './raster-assets'
 import { effectiveComponentProperties, remapReferences } from './components'
+import { prototypeInteractionsReference } from './prototype-logic'
 import { interfacePreference } from './interface-preference'
 import { removeVariantAxisBindingPaths, renameVariantAxisBindingPaths, variantBindingAxis } from './variant-binding-paths'
 export type VariableValue = string | number | boolean | { alias: string }
@@ -1599,6 +1600,8 @@ export function uninstallLibrary(doc: DesignDocument, id: string) {
     throw new Error(`组件库仍被 ${references.length} 个图层引用；请先分离或替换这些实例和样式引用`)
   if (doc.pages.some(page => Object.keys(page.variableModes || {}).some(foreignReference)))
     throw new Error('页面变量模式仍引用此组件库')
+  if (prototypeInteractionsReference(doc.prototype?.interactions, foreignReference))
+    throw new Error('原型交互仍引用此组件库变量或集合')
   if (Object.entries(system.collections).some(([key, col]) => !key.startsWith(prefix) && foreignReference(col.extendsCollectionId)))
     throw new Error('本地扩展集合仍继承此组件库')
   if (Object.entries(system.collections).some(([key, col]) => !key.startsWith(prefix) &&
