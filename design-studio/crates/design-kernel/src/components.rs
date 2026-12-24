@@ -296,103 +296,128 @@ pub struct Property {
 }
 /// Property map that preserves authored key order across JSON/kernel
 /// roundtrips. Order is part of the document identity for property panels.
+/// The tables live behind one indirection: the map is cold and usually
+/// empty, so the hot `Node` slot only carries the 8-byte handle.
 #[derive(Clone, Debug, Default)]
 pub struct OrderedPropertyMap {
+    inner: Option<Box<OrderedPropertyMapInner>>,
+}
+#[derive(Clone, Debug, Default, PartialEq)]
+struct OrderedPropertyMapInner {
     map: BTreeMap<String, Property>,
     order: Vec<String>,
 }
 impl OrderedPropertyMap {
+    fn inner(&self) -> &OrderedPropertyMapInner {
+        static EMPTY_INNER: std::sync::OnceLock<Box<OrderedPropertyMapInner>> =
+            std::sync::OnceLock::new();
+        self.inner
+            .as_deref()
+            .unwrap_or_else(|| EMPTY_INNER.get_or_init(Box::default))
+    }
+    fn inner_mut(&mut self) -> &mut OrderedPropertyMapInner {
+        self.inner
+            .get_or_insert_with(|| Box::<OrderedPropertyMapInner>::default())
+    }
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        self.len() == 0
     }
     pub fn len(&self) -> usize {
-        self.map.len()
+        self.inner.as_ref().map_or(0, |inner| inner.map.len())
     }
     pub fn insert(&mut self, key: String, value: Property) -> Option<Property> {
-        if !self.map.contains_key(&key) {
-            self.order.push(key.clone());
+        let inner = self.inner_mut();
+        if !inner.map.contains_key(&key) {
+            inner.order.push(key.clone());
         }
-        self.map.insert(key, value)
+        inner.map.insert(key, value)
     }
     pub fn remove(&mut self, key: &str) -> Option<Property> {
-        self.order.retain(|k| k != key);
-        self.map.remove(key)
+        let inner = self.inner_mut();
+        inner.order.retain(|k| k != key);
+        inner.map.remove(key)
     }
     pub fn clear(&mut self) {
-        self.order.clear();
-        self.map.clear();
+        self.inner = None;
     }
     pub fn entry_or_insert_with(
         &mut self,
         key: String,
         value: impl FnOnce() -> Property,
     ) -> &mut Property {
-        if !self.map.contains_key(&key) {
-            self.order.push(key.clone());
+        let inner = self.inner_mut();
+        if !inner.map.contains_key(&key) {
+            inner.order.push(key.clone());
         }
-        self.map.entry(key).or_insert_with(value)
+        inner.map.entry(key).or_insert_with(value)
     }
     pub fn to_map(&self) -> BTreeMap<String, Property> {
-        self.map.clone()
+        self.inner().map.clone()
     }
 }
 impl Deref for OrderedPropertyMap {
     type Target = BTreeMap<String, Property>;
     fn deref(&self) -> &Self::Target {
-        &self.map
+        &self.inner().map
     }
 }
 impl DerefMut for OrderedPropertyMap {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.map
+        &mut self.inner_mut().map
     }
 }
 impl From<BTreeMap<String, Property>> for OrderedPropertyMap {
     fn from(map: BTreeMap<String, Property>) -> Self {
+        let order = map.keys().cloned().collect();
         Self {
-            order: map.keys().cloned().collect(),
-            map,
+            inner: Some(Box::new(OrderedPropertyMapInner { map, order })),
         }
     }
 }
 impl PartialEq for OrderedPropertyMap {
     fn eq(&self, other: &Self) -> bool {
-        self.map == other.map && self.order == other.order
+        self.inner.as_deref() == other.inner.as_deref()
+            || (self.is_empty() && other.is_empty())
     }
 }
 impl PartialEq<BTreeMap<String, Property>> for OrderedPropertyMap {
     fn eq(&self, other: &BTreeMap<String, Property>) -> bool {
-        self.map == *other
+        self.deref() == other
     }
 }
 impl<'a> IntoIterator for &'a OrderedPropertyMap {
     type Item = (&'a String, &'a Property);
     type IntoIter = std::collections::btree_map::Iter<'a, String, Property>;
     fn into_iter(self) -> Self::IntoIter {
-        self.map.iter()
+        self.deref().iter()
     }
 }
 impl IntoIterator for OrderedPropertyMap {
     type Item = (String, Property);
     type IntoIter = std::collections::btree_map::IntoIter<String, Property>;
     fn into_iter(self) -> Self::IntoIter {
-        self.map.into_iter()
+        match self.inner {
+            Some(inner) => inner.map.into_iter(),
+            None => BTreeMap::new().into_iter(),
+        }
     }
 }
 impl Serialize for OrderedPropertyMap {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(self.map.len()))?;
-        let mut seen = BTreeSet::new();
-        for key in &self.order {
-            if let Some(value) = self.map.get(key)
-                && seen.insert(key.as_str())
-            {
-                map.serialize_entry(key, value)?;
+        let mut map = serializer.serialize_map(Some(self.len()))?;
+        if let Some(inner) = self.inner.as_deref() {
+            let mut seen = BTreeSet::new();
+            for key in &inner.order {
+                if let Some(value) = inner.map.get(key)
+                    && seen.insert(key.as_str())
+                {
+                    map.serialize_entry(key, value)?;
+                }
             }
-        }
-        for (key, value) in &self.map {
-            if !seen.contains(key.as_str()) {
-                map.serialize_entry(key, value)?;
+            for (key, value) in &inner.map {
+                if !seen.contains(key.as_str()) {
+                    map.serialize_entry(key, value)?;
+                }
             }
         }
         map.end()
@@ -1422,7 +1447,7 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
                 n.constrain_proportions = bool::deserialize(v).map_err(err)?;
             }
             "targetAspectRatio" => {
-                n.target_aspect_ratio = Option::<[f64; 2]>::deserialize(v).map_err(err)?;
+                n.target_aspect_ratio = Option::<Box<[f64; 2]>>::deserialize(v).map_err(err)?;
             }
             "exportSettings" => {
                 n.export_settings =
@@ -2312,7 +2337,7 @@ impl Builder<'_> {
             }
             n.constrain_proportions = placement.constrain_proportions;
             if !root_overrides.is_some_and(|f| f.contains_key("targetAspectRatio")) {
-                n.target_aspect_ratio = placement.target_aspect_ratio;
+                n.target_aspect_ratio = placement.target_aspect_ratio.clone();
             }
         }
         let visible = if placement.bindings.is_empty()

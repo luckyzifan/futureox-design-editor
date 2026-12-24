@@ -1019,7 +1019,7 @@ impl FigImporter<'_> {
         node.visible = bool_of(change, "visible").unwrap_or(true);
         node.locked = bool_of(change, "locked").unwrap_or(false);
         node.target_aspect_ratio =
-            properties::fig_target_aspect_ratio(change.get("targetAspectRatio"));
+            properties::fig_target_aspect_ratio(change.get("targetAspectRatio")).map(Box::new);
         node.constrain_proportions =
             bool_of(change, "proportionsConstrained").unwrap_or(node.target_aspect_ratio.is_some());
         node.opacity = change.get("opacity").and_then(Value::as_f64).unwrap_or(1.);

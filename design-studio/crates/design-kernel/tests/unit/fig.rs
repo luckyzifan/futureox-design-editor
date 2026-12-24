@@ -4753,7 +4753,7 @@ mod wave_1217 {
         locked.width = 208.;
         locked.height = 104.;
         locked.constrain_proportions = true;
-        locked.target_aspect_ratio = Some([100., 50.]);
+        locked.target_aspect_ratio = Some([100., 50.].into());
         let mut derived = sample_node("derived", "rectangle");
         derived.name = "Derived".into();
         derived.width = 112.;
@@ -4763,7 +4763,7 @@ mod wave_1217 {
         doc.nodes.insert("locked".into(), locked);
         doc.nodes.insert("derived".into(), derived);
         let mut invalid = sample_node("invalid", "rectangle");
-        invalid.target_aspect_ratio = Some([0., 50.]);
+        invalid.target_aspect_ratio = Some([0., 50.].into());
         invalid.constrain_proportions = true;
         doc.nodes.insert("invalid".into(), invalid);
         assert!(doc.validate().is_err(), "non-positive target ratio must reject");
@@ -4786,10 +4786,10 @@ mod wave_1217 {
         );
         let reopened = import_fig_native(&archive).unwrap();
         let locked = reopened.nodes.values().find(|n| n.name == "Locked").unwrap();
-        assert_eq!(locked.target_aspect_ratio, Some([100., 50.]));
+        assert_eq!(locked.target_aspect_ratio, Some([100., 50.].into()));
         assert!(locked.constrain_proportions);
         let derived = reopened.nodes.values().find(|n| n.name == "Derived").unwrap();
-        assert_eq!(derived.target_aspect_ratio, Some([112., 67.]));
+        assert_eq!(derived.target_aspect_ratio, Some([112., 67.].into()));
 
         let g = |session: u64, local: u64| json!({"sessionID": session, "localID": local});
         let canvas = json!({"nodeChanges": [
@@ -4804,7 +4804,7 @@ mod wave_1217 {
         let imported = document_from_canvas(&canvas, BTreeMap::new(), vec![]).unwrap();
         let aspect = imported.nodes.values().find(|n| n.name == "Aspect").unwrap();
         assert!(aspect.constrain_proportions);
-        assert_eq!(aspect.target_aspect_ratio, Some([100., 50.]));
+        assert_eq!(aspect.target_aspect_ratio, Some([100., 50.].into()));
     }
 }
 

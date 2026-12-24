@@ -58,7 +58,7 @@ fn locked_aspect_ratio(n: &Node) -> Option<[f64; 2]> {
     if !n.constrain_proportions {
         return None;
     }
-    if let Some(ratio @ [x, y]) = n.target_aspect_ratio
+    if let Some(ratio @ [x, y]) = n.target_aspect_ratio.as_deref().copied()
         && x.is_finite()
         && y.is_finite()
         && x > 0.

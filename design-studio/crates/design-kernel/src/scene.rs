@@ -371,7 +371,7 @@ pub struct Node {
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub constrain_proportions: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_aspect_ratio: Option<[f64; 2]>,
+    pub target_aspect_ratio: Option<Box<[f64; 2]>>,
     /// Sketch Graphic: the frame owns proportional positioning of its contents.
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub graphic: bool,
