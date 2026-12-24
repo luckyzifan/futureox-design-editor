@@ -1483,6 +1483,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       sharedStyleID: function () { return host('readSketchSharedStyle', { id: node.id })?.id || null },
       stringValue: function () { return node.type === 'TEXT' ? node.characters : '' },
+      adjustFrameToFit: function () { host('sketchAdjustTextFrameToFit', { id: node.id }) },
       insertLayer_atIndex: function (child, index) {
         if (!child || child.__transient) return
         const target = child._figmaNode || child
