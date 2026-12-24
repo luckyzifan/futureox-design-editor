@@ -13,6 +13,7 @@ pub(super) struct ExportRetention {
     pub effect_flags: BTreeMap<String, String>,
     pub network_handles: BTreeMap<String, BTreeMap<usize, u8>>,
     pub network_handle_count: usize,
+    pub variable_collections: Option<Value>,
 }
 
 pub(super) fn predicted_entry_weight(entry: &Value) -> Option<f32> {
@@ -76,6 +77,20 @@ fn note_json_effect_fidelity(notes: &mut BTreeSet<String>, effect: &Value) {
 }
 
 impl FigExporter<'_> {
+    /// Retain extended variable collections, sparse overrides, active modes,
+    /// and original IDs in bounded meta.json (Figma ignores the unknown key).
+    pub(super) fn retain_variable_collections(&mut self) {
+        match crate::fig::retention::build_variable_collection_retention(
+            self.doc,
+            &self.var_col_guids,
+            &self.var_guids,
+        ) {
+            Ok(Some(value)) => self.retention.variable_collections = Some(value),
+            Ok(None) => {}
+            Err(()) => self.note_fidelity("variable-collection-retention-truncated"),
+        }
+    }
+
     /// Record authored effect and document properties the FIG wire cannot
     /// carry so they are never omitted without a fidelity note.
     pub(super) fn note_unrepresentable_export_features(&mut self) {

@@ -138,11 +138,12 @@ impl<'a> FigExporter<'a> {
     }
 
     pub(super) fn build_variable_changes(
-        &self,
+        &mut self,
         out: &mut Vec<Value>,
         carrier: (u32, u32),
         next_child: &mut usize,
     ) -> Result<(), Error> {
+        self.retain_variable_collections();
         let Some(ds) = &self.doc.design_system else {
             return Ok(());
         };

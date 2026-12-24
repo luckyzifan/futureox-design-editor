@@ -1,10 +1,48 @@
 //! Bounded Futureox `meta.json` retention for properties the FIG wire cannot
 //! represent without changing the embedded schema or canvas payload.
+use crate::design_system::DesignSystem;
 use crate::font::TextParagraph;
 use crate::math::Point;
 use crate::scene::Document;
-use serde_json::Value;
-use std::collections::BTreeMap;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+const VARIABLE_COLLECTION_RETENTION_KEY: &str = "futureox_variable_collections";
+const VARIABLE_COLLECTION_RETENTION_VERSION: u64 = 1;
+const MAX_RETAINED_COLLECTIONS: usize = 128;
+const MAX_RETAINED_VARIABLES: usize = 4096;
+const MAX_RETAINED_OVERRIDE_VARIABLES: usize = 1024;
+const MAX_RETAINED_OVERRIDE_VALUES: usize = 4096;
+const MAX_RETAINED_ID_BYTES: usize = 256;
+const MAX_RETAINED_MODE_BYTES: usize = 256;
+const MAX_RETAINED_VALUE_BYTES: usize = 4096;
+const MAX_RETAINED_SERIALIZED_BYTES: usize = 32 * 1024;
+
+#[derive(Clone, Debug)]
+enum RetainedOverrideValue {
+    Literal(Value),
+    Alias(String),
+}
+
+struct RetainedCollection {
+    original_id: String,
+    guid: (u32, u32),
+    modes: Option<Vec<String>>,
+    extends: Option<String>,
+    overrides: BTreeMap<String, BTreeMap<String, RetainedOverrideValue>>,
+}
+
+struct RetainedVariable {
+    original_id: String,
+    guid: (u32, u32),
+}
+
+#[derive(Default)]
+pub(crate) struct RetainedVariableCollections {
+    collections: Vec<RetainedCollection>,
+    variables: Vec<RetainedVariable>,
+    active_modes: Vec<(String, String)>,
+}
 
 #[derive(Default)]
 pub(crate) struct FigRetention {
@@ -14,6 +52,334 @@ pub(crate) struct FigRetention {
     pub effect_flags: BTreeMap<String, String>,
     pub network_handles: BTreeMap<String, BTreeMap<usize, u8>>,
     pub font_sources: BTreeMap<String, crate::design_system::FontSource>,
+    pub variable_collections: RetainedVariableCollections,
+}
+
+fn retained_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_RETAINED_ID_BYTES
+        && !value.chars().any(char::is_control)
+}
+
+fn retained_mode(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_RETAINED_MODE_BYTES
+        && !value.chars().any(char::is_control)
+}
+
+fn retained_guid(value: &Value) -> Option<(u32, u32)> {
+    let items = value.as_array()?;
+    if items.len() != 2 {
+        return None;
+    }
+    let session = items[0].as_u64()?;
+    let local = items[1].as_u64()?;
+    if session > u64::from(u32::MAX) || local > u64::from(u32::MAX) {
+        return None;
+    }
+    Some((session as u32, local as u32))
+}
+
+fn retained_override_value(value: &Value) -> Option<RetainedOverrideValue> {
+    match value {
+        Value::String(text) if text.len() <= MAX_RETAINED_VALUE_BYTES => {
+            Some(RetainedOverrideValue::Literal(value.clone()))
+        }
+        Value::Bool(_) => Some(RetainedOverrideValue::Literal(value.clone())),
+        Value::Number(_)
+            if value
+                .as_f64()
+                .is_some_and(|n| n.is_finite() && n.abs() <= 1e7) =>
+        {
+            Some(RetainedOverrideValue::Literal(value.clone()))
+        }
+        Value::Object(map) if map.len() == 1 => {
+            let alias = map.get("alias")?.as_str()?;
+            retained_identifier(alias).then(|| RetainedOverrideValue::Alias(alias.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+fn retained_modes(value: &Value) -> Option<Vec<String>> {
+    let items = value.as_array()?;
+    if items.is_empty() || items.len() > 32 {
+        return None;
+    }
+    let mut modes = Vec::with_capacity(items.len());
+    for item in items {
+        let mode = item.as_str().filter(|mode| retained_mode(mode))?;
+        if modes.iter().any(|existing| existing == mode) {
+            return None;
+        }
+        modes.push(mode.to_owned());
+    }
+    Some(modes)
+}
+
+fn parse_variable_collections(meta: &Value) -> RetainedVariableCollections {
+    let mut out = RetainedVariableCollections::default();
+    let Some(root) = meta
+        .get(VARIABLE_COLLECTION_RETENTION_KEY)
+        .and_then(Value::as_object)
+    else {
+        return out;
+    };
+    if root.get("version").and_then(Value::as_u64) != Some(VARIABLE_COLLECTION_RETENTION_VERSION) {
+        return out;
+    }
+    let mut override_variables = 0usize;
+    let mut override_values = 0usize;
+    if let Some(collections) = root.get("collections").and_then(Value::as_array) {
+        for entry in collections.iter().take(MAX_RETAINED_COLLECTIONS) {
+            let Some(object) = entry.as_object() else {
+                continue;
+            };
+            let Some(original_id) = object
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| retained_identifier(id))
+            else {
+                continue;
+            };
+            let Some(guid) = object.get("guid").and_then(retained_guid) else {
+                continue;
+            };
+            if out
+                .collections
+                .iter()
+                .any(|existing| existing.original_id == original_id || existing.guid == guid)
+            {
+                continue;
+            }
+            let modes = object.get("modes").and_then(retained_modes);
+            let extends = object
+                .get("extends")
+                .and_then(Value::as_str)
+                .filter(|id| retained_identifier(id))
+                .map(str::to_owned);
+            let mut overrides: BTreeMap<String, BTreeMap<String, RetainedOverrideValue>> =
+                BTreeMap::new();
+            if let Some(map) = object.get("overrides").and_then(Value::as_object) {
+                for (variable_id, mode_map) in map {
+                    if override_variables >= MAX_RETAINED_OVERRIDE_VARIABLES {
+                        break;
+                    }
+                    if !retained_identifier(variable_id) {
+                        continue;
+                    }
+                    let Some(mode_map) = mode_map.as_object() else {
+                        continue;
+                    };
+                    let mut parsed_modes = BTreeMap::new();
+                    for (mode, value) in mode_map.iter().take(32) {
+                        if override_values >= MAX_RETAINED_OVERRIDE_VALUES {
+                            break;
+                        }
+                        if !retained_mode(mode) {
+                            continue;
+                        }
+                        let Some(parsed) = retained_override_value(value) else {
+                            continue;
+                        };
+                        parsed_modes.insert(mode.clone(), parsed);
+                        override_values += 1;
+                    }
+                    if parsed_modes.is_empty() {
+                        continue;
+                    }
+                    overrides.insert(variable_id.clone(), parsed_modes);
+                    override_variables += 1;
+                }
+            }
+            out.collections.push(RetainedCollection {
+                original_id: original_id.to_owned(),
+                guid,
+                modes,
+                extends,
+                overrides,
+            });
+        }
+    }
+    if let Some(variables) = root.get("variables").and_then(Value::as_array) {
+        for entry in variables.iter().take(MAX_RETAINED_VARIABLES) {
+            let Some(items) = entry.as_array().filter(|items| items.len() == 2) else {
+                continue;
+            };
+            let Some(original_id) = items[0].as_str().filter(|id| retained_identifier(id)) else {
+                continue;
+            };
+            let Some(guid) = retained_guid(&items[1]) else {
+                continue;
+            };
+            if out
+                .variables
+                .iter()
+                .any(|existing| existing.original_id == original_id || existing.guid == guid)
+            {
+                continue;
+            }
+            out.variables.push(RetainedVariable {
+                original_id: original_id.to_owned(),
+                guid,
+            });
+        }
+    }
+    if let Some(active_modes) = root.get("activeModes").and_then(Value::as_object) {
+        for (collection_id, mode) in active_modes.iter().take(MAX_RETAINED_COLLECTIONS) {
+            if !retained_identifier(collection_id) {
+                continue;
+            }
+            let Some(mode) = mode.as_str().filter(|mode| retained_mode(mode)) else {
+                continue;
+            };
+            if out
+                .active_modes
+                .iter()
+                .any(|(existing, _)| existing == collection_id)
+            {
+                continue;
+            }
+            out.active_modes
+                .push((collection_id.clone(), mode.to_owned()));
+        }
+    }
+    out
+}
+
+/// Build bounded meta retention for extended variable collections, sparse
+/// overrides (including alias overrides), active modes, and the original
+/// collection/variable IDs behind the exported GUIDs.
+pub(crate) fn build_variable_collection_retention(
+    doc: &Document,
+    col_guids: &std::collections::HashMap<String, (u32, u32)>,
+    var_guids: &std::collections::HashMap<String, (u32, u32)>,
+) -> Result<Option<Value>, ()> {
+    let Some(system) = &doc.design_system else {
+        return Ok(None);
+    };
+    let has_extended = system.collections.values().any(|collection| {
+        collection.extends_collection_id.is_some() || !collection.overrides.is_empty()
+    });
+    let has_active_mode = system.active_modes.iter().any(|(id, mode)| {
+        system
+            .collections
+            .get(id)
+            .is_some_and(|collection| mode != &collection.default_mode)
+    });
+    if !(has_extended || has_active_mode) {
+        return Ok(None);
+    }
+    if system.collections.len() > MAX_RETAINED_COLLECTIONS
+        || system.variables.len() > MAX_RETAINED_VARIABLES
+    {
+        return Err(());
+    }
+    let mut override_variables = 0usize;
+    let mut override_values = 0usize;
+    let mut collections = Vec::with_capacity(system.collections.len());
+    for (collection_id, collection) in &system.collections {
+        if !retained_identifier(collection_id)
+            || collection.modes.len() > 32
+            || collection.modes.iter().any(|mode| !retained_mode(mode))
+        {
+            return Err(());
+        }
+        let Some(&(session, local)) = col_guids.get(collection_id) else {
+            return Err(());
+        };
+        let mut object = Map::new();
+        object.insert("id".into(), Value::String(collection_id.clone()));
+        object.insert("guid".into(), json!([session, local]));
+        object.insert("modes".into(), json!(collection.modes));
+        if let Some(parent) = &collection.extends_collection_id {
+            if !retained_identifier(parent) || !system.collections.contains_key(parent) {
+                return Err(());
+            }
+            object.insert("extends".into(), Value::String(parent.clone()));
+        }
+        if !collection.overrides.is_empty() {
+            let mut overrides = Map::new();
+            for (variable_id, mode_map) in &collection.overrides {
+                if !retained_identifier(variable_id)
+                    || !system.variables.contains_key(variable_id)
+                    || mode_map.is_empty()
+                    || mode_map.len() > 32
+                {
+                    return Err(());
+                }
+                override_variables += 1;
+                if override_variables > MAX_RETAINED_OVERRIDE_VARIABLES {
+                    return Err(());
+                }
+                let mut parsed_modes = Map::new();
+                for (mode, value) in mode_map {
+                    if !retained_mode(mode)
+                        || !collection.modes.iter().any(|existing| existing == mode)
+                        || retained_override_value(value).is_none()
+                    {
+                        return Err(());
+                    }
+                    if let Some(alias) = value
+                        .as_object()
+                        .and_then(|map| map.get("alias"))
+                        .and_then(Value::as_str)
+                        && !system.variables.contains_key(alias)
+                    {
+                        return Err(());
+                    }
+                    override_values += 1;
+                    if override_values > MAX_RETAINED_OVERRIDE_VALUES {
+                        return Err(());
+                    }
+                    parsed_modes.insert(mode.clone(), value.clone());
+                }
+                overrides.insert(variable_id.clone(), Value::Object(parsed_modes));
+            }
+            object.insert("overrides".into(), Value::Object(overrides));
+        }
+        collections.push(Value::Object(object));
+    }
+    let mut variables = Vec::with_capacity(system.variables.len());
+    for variable_id in system.variables.keys() {
+        if !retained_identifier(variable_id) {
+            return Err(());
+        }
+        let Some(&(session, local)) = var_guids.get(variable_id) else {
+            return Err(());
+        };
+        variables.push(json!([variable_id, [session, local]]));
+    }
+    let mut active_modes = Map::new();
+    for (collection_id, mode) in &system.active_modes {
+        let Some(collection) = system.collections.get(collection_id) else {
+            continue;
+        };
+        if mode == &collection.default_mode {
+            continue;
+        }
+        if !retained_identifier(collection_id)
+            || !retained_mode(mode)
+            || !collection.modes.iter().any(|existing| existing == mode)
+        {
+            return Err(());
+        }
+        active_modes.insert(collection_id.clone(), Value::String(mode.clone()));
+    }
+    let value = Value::Object(Map::from_iter([
+        (
+            "version".to_owned(),
+            json!(VARIABLE_COLLECTION_RETENTION_VERSION),
+        ),
+        ("collections".to_owned(), Value::Array(collections)),
+        ("variables".to_owned(), Value::Array(variables)),
+        ("activeModes".to_owned(), Value::Object(active_modes)),
+    ]));
+    if serde_json::to_vec(&value).map_or(true, |bytes| bytes.len() > MAX_RETAINED_SERIALIZED_BYTES)
+    {
+        return Err(());
+    }
+    Ok(Some(value))
 }
 
 /// Sketch-only line boxes a Futureox archive retained per node guid key
@@ -277,6 +643,561 @@ fn parse_font_sources(meta: &Value) -> BTreeMap<String, crate::design_system::Fo
     out
 }
 
+fn imported_id_for_guid((session, local): (u32, u32)) -> String {
+    format!("fig-{session}-{local}")
+}
+
+/// Resolve desired old->new IDs into a collision-free simultaneous rename map.
+/// Conflicting entries fall back to their imported identity ID so a malformed
+/// sidecar can never merge or overwrite an existing collection or variable.
+fn resolve_rename_map(
+    existing: &BTreeSet<String>,
+    desired: &[(String, String)],
+) -> BTreeMap<String, String> {
+    let mut tentative = BTreeMap::new();
+    for (old, wanted) in desired {
+        if existing.contains(old) && !tentative.contains_key(old) {
+            tentative.insert(old.clone(), wanted.clone());
+        }
+    }
+    loop {
+        let mut changed = false;
+        let mut owners: BTreeMap<String, String> = BTreeMap::new();
+        let olds: Vec<String> = tentative.keys().cloned().collect();
+        for old in olds {
+            let wanted = tentative[&old].clone();
+            if let Some(previous) = owners.get(&wanted) {
+                if previous != &old {
+                    tentative.insert(old.clone(), old);
+                    changed = true;
+                }
+            } else {
+                owners.insert(wanted, old);
+            }
+        }
+        for (old, wanted) in tentative.clone() {
+            if wanted != old
+                && existing.contains(&wanted)
+                && !tentative
+                    .get(&wanted)
+                    .is_some_and(|target| target != &wanted)
+            {
+                tentative.insert(old.clone(), old);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    tentative
+}
+
+fn resolve_override_value(
+    color_management: Option<crate::color::ColorSettings>,
+    system: &DesignSystem,
+    origin_to_final: &BTreeMap<String, String>,
+    kind: &str,
+    retained: &RetainedOverrideValue,
+) -> Option<Value> {
+    match retained {
+        RetainedOverrideValue::Alias(target) => {
+            let final_target = origin_to_final.get(target)?;
+            let target_variable = system.variables.get(final_target)?;
+            (target_variable.kind == kind).then(|| json!({ "alias": final_target.clone() }))
+        }
+        RetainedOverrideValue::Literal(value) => match kind {
+            "color" => value
+                .as_str()
+                .filter(|color| crate::color::pixel(color_management, color, 1.).is_ok())
+                .map(|_| value.clone()),
+            "number" => value
+                .as_f64()
+                .filter(|number| number.is_finite() && number.abs() <= 1e7)
+                .map(|_| value.clone()),
+            "timing" => value
+                .as_f64()
+                .filter(|number| number.is_finite() && (0. ..=1e7).contains(number))
+                .map(|_| value.clone()),
+            "easing" => value
+                .as_str()
+                .filter(|curve| crate::prototype::valid_variable_easing(curve))
+                .map(|_| value.clone()),
+            "boolean" => value.is_boolean().then(|| value.clone()),
+            "string" => value
+                .as_str()
+                .filter(|text| text.len() <= 100000)
+                .map(|_| value.clone()),
+            _ => None,
+        },
+    }
+}
+
+fn remap_variable_reference(map: &BTreeMap<String, String>, reference: &mut String) {
+    if let Some(mapped) = map.get(reference.as_str()) {
+        *reference = mapped.clone();
+    }
+}
+
+fn remap_expr_variables(
+    expr: &mut crate::prototype_logic::Expr,
+    variables: &BTreeMap<String, String>,
+) {
+    use crate::prototype_logic::Expr;
+    match expr {
+        Expr::Literal { .. } => {}
+        Expr::Variable { id } => remap_variable_reference(variables, id),
+        Expr::Unary { arg, .. } => remap_expr_variables(arg, variables),
+        Expr::Binary { left, right, .. } => {
+            remap_expr_variables(left, variables);
+            remap_expr_variables(right, variables);
+        }
+        Expr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            remap_expr_variables(cond, variables);
+            remap_expr_variables(then_expr, variables);
+            remap_expr_variables(else_expr, variables);
+        }
+    }
+}
+
+fn remap_prototype_action(
+    action: &mut crate::prototype::Action,
+    collections: &BTreeMap<String, String>,
+    variables: &BTreeMap<String, String>,
+) {
+    if action.kind == "set-variable"
+        && let Some(target) = action.target.as_mut()
+    {
+        if action.target_variable_set_id.is_some() {
+            remap_variable_reference(collections, target);
+        } else {
+            remap_variable_reference(variables, target);
+        }
+    }
+    if let Some(variable) = action.target_variable.as_mut() {
+        remap_variable_reference(variables, variable);
+    }
+    if let Some(collection) = action.target_variable_set_id.as_mut() {
+        remap_variable_reference(collections, collection);
+    }
+    if let Some(key) = action.target_variable_set_key.as_mut() {
+        remap_variable_reference(collections, key);
+    }
+    if let Some(duration) = action.transition_duration_var.as_mut() {
+        remap_variable_reference(variables, duration);
+    }
+    if let Some(easing) = action.transition_easing_var.as_mut() {
+        remap_variable_reference(variables, easing);
+    }
+    if let Some(Value::Object(data)) = action.target_variable_data.as_mut()
+        && let Some(Value::String(id)) = data.get_mut("id")
+    {
+        remap_variable_reference(variables, id);
+    }
+    if let Some(expr) = action.expression.as_mut() {
+        remap_expr_variables(expr, variables);
+    }
+    if let Some(actions) = action.then_actions.as_mut() {
+        for action in actions {
+            remap_prototype_action(action, collections, variables);
+        }
+    }
+    if let Some(actions) = action.else_actions.as_mut() {
+        for action in actions {
+            remap_prototype_action(action, collections, variables);
+        }
+    }
+}
+
+fn remap_prototype_references(
+    prototype: &mut crate::prototype::Prototype,
+    collections: &BTreeMap<String, String>,
+    variables: &BTreeMap<String, String>,
+) {
+    for interactions in prototype.interactions.values_mut() {
+        for interaction in interactions {
+            if let Some(condition) = interaction.condition.as_mut() {
+                remap_variable_reference(variables, &mut condition.variable);
+            }
+            for action in &mut interaction.actions {
+                remap_prototype_action(action, collections, variables);
+            }
+            if let Some(actions) = interaction.end_actions.as_mut() {
+                for action in actions {
+                    remap_prototype_action(action, collections, variables);
+                }
+            }
+        }
+    }
+}
+
+fn apply_variable_collections(doc: &mut Document, retained: &RetainedVariableCollections) {
+    if retained.collections.is_empty()
+        && retained.variables.is_empty()
+        && retained.active_modes.is_empty()
+    {
+        return;
+    }
+    let Some(system) = doc.design_system.as_ref() else {
+        return;
+    };
+    let existing_collections: BTreeSet<String> = system.collections.keys().cloned().collect();
+    let existing_variables: BTreeSet<String> = system.variables.keys().cloned().collect();
+    let mut collection_desired = Vec::new();
+    let mut origin_to_final_collection = BTreeMap::new();
+    for entry in &retained.collections {
+        let imported = imported_id_for_guid(entry.guid);
+        if !existing_collections.contains(&imported) {
+            continue;
+        }
+        if origin_to_final_collection
+            .get(&entry.original_id)
+            .is_some_and(|existing| existing != &imported)
+        {
+            continue;
+        }
+        collection_desired.push((imported.clone(), entry.original_id.clone()));
+        origin_to_final_collection.insert(entry.original_id.clone(), imported);
+    }
+    let collection_rename = resolve_rename_map(&existing_collections, &collection_desired);
+    for final_id in origin_to_final_collection.values_mut() {
+        if let Some(mapped) = collection_rename.get(final_id.as_str()) {
+            *final_id = mapped.clone();
+        }
+    }
+
+    let mut variable_desired = Vec::new();
+    let mut origin_to_final_variable = BTreeMap::new();
+    for entry in &retained.variables {
+        let imported = imported_id_for_guid(entry.guid);
+        if !existing_variables.contains(&imported) {
+            continue;
+        }
+        if origin_to_final_variable
+            .get(&entry.original_id)
+            .is_some_and(|existing| existing != &imported)
+        {
+            continue;
+        }
+        variable_desired.push((imported.clone(), entry.original_id.clone()));
+        origin_to_final_variable.insert(entry.original_id.clone(), imported);
+    }
+    let imported_renames: BTreeMap<String, String> = variable_desired.iter().cloned().collect();
+    for existing in &existing_variables {
+        let Some((base, suffix)) = existing.split_once("#fig-opacity") else {
+            continue;
+        };
+        if let Some(original) = imported_renames.get(base) {
+            variable_desired.push((existing.clone(), format!("{original}#fig-opacity{suffix}")));
+        }
+    }
+    let variable_rename = resolve_rename_map(&existing_variables, &variable_desired);
+    for final_id in origin_to_final_variable.values_mut() {
+        if let Some(mapped) = variable_rename.get(final_id.as_str()) {
+            *final_id = mapped.clone();
+        }
+    }
+
+    let mut candidate = system.clone();
+    let mut renamed_collections = BTreeMap::new();
+    for (old_id, mut collection) in std::mem::take(&mut candidate.collections) {
+        let final_id = collection_rename
+            .get(old_id.as_str())
+            .cloned()
+            .unwrap_or_else(|| old_id.clone());
+        if let Some(parent) = collection.extends_collection_id.take() {
+            collection.extends_collection_id = Some(
+                collection_rename
+                    .get(parent.as_str())
+                    .cloned()
+                    .unwrap_or(parent),
+            );
+        }
+        if !collection.overrides.is_empty() {
+            let mut remapped = BTreeMap::new();
+            for (variable_id, modes) in std::mem::take(&mut collection.overrides) {
+                let final_variable = variable_rename
+                    .get(variable_id.as_str())
+                    .cloned()
+                    .unwrap_or(variable_id);
+                remapped.insert(final_variable, modes);
+            }
+            collection.overrides = remapped;
+        }
+        renamed_collections.insert(final_id, collection);
+    }
+    candidate.collections = renamed_collections;
+    let mut renamed_variables = BTreeMap::new();
+    for (old_id, mut variable) in std::mem::take(&mut candidate.variables) {
+        let final_id = variable_rename
+            .get(old_id.as_str())
+            .cloned()
+            .unwrap_or_else(|| old_id.clone());
+        variable.collection = collection_rename
+            .get(variable.collection.as_str())
+            .cloned()
+            .unwrap_or(variable.collection);
+        for value in variable.values.values_mut() {
+            if let Some(alias) = value.get("alias").and_then(Value::as_str)
+                && let Some(mapped) = variable_rename.get(alias)
+            {
+                *value = json!({ "alias": mapped });
+            }
+        }
+        renamed_variables.insert(final_id, variable);
+    }
+    candidate.variables = renamed_variables;
+    let old_active_modes = std::mem::take(&mut candidate.active_modes);
+    for (collection_id, mode) in old_active_modes {
+        let final_id = collection_rename
+            .get(collection_id.as_str())
+            .cloned()
+            .unwrap_or(collection_id);
+        candidate.active_modes.insert(final_id, mode);
+    }
+    for style in candidate.styles.values_mut() {
+        for variable_id in style.bindings.values_mut() {
+            remap_variable_reference(&variable_rename, variable_id);
+        }
+    }
+
+    // Restore original mode order only when it names exactly the imported modes.
+    for entry in &retained.collections {
+        let Some(final_id) = origin_to_final_collection.get(&entry.original_id) else {
+            continue;
+        };
+        let Some(modes) = &entry.modes else {
+            continue;
+        };
+        let Some(collection) = candidate.collections.get_mut(final_id) else {
+            continue;
+        };
+        if modes.len() == collection.modes.len()
+            && collection.default_mode.len() > 0
+            && modes.contains(&collection.default_mode)
+            && modes
+                .iter()
+                .all(|mode| collection.modes.iter().any(|existing| existing == mode))
+            && collection
+                .modes
+                .iter()
+                .all(|mode| modes.iter().any(|existing| existing == mode))
+        {
+            collection.modes = modes.clone();
+        }
+    }
+
+    // Restore inheritance links one at a time, rejecting cycles, missing
+    // parents, and chains deeper than the existing inheritance validator allows.
+    for entry in &retained.collections {
+        let Some(parent_original) = &entry.extends else {
+            continue;
+        };
+        let Some(child_final) = origin_to_final_collection.get(&entry.original_id) else {
+            continue;
+        };
+        let Some(parent_final) = origin_to_final_collection.get(parent_original) else {
+            continue;
+        };
+        if child_final == parent_final || !candidate.collections.contains_key(parent_final) {
+            continue;
+        }
+        let Some(collection) = candidate.collections.get_mut(child_final) else {
+            continue;
+        };
+        let previous = collection.extends_collection_id.take();
+        collection.extends_collection_id = Some(parent_final.clone());
+        if crate::design_system::validate_collection_inheritance(&candidate).is_err() {
+            if let Some(collection) = candidate.collections.get_mut(child_final) {
+                collection.extends_collection_id = previous;
+            }
+        }
+    }
+
+    // Restore sparse overrides only on valid inheritance chains, validating
+    // target membership, mode names, typed literals, aliases, and cycles.
+    for entry in &retained.collections {
+        if entry.overrides.is_empty() {
+            continue;
+        }
+        let Some(child_final) = origin_to_final_collection.get(&entry.original_id) else {
+            continue;
+        };
+        let Ok(chain) = crate::design_system::collection_inheritance_chain(&candidate, child_final)
+        else {
+            continue;
+        };
+        if chain.len() < 2 {
+            continue;
+        }
+        let ancestors: BTreeSet<String> = chain
+            .iter()
+            .skip(1)
+            .map(|collection| (*collection).to_owned())
+            .collect();
+        let Some(child_modes) = candidate
+            .collections
+            .get(child_final)
+            .map(|collection| collection.modes.clone())
+        else {
+            continue;
+        };
+        for (variable_original, mode_map) in &entry.overrides {
+            let Some(variable_final) = origin_to_final_variable.get(variable_original) else {
+                continue;
+            };
+            let Some(variable) = candidate.variables.get(variable_final) else {
+                continue;
+            };
+            if !ancestors.contains(&variable.collection) {
+                continue;
+            }
+            let kind = variable.kind.clone();
+            for (mode, retained_value) in mode_map {
+                if !child_modes.iter().any(|existing| existing == mode) {
+                    continue;
+                }
+                let Some(value) = resolve_override_value(
+                    doc.color_management,
+                    &candidate,
+                    &origin_to_final_variable,
+                    &kind,
+                    retained_value,
+                ) else {
+                    continue;
+                };
+                let Some(collection) = candidate.collections.get_mut(child_final) else {
+                    break;
+                };
+                let previous = collection
+                    .overrides
+                    .get(variable_final)
+                    .and_then(|modes| modes.get(mode))
+                    .cloned();
+                collection
+                    .overrides
+                    .entry(variable_final.clone())
+                    .or_default()
+                    .insert(mode.clone(), value);
+                if crate::design_system::validate_collection_inheritance(&candidate).is_err() {
+                    if let Some(collection) = candidate.collections.get_mut(child_final)
+                        && let Some(modes) = collection.overrides.get_mut(variable_final)
+                    {
+                        match previous {
+                            Some(previous) => {
+                                modes.insert(mode.clone(), previous);
+                            }
+                            None => {
+                                modes.remove(mode);
+                            }
+                        }
+                        if modes.is_empty() {
+                            collection.overrides.remove(variable_final);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for (collection_original, mode) in &retained.active_modes {
+        let Some(collection_final) = origin_to_final_collection.get(collection_original) else {
+            continue;
+        };
+        let Some(collection) = candidate.collections.get(collection_final) else {
+            continue;
+        };
+        if collection.modes.iter().any(|existing| existing == mode) {
+            candidate
+                .active_modes
+                .insert(collection_final.clone(), mode.clone());
+        }
+    }
+
+    if crate::design_system::validate_collection_inheritance(&candidate).is_err() {
+        return;
+    }
+    for (collection_id, mode) in &candidate.active_modes {
+        if !candidate
+            .collections
+            .get(collection_id)
+            .is_some_and(|collection| collection.modes.iter().any(|existing| existing == mode))
+        {
+            return;
+        }
+    }
+    for variable in candidate.variables.values() {
+        if !candidate
+            .collections
+            .get(&variable.collection)
+            .is_some_and(|collection| collection.modes.len() == variable.values.len())
+        {
+            return;
+        }
+    }
+
+    doc.design_system = Some(candidate);
+    for node in doc.nodes.values_mut() {
+        for variable_id in node.bindings.values_mut() {
+            remap_variable_reference(&variable_rename, variable_id);
+        }
+        if !node.variable_modes.is_empty() {
+            let old = std::mem::take(&mut node.variable_modes);
+            for (collection_id, mode) in old {
+                let final_id = collection_rename
+                    .get(collection_id.as_str())
+                    .cloned()
+                    .unwrap_or(collection_id);
+                node.variable_modes.insert(final_id, mode);
+            }
+        }
+        let Some(instance) = node.instance.as_mut() else {
+            continue;
+        };
+        for fields in instance.overrides.values_mut() {
+            if let Some(Value::Object(bindings)) = fields.get_mut("bindings") {
+                for value in bindings.values_mut() {
+                    if let Some(variable_id) = value.as_str()
+                        && let Some(mapped) = variable_rename.get(variable_id)
+                    {
+                        *value = Value::String(mapped.clone());
+                    }
+                }
+            }
+            if let Some(Value::Object(modes)) = fields.get_mut("variableModes") {
+                let old = std::mem::take(modes);
+                for (collection_id, mode) in old {
+                    let final_id = collection_rename
+                        .get(collection_id.as_str())
+                        .cloned()
+                        .unwrap_or(collection_id);
+                    modes.insert(final_id, mode);
+                }
+            }
+        }
+    }
+    for page in &mut doc.pages {
+        if page.variable_modes.is_empty() {
+            continue;
+        }
+        let old = std::mem::take(&mut page.variable_modes);
+        for (collection_id, mode) in old {
+            let final_id = collection_rename
+                .get(collection_id.as_str())
+                .cloned()
+                .unwrap_or(collection_id);
+            page.variable_modes.insert(final_id, mode);
+        }
+    }
+    if let Some(prototype) = doc.prototype.as_mut() {
+        remap_prototype_references(prototype, &collection_rename, &variable_rename);
+    }
+}
+
 pub(crate) fn parse_fig_retention(meta: &Value) -> FigRetention {
     FigRetention {
         line_box_baselines: retained_line_box_baselines(meta),
@@ -285,6 +1206,7 @@ pub(crate) fn parse_fig_retention(meta: &Value) -> FigRetention {
         effect_flags: parse_effect_flags(meta),
         network_handles: parse_network_handles(meta),
         font_sources: parse_font_sources(meta),
+        variable_collections: parse_variable_collections(meta),
     }
 }
 
@@ -294,6 +1216,7 @@ fn node_id(key: &str) -> Option<String> {
 }
 
 pub(crate) fn apply_fig_retention(doc: &mut Document, retention: FigRetention) {
+    apply_variable_collections(doc, &retention.variable_collections);
     for (key, baseline) in &retention.line_box_baselines {
         if let Some(node) = node_id(key).and_then(|id| doc.nodes.get_mut(&id))
             && let Some(style) = node.text_style.as_deref_mut()
