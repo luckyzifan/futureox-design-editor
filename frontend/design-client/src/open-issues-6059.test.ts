@@ -141,3 +141,25 @@ test('#6059 wrapped Stack arrow keys move items across rows', () => {
   expect(sketchStackArrowPlan(editor, 'ArrowUp', false)?.get(stack.id)).toEqual([c.id, b.id, a.id, d.id])
   expect(sketchStackArrowPlan(editor, 'ArrowRight', false)?.size).toBe(0)
 })
+
+test('#6059 Alt-drag copy inside a Stack previews reordered flow before release', () => {
+  const doc = blank('Copy reorder preview')
+  doc.schemaVersion = 38
+  const stack = node('frame', 0, 0, 200, 60)
+  stack.layout = { ...defaultLayout(), mode: 'horizontal', gap: 0, padding: [0, 0, 0, 0], stackingOrder: 'last-on-top' }
+  const a = node('rectangle', 0, 0, 100, 60)
+  const b = node('rectangle', 100, 0, 100, 60)
+  stack.children = [a.id, b.id]
+  doc.nodes = { [stack.id]: stack, [a.id]: a, [b.id]: b }
+  doc.pages[0].children = [stack.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.select([a.id])
+  editor.begin('Drag copy')
+  const [copy] = editor.moveDuplication(true, [a.id])
+  expect(editor.state.doc.nodes[copy].sizing?.absolute).toBe(true)
+  expect(editor.previewLayoutOrder(copy, { x: 180, y: 30 })).toBe(true)
+  expect(editor.state.doc.nodes[stack.id].children).toEqual([a.id, b.id, copy])
+  expect(editor.state.doc.nodes[copy].sizing?.absolute).toBe(false)
+  editor.cancel()
+})
