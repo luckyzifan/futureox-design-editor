@@ -4079,9 +4079,7 @@ impl<'a> FigExporter<'a> {
                 );
             }
         }
-        // FIG has no fixed-width box that refuses to soft-wrap: every
-        // fixed-size text re-imports wrapping. Name the setting instead of
-        // silently changing the line count.
+        // FIG fixed-size text re-imports wrapping; report the layout loss.
         if !style.wrap && auto_resize != "WIDTH_AND_HEIGHT" {
             self.note_fidelity("text-fixed-width-without-wrap-not-expressible-in-fig");
         }
@@ -4090,6 +4088,7 @@ impl<'a> FigExporter<'a> {
             "letterSpacing".into(),
             json!({ "units": "PIXELS", "value": style.letter_spacing }),
         );
+        self.retain_local_auto_line_height(n, &style);
         if style.paragraph_spacing > 0. {
             m.insert("paragraphSpacing".into(), json!(style.paragraph_spacing));
         }

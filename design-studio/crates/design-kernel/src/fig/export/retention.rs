@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[derive(Default)]
 pub(super) struct ExportRetention {
     pub text_weights: BTreeMap<String, Vec<Option<f32>>>,
+    pub local_auto_line_heights: BTreeMap<String, f64>,
     pub text_paragraph_fixed: BTreeMap<String, (f64, f64, Option<f64>)>,
     pub effect_flags: BTreeMap<String, String>,
     pub network_handles: BTreeMap<String, BTreeMap<usize, u8>>,
@@ -76,6 +77,22 @@ fn note_json_effect_fidelity(notes: &mut BTreeSet<String>, effect: &Value) {
 }
 
 impl FigExporter<'_> {
+    pub(super) fn retain_local_auto_line_height(&mut self, n: &Node, style: &TextStyle) {
+        // A local Auto line box can use a retained authored ratio even though
+        // the FIG Auto wire carries no ratio. Keep native and legacy metrics.
+        if !self.legacy_sketch_lines && style.line_height_auto && style.line_box_baseline.is_empty()
+            && (0.1..=10.0).contains(&style.line_height)
+            && let Some(&(session, local)) = self.node_guids.get(&n.id)
+        {
+            if self.retention.local_auto_line_heights.len() < 512 {
+                self.retention.local_auto_line_heights.insert(format!("{session}:{local}"), style.line_height);
+                self.note_fidelity("text-local-auto-line-box-retained-for-futureox");
+            } else {
+                self.note_fidelity("text-line-box-retention-truncated");
+            }
+        }
+    }
+
     /// Record authored effect and document properties the FIG wire cannot
     /// carry so they are never omitted without a fidelity note.
     pub(super) fn note_unrepresentable_export_features(&mut self) {
