@@ -85,8 +85,8 @@ export function VectorEditBar({
     try { return vectorNetworkStats(editablePointNetwork(node)) } catch { return null }
   }, [node])
   useEffect(() => {
-    if (tool !== 'vector') setVectorBranchArmed(editor, false)
-  }, [editor, tool])
+    if (tool !== 'vector' || mode === 'sketch') setVectorBranchArmed(editor, false)
+  }, [editor, tool, mode])
 
   const switchTool = (next: Tool) => {
     if (!commitPendingEdits(editor)) return

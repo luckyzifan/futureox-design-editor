@@ -9,6 +9,7 @@ import { blank, node } from './model'
 import { installDom } from './test-dom'
 import { requestTextLinkDialog, TextLinkDialog } from './TextLinkDialog'
 import { reconcileUiModeTool, resetUiModeRuntime } from './ui-mode-switch-cleanup'
+import { isVectorBranchArmed, setVectorBranchArmed } from './vector-editing-depth'
 
 let dom: ReturnType<typeof installDom>
 let root: Root
@@ -69,4 +70,14 @@ test('layout runtime reset closes batch rename and Sketch rejects the Figma-only
   expect(editor.state.tool).toBe('shape-builder')
   reconcileUiModeTool(editor, 'sketch')
   expect(editor.state.tool).toBe('select')
+})
+
+test('#6103 layout runtime reset clears Sketch grid and vector branch armed state on Figma entry', () => {
+  editor.set({ grid: true })
+  setVectorBranchArmed(editor, true)
+  expect(editor.state.grid).toBe(true)
+  expect(isVectorBranchArmed(editor)).toBe(true)
+  resetUiModeRuntime(editor, 'figma')
+  expect(editor.state.grid).toBe(false)
+  expect(isVectorBranchArmed(editor)).toBe(false)
 })

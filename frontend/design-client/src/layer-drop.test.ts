@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import { blank, defaultLayout, node, type DesignDocument } from './model'
 import { layerTreeRows } from './layer-tree'
 import { Editor } from './engine'
-import { layerDropPlan, layerDropPosition, orderedLayerRoots } from './layer-drop'
+import { layerDropPlan, layerDropPosition, orderedLayerRoots, orderedLayerRootsForTarget } from './layer-drop'
 import { worldMatrix } from './geometry'
 import { commonValue, resizeNodeDimension, selectionMetric } from './selection-properties'
 
@@ -145,4 +145,18 @@ test('equal explicit dimensions do not inherit different old-size rounding', () 
   resizeNodeDimension(b, 'width', 111.0625); resizeNodeDimension(b, 'height', 137.125)
   expect(selectionMetric(b, 'width')).toBe(111.0625)
   expect(selectionMetric(b, 'height')).toBe(137.125)
+})
+
+test('Sketch multi-layer drag into an explicit last-on-top stack preserves Figma selection order', () => {
+  const f = fixture()
+  f.doc.schemaVersion = 31
+  const stack = node('frame', 0, 0, 220, 120)
+  stack.layout = { ...defaultLayout(), mode: 'horizontal', stackingOrder: 'last-on-top' }
+  f.doc.nodes[stack.id] = stack
+  f.doc.pages[0].children.push(stack.id)
+  const figma = orderedLayerRootsForTarget(f.doc, f.page, [f.a.id, f.b.id], stack.id, true)
+  const sketch = orderedLayerRootsForTarget(f.doc, f.page, [f.a.id, f.b.id], stack.id, false)
+  expect(sketch).toEqual(figma)
+  const plan = layerDropPlan(f.doc, f.page, sketch, stack.id, 'inside', undefined, false)!
+  expect(plan).toEqual({ parent: stack.id })
 })

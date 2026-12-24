@@ -153,6 +153,7 @@ test('#5258 a mode switch sends one consolidated IPC payload instead of four men
     figmaView: { pixelGrid: true, layoutGrids: false, rulers: false, outlines: false, pixelPreview: false },
     figmaReview: { comments: true, annotations: true, maskOutlines: false, frameOutlines: false, showSlices: true },
     editHistory: { canUndo: false, canRedo: false },
+    shortcutOverrides: {},
   })
   expect(setEditHistory).not.toHaveBeenCalled()
   expect(setSketchViewOptions).not.toHaveBeenCalled()
@@ -240,4 +241,21 @@ test('#5359 disabled interface sync stops hidden App menu writes and re-enables 
   expect(setInterfaceMode.mock.calls[0]?.[0]).toBe('sketch')
   expect(setEditHistory).toHaveBeenCalledOnce()
   expect(setSketchViewOptions).toHaveBeenCalledOnce()
+})
+
+test('#6104 mode switch carries destination shortcutOverrides in the atomic interface payload', async () => {
+  const setInterfaceMode = vi.fn(async (..._args: unknown[]) => ({ status: 'ok' as const }))
+  const desktop = {
+    version: 1, platform: 'darwin', renderPolicy: { cpuOnly: true },
+    setInterfaceMode,
+  } as unknown as DesktopBridge
+  interfacePreference.set({ shortcutOverrides: { figma: {}, sketch: { rename: 'Mod+Alt+R' } } })
+  await act(async () => root.render(<SyncHarness desktop={desktop} />))
+  expect(setInterfaceMode).toHaveBeenCalledWith('figma')
+  setInterfaceMode.mockClear()
+  await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
+  const [mode, state] = setInterfaceMode.mock.calls[0] as [string, Record<string, unknown>]
+  expect(mode).toBe('sketch')
+  expect(state.shortcutOverrides).toEqual({ rename: 'Mod+Alt+R' })
+  expect(state.shortcutProfile).toBe('sketch-like')
 })

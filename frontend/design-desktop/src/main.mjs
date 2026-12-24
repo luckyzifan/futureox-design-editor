@@ -1171,7 +1171,7 @@ register('set-edit-history', value => {
 register('set-interface-mode', value => {
   const update = parseInterfaceModeUpdate(value, {
     ...sketchViewMenuState(), sketchPause: sketchSmartLayoutPause,
-    figmaView, figmaReview, editHistory,
+    figmaView, figmaReview, editHistory, shortcutOverrides,
   })
   const modeChanged = update.mode !== interfaceMode
   // Older renderers only send a layout name. Use that layout's default on
@@ -1198,7 +1198,7 @@ register('set-interface-mode', value => {
   if (update.figmaView) figmaView = update.figmaView
   if (update.figmaReview) figmaReview = update.figmaReview
   if (update.editHistory) editHistory = update.editHistory
-  shortcutProfile = nextProfile
+  shortcutOverrides = update.shortcutOverrides !== undefined ? update.shortcutOverrides : modeChanged ? {} : shortcutOverrides; shortcutProfile = nextProfile
   if (modeChanged || profileChanged || update.changed) rebuildApplicationMenu()
   return { status: 'ok' }
 }, false)

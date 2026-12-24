@@ -1,7 +1,7 @@
 // Pure validation/merge helpers for interface and menu state IPC (#5258).
 // Complete payloads are validated before main.mjs mutates state or rebuilds a
 // menu, so a rejected field can never leave a half-applied layout switch.
-import { isSketchCommandBarShortcut } from './keyboard-shortcuts.mjs'
+import { isNativeShortcutCombo, isSketchCommandBarShortcut } from './keyboard-shortcuts.mjs'
 
 export const DEFAULT_FIGMA_VIEW = Object.freeze({
   pixelGrid: false, layoutGrids: false, rulers: false, outlines: false, pixelPreview: false,
@@ -135,6 +135,20 @@ export function parseShortcutProfile(value) {
   return value
 }
 
+export function parseShortcutOverrides(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Unsupported shortcut overrides')
+  const entries = Object.entries(value)
+  if (entries.length > 128) throw new RangeError('Too many shortcut overrides')
+  const next = {}
+  for (const [command, combo] of entries) {
+    if (!/^[a-z][a-z0-9-]{1,64}$/.test(command) || typeof combo !== 'string' || !isNativeShortcutCombo(combo)) {
+      throw new TypeError('Invalid shortcut override entry')
+    }
+    next[command] = combo
+  }
+  return next
+}
+
 export function parseInterfaceModeUpdate(value, current) {
   if (typeof value === 'string') {
     if (value !== 'figma' && value !== 'sketch') throw new TypeError('Unsupported interface mode')
@@ -142,10 +156,14 @@ export function parseInterfaceModeUpdate(value, current) {
   }
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       (value.mode !== 'figma' && value.mode !== 'sketch') ||
-      Object.keys(value).some(key => !['mode', 'shortcutProfile', 'sketchView', 'sketchPause', 'figmaView', 'figmaReview', 'editHistory'].includes(key)))
+      Object.keys(value).some(key => !['mode', 'shortcutProfile', 'shortcutOverrides', 'sketchView', 'sketchPause', 'figmaView', 'figmaReview', 'editHistory'].includes(key)))
     throw new TypeError('Unsupported interface mode')
   const update = { mode: value.mode, changed: false }
   if (value.shortcutProfile !== undefined) update.shortcutProfile = parseShortcutProfile(value.shortcutProfile)
+  if (value.shortcutOverrides !== undefined) {
+    update.shortcutOverrides = parseShortcutOverrides(value.shortcutOverrides)
+    if (JSON.stringify(update.shortcutOverrides) !== JSON.stringify(current.shortcutOverrides ?? {})) update.changed = true
+  }
   if (value.sketchView !== undefined) {
     const parsed = parseSketchViewOptions(value.sketchView, {
       sketchView: current.sketchView,

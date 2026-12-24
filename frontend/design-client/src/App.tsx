@@ -1175,21 +1175,20 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [s.tool])
   useEffect(() => {
     const minimize = (event: KeyboardEvent) => {
-      const primary = shortcutPlatform() === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
-      const sketchToggle = uiMode === 'sketch' && !event.shiftKey && event.code === 'Period'
-      const sketchTextCenter = uiMode === 'sketch' && event.code === 'Backslash' &&
-        editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'text')
-      const sharedToggle = event.shiftKey && !sketchTextCenter &&
-        (event.code === 'Backslash' || (germanFigmaKeyboard && event.code === 'Backquote'))
-      // Figma UI3 also minimizes with the one-handed ⇧\ chord (no primary modifier).
-      const oneHandedFigma = uiMode === 'figma' && sharedToggle && !event.metaKey && !event.ctrlKey
-      if ((!primary && !oneHandedFigma) || (!sketchToggle && !sharedToggle) || event.altKey || event.defaultPrevented ||
-          event.repeat || event.keyCode === 229 || event.isComposing || shortcutTargetOwnsKeyboard(event.target)) return
-      if (toggleUi()) event.preventDefault()
+      // Resolve through the active shortcut profile + custom overrides instead
+      // of matching hardcoded physical chords (#6104).
+      const action = resolveShortcut(event, { ...shortcutContext, platform: shortcutPlatform() })?.command
+      if (action !== 'toggle-ui' && action !== 'minimize-ui') return
+      if (event.defaultPrevented || event.repeat || event.keyCode === 229 || event.isComposing ||
+          event.getModifierState?.('AltGraph') || shortcutTargetOwnsKeyboard(event.target)) return
+      if (uiMode === 'sketch' && event.code === 'Backslash' && event.shiftKey &&
+          editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'text')) return
+      const toggled = uiMode === 'figma' && action === 'toggle-ui' ? toggleFigmaChrome() : toggleUi()
+      if (toggled) event.preventDefault()
     }
     window.addEventListener('keydown', minimize)
     return () => window.removeEventListener('keydown', minimize)
-  }, [editor, uiMode, toggleUi, germanFigmaKeyboard])
+  }, [editor, uiMode, shortcutContext, toggleUi, toggleFigmaChrome])
   const [ready, setReady] = useState(false),
     [saved, setSaved] = useState('载入中'),
     [menu, setMenu] = useState(false)
@@ -1265,8 +1264,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     desktop, editor, uiMode, shortcutProfile, locale, enabled: ownsWorkspaceShell,
     sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping,
     sketchCommandBar, sketchFrameOrder, sketchPause, librarySwap, libraryEdit, shortcutOverrides: effectiveShortcutOverrides(shortcutContext),
-    snapPixels: !!s.snapPixels, grid: s.grid, rulers: !!s.rulers, showOverview: !!s.showOverview,
-    pixelPreview: s.pixelPreview > 0, pixelGrid: !!s.pixelGrid, showAuthoredLayout: !!s.showAuthoredLayout,
+    snapPixels: !!s.snapPixels, grid: uiMode === 'sketch' && !!s.grid, rulers: !!s.rulers, showOverview: !!s.showOverview,
+    pixelPreview: s.pixelPreview > 0, pixelGrid: !!s.pixelGrid, showAuthoredLayout: s.showAuthoredLayout !== false,
     outlines: !!s.outlines, doc: s.doc, selection: s.selection,
     figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices,
   })
@@ -1274,7 +1273,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useLayoutEffect(() => {
     if (uiModeSwitch.current === uiMode) return
     uiModeSwitch.current = uiMode
-    resetUiModeRuntime(editor)
+    resetUiModeRuntime(editor, uiMode)
     reconcileUiModeTool(editor, uiMode)
     setMenu(false)
     setShowCommands(false); setShowMove(false); setShowShapes(false); setShowRegions(false)
@@ -1283,6 +1282,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setShowSketchData(false); setSketchSymbol(null); setSketchReplacement(null); setSelectionReplacement(undefined)
     setSketchMode(null); setShowPrototype(false); setSketchInsertion(null)
     setShowAnimation(false); publishLiveAnimationSample(editor, null); setShowShapeBuilder(false); setShowColor(false); setShowFramePresets(null)
+    setSpecification(null); setShowTools(false)
     exitBlurEdit()
     if (workspaceActions.current) workspaceActions.current.open = false
     editor.settleOwnedPropertyPreview('navigation')
@@ -1335,7 +1335,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   ), [editor, ready, showHome, source, switching])
   useEffect(() => {
     const panelShortcutBlocked = () =>
-      uiMode !== 'figma' || showHome || !ready || switching || desktopStatus.transitioning || largeDocument ||
+      showHome || !ready || switching || desktopStatus.transitioning || largeDocument ||
       !!source || editor.interactionActive || editor.state.busy ||
       editor.propertyPreviewActive || hasPendingEdits(editor) ||
       shortcutTargetOwnsKeyboard(document.activeElement) ||
@@ -1370,13 +1370,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       return true
     }
     const panelCommands: Readonly<Record<string, () => boolean>> = {
-      '1': () => showLeftPanel('layers'),
-      '2': () => showLeftPanel('assets'),
-      '3': () => showLibrariesPanel(),
-      '8': () => showRightPanel('design'),
-      '9': () => showRightPanel('prototype'),
-      '0': () => showRightPanel('inspect'),
+      'show-layers-panel': () => showLeftPanel('layers'),
+      'show-assets-panel': () => showLeftPanel('assets'),
+      'show-libraries-panel': () => showLibrariesPanel(),
+      'show-design-panel': () => showRightPanel('design'),
+      'show-prototype-panel': () => showRightPanel('prototype'),
+      'show-inspect-panel': () => showRightPanel('inspect'),
     }
+    const scaleCommands = new Set(['interface-scale-in', 'interface-scale-out', 'interface-scale-reset'])
     const sidebarCommands = createSidebarChromeCommands({
       uiMode, uiHidden, uiMinimized, showLayers, showInspector,
       ready: () => ready && !showHome && !switching && !desktopStatus.transitioning && !largeDocument && !source &&
@@ -1408,19 +1409,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       'save-version-history': () => { if (showHome || largeDocument || modalOwnsKeyboard(document.activeElement)) return false; setHistoryCreateMilestone(true); setShowHistory(true); return true },
     })
     const onKey = (event: KeyboardEvent) => {
-      // The panel and interface-scale chords are Figma-only. Sketch keeps its
-      // existing Option-Command sidebars and hide/minimize handling.
-      if (uiMode !== 'figma') return
-      const primary = shortcutPlatform() === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
-      const altPanel = event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey ? /^Digit([012389])$/.exec(event.code) : null
-      const backslash = event.code === 'Backslash' && (event.key === '\\' || event.key === '\u001c')
-      const germanHide = germanFigmaKeyboard && (event.code === 'Period' || event.code === 'Backquote')
-      const hideAll = primary && !event.altKey && !event.shiftKey && (backslash || germanHide)
-      const scaleChord = event.altKey && event.shiftKey && (event.metaKey !== event.ctrlKey) &&
-        (event.code === 'Equal' || event.code === 'Minus' || event.code === 'Digit0')
-      const scale = scaleChord ? resolveShortcut(event, shortcutContext)?.command : undefined
-      const scaleCommand = scale === 'interface-scale-in' || scale === 'interface-scale-out' || scale === 'interface-scale-reset' ? scale : null
-      if (!altPanel && !scaleCommand && !hideAll) return
+      // Panel and interface-scale chords resolve through the selected shortcut
+      // profile and custom overrides, never hardcoded Alt+digits (#6104).
+      const action = resolveShortcut(event, { ...shortcutContext, platform: shortcutPlatform() })?.command
+      if (!action || (!(action in panelCommands) && !scaleCommands.has(action))) return
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
           event.getModifierState?.('AltGraph') || shortcutTargetOwnsKeyboard(event.target) ||
           document.querySelector('.file-menu, .workspace-actions[open], .view-menu[open]') ||
@@ -1428,25 +1420,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           showHome || !ready || switching || desktopStatus.transitioning || largeDocument ||
           source?.openingPreview || source?.nativeCanvas || editor.interactionActive || editor.state.busy ||
           editor.propertyPreviewActive || hasPendingEdits(editor)) return
-      // de-QWERTZ already uses this physical key for the pixel grid.
-      if (hideAll && resolveShortcut(event, shortcutContext)) return
-      if (scaleCommand) {
-        event.preventDefault()
-        event.stopPropagation()
-        changeInterfaceScale(scaleCommand)
-        return
-      }
       event.preventDefault()
       event.stopPropagation()
-      if (hideAll) { setUiHidden(value => !value); return }
-      panelCommands[altPanel![1]]?.()
+      if (scaleCommands.has(action)) changeInterfaceScale(action as 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset')
+      else panelCommands[action]?.()
     }
     window.addEventListener('keydown', onKey, true)
     return () => {
       window.removeEventListener('keydown', onKey, true)
       registerChromeCommands(undefined)
     }
-  }, [uiMode, editor, desktop, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, menu, shortcutContext, germanFigmaKeyboard, toggleUi, toggleFigmaChrome, changeInterfaceScale, openLibraries, showLayers, showInspector, uiMinimized, uiHidden])
+  }, [uiMode, editor, desktop, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, menu, shortcutContext, toggleUi, toggleFigmaChrome, changeInterfaceScale, openLibraries, showLayers, showInspector, uiMinimized, uiHidden])
   useEffect(() => {
     // Shift+Space previews beside the canvas. Option-Command-Return presents.
     if (uiMode !== 'figma' || showHome || !ready || largeDocument) return

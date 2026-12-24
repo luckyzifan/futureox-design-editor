@@ -918,6 +918,7 @@ main {
   border-radius: 50%;
   background: #a5a1b7;
 }
+footer[hidden] { display: none !important; }
 .canvas-controls {
   position: absolute;
   z-index: 12;
@@ -1891,6 +1892,11 @@ footer button {
 }
 
 .component-panel h3,
+.component-swap-field { display: grid; gap: 4px; min-width: 0; }
+.component-swap-label { font-size: 10px; color: inherit; opacity: .72; white-space: nowrap; }
+.component-swap-field .app-select,
+.component-swap-field .app-select-trigger { width: 100%; min-width: 0; }
+.component-swap-field .app-select-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .component-source {
   color: var(--workspace-accent);
 }

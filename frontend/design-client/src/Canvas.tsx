@@ -244,7 +244,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const shortcutProfile = useShortcutProfile(), shortcutProfileMode = useShortcutProfileMode()
   const outlineExitKey = shortcutLabels('toggle-outlines', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: shortcutProfileMode !== 'follow-layout' })
   const { paper } = useSketchAppearance()
-  const hideSelection = uiMode === 'sketch' && !sketchOutlines
+  const hideSelection = uiMode === 'sketch' && !sketchOutlines, sketchSquareGrid = uiMode === 'sketch' && state.grid
   const componentDrag = useSyncExternalStore(subscribeComponentDrag, componentDragSnapshot, componentDragSnapshot)
   const componentSelection = componentChromeSelection(uiMode, state.selection.map(id => state.doc.nodes[id]))
   const selectionColor = componentSelection ? COMPONENT_PURPLE : selectionStroke(uiMode)
@@ -778,7 +778,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       startupDocument.current.session === editor.sessionGeneration && startupDocument.current.preview === startupPreview)
   const lastCapturedPreviewRef = useRef<{ docId: string; version: number; pageId: string } | null>(null)
   useEffect(() => {
-    if (screenPaper || loading || !onCapturePreview || !exactCurrent || state.grid || state.checkerboard || state.pixelPreview || editor.interactionActive) return
+    if (screenPaper || loading || !onCapturePreview || !exactCurrent || sketchSquareGrid || state.checkerboard || state.pixelPreview || editor.interactionActive) return
     if (lastCapturedPreviewRef.current &&
         lastCapturedPreviewRef.current.docId === state.doc.id &&
         lastCapturedPreviewRef.current.version === state.version &&
@@ -808,7 +808,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }, 'image/webp', .85)
     }, 600)
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [screenPaper, loading, onCapturePreview, exactCurrent, state.doc, state.version, state.page, view, state.grid, state.checkerboard, state.pixelPreview, size.width, size.height, editor])
+  }, [screenPaper, loading, onCapturePreview, exactCurrent, state.doc, state.version, state.page, view, sketchSquareGrid, state.checkerboard, state.pixelPreview, size.width, size.height, editor])
   const [geometryReady, setGeometryReady] = useState(false)
   const geometryReadyRef = useRef(false)
   geometryReadyRef.current = geometryReady
@@ -4401,7 +4401,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const world = d.matrices[id]
       const documentSpace = source.colorManagement?.documentSpace ?? 'srgb'
       const candidateBox = rotationSourceCandidateBox(
-        node, world, documentSpace, state.grid, state.checkerboard, state.pixelPreview !== 0,
+        node, world, documentSpace, sketchSquareGrid, state.checkerboard, state.pixelPreview !== 0,
       )
       const page = paperDocument(source, state.page, paper).pages.find(item => item.id === state.page)
       if (!candidateBox || !node || !world || !page) {
@@ -4426,7 +4426,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           if (d.rotationGesturePlan === undefined) {
             d.rotationGesturePlan = prepareRotationGesturePlan({
               node, world, others, center, degrees: 0, pageBackground: page.background, parent, ancestors,
-              nodes: source.nodes, documentSpace, grid: state.grid, checkerboard: state.checkerboard,
+              nodes: source.nodes, documentSpace, grid: sketchSquareGrid, checkerboard: state.checkerboard,
               pixelPreview: state.pixelPreview !== 0,
             })
           }
@@ -4491,7 +4491,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         !frame.interactionDocument && frame.document === source && source === state.doc &&
         frame.pageId === state.page && frame.epoch === d.session &&
         frame.view.x === d.view.x && frame.view.y === d.view.y && frame.view.zoom === d.view.zoom &&
-        !source.colorManagement && !state.grid && !state.checkerboard && !state.pixelPreview
+        !source.colorManagement && !sketchSquareGrid && !state.checkerboard && !state.pixelPreview
       const plan = ready ? groupDragPreviewPlan(source, state.page, d.ids, listed) : null
       if (!ready || !plan || !groupDragFits(plan, matrix, margin) || !host.current) {
         d.groupFollow = null
@@ -4565,7 +4565,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // A rectangular screen crop also contains everything behind a selection.
       // Nested, overlapping and optical content stays on its actual layer path.
       d.followPlan = isolatedRoot && page && /^#[a-f0-9]{6}(?:ff)?$/i.test(page.background) &&
-        !state.grid && !state.checkerboard && !state.pixelPreview && frame && !frame.preview &&
+        !sketchSquareGrid && !state.checkerboard && !state.pixelPreview && frame && !frame.preview &&
         frame.document === state.doc && frame.pageId === state.page && frame.epoch === d.session &&
         frame.view.x === d.view.x && frame.view.y === d.view.y && frame.view.zoom === d.view.zoom
           ? retainedBoardPlan(state.doc,state.page,d.ids,{scene:interactionScene,epoch:d.session}) : null
@@ -4791,7 +4791,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const primaryRadii = uiMode === 'sketch'
           ? sketchRadiiAfterDrag(d.node, d.handle as CornerIndex, local, from, e.metaKey || e.ctrlKey, e.altKey)
           : cornerRadiiAfterDrag(d.node.width, d.node.height, d.node.radii, d.handle as CornerIndex, local, !e.altKey, from)
-        const patches: Record<string, Partial<DesignNode>> = { [d.node.id]: { radii: primaryRadii } }
+        const patches: Record<string, Partial<DesignNode>> = { [d.node.id]: { radii: primaryRadii, ...(uiMode !== 'sketch' && d.node.autoCorners ? { autoCorners: undefined } : {}) } }
         if (d.ids.length > 1) {
           const handleIndex = d.handle as CornerIndex
           const delta = primaryRadii[handleIndex] - (d.node.radii[handleIndex] ?? 0)
@@ -4800,16 +4800,16 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             if (peerId === d.node.id) continue
             const peer = d.sourceDocument?.nodes[peerId] ?? editor.authoredDocument.nodes[peerId]
             if (!peer || peer.locked || !rectangleCornerTarget(peer) || (uiMode === 'sketch' && peer.autoCorners)) continue
-            const limit = maxRectCornerRadius(peer.width, peer.height)
+            const limit = maxRectCornerRadius(peer.width, peer.height), detach = uiMode !== 'sketch' && peer.autoCorners ? { autoCorners: undefined } : {}
             if (uniform) {
               const nextVal = Math.max(0, Math.min(limit, primaryRadii[handleIndex]))
-              patches[peerId] = { radii: [nextVal, nextVal, nextVal, nextVal] }
+              patches[peerId] = { radii: [nextVal, nextVal, nextVal, nextVal], ...detach }
             } else {
               const nextRadii: [number, number, number, number] = [
                 peer.radii[0] ?? 0, peer.radii[1] ?? 0, peer.radii[2] ?? 0, peer.radii[3] ?? 0,
               ]
               nextRadii[handleIndex] = Math.max(0, Math.min(limit, nextRadii[handleIndex] + delta))
-              patches[peerId] = { radii: nextRadii }
+              patches[peerId] = { radii: nextRadii, ...detach }
             }
           }
         }
@@ -6673,7 +6673,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         width={size.width}
         height={size.height}
         view={camera}
-        grid={state.grid && !hidePanChrome && uiMode !== 'sketch'}
+        grid={false}
         checkerboard={state.checkerboard}
         pixelPreview={state.pixelPreview}
         animation={animation} animationSource={editor}
@@ -6687,7 +6687,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       {!nativeSource&&!openingSource&&showStartup && <StartupPreview preview={startupPreview!} view={view} loading={loading} width={size.width} height={size.height}/>}
       {geometryReady && !gpuPreviewAvailable && cameraLeaf((camera, display) => <CanvasEditPreview document={editPreviewDocument} baseDocument={editPreviewBaseDocument} selection={state.selection} pageId={state.page}
         vectorSupport={vectorPreviewSupport} captureFrame={presented} epoch={editor.sessionGeneration} scene={interactionScene}
-        vectorSupported={vectorPreviewSupported} sourceHost={host} control={retainedMove} canCapture={!residentWebgpuEditSync && !state.grid && !state.checkerboard && !!presentationScopeMatches && presented.document === state.doc && !presented.preview}
+        vectorSupported={vectorPreviewSupported} sourceHost={host} control={retainedMove} canCapture={!residentWebgpuEditSync && !sketchSquareGrid && !state.checkerboard && !!presentationScopeMatches && presented.document === state.doc && !presented.preview}
         view={display} requestedView={camera} size={size} visible={!!editPreviewVisible} inputAt={editInputAt.current}/>)}
       {domEditPreviewSupported && editPreviewVisible && <span className="canvas-edit-status" role="status">{chromeCopy.editPreviewRefining}</span>}
       {outlineScene && cameraLeaf((_, display) =>

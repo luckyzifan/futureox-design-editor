@@ -18,6 +18,8 @@ export type OperationStatus =
   | { key: 'sketchPageDeleteConfirmationUnavailable' | 'sketchPageDeleteChanged' | 'sketchPageDependencyChanged' }
   | { key: 'sizingSetToFixed'; axis: 'width' | 'height'; layerName: string }
   | { key: 'eyedropperAppliedVariable'; variableName: string }
+  | { key: 'eyedropperColorBound'; name: string }
+  | { key: 'eyedropperBindUnavailable' | 'eyedropperNoReference' }
   | { key: 'pdfFramesExported'; delivered: string; output: 'book' | 'separate'; count: number; rasterCount: number; rasterScale: number }
 export type MessagePresentation = Readonly<{ raw: string; status: OperationStatus }>
 /** Only explicitly tagged producers localize; arbitrary text is never interpreted. */
@@ -120,6 +122,9 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'devModeCannotImportImages': return 'Dev Mode is view-only; images cannot be imported.'
     case 'eyedropperLockedTarget': return 'Locked layers cannot be changed with the eyedropper'
     case 'eyedropperUnsupportedTarget': return 'The selected layer cannot receive an eyedropper color'
+    case 'eyedropperColorBound': return `Bound ${status.name}`
+    case 'eyedropperBindUnavailable': return 'The selected layer cannot bind that color variable or style'
+    case 'eyedropperNoReference': return 'No color variable or style on the target layer; fill was not changed'
     case 'saveBlockedObserver': return 'Another window is editing this design. The current document is read-only; reload or take over editing before saving.'
     case 'saveBlockedReadonlyFile': return 'This file is read-only or locked. Save a copy instead.'
     case 'textPathRequiresContinuousPath': return 'Text on path requires one continuous path without branches or multiple contours.'

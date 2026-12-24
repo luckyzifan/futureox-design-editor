@@ -8,7 +8,7 @@ import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { propertyUnits, styleUnitDescription } from './property-units'
 import { useInterfacePreferences } from './interface-preference'
 import { usePropertyText } from './property-interface-messages'
-import { profilePreset, profilePresetName, profileTopology, syncProfileSeamAt } from './stroke-profile'
+import { individualStrokeWeights, profilePreset, profilePresetName, profileTopology, syncProfileSeamAt } from './stroke-profile'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
@@ -49,6 +49,22 @@ export function syncSingleSideStrokeWeight(node: DesignNode, width: number) {
   else if (side === 'right') node.strokeWeights = [0, width, 0, 0]
   else if (side === 'bottom') node.strokeWeights = [0, 0, width, 0]
   else if (side === 'left') node.strokeWeights = [0, 0, 0, width]
+}
+
+/** Apply a Figma stroke width edit to the effective individual-side source.
+ * Rendering reads stroke.sideWeights before node.strokeWeights, so a stale node
+ * array would otherwise make the inspector edit invisible on canvas. */
+export function syncIndividualStrokeWidth(node: DesignNode, stroke: NonNullable<DesignNode['strokes'][number]>, width: number, primary: boolean) {
+  stroke.width = width
+  const weights = individualStrokeWeights(node, stroke)
+  if (weights) {
+    const side = individualStrokeSideOf(weights)
+    if (side === 'top') stroke.sideWeights = [width, 0, 0, 0]
+    else if (side === 'right') stroke.sideWeights = [0, width, 0, 0]
+    else if (side === 'bottom') stroke.sideWeights = [0, 0, width, 0]
+    else if (side === 'left') stroke.sideWeights = [0, 0, 0, width]
+    else if (primary) syncSingleSideStrokeWeight(node, width)
+  } else if (primary) syncSingleSideStrokeWeight(node, width)
 }
 
 export function clearIndividualStrokeBindings(node: DesignNode, keepSides?: ReadonlySet<number>) {
@@ -98,14 +114,15 @@ export function StrokeProfilePanel({
     ps = s.widthProfile || [],
     topology = profileTopology(n)
   const canUseIndividual = uiMode === 'figma' && index === 0 && supportsIndividualStrokes(n)
-  const detectedSide = individualStrokeSideOf(n.strokeWeights)
+  const effectiveWeights = individualStrokeWeights(n, s)
+  const detectedSide = individualStrokeSideOf(effectiveWeights)
   const hasSideBindings = Object.keys(n.bindings || {}).some(k => k.startsWith('strokeWeights.'))
-  const customOpen = customExpandedId === n.id || detectedSide === 'custom' || (hasSideBindings && n.strokeWeights !== undefined)
+  const customOpen = customExpandedId === n.id || detectedSide === 'custom' || (hasSideBindings && effectiveWeights !== undefined)
   const activeSide: IndividualStrokeSide = sideSelection
-    ?? (customOpen && n.strokeWeights !== undefined ? 'custom' : detectedSide)
+    ?? (customOpen && effectiveWeights !== undefined ? 'custom' : detectedSide)
   // The chosen side owns the panel even while its weight is temporarily 0,
   // where value inference alone would expand the four-side grid.
-  useEffect(() => { setSideSelection(null) }, [n.id, n.strokeWeights === undefined])
+  useEffect(() => { setSideSelection(null) }, [n.id, effectiveWeights === undefined])
   const units = canUseIndividual ? propertyUnits(editor.state.doc, n.id, editor.parentMap()) : undefined
   const unitScale = units?.style ?? 1
   const unitDescription = canUseIndividual ? styleUnitDescription(editor.state.doc, [n.id], editor.parentMap()) : undefined
@@ -115,17 +132,23 @@ export function StrokeProfilePanel({
     else setCustomExpandedId(null)
     update((target) => {
       if (!supportsIndividualStrokes(target)) return
-      const prevMax = target.strokeWeights ? Math.max(0, ...target.strokeWeights) : 0
-      const baseW = prevMax > 0 ? prevMax : (target.strokes[0]?.width ?? 1) || 1
+      const stroke = target.strokes[index]
+      if (!stroke) return
+      const currentWeights = individualStrokeWeights(target, stroke)
+      const prevMax = currentWeights ? Math.max(0, ...currentWeights) : 0
+      const baseW = prevMax > 0 ? prevMax : (stroke.width ?? 1) || 1
       if (nextSide === 'all') {
-        if (target.strokes[0] && target.strokes[0].width === 0 && prevMax > 0) target.strokes[0].width = prevMax
+        if (stroke.width === 0 && prevMax > 0) stroke.width = prevMax
         delete target.strokeWeights
+        delete stroke.sideWeights
         clearIndividualStrokeBindings(target)
       } else {
-        target.strokeWeights = individualStrokePresetWeights(nextSide, baseW, target.strokeWeights)
+        const next = individualStrokePresetWeights(nextSide, baseW, currentWeights)
+        if (stroke.sideWeights !== undefined) stroke.sideWeights = next
+        else target.strokeWeights = next
         if (nextSide !== 'custom') {
-          clearZeroedIndividualStrokeBindings(target, target.strokeWeights)
-          if (target.strokes[0]) target.strokes[0].width = baseW
+          clearZeroedIndividualStrokeBindings(target, next)
+          stroke.width = baseW
         }
       }
     }, '修改四边描边')
@@ -133,12 +156,16 @@ export function StrokeProfilePanel({
   const changeSideWeight = (sideIdx: 0 | 1 | 2 | 3, value: number) => {
     update((target) => {
       if (!supportsIndividualStrokes(target)) return
-      const fallback = target.strokes[0]?.width ?? 1
-      const next: [number, number, number, number] = target.strokeWeights
-        ? [...target.strokeWeights]
+      const stroke = target.strokes[index]
+      if (!stroke) return
+      const fallback = stroke.width ?? 1
+      const current = individualStrokeWeights(target, stroke)
+      const next: [number, number, number, number] = current
+        ? [...current] as [number, number, number, number]
         : [fallback, fallback, fallback, fallback]
       next[sideIdx] = value
-      target.strokeWeights = next
+      if (stroke.sideWeights !== undefined) stroke.sideWeights = next
+      else target.strokeWeights = next
     }, INDIVIDUAL_STROKE_SIDE_LABELS[sideIdx])
   }
   const replace = (points?: WidthPoint[]) =>
@@ -195,7 +222,7 @@ export function StrokeProfilePanel({
               <option value="custom">{trProp('自定义')}</option>
             </SketchSelect>
           </label>
-          {activeSide === 'custom' && n.strokeWeights && (
+          {activeSide === 'custom' && effectiveWeights && (
             <div className="field-grid">
               {([0, 1, 2, 3] as const).map((sideIdx) => {
                 const labelKey = INDIVIDUAL_STROKE_SIDE_LABELS[sideIdx]
@@ -209,7 +236,7 @@ export function StrokeProfilePanel({
                     unitScale={unitScale}
                     label={trProp(labelKey)}
                     caption={uiMode === 'figma' ? (['T', 'R', 'B', 'L'] as const)[sideIdx] : undefined}
-                    value={n.strokeWeights![sideIdx]}
+                    value={effectiveWeights[sideIdx]}
                     min={0}
                     max={10000}
                     onChange={(v) => changeSideWeight(sideIdx, v)}

@@ -824,7 +824,7 @@ export function TextStylePanel({
         const runs = node.textRuns ?? []
         const hasUnderline = node.text.length > 0 && runs.length > 0 && wholeTextRunValues(node, r => !!r?.underline).every(Boolean)
         const hasStrike = node.text.length > 0 && runs.length > 0 && wholeTextRunValues(node, r => !!r?.strikethrough).every(Boolean)
-        const decCopy = { en: { group: 'Decoration', none: 'None', underline: 'Underline', strike: 'Strikethrough' }, 'zh-CN': { group: '文本装饰', none: '无装饰', underline: '下划线', strike: '删除线' } }[locale]
+        const decCopy = { en: { group: 'Decoration', none: 'None', italic: 'Italic', underline: 'Underline', strike: 'Strikethrough' }, 'zh-CN': { group: '文本装饰', none: '无装饰', italic: '斜体', underline: '下划线', strike: '删除线' } }[locale]
         const toggleDecoration = (kind: 'none' | 'underline' | 'strikethrough') => {
           editor.updateProperties(ids, n => {
             if (!n.text.length) return

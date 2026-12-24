@@ -455,3 +455,46 @@ test('#5849 Layers show zero-match state, Escape clears type filters, and focus 
   })
   expect(document.querySelector('[data-testid="layers-empty-state"]')).toBeNull()
 })
+
+
+test('#6103 Figma DesignTools and SpecificationDialog close when switching to Sketch', async () => {
+  await renderApp()
+  await act(async () => {
+    window.dispatchEvent(new dom.window.CustomEvent('futureox-open-panel', { detail: { panel: 'variables' } }))
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  })
+  await waitFor('.design-tools')
+  expect(document.querySelector('.design-tools')).not.toBeNull()
+  await switchMode('Sketch')
+  expect(document.querySelector('.design-tools')).toBeNull()
+  const source = await import('node:fs/promises').then(async fs => fs.readFile((await import('node:url')).fileURLToPath(new URL('./App.tsx', import.meta.url)), 'utf8'))
+  const cleanup = source.slice(source.indexOf('const uiModeSwitch = useRef(uiMode)'), source.indexOf('useLayoutEffect(() => { setSketchComponents(false) }', source.indexOf('const uiModeSwitch')))
+  expect(cleanup).toContain('setSpecification(null)')
+  expect(cleanup).toContain('setShowTools(false)')
+  expect(cleanup).toContain('setSpecification(null); setShowTools(false)')
+})
+
+test('#6104 App chrome shortcuts honor decoupled profiles and per-scheme custom overrides', async () => {
+  await renderApp()
+  expect(document.querySelector('.layers-panel')?.getAttribute('aria-label')).toBe('页面与图层')
+  await act(async () => {
+    shortcutPreference.setMode('sketch-like')
+    canvas().focus()
+  })
+  // Option+2 is not a panel chord in the Sketch profile even while Figma is active.
+  const ignored = await press(canvas(), '™', 'Digit2', { altKey: true })
+  expect(ignored.defaultPrevented).toBe(false)
+  expect(document.querySelector('.layers-panel')?.getAttribute('aria-label')).toBe('页面与图层')
+  await act(async () => {
+    shortcutPreference.reset()
+    interfacePreference.set({ shortcutOverrides: { figma: { 'interface-scale-in': 'Mod+Alt+9' }, sketch: {} } })
+    canvas().focus()
+  })
+  const custom = await press(canvas(), '9', 'Digit9', { metaKey: true, altKey: true })
+  expect(custom.defaultPrevented).toBe(true)
+  expect(interfacePreference.getSnapshot().interfaceScale).toBeCloseTo(1.1, 6)
+  await act(async () => { interfacePreference.set({ interfaceScale: 1 }); canvas().focus() })
+  const old = await press(canvas(), '=', 'Equal', { metaKey: true, altKey: true, shiftKey: true })
+  expect(old.defaultPrevented).toBe(false)
+  expect(interfacePreference.getSnapshot().interfaceScale).toBe(1)
+})

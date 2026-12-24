@@ -449,14 +449,18 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
   const useSketchProfile = layout.profileExplicit ? profile === 'sketch-like' : (uiMode === 'sketch' || (!uiMode && profile === 'sketch-like'))
   const sketchModeChrome = uiMode === 'sketch' && useSketchProfile
   const bindings = common.filter(binding =>
+    !(useSketchProfile && binding.command === 'toggle-ui') &&
+    !(binding.command === 'select-matching' && (uiMode === 'sketch' || useSketchProfile)) &&
+    !(useSketchProfile && binding.command === 'select-inverse') &&
     (uiMode !== 'sketch' || binding.command !== 'select-matching') &&
     (!sketchSelection || binding.command !== 'select-inverse') &&
     // Figma's frame-selection chord does not belong to the Sketch layout, and
     // macOS Sketch uses ⌘Y for Create Component. Windows/Linux keep the native
     // Ctrl+Alt+K menu chord (#4752).
-    (!sketchModeChrome || (binding.command !== 'frame-selection' &&
-      !(platform === 'mac' && binding.command === 'create-component'))))
+    (!sketchModeChrome || binding.command !== 'frame-selection') &&
+    !(useSketchProfile && platform === 'mac' && binding.command === 'create-component'))
     .map(binding => ({ ...binding }))
+  if (useSketchProfile) bindings.push({ command: 'toggle-ui', combo: 'Mod+.', physicalCode: 'Period' })
   if (useSketchProfile) {
     for (const command of ['set-tool-brush', 'set-tool-annotate', 'set-tool-vector-lasso']) tools.delete(command)
   } else bindings.push(...figmaBindings, pixelPreviewBinding(platform), {
@@ -513,6 +517,8 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
   }
   // Hold the backquote key to preview the canvas at 100% actual size in Sketch.
   if (uiMode === 'sketch') bindings.push({ command: 'preview-actual-size', combo: '`', physicalCode: 'Backquote' })
+  if (profile === 'sketch-like' && platform === 'mac')
+    bindings.push({ command: 'create-component', combo: 'Mod+Y' })
   if (uiMode === 'sketch' && platform === 'mac') bindings.unshift(
     // An explicit Figma shortcut profile keeps Mod+Y for outline view, so
     // Sketch's native Mod+Y create-component chord applies only to Sketch.
@@ -539,6 +545,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
     { command: 'align-vertical-center', combo: 'Ctrl+Mod+V' },
   )
   if (profile === 'sketch-like') {
+    bindings.push({ command: 'select-matching', combo: 'Mod+Shift+M' })
     tools.set('set-tool-default', undefined); tools.set('set-tool-pen', 'V'); tools.set('set-tool-pencil', 'P')
     tools.set('set-tool-slice', 'E'); tools.set('set-tool-eraser', undefined); tools.set('set-tool-comments', 'N')
     tools.set('set-tool-eyedropper', platform === 'mac' ? 'Ctrl+C' : 'Shift+I')
@@ -555,7 +562,6 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       bindings.push({ command: 'auto-pin-selection', combo: 'Shift+A' }, { command: 'auto-pin-contents', combo: 'Alt+Shift+A' })
       bindings.push({ command: 'toggle-sketch-borders', combo: 'Shift+B' })
       bindings.push({ command: 'toggle-sketch-fills', combo: 'Shift+F' })
-      bindings.push({ command: 'select-matching', combo: 'Mod+Shift+M' })
       bindings.push(
         { command: 'toggle-left-sidebar', combo: 'Mod+Alt+1', physicalCode: 'Digit1' },
         { command: 'toggle-right-inspector', combo: 'Mod+Alt+2', physicalCode: 'Digit2' },
@@ -881,6 +887,12 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       { command: 'text-align-left', combo: 'Mod+Shift+[', physicalCode: 'BracketLeft' },
       { command: 'text-align-center', combo: 'Mod+Shift+\\', physicalCode: 'Backslash' },
       { command: 'text-align-right', combo: 'Mod+Shift+]', physicalCode: 'BracketRight' },
+    )
+  }
+  if (profile === 'figma-like' && uiMode !== 'sketch' && keyboardLayout === 'de-qwertz') {
+    bindings.push(
+      { command: 'toggle-ui', combo: 'Mod+`', physicalCode: 'Backquote' },
+      { command: 'minimize-ui', combo: 'Mod+Shift+`', physicalCode: 'Backquote' },
     )
   }
   const emittedOverrides = new Set<string>()

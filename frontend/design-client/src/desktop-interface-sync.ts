@@ -155,8 +155,9 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
     if (previous.mode === null) {
       synced.current = { mode: uiMode, shortcutProfile, sketchKey: sketchViewKey, sketchPause, figmaViewKey, figmaReviewKey, editHistoryKey }
       if (desktop.setInterfaceMode) {
-        if (uiMode === 'figma' && shortcutProfile === shortcutProfileForUiMode('figma')) send(desktop.setInterfaceMode(uiMode))
-        else send(desktop.setInterfaceMode(uiMode, { shortcutProfile }))
+        const hasOverrides = Object.keys(shortcutOverrides).length > 0
+        if (uiMode === 'figma' && shortcutProfile === shortcutProfileForUiMode('figma') && !hasOverrides) send(desktop.setInterfaceMode(uiMode))
+        else send(desktop.setInterfaceMode(uiMode, { shortcutProfile, ...(hasOverrides ? { shortcutOverrides } : {}) }))
       }
       if (desktop.setShortcutProfile) send(desktop.setShortcutProfile(shortcutProfile))
       if (desktop.setEditHistory) send(desktop.setEditHistory(editHistory))
@@ -166,7 +167,7 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
     if (previous.mode !== uiMode) {
       synced.current = { mode: uiMode, shortcutProfile, sketchKey: sketchViewKey, sketchPause, figmaViewKey, figmaReviewKey, editHistoryKey }
       if (desktop.setInterfaceMode) {
-        send(desktop.setInterfaceMode(uiMode, { shortcutProfile, sketchView, sketchPause, figmaView, figmaReview, editHistory }))
+        send(desktop.setInterfaceMode(uiMode, { shortcutProfile, shortcutOverrides, sketchView, sketchPause, figmaView, figmaReview, editHistory }))
       } else {
         if (desktop.setEditHistory) send(desktop.setEditHistory(editHistory))
         sendModeState()
@@ -176,7 +177,7 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
     if (shortcutProfile !== previous.shortcutProfile) {
       previous.shortcutProfile = shortcutProfile
       if (desktop.setShortcutProfile) send(desktop.setShortcutProfile(shortcutProfile))
-      else if (desktop.setInterfaceMode) send(desktop.setInterfaceMode(uiMode, { shortcutProfile }))
+      else if (desktop.setInterfaceMode) send(desktop.setInterfaceMode(uiMode, { shortcutProfile, shortcutOverrides }))
     }
     if (editHistoryKey !== previous.editHistoryKey) {
       previous.editHistoryKey = editHistoryKey
