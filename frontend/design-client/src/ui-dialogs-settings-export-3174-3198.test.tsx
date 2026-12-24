@@ -87,8 +87,8 @@ describe('Batch 4 UI, CSS, dialog, keyboard & shortcut regressions (#3174–#319
 
   test('#3195 command-search dialog max-height accounts for backdrop vertical padding', () => {
     const css = readCss('command-search.css')
-    expect(css).toContain('calc(100dvh - 12vh - 32px)')
-    expect(css).toContain('calc(100dvh - 10vh - 32px)')
+    expect(css).toContain('calc(100dvh - 12vh - 48px)')
+    expect(css).toContain('calc(100dvh - 10vh - 48px)')
   })
 
   test('#3196 dialog-list grows cleanly inside .dialog-body instead of collapsing below one row', () => {
@@ -372,21 +372,25 @@ describe('Batch 4 mounted interactive regressions (#3174, #3179, #3181, #3182, #
       .filter(b => b.getAttribute('aria-label')?.includes('恢复版本'))
     expect(restoreButtons.length).toBeGreaterThanOrEqual(2)
 
-    await act(async () => { restoreButtons[0].click() })
+    // #5739: the head revision is already current, so restoring it is refused
+    // up front by disabling its restore button.
+    expect(restoreButtons[0].disabled).toBe(true)
+
+    await act(async () => { restoreButtons[1].click() })
     const alertDialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!
     expect(alertDialog).not.toBeNull()
     const describedBy = alertDialog.getAttribute('aria-describedby')
     expect(describedBy).toBeTruthy()
     const bodyEl = document.getElementById(describedBy!)
-    expect(bodyEl?.textContent).toMatch(/2/)
+    expect(bodyEl?.textContent).toMatch(/1/)
 
     const listSection = document.querySelector<HTMLElement>('[aria-label="历史版本列表"]')!
     expect(listSection.getAttribute('aria-hidden')).toBe('true')
     expect(restoreButtons.every(b => b.disabled)).toBe(true)
 
     // Attempting to click another revision's restore button cannot retarget pending revision.
-    await act(async () => { restoreButtons[1].click() })
-    expect(document.getElementById(describedBy!)?.textContent).toMatch(/2/)
+    await act(async () => { restoreButtons[0].click() })
+    expect(document.getElementById(describedBy!)?.textContent).toMatch(/1/)
   })
 
   test('#3185 ViewControls zoom spinbutton handles Escape cleanly without leaking focus to canvas and steps on ArrowUp/Down', async () => {

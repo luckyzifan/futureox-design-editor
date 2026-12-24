@@ -709,7 +709,10 @@ describe('#2117 Workspace, Dark Mode, ⌘K, Minimap/Outlines, Dividers & AVIF', 
     doc.pages.push({ id: crypto.randomUUID(), name: '---', children: [], background: '#f5f5f5' })
     validateDocument(doc)
 
-    expect(layerExportFormatOptions(false, 'png')).toContain('avif')
+    // The Sketch export row lists AVIF only when the runtime can encode it
+    // (jsdom cannot), but an authored AVIF setting always keeps its entry.
+    expect(layerExportFormatOptions(false, 'png')).not.toContain('avif')
+    expect(layerExportFormatOptions(false, 'avif')).toContain('avif')
     expect(layerExportFormatOptions(true, 'avif')).toContain('avif')
     expect(layerExportFormatLabel('avif', true, (s) => s)).toBe('AVIF')
     const plan = planAllAssets(doc, { scope: 'page', pageId: doc.pages[0].id, revision: 1 })

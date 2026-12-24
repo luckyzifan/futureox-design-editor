@@ -172,12 +172,18 @@ test('#3628 image fit keeps English copy and the transform/tile disabled state',
   expect(optionLabels(menu)).toEqual(['Fill', 'Fit', 'Stretch'])
   await dismissWithEscape(fit, 'Image fit')
 
-  const locked: Paint = { ...paint('#ff0000'), kind: 'image', transform: [1, 0, 0, 1, 0, 0] as Matrix }
+  const locked: Paint = { ...paint('#ff0000'), kind: 'image', transform: [1, 0.25, 0, 1, 0, 0] as Matrix }
   await render(<ImageFillHarness key="en-locked" initial={locked} onValue={() => {}} />, 'figma')
   const disabled = trigger('Image fit')
   expect(disabled.disabled).toBe(true)
   await act(async () => { disabled.click() })
   expect(listbox('Image fit')).toBeNull()
+
+  // A pure rotation keeps the fit selector usable; only a skewed crop
+  // transform (or active tiling) still disables it.
+  const rotated: Paint = { ...paint('#ff0000'), kind: 'image', transform: [0, 1, -1, 0, 1, 0] as Matrix }
+  await render(<ImageFillHarness key="en-rotated" initial={rotated} onValue={() => {}} />, 'figma')
+  expect(trigger('Image fit').disabled).toBe(false)
 })
 
 test('#3538 Sketch export row affix mode is an app listbox that updates and dismisses safely', async () => {

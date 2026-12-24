@@ -158,6 +158,7 @@ for (const uiMode of ['figma', 'sketch'] as const) {
       ['none', '无', 'true'],
       ['arrow', '线条箭头', 'false'],
       ['triangle', '实心三角', 'false'],
+      ['reversed-triangle', '反向三角', 'false'],
       ['circle', '实心圆', 'false'],
       ['diamond', '实心菱形', 'false'],
       ['square', '实心方形', 'false'],
@@ -405,7 +406,7 @@ test('#3516 #3517 #3558 English copy keeps app listbox labels and option order',
   await act(async () => { cap.button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
   const marker = await openMenu('Start marker')
   expect([...marker.listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(option => option.textContent)).toEqual([
-    'None', 'Line arrow', 'Filled triangle', 'Filled circle', 'Filled diamond', 'Filled square', 'Perpendicular line',
+    'None', 'Line arrow', 'Filled triangle', 'Reversed triangle', 'Filled circle', 'Filled diamond', 'Filled square', 'Perpendicular line',
   ])
   await act(async () => { marker.button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
   expect(layer(line.id).strokes[0].align).toBe('center')

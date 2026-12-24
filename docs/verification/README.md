@@ -1,5 +1,6 @@
 # 验证结论
 
+- [2026-12-24 UI/导出/插件单测断言随近期重构同步（#5818 B 部分）](UI_ASSERTION_SYNC_5818_20261224.zh-CN.md)（16 个陈旧测试文件与 1 个 Rust 集成测试逐条对照源码与提交记录核实后同步：AppSelect 迁移、Figma 侧栏改名、效果菜单精简、均匀网格边界线渲染、AVIF 编码门控、插件模式隔离、代码生成语言选择器、叠层感知渐变描边 PDF 导出等；仅改测试文件，产品源码零改动；17 文件 128 用例、tsc、契约/ratchet、`suite_sketch_1` 定向通过，仅余 2 项基线既有失败；未做真实 Electron/GPU 验收）
 - [2026-12-24 发布组件清单与 Staged 验收检查记录（#88 / #85）](RELEASE_ACCEPTANCE_INVENTORY_20261224.zh-CN.md)（当前 `main` `50df0c585` 无包组件清单 `306/306` Rust、`13/13` JS、`124` 字体、`16` 图标、`2/2` 参考许可，`14/14` 通知一致；历史 `0.0.0.1` 三平台包哈希仅作历史记录；staged 缺侧车 fail-closed；补齐 `--bundle-dir`/`--electron-dist` 解析与测试；未做签名包及跨平台 GUI 验收，`releaseAcceptance: not_closed`）
 - [2026-12-23 精确认证、SIMD/SWAR 扫描与原生并行热路径](ROUND7_EXACT_CERTIFIED_SIMD_20261223.zh-CN.md)（sRGB 显示精确 float-bit 桶+直接写入、WGSL/GLSL 精确 divideRN/sqrtRN 估计+整数认证+回退、渐进式 JPEG 原生 DCT 块并行、不透明帧跳过反预乘、栅格/文本/Base64/几何微路径、Go fastscan MCP JSON SIMD/SWAR 扫描、前端/桌面/MCP 分配削减；Metal 109,629 语料 0 差异与配对 GPU/JPEG/Go/JS 测量，Rust/Go/TS 定向测试与类型检查通过；未做 Electron/跨平台实机验收）
 - [2026-12-24 连续缩放精修滤波列支持的场景计划短路](FILTER_COLUMN_SUPPORT_PLAN_SKIP_20261224.zh-CN.md)（`compiledFilterColumnSupport` 对已绑定原生场景计划用 `hasFilters`/`hasPrefixFilter` 能力位短路整场景扫描，回退扫描去掉逐节点过滤数组；合成 9,403 节点 Bun CPU 微基准无滤镜绑定路径 0.12346 → 0.00001 ms/调用、合格 blur 路径 0.14247 → 0.04353 ms/调用，新旧结果一致；定向 Vitest/typecheck/渲染契约/仓库契约/ratchet 通过；未做 Electron/GPU 实窗验收）

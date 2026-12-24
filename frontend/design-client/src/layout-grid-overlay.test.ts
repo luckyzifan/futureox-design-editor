@@ -34,13 +34,26 @@ test('row and uniform grids cover both axis shapes', () => {
   expect(rows[0].height).toBeCloseTo(30, 6)
   expect(rows[3].y).toBeCloseTo(90, 6)
 
+  // A continuous uniform grid (gutter 0) renders crisp boundary lines instead
+  // of filled cells: 6 vertical boundaries plus 6 horizontal ones across the
+  // 5 x 24px square spans.
   frame.layoutGrid = { ...defaultLayoutGrid(), axis: 'uniform', count: 5, gutter: 0, margin: 0 }
+  const lines = layoutGridRectangles(frame.layoutGrid, frame.id, d)
+  expect(lines).toHaveLength(12)
+  expect(lines.every(line => line.width === 0 || line.height === 0)).toBe(true)
+  expect(lines.filter(line => line.width === 0).map(line => line.x)).toEqual([0, 24, 48, 72, 96, 120])
+  expect(lines.filter(line => line.width === 0).every(line => line.height === 120)).toBe(true)
+  expect(lines.filter(line => line.height === 0).map(line => line.y)).toEqual([0, 24, 48, 72, 96, 120])
+  expect(lines.filter(line => line.height === 0).every(line => line.width === 200)).toBe(true)
+
+  // With a gutter the uniform grid still lays bounded square cells.
+  frame.layoutGrid = { ...defaultLayoutGrid(), axis: 'uniform', count: 5, gutter: 4, margin: 0 }
   const cells = layoutGridRectangles(frame.layoutGrid, frame.id, d)
   expect(cells).toHaveLength(25)
-  expect(cells[0].width).toBeCloseTo(24, 6)
-  expect(cells[0].height).toBeCloseTo(24, 6)
-  expect(cells[24].x).toBeCloseTo(96, 6)
-  expect(cells[24].y).toBeCloseTo(96, 6)
+  expect(cells.every(cell => cell.width > 0 && cell.height > 0)).toBe(true)
+  expect(cells[0].width).toBeCloseTo(20.8, 6)
+  expect(cells[24].x).toBeCloseTo(99.2, 6)
+  expect(cells[24].y).toBeCloseTo(99.2, 6)
 })
 
 test('invisible grids render nothing', () => {
@@ -75,9 +88,12 @@ test('dense 8px and 16px uniform grids on a 1440x900 frame render bounded bounda
   }
   frame.layoutGrid = { ...defaultLayoutGrid(), axis: 'uniform', alignment: 'start', sectionSize: 32,
     count: 0, gutter: 0, margin: 0 }
-  const cells = layoutGridRectangles(frame.layoutGrid, frame.id, d)
-  expect(cells.length).toBeGreaterThan(0)
-  expect(cells.every(cell => cell.width > 0 && cell.height > 0)).toBe(true)
+  // The coarse gutter-free grid joins the same boundary-line rendering.
+  const coarse = layoutGridRectangles(frame.layoutGrid, frame.id, d)
+  expect(coarse.length).toBeGreaterThan(0)
+  expect(coarse.every(rect => rect.width <= 1e-9 || rect.height <= 1e-9)).toBe(true)
+  expect(coarse.some(rect => rect.width > 0 && rect.height <= 1e-9)).toBe(true)
+  expect(coarse.some(rect => rect.height > 0 && rect.width <= 1e-9)).toBe(true)
 })
 
 test('layout grid guide lines expose column and row boundaries for snapping', () => {

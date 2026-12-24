@@ -74,7 +74,7 @@ test('a menu taller than the window ends on the bottom edge of its last whole ro
   const element = await openAt(316)
   // The mock pitch applies to top-level children. Separators inside a
   // command wrapper do not contribute a separate row.
-  expect(element.querySelectorAll('[role="menuitem"]')).toHaveLength(31)
+  expect(element.querySelectorAll('[role="menuitem"]')).toHaveLength(32)
   expect(element.querySelectorAll(':scope > [role="separator"]')).toHaveLength(2)
   expect(contentHeight(element)).toBeGreaterThan(316)
   // 316 px window: the box is pinned 8 px from the top, leaving 300 px of room.

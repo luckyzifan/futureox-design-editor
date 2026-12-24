@@ -244,13 +244,13 @@ test('#3536 frame preset category is an app listbox inside the dialog in both la
     expect(trigger.getAttribute('aria-label')).toBe('预设分类')
     expect(trigger.querySelector('.app-select-label')?.textContent).toBe('全部分类')
     const values = uiMode === 'sketch'
-      ? ['all', 'phone', 'tablet', 'desktop', 'presentation', 'watch', 'paper', 'social', 'plugin']
+      ? ['all', 'phone', 'tablet', 'desktop', 'presentation', 'watch', 'paper', 'social']
       : ['all', 'phone', 'tablet', 'desktop', 'presentation', 'watch', 'paper', 'social', 'plugin', 'archive']
     const zhLabels = uiMode === 'sketch'
-      ? ['全部分类', '手机', '平板', '桌面', '演示文稿', '手表', '纸张', '社交媒体', '插件']
+      ? ['全部分类', '手机', '平板', '桌面', '演示文稿', '手表', '纸张', '社交媒体']
       : ['全部分类', '手机', '平板', '桌面', '演示文稿', '手表', '纸张', '社交媒体', 'Figma 社区', '归档']
     const enLabels = uiMode === 'sketch'
-      ? ['All categories', 'Phone', 'Tablet', 'Desktop', 'Presentation', 'Watch', 'Paper', 'Social media', 'Plugin']
+      ? ['All categories', 'Phone', 'Tablet', 'Desktop', 'Presentation', 'Watch', 'Paper', 'Social media']
       : ['All categories', 'Phone', 'Tablet', 'Desktop', 'Presentation', 'Watch', 'Paper', 'Social media', 'Figma Community', 'Archive']
 
     let menu = await openListbox(trigger, '预设分类')

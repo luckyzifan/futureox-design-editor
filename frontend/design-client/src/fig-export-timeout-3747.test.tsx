@@ -8,8 +8,11 @@ import { Editor } from './engine'
 import { blank } from './model'
 import { ExportPanel } from './ExportPanel'
 
-vi.mock('./export', () => ({ filename: (label: string) => label }))
-vi.mock('./sketch-selection-export', () => ({ selectedSketchDocument: () => { throw new Error('selection export is not used') } }))
+vi.mock('./export', () => ({ filename: (label: string) => label, supportsAvifEncode: () => false }))
+vi.mock('./sketch-selection-export', () => ({
+  selectedSketchDocument: () => { throw new Error('selection export is not used') },
+  selectedFigDocument: () => { throw new Error('selection export is not used') },
+}))
 vi.mock('./import-file-worker', () => ({
   exportFigInWorker: vi.fn(async () => { throw new Error('FIG 导出 处理超过 120 秒预算；请拆分文件') }),
 }))
