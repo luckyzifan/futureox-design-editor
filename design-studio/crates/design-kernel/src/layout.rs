@@ -1434,15 +1434,14 @@ fn flex<F: TextMetrics>(
             }
         }
     }
-    let cross_extent = if cross == 0 {
-        doc.nodes[id].width
-    } else {
-        doc.nodes[id].height
-    };
+    let cross_extent = if cross == 0 { doc.nodes[id].width } else { doc.nodes[id].height };
     let cross_capacity = (cross_extent - pad_start[cross] - pad_end[cross]).max(0.);
+    let line_gap = line_gap.max(-cross_capacity);
+    let (min_e, max_e) = line_envelope(line_cross.iter().copied(), line_gap);
+    let intrinsic_cross = max_e - min_e;
     if lines.len() == 1 && (sketch_lines.is_none() || single_line_fill) {
         line_cross[0] = cross_capacity;
-    } else if wrapped_cross_fill && cross_capacity > intrinsic_cross {
+    } else if wrapped_cross_fill && cross_capacity + 1e-9 * cross_capacity.abs().max(1.) >= intrinsic_cross {
         // Equalize wrapped cross-fill lines by water-filling so minHeight
         // bounds act as floors without head starts and maxHeight leftovers
         // redistribute to unconstrained fill lines (#4939).

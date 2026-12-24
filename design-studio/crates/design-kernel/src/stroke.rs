@@ -639,7 +639,7 @@ pub(crate) fn outline_with_miter_limit(
         return Err("Invalid stroke width".into());
     }
     let limit = if miter_limit.is_finite() {
-        miter_limit.clamp(1., 100.)
+        miter_limit.clamp(1., MITER_LIMIT_MAX)
     } else {
         default_miter_limit()
     };
