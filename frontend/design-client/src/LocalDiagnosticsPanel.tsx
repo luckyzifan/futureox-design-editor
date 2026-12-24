@@ -45,17 +45,18 @@ const codeZh: Readonly<Record<string, string>> = {
 
 /** Localized display for the bounded diagnostic row. Stored codes stay machine-readable. */
 export function diagnosticDisplay(row: DiagnosticDisplayRow, locale: 'zh-CN' | 'en') {
+  const severity = row.severity === 'warn' ? 'warning' : row.severity
   if (locale === 'en') {
     return {
       time: new Date(row.time).toLocaleString('en-US'),
-      severity: row.severity,
+      severity,
       component: row.component,
       code: row.code,
     }
   }
   return {
     time: new Date(row.time).toLocaleString('zh-CN'),
-    severity: severityZh[row.severity] ?? row.severity,
+    severity: severityZh[severity] ?? severity,
     component: componentZh[row.component] ?? row.component,
     code: codeZh[row.code] ?? row.code,
   }
@@ -106,6 +107,13 @@ export function LocalDiagnosticsPanel() {
     } catch { setExportStatus(en ? 'Export failed.' : '导出不可用，请稍后重试。') }
     finally { if (url) { const released = url; setTimeout(() => URL.revokeObjectURL(released), 1000) } }
   }
+  const clearLogs = () => {
+    localDiagnostics.clear()
+    setQuery('')
+    setSeverityFilter('all')
+    setComponentFilter('all')
+    setCodeFilter('all')
+  }
   const retention = locale === 'en'
     ? `${records.length} kept, ${dropped} dropped.`
     : `已保留 ${records.length} 条，累计淘汰 ${dropped} 条。`
@@ -114,7 +122,7 @@ export function LocalDiagnosticsPanel() {
       <h3>{tr('本地错误日志')}</h3>
       <div className="design-ai-actions">
         <button type="button" onClick={() => void exportLogs()}>{tr('导出本地错误 JSON')}</button>
-        <button type="button" disabled={!records.length && !dropped} onClick={() => localDiagnostics.clear()}>{tr('清空日志')}</button>
+        <button type="button" disabled={!records.length && !dropped} onClick={clearLogs}>{tr('清空日志')}</button>
       </div>
     </div>
     <p className="settings-help" role="status">{tr(status === 'saved' ? '日志已保存到本地。' : status === 'loading' ? '正在读取本地日志。' : status === 'pending' ? '日志等待写入本地。' : '本地存储不可用，当前日志仅在本次会话保留。')} {retention}</p>

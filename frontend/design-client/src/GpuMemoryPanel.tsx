@@ -16,6 +16,25 @@ import { formatBytesBinary } from './shared/format-helpers'
 const KERNEL_POLICY_LIMIT_BYTES = 512 * 1024 * 1024
 const POLL_MS = 1000
 
+export type GpuMemoryQueryError = 'timeout' | 'unavailable' | 'failed'
+const GPU_MEMORY_QUERY_ERROR_MESSAGES: Record<GpuMemoryQueryError, string> = {
+  timeout: '查询超时',
+  unavailable: '查询不可用',
+  failed: '查询失败',
+}
+export function classifyGpuMemoryQueryError(reason: unknown): GpuMemoryQueryError {
+  try {
+    if (!reason || typeof reason !== 'object') return 'failed'
+    const code = (reason as { code?: unknown }).code
+    const name = (reason as { name?: unknown }).name
+    if (code === 'TIMEOUT' || code === 'BACKEND_TIMEOUT' || name === 'TimeoutError') return 'timeout'
+    if (code === 'NOT_FOUND' || code === 'BACKEND_UNAVAILABLE' || code === 'WORKER_UNAVAILABLE' || code === 'UNAVAILABLE') return 'unavailable'
+  } catch {
+    return 'failed'
+  }
+  return 'failed'
+}
+
 /** VectorEngine.gpu_memory_breakdown() JSON shape (serde camelCase). */
 type KernelBreakdown = {
   textureBytes: number
@@ -158,7 +177,7 @@ export function GpuMemoryPanel() {
   const { locale, tr } = useProfessionalDialogText()
   const [open, setOpen] = useState(false)
   const [snapshot, setSnapshot] = useState<GpuMemorySnapshot | null>(null)
-  const [snapshotError, setSnapshotError] = useState<string | null>(null)
+  const [snapshotError, setSnapshotError] = useState<GpuMemoryQueryError | null>(null)
   const [nativeJson, setNativeJson] = useState<string | null>(null)
   const rendererSample = useSyncExternalStore(subscribeRendererMemory, latestRendererMemory)
   const panelRef = useRef<HTMLElement>(null)
@@ -202,21 +221,30 @@ export function GpuMemoryPanel() {
   useEffect(() => {
     if (!open) return
     let alive = true
+    let inFlight = false
     const poll = async () => {
-      const client = activeKernelClients()[0]
-      const native = nativeRenderStats()
-      const [worker, metal] = await Promise.allSettled([
-        client ? client.gpuMemorySnapshot() : Promise.resolve(null),
-        native ? native() : Promise.resolve(null),
-      ])
-      if (!alive) return
-      if (worker.status === 'fulfilled') {
-        setSnapshot(worker.value)
-        setSnapshotError(null)
-      } else {
-        setSnapshotError(String(worker.reason))
+      if (inFlight) return
+      inFlight = true
+      try {
+        const client = activeKernelClients()[0]
+        const native = nativeRenderStats()
+        const [worker, metal] = await Promise.allSettled([
+          client ? client.gpuMemorySnapshot() : Promise.resolve(null),
+          native ? native() : Promise.resolve(null),
+        ])
+        if (!alive) return
+        if (worker.status === 'fulfilled') {
+          setSnapshot(worker.value)
+          setSnapshotError(null)
+        } else {
+          setSnapshotError(classifyGpuMemoryQueryError(worker.reason))
+        }
+        if (metal.status === 'fulfilled') setNativeJson(metal.value)
+      } catch (error) {
+        if (alive) setSnapshotError(classifyGpuMemoryQueryError(error))
+      } finally {
+        inFlight = false
       }
-      if (metal.status === 'fulfilled') setNativeJson(metal.value)
     }
     void poll()
     const timer = setInterval(() => void poll(), POLL_MS)
@@ -290,7 +318,7 @@ export function GpuMemoryPanel() {
         ) : backend === 'webgl2' ? (
           <div style={noteStyle}>{tr('WebGL2 驱动未实现 stats() 台账。')}</div>
         ) : null}
-        {snapshotError && <div style={dangerStyle}>{tr('渲染线程查询失败：')}{snapshotError}</div>}
+        {snapshotError && <div style={dangerStyle}>{tr('渲染线程查询失败：')}{tr(GPU_MEMORY_QUERY_ERROR_MESSAGES[snapshotError])}</div>}
         {!snapshot && !snapshotError && !rendererSample && (
           <div style={noteStyle}>{tr('等待渲染线程…')}</div>
         )}

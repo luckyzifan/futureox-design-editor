@@ -6,7 +6,7 @@ import { desktopText } from '../src/native-locale.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { readFile, mkdtemp, rm, mkdir, writeFile, rename, realpath, symlink } from 'node:fs/promises'
+import { readFile, mkdtemp, rm, mkdir, writeFile, rename, realpath, symlink, readdir, stat } from 'node:fs/promises'
 import { makeFd, productZip } from './product-export-fixtures.mjs'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
@@ -2278,17 +2278,118 @@ test('actual main binds MCP workspace callbacks to the same native root and clos
   } finally { await state.dispose() }
 })
 
+async function waitForDiagnosticFile(root) {
+ const file = path.join(root, 'diagnostics', 'local-errors-v1.json')
+ const deadline = Date.now() + 2000
+ while (Date.now() < deadline) {
+  try { return JSON.parse(await readFile(file, 'utf8')) } catch {}
+  await new Promise(resolve => setTimeout(resolve, 10))
+ }
+ throw new Error('Diagnostics file was not created')
+}
+
+async function withHostErrorLog(value, action) {
+ const previous = process.env.CORE_HOST_ERROR_LOG
+ if (value === undefined) delete process.env.CORE_HOST_ERROR_LOG
+ else process.env.CORE_HOST_ERROR_LOG = value
+ try { return await action() } finally {
+  if (previous === undefined) delete process.env.CORE_HOST_ERROR_LOG
+  else process.env.CORE_HOST_ERROR_LOG = previous
+ }
+}
+
 test('diagnostics fixed-path IPC persists sanitized local records and rejects untrusted senders', async () => {
+ await withHostErrorLog('1', async () => {
+  const h = await host()
+  try {
+   await waitForDiagnosticFile(h.root)
+   const data = JSON.stringify({schema:1,dropped:0,records:[{time:Date.now(),component:'workspace',code:'STORAGE_ERROR',severity:'error',message:'private document',requestId:'token'}]})
+   const write = await h.invoke('diagnostics-write', data)
+   assert.equal(write.ok,true)
+   const read = await h.invoke('diagnostics-read')
+   assert.equal(read.ok,true);assert.equal(JSON.parse(read.data).records.length,1)
+   assert.ok(!read.data.includes('private'));assert.ok(!read.data.includes('token'))
+   assert.equal((await h.invoke('diagnostics-write', 'broken')).status,'error')
+   await assert.rejects(h.invoke('diagnostics-read', undefined, {sender:h.window.webContents,senderFrame:{url:'design-app://app/index.html'}}))
+   if (process.platform !== 'win32') {
+    assert.equal((await stat(path.join(h.root, 'diagnostics'))).mode & 0o777, 0o700)
+    assert.equal((await stat(path.join(h.root, 'diagnostics', 'local-errors-v1.json'))).mode & 0o777, 0o600)
+   }
+  } finally { await h.dispose() }
+ })
+})
+
+test('host diagnostics create no files and ignore IPC unless CORE_HOST_ERROR_LOG enables them (#5984)', async () => {
+ await withHostErrorLog(undefined, async () => {
+  const h = await host()
+  try {
+   await new Promise(resolve => setTimeout(resolve, 50))
+   await assert.rejects(stat(path.join(h.root, 'diagnostics')), { code: 'ENOENT' })
+   assert.equal((await h.invoke('diagnostics-write', JSON.stringify({schema:1,records:[]}))).ok, false)
+   assert.equal((await h.invoke('diagnostics-read')).ok, false)
+   h.sent = []
+   h.window.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+   await new Promise(resolve => setTimeout(resolve, 50))
+   await assert.rejects(stat(path.join(h.root, 'diagnostics')), { code: 'ENOENT' })
+   assert.deepEqual(h.sent.filter(([channel]) => channel === 'design-desktop:diagnostics-record'), [])
+  } finally { await h.dispose() }
+ })
+})
+
+test('enabled host diagnostics map host warnings to warning, stay owner-only and avoid renderer double writes (#5984)', async () => {
+ await withHostErrorLog('1', async () => {
+  const h = await host()
+  try {
+   const file = path.join(h.root, 'diagnostics', 'local-errors-v1.json')
+   const state = await waitForDiagnosticFile(h.root)
+   assert.equal(state.records.length, 1)
+   assert.equal(state.records[0].operation, 'native-render-binary')
+   assert.equal(state.records[0].severity, 'warning')
+   if (process.platform !== 'win32') {
+    assert.equal((await stat(path.join(h.root, 'diagnostics'))).mode & 0o777, 0o700)
+    assert.equal((await stat(file)).mode & 0o777, 0o600)
+   }
+   h.sent = []
+   h.window.webContents.emit('render-process-gone', {}, { reason: 'oom', exitCode: 9 })
+   assert.deepEqual(h.sent.filter(([channel]) => channel === 'design-desktop:diagnostics-record'), [])
+   await new Promise(resolve => setTimeout(resolve, 50))
+   const crashed = JSON.parse(await readFile(file, 'utf8'))
+   assert.equal(crashed.records.length, 2)
+   assert.equal(crashed.records[1].code, 'OUT_OF_MEMORY')
+   h.electron.app.emit('child-process-gone', {}, { type: 'GPU', reason: 'crashed', exitCode: 1 })
+   const pushed = h.sent.filter(([channel]) => channel === 'design-desktop:diagnostics-record')
+   assert.equal(pushed.length, 1)
+   assert.equal(pushed[0][1].severity, 'error')
+   assert.equal(pushed[0][1].code, 'GPU_CRASHED')
+   await new Promise(resolve => setTimeout(resolve, 50))
+   assert.equal(JSON.parse(await readFile(file, 'utf8')).records.length, 2)
+  } finally { await h.dispose() }
+ })
+})
+
+test('diagnostics export preserves exportedAt, sanitizes records and writes atomically with owner-only mode (#5984)', async () => {
  const h = await host()
  try {
-  const data = JSON.stringify({schema:1,dropped:0,records:[{time:Date.now(),component:'workspace',code:'STORAGE_ERROR',severity:'error',message:'private document',requestId:'token'}]})
-  const write = await h.invoke('diagnostics-write', data)
-  assert.equal(write.ok,true)
-  const read = await h.invoke('diagnostics-read')
-  assert.equal(read.ok,true);assert.equal(JSON.parse(read.data).records.length,1)
-  assert.ok(!read.data.includes('private'));assert.ok(!read.data.includes('token'))
-  assert.equal((await h.invoke('diagnostics-write', 'broken')).status,'error')
-  await assert.rejects(h.invoke('diagnostics-read', undefined, {sender:h.window.webContents,senderFrame:{url:'design-app://app/index.html'}}))
+  const target = path.join(h.root, 'exported.json')
+  h.save.push({ canceled: false, filePath: target })
+  const payload = JSON.stringify({ schema: 1, exportedAt: 1700000000000, dropped: 2, records: [{ time: 1, severity: 'warn', component: 'desktop', code: 'HOST_ERROR', operation: 'window-state-save', message: 'secret', path: '/private' }] })
+  assert.deepEqual(await h.invoke('diagnostics-export', payload), { status: 'ok', displayName: 'exported.json' })
+  const text = await readFile(target, 'utf8')
+  const parsed = JSON.parse(text)
+  assert.deepEqual(Object.keys(parsed), ['schema', 'exportedAt', 'dropped', 'records'])
+  assert.equal(parsed.exportedAt, 1700000000000)
+  assert.equal(parsed.dropped, 2)
+  assert.equal(parsed.records[0].severity, 'warning')
+  assert.ok(!text.includes('secret')); assert.ok(!text.includes('/private'))
+  if (process.platform !== 'win32') assert.equal((await stat(target)).mode & 0o777, 0o600)
+  assert.deepEqual((await readdir(h.root)).filter(name => name.includes('exported.json') && name.endsWith('.tmp')), [])
+  if (process.platform !== 'win32') {
+   const victim = path.join(h.root, 'victim.json'); await writeFile(victim, 'keep')
+   const link = path.join(h.root, 'link.json'); await symlink(victim, link)
+   h.save.push({ canceled: false, filePath: link })
+   assert.equal((await h.invoke('diagnostics-export', payload)).status, 'error')
+   assert.equal(await readFile(victim, 'utf8'), 'keep')
+  }
  } finally { await h.dispose() }
 })
 

@@ -25,9 +25,9 @@ import { createDesignMemoryHost } from './memory-host.mjs'
 import { createDesignKnowledgeHost } from './knowledge-host.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
 import { createPetHost } from './pet/host.mjs'
-import { diagnosticFileAdapter } from './diagnostic-file.mjs'
+import { diagnosticFileAdapter, writeDiagnosticExport } from './diagnostic-file.mjs'
 import { HOST_ERROR_LOG_DIRECTORY, configureHostErrorLog, hostErrorLogEnabled } from './host-error-log.mjs'
-import { parseDiagnostics, sanitizeDiagnostic, DIAGNOSTIC_LIMIT } from './diagnostic-store.mjs'
+import { parseDiagnostics, sanitizeDiagnostic, normalizeDiagnosticSeverity, DIAGNOSTIC_LIMIT } from './diagnostic-store.mjs'
 import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout, isNativeShortcutCombo } from './keyboard-shortcuts.mjs'
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'
@@ -358,16 +358,17 @@ let pendingPeerLaunches = 0
 let window
 let rendererReady = false
 const diagnosticsProfileRoot = peerProfilePath && sharedProfileRoot === peerProfilePath ? primaryUserData : sharedProfileRoot
+const hostDiagnosticEnabled = hostErrorLogEnabled(process.env)
 const diagnosticFiles = diagnosticFileAdapter(path.join(diagnosticsProfileRoot, 'diagnostics'))
-let hostDiagnosticSequence = 0
-let hostDiagnosticChain = Promise.resolve()
+let hostDiagnosticSequence = 0, hostDiagnosticChain = Promise.resolve()
 const hostDiagnosticSession = randomUUID().replaceAll('-', '').slice(0, 16)
-function writeHostDiagnostic(input) {
+function writeHostDiagnostic(input, direct = false) {
+  if (!hostDiagnosticEnabled) return
   const now = Date.now()
   const row = sanitizeDiagnostic({ ...input, requestId: `diag-${hostDiagnosticSession}-${++hostDiagnosticSequence}`, time: input?.time ?? now }, now)
   if (!row) return
-  if (window && !window.isDestroyed?.() && rendererReady) {
-    try { window.webContents?.send?.('design-desktop:diagnostics-record', row) } catch {}
+  if (!direct && window && !window.isDestroyed?.() && rendererReady) {
+    try { window.webContents?.send?.('design-desktop:diagnostics-record', row); return } catch {}
   }
   hostDiagnosticChain = hostDiagnosticChain.then(async () => {
     let state = { schema: 1, dropped: 0, records: [] }
@@ -375,7 +376,7 @@ function writeHostDiagnostic(input) {
       const raw = await diagnosticFiles.read()
       if (raw) state = parseDiagnostics(raw)
     } catch {}
-    state.records.push(row)
+    if (!state.records.some(entry => entry.requestId === row.requestId)) state.records.push(row)
     if (state.records.length > DIAGNOSTIC_LIMIT) {
       const drop = state.records.length - DIAGNOSTIC_LIMIT
       state.dropped = Math.min(Number.MAX_SAFE_INTEGER - 1, state.dropped + drop)
@@ -385,11 +386,11 @@ function writeHostDiagnostic(input) {
   }).catch(() => {})
 }
 const hostErrors = configureHostErrorLog({
-  enabled: hostErrorLogEnabled(process.env),
+  enabled: hostDiagnosticEnabled,
   directory: path.join(diagnosticsProfileRoot, HOST_ERROR_LOG_DIRECTORY),
   onRecord: row => writeHostDiagnostic({
     time: row.time,
-    severity: row.severity === 'warning' ? 'warning' : 'error',
+    severity: normalizeDiagnosticSeverity(row.severity),
     component: 'desktop',
     code: 'HOST_ERROR',
     operation: row.operation,
@@ -686,8 +687,8 @@ app.on('child-process-gone', (_event, details) => {
   }
   if (window && !window.isDestroyed() && rendererReady) window.webContents.send('design-desktop:gpu-process-gone', status)
 })
-process.on('uncaughtExceptionMonitor', () => { writeHostDiagnostic({ component: 'runtime', code: 'UNCAUGHT_ERROR', severity: 'error' }) })
-process.on('unhandledRejection', () => { writeHostDiagnostic({ component: 'runtime', code: 'UNHANDLED_REJECTION', severity: 'error' }) })
+process.on('uncaughtExceptionMonitor', () => { writeHostDiagnostic({ component: 'runtime', code: 'UNCAUGHT_ERROR', severity: 'error' }, true) })
+process.on('unhandledRejection', () => { writeHostDiagnostic({ component: 'runtime', code: 'UNHANDLED_REJECTION', severity: 'error' }, true) })
 let hostReady = false
 let windowOpening
 let detachedOpenDialog = false
@@ -1562,15 +1563,14 @@ function sendCommand(command) {
   deliver()
 }
 let diagnosticWritePending = false
-register('diagnostics-read', async () => ({ok:true, data:await diagnosticFiles.read()}), false)
+register('diagnostics-read', async () => hostDiagnosticEnabled ? ({ok:true, data:await diagnosticFiles.read()}) : {ok:false, error:{code:'PERMISSION_DENIED'}}, false)
 register('diagnostics-write', async value => {
-  if (diagnosticWritePending) return {ok:false, error:{code:'BUSY'}}
+  if (!hostDiagnosticEnabled) return {ok:false, error:{code:'PERMISSION_DENIED'}}; if (diagnosticWritePending) return {ok:false, error:{code:'BUSY'}}
   diagnosticWritePending = true
   try { await diagnosticFiles.write(value); return {ok:true} } finally { diagnosticWritePending = false }
 }, false)
 register('diagnostics-export', async value => {
   if (typeof value !== 'string') throw new TypeError('Invalid diagnostic export')
-  const parsed = parseDiagnostics(value)
   const selection = await fileDialog.showSaveDialog(window, {
     title: interfaceLocale === 'en' ? 'Export local error log' : '导出本地错误日志',
     defaultPath: 'local-errors.json',
@@ -1583,7 +1583,7 @@ register('diagnostics-export', async value => {
   if (path.extname(target).toLowerCase() !== '.json') {
     return resultError({ code: 'INVALID_PATH' }, interfaceLocale)
   }
-  await writeFile(target, JSON.stringify(parsed, null, 2), 'utf8')
+  await writeDiagnosticExport(target, value)
   return { status: 'ok', displayName: path.basename(target) }
 }, false)
 let windowRefresh
@@ -2863,7 +2863,7 @@ async function buildWindow() {
         component: 'render',
         code: details?.reason === 'oom' ? 'OUT_OF_MEMORY' : 'RENDERER_CRASHED',
         severity: 'error',
-      })
+      }, true)
     }
   })
   window.webContents.on('before-input-event', (event, input) => {

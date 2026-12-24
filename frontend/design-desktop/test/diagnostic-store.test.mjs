@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {mkdtemp, readdir, readFile, writeFile, rm} from 'node:fs/promises'
+import {chmod, mkdir, mkdtemp, readdir, readFile, stat, symlink, writeFile, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
-import {createDiagnosticStore, browserDiagnosticAdapter, installDiagnosticHooks, isCancelledDiagnostic, DIAGNOSTIC_LIMIT, DIAGNOSTIC_BYTES, classifyDiagnostic, parseDiagnostics} from '../src/diagnostic-store.mjs'
-import {diagnosticFileAdapter} from '../src/diagnostic-file.mjs'
+import {createDiagnosticStore, browserDiagnosticAdapter, installDiagnosticHooks, isCancelledDiagnostic, DIAGNOSTIC_LIMIT, DIAGNOSTIC_BYTES, classifyDiagnostic, parseDiagnostics, parseDiagnosticExport, sanitizeDiagnostic, normalizeDiagnosticSeverity} from '../src/diagnostic-store.mjs'
+import {diagnosticFileAdapter, writeDiagnosticExport} from '../src/diagnostic-file.mjs'
 const opts = {random:()=>new Uint32Array([1,2]), delay:60000}
 
 test('CPU: real local file survives store recreation and exports only approved schema', async t => {
@@ -118,4 +118,87 @@ test('CPU: concurrent diagnostic file writes use unique temp files without ENOEN
  assert.equal(parsed.dropped, 15)
  const files = await readdir(dir)
  assert.deepEqual(files, ['local-errors-v1.json'])
+})
+
+test('CPU: diagnostic file adapter enforces owner-only modes, rejects symlinks and read creates nothing (#5984)', { skip: process.platform === 'win32' }, async t => {
+ const root = await mkdtemp(path.join(tmpdir(), 'design-diagnostics-modes-'))
+ t.after(() => rm(root, { recursive: true, force: true }))
+ const dir = path.join(root, 'diagnostics')
+ const adapter = diagnosticFileAdapter(dir)
+ assert.equal(await adapter.read(), null)
+ await assert.rejects(stat(dir), { code: 'ENOENT' })
+ const record = JSON.stringify({ schema: 1, dropped: 0, records: [{ time: 1, component: 'workspace', code: 'STORAGE_ERROR', severity: 'warning' }] })
+ await adapter.write(record)
+ const file = path.join(dir, 'local-errors-v1.json')
+ assert.equal((await stat(dir)).mode & 0o777, 0o700)
+ assert.equal((await stat(file)).mode & 0o777, 0o600)
+ assert.deepEqual(await readdir(dir), ['local-errors-v1.json'])
+ await chmod(dir, 0o755); await chmod(file, 0o644)
+ await adapter.read()
+ assert.equal((await stat(dir)).mode & 0o777, 0o700)
+ assert.equal((await stat(file)).mode & 0o777, 0o600)
+ await chmod(dir, 0o755); await chmod(file, 0o644)
+ await adapter.write(await adapter.read())
+ assert.equal((await stat(dir)).mode & 0o777, 0o700)
+ assert.equal((await stat(file)).mode & 0o777, 0o600)
+ const outside = path.join(root, 'outside'); await mkdir(outside, { mode: 0o700 })
+ const linkedDir = path.join(root, 'linked'); await symlink(outside, linkedDir)
+ const linkedAdapter = diagnosticFileAdapter(linkedDir)
+ await assert.rejects(linkedAdapter.read())
+ await assert.rejects(linkedAdapter.write(record))
+ assert.deepEqual(await readdir(outside), [])
+ await rm(file)
+ const victim = path.join(root, 'victim.json'); await writeFile(victim, '{"keep":true}')
+ await symlink(victim, file)
+ await assert.rejects(adapter.read())
+ await assert.rejects(adapter.write(record))
+ assert.equal(await readFile(victim, 'utf8'), '{"keep":true}')
+ assert.deepEqual(await readdir(dir), ['local-errors-v1.json'])
+})
+
+test('CPU: diagnostic exports preserve exportedAt, normalize warn severity and reject symlink targets (#5984)', { skip: process.platform === 'win32' }, async t => {
+ const dir = await mkdtemp(path.join(tmpdir(), 'design-diagnostics-export-'))
+ t.after(() => rm(dir, { recursive: true, force: true }))
+ const now = Date.now()
+ const raw = JSON.stringify({ schema: 1, exportedAt: 1700000000000, dropped: 3, records: [{ time: 1, severity: 'warn', component: 'desktop', code: 'HOST_ERROR', operation: 'window-state-save', message: 'secret', path: '/private' }] })
+ const parsed = parseDiagnosticExport(raw, now)
+ assert.deepEqual(Object.keys(parsed), ['schema', 'exportedAt', 'dropped', 'records'])
+ assert.equal(parsed.exportedAt, 1700000000000)
+ assert.equal(parsed.records[0].severity, 'warning')
+ assert.ok(!JSON.stringify(parsed).includes('secret'))
+ assert.equal(parseDiagnosticExport(JSON.stringify({ schema: 1, records: [] }), now).exportedAt, now)
+ assert.throws(() => parseDiagnosticExport('broken'))
+ assert.equal(normalizeDiagnosticSeverity('warn'), 'warning')
+ assert.equal(normalizeDiagnosticSeverity('warning'), 'warning')
+ assert.equal(normalizeDiagnosticSeverity('error'), 'error')
+ assert.equal(sanitizeDiagnostic({ severity: 'warn' }).severity, 'warning')
+ const target = path.join(dir, 'local-errors.json')
+ await writeDiagnosticExport(target, raw)
+ const text = await readFile(target, 'utf8')
+ assert.equal(JSON.parse(text).exportedAt, 1700000000000)
+ assert.ok(!text.includes('secret'))
+ assert.equal((await stat(target)).mode & 0o777, 0o600)
+ assert.deepEqual(await readdir(dir), ['local-errors.json'])
+ const victim = path.join(dir, 'victim.json'); await writeFile(victim, 'keep')
+ const link = path.join(dir, 'link.json'); await symlink(victim, link)
+ await assert.rejects(writeDiagnosticExport(link, raw))
+ assert.equal(await readFile(victim, 'utf8'), 'keep')
+})
+
+test('CPU: supplied host requestId is preserved and duplicate rows are coalesced (#5984)', async () => {
+ let raw
+ const store = createDiagnosticStore({ ...opts, adapter: { read: () => null, write: value => { raw = value } } })
+ await store.ready
+ const hostId = 'diag-0123456789abcdef-7'
+ assert.equal(store.record({ time: 123, severity: 'warn', component: 'desktop', code: 'HOST_ERROR', operation: 'window-state-save', requestId: hostId }), hostId)
+ assert.equal(store.record({ time: 124, severity: 'warning', component: 'desktop', code: 'HOST_ERROR', requestId: hostId }), undefined)
+ const localId = store.record({ component: 'runtime', code: 'TIMEOUT', requestId: 'private-token' })
+ assert.match(localId, /^diag-[a-f0-9]{16}-[0-9]+$/)
+ const rows = store.snapshot().records
+ assert.equal(rows.length, 2)
+ assert.equal(rows[0].requestId, hostId)
+ assert.equal(rows[0].severity, 'warning')
+ assert.equal(rows[0].time, 123)
+ assert.notEqual(rows[1].requestId, 'private-token')
+ await store.flush()
 })

@@ -83,6 +83,14 @@ function replaceSnapshot(directory, data) {
     info = lstatSync(directory)
     if (!info.isDirectory() || info.isSymbolicLink() || (info.mode & 0o077) !== 0) return false
   }
+  const target = path.join(directory, HOST_ERROR_LOG_FILENAME)
+  try {
+    const existing = lstatSync(target)
+    if (existing.isSymbolicLink()) throw Object.assign(new Error('Unsafe host error log'), { code: 'ELOOP' })
+    if (!existing.isFile()) throw new Error('Host error log destination is not a regular file')
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
   const temporary = path.join(directory, `.${randomUUID()}.tmp`)
   const file = openSync(temporary, 'wx', 0o600)
   let committed = false
@@ -94,7 +102,7 @@ function replaceSnapshot(directory, data) {
     } finally {
       closeSync(file)
     }
-    renameWithRetrySync(temporary, path.join(directory, HOST_ERROR_LOG_FILENAME))
+    renameWithRetrySync(temporary, target)
     committed = true
     return true
   } finally {
@@ -127,7 +135,9 @@ function buildHostErrorReporter({ enabled = false, directory, sink = globalThis.
     try {
       sink?.[severity]?.(`[design-desktop] ${label}${suppressed ? ` (+${suppressed})` : ''}`)
     } catch {}
-    try { onRecord?.({ time, severity, operation, suppressed }) } catch {}
+    // Host-side diagnostic events are also disabled unless the trusted host
+    // switch enabled this reporter; console output above stays content-free.
+    if (enabled === true) try { onRecord?.({ time, severity, operation, suppressed }) } catch {}
     if (!persist) return
     try {
       if (entries.length >= HOST_ERROR_LOG_MAX_ENTRIES) {
