@@ -887,6 +887,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   }
   if (isSketchImageCommand(command)) {
     if (command === 'sketch-reduce-file-size') {
+      if (editor.readOnly) return phrase(locale, '只读文档无法修改', 'Read-only document cannot be modified')
       return canReduceFileSize(editor) ? undefined : phrase(locale, '当前文档没有可优化的嵌入图像', 'This document has no embedded images to reduce')
     }
     if (command === 'sketch-image-replace') {
@@ -896,6 +897,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
       return canTrimImageTransparency(editor) ? undefined : phrase(locale, '请选择未锁定的嵌入位图图层', 'Select unlocked embedded bitmap layers')
     }
     if (command === 'sketch-image-reduce-size') {
+      if (editor.readOnly) return phrase(locale, '只读文档无法修改', 'Read-only document cannot be modified')
       return canReduceImageSize(editor) ? undefined : phrase(locale, '请选择未锁定的图像图层', 'Select unlocked image layers')
     }
     if (command === 'sketch-image-replace-with-fill') {
