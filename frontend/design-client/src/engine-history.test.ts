@@ -74,7 +74,7 @@ test('workspace tab adoption restores that tab history and preserves the active 
     const other = blank('Other')
     editor.load(other, false, false, true)
     expect(editor.canUndo).toBe(false)
-    editor.load(before, false, false, true)
+    editor.load(after, false, false, true)
     expect(editor.canUndo).toBe(true)
     editor.set({ tool: 'pencil' })
     editor.undo()

@@ -133,7 +133,7 @@ import { proveLocalEdit } from './local-edit-proof'
 import { stackOrder } from './layer-order'
 import { sketchStackHistoryLabel } from './sketch-compat-messages'
 import { appendedStrokeScope, documentForSchema, hasAutoCorners, independentStrokeAppend, pageEditScope, singlePageScope } from './page-edit-scope'
-import { shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, produceNodeTransformsDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
+import { equalValue, shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumentTransition, peekChangedNodes, produceDocumentDraft, produceNodeTransformsDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
 import { documentCodeBlockIds, documentFreeConnectorIds, documentHasSpatial } from './document-derived'
 import { createEditingHistory } from './kernel/graph-history'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
@@ -2336,12 +2336,10 @@ export class Editor {
       this.historyCore.free()
       this.historyCore = null
     }
-    const cachedHistory = restoreHistory ? this.tabHistories.get(doc.id) : undefined
+    let cachedHistory = restoreHistory ? this.tabHistories.get(doc.id) : undefined
+    if (cachedHistory && !equalValue(cachedHistory.core.document, doc)) { this.tabHistories.delete(doc.id); cachedHistory.core.free(); cachedHistory = undefined }
     if (cachedHistory) {
-      this.tabHistories.delete(doc.id)
-      this.undoStack = cachedHistory.undo
-      this.redoStack = cachedHistory.redo
-      this.historyCore = cachedHistory.core
+      this.tabHistories.delete(doc.id); this.undoStack = cachedHistory.undo; this.redoStack = cachedHistory.redo; this.historyCore = cachedHistory.core
     } else {
       if (!restoreHistory) { const stale = this.tabHistories.get(doc.id); if (stale) { this.tabHistories.delete(doc.id); if (stale.core !== this.historyCore) stale.core.free() } }
       if (this.historyCore && this.historyCore !== cachedCore) this.historyCore.free()

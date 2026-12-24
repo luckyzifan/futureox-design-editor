@@ -566,6 +566,12 @@ contextBridge.exposeInMainWorld(
       onMergeRequest:callback=>subscribe('design-desktop:merge-request',callback,
         value=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===1&&
           typeof value.requestId==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(value.requestId)),
+      onMergeAbort:callback=>subscribe('design-desktop:merge-abort',callback,
+        value=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===1&&
+          typeof value.requestId==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(value.requestId)),
+      onMergeCommit:callback=>subscribe('design-desktop:merge-commit',callback,
+        value=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===1&&
+          typeof value.requestId==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(value.requestId)),
     }),
     clipboard: Object.freeze({
       read: () => invoke('clipboard-read'),

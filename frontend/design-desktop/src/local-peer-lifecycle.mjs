@@ -2,29 +2,102 @@
 // Dirty child windows show their normal save-confirmation flow instead of being
 // force-killed with taskkill /F /T or left orphaned on macOS.
 import { randomUUID } from 'node:crypto'
+import { extname, isAbsolute } from 'node:path'
 
 export const LOCAL_PEER_LIFECYCLE_CHANNEL = 'futureox:local-peer-lifecycle'
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,128}$/
 const WORKSPACE_DOCUMENT_ID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
 const MAX_MERGE_DOCUMENTS = 64
 const MAX_DOCUMENT_NAME = 200
+const MAX_SOURCE_PATH = 32 * 1024
+const MAX_SOURCE_HASH = 512
 const SIMPLE_TYPES = new Set(['quit-request', 'quit-cancelled', 'merge-request', 'merge-commit', 'merge-abort'])
 
-/** Strictly admit only bounded {id,name} workspace tab descriptors from a peer. */
+/** Renderer -> peer host only names an opaque, previously granted source handle. */
+export function sanitizeRendererSourceReference(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  if (Object.keys(value).some(key => key !== 'handle' && key !== 'dirty' && key !== 'externalChanged')) return null
+  if (typeof value.handle !== 'string' || !WORKSPACE_DOCUMENT_ID.test(value.handle)) return null
+  if (value.dirty !== undefined && typeof value.dirty !== 'boolean') return null
+  if (value.externalChanged !== undefined && typeof value.externalChanged !== 'boolean') return null
+  return { handle: value.handle, dirty: !!value.dirty, externalChanged: !!value.externalChanged }
+}
+
+/** Host -> host transfer descriptor. The native path never crosses back into the renderer. */
+export function sanitizeHostSourceTransfer(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  if (Object.keys(value).some(key => !['path', 'hash', 'readonly', 'immutable', 'externalLock', 'dirty', 'externalChanged'].includes(key))) return null
+  if (typeof value.path !== 'string' || !value.path || value.path.length > MAX_SOURCE_PATH ||
+      value.path.includes('\0') || !isAbsolute(value.path) || extname(value.path).toLowerCase() !== '.fd') return null
+  if (value.hash !== null && value.hash !== undefined &&
+      (typeof value.hash !== 'string' || value.hash.length > MAX_SOURCE_HASH || /[\u0000-\u001f\u007f]/.test(value.hash))) return null
+  for (const key of ['readonly', 'immutable', 'externalLock', 'dirty', 'externalChanged']) {
+    if (value[key] !== undefined && typeof value[key] !== 'boolean') return null
+  }
+  return {
+    path: value.path, hash: value.hash ?? null,
+    readonly: !!value.readonly, immutable: !!value.immutable, externalLock: !!value.externalLock,
+    dirty: !!value.dirty, externalChanged: !!value.externalChanged,
+  }
+}
+
+export function sanitizeInitialSourceBinding(value) {
+  const encoded = value
+  if (typeof encoded !== 'string' || encoded.length > 48 * 1024 || !/^[A-Za-z0-9_-]+$/.test(encoded)) return null
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))
+    return sanitizeHostSourceTransfer(parsed)
+  } catch { return null }
+}
+
+function documentName(value) {
+  if (typeof value !== 'string') return null
+  const name = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, MAX_DOCUMENT_NAME)
+  return name || null
+}
+
+/** Strictly admit bounded {id,name,source?} workspace tab descriptors from a renderer. */
 export function sanitizePeerMergeDocuments(value) {
   if (!Array.isArray(value) || value.length > MAX_MERGE_DOCUMENTS) return null
   const documents = []
   const seen = new Set()
   for (const item of value) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return null
-    if (Object.keys(item).some(key => key !== 'id' && key !== 'name')) return null
+    if (Object.keys(item).some(key => key !== 'id' && key !== 'name' && key !== 'source')) return null
     if (typeof item.id !== 'string' || !WORKSPACE_DOCUMENT_ID.test(item.id)) return null
-    if (typeof item.name !== 'string') return null
-    const name = item.name.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, MAX_DOCUMENT_NAME)
+    const name = documentName(item.name)
     if (!name) return null
+    let source
+    if (item.source !== undefined) {
+      source = sanitizeRendererSourceReference(item.source)
+      if (!source) return null
+    }
     if (seen.has(item.id)) continue
     seen.add(item.id)
-    documents.push({ id: item.id, name })
+    documents.push(source ? { id: item.id, name, source } : { id: item.id, name })
+  }
+  return documents
+}
+
+/** Parent host admits peer host transfer descriptors (never raw renderer input). */
+export function sanitizeTransferredPeerMergeDocuments(value) {
+  if (!Array.isArray(value) || value.length > MAX_MERGE_DOCUMENTS) return null
+  const documents = []
+  const seen = new Set()
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null
+    if (Object.keys(item).some(key => key !== 'id' && key !== 'name' && key !== 'source')) return null
+    if (typeof item.id !== 'string' || !WORKSPACE_DOCUMENT_ID.test(item.id)) return null
+    const name = documentName(item.name)
+    if (!name) return null
+    let source
+    if (item.source !== undefined) {
+      source = sanitizeHostSourceTransfer(item.source)
+      if (!source) return null
+    }
+    if (seen.has(item.id)) continue
+    seen.add(item.id)
+    documents.push(source ? { id: item.id, name, source } : { id: item.id, name })
   }
   return documents
 }
@@ -37,7 +110,7 @@ export function parsePeerLifecycleMessage(value) {
   }
   if (value.type !== 'merge-response' || typeof value.ok !== 'boolean') return null
   if (!value.ok) return { channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: value.type, requestId: value.requestId, ok: false, documents: [] }
-  const documents = sanitizePeerMergeDocuments(value.documents)
+  const documents = sanitizeTransferredPeerMergeDocuments(value.documents)
   if (!documents) return null
   return { channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: value.type, requestId: value.requestId, ok: true, documents }
 }
