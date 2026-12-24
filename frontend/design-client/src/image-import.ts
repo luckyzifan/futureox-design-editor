@@ -323,6 +323,17 @@ export async function inspectTiffPages(fileOrData: File | string): Promise<TiffP
   }
 }
 
+/** Preserve the first row's center and allocate each subsequent row below
+ * the full previous page envelope, even when TIFF files differ in height. */
+export function createTiffRowCascade() {
+  let bottom: number | undefined
+  return (anchor: { x: number; y: number }, height: number) => {
+    const y = bottom === undefined ? anchor.y : bottom + 24 + height / 2
+    bottom = y + height / 2
+    return { x: anchor.x, y }
+  }
+}
+
 /** Check whether a File is a multi-page classic TIFF (> 1 page). Returns null for non-TIFF or single-page TIFFs. */
 export async function inspectMultiPageTiffFile(
   file: File,

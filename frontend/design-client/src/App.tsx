@@ -56,7 +56,7 @@ import { hasCanvasColorPicker } from './canvas-color-picker'
 import { appendImageFiles, appendVideoFile, captureImageImportAnchor, StaleImageImport } from './append-image-files'
 import { LOCAL_VIDEO_ACCEPT } from './local-video-fill'
 import { enqueuePlaceImages, placeImagePickerGeneration, subscribePlaceImage, type PlaceImageItem } from './image-editing'
-import { imageData, inspectMultiPageTiffFile, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION, rasterMimeFromName } from './image-import'
+import { createTiffRowCascade, imageData, inspectMultiPageTiffFile, RASTER_FILE_ACCEPT, RASTER_IMPORT_EXTENSION, rasterMimeFromName } from './image-import'
 import { pickedFilesToFiles } from './host-picked-files'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
@@ -822,7 +822,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const maxPixels = colorManagement ? 8_388_608 : 16_777_216
       const session = editor.sessionGeneration, pageId = editor.state.page
       const regularFiles: File[] = []
-      let tiffOffsetY = 0
+      const tiffRow = createTiffRowCascade()
       for (const file of files) {
         const multiTiff = await inspectMultiPageTiffFile(file)
         if (editor.sessionGeneration !== session || editor.state.page !== pageId) throw new StaleImageImport()
@@ -830,8 +830,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           // Cascade extra TIFF rows below earlier ones so every confirmed file
           // stays visible instead of stacking exactly on the first file.
           const maxHeight = Math.max(...multiTiff.pages.map(page => page.height))
-          queueTiffImport({ fileName: file.name, data: multiTiff.data, pages: multiTiff.pages, anchor: { x: anchor.x, y: anchor.y + tiffOffsetY }, colorManagement })
-          tiffOffsetY += maxHeight + 24
+          queueTiffImport({ fileName: file.name, data: multiTiff.data, pages: multiTiff.pages, anchor: tiffRow(anchor, maxHeight), colorManagement })
         } else {
           regularFiles.push(file)
         }
@@ -869,7 +868,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const maxPixels = colorManagement ? 8_388_608 : 16_777_216
       const session = editor.sessionGeneration, pageId = editor.state.page
       const regularFiles: File[] = []
-      let tiffOffsetY = 0
+      const tiffRow = createTiffRowCascade()
       for (const file of files) {
         const multiTiff = await inspectMultiPageTiffFile(file)
         if (editor.sessionGeneration !== session || editor.state.page !== pageId) throw new StaleImageImport()
@@ -877,8 +876,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           // Cascade extra TIFF rows below earlier ones so every confirmed file
           // stays visible instead of stacking exactly on the first file.
           const maxHeight = Math.max(...multiTiff.pages.map(page => page.height))
-          queueTiffImport({ fileName: file.name, data: multiTiff.data, pages: multiTiff.pages, anchor: { x: point.x, y: point.y + tiffOffsetY }, colorManagement })
-          tiffOffsetY += maxHeight + 24
+          queueTiffImport({ fileName: file.name, data: multiTiff.data, pages: multiTiff.pages, anchor: tiffRow(point, maxHeight), colorManagement })
         } else {
           regularFiles.push(file)
         }
@@ -950,7 +948,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     try {
       assertImportInputBytes(files.reduce((total, file) => total + file.size, 0))
       const decoded: PlaceImageItem[] = []
-      let tiffOffsetY = 0
+      const tiffRow = createTiffRowCascade()
       for (const file of files) {
         assertImportInputBytes(file.size)
         const multiTiff = await inspectMultiPageTiffFile(file)
@@ -959,8 +957,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           const canvas = document.querySelector<HTMLElement>('[data-testid=canvas]')
           const anchor = captureImageImportAnchor(editor, { width: canvas?.clientWidth ?? 800, height: canvas?.clientHeight ?? 600 })
           const maxHeight = Math.max(...multiTiff.pages.map(page => page.height))
-          queueTiffImport({ fileName: file.name, data: multiTiff.data, pages: multiTiff.pages, anchor: { x: anchor.x, y: anchor.y + tiffOffsetY }, colorManagement })
-          tiffOffsetY += maxHeight + 24
+          queueTiffImport({ fileName: file.name, data: multiTiff.data, pages: multiTiff.pages, anchor: tiffRow(anchor, maxHeight), colorManagement })
           continue
         }
         const image = await imageData(file, maxPixels, colorManagement)

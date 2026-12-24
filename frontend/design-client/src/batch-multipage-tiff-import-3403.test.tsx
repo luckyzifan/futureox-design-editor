@@ -323,3 +323,51 @@ test('reloading a document retires the old multi-page TIFF queue even if its ids
   expect(editor!.sessionGeneration).not.toBe(session)
   expect(dialog()).toBeNull()
 })
+
+for (const route of ['drop', 'place', 'sketch-insert'] as const) {
+  for (const reversed of [false, true]) for (const subset of [false, true]) {
+    test(`#5983 unequal TIFF rows route=${route} reversed=${reversed} subset=${subset} do not overlap`, async () => {
+      if (route === 'sketch-insert') interfacePreference.set({ uiMode: 'sketch' })
+      await enterEditor()
+      const shortPages: PageSpec[] = [
+        { width: 25, height: 20, rgb: [224, 11, 22] },
+        { width: 30, height: 15, rgb: [19, 111, 44] },
+      ]
+      const tallPages: PageSpec[] = [
+        { width: 25, height: 160, rgb: [25, 120, 202] },
+        { width: 30, height: 140, rgb: [141, 55, 80] },
+      ]
+      const sources = reversed
+        ? [['Tall.tiff', tallPages], ['Short.tiff', shortPages]] as const
+        : [['Short.tiff', shortPages], ['Tall.tiff', tallPages]] as const
+      const files = sources.map(([name, pages]) => tiffFile(name, pages))
+      if (route === 'drop') await dropFiles(files)
+      else if (route === 'place') await choosePlaceFiles(files)
+      else {
+        const selector = '.sketch-window-tools input[type="file"][multiple]'
+        await settle(() => !!document.querySelector(selector))
+        const input = document.querySelector<HTMLInputElement>(selector)!
+        Object.defineProperty(input, 'files', { configurable: true, value: files })
+        await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
+      }
+      for (const [name] of sources) {
+        await expectPicker(name, 2)
+        if (subset) {
+          const checkbox = dialog()!.querySelector<HTMLInputElement>('[data-testid="tiff-page-option-0"] input')!
+          await act(async () => { checkbox.click() })
+        }
+        await confirmPicker()
+      }
+      await settle(() => dialog() === null)
+      const layers = importedLayers()
+      const perRow = subset ? 1 : 2
+      expect(layers).toHaveLength(perRow * 2)
+      expect(layers.every(layer => layer.image.startsWith('data:image/png;base64,'))).toBe(true)
+      const firstBottom = Math.max(...layers.slice(0, perRow).map(layer => layer.y + layer.height))
+      const secondTop = Math.min(...layers.slice(perRow).map(layer => layer.y))
+      // Choosing a smaller page can leave additional spacing but never overlap.
+      if (subset) expect(secondTop - firstBottom).toBeGreaterThanOrEqual(24 - 1e-6)
+      else expect(secondTop - firstBottom).toBeCloseTo(24, 6)
+    })
+  }
+}
