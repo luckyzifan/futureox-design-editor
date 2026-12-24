@@ -1735,6 +1735,44 @@ pub(super) fn curve_mode_of(
     }
 }
 
+/// Single native Sketch flow destination for an instance's
+/// `prototypeInteractions` override. Empty interactions are the explicit
+/// "None" target; richer multi-event overrides have no one-flow archive form.
+fn sketch_flow_destination_override(value: &Value) -> Option<String> {
+    let events = value.as_array()?;
+    if events.is_empty() {
+        return Some(String::new());
+    }
+    for event in events {
+        if event.get("condition").is_some() {
+            continue;
+        }
+        if !matches!(
+            event.get("trigger").and_then(Value::as_str),
+            Some("click" | "hover" | "mouse-down" | "while-hovering" | "while-pressing")
+        ) {
+            continue;
+        }
+        let actions = event.get("actions")?.as_array()?;
+        if actions.len() != 1 {
+            continue;
+        }
+        let action = &actions[0];
+        match action.get("kind").and_then(Value::as_str) {
+            Some("back") => return Some("back".into()),
+            Some("navigate") | Some("overlay") => {
+                let target = action.get("target").and_then(Value::as_str)?;
+                if action.get("value").and_then(Value::as_str) == Some("sketch-auto-link-right") {
+                    return Some("automatic".into());
+                }
+                return Some(sketch_id(target));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Kernel paint objects stored inside instance overrides (fig imports keep
 /// converted `fillPaints` there) become Sketch color override values.
 pub(super) fn override_object_to_sketch(
@@ -3736,6 +3774,24 @@ pub(super) fn export_prepared_layer(
                         BTreeMap::new();
                     for (path, fields) in &inst.overrides {
                         for (field, value) in fields {
+                            if field == "prototypeInteractions" {
+                                let Some(native_path) =
+                                    exported_override_path(doc, &inst.component_id, path, Some(n))
+                                else {
+                                    note_lossy(&mut lossy, "component-override-path-in-userInfo");
+                                    continue;
+                                };
+                                if let Some(destination) = sketch_flow_destination_override(value) {
+                                    values.push(json!({
+                                        "_class": "overrideValue",
+                                        "overrideName": format!("{native_path}_flowDestination"),
+                                        "value": destination,
+                                    }));
+                                } else {
+                                    note_lossy(&mut lossy, "component-overrides-in-userInfo");
+                                }
+                                continue;
+                            }
                             if field == "styleRefs" {
                                 let Some(native_path) =
                                     exported_override_path(doc, &inst.component_id, path, Some(n))
@@ -3771,11 +3827,27 @@ pub(super) fn export_prepared_layer(
                                     note_lossy(&mut lossy, "component-override-path-in-userInfo");
                                     continue;
                                 };
+                                let tint_receipt = receipt
+                                    .get("tintColor")
+                                    .and_then(Value::as_bool)
+                                    == Some(true);
                                 let Some(paint) =
                                     serde_json::from_value::<Vec<Paint>>(value.clone())
                                         .ok()
                                         .and_then(|mut paints| {
-                                            paints.drain(..).find(|paint| paint.kind == "solid")
+                                            if tint_receipt {
+                                                let at = paints.iter().position(|paint| {
+                                                    paint.id == SKETCH_INSTANCE_TINT
+                                                });
+                                                at.map(|index| paints.swap_remove(index))
+                                                    .or_else(|| {
+                                                        paints.drain(..).find(|paint| {
+                                                            paint.kind == "solid"
+                                                        })
+                                                    })
+                                            } else {
+                                                paints.drain(..).find(|paint| paint.kind == "solid")
+                                            }
                                         })
                                 else {
                                     note_lossy(&mut lossy, "component-overrides-in-userInfo");
@@ -3793,7 +3865,10 @@ pub(super) fn export_prepared_layer(
                                 }
                                 values.push(json!({
                                     "_class": "overrideValue",
-                                    "overrideName": format!("{native_path}_fillColor"),
+                                    "overrideName": format!(
+                                        "{native_path}_{}",
+                                        if tint_receipt { "tintColor" } else { "fillColor" }
+                                    ),
                                     "value": color,
                                 }));
                                 continue;

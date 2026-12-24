@@ -1,5 +1,5 @@
 import type { ComponentProperty, DesignDocument, DesignNode } from './model'
-import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 
 const binding = 'sketchOverrideProperties'
 const nativeField = { text: 'stringValue', boolean: 'isVisible', 'instance-swap': 'symbolID' } as const
@@ -70,9 +70,9 @@ function addresses(document: DesignDocument) {
 }
 
 /** The override slots the master's current children expose right now:
- * promoted component properties first, or — on a freshly created symbol with
- * no promoted properties — every text/text-style/layer-style/color-variable/
- * visibility/image/symbol slot Sketch lists as a Can Override checkbox. */
+ * promoted component properties plus every text/text-style/layer-style/color-
+ * variable/visibility/image/symbol/hotspot slot Sketch lists as a Can
+ * Override checkbox (#5841/#6039). */
 function freshOverrideEntries(
   document: DesignDocument,
   source: DesignNode,
@@ -80,48 +80,55 @@ function freshOverrideEntries(
 ): InventoryEntry[] {
   if (!source.component) return []
   const seen = new Set<string>()
+  const seenSlots = new Set<string>()
   const entries: InventoryEntry[] = []
-  const push = (overrideName: string) => {
-    if (seen.has(overrideName)) return
+  const push = (overrideName: string, targetId: string, field: string) => {
+    const slot = `${targetId}\u0000${field}`
+    if (seen.has(overrideName) || seenSlots.has(slot)) return
     seen.add(overrideName)
+    seenSlots.add(slot)
     entries.push({ _class: 'overrideProperty', overrideName, canOverride: true })
   }
   for (const property of Object.values(source.component.properties)) {
     for (const key of [property.targetKey, ...(property.alsoTargets ?? [])]) {
       const target = resolve(source, key)
       if (!target) continue
-      push(`${target.node.id}_${nativeField[property.kind]}`)
+      const field = nativeField[property.kind]
+      push(`${target.node.id}_${field}`, target.node.id, field)
     }
   }
-  // A freshly created symbol has no promoted Figma properties yet. Sketch
-  // still exposes every style/color/visibility slot alongside the content
-  // slots as a Can Override checkbox (#5841).
-  if (!entries.length) {
-    const visit = (id: string, path: string[], stack: Set<string>) => {
-      const child = document.nodes[id]
-      if (!child || child.instanceOrigin) return
-      const key = child.componentKey || child.id
-      const address = [...path, key].join('/')
-      const native = (field: string) => push(`${address}_${field}`)
-      if (child.kind === 'text') { native('stringValue'); native('textStyle') }
-      if (child.instance) native('symbolID')
-      else {
-        if (child.fills.some(fill => fill.kind === 'image')) native('image')
-        if (child.kind !== 'text') native('layerStyle')
+  // Sketch exposes every style/color/visibility/hotspot slot alongside promoted
+  // content properties as a Can Override checkbox (#5841/#6039). Promoted
+  // properties keep their stable native names while the full child scan fills
+  // in every remaining override slot.
+  const visit = (id: string, path: string[], stack: Set<string>) => {
+    const child = document.nodes[id]
+    if (!child || child.instanceOrigin) return
+    const key = child.componentKey || child.id
+    const address = [...path, key].join('/')
+    const native = (field: string) => push(`${address}_${field}`, child.id, field)
+    if (child.kind === 'text') { native('stringValue'); native('textStyle') }
+    if (child.instance) native('symbolID')
+    else {
+      if (child.fills.some(fill => fill.kind === 'image')) native('image')
+      if (child.kind !== 'text') native('layerStyle')
+    }
+    if (child.fills.length) { native('fillColor'); native('tintColor') }
+    const hasNavigation = readSketchNodeBinding(document, child, 'sketchSourceHotspot') === 'true' ||
+      !!document.prototype?.interactions?.[child.id]?.some(event =>
+        event.actions.some(action => action.kind === 'navigate' || action.kind === 'overlay' || action.kind === 'back'))
+    if (hasNavigation) native('flowDestination')
+    native('isVisible')
+    if (child.instance) {
+      const nested = document.nodes[child.instance.componentId]
+      if (nested?.component && !stack.has(nested.id) && stack.size < 32) {
+        const next = new Set(stack)
+        next.add(nested.id)
+        for (const nestedChild of nested.children) visit(nestedChild, [...path, key], next)
       }
-      if (child.fills.length) { native('fillColor'); native('tintColor') }
-      native('isVisible')
-      if (child.instance) {
-        const nested = document.nodes[child.instance.componentId]
-        if (nested?.component && !stack.has(nested.id) && stack.size < 32) {
-          const next = new Set(stack)
-          next.add(nested.id)
-          for (const nestedChild of nested.children) visit(nestedChild, [...path, key], next)
-        }
-      } else for (const nested of child.children) visit(nested, [...path, key], stack)
-    }
-    for (const child of source.children) visit(child, [], new Set([source.id]))
+    } else for (const nested of child.children) visit(nested, [...path, key], stack)
   }
+  for (const child of source.children) visit(child, [], new Set([source.id]))
   return entries
 }
 
@@ -172,6 +179,9 @@ function sketchSourceOverrideInventoryResolved(
   } else {
     entries.push(...fresh)
   }
+  // Imported `allowsOverrides:false` starts with every slot unchecked but
+  // stays live: writing the inventory clears the source-level flag so the
+  // user can enable any or all slots again (#6039).
   if (sourceDisablesAllOverrides(document, source))
     for (const entry of entries) entry.canOverride = false
   const rows = entries.flatMap((entry, at): OverrideRow[] => {
@@ -195,7 +205,7 @@ export function sketchSourceOverrideInventory(document: DesignDocument, source: 
 
 const ALL_NATIVE_OVERRIDE_FIELDS = [
   'stringValue', 'image', 'symbolID', 'isVisible', 'textStyle', 'layerStyle',
-  'fillColor', 'tintColor', 'fills', 'strokes', 'effects',
+  'fillColor', 'tintColor', 'fills', 'strokes', 'effects', 'flowDestination',
 ] as const
 
 /** Resolve the inventory and disabled native override fields once for every
@@ -213,14 +223,31 @@ export function sketchSourceDisabledFieldIndex(document: DesignDocument, source:
     if (!fields) bySourceNode.set(target.id, fields = new Set())
     fields.add(row.field)
   }
+  const archived = readSketchNodeBinding(document, source, binding)
   const all = sourceDisablesAllOverrides(document, source) ||
-      (!inventory && readSketchNodeBinding(document, source, binding) !== undefined)
+      (!inventory && archived !== undefined)
     ? new Set<string>(ALL_NATIVE_OVERRIDE_FIELDS) : undefined
   return { inventory, bySourceNode, all }
 }
 
 export function writeSketchSourceOverrides(document: DesignDocument, source: DesignNode, entries: InventoryEntry[]) {
   setSketchNodeBinding(document, source, binding, JSON.stringify(entries))
+  // `sketchLayerFlags.allowsOverrides:false` is the native master-wide lock.
+  // Keep it in sync with the explicit inventory so re-enabling overrides on an
+  // imported source is not immediately forced back off (#6039).
+  const rawFlags = readSketchNodeBinding(document, source, 'sketchLayerFlags')
+  let flags: Record<string, unknown> = {}
+  if (rawFlags !== undefined) {
+    try {
+      const parsed = JSON.parse(rawFlags)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) flags = parsed as Record<string, unknown>
+    } catch { /* preserve write; replacing malformed flags fails closed below */ }
+  }
+  const hasEnabled = entries.some(entry => entry.canOverride)
+  if (hasEnabled) delete flags.allowsOverrides
+  else flags.allowsOverrides = false
+  if (Object.keys(flags).length) setSketchNodeBinding(document, source, 'sketchLayerFlags', JSON.stringify(flags))
+  else deleteSketchNodeBinding(document, source, 'sketchLayerFlags')
 }
 
 /** Native override field names (`stringValue`, `image`, ...) disabled for a

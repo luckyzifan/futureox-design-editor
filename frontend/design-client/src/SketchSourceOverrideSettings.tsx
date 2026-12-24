@@ -11,6 +11,7 @@ const fields: Record<string, readonly [string, string]> = {
   layerStyle: ['图层样式', 'Layer style'], symbolID: ['组件', 'Component'],
   isVisible: ['可见性', 'Visibility'], image: ['图像', 'Image'],
   fillColor: ['填充颜色', 'Fill color'], tintColor: ['色调', 'Tint'],
+  flowDestination: ['热区目标', 'Hotspot destination'],
 }
 
 export function SketchSourceOverrideSettings({ editor, sources }: { editor: Editor; sources: DesignNode[] }) {

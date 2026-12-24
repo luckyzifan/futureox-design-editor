@@ -44,12 +44,13 @@ import { TextSizingControls } from './TextSizingControls'
 import { MultiSelectionLayoutControls } from './MultiSelectionLayoutControls'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { useInterfacePreferences } from './interface-preference'
+import { sketchVariantChoices, toggleVariantValues, variantAxisOrder, variantMembers } from './sketch-variants'
 import { canAutoPinChild } from './layout-constraints'
 import { commitPendingEdits } from './pending-edits'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
 import { isEffectivelyLocked } from './layer-lock'
-import { definitionOwner } from './components'
+import { definitionOwner, family, switchVariant as switchComponentVariant } from './components'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
 import { dispatchEditorCommand } from './editor-commands'
 import { sketchSelectionCommands } from './canvas-menu-model'
@@ -145,7 +146,7 @@ const ROUNDED_RADIUS_KINDS: ReadonlySet<string> = new Set(['rectangle', 'frame',
 
 export const MultiSelectionInspector = memo(function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
   const { locale, tr } = usePropertyText()
-  const { uiMode } = useInterfacePreferences()
+  const { uiMode, locale: uiLocale, sketchPreserveInstanceSize } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
   const removeStacks = useSketchStyleOptions(sketch)
   const en = locale === 'en'
@@ -397,6 +398,20 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   )
   const fillRuleState = selectionFillRuleState(editor.state.doc, ids, parents)
   const sketchComponent = sketch ? sketchComponentAction(baseDoc, editor.topSelection(), parents) : undefined
+  const instanceVariants = useMemo(() => {
+    if (!nodes.length || !nodes.every(node => node.instance && !node.instanceOrigin)) return null
+    const firstSource = baseDoc.nodes[nodes[0].instance!.componentId]
+    const set = firstSource ? family(baseDoc, firstSource.id, parents) : undefined
+    if (!set?.componentSet || !firstSource?.component) return null
+    if (!nodes.every(node => {
+      const source = baseDoc.nodes[node.instance!.componentId]
+      return !!source?.component && family(baseDoc, source.id, parents)?.id === set.id
+    })) return null
+    const axes = variantAxisOrder(baseDoc, set, firstSource.component.variants)
+    if (!axes.length) return null
+    const members = variantMembers(baseDoc, set)
+    return { set, axes, members }
+  }, [baseDoc, nodes, parents])
   const quickCreateComponentDisabled = structureDisabled || nodes.some(node =>
     node.kind === 'section' || !!node.component || !!node.componentSet || !!node.instanceOrigin ||
     !!definitionOwner(editor.state.doc, node.id, parents))
@@ -541,6 +556,56 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       </>}
     </div>
     <div className="inspector-scroll">
+      {instanceVariants && (() => {
+        const { set, axes, members } = instanceVariants
+        return <section data-property-section="variants" data-testid="multi-instance-variants">
+          <h3>{en ? 'Variants' : '变体'}</h3>
+          {axes.map(axis => {
+            const live = [...new Set(members.map(id => baseDoc.nodes[id]?.component?.variants[axis])
+              .filter((value): value is string => typeof value === 'string'))]
+            const choices = sketch ? sketchVariantChoices(baseDoc, set, axis, live) : live
+            const pair = live.length === 2 ? toggleVariantValues(choices) : undefined
+            const values = nodes.map(node => {
+              const source = baseDoc.nodes[node.instance!.componentId]
+              return source?.component?.variants[axis] ?? ''
+            })
+            const current = commonValue(values)
+            const apply = (next: string) => {
+              if (structureDisabled || sketchLocked || !next) return
+              editor.change('切换组件变体', draft => {
+                for (const node of nodes) {
+                  const currentSource = draft.nodes[draft.nodes[node.id]?.instance?.componentId ?? '']
+                  if (!currentSource?.component || currentSource.component.variants[axis] === next) continue
+                  switchComponentVariant(draft, node.id, axis, next,
+                    sketch ? uiLocale : undefined, sketch ? sketchPreserveInstanceSize : undefined)
+                }
+              })
+            }
+            const label = uiLocale === 'en' ? `Variant ${axis}` : `变体 ${axis}`
+            return <div className="variant-axis-control" key={axis} data-testid={`multi-variant-axis-${axis}`}>
+              {pair ? <label className="sketch-variant-switch">
+                {axis}<input type="checkbox" role="switch"
+                  ref={el => { if (el) el.indeterminate = current === undefined }}
+                  aria-label={label} aria-checked={current === undefined ? 'mixed' : current === pair.on}
+                  checked={current === pair.on}
+                  disabled={structureDisabled || sketchLocked}
+                  onChange={event => apply(event.currentTarget.checked ? pair.on : pair.off)} />
+              </label> : <label className="labeled-select">
+                {axis}<AppSelect
+                  ariaLabel={label}
+                  value={current ?? ''}
+                  disabled={structureDisabled || sketchLocked}
+                  options={[
+                    ...(current === undefined ? [{ value: '', label: locale === 'en' ? 'Mixed' : '混合', disabled: true }] : []),
+                    ...choices.filter(value => live.includes(value)).map(value => ({ value, label: value })),
+                  ]}
+                  onChange={next => apply(next)}
+                />
+              </label>}
+            </div>
+          })}
+        </section>
+      })()}
       <fieldset className="inspector-edit-scope" disabled={sketch && anyLocked} data-testid="inspector-edit-scope">
       <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
       {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}

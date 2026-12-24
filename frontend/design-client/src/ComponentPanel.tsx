@@ -10,9 +10,9 @@ import { AppSelect } from './AppSelect'
 import { useId, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, ComponentProperty, Paint } from './model'
-import { container, defaultPatternTile } from './model'
+import { container, defaultPatternTile, paint } from './model'
 import { imageData, RASTER_MIME_ACCEPT } from './image-import'
-import { definitionOwner, instanceOwner, instanceDescendantSource, family, effectiveComponentProperties, instanceHasChanges, bindLayerToComponentProperty, editInstanceOverride, pushInstanceChanges } from './components'
+import { definitionOwner, instanceOwner, instanceDescendantSource, family, effectiveComponentProperties, instanceHasChanges, bindLayerToComponentProperty, editInstanceOverride, instanceOverrideFields, pushInstanceChanges } from './components'
 import { dormantVariantSet, renameSketchVariantAxis, setSketchVariantValue, setVariantAxisOrder, sketchComponentEntries, variantMembers, variantOwner, variantAxisOrder, sketchVariantChoices, toggleVariantValues } from './sketch-variants'
 import { SketchVariantEditor } from './SketchVariantEditor'
 import { VariantPropertyButton } from './SketchVariantProperty'
@@ -23,6 +23,10 @@ import { usePropertyText } from './property-interface-messages'
 import { dispatchEditorCommand } from './editor-commands'
 import { renameVariantAxisBindingPaths } from './variant-binding-paths'
 import { VariantVariableBinding } from './VariantVariableBinding'
+import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { effectivePrototypeInteractions } from './prototype'
+import { isSketchHotspot } from './sketch-hotspot'
+import { sketchFrameTargets } from './sketch-prototype-actions'
 
 function collectSubtreeDescendants(doc: DesignDocument, rootId: string): DesignNode[] {
   const result: DesignNode[] = []
@@ -297,6 +301,12 @@ function SketchSymbolOverridesSection({
   const layerStyles = styles.filter(([, s]) => s.kind === 'paint')
   const textStyles = styles.filter(([, s]) => s.kind === 'text')
   const colorVariables = Object.entries(doc.designSystem?.variables ?? {}).filter(([, v]) => v.kind === 'color')
+  const hasHotspotFlow = (child: DesignNode) => {
+    const sourceChild = sourceForChild(child)
+    if (!sourceChild) return false
+    return isSketchHotspot(doc, sourceChild) || !!doc.prototype?.interactions?.[sourceChild.id]?.some(event =>
+      event.actions.some(action => action.kind === 'navigate' || action.kind === 'overlay' || action.kind === 'back'))
+  }
   const overridable = descendants.filter(child => {
     const dis = disabledForChild(child)
     const allowText = child.kind === 'text' && !dis.has('stringValue')
@@ -305,7 +315,9 @@ function SketchSymbolOverridesSection({
     const allowTextStyle = child.kind === 'text' && textStyles.length > 0 && !dis.has('textStyle')
     const allowLayerStyle = child.kind !== 'text' && !child.instance && (child.styleRefs?.fills !== undefined || layerStyles.length > 0) && !dis.has('layerStyle')
     const allowColorVar = colorVariables.length > 0 && child.fills.length > 0 && !dis.has('fillColor') && !dis.has('tintColor')
-    return allowText || allowSymbol || allowImage || allowTextStyle || allowLayerStyle || allowColorVar
+    const allowTint = !dis.has('tintColor') && (child.fills.length > 0 || !!child.instance || child.kind === 'frame' || child.kind === 'group')
+    const allowHotspot = hasHotspotFlow(child) && !dis.has('flowDestination')
+    return allowText || allowSymbol || allowImage || allowTextStyle || allowLayerStyle || allowColorVar || allowTint || allowHotspot
   })
   const hasAnyOverride = instanceHasChanges(doc, instance.id)
   const overrideObject = (value: unknown): Record<string, unknown> | undefined =>
@@ -581,6 +593,90 @@ function SketchSymbolOverridesSection({
                 />
               </label>
             )}
+            {!dis.has('tintColor') && (child.fills.length > 0 || !!child.instance || child.kind === 'frame' || child.kind === 'group') && (() => {
+              const containerTint = !!child.instance || child.kind === 'frame'
+              const tintPaint = child.fills.find(entry => entry.id === 'sketch-instance-tint') ??
+                (containerTint ? undefined : child.fills.find(entry => entry.kind === 'solid' && entry.visible))
+              const tintColor = /^#[0-9a-f]{6}$/i.test(tintPaint?.color ?? '') ? tintPaint!.color.toLowerCase() : '#000000'
+              return <label className="component-text sketch-override-tint">
+                <span>{en ? `${child.name} tint` : `${child.name} 色调`}</span>
+                <input type="color" aria-label={en ? `Tint override ${child.name}` : `色调覆盖 ${child.name}`}
+                  data-testid={`sketch-override-tint-${child.id}`} value={tintColor} disabled={locked}
+                  onChange={event => {
+                    if (locked || dis.has('tintColor')) return
+                    const nextColor = event.currentTarget.value.toLowerCase()
+                    if (!/^#[0-9a-f]{6}$/i.test(nextColor)) return
+                    editOverride(child.id, '覆盖实例色调', fields => {
+                      const fills: Paint[] = Array.isArray(fields.fills)
+                        ? cloneValue(fields.fills as Paint[])
+                        : cloneValue(sourceChild?.fills ?? child.fills)
+                      const container = !!child.instance || child.kind === 'frame'
+                      const targetTint = fills.find(entry => entry.id === 'sketch-instance-tint') ??
+                        (container ? undefined : fills.find(entry => entry.kind === 'solid' && !entry.id.startsWith('sketch-')))
+                      if (targetTint) {
+                        targetTint.kind = 'solid'
+                        targetTint.color = nextColor
+                        targetTint.visible = true
+                      } else if (container) {
+                        fills.push({ ...paint(nextColor), id: 'sketch-instance-tint' })
+                      } else {
+                        fills.push(paint(nextColor))
+                      }
+                      fields.fills = fills
+                    })
+                  }} />
+              </label>
+            })()}
+            {hasHotspotFlow(child) && !dis.has('flowDestination') && (() => {
+              const sourceFields = instanceOverrideFields(doc, child.id)
+              const hasExplicit = !!sourceFields && Object.hasOwn(sourceFields, 'prototypeInteractions')
+              const interactions = effectivePrototypeInteractions(doc, child.id)
+              const primary = interactions.find(event => !event.condition &&
+                event.actions.some(action => action.kind === 'navigate' || action.kind === 'overlay' || action.kind === 'back')) ??
+                interactions.find(event => !event.condition && event.trigger === 'click')
+              const action = primary?.actions.find(item => item.kind === 'navigate' || item.kind === 'overlay' || item.kind === 'back')
+              const current = !hasExplicit ? '__default__'
+                : interactions.length === 0 ? '__none__'
+                : action?.kind === 'back' ? '__back__'
+                : action?.target ?? '__none__'
+              const frames = sketchFrameTargets(doc).flatMap(group => group.frames).filter(frame => frame.id !== child.id)
+              return <label className="labeled-select sketch-override-hotspot">
+                <span>{en ? `${child.name} hotspot target` : `${child.name} 热区目标`}</span>
+                <AppSelect
+                  ariaLabel={en ? `Hotspot destination override ${child.name}` : `热区目标覆盖 ${child.name}`}
+                  value={current}
+                  disabled={locked}
+                  options={[
+                    { value: '__default__', label: en ? 'Default' : '默认' },
+                    { value: '__none__', label: en ? 'None' : '无' },
+                    { value: '__back__', label: en ? 'Back' : '返回' },
+                    ...frames.map(frame => ({ value: frame.id, label: frame.name })),
+                  ]}
+                  onChange={next => {
+                    if (locked || dis.has('flowDestination')) return
+                    editOverride(child.id, '覆盖实例热区目标', fields => {
+                      if (next === '__default__') {
+                        delete fields.prototypeInteractions
+                        return
+                      }
+                      if (next === '__none__') {
+                        fields.prototypeInteractions = []
+                        return
+                      }
+                      if (next === '__back__') {
+                        fields.prototypeInteractions = [{ trigger: 'click', actions: [{ kind: 'back' }] }]
+                        return
+                      }
+                      const targetNode = doc.nodes[next]
+                      fields.prototypeInteractions = [{
+                        trigger: 'click',
+                        actions: [{ kind: targetNode && readSketchNodeBinding(doc, targetNode, 'sketchOverlay') !== undefined ? 'overlay' : 'navigate', target: next, transitionStyle: 'none' }],
+                      }]
+                    })
+                  }}
+                />
+              </label>
+            })()}
           </div>
         )
       })}
@@ -697,7 +793,7 @@ export function ComponentPanel({
       return keys.every(key => other[key] === nextVariants[key])
     })
   }
-  const variantAxis = (axis: string, value?: string) => <div key={axis} className="sketch-variant-axis">
+  const variantAxis = (axis: string, value?: string, axisIndex = 0, axisCount = 1) => <div key={axis} className="sketch-variant-axis">
     <DraftInput editor={editor} value={axis} aria-label={locale === 'en' ? 'Property name' : '属性名称'}
       disabled={!editableSet || locked} normalize={input => input.trim()} revertOnInvalid
       onCommit={next => editableSet && renameSketchVariantAxis(editor, editableSet.id, axis, next)} />
@@ -708,6 +804,17 @@ export function ComponentPanel({
           aria-label={locale === 'en' ? `Variant value ${axis}` : `变体值 ${axis}`}
           onCommit={next => setSketchVariantValue(editor, n.id, axis, next)} />}
     {editableSet && <VariantPropertyButton editor={editor} owner={editableSet} axis={axis} value={value}/>}
+    {editableSet && sketch && <>
+      <button type="button" aria-label={locale === 'en' ? `Move variant property ${axis} up` : `上移变体属性 ${axis}`}
+        data-testid={`sketch-variant-axis-up-${axis}`} disabled={locked || axisIndex === 0}
+        onClick={() => editor.reorderVariantAxis(editableSet.id, axis, -1)}>↑</button>
+      <button type="button" aria-label={locale === 'en' ? `Move variant property ${axis} down` : `下移变体属性 ${axis}`}
+        data-testid={`sketch-variant-axis-down-${axis}`} disabled={locked || axisIndex >= axisCount - 1}
+        onClick={() => editor.reorderVariantAxis(editableSet.id, axis, 1)}>↓</button>
+      <button type="button" aria-label={locale === 'en' ? `Delete variant property ${axis}` : `删除变体属性 ${axis}`}
+        data-testid={`sketch-variant-axis-delete-${axis}`} disabled={locked}
+        onClick={() => editor.removeVariantAxis(editableSet.id, axis)}>×</button>
+    </>}
     {value !== undefined && <datalist id={list(axis)}>{choices(axis).map(choice=>
       <option key={choice} value={choice}/>)}
     </datalist>}
@@ -733,6 +840,19 @@ export function ComponentPanel({
       {n.component && (
         <>
           {sketch && <SketchSourceOverrideSettings editor={editor} sources={[n]} />}
+          {sketch && <label className="check-row sketch-show-fills-as-instances">
+            <input type="checkbox" data-testid="sketch-show-fills-as-instances"
+              checked={readSketchNodeBinding(d, n, 'sketchIncludeBackgroundInInstance') !== 'false'}
+              disabled={locked}
+              onChange={event => {
+                if (locked) return
+                const checked = event.currentTarget.checked
+                editor.updateProperties([n.id], (node, draft) => {
+                  setSketchNodeBinding(draft, node, 'sketchIncludeBackgroundInInstance', checked ? 'true' : 'false')
+                }, '设置实例显示填充')
+              }} />
+            <span>{en ? 'Show fills as instances' : '在实例中显示填充'}</span>
+          </label>}
           <div className="component-actions">
             <button onClick={() => editor.insertComponent(n.id)}>{tr('创建实例')}</button>
             <button onClick={() => editor.addVariant(n.id)}>{tr('添加变体')}</button>
@@ -740,7 +860,7 @@ export function ComponentPanel({
               <button onClick={() => editor.combineVariants()}>{tr('组合为变体')}</button>
             )}
           </div>
-          {(sketch && editableSet ? variantAxisOrder(d, editableSet, variants).map(axis=>[axis,variants[axis]]) : Object.entries(variants)).map(([axis, value]) => sketch ? variantAxis(axis, value) : (
+          {(sketch && editableSet ? variantAxisOrder(d, editableSet, variants).map(axis=>[axis,variants[axis]]) : Object.entries(variants)).map(([axis, value], axisIndex, axes) => sketch ? variantAxis(axis, value, axisIndex, axes.length) : (
             <label key={axis} className="component-text">
               {axis}
               <DraftInput
@@ -1047,7 +1167,7 @@ export function ComponentPanel({
           {(() => {
             const firstVariants = d.nodes[members[0]]?.component?.variants ?? {}
             const axes = variantAxisOrder(d, n, firstVariants)
-            return axes.map((axis, axisIndex) => sketch ? variantAxis(axis) : (
+            return axes.map((axis, axisIndex) => sketch ? variantAxis(axis, undefined, axisIndex, axes.length) : (
             <div key={axis} className="figma-variant-axis-row" data-testid={`figma-variant-axis-${axis}`} style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
               <DraftInput
                 editor={editor}

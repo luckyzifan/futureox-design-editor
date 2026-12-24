@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { Editor } from '../../engine'
 import { blank, node } from '../../model'
 import { encodeDocumentBinary } from '../../kernel/binfmt'
-import { setSketchNodeBinding } from '../../sketch-node-bindings'
+import { readSketchNodeBinding, setSketchNodeBinding } from '../../sketch-node-bindings'
 import { openPlugin } from './index'
 import { buildSketchPluginBundle } from './sketch-plugin'
 import { listSketchSourceOverrides } from './sketch-source-override-plugin'
@@ -53,10 +53,22 @@ describe('Sketch authored source override write', () => {
     } finally { editor.dispose() }
   })
 
+  it('enables an imported allowsOverrides:false source and clears the native flag', async () => {
+    const { editor, id } = fixture('source-disabled')
+    try {
+      expect(listSketchSourceOverrides(editor.authoredDocument, id).map(x => x.editable)).toEqual([false, false])
+      const run = await openPlugin(editor, plugin('master.overrides[0].editable = true'))
+      run.close()
+      expect(listSketchSourceOverrides(editor.authoredDocument, id).map(x => x.editable)).toEqual([true, false])
+      expect(JSON.parse(readSketchNodeBinding(editor.authoredDocument, editor.authoredDocument.nodes[id], 'sketchLayerFlags') ?? '{}').allowsOverrides).not.toBe(false)
+      editor.undo()
+      expect(listSketchSourceOverrides(editor.authoredDocument, id).map(x => x.editable)).toEqual([false, false])
+    } finally { editor.dispose() }
+  })
+
   it.each([
     ['locked', 'master.overrides[0].editable = false', /locked/],
     ['duplicate', 'master.overrides[0].editable = false', /ambiguous/],
-    ['source-disabled', 'master.overrides[0].editable = true', /disabled for this Symbol Source/],
     ['normal', 'master.overrides[0].editable = 0', /editable must be a boolean/],
     ['normal', "master.overrides[0].editable = false; throw new Error('abort the command')", /abort the command/],
   ] as const)('fails atomically on %s: %s', async (state, body, message) => {

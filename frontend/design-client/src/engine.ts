@@ -22,6 +22,7 @@ import { pastePlacementOffset } from './paste-placement'
 import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, repeatMatches, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
 import { sketchComponentAction, setVariantAxisOrder, variantAxisOrder } from './sketch-variants'
+import { removeVariantPropertyInDoc, reorderVariantPropertyInDoc, reorderVariantValueInDoc, removeVariantValueInDoc } from './sketch-variant-draft'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
 import { multiFramePasteTargets } from './multi-edit'
 import { restoreSketchContainerFit } from './sketch-container-sizing'
@@ -150,7 +151,8 @@ function disabledOverrideFields(doc: DesignDocument, id: string): Set<string> | 
   const owner = doc.nodes[ownerId]
   const sourceRoot = owner?.instance ? doc.nodes[owner.instance.componentId] : undefined
   if (!sourceRoot?.component) return null
-  const sourceNodeId = node.instanceOrigin?.source ?? sourceRoot.id
+  const sourceNodeId = Components.instanceDescendantSource(doc, id)?.id ??
+    node.instanceOrigin?.source ?? sourceRoot.id
   const fields = sketchSourceDisabledFields(doc, sourceRoot, sourceNodeId)
   return fields.size ? fields : null
 }
@@ -3274,22 +3276,29 @@ export class Editor {
     this.change('删除变体属性', (d) => {
       const set = d.nodes[setId]
       if (!set?.componentSet) throw new Error('请选择组件集')
+      const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
       const members = Components.variantMembers(d, set)
       const firstVariants = members.length ? d.nodes[members[0]]?.component?.variants : undefined
       const order = firstVariants ? variantAxisOrder(d, set, firstVariants).filter(name => name !== axis) : []
+      if (sketch) removeVariantPropertyInDoc(d, setId, axis)
       for (const id of members) {
         const comp = d.nodes[id]?.component
         if (!comp || !Object.hasOwn(comp.variants, axis)) continue
         delete comp.variants[axis]
+        if (sketch) d.nodes[id].name = order.map(key => comp.variants[key]).join('/')
       }
       removeVariantAxisBindingPaths(d, axis)
-      if (interfacePreference.getSnapshot().uiMode !== 'sketch') setVariantAxisOrder(d, set, order)
+      if (!sketch) setVariantAxisOrder(d, set, order)
     })
   }
   reorderVariantAxis(setId: string, axis: string, delta: -1 | 1) {
     this.change('调整变体属性顺序', (d) => {
       const set = d.nodes[setId]
       if (!set?.componentSet) throw new Error('请选择组件集')
+      if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+        if (!reorderVariantPropertyInDoc(d, setId, axis, delta)) return
+        return
+      }
       const members = Components.variantMembers(d, set)
       const firstVariants = members.length ? d.nodes[members[0]]?.component?.variants : undefined
       const order = firstVariants ? variantAxisOrder(d, set, firstVariants) : []
@@ -3298,7 +3307,17 @@ export class Editor {
       if (at < 0 || to < 0 || to >= order.length) return
       const [moved] = order.splice(at, 1)
       order.splice(to, 0, moved)
-      if (interfacePreference.getSnapshot().uiMode !== 'sketch') setVariantAxisOrder(d, set, order)
+      setVariantAxisOrder(d, set, order)
+    })
+  }
+  reorderVariantValue(setId: string, axis: string, value: string, delta: -1 | 1) {
+    this.change('调整变体值顺序', (d) => {
+      if (!reorderVariantValueInDoc(d, setId, axis, value, delta)) return
+    })
+  }
+  removeVariantValue(setId: string, axis: string, value: string) {
+    this.change('删除变体值', (d) => {
+      if (!removeVariantValueInDoc(d, setId, axis, value)) return
     })
   }
   setSketchTextOverride(childId: string, value: string, options?: { explicitBlank?: boolean }) {

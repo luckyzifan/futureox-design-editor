@@ -59,6 +59,9 @@ mod sketch_stack_roundtrip;
 #[path = "sketch_symbol_master_background.rs"]
 mod sketch_symbol_master_background;
 
+#[path = "sketch_hotspot_tint_overrides_6039.rs"]
+mod sketch_hotspot_tint_overrides_6039;
+
 #[path = "sketch_templates.rs"]
 mod sketch_templates;
 

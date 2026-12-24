@@ -198,7 +198,7 @@ describe('Sketch asset preview performance contracts', () => {
     setSketchNodeBinding(malformed, malformedSource, 'sketchOverrideProperties', '{not-json')
     const malformedIndex = sketchSourceDisabledFieldIndex(malformed, malformedSource)
     expect(malformedIndex.inventory).toBeUndefined()
-    const allFields = ['effects', 'fillColor', 'fills', 'image', 'isVisible', 'layerStyle',
+    const allFields = ['effects', 'fillColor', 'fills', 'flowDestination', 'image', 'isVisible', 'layerStyle',
       'stringValue', 'strokes', 'symbolID', 'textStyle', 'tintColor']
     expect([...(malformedIndex.all ?? [])].sort()).toEqual(allFields)
     expect([...sketchSourceDisabledFields(malformed, malformedSource, 'any-layer')].sort()).toEqual(allFields)

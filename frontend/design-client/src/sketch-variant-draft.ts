@@ -192,3 +192,76 @@ export function unusedVariantEntries({properties,rows}:VariantDraft) {
   })
   return {unusedProperties,unusedValues}
 }
+
+
+/** Sketch's live catalog owns property/value order and unused choices. These
+ * helpers edit that binding transactionally without changing member variant
+ * identities, instance links or native property/value UUIDs. */
+function writeCatalog(doc: DesignDocument, setId: string, properties: Property[]) {
+  setSketchNodeBinding(doc, doc.nodes[setId], SKETCH_VARIANT_PROPERTIES, JSON.stringify(properties))
+}
+
+export function reorderVariantPropertyInDoc(doc: DesignDocument, setId: string, axis: string, delta: -1 | 1) {
+  const set = doc.nodes[setId]
+  if (!set) return false
+  const draft = readVariantDraft(doc, set)
+  if (!draft) return false
+  const at = draft.properties.findIndex(p => p.name === axis)
+  const to = at + delta
+  if (at < 0 || to < 0 || to >= draft.properties.length) return false
+  const properties = [...draft.properties]
+  const [moved] = properties.splice(at, 1)
+  properties.splice(to, 0, moved)
+  writeCatalog(doc, setId, properties)
+  return true
+}
+
+export function removeVariantPropertyInDoc(doc: DesignDocument, setId: string, axis: string) {
+  const set = doc.nodes[setId]
+  if (!set) return false
+  const draft = readVariantDraft(doc, set)
+  if (!draft) return false
+  const at = draft.properties.findIndex(p => p.name === axis)
+  if (at < 0) return false
+  writeCatalog(doc, setId, draft.properties.filter((_, index) => index !== at))
+  return true
+}
+
+export function reorderVariantValueInDoc(doc: DesignDocument, setId: string, axis: string, value: string, delta: -1 | 1) {
+  const set = doc.nodes[setId]
+  if (!set) return false
+  const draft = readVariantDraft(doc, set)
+  if (!draft) return false
+  const property = draft.properties.find(p => p.name === axis)
+  if (!property) return false
+  const at = property.values.findIndex(v => v.name === value)
+  const to = at + delta
+  if (at < 0 || to < 0 || to >= property.values.length) return false
+  const values = [...property.values]
+  const [moved] = values.splice(at, 1)
+  values.splice(to, 0, moved)
+  writeCatalog(doc, setId, draft.properties.map(p => p === property ? { ...p, values } : p))
+  return true
+}
+
+export function canRemoveVariantValueInDoc(doc: DesignDocument, setId: string, axis: string, value: string) {
+  const set = doc.nodes[setId]
+  if (!set) return false
+  const draft = readVariantDraft(doc, set)
+  if (!draft) return false
+  const index = draft.properties.findIndex(p => p.name === axis)
+  if (index < 0) return false
+  const property = draft.properties[index]
+  if (property.values.length <= 1 || !property.values.some(v => v.name === value)) return false
+  return !draft.rows.some(row => row.values[index] === value)
+}
+
+export function removeVariantValueInDoc(doc: DesignDocument, setId: string, axis: string, value: string) {
+  if (!canRemoveVariantValueInDoc(doc, setId, axis, value)) return false
+  const set = doc.nodes[setId]
+  const draft = readVariantDraft(doc, set!)!
+  const properties = draft.properties.map(p => p.name === axis
+    ? { ...p, values: p.values.filter(v => v.name !== value) } : p)
+  writeCatalog(doc, setId, properties)
+  return true
+}

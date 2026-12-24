@@ -29,6 +29,7 @@ import { LayoutPanel } from './LayoutPanel'
 import { populateSketchData, registerSketchDataset } from './sketch-data'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { bindSketchSymbolDialog } from './sketch-symbol'
+import { bindSketchDetachPrompt } from './sketch-detach'
 import { Layers } from './Layers'
 import { NodeExportPanel } from './NodeExportPanel'
 import { canDetachSketchSymbols, detachSketchSymbols } from './sketch-detach'
@@ -910,7 +911,19 @@ test('#5151.7 single-corner rounded keeps other smooth corners and detach guards
   setDoc.nodes = { [set.id]: set, [section.id]: section, [variant.id]: variant, [vtext.id]: vtext }
   setDoc.pages[0].children = [set.id]
   const setEditor = editorFor(setDoc)
-  expect(canDetachSketchSymbols(setEditor, [variant.id])).toBe(false)
+  let confirm: (() => void) | undefined
+  const close = bindSketchDetachPrompt(setEditor, prompt => { confirm = prompt.remove })
+  expect(canDetachSketchSymbols(setEditor, [variant.id])).toBe(true)
+  setEditor.select([variant.id])
   expect(detachSketchSymbols(setEditor, 'instance', [variant.id])).toBeUndefined()
+  expect(confirm).toBeDefined()
+  confirm!()
+  expect(setEditor.state.doc.nodes[variant.id].component).toBeUndefined()
   expect(setEditor.state.doc.nodes[set.id].componentSetProperties).toEqual(set.componentSetProperties)
+  expect(setEditor.state.doc.nodes[section.id].children).not.toContain(variant.id)
+  expect(setEditor.state.doc.pages[0].children).toContain(variant.id)
+  setEditor.undo()
+  expect(setEditor.state.doc.nodes[variant.id].component).toEqual(variant.component)
+  expect(setEditor.state.doc.nodes[section.id].children).toEqual([variant.id])
+  close()
 })
