@@ -36,7 +36,10 @@ fn count_field(value: &Value, field: &str) -> usize {
     match value {
         Value::Object(map) => {
             usize::from(map.contains_key(field))
-                + map.values().map(|child| count_field(child, field)).sum::<usize>()
+                + map
+                    .values()
+                    .map(|child| count_field(child, field))
+                    .sum::<usize>()
         }
         Value::Array(items) => items.iter().map(|item| count_field(item, field)).sum(),
         _ => 0,

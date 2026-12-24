@@ -988,7 +988,9 @@ impl<'a> Importer<'a> {
                         _ => "center",
                     }
                     .into(),
-                    cap: cap.into(), start_cap: None, end_cap: None,
+                    cap: cap.into(),
+                    start_cap: None,
+                    end_cap: None,
                     join: join.into(),
                     miter_limit,
                     dash: dash.clone(),
@@ -3694,14 +3696,10 @@ impl<'a> Importer<'a> {
                 import_lossy.push("legacy-mixed-flex-constraints-require-native-resize".into());
             }
         }
-        // Sketch 2025 modern layout keys (horizontalPins/verticalPins uint
-        // masks, horizontalSizing/verticalSizing enums, per-child flexItem),
-        // archived under plain/`_`/`__` ivar spellings (08-layout.md; the
-        // double-underscore pair is the documented ivar mapping). The public
-        // file-format schema does not publish these enums yet — only the
-        // legacy 6-bit mask is decoded (22 号字典 §2) — so non-default values
-        // are preserved verbatim under their original spelling for lossless
-        // round-trip instead of guessed into kernel constraints.
+        // Sketch 2025 archives pins, sizing and flexItem under plain, _ or __
+        // ivar names (08-layout.md). Only the legacy 6-bit mask has a published
+        // mapping (22 号字典 §2). Preserve nondefault fields with their original
+        // spelling for lossless round trips.
         {
             let mut modern = Map::new();
             for key in [

@@ -42,14 +42,9 @@ use crate::stroke::Marker;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// Rebuild a FIG `arcData` arc from its f32-encoded endpoint angles.
-///
-/// Kiwi stores `startingAngle` and `endingAngle` as binary32. A full turn with
-/// a nonzero start angle therefore subtracts two rounded endpoints and can
-/// decode slightly outside `±2π` (or slightly inside, losing the exact
-/// full-circle marker). Restore exactly `±TAU` only when the decoded sweep is
-/// within the endpoints' binary32 rounding error; all other sweeps remain
-/// untouched so document validation accepts or rejects them as authored.
+/// Kiwi rounds both arc endpoints to binary32. Their difference can miss
+/// a full turn in either direction. Restore ±TAU only within the combined
+/// rounding error so validation still sees other sweeps as authored.
 fn fig_arc(start_angle: f64, ending_angle: f64, inner_radius: f64) -> EllipseArc {
     let mut sweep = ending_angle - start_angle;
     let tolerance = f32_half_ulp(start_angle) + f32_half_ulp(ending_angle);
@@ -83,11 +78,8 @@ pub use futureox_design_formats::fig::{
     Error, FieldDef, TypeDef, decode_canvas, encode_canvas_message, rewrite_canvas,
 };
 
-/// Full `.fig` rewrite: decode, re-encode the canvas message against the
-/// file's own schema, and rebuild the bundle with every other entry verbatim.
-/// This closes a byte-level FIG round trip through this codec without a
-/// document-model mapping; `import_fig_native` on the output must reproduce
-/// the same document.
+/// Re-encode the canvas against the file's schema and copy every other
+/// entry verbatim. Native reimport must reproduce the same document.
 pub fn rewrite_fig(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     if futureox_design_formats::fig::is_fig_canvas_header(bytes) {
         return rewrite_canvas(bytes, &decode_canvas(bytes)?);
@@ -1347,7 +1339,9 @@ impl FigImporter<'_> {
                             paint,
                             width: weight,
                             align: stroke_align.into(),
-                            cap: cap.0.into(), start_cap: None, end_cap: None,
+                            cap: cap.0.into(),
+                            start_cap: None,
+                            end_cap: None,
                             join: join.into(),
                             miter_limit,
                             dash: dash.clone(),
@@ -1450,7 +1444,9 @@ impl FigImporter<'_> {
                         paint,
                         width: weight,
                         align: stroke_align.into(),
-                        cap: cap.0.into(), start_cap: None, end_cap: None,
+                        cap: cap.0.into(),
+                        start_cap: None,
+                        end_cap: None,
                         join: join.into(),
                         miter_limit,
                         dash: dash.clone(),
@@ -2031,7 +2027,9 @@ impl FigImporter<'_> {
                                 .filter(|v| v.is_finite() && *v > 0.)
                                 .unwrap_or(2.),
                             align: "center".into(),
-                            cap: "butt".into(), start_cap: None, end_cap: None,
+                            cap: "butt".into(),
+                            start_cap: None,
+                            end_cap: None,
                             join: "miter".into(),
                             miter_limit: 4.,
                             dash: String::new(),

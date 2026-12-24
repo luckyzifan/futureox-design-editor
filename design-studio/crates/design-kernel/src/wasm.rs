@@ -428,7 +428,8 @@ pub fn geometry_bounds_json(node: &str, matrix: &str) -> Result<String, JsValue>
     serde_json::to_string(&bounds::paths_bounds(&fill, &stroke, m))
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
-mod editor_geometry; mod vector_offset_edit;
+mod editor_geometry;
+mod vector_offset_edit;
 #[wasm_bindgen]
 pub fn vector_fill_region_json(
     network: &str,
@@ -1609,8 +1610,9 @@ pub fn color_project_bounded_sdr(
 ) -> Result<Vec<f32>, JsValue> {
     let settings: color::ColorSettings =
         serde_json::from_str(settings).map_err(|error| JsValue::from_str(&error.to_string()))?;
-    let target: color::ColorSpace = serde_json::from_value(serde_json::Value::String(target.into()))
-        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+    let target: color::ColorSpace =
+        serde_json::from_value(serde_json::Value::String(target.into()))
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
     Ok(settings
         .project_bounded_sdr_color(input, target)
         .map_err(|error| JsValue::from_str(&error))?
@@ -3694,17 +3696,10 @@ pub fn animation_plan_json(
     .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-/// Stateful Smart-Animate bake session: the wasm entry to the bake
-/// track's cache + in-flight mutex (`SaBakeContext`, native-only until
-/// now). One `bake` per transition, then any number of `sample_json`
-/// ticks served from the held plan without a rebuild — the loop the
-/// stateless `animation_plan_sample_json` cannot express. `.free()` (or
-/// GC finalization) drops the session, releasing the in-flight pair.
-///
-/// All sessions share one global context — the engine's in-flight list is
-/// likewise instance-global — so replays hit the plan cache across
-/// sessions and overlapping live pairs conflict across preview surfaces.
-/// Wasm is single-threaded; the `Arc<Mutex<_>>` internals stay sound.
+/// Bake each Smart-Animate transition once and reuse the plan for
+/// sample_json ticks. Sessions share SaBakeContext so the cache and
+/// in-flight pair exclusion span preview surfaces. Freeing or collecting
+/// a session releases its pair.
 #[wasm_bindgen]
 pub struct AnimationBakeSession {
     inner: animation_bake::SaBakeSession,

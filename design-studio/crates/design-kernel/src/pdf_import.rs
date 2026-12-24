@@ -44,10 +44,6 @@ const MAX_CMAP_TOKENS: usize = 500_000;
 /// Scene networks admit 10,000 vertices / 20,000 edges; chunk with headroom.
 const MAX_NETWORK_VERTICES: usize = 8000;
 
-// ---------------------------------------------------------------------------
-// content stream interpretation
-// ---------------------------------------------------------------------------
-
 #[derive(Clone, Copy)]
 enum BaseSpace {
     Gray,
@@ -2707,7 +2703,9 @@ impl<'a, 'f> Runner<'a, 'f> {
                 paint: solid_paint(self.state.stroke, stroke_paint_alpha),
                 width,
                 align: "center".into(),
-                cap: cap.into(), start_cap: None, end_cap: None,
+                cap: cap.into(),
+                start_cap: None,
+                end_cap: None,
                 join: join.into(),
                 miter_limit: self.state.miter_limit.clamp(1., 100.),
                 dash,

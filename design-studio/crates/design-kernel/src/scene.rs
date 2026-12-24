@@ -816,7 +816,11 @@ pub struct Stroke {
     #[serde(default = "center", skip_serializing_if = "is_center")]
     pub align: String,
     #[serde(default = "round", skip_serializing_if = "is_round")]
-    pub cap: String, #[serde(default, skip_serializing_if = "Option::is_none")] pub start_cap: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub end_cap: Option<String>,
+    pub cap: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_cap: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_cap: Option<String>,
     #[serde(default = "round", skip_serializing_if = "is_round")]
     pub join: String,
     /// SVG/FIG/Sketch miter limit. 4 is the historical renderer cap and is omitted.
@@ -1413,15 +1417,10 @@ impl Effect {
             }
         }
     }
-    /// Modern glass fields, or the legacy zero-refraction subset.
-    ///
-    /// Documents authored before independent depth, dispersion and light
-    /// stored that subset as glass radius with amount 0 and opacity 0.
-    /// Those two stand-ins are not refraction or light. The subset renders
-    /// as Figma's default depth 8, light angle 45 and zero dispersion, which
-    /// is the parameter mapping already exact against the frozen frost PNGs.
-    /// Nonzero amount or opacity stays on the legacy shader: those values do
-    /// not determine dispersion, so they are not rewritten into a full glass.
+    /// Legacy glass stored zero amount and opacity before depth, dispersion
+    /// and light became independent. Match the reference frost PNGs using
+    /// depth 8, light angle 45 and zero dispersion. Nonzero legacy values
+    /// stay on the old shader because they cannot determine dispersion.
     pub fn evaluated_glass(&self) -> Option<GlassParameters> {
         if self.kind != "glass" {
             return None;
@@ -2819,14 +2818,8 @@ impl Node {
     }
 }
 impl Document {
-    /// A Sketch `colorSpace = 1` archive composites in encoded sRGB while the
-    /// kernel keeps `color_management: None` for that mode. The retained
-    /// source receipt is that explicit declaration; it is not the absence of
-    /// a color space. High-precision sRGB bitmaps may keep their source bytes
-    /// in such a document. Documents without the receipt stay fail-closed.
-    /// Whether any visible descendant (directly or through non-isolating
-    /// containers / component definitions) carries a Sketch Liquid Glass or
-    /// Sketch Background Blur effect.
+    /// Test visible descendants, including non-isolating containers and
+    /// component definitions, for Sketch Liquid Glass or Background Blur.
     pub(crate) fn subtree_has_sketch_backdrop(&self, n: &Node) -> bool {
         fn visit(doc: &Document, node: &Node, depth: usize) -> bool {
             if depth > 64 {
@@ -2993,7 +2986,10 @@ impl Document {
         const REPEAT_THRESHOLD_BYTES: usize = 8 * 1024 * 1024;
         use foldhash::HashMapExt as _;
         let mut counts: foldhash::HashMap<std::sync::Arc<str>, usize> = foldhash::HashMap::new();
-        fn count_uri(counts: &mut foldhash::HashMap<std::sync::Arc<str>, usize>, uri: &std::sync::Arc<str>) {
+        fn count_uri(
+            counts: &mut foldhash::HashMap<std::sync::Arc<str>, usize>,
+            uri: &std::sync::Arc<str>,
+        ) {
             if uri.len() >= 4096 && uri.starts_with("data:image/") {
                 *counts.entry(uri.clone()).or_insert(0) += 1;
             }
@@ -3180,6 +3176,9 @@ impl Document {
         }
     }
 
+    /// Sketch colorSpace = 1 explicitly declares encoded sRGB even with
+    /// color_management unset. Require the source receipt before retaining
+    /// high-precision sRGB bitmap bytes.
     pub fn declared_encoded_srgb(&self) -> bool {
         self.color_management.is_none()
             && self

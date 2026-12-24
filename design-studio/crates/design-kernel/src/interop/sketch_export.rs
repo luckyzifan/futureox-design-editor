@@ -1760,14 +1760,10 @@ pub(super) fn override_object_to_sketch(
     Ok(None)
 }
 
-/// 22 号字典 §5 import side: an image override archives its value as an
-/// MSJSONFileReference dict pointing into the bundle's `images/` blobs.
-/// Resolve the blob into a self-contained data URI so the value survives in
-/// the kernel model without the original container. `None` means the value
-/// was an image reference whose blob could not be found — the caller keeps
-/// the raw dict and reports the gap. Color (`color:fill-N`/`color:shadow-N`)
-/// and layerStyle override dicts pass through untouched; the export side
-/// writes native `_class` payloads back verbatim.
+/// Resolve MSJSONFileReference overrides into self-contained image URIs
+/// (22 号字典 §5). For a missing blob, return None so the caller keeps
+/// the raw reference and reports the gap. Preserve native color and
+/// layerStyle dictionaries verbatim including their _class fields.
 pub(super) fn sketch_override_value_from_native(
     files: &BTreeMap<String, Vec<u8>>,
     sources: &SourceBitmapRefs,
@@ -3756,7 +3752,9 @@ pub(super) fn export_prepared_layer(
                                     note_lossy(&mut lossy, "component-override-path-in-userInfo");
                                     continue;
                                 };
-                                if let Some(destination) = prototype_variables::sketch_flow_destination_override(value) {
+                                if let Some(destination) =
+                                    prototype_variables::sketch_flow_destination_override(value)
+                                {
                                     values.push(json!({
                                         "_class": "overrideValue",
                                         "overrideName": format!("{native_path}_flowDestination"),
@@ -3856,7 +3854,10 @@ pub(super) fn export_prepared_layer(
                             }
                             let canonical = crate::components::FIELDS.contains(&field.as_str())
                                 || matches!(field.as_str(), "swapComponent" | "propertyValues");
-                            let mut native_value = crate::interop::sketch_text_markup::override_native_value(field, value, fields, &mut lossy);
+                            let mut native_value =
+                                crate::interop::sketch_text_markup::override_native_value(
+                                    field, value, fields, &mut lossy,
+                                );
                             let name = if canonical {
                                 let native_field = match field.as_str() {
                                     "text" => "stringValue",
@@ -6030,15 +6031,11 @@ fn validate_sketch_new_source_layer(node: &Node, unsupported_preset: bool) -> Re
     Ok(())
 }
 
-/// Opt-in affine baking for the compatibility exporter, mirroring sketch-hq
-/// fig2sketch's `apply_transform`: a leaf vector node whose placement Sketch
-/// cannot represent (any scale or shear) keeps its visual geometry by baking
-/// the linear transform into the curve points and recomputing the frame from
-/// the mapped unit box. This trades the editable transform for
-/// convertibility; `export_sketch` keeps refusing such nodes. Non-vector
-/// kinds, nodes with children, and singular matrices still take the default
-/// refusal path so nothing is silently distorted. Returns the archive and the
-/// number of baked nodes.
+/// Opt-in fig2sketch-style affine baking for leaf vectors. Map curve
+/// points and recompute the frame from the transformed unit box. This
+/// preserves geometry but loses the editable scale or shear. Singular
+/// matrices, containers and other shapes retain the usual refusal.
+/// Return the archive and baked count. Strict export stays unchanged.
 
 pub fn export_sketch_baked(doc: &Document) -> Result<(Vec<u8>, usize)> {
     let (bytes, baked, _) = export_sketch_baked_report(doc, SketchExportOptions::default())?;

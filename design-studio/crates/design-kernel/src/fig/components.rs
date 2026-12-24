@@ -701,10 +701,8 @@ fn target_id(path: &str, component_id: &str) -> String {
     }
 }
 
-/// `symbolOverrides.guidPath` addresses `overrideKey`, which is not the node
-/// guid. Each component maps those keys, and the node's own id, onto the
-/// layer that actually exists. Ambiguous keys are omitted so a collision
-/// cannot attach a layout to the wrong layer or reject the file.
+/// Resolve guidPath segments by overrideKey or node ID within a component.
+/// Omit ambiguous keys to avoid applying layout to an unrelated layer.
 struct OverrideTargets {
     by_component: HashMap<String, HashMap<String, String>>,
     own_keys: HashMap<String, String>,
@@ -791,8 +789,7 @@ impl OverrideTargets {
         let mut ids = Vec::with_capacity(parts.len());
         for (index, part) in parts.iter().enumerate() {
             let own_key = self.own_keys.get(&component).map(String::as_str);
-            // A path segment that names the component itself targets that
-            // instance root, not a missing child.
+            // A component's own path segment addresses the instance root.
             if *part == component || own_key == Some(*part) {
                 if index + 1 == parts.len() {
                     return Some(if ids.is_empty() {
@@ -1057,7 +1054,9 @@ fn strokes_from_paints(
                         paint,
                         width: entry_weight,
                         align: entry_align.into(),
-                        cap: entry_cap.0.into(), start_cap: None, end_cap: None,
+                        cap: entry_cap.0.into(),
+                        start_cap: None,
+                        end_cap: None,
                         join: entry_join.into(),
                         miter_limit: entry_miter,
                         dash: entry_dash.clone(),
@@ -1085,7 +1084,9 @@ fn strokes_from_paints(
                     paint,
                     width: weight,
                     align: align.into(),
-                    cap: cap.0.into(), start_cap: None, end_cap: None,
+                    cap: cap.0.into(),
+                    start_cap: None,
+                    end_cap: None,
                     join: join.into(),
                     miter_limit,
                     dash: dash.clone(),
@@ -1350,8 +1351,7 @@ fn apply_layout(
                 object.insert((*key).to_string(), value.clone());
             }
         }
-        // A `$root` override is laid out by the instance's parent, which the
-        // record carries explicitly; the template's own parent is unrelated.
+        // Layout of a $root override follows the recorded instance parent.
         if let Some(parent_index) = ov.get("parentIndex") {
             object.insert("parentIndex".into(), parent_index.clone());
         }
@@ -1594,8 +1594,7 @@ fn apply_text(
             }
         }
     } else if let Some(value) = ov.get("textTracking") {
-        // Legacy FIG tracking is a raw pixel float. `letterSpacing` carries units
-        // and wins when both are present.
+        // Prefer unit-bearing letterSpacing over legacy tracking in pixels.
         match value
             .as_f64()
             .filter(|pixels| pixels.is_finite() && pixels.abs() <= 1000.)
@@ -2049,11 +2048,8 @@ fn trim_override_fields(fields: &mut BTreeMap<String, Value>, unsupported: &mut 
     }
 }
 
-/// Figma 126 stores component property definitions on the parent
-/// `COMPONENT_SET`. The importer historically read only `SYMBOL` records, so
-/// set-authored boolean/text/instance-swap/slot properties disappeared. Each
-/// variant resolves the definitions against its own subtree: a target that
-/// only exists in another variant must not add an override path here.
+/// Figma 126 stores property definitions on the parent COMPONENT_SET.
+/// Resolve each variant against its own subtree to avoid cross-variant paths.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn import_component_set_properties(
     doc: &mut Document,
@@ -2322,9 +2318,8 @@ fn import_component_set_properties_indexed(
                 }
             }
         }
-        // Definitions with no bound target in any variant still describe the
-        // component set. Store them on the component set and first variant as
-        // unbound properties so inspectors never silently lose them.
+        // Keep definitions unbound in every variant on the set and first
+        // variant so inspectors can still display them.
         for def in &defs {
             if bool_of(def, "isDeleted").unwrap_or(false) {
                 continue;
@@ -2488,8 +2483,7 @@ pub(super) fn import(
     importer: &FigImporter<'_>,
     notes: &mut Vec<String>,
 ) -> Result<(), Error> {
-    // Build parent index once for all symbols, component sets, and instances
-    // instead of rescanning the full document per symbol / property / variant.
+    // Share the parent index across all symbols, properties and variants.
     let mut parent_of_all = HashMap::<String, String>::with_capacity(doc.nodes.len());
     for node in doc.nodes.values() {
         for child in &node.children {
@@ -2635,8 +2629,7 @@ pub(super) fn import(
             if let Some(entries) = prop_refs.as_ref().and_then(|refs| refs.get(&key)) {
                 for &(target, referenced) in entries {
                     if referenced == Some(field)
-                        // Figma 126 also spells the text ref as
-                        // `CHARACTERS`; both name NodeChange.textData.
+                        // Figma 126 CHARACTERS also refers to NodeChange.textData.
                         || (field == "TEXT_DATA" && referenced == Some("CHARACTERS"))
                     {
                         if targets.last().map(String::as_str) != Some(target) {
@@ -2709,8 +2702,7 @@ pub(super) fn import(
                 },
             );
         }
-        // Also discover Figma 2026 slot layers marked `isSlot: true` or `type == "SLOT"`
-        // even when no explicit `componentPropDefs` SLOT entry accompanied them.
+        // Figma 2026 can mark isSlot or SLOT layers without componentPropDefs.
         for target_id in &descendants {
             if slot_target_nodes.contains(target_id) {
                 continue;
@@ -2919,13 +2911,19 @@ pub(super) fn import(
                 unsupported.insert(format!("property assignment {key}"));
                 continue;
             };
-            if assignment.pointer("/varValue/dataType").and_then(Value::as_str) == Some("ALIAS") {
+            if assignment
+                .pointer("/varValue/dataType")
+                .and_then(Value::as_str)
+                == Some("ALIAS")
+            {
                 let expected_kind = match property.kind {
                     PropertyKind::Text => Some("string"),
                     PropertyKind::Boolean => Some("boolean"),
                     _ => None,
                 };
-                if let Some(variable) = assignment.pointer("/varValue/value").and_then(|v| alias_target(v, &variables))
+                if let Some(variable) = assignment
+                    .pointer("/varValue/value")
+                    .and_then(|v| alias_target(v, &variables))
                     && variables.kind_by_id.get(&variable).map(String::as_str) == expected_kind
                     && expected_kind.is_some()
                 {
