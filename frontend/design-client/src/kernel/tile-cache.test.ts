@@ -87,3 +87,17 @@ test('distance ordering computes once per tile and preserves original ties', () 
   expect(sortTilesByDistance(tiles, () => 1)).toEqual(tiles)
   expect(sorted).not.toBe(tiles)
 })
+
+test('distance scheduling keeps sorted queues independent and visits every ticket once', () => {
+  for (const values of [[], [1], [1, 1, 2], [3, 2, 1], [NaN, -1, 2], [-Infinity, 0, Infinity]]) {
+    const tickets = values.map((cost, id) => ({ id, cost }))
+    const seen: number[] = []
+    const sorted = sortTilesByDistance(tickets, ticket => {
+      seen.push(ticket.id)
+      return ticket.cost
+    })
+    expect(seen).toEqual(tickets.map(ticket => ticket.id))
+    expect(sorted).not.toBe(tickets)
+    expect(sorted).toEqual(tickets.slice().sort((a, b) => a.cost - b.cost || a.id - b.id))
+  }
+})

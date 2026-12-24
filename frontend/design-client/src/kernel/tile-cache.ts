@@ -110,12 +110,19 @@ export function exactBucketScale(scale: number): number {
 }
 export function sortTilesByDistance<T>(tiles: readonly T[], distance: (tile: T) => number): T[] {
   const count = tiles.length
+  if (count === 0) return []
+  if (count === 1) { distance(tiles[0]); return [tiles[0]] }
   const distances = new Float64Array(count)
-  const order = new Array<number>(count)
+  let ordered = true
   for (let index = 0; index < count; index++) {
-    distances[index] = distance(tiles[index])
-    order[index] = index
+    const value = distance(tiles[index])
+    if (ordered && index && !(value >= distances[index - 1])) ordered = false
+    distances[index] = value
   }
+  // Preserve the planner's stable ties and never alias its mutable queue.
+  if (ordered) return tiles.slice()
+  const order = new Array<number>(count)
+  for (let index = 0; index < count; index++) order[index] = index
   order.sort((a, b) => distances[a] - distances[b] || a - b)
   const sorted = new Array<T>(count)
   for (let index = 0; index < count; index++) sorted[index] = tiles[order[index]]

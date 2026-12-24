@@ -75,6 +75,13 @@ export function compositeDrawPlan(
     // overlapping phases must keep the same winner until a real replacement
     // arrives, rather than alternately exposing their antialiasing samples.
     .sort((a, b) => a.layer - b.layer || a.tile.zoom - b.tile.zoom || a.tile.serial - b.tile.serial)
+  // Index opaque clips in 32 horizontal bands for large resident grids.
+  // Each bit is a position in covered, so a union can be visited in exactly
+  // the same order as the scalar walk. Round both endpoints outwards by
+  // including the boundary band. False positives still get the exact test.
+  const words = Math.ceil(ordered.length / 32)
+  const bands = ordered.length >= 96 && ordered.length <= 4096 && height > 0 && Number.isFinite(height)
+    ? new Uint32Array(32 * words) : undefined
   let orderedClips = true
   for (let i = ordered.length - 1; i >= 0; i--) {
     const item = ordered[i],
@@ -96,13 +103,34 @@ export function compositeDrawPlan(
     // subtraction for the rest of that plan, including derived fragments.
     if (!(box.left < box.right && box.top < box.bottom)) orderedClips = false
     let fragments = [box]
-    for (const occluder of covered) {
-      // Every fragment stays inside the original clip. Disjoint clips need
-      // no per-fragment subtraction, including when the tile was split.
-      if (orderedClips && (occluder.right <= box.left || box.right <= occluder.left ||
-          occluder.bottom <= box.top || box.bottom <= occluder.top)) continue
-      fragments = subtract(fragments, occluder)
-      if (!fragments.length) break
+    if (bands && orderedClips) {
+      const first = Math.min(31, Math.floor(box.top / height * 32)) * words
+      const last = Math.min(31, Math.floor(box.bottom / height * 32)) * words
+      for (let word = 0; word * 32 < covered.length && fragments.length; word++) {
+        let bits = bands[first + word]
+        for (let row = first + words; row <= last; row += words) bits |= bands[row + word]
+        while (bits) {
+          const occluder = covered[word * 32 + 31 - Math.clz32(bits & -bits)]
+          bits &= bits - 1
+          if (occluder.right <= box.left || box.right <= occluder.left ||
+              occluder.bottom <= box.top || box.bottom <= occluder.top) continue
+          fragments = subtract(fragments, occluder)
+          if (!fragments.length) break
+        }
+      }
+      if (!item.blend) {
+        const word = covered.length >>> 5, mask = 1 << (covered.length & 31)
+        for (let row = first; row <= last; row += words) bands[row + word] |= mask
+      }
+    } else {
+      for (const occluder of covered) {
+        // Every fragment stays inside the original clip. Disjoint clips need
+        // no per-fragment subtraction, including when the tile was split.
+        if (orderedClips && (occluder.right <= box.left || box.right <= occluder.left ||
+            occluder.bottom <= box.top || box.bottom <= occluder.top)) continue
+        fragments = subtract(fragments, occluder)
+        if (!fragments.length) break
+      }
     }
     for (const clip of fragments) draws.push({ item, placement: p, clip })
     if (!item.blend) covered.push(box)

@@ -130,3 +130,18 @@ test('CPU sampled texture pixels are identical through progressive layers, blend
     assert.notDeepStrictEqual(pixels(clipped, 128, 96, dpr), expected, 'shrinking ownership must fail the pixel witness')
   }
 })
+
+test('band masks preserve high bits, fragments across bands and the malformed clip fallback', () => {
+  for (const n of [95, 96, 127, 128, 129, 260, 1024]) {
+    const grid = Array.from({ length: n }, (_, i) => item(i, {
+      left: (i % 32) * 4 - .25, top: Math.floor(i / 32) * 3,
+      width: 4.125, height: 3 + (i % 5 === 0 ? .25 : 0),
+    }, { blend: i % 31 === 0 }))
+    grid.unshift(item(-1, { left: -10, top: -2, width: 150, height: 101 }))
+    equalPlan(grid)
+    if (n === 260) {
+      grid[126].tile.width = 0
+      equalPlan(grid)
+    }
+  }
+})

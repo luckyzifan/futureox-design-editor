@@ -54,7 +54,10 @@ export class ResidentUniforms {
   }
   upload(write: (offset: number, data: Float32Array<ArrayBuffer>) => void, fullSlots?: number): number {
     const send = (first: number, end: number) => {
-      const data = this.data.subarray(first * 64, end * 64)
+      // Dynamic offsets require a 256-byte stride. The shader reads only
+      // three vec4s from the final slot. Retain full restores and controls.
+      const padding = this.invalid || fullSlots !== undefined ? 0 : 64 - 12
+      const data = this.data.subarray(first * 64, end * 64 - padding)
       if (data.length) write(first * 256, data)
       return data.byteLength
     }
