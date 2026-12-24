@@ -606,6 +606,136 @@ impl Fonts {
             }
             return Ok(());
         }
+        if !shaped
+            .windows(2)
+            .all(|pair| pair[0].cluster <= pair[1].cluster)
+        {
+            // Embedded BiDi runs reorder glyphs visually. Select the longest
+            // logical prefix that fits with the ellipsis, then re-shape that
+            // prefix so the visible glyphs, line range and ellipsis stay in
+            // logical/visual agreement.
+            let mut logical_clusters = BTreeMap::<usize, f64>::new();
+            for glyph in &shaped {
+                *logical_clusters.entry(glyph.byte).or_default() += glyph.advance;
+            }
+            let logical_entries: Vec<(usize, f64)> = logical_clusters.into_iter().collect();
+            let mut keep_count = 0usize;
+            let mut acc = 0.;
+            for &(_, adv) in &logical_entries {
+                if acc + adv + ellipsis_ink > budget + EPS {
+                    break;
+                }
+                acc += adv;
+                keep_count += 1;
+            }
+            let trim_trailing_ws = |mut count: usize| -> usize {
+                while count > 0 {
+                    let byte = logical_entries[count - 1].0;
+                    if text
+                        .get(byte..)
+                        .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('\t'))
+                    {
+                        count -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                count
+            };
+            keep_count = trim_trailing_ws(keep_count);
+            let mut cut_byte = logical_entries
+                .get(keep_count)
+                .map_or(paragraph_end, |&(byte, _)| byte);
+            let mut kept = if cut_byte > start_byte {
+                self.shape(
+                    &text[start_byte..cut_byte],
+                    start_byte,
+                    size,
+                    style,
+                    runs,
+                    utf16,
+                    sketch_display_fallback,
+                    para_level,
+                )?
+            } else {
+                Vec::new()
+            };
+            loop {
+                let span: f64 = kept.iter().map(|g| g.advance).sum();
+                if keep_count == 0 || span + ellipsis_ink <= budget + EPS {
+                    break;
+                }
+                keep_count = trim_trailing_ws(keep_count - 1);
+                cut_byte = logical_entries
+                    .get(keep_count)
+                    .map_or(paragraph_end, |&(byte, _)| byte);
+                kept = if cut_byte > start_byte {
+                    self.shape(
+                        &text[start_byte..cut_byte],
+                        start_byte,
+                        size,
+                        style,
+                        runs,
+                        utf16,
+                        sketch_display_fallback,
+                        para_level,
+                    )?
+                } else {
+                    Vec::new()
+                };
+            }
+            clusters::assign_ends(&mut kept, utf16[cut_byte]);
+            let kept_span: f64 = kept.iter().map(|g| g.advance).sum();
+            let new_span = kept_span + ellipsis_advance;
+            let start_x = match line_align {
+                "center" => available_box
+                    .map(|avail| list_indent + (avail - new_span) / 2.)
+                    .unwrap_or(origin),
+                "end" => available_box
+                    .map(|avail| list_indent + avail - new_span)
+                    .unwrap_or(origin),
+                _ => origin,
+            };
+            let mut pen = start_x;
+            for glyph in &mut kept {
+                let local_x = glyph.x;
+                let local_y = glyph.y;
+                glyph.x = pen + local_x;
+                glyph.y = baseline_y + local_y;
+                if glyph.ink_offset.y == 0. {
+                    glyph.ink_offset.y = ink_y;
+                }
+                pen += glyph.advance;
+            }
+            let (cluster, cluster_end) = kept
+                .iter()
+                .max_by_key(|g| g.cluster)
+                .map(|g| (g.cluster, g.cluster_end))
+                .unwrap_or((line_start, line_start));
+            for glyph in &mut ellipsis_glyphs {
+                let local_x = glyph.x;
+                let local_y = glyph.y;
+                glyph.cluster = cluster;
+                glyph.cluster_end = cluster_end;
+                glyph.x = pen + local_x;
+                glyph.y = baseline_y + local_y;
+                if glyph.ink_offset == Point::default() {
+                    glyph.ink_offset.y = ink_y;
+                }
+                pen += glyph.advance;
+            }
+            lines[keep].end = utf16[cut_byte];
+            lines[keep].width = new_span.max(0.);
+            glyphs.extend(kept);
+            glyphs.extend(ellipsis_glyphs);
+            *height = lines[keep].y + lines[keep].height;
+            if let Some(measurement) = measurement {
+                if measurement.baseline_y > baseline_y {
+                    measurement.baseline_y = baseline_y;
+                }
+            }
+            return Ok(());
+        }
         let mut keep_glyphs = 0usize;
         let mut index = 0usize;
         let mut acc = 0.;

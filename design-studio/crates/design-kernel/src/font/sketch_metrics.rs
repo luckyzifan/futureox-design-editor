@@ -1,5 +1,10 @@
 use super::*;
 
+fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
+    let bytes = data.get(offset..offset + 2)?;
+    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+}
+
 /// the snapped ink baseline. OpenType `post.underlinePosition` is the top of
 /// the stroke. Figma's derived decoration rect uses the PostScript center
 /// (that top minus half the thickness, y-up) as the filled rectangle's top.

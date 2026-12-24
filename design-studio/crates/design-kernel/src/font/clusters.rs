@@ -2,6 +2,45 @@
 use super::{Glyph, is_cjk_justifiable, is_default_ignorable, is_ignorable_or_control};
 use futureox_design_text::GlyphInfo;
 
+/// Coalesce display-glyph advances by their authored grapheme start. Case
+/// expansions such as `ß -> SS` produce several display clusters for one
+/// authored cluster; keeping them in one wrap entry prevents a line break
+/// from splitting that cluster and creating overlapping source line ranges.
+pub(super) fn case_cluster_advances(
+    glyphs: impl Iterator<Item = (usize, f64)>,
+    cap_hint: usize,
+    utf16: &[usize],
+    source_starts: Option<&[usize]>,
+) -> Vec<(usize, f64)> {
+    let Some(source_starts) = source_starts else {
+        return futureox_design_text::wrap::coalesce_cluster_advances(glyphs, cap_hint);
+    };
+    let mut groups: Vec<(usize, f64)> = Vec::with_capacity(cap_hint);
+    let mut indices: rustc_hash::FxHashMap<usize, usize> = rustc_hash::FxHashMap::default();
+    for (byte, advance) in glyphs {
+        let raw_offset = utf16.get(byte).copied().unwrap_or(0);
+        let key = source_starts.get(raw_offset).copied().unwrap_or(raw_offset);
+        if let Some(index) = indices.get(&key).copied() {
+            let group = &mut groups[index];
+            group.0 = group.0.min(byte);
+            group.1 += advance;
+        } else {
+            indices.insert(key, groups.len());
+            groups.push((byte, advance));
+        }
+    }
+    groups.sort_by_key(|group| group.0);
+    let mut entries: Vec<(usize, f64)> = Vec::with_capacity(groups.len());
+    for (byte, advance) in groups {
+        if let Some(last) = entries.last_mut().filter(|last| last.0 == byte) {
+            last.1 += advance;
+        } else {
+            entries.push((byte, advance));
+        }
+    }
+    entries
+}
+
 /// A visible first scalar rules out both a lone tab and an entirely
 /// ignorable cluster. Build the logical byte index only on the slow path.
 pub(super) fn special_cluster(

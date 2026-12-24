@@ -152,10 +152,28 @@ export function layerFindTextExcerpt(
   const spans = layerFindTextSpans(flat, query, matchCase, wholeWords, useRegex)
   if (!spans.length) return undefined
   const overflow = flat.length - max
-  const start = overflow > 0
+  const boundaries = isPrintableAscii(flat) ? null : graphemeBoundarySet(flat)
+  const snapDown = (offset: number) => {
+    let at = Math.max(0, Math.min(flat.length, Math.floor(offset)))
+    if (!boundaries) return at
+    while (at > 0 && !boundaries.has(at)) at--
+    return at
+  }
+  const snapUp = (offset: number) => {
+    let at = Math.max(0, Math.min(flat.length, Math.ceil(offset)))
+    if (!boundaries) return at
+    while (at < flat.length && !boundaries.has(at)) at++
+    return at
+  }
+  const desiredStart = overflow > 0
     ? Math.min(Math.max(0, spans[0][0] - Math.floor((max - (spans[0][1] - spans[0][0])) / 2)), overflow)
     : 0
-  const end = overflow > 0 ? start + max : flat.length
+  const start = overflow > 0 ? snapDown(desiredStart) : 0
+  let end = overflow > 0 ? snapDown(Math.min(flat.length, start + max)) : flat.length
+  // Snapping the leading edge left may trim the trailing edge into the first
+  // hit. Keep that whole hit when it still fits within the window budget.
+  if (end < spans[0][1] && spans[0][1] - start <= max) end = spans[0][1]
+  if (overflow > 0 && end <= start && start < flat.length) end = snapUp(start + 1)
   const segments: LayerFindExcerptSegment[] = []
   if (start > 0) segments.push({ text: '…', hit: false })
   let cursor = start
