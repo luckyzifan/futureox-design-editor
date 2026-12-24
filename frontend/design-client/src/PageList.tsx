@@ -132,6 +132,7 @@ const PageListView = memo(function PageListView({
   const pageMenuId = useId()
   const [collapsed, setCollapsed] = useState<Record<UiMode, boolean>>(() => ({ figma: !defaultExpanded, sketch: false }))
   const [paneHeight, setPaneHeight] = useState<Record<UiMode, number>>(() => ({ figma: defaultExpanded ? 104 : 209, sketch: 104 }))
+  const [paneResized, setPaneResized] = useState<Record<UiMode, boolean>>(() => ({ figma: false, sketch: false }))
   const [parentHeight, setParentHeight] = useState(600)
   const open = !collapsed[uiMode]
   const pane = useRef<HTMLElement>(null), list = useRef<HTMLElement>(null)
@@ -260,12 +261,18 @@ const PageListView = memo(function PageListView({
   const query = filterOpen ? search.trim().toLocaleLowerCase() : ''
   const pages = query ? visiblePages.filter(page => page.name.toLocaleLowerCase().includes(query)) : visiblePages
   const minimum = uiMode === 'sketch' ? (filterOpen ? 104 : 75) : (filterOpen ? 108 : 72)
-  const effectivePaneHeight = Math.max(minimum, paneHeight[uiMode])
+  const compactSinglePage = uiMode === 'figma' && !filterOpen && !paneResized[uiMode] && allPages.length <= 1
+  const effectivePaneHeight = compactSinglePage
+    ? Math.max(32, pages.length * 32 + 6)
+    : Math.max(minimum, paneHeight[uiMode])
   const maxPaneHeight = Math.max(minimum, Math.floor(parentHeight * 0.55))
   const maximum = () => Math.max(minimum, Math.floor((pane.current?.parentElement?.clientHeight || parentHeight) * 0.55))
-  const resize = (height: number) => setPaneHeight(old => ({
-    ...old, [uiMode]: Math.max(minimum, Math.min(maximum(), height)),
-  }))
+  const resize = (height: number) => {
+    setPaneResized(old => old[uiMode] ? old : { ...old, [uiMode]: true })
+    setPaneHeight(old => ({
+      ...old, [uiMode]: Math.max(minimum, Math.min(maximum(), height)),
+    }))
+  }
   const selectForMenu = (id: string) => {
     if (selectedPages.has(id)) return
     setSelectedPages(new Set([id]))

@@ -81,7 +81,13 @@ export function applyWholeTextStyle(node: DesignNode, patch: Partial<TextStyle>)
       if (editsList) {
         delete run.paragraph.list
         delete run.paragraph.listLevel
+        delete run.paragraph.listStartOffset
+        delete run.paragraph.isFirstLineOfList
+        delete run.paragraph.checklistChecked
       }
+      if (Object.hasOwn(patch, 'listStartOffset')) delete run.paragraph.listStartOffset
+      if (Object.hasOwn(patch, 'isFirstLineOfList')) delete run.paragraph.isFirstLineOfList
+      if (Object.hasOwn(patch, 'checklistChecked')) delete run.paragraph.checklistChecked
       if (patch.lineHeightAuto) run.paragraph.minimumLineHeight = run.paragraph.maximumLineHeight = 0
       else if (patch.lineHeight !== undefined) {
         run.paragraph.minimumLineHeight = run.paragraph.maximumLineHeight =

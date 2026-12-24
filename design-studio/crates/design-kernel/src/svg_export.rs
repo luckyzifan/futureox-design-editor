@@ -873,12 +873,18 @@ impl Writer<'_> {
             } else {
                 0.
             };
-            if style.hanging_list && matches!(style.list.as_str(), "bullet" | "ordered") {
+            if style.hanging_list && matches!(style.list.as_str(), "bullet" | "ordered" | "checklist") {
                 if emit_matrix && let Some(transform) = transform_attr(&node.transform) {
                     let _ = write!(out, " transform=\"{transform}\"");
                 }
                 let marker = if style.list == "ordered" {
                     "1."
+                } else if style.list == "checklist" {
+                    if style.checklist_checked.unwrap_or(false) {
+                        "\u{2611}"
+                    } else {
+                        "\u{2610}"
+                    }
                 } else {
                     "\u{2022}"
                 };

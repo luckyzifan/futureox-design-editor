@@ -58,22 +58,57 @@ export function figmaRotationDegrees(matrix: Matrix, nodeId?: string) {
 
 /** Convert an internal clockwise-positive angle into the active layout's panel
  * display sign. Figma Desktop 126.13.5 uses clockwise-negative / CCW-positive;
- * Sketch 2026.4.2 uses clockwise-positive. */
-export function panelRotationFromClockwise(clockwiseDegrees: number, uiMode: UiMode): number {
+ * Sketch 2026.4.2 uses clockwise-positive. A vertically mirrored layer keeps
+ * its clockwise-signed angle in Figma too, matching Sketch for the same
+ * authored matrix (#6054). */
+export function panelRotationFromClockwise(
+  clockwiseDegrees: number,
+  uiMode: UiMode,
+  reflection?: 'h' | 'v',
+): number {
   if (!Number.isFinite(clockwiseDegrees)) return 0
-  return normalizeDegrees(uiMode === 'figma' ? -clockwiseDegrees : clockwiseDegrees)
+  if (uiMode !== 'figma' || reflection === 'v') return normalizeDegrees(clockwiseDegrees)
+  return normalizeDegrees(-clockwiseDegrees)
+}
+
+/** Panel angle for a live rotation drag, accounting for a vertical mirror in
+ * the layer's parent-local start matrix while ignoring a singular parent. */
+export function panelRotationAfterDrag(
+  clockwiseDegrees: number,
+  uiMode: UiMode,
+  worldMatrix: Matrix,
+  parentMatrix?: Matrix,
+  worldStart?: Matrix,
+  nodeId?: string,
+): number {
+  let reflection: 'h' | 'v' | undefined
+  if (parentMatrix && worldStart) {
+    try {
+      const local = multiply(inverse(parentMatrix), multiply(worldMatrix, worldStart))
+      if (nodeFlipVertical(local, nodeId)) reflection = 'v'
+    } catch (error) {
+      if (!(error instanceof Error)) throw error
+    }
+  }
+  return panelRotationFromClockwise(clockwiseDegrees, uiMode, reflection)
 }
 
 /** Layer angle in the active layout's panel sign convention. */
 export function panelRotationDegrees(matrix: Matrix, uiMode: UiMode, nodeId?: string): number {
-  return panelRotationFromClockwise(decomposeLayerMatrix(matrix, preferredNodeFlipAxis(nodeId, matrix)).rotation, uiMode)
+  const state = decomposeLayerMatrix(matrix, preferredNodeFlipAxis(nodeId, matrix))
+  return panelRotationFromClockwise(state.rotation, uiMode, state.flipV ? 'v' : state.flipH ? 'h' : undefined)
+}
+
+/** Whether a layer's local matrix is vertically mirrored, for panel sign IO. */
+export function nodeFlipVertical(matrix: Matrix, nodeId?: string): boolean {
+  return decomposeLayerMatrix(matrix, preferredNodeFlipAxis(nodeId, matrix)).flipV
 }
 
 /** Convert a panel-entered angle back into the clockwise-positive degrees
  * expected by `rotateNode` / `rotateNodeAroundWorld`. */
-export function nodeDegreesForPanelAngle(fieldDegrees: number, uiMode: UiMode): number {
+export function nodeDegreesForPanelAngle(fieldDegrees: number, uiMode: UiMode, flipV = false): number {
   if (!Number.isFinite(fieldDegrees)) return 0
-  const degrees = uiMode === 'figma' ? -fieldDegrees : fieldDegrees
+  const degrees = uiMode === 'figma' && !flipV ? -fieldDegrees : fieldDegrees
   return Object.is(degrees, -0) ? 0 : degrees
 }
 

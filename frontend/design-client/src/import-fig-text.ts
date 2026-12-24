@@ -593,7 +593,12 @@ function indentationLevel(value: any, warnings: ImportWarningSink | undefined, s
   return Math.max(0, Math.min(4, level))
 }
 
-function listedParagraph(style: TextStyle, list: 'bullet' | 'ordered', level: number): TextParagraph {
+function listedParagraph(
+  style: TextStyle,
+  list: 'bullet' | 'ordered' | 'checklist',
+  level: number,
+  meta: { listStartOffset?: number; isFirstLineOfList?: boolean; checklistChecked?: boolean } = {},
+): TextParagraph {
   return {
     align: style.align,
     minimumLineHeight: 0,
@@ -602,6 +607,10 @@ function listedParagraph(style: TextStyle, list: 'bullet' | 'ordered', level: nu
     indent: style.paragraphIndent ?? 0,
     list,
     ...(level > 0 ? { listLevel: level } : {}),
+    ...(meta.listStartOffset !== undefined && Number.isInteger(meta.listStartOffset) && meta.listStartOffset > 0
+      ? { listStartOffset: Math.min(100000, meta.listStartOffset) } : {}),
+    ...(meta.isFirstLineOfList ? { isFirstLineOfList: true } : {}),
+    ...(list === 'checklist' ? { checklistChecked: !!meta.checklistChecked } : {}),
   }
 }
 
@@ -626,9 +635,9 @@ function attachParagraph(runs: TextRun[], start: number, end: number, paragraph:
   runs.sort((a, b) => a.start - b.start)
 }
 
-/** Ordered and unordered FIG lines use the existing list layout. Checklist,
- * maxLines and hangingList stay explicit compatibility notes. A layer URL is
- * kept on the text runs. */
+/** Ordered, unordered, and checklist FIG lines use the list layout, including
+ * ordered starts, segment restarts, and checklist checked state. A layer URL
+ * is kept on the text runs. */
 export function importFigTextLists(node: { text: string; textStyle?: TextStyle; textRuns?: TextRun[] }, record: any, warnings?: ImportWarningSink) {
   const style = node.textStyle
   if (!style) return
@@ -672,48 +681,41 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
       }
       const items = lines.slice(0, count).map((line: any, index: number) => {
         const lineType = line?.lineType ?? 'PLAIN'
-        let kind: 'plain' | 'bullet' | 'ordered' = 'plain'
+        let kind: 'plain' | 'bullet' | 'ordered' | 'checklist' = 'plain'
         if (lineType === 'ORDERED_LIST') kind = 'ordered'
         else if (lineType === 'UNORDERED_LIST') kind = 'bullet'
-        else if (lineType === 'CHECKLIST') noteOnce(warnings, seen, 'lineType=CHECKLIST is not drawn; checked state was not imported')
+        else if (lineType === 'CHECKLIST') kind = 'checklist'
         else if (lineType !== 'PLAIN') noteOnce(warnings, seen, `lineType=${lineType} is not applied`)
-        const rawOffset = typeof line?.listStartOffset === 'number' && line.listStartOffset !== 0
-          ? line.listStartOffset
-          : undefined
-        const offset = kind === 'ordered' ? rawOffset : undefined
-        if (kind === 'ordered' && line?.isFirstLineOfList === true && index > 0 && lines[index - 1]?.lineType === 'ORDERED_LIST') {
-          noteOnce(warnings, seen, 'isFirstLineOfList is not applied; ordered numbering continues')
+        let listStartOffset: number | undefined
+        if ((kind === 'ordered' || kind === 'checklist') && line?.listStartOffset !== undefined) {
+          if (typeof line.listStartOffset === 'number' && Number.isInteger(line.listStartOffset) && line.listStartOffset > 0 && line.listStartOffset <= 100000) {
+            listStartOffset = line.listStartOffset
+          } else if (line.listStartOffset !== 0) {
+            noteOnce(warnings, seen, `listStartOffset=${line.listStartOffset} was ignored`)
+          }
         }
-        return { kind, level: indentationLevel(line, warnings, seen), offset }
+        const isFirstLineOfList = line?.isFirstLineOfList === true
+        const checklistChecked = line?.isLineChecked === true || line?.checked === true
+        return { kind, level: indentationLevel(line, warnings, seen), listStartOffset, isFirstLineOfList, checklistChecked }
       })
       const listed = items.filter(item => item.kind !== 'plain')
-      const uniform = items.length === paragraphs.length && listed.length === items.length && listed.every(item => item.kind === listed[0].kind && item.level === listed[0].level)
+      const sameKindLevel = listed.length > 0 && listed.every(item => item.kind === listed[0].kind && item.level === listed[0].level)
+      const needsParagraphSegments = listed.some((item, index) =>
+        (item.kind === 'ordered' && index > 0 && (item.isFirstLineOfList || item.listStartOffset !== undefined)) ||
+        (item.kind === 'checklist' && item.checklistChecked !== listed[0].checklistChecked))
+      const uniform = items.length === paragraphs.length && listed.length === items.length && sameKindLevel && !needsParagraphSegments
+      delete style.listStartOffset
+      delete style.checklistChecked
+      delete style.isFirstLineOfList
       if (uniform && listed.length) {
-        style.list = listed[0].kind === 'ordered' ? 'ordered' : 'bullet'
+        const kind = listed[0].kind as 'bullet' | 'ordered' | 'checklist'
+        style.list = kind
         style.listLevel = listed[0].level > 0 ? listed[0].level : undefined
-        delete style.listStart
-        if (style.list === 'ordered') {
-          const offsets = [...new Set(items.map(item => item.offset).filter((value): value is number => value !== undefined))]
-          if (offsets.length > 1) {
-            noteOnce(warnings, seen, `conflicting listStartOffset values (${offsets.join(', ')}); ordered items start at ${offsets[0]}`)
-          }
-          const offset = offsets[0]
-          if (offset !== undefined) {
-            if (Number.isInteger(offset) && offset >= 1 && offset <= 999999) style.listStart = offset
-            else noteOnce(warnings, seen, `listStartOffset=${offset} is not applied; ordered items start at 1`)
-          }
-        } else if (items.some(item => item.offset !== undefined)) {
-          noteOnce(warnings, seen, 'listStartOffset applies only to ordered lists and was not applied')
-        }
+        if (kind === 'ordered' && listed[0].listStartOffset !== undefined) style.listStartOffset = listed[0].listStartOffset
+        if (kind === 'checklist') style.checklistChecked = !!listed[0].checklistChecked
       } else {
         delete style.list
         delete style.listLevel
-        delete style.listStart
-        for (const item of items) {
-          if (item.kind === 'ordered' && item.offset !== undefined) {
-            noteOnce(warnings, seen, `listStartOffset=${item.offset} is not applied; ordered items start at 1`)
-          }
-        }
         if (listed.length) {
           node.textRuns ??= []
           for (let index = 0; index < items.length; index++) {
@@ -722,7 +724,11 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
             const [start, end] = paragraphs[index]
             const coverEnd = end > start ? end : (text[start] ? start + text[start].length : start)
             if (coverEnd <= start) noteOnce(warnings, seen, 'an empty trailing list item was not styled')
-            else attachParagraph(node.textRuns, start, coverEnd, listedParagraph(style, item.kind, item.level))
+            else attachParagraph(node.textRuns, start, coverEnd, listedParagraph(style, item.kind, item.level, {
+              listStartOffset: item.listStartOffset,
+              isFirstLineOfList: item.isFirstLineOfList && (index > 0 || item.kind === 'ordered'),
+              checklistChecked: item.checklistChecked,
+            }))
           }
         }
       }
@@ -730,20 +736,19 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
   } else if (record?.textListData) {
     const data = record.textListData
     const level = indentationLevel(data, warnings, seen)
-    if (data.bulletType === 'ORDERED' || data.bulletType === 'UNORDERED') {
-      style.list = data.bulletType === 'ORDERED' ? 'ordered' : 'bullet'
+    if (data.bulletType === 'ORDERED' || data.bulletType === 'UNORDERED' || data.bulletType === 'CHECKLIST') {
+      style.list = data.bulletType === 'ORDERED' ? 'ordered' : data.bulletType === 'CHECKLIST' ? 'checklist' : 'bullet'
       style.listLevel = level > 0 ? level : undefined
-      delete style.listStart
-      if (style.list === 'ordered' && typeof data.lineNumber === 'number' && data.lineNumber !== 0 && data.lineNumber !== 1) {
-        if (Number.isInteger(data.lineNumber) && data.lineNumber >= 1 && data.lineNumber <= 999999) style.listStart = data.lineNumber
-        else noteOnce(warnings, seen, `textListData.lineNumber=${data.lineNumber} is not applied; ordered items start at 1`)
-      } else if (style.list === 'bullet' && typeof data.lineNumber === 'number' && data.lineNumber !== 0 && data.lineNumber !== 1) {
-        noteOnce(warnings, seen, `textListData.lineNumber=${data.lineNumber} is not applied; ordered items start at 1`)
-      }
+      if (data.bulletType === 'CHECKLIST') style.checklistChecked = data.isLineChecked === true || data.checked === true
     } else if (data.bulletType === 'INDENT') {
       noteOnce(warnings, seen, 'textListData.bulletType=INDENT is not drawn as a list marker')
     } else if (data.bulletType && data.bulletType !== 'NO_LIST') {
       noteOnce(warnings, seen, `textListData.bulletType=${data.bulletType} is not applied`)
+    }
+    if (typeof data.lineNumber === 'number' && Number.isInteger(data.lineNumber) && data.lineNumber > 1 && data.lineNumber <= 100000) {
+      if (style.list === 'ordered') style.listStartOffset = data.lineNumber
+    } else if (typeof data.lineNumber === 'number' && data.lineNumber !== 0 && data.lineNumber !== 1) {
+      noteOnce(warnings, seen, `textListData.lineNumber=${data.lineNumber} is not applied; ordered items start at 1`)
     }
   }
   const link = record?.hyperlink

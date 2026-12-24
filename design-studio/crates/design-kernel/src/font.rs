@@ -846,7 +846,6 @@ enum OutlineOutput {
 /// font size. Figma's exact list metrics are not measured here.
 const LIST_LEVEL_INDENT: f64 = 1.25;
 const LIST_MARKER_GAP: f64 = 0.5;
-const LIST_BULLETS: [&str; 3] = ["\u{2022}", "\u{25E6}", "\u{25AA}"];
 
 /// A list item's text inset: the level indent, the marker column of its level
 /// and the gap. Every line of the paragraph starts there.
@@ -3478,7 +3477,7 @@ impl Fonts {
         let mut list_glyphs = Vec::<Vec<Glyph>>::new();
         let mut list_marker_glyphs = Vec::<Glyph>::new();
         let mut list_markers = Vec::<ListMarker>::new();
-        let is_list = |kind: &str| matches!(kind, "bullet" | "ordered");
+        let is_list = |kind: &str| matches!(kind, "bullet" | "ordered" | "checklist");
         let list_layout = style.writing_mode == "horizontal"
             && baseline.is_none()
             && (is_list(&style.list)
@@ -3516,6 +3515,7 @@ impl Fonts {
                     kind,
                     level,
                     style,
+                    attributes,
                     soft,
                     &mut ordinals,
                     &mut list_started,

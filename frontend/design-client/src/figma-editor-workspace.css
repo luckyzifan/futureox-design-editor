@@ -1860,13 +1860,31 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 6px;
-  border-radius: 5px;
-  color: var(--workspace-muted);
+  padding: 4px 7px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  background: var(--workspace-field);
+  color: var(--workspace-text);
   font-size: 11px;
   cursor: pointer;
   user-select: none;
+  list-style: none;
 }
+.figma-appearance-more > summary::-webkit-details-marker,
+.figma-stroke-advanced > summary::-webkit-details-marker,
+.figma-autolayout-advanced > summary::-webkit-details-marker,
+.figma-type-advanced > summary::-webkit-details-marker,
+.figma-extra-layer-controls > summary::-webkit-details-marker { display: none; }
+.figma-appearance-more > summary::before,
+.figma-stroke-advanced > summary::before,
+.figma-autolayout-advanced > summary::before,
+.figma-type-advanced > summary::before,
+.figma-extra-layer-controls > summary::before { content: '▸'; color: var(--workspace-muted); font-size: 10px; }
+.figma-appearance-more[open] > summary::before,
+.figma-stroke-advanced[open] > summary::before,
+.figma-autolayout-advanced[open] > summary::before,
+.figma-type-advanced[open] > summary::before,
+.figma-extra-layer-controls[open] > summary::before { content: '▾'; }
 .figma-appearance-more > summary:hover,
 .figma-stroke-advanced > summary:hover,
 .figma-autolayout-advanced > summary:hover,
@@ -2849,6 +2867,35 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
   pointer-events: auto;
 }
 .canvas-back-to-parent:hover { border-color: var(--workspace-accent, #0d99ff); }
+
+/* Figma UI3 paint kinds: primary fill + gradient family + media/actions. */
+.property-color-popover[data-ui-mode="figma"] .property-color-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+.property-color-popover[data-ui-mode="figma"] .property-color-kind-group {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding-right: 3px;
+  border-right: 1px solid var(--workspace-border, #e6e6e6);
+}
+.property-color-popover[data-ui-mode="figma"] .property-color-kind-group:last-child { border-right: 0; padding-right: 0; }
+.property-color-popover[data-ui-mode="figma"] .property-color-kind-gradients { display: flex; gap: 1px; }
+.property-color-popover[data-ui-mode="figma"] .property-color-kind-group button { width: 22px; min-width: 22px; }
+
+:root[data-figma-appearance="dark"] .avatar,
+:root[data-sketch-appearance="dark"] .avatar {
+  background: var(--workspace-field, #383838);
+  color: var(--workspace-text, #ededee);
+}
+.editor-shell .geometry-actions button { color: var(--workspace-muted); }
+.editor-shell .geometry-actions button[aria-pressed="true"] { color: var(--workspace-accent); }
+.editor-shell .alignment-controls button { color: var(--workspace-muted); }
+.editor-shell .alignment-controls button[aria-pressed="true"],
+.editor-shell .alignment-controls button:focus-visible { color: var(--workspace-text); }
 
 /* Figma UI3 Dark Mode Appearance (#2117) */
 :root[data-figma-appearance="dark"] {

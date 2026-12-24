@@ -1611,7 +1611,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       </div>
       <div id={`${tabId}-layers-panel`} role={railNavigation ? 'region' : 'tabpanel'} className="layers-tabpanel" hidden={tab !== 'layers'}
         aria-label={railNavigation || uiMode === 'sketch' ? text.layerTree : undefined} aria-labelledby={railNavigation || uiMode === 'sketch' ? undefined : `${tabId}-layers-tab`}>
-      {uiMode === 'figma' && !findOpen && <div className="figma-layer-type-filters" data-testid="figma-layer-type-filters" role="group" aria-label={filterLabel}>
+      {uiMode === 'figma' && (findOpen || activeTypeFilters) && <div className="figma-layer-type-filters" data-testid="figma-layer-type-filters" role="group" aria-label={filterLabel}>
         {FIGMA_LAYER_FILTERS.map(([key, zh, en]) => (
           <button key={key} type="button" className="figma-layer-filter-chip"
             data-layer-filter={key} aria-pressed={typeFilters.has(key)}

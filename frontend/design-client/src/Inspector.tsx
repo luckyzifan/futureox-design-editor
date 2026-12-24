@@ -70,7 +70,7 @@ import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { setPageVariableMode } from './design-system'
 import { propertyExpression } from './numeric-expression'
 import { sketchAnchorPosition, sketchNumericAnchor } from './sketch-numeric-anchor'
-import { LayoutPanel } from './LayoutPanel'
+import { FigmaSizingModeField, LayoutPanel } from './LayoutPanel'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { hasClosedVectorPath, readVectorFillRule, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
@@ -797,18 +797,23 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     sliderLabel={uiMode === 'sketch' ? (locale === 'en' ? 'Smoothing' : '平滑度') : undefined}
     value={n.smoothing * 100} min={0} max={100}
     onChange={value => update(node => { node.smoothing = value / 100 }, '圆角平滑 %')} /></div>
+  const showFigmaSizingMode = uiMode === 'figma' && (n.kind === 'frame' || n.kind === 'text' || (constraintFlow && n.kind !== 'group' && n.kind !== 'section'))
+  const figmaDimension = (axis: 'width' | 'height') => <div className="figma-size-composite" data-size-axis={axis}>
+    <PropertyVariableSlot editor={editor} nodeId={n.id} path={axis === 'width' ? 'width' : 'height'} kinds={['number']}
+      applyLabel={axis === 'width' ? '应用宽度变量' : '应用高度变量'}
+      boundPrefix={axis === 'width' ? { zh: '宽度变量', en: 'Width variable' } : { zh: '高度变量', en: 'Height variable' }}
+      unbindLabel={axis === 'width' ? '解除宽度变量' : '解除高度变量'}
+      searchLabel={axis === 'width' ? '搜索宽度变量' : '搜索高度变量'}
+      filterLabel={axis === 'width' ? '宽度变量集合' : '高度变量集合'}
+      listLabel={axis === 'width' ? '宽度变量' : '高度变量'} emptyLabel="没有匹配的数值变量">
+      {dimensionField(axis)}
+    </PropertyVariableSlot>
+    {showFigmaSizingMode && <FigmaSizingModeField editor={editor} node={n} axis={axis} />}
+  </div>
   const dimensions = <>
     <div className="geometry-dimensions">
-      {uiMode === 'figma' ? <PropertyVariableSlot editor={editor} nodeId={n.id} path="width" kinds={['number']}
-        applyLabel="应用宽度变量" boundPrefix={{ zh: '宽度变量', en: 'Width variable' }} unbindLabel="解除宽度变量"
-        searchLabel="搜索宽度变量" filterLabel="宽度变量集合" listLabel="宽度变量" emptyLabel="没有匹配的数值变量">
-        {dimensionField('width')}
-      </PropertyVariableSlot> : dimensionField('width')}
-      {uiMode === 'figma' ? <PropertyVariableSlot editor={editor} nodeId={n.id} path="height" kinds={['number']}
-        applyLabel="应用高度变量" boundPrefix={{ zh: '高度变量', en: 'Height variable' }} unbindLabel="解除高度变量"
-        searchLabel="搜索高度变量" filterLabel="高度变量集合" listLabel="高度变量" emptyLabel="没有匹配的数值变量">
-        {dimensionField('height')}
-      </PropertyVariableSlot> : dimensionField('height')}
+      {uiMode === 'figma' ? figmaDimension('width') : dimensionField('width')}
+      {uiMode === 'figma' ? figmaDimension('height') : dimensionField('height')}
       {proportion}
       {sketchStyles && <button type="button" title={locale === 'en' ? 'Scale · K' : '缩放 · K'}
         aria-label={locale === 'en' ? 'Scale' : '缩放'}

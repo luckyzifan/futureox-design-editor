@@ -830,6 +830,12 @@ export type TextStyle = {
   list?: TextListStyle
   /** Indent level 0–4. Absent means the first level. */
   listLevel?: number
+  /** First ordered number for the layer's ordered list (defaults to 1). */
+  listStartOffset?: number
+  /** Start a new ordered numbering segment at this paragraph. */
+  isFirstLineOfList?: boolean
+  /** Checked state for a checklist layer/paragraph. */
+  checklistChecked?: boolean
   /** FIG-authored list spacing, kept separately from plain paragraph spacing. */
   listSpacing?: number
   /** Ordered list starting number (1..999999). Absent means 1. */
@@ -876,13 +882,17 @@ export type TextStyle = {
   /** Hang list markers (bullets/numbers) outside the text box edge. */
   hangingList?: boolean
 }
-export type TextListStyle = 'bullet' | 'ordered'
-export type TextParagraph = { align: 'start'|'center'|'end'|'justify'; minimumLineHeight: number; maximumLineHeight: number; spacing: number; indent: number; list?: TextListStyle | 'none'; listLevel?: number }
+export type TextListStyle = 'bullet' | 'ordered' | 'checklist'
+export type TextParagraph = { align: 'start'|'center'|'end'|'justify'; minimumLineHeight: number; maximumLineHeight: number; spacing: number; indent: number; list?: TextListStyle | 'none'; listLevel?: number; listStartOffset?: number; isFirstLineOfList?: boolean; checklistChecked?: boolean }
+export const MAX_LIST_START_OFFSET = 100000
 export function validTextList(list: unknown, level: unknown, allowNone = false) {
   if (list === undefined && level === undefined) return true
-  if (list !== 'bullet' && list !== 'ordered' && !(allowNone && list === 'none')) return false
+  if (list !== 'bullet' && list !== 'ordered' && list !== 'checklist' && !(allowNone && list === 'none')) return false
   if (level === undefined) return true
-  return (list === 'bullet' || list === 'ordered') && Number.isInteger(level) && (level as number) >= 0 && (level as number) <= 4
+  return (list === 'bullet' || list === 'ordered' || list === 'checklist') && Number.isInteger(level) && (level as number) >= 0 && (level as number) <= 4
+}
+export function validListStartOffset(value: unknown): boolean {
+  return value === undefined || (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_LIST_START_OFFSET)
 }
 export function validTextParagraph(p: TextParagraph): boolean {
   return !!p && ['start','center','end','justify'].includes(p.align)
@@ -890,6 +900,9 @@ export function validTextParagraph(p: TextParagraph): boolean {
     && Number.isFinite(p.indent)&&Math.abs(p.indent)<=10000
     && (p.maximumLineHeight===0||p.maximumLineHeight>=p.minimumLineHeight)
     && validTextList(p.list, p.listLevel, true)
+    && validListStartOffset(p.listStartOffset)
+    && (p.isFirstLineOfList === undefined || typeof p.isFirstLineOfList === 'boolean')
+    && (p.checklistChecked === undefined || typeof p.checklistChecked === 'boolean')
 }
 export function validRangeAxes(axes: unknown): boolean {
   if (!Array.isArray(axes) || axes.length > 16) return false
@@ -1835,6 +1848,9 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         (style.hangingPunctuation !== undefined && typeof style.hangingPunctuation !== 'boolean') ||
         (style.hangingList !== undefined && typeof style.hangingList !== 'boolean') ||
         !validTextList(style.list, style.listLevel) ||
+        !validListStartOffset(style.listStartOffset) ||
+        (style.isFirstLineOfList !== undefined && typeof style.isFirstLineOfList !== 'boolean') ||
+        (style.checklistChecked !== undefined && typeof style.checklistChecked !== 'boolean') ||
         (style.listSpacing !== undefined && !finite(style.listSpacing, 0, 10000)) ||
         (style.listStart !== undefined && (style.list !== 'ordered' || !validListStart(style.listStart))) ||
         (style.listNumberStyle !== undefined && (style.list !== 'ordered' ||

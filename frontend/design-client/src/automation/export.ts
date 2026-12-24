@@ -932,7 +932,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
       else parts.push({ css: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap', scss: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' })
     }
     if (style?.paragraphIndent) parts.push({ css: `text-indent:${px(style.paragraphIndent)}`, scss: `text-indent:${px(style.paragraphIndent)}` })
-    if (style?.list && displayable) parts.push({ css: `display:list-item;list-style-type:${style.list === 'ordered' ? 'decimal' : 'disc'}`, scss: `display:list-item;list-style-type:${style.list === 'ordered' ? 'decimal' : 'disc'}` })
+    if (style?.list && displayable) parts.push({ css: `display:list-item;list-style-type:${style.list === 'ordered' ? 'decimal' : style.list === 'checklist' ? 'none' : 'disc'}`, scss: `display:list-item;list-style-type:${style.list === 'ordered' ? 'decimal' : style.list === 'checklist' ? 'none' : 'disc'}` })
     if (style?.features?.length) {
       const features = style.features.slice(0, 32).map(feature => {
         const tag = /^[-+]?([A-Za-z0-9]{4})$/.exec(feature)

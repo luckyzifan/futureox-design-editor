@@ -5,10 +5,11 @@ import {
   listLevelPreviewMarker,
   MAX_LIST_LEVEL,
   MAX_OPENTYPE_FEATURES,
-  OPENTYPE_GROUPS,
   openTypeFeatureState,
+  openTypeGroupsForFont,
   setOpenTypeFeature,
 } from './typography-advanced'
+import { parseEmbeddedFontGsub } from './font-gsub'
 import { UnitNumberField } from './UnitNumberField'
 import { propertyUnits, styleUnitDescription } from './property-units'
 import { SystemFontPicker } from './SystemFontPicker'
@@ -581,6 +582,14 @@ export function TextStylePanel({
     }
     return candidate ? resolveListedFace(candidate, localFonts) : undefined
   }, [doc, localFonts, node, style.fontId])
+  const parsedGsub = useMemo(
+    () => parseEmbeddedFontGsub(activeFontMeta),
+    [activeFontMeta],
+  )
+  const openTypeGroups = useMemo(
+    () => openTypeGroupsForFont(parsedGsub.features, locale),
+    [parsedGsub, locale],
+  )
   const activeItalic =
     (activeFontMeta ? splitFamilyAndStyle(activeFontMeta.family ?? '', activeFontMeta.postscript).italic : false) ||
     (resolvedHostFont?.italic ?? false) ||
@@ -657,7 +666,33 @@ export function TextStylePanel({
       )}
       <div className="field-grid figma-type-metrics">
         {(() => {
-          const lineHeightCell = (
+          const autoLineHeightField = (
+            <NumberField key="auto" historyLabel="行高" diagnosticFamily={2}
+              unit="percent" hideUnitSuffix
+              label={tr('行高（%）')} caption="↕"
+              displayText={tr('自动')}
+              value={style.lineHeight * 100}
+              min={10} max={1000}
+              resolveInput={(text, original) => {
+                const trimmed = text.trim()
+                if (/^(?:auto|自动)$/i.test(trimmed)) return { value: original, unitChanged: true, commit: () => updateLineHeight('auto') }
+                const px = /^([0-9]*\.?[0-9]+)\s*px$/i.exec(trimmed)
+                if (px) {
+                  const value = Number(px[1])
+                  return Number.isFinite(value) && value >= .1 && value <= 40960
+                    ? { value: original, unitChanged: true, commit: () => updateLineHeight('pixels', value) } : undefined
+                }
+                const pct = /^([0-9]*\.?[0-9]+)\s*%$/.exec(trimmed)
+                if (pct) {
+                  const value = Number(pct[1])
+                  return Number.isFinite(value) && value >= 10 && value <= 1000
+                    ? { value: original, unitChanged: true, commit: () => updateLineHeight('percent', value) } : undefined
+                }
+                return undefined
+              }}
+              onChange={value => updateLineHeight('percent', value)} />
+          )
+          const lineHeightCell = uiMode === 'figma' && lineHeightMode === 'auto' ? autoLineHeightField : (
             <div className="figma-line-height-cell">
               <MenuSelect<LineHeightMode> label={tr('行高模式')} value={lineHeightMode}
                 options={[
@@ -735,10 +770,16 @@ export function TextStylePanel({
           }, '修改文本装饰')
         }
         return (
-          <div className="figma-text-decorations" data-testid="text-decoration-controls" role="group" aria-label={decCopy.group} style={{ display: 'flex', gap: 4 }}>
-            <button type="button" aria-label={decCopy.none} title={decCopy.none} aria-pressed={!hasUnderline && !hasStrike} onClick={() => toggleDecoration('none')}>—</button>
-            <button type="button" aria-label={decCopy.underline} title={decCopy.underline} aria-pressed={hasUnderline} onClick={() => toggleDecoration('underline')} style={{ textDecoration: 'underline' }}>U</button>
-            <button type="button" aria-label={decCopy.strike} title={decCopy.strike} aria-pressed={hasStrike} onClick={() => toggleDecoration('strikethrough')} style={{ textDecoration: 'line-through' }}>S</button>
+          <div className="figma-text-decorations" data-testid="text-decoration-controls" role="group" aria-label={decCopy.group} style={{ display: 'inline-flex', gap: 1 }}>
+            <button type="button" aria-label={decCopy.none} title={decCopy.none} aria-pressed={!hasUnderline && !hasStrike} onClick={() => toggleDecoration('none')}>
+              <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true"><path d="M3 7h8" /></svg>
+            </button>
+            <button type="button" aria-label={decCopy.underline} title={decCopy.underline} aria-pressed={hasUnderline} onClick={() => toggleDecoration('underline')}>
+              <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true"><path d="M4 2.5v4.2a3 3 0 0 0 6 0V2.5M3 11.5h8" /></svg>
+            </button>
+            <button type="button" aria-label={decCopy.strike} title={decCopy.strike} aria-pressed={hasStrike} onClick={() => toggleDecoration('strikethrough')}>
+              <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true"><path d="M4.2 3.7c.5-.8 1.5-1.2 2.8-1.2 1.5 0 2.6.5 3 1.3M9.8 10.3c-.5.8-1.5 1.2-2.8 1.2-1.5 0-2.6-.5-3-1.3M2.5 7h9" /></svg>
+            </button>
           </div>
         )
       })()}
@@ -844,10 +885,21 @@ export function TextStylePanel({
                 { value: '', label: tr('无') },
                 { value: 'bullet', label: tr('项目符号列表') },
                 { value: 'ordered', label: tr('编号列表') },
+                { value: 'checklist', label: tr('检查清单') },
               ]}
               onChange={value => update({ list: (value || undefined) as TextStyle['list'],
-                listLevel: value ? style.listLevel : undefined })}
+                listLevel: value ? style.listLevel : undefined,
+                ...(value === 'ordered' ? {} : { listStartOffset: undefined }),
+                ...(value === 'checklist' ? {} : { checklistChecked: undefined }) })}
             /></label>
+            {style.list === 'ordered' && <NumberField historyLabel="起始编号" diagnosticFamily={2} unit="number"
+              label={tr('起始编号')} value={style.listStartOffset ?? 1} min={1} max={100000}
+              onChange={value => update({ listStartOffset: Math.round(value) <= 1 ? undefined : Math.round(value) })} />}
+            {style.list === 'checklist' && <label className="check-row">
+              <input type="checkbox" aria-label={tr('已勾选')} checked={!!style.checklistChecked}
+                onChange={event => update({ checklistChecked: event.target.checked })} />
+              {tr('已勾选')}
+            </label>}
             {style.list && (() => {
               const level = clampListLevel(style.listLevel ?? 0)
               return (
@@ -921,11 +973,12 @@ export function TextStylePanel({
                 { value: 'none', label: tr('无') },
                 { value: 'bullet', label: tr('项目符号列表') },
                 { value: 'ordered', label: tr('编号列表') },
+                { value: 'checklist', label: tr('检查清单') },
               ]}
               onChange={value => {
-                if (!value) updateParagraph({ list: undefined, listLevel: undefined })
-                else if (value === 'none') updateParagraph({ list: 'none', listLevel: undefined })
-                else updateParagraph({ list: value as 'bullet' | 'ordered', listLevel: paragraph.listLevel })
+                if (!value) updateParagraph({ list: undefined, listLevel: undefined, listStartOffset: undefined, isFirstLineOfList: undefined, checklistChecked: undefined })
+                else if (value === 'none') updateParagraph({ list: 'none', listLevel: undefined, listStartOffset: undefined, isFirstLineOfList: undefined, checklistChecked: undefined })
+                else updateParagraph({ list: value as 'bullet' | 'ordered' | 'checklist', listLevel: paragraph.listLevel })
               }}
             /></label>
             {(() => {
@@ -960,6 +1013,23 @@ export function TextStylePanel({
                 </div>
               )
             })()}
+            {paragraph.list === 'ordered' || (paragraph.list === undefined && style.list === 'ordered') ? <>
+              <NumberField historyLabel="起始编号" diagnosticFamily={2} unit="number"
+                label={tr('起始编号')} value={paragraph.listStartOffset ?? style.listStartOffset ?? 1} min={1} max={100000}
+                onChange={value => updateParagraph({ listStartOffset: Math.round(value) <= 1 ? undefined : Math.round(value) })} />
+              <label className="check-row">
+                <input type="checkbox" aria-label={tr('从此段重新编号')}
+                  checked={!!paragraph.isFirstLineOfList}
+                  onChange={event => updateParagraph({ isFirstLineOfList: event.target.checked ? true : undefined })} />
+                {tr('从此段重新编号')}
+              </label>
+            </> : null}
+            {paragraph.list === 'checklist' || (paragraph.list === undefined && style.list === 'checklist') ? <label className="check-row">
+              <input type="checkbox" aria-label={tr('已勾选')}
+                checked={paragraph.checklistChecked ?? style.checklistChecked ?? false}
+                onChange={event => updateParagraph({ checklistChecked: event.target.checked })} />
+              {tr('已勾选')}
+            </label> : null}
             <NumberField label="段落最小行高" value={paragraph.minimumLineHeight} min={0} max={paragraph.maximumLineHeight || 10000} onChange={minimumLineHeight=>updateParagraph({minimumLineHeight})}/>
             <NumberField label="段落最大行高" value={paragraph.maximumLineHeight} min={0} max={10000} onChange={maximumLineHeight=>updateParagraph({maximumLineHeight})}/>
             <small>{tr('行高为文档单位，0 表示不限制。')}</small>
@@ -1005,7 +1075,7 @@ export function TextStylePanel({
             <div className="opentype-visual-header">
               <span>{locale === 'en' ? 'OpenType features' : 'OpenType 特性面板'}</span>
             </div>
-            {OPENTYPE_GROUPS.map(group => (
+            {openTypeGroups.map(group => (
               <div className="opentype-group" key={group.id}>
                 <span className="opentype-group-title">{locale === 'en' ? group.en : group.zh}</span>
                 <div className="opentype-chip-grid" role="group" aria-label={locale === 'en' ? group.en : group.zh}>

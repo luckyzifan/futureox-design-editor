@@ -69,6 +69,15 @@ pub struct TextStyle {
     /// Explicit indent level, 0 through 4. Absent inherits the first level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_level: Option<u8>,
+    /// First ordered number for a layer-level ordered list (Figma listStartOffset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_start_offset: Option<u32>,
+    /// Explicit ordered-list restart marker on a paragraph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_first_line_of_list: Option<bool>,
+    /// Checked state for a layer-level checklist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checklist_checked: Option<bool>,
     /// FIG-authored list spacing. Plain paragraph layout uses paragraph_spacing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_spacing: Option<f64>,
@@ -165,13 +174,23 @@ fn valid_list_bullet(value: &str) -> bool {
 }
 
 fn valid_list(list: &str, level: Option<u8>, allow_none: bool) -> bool {
-    let known = matches!(list, "" | "bullet" | "ordered") || (allow_none && list == "none");
+    let known = matches!(list, "" | "bullet" | "ordered" | "checklist") || (allow_none && list == "none");
     known
         && match (list, level) {
             ("", None) | ("none", None) => true,
-            ("bullet" | "ordered", None | Some(0..=4)) => true,
+            ("bullet" | "ordered" | "checklist", None | Some(0..=4)) => true,
             _ => false,
         }
+}
+
+fn valid_list_metadata(
+    list_start_offset: Option<u32>,
+    is_first_line_of_list: Option<bool>,
+    checklist_checked: Option<bool>,
+) -> bool {
+    list_start_offset.is_none_or(|offset| (1..=100_000).contains(&offset))
+        && is_first_line_of_list.is_none_or(|value| value || !value)
+        && checklist_checked.is_none_or(|value| value || !value)
 }
 
 impl Default for TextStyle {
@@ -201,6 +220,9 @@ impl Default for TextStyle {
             writing_mode: "horizontal".into(),
             list: String::new(),
             list_level: None,
+            list_start_offset: None,
+            is_first_line_of_list: None,
+            checklist_checked: None,
             list_spacing: None,
             list_start: None,
             list_prefix: String::new(),
@@ -228,6 +250,15 @@ pub struct TextParagraph {
     pub list: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_level: Option<u8>,
+    /// First number for this ordered paragraph (Figma listStartOffset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_start_offset: Option<u32>,
+    /// Restart ordered numbering at this paragraph (Figma isFirstLineOfList).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_first_line_of_list: Option<bool>,
+    /// Checked state for a checklist item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checklist_checked: Option<bool>,
 }
 
 impl Default for TextParagraph {
@@ -240,6 +271,9 @@ impl Default for TextParagraph {
             indent: 0.,
             list: String::new(),
             list_level: None,
+            list_start_offset: None,
+            is_first_line_of_list: None,
+            checklist_checked: None,
         }
     }
 }
@@ -265,6 +299,11 @@ impl TextParagraph {
             || (self.maximum_line_height > 0.
                 && self.minimum_line_height > self.maximum_line_height)
             || !valid_list(&self.list, self.list_level, true)
+            || !valid_list_metadata(
+                self.list_start_offset,
+                self.is_first_line_of_list,
+                self.checklist_checked,
+            )
         {
             return Err("Invalid paragraph style".into());
         }
@@ -432,6 +471,11 @@ impl TextStyle {
             || ((self.list_prefix != "" || self.list_suffix != "")
                 && self.list != "bullet"
                 && self.list != "ordered")
+            || !valid_list_metadata(
+                self.list_start_offset,
+                self.is_first_line_of_list,
+                self.checklist_checked,
+            )
             || !["", "standard", "cap-height"].contains(&self.leading_trim.as_str())
         {
             return Err("Invalid text style".into());

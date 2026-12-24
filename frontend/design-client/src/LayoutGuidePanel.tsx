@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Columns3, Eye, EyeOff, Grid3X3, Minus, Plus, Rows3, X } from 'lucide-react'
 import { ColorInput } from './ColorInput'
 import { hasCanvasColorPicker } from './canvas-color-picker'
@@ -13,13 +13,23 @@ import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
 import { propertyUnits } from './property-units'
 import { UnitNumberField } from './UnitNumberField'
+import { PropertyVariableSlot } from './PropertyVariableSlot'
 
-function GridFields({ grid, update, unitScale }: {
+function GridFields({ grid, update, unitScale, editor, nodeId, index }: {
   grid: LayoutGrid; update: (patch: Partial<LayoutGrid>) => void; unitScale: number
+  editor: Editor; nodeId: string; index: number
 }) {
   const { tr } = usePropertyText()
   const alignmentValue: NonNullable<LayoutGrid['alignment']> = grid.axis === 'uniform' && (grid.alignment === undefined || grid.alignment === 'stretch')
     ? 'start' : (grid.alignment ?? 'stretch')
+  const path = (field: 'count' | 'sectionSize' | 'gutterSize' | 'offset' | 'color') => `layoutGrids.${index}.${field}`
+  const numberSlot = (field: 'count' | 'sectionSize' | 'gutterSize' | 'offset', label: string, child: ReactNode) => (
+    <PropertyVariableSlot editor={editor} nodeId={nodeId} path={path(field)} kinds={['number']}
+      applyLabel={`应用${label}变量`} boundPrefix={{ zh: `${label}变量`, en: `${field} variable` }}
+      unbindLabel={`解除${label}变量`} searchLabel="搜索布局网格变量" filterLabel="布局网格变量集合"
+      listLabel="布局网格变量" emptyLabel="没有匹配的数值变量">{child}</PropertyVariableSlot>
+  )
+  const offsetLabel = alignmentValue === 'stretch' ? '边距' : '偏移'
   return <>
     <label className="labeled-select">{tr('网格方向')}<MenuSelect
       label={tr('网格方向')}
@@ -55,27 +65,36 @@ function GridFields({ grid, update, unitScale }: {
           : { alignment, sectionSize: grid.sectionSize ?? 32 })
       }} /></label>
     <div className="field-grid">
-      {grid.axis !== 'uniform' && <NumberField historyLabel="数量" diagnosticFamily={2} unit="number"
-        label={tr(grid.sectionSize === undefined ? '数量' : '数量（0 为自动）')} value={grid.count}
-        min={grid.sectionSize === undefined ? 1 : 0} max={64} onChange={count => update({ count: Math.round(count) })} />}
-      {grid.sectionSize !== undefined && <UnitNumberField unitScale={unitScale}
-        label={tr('区块尺寸')} value={grid.sectionSize} min={0.01} onChange={sectionSize => update({ sectionSize })} />}
-      {grid.axis !== 'uniform' && <UnitNumberField historyLabel="间距" unit="length" diagnosticFamily={2} unitScale={unitScale}
-        label={tr('间距')} value={grid.gutter} min={0} max={1e5} onChange={gutter => update({ gutter })} />}
-      {grid.axis !== 'uniform' && alignmentValue !== 'center' && <UnitNumberField historyLabel="边距" unit="length" diagnosticFamily={2} unitScale={unitScale}
-        label={tr('边距')} value={grid.margin} min={0} max={1e5} onChange={margin => update({ margin })} />}
+      {grid.axis !== 'uniform' && numberSlot('count', '数量',
+        <NumberField historyLabel="数量" diagnosticFamily={2} unit="number"
+          label={tr(grid.sectionSize === undefined ? '数量' : '数量（0 为自动）')} value={grid.count}
+          min={grid.sectionSize === undefined ? 1 : 0} max={64} onChange={count => update({ count: Math.round(count) })} />)}
+      {grid.sectionSize !== undefined && numberSlot('sectionSize', '区块尺寸',
+        <UnitNumberField unitScale={unitScale}
+          label={tr('区块尺寸')} value={grid.sectionSize} min={0.01} onChange={sectionSize => update({ sectionSize })} />)}
+      {grid.axis !== 'uniform' && numberSlot('gutterSize', '间距',
+        <UnitNumberField historyLabel="间距" unit="length" diagnosticFamily={2} unitScale={unitScale}
+          label={tr('间距')} value={grid.gutter} min={0} max={1e5} onChange={gutter => update({ gutter })} />)}
+      {grid.axis !== 'uniform' && alignmentValue !== 'center' && numberSlot('offset', offsetLabel,
+        <UnitNumberField historyLabel={offsetLabel} unit="length" diagnosticFamily={2} unitScale={unitScale}
+          label={tr(offsetLabel)} value={grid.margin} min={0} max={1e5} onChange={margin => update({ margin })} />)}
       <NumberField historyLabel="不透明度 %" diagnosticFamily={11} unit="percent" label={tr('不透明度 %')}
         caption="不透明度"
         value={grid.opacity * 100} min={0} max={100} onChange={v => update({ opacity: v / 100 })} />
     </div>
-    <ColorInput
-      label={tr('网格颜色')}
-      value={grid.color}
-      opacity={grid.opacity}
-      onChange={(color, nextOpacity) => update(nextOpacity === undefined || !Number.isFinite(nextOpacity)
-        ? { color }
-        : { color, opacity: Math.max(0, Math.min(1, nextOpacity)) })}
-    />
+    <PropertyVariableSlot editor={editor} nodeId={nodeId} path={path('color')} kinds={['color']}
+      applyLabel="应用网格颜色变量" boundPrefix={{ zh: '网格颜色变量', en: 'Grid color variable' }}
+      unbindLabel="解除网格颜色变量" searchLabel="搜索布局网格颜色变量" filterLabel="布局网格变量集合"
+      listLabel="布局网格颜色变量" emptyLabel="没有匹配的颜色变量">
+      <ColorInput
+        label={tr('网格颜色')}
+        value={grid.color}
+        opacity={grid.opacity}
+        onChange={(color, nextOpacity) => update(nextOpacity === undefined || !Number.isFinite(nextOpacity)
+          ? { color }
+          : { color, opacity: Math.max(0, Math.min(1, nextOpacity)) })}
+      />
+    </PropertyVariableSlot>
   </>
 }
 
@@ -119,7 +138,7 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
       // The popover reaches across the canvas bottom, so it must end above the
       // floating toolbar and the zoom pill there, and above the window edge,
       // instead of running flush into them (#4719). Longer content scrolls.
-      const chrome = ['.canvas-workspace > .floating-toolbar.figma-workspace-tools', '.canvas-workspace .canvas-controls']
+      const chrome = ['.canvas-workspace > .floating-toolbar', '.canvas-workspace .canvas-controls']
         .flatMap(selector => [...document.querySelectorAll<HTMLElement>(selector)])
         .filter(element => element.getClientRects().length)
         .map(element => element.getBoundingClientRect().top)
@@ -179,7 +198,8 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
   const add = <button type="button" aria-label={addLabel} title={addLabel} disabled={allLocked || targetFrames.every(item => frameGrids(item).length >= MAX_LAYOUT_GRIDS)}
     onClick={() => edit(current => current.length < MAX_LAYOUT_GRIDS ? [...current, defaultLayoutGrid()] : current, '添加布局网格')}><Plus size={16} /></button>
   const fields = (value: LayoutGrid, index: number) => <GridFields grid={value}
-    update={patch => update(index, patch)} unitScale={value.axis === 'row' ? units.y : units.x} />
+    update={patch => update(index, patch)} unitScale={value.axis === 'row' ? units.y : units.x}
+    editor={editor} nodeId={frame.id} index={index} />
   if (!compact) return <div className="layout-grid-list">
     <h4 id="layout-grid-settings" tabIndex={-1}>{tr('布局网格')} {add}</h4>
     {grids.map((value, index) => <fieldset key={index} className="layout-grid-editor" data-testid="layout-grid-editor" disabled={allLocked}>

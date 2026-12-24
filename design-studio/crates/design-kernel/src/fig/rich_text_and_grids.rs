@@ -500,6 +500,7 @@ pub(super) enum FigListKind {
     Plain,
     Bullet,
     Ordered,
+    Checklist,
 }
 
 pub(super) fn line_list_kind(line_type: &str, notes: &mut Vec<String>) -> FigListKind {
@@ -507,13 +508,7 @@ pub(super) fn line_list_kind(line_type: &str, notes: &mut Vec<String>) -> FigLis
         "PLAIN" => FigListKind::Plain,
         "ORDERED_LIST" => FigListKind::Ordered,
         "UNORDERED_LIST" => FigListKind::Bullet,
-        "CHECKLIST" => {
-            push_note(
-                notes,
-                "lineType=CHECKLIST is not drawn; checked state was not imported",
-            );
-            FigListKind::Plain
-        }
+        "CHECKLIST" => FigListKind::Checklist,
         other => {
             push_note(notes, &format!("lineType={other} is not applied"));
             FigListKind::Plain
@@ -525,6 +520,9 @@ pub(super) fn listed_paragraph(
     style: &crate::font::TextStyle,
     list: &str,
     level: u8,
+    list_start_offset: Option<u32>,
+    is_first_line_of_list: bool,
+    checklist_checked: Option<bool>,
 ) -> crate::font::TextParagraph {
     crate::font::TextParagraph {
         align: style.align.clone(),
@@ -532,8 +530,20 @@ pub(super) fn listed_paragraph(
         indent: style.paragraph_indent,
         list: list.into(),
         list_level: (level > 0).then_some(level),
+        list_start_offset,
+        is_first_line_of_list: is_first_line_of_list.then_some(true),
+        checklist_checked: (list == "checklist").then_some(checklist_checked.unwrap_or(false)),
         ..crate::font::TextParagraph::default()
     }
+}
+
+#[derive(Clone, Copy)]
+struct FigListItem {
+    kind: FigListKind,
+    level: u8,
+    list_start_offset: Option<u32>,
+    is_first_line_of_list: bool,
+    checklist_checked: bool,
 }
 
 pub(super) fn attach_paragraph(
@@ -643,78 +653,91 @@ pub(super) fn apply_line_lists(
             );
         }
         let mut items = Vec::with_capacity(apply_count);
-        let mut start_offset: Option<i64> = None;
-        let mut conflicting_offset = false;
-        for (index, line) in lines.iter().take(apply_count).enumerate() {
+        for line in lines.iter().take(apply_count) {
             let kind = line_list_kind(str_of(line, "lineType").unwrap_or("PLAIN"), notes);
-            if kind == FigListKind::Ordered
-                && let Some(offset) = line.get("listStartOffset").and_then(Value::as_i64)
-                && offset != 0
-            {
-                if start_offset.is_some_and(|current| current != offset) {
-                    conflicting_offset = true;
-                }
-                start_offset.get_or_insert(offset);
-            }
-            if kind == FigListKind::Ordered
-                && bool_of(line, "isFirstLineOfList") == Some(true)
-                && index > 0
-                && str_of(&lines[index - 1], "lineType") == Some("ORDERED_LIST")
-            {
-                push_note(
-                    notes,
-                    "isFirstLineOfList is not applied; ordered numbering continues",
-                );
-            }
-            items.push((kind, indentation_level(line, notes)));
+            let list_start_offset = match line.get("listStartOffset") {
+                None | Some(Value::Null) => None,
+                Some(value) => match value.as_i64() {
+                    Some(offset) if offset == 0 => None,
+                    Some(offset) if (1..=100_000).contains(&offset) => Some(offset as u32),
+                    _ => {
+                        push_note(
+                            notes,
+                            &format!("listStartOffset={value} was ignored"),
+                        );
+                        None
+                    }
+                },
+            };
+            let is_first_line_of_list = bool_of(line, "isFirstLineOfList") == Some(true);
+            let checklist_checked = bool_of(line, "isLineChecked") == Some(true)
+                || bool_of(line, "checked") == Some(true);
+            items.push(FigListItem {
+                kind,
+                level: indentation_level(line, notes),
+                list_start_offset,
+                is_first_line_of_list,
+                checklist_checked,
+            });
         }
-        let executable: Vec<Option<(&str, u8)>> = items
+        let executable: Vec<Option<(&str, FigListItem)>> = items
             .iter()
-            .map(|(kind, level)| match kind {
-                FigListKind::Bullet => Some(("bullet", *level)),
-                FigListKind::Ordered => Some(("ordered", *level)),
+            .map(|item| match item.kind {
+                FigListKind::Bullet => Some(("bullet", *item)),
+                FigListKind::Ordered => Some(("ordered", *item)),
+                FigListKind::Checklist => Some(("checklist", *item)),
                 FigListKind::Plain => None,
             })
             .collect();
-        let listed: Vec<(&str, u8)> = executable.iter().copied().flatten().collect();
+        let listed: Vec<(&str, FigListItem)> = executable
+            .iter()
+            .flatten()
+            .map(|(kind, item)| (*kind, *item))
+            .collect();
+        let uniform_metadata = !listed.is_empty()
+            && listed.iter().enumerate().all(|(index, (kind, item))| {
+                if index == 0 {
+                    return true;
+                }
+                let first = listed[0].1;
+                match *kind {
+                    "ordered" => {
+                        item.list_start_offset.is_none() && !item.is_first_line_of_list
+                    }
+                    "checklist" => item.checklist_checked == first.checklist_checked,
+                    _ => true,
+                }
+            });
         if !listed.is_empty()
             && apply_count == paragraphs.len()
             && executable.iter().all(Option::is_some)
-            && listed.iter().all(|item| *item == listed[0])
+            && listed
+                .iter()
+                .all(|(kind, item)| *kind == listed[0].0 && item.level == listed[0].1.level)
+            && uniform_metadata
         {
-            style.list = listed[0].0.into();
-            style.list_level = (listed[0].1 > 0).then_some(listed[0].1);
-            if style.list == "ordered" {
-                if let Some(offset) = start_offset {
-                    if !conflicting_offset && (1..=999_999).contains(&offset) {
-                        style.list_start = Some(offset as u32);
-                    } else {
-                        push_note(
-                            notes,
-                            &format!(
-                                "listStartOffset={offset} is not applied; ordered items start at 1"
-                            ),
-                        );
-                    }
-                }
-            }
+            let (kind, item) = listed[0];
+            style.list = kind.into();
+            style.list_level = (item.level > 0).then_some(item.level);
+            style.list_start_offset = (kind == "ordered")
+                .then_some(item.list_start_offset)
+                .flatten();
+            style.checklist_checked = (kind == "checklist").then_some(item.checklist_checked);
+            style.is_first_line_of_list = None;
             return;
-        }
-        if let Some(offset) = start_offset {
-            push_note(
-                notes,
-                &format!("listStartOffset={offset} is not applied; ordered items start at 1"),
-            );
         }
         style.list.clear();
         style.list_level = None;
+        style.list_start_offset = None;
+        style.is_first_line_of_list = None;
+        style.checklist_checked = None;
         if listed.is_empty() {
             return;
         }
         let mut byte_cursor = 0usize;
         let mut utf16_cursor = 0usize;
         for (paragraph, item) in paragraphs.iter().zip(&executable) {
-            let Some((kind, level)) = item else { continue };
+            let Some((kind, item)) = item else { continue };
             if paragraph.start > byte_cursor {
                 utf16_cursor += characters[byte_cursor..paragraph.start]
                     .encode_utf16()
@@ -740,7 +763,19 @@ pub(super) fn apply_line_lists(
                 push_note(notes, "an empty trailing list item was not styled");
                 continue;
             }
-            attach_paragraph(runs, start, end, listed_paragraph(style, kind, *level));
+            attach_paragraph(
+                runs,
+                start,
+                end,
+                listed_paragraph(
+                    style,
+                    kind,
+                    item.level,
+                    item.list_start_offset,
+                    item.is_first_line_of_list,
+                    Some(item.checklist_checked),
+                ),
+            );
         }
         return;
     }
@@ -752,16 +787,17 @@ pub(super) fn apply_line_lists(
         Some("ORDERED") => {
             style.list = "ordered".into();
             style.list_level = (level > 0).then_some(level);
-            if let Some(number) = data.get("lineNumber").and_then(Value::as_i64)
-                && (1..=999_999).contains(&number)
-                && number != 1
-            {
-                style.list_start = Some(number as u32);
-            }
         }
         Some("UNORDERED") => {
             style.list = "bullet".into();
             style.list_level = (level > 0).then_some(level);
+        }
+        Some("CHECKLIST") => {
+            style.list = "checklist".into();
+            style.list_level = (level > 0).then_some(level);
+            style.checklist_checked = bool_of(data, "isLineChecked")
+                .or_else(|| bool_of(data, "checked"))
+                .or(Some(false));
         }
         Some("INDENT") => push_note(
             notes,
@@ -773,15 +809,15 @@ pub(super) fn apply_line_lists(
             &format!("textListData.bulletType={other} is not applied"),
         ),
     }
-    if let Some(number) = data.get("lineNumber").and_then(Value::as_i64)
-        && number != 0
-        && number != 1
-        && (style.list != "ordered" || !(1..=999_999).contains(&number))
-    {
-        push_note(
-            notes,
-            &format!("textListData.lineNumber={number} is not applied; ordered items start at 1"),
-        );
+    if let Some(number) = data.get("lineNumber").and_then(Value::as_i64) {
+        if (2..=100_000).contains(&number) && style.list == "ordered" {
+            style.list_start_offset = Some(number as u32);
+        } else if number != 0 && number != 1 {
+            push_note(
+                notes,
+                &format!("textListData.lineNumber={number} is not applied; ordered items start at 1"),
+            );
+        }
     }
 }
 

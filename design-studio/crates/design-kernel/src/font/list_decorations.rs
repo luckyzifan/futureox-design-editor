@@ -3,6 +3,9 @@
 use crate::math::Point;
 use crate::path::Path;
 
+const LIST_BULLETS: [&str; 3] = ["\u{2022}", "\u{25E6}", "\u{25AA}"];
+const LIST_CHECKLIST: [&str; 2] = ["\u{2610}", "\u{2611}"];
+
 pub(super) fn format_ordered_marker_style(level: usize, ordinal: usize, style: &str) -> String {
     match style {
         "decimal" => format!("{ordinal}."),
@@ -20,11 +23,12 @@ pub(super) fn list_marker(
     kind: &str,
     level: usize,
     style: &super::TextStyle,
+    attributes: Option<&super::TextParagraph>,
     soft_continuation: bool,
     ordinals: &mut [usize; 5],
     list_started: &mut bool,
 ) -> Option<String> {
-    if !matches!(kind, "bullet" | "ordered") {
+    if !matches!(kind, "bullet" | "ordered" | "checklist") {
         *ordinals = [0; 5];
         *list_started = false;
         return None;
@@ -35,11 +39,18 @@ pub(super) fn list_marker(
     if soft_continuation {
         return Some(String::new());
     }
+    if kind == "checklist" {
+        *ordinals = [0; 5];
+        *list_started = false;
+        let checked = attributes.and_then(|p| p.checklist_checked)
+            .or(style.checklist_checked).unwrap_or(false);
+        return Some(LIST_CHECKLIST[usize::from(checked)].to_string());
+    }
     if kind == "bullet" {
         *ordinals = [0; 5];
         *list_started = false;
         let core = if style.list_bullet.is_empty() {
-            super::LIST_BULLETS[level % super::LIST_BULLETS.len()].to_string()
+            LIST_BULLETS[level % LIST_BULLETS.len()].to_string()
         } else {
             style.list_bullet.clone()
         };
@@ -48,14 +59,16 @@ pub(super) fn list_marker(
             style.list_prefix, core, style.list_suffix
         ));
     }
-    if ordinals[level] == 0 {
-        ordinals[level] = if *list_started {
-            0
-        } else {
-            style.list_start.unwrap_or(1).saturating_sub(1) as usize
-        };
-        *list_started = true;
+    if attributes.and_then(|p| p.is_first_line_of_list).unwrap_or(false) {
+        ordinals[level] = 0;
     }
+    if let Some(start) = attributes.and_then(|p| p.list_start_offset) {
+        ordinals[level] = start.saturating_sub(1) as usize;
+    } else if ordinals[level] == 0 {
+        let start = style.list_start_offset.or_else(|| if *list_started { None } else { style.list_start });
+        ordinals[level] = start.unwrap_or(1).saturating_sub(1) as usize;
+    }
+    *list_started = true;
     ordinals[level] += 1;
     let marker = format_ordered_marker_style(level, ordinals[level], &style.list_number_style);
     Some(format!(

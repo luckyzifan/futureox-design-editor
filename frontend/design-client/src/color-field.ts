@@ -826,6 +826,194 @@ export function contrastAgainst(parsed: PickerColor, background: readonly [numbe
   return { ratio, grade: contrastGrade(ratio), gradeToken: contrastGradeToken(ratio) }
 }
 
+
+export type ContrastStandard = 'wcag' | 'apca'
+export type ContrastCategory = 'normal' | 'large' | 'graphics'
+export type ContrastLevel = 'AA' | 'AAA'
+
+const WCAG_THRESHOLDS: Record<ContrastCategory, Record<ContrastLevel, number>> = {
+  normal: { AA: 4.5, AAA: 7 },
+  large: { AA: 3, AAA: 4.5 },
+  graphics: { AA: 3, AAA: 4.5 },
+}
+const APCA_THRESHOLDS: Record<ContrastCategory, Record<ContrastLevel, number>> = {
+  normal: { AA: 60, AAA: 75 },
+  large: { AA: 45, AAA: 60 },
+  graphics: { AA: 30, AAA: 45 },
+}
+
+/** WCAG ratio or APCA Lc threshold for the active checker configuration. */
+export function contrastThreshold(standard: ContrastStandard, level: ContrastLevel, category: ContrastCategory): number {
+  return (standard === 'apca' ? APCA_THRESHOLDS : WCAG_THRESHOLDS)[category][level]
+}
+
+function contrastInput(parsed: PickerColor, background: readonly [number, number, number]) {
+  let color: PickerColor = parsed
+  if (parsed.alpha !== undefined && parsed.alpha < 1) {
+    const alpha = Math.max(0, Math.min(1, parsed.alpha))
+    if (parsed.space === 'srgb') {
+      color = {
+        ...parsed,
+        alpha: undefined,
+        rgb: parsed.rgb.map((channel, index) => channel * alpha + background[index] * (1 - alpha)) as [number, number, number],
+      }
+    } else {
+      const backgroundP3 = convertEncoded(background, 'srgb', 'display-p3')
+      color = {
+        ...parsed,
+        alpha: undefined,
+        rgb: parsed.rgb.map((channel, index) => channel * alpha + backgroundP3[index] * (1 - alpha)) as [number, number, number],
+      }
+    }
+  }
+  return color
+}
+
+function apcaY(rgb: readonly [number, number, number]) {
+  const channel = (value: number) => Math.pow(Math.max(0, value), 2.4)
+  return channel(rgb[0]) * 0.2126729 + channel(rgb[1]) * 0.7151522 + channel(rgb[2]) * 0.0721750
+}
+
+/** APCA-W3 0.0.98G-4g signed Lc. Positive means dark text on light background. */
+export function apcaContrast(foreground: readonly [number, number, number], background: readonly [number, number, number]): number {
+  const txtY = apcaY(foreground)
+  const bgY = apcaY(background)
+  if (!Number.isFinite(txtY) || !Number.isFinite(bgY)) return 0
+  const blkThrs = 0.022, blkClmp = 1.414, deltaYmin = 0.0005
+  const scale = 1.14, offset = 0.027, loClip = 0.1
+  const clamp = (y: number) => y > blkThrs ? y : y + Math.pow(blkThrs - y, blkClmp)
+  const Ytxt = clamp(txtY), Ybg = clamp(bgY)
+  if (Math.abs(Ybg - Ytxt) < deltaYmin) return 0
+  if (Ybg > Ytxt) {
+    const sapc = (Math.pow(Ybg, 0.56) - Math.pow(Ytxt, 0.57)) * scale
+    return (sapc < loClip ? 0 : sapc - offset) * 100
+  }
+  const sapc = (Math.pow(Ybg, 0.65) - Math.pow(Ytxt, 0.62)) * scale
+  return (sapc > -loClip ? 0 : sapc + offset) * 100
+}
+
+function apcaInputRgb(parsed: PickerColor, background: readonly [number, number, number]): [number, number, number] {
+  const color = contrastInput(parsed, background)
+  if (color.space === 'srgb') return color.rgb.map(channel => Math.max(0, Math.min(1, channel))) as [number, number, number]
+  const srgb = convertEncoded(color.rgb, 'display-p3', 'srgb')
+  return srgb.map(channel => Math.max(0, Math.min(1, channel))) as [number, number, number]
+}
+
+export type ContrastMeasurement = {
+  ratio: number
+  score: number
+  threshold: number
+  passes: boolean
+  grade: string
+  gradeToken: ContrastGradeToken
+}
+
+export function measureContrast(
+  parsed: PickerColor,
+  background: readonly [number, number, number],
+  standard: ContrastStandard = 'wcag',
+  level: ContrastLevel = 'AA',
+  category: ContrastCategory = 'normal',
+): ContrastMeasurement {
+  const threshold = contrastThreshold(standard, level, category)
+  const wcag = contrastAgainst(parsed, background)
+  const score = Math.abs(apcaContrast(apcaInputRgb(parsed, background), background))
+  if (standard === 'apca') {
+    const passes = score >= threshold
+    const grade = passes ? level : '不足'
+    return { ratio: wcag.ratio, score, threshold, passes, grade, gradeToken: passes ? (level === 'AAA' ? 'aaa' : 'aa') : 'fail' }
+  }
+  const passes = wcag.ratio >= threshold
+  const grade = passes ? level : '不足'
+  return { ratio: wcag.ratio, score, threshold, passes, grade, gradeToken: passes ? (level === 'AAA' ? 'aaa' : 'aa') : 'fail' }
+}
+
+const contrastBoundaryCache = new Map<string, string>()
+export function contrastBoundary(
+  hue: number,
+  space: PickerSpace,
+  background: readonly [number, number, number],
+  standard: ContrastStandard = 'wcag',
+  level: ContrastLevel = 'AA',
+  category: ContrastCategory = 'normal',
+): string {
+  const threshold = contrastThreshold(standard, level, category)
+  if (standard === 'wcag') return aaBoundary(hue, space, background, threshold)
+  const key = `apca|${hue}|${space}|${background[0]},${background[1]},${background[2]}|${threshold}`
+  const cached = contrastBoundaryCache.get(key)
+  if (cached !== undefined) return cached
+  const H = ((hue % 360) + 360) % 360
+  const at = (saturation: number, brightness: number) => {
+    const clampedBrightness = Math.max(0, Math.min(1, brightness))
+    const c = clampedBrightness * Math.max(0, Math.min(1, saturation))
+    const x = c * (1 - Math.abs((H / 60) % 2 - 1))
+    const m = clampedBrightness - c
+    let r = 0, g = 0, b = 0
+    if (H < 60) { r = c; g = x }
+    else if (H < 120) { r = x; g = c }
+    else if (H < 180) { g = c; b = x }
+    else if (H < 240) { g = x; b = c }
+    else if (H < 300) { r = x; b = c }
+    else { r = c; b = x }
+    const rgb: [number, number, number] = space === 'srgb' ? [r + m, g + m, b + m] : convertEncoded([r + m, g + m, b + m], 'display-p3', 'srgb').map(v => Math.max(0, Math.min(1, v))) as [number, number, number]
+    return Math.abs(apcaContrast(rgb, background))
+  }
+  const points: string[] = []
+  for (let step = 0; step <= 24; step++) {
+    const brightness = step / 24
+    const low = at(0, brightness), high = at(1, brightness)
+    if ((low - threshold) * (high - threshold) > 0) continue
+    let start = 0, end = 1
+    for (let pass = 0; pass < 12; pass++) {
+      const mid = (start + end) / 2
+      if ((at(mid, brightness) >= threshold) === (high >= threshold)) end = mid
+      else start = mid
+    }
+    points.push(`${((start + end) / 2 * 100).toFixed(2)},${((1 - brightness) * 100).toFixed(2)}`)
+  }
+  const result = points.join(' ')
+  contrastBoundaryCache.set(key, result)
+  while (contrastBoundaryCache.size > 64) {
+    const oldest = contrastBoundaryCache.keys().next().value
+    if (oldest === undefined) break
+    contrastBoundaryCache.delete(oldest)
+  }
+  return result
+}
+
+/** Smallest-delta adjustment toward black or white that clears the active threshold. */
+export function fixContrastColor(
+  parsed: PickerColor,
+  background: readonly [number, number, number],
+  standard: ContrastStandard = 'wcag',
+  level: ContrastLevel = 'AA',
+  category: ContrastCategory = 'normal',
+): PickerColor | null {
+  const threshold = contrastThreshold(standard, level, category)
+  const passes = (candidate: PickerColor) => {
+    if (standard === 'apca') return Math.abs(apcaContrast(apcaInputRgb(candidate, background), background)) >= threshold
+    return contrastAgainst(candidate, background).ratio >= threshold
+  }
+  if (passes(parsed)) return parsed
+  const targets: [number, number, number][] = [[0, 0, 0], [1, 1, 1]]
+  let best: { rgb: [number, number, number]; t: number } | null = null
+  for (const target of targets) {
+    const at = (t: number): PickerColor => ({
+      ...parsed,
+      rgb: parsed.rgb.map((channel, index) => channel + (target[index] - channel) * t) as [number, number, number],
+    })
+    if (!passes(at(1))) continue
+    let low = 0, high = 1
+    for (let i = 0; i < 24; i++) {
+      const mid = (low + high) / 2
+      if (passes(at(mid))) high = mid
+      else low = mid
+    }
+    if (!best || high < best.t) best = { rgb: at(high).rgb, t: high }
+  }
+  return best ? { ...parsed, rgb: best.rgb } : null
+}
+
 function displayP3Luminance(r: number, g: number, b: number) {
   // Use the actual Display P3 primaries directly instead of round-tripping
   // through a clipped sRGB encoding, matching contrastAgainst's P3 branch.

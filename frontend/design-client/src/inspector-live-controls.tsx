@@ -11,7 +11,7 @@ import { sketchAnchorSize, sketchNumericAnchor } from './sketch-numeric-anchor'
 import { resizeNodeDimension, selectionMetric, setNodePosition } from './selection-properties'
 import { rotateNode, rotateNodeAroundWorld, selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import { getLiveTextGeometry, subscribeLiveTextGeometry } from './live-text-geometry'
-import { nodeDegreesForPanelAngle, panelRotationDegrees } from './rotation-field'
+import { nodeDegreesForPanelAngle, panelRotationDegrees, nodeFlipVertical } from './rotation-field'
 import { formatAngleDegrees } from './selection-handles'
 import { selectionPivotWorld } from './selection-pivot'
 import { sketchFrameEdges, type SketchFrameDistance } from './sketch-frame-distance'
@@ -188,11 +188,12 @@ export function RotationAngleField({
   const selectionPivot = useSyncExternalStore(editor.subscribeSelectionPivot, () => editor.selectionPivot)
   const angle = liveText !== undefined ? Number(liveText) : panelRotationDegrees(node.transform, uiMode, node.id)
   const anglePivot = selectionPivot?.visible ? selectionPivotWorld(editor) : null
+  const flipV = nodeFlipVertical(node.transform, node.id)
   return <NumberField historyLabel="旋转 °" diagnosticFamily={2} unit="angle" label={label}
     caption="∠" formatValue={formatAngleDegrees} value={angle}
     onChange={v => update(target => anglePivot
-      ? rotateNodeAroundWorld(editor.state.doc, target, nodeDegreesForPanelAngle(v, uiMode), anglePivot, parents)
-      : rotateNode(target, nodeDegreesForPanelAngle(v, uiMode), selectionLocalBounds(editor.state.doc, target.id)))} />
+      ? rotateNodeAroundWorld(editor.state.doc, target, nodeDegreesForPanelAngle(v, uiMode, flipV), anglePivot, parents)
+      : rotateNode(target, nodeDegreesForPanelAngle(v, uiMode, flipV), selectionLocalBounds(editor.state.doc, target.id)))} />
 }
 
 export function RotationOriginButton({
