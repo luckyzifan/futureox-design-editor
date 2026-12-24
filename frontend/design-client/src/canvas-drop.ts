@@ -1,4 +1,4 @@
-import { allParents, apply, bounds, boxPoints, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
+import { allParents, apply, boxPoints, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { kernelFillWorld } from './kernel/picking'
 import { interfacePreference } from './interface-preference'
@@ -113,15 +113,10 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
     const local = child.kind === 'group' && child !== detachedRoot
       ? selectionLocalBounds(doc, id)
       : { x: 0, y: 0, width: child.width, height: child.height }
-    // Rotating a page-level layer must not make its authored size look
-    // oversized when it is dragged back into a frame. Linear axis lengths keep
-    // scale/mirroring without inflating the admission test by rotation.
-    if (!parent || !doc.nodes[parent]) {
-      return Math.hypot(matrix[0], matrix[1]) * Math.abs(local.width) > n.width + 1e-9 ||
-        Math.hypot(matrix[2], matrix[3]) * Math.abs(local.height) > n.height + 1e-9
-    }
-    const size = bounds(boxPoints(local).map(p=>apply(matrix,p)))
-    return size.width>n.width+1e-9||size.height>n.height+1e-9
+    // Admission depends on authored axis lengths (including scale/mirroring),
+    // not the rotation-inflated AABB or the source layer's previous parent.
+    return Math.hypot(matrix[0], matrix[1]) * Math.abs(local.width) > n.width + 1e-9 ||
+      Math.hypot(matrix[2], matrix[3]) * Math.abs(local.height) > n.height + 1e-9
   }
   let lastRoot: string | undefined, outsideRoot = false
   for(const entry of indexed.frames) {
