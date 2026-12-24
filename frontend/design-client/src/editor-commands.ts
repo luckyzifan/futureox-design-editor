@@ -1406,7 +1406,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (!current()) throw new Error('复制期间选择已变化，原图层已保留')
         if (signal.aborted || clipboardWriteSequence.get(editor) !== writeSeq) return
         const version = editor.state.version
-        editor.remove()
+        editor.removeClipboardCut(forma)
         action.result(editor.state.version !== version ? ActionOutcome.committed : ActionOutcome.unchanged)
       }
       return

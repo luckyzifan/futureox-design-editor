@@ -431,6 +431,8 @@ export class Editor {
     placements?: Record<string, { transform: Matrix; outsideX: boolean; outsideY: boolean }>
     /** Internal capability; never accepted from serialized clipboard payloads. */
     sourceSession?: number
+    /** Same-session cut destination, recorded only after successful removal. */
+    cutSource?: { parent: string; page: string }
     /** Root ids created by pasteUnderSourceParents() from this clipboard. */
     sourceParentPastedRoots?: Set<string>
     /** Root ids created by any paste from this clipboard, used to keep
@@ -3927,6 +3929,20 @@ export class Editor {
       return packet
     } finally { activateDocumentFonts(this.state.doc) }
   }
+  /** Preserve a valid shared source container for an ordinary cut/paste.
+   * The capability is never serialized or recovered from foreign packets. */
+  removeClipboardCut(packet: string) {
+    const content = this.clipboard
+    const ids = this.topSelection(), parents = this.parentMap()
+    const parent = ids.length && ids.every(id => parents.get(id) === parents.get(ids[0]))
+      ? parents.get(ids[0]) : undefined
+    const page = this.state.page
+    const own = content && this.hasMatchingSessionClipboard(packet) && ids.length === content.roots.length &&
+      ids.every(id => content.roots.includes(id))
+    this.remove()
+    if (own && this.clipboard === content && parent && this.state.doc.nodes[parent] &&
+      ids.every(id => !this.state.doc.nodes[id])) content.cutSource = { parent, page }
+  }
   clipboardExportSnapshot() {
     return this.clipboard?.exportedSnapshot && this.clipboard.sourceSession === this.sessionEpoch &&
       this.clipboard.document.id === this.state.doc.id ? this.clipboard.exportedSnapshot : undefined
@@ -4316,7 +4332,17 @@ export class Editor {
       const parent = valid(shared)
       if (parent) return parent
     }
-    return valid(this.pasteRootContainer)
+    const explicit = valid(this.pasteRootContainer)
+    if (explicit) return explicit
+    const cut = this.clipboard?.cutSource
+    if (!selected.length && cut?.page === this.state.page &&
+        this.clipboard?.sourceSession === this.sessionEpoch) {
+      // A moved/deleted source container must not receive an off-page paste.
+      let at: string | undefined = cut.parent
+      while (at && doc.nodes[at]) at = parents.get(at)
+      if (at === this.state.page) return valid(cut.parent)
+    }
+    return undefined
   }
   private figmaPasteFrame(point: Point): string | undefined {
     const { doc, page } = this.state
