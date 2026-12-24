@@ -3600,7 +3600,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {showHome && homeSource && <LocalHome source={homeSource} ready={ready} startupError={startupError} importError={homeImportError} busy={switching || desktopStatus.busy}
         currentName={s.doc.name} onResume={resumeEditor}
         onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
-        onNew={() => openWebDesign(() => createNewDocument(newBlankDocument()))}
+        onNew={async folderId => { const doc = newBlankDocument(); const opened = await openWebDesign(() => createNewDocument(doc)); return opened && folderId ? doc.id : opened }}
         onNewSpecification={uiMode === 'figma' && !source && !largeDocument ? openNewSpecification : undefined}
         onCreateTemplate={(id) => openWebDesign(() => createNewDocument(documentFromTemplate(id, interfacePreference.getSnapshot().locale)))}
         onSaveTemplate={async name => {
