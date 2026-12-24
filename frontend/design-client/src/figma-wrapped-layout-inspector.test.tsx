@@ -69,17 +69,18 @@ test('disable Wrap on a horizontal frame with auto track spacing', () => {
   expect(wrap.checked).toBe(false)
 })
 
-test('Figma vertical Wrap is unchecked and disabled, and switching wrapped horizontal to vertical clears wrap fields', () => {
+test('Figma vertical Wrap stays editable and direction changes retain it', () => {
   const vertical = mount('vertical', {})
   expect(vertical.layout().wrap).toBe(true)
   const verticalWrap = [...document.querySelectorAll('label')].find(label => label.textContent === 'Wrap')!
     .querySelector<HTMLInputElement>('input')!
-  expect(verticalWrap.checked).toBe(false)
-  expect(verticalWrap.disabled).toBe(true)
-  const version = editor.state.version, beforeVertical = editor.state.doc
+  expect(verticalWrap.checked).toBe(true)
+  expect(verticalWrap.disabled).toBe(false)
+  const beforeVertical = editor.state.doc
   act(() => verticalWrap.click())
-  expect(editor.state.doc).toBe(beforeVertical)
-  expect(editor.state.version).toBe(version)
+  expect(vertical.layout().wrap).toBe(false)
+  act(() => editor.undo())
+  expect(editor.state.doc).toEqual(beforeVertical)
   act(() => root.unmount()); editor.dispose(); document.body.replaceChildren(); interfacePreference.reset()
 
   const frame = mount('horizontal', { alignContent: 'space-between', sketchWrapAlignment: 'center' })
@@ -89,18 +90,15 @@ test('Figma vertical Wrap is unchecked and disabled, and switching wrapped horiz
   expect(wrap.checked).toBe(true)
   const direction = document.querySelector<HTMLButtonElement>('button[role="radio"][aria-label="Vertical layout"]')!
   act(() => direction.click())
-  expect(frame.layout()).toMatchObject({ mode: 'vertical', wrap: false })
-  expect(frame.layout().alignContent).toBeUndefined()
-  expect(frame.layout().sketchWrapAlignment).toBeUndefined()
-  expect(wrap.checked).toBe(false)
-  expect(wrap.disabled).toBe(true)
+  expect(frame.layout()).toMatchObject({ mode: 'vertical', wrap: true, alignContent: 'space-between', sketchWrapAlignment: 'center' })
+  expect(wrap.checked).toBe(true)
+  expect(wrap.disabled).toBe(false)
   act(() => editor.undo())
   expect(editor.state.doc).toEqual(before)
-  expect(frame.layout()).toMatchObject({ mode: 'horizontal', wrap: true, alignContent: 'space-between', sketchWrapAlignment: 'center' })
   act(() => editor.redo())
-  expect(frame.layout()).toMatchObject({ mode: 'vertical', wrap: false })
-  expect(wrap.checked).toBe(false)
-  expect(wrap.disabled).toBe(true)
+  expect(frame.layout()).toMatchObject({ mode: 'vertical', wrap: true })
+  expect(wrap.checked).toBe(true)
+  expect(wrap.disabled).toBe(false)
 })
 
 test('Sketch keeps vertical Wrap enabled and persisted', () => {

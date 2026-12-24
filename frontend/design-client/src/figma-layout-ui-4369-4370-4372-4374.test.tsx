@@ -387,12 +387,13 @@ test('#4370 multi-selected Auto Layout containers expose bulk direction, gap, pa
   expect(editor.state.doc).toEqual(before)
 
   await choose('Layout direction', 'vertical')
-  for (const frame of [first, second]) expect(editor.state.doc.nodes[frame.id].layout).toMatchObject({ mode: 'vertical', wrap: false })
-  expect(editor.state.doc.nodes[first.id].layout?.alignContent).toBeUndefined()
-  expect(editor.state.doc.nodes[first.id].layout?.sketchWrapAlignment).toBeUndefined()
+  expect(editor.state.doc.nodes[first.id].layout).toMatchObject({ mode: 'vertical', wrap: true })
+  expect(editor.state.doc.nodes[second.id].layout).toMatchObject({ mode: 'vertical', wrap: false })
+  expect(editor.state.doc.nodes[first.id].layout?.alignContent).toBe(before.nodes[first.id].layout?.alignContent)
+  expect(editor.state.doc.nodes[first.id].layout?.sketchWrapAlignment).toBe(before.nodes[first.id].layout?.sketchWrapAlignment)
   const verticalWrap = input('Wrap')!
-  expect(verticalWrap.checked).toBe(false)
-  expect(verticalWrap.disabled).toBe(true)
+  expect(verticalWrap.disabled).toBe(false)
+  expect(verticalWrap.indeterminate).toBe(true)
   await act(async () => editor!.undo())
   expect(editor.state.doc).toEqual(before)
   const restoredWrap = input('Wrap')!

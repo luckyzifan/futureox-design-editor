@@ -570,14 +570,12 @@ test('#2639 adding/wrapping/removing Auto Layout inside a Master Component succe
   expect(removedSub.nodes[sub.id].layout).toBeUndefined()
 })
 
-test('Figma vertical layout conversion clears Wrap fields while Sketch keeps vertical Wrap', () => {
+test('Figma and Sketch vertical layout conversion preserve Wrap fields', () => {
   const f = fixture()
   f.doc.schemaVersion = 38
   f.frame.layout = { ...defaultLayout(), mode: 'horizontal', wrap: true, alignContent: 'space-between', sketchWrapAlignment: 'center' }
   const figma = prepareLayoutAdd(f.doc, [f.frame.id], { mode: 'vertical' }, { fresh: true }, false)
-  expect(figma.layout).toMatchObject({ mode: 'vertical', wrap: false })
-  expect(figma.layout.alignContent).toBeUndefined()
-  expect(figma.layout.sketchWrapAlignment).toBeUndefined()
+  expect(figma.layout).toMatchObject({ mode: 'vertical', wrap: true, alignContent: 'space-between', sketchWrapAlignment: 'center' })
   const sketch = prepareLayoutAdd(f.doc, [f.frame.id], { mode: 'vertical' }, { fresh: true }, true)
   expect(sketch.layout).toMatchObject({ mode: 'vertical', wrap: true, alignContent: 'space-between', sketchWrapAlignment: 'center' })
   interfacePreference.set({ uiMode: 'figma' })
@@ -586,9 +584,9 @@ test('Figma vertical layout conversion clears Wrap fields while Sketch keeps ver
     editor.select([f.frame.id])
     const before = structuredClone(editor.state.doc)
     editor.autoLayout('vertical')
-    expect(editor.state.doc.nodes[f.frame.id].layout).toMatchObject({ mode: 'vertical', wrap: false })
-    expect(editor.state.doc.nodes[f.frame.id].layout?.alignContent).toBeUndefined()
-    expect(editor.state.doc.nodes[f.frame.id].layout?.sketchWrapAlignment).toBeUndefined()
+    expect(editor.state.doc.nodes[f.frame.id].layout).toMatchObject({ mode: 'vertical', wrap: true })
+    expect(editor.state.doc.nodes[f.frame.id].layout?.alignContent).toBe('space-between')
+    expect(editor.state.doc.nodes[f.frame.id].layout?.sketchWrapAlignment).toBe('center')
     editor.undo()
     expect(editor.state.doc).toEqual(before)
     interfacePreference.set({ uiMode: 'sketch' })

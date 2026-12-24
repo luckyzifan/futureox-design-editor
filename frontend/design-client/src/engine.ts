@@ -3070,7 +3070,7 @@ export class Editor {
     const result = this.change(sketch ? sketchStackHistoryLabel('set', pref.locale) : '设置自动布局', doc => {
       assertOwner(doc)
       const plan = prepareLayoutAdd(doc, ids, { ...named, ...(wrapperId ? { id: wrapperId } : {}) }, state, sketch)
-      applyLayoutAdd(doc, plan)
+      applyLayoutAdd(doc, plan, requestedMode !== 'grid')
       if (requestedMode === 'grid') {
         const target = doc.nodes[plan.target]
         switchToGridLayout(target.layout!, plan.wrapper ? undefined : single?.layout?.mode,

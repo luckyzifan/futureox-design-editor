@@ -1,5 +1,5 @@
 import { sketchAlignment } from '../layout-properties'
-import { clearGridPlacement } from '../layout-sizing'
+import { applyLayoutWrap, clearGridPlacement } from '../layout-sizing'
 import { restoreSketchContainerFit } from '../sketch-container-sizing'
 import { allParents } from '../geometry'
 import { defaultLayout, defaultSizing, LAYOUT_GAP_LIMIT, node, type AutoLayout, type DesignDocument, type DesignNode, type Sizing } from '../model'
@@ -114,12 +114,6 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
     layout.justify = sketchAlignment(layout.justify) as AutoLayout['justify']
     layout.align = sketchAlignment(layout.align) as AutoLayout['align']
   }
-  // Figma has no vertical Wrap; Sketch's vertical wrap semantics stay intact.
-  if (!sketch && options.mode === 'vertical') {
-    layout.wrap = false
-    delete layout.alignContent
-    delete layout.sketchWrapAlignment
-  }
   if (options.gap !== undefined) {
     if (!Number.isFinite(options.gap) || Math.abs(options.gap) > LAYOUT_GAP_LIMIT)
       reject('invalid_params', 'Gap must be within -100000 to 100000')
@@ -148,7 +142,7 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
   wrapper.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
   return { pageId: index.pageId, target: wrapper.id, wrapper, wrap, layout, childOrder: childOrder(doc, wrap.ids, options.mode, options.order ?? 'axis'), changed: true, sketch }
 }
-export function applyLayoutAdd(doc: DesignDocument, plan: LayoutAddPlan) {
+export function applyLayoutAdd(doc: DesignDocument, plan: LayoutAddPlan, flow = true) {
   if (!plan.changed) return
   if (plan.wrapper && plan.wrap) {
     // The wrapper becomes an auto-layout frame immediately; children moving
@@ -159,6 +153,7 @@ export function applyLayoutAdd(doc: DesignDocument, plan: LayoutAddPlan) {
   const target = doc.nodes[plan.target]
   if (target.kind !== 'section') target.kind = 'frame'
   target.layout = plan.layout; target.children = [...plan.childOrder]
+  if (!plan.sketch && flow && plan.layout.wrap) applyLayoutWrap(target, true)
   if (plan.sketch && (plan.layout.mode === 'horizontal' || plan.layout.mode === 'vertical')) {
     target.bindings = { ...target.bindings, sketchStack: 'true' }
   }
