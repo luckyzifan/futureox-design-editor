@@ -902,7 +902,7 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
 .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools.figma-vector-edit-toolbar {
   flex-wrap: nowrap;
   width: max-content;
-  max-width: calc(100% - 24px);
+  max-width: calc(100% - 112px);
 }
 .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools.figma-vector-edit-toolbar > .tool-group {
   flex: none;
@@ -933,6 +933,9 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
     max-width: calc(100% - 16px);
     gap: 2px;
     padding: 3px 4px;
+  }
+  .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools.figma-vector-edit-toolbar {
+    max-width: calc(100% - 16px);
   }
   .editor-shell[data-ui-mode="figma"] .figma-workspace-tools > .tool-group { gap: 1px; }
   .editor-shell[data-ui-mode="figma"] .figma-workspace-tools > i { display: none; }

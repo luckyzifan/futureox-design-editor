@@ -716,3 +716,26 @@ test('Figma Alt+Ctrl+P opens the plugin host and runs the remembered last plugin
     localStorage.removeItem('futureox.last-plugin.v1')
   }
 })
+
+test.each([
+  ['MacIntel', '⇧I'],
+  ['Win32', 'Shift+I'],
+] as const)('Figma quick-insert shortcut symbols use the platform formatter on %s (#6228)', async (platform, expected) => {
+  const previousPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: platform })
+  try {
+    await render()
+    await act(async () => { interfacePreference.set({ locale: 'en' }); canvas().focus() })
+    const insertButton = () => document.querySelector<HTMLButtonElement>('.floating-toolbar button[aria-label="Insert component"]')!
+    const arrangeButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="Arrange and edit"]')!
+    expect(insertButton().getAttribute('data-tooltip')).toBe(`Insert component (${expected})`)
+    await act(async () => arrangeButton().click())
+    const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+      .find(button => button.textContent?.includes('Quick insert'))
+    expect(item?.querySelector('kbd')?.textContent).toBe(expected)
+    await act(async () => arrangeButton().click())
+  } finally {
+    if (previousPlatform) Object.defineProperty(navigator, 'platform', previousPlatform)
+    else delete (navigator as unknown as Record<string, unknown>).platform
+  }
+})

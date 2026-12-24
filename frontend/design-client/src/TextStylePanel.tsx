@@ -521,6 +521,16 @@ export function TextStylePanel({
     : style.letterSpacing
   const rawLetterSpacingField = (
     <div className="letter-spacing-field-group">
+      <MenuSelect<'px' | 'percent'>
+        testId="letter-spacing-unit"
+        label={locale === 'en' ? 'Letter spacing unit' : '字间距单位'}
+        value={letterSpacingUnit}
+        options={[
+          { value: 'px', label: 'px' },
+          { value: 'percent', label: '%' },
+        ]}
+        onChange={setLetterSpacingUnit}
+      />
       {letterSpacingUnit === 'percent' ? (
         <NumberField
           historyLabel="字间距"
@@ -544,16 +554,6 @@ export function TextStylePanel({
           onChange={(letterSpacing) => update({ letterSpacing })}
         />
       )}
-      <MenuSelect<'px' | 'percent'>
-        testId="letter-spacing-unit"
-        label={locale === 'en' ? 'Letter spacing unit' : '字间距单位'}
-        value={letterSpacingUnit}
-        options={[
-          { value: 'px', label: 'px' },
-          { value: 'percent', label: '%' },
-        ]}
-        onChange={setLetterSpacingUnit}
-      />
     </div>
   )
   const letterSpacingField = uiMode === 'figma' ? (

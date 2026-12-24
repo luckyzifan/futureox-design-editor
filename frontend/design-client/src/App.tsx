@@ -3295,7 +3295,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     { label: english ? 'Create' : '创建', items: tools.filter(item => ['frame', 'rectangle', 'ellipse', 'pen', 'text'].includes(item.id)).map(item => ({
       label: item.label, icon: item.icon, shortcut: item.key, disabled: toolbarDisabled || figmaDev, active: s.tool === item.id,
       activate: () => chooseTool(item.id),
-    })).concat([{ label: resourcesLabel, icon: Component, shortcut: 'Shift+I', disabled: toolbarDisabled || figmaDev, active: false, activate: insertResource }]) },
+    })).concat([{ label: resourcesLabel, icon: Component, shortcut: shortcutLabel('open-quick-insert', shortcutContext) ?? '', disabled: toolbarDisabled || figmaDev, active: false, activate: insertResource }]) },
     { label: toolbarText.utilityTools, items: [
       ...utilityTools.map(({ id, label, icon, key }) => ({
         label, icon, shortcut: key, disabled: toolbarDisabled || figmaDev, active: s.tool === id, activate: () => chooseTool(id),

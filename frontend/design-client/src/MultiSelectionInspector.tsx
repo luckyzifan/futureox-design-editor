@@ -738,26 +738,33 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       {!!textNodes.length && <section aria-label={tr("多选文字")}><h3>{tr(sketch ? '字符' : '排版')}{!sketch && <FigmaMultiSharedStylePicker editor={editor} nodes={textNodes} field="textStyle" />}</h3>
         {sketch && (() => {
           const styles = Object.entries(editor.state.doc.designSystem?.styles || {}).filter(([, style]) => style.kind === 'text')
-          const current = commonValue(textNodes.map(n => n.styleRefs?.textStyle ?? '')) ?? ''
+          const current = commonValue(textNodes.map(n => n.styleRefs?.textStyle ?? ''))
           return <label className="labeled-select">{en ? 'Text Style' : '字符样式'}<AppSelect
             ariaLabel={en ? 'Text Style' : '字符样式'}
             triggerTestId="multi-sketch-text-style-select"
             menuTestId="multi-sketch-text-style-menu"
-            value={current}
-            options={[{ value: '', label: en ? 'No Text Style' : '无字符样式' }, ...styles.map(([id, style]) => ({ value: id, label: style.name }))]}
-            onChange={id => editor.change('应用字符样式', draft => {
-              for (const nodeId of textIds) {
-                const target = draft.nodes[nodeId]
-                if (!target || target.kind !== 'text') continue
-                const style = id ? draft.designSystem?.styles[id] : undefined
-                if (style?.kind === 'text') applySketchTextStyle(draft, target, id, style)
-                else {
-                  if (target.styleRefs?.textStyle) delete target.styleRefs.textStyle
-                  if (target.styleRefs && !Object.keys(target.styleRefs).length) delete target.styleRefs
-                  delete target.sketchTextStyleOverridden
+            value={current ?? 'mixed'}
+            options={[
+              ...(current === undefined ? [{ value: 'mixed', label: tr('混合'), disabled: true }] : []),
+              { value: '', label: en ? 'No Text Style' : '无字符样式' },
+              ...styles.map(([id, style]) => ({ value: id, label: style.name })),
+            ]}
+            onChange={id => {
+              if (id === 'mixed') return
+              editor.change('应用字符样式', draft => {
+                for (const nodeId of textIds) {
+                  const target = draft.nodes[nodeId]
+                  if (!target || target.kind !== 'text') continue
+                  const style = id ? draft.designSystem?.styles[id] : undefined
+                  if (style?.kind === 'text') applySketchTextStyle(draft, target, id, style)
+                  else {
+                    if (target.styleRefs?.textStyle) delete target.styleRefs.textStyle
+                    if (target.styleRefs && !Object.keys(target.styleRefs).length) delete target.styleRefs
+                    delete target.sketchTextStyleOverridden
+                  }
                 }
-              }
-            })} />
+              })
+            }} />
           </label>
         })()}
         <SharedTextFontControl editor={editor} nodes={textNodes} sketch={sketch} />
@@ -798,34 +805,53 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
             {(() => {
               const lineHeights = textNodes.map(n => n.textStyle?.lineHeight ?? 1.35)
               const letterSpacings = textNodes.map(n => n.textStyle?.letterSpacing ?? 0)
-              if (!sketch) return <div className="field-grid">
-                <MixedNumberField historyLabel="行高" diagnosticFamily={2} unit="number" label={tr('行高')} min={0.5} max={10} step={0.05}
-                  value={commonValue(lineHeights)} bases={lineHeights}
-                  onChange={lineHeight => update('批量修改行高', n => applyWholeTextStyle(n, { lineHeight, lineHeightAuto: false }), textIds)} />
-                <MixedNumberField historyLabel="字距" diagnosticFamily={2} unit="length" label={tr('字距')} min={-200} max={200} step={0.1}
-                  value={commonValue(letterSpacings)} bases={letterSpacings}
-                  onChange={letterSpacing => update('批量修改字距', n => applyWholeTextStyle(n, { letterSpacing }), textIds)} />
-              </div>
+              if (!sketch) {
+                // Auto, percent and pixel line heights are distinct states even
+                // when their stored fallback ratio matches another layer (#6228).
+                const signatures = textNodes.map(n => {
+                  const style = n.textStyle
+                  if (style?.lineHeightAuto) return 'auto'
+                  if (style?.lineHeightPixels !== undefined) return `pixels:${style.lineHeightPixels}:${style.lineHeight ?? 1.35}`
+                  return `percent:${style?.lineHeight ?? 1.35}`
+                })
+                const shared = commonValue(signatures)
+                const auto = shared === 'auto'
+                const value = shared === undefined ? undefined
+                  : auto ? textNodes[0].textStyle?.lineHeight ?? 1.35
+                  : Number(shared.split(':').at(-1))
+                return <div className="field-grid">
+                  <MixedNumberField historyLabel="行高" diagnosticFamily={2} unit="number" label={tr('行高')} min={0.5} max={10} step={0.05}
+                    value={value} bases={lineHeights} displayText={auto ? tr('自动') : undefined}
+                    onChange={lineHeight => update('批量修改行高', n => applyWholeTextStyle(n, { lineHeight, lineHeightAuto: false }), textIds)} />
+                  <MixedNumberField historyLabel="字距" diagnosticFamily={2} unit="length" label={tr('字距')} min={-200} max={200} step={0.1}
+                    value={commonValue(letterSpacings)} bases={letterSpacings}
+                    onChange={letterSpacing => update('批量修改字距', n => applyWholeTextStyle(n, { letterSpacing }), textIds)} />
+                </div>
+              }
               const modes = textNodes.map(n => n.textStyle?.lineHeightAuto ? 'auto' : n.textStyle?.lineHeightPixels !== undefined ? 'pixels' : 'percent')
-              const mode = commonValue(modes) ?? 'percent'
+              const mode = commonValue(modes)
               const pixels = textNodes.map(n => n.textStyle?.lineHeightPixels ?? (n.textStyle?.lineHeight ?? 1.35) * n.fontSize)
               return <div className="field-grid" data-testid="multi-line-height">
                 <label className="labeled-select">{tr('行高模式')}<AppSelect
                   ariaLabel={tr('行高模式')}
                   triggerTestId="multi-line-height-mode"
-                  value={mode}
+                  value={mode ?? 'mixed'}
                   options={[
+                    ...(mode === undefined ? [{ value: 'mixed', label: tr('混合'), disabled: true }] : []),
                     { value: 'auto', label: tr('自动') },
                     { value: 'percent', label: '%' },
                     { value: 'pixels', label: 'px' },
                   ]}
-                  onChange={next => update('批量修改行高', n => {
-                    if (next === 'auto') applyWholeTextStyle(n, { lineHeightAuto: true })
-                    else if (next === 'pixels') {
-                      const px = n.textStyle?.lineHeightPixels ?? (n.textStyle?.lineHeight ?? 1.35) * n.fontSize
-                      applyWholeTextStyle(n, { lineHeightPixels: px, lineHeight: Math.max(.1, Math.min(10, px / n.fontSize)), lineHeightAuto: false })
-                    } else applyWholeTextStyle(n, { lineHeight: n.textStyle?.lineHeight ?? 1.35, lineHeightAuto: false })
-                  }, textIds)} />
+                  onChange={next => {
+                    if (next === 'mixed') return
+                    update('批量修改行高', n => {
+                      if (next === 'auto') applyWholeTextStyle(n, { lineHeightAuto: true })
+                      else if (next === 'pixels') {
+                        const px = n.textStyle?.lineHeightPixels ?? (n.textStyle?.lineHeight ?? 1.35) * n.fontSize
+                        applyWholeTextStyle(n, { lineHeightPixels: px, lineHeight: Math.max(.1, Math.min(10, px / n.fontSize)), lineHeightAuto: false })
+                      } else applyWholeTextStyle(n, { lineHeight: n.textStyle?.lineHeight ?? 1.35, lineHeightAuto: false })
+                    }, textIds)
+                  }} />
                 </label>
                 {mode === 'pixels' ? <MixedNumberField historyLabel="行高" diagnosticFamily={2} unit="length" label={tr('行高（px）')} min={0.1} max={40960} step={0.1}
                   value={commonValue(pixels)} bases={pixels}
@@ -856,20 +882,27 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
           ]}
           onChange={next => update('批量修改文字对齐', n => applyWholeTextStyle(n, { align: next as TextStyle['align'] }), textIds)}
         /></label>
-        {sketch && <label className="labeled-select">{tr('列表样式')}<AppSelect
-          ariaLabel={tr('列表样式')}
-          triggerTestId="data-layer-list-type"
-          value={commonValue(textNodes.map(n => n.textStyle?.list ?? '')) ?? ''}
-          options={[
-            { value: '', label: tr('无') },
-            { value: 'bullet', label: tr('项目符号列表') },
-            { value: 'ordered', label: tr('编号列表') },
-          ]}
-          onChange={value => update('批量修改列表样式', n => applyWholeTextStyle(n, {
-            list: (value || undefined) as TextStyle['list'],
-            listLevel: value ? n.textStyle?.listLevel : undefined,
-          }), textIds)}
-        /></label>}
+        {sketch && (() => {
+          const list = commonValue(textNodes.map(n => n.textStyle?.list ?? ''))
+          return <label className="labeled-select">{tr('列表样式')}<AppSelect
+            ariaLabel={tr('列表样式')}
+            triggerTestId="data-layer-list-type"
+            value={list ?? 'mixed'}
+            options={[
+              ...(list === undefined ? [{ value: 'mixed', label: tr('混合'), disabled: true }] : []),
+              { value: '', label: tr('无') },
+              { value: 'bullet', label: tr('项目符号列表') },
+              { value: 'ordered', label: tr('编号列表') },
+            ]}
+            onChange={value => {
+              if (value === 'mixed') return
+              update('批量修改列表样式', n => applyWholeTextStyle(n, {
+                list: (value || undefined) as TextStyle['list'],
+                listLevel: value ? n.textStyle?.listLevel : undefined,
+              }), textIds)
+            }}
+          /></label>
+        })()}
       </section>}
       {sketch && <SketchMultiLayerStylePicker editor={editor} nodes={nodes} />}
       {(['fills', 'strokes', 'effects'] as const).map(field => <MultiStylePanel key={field} editor={editor} nodes={nodes}

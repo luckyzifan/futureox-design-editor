@@ -6,7 +6,7 @@ import { DraftInput } from './DraftInput'
 import { fieldStepDelta, NumberField } from './fields'
 
 /** Mixed values are intentionally blank. A new value is an explicit batch edit. */
-export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6, step = 1, clampMinimum = false, clampRelative = false, bases, onExpression, resolveExpression, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption }: {
+export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6, step = 1, clampMinimum = false, clampRelative = false, bases, onExpression, resolveExpression, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, displayText }: {
   unitDescription?: string
   unit?: NumericUnit
   unitSuffix?: string
@@ -14,6 +14,8 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
   diagnosticFamily?: number
   formatValue?: (value: number) => string
   caption?: string
+  /** Presentation text shown for a uniform non-numeric state, such as Auto. */
+  displayText?: string
   label: string
   value: number | undefined
   onChange: (value: number) => void
@@ -39,7 +41,7 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
       if (v === undefined || !Number.isFinite(v) || v < min || v > max) throw Error('输入值超出范围')
     }
     return { value: result, unitChanged: true, commit: () => onExpression(text) }
-  } : undefined} unitDescription={unitDescription} historyLabel={historyLabel} unit={unit} unitSuffix={unitSuffix} diagnosticFamily={diagnosticFamily} label={label} caption={caption} formatValue={formatValue} value={value} min={min} max={max} step={step} clampMinimum={clampMinimum} clampRelative={clampRelative} onChange={onChange} />
+  } : undefined} unitDescription={unitDescription} historyLabel={historyLabel} unit={unit} unitSuffix={unitSuffix} diagnosticFamily={diagnosticFamily} label={label} caption={caption} formatValue={formatValue} displayText={displayText} value={value} min={min} max={max} step={step} clampMinimum={clampMinimum} clampRelative={clampRelative} onChange={onChange} />
   const parsed = (text: string, base = 0, index = 0) => { try { return resolveExpression?.(text, base, index) ?? propertyExpression(text, base, unit) } catch { return NaN } }
   const valid = (text: string) => {
     if (!onExpression && (isRelativeNumericExpression(text) || unit !== 'percent' && text.includes('%'))) return false
