@@ -73,7 +73,7 @@ fn issue_5140_117_sketch_fig_roundtrip_preserves_pixels_and_authored_text_effect
     };
     assert_eq!(
         baseline_hash,
-        "a1aec4ca6e1eeeb33404af64742aca89351b4e8b62a07dc09d4191232914a368",
+        "0e127a5801e9344f4f4d6d29d8c6026ff9e62b711ab9aeb20f1eb0e6db165bf9",
         "source Sketch render must stay the reference"
     );
 

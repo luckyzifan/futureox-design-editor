@@ -1839,7 +1839,7 @@ fn native_analytic_neutral_source_stage_preserves_117_pixels() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let source = std::fs::read(root.join("testing/fixtures/user-regression-20261109/117.sketch")).unwrap();
     let font = std::fs::read(root.join("frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap();
-    let ordinary = crate::interop::import_sketch(&source).unwrap();
+    let ordinary = crate::interop::import_sketch_report(&source).unwrap().document;
     assert_eq!(ordinary.pages[0].children.len(), 1);
     let mut wrapped = ordinary.clone();
     let id = "20261224-0000-4000-8000-000000005798";
