@@ -1,14 +1,16 @@
 import { SketchSelect } from './SketchSelect'
-import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { SlidersHorizontal, X } from 'lucide-react'
 import { GLASS_DEFAULT_TINT_OPACITY, defaultColorControls, effect, type ColorControls, type DesignNode, type Effect } from './model'
 import { NumberField } from './fields'
+import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { SketchVariableColorInput } from './SketchVariableColorInput'
 import { PendingEditContext } from './pending-edit-context'
 import { splitColorAlpha, combineColorAlpha } from './ColorPickerPopover'
 import { UnitNumberField } from './UnitNumberField'
 import { AngleDial } from './AngleDial'
 import type { UiMode } from './interface-preference'
+import type { Editor } from './engine'
 import { usePropertyText } from './property-interface-messages'
 import { inspectorDockLeft } from './ColorPickerPopover'
 
@@ -80,6 +82,7 @@ export function prepareGlassFill(node: DesignNode, mode: UiMode) {
 
 type Props = {
   effect: Effect
+  editor?: Editor
   nodeId?: string
   effectIndex?: number
   mode: UiMode
@@ -103,9 +106,10 @@ function popoverOpen(panel: HTMLElement | null) {
 }
 
 /** Both native apps place glass settings in a panel anchored to the effect. */
-export function GlassEffectPanel({ effect: fx, nodeId, effectIndex, mode, styleScale, styleDescription, documentSpace, openOnCreate, onOpened, onChange }: Props) {
+export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effectIndex, mode, styleScale, styleDescription, documentSpace, openOnCreate, onOpened, onChange }: Props) {
   const { locale, tr } = usePropertyText()
-  const editor = useContext(PendingEditContext)
+  const contextEditor = useContext(PendingEditContext)
+  const editor = editorProp ?? contextEditor
   const ownerNodeId = nodeId ?? (editor ? Object.entries(editor.state.doc.nodes).find(([, node]) => node.effects.some(item => item.id === fx.id))?.[0] : undefined)
   const ownerNode = ownerNodeId ? editor?.state.doc.nodes[ownerNodeId] : undefined
   const ownerEffectIndex = effectIndex ?? ownerNode?.effects.findIndex(item => item.id === fx.id) ?? -1
@@ -211,6 +215,23 @@ export function GlassEffectPanel({ effect: fx, nodeId, effectIndex, mode, styleS
   ] as const
   const frostLabel = mode === 'sketch' ? '模糊' : '磨砂'
   const material = glass.material ?? 'custom'
+  const slotLabels: Record<string, string> = {
+    depth: '玻璃深度',
+    splay: '玻璃光线扩散',
+    refraction: '玻璃折射',
+    dispersion: '玻璃色散',
+    lightAngle: '玻璃光线角度',
+    lightIntensity: '玻璃照明强度',
+    radius: frostLabel,
+  }
+  const bindable = (key: string, child: ReactNode, labelOverride?: string) => {
+    if (!editor || !ownerNodeId || ownerEffectIndex < 0) return child
+    const fieldLabel = labelOverride ?? slotLabels[key.replace(/^glass\./, '')] ?? '玻璃参数'
+    return <PropertyVariableSlot editor={editor} nodeId={ownerNodeId} path={`effects.${ownerEffectIndex}.${key}`} kinds={['number']}
+      applyLabel={`应用${fieldLabel}变量`} boundPrefix={{ zh: `${fieldLabel}变量`, en: 'Glass variable' }}
+      unbindLabel={`解除${fieldLabel}变量`} searchLabel="搜索玻璃变量" filterLabel="玻璃变量集合"
+      listLabel="玻璃变量" emptyLabel="没有匹配的数值变量">{child}</PropertyVariableSlot>
+  }
   // Untinted Custom glass renders with no tint on canvas; never display the
   // legacy effect default at 35% as a ghost swatch before a tint is authored.
   const tintBaseColor = splitColorAlpha(fx.color || '#ffffff').color
@@ -243,7 +264,7 @@ export function GlassEffectPanel({ effect: fx, nodeId, effectIndex, mode, styleS
           const angle = key === 'lightAngle'
           const depth = key === 'depth'
           const distance = mode === 'figma' && depth
-          const field = <UnitNumberField key={key} label={tr(label)} historyLabel={label}
+          const field = bindable(`glass.${key}`, <UnitNumberField key={key} label={tr(label)} historyLabel={label}
             unit={angle ? 'angle' : distance ? 'length' : key === 'lightIntensity' ? 'percent' : 'number'}
             unitScale={distance ? styleScale : 1}
             unitDescription={distance ? styleDescription : undefined} diagnosticFamily={2}
@@ -253,24 +274,24 @@ export function GlassEffectPanel({ effect: fx, nodeId, effectIndex, mode, styleS
             value={depth ? glassDepthForDisplay(mode, glass.depth) : glass[key] * factor}
             min={angle ? -360 : 0}
             max={depth ? (mode === 'sketch' ? sketchDepthMax : figmaDepthMax) : angle ? 360 : 100}
-            onChange={value => changeGlass(key, depth ? glassDepthForModel(mode, value) : value / factor)}/>
-          if (!angle) return field
+            onChange={value => changeGlass(key, depth ? glassDepthForModel(mode, value) : value / factor)}/>)
+          if (!angle) return <Fragment key={key}>{field}</Fragment>
           return <div key={key} className="angle-field-row">
             <AngleDial value={glass.lightAngle} zeroOffsetDeg={90} label={tr('光线角度旋钮')}
               onChange={value => changeGlass('lightAngle', value)} />
             {field}
           </div>
         })}
-        <UnitNumberField label={tr(frostLabel)} historyLabel={frostLabel} diagnosticFamily={2}
+        {bindable('radius', <UnitNumberField label={tr(frostLabel)} historyLabel={frostLabel} diagnosticFamily={2}
           sliderLabel={mode === 'sketch' ? '模糊强度滑块' : undefined}
           sliderStep={mode === 'sketch' ? 'any' : undefined}
           sliderScale={mode === 'sketch' ? 0.1 : 1}
           sliderResetValue={mode === 'sketch' ? 0 : undefined}
           unit="length" unitDescription={styleDescription} unitScale={styleScale} value={fx.radius}
-          min={0} max={1000} onChange={value => onChange(effect => { effect.radius = value })}/>
+          min={0} max={1000} onChange={value => onChange(effect => { effect.radius = value })}/>)}
         {mode === 'figma' ? <>
-          <NumberField label={tr('光线扩散')} historyLabel="光线扩散" diagnosticFamily={2}
-            value={(glass.splay ?? 0) * 100} min={0} max={100} onChange={value => changeGlass('splay', value / 100)}/>
+          {bindable('glass.splay', <NumberField label={tr('光线扩散')} historyLabel="光线扩散" diagnosticFamily={2}
+            value={(glass.splay ?? 0) * 100} min={0} max={100} onChange={value => changeGlass('splay', value / 100)}/>)}
           <UnitNumberField label={tr('倒角宽度')} historyLabel="倒角宽度" diagnosticFamily={2}
             unit="length" unitScale={styleScale} unitDescription={styleDescription}
             value={glass.bevelSize ?? 1} min={0.001} max={1000} onChange={value => changeGlass('bevelSize', value)}/>
@@ -350,11 +371,9 @@ export function GlassEffectPanel({ effect: fx, nodeId, effectIndex, mode, styleS
               }}/>
             {tr('镜面高光')}
           </label>
-          {specularEnabled && (
-            <UnitNumberField label={locale === 'en' ? 'Specular %' : '高光强度 %'} historyLabel="高光强度 %" diagnosticFamily={2}
-              unit="percent" unitScale={1} value={glass.lightIntensity * 100} min={0} max={100}
-              onChange={value => changeGlass('lightIntensity', value / 100)} />
-          )}
+          {specularEnabled && bindable('glass.lightIntensity', <UnitNumberField label={locale === 'en' ? 'Specular %' : '高光强度 %'} historyLabel="高光强度 %" diagnosticFamily={2}
+            unit="percent" unitScale={1} value={glass.lightIntensity * 100} min={0} max={100}
+            onChange={value => changeGlass('lightIntensity', value / 100)} />)}
         </>}
       </div>
       </>}

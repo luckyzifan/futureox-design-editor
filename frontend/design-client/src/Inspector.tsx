@@ -110,7 +110,7 @@ import {
   RotationAngleField,
   RotationOriginButton,
 } from './inspector-live-controls'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, RotateCcw, Palette, Crosshair, Component as ComponentGlyph, Contrast, Ellipsis } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
@@ -230,6 +230,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       pruneInvalidIndexedBindings(node)
     }, label)
   const update = (fn: Parameters<Editor['updateProperties']>[1], label = '修改属性') => editTargets(ids, fn, label)
+  const bindEffect = (nodeId: string, path: string, label: string, child: ReactNode) => (
+    <PropertyVariableSlot editor={editor} nodeId={nodeId} path={path} kinds={['number']}
+      applyLabel={`应用${label}变量`} boundPrefix={{ zh: `${label}变量`, en: 'Effect variable' }}
+      unbindLabel={`解除${label}变量`} searchLabel="搜索效果变量" filterLabel="效果变量集合"
+      listLabel="效果变量" emptyLabel="没有匹配的数值变量">{child}</PropertyVariableSlot>
+  )
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
   const [paintRow, setPaintRow] = useState<{ field: StyleField; id: string } | null>(null)
   const selectionKey = ids.join(',')
@@ -2181,7 +2187,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               actions={listControls('effects', i)} fillNotice={backdropFillNotice(fx)} /> :
             <StylePropertyRow key={fx.id} sketch={sketchStyles} label={tr(effects[fx.kind])} effect
               check={sketchStyles && visibilityCheckbox('effects', i)} actions={listControls('effects', i, true)}
-              extra={fx.glass && <GlassEffectPanel effect={fx} nodeId={n.id} effectIndex={i} mode={uiMode} styleScale={units.style}
+              extra={fx.glass && <GlassEffectPanel effect={fx} editor={editor} nodeId={n.id} effectIndex={i} mode={uiMode} styleScale={units.style}
                   styleDescription={styleDescription}
                   documentSpace={s.doc.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb'}
                   openOnCreate={fx.id === glassToOpen} onOpened={() => setGlassToOpen(null)}
@@ -2204,8 +2210,21 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                               ? k === 'opacity'
                               : ['radius', 'amount', 'opacity'].includes(k),
                   )
-                  .map((key) => (
-                    <UnitNumberField unitDescription={['radius', 'x', 'y', 'spread'].includes(key) || (key === 'amount' && fx.kind !== 'noise') ? styleDescription : undefined} historyLabel={
+                  .map((key) => {
+                    const label = tr({
+                      radius: fx.glass ? '磨砂' : fx.texture ? '位移半径' : '模糊',
+                      x: '偏移 X',
+                      y: '偏移 Y',
+                      spread: '扩展',
+                      opacity: ['shadow', 'inner-shadow'].includes(fx.kind) ? '不透明度 %' : '强度 %',
+                      amount:
+                        fx.kind === 'glass'
+                          ? '折射'
+                          : fx.kind === 'noise'
+                            ? '颗粒密度'
+                            : '纹理幅度',
+                    }[key])
+                    const field = <UnitNumberField unitDescription={['radius', 'x', 'y', 'spread'].includes(key) || (key === 'amount' && fx.kind !== 'noise') ? styleDescription : undefined} historyLabel={
                         {
                           radius: fx.glass ? '磨砂' : fx.texture ? '位移半径' : '模糊',
                           x: '偏移 X',
@@ -2221,21 +2240,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         }[key]
                       } unit={key === 'opacity' ? 'percent' : ['radius', 'x', 'y', 'spread'].includes(key) ? 'length' : 'number'} diagnosticFamily={2} unitScale={['radius', 'x', 'y', 'spread'].includes(key) || (key === 'amount' && fx.kind !== 'noise') ? units.style : 1}
                       key={key}
-                      label={
-                        tr({
-                          radius: fx.glass ? '磨砂' : fx.texture ? '位移半径' : '模糊',
-                          x: '偏移 X',
-                          y: '偏移 Y',
-                          spread: '扩展',
-                          opacity: ['shadow', 'inner-shadow'].includes(fx.kind) ? '不透明度 %' : '强度 %',
-                          amount:
-                            fx.kind === 'glass'
-                              ? '折射'
-                              : fx.kind === 'noise'
-                                ? '颗粒密度'
-                                : '纹理幅度',
-                        }[key])
-                      }
+                      label={label}
                       caption={uiMode === 'figma' ? ({
                         radius: locale === 'en' ? 'Blur' : '模糊',
                         x: 'X',
@@ -2254,7 +2259,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         })
                       }
                     />
-                  ))}
+                    return <Fragment key={key}>{bindEffect(n.id, `effects.${i}.${key}`, label, field)}</Fragment>
+                  })}
               </div>}
               {fx.kind === 'noise' && (() => {
                 const noise = fx.noise ?? { mode: 'monotone' as const, density: fx.amount || 0.5, noiseSize: [4, 4] as [number, number], seed: 1 }
@@ -2290,7 +2296,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       />
                     </label>
                     <div className="field-grid effect-fields">
-                      <NumberField
+                      {bindEffect(n.id, `effects.${i}.noise.density`, '颗粒密度', <NumberField
                         historyLabel="颗粒密度"
                         unit="number"
                         diagnosticFamily={2}
@@ -2300,7 +2306,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         max={1}
                         step={0.05}
                         onChange={value => patchNoise(t => { t.density = Math.max(0, Math.min(1, value)) }, '修改噪点密度')}
-                      />
+                      />)}
                       <NumberField
                         historyLabel="噪点种子"
                         unit="number"
@@ -2312,7 +2318,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         step={1}
                         onChange={value => patchNoise(t => { t.seed = Math.max(0, Math.round(value)) }, '修改噪点种子')}
                       />
-                      <UnitNumberField
+                      {bindEffect(n.id, `effects.${i}.noise.noiseSize`, '噪点尺寸', <UnitNumberField
                         historyLabel="噪点尺寸 X"
                         unit="length"
                         diagnosticFamily={2}
@@ -2323,8 +2329,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         max={1000}
                         step={0.5}
                         onChange={value => patchNoise(t => { t.noiseSize[0] = value }, '修改噪点尺寸 X')}
-                      />
-                      <UnitNumberField
+                      />)}
+                      {bindEffect(n.id, `effects.${i}.noise.noiseSize`, '噪点尺寸', <UnitNumberField
                         historyLabel="噪点尺寸 Y"
                         unit="length"
                         diagnosticFamily={2}
@@ -2335,7 +2341,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         max={1000}
                         step={0.5}
                         onChange={value => patchNoise(t => { t.noiseSize[1] = value }, '修改噪点尺寸 Y')}
-                      />
+                      />)}
                     </div>
                     {noise.mode !== 'multitone' && (
                       <ColorInput
@@ -2423,8 +2429,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   </label>
                   <div className="field-grid effect-fields">
                     {([0, 1] as const).map((axis) => (
-                      <UnitNumberField historyLabel={axis === 0 ? '纹理尺寸 X' : '纹理尺寸 Y'} unit="length" diagnosticFamily={2} unitScale={axis === 0 ? units.x : units.y}
-                        key={axis}
+                      <Fragment key={axis}>{bindEffect(n.id, `effects.${i}.texture.noiseSize`, '纹理尺寸', <UnitNumberField historyLabel={axis === 0 ? '纹理尺寸 X' : '纹理尺寸 Y'} unit="length" diagnosticFamily={2} unitScale={axis === 0 ? units.x : units.y}
                         label={tr(axis === 0 ? '纹理尺寸 X' : '纹理尺寸 Y')}
                         value={fx.texture?.noiseSize[axis] ?? 8}
                         min={0.001}
@@ -2436,7 +2441,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                             if (t) t.noiseSize[axis] = value
                           })
                         }
-                      />
+                      />)}</Fragment>
                     ))}
                   </div>
                   <label className="check-row">

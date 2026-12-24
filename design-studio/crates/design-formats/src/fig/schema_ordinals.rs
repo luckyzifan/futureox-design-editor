@@ -22,6 +22,7 @@ fn all_features(spatial_3d: bool) -> ExportSchemaFeatures {
         cut_corners: true,
         handle_mirroring: true,
         futureox_effect_kind: true,
+        effect_material_bindings: true,
         futureox_stroke_cap: true,
         sketch_semantics: true,
         frame_overlay: true,

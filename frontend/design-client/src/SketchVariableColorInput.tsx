@@ -144,7 +144,7 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
     setOpen(false)
   }
   const swatch = swatchPaint(value, documentSpace) ?? displayColorHex(value) ?? value
-  return <span className="color-input sketch-variable-color-input" data-property-preview-trigger>
+  return <span className="color-input sketch-variable-color-input" data-property-preview-trigger data-variable-path={bindingPath}>
     <button ref={trigger} type="button" className="color-swatch-trigger" aria-label={label} aria-haspopup="dialog" aria-expanded={open}
       data-color={displayColorHex(value)?.toLowerCase() ?? value}
       style={{ background: swatch }} onClick={openDialog}>

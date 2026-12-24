@@ -1595,6 +1595,36 @@ fn easing_curve(data: &Value) -> Option<String> {
     typed.and_then(named_easing)
 }
 
+/// Raw FIG effect variable fields, their optional `boundVariables` keys,
+/// kernel binding suffixes and expected variable kinds.
+pub(super) fn effect_binding_fields(
+    effect_kind: &str,
+) -> Vec<(&'static str, &'static str, &'static str, &'static str)> {
+    let mut fields = vec![
+        ("colorVar", "color", "color", "color"),
+        ("radiusVar", "radius", "radius", "number"),
+        ("spreadVar", "spread", "spread", "number"),
+        ("xVar", "offsetX", "x", "number"),
+        ("yVar", "offsetY", "y", "number"),
+        ("amountVar", "amount", "amount", "number"),
+        ("opacityVar", "opacity", "opacity", "number"),
+        ("refractionRadiusVar", "depth", "glass.depth", "number"),
+        ("reflectionDistanceVar", "splay", "glass.splay", "number"),
+        ("refractionIntensityVar", "refraction", "glass.refraction", "number"),
+        ("chromaticAberrationVar", "dispersion", "glass.dispersion", "number"),
+        ("specularAngleVar", "lightAngle", "glass.lightAngle", "number"),
+        ("specularIntensityVar", "lightIntensity", "glass.lightIntensity", "number"),
+        ("tintColorVar", "tintColor", "glass.tintColor", "color"),
+        ("densityVar", "density", "noise.density", "number"),
+    ];
+    if effect_kind == "NOISE" {
+        fields.push(("noiseSizeVar", "noiseSize", "noise.noiseSize", "number"));
+    } else if effect_kind == "GRAIN" {
+        fields.push(("noiseSizeVar", "noiseSize", "texture.noiseSize", "number"));
+    }
+    fields
+}
+
 fn alias_id(
     value: &Value,
     key_to_id: &BTreeMap<String, String>,
@@ -2082,7 +2112,7 @@ fn bind_paint_variables(
                 }
             }
         }
-        // Effect variables: colorVar, radiusVar, spreadVar, offsetVar / xVar / yVar.
+        // Effect variables: color, scalar geometry and Glass/Noise/Texture parameters.
         if let Some(effects) = record.get("effects").and_then(Value::as_array) {
             let mut out_idx = 0usize;
             for eff in effects {
@@ -2105,25 +2135,12 @@ fn bind_paint_variables(
                 }
                 let eff_idx = out_idx;
                 out_idx += 1;
-                if let Some(cvar) = eff
-                    .get("colorVar")
-                    .or_else(|| eff.get("boundVariables").and_then(|b| b.get("color")))
-                    && let Some(target) = var_alias_target(cvar, key_to_id, ids)
-                    && is_var_kind(&target, "color")
-                {
-                    updates.push((id.clone(), format!("effects.{eff_idx}.color"), target));
-                }
-                for (fig_key, bv_key, out_field) in [
-                    ("radiusVar", "radius", "radius"),
-                    ("spreadVar", "spread", "spread"),
-                    ("xVar", "offsetX", "x"),
-                    ("yVar", "offsetY", "y"),
-                ] {
+                for (fig_key, bv_key, out_field, expected) in effect_binding_fields(kind) {
                     if let Some(v) = eff
                         .get(fig_key)
                         .or_else(|| eff.get("boundVariables").and_then(|b| b.get(bv_key)))
                         && let Some(target) = var_alias_target(v, key_to_id, ids)
-                        && is_var_kind(&target, "number")
+                        && is_var_kind(&target, expected)
                     {
                         updates.push((
                             id.clone(),
@@ -2293,29 +2310,14 @@ fn bind_shared_style_variables(
                 let eff_len = style.value.as_array().map_or(0, Vec::len);
                 if let Some(effects) = record.get("effects").and_then(Value::as_array) {
                     for (idx, eff) in effects.iter().take(eff_len.min(16)).enumerate() {
-                        if let Some(cvar) = eff
-                            .get("colorVar")
-                            .or_else(|| eff.get("boundVariables").and_then(|b| b.get("color")))
-                            && let Some(target) = var_alias_target(cvar, key_to_id, ids)
-                            && is_var_kind(&target, "color")
+                        let kind = str_of(eff, "type").unwrap_or("");
+                        for (fig_key, bv_key, out_field, expected) in
+                            effect_binding_fields(kind)
                         {
-                            style_updates.push((
-                                style_id.clone(),
-                                format!("effects.{idx}.color"),
-                                target,
-                            ));
-                        }
-                        for (fig_key, bv_key, out_field) in [
-                            ("radiusVar", "radius", "radius"),
-                            ("spreadVar", "spread", "spread"),
-                            ("xVar", "offsetX", "x"),
-                            ("yVar", "offsetY", "y"),
-                        ] {
-                            if let Some(v) = eff
-                                .get(fig_key)
-                                .or_else(|| eff.get("boundVariables").and_then(|b| b.get(bv_key)))
-                                && let Some(target) = var_alias_target(v, key_to_id, ids)
-                                && is_var_kind(&target, "number")
+                            if let Some(v) = eff.get(fig_key).or_else(|| {
+                                eff.get("boundVariables").and_then(|b| b.get(bv_key))
+                            }) && let Some(target) = var_alias_target(v, key_to_id, ids)
+                                && is_var_kind(&target, expected)
                             {
                                 style_updates.push((
                                     style_id.clone(),
