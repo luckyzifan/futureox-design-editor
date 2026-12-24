@@ -60,13 +60,15 @@ function leaves(items, trail = []) {
   return out
 }
 
-test('#5438 Win/Linux Sketch Plugins do not bind Control+Shift+K/R (Place Image / Paste and Replace)', () => {
+test('#5438/#6101 Win/Linux Sketch Plugins use non-colliding Run Script/Run Last chords', () => {
   for (const platform of ['win32', 'linux']) {
     const { template, sent } = build(platform, 'sketch')
-    for (const label of ['Run Script…', 'Run Last Plugin']) {
+    const expected = { 'Run Script…': 'Alt+Shift+K', 'Run Last Plugin': 'Alt+Ctrl+P' }
+    for (const [label, accelerator] of Object.entries(expected)) {
       const item = itemAt(template, `Plugins > ${label}`)
-      assert.equal(item.accelerator, undefined, `${platform} ${label} accelerator`)
-      assert.notEqual(item.registerAccelerator, true)
+      assert.equal(item.accelerator, accelerator, `${platform} ${label} accelerator`)
+      assert.notEqual(item.accelerator, 'Control+Shift+K')
+      assert.notEqual(item.accelerator, 'Control+Shift+R')
       sent.length = 0
       item.click()
       assert.equal(sent.length, 1)

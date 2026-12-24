@@ -72,6 +72,9 @@ test('#4754 remembers the last local plugin for Run Last Plugin', () => {
   clearLastPlugin()
   expect(lastPluginLaunch()).toBeNull()
   rememberLastPlugin({ grant: 'bad', pluginId: 'bad id' })
+  expect(lastPluginLaunch()).toEqual({ pluginId: 'bad id' })
+  clearLastPlugin()
+  rememberLastPlugin({ grant: 'bad', pluginId: 'bad\u0000id' })
   expect(lastPluginLaunch()).toBeNull()
 })
 

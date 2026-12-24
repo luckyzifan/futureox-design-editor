@@ -12,8 +12,10 @@ export type LastPluginLayout = 'figma' | 'sketch'
 const STORAGE_KEY = 'futureox.last-plugin.v2'
 const LEGACY_STORAGE_KEY = 'futureox.last-plugin.v1'
 const GRANT_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const PLUGIN_ID_PATTERN = /^[A-Za-z0-9._:/-]{1,160}$/
-const COMMAND_PATTERN = /^[A-Za-z0-9._:-]{1,80}$/
+// Plugin and command identifiers may contain spaces, '/', '@' and CJK text;
+// reject only empty/oversized strings and control characters.
+const PLUGIN_ID_PATTERN = /^[^\u0000-\u001f\u007f]{1,160}$/u
+const COMMAND_PATTERN = /^[^\u0000-\u001f\u007f]{1,80}$/u
 const LAYOUTS: readonly LastPluginLayout[] = ['figma', 'sketch']
 
 function storage(): Storage | null {

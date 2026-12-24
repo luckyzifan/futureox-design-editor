@@ -4,6 +4,7 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { crc32 as nodeCrc32, inflateRawSync } from 'node:zlib'
 import { renameWithRetry } from './atomic-replace.mjs'
+import { CATALOG_PLUGIN_FOLDER_PATTERN, PLUGIN_INSTALL_LAYOUT_MESSAGE, isPluginLayoutMismatch, validateExpectedLayout } from './plugin-install-layout.mjs'
 import {
   bundlePluginSource,
   compilePluginTypeScript,
@@ -999,7 +1000,14 @@ async function copyPluginInstallFile(source, destination) {
  * their existing installed folder, while unrelated folders with the same name
  * receive a new suffix. Paths never leave the host.
  */
-export async function installLocalPluginFolder(sourcePath, { profileRoot, repairSketchCase = false } = {}) {
+export async function installLocalPluginFolder(sourcePath, {
+  profileRoot,
+  repairSketchCase = false,
+  expectedLayout = null,
+  beforeCommit = null,
+} = {}) {
+  const requiredLayout = validateExpectedLayout(expectedLayout)
+  if (beforeCommit !== null && typeof beforeCommit !== 'function') throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
   if (typeof sourcePath !== 'string' || !sourcePath || typeof profileRoot !== 'string' || !profileRoot.trim() ||
       typeof repairSketchCase !== 'boolean') {
     throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
@@ -1031,6 +1039,7 @@ export async function installLocalPluginFolder(sourcePath, { profileRoot, repair
       const pluginRoot = await resolveSelectedPluginRoot(rootReal, pluginRootRel)
       identity = await readPluginFolderManifestIdentity(pluginRoot)
       if (identity.parsed.native) assertNativeImportPlatform(identity.parsed)
+      if (isPluginLayoutMismatch(identity.parsed, requiredLayout)) throw pluginFolderInstallError('PLUGIN_INSTALL_LAYOUT_MISMATCH', PLUGIN_INSTALL_LAYOUT_MESSAGE)
       const prefix = pluginRootRel ? `${pluginRootRel}/` : ''
       files = prefix
         ? allFiles.filter(file => file.relative.startsWith(prefix))
@@ -1055,26 +1064,48 @@ export async function installLocalPluginFolder(sourcePath, { profileRoot, repair
     }
     let targetName = null
     let updateExisting = false
+    let existingPlugin = null
     if (identity.explicitId) {
       const found = existing.plugins.find(plugin => plugin.id === identity.explicitId)
       if (found) {
-        targetName = path.basename(found.root)
+        existingPlugin = found
         updateExisting = true
       }
+    } else {
+      // Renamed no-id packages keep their manifest name as identity; search
+      // every installed implicit-id package, not only a folder named after
+      // the new source directory.
+      for (const plugin of existing.plugins) {
+        const info = await inspectInstalledPluginFolder(plugin.root)
+        if (existingPluginMatchesIdentity(info, identity)) {
+          existingPlugin = plugin
+          updateExisting = true
+          break
+        }
+      }
+    }
+    let oldCatalogRoot = null
+    if (existingPlugin) {
+      const existingName = path.basename(existingPlugin.root)
+      // A user overwrite leaves the catalog repair namespace so a host-owned catalog refresh cannot replace it.
+      if (CATALOG_PLUGIN_FOLDER_PATTERN.test(existingName)) oldCatalogRoot = existingPlugin.root
+      else targetName = existingName
     }
     if (!targetName) {
       const base = safePluginInstallBaseName(sourceRoot, identity)
+      const localBase = CATALOG_PLUGIN_FOLDER_PATTERN.test(base) ? `local-${base}` : base
       for (let index = 1; index <= 1000; index++) {
-        const candidate = pluginInstallCandidateName(base, index)
+        const candidate = pluginInstallCandidateName(localBase, index)
         const info = await inspectInstalledPluginFolder(path.join(pluginsDir, candidate))
         if (!info) {
           targetName = candidate
-          updateExisting = false
+          updateExisting = Boolean(existingPlugin)
           break
         }
-        if (existingPluginMatchesIdentity(info, identity)) {
+        if (!existingPlugin && existingPluginMatchesIdentity(info, identity)) {
           targetName = candidate
           updateExisting = true
+          existingPlugin = existing.plugins.find(plugin => path.basename(plugin.root) === candidate) ?? { root: path.join(pluginsDir, candidate), id: info.parsed.id }
           break
         }
       }
@@ -1117,10 +1148,17 @@ export async function installLocalPluginFolder(sourcePath, { profileRoot, repair
       throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
     }
     const targetPath = path.join(pluginsDir, targetName)
+    if (typeof beforeCommit === 'function') {
+      await beforeCommit({ pluginId: identity.explicitId ?? existingPlugin?.id ?? scanned.plugins[0].id, previousId: existingPlugin?.id ?? null, previousRoot: existingPlugin?.root ?? null, folderName: targetName, name: scanned.plugins[0].name, replaced: Boolean(existingPlugin) })
+    }
     let backupPath = null
     let movedOld = false
+    let oldCatalogBackupPath = null
     try {
       await mkdir(pluginsDir, { recursive: true, mode: 0o700 })
+      if (oldCatalogRoot) {
+        oldCatalogBackupPath = path.join(pluginsDir, `${LOCAL_PLUGIN_INSTALL_BACKUP_PREFIX}${randomUUID()}`); await renameWithRetry(oldCatalogRoot, oldCatalogBackupPath)
+      }
       const currentTarget = await inspectInstalledPluginFolder(targetPath)
       if (currentTarget) {
         if (!existingPluginMatchesIdentity(currentTarget, identity)) {
@@ -1133,6 +1171,7 @@ export async function installLocalPluginFolder(sourcePath, { profileRoot, repair
       try {
         await renameWithRetry(path.join(stagingRoot, targetName), targetPath)
       } catch (error) {
+        if (oldCatalogBackupPath) { try { await renameWithRetry(oldCatalogBackupPath, oldCatalogRoot); oldCatalogBackupPath = null } catch {} }
         if (movedOld && backupPath) {
           try {
             await renameWithRetry(backupPath, targetPath)
@@ -1141,11 +1180,13 @@ export async function installLocalPluginFolder(sourcePath, { profileRoot, repair
         }
         throw error
       }
+      if (oldCatalogBackupPath) { await rm(oldCatalogBackupPath, { recursive: true, force: true }).catch(() => {}); oldCatalogBackupPath = null }
       if (movedOld && backupPath) {
         await rm(backupPath, { recursive: true, force: true }).catch(() => {})
         movedOld = false
       }
     } catch (error) {
+      if (oldCatalogBackupPath) { try { await renameWithRetry(oldCatalogBackupPath, oldCatalogRoot) } catch {} }
       if (isPluginFolderInstallError(error)) throw error
       throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
     }
@@ -1281,7 +1322,14 @@ function prepareLocalArchiveInstall(entries, repairSketchCase = false) {
  * atomically. The archive is validated and materialized into a bounded staging
  * folder before the same install/update commit path used by folder installs.
  */
-export async function installLocalPluginArchive(sourcePath, { profileRoot, repairSketchCase = false } = {}) {
+export async function installLocalPluginArchive(sourcePath, {
+  profileRoot,
+  repairSketchCase = false,
+  expectedLayout = null,
+  beforeCommit = null,
+} = {}) {
+  const requiredLayout = validateExpectedLayout(expectedLayout)
+  if (beforeCommit !== null && typeof beforeCommit !== 'function') throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
   if (typeof sourcePath !== 'string' || !sourcePath || typeof profileRoot !== 'string' || !profileRoot.trim() ||
       typeof repairSketchCase !== 'boolean') {
     throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
@@ -1295,6 +1343,7 @@ export async function installLocalPluginArchive(sourcePath, { profileRoot, repai
       const archive = await readArchiveFileBytes(sourcePath)
       real = archive.real
       prepared = prepareLocalArchiveInstall(extractPluginEntries(archive.bytes, true), repairSketchCase)
+      if (isPluginLayoutMismatch(prepared.parsed, requiredLayout)) throw pluginFolderInstallError('PLUGIN_INSTALL_LAYOUT_MISMATCH', PLUGIN_INSTALL_LAYOUT_MESSAGE)
     } catch (error) {
       if (isPluginFolderInstallError(error)) throw error
       throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
@@ -1318,7 +1367,7 @@ export async function installLocalPluginArchive(sourcePath, { profileRoot, repai
         await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 })
         await writeFile(destination, file.bytes, { flag: 'wx', mode: file.executable ? 0o700 : 0o600 })
       }
-      return await installLocalPluginFolder(sourceFolder, { profileRoot, repairSketchCase: false })
+      return await installLocalPluginFolder(sourceFolder, { profileRoot, repairSketchCase: false, ...(requiredLayout ? { expectedLayout: requiredLayout } : {}), ...(beforeCommit ? { beforeCommit } : {}) })
     } catch (error) {
       if (isPluginFolderInstallError(error)) throw error
       throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
@@ -2748,6 +2797,21 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       assertEnabled(entry)
       if (grants.get(id) !== entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
       return { files }
+    },
+    /** Invalidate one declared plugin so the next scan rotates its grant even
+     * when the on-disk manifest text did not change (for example script-only
+     * overwrites). Runtime sessions must be stopped by the caller first. */
+    invalidateDeclared(id) {
+      if (typeof id !== 'string' || !id) return false
+      let changed = false
+      if (declared.delete(id)) changed = true
+      for (const [grant, entry] of [...grants]) {
+        if (entry?.parsed?.id === id) {
+          grants.delete(grant)
+          changed = true
+        }
+      }
+      return changed
     },
     async readResources(id, paths) {
       const entry = grants.get(id)

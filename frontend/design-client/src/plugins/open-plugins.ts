@@ -7,6 +7,21 @@ export function pluginLaunchGrant(value: unknown): string | undefined {
   return typeof value === 'string' && grantPattern.test(value) ? value : undefined
 }
 
+/** Parse one `plugin-launch:<grant>[|<encoded command>]` native menu command. */
+export function parsePluginLaunchCommand(name: unknown): { grant: string; command?: string } | null {
+  if (typeof name !== 'string' || !name.startsWith('plugin-launch:')) return null
+  const payload = name.slice('plugin-launch:'.length)
+  const separator = payload.indexOf('|')
+  const grant = pluginLaunchGrant(separator < 0 ? payload : payload.slice(0, separator))
+  if (!grant) return null
+  if (separator < 0) return { grant }
+  try {
+    const decoded = decodeURIComponent(payload.slice(separator + 1))
+    if (!decoded || decoded.length > 80 || /[\u0000-\u001f\u007f]/.test(decoded)) return null
+    return { grant, command: decoded }
+  } catch { return null }
+}
+
 export function requestOpenPlugins(grant?: string) {
   if (typeof window === 'undefined') return
   const accepted = pluginLaunchGrant(grant)

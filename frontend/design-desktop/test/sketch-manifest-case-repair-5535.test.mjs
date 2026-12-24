@@ -321,6 +321,7 @@ test('#5535 desktop plugins-pick requires explicit repair opt-in and installs th
     getWindow: () => win,
     getProfileRoot: () => root,
     getInterfaceLocale: () => 'en',
+    getInterfaceMode: () => 'sketch',
     isRendererReady: () => true,
     isClosingOrQuitting: () => false,
     isQuitRequested: () => false,

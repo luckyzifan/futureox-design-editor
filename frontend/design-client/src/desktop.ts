@@ -38,9 +38,9 @@ export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' |
   'sketch-show-in-assets' | 'sketch-unlink-from-library' | 'sketch-view-external-components' |
   'sketch-toggle-agents' | 'sketch-start-agent-session'
   | 'sketch-run-script' | 'sketch-run-last-plugin' | 'sketch-show-plugins-folder' | 'sketch-start-mcp-server' | 'sketch-copy-layer-id'
-export type DesktopCommand = 'figma-show-comments' | 'figma-show-annotations' | 'figma-run-last-plugin' | 'figma-show-plugins-folder' | 'show-version-history' | 'save-version-history' | 'open-layer-find' | 'find-and-replace' | 'collapse-layers' | 'toggle-dev-mode' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'close-tab' | 'close-window' | 'quit-app' | 'detach-tab-window' | 'merge-all-windows' | 'appearance-system' | 'appearance-light' | 'appearance-dark' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
+export type DesktopCommand = `plugin-launch:${string}` | 'figma-show-comments' | 'figma-show-annotations' | 'figma-run-last-plugin' | 'figma-show-plugins-folder' | 'show-version-history' | 'save-version-history' | 'open-layer-find' | 'find-and-replace' | 'collapse-layers' | 'toggle-dev-mode' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'close-tab' | 'close-window' | 'quit-app' | 'detach-tab-window' | 'merge-all-windows' | 'appearance-system' | 'appearance-light' | 'appearance-dark' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
 export type PluginDirectoryGrant = {
-  grant: string; manifestText: string; displayName: string; sketchFiles?: string[]; sketchResources?: string[]
+  grant: string; disabled?: true; manifestText: string; displayName: string; sketchFiles?: string[]; sketchResources?: string[]
   sketchCommandIndex?: import('../../design-desktop/src/sketch-manifest-admission.mjs').SketchCommandIndex
   sketchCommandSubset?: import('../../design-desktop/src/sketch-manifest-admission.mjs').SketchManifestSubsetInfo
   native?: true; nativePlatforms?: string[]; manifestPath?: string
@@ -90,15 +90,15 @@ export interface PluginBridge {
   }
   openUi(request: { html: string; width?: number; height?: number; title?: string; visible?: boolean; themeColors?: boolean; grant?: string; pluginId?: string }): Promise<DesktopResult>
   postUi(request: { pluginMessage: unknown; pluginId?: string }): Promise<DesktopResult>
-  closeUi(): Promise<DesktopResult>
-  resizeUi(request: { width: number; height: number }): Promise<DesktopResult>
-  setUiVisible(request: { visible: boolean }): Promise<DesktopResult>
+  closeUi(request?: { pluginId?: string; grant?: string }): Promise<DesktopResult>
+  resizeUi(request: { width: number; height: number; pluginId?: string }): Promise<DesktopResult>
+  setUiVisible(request: { visible: boolean; pluginId?: string }): Promise<DesktopResult>
   onUiMessage(callback: (message: { pluginMessage: unknown }) => void): () => void
   onUiDrop?(callback: (message: { pluginDrop: PluginUiDrop }) => void): () => void
   onUiClosed(callback: () => void): () => void
   onUiSketchUrl?(callback: (message: { url: string }) => void): () => void
   onUiNotice?(callback: (notice: { kind: 'network-blocked' | 'network-wildcard-unsupported' | 'message-rejected' | 'download-saved' | 'download-cancelled' | 'download-rejected' | 'dismiss-host'; filename?: string }) => void): () => void
-  onLaunch(callback: (message: { grant: string }) => void): () => void
+  onLaunch(callback: (message: { grant: string; command?: string }) => void): () => void
   /** Catalog rescans rotate grants; refresh cached plugin lists. */
   onChanged?(callback: () => void): () => void
 }

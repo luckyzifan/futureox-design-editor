@@ -195,7 +195,7 @@ import { renderExecutionPolicy } from './kernel/client'
 const PluginPanel = lazy(() => import('./plugins/PluginPanel').then(m => ({ default: m.PluginPanel })))
 const WidgetCatalog = lazy(() => import('./plugins/WidgetCatalog').then(m => ({ default: m.WidgetCatalog })))
 const SpecificationDialog = lazy(() => import('./SpecificationDialog').then(m => ({ default: m.SpecificationDialog })))
-import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
+import { OPEN_PLUGINS_EVENT, parsePluginLaunchCommand, pluginLaunchGrant } from './plugins/open-plugins'
 import { OPEN_PANEL_EVENT, type CommandPanelTarget } from './command-search-copy'
 import { CodeConnectHost } from './CodeConnectPanel'
 import { requestReopenClosedTab } from './WorkspaceTabs'
@@ -1309,21 +1309,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => () => { backgroundLocalSave.dispose() }, [backgroundLocalSave])
   useEffect(() => {
     const open = (event: Event) => {
-      if (largeDocument || source) return
+      if (showHome || largeDocument || source) return
       const detail = (event as CustomEvent<{ grant?: string; view?: string }>).detail
       const widgets = detail?.view === 'widgets'
       if (widgets && (interfacePreference.getSnapshot().uiMode !== 'figma' || !desktop?.plugins?.list)) return
       const grant = widgets ? undefined : pluginLaunchGrant(detail?.grant)
       setMenu(false)
       setPluginPanelView(widgets ? 'widgets' : 'plugins')
-      if (grant) {
-        pluginLaunchToken.current += 1
-        setPluginLaunch({ grant, token: pluginLaunchToken.current })
-      } else setPluginLaunch(null)
+      if (grant) { pluginLaunchToken.current += 1; setPluginLaunch({ grant, token: pluginLaunchToken.current }) } else setPluginLaunch(null)
     }
     window.addEventListener(OPEN_PLUGINS_EVENT, open)
     return () => window.removeEventListener(OPEN_PLUGINS_EVENT, open)
-  }, [desktop, largeDocument, source])
+  }, [desktop, largeDocument, showHome, source])
   useEffect(() => {
     const onPanel = (event: Event) => {
       if (largeDocument || source) return
@@ -2376,7 +2373,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return
       }
       if (name === 'automation-settings') { setMenu(false); if (ready && !showHome && !source && !largeDocument && !switching && !desktopStatus.busy && !desktopStatus.transitioning && !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) setShowAutomation(true); return }
-      if (handleSketchPluginCommand(name, { editor, desktop, uiMode, setMenu, setPluginPanelView, setPluginLaunch, pluginLaunchToken })) return
+      if (typeof name === 'string' && name.startsWith('plugin-launch:')) {
+        const launch = parsePluginLaunchCommand(name)
+        if (launch && ready && !showHome && !source && !largeDocument && !switching && !desktopStatus.busy && !desktopStatus.transitioning && !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) { setMenu(false); pluginLaunchToken.current += 1; setPluginPanelView('plugins'); setPluginLaunch({ ...launch, token: pluginLaunchToken.current }) }
+        return
+      }
+      if (ready && !showHome && !source && !largeDocument && !switching && !desktopStatus.busy && !desktopStatus.transitioning && !editor.interactionActive && !modalOwnsKeyboard(document.activeElement) && handleSketchPluginCommand(name, { editor, desktop, uiMode, setMenu, setPluginPanelView, setPluginLaunch, pluginLaunchToken })) return
       if (name === 'export-all-assets') {
         if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
             !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
@@ -2645,12 +2647,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     window.addEventListener('keydown', layout, true)
     window.addEventListener('keydown', shortcut)
     const offCommand = desktop?.onCommand(command)
-    const offLaunch = desktop?.plugins?.onLaunch?.(({ grant }) => {
-      if (largeDocument || source) return
-      pluginLaunchToken.current += 1
-      setMenu(false)
-      setPluginPanelView('plugins')
-      setPluginLaunch({ grant, token: pluginLaunchToken.current })
+    const offLaunch = desktop?.plugins?.onLaunch?.(({ grant, command }) => {
+      if (showHome || largeDocument || source) return
+      pluginLaunchToken.current += 1; setMenu(false); setPluginPanelView('plugins')
+      setPluginLaunch({ grant, ...(command ? { command } : {}), token: pluginLaunchToken.current })
     })
     const offClose = desktop?.onCloseRequested(({ requestId, intent }) => {
       if (largeDocument || source) return

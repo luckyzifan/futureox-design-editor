@@ -10,6 +10,7 @@ import { initialPromptFormValues, PluginPromptDialog, type PluginPromptFormValue
 import { sketchRunScriptSource } from './sketch-run-script-source'
 import { cleanupLegacySketchRunScriptStorage, readSketchRunScriptDraft, SKETCH_RUN_SCRIPT_PLUGIN_ID, SKETCH_RUN_SCRIPT_STORAGE_SCOPE, writeSketchRunScriptDraft } from './sketch-run-script-storage'
 import { closeSketchRunScript, sketchRunScriptOpen, subscribeSketchRunScript } from './sketch-run-script-session'
+import { currentSketchTheme } from './sketch-appearance'
 
 const LOG_LINES = 80
 const LOG_CHARS = 240
@@ -193,6 +194,7 @@ function RunScriptDialog({ editor }: { editor: Editor }) {
         isModeCurrent: () => interfacePreference.getSnapshot().uiMode === 'sketch',
         storageScope: SKETCH_RUN_SCRIPT_STORAGE_SCOPE,
         locale: SKETCH_LOCALES[locale],
+        getTheme: currentSketchTheme,
         systemFonts: desktopSystemFonts(),
         onPromptInput: request => new Promise<PluginPromptResult>(resolve => {
           if (controller.signal.aborted || disposed.current || token !== runToken.current) {
@@ -217,10 +219,17 @@ function RunScriptDialog({ editor }: { editor: Editor }) {
       setLogs(nextLogs.slice(0, LOG_LINES).map(line => line.slice(0, LOG_CHARS)))
       setStatus(notifications.filter(Boolean).join('\n') || text.done)
     } catch (cause) {
-      if (controller.signal.aborted) {
-        if (current()) setStatus(text.stopped)
-      } else if (current()) {
-        setError(cause instanceof Error ? cause.message : String(cause))
+      if (current()) {
+        const captured = (cause && typeof cause === 'object' && Array.isArray((cause as { pluginLogs?: unknown }).pluginLogs))
+          ? (cause as { pluginLogs: string[] }).pluginLogs : []
+        if (captured.length) setLogs(captured.slice(0, LOG_LINES).map(line => String(line).slice(0, LOG_CHARS)))
+        const notices = (cause && typeof cause === 'object' && Array.isArray((cause as { pluginNotifications?: unknown }).pluginNotifications))
+          ? (cause as { pluginNotifications: string[] }).pluginNotifications.filter(Boolean) : []
+        if (controller.signal.aborted) {
+          setStatus(notices.join('\n') || text.stopped)
+        } else {
+          setError(cause instanceof Error ? cause.message : String(cause))
+        }
       }
     } finally {
       if (runAbort.current === controller) runAbort.current = null
@@ -238,8 +247,16 @@ function RunScriptDialog({ editor }: { editor: Editor }) {
 
   return <div className="modal-backdrop" data-desktop-dialog="true" onPointerDown={event => { if (event.target === event.currentTarget) close() }}>
     <section ref={dialog} className="remote-modal dialog-structured" role="dialog" aria-modal="true" aria-label={text.title}
-      onKeyDown={event => modalKeyDown(event, escapeActionRef.current)}>
-      <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+      onKeyDown={event => {
+        if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === 'Enter' && !busy) {
+          event.preventDefault()
+          event.stopPropagation()
+          void run()
+          return
+        }
+        modalKeyDown(event, escapeActionRef.current)
+      }}>
+      <header className="dialog-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
         <strong>{text.title}</strong>
         <button type="button" onClick={close} disabled={busy}>{text.close}</button>
       </header>

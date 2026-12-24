@@ -1241,7 +1241,7 @@ register('linux-menu-model', value => {
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause,
     sketchPathAction: sketchPathActionForMenu(true), sketchThumbnailChecked, sketchStackState,
     sketchSharedStyleState, shortcutOverrides, enabled: editorMenuState?.mode === interfaceMode ? editorMenuState.enabled : undefined,
-    appearance: appearanceState().themeSource,
+    appearance: appearanceState().themeSource, localPlugins: pluginHost.getLocalPlugins(),
   })
   return { status: 'ok', mode: interfaceMode, locale: interfaceLocale, groups }
 }, false)

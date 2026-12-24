@@ -205,7 +205,7 @@ test('#5303/#5304/#5305 PluginPanel opens a Sketch NSPanel UI and routes UI brid
   await act(async () => {
     messageCb?.({ pluginMessage: { __futureoxSketchPanel: { panelId, kind: 'ready' } } })
   })
-  await vi.waitFor(() => expect(visibleChanges).toEqual([{ visible: true }]))
+  await vi.waitFor(() => expect(visibleChanges).toEqual([{ visible: true, pluginId: 'com.example.ui-panel' }]))
   await act(async () => {
     messageCb?.({ pluginMessage: { __futureoxSketchPanel: { panelId, kind: 'bridge', body: JSON.stringify(['ui-1', 'insert-icon', 'star']) } } })
   })

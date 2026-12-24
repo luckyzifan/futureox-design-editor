@@ -650,6 +650,19 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       get name() { return pageNode.name },
       set name(v) { pageNode.name = String(v) },
       get layers() { return makeLayerList(pageNode, (pageNode.children || []).map(wrapLayer)) },
+      set layers(value) {
+        __touchApi()
+        if (!Array.isArray(value)) throw new TypeError('Page.layers must be an array of layers')
+        const ids = []
+        for (let i = 0; i < value.length; i++) {
+          const raw = value[i] && value[i]._figmaNode ? value[i]._figmaNode : value[i]
+          if (!raw || typeof raw.id !== 'string' || raw.type === 'PAGE' || raw.type === 'DOCUMENT') {
+            throw new TypeError('Page.layers requires live Sketch layers')
+          }
+          ids.push(raw.id)
+        }
+        host('setSketchPageLayers', { id: pageNode.id, ids: ids })
+      },
       get selectedLayers() { return makeSelection(pageNode) },
       get canvasLevelFrames() {
         // Reuse the Artboard classification without including nested Artboards in this Page query.
@@ -657,6 +670,19 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       get selected() { return figma.currentPage.id === pageNode.id },
       set selected(v) { if (v) figma.currentPage = pageNode },
+      remove: function () {
+        __touchApi()
+        host('removePage', { id: pageNode.id })
+        return this
+      },
+      duplicate: function () {
+        __touchApi()
+        const created = host('clonePage', { id: pageNode.id })
+        if (!created || typeof created.id !== 'string') throw new Error('plugin_failed: Sketch Page.duplicate did not return a page id')
+        const node = figma.getNodeById(created.id) || (figma.root.children || []).find(page => page.id === created.id)
+        if (!node) throw new Error('plugin_failed: Sketch Page.duplicate page is unavailable')
+        return wrapPage(node)
+      },
     }
     registerSketchPageCoordinateSpace(layer, pageNode)
     return layer
@@ -752,7 +778,21 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       get frame() { return makeFrameProxy(node) },
       set frame(v) { applyFrame(node, v) },
-      get transform() { return { rotation: Number(node.rotation) || 0 } },
+      get transform() {
+        return {
+          get rotation() {
+            const value = Number(host('sketchNativeGeometry', { action: 'rotation', id: node.id }))
+            return Math.abs(value) < 1e-9 ? 0 : value
+          },
+          set rotation(value) {
+            const degrees = Number(value)
+            if (!Number.isFinite(degrees) || Math.abs(degrees) > 1e6) {
+              throw new Error('invalid_value: Sketch transform.rotation must be a finite number')
+            }
+            host('sketchNativeGeometry', { action: 'setRotation', id: node.id, degrees })
+          },
+        }
+      },
       get style() { return makeStyleProxy(node) },
       set style(v) { applyStyleObject(node, v) },
       get sharedStyleId() { return readLocalSharedStyle()?.id ?? null },
@@ -807,7 +847,6 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       get text() { return node.type === 'TEXT' ? node.characters : undefined },
       set text(v) {
         if (node.type === 'TEXT') {
-          figma.loadFontAsync({ family: 'Noto Sans SC', style: 'Regular' })
           node.characters = String(v)
         }
       },
@@ -1963,7 +2002,6 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   function Shape(opts) { return ShapePath(opts) }
 
   function Text(opts) { __touchApi(); const t = figma.createText()
-    figma.loadFontAsync({ family: 'Noto Sans SC', style: 'Regular' })
     t.characters = opts && opts.text !== undefined ? String(opts.text) : 'Type something'
     if (opts && opts.alignment) {
       const map = { left: 'LEFT', center: 'CENTER', right: 'RIGHT', justify: 'JUSTIFIED' }
@@ -2054,12 +2092,19 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     // Legacy synchronous prompt through the bounded replay bridge in sketch-sync-prompt-compat (#5787).
     getStringFromUser: function (msg, initialValue) { __touchApi(); return __sketchGetStringFromUserBridge(isPromptSuspendError, msg, initialValue) },
     INPUT_TYPE: { string: 'string', selection: 'selection' },
-    getTheme: function () { __touchApi(); return 'light' },
+    getTheme: function () { __touchApi(); return host('sketchTheme', {}) === 'dark' ? 'dark' : 'light' },
     message: function (msg) { __touchApi(); figma.notify(String(msg ?? '')) },
     alert: function (title, msg) {
       __touchApi()
       const text = msg !== undefined ? String(title) + ': ' + String(msg) : String(title)
       figma.notify(text)
+    },
+    getSelectionFromUser: function (msg, opts, cb) {
+      __touchApi()
+      const callback = typeof opts === 'function' ? opts : cb
+      const raw = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {}
+      const options = Object.assign({}, raw, { type: raw.type || 'selection' })
+      return UI.getInputFromUser(msg, options, callback)
     },
     getInputFromUser: function (msg, opts, cb) {
       __touchApi()

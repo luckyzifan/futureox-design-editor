@@ -282,7 +282,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     void list().then(result => {
       if (cancel || result.status !== 'ok') return
       setPluginRows(result.plugins.flatMap(plugin => {
-        if (!pluginMatchesLayout(plugin, uiMode)) return []
+        if (plugin.disabled === true || !pluginMatchesLayout(plugin, uiMode)) return []
         const grant = pluginLaunchGrant(plugin.grant)
         const name = plugin.displayName.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 80)
         return grant && name ? [{ grant, name }] : []

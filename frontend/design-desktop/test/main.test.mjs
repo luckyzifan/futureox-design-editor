@@ -4137,8 +4137,8 @@ test('#5438 set-shortcut-overrides validates chords and rebuilds native menu acc
     assert.equal(pixels.accelerator, 'CmdOrCtrl+Shift+J')
     assert.equal(pixels.registerAccelerator, false)
     const plugins = state.menu.find(item => item.label === 'Plugins').submenu
-    assert.equal(plugins.find(item => item.label === 'Run Script…').accelerator, undefined)
-    assert.equal(plugins.find(item => item.label === 'Run Last Plugin').accelerator, undefined)
+    assert.equal(plugins.find(item => item.label === 'Run Script…').accelerator, 'Alt+Shift+K')
+    assert.equal(plugins.find(item => item.label === 'Run Last Plugin').accelerator, 'Alt+Ctrl+P')
   } finally {
     await state.dispose()
   }

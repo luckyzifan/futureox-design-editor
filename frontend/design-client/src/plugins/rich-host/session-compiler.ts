@@ -19,7 +19,7 @@ import { appendInsertChildMove, createFigmaChildOrder } from './figma-insert-chi
 import { replaceTextStyleFont, stripRunFontOverrides } from './figma-text-fonts'
 import { type ParsedFigmaExportRow } from './figma-export-settings'
 import { sketchSourceOverrideExtension, sketchSourceOverrideParams } from './sketch-source-override-plugin'
-import { SKETCH_STYLE_VALUE_KEY, applySketchStyleValueAssignment } from './sketch-style-value'
+import { SKETCH_FONT_FAMILY_EXTENSION, SKETCH_STYLE_FONT_FAMILY_KEY, SKETCH_STYLE_VALUE_KEY, applySketchStyleValueAssignment } from './sketch-style-value'
 import { SKETCH_FILL_ENABLED_KEY, applySketchFillEnabledAssignment } from './sketch-fills'
 import { applyFigmaMaskAssignment } from './figma-masks'
 import { colorVariableAlphas } from './figma-variable-bind'
@@ -324,6 +324,13 @@ export function createCommandCompiler({
     } else if (key === SKETCH_STYLE_VALUE_KEY) {
       if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
       applySketchStyleValueAssignment(working, value, patch)
+    } else if (key === SKETCH_STYLE_FONT_FAMILY_KEY) {
+      if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+      if (working.kind !== 'text') throw new PluginApiError('invalid_kind', 'fontFamily is only available on text')
+      const family = shortText(value, 'fontFamily', 200)
+      // Keep the existing renderable document font identity and preserve the
+      // requested Sketch family as local metadata (validated by the extension).
+      patch.__sketchFontFamily = { nodeId, family }
     }
     else if (key === 'strokes') {
       if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'strokes must be an array of at most 16 strokes')
@@ -736,12 +743,17 @@ export function createCommandCompiler({
           : command.assignments
         parentById.set(command.id, page)
         const patch = compileAssignments(working, listAssignments, command.id, parentLayoutModeOf(command.id), list)
+        const sketchFontFamily = patch.__sketchFontFamily as { nodeId?: string; family: string } | undefined
+        delete patch.__sketchFontFamily
         if (command.kind === 'vector') patch.network = { vertices: [], edges: [], fillRule: 'nonzero' }
         synthetic.set(command.id, working); childOrder.create(command.id, page)
         ops.push({
           method: 'node.create',
           params: { id: command.id, kind: command.kind, parentId: page, x: working.transform[4], y: working.transform[5], width: working.width, height: working.height, ...(Object.keys(patch).length ? { patch } : {}) },
         })
+        if (sketchFontFamily) {
+          ops.push({ method: SKETCH_FONT_FAMILY_EXTENSION, params: { nodeId: command.id, family: sketchFontFamily.family } })
+        }
         if (command.sketchOrdinary) ops.push({ method: 'plugin.sketch.markOrdinaryGroup', params: { id: command.id } })
       } else if (command.type === 'sketchSection') {
         const { id, parentId, name, box, childTransforms } = command
@@ -764,6 +776,8 @@ export function createCommandCompiler({
       } else if (command.type === 'update') {
         const working = synthetic.get(command.id) ?? fromDocument(command.id)
         const patch = compileAssignments(working, command.assignments, command.id, parentLayoutModeOf(command.id), list)
+        const sketchFontFamily = patch.__sketchFontFamily as { nodeId?: string; family: string } | undefined
+        delete patch.__sketchFontFamily
         synthetic.set(command.id, working)
         const currentParent = parentById.get(command.id)
         if (
@@ -773,7 +787,10 @@ export function createCommandCompiler({
         ) {
           groupPositionPrecompensated.add(command.id)
         }
-        if (Object.keys(patch).length) {
+        if (Object.keys(patch).length || sketchFontFamily) {
+          if (sketchFontFamily) {
+            ops.push({ method: SKETCH_FONT_FAMILY_EXTENSION, params: { nodeId: command.id, family: sketchFontFamily.family } })
+          }
           // If a guest unlocked a node and edited other fields in the same turn
           // (e.g. `node.locked = false; node.visible = true`), unlock first so
           // automation's single-key unlock rule accepts the subsequent write (#4628).

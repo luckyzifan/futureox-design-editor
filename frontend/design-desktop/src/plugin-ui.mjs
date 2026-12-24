@@ -424,10 +424,17 @@ export function createPluginUiHost({
   const openLoadTimeout = Number.isFinite(loadTimeoutMs) && loadTimeoutMs > 0
     ? Math.min(60_000, Math.max(1, Math.floor(loadTimeoutMs)))
     : PLUGIN_UI_LOAD_TIMEOUT_MS
+  // Multiple plugins may each own one sandboxed UI window. `child` tracks the
+  // most recently opened/active window for legacy callers that omit a plugin
+  // selector; `children` owns every live window keyed independently.
   let child = null
+  const children = new Set()
+  const windowKeys = new WeakMap()
+  const windowPluginIds = new WeakMap()
+  const windowGrants = new WeakMap()
+  const activeDocumentUrls = new Set()
   let pluginSession = null
   let listening = false
-  let activeUrl = null
   const silent = new WeakSet()
   const scopes = new WeakMap()
   const urls = new WeakMap()
@@ -484,9 +491,27 @@ export function createPluginUiHost({
     forceCloseWindow(target)
   }
 
+  function newestOpenWindow() {
+    let newest = null
+    for (const candidate of children) {
+      if (!candidate.isDestroyed()) newest = candidate
+    }
+    return newest
+  }
+
+  function openWindowByWebContents(webContents) {
+    if (!webContents) return null
+    for (const candidate of children) {
+      if (!candidate.isDestroyed() && !navigatedAway.has(candidate) && candidate.webContents === webContents) return candidate
+    }
+    return null
+  }
+
   function findDownloadWindow(webContents) {
-    if (child && !child.isDestroyed() && !navigatedAway.has(child)) {
-      if (!webContents || child.webContents === webContents) return child
+    for (const candidate of children) {
+      if (!candidate.isDestroyed() && !navigatedAway.has(candidate)) {
+        if (!webContents || candidate.webContents === webContents) return candidate
+      }
     }
     for (const candidate of closingDownloads) {
       if (!candidate.isDestroyed() && !navigatedAway.has(candidate) && candidate.webContents === webContents) {
@@ -525,13 +550,13 @@ export function createPluginUiHost({
   }
 
   function flushPending(target) {
-    if (!target || target.isDestroyed() || navigatedAway.has(target) || child !== target) return
+    if (!target || target.isDestroyed() || navigatedAway.has(target) || !children.has(target)) return
     ready.add(target)
     const queue = pendingPosts.get(target)
     if (!queue?.length) return
     pendingPosts.set(target, [])
     for (const pluginMessage of queue) {
-      if (target.isDestroyed() || child !== target) break
+      if (target.isDestroyed() || !children.has(target)) break
       const pluginId = uiPluginIds.get(target)
       target.webContents.send('design-desktop:plugin-ui-deliver', { pluginMessage, ...(pluginId ? { pluginId } : {}) })
     }
@@ -550,8 +575,10 @@ export function createPluginUiHost({
     const frameUrl = event.senderFrame?.url
     if (typeof frameUrl === 'string' && frameUrl !== expected) {
       if (!navigationPolicies.get(owner)?.allows(frameUrl)) return false
+      const previous = urls.get(owner)
+      if (previous) activeDocumentUrls.delete(previous)
       urls.set(owner, frameUrl)
-      activeUrl = frameUrl
+      activeDocumentUrls.add(frameUrl)
     }
     return true
   }
@@ -669,11 +696,11 @@ export function createPluginUiHost({
         callback({ cancel: false })
         return
       }
-      if (activeUrl !== null && url === activeUrl && details?.resourceType !== 'subFrame') {
+      if (activeDocumentUrls.has(url) && details?.resourceType !== 'subFrame') {
         callback({ cancel: false })
         return
       }
-      const owner = child
+      const owner = newestOpenWindow()
       if (details?.resourceType === 'mainFrame' && owner && !owner.isDestroyed()) {
         if (navigationPolicies.get(owner)?.allows(url)) {
           callback({ cancel: false })
@@ -693,7 +720,7 @@ export function createPluginUiHost({
       }
       if (lower.startsWith('http://') || lower.startsWith('https://')) {
         if (owner && wildcardDomains.has(owner)) notifyWildcardNetworkUnsupported(owner)
-        else notifyNetworkBlocked(child)
+        else notifyNetworkBlocked(owner ?? child)
       }
       callback({ cancel: true })
     })
@@ -707,18 +734,24 @@ export function createPluginUiHost({
       callback({ responseHeaders: nextHeaders })
     })
     ipcMain.on('design-desktop:plugin-ui-message', (event, value) => {
-      if (!isTrustedSender(event, child, true)) return
+      const owner = openWindowByWebContents(event?.sender)
+      if (!owner || !isTrustedSender(event, owner, true)) return
       try {
-        send('design-desktop:plugin-ui-message', { pluginMessage: jsonPluginMessage(value?.pluginMessage) })
+        const pluginId = uiPluginIds.get(owner)
+        send('design-desktop:plugin-ui-message', {
+          pluginMessage: jsonPluginMessage(value?.pluginMessage),
+          ...(pluginId ? { pluginId } : {}),
+        })
       } catch {
         // Fail closed, but never silently: report the bounded, content-free reason (#4717).
         // The host error reporter guards its own writes, so no extra catch here.
         reportError?.('plugin-ui-message')
-        notifyMessageRejected(child)
+        notifyMessageRejected(owner)
       }
     })
     ipcMain.on('design-desktop:plugin-ui-drop', (event, value) => {
-      if (!isTrustedSender(event, child, true)) return
+      const owner = openWindowByWebContents(event?.sender)
+      if (!owner || !isTrustedSender(event, owner, true)) return
       try {
         const drop = value?.pluginDrop
         if (!drop || typeof drop !== 'object') return
@@ -751,17 +784,19 @@ export function createPluginUiHost({
           }
         }
         const dropMetadata = drop.dropMetadata === undefined ? undefined : jsonPluginMessage(drop.dropMetadata)
+        const pluginId = uiPluginIds.get(owner)
         send('design-desktop:plugin-ui-drop', {
           pluginDrop: { clientX, clientY, ...(hasItems ? { items } : { files }), ...(dropMetadata === undefined ? {} : { dropMetadata }) },
+          ...(pluginId ? { pluginId } : {}),
         })
       } catch { /* Drop malformed pluginDrop payloads. */ }
     })
     ipcMain.handle('design-desktop:plugin-ui-fetch', async (event, value) => {
-      const owner = child
-      if (!isTrustedSender(event, owner, true)) return { ok: false, error: 'Plugin UI network permission denied' }
+      const owner = openWindowByWebContents(event?.sender)
+      if (!owner || !isTrustedSender(event, owner, true)) return { ok: false, error: 'Plugin UI network permission denied' }
       try {
         const response = await scopes.get(owner).fetch(value)
-        if (owner === child && !owner.isDestroyed() && !navigatedAway.has(owner)) return { ok: true, response }
+        if (children.has(owner) && !owner.isDestroyed() && !navigatedAway.has(owner)) return { ok: true, response }
       } catch (error) {
         const message = (error instanceof Error ? error.message : 'Plugin UI request failed').slice(0, 180)
         if (error?.reason === 'wildcard-unsupported' || (error?.code === 'PLUGIN_NETWORK_DENIED' && wildcardDomains.has(owner))) {
@@ -774,10 +809,72 @@ export function createPluginUiHost({
       return { ok: false, error: 'Plugin UI closed during the request' }
     })
   }
+  function selectWindow(selector) {
+    if (typeof selector === 'string' && selector) {
+      for (const candidate of children) {
+        if (candidate.isDestroyed()) continue
+        if (windowKeys.get(candidate) === selector) return candidate
+      }
+      for (const candidate of children) {
+        if (candidate.isDestroyed()) continue
+        if (uiPluginIds.get(candidate) === selector) return candidate
+      }
+      return null
+    }
+    if (child && !child.isDestroyed()) return child
+    return newestOpenWindow()
+  }
+
+  function closeWindow(target) {
+    if (!target) return
+    const existed = children.delete(target)
+    activeDocumentUrls.delete(urls.get(target))
+    if (child === target) child = newestOpenWindow()
+    if (target.isDestroyed()) return
+    if (!existed && !closingDownloads.has(target)) {
+      // A window already removed from the live set is still finalized once.
+    }
+    silent.add(target)
+    pendingPosts.delete(target)
+    try { scopes.get(target)?.close() } catch {}
+    if ((activeDownloads.get(target) ?? 0) > 0) {
+      // Defer destroying the window briefly while a staged export finishes
+      // writing to disk (e.g. Export .zip calling figma.closePlugin right
+      // after `<a download>.click()`, #4629).
+      if (focusedWindows.has(target) || target.isFocused?.() === true) restoreFocusWindows.add(target)
+      target.hide?.()
+      if (restoreFocusWindows.has(target)) restoreOwnerFocus(target)
+      closingDownloads.add(target)
+      const timer = setTimeout(() => {
+        closingDownloads.delete(target)
+        deferredTimers.delete(target)
+        forceCloseWindow(target)
+      }, DEFERRED_CLOSE_MS)
+      timer.unref?.()
+      deferredTimers.set(target, timer)
+      return
+    }
+    forceCloseWindow(target)
+  }
+
   return {
-    open({ html, width, height, title, visible = true, parent, allowedDomains, themeColors = false, theme = 'light', maxUiBytes = PLUGIN_UI_BYTES, pluginId = undefined }) {
+    open({
+      html, width, height, title, visible = true, parent, allowedDomains,
+      themeColors = false, theme = 'light', maxUiBytes = PLUGIN_UI_BYTES,
+      pluginId = undefined, pluginKey = undefined, grant = undefined,
+    }) {
       ensure()
-      this.close()
+      const resolvedPluginId = typeof pluginId === 'string' && pluginId && pluginId.length <= 128 ? pluginId : undefined
+      const key = typeof pluginKey === 'string' && pluginKey
+        ? pluginKey
+        : resolvedPluginId ? `plugin:${resolvedPluginId}` : null
+      if (key) {
+        for (const existing of [...children]) {
+          if (windowKeys.get(existing) === key) closeWindow(existing)
+        }
+      } else if (child) {
+        closeWindow(child)
+      }
       const size = pluginUiSize(width, height)
       const safeTitle = typeof title === 'string' ? title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80) || 'Plugin' : 'Plugin'
       const linuxChrome = platform === 'linux'
@@ -847,14 +944,18 @@ export function createPluginUiHost({
       opened.on?.('close', () => {
         if (focusedWindows.has(opened) || opened.isFocused?.() === true) restoreFocusWindows.add(opened)
       })
+      children.add(opened)
       child = opened
-      activeUrl = url
+      windowKeys.set(opened, key)
+      windowPluginIds.set(opened, resolvedPluginId)
+      windowGrants.set(opened, typeof grant === 'string' && grant ? grant : undefined)
+      activeDocumentUrls.add(url)
       scopes.set(opened, scope)
       if (hasWildcardAllowedDomain(allowedDomains)) wildcardDomains.add(opened)
       urls.set(opened, url)
       navigationPolicies.set(opened, navigation)
       pendingPosts.set(opened, [])
-      if (typeof pluginId === 'string' && pluginId && pluginId.length <= 128) uiPluginIds.set(opened, pluginId)
+      if (resolvedPluginId) uiPluginIds.set(opened, resolvedPluginId)
       opened.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
       let pendingAuthorizedNavigation = false
       let settleLoad = null
@@ -891,11 +992,13 @@ export function createPluginUiHost({
       opened.webContents.on('did-navigate', (_event, nextUrl) => {
         if (nextUrl === urls.get(opened)) return
         if (navigation.allows(nextUrl)) {
+          activeDocumentUrls.delete(urls.get(opened))
           urls.set(opened, nextUrl)
-          activeUrl = nextUrl
+          activeDocumentUrls.add(nextUrl)
           return
         }
         navigatedAway.add(opened)
+        activeDocumentUrls.delete(urls.get(opened))
         try { scope.close() } catch {}
       })
       opened.webContents.on('did-navigate-in-page', (_event, nextUrl, isMainFrame) => {
@@ -943,15 +1046,24 @@ export function createPluginUiHost({
           }
         } finally {
           try {
-            if (child === opened) {
-              child = null
-              activeUrl = null
-            }
+            children.delete(opened)
+            activeDocumentUrls.delete(urls.get(opened))
+            if (child === opened) child = newestOpenWindow()
             if (restoreFocus && !child) restoreOwnerFocus(opened)
             else { focusedWindows.delete(opened); restoreFocusWindows.delete(opened); owners.delete(opened) }
           } catch {}
           if (!silentClose) {
-            try { send('design-desktop:plugin-ui-closed', { closed: true }) } catch {}
+            const closedKey = windowKeys.get(opened)
+            const closedPluginId = windowPluginIds.get(opened) ?? uiPluginIds.get(opened)
+            const closedGrant = windowGrants.get(opened)
+            try {
+              send('design-desktop:plugin-ui-closed', {
+                closed: true,
+                ...(closedKey ? { pluginKey: closedKey } : {}),
+                ...(closedPluginId ? { pluginId: closedPluginId } : {}),
+                ...(closedGrant ? { grant: closedGrant } : {}),
+              })
+            } catch {}
           }
         }
       })
@@ -1007,56 +1119,56 @@ export function createPluginUiHost({
       })
     },
     post(pluginMessage, pluginId = undefined) {
-      if (!child || child.isDestroyed() || navigatedAway.has(child)) return
+      const target = selectWindow(pluginId)
+      if (!target || target.isDestroyed() || navigatedAway.has(target)) return
       const safe = jsonPluginMessage(pluginMessage)
-      if (typeof pluginId === 'string' && pluginId && pluginId.length <= 128) uiPluginIds.set(child, pluginId)
-      if (!ready.has(child)) {
-        const queue = pendingPosts.get(child)
+      if (typeof pluginId === 'string' && pluginId && pluginId.length <= 128 && !uiPluginIds.get(target)) {
+        uiPluginIds.set(target, pluginId)
+      }
+      if (!ready.has(target)) {
+        const queue = pendingPosts.get(target)
         if (queue) {
           if (queue.length >= MAX_PENDING_POSTS) throw new Error('Plugin UI message queue is full')
           queue.push(safe)
           return
         }
       }
-      const effectiveId = uiPluginIds.get(child)
-      child.webContents.send('design-desktop:plugin-ui-deliver', { pluginMessage: safe, ...(effectiveId ? { pluginId: effectiveId } : {}) })
+      const effectiveId = uiPluginIds.get(target)
+      target.webContents.send('design-desktop:plugin-ui-deliver', { pluginMessage: safe, ...(effectiveId ? { pluginId: effectiveId } : {}) })
     },
-    resize(width, height) {
-      if (!child || child.isDestroyed()) return
+    resize(width, height, selector = undefined) {
+      const target = selectWindow(selector)
+      if (!target || target.isDestroyed()) return
       const size = pluginUiSize(width, height)
-      child.setSize?.(size.width, platform === 'linux' ? size.height + LINUX_PLUGIN_TITLEBAR_HEIGHT : size.height)
+      target.setSize?.(size.width, platform === 'linux' ? size.height + LINUX_PLUGIN_TITLEBAR_HEIGHT : size.height)
     },
-    setVisible(visible) {
-      if (!child || child.isDestroyed()) return
-      if (visible) child.show?.()
-      else child.hide?.()
+    setVisible(visible, selector = undefined) {
+      const target = selectWindow(selector)
+      if (!target || target.isDestroyed()) return
+      if (visible) target.show?.()
+      else target.hide?.()
     },
-    close() {
-      if (!child || child.isDestroyed()) { child = null; activeUrl = null; return }
-      silent.add(child)
-      const closing = child
-      child = null
-      activeUrl = null
-      pendingPosts.delete(closing)
-      try { scopes.get(closing)?.close() } catch {}
-      if ((activeDownloads.get(closing) ?? 0) > 0) {
-        // Defer destroying the window briefly while a staged export finishes
-        // writing to disk (e.g. Export .zip calling figma.closePlugin right
-        // after `<a download>.click()`, #4629).
-        if (focusedWindows.has(closing) || closing.isFocused?.() === true) restoreFocusWindows.add(closing)
-        closing.hide?.()
-        if (restoreFocusWindows.has(closing)) restoreOwnerFocus(closing)
-        closingDownloads.add(closing)
-        const timer = setTimeout(() => {
-          closingDownloads.delete(closing)
-          deferredTimers.delete(closing)
-          forceCloseWindow(closing)
-        }, DEFERRED_CLOSE_MS)
-        timer.unref?.()
-        deferredTimers.set(closing, timer)
+    close(selector = undefined) {
+      if (typeof selector === 'string' && selector) {
+        for (const candidate of [...children]) {
+          if (windowKeys.get(candidate) === selector || uiPluginIds.get(candidate) === selector) closeWindow(candidate)
+        }
         return
       }
-      forceCloseWindow(closing)
+      const alreadyDeferred = [...closingDownloads]
+      for (const candidate of [...children]) closeWindow(candidate)
+      for (const candidate of alreadyDeferred) {
+        if (candidate.isDestroyed()) continue
+        closingDownloads.delete(candidate)
+        const timer = deferredTimers.get(candidate)
+        if (timer) {
+          clearTimeout(timer)
+          deferredTimers.delete(candidate)
+        }
+        silent.add(candidate)
+        forceCloseWindow(candidate)
+      }
+      if (!children.size) child = null
     },
   }
 }

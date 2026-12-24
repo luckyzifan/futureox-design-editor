@@ -398,6 +398,7 @@ export function linuxCommandMenu({
   figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu,
   sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
   sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides = {}, enabled, appearance,
+  localPlugins = [],
 }) {
   const sketchMenu = interfaceMode === 'sketch', figmaMenu = interfaceMode === 'figma'
   const platform = 'linux'
@@ -413,7 +414,14 @@ export function linuxCommandMenu({
     sketchView, pendingFiles: [], editHistory, sketchLibrarySwap, sketchPrototypeMenu,
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
     sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides, viewMenu,
-    localPlugins: [], automationMenu: { label: 'Automation', submenu: [{ label: 'MCP connection and permissions…', click: () => sendCommand('automation-settings') }] }, sendCommand,
+    localPlugins,
+    launchDeclaredPlugin: (grant, pluginCommand) => {
+      if (typeof grant !== 'string' || !/^[0-9a-f-]{36}$/.test(grant)) return
+      const commandId = typeof pluginCommand === 'string' && pluginCommand && pluginCommand.length <= 80 && !/[\u0000-\u001f\u007f]/.test(pluginCommand)
+        ? pluginCommand : null
+      command = commandId ? `plugin-launch:${grant}|${encodeURIComponent(commandId)}` : `plugin-launch:${grant}`
+    },
+    automationMenu: { label: 'Automation', submenu: [{ label: 'MCP connection and permissions…', click: () => sendCommand('automation-settings') }] }, sendCommand,
     openFromFileMenu: async () => sendCommand('open'),
     onCloseTab: () => sendCommand('close-tab'),
     onCloseWindow: () => sendCommand('close-window'),

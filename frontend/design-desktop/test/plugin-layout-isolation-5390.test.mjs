@@ -23,7 +23,7 @@ test('#5390 actual installed Figma and Sketch packages stay out of each other’
  })
  try{
   assert.equal((await handlers.get('plugins-pick')()).status,'ok')
-  selection=sketch;assert.equal((await handlers.get('plugins-pick')()).status,'ok')
+  mode='sketch';selection=sketch;assert.equal((await handlers.get('plugins-pick')()).status,'ok')
   const list=host.getLocalPlugins(),f=list.find(x=>x.pluginLayout==='figma'),s=list.find(x=>x.pluginLayout==='sketch')
   assert.ok(f);assert.ok(s);assert.equal(list.length,2)
   for(const layout of ['figma','sketch','figma']){

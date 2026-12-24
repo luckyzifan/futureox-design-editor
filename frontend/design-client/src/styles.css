@@ -3020,6 +3020,12 @@ footer button {
 .secondary:hover:not(:disabled) { background: var(--workspace-hover); }
 .secondary[aria-pressed=true] { background: var(--workspace-selected); border-color: #b9d7fb; color: var(--workspace-accent); }
 .remote-modal [role="alert"] { color: var(--workspace-danger); background: #fff1f2; border-radius: 6px; padding: 10px 12px; }
+:root[data-sketch-appearance="dark"] .remote-modal [role="alert"],
+:root[data-figma-appearance="dark"] .remote-modal [role="alert"] {
+  color: #fca5a5;
+  background: #3b1619;
+  border: 1px solid #7f1d1d;
+}
 .remote-modal .dialog-description { margin: 8px 0 20px; line-height: 1.65; }
 .remote-modal h2 button { width: 30px; height: 30px; padding: 0; color: var(--workspace-muted); }
 .automation-dialog h2 button { width: auto; min-width: 44px; height: 30px; padding: 0 12px; font-size: 12px; line-height: 16px; white-space: nowrap; }

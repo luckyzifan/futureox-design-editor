@@ -29,7 +29,8 @@ test('actual desktop IPC host and mounted manager disable, reject launch, reenab
     dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [selected] }) }, ipcMain: { on() {}, handle() {} }, session: {},
     here: profile, register: (key: string, callback: (v?: any) => Promise<any>) => handlers.set(key, callback),
     sqliteCodec: null, getBackend: () => ({ request: async () => [] }), getWindow: () => win, getProfileRoot: () => profile,
-    getInterfaceLocale: () => 'en', isRendererReady: () => true, isClosingOrQuitting: () => false, isQuitRequested: () => false,
+    getInterfaceLocale: () => 'en', getInterfaceMode: () => interfacePreference.getSnapshot().uiMode,
+    isRendererReady: () => true, isClosingOrQuitting: () => false, isQuitRequested: () => false,
     rebuildApplicationMenu() {}, sendCommand() {},
   })
   const dom = installDom(['window','document','navigator','HTMLElement','HTMLInputElement','HTMLTextAreaElement','HTMLCanvasElement','Element','Node','Event','MouseEvent','KeyboardEvent','FocusEvent','localStorage'])
