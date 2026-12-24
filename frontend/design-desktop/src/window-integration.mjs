@@ -3,6 +3,7 @@ import { lstat, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { appendMissingExtension } from './save-filename.mjs'
+import { writePrintPdfAtomic } from './print-pdf-write.mjs'
 
 export const MAC_TABBING_IDENTIFIER = 'futureox-design-document'
 export const PRINT_HTML_BYTE_LIMIT = 32 * 1024 * 1024
@@ -430,7 +431,7 @@ export async function runHostPrint({
       applyWindowProgress(parentWindow, 0.85)
       if (active?.cancelled) return { status: 'cancelled' }
       await withTimeout(
-        writeFile(pdfPath, pdfBytes),
+        writePrintPdfAtomic(pdfPath, pdfBytes, writeFile),
         writeTimeoutMs,
         'PRINT_WRITE_TIMEOUT',
         text.printTimeout,
