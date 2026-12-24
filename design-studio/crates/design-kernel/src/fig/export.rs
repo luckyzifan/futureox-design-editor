@@ -4065,18 +4065,15 @@ impl<'a> FigExporter<'a> {
         // FIG has no Sketch line box. Retain the source metric next to the
         // archive so our own reader restores the first baseline instead of
         // re-deriving a Figma pixel line box from the same numbers.
-        if matches!(
-            style.line_box_baseline.as_str(),
-            "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
-        ) && let Some(&(session, local)) = self.node_guids.get(&n.id)
-        {
+        let local_baseline = style.line_box_baseline.is_empty() && !style.line_height_auto && style.vertical_align == "bottom";
+        let retained_baseline = if local_baseline { Some("futureox-default") } else if matches!(style.line_box_baseline.as_str(),
+            "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance") { Some(style.line_box_baseline.as_str()) } else { None };
+        if let Some(baseline) = retained_baseline && let Some(&(session, local)) = self.node_guids.get(&n.id) {
             if self.retained_line_box_baselines.len() >= 512 {
                 self.note_fidelity("text-line-box-retention-truncated");
             } else {
-                self.retained_line_box_baselines.insert(
-                    format!("{session}:{local}"),
-                    style.line_box_baseline.clone(),
-                );
+                self.retained_line_box_baselines.insert(format!("{session}:{local}"), baseline.to_owned());
+                if local_baseline { self.note_fidelity("text-default-baseline-retained-for-futureox"); }
             }
         }
         // FIG has no fixed-width box that refuses to soft-wrap: every

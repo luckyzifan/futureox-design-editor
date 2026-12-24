@@ -30,10 +30,8 @@ fn retained_line_box_baselines(meta: &Value) -> BTreeMap<String, String> {
         .filter(|(key, _)| key.len() <= 40 && key.contains(':'))
         .filter_map(|(key, value)| {
             let value = value.as_str()?;
-            matches!(
-                value,
-                "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
-            )
+            (matches!(value, "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance")
+                || value == "futureox-default" && meta.get("generator").and_then(Value::as_str) == Some("futureox-design"))
             .then(|| (key.clone(), value.to_owned()))
         })
         .take(512)
@@ -298,7 +296,7 @@ pub(crate) fn apply_fig_retention(doc: &mut Document, retention: FigRetention) {
         if let Some(node) = node_id(key).and_then(|id| doc.nodes.get_mut(&id))
             && let Some(style) = node.text_style.as_deref_mut()
         {
-            style.line_box_baseline = baseline.clone();
+            if baseline == "futureox-default" { style.line_box_baseline.clear(); } else { style.line_box_baseline = baseline.clone(); }
         }
     }
     for (key, weights) in &retention.text_weights {
