@@ -39,6 +39,7 @@ const warnings = {
   'discarded-whiteboard': ['兼容副本将移除白板内容（代码、便签、表格或白板图形）。', 'The copy will omit whiteboard content (code, sticky notes, tables, or whiteboard shapes).'],
   'discarded-overlay-settings': ['兼容副本将简化浮层原型设置，浮层位置或关闭行为可能变化。', 'The copy will simplify overlay prototype settings; overlay placement or close behavior may change.'],
   'discarded-overlay-position': ['兼容副本无法保留浮层的预设定位或关闭设置，浮层位置或行为可能变化。', 'The copy cannot keep preset overlay positioning or close settings; overlay placement or behavior may change.'],
+  'discarded-prototype-action-outside-page': ['兼容副本将移除指向其他页面的原型动作或动画引用。', 'Prototype actions or animation references outside the exported page will be removed from the compatibility copy.'],
   'discarded-prototype-action': ['兼容副本将移除无法保存的原型动作。', 'Prototype actions that cannot be saved will be removed from the copy.'],
   'discarded-prototype-easing': ['兼容副本将无法保留自定义原型缓动，过渡动画可能变化。', 'The copy cannot keep custom prototype easing; transition animation may change.'],
   'discarded-unsupported-feature': ['兼容副本将移除此 .fig 无法保留的功能。', 'A feature that .fig cannot preserve will be removed from the copy.'],
