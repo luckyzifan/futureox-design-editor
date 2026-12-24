@@ -3637,16 +3637,26 @@ impl<'a> FigExporter<'a> {
             if let Some((path, fills)) =
                 tint::simple_legacy_tint_override(self.doc, n, &export_overrides)
             {
-                export_overrides.entry(path).or_default().insert("fills".into(), fills);
+                export_overrides
+                    .entry(path)
+                    .or_default()
+                    .insert("fills".into(), fills);
                 // The tint is paint on the child, not a rectangular instance fill.
                 m.insert("fillPaints".into(), json!([]));
-            } else if n.fills.iter().any(|fill| fill.id == crate::interop::SKETCH_INSTANCE_TINT) {
+            } else if n
+                .fills
+                .iter()
+                .any(|fill| fill.id == crate::interop::SKETCH_INSTANCE_TINT)
+            {
                 self.note_fidelity("sketch-instance-tint-omitted-in-fig");
             }
             // Match kernel precedence: placement binding wins over $root.
             let mut component_aliases = BTreeMap::<String, String>::new();
-            if let Some(bindings) = inst.overrides.get("$root")
-                .and_then(|fields| fields.get("bindings")).and_then(Value::as_object)
+            if let Some(bindings) = inst
+                .overrides
+                .get("$root")
+                .and_then(|fields| fields.get("bindings"))
+                .and_then(Value::as_object)
             {
                 for (path, id) in bindings {
                     if let (Some(property), Some(variable)) =
@@ -3666,8 +3676,11 @@ impl<'a> FigExporter<'a> {
             // so the ordinary strict override validator still rejects loss.
             if let Some(fields) = export_overrides.get_mut("$root") {
                 if let Some(bindings) = fields.get_mut("bindings").and_then(Value::as_object_mut) {
-                    bindings.retain(|path, _| !path.strip_prefix("componentOverrides.")
-                        .is_some_and(|property| component_aliases.contains_key(property)));
+                    bindings.retain(|path, _| {
+                        !path
+                            .strip_prefix("componentOverrides.")
+                            .is_some_and(|property| component_aliases.contains_key(property))
+                    });
                     if bindings.is_empty() {
                         fields.remove("bindings");
                     }
@@ -3717,9 +3730,12 @@ impl<'a> FigExporter<'a> {
                 let values = if component_aliases.is_empty() {
                     &inst.property_values
                 } else {
-                    literal_values = inst.property_values.iter()
+                    literal_values = inst
+                        .property_values
+                        .iter()
                         .filter(|(id, _)| !component_aliases.contains_key(*id))
-                        .map(|(id, value)| (id.clone(), value.clone())).collect();
+                        .map(|(id, value)| (id.clone(), value.clone()))
+                        .collect();
                     &literal_values
                 };
                 for (path, fields) in crate::components::property_text_export_overrides_with(
@@ -3753,15 +3769,21 @@ impl<'a> FigExporter<'a> {
                     }
                 };
                 let mut assigns = Vec::new();
-                let property_ids: BTreeSet<_> = inst.property_values.keys()
-                    .chain(component_aliases.keys()).collect();
+                let property_ids: BTreeSet<_> = inst
+                    .property_values
+                    .keys()
+                    .chain(component_aliases.keys())
+                    .collect();
                 for prop_id in property_ids {
                     if let (Some(prop), Some(&p_gid)) = (
                         effective.get(prop_id),
                         self.prop_guids
                             .get(&(inst.component_id.clone(), prop_id.clone())),
                     ) {
-                        let val = inst.property_values.get(prop_id).unwrap_or(&prop.default_value);
+                        let val = inst
+                            .property_values
+                            .get(prop_id)
+                            .unwrap_or(&prop.default_value);
                         let cval = match prop.kind {
                             PropertyKind::Boolean => {
                                 json!({ "boolValue": val.as_bool().unwrap_or(false) })
@@ -3782,9 +3804,17 @@ impl<'a> FigExporter<'a> {
                             let resolved = match prop.kind {
                                 PropertyKind::Text => "STRING",
                                 PropertyKind::Boolean => "BOOLEAN",
-                                _ => return Err(Error::Unsupported(format!("FIG cannot preserve component property alias {prop_id}"))),
+                                _ => {
+                                    return Err(Error::Unsupported(format!(
+                                        "FIG cannot preserve component property alias {prop_id}"
+                                    )));
+                                }
                             };
-                            let guid = self.var_guids.get(variable).ok_or_else(|| Error::Unsupported(format!("FIG cannot preserve unknown component property alias {prop_id}")))?;
+                            let guid = self.var_guids.get(variable).ok_or_else(|| {
+                                Error::Unsupported(format!(
+                                    "FIG cannot preserve unknown component property alias {prop_id}"
+                                ))
+                            })?;
                             assignment["varValue"] = json!({
                                 "dataType": "ALIAS", "resolvedDataType": resolved,
                                 "value": { "alias": { "guid": guid_json(*guid) } },
@@ -3792,7 +3822,9 @@ impl<'a> FigExporter<'a> {
                         }
                         assigns.push(assignment);
                     } else if component_aliases.contains_key(prop_id) {
-                        return Err(Error::Unsupported(format!("FIG cannot preserve component property alias {prop_id}")));
+                        return Err(Error::Unsupported(format!(
+                            "FIG cannot preserve component property alias {prop_id}"
+                        )));
                     }
                 }
                 if !assigns.is_empty() {
@@ -4065,15 +4097,30 @@ impl<'a> FigExporter<'a> {
         // FIG has no Sketch line box. Retain the source metric next to the
         // archive so our own reader restores the first baseline instead of
         // re-deriving a Figma pixel line box from the same numbers.
-        let local_baseline = style.line_box_baseline.is_empty() && !style.line_height_auto && style.vertical_align == "bottom";
-        let retained_baseline = if local_baseline { Some("futureox-default") } else if matches!(style.line_box_baseline.as_str(),
-            "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance") { Some(style.line_box_baseline.as_str()) } else { None };
-        if let Some(baseline) = retained_baseline && let Some(&(session, local)) = self.node_guids.get(&n.id) {
+        let local_baseline = style.line_box_baseline.is_empty()
+            && !style.line_height_auto
+            && style.vertical_align == "bottom";
+        let retained_baseline = if local_baseline {
+            Some("futureox-default")
+        } else if matches!(
+            style.line_box_baseline.as_str(),
+            "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
+        ) {
+            Some(style.line_box_baseline.as_str())
+        } else {
+            None
+        };
+        if let Some(baseline) = retained_baseline
+            && let Some(&(session, local)) = self.node_guids.get(&n.id)
+        {
             if self.retained_line_box_baselines.len() >= 512 {
                 self.note_fidelity("text-line-box-retention-truncated");
             } else {
-                self.retained_line_box_baselines.insert(format!("{session}:{local}"), baseline.to_owned());
-                if local_baseline { self.note_fidelity("text-default-baseline-retained-for-futureox"); }
+                self.retained_line_box_baselines
+                    .insert(format!("{session}:{local}"), baseline.to_owned());
+                if local_baseline {
+                    self.note_fidelity("text-default-baseline-retained-for-futureox");
+                }
             }
         }
         // FIG fixed-size text re-imports wrapping; report the layout loss.
@@ -6576,71 +6623,8 @@ struct FigFiles {
     retention: retention::ExportRetention,
 }
 
-fn fig_hidden_sketch_outline(node: &Node) -> bool {
-    // A hidden Sketch shape mask still clips, without drawing its underpaint.
-    // A visible FIG outline also clips without drawing the paint. Only convert
-    // leaf shapes where the fill supplies exactly the same geometry.
-    node.mask
-        && node.mask_type.as_deref() == Some("shape")
-        && !node.visible
-        && node.opacity == 1.
-        && node.children.is_empty()
-        && node.boolean_operation.is_none()
-        && node.component.is_none()
-        && !node.component_set
-        && node.instance.is_none()
-        && matches!(
-            node.kind.as_str(),
-            "rectangle" | "ellipse" | "vector" | "polygon" | "star"
-        )
-        && node.fills.iter().any(|p| p.visible && p.opacity > 0.)
-        && node
-            .strokes
-            .iter()
-            .all(|s| !s.visible || s.width <= 0. || !s.paint.visible || s.paint.opacity <= 0.)
-        && node.effects.iter().all(|e| !e.visible)
-}
-
-/// Only discard breaks proven inert throughout the validated hierarchy.
-/// A page is a sibling scope too. Scanning each list once avoids walking the
-/// same prefix for every flagged layer in a large imported document.
-fn has_active_mask_break(doc: &Document) -> bool {
-    let mut unchecked = doc
-        .nodes
-        .values()
-        .filter(|node| node.mask_chain == Some(crate::scene::MaskChain::Break))
-        .count();
-    if unchecked == 0 {
-        return false;
-    }
-    let mut scopes: Vec<_> = doc
-        .pages
-        .iter()
-        .map(|p| (p.children.as_slice(), false))
-        .collect();
-    while let Some((children, mut masked)) = scopes.pop() {
-        for id in children {
-            let Some(node) = doc.nodes.get(id) else {
-                return true;
-            };
-            if node.mask_chain == Some(crate::scene::MaskChain::Break) {
-                if node.mask || masked {
-                    return true;
-                }
-                unchecked -= 1;
-                if unchecked == 0 {
-                    return false;
-                }
-            }
-            if !node.children.is_empty() {
-                scopes.push((node.children.as_slice(), masked));
-            }
-            masked |= node.mask;
-        }
-    }
-    // No page witnessed the remaining breaks.
-    true
-}
+mod mask_scope;
+use mask_scope::{fig_hidden_sketch_outline, has_active_mask_break};
 
 fn export_checkpoint() -> Result<(), Error> {
     crate::render_cancellation::checkpoint()

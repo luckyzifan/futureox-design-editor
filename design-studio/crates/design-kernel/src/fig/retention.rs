@@ -397,8 +397,11 @@ fn retained_line_box_baselines(meta: &Value) -> BTreeMap<String, String> {
         .filter(|(key, _)| key.len() <= 40 && key.contains(':'))
         .filter_map(|(key, value)| {
             let value = value.as_str()?;
-            (matches!(value, "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance")
-                || value == "futureox-default" && meta.get("generator").and_then(Value::as_str) == Some("futureox-design"))
+            (matches!(
+                value,
+                "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
+            ) || value == "futureox-default"
+                && meta.get("generator").and_then(Value::as_str) == Some("futureox-design"))
             .then(|| (key.clone(), value.to_owned()))
         })
         .take(512)
@@ -1201,15 +1204,23 @@ fn parse_local_auto_line_heights(meta: &Value) -> BTreeMap<String, f64> {
     if meta.get("generator").and_then(Value::as_str) != Some("futureox-design") {
         return BTreeMap::new();
     }
-    let Some(map) = meta.get("futureox_local_auto_line_heights").and_then(Value::as_object) else {
+    let Some(map) = meta
+        .get("futureox_local_auto_line_heights")
+        .and_then(Value::as_object)
+    else {
         return BTreeMap::new();
     };
-    map.iter().take(512).filter_map(|(key, raw)| {
-        let (session, local) = key.split_once(':')?;
-        if key.len() > 40 || session.parse::<u32>().is_err() || local.parse::<u32>().is_err() { return None; }
-        let ratio = raw.as_f64().filter(|v| (0.1..=10.0).contains(v))?;
-        Some((key.clone(), ratio))
-    }).collect()
+    map.iter()
+        .take(512)
+        .filter_map(|(key, raw)| {
+            let (session, local) = key.split_once(':')?;
+            if key.len() > 40 || session.parse::<u32>().is_err() || local.parse::<u32>().is_err() {
+                return None;
+            }
+            let ratio = raw.as_f64().filter(|v| (0.1..=10.0).contains(v))?;
+            Some((key.clone(), ratio))
+        })
+        .collect()
 }
 
 pub(crate) fn parse_fig_retention(meta: &Value) -> FigRetention {
@@ -1236,7 +1247,11 @@ pub(crate) fn apply_fig_retention(doc: &mut Document, retention: FigRetention) {
         if let Some(node) = node_id(key).and_then(|id| doc.nodes.get_mut(&id))
             && let Some(style) = node.text_style.as_deref_mut()
         {
-            if baseline == "futureox-default" { style.line_box_baseline.clear(); } else { style.line_box_baseline = baseline.clone(); }
+            if baseline == "futureox-default" {
+                style.line_box_baseline.clear();
+            } else {
+                style.line_box_baseline = baseline.clone();
+            }
         }
     }
     for (key, weights) in &retention.text_weights {

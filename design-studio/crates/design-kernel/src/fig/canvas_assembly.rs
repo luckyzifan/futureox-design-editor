@@ -1654,14 +1654,21 @@ pub fn document_from_canvas_generated(
     // whose property and variable kind the design system can execute.
     document::import_variables(&mut doc, &records, &paint_slots, &mut document_notes);
     for (node_id, bindings) in component_property_bindings {
-        let Some(node) = doc.nodes.get_mut(&node_id) else { continue; };
+        let Some(node) = doc.nodes.get_mut(&node_id) else {
+            continue;
+        };
         for (path, variable) in bindings {
-            if doc.design_system.as_ref().and_then(|system| system.variables.get(&variable))
+            if doc
+                .design_system
+                .as_ref()
+                .and_then(|system| system.variables.get(&variable))
                 .is_some_and(|v| crate::design_system::binding_accepts(&path, &v.kind))
             {
                 node.bindings.insert(path, variable);
             } else {
-                document_notes.push(format!("FIG component property binding {path} references an unavailable variable"));
+                document_notes.push(format!(
+                    "FIG component property binding {path} references an unavailable variable"
+                ));
             }
         }
     }

@@ -2528,11 +2528,8 @@ pub(crate) fn resolve_node_with_cache(
                     {
                         n.font_size = size;
                     }
-                    let include_color = shared
-                        .value
-                        .get("includeColor")
-                        .and_then(Value::as_bool)
-                        != Some(false);
+                    let include_color =
+                        shared.value.get("includeColor").and_then(Value::as_bool) != Some(false);
                     let shared_color = include_color
                         .then(|| {
                             shared

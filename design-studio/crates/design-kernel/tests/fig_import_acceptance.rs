@@ -443,8 +443,9 @@ fn variable_fidelity_report() -> Value {
             report["line_gap_binding"] = json!(line_gap_binding);
             // Raw consumption entries stay in node metadata even when executed.
             report["paragraph_retained"] = json!(retained.contains("PARAGRAPH_SPACING"));
-            report["unsupported_variable_note"] = json!(document_notes(&doc)
-                .contains("FIG variable fields without an executable property"));
+            report["unsupported_variable_note"] = json!(
+                document_notes(&doc).contains("FIG variable fields without an executable property")
+            );
             report["resolved_width"] = json!(width);
             report["resolved_line_gap"] = json!(line_gap);
             report["resolved_width_matches_dark_source"] =
@@ -1629,7 +1630,10 @@ fn figma_draw_constructs_and_uniform_grid_import_without_aborting() {
         .layout
         .as_ref()
         .expect("minmax grid layout");
-    assert_eq!(minmax_layout.mode, futureox_design_kernel::layout::Flow::Grid);
+    assert_eq!(
+        minmax_layout.mode,
+        futureox_design_kernel::layout::Flow::Grid
+    );
     assert_eq!(minmax_layout.columns, 1);
     assert_eq!(
         minmax_layout.grid_columns,
