@@ -2442,7 +2442,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const allowLockedIds = turnSelfLockedAdds.size
           ? new Set([...selfLockedIds, ...turnSelfLockedAdds])
           : selfLockedIds
-        const patches = sketchGroupFitPatches(stagedView().document, id, allowLockedIds)
+        const patches = sketchGroupFitPatches(stagedView().document, id, allowLockedIds, { pluginId, command: options.command })
         if (!patches.length) return null
         // Keep the group and all children in one guarded, undoable batch.
         if (compile(commands, currentPageId()).length + patches.length + Number(pluginStoreDirty) > PLUGIN_LIMITS.batchOps)
