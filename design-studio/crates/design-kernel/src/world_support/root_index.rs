@@ -272,7 +272,73 @@ impl RootIndex {
                 visible.push(rank as usize);
             }
         }
-        visible.sort_unstable();
+        sort_root_ranks(&mut visible);
         Ok(visible)
+    }
+}
+
+/// Adaptive 8-bit LSD radix sort for dense root painter ranks (`TAOCP` Vol. 3 §5.2.5),
+/// skipping invariant bytes via exact `diff |= k ^ first_k` so typical pages
+/// (`< 65,536` roots) sort in 1–2 linear passes without comparison branches.
+fn sort_root_ranks(items: &mut [usize]) {
+    let n = items.len();
+    if n < 256 {
+        items.sort_unstable();
+        return;
+    }
+    let first_k = items[0];
+    let mut diff = 0usize;
+    for &k in items.iter() {
+        diff |= k ^ first_k;
+    }
+    if diff == 0 {
+        return;
+    }
+    let bytes = std::mem::size_of::<usize>();
+    let mut scratch = vec![0usize; n];
+    let mut src_is_items = true;
+    for pass in 0..bytes {
+        let shift = pass * 8;
+        if ((diff >> shift) & 0xff) == 0 {
+            continue;
+        }
+        let mut hist = [0u32; 256];
+        if src_is_items {
+            for &k in items.iter() {
+                hist[(k >> shift) & 0xff] += 1;
+            }
+            let mut total = 0u32;
+            for c in &mut hist {
+                let v = *c;
+                *c = total;
+                total += v;
+            }
+            for &k in items.iter() {
+                let b = (k >> shift) & 0xff;
+                let dst = hist[b] as usize;
+                hist[b] = (dst + 1) as u32;
+                scratch[dst] = k;
+            }
+        } else {
+            for &k in &scratch {
+                hist[(k >> shift) & 0xff] += 1;
+            }
+            let mut total = 0u32;
+            for c in &mut hist {
+                let v = *c;
+                *c = total;
+                total += v;
+            }
+            for &k in &scratch {
+                let b = (k >> shift) & 0xff;
+                let dst = hist[b] as usize;
+                hist[b] = (dst + 1) as u32;
+                items[dst] = k;
+            }
+        }
+        src_is_items = !src_is_items;
+    }
+    if !src_is_items {
+        items.copy_from_slice(&scratch);
     }
 }

@@ -107,7 +107,7 @@ pub struct NativeGpu {
     plane_fusion: std::cell::Cell<bool>,
     slide_layout: wgpu::BindGroupLayout,
     slide_box: wgpu::ComputePipeline,
-    slide_box_tiled: [wgpu::ComputePipeline; 2],
+    slide_box_tiled: [wgpu::ComputePipeline; 3],
     compile_journal: Option<PipelineCompileJournal>,
     errors: Arc<Mutex<Vec<String>>>,
     device_lost: Arc<AtomicBool>,
@@ -145,10 +145,9 @@ pub struct NativeGpu {
     /// allocated once per device instead of calling `create_texture` every frame.
     blank_byte: (wgpu::Texture, wgpu::TextureView),
     blank_float: (wgpu::Texture, wgpu::TextureView),
-    /// Cross-frame bounded pool of reusable render-target textures (capped at
-    /// `POOLED_FRAME_TEXTURE_BYTES`). Cleared on memory pressure or cache reset.
-    pooled_frame_textures: std::cell::RefCell<Vec<PooledTexture>>,
-    pooled_frame_texture_bytes: std::cell::Cell<u64>,
+    /// Cross-frame bounded pool of reusable render-target textures bucketed by
+    /// `(width, height, floating)` (capped at `POOLED_FRAME_TEXTURE_BYTES`).
+    texture_pool: std::cell::RefCell<TexturePool>,
     /// Analytic segments kept across composes. Pan and drag reuse the same
     /// storage allocation; only words whose IEEE bits changed are written.
     resident_curves: std::cell::RefCell<Option<ResidentWords>>,
@@ -529,23 +528,8 @@ fn create_planes_entry(
 /// last compose generation that sampled it (LRU pinning).
 const POOLED_FRAME_TEXTURE_BYTES: u64 = 64 * 1024 * 1024;
 
-struct PooledTexture {
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    width: u32,
-    height: u32,
-    floating: bool,
-}
-
-struct ResidentImage {
-    key: Arc<str>,
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    width: u32,
-    height: u32,
-    floating: bool,
-    last_used: u64,
-}
+mod pool;
+use pool::{ResidentImage, TexturePool, evict_resident_images};
 
 /// Image texels are a function of both the working color settings and the
 /// storage domain. A URI alone cannot identify those derived pixels.
@@ -1258,6 +1242,7 @@ impl NativeGpu {
         let slide_box_tiled = [
             slide_pipeline("Sliding box 16x16 shared", "slideBoxTiled"),
             slide_pipeline("Sliding box 16-tap sums", "slideBoxTiledBlocks"),
+            slide_pipeline("Sliding box 16x16 prefix", "slideBoxTiledPrefix"),
         ];
         let make_blank = |floating: bool| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1353,8 +1338,7 @@ impl NativeGpu {
             pooled_frame_buffers: std::cell::RefCell::new(None),
             blank_byte,
             blank_float,
-            pooled_frame_textures: std::cell::RefCell::new(Vec::new()),
-            pooled_frame_texture_bytes: std::cell::Cell::new(0),
+            texture_pool: std::cell::RefCell::new(TexturePool::default()),
             resident_curves: std::cell::RefCell::new(None),
             uniform_mirror: std::cell::RefCell::new(Vec::new()),
             instance_mirror: std::cell::RefCell::new(Vec::new()),
@@ -1582,8 +1566,7 @@ impl NativeGpu {
     pub fn clear_image_cache(&mut self) {
         let bytes = self.image_texture_bytes.replace(0);
         self.image_textures.get_mut().clear();
-        self.pooled_frame_textures.get_mut().clear();
-        self.pooled_frame_texture_bytes.set(0);
+        self.texture_pool.get_mut().clear();
         self.images.get_mut().clear();
         self.image_generation.set(0);
         self.image_domain = None;
@@ -2484,42 +2467,21 @@ impl<'a> Frame<'a> {
             rect: Rect::new(0, 0, 1, 1),
         };
         if gpu.ledger.needs_free() {
-            gpu.pooled_frame_textures.borrow_mut().clear();
-            gpu.pooled_frame_texture_bytes.set(0);
+            gpu.texture_pool.borrow_mut().clear();
         }
         // Device-resident images join this frame's texture registry so bind
         // groups address them like any other input; their bytes count against
         // the frame budget through the seeded total. Eviction happens here,
         // between composes, so no in-frame handle can dangle.
         {
-            let pressure = frame.ledger.needs_free();
-            let mut freed_under_pressure = false;
             let mut persistent = gpu.image_textures.borrow_mut();
-            let generation = gpu.image_generation.get();
-            while (gpu.image_texture_bytes.get() > PERSISTENT_IMAGE_BYTES
-                || gpu.ledger.needs_free())
-                && persistent.values().any(|e| e.last_used < generation)
-            {
-                let victim = persistent
-                    .iter()
-                    .filter(|(_, e)| e.last_used < generation)
-                    .min_by_key(|(_, e)| e.last_used)
-                    .map(|(k, _)| k.clone());
-                let Some(victim) = victim else { break };
-                if let Some(entry) = persistent.remove(&victim) {
-                    let (texture, w, h, floating) =
-                        (entry.texture, entry.width, entry.height, entry.floating);
-                    let bytes = w as u64 * h as u64 * if floating { 16 } else { 4 };
-                    gpu.image_texture_bytes
-                        .set(gpu.image_texture_bytes.get() - bytes);
-                    gpu.ledger.free(GpuMemoryCategory::Texture, bytes);
-                    freed_under_pressure |= pressure;
-                    drop(texture);
-                }
-            }
-            if freed_under_pressure {
-                gpu.ledger.note_free_event();
-            }
+            evict_resident_images(
+                &mut persistent,
+                &gpu.image_texture_bytes,
+                &gpu.ledger,
+                gpu.image_generation.get(),
+                PERSISTENT_IMAGE_BYTES,
+            );
             // Bind device-resident images into `frame.textures` lazily on first
             // hit in `persistent_surface` instead of copying every cached entry
             // and cloning/rehashing all image keys on every tile compose.
@@ -2707,19 +2669,10 @@ impl<'a> Frame<'a> {
             ));
         }
         let pooled = if reuse {
-            let mut pool = self.gpu.pooled_frame_textures.borrow_mut();
-            pool.iter()
-                .position(|t| t.floating == floating && t.width == rect.w && t.height == rect.h)
-                .map(|idx| {
-                    let hit = pool.swap_remove(idx);
-                    self.gpu.pooled_frame_texture_bytes.set(
-                        self.gpu
-                            .pooled_frame_texture_bytes
-                            .get()
-                            .saturating_sub(required),
-                    );
-                    (hit.texture, hit.view)
-                })
+            self.gpu
+                .texture_pool
+                .borrow_mut()
+                .acquire(rect.w, rect.h, floating, required)
         } else {
             None
         };
@@ -3800,8 +3753,8 @@ impl<'a> Frame<'a> {
                 });
         let radius_i = radius as i32;
         if (1..=56).contains(&radius_i) && output_rect.w > 0 && output_rect.h > 0 {
-            let use_blocks = usize::from(radius_i >= 24);
-            pass.set_pipeline(&self.gpu.slide_box_tiled[use_blocks]);
+            let variant = if radius_i >= 8 { 2 } else { 0 };
+            pass.set_pipeline(&self.gpu.slide_box_tiled[variant]);
             pass.set_bind_group(0, &bind, &[]);
             pass.dispatch_workgroups(output_rect.w.div_ceil(16), output_rect.h.div_ceil(16), 1);
         } else {
@@ -4318,27 +4271,21 @@ impl Drop for Frame<'_> {
             *self.gpu.pooled_frame_buffers.borrow_mut() = Some((uniform, instances, uniforms));
         }
         if !self.gpu.device_lost.load(Ordering::Acquire) && !self.gpu.ledger.needs_free() {
-            let mut pool = self.gpu.pooled_frame_textures.borrow_mut();
-            let mut pool_bytes = self.gpu.pooled_frame_texture_bytes.get();
+            let mut pool = self.gpu.texture_pool.borrow_mut();
             for (id, tex) in self.textures.drain(..).enumerate() {
                 if !tex.reusable || id == self.blank.id || Some(id) == self.replay_parameters {
                     continue;
                 }
-                let bytes =
-                    tex.width as u64 * tex.height as u64 * if tex.floating { 16 } else { 4 };
-                if pool_bytes.saturating_add(bytes) <= POOLED_FRAME_TEXTURE_BYTES && pool.len() < 32
-                {
-                    pool_bytes += bytes;
-                    pool.push(PooledTexture {
-                        texture: tex.texture,
-                        view: tex.view,
-                        width: tex.width,
-                        height: tex.height,
-                        floating: tex.floating,
-                    });
-                }
+                pool.release(
+                    tex.width,
+                    tex.height,
+                    tex.floating,
+                    tex.texture,
+                    tex.view,
+                    POOLED_FRAME_TEXTURE_BYTES,
+                    32,
+                );
             }
-            self.gpu.pooled_frame_texture_bytes.set(pool_bytes);
         }
         // Destructor-side ledger hooks: every frame-scoped resource is
         // destroyed with the frame (wgpu handles drop with it), so the four

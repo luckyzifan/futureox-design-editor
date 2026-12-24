@@ -75,20 +75,45 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+static NORMALIZED_Q4_BITS: OnceLock<Box<[u32; ALPHA_COUNT as usize]>> = OnceLock::new();
+
+#[inline(always)]
+fn normalized_q4_bits() -> &'static [u32; ALPHA_COUNT as usize] {
+    NORMALIZED_Q4_BITS.get_or_init(|| {
+        let mut table = Box::new([0u32; ALPHA_COUNT as usize]);
+        for q in 0..ALPHA_COUNT {
+            table[q as usize] =
+                futureox_design_foundation::figma_sampling::normalize_q4(q).to_bits();
+        }
+        table
+    })
+}
+
 /// Recover q only when alpha is bit-identical to RN32(q/4080). In particular,
 /// negative zero, adjacent float neighbours and arbitrary finite alphas are
 /// rejected rather than silently rounded into the measured finite domain.
+#[inline]
 pub fn alpha_index(alpha: f32) -> Result<u32, Error> {
-    if !alpha.is_finite() || !(0. ..=1.).contains(&alpha) {
+    // Single unsigned integer check rejects negative zero (`0x8000_0000`),
+    // negative numbers, values > 1.0, Inf, and NaN simultaneously.
+    let bits = alpha.to_bits();
+    if bits > 0x3f80_0000 {
         return Err(Error::InvalidAlpha);
     }
+    if bits == 0 {
+        return Ok(0);
+    }
+    if bits == 0x3f80_0000 {
+        return Ok(4080);
+    }
     let q = (f64::from(alpha) * 4080.).round() as u32;
-    if futureox_design_foundation::figma_sampling::normalize_q4(q).to_bits() != alpha.to_bits() {
+    if q >= ALPHA_COUNT || normalized_q4_bits()[q as usize] != bits {
         return Err(Error::InvalidAlpha);
     }
     Ok(q)
 }
 
+#[inline(always)]
 fn root(q: u32) -> f32 {
     let i = q as usize * 4;
     f32::from_bits(u32::from_le_bytes([
@@ -100,9 +125,18 @@ fn root(q: u32) -> f32 {
 }
 
 /// Exact finite-domain weight. Both indices are validated even when one is zero.
+#[inline]
 pub fn evaluate_indices(a: u32, b: u32) -> Result<f32, Error> {
     if a >= ALPHA_COUNT || b >= ALPHA_COUNT {
         return Err(Error::InvalidIndex);
+    }
+    // Bypass the 4.16 MiB residual LUT on exact transparent and opaque endpoints
+    // after validating both indices (verified across all 4081 Q4 entries).
+    if a == 0 || b == 0 {
+        return Ok(0.0);
+    }
+    if a == 4080 && b == 4080 {
+        return Ok(1.0);
     }
     let low = a.min(b);
     let high = a.max(b);
@@ -118,8 +152,49 @@ pub fn evaluate_indices(a: u32, b: u32) -> Result<f32, Error> {
 
 /// Alpha zero yields zero only after the other input also passes strict Q4
 /// validation; malformed inputs must not disappear behind an early return.
+#[inline]
 pub fn evaluate(original_alpha: f32, displaced_alpha: f32) -> Result<f32, Error> {
     let original = alpha_index(original_alpha)?;
     let displaced = alpha_index(displaced_alpha)?;
     evaluate_indices(original, displaced)
+}
+
+#[cfg(test)]
+mod fast_path_tests {
+    use super::*;
+
+    fn table_evaluate_indices(a: u32, b: u32) -> f32 {
+        let low = a.min(b);
+        let high = a.max(b);
+        let index = (high * (high + 1) / 2 + low) as usize;
+        let baseline = (root(a) * root(b)).to_bits();
+        let code = (residuals()[index / 2] >> ((index & 1) * 4)) & 15;
+        let corrected = i64::from(baseline) + i64::from(code) + i64::from(RESIDUAL_MIN);
+        f32::from_bits(corrected as u32)
+    }
+
+    #[test]
+    fn transparent_and_opaque_fast_paths_match_residual_table_bit_for_bit() {
+        for q in 0..ALPHA_COUNT {
+            assert_eq!(
+                evaluate_indices(0, q).unwrap().to_bits(),
+                table_evaluate_indices(0, q).to_bits(),
+                "zero-a q={q}"
+            );
+            assert_eq!(
+                evaluate_indices(q, 0).unwrap().to_bits(),
+                table_evaluate_indices(q, 0).to_bits(),
+                "zero-b q={q}"
+            );
+            let alpha = futureox_design_foundation::figma_sampling::normalize_q4(q);
+            assert_eq!(alpha_index(alpha), Ok(q));
+        }
+        assert_eq!(
+            evaluate_indices(4080, 4080).unwrap().to_bits(),
+            table_evaluate_indices(4080, 4080).to_bits()
+        );
+        assert_eq!(alpha_index(-0.0), Err(Error::InvalidAlpha));
+        assert_eq!(alpha_index(f32::NAN), Err(Error::InvalidAlpha));
+        assert_eq!(alpha_index(f32::INFINITY), Err(Error::InvalidAlpha));
+    }
 }

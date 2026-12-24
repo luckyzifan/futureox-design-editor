@@ -34,7 +34,8 @@ fn firstSpan(pixel:i32,first:u32,count:u32)->u32{
  if(count<16u){return 0u;}
  var lo:u32=0u;var hi:u32=count;
  while(lo<hi){let mid:u32=lo+((hi-lo)>>1u);
-  if(i32(cvFetch(first+mid*3u).y)<pixel){lo=mid+1u;}else{hi=mid;}
+  let lt:bool=i32(cvFetch(first+mid*3u).y)<pixel;
+  lo=select(lo,mid+1u,lt);hi=select(mid,hi,lt);
  }
  return lo;
 }
@@ -47,13 +48,20 @@ fn compactSampleRow(x:u32,row:i32,width:u32)->f32{
  if(row==0){return 0.;}if(row== -1){return 1.;}
  let stride:u32=width+1u;
  if(row<0){return select(0.,1.,inPackedSpan(x,u32(-row-2),stride));}
- let at:u32=u32(row);var lo:u32=0u;var hi:u32=spanWord(at);
+ // Spans encode `start * stride + end` with `0 <= start < end < stride`, so
+ // `start <= x` iff `span < (x + 1) * stride`. Find the unique candidate via
+ // division-free branchless upper-bound search, then run one division outside.
+ let at:u32=u32(row);let key:u32=(x+1u)*stride;
+ var lo:u32=0u;var hi:u32=spanWord(at);
  while(lo<hi){
-  let mid:u32=lo+((hi-lo)>>1u);let span:u32=spanWord(at+1u+mid);
-  let start:u32=span/stride;let end:u32=span-start*stride;
-  if(x<start){hi=mid;}else if(x>=end){lo=mid+1u;}else{return 1.;}
+  let mid:u32=lo+((hi-lo)>>1u);
+  let lt:bool=spanWord(at+1u+mid)<key;
+  lo=select(lo,mid+1u,lt);hi=select(mid,hi,lt);
  }
- return 0.;
+ if(lo==0u){return 0.;}
+ let cand:u32=spanWord(at+lo);
+ let start:u32=cand/stride;let end:u32=cand-start*stride;
+ return select(0.,1.,x<end);
 }
 fn compactSample(pixel:vec2<i32>,index:u32,width:u32)->f32{
  let row:i32=i32(cvFetch(1u+u32(pixel.y))[index]);
@@ -66,6 +74,7 @@ fn sampleCoverageWithHeader(pixel:vec2<i32>,index:u32,header:vec4<f32>)->f32{
   if(sampleInside(pixel.x,offset.x,cvFetch(1u),3u)&&sampleInside(pixel.y,offset.y,cvFetch(2u),5u)){return 1.;}return 0.;
  }
  let record:vec4<f32>=cvFetch(u32(header.y)+u32(pixel.y)*4u+index);
+ if(record.z>0.5&&pixel.x>=0&&pixel.x+1<i32(header.z)){return 1.;}
  for(var span:u32=firstSpan(pixel.x,u32(record.x),u32(record.y));span<u32(record.y);span=span+1u){
   let at:u32=u32(record.x)+span*3u;let range:vec4<f32>=cvFetch(at);
   if(pixel.x<i32(range.x)){break;}
@@ -85,6 +94,9 @@ fn sampleCoverage4WithHeader(pixel:vec2<i32>,header:vec4<f32>)->vec4<f32>{
  }
  if(header.x==4.){
   let xr:vec4<f32>=cvFetch(1u);let yr:vec4<f32>=cvFetch(2u);
+  let xl:i32=i32(xr.x);let xh:i32=i32(xr.y);let yl:i32=i32(yr.x);let yh:i32=i32(yr.y);
+  if(pixel.x<xl||pixel.x>xh||pixel.y<yl||pixel.y>yh){return vec4<f32>(0.);}
+  if(pixel.x>xl&&pixel.x<xh&&pixel.y>yl&&pixel.y<yh){return vec4<f32>(1.);}
   let o0:vec2<f32>=sampleOffset(0u);let o1:vec2<f32>=sampleOffset(1u);
   let o2:vec2<f32>=sampleOffset(2u);let o3:vec2<f32>=sampleOffset(3u);
   return vec4<f32>(

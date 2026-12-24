@@ -303,31 +303,64 @@ impl WorkingTransform {
                     image.as_mut().chunks_mut(band_rows * stride).collect();
                 let to_working = &to_working;
                 crate::scanline_parallel::run_bands(bands, true, |_, band, _| {
-                    convert_working_band(band, to_working);
-                    Ok::<(), String>(())
+                    convert_working_band(band, to_working)
                 })?;
             } else {
-                convert_working_band(image.as_mut(), &to_working);
+                convert_working_band(image.as_mut(), &to_working)?;
             }
+            return Ok(());
         }
-        if image
-            .as_raw()
-            .iter()
-            .any(|v| !v.is_finite() || v.abs() > 65504.)
-        {
+        if !all_within_f16_range(image.as_raw()) {
             return Err("Decoded image exceeds finite float16 color range".into());
         }
         Ok(())
     }
 }
+
+/// Branchless SWAR check proving every float is finite and `|v| <= 65504.0`
+/// (`0x477f_e000`): both `|v| > 65504`, `Inf` (`0x7f80_0000`), and `NaN`
+/// (`> 0x7f80_0000`) have `(bits & 0x7fff_ffff) > 0x477f_e000`.
+#[inline(always)]
+fn f32_exceeds_f16_range(v: f32) -> bool {
+    (v.to_bits() & 0x7fff_ffff) > 0x477f_e000
+}
+
 #[inline]
-fn convert_working_band(band: &mut [f32], to_working: &ToWorkingTransform) {
+fn all_within_f16_range(values: &[f32]) -> bool {
+    let mut bad = false;
+    let mut chunks = values.chunks_exact(4);
+    for c in chunks.by_ref() {
+        bad |= f32_exceeds_f16_range(c[0])
+            | f32_exceeds_f16_range(c[1])
+            | f32_exceeds_f16_range(c[2])
+            | f32_exceeds_f16_range(c[3]);
+    }
+    for &v in chunks.remainder() {
+        bad |= f32_exceeds_f16_range(v);
+    }
+    !bad
+}
+
+#[inline]
+fn convert_working_band(band: &mut [f32], to_working: &ToWorkingTransform) -> Result<(), String> {
+    let mut bad = false;
     for p in band.chunks_exact_mut(4) {
         let rgb = to_working.apply([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
-        p[0] = rgb[0] as f32;
-        p[1] = rgb[1] as f32;
-        p[2] = rgb[2] as f32;
+        let r = rgb[0] as f32;
+        let g = rgb[1] as f32;
+        let b = rgb[2] as f32;
+        p[0] = r;
+        p[1] = g;
+        p[2] = b;
+        bad |= f32_exceeds_f16_range(r)
+            | f32_exceeds_f16_range(g)
+            | f32_exceeds_f16_range(b)
+            | f32_exceeds_f16_range(p[3]);
     }
+    if bad {
+        return Err("Decoded image exceeds finite float16 color range".into());
+    }
+    Ok(())
 }
 
 #[inline]
@@ -349,6 +382,7 @@ fn apply_icc_band(
     row: &mut Vec<f32>,
     gray_in: &mut Vec<f32>,
 ) -> Result<(), String> {
+    let mut bad = false;
     match transform {
         IccTransform::Rgba(transform) => {
             row.resize(stride, 0.);
@@ -360,6 +394,7 @@ fn apply_icc_band(
                 if let Some(to_working) = &encoded_p3 {
                     apply_encoded_p3(pixels, to_working);
                 }
+                bad |= !all_within_f16_range(pixels);
             }
         }
         IccTransform::Gray(transform) => {
@@ -378,8 +413,12 @@ fn apply_icc_band(
                 if let Some(to_working) = &encoded_p3 {
                     apply_encoded_p3(pixels, to_working);
                 }
+                bad |= !all_within_f16_range(pixels);
             }
         }
+    }
+    if bad {
+        return Err("Decoded image exceeds finite float16 color range".into());
     }
     Ok(())
 }
@@ -490,6 +529,7 @@ pub fn cmyk8_icc_to_working(
     let encoded_p3 = settings
         .uses_encoded_p3()
         .then(|| settings.prepare_to_working(ColorSpace::LinearSrgb));
+    let mut bad = false;
     for (src_row, dst_row) in cmyk.chunks_exact(stride).zip(out.chunks_exact_mut(stride)) {
         for (dst, &src) in in_row.iter_mut().zip(src_row.iter()) {
             *dst = f32::from(src) * (1.0 / 255.0);
@@ -509,9 +549,12 @@ pub fn cmyk8_icc_to_working(
                 px[1] = rgb[1] as f32;
                 px[2] = rgb[2] as f32;
             }
+            bad |= f32_exceeds_f16_range(px[0])
+                | f32_exceeds_f16_range(px[1])
+                | f32_exceeds_f16_range(px[2]);
         }
     }
-    if out.iter().any(|v| !v.is_finite() || v.abs() > 65504.) {
+    if bad {
         return Err("Decoded image exceeds finite float16 color range".into());
     }
     Rgba32FImage::from_raw(width, height, out)
@@ -734,13 +777,14 @@ fn encode_sdr_channel(linear: f32) -> f32 {
 pub struct SdrStorage {
     thresholds: [f32; 255],
     coarse: [u8; 4096],
-    /// Float-bit bucket (`bits >> 15`) lower-bound codes from the black-to-one
-    /// transition bucket through 1.0. Power-of-two backing plus a 256-entry
-    /// sentinel threshold array let LLVM prove both indices in bounds (no
-    /// Option/bounds branches), so lookup is two L1 loads and one compare.
-    bit_buckets: [u8; 4096],
-    next_thresholds: [f32; 256],
-    first_bit_bucket: u32,
+    /// Single-load carry-propagation table (`16 KiB`, L1-resident):
+    /// `packed_buckets[0] = 0` is the sub-threshold sentinel; entry `1 + offset`
+    /// packs `(lo << 16) | bias` where `bias = 0x1_0000 - (threshold_bits & 0x7fff)`
+    /// if `thresholds[lo]` lies inside that `bits >> 15` bucket, or `0` otherwise.
+    /// `((entry + (xb & 0x7fff)) >> 16) as u8` computes exact `lo + (x >= th[lo])`
+    /// in one L1 load + integer add + shift (zero dependent load, zero FP compare).
+    packed_buckets: [u32; 4096],
+    first_bit_bucket_m1: u32,
 }
 
 impl SdrStorage {
@@ -766,27 +810,35 @@ impl SdrStorage {
             let coarse = std::array::from_fn(|i| {
                 thresholds.partition_point(|&threshold| threshold <= i as f32 / 4096.) as u8
             });
-            // Float-bit bucket method from craft-libs (github.com/storytold/craft-libs/pull/9793):
-            // uniform linear bins under-sample steep shadows, while exponent+8-bit-mantissa
-            // buckets shrink proportionally with linear magnitude.
+            // Float-bit bucket method (craft-libs PR #9793) compressed into a
+            // single-load carry-propagation LUT (TAOCP Vol. 4A §7.1.3 /
+            // Hacker's Delight): slot 0 is the sub-threshold zero sentinel.
             let first_bit_bucket = thresholds[0].to_bits() >> 15;
             let last_bit_bucket = 1f32.to_bits() >> 15;
             let bit_bucket_len = (last_bit_bucket - first_bit_bucket + 1) as usize;
-            assert!(bit_bucket_len <= 4096);
-            let mut bit_buckets = [0u8; 4096];
+            assert!(first_bit_bucket > 0 && 1 + bit_bucket_len <= 4096);
+            let mut packed_buckets = [0u32; 4096];
             for offset in 0..bit_bucket_len {
-                let lower = f32::from_bits((first_bit_bucket + offset as u32) << 15);
-                bit_buckets[offset] =
-                    thresholds.partition_point(|&threshold| threshold <= lower) as u8;
+                let bucket_id = first_bit_bucket + offset as u32;
+                let lower = f32::from_bits(bucket_id << 15);
+                let upper = f32::from_bits((bucket_id << 15) | 0x7fff);
+                let lo = thresholds.partition_point(|&threshold| threshold <= lower);
+                let hi = thresholds.partition_point(|&threshold| threshold <= upper);
+                debug_assert!(hi - lo <= 1, "at most one threshold per 15-bit float bucket");
+                let bias = if lo < 255 && (thresholds[lo].to_bits() >> 15) == bucket_id {
+                    let t_lo = thresholds[lo].to_bits() & 0x7fff;
+                    debug_assert!(t_lo > 0);
+                    0x1_0000 - t_lo
+                } else {
+                    0
+                };
+                packed_buckets[1 + offset] = ((lo as u32) << 16) | bias;
             }
-            let mut next_thresholds = [f32::INFINITY; 256];
-            next_thresholds[..255].copy_from_slice(&thresholds);
             Self {
                 thresholds,
                 coarse,
-                bit_buckets,
-                next_thresholds,
-                first_bit_bucket,
+                packed_buckets,
+                first_bit_bucket_m1: first_bit_bucket - 1,
             }
         })
     }
@@ -809,22 +861,20 @@ impl SdrStorage {
 
     #[inline(always)]
     fn bit_code(&self, linear: f32) -> u8 {
-        let index =
-            ((linear.to_bits() >> 15).saturating_sub(self.first_bit_bucket) as usize).min(4095);
-        let lo = self.bit_buckets[index];
-        lo + u8::from(linear >= self.next_thresholds[usize::from(lo)])
+        let xb = linear.to_bits();
+        let index = ((xb >> 15).saturating_sub(self.first_bit_bucket_m1) as usize).min(4095);
+        ((self.packed_buckets[index].wrapping_add(xb & 0x7fff)) >> 16) as u8
     }
 
     /// Exact encoded sRGB byte for one linear working-space channel.
     /// Matches `srgb_encode(f64::from(linear)).clamp(0., 1.) as f32`,
     /// followed by `(v.clamp(0., 1.) * 255.).round_ties_even() as u8`,
-    /// without evaluating `powf` per pixel. Uses one threshold comparison
-    /// after a float-bit bucket lookup (craft-libs PR #9793 method), never
-    /// approximating the curve.
-    #[inline]
+    /// without evaluating `powf` per pixel. Uses a single L1-resident
+    /// carry-propagation LUT load, never approximating the curve.
+    #[inline(always)]
     pub fn srgb_byte(&self, linear: f32) -> u8 {
         // Branchless select compiles to fcmp + fcsel/fmin on AArch64; NaN and
-        // non-positive inputs select 0, which maps to bucket 0 / code 0.
+        // non-positive inputs select 0, which maps to sentinel slot 0 / code 0.
         let x = if linear > 0. { linear.min(1.) } else { 0. };
         self.bit_code(x)
     }
@@ -841,11 +891,19 @@ impl SdrStorage {
     /// Write default sRGB RGBA8 bytes directly into a 4-byte output slot.
     #[inline(always)]
     pub fn srgb_rgba8_into(&self, pixel: Pixel, dst: &mut [u8]) {
+        let [r, g, b, a] = pixel.0;
+        if a.to_bits() == 0x3f80_0000 {
+            dst[0] = self.srgb_byte(r);
+            dst[1] = self.srgb_byte(g);
+            dst[2] = self.srgb_byte(b);
+            dst[3] = 255;
+            return;
+        }
         let rgb = pixel.rgb();
         dst[0] = self.srgb_byte(rgb[0]);
         dst[1] = self.srgb_byte(rgb[1]);
         dst[2] = self.srgb_byte(rgb[2]);
-        dst[3] = (pixel.0[3].clamp(0., 1.) * 255.).round_ties_even() as u8;
+        dst[3] = (a.clamp(0., 1.) * 255.).round_ties_even() as u8;
     }
 
     pub fn pixel(&self, [r, g, b, a]: [f32; 4]) -> Pixel {
@@ -937,8 +995,39 @@ impl SdrStorage {
 /// not compositing in encoded Display P3.
 pub fn encode_srgb_rgba8_f32(values: &[f32], out: &mut [u8]) {
     let storage = SdrStorage::shared();
-    for (p, dst) in values.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
-        storage.srgb_rgba8_into(Pixel([p[0], p[1], p[2], p[3]]), dst);
+    const BLOCK: usize = 16;
+    let mut in_blocks = values.chunks_exact(BLOCK * 4);
+    let mut out_blocks = out.chunks_exact_mut(BLOCK * 4);
+    for (src, dst) in in_blocks.by_ref().zip(out_blocks.by_ref()) {
+        let mut any_nonzero_alpha = 0u32;
+        let mut any_non_opaque = 0u32;
+        for k in 0..BLOCK {
+            let ab = src[k * 4 + 3].to_bits();
+            any_nonzero_alpha |= ab & 0x7fff_ffff;
+            any_non_opaque |= ab ^ 0x3f80_0000;
+        }
+        if any_nonzero_alpha == 0 {
+            dst.fill(0);
+        } else if any_non_opaque == 0 {
+            for k in 0..BLOCK {
+                let s = k * 4;
+                dst[s] = storage.srgb_byte(src[s]);
+                dst[s + 1] = storage.srgb_byte(src[s + 1]);
+                dst[s + 2] = storage.srgb_byte(src[s + 2]);
+                dst[s + 3] = 255;
+            }
+        } else {
+            for (p, slot) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+                storage.srgb_rgba8_into(Pixel([p[0], p[1], p[2], p[3]]), slot);
+            }
+        }
+    }
+    for (p, slot) in in_blocks
+        .remainder()
+        .chunks_exact(4)
+        .zip(out_blocks.into_remainder().chunks_exact_mut(4))
+    {
+        storage.srgb_rgba8_into(Pixel([p[0], p[1], p[2], p[3]]), slot);
     }
 }
 
@@ -946,8 +1035,38 @@ pub fn encode_srgb_rgba8_f32(values: &[f32], out: &mut [u8]) {
 /// for the default `ColorOutput` (sRGB, Clip) when not compositing in encoded P3.
 pub fn encode_srgb_rgba8_pixels(pixels: &[Pixel], out: &mut [u8]) {
     let storage = SdrStorage::shared();
-    for (pixel, dst) in pixels.iter().zip(out.chunks_exact_mut(4)) {
-        storage.srgb_rgba8_into(*pixel, dst);
+    const BLOCK: usize = 16;
+    let mut in_blocks = pixels.chunks_exact(BLOCK);
+    let mut out_blocks = out.chunks_exact_mut(BLOCK * 4);
+    for (src, dst) in in_blocks.by_ref().zip(out_blocks.by_ref()) {
+        let mut any_nonzero_alpha = 0u32;
+        let mut any_non_opaque = 0u32;
+        for p in src {
+            let ab = p.0[3].to_bits();
+            any_nonzero_alpha |= ab & 0x7fff_ffff;
+            any_non_opaque |= ab ^ 0x3f80_0000;
+        }
+        if any_nonzero_alpha == 0 {
+            dst.fill(0);
+        } else if any_non_opaque == 0 {
+            for (p, slot) in src.iter().zip(dst.chunks_exact_mut(4)) {
+                slot[0] = storage.srgb_byte(p.0[0]);
+                slot[1] = storage.srgb_byte(p.0[1]);
+                slot[2] = storage.srgb_byte(p.0[2]);
+                slot[3] = 255;
+            }
+        } else {
+            for (p, slot) in src.iter().zip(dst.chunks_exact_mut(4)) {
+                storage.srgb_rgba8_into(*p, slot);
+            }
+        }
+    }
+    for (pixel, slot) in in_blocks
+        .remainder()
+        .iter()
+        .zip(out_blocks.into_remainder().chunks_exact_mut(4))
+    {
+        storage.srgb_rgba8_into(*pixel, slot);
     }
 }
 
@@ -1151,11 +1270,13 @@ mod sdr_storage_tests {
             let out = transform.apply(Pixel([linear, 0., 0., 1.]))[0];
             (out.clamp(0., 1.) * 255.).round_ties_even() as u8
         };
-        assert_eq!(storage.bit_buckets.first().copied(), Some(0));
+        assert_eq!(storage.packed_buckets.first().copied(), Some(0));
+        let first_bucket = storage.first_bit_bucket_m1 + 1;
         let last_key = 1f32.to_bits() >> 15;
-        let bucket_len = (last_key + 1 - storage.first_bit_bucket) as usize;
-        for (offset, &lo) in storage.bit_buckets.iter().take(bucket_len).enumerate() {
-            let bits = (storage.first_bit_bucket + offset as u32) << 15;
+        let bucket_len = (last_key + 1 - first_bucket) as usize;
+        for (offset, &packed) in storage.packed_buckets[1..].iter().take(bucket_len).enumerate() {
+            let lo = (packed >> 16) as u8;
+            let bits = (first_bucket + offset as u32) << 15;
             let high = f32::from_bits(bits | 0x7fff);
             let upper = if high < 1. { high } else { 1. };
             let lo_expected = reference(f32::from_bits(bits));
@@ -1174,7 +1295,10 @@ mod sdr_storage_tests {
                 assert_eq!(storage.srgb_byte(x), reference(x), "{x:?}");
             }
         }
-        assert!(bucket_len <= storage.bit_buckets.len());
+        assert!(1 + bucket_len <= storage.packed_buckets.len());
+        // Sub-threshold f32 with low 15 bits = 0x7fff must still map to sentinel 0.
+        let sub_max = f32::from_bits((storage.first_bit_bucket_m1 << 15) | 0x7fff);
+        assert_eq!(storage.srgb_byte(sub_max), 0);
         // Dark linear LUT bin 1 famously mis-rounds 0.00014; exact threshold keeps code 0.
         assert_eq!(storage.srgb_byte(0.00014), 0);
     }

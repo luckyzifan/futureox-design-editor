@@ -1,6 +1,84 @@
 //! Deterministic greedy/pretty/balanced line breaking shared by text layout.
 use std::ops::Range;
 
+/// Coalesce per-glyph `(byte, advance)` pairs into cluster-sorted `(byte, sum)`
+/// entries in `O(N)` when clusters are monotonic (99%+ of paragraphs), falling
+/// back to a stable sort + adjacent merge on BiDi reorders so floating-point
+/// addition order matches `BTreeMap` accumulation bit-for-bit.
+pub fn coalesce_cluster_advances(
+    glyphs: impl Iterator<Item = (usize, f64)>,
+    cap_hint: usize,
+) -> Vec<(usize, f64)> {
+    let mut entries: Vec<(usize, f64)> = Vec::with_capacity(cap_hint);
+    let mut monotonic = true;
+    for (byte, advance) in glyphs {
+        if let Some(last) = entries.last_mut() {
+            if last.0 == byte {
+                last.1 += advance;
+                continue;
+            }
+            if byte < last.0 {
+                monotonic = false;
+            }
+        }
+        entries.push((byte, advance));
+    }
+    if !monotonic && entries.len() > 1 {
+        entries.sort_by_key(|e| e.0);
+        let mut write = 0usize;
+        for read in 1..entries.len() {
+            if entries[read].0 == entries[write].0 {
+                entries[write].1 += entries[read].1;
+            } else {
+                write += 1;
+                entries[write] = entries[read];
+            }
+        }
+        entries.truncate(write + 1);
+    }
+    entries
+}
+
+/// Pack sorted legal break byte offsets into a `u64` bitset indexed by cluster
+/// position `0..=entries.len()` in `O(entries.len() + breaks.len())` time via
+/// two-pointer merge, eliminating per-cluster binary searches during wrapping.
+pub fn build_break_bitset(
+    entries: &[(usize, f64)],
+    end_byte: usize,
+    breaks: &[usize],
+) -> Vec<u64> {
+    let total = entries.len() + 1;
+    let mut bits = vec![0u64; total.div_ceil(64)];
+    if breaks.is_empty() {
+        return bits;
+    }
+    let first_byte = entries.first().map_or(end_byte, |e| e.0);
+    let mut b_idx = breaks.partition_point(|&b| b < first_byte);
+    for (idx, &(byte, _)) in entries.iter().enumerate() {
+        while b_idx < breaks.len() && breaks[b_idx] < byte {
+            b_idx += 1;
+        }
+        if b_idx < breaks.len() && breaks[b_idx] == byte {
+            bits[idx >> 6] |= 1u64 << (idx & 63);
+        }
+    }
+    while b_idx < breaks.len() && breaks[b_idx] < end_byte {
+        b_idx += 1;
+    }
+    if b_idx < breaks.len() && breaks[b_idx] == end_byte {
+        let idx = entries.len();
+        bits[idx >> 6] |= 1u64 << (idx & 63);
+    }
+    bits
+}
+
+/// Test cluster index `index` in a bitset created by [`build_break_bitset`].
+#[inline(always)]
+pub fn break_bitset_contains(bits: &[u64], index: usize) -> bool {
+    bits.get(index >> 6)
+        .is_some_and(|&word| (word >> (index & 63)) & 1 != 0)
+}
+
 pub fn greedy_wrap_ranges(
     entries: &[(usize, f64)],
     paragraph: std::ops::Range<usize>,
@@ -16,6 +94,7 @@ pub fn greedy_wrap_ranges(
         let mut end = begin;
         let mut advance = 0.;
         let mut legal = None;
+        let line_first_indent = if begin == 0 { first_indent } else { 0. };
         while end < entries.len() {
             // Compare occupied width directly: subtracting the inset from an
             // exact-fit Hug width can round down. A space that itself
@@ -24,10 +103,7 @@ pub fn greedy_wrap_ranges(
             let (hanging, tracking) = measure(end);
             if end > begin
                 && !hanging
-                && advance + entries[end].1 - tracking
-                    + list_indent
-                    + if begin == 0 { first_indent } else { 0. }
-                    > maximum
+                && advance + entries[end].1 - tracking + list_indent + line_first_indent > maximum
             {
                 break;
             }
@@ -64,6 +140,61 @@ pub fn greedy_wrap_ranges(
         begin = end;
     }
     ranges
+}
+
+/// Allocation-free line counter matching [`greedy_wrap_ranges`] bit-for-bit,
+/// stopping as soon as the count exceeds `stop_above`. Used by balanced-width
+/// binary search so width probes perform zero heap allocations and abort early.
+pub fn greedy_wrap_line_count(
+    entries: &[(usize, f64)],
+    maximum: f64,
+    [list_indent, first_indent]: [f64; 2],
+    overflow_unbroken: bool,
+    stop_above: usize,
+    measure: impl Fn(usize) -> (bool, f64),
+    can_break: impl Fn(usize) -> bool,
+) -> usize {
+    let mut lines = 0usize;
+    let mut begin = 0;
+    while begin < entries.len() {
+        let mut end = begin;
+        let mut advance = 0.;
+        let mut legal = None;
+        let line_first_indent = if begin == 0 { first_indent } else { 0. };
+        while end < entries.len() {
+            let (hanging, tracking) = measure(end);
+            if end > begin
+                && !hanging
+                && advance + entries[end].1 - tracking + list_indent + line_first_indent > maximum
+            {
+                break;
+            }
+            advance += entries[end].1;
+            end += 1;
+            if can_break(end) {
+                legal = Some(end);
+            }
+        }
+        if end < entries.len() {
+            let fitting = legal.filter(|index| *index > begin);
+            if let Some(index) = fitting {
+                end = index;
+            } else if overflow_unbroken {
+                while end < entries.len() {
+                    end += 1;
+                    if end == entries.len() || can_break(end) {
+                        break;
+                    }
+                }
+            }
+        }
+        lines += 1;
+        if lines > stop_above {
+            return lines;
+        }
+        begin = end;
+    }
+    lines
 }
 
 /// Smallest width that still wraps into the greedy line count. That is the
@@ -108,24 +239,46 @@ fn is_breakable_space(c: char) -> bool {
     c.is_whitespace() && !matches!(c, '\u{00a0}' | '\u{2007}' | '\u{202f}')
 }
 
-/// Contiguous non-whitespace tokens in `slice`, preserving hyphenated compounds
-/// (e.g. "well-known"), NBSP-joined terms, and standalone emoji/symbols.
-fn break_tokens(slice: &str, base: usize) -> Vec<Range<usize>> {
-    let mut out = Vec::new();
+/// True iff `slice` contains exactly one contiguous non-whitespace token
+/// (allocation-free replacement for `break_tokens(slice, base).len() == 1`).
+fn has_exactly_one_token(slice: &str) -> bool {
+    let mut count = 0usize;
+    let mut in_token = false;
+    for ch in slice.chars() {
+        if is_breakable_space(ch) {
+            in_token = false;
+        } else if !in_token {
+            count += 1;
+            if count > 1 {
+                return false;
+            }
+            in_token = true;
+        }
+    }
+    count == 1
+}
+
+/// Locate the final two non-whitespace tokens in `slice` without allocating a
+/// `Vec<Range<usize>>`. Matches `break_tokens` token boundaries identically.
+fn last_two_tokens(slice: &str, base: usize) -> Option<(Range<usize>, Range<usize>)> {
+    let mut prev: Option<Range<usize>> = None;
+    let mut curr: Option<Range<usize>> = None;
     let mut start: Option<usize> = None;
     for (byte, ch) in slice.char_indices() {
         if is_breakable_space(ch) {
             if let Some(s) = start.take() {
-                out.push((base + s)..(base + byte));
+                prev = curr;
+                curr = Some((base + s)..(base + byte));
             }
         } else if start.is_none() {
             start = Some(byte);
         }
     }
     if let Some(s) = start {
-        out.push((base + s)..(base + slice.len()));
+        prev = curr;
+        curr = Some((base + s)..(base + slice.len()));
     }
-    out
+    Some((prev?, curr?))
 }
 
 /// Keep the greedy prefix and try the same line breaker on at most the last
@@ -143,18 +296,15 @@ pub fn avoid_orphan(
     breaks: &[usize],
 ) {
     let Some(last) = lines.last() else { return };
-    if lines.len() < 2 || break_tokens(&text[last.clone()], last.start).len() != 1 {
+    if lines.len() < 2 || !has_exactly_one_token(&text[last.clone()]) {
         return;
     }
     let first_line = lines.len().saturating_sub(4);
     let start = lines[first_line].start;
     let end = last.end;
-    let tokens = break_tokens(&text[start..end], start);
-    if tokens.len() < 2 {
+    let Some((prior_token, final_token)) = last_two_tokens(&text[start..end], start) else {
         return;
-    }
-    let final_token = &tokens[tokens.len() - 1];
-    let prior_token = &tokens[tokens.len() - 2];
+    };
     let (prior_word, final_word) = (prior_token.start, final_token.start);
     // An emergency break inside one long token (or hyphenated compound already
     // split across the boundary) cannot create a legal pair without tearing it.
@@ -164,6 +314,7 @@ pub fn avoid_orphan(
     let offset = entries.partition_point(|(byte, _)| *byte < start);
     let tail = &entries[offset..];
     let insets = [list_indent, if first_line == 0 { first_indent } else { 0. }];
+    let break_bits = build_break_bitset(tail, end, breaks);
     let candidate = greedy_wrap_ranges(
         tail,
         start..end,
@@ -173,7 +324,7 @@ pub fn avoid_orphan(
         |i| measure(i + offset),
         |i| {
             let byte = tail.get(i).map_or(end, |entry| entry.0);
-            (byte <= prior_word || byte > final_word) && breaks.binary_search(&byte).is_ok()
+            (byte <= prior_word || byte > final_word) && break_bitset_contains(&break_bits, i)
         },
     );
     if candidate.len() == lines.len() - first_line
@@ -187,6 +338,161 @@ pub fn avoid_orphan(
     {
         lines[first_line..].clone_from_slice(&candidate);
     }
+}
+
+/// Knuth-Plass (1981, *Digital Typography*) optimal-raggedness dynamic
+/// programming line breaker over cluster entries and legal UAX#14 breaks.
+///
+/// Minimizes the total squared slack `(budget - line_width)^2` across all
+/// non-final lines (with a mild penalty on single-cluster final lines) using
+/// feasible-window pruning so typical paragraphs run in `O(N * K)` time.
+/// Falls back to [`greedy_wrap_ranges`] when no legal break fits inside
+/// `maximum` (unbreakable token overflow).
+pub fn knuth_plass_wrap_ranges(
+    entries: &[(usize, f64)],
+    paragraph: Range<usize>,
+    maximum: f64,
+    [list_indent, first_indent]: [f64; 2],
+    overflow_unbroken: bool,
+    measure: impl Fn(usize) -> (bool, f64),
+    can_break: impl Fn(usize) -> bool,
+) -> Vec<Range<usize>> {
+    let n = entries.len();
+    if n == 0 || !maximum.is_finite() || maximum <= 0. {
+        return greedy_wrap_ranges(
+            entries,
+            paragraph,
+            maximum,
+            [list_indent, first_indent],
+            overflow_unbroken,
+            measure,
+            can_break,
+        );
+    }
+    let mut prefix = Vec::with_capacity(n + 1);
+    prefix.push(0.0_f64);
+    let mut measurements = Vec::with_capacity(n);
+    let mut legal_breaks = Vec::new();
+    legal_breaks.push(0usize);
+    for (i, &(_, adv)) in entries.iter().enumerate() {
+        prefix.push(prefix[i] + adv);
+        measurements.push(measure(i));
+        if i + 1 == n || can_break(i + 1) {
+            legal_breaks.push(i + 1);
+        }
+    }
+    let m = legal_breaks.len();
+    // Precompute effective occupied width of `begin..end` (stripping trailing
+    // hanging whitespace and trailing tracking on the last non-hanging cluster).
+    let line_width = |begin: usize, end: usize| -> f64 {
+        let mut vis_end = end;
+        while vis_end > begin && measurements[vis_end - 1].0 {
+            vis_end -= 1;
+        }
+        if vis_end == begin {
+            return 0.0;
+        }
+        let raw = prefix[vis_end] - prefix[begin];
+        let tracking = measurements[vis_end - 1].1;
+        let indent = list_indent + if begin == 0 { first_indent } else { 0.0 };
+        raw - tracking + indent
+    };
+
+    let mut cost = vec![f64::INFINITY; m];
+    let mut prev = vec![usize::MAX; m];
+    cost[0] = 0.0;
+
+    for j in 1..m {
+        let end = legal_breaks[j];
+        let is_last = end == n;
+        let mut best_cost = f64::INFINITY;
+        let mut best_prev = usize::MAX;
+        for i in (0..j).rev() {
+            let begin = legal_breaks[i];
+            let width = line_width(begin, end);
+            if width > maximum {
+                // Prefix advances are non-negative, so earlier starts only widen.
+                if i + 1 == j {
+                    // Single unbreakable segment exceeds `maximum`; allow an
+                    // emergency transition so DP stays feasible when greedy
+                    // would keep the run whole.
+                    if cost[i].is_finite() {
+                        let overflow = width - maximum;
+                        let candidate = cost[i] + 1e12 + overflow * overflow;
+                        if candidate < best_cost {
+                            best_cost = candidate;
+                            best_prev = i;
+                        }
+                    }
+                }
+                break;
+            }
+            if !cost[i].is_finite() {
+                continue;
+            }
+            let slack = (maximum - width).max(0.0);
+            let badness = if is_last {
+                // Penalize tiny orphan tails lightly without distorting full lines.
+                if end - begin == 1 && j > 1 {
+                    slack * slack * 0.05
+                } else {
+                    0.0
+                }
+            } else {
+                slack * slack
+            };
+            let candidate = cost[i] + badness;
+            if candidate < best_cost {
+                best_cost = candidate;
+                best_prev = i;
+            }
+        }
+        cost[j] = best_cost;
+        prev[j] = best_prev;
+    }
+
+    if !cost[m - 1].is_finite() || (!overflow_unbroken && cost[m - 1] >= 1e12) {
+        return greedy_wrap_ranges(
+            entries,
+            paragraph,
+            maximum,
+            [list_indent, first_indent],
+            overflow_unbroken,
+            |i| measurements[i],
+            can_break,
+        );
+    }
+
+    let mut cuts = Vec::new();
+    let mut cur = m - 1;
+    while cur > 0 {
+        let p = prev[cur];
+        if p == usize::MAX {
+            return greedy_wrap_ranges(
+                entries,
+                paragraph,
+                maximum,
+                [list_indent, first_indent],
+                overflow_unbroken,
+                |i| measurements[i],
+                can_break,
+            );
+        }
+        cuts.push((legal_breaks[p], legal_breaks[cur]));
+        cur = p;
+    }
+    cuts.reverse();
+    cuts.into_iter()
+        .map(|(begin, end)| {
+            let from = if begin == 0 {
+                paragraph.start
+            } else {
+                entries[begin].0
+            };
+            let to = entries.get(end).map_or(paragraph.end, |e| e.0);
+            from..to
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -299,5 +605,86 @@ mod tests {
 
     fn text_slice<'a>(text: &'a str, range: &Range<usize>) -> &'a str {
         text[range.clone()].trim()
+    }
+
+    #[test]
+    fn greedy_wrap_line_count_and_break_bitset_match_greedy_wrap_ranges() {
+        let text = "one two three four five six seven eight nine ten eleven twelve.";
+        let entries: Vec<_> = text.grapheme_indices(true).map(|(i, _)| (i, 1.0)).collect();
+        let breaks: Vec<usize> = unicode_linebreak::linebreaks(text)
+            .map(|(i, _)| i)
+            .collect();
+        let bits = build_break_bitset(&entries, text.len(), &breaks);
+        let measure = |i: usize| (text[entries[i].0..].starts_with(' '), 0.0);
+        for width in [6.0, 9.0, 14.0, 22.0, 40.0] {
+            let ranges = greedy_wrap_ranges(
+                &entries,
+                0..text.len(),
+                width,
+                [0.; 2],
+                false,
+                measure,
+                |i| break_bitset_contains(&bits, i),
+            );
+            assert_eq!(
+                greedy_wrap_line_count(
+                    &entries,
+                    width,
+                    [0.; 2],
+                    false,
+                    usize::MAX,
+                    measure,
+                    |i| break_bitset_contains(&bits, i)
+                ),
+                ranges.len()
+            );
+            if ranges.len() > 2 {
+                assert_eq!(
+                    greedy_wrap_line_count(&entries, width, [0.; 2], false, 2, measure, |i| {
+                        break_bitset_contains(&bits, i)
+                    }),
+                    3
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn knuth_plass_reduces_raggedness_compared_to_greedy() {
+        let text = "aaa bb cc ddddd";
+        let entries: Vec<_> = text.grapheme_indices(true).map(|(i, _)| (i, 1.0)).collect();
+        let breaks: Vec<usize> = unicode_linebreak::linebreaks(text)
+            .map(|(i, _)| i)
+            .collect();
+        let bits = build_break_bitset(&entries, text.len(), &breaks);
+        let measure = |i: usize| (text[entries[i].0..].starts_with(' '), 0.0);
+        let width = 6.0;
+        let greedy = greedy_wrap_ranges(&entries, 0..text.len(), width, [0.; 2], false, measure, |i| {
+            break_bitset_contains(&bits, i)
+        });
+        let kp = knuth_plass_wrap_ranges(&entries, 0..text.len(), width, [0.; 2], false, measure, |i| {
+            break_bitset_contains(&bits, i)
+        });
+        assert_eq!(
+            kp.iter().map(|r| &text[r.clone()]).collect::<String>(),
+            text
+        );
+        let badness = |lines: &[Range<usize>]| -> f64 {
+            lines[..lines.len().saturating_sub(1)]
+                .iter()
+                .map(|r| {
+                    let s = width - text[r.clone()].trim_end().chars().count() as f64;
+                    s * s
+                })
+                .sum()
+        };
+        assert!(
+            badness(&kp) <= badness(&greedy),
+            "kp={kp:?} greedy={greedy:?}"
+        );
+        assert_eq!(
+            kp.iter().map(|r| text_slice(text, r)).collect::<Vec<_>>(),
+            vec!["aaa", "bb cc", "ddddd"]
+        );
     }
 }

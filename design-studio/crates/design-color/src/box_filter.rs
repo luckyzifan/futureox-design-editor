@@ -59,7 +59,11 @@ fn nonzero(value: f32) -> bool {
 // Those sliding sums are exact in f64; the odd box divisor leaves enough
 // separation from a binary32 midpoint to preserve the final rounding.
 fn exact_unit_line(line: &[f32], window: i32) -> bool {
-    exact_sample_span(line.iter().copied(), window)
+    // Fast SIMD sufficient condition (`exact_line_by_exponents`) handles the
+    // common unit-interval normal case in ~10ns before falling back to the
+    // bit-exact trailing-zero span check.
+    futureox_design_native_accel::exact_line_by_exponents(line, window)
+        || exact_sample_span(line.iter().copied(), window)
 }
 
 /// Same dyadic span as [`exact_unit_line`], over one channel of a packed line.

@@ -10,10 +10,8 @@ use crate::{
     scene::{Document, Node},
     zoom_support::{self, ZoomBounds},
 };
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use rustc_hash::FxHashMap;
+use std::{collections::HashSet, sync::Arc};
 
 pub(crate) struct PageHalo {
     pub pixels: i32,
@@ -245,7 +243,7 @@ struct Leaf {
     shape: Option<(Option<Rect>, Box<Prepared>)>,
 }
 pub(crate) struct FrameGeometry {
-    leaves: HashMap<*const Node, Leaf>,
+    leaves: FxHashMap<*const Node, Leaf>,
     empty: Arc<Vec<Contour>>,
     bytes: usize,
     limit: usize,
@@ -254,7 +252,7 @@ pub(crate) struct FrameGeometry {
 impl FrameGeometry {
     fn new() -> Self {
         Self {
-            leaves: HashMap::new(),
+            leaves: FxHashMap::default(),
             empty: Arc::default(),
             retiring: false,
             bytes: 0,
@@ -288,19 +286,15 @@ impl FrameGeometry {
         if self.retiring { return; }
         let key = std::ptr::from_ref(node);
         let charge = 4 * (std::mem::size_of::<(*const Node, Leaf)>() + 16);
-        if self.bytes + charge <= self.limit
-            && !self.leaves.contains_key(&key)
-            && self.leaves.try_reserve(1).is_ok()
-        {
-            self.bytes += charge;
-            self.leaves.insert(
-                key,
-                Leaf {
+        if self.bytes + charge <= self.limit && self.leaves.try_reserve(1).is_ok() {
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.leaves.entry(key) {
+                self.bytes += charge;
+                slot.insert(Leaf {
                     support,
                     matrix,
                     shape: None,
-                },
-            );
+                });
+            }
         }
     }
     pub fn shape(
@@ -365,7 +359,7 @@ impl FrameGeometry {
     /// Release other tiles' payloads and the key table before allocating layers.
     pub fn retire_if_finished(&mut self) {
         if self.retiring {
-            self.leaves = HashMap::new();
+            self.leaves = FxHashMap::default();
             self.bytes = 0;
         }
     }

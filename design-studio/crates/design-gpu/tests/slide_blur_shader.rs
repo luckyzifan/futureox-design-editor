@@ -81,7 +81,11 @@ fn slide_blur_routes_all_box_means_through_the_exact_reciprocal_helper() {
     let store = wgsl_function_body(SLIDE_BLUR, "fn store_tile_mean(");
     assert!(store.contains("let mean = exact_box_mean(rgba, window, inv);"));
 
-    for marker in ["fn slideBoxTiled(", "fn slideBoxTiledBlocks("] {
+    for marker in [
+        "fn slideBoxTiled(",
+        "fn slideBoxTiledBlocks(",
+        "fn slideBoxTiledPrefix(",
+    ] {
         let body = wgsl_function_body(SLIDE_BLUR, marker);
         assert!(body.contains("let inv = 1.0 / f32(window);"), "{marker}");
         assert!(
@@ -255,6 +259,7 @@ async fn slide_blur_tiled_and_blocks_match_slide_box_and_oracle_on_metal() {
         let p_scan = make_pipeline("slideBox");
         let p_tiled = make_pipeline("slideBoxTiled");
         let p_blocks = make_pipeline("slideBoxTiledBlocks");
+        let p_prefix = make_pipeline("slideBoxTiledPrefix");
 
         let read_texture = |tex: &wgpu::Texture, w: u32, h: u32| -> Vec<u8> {
             let bpr = (w * 4).div_ceil(256) * 256;
@@ -444,6 +449,7 @@ async fn slide_blur_tiled_and_blocks_match_slide_box_and_oracle_on_metal() {
                                 ("slideBox", &p_scan),
                                 ("slideBoxTiled", &p_tiled),
                                 ("slideBoxTiledBlocks", &p_blocks),
+                                ("slideBoxTiledPrefix", &p_prefix),
                             ]
                         };
                         for &(entry, pipeline) in entries {

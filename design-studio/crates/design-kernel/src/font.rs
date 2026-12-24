@@ -3640,17 +3640,21 @@ impl Fonts {
             )?;
             // A fallback preview may be narrower while keeping the authored
             // wrap decisions. Fit against the advances of the unscaled face.
-            let mut clusters = BTreeMap::<usize, f64>::new();
-            for glyph in &initial {
-                *clusters.entry(glyph.byte).or_default() += glyph.wrap_advance;
-            }
+            let entries = futureox_design_text::wrap::coalesce_cluster_advances(
+                initial.iter().map(|g| (g.byte, g.wrap_advance)),
+                initial.len(),
+            );
             let mut ranges = Vec::new();
-            if let Some(maximum) = limit.filter(|_| !clusters.is_empty()) {
+            if let Some(maximum) = limit.filter(|_| !entries.is_empty()) {
                 let breaks: Vec<_> = unicode_linebreak::linebreaks(value)
                     .map(|(p, _)| paragraph.start + p)
                     .collect();
                 debug_assert!(breaks.windows(2).all(|pair| pair[0] <= pair[1]));
-                let entries: Vec<_> = clusters.into_iter().collect();
+                let break_bits = futureox_design_text::wrap::build_break_bitset(
+                    &entries,
+                    paragraph.end,
+                    &breaks,
+                );
                 let insets = [list_indent, style.paragraph_indent.max(0.)];
                 let measure = |index: usize| {
                     let byte = entries[index].0;
@@ -3660,12 +3664,8 @@ impl Fonts {
                         .is_some_and(|ch| matches!(ch, ' ' | '\t'));
                     (hanging, cluster_tracking(runs, utf16[byte], style))
                 };
-                let can_break = |index| {
-                    let byte = entries
-                        .get(index)
-                        .map_or(paragraph.end, |entry: &(usize, f64)| entry.0);
-                    breaks.binary_search(&byte).is_ok()
-                };
+                let can_break =
+                    |index| futureox_design_text::wrap::break_bitset_contains(&break_bits, index);
                 let mut greedy = greedy_wrap_ranges(
                     &entries,
                     paragraph.clone(),
@@ -3691,34 +3691,32 @@ impl Fonts {
                     && style.writing_mode != "vertical"
                     && greedy.len() > 1
                 {
-                    // Width probes revisit the same clusters, styles and break
-                    // positions. Only the floating-point width comparison varies.
                     let measurements: Vec<_> = (0..entries.len()).map(measure).collect();
-                    let break_positions: Vec<_> = (0..=entries.len()).map(can_break).collect();
-                    let wrap_at = |width| {
-                        greedy_wrap_ranges(
+                    let balanced = balanced_wrap_width(&entries, maximum, greedy.len(), |width| {
+                        futureox_design_text::wrap::greedy_wrap_line_count(
                             &entries,
-                            paragraph.clone(),
                             width,
                             insets,
                             overflow_unbroken,
+                            greedy.len(),
                             |index| measurements[index],
-                            |index| break_positions[index],
+                            &can_break,
                         )
-                    };
-                    let balanced = balanced_wrap_width(&entries, maximum, greedy.len(), |width| {
-                        wrap_at(width).len()
                     });
                     let balanced_ranges = if (balanced - maximum).abs() <= 1e-4 {
                         greedy.clone()
                     } else {
-                        wrap_at(balanced)
+                        greedy_wrap_ranges(
+                            &entries,
+                            paragraph.clone(),
+                            balanced,
+                            insets,
+                            overflow_unbroken,
+                            |index| measurements[index],
+                            &can_break,
+                        )
                     };
-                    if balanced_ranges.len() > greedy.len() {
-                        greedy
-                    } else {
-                        balanced_ranges
-                    }
+                    if balanced_ranges.len() > greedy.len() { greedy } else { balanced_ranges }
                 } else {
                     greedy
                 };

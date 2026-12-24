@@ -101,9 +101,144 @@ impl Serialize for ChildrenSource<'_> {
         seq.end()
     }
 }
+const LRU_NONE: u32 = u32::MAX;
+
+struct LruNode {
+    prev: u32,
+    next: u32,
+    key: Option<Key>,
+}
+
+/// Intrusive doubly-linked slab LRU (`TAOCP` Vol. 1 §2.2.5) replacing
+/// `BTreeMap<u64, Key>`. Every touch, eviction, and removal is `O(1)` with
+/// zero heap node allocations and zero `Key` clones on cache hits.
+struct TransferLru {
+    nodes: Vec<LruNode>,
+    free: Vec<u32>,
+    head: u32,
+    tail: u32,
+}
+
+impl Default for TransferLru {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            free: Vec::new(),
+            head: LRU_NONE,
+            tail: LRU_NONE,
+        }
+    }
+}
+
+impl TransferLru {
+    #[inline]
+    fn push_back(&mut self, key: Key) -> u32 {
+        let slot = match self.free.pop() {
+            Some(s) => {
+                let n = &mut self.nodes[s as usize];
+                n.prev = self.tail;
+                n.next = LRU_NONE;
+                n.key = Some(key);
+                s
+            }
+            None => {
+                let s = self.nodes.len() as u32;
+                self.nodes.push(LruNode {
+                    prev: self.tail,
+                    next: LRU_NONE,
+                    key: Some(key),
+                });
+                s
+            }
+        };
+        if self.tail != LRU_NONE {
+            self.nodes[self.tail as usize].next = slot;
+        } else {
+            self.head = slot;
+        }
+        self.tail = slot;
+        slot
+    }
+
+    #[inline]
+    fn touch(&mut self, slot: u32) {
+        if self.tail == slot {
+            return;
+        }
+        let (prev, next) = {
+            let n = &self.nodes[slot as usize];
+            (n.prev, n.next)
+        };
+        if prev != LRU_NONE {
+            self.nodes[prev as usize].next = next;
+        } else {
+            self.head = next;
+        }
+        if next != LRU_NONE {
+            self.nodes[next as usize].prev = prev;
+        }
+        let old_tail = self.tail;
+        self.nodes[slot as usize].prev = old_tail;
+        self.nodes[slot as usize].next = LRU_NONE;
+        if old_tail != LRU_NONE {
+            self.nodes[old_tail as usize].next = slot;
+        } else {
+            self.head = slot;
+        }
+        self.tail = slot;
+    }
+
+    #[inline]
+    fn remove(&mut self, slot: u32) -> Option<Key> {
+        let (prev, next, key) = {
+            let n = &mut self.nodes[slot as usize];
+            (n.prev, n.next, n.key.take())
+        };
+        key.as_ref()?;
+        if prev != LRU_NONE {
+            self.nodes[prev as usize].next = next;
+        } else {
+            self.head = next;
+        }
+        if next != LRU_NONE {
+            self.nodes[next as usize].prev = prev;
+        } else {
+            self.tail = prev;
+        }
+        self.free.push(slot);
+        key
+    }
+
+    #[inline]
+    fn pop_front(&mut self) -> Option<Key> {
+        let head = self.head;
+        if head == LRU_NONE {
+            return None;
+        }
+        self.remove(head)
+    }
+
+    #[inline]
+    fn tail_key(&self) -> Option<&Key> {
+        if self.tail == LRU_NONE {
+            None
+        } else {
+            self.nodes[self.tail as usize].key.as_ref()
+        }
+    }
+
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.nodes.clear();
+        self.free.clear();
+        self.head = LRU_NONE;
+        self.tail = LRU_NONE;
+    }
+}
+
 struct Entry {
     id: u32,
-    age: u64,
+    lru_slot: u32,
     bytes: usize,
     key: Key,
 }
@@ -968,7 +1103,7 @@ pub(crate) struct FrameSceneContext {
     scope: String,
     binding: String,
     entries: rustc_hash::FxHashMap<Key, Entry>,
-    ages: BTreeMap<u64, Key>,
+    lru: TransferLru,
     bytes: usize,
     // Only transferable resources occupy the receiver's acknowledgement
     // ranges. Node/image comparison IDs live in their own scope-local space.
@@ -1056,7 +1191,7 @@ impl FrameSceneContext {
         }
         self.cached = None;
         while self.bytes() > limit {
-            let Some((_, key)) = self.ages.pop_first() else {
+            let Some(key) = self.lru.pop_front() else {
                 break;
             };
             self.evict_transfer(&key);
@@ -1223,17 +1358,17 @@ impl FrameSceneContext {
         }
     }
     fn reuse_transfer(&mut self, key: &Key) -> Result<Option<(u32, Arc<[u8]>)>, String> {
-        let Some(entry) = self.entries.get_mut(key) else {
+        let Some(entry) = self.entries.get(key) else {
             return Ok(None);
         };
         self.clock = self
             .clock
             .checked_add(1)
             .ok_or("Frame resource clock exhausted")?;
-        self.ages.remove(&entry.age);
-        entry.age = self.clock;
-        self.ages.insert(self.clock, key.clone());
-        Ok(Some((entry.id, key.data.clone())))
+        let id = entry.id;
+        let slot = entry.lru_slot;
+        self.lru.touch(slot);
+        Ok(Some((id, key.data.clone())))
     }
     fn intern_curve(
         &mut self,
@@ -1274,16 +1409,17 @@ impl FrameSceneContext {
         };
         if let Some(entry) = self
             .entries
-            .get_mut(&BorrowedKey { kind, digest, data } as &dyn KeyLookup)
+            .get(&BorrowedKey { kind, digest, data } as &dyn KeyLookup)
         {
             self.clock = self
                 .clock
                 .checked_add(1)
                 .ok_or("Frame resource clock exhausted")?;
-            self.ages.remove(&entry.age);
-            entry.age = self.clock;
-            self.ages.insert(self.clock, entry.key.clone());
-            return Ok((entry.id, entry.key.data.clone()));
+            let id = entry.id;
+            let slot = entry.lru_slot;
+            let payload = entry.key.data.clone();
+            self.lru.touch(slot);
+            return Ok((id, payload));
         }
         self.intern_owned(kind, digest, Arc::from(data))
     }
@@ -1322,7 +1458,7 @@ impl FrameSceneContext {
             .saturating_sub(self.cached.as_ref().map_or(0, |frame| frame.charge));
         if !self.scope.is_empty() && bytes <= limit {
             while self.bytes + bytes > limit {
-                let Some((_, old)) = self.ages.pop_first() else {
+                let Some(old) = self.lru.pop_front() else {
                     break;
                 };
                 self.evict_transfer(&old);
@@ -1332,22 +1468,23 @@ impl FrameSceneContext {
             } else if kind == 2 {
                 self.node_transfer_keys.insert(id, key.clone());
             }
+            let lru_slot = self.lru.push_back(key.clone());
             self.entries.insert(
                 key.clone(),
                 Entry {
                     id,
-                    age: self.clock,
+                    lru_slot,
                     bytes,
-                    key: key.clone(),
+                    key,
                 },
             );
-            self.ages.insert(self.clock, key);
             self.bytes += bytes;
         }
         Ok((id, data))
     }
     fn evict_transfer(&mut self, key: &Key) {
         if let Some(entry) = self.entries.remove(key) {
+            self.lru.remove(entry.lru_slot);
             self.bytes -= entry.bytes;
             if key.kind == CURVE_RESOURCE {
                 self.curve_transfer_keys.remove(&entry.id);
@@ -1380,7 +1517,7 @@ impl FrameSceneContext {
             .saturating_sub(self.cached.as_ref().map_or(0, |f| f.charge));
         if !self.scope.is_empty() && self.semantic_bytes.saturating_add(charge) <= limit {
             while self.bytes + self.semantic_bytes + charge > limit {
-                let Some((_, old)) = self.ages.pop_first() else {
+                let Some(old) = self.lru.pop_front() else {
                     break;
                 };
                 self.evict_transfer(&old);
@@ -1399,16 +1536,14 @@ impl FrameSceneContext {
         retained: bool,
     ) -> Result<(u32, Arc<[u8]>), String> {
         if let Some(key) = self.image_transfer_keys.get(&source).cloned() {
-            if let Some(entry) = self.entries.get_mut(&key) {
+            if let Some(entry) = self.entries.get(&key) {
                 self.clock = self
                     .clock
                     .checked_add(1)
                     .ok_or("Frame resource clock exhausted")?;
                 let id = entry.id;
-                let old = entry.age;
-                entry.age = self.clock;
-                self.ages.remove(&old);
-                self.ages.insert(self.clock, key.clone());
+                let slot = entry.lru_slot;
+                self.lru.touch(slot);
                 self.image_transfer_hits += 1;
                 return Ok((id, key.data));
             }
@@ -1418,7 +1553,7 @@ impl FrameSceneContext {
         }
         let result = self.intern_slice(1, uri.as_bytes())?;
         if retained {
-            if let Some(key) = self.ages.get(&self.clock).cloned() {
+            if let Some(key) = self.lru.tail_key().cloned() {
                 if self
                     .entries
                     .get(&key)
@@ -1485,7 +1620,7 @@ impl FrameSceneContext {
             .saturating_sub(self.cached.as_ref().map_or(0, |f| f.charge));
         if !self.scope.is_empty() && self.semantic_bytes.saturating_add(charge) <= limit {
             while self.bytes + self.semantic_bytes + charge > limit {
-                let Some((_, old)) = self.ages.pop_first() else {
+                let Some(old) = self.lru.pop_front() else {
                     break;
                 };
                 self.evict_transfer(&old);
@@ -1660,9 +1795,6 @@ impl FrameSceneContext {
                 .map(|(_, key)| key.clone())
                 .collect();
             for key in obsolete {
-                if let Some(entry) = self.entries.get(&key) {
-                    self.ages.remove(&entry.age);
-                }
                 self.evict_transfer(&key);
             }
         }
@@ -1993,7 +2125,7 @@ impl FrameSceneContext {
                 while self.bytes + self.semantic_bytes + self.source_history_bytes + charge
                     > cache_limit
                 {
-                    let Some((_, old)) = self.ages.pop_first() else {
+                    let Some(old) = self.lru.pop_front() else {
                         break;
                     };
                     self.evict_transfer(&old);
@@ -2411,7 +2543,6 @@ mod cached_digest_tests {
             original
         );
         let key = frame.curve_transfer_keys[&original].clone();
-        frame.ages.remove(&frame.entries[&key].age);
         frame.evict_transfer(&key);
         assert_ne!(
             frame.intern_curve(&words, Some(original)).unwrap().0,

@@ -1,5 +1,5 @@
 //! Equal gaps for a fixed set of gesture targets.
-use super::{Axis, Snap, WorldRect, finite_rect};
+use super::{Axis, Snap, WorldRect, f64_to_sortable_u64, finite_rect, radix_sort_by_u64_key};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -148,13 +148,21 @@ impl RankBuf {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CrossLeaf {
+    cross_end: f64,
+    rank: u32,
+}
+
 /// Flat contiguous block-aggregated augmented interval tree over cross-axis
-/// extents. Pruning uses `block_max[node] + threshold < moving.cross_start`;
-/// because binary64 addition by a positive `threshold` is monotone, every
-/// pruned span provably violates `moving.cross_start <= span.cross_end + threshold`
-/// with zero 1-ULP false prunes.
+/// extents splitting search-only `cross_starts` (8 `f64`s per 64B cache line)
+/// from co-accessed leaf `(cross_end, rank)` pairs (16 bytes, 4 per cache line).
+/// Pruning uses `block_max[node] + threshold < moving.cross_start`, which is
+/// exact with zero 1-ULP false prunes because binary64 addition by positive
+/// `threshold` is monotone.
 struct CrossBandIndex {
-    entries: Vec<CrossEntry>,
+    cross_starts: Vec<f64>,
+    leaves: Vec<CrossLeaf>,
     block_max: Vec<f64>,
     leaf_base: usize,
 }
@@ -173,15 +181,25 @@ impl CrossBandIndex {
                 rank: rank as u32,
             })
             .collect();
-        entries.sort_by(|a, b| a.cross_start.total_cmp(&b.cross_start));
-        let block_count = entries.len().div_ceil(CROSS_BLOCK_SIZE);
+        radix_sort_by_u64_key(&mut entries, |e| f64_to_sortable_u64(e.cross_start));
+        let n = entries.len();
+        let mut cross_starts = Vec::with_capacity(n);
+        let mut leaves = Vec::with_capacity(n);
+        for e in &entries {
+            cross_starts.push(e.cross_start);
+            leaves.push(CrossLeaf {
+                cross_end: e.cross_end,
+                rank: e.rank,
+            });
+        }
+        let block_count = n.div_ceil(CROSS_BLOCK_SIZE);
         let leaf_base = block_count.next_power_of_two();
         let mut block_max = vec![f64::NEG_INFINITY; leaf_base * 2];
-        for (block, chunk) in entries.chunks(CROSS_BLOCK_SIZE).enumerate() {
+        for (block, chunk) in leaves.chunks(CROSS_BLOCK_SIZE).enumerate() {
             let mut max_end = f64::NEG_INFINITY;
-            for entry in chunk {
-                if entry.cross_end > max_end {
-                    max_end = entry.cross_end;
+            for leaf in chunk {
+                if leaf.cross_end > max_end {
+                    max_end = leaf.cross_end;
                 }
             }
             block_max[leaf_base + block] = max_end;
@@ -192,7 +210,8 @@ impl CrossBandIndex {
             block_max[node] = left.max(right);
         }
         Some(Self {
-            entries,
+            cross_starts,
+            leaves,
             block_max,
             leaf_base,
         })
@@ -203,46 +222,46 @@ impl CrossBandIndex {
     /// caller to fall back to the zero-allocation linear scan.
     fn collect_near(&self, moving: Span, threshold: f64, buf: &mut RankBuf) -> bool {
         let hi = self
-            .entries
-            .partition_point(|e| e.cross_start <= moving.cross_end + threshold);
+            .cross_starts
+            .partition_point(|&v| v <= moving.cross_end + threshold);
         if hi == 0 {
             return true;
         }
-        let limit_blocks = hi.div_ceil(CROSS_BLOCK_SIZE);
-        let max_k = (self.entries.len() / 4).max(INLINE_RANK_CAP);
-        let mut stack = [(0usize, 0usize, 0usize); 64];
+        let limit_blocks = hi.div_ceil(CROSS_BLOCK_SIZE) as u32;
+        let max_k = (self.cross_starts.len() / 4).max(INLINE_RANK_CAP);
+        let mut stack = [(0u32, 0u32, 0u32); 32];
         let mut sp = 0usize;
         if !(self.block_max[1] + threshold < moving.cross_start) {
-            stack[0] = (1, 0, self.leaf_base);
+            stack[0] = (1, 0, self.leaf_base as u32);
             sp = 1;
         }
         while sp > 0 {
             sp -= 1;
             let (node, start_block, span) = stack[sp];
             if span == 1 {
-                let lo_idx = start_block * CROSS_BLOCK_SIZE;
+                let lo_idx = start_block as usize * CROSS_BLOCK_SIZE;
                 let hi_idx = (lo_idx + CROSS_BLOCK_SIZE).min(hi);
-                for entry in &self.entries[lo_idx..hi_idx] {
-                    if moving.cross_start <= entry.cross_end + threshold {
+                for leaf in &self.leaves[lo_idx..hi_idx] {
+                    if moving.cross_start <= leaf.cross_end + threshold {
                         if buf.len() >= max_k {
                             return false;
                         }
-                        buf.push(entry.rank);
+                        buf.push(leaf.rank);
                     }
                 }
                 continue;
             }
             let half = span >> 1;
             let right_start = start_block + half;
-            let right = node * 2 + 1;
+            let right = (node << 1) | 1;
             if right_start < limit_blocks
-                && !(self.block_max[right] + threshold < moving.cross_start)
+                && !(self.block_max[right as usize] + threshold < moving.cross_start)
             {
                 stack[sp] = (right, right_start, half);
                 sp += 1;
             }
-            let left = node * 2;
-            if !(self.block_max[left] + threshold < moving.cross_start) {
+            let left = node << 1;
+            if !(self.block_max[left as usize] + threshold < moving.cross_start) {
                 stack[sp] = (left, start_block, half);
                 sp += 1;
             }
@@ -365,16 +384,17 @@ pub struct SpacingIndex {
 
 impl SpacingIndex {
     pub fn new(siblings: &[WorldRect]) -> Self {
-        let spans = [Axis::X, Axis::Y].map(|axis| {
-            let mut spans: Vec<_> = siblings
-                .iter()
-                .copied()
-                .filter(|r| finite_rect(*r) && r.w > 0. && r.h > 0.)
-                .map(|r| Span::new(r, axis))
-                .collect();
-            spans.sort_by(|a, b| a.start.total_cmp(&b.start));
-            spans
-        });
+        let mut spans_x = Vec::with_capacity(siblings.len());
+        let mut spans_y = Vec::with_capacity(siblings.len());
+        for &r in siblings {
+            if finite_rect(r) && r.w > 0. && r.h > 0. {
+                spans_x.push(Span::new(r, Axis::X));
+                spans_y.push(Span::new(r, Axis::Y));
+            }
+        }
+        radix_sort_by_u64_key(&mut spans_x, |s| f64_to_sortable_u64(s.start));
+        radix_sort_by_u64_key(&mut spans_y, |s| f64_to_sortable_u64(s.start));
+        let spans = [spans_x, spans_y];
         let max_end = spans.each_ref().map(|spans| {
             let mut running = f64::NEG_INFINITY;
             spans

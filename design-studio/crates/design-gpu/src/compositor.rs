@@ -211,17 +211,16 @@ fn batchable(scene: &GpuScene, n: &GpuNode) -> bool {
 }
 /// First vec4 word of a path's sampled interval program when every coherent
 /// sample is classified 0/1 by the shared `sampleCoverage` evaluator. Header 3
-/// holds four correlated spans per row and header 4 the sampled rectangle
-/// record; the continuous area (0/1) and compact (5) programs keep their
-/// fractional masks and ordinary draws. The instanced batch evaluates the same
-/// program words at the same sample positions, so batching is byte-exact.
+/// holds four correlated spans per row, header 4 the sampled rectangle record,
+/// and header 5 the compact span-word program (`dense_coverage::pack`); the
+/// continuous area (0/1) programs keep their fractional masks and ordinary draws.
 fn area_program_first(scene: &GpuScene, p: &GpuPath) -> Option<u32> {
     let area = p.area.as_ref()?;
     if p.rect.empty() {
         return None;
     }
     let header = *scene.curves.get(area.first as usize * 4)?;
-    (header == 3. || header == 4.).then_some(area.first)
+    (header == 3. || header == 4. || header == 5.).then_some(area.first)
 }
 /// One ordered solid-batch record: either the whole-pixel rectangle test, a
 /// sampled interval program, or the legacy winding program (`analytic`).
@@ -2567,6 +2566,25 @@ impl<'c> Compositor<'_, '_, 'c> {
         let mut at = 0;
         let mut optical_prefix: Option<(&str, Vec<Surface>)> = None;
         let mut paint_before: Option<&String> = None;
+        let fuse_noop = self.plane_fusion() && !scene.float_compositing;
+        // Exact no-op leaves (zero opacity, or plane-fused invisible-fill leaves)
+        // cannot change any sample plane and never break an adjacent solid batch.
+        let is_noop_leaf = |n: &GpuNode| -> bool {
+            n.opacity <= 0.
+                || (fuse_noop
+                    && n.opacity == 1.
+                    && n.blend == "normal"
+                    && !n.passthrough
+                    && !n.mask
+                    && n.mask_id.is_none()
+                    && n.tint.is_none()
+                    && !n.clip
+                    && n.texture_replay.is_none()
+                    && n.children.is_empty()
+                    && n.effects.is_empty()
+                    && n.strokes.is_empty()
+                    && n.fills.iter().all(|paint| !paint.visible))
+        };
         while at < ids.len() {
             if optical_prefix
                 .as_ref()
@@ -2593,32 +2611,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                 continue;
             };
             at += 1;
-            if n.opacity <= 0. {
-                continue;
-            }
-            // A leaf that paints nothing cannot change any sample plane: every
-            // write the historical path makes for it is an exact no-op (four
-            // clears of fresh layers, then a source-over of the all-zero layer
-            // onto the backdrop, which keeps the destination bit for bit at
-            // any opacity because both mode 15 and mode 29 are premultiplied
-            // over). Skip the eight passes. Nodes that fade an empty layer
-            // through mode 28 (pass-through interpolation), blend something
-            // other than normal, or composite floats keep the old path.
-            if self.plane_fusion()
-                && !scene.float_compositing
-                && n.opacity == 1.
-                && n.blend == "normal"
-                && !n.passthrough
-                && !n.mask
-                && n.mask_id.is_none()
-                && n.tint.is_none()
-                && !n.clip
-                && n.texture_replay.is_none()
-                && n.children.is_empty()
-                && n.effects.is_empty()
-                && n.strokes.is_empty()
-                && n.fills.iter().all(|paint| !paint.visible)
-            {
+            if is_noop_leaf(n) {
                 continue;
             }
             let has_prior = optical_prefix.is_some();
@@ -2656,10 +2649,15 @@ impl<'c> Compositor<'_, '_, 'c> {
                     && leaf_instances(scene, n, sampled_areas, &mut instances)?
                 {
                     let mut end = at;
+                    let mut batched_leaves = 1usize;
                     while end < ids.len() {
                         let Some(next) = scene.nodes.get(&ids[end]) else {
                             break;
                         };
+                        if is_noop_leaf(next) {
+                            end += 1;
+                            continue;
+                        }
                         let before = instances.len();
                         if !leaf_instances(scene, next, sampled_areas, &mut instances)? {
                             instances.truncate(before);
@@ -2669,9 +2667,10 @@ impl<'c> Compositor<'_, '_, 'c> {
                             instances.truncate(before);
                             break;
                         }
+                        batched_leaves += 1;
                         end += 1;
                     }
-                    if end - at + 1 >= 8 && instances.len() <= capacity {
+                    if batched_leaves >= 2 && instances.len() <= capacity {
                         self.batch(&instances, &targets, clip)?;
                         at = end;
                         continue;

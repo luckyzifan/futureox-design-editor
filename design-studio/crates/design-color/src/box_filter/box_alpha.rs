@@ -3,37 +3,41 @@ use super::{
     scratch_admitted, unit_line_at,
 };
 
-/// Three-phase branchless fast path for exact unit-alpha lines (`exact_unit_line`),
-/// matching [`filter_unit_alpha_line`] bit-for-bit without per-pixel bounds checks,
-/// certification arithmetic, or nonzero counters.
-fn filter_exact_unit_alpha_line(
+/// Exact unit-alpha range filter on `[start..end)` starting from an exact
+/// initial sliding window sum centered at `start`.
+fn filter_exact_unit_alpha_range(
     source_line: &[f32],
     radius: usize,
+    start: usize,
+    end: usize,
     mut write: impl FnMut(usize, f32),
 ) {
     let len = source_line.len();
-    if len == 0 {
+    if start >= end || start >= len {
         return;
     }
+    let end = end.min(len);
     let denominator = f64::from(2 * radius as i32 + 1);
     let mut sum = 0_f64;
-    let init_end = (radius + 1).min(len);
-    for &value in &source_line[..init_end] {
+    let init_lo = start.saturating_sub(radius);
+    let init_hi = (start + radius + 1).min(len);
+    for &value in &source_line[init_lo..init_hi] {
         sum += f64::from(value);
     }
-    let leaving = radius.min(len);
-    for at in 0..leaving {
+    let left_end = radius.min(end);
+    for at in start..left_end {
         write(at, (sum / denominator) as f32);
         if let Some(&entering) = source_line.get(at + radius + 1) {
             sum += f64::from(entering);
         }
     }
-    let middle_end = len.saturating_sub(radius + 1);
-    if middle_end > radius {
-        let mut at = radius;
-        for (&entering, &leaving_sample) in source_line[2 * radius + 1..len]
+    let mid_start = start.max(radius);
+    let mid_end = end.min(len.saturating_sub(radius + 1));
+    if mid_end > mid_start {
+        let mut at = mid_start;
+        for (&entering, &leaving_sample) in source_line[mid_start + radius + 1..mid_end + radius + 1]
             .iter()
-            .zip(&source_line[..middle_end - radius])
+            .zip(&source_line[mid_start - radius..mid_end - radius])
         {
             write(at, (sum / denominator) as f32);
             sum += f64::from(entering);
@@ -41,12 +45,59 @@ fn filter_exact_unit_alpha_line(
             at += 1;
         }
     }
-    for at in middle_end.max(leaving)..len {
+    for at in start.max(mid_end.max(left_end))..end {
         write(at, (sum / denominator) as f32);
         if at >= radius {
             sum -= f64::from(source_line[at - radius]);
         }
     }
+}
+
+/// Three-phase branchless fast path for exact unit-alpha lines (`exact_unit_line`),
+/// matching [`filter_unit_alpha_line`] bit-for-bit without per-pixel bounds checks,
+/// certification arithmetic, or nonzero counters.
+fn filter_exact_unit_alpha_line(
+    source_line: &[f32],
+    radius: usize,
+    write: impl FnMut(usize, f32),
+) {
+    filter_exact_unit_alpha_range(source_line, radius, 0, source_line.len(), write);
+}
+
+#[inline]
+fn same_unit_alpha_row(row: &[crate::blend::Pixel], prev: &[f32]) -> bool {
+    if row.len() != prev.len() || row.is_empty() {
+        return false;
+    }
+    let mid = row.len() / 2;
+    row[mid].0[3].to_bits() == prev[mid].to_bits()
+        && row
+            .iter()
+            .zip(prev)
+            .all(|(p, &v)| p.0[3].to_bits() == v.to_bits())
+}
+
+#[inline]
+fn repeat_unit_alpha_column(
+    source: &[f32],
+    dest: &mut [f32],
+    column: usize,
+    height: usize,
+) -> bool {
+    if column == 0 || height == 0 {
+        return false;
+    }
+    let start = column * height;
+    let a = &source[start - height..start];
+    let b = &source[start..start + height];
+    if a[height / 2].to_bits() != b[height / 2].to_bits() {
+        return false;
+    }
+    if !a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits()) {
+        return false;
+    }
+    dest.copy_within(start - height..start, start);
+    true
 }
 
 fn filter_unit_alpha_line(
@@ -74,16 +125,25 @@ fn filter_unit_alpha_line_with_exact(
     let denominator = f64::from(2 * r + 1);
     let window = denominator;
     if exact_line && r > 0 {
-        filter_exact_unit_alpha_line(source_line, r as usize, |at, value| {
-            if let Some((x0, x1)) = skip
-                && (at as i32) >= x0
-                && (at as i32) < x1
-            {
-                write(at, 1.);
-            } else {
-                write(at, value);
+        if let Some((x0, x1)) = skip {
+            let x0 = x0.max(0) as usize;
+            let x1 = (x1.max(0) as usize).min(source_line.len());
+            if x0 < x1 {
+                filter_exact_unit_alpha_range(source_line, r as usize, 0, x0, &mut write);
+                for at in x0..x1 {
+                    write(at, 1.);
+                }
+                filter_exact_unit_alpha_range(
+                    source_line,
+                    r as usize,
+                    x1,
+                    source_line.len(),
+                    &mut write,
+                );
+                return Ok(());
             }
-        });
+        }
+        filter_exact_unit_alpha_line(source_line, r as usize, write);
         return Ok(());
     }
     let mut sum = 0_f64;
@@ -346,11 +406,19 @@ fn horizontal_unit_alpha_band(
 ) -> Result<(), String> {
     let len = width as i32;
     let mut source_line = vec![0_f32; width];
+    let mut dest_line = vec![0_f32; width];
     let mut taps = vec![0_f32; (2 * band.r + 1) as usize];
+    let mut prev_skip: Option<Option<(i32, i32)>> = None;
     for (offset, row) in row_pixels.chunks_exact_mut(width).enumerate() {
         check_unit_alpha_cancel(band.cancel, caller)?;
         let line = start_line + offset as i32;
         let skip = scanline_core_skip(band.rect, band.solid_core, true, line, len);
+        if prev_skip == Some(skip) && same_unit_alpha_row(row, &source_line) {
+            for (px, &val) in row.iter_mut().zip(&dest_line) {
+                px.0[3] = val;
+            }
+            continue;
+        }
         if let Some((x0, x1)) = skip {
             for at in 0..x0 as usize {
                 source_line[at] = row[at].0[3];
@@ -370,8 +438,12 @@ fn horizontal_unit_alpha_band(
             band.kernel,
             &mut taps,
             skip,
-            |at, value| row[at].0[3] = value,
+            |at, value| {
+                dest_line[at] = value;
+                row[at].0[3] = value;
+            },
         )?;
+        prev_skip = Some(skip);
     }
     Ok(())
 }
@@ -403,6 +475,7 @@ fn vertical_unit_alpha_band(
             count,
             &mut source_lines,
         );
+        let mut prev_skip: Option<Option<(i32, i32)>> = None;
         for c in 0..count {
             if c > 0
                 && let Err(error) = check_unit_alpha_cancel(band.cancel, caller)
@@ -417,6 +490,11 @@ fn vertical_unit_alpha_band(
             }
             let line = (start + base + c) as i32;
             let skip = scanline_core_skip(band.rect, band.solid_core, false, line, length as i32);
+            if prev_skip == Some(skip)
+                && repeat_unit_alpha_column(&source_lines, &mut dest_lines, c, length)
+            {
+                continue;
+            }
             let result = {
                 let source = &source_lines[c * length..(c + 1) * length];
                 let dest = &mut dest_lines[c * length..(c + 1) * length];
@@ -433,6 +511,7 @@ fn vertical_unit_alpha_band(
                 );
                 return Err(error);
             }
+            prev_skip = Some(skip);
         }
         futureox_design_native_accel::transpose_scatter_row_slices_alpha(
             &dest_lines,
@@ -586,12 +665,25 @@ pub(super) fn box_pass_unit_alpha(
     };
     let width = rect.w as usize;
     if horizontal {
+        let mut dest_row = vec![0_f32; len as usize];
+        let mut prev_skip: Option<Option<(i32, i32)>> = None;
         for line in 0..lines {
             crate::render_cancellation::checkpoint()?;
             let skip = scanline_core_skip(rect, solid_core, true, line, len);
+            let row = line as usize * width;
+            if prev_skip == Some(skip)
+                && same_unit_alpha_row(
+                    &input.pixels[row..row + len as usize],
+                    &source_lines[..len as usize],
+                )
+            {
+                for at in 0..len as usize {
+                    input.pixels[row + at].0[3] = dest_row[at];
+                }
+                continue;
+            }
             // The proved core is exact alpha 1 on every pass. A horizontal line
             // can paint that span into the scratch without reading it back.
-            let row = line as usize * width;
             if let Some((x0, x1)) = skip {
                 for at in 0..x0 as usize {
                     source_lines[at] = input.pixels[row + at].0[3];
@@ -611,8 +703,12 @@ pub(super) fn box_pass_unit_alpha(
                 &kernel,
                 &mut taps,
                 skip,
-                |at, value| input.pixels[row + at].0[3] = value,
+                |at, value| {
+                    dest_row[at] = value;
+                    input.pixels[row + at].0[3] = value;
+                },
             )?;
+            prev_skip = Some(skip);
         }
         return Ok(());
     }
@@ -650,6 +746,7 @@ pub(super) fn box_pass_unit_alpha(
             height,
             &mut source_lines,
         );
+        let mut prev_skip: Option<Option<(i32, i32)>> = None;
         for c in 0..count {
             if c > 0 {
                 if let Err(error) = crate::render_cancellation::checkpoint() {
@@ -659,6 +756,11 @@ pub(super) fn box_pass_unit_alpha(
             }
             let line = (base + c) as i32;
             let skip = scanline_core_skip(rect, solid_core, false, line, len);
+            if prev_skip == Some(skip)
+                && repeat_unit_alpha_column(&source_lines, &mut dest_lines, c, height)
+            {
+                continue;
+            }
             let result = {
                 let source = &source_lines[c * height..(c + 1) * height];
                 let dest = &mut dest_lines[c * height..(c + 1) * height];
@@ -670,6 +772,7 @@ pub(super) fn box_pass_unit_alpha(
                 scatter_unit_alpha_block(input, width, base, c, height, &dest_lines);
                 return Err(error);
             }
+            prev_skip = Some(skip);
         }
         scatter_unit_alpha_block(input, width, base, count, height, &dest_lines);
         base += count;

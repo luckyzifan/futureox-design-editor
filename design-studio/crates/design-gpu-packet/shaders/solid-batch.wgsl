@@ -128,11 +128,11 @@ fn segmentWindingForPoint(point:vec2<f32>,kind:i32,dir:i32,a:vec4<f32>,b:vec4<f3
  var lo=0.;var hi=1.;
  for(var n=0;n<26;n=n+1){
   let mid=(lo+hi)*0.5;let qy=curvePointY(kind,a,b,mix(range.x,range.y,mid));
-  if((qy<point.y)==(dir>0)){lo=mid;}else{hi=mid;}
+  let goHi=(qy<point.y)==(dir>0);
+  lo=select(lo,mid,goHi);hi=select(mid,hi,goHi);
  }
  let x=curvePointX(kind,a,b,mix(range.x,range.y,(lo+hi)*0.5));
- if(x>point.x){return dir;}
- return 0;
+ return select(0,dir,x>point.x);
 }
 fn windingFor4(baseQ:vec2<f32>,offsets:array<vec2<f32>,4>,span:vec2<f32>,bands:vec2<f32>,planeMask:vec4<bool>)->vec4<i32>{
  let q0=baseQ+offsets[0];let q1=baseQ+offsets[1];let q2=baseQ+offsets[2];let q3=baseQ+offsets[3];
