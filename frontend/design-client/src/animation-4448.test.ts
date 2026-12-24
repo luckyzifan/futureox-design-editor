@@ -291,7 +291,7 @@ describe('issue #4448 export pivots and SMIL roundtrip', () => {
     expect(result.lottie.h).toBe(100)
   })
 
-  test('SMIL alternate mirrors keyframes, preserves property key times, and clamps keySplines', () => {
+  test('SMIL alternate mirrors keyframes, preserves property key times, and samples overshoot easing without clamping', () => {
     const { doc, rect, clip } = fixture()
     clip.repeat = 'alternate'
     const track = clip.tracks[0]
@@ -304,22 +304,19 @@ describe('issue #4448 export pivots and SMIL roundtrip', () => {
     const rotated = exportAnimationSvgSmil(doc, clip)
     const rotateTag = rotated.svg.match(/<animateTransform[^>]*type="rotate"[^>]*\/>/)?.[0] ?? ''
     expect(rotateTag).not.toBe('')
+    expect(rotateTag).toContain('calcMode="linear"')
+    expect(rotateTag).not.toContain('keySplines=')
     const keyTimes = rotateTag.match(/keyTimes="([^"]+)"/)?.[1] ?? ''
-    expect(keyTimes).toBe('0;0.5;1')
+    expect(keyTimes.split(';').length).toBeGreaterThan(3)
+    expect(keyTimes.startsWith('0;')).toBe(true)
+    expect(keyTimes.endsWith(';1')).toBe(true)
     const values = rotateTag.match(/values="([^"]+)"/)?.[1] ?? ''
     const rotateValues = values.split(';')
-    expect(rotateValues).toHaveLength(3)
-    expect(rotateValues[0]).toBe(rotateValues[2])
-    expect(rotateValues[1]).not.toBe(rotateValues[0])
+    expect(rotateValues[0]).toBe(rotateValues[rotateValues.length - 1])
+    expect(new Set(rotateValues).size).toBeGreaterThan(2)
     expect(rotateTag).toContain('dur="2s"')
-    const splines = rotateTag.match(/keySplines="([^"]+)"/)?.[1] ?? ''
-    expect(splines).not.toBe('')
-    for (const spline of splines.split(';')) {
-      for (const value of spline.split(' ').map(Number)) {
-        expect(value).toBeGreaterThanOrEqual(0)
-        expect(value).toBeLessThanOrEqual(1)
-      }
-    }
+    expect(rotateTag).toMatch(/values="[^"]* 0 0(?:;|")/)
+    expect(rotated.warnings.some((w) => /overshoot/i.test(w))).toBe(true)
 
     clip.repeat = 'once'
     track.keyframes = [

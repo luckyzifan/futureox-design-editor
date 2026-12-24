@@ -80,6 +80,7 @@ import {
 } from './motion-video'
 import { probeDesktopVideoEncode, saveMotionExportBlob } from './motion-export-delivery'
 import {
+  motionExportRenderClip,
   MOTION_EXPORT_RESOLUTION_PRESETS,
   resolveMotionExportDimensions,
   type MotionExportResolutionPreset,
@@ -1230,7 +1231,7 @@ async function renderMotionFramesWithBlur({
   rgbaFrames?: Array<{ rgba: Uint8Array; delayMs: number }>
 }> {
   const plan = motionClipExportPlan(clip, fps)
-  const delayMs = Math.max(10, Math.round(1000 / Math.max(1, plan.fps)))
+  const delayMs = 1000 / Math.max(1, plan.fps)
   const pngFrames: Uint8Array[] = []
   const rgbaFrames: Array<{ rgba: Uint8Array; delayMs: number }> = []
   const maxTimeMs = clip.delayMs + clip.durationMs * (clip.repeat === 'once' ? 1 : 2)
@@ -1509,11 +1510,11 @@ export function AnimationPreview({
     try {
       const exportSize = resolveMotionExportDimensions(resolutionPreset, size)
       const exportView = fitBounds(bounds, exportSize, { padding: 24, maxZoom: 4 })
-      const transparent = format !== 'gif'
+      const transparent = true
       const rendered = await renderMotionFramesWithBlur({
         client,
         document,
-        clip,
+        clip: motionExportRenderClip(clip, format),
         exportSize,
         exportView,
         fps: videoFps,
@@ -2035,11 +2036,11 @@ export function AnimationPanel({
       const rendered = await renderMotionFramesWithBlur({
         client,
         document: s.doc,
-        clip,
+        clip: motionExportRenderClip(clip, format),
         exportSize,
         exportView,
         fps: panelFps,
-        transparent: format === 'apng' || format === 'zip' || format === 'webm',
+        transparent: format === 'apng' || format === 'zip' || format === 'webm' || format === 'gif',
         retainRgbaFrames: format === 'gif' || format === 'apng',
         isCancelled: () => panelExportClient.current !== client,
       })
@@ -2273,7 +2274,7 @@ export function AnimationPanel({
               type="button"
               data-testid="export-animation-lottie"
               onClick={() => {
-                const result = exportAnimationLottieJson(s.doc, clip)
+                const result = exportAnimationLottieJson(s.doc, clip, { fps: panelFps })
                 setCopied(false)
                 setExported({
                   format: 'lottie',
