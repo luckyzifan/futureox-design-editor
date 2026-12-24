@@ -1,10 +1,11 @@
 import { decode_fig_network_json, decode_fig_network_stroke_json, decode_fig_rounded_network_json, decode_fig_fill_commands_json, fig_boolean_outline_key_json, network_geometry_json, fig_mask_suffixes, fig_progressive_background_json, fig_singular_container_json, fig_spatial_json } from './generated/design-kernel/design_kernel'
 import { applyFigDevMeasures } from './fig-dev-measures'
 import { assertImportInputBytes } from './import-input-policy'
-import { applyRetainedLocalAuto } from './import-fig-local-auto'
+import { applyRetainedLocalAuto } from './import-fig-local-auto'; import { applyFigAnimationRetention, ensureFigAnimationSchema } from './import-fig-animations'
 import { fig_weight_slots_json } from './generated/design-kernel/design_kernel'
 import { figArchive, figArchiveBudget, inflateFigDeflate, isFigCanvasHeader } from './import-fig-archive'
 import { assertFigSourceLayerCount } from './import-fig-limits'
+import { curvesToNetwork } from './fig-curves-network'
 export { figArchive } from './import-fig-archive'
 import { decompressFigZstd, isFigZstdStream } from './import-fig-zstd'
 import { boundedImportWarnings } from './import-warnings'
@@ -2517,63 +2518,6 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       figNote(receipts, layer.id, `transformModifiers=${visibleMods.length}`)
     }
   }
-  const curvesToNetwork = (curves: NonNullable<DesignNode['vectorGeometry']>['fill'], fillRule: 'nonzero' | 'evenodd'): Network | undefined => {
-    const vertices: Network['vertices'] = []
-    const edges: Network['edges'] = []
-    let startIdx: number | undefined
-    let prevIdx: number | undefined
-    const addV = (x: number, y: number) => {
-      if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1e7 || Math.abs(y) > 1e7) return undefined
-      const id = String(vertices.length)
-      vertices.push({ id, x, y })
-      return vertices.length - 1
-    }
-    for (const c of curves) {
-      if (vertices.length > 4096 || edges.length > 4096) return undefined
-      if (c === 'close') {
-        if (prevIdx !== undefined && startIdx !== undefined && prevIdx !== startIdx) {
-          const p = vertices[prevIdx], s = vertices[startIdx]
-          if (Math.hypot(p.x - s.x, p.y - s.y) > 1e-6) {
-            edges.push({ id: String(edges.length), from: p.id, to: s.id })
-          }
-        }
-        prevIdx = startIdx
-      } else if ('move' in c) {
-        const idx = addV(c.move[0], c.move[1])
-        if (idx === undefined) return undefined
-        startIdx = idx; prevIdx = idx
-      } else if ('line' in c) {
-        if (prevIdx === undefined) return undefined
-        const idx = addV(c.line[0], c.line[1])
-        if (idx === undefined) return undefined
-        edges.push({ id: String(edges.length), from: vertices[prevIdx].id, to: vertices[idx].id })
-        prevIdx = idx
-      } else if ('quad' in c) {
-        if (prevIdx === undefined) return undefined
-        const p0 = vertices[prevIdx]
-        const [qx, qy, x, y] = c.quad
-        const idx = addV(x, y)
-        if (idx === undefined) return undefined
-        edges.push({
-          id: String(edges.length), from: p0.id, to: vertices[idx].id,
-          c1: { x: p0.x + (2 / 3) * (qx - p0.x), y: p0.y + (2 / 3) * (qy - p0.y) },
-          c2: { x: x + (2 / 3) * (qx - x), y: y + (2 / 3) * (qy - y) },
-        })
-        prevIdx = idx
-      } else if ('cubic' in c) {
-        if (prevIdx === undefined) return undefined
-        const [c1x, c1y, c2x, c2y, x, y] = c.cubic
-        const idx = addV(x, y)
-        if (idx === undefined) return undefined
-        edges.push({
-          id: String(edges.length), from: vertices[prevIdx].id, to: vertices[idx].id,
-          c1: { x: c1x, y: c1y }, c2: { x: c2x, y: c2y },
-        })
-        prevIdx = idx
-      }
-    }
-    return vertices.length >= 2 && edges.length >= 1 ? { vertices, edges, fillRule } : undefined
-  }
   const tryParametricBrush = (layer: DesignNode, record: any): boolean => {
     const brushKey = guid(record.strokeBrushGuid)
     const brushRec = records.get(brushKey)
@@ -2593,7 +2537,9 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (!sourceNet || !guideNet) return false
     const width = Math.max(0.001, Math.min(10000, st.width))
     const rawSeed = typeof record.strokeSeed === 'bigint' ? Number((record.strokeSeed ^ (record.strokeSeed >> 32n)) & 0xffffffffn) >>> 0
-      : typeof record.strokeSeed === 'number' && Number.isFinite(record.strokeSeed) ? (Math.trunc(record.strokeSeed) >>> 0) : 1
+      : typeof record.strokeSeed === 'string' && /^\d+$/.test(record.strokeSeed)
+        ? Number((BigInt(record.strokeSeed) ^ (BigInt(record.strokeSeed) >> 32n)) & 0xffffffffn) >>> 0
+        : typeof record.strokeSeed === 'number' && Number.isFinite(record.strokeSeed) ? (Math.trunc(record.strokeSeed) >>> 0) : 1
     const orient = record.stretchStrokeSettings?.orientation ?? brushRec.stretchStrokeSettings?.orientation
     const direction = orient === 'REVERSE' ? 'backward' : orient === 'FORWARD' ? 'forward' : undefined
     let brush: VectorBrush
@@ -2893,7 +2839,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     parent.children = scopedChildren
   }
   assertFigStructure(doc)
-  const prototypeImport = importFigPrototype(records, ids, doc, receipts)
+  applyFigAnimationRetention(doc, futureoxMeta?.generator === 'futureox-design' ? futureoxMeta : undefined, ids); const prototypeImport = importFigPrototype(records, ids, doc, receipts)
   parkFigReceipts(doc, receipts)
   let archiveName: string | undefined
   if (files['meta.json'] && files['meta.json'].byteLength <= 64 * 1024) {
@@ -3001,7 +2947,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   }
   if (prototypeImport.schemaFloor > doc.schemaVersion)
     doc.schemaVersion = prototypeImport.schemaFloor as typeof doc.schemaVersion
-  applyRetainedLocalAuto(doc, ids, futureoxMeta, futureoxArchive)
+  applyRetainedLocalAuto(doc, ids, futureoxMeta, futureoxArchive); ensureFigAnimationSchema(doc)
   retainFigTextBoxes(doc); applyFigDevMeasures(doc, futureoxMeta, futureoxArchive)
   if (futureoxArchive) {
     for (const [key, record] of records) {

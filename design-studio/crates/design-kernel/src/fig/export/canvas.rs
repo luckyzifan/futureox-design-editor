@@ -281,6 +281,7 @@ pub(super) fn encode_canvas_checked(
             exporter.encode_node_tree(child_id, canvas_gid, ci, None, None, &mut node_changes)?;
         }
     }
+    exporter.retain_document_animations();
     if !exporter.brush_changes.is_empty() {
         node_changes.splice(brush_insert_pos..brush_insert_pos, exporter.brush_changes);
     }

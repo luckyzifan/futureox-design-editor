@@ -3,8 +3,10 @@ use crate::fig::face::Name;
 use crate::font::{TextParagraph, TextStyle};
 use crate::math::Point;
 use crate::scene::{Effect, Network};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+const MAX_RETAINED_ANIMATIONS_BYTES: usize = 56 * 1024;
 
 #[derive(Default)]
 pub(super) struct ExportRetention {
@@ -15,6 +17,7 @@ pub(super) struct ExportRetention {
     pub network_handles: BTreeMap<String, BTreeMap<usize, u8>>,
     pub network_handle_count: usize,
     pub variable_collections: Option<Value>,
+    pub animations: Option<Value>,
 }
 
 pub(super) fn predicted_entry_weight(entry: &Value) -> Option<f32> {
@@ -105,6 +108,129 @@ impl FigExporter<'_> {
             } else {
                 self.note_fidelity("text-line-box-retention-truncated");
             }
+        }
+    }
+
+    /// Retain authored animation clips in bounded `meta.json` under
+    /// `futureox_animations`, mapping node/page references to the archive's
+    /// GUID keys. Clips are kept whole so a partial clip never changes timing.
+    pub(super) fn retain_document_animations(&mut self) {
+        if self.doc.animations.is_empty() {
+            return;
+        }
+        fn remap_source_nodes(value: &mut Value, guids: &HashMap<String, (u32, u32)>) -> bool {
+            match value {
+                Value::Array(items) => items
+                    .iter_mut()
+                    .all(|item| remap_source_nodes(item, guids)),
+                Value::Object(map) => {
+                    if let Some(source) = map.get_mut("sourceNodeId") {
+                        let Some(id) = source.as_str().and_then(|id| guids.get(id)) else {
+                            return false;
+                        };
+                        *source = json!(format!("{}:{}", id.0, id.1));
+                    }
+                    map.values_mut()
+                        .all(|item| remap_source_nodes(item, guids))
+                }
+                _ => true,
+            }
+        }
+        let key_for = |guids: &HashMap<String, (u32, u32)>, id: &str| -> Option<String> {
+            guids
+                .get(id)
+                .map(|guid| format!("{}:{}", guid.0, guid.1))
+        };
+        let mut clips = Vec::new();
+        let mut total = 0usize;
+        let mut truncated = false;
+        for clip in &self.doc.animations {
+            let Ok(mut value) = serde_json::to_value(clip) else {
+                truncated = true;
+                continue;
+            };
+            let Some(object) = value.as_object_mut() else {
+                truncated = true;
+                continue;
+            };
+            let Some(page) = object
+                .get("pageId")
+                .and_then(Value::as_str)
+                .and_then(|id| key_for(&self.node_guids, id))
+            else {
+                truncated = true;
+                continue;
+            };
+            object.insert("pageId".into(), json!(page));
+            let mut valid = true;
+            if let Some(tracks) = object.get_mut("tracks").and_then(Value::as_array_mut) {
+                for track in tracks {
+                    let Some(node) = track
+                        .get("nodeId")
+                        .and_then(Value::as_str)
+                        .and_then(|id| key_for(&self.node_guids, id))
+                    else {
+                        valid = false;
+                        break;
+                    };
+                    if let Some(track) = track.as_object_mut() {
+                        track.insert("nodeId".into(), json!(node));
+                    }
+                }
+            } else {
+                valid = false;
+            }
+            if valid
+                && let Some(motion) = object.get_mut("motion").and_then(Value::as_object_mut)
+            {
+                for field in ["pathTrims", "textAnimations"] {
+                    let Some(entries) = motion.get_mut(field).and_then(Value::as_array_mut) else {
+                        continue;
+                    };
+                    for entry in entries {
+                        let Some(node) = entry
+                            .get("nodeId")
+                            .and_then(Value::as_str)
+                            .and_then(|id| key_for(&self.node_guids, id))
+                        else {
+                            valid = false;
+                            break;
+                        };
+                        if let Some(entry) = entry.as_object_mut() {
+                            entry.insert("nodeId".into(), json!(node));
+                        }
+                    }
+                    if !valid {
+                        break;
+                    }
+                }
+            }
+            if valid {
+                valid = remap_source_nodes(&mut value, &self.node_guids);
+            }
+            if !valid {
+                truncated = true;
+                continue;
+            }
+            let Ok(size) = serde_json::to_vec(&value).map(|bytes| bytes.len()) else {
+                truncated = true;
+                continue;
+            };
+            if total + size > MAX_RETAINED_ANIMATIONS_BYTES {
+                truncated = true;
+                break;
+            }
+            total += size;
+            clips.push(value);
+        }
+        if truncated {
+            self.note_fidelity("document-animation-tracks-retention-truncated");
+        }
+        if !clips.is_empty() {
+            self.retention.animations = Some(json!({
+                "version": 1,
+                "clips": clips,
+            }));
         }
     }
 

@@ -128,6 +128,9 @@ pub(super) fn archive_fig(
     if let Some(variable_collections) = files.retention.variable_collections {
         meta["futureox_variable_collections"] = variable_collections;
     }
+    if let Some(animations) = files.retention.animations {
+        meta["futureox_animations"] = animations;
+    }
     if !files.retention.network_handles.is_empty() {
         let handles: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u8>> =
             files
@@ -146,7 +149,13 @@ pub(super) fn archive_fig(
                 .collect();
         meta["futureox_network_handles"] = json!(handles);
     }
-    let meta_bytes = serde_json::to_vec(&meta).map_err(|e| Error::Io(e.to_string()))?;
+    let mut meta_bytes = serde_json::to_vec(&meta).map_err(|e| Error::Io(e.to_string()))?;
+    if meta_bytes.len() > 64 * 1024
+        && let Some(object) = meta.as_object_mut()
+        && object.remove("futureox_animations").is_some()
+    {
+        meta_bytes = serde_json::to_vec(&meta).map_err(|e| Error::Io(e.to_string()))?;
+    }
 
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default();
