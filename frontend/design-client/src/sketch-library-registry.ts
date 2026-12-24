@@ -24,6 +24,7 @@ export type SketchLibraryRecord = {
 export type SketchLibrarySource = {
   file?: File
   workingId?: string
+  packageJson?: string
 }
 
 type Persisted = { version: 1; libraries: SketchLibraryRecord[] }
@@ -213,7 +214,11 @@ export function sketchLibrarySourceFile(id: string, digest: string): SketchLibra
   load()
   refreshFromStorage()
   const record = records.find(item => item.id.toLowerCase() === id.toLowerCase() && item.digest === digest)
-  if (record?.workingId) return { workingId: record.workingId }
+  if (record?.workingId || record?.packageJson)
+    return {
+      ...(record.workingId ? { workingId: record.workingId } : {}),
+      ...(record.packageJson ? { packageJson: record.packageJson } : {}),
+    }
   return undefined
 }
 
@@ -239,6 +244,14 @@ export function sketchLibraryRecord(id: string): SketchLibraryRecord | undefined
   load()
   refreshFromStorage()
   return records.find(record => record.id.toLowerCase() === id.toLowerCase())
+}
+
+/** Disabled application-level libraries stay installed but disappear from
+ * insert/replace/assets surfaces until re-enabled. Unknown embedded libraries
+ * without a registry record stay available. */
+export function isSketchLibraryEnabled(id: string): boolean {
+  const record = sketchLibraryRecord(id)
+  return !record || record.enabled !== false
 }
 
 function updateRecord(next: SketchLibraryRecord) {

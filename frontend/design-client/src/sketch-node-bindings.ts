@@ -51,3 +51,25 @@ export function copySketchOrdinaryGroupBinding(source: DesignDocument, original:
   if (original.kind === 'frame' && copy.kind === 'frame' && readSketchNodeBinding(source, original, sketchOrdinaryGroupBinding) === 'true')
     setSketchNodeBinding(target, copy, sketchOrdinaryGroupBinding, 'true')
 }
+
+/** Preserve the complete per-node Sketch metadata receipt (foreign library
+ * identity, symbol/variant properties, smart layout and source overrides) when
+ * a node graph is copied between documents. Values are cloned so edits to the
+ * pasted node never alias the source receipt. */
+export function copySketchNodeMetadata(
+  source: DesignDocument,
+  original: DesignNode,
+  target: DesignDocument,
+  copy: DesignNode,
+) {
+  const sourceContainers = source.designSystem?.sketchContainers
+  if (!sourceContainers) return
+  for (const key of ['nodeMetadata', 'textSourceLayouts'] as const) {
+    const table = sourceContainers[key] as Record<string, unknown> | undefined
+    if (!table || !Object.hasOwn(table, original.id)) continue
+    const system = (target.designSystem ??= emptySystem())
+    const containers = (system.sketchContainers ??= {})
+    const next = (containers[key] ??= {}) as Record<string, unknown>
+    next[copy.id] = JSON.parse(JSON.stringify(table[original.id]))
+  }
+}

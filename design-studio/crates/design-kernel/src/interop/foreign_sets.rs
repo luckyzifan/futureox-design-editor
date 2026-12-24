@@ -55,27 +55,65 @@ pub(super) fn export_pages(doc: &Document) -> (Vec<&Page>, usize) {
 pub(super) fn remember_library_sources(
     doc: &mut Document,
     pages: &BTreeMap<String, Value>,
+    document: &Value,
     identities: &super::SketchIdentities<'_>,
 ) -> Result<()> {
-    let mut pending: Vec<&Value> = pages.values().collect();
-    while let Some(layer) = pending.pop() {
+    let mut pending: Vec<(&Value, &Value, bool)> = pages
+        .values()
+        .map(|layer| (layer, layer, false))
+        .collect();
+    if let Some(entries) = document.get("foreignSymbols").and_then(Value::as_array) {
+        for entry in entries {
+            if let Some(layer) = entry
+                .get("symbolMaster")
+                .filter(|value| value.is_object())
+            {
+                let source = entry
+                    .get("originalMaster")
+                    .filter(|value| value.is_object())
+                    .unwrap_or(layer);
+                pending.push((layer, source, true));
+            }
+        }
+    }
+    if let Some(entries) = document
+        .get("foreignVariantSets")
+        .and_then(Value::as_array)
+    {
+        for entry in entries {
+            if let Some(layer) = entry
+                .get("variantSet")
+                .filter(|value| value.is_object())
+            {
+                let source = entry
+                    .get("originalVariantSet")
+                    .filter(|value| value.is_object())
+                    .unwrap_or(layer);
+                pending.push((layer, source, true));
+            }
+        }
+    }
+    while let Some((layer, source, foreign)) = pending.pop() {
         let set = layer["_class"] == "group" && layer["groupBehavior"] == 3;
         if !set && layer["_class"] != "symbolMaster" {
             if let Some(children) = layer["layers"].as_array() {
-                pending.extend(children);
+                pending.extend(children.iter().map(|child| (child, child, foreign)));
             }
             continue;
         }
-        let id = identities
-            .resolve(layer, super::native_id(layer))
-            .ok_or_else(|| Error::MissingPart("Sketch library component ID".into()))?;
+        let Some(id) = identities.resolve(layer, super::native_id(layer)) else {
+            if foreign {
+                continue;
+            }
+            return Err(Error::MissingPart("Sketch library component ID".into()));
+        };
         let n = doc.nodes.get_mut(id).ok_or_else(|| {
             Error::Unsupported("Cannot identify the original Sketch library component".into())
         })?;
         if (set && n.kind != "section")
             || (!set && n.component.is_none() && !n.bindings.contains_key("symbolID"))
             || n.bindings
-                .insert("sketchLibrarySource".into(), layer.to_string())
+                .insert("sketchLibrarySource".into(), source.to_string())
                 .is_some()
         {
             return Err(Error::Unsupported(
@@ -115,9 +153,18 @@ pub(super) fn export(
         entry["variantSet"] = live;
         entry["_class"] = json!("MSImmutableForeignVariantSet");
         if let Some(map) = entry["remoteToLocalIDMap"].as_object_mut() {
-            for local in map.values_mut() {
-                if let Some(n) = local.as_str().and_then(|id| doc.nodes.get(id)) {
-                    *local = json!(exported_layer_id(doc, &n.id));
+            let keys: Vec<String> = map.keys().cloned().collect();
+            for key in keys {
+                let Some(local) = map.get(&key).and_then(Value::as_str).map(str::to_owned) else {
+                    continue;
+                };
+                match doc.nodes.get(&local) {
+                    Some(n) => {
+                        map.insert(key, json!(exported_layer_id(doc, &n.id)));
+                    }
+                    None => {
+                        map.remove(&key);
+                    }
                 }
             }
         }

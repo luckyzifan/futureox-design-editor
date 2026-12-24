@@ -6,15 +6,13 @@ import { canDetachSketchSymbols, detachSketchSymbols } from './sketch-detach'
 import { ActionContextMenu } from './ActionContextMenu'
 import { desktopBridge } from './desktop'
 import type { Editor } from './engine'
-import { installLibrary, prepareSketchLibrary } from './design-system'
-import { importFileInWorker } from './import-file-worker'
-import { ImportOwner, importStep } from './import-ownership'
+import { ImportOwner } from './import-ownership'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
+import { importSketchLibraryFile } from './sketch-library-operations'
 import {
   assetLink,
   editLibrary,
   librarySource,
-  registerLibrarySource,
   unlinkAsset,
   visitSketchSource,
 } from './sketch-library-links'
@@ -50,21 +48,17 @@ export function SketchLibraryActions({
   const link = assetLink(doc, category, id)
   if (!link && !instance) return null
   const source = link && librarySource(editor, link.library)
-  const unavailable = !!link && !(source && (source.file || source.workingId) && desktopBridge()?.workspace)
+  const unavailable = !!link && !(source && (source.file || source.workingId || source.packageJson) && desktopBridge()?.workspace)
   const locateLabel = en ? 'Locate Library…' : '定位组件库文件…'
   async function locate(file: File) {
     if (!link || editor.state.busy || editor.interactionActive) return
     const request = owner.begin(editor)
     const selection = editor.state.selection.join()
     try {
-      if (!file.name.toLowerCase().endsWith('.sketch') || file.size > 32 * 1024 * 1024)
+      if (file.size > 32 * 1024 * 1024)
         throw Error(en ? 'Invalid library file' : '组件库文件无效')
-      const imported = await importStep(request, () =>
-        importFileInWorker(file, file.name.slice(0, -7), 'sketch-library', request.signal),
-      )
-      if (imported.document.id !== link.library)
-        throw Error(en ? 'This is a different library.' : '与当前组件库标识不匹配。')
-      const p = await importStep(request, () => prepareSketchLibrary(imported.document, doc))
+      if (!/\.(sketch|fdlib|fig|fd)$/i.test(file.name))
+        throw Error(en ? 'Invalid library file' : '组件库文件无效')
       if (
         editor.authoredDocument !== doc ||
         editor.state.selection.join() !== selection ||
@@ -73,14 +67,22 @@ export function SketchLibraryActions({
         interfacePreference.getSnapshot().uiMode !== 'sketch'
       )
         return
-      const changed = editor.change('定位组件库', draft => {
-        installLibrary(draft, p)
-        const attached = assetLink(draft, category, id)
-        if (attached?.library !== p.id || !attached.remote)
-          throw Error(en ? 'The source asset is missing.' : '库中找不到来源。')
-      })
-      if (changed.status === 'rejected') return
-      registerLibrarySource(editor, p.id, file, undefined, p)
+      const result = await importSketchLibraryFile(editor, file, locale, request, { expectedId: link.library })
+      if (
+        editor.authoredDocument !== doc ||
+        editor.state.selection.join() !== selection ||
+        editor.state.busy ||
+        editor.interactionActive ||
+        interfacePreference.getSnapshot().uiMode !== 'sketch'
+      )
+        return
+      const current = editor.authoredDocument
+      const installed = Object.entries(current.designSystem?.libraries ?? {})
+        .find(([libId]) => libId.toLowerCase() === result.package.id.toLowerCase())
+      const attached = assetLink(current, category, id)
+      if (!installed || (category === 'symbols' || category === 'frames' || category === 'graphics') &&
+          (attached?.library?.toLowerCase() !== result.package.id.toLowerCase() || !attached.remote))
+        throw Error(en ? 'The source asset is missing.' : '库中找不到来源。')
       editor.notify(en ? 'Library attached.' : '已定位组件库')
     } catch (cause) {
       if (request.isCurrent()) editor.notify(String(cause))
@@ -127,7 +129,7 @@ export function SketchLibraryActions({
             hidden
             ref={picker}
             aria-label={locateLabel}
-            accept=".sketch"
+            accept=".sketch,.fdlib,.fig,.fd"
             onFiles={files => {
               const f = files[0]
               if (f) void locate(f)

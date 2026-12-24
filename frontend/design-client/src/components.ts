@@ -1,7 +1,7 @@
 import { nextSketchVariantValue, sketchVariantNames, variantMembers, variantOwner } from './sketch-variants'
 import { retainSketchVariantCopy } from './sketch-variant-draft'
 import { cloneValue } from './draft'
-import { readSketchNodeBinding } from './sketch-node-bindings'
+import { readSketchNodeBinding, copySketchNodeMetadata } from './sketch-node-bindings'
 import { tileSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { isSlotHost } from './component-slots'
 import { peekChangedNodes, equalValue } from './document-patch'
@@ -2600,10 +2600,46 @@ function importDependencies(
       .map((p) => String(p.defaultValue)),
   ]
   const pending: string[] = []
+  const existingMatches = new Map<string, string>()
+  const findExistingLibraryMaster = (id: string): string | undefined => {
+    const node = source.nodes[id]
+    if (!node?.component) return undefined
+    const keys = [node.componentKey, id].filter((value): value is string => typeof value === 'string' && !!value)
+    for (const library of Object.values(d.designSystem?.libraries ?? {})) {
+      for (const key of keys) {
+        const local = library.nodeMap[key]
+        if (local && d.nodes[local]?.component) return local
+      }
+    }
+    // An older packet may carry the remote identity only in the foreign
+    // symbol metadata; match it against installed library component keys too.
+    const metadata = source.designSystem?.sketchContainers?.nodeMetadata as
+      Record<string, { bindings?: Record<string, string> }> | undefined
+    const bindings = node.bindings ?? metadata?.[id]?.bindings
+    const symbol = bindings?.symbolID?.toUpperCase()
+    if (symbol) {
+      for (const library of Object.values(d.designSystem?.libraries ?? {})) {
+        for (const local of Object.values(library.nodeMap)) {
+          const candidate = d.nodes[local]
+          if (!candidate?.component) continue
+          const candidateMeta = d.designSystem?.sketchContainers?.nodeMetadata as
+            Record<string, { bindings?: Record<string, string> }> | undefined
+          const candidateSymbol = (candidate.bindings ?? candidateMeta?.[local]?.bindings)?.symbolID?.toUpperCase()
+          if (candidateSymbol === symbol) return local
+        }
+      }
+    }
+    return undefined
+  }
   const requireComponent = (id: string) => {
     if (copiedIds.has(id) && copiedComponents.has(id)) return
     if (sameDocument && d.nodes[id]?.component) return
     if (!source.nodes[id]?.component) throw new Error('剪贴板缺少组件定义')
+    const existing = existingMatches.get(id) ?? findExistingLibraryMaster(id)
+    if (existing) {
+      existingMatches.set(id, existing)
+      return
+    }
     pending.push(componentRoot(id))
   }
   componentIds.forEach(requireComponent)
@@ -2619,7 +2655,7 @@ function importDependencies(
     pending.push(...n.children)
     references(n).forEach(requireComponent)
   }
-  const definitionIds = new Map<string, string>(),
+  const definitionIds = new Map<string, string>(existingMatches),
     reserved = new Set([
       ...Object.keys(d.nodes),
       ...d.pages.map((p) => p.id),
@@ -2655,6 +2691,7 @@ function importDependencies(
     d.pages.push(page)
   }
   for (const id of needed) {
+    if (existingMatches.has(id)) continue
     const n = cloneValue(source.nodes[id])
     remapReferences(n, nodeIds, source, 'source')
     remapDesignDependencies(n, designSystem)
@@ -2665,6 +2702,7 @@ function importDependencies(
     // Template keys remain source identities across collision remapping.
     n.componentKey ??= id
     d.nodes[n.id] = n
+    copySketchNodeMetadata(source, source.nodes[id], d, n)
     const parent = parents.get(id)
     if (!parent || !needed.has(parent)) page.children.push(n.id)
   }

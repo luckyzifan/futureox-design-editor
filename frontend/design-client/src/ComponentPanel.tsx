@@ -23,6 +23,7 @@ import { usePropertyText } from './property-interface-messages'
 import { dispatchEditorCommand } from './editor-commands'
 import { renameVariantAxisBindingPaths } from './variant-binding-paths'
 import { VariantVariableBinding } from './VariantVariableBinding'
+import { sketchLibraryDisabled, sketchLibraryName } from './sketch-library-external'
 
 function collectSubtreeDescendants(doc: DesignDocument, rootId: string): DesignNode[] {
   const result: DesignNode[] = []
@@ -714,10 +715,34 @@ export function ComponentPanel({
   </div>
   const allowedProperty = sketch && source ? sketchSourcePropertyFilter(d, source) : () => true
   const nestedMasterInstances = masterDescendants.filter(child => !!child.instance && !child.instanceOrigin)
-  const swapOptions = sketch ? [] : masters.map(c => {
-    const ownerSet = family(d, c.id, parents)
-    return { value: c.id, label: ownerSet ? `${ownerSet.name} / ${c.name}` : c.name }
-  })
+  const sourceLibraryName = (id: string) => {
+    for (const [libId, library] of Object.entries(d.designSystem?.libraries ?? {})) {
+      if (library.componentIds.includes(id) || Object.values(library.nodeMap).includes(id)) return library.name || libId
+    }
+    const node = d.nodes[id]
+    const metadata = d.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: Record<string, string> }> | undefined
+    const library = node?.bindings?.sketchForeignLibraryID ?? metadata?.[id]?.bindings?.sketchForeignLibraryID
+    return typeof library === 'string' && library ? sketchLibraryName(d, library) : undefined
+  }
+  const libraryOwnedDisabled = (id: string) => {
+    const libraries = d.designSystem?.libraries ?? {}
+    for (const libId of Object.keys(libraries)) {
+      const library = libraries[libId]
+      if ((library.componentIds.includes(id) || Object.values(library.nodeMap).includes(id)) && sketchLibraryDisabled(libId)) return true
+    }
+    return false
+  }
+  const swapOptions = sketch
+    ? sketchComponentEntries(d, target?.instance?.componentId).filter(c => !libraryOwnedDisabled(c.id)).map(c => {
+        const ownerSet = family(d, c.id, parents)
+        const sourceLabel = sourceLibraryName(c.id)
+        const suffix = [ownerSet?.name, sourceLabel && sourceLabel !== ownerSet?.name ? sourceLabel : undefined].filter(Boolean).join(' · ')
+        return { value: c.id, label: suffix ? `${c.name} · ${suffix}` : c.name }
+      })
+    : masters.map(c => {
+        const ownerSet = family(d, c.id, parents)
+        return { value: c.id, label: ownerSet ? `${ownerSet.name} / ${c.name}` : c.name }
+      })
   const swapSelectedLabel = swapOptions.find(option => option.value === target?.instance?.componentId)?.label
   return (
     <section className="component-panel">
@@ -1336,6 +1361,10 @@ export function ComponentPanel({
           {!sketch && source?.component?.description && (
             <p className="muted component-description-readout">{source.component.description}</p>
           )}
+          {sketch && <input type="search" className="sketch-instance-swap-search" data-testid="instance-swap-search"
+            aria-label={({ en: 'Search components to swap', 'zh-CN': '搜索可替换组件' })[locale]}
+            placeholder={({ en: 'Filter components…', 'zh-CN': '搜索组件…' })[locale]}
+            value={swapQuery} onChange={e => setSwapQuery(e.currentTarget.value)} />}
           <label className={sketch ? "sketch-instance-choice" : "labeled-select"}>
             {sketch ? <>
               <Orbit size={16}/><span className="component-source">{set?.name || source?.name || tr('主组件缺失')}</span>
@@ -1351,11 +1380,9 @@ export function ComponentPanel({
               disabled={instanceLocked}
               minMenuWidth={180}
               placeholder={swapSelectedLabel}
-              options={(sketch
-                ? sketchComponentEntries(d, target.instance.componentId).map(c => ({ value: c.id, label: c.name }))
-                : swapOptions
-                    .filter(item => item.value === target?.instance?.componentId || !swapQuery.trim() || item.label.toLowerCase().includes(swapQuery.trim().toLowerCase()))
-              )}
+              options={swapOptions
+                .filter(item => item.value === target?.instance?.componentId || !swapQuery.trim() || item.label.toLowerCase().includes(swapQuery.trim().toLowerCase()))
+              }
               onChange={(next) => editor.swapInstance(target.id, next, sketch ? sketchPreserveInstanceSize : undefined)}
             />
           </label>

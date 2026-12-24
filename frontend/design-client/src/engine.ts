@@ -85,7 +85,7 @@ import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
 import { prepareSelectionScaleBake } from './selection-scale'
 import { autoLayoutInsertionParent, canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, liftGeneratedCopyRoots, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
-import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
+import { copySketchNodeMetadata, readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { appendDocument } from './append-document'
 import { commitPendingEdits } from './pending-edits'
 import { cloneValue, produceDraft } from './draft'
@@ -3961,7 +3961,7 @@ export class Editor {
       for (const key of sketchInheritedCopyBindings) {
         const binding = readSketchNodeBinding(content.document, original, key)
         if (binding !== undefined) setSketchNodeBinding(document, n, key, binding)
-      }
+      } copySketchNodeMetadata(content.document, original, document, n)
       document.nodes[id] = n
     }
     document.pages[0].children = [...content.roots]
@@ -4493,7 +4493,7 @@ export class Editor {
           for (const key of sketchInheritedCopyBindings) {
             const binding = readSketchNodeBinding(content.document, source, key)
             if (binding !== undefined) setSketchNodeBinding(d, n, key, binding)
-          }
+          } copySketchNodeMetadata(content.document, source, d, n)
           d.nodes[n.id] = n
         }
         const page = d.pages.find((p) => p.id === this.state.page)!

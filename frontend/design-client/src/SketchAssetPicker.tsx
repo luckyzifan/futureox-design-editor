@@ -9,7 +9,7 @@ export function SketchAssetPicker({ title, searchLabel, emptyLabel, confirmLabel
   searchLabel: string
   emptyLabel: string
   confirmLabel: string
-  candidates: readonly { id: string; name: string; keywords?: string; source?: string }[]
+  candidates: readonly { id: string; name: string; keywords?: string; source?: string; preview?: ReactNode }[]
   onChoose: (id: string) => string | void
   onClose: () => void
   floating?: boolean
@@ -48,16 +48,43 @@ export function SketchAssetPicker({ title, searchLabel, emptyLabel, confirmLabel
           {headerControls}
           <input ref={search} type="search" aria-label={searchLabel} placeholder={searchLabel}
             value={query} onChange={event => { setQuery(event.target.value); setChosen(''); setError('') }} />
-          {matching.length ? <select size={Math.min(8, Math.max(2, matching.length))} aria-label={title} value={choice?.id || ''}
-            onChange={event => { setChosen(event.target.value); setError('') }}
-            onKeyDown={event => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && choice) {
-                event.preventDefault()
-                if (!event.repeat) choose()
-              }
-            }}>
-            {matching.map(({ id, name, source }) => <option key={id} value={id}>{source ? `${name} · ${source}` : name}</option>)}
-          </select> : <p role="status" className="dialog-status-note">{emptyLabel}</p>}
+          {matching.length ? <>
+            <ul className="sketch-asset-picker-list" role="listbox" aria-label={title}>
+              {matching.map(({ id, name, source, preview }) => (
+                <li key={id} role="presentation">
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={choice?.id === id}
+                    className="sketch-asset-picker-option"
+                    onClick={() => { setChosen(id); setError('') }}
+                    onDoubleClick={() => { choose() }}
+                  >
+                    {preview && <span className="sketch-asset-picker-preview">{preview}</span>}
+                    <span className="sketch-asset-picker-name">{name}</span>
+                    {source && <small className="sketch-asset-picker-source">{source}</small>}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <select
+              className="sketch-asset-picker-native"
+              size={Math.min(8, Math.max(2, matching.length))}
+              aria-label={title}
+              tabIndex={-1}
+              value={choice?.id || ''}
+              style={{ display: 'none' }}
+              onChange={event => { setChosen(event.target.value); setError('') }}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && choice) {
+                  event.preventDefault()
+                  if (!event.repeat) choose()
+                }
+              }}
+            >
+              {matching.map(({ id, name, source }) => <option key={id} value={id}>{source ? `${name} · ${source}` : name}</option>)}
+            </select>
+          </> : <p role="status" className="dialog-status-note">{emptyLabel}</p>}
           {error && <p role="alert">{error}</p>}
           {footerControls}
           <div className="sketch-dialog-actions">

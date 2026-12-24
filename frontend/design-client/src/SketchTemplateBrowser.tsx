@@ -4,6 +4,7 @@ import { createPresetFrame, filterFramePresets, frameCategories, sketchFrameCate
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { usePropertyText } from './property-interface-messages'
 import { placeSketchTemplate, sketchTemplates } from './sketch-templates'
+import { sketchLibraryDisabled, sketchLibraryName } from './sketch-library-external'
 import { figmaTemplateSectionLabels, figmaTemplateSummaries, insertFigmaTemplate } from './figma-templates'
 import './sketch-variants.css'
 
@@ -11,7 +12,7 @@ export function SketchTemplateBrowser({editor,graphic,query='',swap=false,childr
   const {locale}=usePropertyText(), en=locale==='en'
   const [selected,setSelected]=useState('builtin')
   const doc=useSyncExternalStore(editor.subscribe,()=>editor.authoredDocument)
-  const items=sketchTemplates(doc,graphic)
+  const items=sketchTemplates(doc,graphic).filter(t=>!t.library||!sketchLibraryDisabled(t.library))
   const catalogs=new Set(items.map(t=>t.library??'local'))
   const current=catalogs.has(selected)?selected:'builtin'
   const terms=query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
@@ -27,7 +28,7 @@ export function SketchTemplateBrowser({editor,graphic,query='',swap=false,childr
       value={current} onChange={event=>setSelected(event.currentTarget.value)}>
       <option value="builtin">{en?'Default templates':'默认模板'}</option>
       {catalogs.has('local')&&<option value="local">{en?'Current Document':'当前文档'}</option>}
-      {[...catalogs].filter(id=>id!=='local').map(id=><option key={id} value={id}>{doc.designSystem!.libraries[id].name}</option>)}
+      {[...catalogs].filter(id=>id!=='local').map(id=><option key={id} value={id}>{sketchLibraryName(doc,id)}</option>)}
     </select>}
     {current==='builtin' ? children : <section className="sketch-frame-template-list">
       {filtered.map(({node})=>

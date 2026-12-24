@@ -7,7 +7,7 @@ import {cloneValue} from './draft'
 import {allParents,worldMatrix,bounds,boxPoints,apply,unionBounds,multiply,translate,inverse} from './geometry'
 import * as Components from './components'
 import {remapDesignDependencies} from './design-system'
-import {copySketchOrdinaryGroupBinding} from './sketch-node-bindings'
+import {copySketchNodeMetadata,copySketchOrdinaryGroupBinding} from './sketch-node-bindings'
 import {captureClipboardSemantics,clipboardDependencyNodes,applyClipboardSemantics,hasClipboardSemantics} from './clipboard-semantics'
 import {remapPrototypeClipIds} from './prototype-clip-remap'
 import {copyProperties,readProperties,pasteProperties,PROPERTY_PREFIX,type PropertyKind} from './property-clipboard'
@@ -179,6 +179,7 @@ export function selectedDocument(
   }
   for(const [id,n]of Object.entries(content.nodes)){
     copySketchOrdinaryGroupBinding(content.document, n, document, n)
+    copySketchNodeMetadata(content.document, n, document, n)
     Components.remapReferences(n,dependencies.nodeIds,content.document);remapDesignDependencies(n,dependencies.designSystem)
     remapCopiedConnector(n, content.document, includedIds, dependencies.nodeIds)
     document.nodes[id]=n
@@ -268,6 +269,7 @@ export function planNodePaste(snapshot:DesignDocument,serialized:string,options:
     n.id=mapping.get(id)!;n.children=n.children.map(child=>mapping.get(child)!)
     if(content.roots.includes(id))n.transform=multiply(translate(delta.x,delta.y),n.transform)
     copySketchOrdinaryGroupBinding(content.document, source, candidate, n)
+    copySketchNodeMetadata(content.document, source, candidate, n)
     candidate.nodes[n.id]=n
   }
   candidate.pages.find(p=>p.id===options.pageId)!.children.push(...content.roots.map(id=>mapping.get(id)!))

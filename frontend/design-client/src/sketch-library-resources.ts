@@ -20,10 +20,13 @@ export function installSketchResources(system:DesignSystem, pkg:LibraryPackage) 
   const ensureTarget=()=>system.sketchContainers ??= {}
   const ids=source?.sketchSwatchVariables as Record<string,string>|undefined
   const raw=(source?.sharedSwatches as {objects?:Swatch[]}|undefined)?.objects
-  if (ids && Array.isArray(raw)) {
-    const target=ensureTarget()
-    const owned={...target.sketchSwatchVariables as Record<string,string>}
-    const entries=[...(target.foreignSwatches ?? []) as ForeignSwatch[]]
+  const foreignRaw = Array.isArray(source?.foreignSwatches)
+    ? source.foreignSwatches as Array<Record<string, any>>
+    : []
+  const target=ensureTarget()
+  const owned={...target.sketchSwatchVariables as Record<string,string>}
+  const entries=[...(target.foreignSwatches ?? []) as ForeignSwatch[]]
+  if ((ids && Array.isArray(raw)) || foreignRaw.length) {
     const existing=new Map<string,number>()
     for (const [i,entry] of entries.entries()) {
       if (entry.libraryID?.toLowerCase()!==pkg.id.toLowerCase()) continue
@@ -32,29 +35,76 @@ export function installSketchResources(system:DesignSystem, pkg:LibraryPackage) 
       if (existing.has(key)) throw new Error('组件库色板 ID 不唯一')
       existing.set(key,i)
     }
-    for (const swatch of raw) {
+    for (const swatch of raw ?? []) {
       const id=swatch?.do_objectID
-      if (!uuid.test(id) || ids[id]!==id || !Object.hasOwn(incoming.variables,id)) continue
-      const index=existing.get(id.toUpperCase())
-      const old=index===undefined ? undefined : entries[index]
-      const wire=old?.localSwatch?.do_objectID ?? uid().toUpperCase()
-      if (!uuid.test(wire)) throw new Error('组件库本地色板 ID 无效')
-      const record={_class:'MSImmutableForeignSwatch',do_objectID:uid().toUpperCase(),symbolPrivate:false,
-        ...old,libraryID:pkg.id.toUpperCase(),remoteSwatchID:id,sourceLibraryName:pkg.name,
-        localSwatch:{...structuredClone(swatch),do_objectID:wire}}
-      if (index===undefined) entries.push(record)
-      else entries[index]=record
-      owned[namespace(id)]=wire
-      const collection=system.collections[namespace(incoming.variables[id].collection)]
-      if (collection) collection.name=pkg.name
+      if (!uuid.test(id)) continue
+      const keys = new Set<string>()
+      if (ids?.[id]===id && Object.hasOwn(incoming.variables,id)) keys.add(id)
+      if (ids) for (const [key, value] of Object.entries(ids))
+        if (String(value).toUpperCase()===String(id).toUpperCase() && Object.hasOwn(incoming.variables,key)) keys.add(key)
+      for (const key of keys) {
+        const index=existing.get(id.toUpperCase())
+        const old=index===undefined ? undefined : entries[index]
+        const wire=old?.localSwatch?.do_objectID ?? uid().toUpperCase()
+        if (!uuid.test(wire)) throw new Error('组件库本地色板 ID 无效')
+        const record={_class:'MSImmutableForeignSwatch',do_objectID:uid().toUpperCase(),symbolPrivate:false,
+          ...old,libraryID:pkg.id.toUpperCase(),remoteSwatchID:id,sourceLibraryName:pkg.name,
+          localSwatch:{...structuredClone(swatch),do_objectID:wire}}
+        if (index===undefined) entries.push(record)
+        else entries[index]=record
+        existing.set(id.toUpperCase(), entries.length - 1)
+        owned[namespace(key)]=wire
+        const collection=system.collections[namespace(incoming.variables[key].collection)]
+        if (collection) collection.name=pkg.name
+      }
     }
-    target.foreignSwatches=entries
-    target.sketchSwatchVariables=owned
+    // Nested libraries carry their own external swatch references. Keep the
+    // originating library identity, remote ID and wire address; only allocate
+    // a local wire when the consumer has never seen that remote swatch.
+    for (const row of foreignRaw) {
+      const sourceWire=String(row?.localSwatch?.do_objectID ?? '').toUpperCase()
+      const libraryID=typeof row?.libraryID === 'string' ? row.libraryID : ''
+      const remote=typeof row?.remoteSwatchID === 'string' ? row.remoteSwatchID : ''
+      if (!sourceWire || !libraryID || !remote) continue
+      const keys: string[] = []
+      if (ids) for (const [key, wire] of Object.entries(ids))
+        if (String(wire).toUpperCase() === sourceWire && key.includes('/')) keys.push(key)
+      if (!keys.length && Object.hasOwn(incoming.variables, `${libraryID.toLowerCase()}/${remote}`))
+        keys.push(`${libraryID.toLowerCase()}/${remote}`)
+      for (const key of keys) {
+        if (!Object.hasOwn(system.variables, key)) continue
+        let index = entries.findIndex(entry =>
+          entry.libraryID?.toLowerCase() === libraryID.toLowerCase() &&
+          entry.remoteSwatchID?.toUpperCase() === remote.toUpperCase())
+        if (index < 0) index = entries.findIndex(entry => entry.remoteSwatchID?.toUpperCase() === remote.toUpperCase() && !entry.libraryID)
+        const old = index >= 0 ? entries[index] : undefined
+        const wire = old?.localSwatch?.do_objectID ?? uid().toUpperCase()
+        if (!uuid.test(wire)) throw new Error('组件库本地色板 ID 无效')
+        const record = {
+          _class: 'MSImmutableForeignSwatch',
+          do_objectID: uid().toUpperCase(),
+          symbolPrivate: false,
+          ...old,
+          libraryID: libraryID.toUpperCase(),
+          remoteSwatchID: remote,
+          sourceLibraryName: typeof row.sourceLibraryName === 'string' && row.sourceLibraryName ? row.sourceLibraryName : libraryID,
+          localSwatch: { ...structuredClone(row.localSwatch), do_objectID: wire },
+        }
+        if (index >= 0) entries[index] = record
+        else entries.push(record)
+        owned[key] = wire
+        const variable = system.variables[key]
+        const collection = variable ? system.collections[variable.collection] : undefined
+        if (collection && !collection.name) collection.name = record.sourceLibraryName
+      }
+    }
+    if (entries.length) target.foreignSwatches = entries
+    if (Object.keys(owned).length) target.sketchSwatchVariables = owned
   }
   // Only a library's own shared definitions acquire its identity.
-  // Already-foreign entries continue to belong to their original library.
-  // Do not gate sketchInstalledStyles on sharedStyleFidelity: Futureox-authored
-  // libraries and .sketch files without fidelity metadata still own their styles.
+  // Already-foreign entries continue to belong to their original library,
+  // unless this install adopted an embedded foreign style into the explicit
+  // library release (its namespaced key now exists).
   const fidelity=source?.sharedStyleFidelity as Record<string,{ nativeCornerSettings?:unknown; model?:unknown }>|undefined
   const foreign=new Set<string>()
   if (source) {
@@ -69,27 +119,28 @@ export function installSketchResources(system:DesignSystem, pkg:LibraryPackage) 
   const localFidelity={...existingFidelity}
   let wroteStyle=false, wroteFidelity=false
   for (const [id,style] of Object.entries(incoming.styles)) {
-    if (!id || id.includes('/') || foreign.has(id)) continue
+    if (!id || id.includes('/')) continue
     if (style.kind!=='paint' && style.kind!=='text') continue
     const key=namespace(id)
-    styles[key]=pkg.id
-    wroteStyle=true
+    const installed = Object.hasOwn(system.styles, key)
+    const retainedForeign = !installed && foreign.has(id) && Object.hasOwn(system.styles, id)
+    const targetKey = installed ? key : retainedForeign ? id : undefined
+    if (!targetKey) continue
+    if (installed) {
+      styles[key]=pkg.id
+      wroteStyle=true
+    }
     if (fidelity && Object.hasOwn(fidelity,id)) {
-      const corners=fidelity[id]?.nativeCornerSettings
-      const model=style.kind==='text' ? fidelity[id]?.model : undefined
-      if (corners !== undefined || model !== undefined) {
-        const nextEntry: Record<string, unknown>={...localFidelity[key]}
-        if (corners !== undefined) nextEntry.nativeCornerSettings=structuredClone(corners)
-        else delete nextEntry.nativeCornerSettings
-        if (model !== undefined) nextEntry.model=structuredClone(model)
-        else delete nextEntry.model
-        localFidelity[key]=nextEntry
-        wroteFidelity=true
-      } else if (localFidelity[key]) {
-        const { nativeCornerSettings:_, model:_m, ...rest }=localFidelity[key]
-        localFidelity[key]=rest
-        wroteFidelity=true
+      const sourceEntry = fidelity[id] as Record<string, unknown>
+      const nextEntry: Record<string, unknown> = { ...localFidelity[targetKey] }
+      for (const [field, value] of Object.entries(sourceEntry)) {
+        if (field === 'model' && style.kind !== 'text') continue
+        nextEntry[field] = structuredClone(value)
       }
+      if (sourceEntry.nativeCornerSettings === undefined) delete nextEntry.nativeCornerSettings
+      if (sourceEntry.model === undefined && style.kind === 'text') delete nextEntry.model
+      localFidelity[targetKey] = nextEntry
+      wroteFidelity = true
     }
   }
   if (wroteStyle && Object.keys(styles).length) ensureTarget().sketchInstalledStyles=styles

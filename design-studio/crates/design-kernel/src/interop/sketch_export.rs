@@ -842,12 +842,12 @@ pub(super) fn effect_needs_legacy_model(effect: &Effect) -> bool {
 }
 
 pub(super) struct SketchStyleParts {
-    borders: Vec<Value>,
-    shadows: Vec<Value>,
-    inner_shadows: Vec<Value>,
-    blur: Value,
-    additional_blurs: Vec<Value>,
-    border_options: Value,
+    pub(super) borders: Vec<Value>,
+    pub(super) shadows: Vec<Value>,
+    pub(super) inner_shadows: Vec<Value>,
+    pub(super) blur: Value,
+    pub(super) additional_blurs: Vec<Value>,
+    pub(super) border_options: Value,
 }
 
 /// Kernel strokes/effects → Sketch border/shadow/blur parts. Shared by the
@@ -5646,14 +5646,10 @@ pub(super) fn foreign_symbol_export(
         if !entry.contains_key("remoteToLocalIDMap") {
             entry.insert("remoteToLocalIDMap".into(), json!({}));
         }
-        if let Some(map) = entry
-            .get_mut("remoteToLocalIDMap")
-            .and_then(Value::as_object_mut)
-        {
+        if let Some(map) = entry.get_mut("remoteToLocalIDMap").and_then(Value::as_object_mut) {
+            map.retain(|_, local| local.as_str().is_some_and(|id| doc.nodes.contains_key(id)));
             for local in map.values_mut() {
-                if let Some(n) = local.as_str().and_then(|id| doc.nodes.get(id)) {
-                    *local = json!(exported_layer_id(doc, &n.id));
-                }
+                if let Some(n) = local.as_str().and_then(|id| doc.nodes.get(id)) { *local = json!(exported_layer_id(doc, &n.id)); }
             }
         }
         if !entry.contains_key("symbolPrivate") {
@@ -6073,107 +6069,8 @@ fn same_json_value(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn shared_style_model_matches(stored: &Value, shared: &crate::design_system::SharedStyle) -> bool {
+pub(super) fn shared_style_model_matches(stored: &Value, shared: &crate::design_system::SharedStyle) -> bool {
     same_json_value(stored, &shared_style_model(shared))
-}
-
-/// Write an edited foreign layer style back into `foreignLayerStyles`.
-/// Unchanged styles keep the imported container bytes. The instance override
-/// remains a shared-style id, so the fill, stroke and effect stay one style.
-pub(super) fn sync_foreign_paint_styles(
-    document: &mut Value,
-    doc: &Document,
-    images: &mut ExportedImages,
-) -> Result<()> {
-    let Some(system) = doc.design_system.as_ref() else {
-        return Ok(());
-    };
-    let Some(entries) = document
-        .get_mut("foreignLayerStyles")
-        .and_then(Value::as_array_mut)
-    else {
-        return Ok(());
-    };
-    for entry in entries {
-        let Some(local_id) = entry
-            .pointer("/localSharedStyle/do_objectID")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        else {
-            continue;
-        };
-        let Some(shared) = system.styles.get(&local_id) else {
-            continue;
-        };
-        if shared.kind != "paint" {
-            continue;
-        };
-        let fidelity = system
-            .sketch_containers
-            .get("sharedStyleFidelity")
-            .and_then(|styles| styles.get(&local_id));
-        if let Some(value) = entry.pointer_mut("/localSharedStyle/value") {
-            shared_corners::write(value, shared.sketch_corners.as_ref(), fidelity);
-        }
-        if fidelity
-            .and_then(|style| style.get("model"))
-            .is_some_and(|stored| shared_style_model_matches(stored, shared))
-        {
-            continue;
-        };
-        let mut lossy = Vec::new();
-        let mut paints = Vec::new();
-        if let Some(values) = shared.value.as_array() {
-            for value in values {
-                let Ok(paint) = serde_json::from_value::<Paint>(value.clone()) else {
-                    continue;
-                };
-                if let Some(part) = export_paint(&paint, images, [1., 1.], &mut lossy)? {
-                    paints.push(part);
-                }
-            }
-        }
-        let SketchStyleParts {
-            borders,
-            shadows,
-            inner_shadows,
-            blur,
-            border_options,
-            ..
-        } = export_style_parts(
-            &shared.strokes,
-            &shared.effects,
-            &mut lossy,
-            images,
-            [1., 1.],
-            false,
-            Transform::default(),
-        )?;
-        if !lossy.is_empty() {
-            return Err(Error::SketchRefusal(
-                SketchExportRefusal::ForeignStyleLoss {
-                    style: local_id,
-                    losses: lossy.join(","),
-                },
-            ));
-        }
-        let Some(value) = entry.pointer_mut("/localSharedStyle/value") else {
-            continue;
-        };
-        if !value.is_object() {
-            *value = json!({"_class": "style"});
-        }
-        value["fills"] = Value::Array(paints);
-        value["borders"] = Value::Array(borders);
-        value["shadows"] = Value::Array(shadows);
-        value["innerShadows"] = Value::Array(inner_shadows);
-        value["blur"] = blur;
-        if let Some(limit) = border_options.get("miterLimit") {
-            value["miterLimit"] = limit.clone();
-        }
-        value["borderOptions"] = border_options;
-    }
-    Ok(())
 }
 
 /// Export the kernel document as a `.sketch` bundle Sketch can open.
@@ -7133,7 +7030,8 @@ fn encode_sketch(
     }
     swatches::export(&mut document, doc)?;
     swatches::export_installed_styles(&mut document, doc)?;
-    sync_foreign_paint_styles(&mut document, doc, &mut images)?;
+    super::sketch_foreign_styles::sync_foreign_paint_styles(&mut document, doc, &mut images)?;
+    super::sketch_foreign_styles::sync_foreign_text_styles(&mut document, doc, &mut images)?;
     crate::interop_resources::export_fonts_with_compat(
         doc,
         &mut document,

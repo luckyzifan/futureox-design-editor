@@ -189,8 +189,8 @@ function observePreview(element: Element, onVisible: () => void): () => void {
   }
 }
 
-function NodePreview({ doc, id, fallback, previewKey, parents }: {
-  doc: DesignDocument; id: string; fallback: ReactNode; previewKey?: string; parents?: ReadonlyMap<string, string>
+function NodePreview({ doc, id, fallback, previewKey, parents, backdrop }: {
+  doc: DesignDocument; id: string; fallback: ReactNode; previewKey?: string; parents?: ReadonlyMap<string, string>; backdrop?: 'checker' | 'light' | 'dark'
 }) {
   const host = useRef<HTMLSpanElement>(null)
   const parentMap = useMemo(() => parents ?? allParents(doc), [parents, doc])
@@ -249,16 +249,16 @@ function NodePreview({ doc, id, fallback, previewKey, parents }: {
     }
   }, [key])
   return (
-    <span className="asset-source" ref={host}>
+    <span className="asset-source" data-preview-backdrop={backdrop} ref={host}>
       {preview?.key === key ? <img src={preview.src} alt="" draggable={false} /> : fallback}
     </span>
   )
 }
 
-function StylePreview({ doc, id, fallback }: { doc: DesignDocument; id: string; fallback: ReactNode }) {
+function StylePreview({ doc, id, fallback, backdrop }: { doc: DesignDocument; id: string; fallback: ReactNode; backdrop?: 'checker' | 'light' | 'dark' }) {
   const key = useMemo(() => stylePreviewKey(doc, id), [doc, id])
   const sample = useMemo(() => styleSpecimen(doc, id), [key])
-  return <NodePreview {...sample} previewKey={key} fallback={fallback} />
+  return <NodePreview {...sample} previewKey={key} fallback={fallback} backdrop={backdrop} />
 }
 
 export function SketchAssetPreview({
@@ -267,12 +267,14 @@ export function SketchAssetPreview({
   category,
   icon,
   parents,
+  backdrop = 'checker',
 }: {
   doc: DesignDocument
   item: Asset
   category: SketchComponentCategory
   icon: ReactNode
   parents?: ReadonlyMap<string, string>
+  backdrop?: 'checker' | 'light' | 'dark'
 }) {
   if (item.color) {
     const fields = colorFields(item.color, doc.colorManagement?.documentSpace)
@@ -280,9 +282,9 @@ export function SketchAssetPreview({
       fields?.space === 'display-p3'
         ? 'color(display-p3 ' + fields.channels.join(' ') + ' / ' + fields.alpha + ')'
         : item.color
-    return <span className="asset-color-chip" style={{ backgroundColor: color }} />
+    return <span className="asset-color-chip" data-preview-backdrop={backdrop} style={{ backgroundColor: color }} />
   }
   if (category === 'symbols' || category === 'frames' || category === 'graphics')
-    return <NodePreview id={item.id} doc={doc} fallback={icon} parents={parents} />
-  return doc.designSystem?.styles[item.id] ? <StylePreview doc={doc} id={item.id} fallback={icon} /> : icon
+    return <NodePreview id={item.id} doc={doc} fallback={icon} parents={parents} backdrop={backdrop} />
+  return doc.designSystem?.styles[item.id] ? <StylePreview doc={doc} id={item.id} fallback={icon} backdrop={backdrop} /> : <span className="asset-source" data-preview-backdrop={backdrop}>{icon}</span>
 }

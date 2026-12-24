@@ -105,6 +105,10 @@ export function SketchAssetBrowser({
   const folderName = useRef<HTMLInputElement>(null)
   const dragged = useRef<{ snapshot: DesignDocument; items: Asset[] } | null>(null)
   const [folder, setFolder] = useState('')
+  const [previewBackdrop, setPreviewBackdrop] = useState<'checker' | 'light' | 'dark'>('checker')
+  const [folderMenu, setFolderMenu] = useState<{ x: number; y: number; path: string }>()
+  const [dragOver, setDragOver] = useState<string>()
+  const folderDrag = useRef<string | null>(null)
   const [expanded, setExpanded] = useState(new Set<string>())
   const [renaming, setRenaming] = useState<string>()
   const [selected, setSelected] = useState<string[]>(() => (initialAssetId && items.some(a => a.id === initialAssetId) ? [initialAssetId] : []))
@@ -139,8 +143,8 @@ export function SketchAssetBrowser({
   const visibleIndex = useMemo(() => new Map(visible.map((item, index) => [item.id, index])), [visible])
   const selectedIds = new Set(selected)
   const targets = visible.filter(a => selectedIds.has(a.id))
-  const canEdit = (rows: Asset[]) =>
-    !!editor && rows.length > 0 && rows.every(a => editableAsset(doc, category, a.id)?.name === a.name)
+  const editableRows = (rows: Asset[]) => rows.filter(a => editableAsset(doc, category, a.id)?.name === a.name)
+  const canEdit = (rows: Asset[]) => !!editor && rows.length > 0 && rows.every(a => editableAsset(doc, category, a.id)?.name === a.name)
   const editable = canEdit(targets)
   const local = editable && canManageAssets(doc, category, targets)
   const focusList = () => list.current?.focus({ preventScroll: true })
@@ -231,7 +235,7 @@ export function SketchAssetBrowser({
       if (editable) {
         name.current?.focus()
         name.current?.select()
-      } else if (!targets.length && parent && canEdit(items.filter(a => within(a.name, parent))))
+      } else if (!targets.length && parent && editableRows(items.filter(a => within(a.name, parent))).length)
         setRenaming(parent)
     } else if (action === 'group') {
       if (editable) move(targets, groupPath(targets, folders, t('编组', 'Group')))
@@ -448,25 +452,65 @@ export function SketchAssetBrowser({
       <aside className="sketch-asset-folders">
         <h3>{title}</h3>
         {sourceFilter}
+        <div className="asset-preview-backdrop" role="group" aria-label={t('预览背景', 'Preview background')}>
+          {(['checker', 'light', 'dark'] as const).map(backdrop => (
+            <button
+              key={backdrop}
+              type="button"
+              data-testid={`asset-preview-backdrop-${backdrop}`}
+              aria-label={backdrop === 'checker' ? t('透明棋盘格', 'Checkerboard') : backdrop === 'light' ? t('浅色背景', 'Light background') : t('深色背景', 'Dark background')}
+              aria-pressed={previewBackdrop === backdrop}
+              onClick={() => setPreviewBackdrop(backdrop)}
+            >
+              {backdrop === 'checker' ? t('棋盘格', 'Checker') : backdrop === 'light' ? t('浅色', 'Light') : t('深色', 'Dark')}
+            </button>
+          ))}
+        </div>
         <nav aria-label={t('资源编组', 'Asset groups')}>
           {['', ...folders.filter(shown)].map(path => (
             <div
               key={path}
               className="asset-directory"
               data-active={path === parent || undefined}
+              data-drop-target={dragOver === path || undefined}
               style={{ paddingInlineStart: Math.min(8, path.split('/').length - 1) * 14 }}
+              onContextMenu={event => {
+                if (!path) return
+                event.preventDefault()
+                setFolderMenu({ x: event.clientX, y: event.clientY, path })
+              }}
               onDragOver={e => {
-                if (dragged.current) {
+                if (dragged.current || folderDrag.current) {
                   e.preventDefault()
                   e.dataTransfer.dropEffect = 'move'
+                  if (dragOver !== path) setDragOver(path)
                 }
+              }}
+              onDragLeave={e => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(previous => previous === path ? undefined : previous)
               }}
               onDrop={e => {
                 const drag = dragged.current
-                if (!drag || drag.snapshot !== doc) return
-                e.preventDefault()
-                dragged.current = null
-                move(drag.items, path)
+                if (drag && drag.snapshot === doc) {
+                  e.preventDefault()
+                  dragged.current = null
+                  setDragOver(undefined)
+                  move(drag.items, path)
+                  return
+                }
+                const movingFolder = folderDrag.current
+                if (movingFolder && movingFolder !== path && !within(path, movingFolder)) {
+                  e.preventDefault()
+                  folderDrag.current = null
+                  setDragOver(undefined)
+                  const rows = editableRows(items.filter(a => within(a.name, movingFolder)))
+                  if (!editor || !rows.length) return
+                  const targetParent = within(movingFolder, path) ? path : path
+                  const nextPath = joined(targetParent, leaf(movingFolder))
+                  if (renameAssets(editor, doc, category, rows, a => nextPath + a.name.slice(movingFolder.length))) {
+                    if (folder === movingFolder || within(folder, movingFolder)) setFolder(nextPath + folder.slice(movingFolder.length))
+                  }
+                }
               }}
             >
               {path && branches.has(path) && (
@@ -493,13 +537,15 @@ export function SketchAssetBrowser({
                     finish={finishFolder}
                     commit={value => {
                       const prefix = joined(directory(path), value)
+                      const rows = editableRows(items.filter(a => within(a.name, path)))
                       if (
                         !editor ||
+                        !rows.length ||
                         !renameAssets(
                           editor,
                           doc,
                           category,
-                          items.filter(a => within(a.name, path)),
+                          rows,
                           a => prefix + a.name.slice(path.length),
                         )
                       )
@@ -523,7 +569,18 @@ export function SketchAssetBrowser({
                     if (list.current) list.current.scrollTop = 0
                   }}
                   onDoubleClick={() => {
-                    if (path && canEdit(items.filter(a => within(a.name, path)))) setRenaming(path)
+                    if (path && editableRows(items.filter(a => within(a.name, path))).length) setRenaming(path)
+                  }}
+                  draggable={!!path && editableRows(items.filter(a => within(a.name, path))).length > 0}
+                  onDragStart={event => {
+                    if (!path) return
+                    folderDrag.current = path
+                    event.dataTransfer.effectAllowed = 'move'
+                    event.dataTransfer.setData('application/x-futureox-folder', path)
+                  }}
+                  onDragEnd={() => {
+                    folderDrag.current = null
+                    setDragOver(undefined)
                   }}
                 >
                   {path ? <Folder size={16} /> : icon}
@@ -547,7 +604,7 @@ export function SketchAssetBrowser({
                 data-asset-id={item.id}
                 data-asset-index={index}
                 onClick={e => choose(item, e.shiftKey, e.metaKey || e.ctrlKey)}
-                onDoubleClick={() => (source ? reveal(item) : name.current?.focus())}
+                onDoubleClick={() => (source || assetLink(doc, category, item.id) ? reveal(item) : name.current?.focus())}
                 draggable={canEdit([item])}
                 onDragStart={e => {
                   const rows = selectedIds.has(item.id) ? targets : [item]
@@ -568,8 +625,8 @@ export function SketchAssetBrowser({
                   setMenu({ x: e.clientX, y: e.clientY })
                 }}
               >
-                <span className="asset-preview">
-                  <SketchAssetPreview doc={doc} item={item} category={category} icon={icon} parents={parents} />
+                <span className="asset-preview" data-preview-backdrop={previewBackdrop}>
+                  <SketchAssetPreview doc={doc} item={item} category={category} icon={icon} parents={parents} backdrop={previewBackdrop} />
                 </span>
                 <span className="asset-name">{leaf(item.name)}</span>
                 <small>{c ? '#' + c.hex + ' — ' + c.percent + '%' : item.detail}</small>
@@ -681,7 +738,7 @@ export function SketchAssetBrowser({
         editable={editable}
         nameRef={name}
         finish={focusList}
-        reveal={source && !assetLink(doc, category, targets[0]?.id ?? '') ? () => reveal(targets[0]) : undefined}
+        reveal={targets.length === 1 && (source || assetLink(doc, category, targets[0].id)) ? () => reveal(targets[0]) : undefined}
         describe={value => !!editor && describeAssets(editor, doc, category, targets, value)}
         rename={value =>
           !!editor && renameAssets(editor, doc, category, targets, a => joined(directory(a.name), value))
@@ -713,6 +770,45 @@ export function SketchAssetBrowser({
           }}
         />
       )}
+      {folderMenu && (
+        <ActionContextMenu
+          label={t('资源编组', 'Asset group')}
+          point={folderMenu}
+          returnFocus={list.current}
+          onClose={() => setFolderMenu(undefined)}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!editableRows(items.filter(a => within(a.name, folderMenu.path))).length}
+            onClick={() => {
+              const path = folderMenu.path
+              setFolderMenu(undefined)
+              if (path) setRenaming(path)
+            }}
+          >
+            {t('重命名编组', 'Rename Group')}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={!editableRows(items.filter(a => within(a.name, folderMenu.path))).length}
+            onClick={() => {
+              const path = folderMenu.path
+              setFolderMenu(undefined)
+              if (!editor || !path) return
+              const rows = editableRows(items.filter(a => within(a.name, path)))
+              if (!rows.length) return
+              if (renameAssets(editor, doc, category, rows, a => joined(directory(directory(a.name)), leaf(a.name)))) {
+                setFolder(directory(path))
+                focusList()
+              }
+            }}
+          >
+            {t('取消编组', 'Ungroup')}
+          </button>
+        </ActionContextMenu>
+      )}
       {menu && (
         <ActionContextMenu
           label={title}
@@ -720,9 +816,9 @@ export function SketchAssetBrowser({
           returnFocus={list.current}
           onClose={() => setMenu(undefined)}
         >
-          {source && targets.length === 1 && (
+          {targets.length === 1 && (source || assetLink(doc, category, targets[0].id)) && (
             <button type="button" role="menuitem" onClick={() => reveal(targets[0])}>
-              {t('编辑来源', 'Edit Source')}
+              {assetLink(doc, category, targets[0].id) ? t('在组件库中打开', 'Open in Library') : t('编辑来源', 'Edit Source')}
             </button>
           )}
           {[
