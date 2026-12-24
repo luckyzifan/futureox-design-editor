@@ -66,7 +66,7 @@ import { recordNavigationInput } from './kernel/navigation-input'
 import { desktopPet } from './desktop-pet'
 import { nudgePreference } from './nudge-preference'
 import { createKeyboardNudgeGesture, keyboardNudgeActive } from './keyboard-nudge-gesture'
-import { deleteSketchInteriorAnchor } from './sketch-path-commands'
+import { deleteSketchInteriorAnchor, sketchDeletionLeavesNoEdge } from './sketch-path-commands'
 import { canResizeKeepingContents, isDimensionNudgeCommand, nudgeSelectionDimensions, rotateSelectionShortcutEvent, rulersToggleEvent } from './canvas-workflow-shortcuts'
 import { canvasMarqueeSelection, marqueeReleasePlan, marqueeUsesMatchingSelection, sketchMarqueeClick } from './canvas-selection-workflows'
 import { deepSelectChord, doubleClickFollowUp, enterKeyEditsOutline, enterKeyEditsText } from './figma-basic-ops'
@@ -3224,7 +3224,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           const vertices = new Set(editor.state.editingVertices?.length?editor.state.editingVertices:[editor.state.editingVertex])
           const selected = editor.state.selection.length === 1 ? editor.state.doc.nodes[editor.state.selection[0]] : undefined
           const anchors = selectAllVectorAnchors(selected, uiMode === 'sketch')
-          const removesEveryVertex = !!anchors && anchors.length > 0 && anchors.every(vertex => vertices.has(vertex))
+          const removesEveryVertex = (!!anchors && anchors.length > 0 && anchors.every(vertex => vertices.has(vertex))) || (mode === 'sketch' && sketchDeletionLeavesNoEdge(selected, vertices))
           // Removing every anchor leaves no editable geometry. Delete the layer
           // in one step instead of committing a zero-vertex ghost vector.
           if (removesEveryVertex) {

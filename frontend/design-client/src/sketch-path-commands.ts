@@ -1,10 +1,10 @@
 import { commitPendingEdits } from './pending-edits'
 import { editablePointNetwork } from './editable-network'
-import { deleteAndHealVertex } from './pen-geometry'
+import { deleteAndHealVertex, pruneCurveModes } from './pen-geometry'
 import { splitEdge } from './vector'
 import type { Editor } from './engine'
 import { parsePickerColor } from './color-field'
-import { apply, inverse, multiply, translate } from './geometry'
+import { apply, inverse, multiply, toNetwork, translate } from './geometry'
 import { kernelBounds } from './kernel/picking'
 import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Effect, type Network, type Point, type Vertex } from './model'
@@ -519,13 +519,86 @@ function directedLoop(network: Network) {
   if (edges.length === network.edges.length && id === start.id) return { edges }
 }
 
+/** True when deleting these anchors would leave surviving vertices but no
+ * edge at all: committing the generic vertex filter there strands an
+ * invisible zero-edge ghost vector, so the caller must remove the layer. */
+export function sketchDeletionLeavesNoEdge(node: DesignNode | undefined, vertexIds: ReadonlySet<string>): boolean {
+  if (!node) return false
+  let network: Network
+  if (node.network) network = node.network
+  else {
+    try { network = editablePointNetwork(node, true) }
+    catch { return false }
+  }
+  return network.vertices.some(vertex => !vertexIds.has(vertex.id)) &&
+    !network.edges.some(edge => !vertexIds.has(edge.from) && !vertexIds.has(edge.to))
+}
+
+/** Delete a set of anchors from one ordered chain/loop and reconnect every
+ * surviving neighbour across the deleted runs, keeping the tangents at the
+ * run boundaries. A closed contour stays closed while three or more points
+ * remain, two survivors become one open segment, and a deletion that can no
+ * longer carry an edge returns undefined so the layer must go (#5833). */
+function deleteContourVertices(
+  source: Network, orderedEdges: readonly Edge[], closed: boolean, deleted: ReadonlySet<string>,
+): { network: Network; survivors: string[] } | undefined {
+  const remaining = source.vertices.filter(vertex => !deleted.has(vertex.id))
+  const survivors = remaining.map(vertex => vertex.id)
+  if (remaining.length < 2) return
+  const walkOrder = [orderedEdges[0].from, ...orderedEdges.map(edge => edge.to)]
+  const position = new Map(walkOrder.map((id, index) => [id, index]))
+  const surviving = orderedEdges.filter(edge => !deleted.has(edge.from) && !deleted.has(edge.to))
+    .map(edge => ({ ...edge, ...(edge.c1 ? { c1: { ...edge.c1 } } : {}), ...(edge.c2 ? { c2: { ...edge.c2 } } : {}) }))
+  if (closed && remaining.length === 2) {
+    // A closed contour reduced to two anchors is one open segment; a second
+    // bridge would only stack an antiparallel duplicate on the same pair.
+    const edges = surviving.length ? surviving : [
+      { id: uid(), from: remaining[0].id, to: remaining[1].id },
+    ]
+    return { network: healedContour(source, remaining, edges), survivors }
+  }
+  const edges = [...surviving]
+  const walk = [...remaining].sort((a, b) => (position.get(a.id) ?? 0) - (position.get(b.id) ?? 0))
+  for (let at = 0; at < walk.length; at++) {
+    if (!closed && at === walk.length - 1) break
+    const current = walk[at], next = walk[(at + 1) % walk.length]
+    const currentAt = position.get(current.id), nextAt = position.get(next.id)
+    if (currentAt === undefined || nextAt === undefined) return
+    const ahead = (nextAt - currentAt + walkOrder.length) % walkOrder.length
+    if (ahead <= 1) continue
+    const entry = orderedEdges[currentAt], exit = orderedEdges[nextAt - 1]
+    if (!entry || !exit) return
+    edges.push({
+      id: uid(), from: current.id, to: next.id,
+      ...(entry.c1 ? { c1: { ...entry.c1 } } : {}), ...(exit.c2 ? { c2: { ...exit.c2 } } : {}),
+    })
+  }
+  if (!edges.length || edges.length !== remaining.length - (closed ? 0 : 1)) return
+  return { network: healedContour(source, remaining, edges), survivors }
+}
+
+function healedContour(source: Network, remaining: readonly Vertex[], edges: readonly Edge[]): Network {
+  const network: Network = {
+    vertices: remaining.map(vertex => ({ ...vertex })),
+    edges: edges.map(edge => ({ ...edge, ...(edge.c1 ? { c1: { ...edge.c1 } } : {}), ...(edge.c2 ? { c2: { ...edge.c2 } } : {}) })),
+    fillRule: source.fillRule,
+    ...(source.curveModes ? { curveModes: { ...source.curveModes } } : {}),
+  }
+  pruneCurveModes(network)
+  return network
+}
+
 /** Backspace reconnects a single interior anchor in an open Sketch path, or
  * heals any anchor in a closed Sketch path/primitive so closed shapes stay
- * closed (e.g. 4-point rectangle -> 3-point closed triangle). */
+ * closed (e.g. 4-point rectangle -> 3-point closed triangle). With several
+ * selected anchors the contour heals across every deleted run, and a deletion
+ * that can no longer carry an edge removes the layer instead of committing an
+ * invisible zero-edge ghost vector (#5833). */
 export function deleteSketchInteriorAnchor(editor: Editor): boolean {
   const { doc, selection, editingVertex, editingVertices } = editor.state
   const vertex = editingVertices?.[0] ?? editingVertex
-  if (!vertex || selection.length !== 1 || (editingVertices?.length ?? 0) > 1) return false
+  if (!vertex || selection.length !== 1) return false
+  const deleting = editingVertices?.length ? editingVertices : [vertex]
   const layer = doc.nodes[selection[0]]
   if (!layer || (layer.vectorGeometry && !layer.vectorGeometry.cornerSource)) return false
   const editableKind = layer.kind === 'vector' ||
@@ -542,14 +615,36 @@ export function deleteSketchInteriorAnchor(editor: Editor): boolean {
   if (!chain && !loop) return false
   const orderedEdges = chain ? chain.edges : loop!.edges
   const outgoing = orderedEdges.findIndex(edge => edge.from === vertex)
-  if (chain ? outgoing <= 0 : outgoing < 0) return false
+  const multi = deleting.length > 1
+  if (!multi && (chain ? outgoing <= 0 : outgoing < 0)) return false
+  if (multi && !deleting.every(id => sourceNetwork.vertices.some(point => point.id === id))) return false
 
   // The eligible point owns Backspace even if a live edit blocks the commit.
   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return true
   if (editor.state.doc.nodes[layer.id] !== layer || editor.state.editingVertex !== editingVertex ||
       editor.state.editingVertices !== editingVertices) return true
-  const deletedIndex = sourceNetwork.vertices.findIndex(v => v.id === vertex)
   const existingRadii = readPointCornerRadiiForNode(doc, layer)
+  if (multi) {
+    const deleted = new Set(deleting)
+    const healed = deleteContourVertices(sourceNetwork, orderedEdges, !!loop, deleted)
+    const deletedIndices = new Set(sourceNetwork.vertices.flatMap((point, index) => deleted.has(point.id) ? [index] : []))
+    const nextRadii = existingRadii !== undefined
+      ? existingRadii.filter((_, index) => !deletedIndices.has(index))
+      : undefined
+    if (!healed) {
+      // No surviving pairing can carry an edge any more. Remove the layer in
+      // one undoable step instead of leaving an invisible ghost vector.
+      editor.set({ editingVertex: null, editingVertices: [] })
+      editor.removeNodes([layer.id], '删除图层')
+      return true
+    }
+    editor.updatePointNetwork(layer.id, healed.network, healed.survivors, '删除矢量节点',
+      nextRadii !== undefined
+        ? (draft, target) => setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', JSON.stringify(nextRadii))
+        : undefined)
+    return true
+  }
+  const deletedIndex = sourceNetwork.vertices.findIndex(v => v.id === vertex)
   let healed: Network
   if (loop && loop.edges.length === 3) {
     // Removing one point from a 3-point closed triangle leaves a 2-point segment
@@ -620,11 +715,25 @@ function plainPathEffects(effects: readonly Effect[]) {
   return effects.every(identityColorControls)
 }
 
+/** The authored contour a Join operand contributes: the layer's network, or
+ * for a plain Line the exact segment its frame renders (#5833). */
+function joinOperandNetwork(layer: DesignNode): Network | undefined {
+  if (layer.network) return layer.network
+  if (layer.kind !== 'line') return undefined
+  try {
+    const network = toNetwork(layer)
+    return network.edges.length === 1 ? network : undefined
+  } catch { return undefined }
+}
+
 function plainPathStroke(layer: DesignNode) {
-  if (layer.kind !== 'vector' || !layer.network || !layer.visible || layer.opacity !== 1 || layer.blend !== 'normal' ||
+  // A plain Line joins through its exact rendered segment, and `sizing` is
+  // inert here: Join already rejects every parent with an active auto-layout,
+  // and nothing outside one consumes the field (#5833).
+  if ((layer.kind !== 'vector' && layer.kind !== 'line') || !layer.visible || layer.opacity !== 1 || layer.blend !== 'normal' ||
       layer.children.length || layer.fills.some(fill => fill.visible) || !plainPathEffects(layer.effects) || layer.mask || layer.maskChain || layer.clip ||
       layer.component || layer.instance || layer.instanceOrigin || layer.connector || layer.repeat || layer.spatial ||
-      layer.vectorGeometry || layer.vectorBrush || layer.dynamicStroke || (layer.pathOffset ?? 0) !== 0 || layer.sizing ||
+      layer.vectorGeometry || layer.vectorBrush || layer.dynamicStroke || (layer.pathOffset ?? 0) !== 0 ||
       (layer.cornerRadius ?? 0) !== 0 || layer.radii.some(radius => radius !== 0) || layer.smoothing !== 0 ||
       Object.keys(layer.bindings ?? {}).some(key => !key.startsWith('sketch')) || Object.keys(layer.styleRefs ?? {}).length ||
       Object.keys(layer.variableModes ?? {}).length)
@@ -662,14 +771,39 @@ function closePoint(a: Point, b: Point, epsilon = 1e-6) {
   return Math.hypot(a.x - b.x, a.y - b.y) <= epsilon
 }
 
+/** One mergeable open path operand: its scaled authored network and directed
+ * chain, plus the fixed transform that maps it into the retained layer's
+ * local coordinates. */
+type JoinOperand = {
+  layer: DesignNode
+  network: Network
+  chain: { start: Vertex; end: Vertex; edges: Edge[] }
+  shift: (point: Point) => Point
+}
+
+type JoinMatch = { fromId: string; toId: string; coincident: boolean }
+
+/** Running merged contour in the retained layer's local coordinates. */
+type JoinChain = {
+  vertices: Map<string, { id: string; x: number; y: number }>
+  edges: Edge[]
+  vertexIds: Set<string>
+  edgeIds: Set<string>
+  curveModes: NonNullable<Network['curveModes']>
+  startId: string
+  endId: string
+  closed: boolean
+}
+
 function planJoin(editor: Editor) {
-  if (editor.state.busy || editor.interactionActive || editor.state.selection.length !== 2)
+  if (editor.state.busy || editor.interactionActive || editor.state.selection.length < 2)
     return
   const ids = editor.topSelection()
-  if (ids.length !== 2 || ids[0] === ids[1]) return
+  if (ids.length < 2 || ids.length !== editor.state.selection.length ||
+      new Set(ids).size !== ids.length) return
   const { doc, page } = editor.state, parents = editor.parentMap()
   const parentId = parents.get(ids[0])
-  if (!parentId || parentId !== parents.get(ids[1])) return
+  if (!parentId || ids.some(id => parents.get(id) !== parentId)) return
   const parent = doc.nodes[parentId]
   if (parent?.layout && parent.layout.mode !== 'none') return
   let owner: string | undefined = parentId
@@ -683,17 +817,19 @@ function planJoin(editor: Editor) {
   if (owner !== page) return
   const siblings = parent?.children ?? doc.pages.find(item => item.id === page)?.children
   if (!siblings) return
-  const [first, second] = ids.map(id => siblings.indexOf(id))
-  if (first < 0 || second < 0) return
-  const bottom = doc.nodes[siblings[Math.min(first, second)]], top = doc.nodes[siblings[Math.max(first, second)]]
-  const lowerStroke = plainPathStroke(bottom), upperStroke = plainPathStroke(top)
-  if (!lowerStroke || !upperStroke || top.exportSettings?.length) return
-  const det = bottom.transform[0] * bottom.transform[3] - bottom.transform[1] * bottom.transform[2]
+  // Fold bottom-to-top in sibling order; the retained layer is the bottom-most.
+  const order = ids.map(id => siblings.indexOf(id)).sort((a, b) => a - b)
+  if (order.some(index => index < 0) || new Set(order).size !== order.length) return
+  const layers: DesignNode[] = []
+  for (const index of order) {
+    const layer = doc.nodes[siblings[index]]
+    if (!layer || !plainPathStroke(layer)) return
+    layers.push(layer)
+  }
+  const retained = layers[0]
+  if (layers.slice(1).some(layer => layer.exportSettings?.length)) return
+  const det = retained.transform[0] * retained.transform[3] - retained.transform[1] * retained.transform[2]
   if (!Number.isFinite(det) || Math.abs(det) <= 1e-12) return
-  const lowerScaleX = bottom.bindings?.sketchNormalizedCoordinates === 'true' ? bottom.width : 1
-  const lowerScaleY = bottom.bindings?.sketchNormalizedCoordinates === 'true' ? bottom.height : 1
-  const upperScaleX = top.bindings?.sketchNormalizedCoordinates === 'true' ? top.width : 1
-  const upperScaleY = top.bindings?.sketchNormalizedCoordinates === 'true' ? top.height : 1
   const scaleNetwork = (network: Network, sx: number, sy: number): Network => sx === 1 && sy === 1 ? network : {
     ...network,
     vertices: network.vertices.map(v => ({ ...v, x: v.x * sx, y: v.y * sy })),
@@ -703,52 +839,158 @@ function planJoin(editor: Editor) {
       ...(e.c2 ? { c2: { x: e.c2.x * sx, y: e.c2.y * sy } } : {}),
     })),
   }
-  const lowerNetwork = scaleNetwork(bottom.network!, lowerScaleX, lowerScaleY)
-  const upperNetwork = scaleNetwork(top.network!, upperScaleX, upperScaleY)
-  const lower = directedChain(lowerNetwork), upper = directedChain(upperNetwork)
-  if (!lower || !upper || lowerNetwork.vertices.length + upperNetwork.vertices.length > 10000) return
-  const topToBottom = multiply(inverse(bottom.transform), top.transform)
-  if (!topToBottom.every(Number.isFinite)) return
-  const shift = (point: Point): Point => apply(topToBottom, point)
-  const coincidentMatches = [lower.start, lower.end].flatMap(from =>
-    [upper.start, upper.end].filter(to => closePoint(from, shift(to), 1e-4)).map(to => ({ from, to, coincident: true as const })))
-  let closedMatch: { atEnd: typeof upper.start; atStart: typeof upper.start } | undefined
-  let match: { from: typeof lower.start; to: typeof upper.start; coincident: boolean } | undefined
-  if (coincidentMatches.length === 2) {
-    const [m0, m1] = coincidentMatches
-    if (m0.from.id === m1.from.id || m0.to.id === m1.to.id) return
-    const atEnd = m0.from.id === lower.end.id ? m0.to : m1.to
-    const atStart = m0.from.id === lower.start.id ? m0.to : m1.to
-    closedMatch = { atEnd, atStart }
-    match = { from: lower.end, to: atEnd, coincident: true }
-  } else if (coincidentMatches.length > 2) {
-    return
-  } else {
-    match = coincidentMatches[0]
+  const operands: JoinOperand[] = []
+  for (const layer of layers) {
+    const source = joinOperandNetwork(layer)
+    if (!source) return
+    const normalized = layer.bindings?.sketchNormalizedCoordinates === 'true'
+    const network = scaleNetwork(source, normalized ? layer.width : 1, normalized ? layer.height : 1)
+    const chain = directedChain(network)
+    if (!chain) return
+    const toBottom = multiply(inverse(retained.transform), layer.transform)
+    if (!toBottom.every(Number.isFinite)) return
+    operands.push({ layer, network, chain, shift: (point: Point) => apply(toBottom, point) })
   }
-  if (!match) {
-    let bestDistance = Infinity
-    for (const from of [lower.start, lower.end]) {
-      const worldFrom = apply(bottom.transform, from)
-      for (const to of [upper.start, upper.end]) {
-        const worldTo = apply(top.transform, to)
-        const dist = Math.hypot(worldFrom.x - worldTo.x, worldFrom.y - worldTo.y)
-        if (dist < bestDistance) {
-          bestDistance = dist
-          match = { from, to, coincident: false }
+  const state: JoinChain = {
+    vertices: new Map(operands[0].network.vertices.map(vertex => [vertex.id, vertex])),
+    edges: [...operands[0].chain.edges],
+    vertexIds: new Set(operands[0].network.vertices.map(vertex => vertex.id)),
+    edgeIds: new Set(operands[0].chain.edges.map(edge => edge.id)),
+    curveModes: { ...operands[0].network.curveModes },
+    startId: operands[0].chain.start.id,
+    endId: operands[0].chain.end.id,
+    closed: false,
+  }
+  const folded: { operand: JoinOperand; remapped: Map<string, string> }[] = []
+  if (hasPathAttachments(doc, ids)) return
+  for (const operand of operands.slice(1)) {
+    const { layer, network, chain, shift } = operand
+    const lowerStart = state.vertices.get(state.startId), lowerEnd = state.vertices.get(state.endId)
+    if (!lowerStart || !lowerEnd) return
+    // Coincident endpoints win over a bridged nearest pair, and the first
+    // compatible candidate in sibling order owns the shared end: two open
+    // paths into one endpoint cannot become one simple path, so Join stays
+    // unavailable instead of guessing (#5833). Every candidate is matched
+    // through its own fixed shift into the retained layer's coordinates.
+    const matchesFor = (candidate: JoinOperand) =>
+      [candidate.chain.start, candidate.chain.end].flatMap(to => {
+        const shifted = candidate.shift(to)
+        const matches: { fromId: string; toId: string }[] = []
+        if (closePoint(lowerStart, shifted, 1e-4)) matches.push({ fromId: state.startId, toId: to.id })
+        if (closePoint(lowerEnd, shifted, 1e-4)) matches.push({ fromId: state.endId, toId: to.id })
+        return matches
+      })
+    const eager = operands.slice(folded.length + 1).map(candidate => ({ candidate, matches: matchesFor(candidate) }))
+      .filter(entry => entry.matches.length > 0)
+    if (eager.length >= 2 && eager[0].matches.some(match =>
+        eager[1].matches.some(other => other.fromId === match.fromId))) return
+    let closedMatch: { atEndId: string; atStartId: string } | undefined
+    let match: JoinMatch | undefined
+    const coincidentMatches = matchesFor(operand)
+    if (coincidentMatches.length === 2) {
+      const [m0, m1] = coincidentMatches
+      if (m0.fromId === m1.fromId || m0.toId === m1.toId) return
+      const atEndId = m0.fromId === state.endId ? m0.toId : m1.toId
+      const atStartId = m0.fromId === state.startId ? m0.toId : m1.toId
+      closedMatch = { atEndId, atStartId }
+      match = { fromId: state.endId, toId: atEndId, coincident: true }
+    } else if (coincidentMatches.length > 2) {
+      return
+    } else {
+      match = coincidentMatches[0] &&
+        { fromId: coincidentMatches[0].fromId, toId: coincidentMatches[0].toId, coincident: true }
+    }
+    if (!match) {
+      let bestDistance = Infinity
+      for (const from of [lowerStart, lowerEnd]) {
+        const worldFrom = apply(retained.transform, from)
+        for (const to of [chain.start, chain.end]) {
+          const worldTo = apply(layer.transform, to)
+          const dist = Math.hypot(worldFrom.x - worldTo.x, worldFrom.y - worldTo.y)
+          if (dist < bestDistance) {
+            bestDistance = dist
+            match = { fromId: from.id, toId: to.id, coincident: false }
+          }
         }
       }
     }
+    if (!match) return
+    // Imported kernel JSON writes absent cubic handles as null, not undefined.
+    const handles = chain.edges.flatMap(edge => [edge.c1, edge.c2].filter((point): point is Point => point != null))
+    const points = [...network.vertices, ...handles]
+    // Compare both control handles and anchors in the common parent space.
+    if (points.some(point => !closePoint(apply(retained.transform, shift(point)), apply(layer.transform, point), 1e-4)))
+      return
+    if (state.vertices.size + network.vertices.length > 10000) return
+    const remapped = new Map<string, string>()
+    if (closedMatch) {
+      remapped.set(closedMatch.atEndId, state.endId)
+      remapped.set(closedMatch.atStartId, state.startId)
+    } else if (match.coincident) {
+      remapped.set(match.toId, match.fromId)
+    }
+    for (const vertex of network.vertices) {
+      if (remapped.has(vertex.id)) continue
+      const id = unusedId(vertex.id, state.vertexIds)
+      remapped.set(vertex.id, id)
+      state.vertices.set(id, { id, ...shift(vertex) })
+      const mode = network.curveModes?.[vertex.id]
+      if (mode) state.curveModes[id] = mode
+    }
+    const append = closedMatch ? true : match.fromId === state.endId
+    const reverse = append ? match.toId === chain.end.id : match.toId === chain.start.id
+    const mapped: Edge[] = []
+    for (const edge of reverse ? reverseEdges(chain.edges) : chain.edges) {
+      const from = remapped.get(edge.from), to = remapped.get(edge.to)
+      if (!from || !to) return
+      mapped.push({
+        id: unusedId(edge.id, state.edgeIds), from, to,
+        ...(edge.c1 ? { c1: shift(edge.c1) } : {}), ...(edge.c2 ? { c2: shift(edge.c2) } : {}),
+      })
+    }
+    const matchedId = remapped.get(match.toId)
+    if (!matchedId) return
+    const bridge = closedMatch || match.coincident ? [] : [{
+      id: unusedId(uid(), state.edgeIds),
+      from: append ? state.endId : matchedId,
+      to: append ? matchedId : state.startId,
+    }]
+    state.edges = append ? [...state.edges, ...bridge, ...mapped] : [...mapped, ...bridge, ...state.edges]
+    if (closedMatch) {
+      state.closed = true
+    } else if (append) {
+      const other = match.toId === chain.end.id ? chain.start.id : chain.end.id
+      const nextEnd = remapped.get(other)
+      if (!nextEnd) return
+      state.endId = nextEnd
+    } else {
+      const other = match.toId === chain.start.id ? chain.end.id : chain.start.id
+      const nextStart = remapped.get(other)
+      if (!nextStart) return
+      state.startId = nextStart
+    }
+    if (state.closed && operand !== operands.at(-1)) return
+    folded.push({ operand, remapped })
   }
-  if (!match) return
-  // Imported kernel JSON writes absent cubic handles as null, not undefined.
-  const handles = upper.edges.flatMap(edge => [edge.c1, edge.c2].filter((point): point is Point => point != null))
-  const points = [...upperNetwork.vertices, ...handles]
-  // Compare both control handles and anchors in the common parent space.
-  if (points.some(point => !closePoint(apply(bottom.transform, shift(point)), apply(top.transform, point), 1e-4)) ||
-      hasPathAttachments(doc, ids))
-    return
-  return { parentId, page, bottom, top, lower, upper, lowerNetwork, upperNetwork, shift, match, closedMatch }
+  // Build vertices strictly along the directed edge chain so subsequent
+  // Close Path / Scissors / Midpoint operations see an ordered contour.
+  const orderedVertices: { id: string; x: number; y: number }[] = []
+  for (const edge of state.edges) {
+    const vertex = state.vertices.get(edge.from)
+    if (!vertex) return
+    orderedVertices.push(vertex)
+  }
+  if (!state.closed) {
+    const tail = state.vertices.get(state.edges[state.edges.length - 1].to)
+    if (!tail) return
+    orderedVertices.push(tail)
+  }
+  return {
+    parentId, page, retained,
+    dropped: operands.slice(1).map(operand => operand.layer.id),
+    orderedVertices, edges: state.edges, curveModes: state.curveModes, closed: state.closed,
+    operands: [{ operand: operands[0], remapped: new Map<string, string>() }, ...folded],
+  }
 }
 
 export function canJoinSelectionPaths(editor: Editor): boolean {
@@ -764,69 +1006,33 @@ function unusedId(id: string, used: Set<string>) {
 export function joinSelectionPaths(editor: Editor): boolean {
   const plan = planJoin(editor)
   if (!plan) return false
-  const { bottom, top, lower, upper, lowerNetwork, upperNetwork, match, closedMatch, shift, parentId, page } = plan
-  const vertexById = new Map<string, { id: string; x: number; y: number }>()
-  for (const vertex of lowerNetwork.vertices) vertexById.set(vertex.id, vertex)
-  const vertexIds = new Set(lowerNetwork.vertices.map(vertex => vertex.id))
-  const remapped = new Map<string, string>()
-  if (closedMatch) {
-    remapped.set(closedMatch.atEnd.id, lower.end.id)
-    remapped.set(closedMatch.atStart.id, lower.start.id)
-  } else if (match.coincident) {
-    remapped.set(match.to.id, match.from.id)
-  }
-  const curveModes = { ...lowerNetwork.curveModes }
-  for (const vertex of upperNetwork.vertices) {
-    if (remapped.has(vertex.id)) continue
-    const id = unusedId(vertex.id, vertexIds)
-    remapped.set(vertex.id, id)
-    vertexById.set(id, { id, ...shift(vertex) })
-    const mode = upperNetwork.curveModes?.[vertex.id]
-    if (mode) curveModes[id] = mode
-  }
-  const append = closedMatch ? true : match.from.id === lower.end.id
-  const reverse = append ? match.to.id === upper.end.id : match.to.id === upper.start.id
-  const edgeIds = new Set(lower.edges.map(edge => edge.id))
-  const mapped = (reverse ? reverseEdges(upper.edges) : upper.edges).map(edge => ({
-    id: unusedId(edge.id, edgeIds), from: remapped.get(edge.from)!, to: remapped.get(edge.to)!,
-    ...(edge.c1 ? { c1: shift(edge.c1) } : {}), ...(edge.c2 ? { c2: shift(edge.c2) } : {}),
-  }))
-  const bridge = closedMatch || match.coincident ? [] : [{
-    id: unusedId(uid(), edgeIds),
-    from: append ? lower.end.id : remapped.get(match.to.id)!,
-    to: append ? remapped.get(match.to.id)! : lower.start.id,
-  }]
-  const edges = append ? [...lower.edges, ...bridge, ...mapped] : [...mapped, ...bridge, ...lower.edges]
-  // Build vertices strictly along the directed edge chain so subsequent
-  // Close Path / Scissors / Midpoint operations see an ordered contour.
-  const orderedVertices = edges.map(edge => vertexById.get(edge.from)!)
-  if (!closedMatch) {
-    orderedVertices.push(vertexById.get(edges[edges.length - 1].to)!)
-  }
+  const { retained, dropped, orderedVertices, edges, curveModes, parentId, page } = plan
   const network: Network = {
-    ...lowerNetwork,
-    vertices: orderedVertices,
-    edges,
-    ...(Object.keys(curveModes).length ? { curveModes } : {}),
+    vertices: orderedVertices.map(vertex => ({ ...vertex })),
+    edges: edges.map(edge => ({ ...edge, ...(edge.c1 ? { c1: { ...edge.c1 } } : {}), ...(edge.c2 ? { c2: { ...edge.c2 } } : {}) })),
+    fillRule: retained.network?.fillRule ?? 'evenodd',
+    ...(Object.keys(curveModes).length ? { curveModes: { ...curveModes } } : {}),
   }
-  // Remap point corner radii if either operand carried them.
-  const lowerRadii = readPointCornerRadii(editor.state.doc, bottom)
-  const upperRadii = readPointCornerRadii(editor.state.doc, top)
-  let joinedRadii: number[] | undefined
-  if (lowerRadii !== undefined || upperRadii !== undefined) {
-    const radiusById = new Map<string, number>()
-    if (lowerRadii) lowerNetwork.vertices.forEach((v, i) => radiusById.set(v.id, lowerRadii[i] ?? 0))
-    if (upperRadii) upperNetwork.vertices.forEach((v, i) => {
-      const targetId = remapped.get(v.id)
-      if (targetId && !radiusById.has(targetId)) radiusById.set(targetId, upperRadii[i] ?? 0)
+  // Remap point corner radii if any operand carried them.
+  const radiusById = new Map<string, number>()
+  let carriedRadii = false
+  for (const { operand, remapped } of plan.operands) {
+    const radii = readPointCornerRadii(editor.state.doc, operand.layer)
+    if (!radii) continue
+    carriedRadii = true
+    operand.network.vertices.forEach((vertex, index) => {
+      const targetId = remapped.get(vertex.id) ?? vertex.id
+      if (!radiusById.has(targetId)) radiusById.set(targetId, radii[index] ?? 0)
     })
-    joinedRadii = orderedVertices.map(v => radiusById.get(v.id) ?? 0)
   }
+  const joinedRadii = carriedRadii
+    ? orderedVertices.map(vertex => radiusById.get(vertex.id) ?? 0)
+    : undefined
   // The authored frame must include both sides of the new path. Measure the
   // actual curve in the retained layer's basis and keep its world pose.
-  const bindings = { ...bottom.bindings }
+  const bindings = { ...retained.bindings }
   delete bindings.sketchNormalizedCoordinates
-  const box = kernelBounds({ ...bottom, network, bindings })
+  const box = kernelBounds({ ...retained, network, bindings })
   if (!box) return false
   const local = (point: Point) => ({ x: point.x - box.x, y: point.y - box.y })
   const fitted: Network = {
@@ -840,17 +1046,31 @@ export function joinSelectionPaths(editor: Editor): boolean {
   }
   const result = editor.change('连接路径', doc => {
     const siblings = doc.nodes[parentId]?.children ?? doc.pages.find(item => item.id === page)!.children
-    const retained = doc.nodes[bottom.id]
-    retained.network = fitted
-    retained.width = Math.max(0.01, box.width)
-    retained.height = Math.max(0.01, box.height)
-    retained.transform = multiply(bottom.transform, translate(box.x, box.y))
-    retained.bindings = Object.keys(bindings).length ? bindings : undefined
-    if (joinedRadii !== undefined) setSketchNodeBinding(doc, retained, 'sketchPointCornerRadii', JSON.stringify(joinedRadii))
+    const kept = doc.nodes[retained.id]
+    if (kept.kind !== 'vector') {
+      // A joined plain Line is a full path now, not a straight primitive.
+      kept.kind = 'vector'
+      kept.radii = [0, 0, 0, 0]
+      kept.smoothing = 0
+      delete kept.arc
+      delete kept.cornerRadius
+      delete kept.cornerStyle
+      delete kept.cornerStyles
+      delete kept.autoCorners
+    }
+    kept.network = fitted
+    kept.width = Math.max(0.01, box.width)
+    kept.height = Math.max(0.01, box.height)
+    kept.transform = multiply(retained.transform, translate(box.x, box.y))
+    kept.bindings = Object.keys(bindings).length ? bindings : undefined
+    if (joinedRadii !== undefined) setSketchNodeBinding(doc, kept, 'sketchPointCornerRadii', JSON.stringify(joinedRadii))
     const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as Record<string, unknown> | undefined
-    if (metadata && top.id in metadata) delete metadata[top.id]
-    siblings.splice(siblings.indexOf(top.id), 1)
-    delete doc.nodes[top.id]
-  }, [bottom.id])
+    for (const id of dropped) {
+      if (metadata && id in metadata) delete metadata[id]
+      const at = siblings.indexOf(id)
+      if (at >= 0) siblings.splice(at, 1)
+      delete doc.nodes[id]
+    }
+  }, [retained.id])
   return result.status === 'committed'
 }
