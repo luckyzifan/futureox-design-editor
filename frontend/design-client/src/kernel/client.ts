@@ -145,7 +145,7 @@ function hdrCompositingSetting(): boolean {
   return hostHdrCompositingSetting({
     hostRenderPolicy: desktopHost?.renderPolicy,
     buildFlag: import.meta.env.VITE_DESIGN_HDR,
-    storedFlag: storedRenderFlag('forma.render.hdr'),
+    storedFlag: desktopHost ? null : storedRenderFlag('forma.render.hdr'),
   })
 }
 function storedRenderFlag(key: string): string | null {
@@ -168,7 +168,7 @@ function storedSketchLayout(): boolean {
   }
 }
 function legacyStoredRenderFlag(key: string): string | null {
-  if (!storedSketchLayout()) return null
+  if (desktopHost || !storedSketchLayout()) return null
   return storedRenderFlag(key)
 }
 function imageMipsSetting(): boolean {

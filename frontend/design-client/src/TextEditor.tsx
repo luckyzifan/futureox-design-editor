@@ -1120,7 +1120,7 @@ export function CanvasTextEditor({
     if (focusLine && !verticalText) {
       let sawLtr = false, sawRtl = false
       let firstGlyph: { cluster: number; rtl?: boolean } | undefined
-      for (const glyph of layout.glyphs) {
+      for (const glyph of geometry.glyphs(focusLine)) {
         if (glyph.cluster < focusLine.start || glyph.cluster >= focusLine.end) continue
         if (glyph.rtl) sawRtl = true
         else sawLtr = true

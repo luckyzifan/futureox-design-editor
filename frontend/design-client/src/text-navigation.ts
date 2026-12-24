@@ -13,10 +13,6 @@ export function wordBoundaryOffsets(text: string, start: number, end: number): n
   return [...offsets].sort((a, b) => a - b)
 }
 
-function compareTargets(a: { x: number; offset: number }, b: { x: number; offset: number }): number {
-  return a.x - b.x || a.offset - b.offset
-}
-
 /** Move once along the visual left-to-right caret order of a mixed BiDi line.
  * `xAt` is the rendered caret x for a logical UTF-16 boundary, so mirrored RTL
  * runs are traversed in their visual direction while every logical boundary
@@ -27,23 +23,22 @@ export function adjacentVisualOffset(
   key: 'ArrowLeft' | 'ArrowRight',
   xAt: (offset: number) => number,
 ): number {
+  // The adjacent caret is the nearest eligible (x, logical offset).
+  // Scan once and keep the tie break, without building and sorting a
+  // per-keystroke array. Duplicate offsets cannot change the result.
   const focusX = xAt(focus)
-  const targets = [...new Set(candidates)]
-    .map(offset => ({ offset, x: xAt(offset) }))
-    .sort(compareTargets)
-  if (key === 'ArrowRight') {
-    for (const target of targets) {
-      if (target.offset !== focus && (target.x > focusX || (target.x === focusX && target.offset > focus))) {
-        return target.offset
-      }
-    }
-    return focus
-  }
-  for (let index = targets.length - 1; index >= 0; index--) {
-    const target = targets[index]
-    if (target.offset !== focus && (target.x < focusX || (target.x === focusX && target.offset < focus))) {
-      return target.offset
+  const right = key === 'ArrowRight'
+  let best = focus, bestX = focusX
+  for (const offset of candidates) {
+    if (offset === focus) continue
+    const x = xAt(offset)
+    const delta = x - focusX || offset - focus
+    if (right ? delta <= 0 : delta >= 0) continue
+    const order = x - bestX || offset - best
+    if (best === focus || (right ? order < 0 : order > 0)) {
+      best = offset
+      bestX = x
     }
   }
-  return focus
+  return best
 }

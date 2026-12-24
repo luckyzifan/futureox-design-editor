@@ -1886,9 +1886,9 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
                         // the tint receipt instead of replacing its authored fill.
                         let direct_fill = target_node.instance.is_none()
                             && !matches!(target_node.kind.as_str(), "frame" | "group" | "text")
-                            && fields.iter().any(|(key, color)| {
-                                key.starts_with("color:fill-") && is_sketch_color_dict(color)
-                            });
+                            && fields
+                                .get(&format!("{layer}_color:fill-0"))
+                                .is_some_and(is_sketch_color_dict);
                         if direct_fill
                             || !apply_sketch_tint_color_override(
                                 &mut overrides,
