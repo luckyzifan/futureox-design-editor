@@ -1,5 +1,5 @@
 import { planTilesAligned } from './tile-plan-aligned'
-import { sortTilesByDistance, type RasterTile } from './tile-cache'
+import { normalizeRasterPhase, sortTilesByDistance, type RasterTile } from './tile-cache'
 import type { Bounds } from '../model'
 import type { CanvasCamera } from '../canvas-camera'
 
@@ -12,10 +12,11 @@ export function navigationOverview(bounds: Bounds, maxScale: number, nodes = 0) 
   const regional = nodes >= 3000
   const scale = Math.min(maxScale, (regional ? 2046 : 510) / Math.max(width, height))
   if (![x,y,width,height,scale].every(Number.isFinite) || width <= 0 || height <= 0 || scale < .001) return
-  const view = {x: 1-x*scale, y: 1-y*scale, zoom: scale}
-  const left = Math.floor(view.x), top = Math.floor(view.y)
+  const viewX = normalizeRasterPhase(1-x*scale), viewY = normalizeRasterPhase(1-y*scale)
+  const view = {x: viewX.value, y: viewY.value, zoom: scale}
+  const left = viewX.origin, top = viewY.origin
   const tile: RasterTile = {key: 'navigation-overview:'+JSON.stringify([x,y,width,height,scale]),
-    x: -left, y: -top, phaseX:view.x-left, phaseY:view.y-top, zoom:scale,
+    x: -left, y: -top, phaseX: viewX.phase, phaseY: viewY.phase, zoom:scale,
     width:Math.ceil(width*scale)+2,height:Math.ceil(height*scale)+2,gutter:1}
   const tiles = regional ? planTilesAligned(bounds, scale, 32, {x:tile.phaseX!,y:tile.phaseY!}).map(region=>({
     ...region,key:tile.key+'/'+region.key,

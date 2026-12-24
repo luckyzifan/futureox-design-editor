@@ -1940,7 +1940,7 @@ self.onmessage = (e) => {
     return
   }
   if (request.coldStartPrograms === true) enableColdStartPrograms()
-  if (request.coldStartHold === true) enableColdStartHold(() => diagnosticRequestId)
+  if (request.coldStartHold === true) enableColdStartHold(() => diagnosticRequestId, request.coldStartFallbackMs)
   if (request.documentMemoryBytes !== undefined) {
     try { pinDocumentCapacity(request.documentMemoryBytes, 'trusted-worker-bootstrap') }
     catch (error) { self.postMessage({ id: request.id, error: String(error) }); return }

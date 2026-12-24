@@ -234,6 +234,9 @@ const gpuColdStartFallbackMs = launchGpuColdStartFallbackMs(desktopHost)
 // Pinned once per page load from the immutable bridge. It only bounds how long
 // a worker that is still building GPU programs may keep its first attempt.
 const gpuColdStartHoldMs = launchGpuColdStartHoldMs(desktopHost)
+// The worker needs the silence budget to schedule build pulses ahead of it.
+const coldStartHoldFields = gpuColdStartHoldMs === undefined ? {} :
+  { coldStartHold: true, ...(gpuColdStartFallbackMs === undefined ? {} : { coldStartFallbackMs: gpuColdStartFallbackMs }) }
 // Pinned once per page load from the immutable bridge. It only lets an
 // application surface show its exact CPU picture while its first GPU programs
 // compile; the GPU takes over when its first frame is ready. It never selects
@@ -714,7 +717,7 @@ export class KernelClient {
     this.presentationAttached = true
     this.workerCamera = newWorkerCamera(atomic)
     this.worker.postMessage({ command: 'display-attach', canvas, atomic,
-      ...(this.workerCamera ? { cameraBuffer: this.workerCamera.buffer } : {}), executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), ...(gpuColdStartHoldMs !== undefined ? { coldStartHold: true } : {}), documentMemoryBytes: documentCapacity().memoryBytes }, [canvas])
+      ...(this.workerCamera ? { cameraBuffer: this.workerCamera.buffer } : {}), executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), ...coldStartHoldFields, documentMemoryBytes: documentCapacity().memoryBytes }, [canvas])
   }
   acceptPresentation(token:number|undefined,accepted=true){if(Number.isSafeInteger(token)&&token!>0)this.worker?.postMessage({command:'display-accept',token,accepted})}
   presentationDiagnosticsEnabled() { return this.terminalDiagnostics.detail }
@@ -1815,7 +1818,7 @@ export class KernelClient {
         if (this.navigationJournal.recording && options?.view) this.navigationJournal.record(1, {
           requestId: id, channel: (payload as {channel?:string}).channel === 'interaction' ? 1 : 0,
           x: options.view?.x, y: options.view?.y, zoom: options.view?.zoom, width: options.width, height: options.height })
-        activeWorker.postMessage({ id, ...payload, executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), ...(gpuColdStartHoldMs !== undefined ? { coldStartHold: true } : {}), documentMemoryBytes: documentCapacity().memoryBytes },transfer)
+        activeWorker.postMessage({ id, ...payload, executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), ...coldStartHoldFields, documentMemoryBytes: documentCapacity().memoryBytes },transfer)
       } catch (error) {
         rejectSubmission?.()
         this.reset(error instanceof Error ? error : new Error(String(error)))

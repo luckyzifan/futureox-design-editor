@@ -111,6 +111,43 @@ describe('program builds in flight', () => {
 })
 
 // The launch hold's pulse: only the GPU boundary and the clock are fake.
+test('the launch hold scales build pulses to a short legal host budget', async () => {
+  vi.resetModules()
+  const { GPU_BUILD_PULSE_MS, gpuBuildPulseMs } = await import('./program-builds')
+  expect(gpuBuildPulseMs(undefined)).toBe(GPU_BUILD_PULSE_MS)
+  for (const invalid of [0, 999, 29001, 1500.5, NaN, Infinity, '1500', null])
+    expect(gpuBuildPulseMs(invalid)).toBe(GPU_BUILD_PULSE_MS)
+  for (const [budget, expected] of [[1000, 500], [1500, 750], [1999, 999], [2000, 1000], [4000, 2000], [8000, 2000], [29000, 2000]] as const)
+    expect(gpuBuildPulseMs(budget)).toBe(expected)
+})
+
+test('a short launch hold still pulses before its client watchdog deadline', async () => {
+  vi.resetModules()
+  vi.useFakeTimers()
+  try {
+    const { enableColdStartHold, trackProgramBuilds } = await import('./program-builds')
+    const first = deferred()
+    const posted: number[] = []
+    const { device } = fakeDevice({ render: () => first.promise })
+    enableColdStartHold(() => 4, 1000)
+    trackProgramBuilds(device, message => posted.push(message.gpuBuildPulse))
+    const build = device.createRenderPipelineAsync({} as GPURenderPipelineDescriptor)
+    await Promise.resolve(); await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(499)
+    expect(posted).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(posted).toEqual([1])
+    await vi.advanceTimersByTimeAsync(499)
+    expect(posted).toEqual([1])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(posted).toEqual([1, 2])
+    first.resolve({})
+    await build
+    await vi.advanceTimersByTimeAsync(500)
+    expect(posted).toEqual([1, 2])
+  } finally { vi.useRealTimers() }
+})
+
 test('under the launch hold a counter leaves while builds are in flight and stops once they settle', async () => {
   vi.resetModules()
   vi.useFakeTimers()
