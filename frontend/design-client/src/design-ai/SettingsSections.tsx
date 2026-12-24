@@ -1765,6 +1765,11 @@ export function MemorySection({
 // 6. Local Design Knowledge Base Section (Nomi KnowledgePanel)
 // ============================================================================
 
+// Match the desktop knowledge host's document admission limit. Allow a
+// bounded UTF-8 byte envelope before decoding, including a possible BOM.
+const KNOWLEDGE_MAX_CHARS = 200_000
+const KNOWLEDGE_MAX_FILE_BYTES = KNOWLEDGE_MAX_CHARS * 4 + 3
+
 export function KnowledgeSection({
   editor,
   onNotify,
@@ -1784,6 +1789,13 @@ export function KnowledgeSection({
   const [hits, setHits] = useState<DesignKnowledgeHit[]>([])
   const [searched, setSearched] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
+  const fileRead = useRef<FileReader | null>(null)
+  const cancelFileRead = useCallback(() => {
+    const previous = fileRead.current
+    fileRead.current = null
+    if (previous?.readyState === FileReader.LOADING) previous.abort()
+  }, [])
+  useEffect(() => cancelFileRead, [cancelFileRead])
 
   const reload = useCallback(async () => {
     try {
@@ -1810,6 +1822,11 @@ export function KnowledgeSection({
 
   const handleAdd = async () => {
     if (!title.trim() || !content.trim()) return
+    if (content.trim().length > KNOWLEDGE_MAX_CHARS) {
+      onNotify('error', en ? 'The document exceeds 200,000 characters. Shorten it before adding.' : '文档超过 200,000 字符，请缩短后再加入。')
+      return
+    }
+    cancelFileRead()
     const res = await addDesignKnowledge({ title: title.trim(), content: content.trim(), tags }, desktop)
     if (!res.ok) { onNotify('error', res.error); return }
     setTitle('')
@@ -1823,14 +1840,31 @@ export function KnowledgeSection({
 
   const handleFileLoad = (file: File | undefined) => {
     if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setTitle(prev => prev || file.name.replace(/\.(md|markdown|txt|json)$/i, ''))
-        setContent(reader.result.slice(0, 180_000))
-      }
+    cancelFileRead()
+    if (file.size > KNOWLEDGE_MAX_FILE_BYTES) {
+      onNotify('error', en ? 'The file exceeds the knowledge document byte limit; the draft was kept.' : '文件超过知识库文档字节上限，原草稿已保留。')
+      return
     }
-    reader.readAsText(file)
+    const reader = new FileReader()
+    fileRead.current = reader
+    const readFailed = () => {
+      if (fileRead.current !== reader) return
+      fileRead.current = null
+      onNotify('error', en ? 'The document could not be read; the draft was kept.' : '文档读取失败，原草稿已保留。')
+    }
+    reader.onerror = readFailed
+    reader.onload = () => {
+      if (fileRead.current !== reader) return
+      if (typeof reader.result !== 'string') { readFailed(); return }
+      fileRead.current = null
+      if (reader.result.length > KNOWLEDGE_MAX_CHARS) {
+        onNotify('error', en ? 'The document exceeds 200,000 characters; the draft was kept.' : '文档超过 200,000 字符，原草稿已保留。')
+        return
+      }
+      setTitle(prev => prev || file.name.replace(/\.(md|markdown|txt|json)$/i, ''))
+      setContent(reader.result)
+    }
+    try { reader.readAsText(file) } catch { readFailed() }
   }
 
   const handleSearch = async () => {
@@ -1889,7 +1923,7 @@ export function KnowledgeSection({
                 ? '# Color Tokens\nBrand primary #C45425...\n\n## Button Sizes\nPrimary button height 44px, radius 12px...'
                 : '# 色彩规范\n品牌主色 #C45425...\n\n## 按钮尺寸\n主按钮高度 44px，圆角 12px...'}
               value={content}
-              onChange={e => setContent(e.target.value)}
+              onChange={e => { cancelFileRead(); setContent(e.target.value) }}
             />
           </label>
         </div>
