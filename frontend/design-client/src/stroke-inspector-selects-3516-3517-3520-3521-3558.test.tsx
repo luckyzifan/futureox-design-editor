@@ -160,8 +160,10 @@ for (const uiMode of ['figma', 'sketch'] as const) {
       ['triangle', '实心三角', 'false'],
       ['reversed-triangle', '反向三角', 'false'],
       ['circle', '实心圆', 'false'],
+      ['open-circle', '空心圆', 'false'],
       ['diamond', '实心菱形', 'false'],
       ['square', '实心方形', 'false'],
+      ['open-square', '空心方形', 'false'],
       ['bar', '垂线', 'false'],
     ]
     const start = await openMenu('起点箭头')

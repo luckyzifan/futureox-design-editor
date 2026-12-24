@@ -55,7 +55,7 @@ const VERTEX_HANDLE_MIRRORING: Record<string, 'straight' | 'mirrored' | 'indepen
 const VERTEX_READ_MIRRORING: Partial<Record<'straight' | 'mirrored' | 'independent' | 'asymmetric', string>> = {
   straight: 'NONE', mirrored: 'ANGLE', asymmetric: 'ANGLE', independent: 'ANGLE',
 }
-const STROKE_CAPS = new Set(['NONE', 'BUTT', 'ROUND', 'SQUARE', 'ARROW_LINES', 'ARROW_EQUILATERAL', 'TRIANGLE_FILLED', 'REVERSED_TRIANGLE', 'DIAMOND_FILLED', 'CIRCLE_FILLED'])
+const STROKE_CAPS = new Set(['NONE', 'BUTT', 'ROUND', 'SQUARE', 'ARROW_LINES', 'ARROW_EQUILATERAL', 'TRIANGLE_FILLED', 'REVERSED_TRIANGLE', 'DIAMOND_FILLED', 'CIRCLE_FILLED', 'CIRCLE_OPEN', 'SQUARE_FILLED', 'SQUARE_OPEN'])
 const STROKE_JOINS = new Set(['MITER', 'BEVEL', 'ROUND'])
 
 function vertex(value: unknown, label: string): { point: Point; curveMode?: 'straight' | 'mirrored' | 'independent' | 'asymmetric' } {

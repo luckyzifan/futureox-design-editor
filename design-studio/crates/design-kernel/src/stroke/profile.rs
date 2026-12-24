@@ -321,6 +321,8 @@ fn marker_back(marker: crate::stroke::Marker, width: f64) -> f64 {
         Marker::Arrow => width * 0.5,
         // Diamond, Square, and Circle extend to -1.5w behind tip: -1.0w seats flush without seams.
         Marker::Diamond | Marker::Square | Marker::Circle => width * 1.0,
+        // Hollow rings carry their ink between -0.75w and -1.5w: end inside the back wall.
+        Marker::OpenCircle | Marker::OpenSquare => width * 1.25,
         Marker::Bar | Marker::None => 0.,
     }
 }
@@ -1282,6 +1284,8 @@ mod r5_marker_tests {
             Marker::Circle,
             Marker::Triangle,
             Marker::ReversedTriangle,
+            Marker::OpenCircle,
+            Marker::OpenSquare,
         ] {
             let cs = stroked_line(120., 10., Marker::None, marker);
             // Sample every 1 px from x=10 to x=119 along the centerline y=0: zero air gap!

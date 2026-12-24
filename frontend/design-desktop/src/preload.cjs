@@ -571,6 +571,7 @@ contextBridge.exposeInMainWorld(
       read: () => invoke('clipboard-read'),
       write: (value) => invoke('clipboard-write', value),
     }),
+    pickScreenColor: () => invoke('pick-screen-color'),
     renderPolicy: Object.freeze({
       cpuOnly: process.argv.includes('--core-cpu-only'),
       // Default off. The renderer pins this once; documents and render

@@ -922,6 +922,7 @@ pub fn valid_property(path: &str) -> bool {
             &["color", "radius", "spread", "x", "y"],
             16,
         )
+        || effect_glass_tint_path(path)
         || indexed_field(path, "textRuns.", &["color"], 64)
         || component_override_path(path)
         || component_variant_path(path).is_some()
@@ -998,6 +999,19 @@ fn stroke_stop_color_path(path: &str) -> bool {
             .is_ok_and(|i| i < crate::capacity::gradient_stops_limit())
 }
 
+fn effect_glass_tint_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("effects.") else {
+        return false;
+    };
+    let mut parts = rest.split('.');
+    let (Some(index), Some("glass"), Some("tintColor"), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    index.parse::<usize>().is_ok_and(|index| index < 16)
+}
+
 fn component_override_path(path: &str) -> bool {
     let Some(key) = path.strip_prefix("componentOverrides.") else {
         return false;
@@ -1022,7 +1036,7 @@ fn indexed_field(path: &str, prefix: &str, fields: &[&str], limit: usize) -> boo
     fields.contains(&field) && index.parse::<usize>().is_ok_and(|index| index < limit)
 }
 fn expected(path: &str) -> &'static str {
-    if path.ends_with(".color") || path == "color" {
+    if path.ends_with(".color") || path.ends_with(".tintColor") || path == "color" {
         "color"
     } else if path == "text"
         || path == "textStyle.fontId"
@@ -1204,7 +1218,7 @@ fn property_scopes_for_node(
     if stroke_opacity_path(path) {
         return Some(COLOR_OPACITY_SCOPES);
     }
-    if indexed_field(path, "effects.", &["color"], 16) {
+    if indexed_field(path, "effects.", &["color"], 16) || effect_glass_tint_path(path) {
         return Some(EFFECT_COLOR_SCOPES);
     }
     if indexed_field(path, "effects.", &["radius", "x", "y", "spread"], 16) {
@@ -2126,6 +2140,16 @@ fn apply_typed_binding(
         match (parts.next(), parts.next()) {
             (Some("color"), None) => {
                 effect.color = parse_str(val)?.to_owned();
+                return Ok(());
+            }
+            (Some("glass"), Some("tintColor")) => {
+                let tint = parse_str(val)?.to_owned();
+                let glass = effect
+                    .glass
+                    .as_mut()
+                    .ok_or("Binding property does not exist")?;
+                glass.tint_color = Some(tint.clone());
+                effect.color = tint;
                 return Ok(());
             }
             (Some("radius"), None) => {

@@ -14,10 +14,14 @@ function markerGlyph(marker: StrokeMarker, color: string) {
       return <path d="M -3 0 L 0 -1.732 L 0 1.732 Z" fill={color} />
     case 'circle':
       return <circle cx={0} cy={0} r={1.5} fill={color} />
+    case 'open-circle':
+      return <circle cx={0} cy={0} r={1.125} fill="none" stroke={color} strokeWidth={0.75} />
     case 'diamond':
       return <path d="M 0 1.5 L -1.5 0 L 0 -1.5 L 1.5 0 Z" fill={color} />
     case 'square':
       return <rect x={-1.5} y={-1.5} width={3} height={3} fill={color} />
+    case 'open-square':
+      return <rect x={-1.125} y={-1.125} width={2.25} height={2.25} fill="none" stroke={color} strokeWidth={0.75} />
     case 'bar':
       return <path d="M 0 -1.5 L 0 1.5" fill="none" stroke={color} strokeWidth={1} />
     default:

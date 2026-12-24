@@ -968,6 +968,9 @@ export function styleBindableSlots(style: DesignSystem['styles'][string]): Style
       } else if (e.kind === 'blur' || e.kind === 'background-blur' || e.kind === 'gaussian-blur') {
         slots.push({ path: `effects.${i}.radius`, kind: 'number', labelZh: `模糊 ${i + 1} 半径`, labelEn: `Blur ${i + 1} radius` })
       }
+      if (e.kind === 'glass' && e.glass?.tintColor) {
+        slots.push({ path: `effects.${i}.glass.tintColor`, kind: 'color', labelZh: `玻璃 ${i + 1} 染色`, labelEn: `Glass ${i + 1} tint` })
+      }
     })
   } else if (style.kind === 'text') {
     slots.push(

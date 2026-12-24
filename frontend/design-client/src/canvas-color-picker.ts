@@ -12,6 +12,7 @@ import { rememberedGradientStop, rememberedPaintChannel, sampledPaintChannel, ty
 import { interfacePreference } from './interface-preference'
 import { recentColorsStore } from './recent-colors'
 import { isEffectivelyLocked } from './layer-lock'
+import { applySampledVariableToNode, sampleColorVariableAt, type SampledVariable } from './eyedropper-variables'
 
 const pickerText = (zh: string, en: string) => interfacePreference.getSnapshot().locale === 'en' ? en : zh
 
@@ -179,7 +180,7 @@ export function requestCanvasColor(
     }
     const abort=()=>{ owner.onCancelPreview?.(); owner.finish() }
     pending.set(editor,owner);signal?.addEventListener('abort',abort,{once:true})
-    editor.set({tool:'eyedropper',message:pickerText('按住拖动或点击画布取色 · Esc 取消', 'Click or drag canvas to sample color · Esc to cancel')})
+    editor.set({tool:'eyedropper',message:pickerText('按住拖动或点击画布取色 · 按住 ⇧ 点击应用颜色变量 · Esc 取消', 'Click or drag canvas to sample color · Shift-click to apply a Color Variable · Esc to cancel')})
   })
 }
 
@@ -421,6 +422,27 @@ function pixelColor(pixel: ArrayLike<number>, canvas: HTMLCanvasElement, documen
   return compositeHex(pixel, backdropLayers(canvas))
 }
 export const LOUPE_SPAN = 9
+export const LOUPE_SPAN_STORAGE_KEY = 'forma.eyedropper.loupe-span.v1'
+const MIN_LOUPE_SPAN = 3
+const MAX_LOUPE_SPAN = 21
+function normalizeLoupeSpan(value: number) {
+  if (!Number.isFinite(value)) return LOUPE_SPAN
+  const rounded = Math.round(value)
+  const clamped = Math.max(MIN_LOUPE_SPAN, Math.min(MAX_LOUPE_SPAN, rounded))
+  return clamped % 2 === 0 ? (clamped < MAX_LOUPE_SPAN ? clamped + 1 : clamped - 1) : clamped
+}
+export function readLoupeSpan(): number {
+  try {
+    if (typeof localStorage === 'undefined') return LOUPE_SPAN
+    const raw = localStorage.getItem(LOUPE_SPAN_STORAGE_KEY)
+    return raw ? normalizeLoupeSpan(Number(raw)) : LOUPE_SPAN
+  } catch { return LOUPE_SPAN }
+}
+export function rememberLoupeSpan(span: number): number {
+  const normalized = normalizeLoupeSpan(span)
+  try { localStorage.setItem(LOUPE_SPAN_STORAGE_KEY, String(normalized)) } catch (error) { void error }
+  return normalized
+}
 function locatePublished(host: HTMLElement, x: number, y: number) {
   const viewport = host.getBoundingClientRect()
   if (x < viewport.left || y < viewport.top || x >= viewport.right || y >= viewport.bottom) return null
@@ -590,8 +612,11 @@ export function canvasPixelAt(host: HTMLElement, x: number, y: number, documentS
 }
 
 export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement|null>) {
-  const [hover,setHover]=useState<{x:number;y:number;color:string;cells:string[]}|null>(null)
+  const [hover,setHover]=useState<{x:number;y:number;color:string;cells:string[];span:number;variable?:SampledVariable}|null>(null)
   const [model,setModel]=useState<SampleColorModel>(models.get(editor)||'HEX')
+  const [span,setSpan]=useState(() => readLoupeSpan())
+  const spanRef=useRef(span)
+  spanRef.current=span
   const pointer=useRef<{x:number;y:number}|null>(null)
   useLayoutEffect(()=>{
     const r=pending.get(editor)
@@ -645,6 +670,17 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
 
     const documentSpace = () => editor.state.doc.colorManagement?.documentSpace
     const displayCell = (color: string) => HEX6.test(color) ? color : (displayColorHex(color) ?? color)
+    const applyLoupeSpan = (next: number) => {
+      const normalized = normalizeLoupeSpan(next)
+      if (spanRef.current === normalized) return
+      spanRef.current = normalized
+      rememberLoupeSpan(normalized)
+      setSpan(normalized)
+      if (pointer.current) {
+        queued = { x: pointer.current.x, y: pointer.current.y, request: syncActiveDrag()?.request ?? currentRequest() }
+        void pumpPreview()
+      }
+    }
     const updateLoupe = async (x: number, y: number, expectedRequest?: Request | null): Promise<string | null> => {
       const target = host.current
       if (!target) return null
@@ -652,14 +688,19 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       if (!alive || editor.state.tool !== 'eyedropper') return null
       if (expectedRequest !== undefined && currentRequest() !== expectedRequest) return null
       const centerHex = displayCell(color)
+      const loupeSpan = spanRef.current
       let cells: string[]
-      try { cells = await canvasContentPixelGrid(target, x, y) } catch { cells = Array(LOUPE_SPAN * LOUPE_SPAN).fill(centerHex) }
-      cells[(LOUPE_SPAN * LOUPE_SPAN - 1) / 2] = centerHex
+      try { cells = await canvasContentPixelGrid(target, x, y, loupeSpan) } catch { cells = Array(loupeSpan * loupeSpan).fill(centerHex) }
+      cells[(loupeSpan * loupeSpan - 1) / 2] = centerHex
+      let variable: SampledVariable | undefined
+      if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+        try { variable = sampleColorVariableAt(editor, target, x, y) } catch { variable = undefined }
+      }
       const r = target.getBoundingClientRect()
       const rawX = x - r.left, rawY = y - r.top
       const clampedX = r.width > 104 ? Math.max(52, Math.min(rawX, r.width - 52)) : rawX
       const clampedY = r.height > 128 ? Math.max(52, Math.min(rawY, r.height - 76)) : rawY
-      setHover({ x: clampedX, y: clampedY, color, cells })
+      setHover({ x: clampedX, y: clampedY, color, cells, span: loupeSpan, variable })
       return color
     }
     const pumpPreview=async()=>{
@@ -843,7 +884,9 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
           event.preventDefault(); event.stopImmediatePropagation()
           const requestOwner = currentRequest()
           const session = editor.sessionGeneration, version = editor.state.version, page = editor.state.page
-          const screenChannel = sampledPaintChannel(editor, event.shiftKey)
+          const screenChannel = interfacePreference.getSnapshot().uiMode === 'sketch'
+            ? rememberedPaintChannel(editor)
+            : sampledPaintChannel(editor, event.shiftKey)
           const screenStopContext = rememberedGradientStop(editor)
           void requestScreenColor().then(res => {
             if (!alive) return
@@ -868,6 +911,30 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
         return
       }
       event.preventDefault(); event.stopImmediatePropagation()
+      if (interfacePreference.getSnapshot().uiMode === 'sketch' && event.shiftKey) {
+        let variable: SampledVariable | undefined
+        try { variable = sampleColorVariableAt(editor, host.current, event.clientX, event.clientY) } catch { variable = undefined }
+        const paintTargets = variable ? samplePaintTargetIds(editor) : []
+        if (variable && paintTargets.length) {
+          event.preventDefault(); event.stopImmediatePropagation()
+          const variableChannel = rememberedPaintChannel(editor)
+          const variableStop = rememberedGradientStop(editor)
+          const before = editor.state.doc
+          editor.updateProperties(paintTargets, (node, document) => {
+            applySampledVariableToNode(node, variable!.id, variable!.color, variableChannel, variableStop, document)
+          }, '画布取色变量')
+          if (editor.state.doc !== before) {
+            recentColorsStore.record(variable.color)
+            editor.notify(pickerText(`已应用颜色变量 ${variable.name}`, `Applied Color Variable ${variable.name}`), { key: 'eyedropperAppliedVariable', variableName: variable.name })
+          }
+          const requestOwner = currentRequest()
+          if (requestOwner) {
+            requestOwner.selectionApplied = true
+            requestOwner.finish(variable.color)
+          } else if (editor.state.tool === 'eyedropper') editor.set({ tool: 'select' })
+          return
+        }
+      }
       const activeReq = pending.get(editor)
       if (activeReq?.onPreview) {
         drag = {
@@ -888,7 +955,9 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
         preview(event.clientX, event.clientY)
         return
       }
-      const requestedChannel = sampledPaintChannel(editor, event.shiftKey)
+      const requestedChannel = interfacePreference.getSnapshot().uiMode === 'sketch'
+        ? rememberedPaintChannel(editor)
+        : sampledPaintChannel(editor, event.shiftKey)
       const requestedStopContext = rememberedGradientStop(editor)
       if (!pending.has(editor)) {
         // The pending pick applies the final sample; capture Shift-click's stroke
@@ -1037,9 +1106,25 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
     }
     const keyup=(event:KeyboardEvent)=>{if(event.code==='Space'||event.key===' ')spaceDown=false}
     const blur=()=>{spaceDown=false;if(drag)finishDrag(false)}
-    window.addEventListener('pointermove',move,true);window.addEventListener('pointerdown',down,true);window.addEventListener('pointerup',up,true);window.addEventListener('pointercancel',cancel,true);window.addEventListener('keydown',key,true);window.addEventListener('keyup',keyup,true);window.addEventListener('blur',blur)
-    return()=>{alive=false;queued=null;if(drag)finishDrag(false);window.removeEventListener('pointermove',move,true);window.removeEventListener('pointerdown',down,true);window.removeEventListener('pointerup',up,true);window.removeEventListener('pointercancel',cancel,true);window.removeEventListener('keydown',key,true);window.removeEventListener('keyup',keyup,true);window.removeEventListener('blur',blur);cancelCanvasColorPicker(editor)}
+    const wheel=(event:WheelEvent)=>{
+      if (editor.state.tool !== 'eyedropper' || spaceDown) return
+      const targetNode = event.target instanceof Node ? event.target : null
+      if (targetNode && host.current && !host.current.contains(targetNode)) return
+      const delta = event.deltaY || event.deltaX
+      if (!delta) return
+      event.preventDefault(); event.stopPropagation()
+      applyLoupeSpan(spanRef.current + (delta < 0 ? 1 : -1))
+    }
+    const contextmenu=(event:MouseEvent)=>{
+      if (editor.state.tool !== 'eyedropper') return
+      event.preventDefault(); event.stopPropagation()
+      applyLoupeSpan(LOUPE_SPAN)
+    }
+    window.addEventListener('pointermove',move,true);window.addEventListener('pointerdown',down,true);window.addEventListener('pointerup',up,true);window.addEventListener('pointercancel',cancel,true);window.addEventListener('keydown',key,true);window.addEventListener('keyup',keyup,true);window.addEventListener('blur',blur);window.addEventListener('wheel',wheel,{capture:true,passive:false});window.addEventListener('contextmenu',contextmenu,true)
+    return()=>{alive=false;queued=null;if(drag)finishDrag(false);window.removeEventListener('pointermove',move,true);window.removeEventListener('pointerdown',down,true);window.removeEventListener('pointerup',up,true);window.removeEventListener('pointercancel',cancel,true);window.removeEventListener('keydown',key,true);window.removeEventListener('keyup',keyup,true);window.removeEventListener('blur',blur);window.removeEventListener('wheel',wheel,{capture:true} as EventListenerOptions);window.removeEventListener('contextmenu',contextmenu,true);cancelCanvasColorPicker(editor)}
   },[editor,host])
   const label=hover?sampledColorDisplayText(hover.color,model):''
-  return hover?{...hover,label,model,span:LOUPE_SPAN,center:(LOUPE_SPAN*LOUPE_SPAN-1)/2}:null
+  const hex=hover?(HEX6.test(hover.color)?hover.color.toUpperCase():(displayColorHex(hover.color)?.toUpperCase()??hover.color)):''
+  const rgb=hex&&/^#[0-9a-f]{6}$/i.test(hex)?`rgb(${[1,3,5].map(at=>parseInt(hex.slice(at,at+2),16)).join(', ')})`:''
+  return hover?{...hover,label,model,span:hover.span,center:(hover.span*hover.span-1)/2,hex,rgb}:null
 }

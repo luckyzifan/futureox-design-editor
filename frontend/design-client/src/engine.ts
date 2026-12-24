@@ -47,6 +47,7 @@ import { copyReferencedRasterAssets } from './raster-assets'
 import { sanitizeDocumentColorsForUnmanaged } from './unmanaged-colors'
 import { clearWholeTextRunColor } from './text'
 import type { PaintColorTarget, SolidFillDraft, PropertyPreviewLease, PropertyPreviewResult, PropertyPreviewBoundary } from './property-preview'
+import { canEditSolidPaintOpacity } from './paint-opacity-edit'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason, closeCanvasActions } from './canvas-action-diagnostics'
 import { gestureCategory, patchCategory, type OperationCategory } from './canvas-operation-diagnostics'
@@ -1604,6 +1605,9 @@ export class Editor {
   }
   canEditSolidFill(target: PaintColorTarget) {
     return this.propertyTargetCurrent(this.state.doc, target)
+  }
+  canEditSolidPaintOpacity(target: PaintColorTarget) {
+    return canEditSolidPaintOpacity(this.state.doc, target)
   }
   private propertyTargetPaint(document: DesignDocument, target: PaintColorTarget) {
     const n = document.nodes[target.nodeId]

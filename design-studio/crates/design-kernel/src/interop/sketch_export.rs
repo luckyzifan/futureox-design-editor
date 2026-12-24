@@ -3272,10 +3272,10 @@ pub(super) fn export_prepared_layer(
                 ("end", "endMarkerType", first_stroke.end_marker),
             ] {
                 match (saved_markers.get(slot).and_then(Value::as_i64), marker) {
-                    (Some(4), crate::stroke::Marker::Circle) => {
+                    (Some(4), crate::stroke::Marker::OpenCircle) => {
                         opts.insert(key.into(), json!(4));
                     }
-                    (Some(6), crate::stroke::Marker::Square) => {
+                    (Some(6), crate::stroke::Marker::OpenSquare) => {
                         opts.insert(key.into(), json!(6));
                     }
                     _ => {}

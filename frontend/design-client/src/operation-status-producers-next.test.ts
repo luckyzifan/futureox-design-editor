@@ -49,7 +49,7 @@ const sources: Record<OperationStatus['key'], string> = {
  importInputInvalid: readFileSync(new URL('./import-input-policy.ts', import.meta.url), 'utf8'),
  openCanvasBeforeImageImport: app,
  devModeReadOnly: app, devModeCannotImportImages: app,
- eyedropperLockedTarget: colorPicker, eyedropperUnsupportedTarget: colorPicker,
+ eyedropperLockedTarget: colorPicker, eyedropperUnsupportedTarget: colorPicker, eyedropperAppliedVariable: colorPicker,
  saveBlockedObserver: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
  instanceDetachHint: readFileSync(new URL('./Canvas.tsx', import.meta.url), 'utf8'),
  sketchLibrarySourceUnavailable: libraryWorkspace, sketchLibraryWorkspaceUnavailable: libraryWorkspace,

@@ -16,10 +16,27 @@ pub enum Marker {
     Diamond,
     Square,
     Bar,
+    #[serde(rename = "open-circle")]
+    OpenCircle,
+    #[serde(rename = "open-square")]
+    OpenSquare,
 }
 impl Marker {
     pub fn is_none(&self) -> bool {
         *self == Self::None
+    }
+    /// Native FIG StrokeCap value for markers FIG can express directly.
+    pub fn fig_cap_name(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Arrow => "ARROW_LINES",
+            Self::Triangle => "ARROW_EQUILATERAL",
+            Self::ReversedTriangle => "TRIANGLE_FILLED",
+            Self::Diamond => "DIAMOND_FILLED",
+            Self::Circle => "CIRCLE_FILLED",
+            Self::OpenCircle => "CIRCLE_OPEN",
+            Self::OpenSquare => "SQUARE_OPEN",
+            Self::None | Self::Square | Self::Bar => return None,
+        })
     }
 }
 
@@ -117,6 +134,40 @@ pub(super) fn expand(
                 Marker::Diamond => polygon(vec![p(0.5, 0.), p(0., 0.5), p(-0.5, 0.), p(0., -0.5)]),
                 Marker::Square => {
                     polygon(vec![p(0.5, 0.5), p(-0.5, 0.5), p(-0.5, -0.5), p(0.5, -0.5)])
+                }
+                Marker::OpenCircle => {
+                    let thickness = width * 0.75;
+                    let ring = disk(tip, (length - thickness) / 2., tolerance)?;
+                    out.extend(outline_geometry(
+                        &[ring],
+                        thickness,
+                        "butt",
+                        "round",
+                        4.,
+                        tolerance,
+                        count,
+                    )?);
+                    continue;
+                }
+                Marker::OpenSquare => {
+                    let thickness = width * 0.75;
+                    let inset = (length - thickness) / (2. * length);
+                    let ring = polygon(vec![
+                        p(-inset, -inset),
+                        p(inset, -inset),
+                        p(inset, inset),
+                        p(-inset, inset),
+                    ]);
+                    out.extend(outline_geometry(
+                        &[ring],
+                        thickness,
+                        "butt",
+                        "round",
+                        4.,
+                        tolerance,
+                        count,
+                    )?);
+                    continue;
                 }
                 Marker::Arrow | Marker::Bar => {
                     let points = if marker == Marker::Arrow {

@@ -4313,12 +4313,12 @@ fn border_markers_map_both_directions_with_honest_approximations() {
     );
     let back = import_sketch(&encoded).unwrap();
     let node = &back.nodes["n1"];
-    assert_eq!(node.strokes[0].start_marker, crate::stroke::Marker::Circle);
-    assert!(
-        import_lossy_of(node)
-            .iter()
-            .any(|n| n.contains("marker-open-circle"))
-    );
+    assert_eq!(node.strokes[0].start_marker, crate::stroke::Marker::OpenCircle);
+    assert!(import_lossy_of(node).is_empty());
+    let re = export_sketch(&back).unwrap();
+    let re_files = read_zip(&re).unwrap();
+    let page = first_exported_page(&re_files);
+    assert_eq!(page["layers"][0]["style"]["borderOptions"]["startMarkerType"], json!(4));
 }
 
 #[test]

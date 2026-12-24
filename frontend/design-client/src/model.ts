@@ -172,7 +172,7 @@ export type WidthPoint = { position: number; left: number; right: number }
 export type DynamicStroke = { frequency: number; wiggle: number; smoothen: number; seed?: number }
 export type CornerStyle = 'angled' | 'inside-square' | 'inside-arc'
 export type PerCornerStyle = CornerStyle | 'rounded'
-export type StrokeMarker = 'none' | 'arrow' | 'triangle' | 'reversed-triangle' | 'circle' | 'diamond' | 'square' | 'bar'
+export type StrokeMarker = 'none' | 'arrow' | 'triangle' | 'reversed-triangle' | 'circle' | 'open-circle' | 'diamond' | 'square' | 'open-square' | 'bar'
 export type Stroke = {
   /** Sketch widths per border, clockwise from the top. */
   sideWeights?: [number, number, number, number]
