@@ -12,6 +12,7 @@ import {
   twTextDecoration,
 } from './tailwind-code-utils'
 import { resourceLimits } from './resource-budget'
+import { SWIFTUI_VERTICAL_WRAP } from './dev-codegen-vertical-wrap'
 
 export type DevCodePlatform = 'css' | 'scss' | 'tailwind' | 'react-tailwind' | 'swiftui' | 'compose'
 export type DevCodeUnit = 'px' | 'rem' | 'pt' | 'dp'
@@ -41,6 +42,7 @@ type TraversalContext = {
   maxNodes: number
   count: number
   visited: Set<string>
+  usesVerticalWrap?: boolean
 }
 
 type Rgba = { r: number; g: number; b: number; a: number }
@@ -1016,7 +1018,10 @@ function renderSwiftUINode(
     const alignment = isH
       ? (layout.align === 'center' ? '.center' : layout.align === 'end' ? '.bottom' : '.top')
       : (layout.align === 'center' ? '.center' : layout.align === 'end' ? '.trailing' : '.leading')
-    lines.push(`${stack}(alignment: ${alignment}, spacing: ${round(layout.gap * scale, 2)}) {`)
+    if (!isH && layout.wrap) {
+      ctx.usesVerticalWrap = true
+      lines.push(`FutureoxVerticalFlow(rowGap: ${round(layout.gap * scale, 2)}, columnGap: ${round((layout.lineGap ?? layout.gap) * scale, 2)}, itemAlignment: "${layout.align}", justify: "${layout.justify}", distributeColumns: ${layout.alignContent === 'space-between'}, hugWidth: ${node.sizing?.width === 'hug'}) {`)
+    } else lines.push(`${stack}(alignment: ${alignment}, spacing: ${round(layout.gap * scale, 2)}) {`)
     if (children.length > 0) {
       for (const child of children) {
         lines.push(...indentLines(renderSwiftUINode(ctx, child, depth + 1, node), 1))
@@ -1161,12 +1166,12 @@ function composeVerticalArrangement(layout: AutoLayout, scale: number): string {
     case 'space-evenly': return 'Arrangement.SpaceEvenly'
     case 'center':
     case 'unsafe-center':
-      return gap > 0 ? `Arrangement.spacedBy(${gap}.dp, Alignment.CenterVertically)` : 'Arrangement.Center'
+      return gap !== 0 ? `Arrangement.spacedBy(${gap}.dp, Alignment.CenterVertically)` : 'Arrangement.Center'
     case 'end':
     case 'unsafe-end':
-      return gap > 0 ? `Arrangement.spacedBy(${gap}.dp, Alignment.Bottom)` : 'Arrangement.Bottom'
+      return gap !== 0 ? `Arrangement.spacedBy(${gap}.dp, Alignment.Bottom)` : 'Arrangement.Bottom'
     default:
-      return gap > 0 ? `Arrangement.spacedBy(${gap}.dp)` : 'Arrangement.Top'
+      return gap !== 0 ? `Arrangement.spacedBy(${gap}.dp)` : 'Arrangement.Top'
   }
 }
 
@@ -1355,14 +1360,15 @@ function renderComposeNode(
     out.push('}')
   } else if (hasAutoLayout && node.layout?.mode === 'vertical') {
     const layout = node.layout
-    const hAlign = layout.align === 'center' ? 'Alignment.CenterHorizontally'
-      : layout.align === 'end' ? 'Alignment.End' : 'Alignment.Start'
+    const hAlign = layout.align === 'center' || layout.align === 'unsafe-center' ? 'Alignment.CenterHorizontally'
+      : layout.align === 'end' || layout.align === 'unsafe-end' ? 'Alignment.End' : 'Alignment.Start'
+    const cross = layout.alignContent === 'space-between' ? 'Arrangement.SpaceBetween' : `Arrangement.spacedBy(${round((layout.lineGap ?? layout.gap) * scale, 2)}.dp)`
     const headerArgs = [
       `verticalArrangement = ${composeVerticalArrangement(layout, scale)}`,
-      `horizontalAlignment = ${hAlign}`,
+      ...(layout.wrap ? [`horizontalArrangement = ${cross}`, `itemHorizontalAlignment = ${hAlign}`] : [`horizontalAlignment = ${hAlign}`]),
       `modifier = ${modChain}`,
     ]
-    out.push(`Column(\n  ${headerArgs.join(',\n  ')}\n) {`)
+    out.push(`${layout.wrap ? 'FlowColumn' : 'Column'}(\n  ${headerArgs.join(',\n  ')}\n) {`)
     if (children.length > 0) {
       for (const child of children) {
         out.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 1))
@@ -1432,7 +1438,8 @@ export function generateDevCode(document: DesignDocument, options: DevCodeOption
     return generateReactTailwind(ctx, nodes, true)
   }
   if (options.platform === 'swiftui') {
-    return nodes.map(n => renderSwiftUINode(ctx, n, 0, undefined).join('\n')).join('\n\n')
+    const body = nodes.map(n => renderSwiftUINode(ctx, n, 0, undefined).join('\n')).join('\n\n')
+    return ctx.usesVerticalWrap ? body + '\n' + SWIFTUI_VERTICAL_WRAP : body
   }
   return nodes.map(n => renderComposeNode(ctx, n, 0, undefined).join('\n')).join('\n\n')
 }
