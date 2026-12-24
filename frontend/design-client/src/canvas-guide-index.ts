@@ -17,7 +17,7 @@ export function createCanvasGuideIndex(
   d: Drag,
   uiMode: 'figma' | 'sketch',
 ) {
-  const spacing = d.kind === 'move'
+  const spacing = d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale'
   const peerOnly = uiMode === 'sketch'
   const layoutGuides = editor.state.showAuthoredLayout !== false
   const targetEntries = d.sourceEntries || entries

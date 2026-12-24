@@ -164,8 +164,9 @@ import { createShapeSeed, resolveShapeCreation, creationPointCount, creationTool
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
-import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCenterPoint, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientOffsetAtLocal, gradientSupportsCrossAxis, maxCornerRadius as maxRectCornerRadius, rectangleCornerTarget, setGradientAngle, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
+import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCenterPoint, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientHandleTransform, gradientOffsetAtLocal, gradientSupportsCrossAxis, lockVectorAngle, dragBlurEffectParameter, maxCornerRadius as maxRectCornerRadius, rectangleCornerTarget, setGradientAngle, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { endGradientCanvasEdit, gradientCanvasEdit, handleGradientCanvasKey, selectGradientCanvasStop, subscribeGradientCanvasEdit, tryDeleteActiveGradientStop } from './gradient-canvas-edit'
+import { tryDeleteActiveMaterialStop } from './canvas-material-stop-delete'
 import { reconcilePaintRowBindings, reconcileStopPreviewPatch } from './paint-row-clipboard'
 import { clampMeshCoordinate, localToMeshPoint } from './mesh-gradient'
 import { beginArcDrag, cornerRadiusAfterDrag, dragEllipseArc, ellipseArcClosed, ellipseArcInnerRadius, ellipseHandleHit, shapeParameterCaption, starInnerRadiusAfterDrag } from './shape-control-handles'
@@ -1980,17 +1981,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     vectorPlace: !!(vectorFrom && !vectorAnchorHover && cursor && !measureKeys.deep && !measureKeys.text),
   })
   const measurementTarget = interaction?.kind === 'layers' ? interaction.id : null
-  let directMeasurement: { lines: Measurement[]; pills: SpacingPill[] } | null = null
-  if (interaction?.kind === 'guide' && guideChrome.hover) {
-    directMeasurement = diagramFromLines(measureGuideSpacing(selectionBox, guideChrome.hover), zoom, devUnit)
-  } else if (interaction?.kind === 'guide-positions' && guideChrome.selected && guideChrome.hover) {
-    directMeasurement = { lines: [], pills: guidePositionReadout([guideChrome.selected.label, guideChrome.hover.label], guideChrome.hover.at, devUnit) }
-  } else if (interaction?.kind === 'anchors' && vectorFrom && vectorTo && vectorId) {
-    const matrix = worldMatrix(state.doc, vectorId)
-    directMeasurement = diagramFromLines(measureAnchors(apply(matrix, vectorFrom), apply(matrix, vectorTo)), zoom, devUnit)
-  } else if (interaction?.kind === 'anchor-place' && vectorFrom && cursor && vectorId) {
-    directMeasurement = anchorPlacementBox(apply(worldMatrix(state.doc, vectorId), vectorFrom), vectorPlacementPoint(cursor), devUnit)
-  }
   const measurementEntry = measurementTarget ? getDisplayedScene()?.entry(measurementTarget) : undefined
   const measurementDocument = displayedSnapshot?.document
   const measurementText = uiMode === 'sketch' && measureKeys.text && measurementEntry
@@ -2007,6 +1997,17 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const metrics = kernelTextVerticalMeasurement(node, state.doc.fonts)
     return metrics ? textMeasurementBounds(base, node.width, worldMatrix(state.doc, node.id), metrics) : base
   }, [uiMode, measureKeys.text, state.selection, state.doc, selectionBox, measurementDocument, geometryReady])
+  let directMeasurement: { lines: Measurement[]; pills: SpacingPill[] } | null = null
+  if (interaction?.kind === 'guide' && guideChrome.hover) {
+    directMeasurement = diagramFromLines(measureGuideSpacing(selectionMeasurementBounds ?? selectionBox, guideChrome.hover), zoom, devUnit)
+  } else if (interaction?.kind === 'guide-positions' && guideChrome.selected && guideChrome.hover) {
+    directMeasurement = { lines: [], pills: guidePositionReadout([guideChrome.selected.label, guideChrome.hover.label], guideChrome.hover.at, devUnit) }
+  } else if (interaction?.kind === 'anchors' && vectorFrom && vectorTo && vectorId) {
+    const matrix = worldMatrix(state.doc, vectorId)
+    directMeasurement = diagramFromLines(measureAnchors(apply(matrix, vectorFrom), apply(matrix, vectorTo)), zoom, devUnit)
+  } else if (interaction?.kind === 'anchor-place' && vectorFrom && cursor && vectorId) {
+    directMeasurement = anchorPlacementBox(apply(worldMatrix(state.doc, vectorId), vectorFrom), vectorPlacementPoint(cursor), devUnit)
+  }
   const measurementEpoch = pickingGeometryEpoch()
   const measurementBounds = useMemo(() => {
     const sceneRef = getDisplayedScene()
@@ -3164,7 +3165,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           return
         }
       }
-      if ((shortcut?.command === 'delete' || (!mod && !e.altKey && !e.shiftKey && (e.key === 'Delete' || e.key === 'Backspace'))) && tryDeleteActiveGradientStop(editor)) {
+      if ((shortcut?.command === 'delete' || (!mod && !e.altKey && !e.shiftKey && (e.key === 'Delete' || e.key === 'Backspace'))) &&
+          tryDeleteActiveMaterialStop(editor, blurEffectIndex, blurStopIndex, onSelectBlurStop)) {
         e.preventDefault()
         return
       }
@@ -4777,7 +4779,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const inv = inverse(d.matrices[d.node.id])
         const at = apply(inv, p), start = apply(inv, d.start)
         const sketchFade = dragFade(d.node.sketchFade, d.node, d.parameter, d.handle ?? 0,
-          { x: at.x - start.x, y: at.y - start.y })
+          { x: at.x - start.x, y: at.y - start.y }, e.shiftKey)
         editor.preview({ [d.node.id]: { sketchFade } })
         return
       }
@@ -4821,32 +4823,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         return
       }
-      if ((d.parameter === 'blurEndpoint' || d.parameter === 'blurStop' || d.parameter === 'zoomBlurCenter') && d.handle !== undefined) {
+      if ((d.parameter === 'blurEndpoint' || d.parameter === 'blurStop' || d.parameter === 'blurAspect' || d.parameter === 'zoomBlurCenter') && d.handle !== undefined) {
         const inverseMatrix = inverse(d.matrices[d.node.id])
         const at = apply(inverseMatrix, p), start = apply(inverseMatrix, d.start)
-        const dx = at.x - start.x, dy = at.y - start.y
         const effects = structuredClone(d.node.effects)
-        const effect = effects[d.handle]
-        const bound = (value: number, limit: number) => Math.max(-limit, Math.min(limit, value))
-        if (d.parameter === 'blurEndpoint' && d.blurEndpoint && effect?.gradientBlur) {
-          const [x, y] = effect.gradientBlur[d.blurEndpoint]
-          effect.gradientBlur[d.blurEndpoint] = [bound(x + dx, 1e7), bound(y + dy, 1e7)]
-          if (effect.gradientBlur.sketch?.shape === 'radial' && d.blurEndpoint === 'start') {
-            const [endX, endY] = effect.gradientBlur.end
-            effect.gradientBlur.end = [bound(endX + dx, 1e7), bound(endY + dy, 1e7)]
-          }
-        } else if (d.parameter === 'blurStop' && d.blurStop !== undefined && effect?.gradientBlur?.sketch) {
-          const stops = effect.gradientBlur.sketch.stops
-          const index = d.blurStop
-          if (!stops[index]) return
-          stops[index].offset = Math.max(stops[index - 1]?.offset ?? 0,
-            Math.min(stops[index + 1]?.offset ?? 1, blurStopOffset(effect.gradientBlur, at)))
-        } else if (d.parameter === 'zoomBlurCenter' && effect?.zoomBlur) {
-          const [x, y] = effect.zoomBlur.center
-          const nx = d.node.width > 1e-6 ? bound(x + dx / d.node.width, 1e6) : x
-          const ny = d.node.height > 1e-6 ? bound(y + dy / d.node.height, 1e6) : y
-          effect.zoomBlur.center = [Number.isFinite(nx) ? nx : 0.5, Number.isFinite(ny) ? ny : 0.5]
-        } else return
+        if (!dragBlurEffectParameter(effects, d.node.effects, d.handle,
+            d.parameter as 'blurEndpoint' | 'blurStop' | 'blurAspect' | 'zoomBlurCenter',
+            { blurEndpoint: d.blurEndpoint, blurStop: d.blurStop }, d.node, at,
+            at.x - start.x, at.y - start.y, e.shiftKey)) return
         if (editor.preview({ [d.node.id]: { effects } })) {
           const live = editor.state.doc.nodes[d.node.id]?.effects[d.handle]
           editor.setLiveBlur(live ? {
@@ -4861,12 +4845,28 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         return
       }
-      if ((d.parameter === 'gradientAngle' || d.parameter === 'gradientStop' || d.parameter === 'gradientCross' || d.parameter === 'meshPoint') && d.materialFill !== undefined) {
+      if ((d.parameter === 'gradientAngle' || d.parameter === 'gradientStart' || d.parameter === 'gradientCenter' || d.parameter === 'gradientEnd' || d.parameter === 'gradientStop' || d.parameter === 'gradientCross' || d.parameter === 'meshPoint') && d.materialFill !== undefined) {
         const local = apply(inverse(d.matrices[d.node.id]), p)
         const isStroke = d.materialChannel === 'stroke'
         const fills = isStroke ? undefined : structuredClone(d.node.fills)
         const strokes = isStroke ? structuredClone(d.node.strokes) : undefined
         const fill = isStroke ? strokes?.[d.materialFill]?.paint : fills?.[d.materialFill]
+        if (fill && (d.parameter === 'gradientStart' || d.parameter === 'gradientCenter' || d.parameter === 'gradientEnd')) {
+          const localStart = apply(inverse(d.matrices[d.node.id]), d.start)
+          const delta = { x: local.x - localStart.x, y: local.y - localStart.y }
+          const handle = d.parameter === 'gradientStart' ? 'start' : d.parameter === 'gradientCenter' ? 'center' : 'end'
+          if (e.shiftKey && fill.kind === 'linear' && handle !== 'center') {
+            const ends = gradientEndpoints(d.node.width, d.node.height, fill.angle, fill.kind, fill.transform)
+            const originalPoint = handle === 'end' ? ends.end : ends.start
+            const anchor = handle === 'end' ? ends.start : ends.end
+            const locked = lockVectorAngle(anchor, { x: originalPoint.x + delta.x, y: originalPoint.y + delta.y }, 15)
+            delta.x = locked.x - originalPoint.x
+            delta.y = locked.y - originalPoint.y
+          }
+          const transform = gradientHandleTransform(fill, d.node.width, d.node.height, handle, delta)
+          if (transform) fill.transform = transform
+          else delete fill.transform
+        }
         if (fill && d.parameter === 'gradientAngle') {
           const center = gradientCenterPoint(d.node.width, d.node.height, fill.transform)
           const relative = {

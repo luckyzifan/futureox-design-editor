@@ -135,7 +135,7 @@ export type Drag = {
   figmaFrameClick?: { parent?: string; size?: ReturnType<typeof lastFigmaFrameSize> }
   creationTool?: Tool
   hotspotBounds?: Bounds
-  parameter?: FadeHandle | 'points' | 'innerRadius' | 'arcStart' | 'arcSweep' | 'arcInner' | 'cornerRadius' | 'rectangleCorner' | 'glassLight' | 'gradientAngle' | 'gradientStop' | 'gradientCross' | 'meshPoint' | 'blurEndpoint' | 'blurStop' | 'zoomBlurCenter' | 'lineStart' | 'lineEnd'
+  parameter?: FadeHandle | 'points' | 'innerRadius' | 'arcStart' | 'arcSweep' | 'arcInner' | 'cornerRadius' | 'rectangleCorner' | 'glassLight' | 'gradientAngle' | 'gradientStart' | 'gradientCenter' | 'gradientEnd' | 'gradientStop' | 'gradientCross' | 'meshPoint' | 'blurEndpoint' | 'blurStop' | 'blurAspect' | 'zoomBlurCenter' | 'lineStart' | 'lineEnd'
   spatial?: { handle: SpatialHandle; plane: SpatialPivotPlane; pivot: Point }
   perspective?: { origin: [number, number]; startLocal: Point; width: number; height: number; matrix: Matrix }
   textPath?: { mode: 'offset' | 'normal'; polyline: TextPathPolyline; inverse: Matrix; normal: Point }

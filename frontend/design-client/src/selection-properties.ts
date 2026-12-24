@@ -106,10 +106,11 @@ export function editableFrameCrop(editor: Editor): string | undefined {
   const { doc, page, selection } = editor.state
   if (selection.length !== 1) return
   const id = selection[0], frame = doc.nodes[id], parents = editor.parentMap(doc)
-  if (!frame || (frame.kind !== 'frame' && frame.kind !== 'section') || frame.instance || frame.instanceOrigin ||
-      frame.layout && frame.layout.mode !== 'none' || !interactivePath(doc, page, id, false, parents).length) return
-  const parent = doc.nodes[parents.get(id) || '']
-  if (parent?.layout && parent.layout.mode !== 'none' && !frame.sizing?.absolute) return
+  if (!frame || (frame.kind !== 'frame' && frame.kind !== 'section') ||
+      !interactivePath(doc, page, id, false, parents).length) return
+  // Stacks, component instances, and frames nested inside a Stack all support
+  // Command-crop through their box dimensions; rebasing children (including
+  // relative sizing ratios) keeps their contents stable while resizing.
   return id
 }
 
@@ -160,13 +161,33 @@ export function frameCropPatches(doc: DesignDocument, id: string, patch: Partial
       }
     }
   }
+  const stack = frame.layout?.mode === 'horizontal' || frame.layout?.mode === 'vertical'
+  const padding = frame.layout?.padding
+  const capacityX = stack && padding ? width - padding[1] - padding[3] : width
+  const capacityY = stack && padding ? height - padding[0] - padding[2] : height
   for (const childId of frame.children) {
     const child = doc.nodes[childId]
     if (!child) continue
-    if (offset || (child.constraints && resized)) {
+    let sizing: DesignNode['sizing'] | undefined
+    if (resized && child.sizing) {
+      const nextSizing = { ...child.sizing }
+      if (child.sizing.width === 'relative' && width !== frame.width && capacityX > 0) {
+        const ratio = child.width / capacityX
+        if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 100) nextSizing.widthRatio = ratio
+      }
+      if (child.sizing.height === 'relative' && height !== frame.height && capacityY > 0) {
+        const ratio = child.height / capacityY
+        if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 100) nextSizing.heightRatio = ratio
+      }
+      if (nextSizing.widthRatio !== child.sizing.widthRatio || nextSizing.heightRatio !== child.sizing.heightRatio) {
+        sizing = nextSizing
+      }
+    }
+    if (offset || (child.constraints && resized) || sizing) {
       patches[childId] = {
         ...(offset && { transform: multiply(offset, child.transform) }),
-        ...(child.constraints && { constraints: { ...child.constraints, referenceWidth: width, referenceHeight: height } }),
+        ...(child.constraints && resized && { constraints: { ...child.constraints, referenceWidth: width, referenceHeight: height } }),
+        ...(sizing && { sizing }),
       }
     }
     if (resized && isTransparentConstraintGroup(child)) {

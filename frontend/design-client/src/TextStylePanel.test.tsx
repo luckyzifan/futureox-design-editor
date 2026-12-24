@@ -780,3 +780,30 @@ test('#5879 default Noto shows the wght slider when the parser returns no variat
     spy.mockRestore()
   }
 })
+
+test('#6061 mixed rich text shows Mixed for font family, style, spacing, line height and alignment', async () => {
+  await loadFontFixture()
+  const f = fixture(), h = harness()
+  f.editor.updateProperties([f.text.id], (n) => {
+    n.text = 'Hello World'
+    n.textStyle = { ...defaultTextStyle(), fontId: 'font1', weight: 400, italic: false, letterSpacing: 1, lineHeight: 1.35, align: 'start' }
+    n.textRuns = [
+      { start: 0, end: 5, fontId: 'default', weight: 700, italic: true, letterSpacing: 2, lineHeight: 2,
+        paragraph: { align: 'center', minimumLineHeight: 0, maximumLineHeight: 0, spacing: 0, indent: 0 } },
+      { start: 5, end: 11 },
+    ]
+  }, 'mixed rich text')
+  const tree = panel(f, h)
+  const fontPicker = find(tree, (el: any) => el?.props?.activeFontId === 'font1' && el?.props?.docFonts)
+  expect(fontPicker?.props?.mixed).toBe(true)
+  const stylePicker = find(tree, (el: any) => el?.props?.mixed === true && typeof el?.props?.onSelectResolved === 'function' && typeof el?.props?.onImportFiles !== 'function')
+  expect(stylePicker?.props?.mixed).toBe(true)
+  const letterSpacing = find(tree, (el: any) => el?.props?.label === '字间距')
+  expect(letterSpacing?.props?.value).toBeUndefined()
+  expect(letterSpacing?.props?.bases?.length).toBeGreaterThan(1)
+  const lineHeight = find(tree, (el: any) => el?.props?.label === '行高（%）')
+  expect(lineHeight?.props?.value).toBeUndefined()
+  expect(lineHeight?.props?.bases?.length).toBeGreaterThan(1)
+  expect(find(tree, (el: any) => el?.props?.['data-testid'] === 'text-align-mixed')).toBeTruthy()
+  h.unmount()
+})

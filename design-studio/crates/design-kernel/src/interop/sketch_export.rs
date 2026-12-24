@@ -3,6 +3,9 @@ use super::sketch_canvas_grids;
 mod stack_behavior;
 #[path = "sketch_export/thumbnail.rs"]
 mod thumbnail;
+#[path = "sketch_export/prototype.rs"]
+mod prototype;
+use prototype::normalize_export_action_duration;
 use super::sketch_export_bake::baked_subtree;
 use super::sketch_export_compat::{
     MESH_RASTER_NOTE_PREFIX, NOISE_NOTE, SketchExportOptions, SketchExportRefusal, TEXTURE_NOTE,
@@ -4792,6 +4795,9 @@ pub(super) fn export_prepared_layer(
                 if class == "group" && n.kind == "frame" {
                     export_sketch_layout_grids(doc, id, n, &mut layer, &mut lossy);
                 }
+                if n.graphic && images.flow_homes.contains(&n.id) {
+                    layer.insert("isFlowHome".into(), json!(true));
+                }
             }
         }
         // P1-8: auto-layout stacks. Sketch 2025 expresses them as a
@@ -4961,6 +4967,34 @@ pub(super) fn export_prepared_layer(
                             .as_ref()
                             .is_some_and(|t| doc.nodes.get(t).is_some_and(|n| n.kind == "frame")))
             }) {
+                let animation_code = match action.transition_style.as_deref() {
+                    Some("slide-right") => 0,
+                    Some("slide-left") => 1,
+                    Some("slide-bottom") => 2,
+                    Some("slide-top") => 3,
+                    Some("dissolve") => 4,
+                    None if (action.kind == "navigate"
+                        && action.transition_should_smart_animate != Some(false))
+                        || (action.kind == "back"
+                            && (action.transition_should_smart_animate == Some(true)
+                                || (action.transition_should_smart_animate != Some(false)
+                                    && (action.duration_ms > 0
+                                        || action.easing_curve.is_some())))) =>
+                        5,
+                    _ => -1,
+                };
+                // Animated transitions omitted by the kernel use Sketch's
+                // 300 ms default. Writing an explicit 0 here would turn a
+                // default Smart Animate/Slide/Dissolve into an instant cut on
+                // reimport.
+                let effective_duration_ms = if animation_code != -1 && action.duration_ms == 0 {
+                    300
+                } else {
+                    action.duration_ms
+                };
+                let flow_seconds = effective_duration_ms as f64 / 1000.;
+                let hold_trigger =
+                    matches!(first.trigger.as_str(), "while-hovering" | "while-pressing");
                 let mut flow = Map::new();
                 flow.insert("_class".into(), json!("MSImmutableFlowConnection"));
                 flow.insert(
@@ -4970,13 +5004,15 @@ pub(super) fn export_prepared_layer(
                     } else if action.kind == "back" {
                         Some("back".into())
                     } else {
-                        action.target.as_deref().map(sketch_id)
+                        action
+                            .target
+                            .as_deref()
+                            .map(|target| exported_layer_id(doc, target))
                     }),
                 );
                 flow.insert(
                     "transition".into(),
-                    json!({"_class": "MSTransition",
-                           "duration": action.duration_ms as f64 / 1000.}),
+                    json!({"_class": "MSTransition", "duration": flow_seconds}),
                 );
                 flow.insert("interactionAction".into(), json!(1));
                 flow.insert(
@@ -4987,7 +5023,7 @@ pub(super) fn export_prepared_layer(
                         _ => 1,
                     }),
                 );
-                flow.insert("duration".into(), json!(action.duration_ms as f64 / 1000.));
+                flow.insert("duration".into(), json!(flow_seconds));
                 let timing = match action.easing_curve.as_deref() {
                     Some("linear") => Some(0),
                     Some("ease-in") => Some(1),
@@ -5001,26 +5037,7 @@ pub(super) fn export_prepared_layer(
                 if let Some(code) = timing {
                     flow.insert("animationTiming".into(), json!(code));
                 }
-                flow.insert(
-                    "animationType".into(),
-                    json!(match action.transition_style.as_deref() {
-                        Some("slide-right") => 0,
-                        Some("slide-left") => 1,
-                        Some("slide-bottom") => 2,
-                        Some("slide-top") => 3,
-                        Some("dissolve") => 4,
-                        None if (action.kind == "navigate"
-                            && action.transition_should_smart_animate != Some(false))
-                            || (action.kind == "back"
-                                && (action.transition_should_smart_animate == Some(true)
-                                    || (action.transition_should_smart_animate
-                                        != Some(false)
-                                        && (action.duration_ms > 0
-                                            || action.easing_curve.is_some())))) =>
-                            5,
-                        _ => -1,
-                    }),
-                );
+                flow.insert("animationType".into(), json!(animation_code));
                 // Native flow has one preserve flag; the source action resets
                 // when `transitionResetScrollPosition` is true even if
                 // `transitionPreserveScroll` is also set. Mirror the effective
@@ -5077,8 +5094,15 @@ pub(super) fn export_prepared_layer(
                     && (action.easing_curve.is_none() || timing.is_some())
                     && (action.kind != "back"
                         || action.transition_style.is_some() && action.target.is_none())
+                    && !hold_trigger
                 {
                     modeled += 1;
+                }
+                if hold_trigger {
+                    // Native Sketch flow triggers 2/4 are one-shot hover and
+                    // mouse-down. Keep the full hold semantics in userInfo and
+                    // report the lossy native approximation.
+                    note_lossy(&mut lossy, "flow-hold-trigger-approximated");
                 }
                 if action.easing_curve.is_some() && timing.is_none() {
                     note_lossy(&mut lossy, "flow-easing-curve-not-in-sketch-flow");
@@ -5089,7 +5113,21 @@ pub(super) fn export_prepared_layer(
             }
             if modeled != events.len() {
                 note_lossy(&mut lossy, "prototype-interactions-in-userInfo");
-                pending_user_prototype = Some(serde_json::to_value(events).unwrap_or(Value::Null));
+                // Keep the compatibility copy consistent with the native flow:
+                // animated transitions without an explicit duration use Sketch's
+                // 300 ms default instead of a 0 ms instant cut.
+                let mut stored_events = events.clone();
+                for event in &mut stored_events {
+                    for action in &mut event.actions {
+                        normalize_export_action_duration(action);
+                    }
+                    if let Some(end_actions) = event.end_actions.as_mut() {
+                        for action in end_actions {
+                            normalize_export_action_duration(action);
+                        }
+                    }
+                }
+                pending_user_prototype = Some(serde_json::to_value(&stored_events).unwrap_or(Value::Null));
             }
         }
         // A native symbol record cannot recreate separately authored slot
@@ -5491,7 +5529,7 @@ pub(super) fn export_prepared_layer(
             }
         }
         if n.kind == "frame"
-            && let Some(raw) = sketch_binding(doc, n, "sketchPrototypeViewport")
+            && let Some(raw) = sketch_binding(doc, n, crate::sketch_keys::PROTOTYPE_VIEWPORT)
             && let Ok(viewport) = serde_json::from_str::<Value>(raw)
             && let (Some(w), Some(h)) = (viewport["width"].as_f64(), viewport["height"].as_f64())
             && (1. ..=100_000.).contains(&w)
@@ -6403,6 +6441,20 @@ fn encode_sketch(
                 || sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true")
                 || sketch_binding(doc, n, SKETCH_FIXED_UNPINNED_AXES).is_some()
                 || sketch_binding(doc, n, "sketchGhentInstanceFill") == Some("true")
+                || n.prototype_overflow.is_some()
+                || sketch_binding(doc, n, crate::sketch_keys::PROTOTYPE_VIEWPORT).is_some()
+        })
+        || doc.prototype.as_ref().is_some_and(|prototype| {
+            prototype.interactions.values().flatten().any(|event| {
+                matches!(
+                    event.trigger.as_str(),
+                    "hover" | "while-hovering" | "while-pressing"
+                ) || event.actions.iter().any(|action| {
+                    action.kind == "set-visibility"
+                        || action.transition_should_smart_animate == Some(true)
+                        || (action.kind == "navigate" && action.transition_style.is_none())
+                })
+            })
         });
     let has_glass = doc
         .nodes

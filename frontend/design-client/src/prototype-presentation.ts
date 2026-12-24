@@ -278,29 +278,54 @@ export function smartAnimateMatchedLayers(
   }
   const compare = (oldParent: DesignNode, newParent: DesignNode) => {
     const prior = children(oldParent)
-    const remaining = new Map(children(newParent).map(node => [node.id, node]))
-    const oldCounts = new Map<string, number>()
-    const candidates = new Map<string, Set<DesignNode>>()
-    for (const node of prior) {
-      const key = keyFor(node)
-      oldCounts.set(key, (oldCounts.get(key) ?? 0) + 1)
+    const nextChildren = children(newParent)
+    const remaining = new Map(nextChildren.map(node => [node.id, node]))
+    const matches = new Map<number, DesignNode>()
+    const unmatchedOld: number[] = []
+    for (let index = 0; index < prior.length; index++) {
+      const node = prior[index]
+      const sameId = remaining.get(node.id)
+      if (sameId) {
+        remaining.delete(node.id)
+        matches.set(index, sameId)
+      } else unmatchedOld.push(index)
     }
-    for (const node of remaining.values()) {
+    const oldGroups = new Map<string, number[]>()
+    for (const index of unmatchedOld) {
+      const node = prior[index]
+      if (!node.name) continue
       const key = keyFor(node)
-      const group = candidates.get(key) ?? new Set<DesignNode>()
-      group.add(node)
-      candidates.set(key, group)
+      const group = oldGroups.get(key) ?? []
+      group.push(index)
+      oldGroups.set(key, group)
     }
-    for (const node of prior) {
-      const key = keyFor(node), group = candidates.get(key)
-      const matched = remaining.get(node.id) ??
-        (node.name && oldCounts.get(key) === 1 && group?.size === 1 ? group.values().next().value : undefined)
+    const newGroups = new Map<string, DesignNode[]>()
+    for (const node of nextChildren) {
+      if (!remaining.has(node.id) || !node.name) continue
+      const key = keyFor(node)
+      const group = newGroups.get(key) ?? []
+      group.push(node)
+      newGroups.set(key, group)
+    }
+    for (const [key, indexes] of oldGroups) {
+      const candidates = newGroups.get(key)
+      if (!candidates) continue
+      let cursor = 0
+      for (const oldIndex of indexes) {
+        while (cursor < candidates.length && !remaining.has(candidates[cursor].id)) cursor++
+        if (cursor >= candidates.length) break
+        const matched = candidates[cursor++]
+        remaining.delete(matched.id)
+        matches.set(oldIndex, matched)
+      }
+    }
+    for (let index = 0; index < prior.length; index++) {
+      const node = prior[index]
+      const matched = matches.get(index)
       if (!matched) {
         unmatched(node, onlyInFrom)
         continue
       }
-      remaining.delete(matched.id)
-      candidates.get(keyFor(matched))?.delete(matched)
       if (node.name) matchedNames.push(node.name)
       compare(node, matched)
     }

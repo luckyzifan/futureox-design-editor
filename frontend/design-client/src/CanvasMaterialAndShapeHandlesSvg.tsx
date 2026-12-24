@@ -281,6 +281,27 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
               const b = worldPoint({ x: gradient.end[0], y: gradient.end[1] })
               const overlap = Math.hypot(a.x - b.x, a.y - b.y) * zoom < 13
               const stops = gradient.sketch?.stops
+              const radialBlur = gradient.sketch?.shape === 'radial'
+              const ellipseRatio = radialBlur
+                ? (gradient.sketch?.ellipse && gradient.sketch.ellipse > 0 ? gradient.sketch.ellipse : 1)
+                : 1
+              const blurCenter = { x: gradient.start[0], y: gradient.start[1] }
+              const blurAxis = { x: gradient.end[0] - gradient.start[0], y: gradient.end[1] - gradient.start[1] }
+              const blurAcross = { x: -blurAxis.y / ellipseRatio, y: blurAxis.x / ellipseRatio }
+              const ellipsePath = radialBlur
+                ? Array.from({ length: 65 }, (_, index) => {
+                    const turn = (index / 64) * Math.PI * 2
+                    const point = {
+                      x: blurCenter.x + blurAxis.x * Math.cos(turn) + blurAcross.x * Math.sin(turn),
+                      y: blurCenter.y + blurAxis.y * Math.cos(turn) + blurAcross.y * Math.sin(turn),
+                    }
+                    const p = worldPoint(point)
+                    return `${index ? 'L' : 'M'} ${p.x} ${p.y}`
+                  }).join(' ') + ' Z'
+                : null
+              const aspectPoint = radialBlur
+                ? worldPoint({ x: blurCenter.x + blurAcross.x, y: blurCenter.y + blurAcross.y })
+                : { x: a.x, y: a.y }
               const addStop = (event: React.PointerEvent<SVGLineElement>) => {
                 if (event.button !== 0 || editor.interactionActive) return
                 event.stopPropagation()
@@ -301,6 +322,40 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
               return (
                 <g data-testid="blur-edit-handles">
                   <line className="blur-axis" x1={a.x} y1={a.y} x2={b.x} y2={b.y} strokeWidth={1 / zoom} pointerEvents="none" />
+                  {ellipsePath && (
+                    <>
+                      <path
+                        data-testid="blur-ellipse-ring"
+                        d={ellipsePath}
+                        fill="none"
+                        stroke={selectionColor}
+                        strokeWidth={1 / zoom}
+                        pointerEvents="none"
+                      />
+                      <line
+                        x1={a.x}
+                        y1={a.y}
+                        x2={aspectPoint.x}
+                        y2={aspectPoint.y}
+                        stroke={selectionColor}
+                        strokeWidth={1 / zoom}
+                        strokeDasharray={`${3 / zoom} ${3 / zoom}`}
+                        pointerEvents="none"
+                      />
+                      <circle
+                        className="blur-anchor"
+                        data-testid="blur-aspect-handle"
+                        cx={aspectPoint.x}
+                        cy={aspectPoint.y}
+                        r={5 / zoom}
+                        strokeWidth={1 / zoom}
+                        style={{ cursor: 'crosshair' }}
+                        onPointerDown={(event) => beginMaterial(event, 'blurAspect', blurEffectIndex, '调整模糊椭圆')}
+                      >
+                        <title>{chromeCopy.blurAspect}</title>
+                      </circle>
+                    </>
+                  )}
                   {stops && (
                     <line
                       data-testid="blur-stop-axis"
@@ -610,6 +665,48 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                     pointerEvents="none"
                   />
                 )}
+                {gradient.paint.kind === 'linear' ? (
+                  <circle
+                    data-testid="gradient-start-handle"
+                    cx={startPoint.x}
+                    cy={startPoint.y}
+                    r={5 / zoom}
+                    fill="white"
+                    stroke={selectionColor}
+                    strokeWidth={1 / zoom}
+                    style={{ cursor: 'crosshair' }}
+                    onPointerDown={(event) => beginMaterial(event, 'gradientStart', undefined, '调整渐变起点', gradient.index, undefined, gradient.channel)}
+                  >
+                    <title>{chromeCopy.gradientStart}</title>
+                  </circle>
+                ) : (
+                  <circle
+                    data-testid="gradient-center-handle"
+                    cx={startPoint.x}
+                    cy={startPoint.y}
+                    r={5 / zoom}
+                    fill="white"
+                    stroke={selectionColor}
+                    strokeWidth={1 / zoom}
+                    style={{ cursor: 'move' }}
+                    onPointerDown={(event) => beginMaterial(event, 'gradientCenter', undefined, '调整渐变中心', gradient.index, undefined, gradient.channel)}
+                  >
+                    <title>{chromeCopy.gradientCenter}</title>
+                  </circle>
+                )}
+                <circle
+                  data-testid="gradient-end-handle"
+                  cx={endPoint.x}
+                  cy={endPoint.y}
+                  r={5 / zoom}
+                  fill="white"
+                  stroke={selectionColor}
+                  strokeWidth={1 / zoom}
+                  style={{ cursor: 'crosshair' }}
+                  onPointerDown={(event) => beginMaterial(event, 'gradientEnd', undefined, '调整渐变终点', gradient.index, undefined, gradient.channel)}
+                >
+                  <title>{chromeCopy.gradientEnd}</title>
+                </circle>
                 <circle
                   data-testid="gradient-angle-handle"
                   cx={anglePoint.x}

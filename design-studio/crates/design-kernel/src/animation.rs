@@ -233,6 +233,8 @@ pub struct Pose {
     pub width: f64,
     pub height: f64,
     pub opacity: f64,
+    #[serde(default = "default_true")]
+    pub visible: bool,
     pub radii: [f64; 4],
     pub smoothing: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -254,6 +256,9 @@ pub struct Pose {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial: Option<crate::spatial::Pose>,
 }
+fn default_true() -> bool {
+    true
+}
 impl From<&Node> for Pose {
     fn from(n: &Node) -> Self {
         Self {
@@ -262,6 +267,7 @@ impl From<&Node> for Pose {
             width: n.width,
             height: n.height,
             opacity: n.opacity,
+            visible: n.visible,
             radii: n.radii,
             smoothing: n.smoothing,
             arc: n.arc,
@@ -286,6 +292,7 @@ impl Pose {
         n.width = self.width;
         n.height = self.height;
         n.opacity = self.opacity;
+        n.visible = self.visible;
         n.radii = self.radii;
         n.smoothing = self.smoothing;
         n.arc = self.arc;
@@ -321,6 +328,7 @@ impl Pose {
         n.width = self.width;
         n.height = self.height;
         n.opacity = self.opacity;
+        n.visible = self.visible;
         n.radii = self.radii;
         n.smoothing = self.smoothing;
         n.arc = self.arc;
@@ -792,22 +800,54 @@ pub struct SampleState {
     pub changed_nodes: usize,
 }
 
-pub(crate) fn compatible(a: &Pose, b: &Pose) -> bool {
-    let paints = |a: &[Paint], b: &[Paint]| {
-        a.len() == b.len()
-            && a.iter().zip(b).all(|(a, b)| {
-                // A keyframe may toggle a fill's visibility. The sampled value
-                // is a step at the next keyframe, not an incompatible pose.
-                a.kind == b.kind
-                    && a.blend == b.blend
-                    && a.fit == b.fit
-                    && a.image == b.image
-                    && a.stops.len() == b.stops.len()
-                    && a.mesh.as_ref().map(|m| (m.rows, m.columns, m.points.len()))
-                        == b.mesh.as_ref().map(|m| (m.rows, m.columns, m.points.len()))
-            })
-    };
-    let networks = match (&a.network, &b.network) {
+pub(crate) fn paints_compatible(a: &[Paint], b: &[Paint]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            // A keyframe may toggle a fill's visibility. The sampled value
+            // is a step at the next keyframe, not an incompatible pose.
+            a.kind == b.kind
+                && a.blend == b.blend
+                && a.fit == b.fit
+                && a.image == b.image
+                && a.stops.len() == b.stops.len()
+                && a.mesh.as_ref().map(|m| (m.rows, m.columns, m.points.len()))
+                    == b.mesh.as_ref().map(|m| (m.rows, m.columns, m.points.len()))
+        })
+}
+pub(crate) fn strokes_compatible(a: &[Stroke], b: &[Stroke]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.align == b.align
+                && a.start_marker == b.start_marker
+                && a.end_marker == b.end_marker
+                && a.cap == b.cap
+                && a.start_cap == b.start_cap
+                && a.end_cap == b.end_cap
+                && a.join == b.join
+                && a.dash == b.dash
+                && a.width_profile == b.width_profile
+                && paints_compatible(
+                    std::slice::from_ref(&a.paint),
+                    std::slice::from_ref(&b.paint),
+                )
+        })
+}
+pub(crate) fn effects_compatible(a: &[Effect], b: &[Effect]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.kind == b.kind
+                && a.glass.is_some() == b.glass.is_some()
+                && a.gradient_blur.as_ref().map(|g| g.smooth)
+                    == b.gradient_blur.as_ref().map(|g| g.smooth)
+                && a.texture.as_ref().map(|t| t.clip_to_shape)
+                    == b.texture.as_ref().map(|t| t.clip_to_shape)
+        })
+}
+pub(crate) fn networks_compatible(
+    a: Option<&crate::scene::Network>,
+    b: Option<&crate::scene::Network>,
+) -> bool {
+    match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => {
             a.fill_rule == b.fill_rule
@@ -826,37 +866,16 @@ pub(crate) fn compatible(a: &Pose, b: &Pose) -> bool {
                 })
         }
         _ => false,
-    };
+    }
+}
+pub(crate) fn compatible(a: &Pose, b: &Pose) -> bool {
     // A reflection keyframe is a continuous flip through a collapsed axis, so
     // the determinant sign may change inside one track. Paint/effect visibility
     // is likewise a sampled step instead of an incompatible topology.
-    paints(&a.fills, &b.fills)
-        && a.strokes.len() == b.strokes.len()
-        && a.strokes.iter().zip(&b.strokes).all(|(a, b)| {
-            a.align == b.align
-                && a.start_marker == b.start_marker
-                && a.end_marker == b.end_marker
-                && a.cap == b.cap
-                && a.start_cap == b.start_cap
-                && a.end_cap == b.end_cap
-                && a.join == b.join
-                && a.dash == b.dash
-                && a.width_profile == b.width_profile
-                && paints(
-                    std::slice::from_ref(&a.paint),
-                    std::slice::from_ref(&b.paint),
-                )
-        })
-        && a.effects.len() == b.effects.len()
-        && a.effects.iter().zip(&b.effects).all(|(a, b)| {
-            a.kind == b.kind
-                && a.glass.is_some() == b.glass.is_some()
-                && a.gradient_blur.as_ref().map(|g| g.smooth)
-                    == b.gradient_blur.as_ref().map(|g| g.smooth)
-                && a.texture.as_ref().map(|t| t.clip_to_shape)
-                    == b.texture.as_ref().map(|t| t.clip_to_shape)
-        })
-        && networks
+    paints_compatible(&a.fills, &b.fills)
+        && strokes_compatible(&a.strokes, &b.strokes)
+        && effects_compatible(&a.effects, &b.effects)
+        && networks_compatible(a.network.as_deref(), b.network.as_deref())
         && a.vector_geometry == b.vector_geometry
 }
 pub fn validate(doc: &Document) -> Result<(), String> {
@@ -1053,7 +1072,7 @@ fn clamp_finite(value: f64, lo: f64, hi: f64) -> f64 {
         hi
     }
 }
-fn color(a: &str, b: &str, t: f64, settings: Option<crate::color::ColorSettings>) -> String {
+pub(crate) fn color(a: &str, b: &str, t: f64, settings: Option<crate::color::ColorSettings>) -> String {
     if let Some(settings) = settings {
         let a = settings.parse(a, 1.).expect("validated animated color");
         let b = settings.parse(b, 1.).expect("validated animated color");
@@ -1167,6 +1186,7 @@ fn transform(a: Transform, b: Transform, t: f64, turns: f64) -> Transform {
 }
 fn paint(a: &Paint, b: &Paint, t: f64, settings: Option<crate::color::ColorSettings>) -> Paint {
     let mut out = a.clone();
+    out.visible = if t >= 0.5 { b.visible } else { a.visible };
     out.color = color(&a.color, &b.color, t, settings);
     out.opacity = clamp_finite(mix(a.opacity, b.opacity, t), 0., 1.);
     // Gradient angles are circular: 350° → 10° must cross 0°, not sweep backwards,
@@ -1224,6 +1244,14 @@ pub(crate) fn interpolate(
     }
     let width = clamp_finite(mix(a.width, b.width, t), 0.01, 1e7);
     let height = clamp_finite(mix(a.height, b.height, t), 0.01, 1e7);
+    let visible = a.visible || b.visible;
+    let opacity = if a.visible && b.visible {
+        mix(a.opacity, b.opacity, t)
+    } else {
+        let start = if a.visible { a.opacity } else { 0. };
+        let end = if b.visible { b.opacity } else { 0. };
+        mix(start, end, t)
+    };
     let mut out = Pose {
         kind: a.kind.clone(),
         transform: transform_around_pivot(
@@ -1237,7 +1265,8 @@ pub(crate) fn interpolate(
         ),
         width,
         height,
-        opacity: clamp_finite(mix(a.opacity, b.opacity, t), 0., 1.),
+        opacity: clamp_finite(opacity, 0., 1.),
+        visible,
         radii: a.radii,
         smoothing: clamp_finite(mix(a.smoothing, b.smoothing, t), 0., 1.),
         arc: a.arc,
@@ -1275,6 +1304,7 @@ pub(crate) fn interpolate(
     }
     out.radii = std::array::from_fn(|i| clamp_finite(mix(a.radii[i], b.radii[i], t), 0., 1e7));
     for ((s, a), b) in out.strokes.iter_mut().zip(&a.strokes).zip(&b.strokes) {
+        s.visible = if t >= 0.5 { b.visible } else { a.visible };
         s.width = clamp_finite(mix(a.width, b.width, t), 0., 4096.);
         s.dash_offset = clamp_finite(mix(a.dash_offset, b.dash_offset, t), -1e7, 1e7);
         // A corner-centering switch has no intermediate state.
@@ -1289,6 +1319,7 @@ pub(crate) fn interpolate(
         s.paint = paint(&a.paint, &b.paint, t, settings);
     }
     for ((e, a), b) in out.effects.iter_mut().zip(&a.effects).zip(&b.effects) {
+        e.visible = if t >= 0.5 { b.visible } else { a.visible };
         e.color = color(&a.color, &b.color, t, settings);
         e.radius = clamp_finite(mix(a.radius, b.radius, t), 0., 1000.);
         e.x = clamp_finite(mix(a.x, b.x, t), -1e7, 1e7);

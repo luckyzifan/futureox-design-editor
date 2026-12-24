@@ -77,6 +77,7 @@ pub(super) fn sketch_artboard_style_background(fill: Option<&Value>) -> Option<V
     let fill = fill?;
     if fill.get("image").is_some()
         || fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) != 0
+        || fill.get("layeringType").and_then(Value::as_u64).unwrap_or(0) != 0
         || !bool_at(fill, "isEnabled")
     {
         return None;
@@ -102,6 +103,24 @@ pub(super) fn sketch_first_enabled_artboard_background(style: Option<&Value>) ->
     let fills = style?.get("fills")?.as_array()?;
     let first_enabled = fills.iter().find(|fill| bool_at(fill, "isEnabled"))?;
     sketch_artboard_style_background(Some(first_enabled))
+}
+
+/// True when every style fill is a prototype overlay backdrop. Older exports
+/// mirrored that backdrop into `hasBackgroundColor`, so import must not turn it
+/// back into an ordinary solid frame fill.
+pub(super) fn sketch_fills_only_backdrop(style: Option<&Value>) -> bool {
+    let Some(fills) = style
+        .and_then(|style| style.get("fills"))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    !fills.is_empty()
+        && fills.iter().all(|fill| {
+            fill.get("layeringType")
+                .and_then(Value::as_u64)
+                .is_some_and(|kind| kind == 2)
+        })
 }
 
 pub(crate) fn sketch_frame_background_already_in_style(layer: &Value) -> bool {

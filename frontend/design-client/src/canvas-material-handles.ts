@@ -1,6 +1,7 @@
-import { apply, around, inverse, multiply, rotate } from './commands/affine'
+import { apply, around, inverse, multiply, rotate, translate } from './commands/affine'
 import { convertEncoded, formatUnit } from './color-field'
-import { MAX_GRADIENT_STOPS, type DesignNode, type Matrix, type Paint, type Point } from './model'
+import { MAX_GRADIENT_STOPS, type DesignNode, type Effect, type Matrix, type Paint, type Point } from './model'
+import { blurStopOffset } from './blur-settings'
 
 /** Same object-bounding-box line as Renderer.gradientLine and the kernel angle projection. */
 function gradientLine(angle: number) {
@@ -338,6 +339,148 @@ export function gradientAngleHandle(
   const dy = ends.end.y - ends.start.y
   const length = Math.hypot(dx, dy) || 1
   return { x: ends.end.x + (dx / length) * extra, y: ends.end.y + (dy / length) * extra }
+}
+
+/** Apply one drag sample for progressive-blur endpoints, stops, aspect or
+ * zoom focus. Mutates the provided cloned effects array and reports whether
+ * the parameter was handled. */
+export function dragBlurEffectParameter(
+  effects: Effect[],
+  originalEffects: readonly Effect[] | undefined,
+  handle: number,
+  parameter: 'blurEndpoint' | 'blurStop' | 'blurAspect' | 'zoomBlurCenter',
+  values: { blurEndpoint?: 'start' | 'end'; blurStop?: number },
+  size: { width: number; height: number },
+  at: Point,
+  dx: number,
+  dy: number,
+  shift: boolean,
+): boolean {
+  const effect = effects[handle]
+  const originalEffect = originalEffects?.[handle]
+  const bound = (value: number, limit: number) => Math.max(-limit, Math.min(limit, value))
+  if (parameter === 'blurEndpoint' && values.blurEndpoint && effect?.gradientBlur) {
+    const radialStart = effect.gradientBlur.sketch?.shape === 'radial' && values.blurEndpoint === 'start'
+    if (radialStart) {
+      const [x, y] = effect.gradientBlur.start
+      effect.gradientBlur.start = [bound(x + dx, 1e7), bound(y + dy, 1e7)]
+      const [endX, endY] = effect.gradientBlur.end
+      effect.gradientBlur.end = [bound(endX + dx, 1e7), bound(endY + dy, 1e7)]
+    } else {
+      const key = values.blurEndpoint
+      const original = originalEffect?.gradientBlur?.[key] ?? effect.gradientBlur[key]
+      let target = { x: original[0] + dx, y: original[1] + dy }
+      if (shift) {
+        const anchorKey = key === 'end' ? 'start' : 'end'
+        const anchor = originalEffect?.gradientBlur?.[anchorKey] ?? effect.gradientBlur[anchorKey]
+        target = lockVectorAngle({ x: anchor[0], y: anchor[1] }, target, 15)
+      }
+      effect.gradientBlur[key] = [bound(target.x, 1e7), bound(target.y, 1e7)]
+    }
+    return true
+  }
+  if (parameter === 'blurAspect' && effect?.gradientBlur?.sketch) {
+    if (effect.gradientBlur.sketch.shape === 'radial') {
+      effect.gradientBlur.sketch.ellipse = blurAspectRatio(effect.gradientBlur, at)
+    }
+    return true
+  }
+  if (parameter === 'blurStop' && values.blurStop !== undefined && effect?.gradientBlur?.sketch) {
+    const stops = effect.gradientBlur.sketch.stops
+    const index = values.blurStop
+    if (!stops[index]) return false
+    stops[index].offset = Math.max(stops[index - 1]?.offset ?? 0,
+      Math.min(stops[index + 1]?.offset ?? 1, blurStopOffset(effect.gradientBlur, at)))
+    return true
+  }
+  if (parameter === 'zoomBlurCenter' && effect?.zoomBlur) {
+    const [x, y] = effect.zoomBlur.center
+    const nx = size.width > 1e-6 ? bound(x + dx / size.width, 1e6) : x
+    const ny = size.height > 1e-6 ? bound(y + dy / size.height, 1e6) : y
+    effect.zoomBlur.center = [Number.isFinite(nx) ? nx : 0.5, Number.isFinite(ny) ? ny : 0.5]
+    return true
+  }
+  return false
+}
+
+export type GradientHandle = 'start' | 'center' | 'end'
+
+function linearTransformFromEndpoints(width: number, height: number, start: Point, end: Point): Matrix | undefined {
+  if (!(width > 0) || !(height > 0) || ![start.x, start.y, end.x, end.y].every(Number.isFinite)) return undefined
+  if ([start.x, start.y, end.x, end.y].some(value => Math.abs(value) > 1e7)) return undefined
+  const sx = start.x / width, sy = start.y / height
+  const ex = end.x / width, ey = end.y / height
+  const dx = ex - sx, dy = ey - sy
+  if (Math.hypot(dx, dy) <= 1e-9) return undefined
+  const matrix: Matrix = [dx, dy, -dy, dx, sx + dy * 0.5, sy - dx * 0.5]
+  if (!matrix.every(Number.isFinite)) return undefined
+  return nearMatrix(matrix, identityMatrix) ? undefined : matrix
+}
+
+/** Transform a gradient paint for a canvas start/center/end handle drag.
+ * Linear endpoints move independently; radial/angular/diamond centers translate
+ * the whole gradient and the outer handle scales the radial field without
+ * discarding its authored cross-axis aspect. `delta` is in local layer pixels. */
+export function gradientHandleTransform(
+  paint: Pick<Paint, 'kind' | 'angle' | 'transform'>,
+  width: number,
+  height: number,
+  handle: GradientHandle,
+  delta: Point,
+): Matrix | undefined {
+  if (!(width > 0) || !(height > 0) || !Number.isFinite(delta.x) || !Number.isFinite(delta.y)) return undefined
+  const base = gradientTransform(paint.transform)
+  const kind = paint.kind
+  if (kind === 'linear') {
+    const ends = gradientEndpoints(width, height, paint.angle, 'linear', paint.transform)
+    let start = ends.start
+    let end = ends.end
+    if (handle === 'start' || handle === 'center') start = { x: start.x + delta.x, y: start.y + delta.y }
+    if (handle === 'end' || handle === 'center') end = { x: end.x + delta.x, y: end.y + delta.y }
+    return linearTransformFromEndpoints(width, height, start, end)
+  }
+  const center = gradientCenterPoint(width, height, paint.transform)
+  if (handle !== 'end') {
+    const next = multiply(translate(delta.x / width, delta.y / height), base)
+    return nearMatrix(next, identityMatrix) ? undefined : next
+  }
+  const ends = gradientEndpoints(width, height, paint.angle, kind, paint.transform)
+  const oldVector = { x: ends.end.x - center.x, y: ends.end.y - center.y }
+  const newVector = { x: oldVector.x + delta.x, y: oldVector.y + delta.y }
+  const oldLength = Math.hypot(oldVector.x, oldVector.y)
+  const newLength = Math.hypot(newVector.x, newVector.y)
+  if (!(oldLength > 1e-9) || !(newLength > 1e-9)) return undefined
+  const factor = Math.max(0.001, Math.min(1000, newLength / oldLength))
+  const centerUv = { x: center.x / width, y: center.y / height }
+  const scaled = around(centerUv, [factor, 0, 0, factor, 0, 0])
+  const next = multiply(scaled, base)
+  if (!next.every(Number.isFinite)) return undefined
+  return nearMatrix(next, identityMatrix) ? undefined : next
+}
+
+/** Keep the pointer's distance from an endpoint's anchor while snapping the
+ * vector direction to the requested angular increment. */
+export function lockVectorAngle(anchor: Point, point: Point, increment = 15): Point {
+  const dx = point.x - anchor.x, dy = point.y - anchor.y
+  const length = Math.hypot(dx, dy)
+  if (!(length > 1e-9) || !Number.isFinite(length) || !(increment > 0)) return point
+  const step = (increment * Math.PI) / 180
+  const angle = Math.round(Math.atan2(dy, dx) / step) * step
+  return { x: anchor.x + Math.cos(angle) * length, y: anchor.y + Math.sin(angle) * length }
+}
+
+/** Sketch radial blur aspect ratio from the perpendicular drag handle. */
+export function blurAspectRatio(
+  gradient: { start: [number, number]; end: [number, number] }, local: Point,
+): number {
+  const ax = gradient.end[0] - gradient.start[0], ay = gradient.end[1] - gradient.start[1]
+  const length = Math.hypot(ax, ay)
+  if (!(length > 1e-9)) return 1
+  const nx = -ay / length, ny = ax / length
+  const along = (local.x - gradient.start[0]) * nx + (local.y - gradient.start[1]) * ny
+  const distance = Math.abs(along)
+  if (!(distance > 1e-9)) return 1000
+  return Math.max(0.0001, Math.min(1e6, length / distance))
 }
 
 export function gradientStopPoint(

@@ -608,12 +608,10 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
             current = { trigger: 'click', actions: [] }
             list.push(current)
           }
-          const idx = visibilityIndex(current)
-          const old = idx >= 0 ? current.actions[idx] : undefined
-          const oldMode = old?.value === 'show' || old?.value === 'hide' || old?.value === 'toggle' ? old.value : 'toggle'
-          const next: PrototypeAction = { kind: 'set-visibility', target: selected, value: oldMode }
-          if (idx >= 0) current.actions[idx] = next
-          else current.actions.push(next)
+          if (!draft.nodes[selected]) return
+          if (!current.actions.some(action => action.kind === 'set-visibility' && action.target === selected)) {
+            current.actions.push({ kind: 'set-visibility', target: selected, value: 'toggle' })
+          }
         })
       }}>
       {commonToggleTarget === mixed && <option value="" disabled>{english ? 'Mixed' : '混合'}</option>}

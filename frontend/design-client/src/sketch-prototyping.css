@@ -304,15 +304,21 @@
   .prototype-sketch-backdrop .prototype-local-notice { color: #a6a6ac; }
 }
 .prototype-native .prototype-restore-toolbar { position: absolute; right: 8px; top: 8px; z-index: 12; }
-.prototype-native [data-sketch-hints=true] .prototype-hotspot:not(:disabled) {
+.prototype-native [data-sketch-hints=true] .prototype-hotspot:not(:disabled),
+.prototype-sketch-backdrop [data-sketch-hints=true] .prototype-hotspot:not(:disabled),
+.prototype-present-stage [data-sketch-hints=true] .prototype-hotspot:not(:disabled) {
   opacity: .35; background: #4263eb; border: 1px solid #3843cf;
 }
 /* Hit regions must never paint the ordinary button hover background over
    the preview. Only an explicit hint or keyboard focus exposes them. */
-.prototype-native .prototype-player [data-testid="prototype-scroll"] .prototype-hotspot:not(:focus-visible) {
+.prototype-native .prototype-player [data-testid="prototype-scroll"] .prototype-hotspot:not(:focus-visible),
+.prototype-sketch-backdrop .prototype-player [data-testid="prototype-scroll"] .prototype-hotspot:not(:focus-visible),
+.prototype-present-stage .prototype-player [data-testid="prototype-scroll"] .prototype-hotspot:not(:focus-visible) {
   opacity: 0;
 }
-.prototype-native .prototype-player [data-sketch-hints=true] [data-testid="prototype-scroll"] .prototype-hotspot:not(:disabled) {
+.prototype-native .prototype-player [data-sketch-hints=true] [data-testid="prototype-scroll"] .prototype-hotspot:not(:disabled),
+.prototype-sketch-backdrop .prototype-player [data-sketch-hints=true] [data-testid="prototype-scroll"] .prototype-hotspot:not(:disabled),
+.prototype-present-stage .prototype-player [data-sketch-hints=true] [data-testid="prototype-scroll"] .prototype-hotspot:not(:disabled) {
   opacity: .35;
 }
 .sketch-prototype-popup > header strong { margin-right: auto; }
@@ -484,3 +490,5 @@
 .prototype-window-more[open] .prototype-frame-picker > summary { justify-content: space-between; height: 28px; }
 
 .sketch-spring-editor { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.prototype-player [data-testid="prototype-scroll"],
+.prototype-overlay { scrollbar-width: thin; scrollbar-color: #8a8a9455 transparent; }

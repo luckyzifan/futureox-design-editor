@@ -203,7 +203,7 @@ test('Ghent visibility keeps the same hotspot live when hidden, restores on rele
     expect(sketchVisibility(back, button.id)).toEqual({mode:'show', trigger:'both'})
     const initial = initialPrototype(back, frame.id, undefined, true)
     const hidden = prototypeDocument(back, initial).nodes[button.id]
-    expect(hidden.visible).toBe(true)
+    expect(hidden.visible).toBe(false)
     expect(hidden.opacity).toBe(0)
     for (const trigger of ['while-hovering','while-pressing'] as const) {
       const shown = prototypeEvent(back, initial, button.id, trigger)

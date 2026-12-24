@@ -40,14 +40,18 @@ export function setSketchTrigger(event: Interaction, trigger: Interaction['trigg
 
 export function setSketchAnimation(action: PrototypeAction, type: PrototypeTransitionStyle | 'smart', native = true) {
   const wasInstant = action.transitionStyle === 'none'
-  if (type === 'smart') delete action.transitionStyle
-  else action.transitionStyle = type
+  if (type === 'smart') {
+    delete action.transitionStyle
+    action.transitionShouldSmartAnimate = true
+  } else {
+    action.transitionStyle = type
+    delete action.transitionShouldSmartAnimate
+  }
   if (type === 'none') {
     delete action.durationMs
     delete action.easingCurve
     delete action.transitionShouldSmartAnimate
   } else {
-    if (type === 'smart') delete action.transitionShouldSmartAnimate
     // Materialize the default for native Flow.duration when switching
     // from Instant. An explicitly authored zero otherwise remains zero.
     if (native && (action.durationMs == null || wasInstant && action.durationMs === 0)) action.durationMs = 300

@@ -1,0 +1,152 @@
+import { nestedPrototypeScroll, nestedPrototypeView } from './prototype-nested-scroll'
+import { sketchVisibility } from './sketch-visibility'
+import type { SceneEntry } from './geometry'
+import type { Bounds, DesignDocument, Point } from './model'
+import type { PrototypeState } from './prototype'
+
+export type SketchVisibilityMap = Map<string, { mode: 'show' | 'hide' | 'toggle'; trigger: 'hover' | 'press' | 'both' }>
+
+export function collectSketchVisibilityRules(doc: DesignDocument): SketchVisibilityMap {
+  const rules: SketchVisibilityMap = new Map()
+  for (const node of Object.values(doc.nodes)) {
+    const rule = sketchVisibility(doc, node.id) ??
+      (node.instanceOrigin && sketchVisibility(doc, node.instanceOrigin.source)) ??
+      (node.instance && sketchVisibility(doc, node.instance.componentId))
+    if (rule) rules.set(node.id, rule)
+  }
+  return rules
+}
+
+export function sameSketchVisibilityRules(a: SketchVisibilityMap, b: SketchVisibilityMap): boolean {
+  if (a.size !== b.size) return false
+  for (const [id, rule] of a) {
+    const other = b.get(id)
+    if (!other || other.mode !== rule.mode || other.trigger !== rule.trigger) return false
+  }
+  return true
+}
+
+export function applySketchVisibilityRules(
+  previousState: PrototypeState,
+  rules: SketchVisibilityMap,
+  previousRules: SketchVisibilityMap,
+  doc: DesignDocument,
+): PrototypeState {
+  const nextSketch = { ...(previousState.sketchSelfVisibility ?? {}) }
+  const nextLayer = { ...(previousState.layerVisibility ?? {}) }
+  let updated = false
+  for (const [id, rule] of rules) {
+    const old = previousRules.get(id)
+    if (old?.mode === rule.mode && old.trigger === rule.trigger) continue
+    nextSketch[id] = true
+    nextLayer[id] = rule.mode === 'show' ? false : (doc.nodes[id]?.visible ?? true)
+    updated = true
+  }
+  for (const id of Object.keys(nextSketch)) {
+    if (rules.has(id)) continue
+    delete nextSketch[id]
+    delete nextLayer[id]
+    updated = true
+  }
+  return updated ? { ...previousState, sketchSelfVisibility: nextSketch, layerVisibility: nextLayer } : previousState
+}
+
+export function pruneDeletedOverlays(previousState: PrototypeState, doc: DesignDocument): PrototypeState {
+  if (!previousState.overlays.some(id => !doc.nodes[id])) return previousState
+  const overlays: string[] = []
+  const overlayPositions: NonNullable<PrototypeState['overlayPositions']> = []
+  previousState.overlays.forEach((id, index) => {
+    if (!doc.nodes[id]) return
+    overlays.push(id)
+    const position = previousState.overlayPositions?.[index]
+    if (position) overlayPositions.push(position)
+  })
+  return { ...previousState, overlays, overlayPositions: overlayPositions.length ? overlayPositions : undefined }
+}
+
+export function hoverOverlayLeaveSource(
+  related: EventTarget | null,
+  id: string,
+  position: NonNullable<PrototypeState['overlayPositions']>[number] | undefined,
+  defaultSource?: string,
+): string | undefined {
+  if (!position?.sketchHold && !position?.figmaHold) return undefined
+  const target = related as HTMLElement | null
+  if (target?.closest?.(`[data-prototype-overlay="${id}"]`)) return undefined
+  const source = position.sketchHold ? position.sketchSource : position.triggerId
+  if (source && target?.closest?.(`[data-prototype-owner="${source}"]`)) return undefined
+  return source ?? defaultSource
+}
+
+export function installPrototypePointerPan(options: {
+  host: HTMLElement
+  nested: ReturnType<typeof nestedPrototypeView>
+  entries: readonly SceneEntry[]
+  frame: Pick<Bounds, 'x' | 'y'>
+  zoom: number
+  blocked: boolean
+  deviceFrameCrop: boolean
+  deviceFrameLeft: number
+  deviceFrameTop: number
+  canDragMainX: boolean
+  canDragMainY: boolean
+  nestedOffsetsRef: { current: Record<string, Point> }
+  setNestedOffsets: (next: Record<string, Point>) => void
+  setScrollPosition: (next: { left: number; top: number }) => void
+}): () => void {
+  const { host, nested, entries, frame, zoom, blocked, deviceFrameCrop, deviceFrameLeft, deviceFrameTop,
+    canDragMainX, canDragMainY, nestedOffsetsRef, setNestedOffsets, setScrollPosition } = options
+  if (!canDragMainX && !canDragMainY && !nested.ranges.size) return () => {}
+  let drag: { id: number; x: number; y: number; moved: boolean } | null = null
+  const down = (event: globalThis.PointerEvent) => {
+    if (event.button !== 0 || blocked || event.pointerType === 'touch') return
+    const target = event.target as Element | null
+    if (target?.closest?.('.prototype-hotspot,button,input,select,textarea,a')) return
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
+  }
+  const move = (event: globalThis.PointerEvent) => {
+    if (!drag || event.pointerId !== drag.id) return
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y
+    if (!drag.moved) {
+      if (Math.hypot(dx, dy) < 3) return
+      drag.moved = true
+      host.setPointerCapture?.(event.pointerId)
+    }
+    event.preventDefault()
+    drag.x = event.clientX
+    drag.y = event.clientY
+    let consumed = false
+    if (nested.ranges.size && !blocked) {
+      const rect = host.getBoundingClientRect()
+      const point = {
+        x: frame.x + (event.clientX - rect.left - (deviceFrameCrop ? deviceFrameLeft : 0) + host.scrollLeft) / zoom,
+        y: frame.y + (event.clientY - rect.top - (deviceFrameCrop ? deviceFrameTop : 0) + host.scrollTop) / zoom,
+      }
+      const moved = nestedPrototypeScroll(nested, entries, point, { x: -dx / zoom, y: -dy / zoom }, nestedOffsetsRef.current)
+      if (moved) {
+        const next = { ...nestedOffsetsRef.current, [moved.id]: { x: moved.x, y: moved.y } }
+        nestedOffsetsRef.current = next
+        setNestedOffsets(next)
+        consumed = true
+      }
+    }
+    if (!consumed && (canDragMainX || canDragMainY)) {
+      if (canDragMainX) host.scrollLeft = Math.max(0, host.scrollLeft - dx)
+      if (canDragMainY) host.scrollTop = Math.max(0, host.scrollTop - dy)
+      setScrollPosition({ left: host.scrollLeft, top: host.scrollTop })
+    }
+  }
+  const up = (event: globalThis.PointerEvent) => {
+    if (drag?.id === event.pointerId) drag = null
+  }
+  host.addEventListener('pointerdown', down)
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', up)
+  window.addEventListener('pointercancel', up)
+  return () => {
+    host.removeEventListener('pointerdown', down)
+    window.removeEventListener('pointermove', move)
+    window.removeEventListener('pointerup', up)
+    window.removeEventListener('pointercancel', up)
+  }
+}

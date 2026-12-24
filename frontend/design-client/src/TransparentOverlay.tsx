@@ -1,38 +1,96 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { KernelClient } from './kernel/client'
 import type { Bounds, DesignDocument } from './model'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
+type RenderRequest = {
+  doc: DesignDocument
+  pageId: string
+  id: string
+  box: Bounds
+  zoom: number
+}
+
 /** The live editor surface composites against an opaque page. For overlays
  * with transparent regions use the existing transparent frame export in the
- * kernel, so the underlying screen shows through holes and rounded corners. */
+ * kernel, so the underlying screen shows through holes and rounded corners.
+ * Keep one worker alive across document/zoom frames and coalesce to the latest
+ * request so 60 Hz Smart Animate transitions do not cancel every render. */
 export function TransparentOverlay({ doc, pageId, id, box, zoom }: {
   doc: DesignDocument; pageId: string; id: string; box: Bounds; zoom: number
 }) {
   const [image, setImage] = useState<string>()
   const [error, setError] = useState('')
   const { tr } = useProfessionalDialogText()
-  useEffect(() => {
-    let cancelled = false, url: string | undefined
-    const client = new KernelClient()
-    const scale = Math.min(zoom * devicePixelRatio, 4096 / Math.max(1, box.width, box.height))
-    const width = Math.max(1, Math.ceil(box.width * scale)), height = Math.max(1, Math.ceil(box.height * scale))
-    void client.render(doc, {
-      pageId, width, height, view: { x: -box.x * scale, y: -box.y * scale, zoom: scale },
-      transparent: true, grid: false, exportRegion: { bounds: box, scale, nodeIds: [id] },
-      rasterProfile: doc.rasterProfile,
-    }, true).then(({ bytes }) => {
-      if (cancelled) return
-      url = URL.createObjectURL(new Blob([bytes.slice()], { type: 'image/png' }))
-      setImage(url)
-      setError('')
-    }).catch(reason => { if (!cancelled) setError(String(reason)) })
-    return () => {
-      cancelled = true
-      if (url) URL.revokeObjectURL(url)
-      client.dispose()
+  const clientRef = useRef<KernelClient | null>(null)
+  const mountedRef = useRef(true)
+  const latestRef = useRef<RenderRequest | null>(null)
+  const generationRef = useRef(0)
+  const runningRef = useRef(false)
+  const urlRef = useRef<string | undefined>(undefined)
+
+  if (!clientRef.current) clientRef.current = new KernelClient()
+
+  const pump = async () => {
+    if (runningRef.current) return
+    runningRef.current = true
+    try {
+      while (mountedRef.current && latestRef.current) {
+        const request = latestRef.current
+        latestRef.current = null
+        const generation = generationRef.current
+        const client = clientRef.current
+        if (!client) break
+        const scale = Math.min(request.zoom * devicePixelRatio, 4096 / Math.max(1, request.box.width, request.box.height))
+        const width = Math.max(1, Math.ceil(request.box.width * scale))
+        const height = Math.max(1, Math.ceil(request.box.height * scale))
+        try {
+          const { bytes } = await client.render(request.doc, {
+            pageId: request.pageId,
+            width,
+            height,
+            view: { x: -request.box.x * scale, y: -request.box.y * scale, zoom: scale },
+            transparent: true,
+            grid: false,
+            exportRegion: { bounds: request.box, scale, nodeIds: [request.id] },
+            rasterProfile: request.doc.rasterProfile,
+          }, true)
+          if (!mountedRef.current || generation !== generationRef.current) continue
+          const url = URL.createObjectURL(new Blob([bytes.slice()], { type: 'image/png' }))
+          if (urlRef.current) URL.revokeObjectURL(urlRef.current)
+          urlRef.current = url
+          setImage(url)
+          setError('')
+        } catch (reason) {
+          if (mountedRef.current && generation === generationRef.current) setError(String(reason))
+        }
+      }
+    } finally {
+      runningRef.current = false
     }
+  }
+
+  useEffect(() => {
+    mountedRef.current = true
+    if (!clientRef.current) clientRef.current = new KernelClient()
+    generationRef.current += 1
+    latestRef.current = { doc, pageId, id, box, zoom }
+    void pump()
   }, [doc, pageId, id, box.x, box.y, box.width, box.height, zoom])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      generationRef.current += 1
+      latestRef.current = null
+      if (urlRef.current) URL.revokeObjectURL(urlRef.current)
+      urlRef.current = undefined
+      clientRef.current?.dispose()
+      clientRef.current = null
+    }
+  }, [])
+
   return error ? <span role="alert">{tr(error)}</span> : image ?
     <img alt="" draggable={false} src={image} style={{ width: '100%', height: '100%' }} /> : null
 }
