@@ -747,13 +747,17 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     if(!started.current){started.current=true;openOutcome.current='pending';void run(async()=>{
       try{
         const result=initialResult ?? await openSelectedFile(initialFile)
-        if(result.status==='cancelled'){pendingMaterial.current=null;openOutcome.current='cancelled';if(alive.current)onExit();return}
+        if(result.status==='cancelled'){pendingMaterial.current=null;openOutcome.current='cancelled';openingRef.current=undefined;setOpeningGeneration(undefined);setShowOpening(false);if(alive.current)onExit();return}
         const next=admitted(result);admittedOpen.current=next;openOutcome.current='ok'
         if(!alive.current)return
         updateStatus(next)
         if(next.saveWarning)setNotice(next.saveWarning)
         await openInitialCanvas()
-      }catch(error){pendingMaterial.current=null;openOutcome.current='error';throw error}
+      }catch(error){
+        pendingMaterial.current=null;openOutcome.current='error'
+        if(!statusRef.current){openingRef.current=undefined;setOpeningGeneration(undefined);setShowOpening(false)}
+        throw error
+      }
       finally{openingSource.current=false}
     },true)}
     return()=>{alive.current=false;queueMicrotask(()=>{if(!alive.current){closeAfterRead.current?.(false);queuedLoad.current=null;abort.current?.abort();editor.dispose()}})}
@@ -913,7 +917,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       pendingMaterial.current=null
       openOutcome.current='error'
       const bound=await ensureStatus()
-      if(!bound)throw error
+      if(!bound){openingRef.current=undefined;setOpeningGeneration(undefined);setShowOpening(false);throw error}
       setError(error instanceof Error?error.message:String(error))
       setNotice(current=>current===PREPARING_NOTICE?'':current)
       if(!openingRef.current&&bound.format==='sketch')setOpeningGeneration(++openingSerial.current)
