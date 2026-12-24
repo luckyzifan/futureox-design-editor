@@ -1586,12 +1586,21 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   <input
                                     type="checkbox"
                                     aria-label={tr(label)}
-                                    checked={a[key] ?? (key === 'transitionShouldSmartAnimate')}
-                                    onChange={(ev) =>
-                                      action(i, j, (x) =>
-                                        setExtra(x, key, key === 'transitionShouldSmartAnimate' ? ev.target.checked : ev.target.checked ? true : undefined),
-                                      )
-                                    }
+                                    checked={key === 'transitionShouldSmartAnimate' ? a[key] ?? true
+                                      : key === 'transitionPreserveScroll'
+                                        ? a.transitionPreserveScroll === true && a.transitionResetScrollPosition !== true
+                                        : a[key] ?? false}
+                                    onChange={(ev) => {
+                                      const checked = ev.target.checked
+                                      action(i, j, (x) => {
+                                        setExtra(x, key, key === 'transitionShouldSmartAnimate' ? checked : checked ? true : undefined)
+                                        if (!checked) return
+                                        if (key === 'transitionPreserveScroll')
+                                          setExtra(x, 'transitionResetScrollPosition', undefined)
+                                        else if (key === 'transitionResetScrollPosition')
+                                          setExtra(x, 'transitionPreserveScroll', undefined)
+                                      })
+                                    }}
                                   />
                                   {tr(label)}
                                 </label>

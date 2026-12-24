@@ -1774,7 +1774,7 @@ export function prototypeEvent(
         next.scrollTarget = undefined
         next.scrollOffset = undefined
         next.navigation = { serial: (next.navigation?.serial ?? 0) + 1,
-          preserveScroll: preserveScroll || (a.transitionPreserveScroll === true && a.transitionResetScrollPosition !== true) }
+          preserveScroll: a.transitionResetScrollPosition !== true && (preserveScroll || a.transitionPreserveScroll === true) }
       }
       if (a.kind === 'navigate' && !a.target) continue
       if (['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility'].includes(a.kind) && !doc.nodes[a.target || ''])

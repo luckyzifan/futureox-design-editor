@@ -3,6 +3,17 @@ import { uid, validFlowName, type DesignDocument, type DesignNode } from './mode
 
 export type PrototypeFlow = { id: string; name: string; startNode: string; description?: string }
 
+const FLOW_DESCRIPTION_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/
+export const validFlowDescription = (description: string) =>
+  description.length <= 2000 && !FLOW_DESCRIPTION_CONTROL.test(description)
+
+function hasComponentSetAncestor(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>) {
+  for (let current = parents.get(id); current && doc.nodes[current]; current = parents.get(current)) {
+    if (doc.nodes[current].componentSet) return true
+  }
+  return false
+}
+
 function ownerPage(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>) {
   let parent = parents.get(id)
   while (parent && doc.nodes[parent]) parent = parents.get(parent)
@@ -92,7 +103,7 @@ export function updatePrototypeFlow(doc: DesignDocument, pageId: string, id: str
     ownerPage(doc, startNode, allParents(doc)) !== pageId || flows.some(candidate => candidate.startNode === startNode)
   ))) throw new Error('无效或重复的原型起点')
   const trimmedDescription = typeof description === 'string' ? description.trim() : flow.description
-  if (trimmedDescription !== undefined && (trimmedDescription.length > 2000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(trimmedDescription)))
+  if (trimmedDescription !== undefined && !validFlowDescription(trimmedDescription))
     throw new Error('无效的流程描述')
   const prototype = doc.prototype!
   const assignDescription = (target: PrototypeFlow) => {
@@ -158,8 +169,13 @@ export function defaultPrototypeStart(doc: DesignDocument, preferred?: string, p
 }
 
 export function invalidatedFlowStarts(before: DesignDocument, after: DesignDocument): string[] {
-  return (before.prototype?.flows ?? []).flatMap(({ startNode }) => {
+  const flows = before.prototype?.flows
+  if (!flows?.length) return []
+  const parents = allParents(after)
+  return flows.flatMap(({ startNode }) => {
     const node = after.nodes[startNode]
-    return node?.kind !== 'frame' || node.componentSet || node.instanceOrigin ? [startNode] : []
+    return !node || node.kind !== 'frame' || node.componentSet || node.instanceOrigin ||
+      outerPrototypeFrame(after, startNode, parents) !== startNode ||
+      hasComponentSetAncestor(after, startNode, parents) ? [startNode] : []
   })
 }
