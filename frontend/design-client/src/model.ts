@@ -1173,6 +1173,8 @@ export function blankForLocale(
   const document = locale === 'en' ? blank(name ?? 'Untitled') : blank(name)
   if (locale === 'en') document.pages[0].name = 'Page 1'
   if (colorProfile === 'srgb' || colorProfile === 'display-p3') {
+    document.schemaVersion = 3
+    document.rasterProfile = 'figma'
     document.colorManagement = {
       ...defaultColorSettings(),
       documentSpace: colorProfile,

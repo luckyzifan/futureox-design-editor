@@ -200,10 +200,10 @@ test('a nearly vertical line keeps its authored fractional endpoints', () => {
   expect(result.node.network!.vertices[1].y).toBe(300)
 })
 
-test('repeatable tools follow Figma Keep Tool Selected preference; whiteboard/freehand stay armed and text/table/code block hand back selection', () => {
-  // #4643: official Figma defaults Keep Tool Selected After Use to OFF, so
-  // single-use shape/frame/section tools return to Move unless opted in.
-  for (const tool of ['rectangle', 'ellipse', 'polygon', 'frame', 'section']) {
+test('repeatable tools follow Figma Keep Tool Selected preference; whiteboard/freehand stay armed and table/code block hand back selection', () => {
+  // #4643/#6134: official Figma defaults Keep Tool Selected After Use to OFF, so
+  // single-use shape/frame/section/text/slice/pen tools return to Move unless opted in.
+  for (const tool of ['rectangle', 'ellipse', 'polygon', 'frame', 'section', 'text', 'slice', 'pen']) {
     expect(creationToolStaysArmed(tool, 'figma', false)).toBe(false)
     expect(creationToolStaysArmed(tool, 'figma', true)).toBe(true)
     expect(creationToolStaysArmed(tool, 'sketch', true)).toBe(false)
@@ -212,13 +212,9 @@ test('repeatable tools follow Figma Keep Tool Selected preference; whiteboard/fr
   // #3114: composite text containers commit once, so a later cell click edits
   // instead of stacking a second board (negative control: sticky stays armed).
   for (const tool of ['table', 'code-block']) expect(creationToolStaysArmed(tool)).toBe(false)
-  expect(creationToolStaysArmed('slice', 'figma')).toBe(false)
-  expect(creationToolStaysArmed('slice', 'sketch')).toBe(false)
   expect(createShapeSeed('slice').exportSettings?.[0]).toMatchObject({ format: 'png', scale: 1, suffix: '' })
   expect(creationToolStaysArmed('pencil', 'sketch')).toBe(true)
-  expect(creationToolStaysArmed('text')).toBe(false)
   expect(creationToolStaysArmed('select')).toBe(false)
-  expect(creationToolStaysArmed('pen')).toBe(false)
 })
 
 test('polygon creation defaults to three vertices and arrow changes are bounded', () => {

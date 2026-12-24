@@ -111,8 +111,8 @@ test('motion toggles apply to the root and restore on unmount; collapse persists
   expect(createInterfacePreference(() => localStorage).getSnapshot().leftOpen).toBe(false)
   await render(null); expect(document.documentElement.hasAttribute('data-reduced-motion')).toBe(false)
 })
-test('#5359 root appearance, scale, motion and language survive one of two mounted shells unmounting', async () => {
-  interfacePreference.set({ uiMode: 'sketch', sketchAppearance: 'dark', interfaceScale: 1.25, reducedMotion: true, locale: 'en' })
+test('#5359/#6134 root appearance, scale, motion, language and enhanced contrast survive one of two mounted shells unmounting', async () => {
+  interfacePreference.set({ uiMode: 'sketch', sketchAppearance: 'dark', interfaceScale: 1.25, reducedMotion: true, locale: 'en', figmaEnhancedContrast: true })
   await render(<Shell />)
   const secondHost = document.createElement('div'); document.body.append(secondHost)
   const secondRoot = (await import('react-dom/client')).createRoot(secondHost)
@@ -122,6 +122,7 @@ test('#5359 root appearance, scale, motion and language survive one of two mount
   expect(document.documentElement.style.getPropertyValue('--workspace-ui-scale')).toBe('1.25')
   expect(document.documentElement.getAttribute('data-reduced-motion')).toBe('true')
   expect(document.documentElement.lang).toBe('en')
+  expect(document.documentElement.getAttribute('data-enhanced-contrast')).toBe('true')
   await act(async () => secondRoot.unmount())
   secondHost.remove()
   expect(document.documentElement.getAttribute('data-sketch-appearance')).toBe('dark')
@@ -129,6 +130,9 @@ test('#5359 root appearance, scale, motion and language survive one of two mount
   expect(document.documentElement.style.getPropertyValue('--workspace-ui-scale')).toBe('1.25')
   expect(document.documentElement.getAttribute('data-reduced-motion')).toBe('true')
   expect(document.documentElement.lang).toBe('en')
+  expect(document.documentElement.getAttribute('data-enhanced-contrast')).toBe('true')
+  await render(null)
+  expect(document.documentElement.hasAttribute('data-enhanced-contrast')).toBe(false)
 })
 
 test('corrupt and out-of-range storage is bounded; denied storage remains usable', () => {

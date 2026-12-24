@@ -38,13 +38,13 @@ export const CLICK_DEFAULT_SIZE = 100
  * disabled by default). Enabling `figmaKeepToolSelected` keeps them armed in
  * Figma mode only. */
 const armedCreationTools = new Set([
-  'rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section',
+  'rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section', 'text', 'slice', 'pen',
   'pencil', 'marker', 'brush', 'washi-tape', 'sticky', 'sites-responsive-set',
   'shape-whiteboard-square', 'shape-whiteboard-ellipse', 'shape-whiteboard-rounded-rectangle',
   'shape-whiteboard-triangle-up', 'shape-whiteboard-triangle-down', 'shape-whiteboard-diamond',
   'connector-straight', 'connector-elbowed',
 ])
-const singleUseShapeTools = new Set(['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section'])
+const singleUseShapeTools = new Set(['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow', 'frame', 'section', 'text', 'slice', 'pen'])
 export function creationToolStaysArmed(
   tool: string,
   mode: 'figma' | 'sketch' = 'figma',

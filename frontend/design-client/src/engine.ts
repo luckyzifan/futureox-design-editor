@@ -65,13 +65,13 @@ import { sameSelectionPivot, type SelectionPivot } from './selection-pivot'
 import { selectedTopLevelFrameId } from './canvas-navigation'
 import { canReparentRoots, pageMoveRoots } from './layer-drop'
 import { isEffectivelyLocked } from './layer-lock'
-import { interfacePreference, type UiMode } from './interface-preference'
+import { currentNewDocumentColorProfile, interfacePreference, type UiMode } from './interface-preference'
 import { sketchSourceDisabledFields, sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { CameraState, savedCamera } from './camera-state'
 import { fitBounds, zoomAt } from './canvas-camera'
 import {
   type AutoLayout, type ComponentProperty, type DesignDocument, type DesignNode, type Kind, type Matrix, type Network, type Point,
-  blank, container, copyName, defaultLayout, defaultSizing, defaultTextStyle, demo, duplicateName, hasExtendedPrototypeTriggers, hasGradientBlur,
+  blank, blankForLocale, container, copyName, defaultLayout, defaultSizing, defaultTextStyle, demo, duplicateName, hasExtendedPrototypeTriggers, hasGradientBlur,
   hasAnimatedSpatialPose, hasImageAdjusts, hasLayerExports, hasLocalTools, hasLocalVariableModes, hasPatternTiles, hasRulerGuides, hasSchema12FrameProperties,
   hasSchema17Features, hasSchema18Features, hasSchema19Features, hasSchema20Features, hasSchema21Features, hasSchema22Features,
   hasSchema27Features, hasSchema33Features, hasSchema37Features, hasStrokeMarkers, identity, maskChild, node,
@@ -2379,7 +2379,7 @@ export class Editor {
   newDocument() {
     const action = beginEditorAction(this, CanvasAction.newDocument, ActionSource.unknown, 230)
     try {
-    if (this.load(blank())) action.result(ActionOutcome.observed)
+    if (this.load(blankForLocale(interfacePreference.getSnapshot().locale, undefined, currentNewDocumentColorProfile()))) action.result(ActionOutcome.observed)
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }

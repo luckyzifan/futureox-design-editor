@@ -570,11 +570,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return () => { disposed = true; unsubscribe() }
   }, [desktop, editor, ownsWorkspaceShell])
   useEffect(() => {
-    if (figmaEnhancedContrast) document.documentElement.setAttribute('data-enhanced-contrast', 'true')
-    else document.documentElement.removeAttribute('data-enhanced-contrast')
-    return () => { document.documentElement.removeAttribute('data-enhanced-contrast') }
-  }, [figmaEnhancedContrast])
-  useEffect(() => {
     if (!desktop?.setFigmaKeyboardLayout || !ownsWorkspaceShell) return
     let active = true
     void desktop.setFigmaKeyboardLayout(figmaKeyboardLayout).then(result => {

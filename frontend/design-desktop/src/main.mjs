@@ -33,6 +33,7 @@ import { parseDiagnostics, sanitizeDiagnostic, normalizeDiagnosticSeverity, DIAG
 import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout, isNativeShortcutCombo } from './keyboard-shortcuts.mjs'
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'; import { startDesktopSketchMcp } from './sketch-mcp-host.mjs'
+import { writeFileAtomic } from './atomic-replace.mjs'
 import { SketchSessionHost } from './sketch-session.mjs'
 import { closeSourceBitmapSampler, serveSourceBitmap } from './source-bitmap.mjs'
 import { createElectronMemoryCleaner } from './memory-cleanup.mjs'
@@ -1372,7 +1373,7 @@ register('saving-preferences-set', async value => {
       !Number.isSafeInteger(value.recoveryLimit) || value.recoveryLimit < 1 || value.recoveryLimit > 64)
     throw new TypeError('Invalid saving preferences')
   savingPreferences = normalizeSavingPreferences(value)
-  await writeFile(savingPreferencesPath(), JSON.stringify({ version: 1, ...savingPreferences }), { encoding: 'utf8', mode: 0o600 }).catch(() => { hostErrors('saving-preferences-save') })
+  await writeFileAtomic(savingPreferencesPath(), JSON.stringify({ version: 1, ...savingPreferences }), { mode: 0o600 }).catch(() => { hostErrors('saving-preferences-save') })
   if (backend) await backend.request('recovery.configure', { limit: savingPreferences.recoveryLimit }).catch(() => { hostErrors('saving-preferences-apply') })
   return { status: 'ok' }
 }, false)

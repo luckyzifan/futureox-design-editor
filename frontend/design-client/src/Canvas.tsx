@@ -2487,6 +2487,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
     }
     if (mode === 'deselect') editor.set({ tool: 'pen', selection: created && editor.state.doc.nodes[created] ? [created] : [], editingVertex: null, editingVertices: [], vectorEditLatched: !!(created && editor.state.doc.nodes[created]) })
+    else if (creationToolStaysArmed('pen', uiMode)) editor.set({ tool: 'pen', ...(created ? {} : { editingVertex: null }) })
     else if (uiMode === 'figma' && p.closed && created) editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] })
     else editor.set({ tool: 'select', ...(created ? {} : { editingVertex: null }) })
   }
@@ -2970,7 +2971,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         setPen(null)
         penRef.current = null
         pendingEditsChanged(editor)
-        editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
+        editor.set({ ...(creationToolStaysArmed(editor.state.tool, uiMode) ? {} : { tool: 'select' }), editingVertex: null, editingVertices: [] })
         const selectParentOnEscape = shortcutContext.uiMode === 'sketch' &&
           !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey &&
           !sketchCanvasEscapeClearsSelection(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap())
@@ -2989,7 +2990,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         if (e.shiftKey) {
           if (penRef.current) finishPen()
-          editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
+          editor.set({ ...(creationToolStaysArmed(editor.state.tool, uiMode) ? {} : { tool: 'select' }), editingVertex: null, editingVertices: [] })
           editor.selectParent()
           return
         }
@@ -2998,7 +2999,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           return
         }
         if (editor.state.tool === 'vector' || vectorEditChrome(editor.state.tool, editor.state.vectorEditLatched ?? false).active || ['bend', 'cut', 'paint-bucket'].includes(editor.state.tool)) {
-          editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
+          editor.set({ ...(creationToolStaysArmed(editor.state.tool, uiMode) ? {} : { tool: 'select' }), editingVertex: null, editingVertices: [] })
           return
         }
         // Figma layout: an armed frame, shape, or text tool places one

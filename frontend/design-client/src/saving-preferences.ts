@@ -33,37 +33,64 @@ type PreferenceStorage = Pick<Storage, 'getItem' | 'setItem'>
 export function createSavingPreference(storage: () => PreferenceStorage | undefined) {
   let initialized = false
   let snapshot: SavingPreferences = DEFAULT_SAVING_PREFERENCES
+  let persistence: 'available' | 'session-only' = 'available'
   const listeners = new Set<() => void>()
+  let eventWindow: Window | undefined
+  const changed = () => { for (const listener of listeners) listener() }
   const read = () => {
     initialized = true
+    let raw: string | null
     try {
       const target = storage()
-      const raw = target?.getItem(SAVING_PREFERENCES_KEY)
-      snapshot = raw ? normalizeSavingPreferences(JSON.parse(raw)) : DEFAULT_SAVING_PREFERENCES
+      persistence = target ? 'available' : 'session-only'
+      if (!target) return
+      raw = target.getItem(SAVING_PREFERENCES_KEY)
     } catch {
-      snapshot = DEFAULT_SAVING_PREFERENCES
+      persistence = 'session-only'
+      return
     }
+    let parsed: unknown
+    try { parsed = raw ? JSON.parse(raw) : null } catch { parsed = null }
+    const next = normalizeSavingPreferences(parsed)
+    if (next.autosaveIdleMs !== snapshot.autosaveIdleMs || next.recoveryLimit !== snapshot.recoveryLimit) snapshot = next
   }
   const getSnapshot = () => { if (!initialized) read(); return snapshot }
+  const external = (event: StorageEvent) => {
+    if (event.key !== SAVING_PREFERENCES_KEY && event.key !== null) return
+    if (event.storageArea) { try { if (event.storageArea !== storage()) return } catch { return } }
+    read(); changed()
+  }
   return {
     getSnapshot,
+    getPersistenceSnapshot: () => { getSnapshot(); return persistence },
     set(patch: Partial<SavingPreferences>) {
       const next = normalizeSavingPreferences({ ...getSnapshot(), ...patch })
-      snapshot = next
+      if (next.autosaveIdleMs !== snapshot.autosaveIdleMs || next.recoveryLimit !== snapshot.recoveryLimit) snapshot = next
       let persisted = false
       try {
         const target = storage()
-        target?.setItem(SAVING_PREFERENCES_KEY, JSON.stringify(next))
+        target?.setItem(SAVING_PREFERENCES_KEY, JSON.stringify(snapshot))
         persisted = !!target
-      } catch { /* Keep the session preference when storage is unavailable. */ }
-      for (const listener of listeners) listener()
+      } catch { persistence = 'session-only' }
+      persistence = persisted ? 'available' : 'session-only'
+      changed()
       return persisted
     },
     reset() { return this.set(DEFAULT_SAVING_PREFERENCES) },
     subscribe(listener: () => void) {
       getSnapshot()
       listeners.add(listener)
-      return () => { listeners.delete(listener) }
+      if (listeners.size === 1 && typeof window !== 'undefined') {
+        eventWindow = window
+        eventWindow.addEventListener('storage', external)
+      }
+      return () => {
+        listeners.delete(listener)
+        if (!listeners.size) {
+          eventWindow?.removeEventListener('storage', external)
+          eventWindow = undefined
+        }
+      }
     },
   }
 }
@@ -71,5 +98,8 @@ export function createSavingPreference(storage: () => PreferenceStorage | undefi
 export const savingPreference = createSavingPreference(() => typeof localStorage === 'undefined' ? undefined : localStorage)
 export function useSavingPreferences() {
   return useSyncExternalStore(savingPreference.subscribe, savingPreference.getSnapshot, () => DEFAULT_SAVING_PREFERENCES)
+}
+export function useSavingPersistence() {
+  return useSyncExternalStore(savingPreference.subscribe, savingPreference.getPersistenceSnapshot, () => 'available' as const)
 }
 export function currentAutosaveIdleMs() { return savingPreference.getSnapshot().autosaveIdleMs }
