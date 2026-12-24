@@ -125,10 +125,10 @@ test('#3483 Sketch inspector export format, presets, blend mode and grid options
   const formats = openMenu('导出格式 1')
   expect(formats.every(option => option.tagName === 'BUTTON')).toBe(true)
   expect(formats.map(option => [option.dataset.value, option.textContent])).toEqual([
-    ['png', 'PNG'], ['svg', 'SVG'], ['jpeg', 'JPEG'], ['jpg', 'JPG（Sketch）'], ['webp', 'WebP'], ['avif', 'AVIF'],
+    ['png', 'PNG'], ['svg', 'SVG'], ['jpeg', 'JPEG'], ['jpg', 'JPG（Sketch）'], ['webp', 'WebP'],
     ['pdf', 'PDF'], ['pdf-vector', 'PDF（矢量）'], ['tiff', 'TIFF'], ['heic', 'HEIC'], ['eps', 'EPS'],
   ])
-  expect(formats.map(option => option.dataset.value)).toEqual([...SKETCH_LAYER_EXPORT_FORMATS])
+  expect(formats.map(option => option.dataset.value)).toEqual(SKETCH_LAYER_EXPORT_FORMATS.filter(format => format !== 'avif'))
   await pick(formats, 'svg')
   expect(editor!.state.doc.nodes[frame.id].exportSettings?.[0]).toMatchObject({ format: 'svg' })
   expect(trigger('导出格式 1').textContent).toContain('SVG')
@@ -145,12 +145,12 @@ test('#3483 Sketch inspector export format, presets, blend mode and grid options
   expect(editor!.state.doc.nodes[frame.id].exportSettings!.map(item => item.scale)).toEqual([1, 1.5, 2, 3, 4])
   expect(trigger('导出预设').textContent).toContain('预设…')
 
-  // Layer blend mode lists pass-through plus every paint blend, ending in 线性减淡.
+  // Layer blend mode lists pass-through plus every paint blend, including both additive modes.
   const blends = openMenu('混合模式')
   expect(blends.map(option => option.dataset.value)).toEqual(['pass-through', ...PAINT_BLENDS])
   expect(blends.slice(0, 3).map(option => option.textContent)).toEqual(['穿透', '正常', '正片叠底'])
-  expect(blends.at(-1)?.dataset.value).toBe('linear-dodge')
-  expect(blends.at(-1)?.textContent).toBe('线性减淡')
+  expect(blends.find(item => item.dataset.value === 'linear-dodge')?.textContent).toBe('线性减淡')
+  expect(blends.find(item => item.dataset.value === 'plus-lighter')?.textContent).toBe('线性减淡（添加）')
   expect(blends.every(option => option.textContent && !/^[a-z-]+$/.test(option.textContent))).toBe(true)
   await pick(blends, 'multiply')
   expect(editor!.state.doc.nodes[frame.id].blend).toBe('multiply')

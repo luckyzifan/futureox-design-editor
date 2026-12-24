@@ -1,3 +1,4 @@
+import { residentTileChanges } from './resident-tile-ownership'
 import { useLazyRef } from '../use-lazy-ref'
 import { CameraCadence, ZoomInputCadence } from './camera-cadence'
 import { currentTileSchedulePolicy } from './tile-schedule-source'
@@ -262,12 +263,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     p.client.presentationInputOwner=owner
     const warmClipped = desktopClippedViewportReuse(renderExecutionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_IDLE_CAPTURE) && moving === pageTranslation.current
       ? interaction.current?.tiles.filter(tile=>!!tile.gpuTile) : undefined
-    const all = [...p.items.map((i) => i.tile), ...(moving?.tiles || []), ...(warmClipped || [])]
-    const keep = new Set(all.map((t) => t.serial)),
-      keepGpu = new Set(all.map((t) => t.gpuTile)),
-      release = new Set<number>()
-    const pageTiles = new Set(p.items.map(item => item.tile))
-    for (const tile of all) {
+    const ownership = residentTileChanges(p.items, moving?.tiles, warmClipped, published.current)
+    if (ownership) for (let index = 0; index < ownership.tiles.length; index++) {
+      const tile = ownership.tiles[index]
       if (published.current.has(tile.serial)) continue
       if (!tile.gpuTile) {
         if (importing.current.has(tile.serial)) continue
@@ -295,7 +293,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         continue
       }
       published.current.set(tile.serial, { key: tile.key, gpuTile: tile.gpuTile })
-      if (pageTiles.has(tile)) p.onReady(tile.key, tile.serial, false)
+      if (index < ownership.pageCount) p.onReady(tile.key, tile.serial, false)
     }
     const overviewHistory = p.allowPanPreview && !p.interaction?.active &&
       p.overviewTiles?.length && typeof p.client.copyNavigationTile === 'function' ? cameraProjection.current?.history : undefined
@@ -412,7 +410,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       activeCompositeItems.every(item =>
         item.tile.zoom <= camera.actual.view.zoom * camera.actual.dpr * (1 + 1e-6) ||
         camera.actual.ids.includes(item.tile.gpuTile!))
-    const activeRepairItems = p.progressiveBlurDragActive && !moved ? items.filter(item=>item.active) : undefined
+    const activeRepairItems = p.progressiveBlurDragActive && !moved ? activeCompositeItems : undefined
     // The last complete bitmap can remain on screen while the next repair
     // arrives. Repainting the same viewport would queue another full copy.
     // Only a newly composed bitmap can acknowledge the new snapshot.
@@ -532,9 +530,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         gestureGuides:!!p.interaction?.active && p.interaction.gestureKind === 'move',
         allowEmpty: !!moved && moving === interaction.current && moving?.mode !== 'live-kernel',
         cameraPreview: panPreview ? { anchor: p.items.find(item => item.tile.gpuTile)?.tile.gpuTile || 0 } : undefined,
-        allowBackground: !!moved && moving === pageTranslation.current || !moved && p.allowPageTranslation && p.items.filter(i=>i.active).every(i=>
+        allowBackground: !!moved && moving === pageTranslation.current || !moved && p.allowPageTranslation && p.items.every(i=>!i.active || (
           (i.tile as unknown as {document?:DesignDocument;revision?:number}).document===p.sourceDocument &&
-          (i.tile as unknown as {revision?:number}).revision===p.contentRevision),
+          (i.tile as unknown as {revision?:number}).revision===p.contentRevision)),
         backgroundTranslation: moved && moving === pageTranslation.current ? pageTranslation.current?.backgroundTranslation : undefined,
         backgroundBoard: moved && moving === pageTranslation.current ? pageTranslation.current?.backgroundBoard : undefined,
         linearBlend:
@@ -595,13 +593,19 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       (!!p.zoomInputActive || !!p.panGestureActive || !!p.presentation?.preview || p.presentation?.document !== p.sourceDocument)
     if (overviewHistory && p.overviewTiles && !holdOverviewWarm)
       overviewHistory.warm(p.overview, p.overviewTiles, (id,consume)=>p.client.copyNavigationTile(id,consume), () => repaint.current())
-    for (const [serial, tile] of published.current)
-      if (!keep.has(serial)) {
-        if (!keepGpu.has(tile.gpuTile) && !p.parentOwnsResidentTile?.(tile.gpuTile)) release.add(tile.gpuTile)
+    if (ownership) {
+      let release: Set<number> | undefined
+      for (const [serial, tile] of published.current) {
+        if (ownership.serials.has(serial)) continue
+        if (!ownership.handles.has(tile.gpuTile) && !p.parentOwnsResidentTile?.(tile.gpuTile)) {
+          release ??= new Set<number>()
+          release.add(tile.gpuTile)
+        }
         published.current.delete(serial)
         p.onGone(tile.key, serial)
       }
-    p.client.releasePresented([...release])
+      if (release) p.client.releasePresented([...release])
+    }
     if (canvas.current && moving)
       updateFrameAttributes(canvas.current, {
         interactionReady: String(moving.ready),

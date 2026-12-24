@@ -199,8 +199,11 @@ export function Overlay({
         position: 'relative',
         width: box.width * zoom,
         height: box.height * zoom,
-        overflowX: scrollable && scrollX ? 'auto' : 'hidden',
-        overflowY: scrollable && scrollY ? 'auto' : 'hidden',
+        // Nested scroll offsets already move the content and hit map.
+        // Keep one scroll owner so native overflow cannot apply it twice.
+        ...(view.ranges.size || !scrollable ? { overflow: 'hidden' } : {
+          overflowX: scrollX ? 'auto' : 'hidden', overflowY: scrollY ? 'auto' : 'hidden',
+        }),
         background: transparent || sketch ? 'transparent' : 'white',
         boxShadow: sketch || transparent ? undefined : '0 8px 40px #0005',
         filter: !sketch && transparent ? 'drop-shadow(0 12px 32px rgba(0, 0, 0, 0.28))' : undefined,

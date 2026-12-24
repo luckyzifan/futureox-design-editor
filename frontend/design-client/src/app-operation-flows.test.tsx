@@ -2355,7 +2355,9 @@ test('Sketch Command-period, the canvas menu and the header toggle the same inte
   expect([...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent === '显示/隐藏界面')).toBeUndefined()
   await key('Escape')
   await key('\\', { code: 'Backslash', metaKey: true, shiftKey: true })
-  expect(minimized()).toBe(true)
+  // The Sketch profile uses Command-period. The Figma minimize chord
+  // must stay inactive until we switch layouts.
+  expect(minimized()).toBe(false)
   await act(async () => applyInterfaceLayout('figma'))
   await toggle()
   expect(minimized()).toBe(false)
@@ -2368,6 +2370,9 @@ test('Sketch Command-period, the canvas menu and the header toggle the same inte
   await act(async () => menuItem!.click())
   expect(document.querySelector('.app-shell')!.classList.contains('chrome-hidden')).toBe(true)
   await act(async () => applyInterfaceLayout('sketch'))
+  // Each workspace restores the state it had when leaving the layout.
+  expect(minimized()).toBe(false)
+  await toggle()
   expect(minimized()).toBe(true)
   await toggle()
   expect(minimized()).toBe(false)

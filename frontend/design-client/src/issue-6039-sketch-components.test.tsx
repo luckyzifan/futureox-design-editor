@@ -277,6 +277,7 @@ test('#6039 instance hotspot target and tint overrides edit through the inspecto
     setter.call(tint, '#ff0000')
     tint.dispatchEvent(new Event('input', { bubbles: true }))
     tint.dispatchEvent(new Event('change', { bubbles: true }))
+    tint.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   })
   const fields = editor.state.doc.nodes[instanceId].instance!.overrides[bgClone.instanceOrigin!.key]
   expect((fields.fills as { color: string }[])[0].color).toBe('#ff0000')

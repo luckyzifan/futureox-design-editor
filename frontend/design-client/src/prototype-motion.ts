@@ -153,3 +153,20 @@ export function framesNeedLightweightMotion(doc: DesignDocument, from: string, t
   }
   return walk(from) || walk(to)
 }
+
+export const transitionDir = (style: string | undefined): 'left' | 'right' | 'top' | 'bottom' | undefined => {
+  if (!style) return undefined
+  if (style.endsWith('-left')) return 'left'
+  if (style.endsWith('-right')) return 'right'
+  if (style.endsWith('-top')) return 'top'
+  if (style.endsWith('-bottom')) return 'bottom'
+  return undefined
+}
+export const transitionVector = (width: number, height: number, dir: 'left' | 'right' | 'top' | 'bottom' | undefined, frac: number, targetW = width, targetH = height): string => {
+  if (!dir) return '0%,0%'
+  const scaleX = targetW > 0 ? Math.min(1, width / targetW) : 1
+  const scaleY = targetH > 0 ? Math.min(1, height / targetH) : 1
+  const x = (dir === 'left' ? -frac : dir === 'right' ? frac : 0) * 100 * scaleX
+  const y = (dir === 'top' ? -frac : dir === 'bottom' ? frac : 0) * 100 * scaleY
+  return `${x}%,${y}%`
+}

@@ -1009,10 +1009,12 @@ fn sanitize_prototype_actions(
     }
     let before = actions.len();
     actions.retain(|action| {
-        action
-            .target
-            .as_deref()
-            .is_none_or(|target| nodes.contains_key(target))
+        // Set-variable targets refer to the variable table, not the layer tree.
+        action.kind == "set-variable"
+            || action
+                .target
+                .as_deref()
+                .is_none_or(|target| nodes.contains_key(target))
     });
     dropped += before - actions.len();
     dropped
@@ -1025,12 +1027,20 @@ fn sanitize_prototype_interactions(
     nodes: &crate::scene::DocumentNodes,
 ) -> usize {
     let mut dropped = 0;
-    for event in events.iter_mut() {
-        dropped += sanitize_prototype_actions(&mut event.actions, nodes);
-    }
-    let before = events.len();
-    events.retain(|event| !event.actions.is_empty());
-    dropped + (before - events.len())
+    events.retain_mut(|event| {
+        // An empty click target is the editable hotspot placeholder. Remove
+        // only events emptied by the loss of their destination in Sketch.
+        let removed = sanitize_prototype_actions(&mut event.actions, nodes);
+        dropped += removed;
+        if let Some(end) = event.end_actions.as_mut() {
+            dropped += sanitize_prototype_actions(end, nodes);
+            if end.is_empty() {
+                event.end_actions = None;
+            }
+        }
+        removed == 0 || !event.actions.is_empty() || event.end_actions.is_some()
+    });
+    dropped
 }
 
 pub(super) fn import_sketch_files(files: &BTreeMap<String, Vec<u8>>) -> Result<Document> {

@@ -687,7 +687,7 @@ fn prune_scoped_prototype(doc: &mut Document, discarded: &mut BTreeSet<String>) 
 
 #[cfg(test)]
 mod tests {
-    use super::scope_page;
+    use super::{PAGE_METADATA_KEY, scope_page};
     use crate::scene::Document;
     use serde_json::{Value, json};
 

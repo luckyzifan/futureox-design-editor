@@ -39,12 +39,19 @@ async function render() {
     root.render(<SketchInteractionPanel editor={editor} doc={editor.state.doc} selection={editor.state.selection} armed={false} />)
   })
 }
+async function openOptions(label: string) {
+  const trigger = document.querySelector<HTMLButtonElement>(`[role="combobox"][aria-label="${label}"]`)
+  if (!trigger) throw new Error('missing control ' + label)
+  await act(async () => trigger.click())
+  const list = document.getElementById(trigger.getAttribute('aria-controls') ?? '')
+  if (!list) throw new Error('missing choices ' + label)
+  return { trigger, options: [...list.querySelectorAll<HTMLButtonElement>('[role="option"]')] }
+}
 async function setSelect(label: string, value: string) {
-  const control = document.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)!
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')!.set!.call(control, value)
-    control.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  })
+  const { options } = await openOptions(label)
+  const option = options.find(o => o.dataset.value === value)
+  if (!option) throw new Error('missing option ' + label)
+  await act(async () => option.click())
 }
 async function setNumber(label: string, value: string, commit = true) {
   const control = document.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!
@@ -63,14 +70,11 @@ test('ordinary Sketch layers expose Target, Trigger, Animation, Duration and Eas
   const section = document.querySelector('.sketch-interaction-panel')!
   expect(section.textContent).toContain('交互')
   for (const label of ['链接到', '触发方式', '动画类型', '时长（毫秒）', '缓动']) expect(section.querySelector(`[aria-label="${label}"]`), label).not.toBeNull()
-  const target = document.querySelector<HTMLSelectElement>('[aria-label="链接到"]')!
-  expect(target.value).toBe('')
-  expect(document.querySelector<HTMLSelectElement>('[aria-label="触发方式"]')!.disabled).toBe(true)
+  const target = document.querySelector<HTMLButtonElement>('[aria-label="链接到"]')!
+  expect(target.dataset.value).toBe('')
+  expect(document.querySelector<HTMLButtonElement>('[aria-label="触发方式"]')!.disabled).toBe(true)
 
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')!.set!.call(target, frame.id)
-    target.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  })
+  await setSelect('链接到', frame.id)
   expect(editor.state.doc.prototype?.interactions[rectangle.id]).toEqual([{ trigger: 'click', actions: [{ kind: 'navigate', target: frame.id, transitionStyle: 'none' }] }])
 
   await render()
@@ -220,10 +224,14 @@ test('floating inspector labels reuse the native prototype menu terms', async ()
   await act(async () => {
     root.render(<SketchInteractionPanel editor={editor} doc={editor.state.doc} selection={editor.state.selection} armed={false} floating />)
   })
-  const labels = (label: string) => [...document.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)!.options].map(option => option.textContent)
-  expect(labels('触发方式')).toContain('悬停')
-  expect(labels('触发方式')).toContain('按下')
-  expect(labels('动画类型')).toContain('叠化')
-  expect(labels('触发方式')).not.toContain('悬停时')
-  expect(labels('触发方式')).not.toContain('按下时')
+  const labels = async (label: string) => {
+    const { trigger, options } = await openOptions(label)
+    await act(async () => trigger.click())
+    return options.map(o => o.textContent)
+  }
+  expect(await labels('触发方式')).toContain('悬停')
+  expect(await labels('触发方式')).toContain('按下')
+  expect(await labels('动画类型')).toContain('叠化')
+  expect(await labels('触发方式')).not.toContain('悬停时')
+  expect(await labels('触发方式')).not.toContain('按下时')
 })

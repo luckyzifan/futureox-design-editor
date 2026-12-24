@@ -100,7 +100,7 @@ import {
   scaleDeviceMetrics,
   type FigmaScaleMode,
 } from './prototype-preview-layout'
-import { framesNeedLightweightMotion, lightenPrototypeMotion, reducedMotionRequested, startTransitionClock } from './prototype-motion'
+import { transitionDir, transitionVector, framesNeedLightweightMotion, lightenPrototypeMotion, reducedMotionRequested, startTransitionClock } from './prototype-motion'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { presentationFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
@@ -781,22 +781,6 @@ export function PrototypePlayer({
     state.transitionStyle.startsWith('move-out-') ||
     state.transitionStyle.startsWith('push-')
   )
-  const transitionDir = (style: string | undefined): 'left' | 'right' | 'top' | 'bottom' | undefined => {
-    if (!style) return undefined
-    if (style.endsWith('-left')) return 'left'
-    if (style.endsWith('-right')) return 'right'
-    if (style.endsWith('-top')) return 'top'
-    if (style.endsWith('-bottom')) return 'bottom'
-    return undefined
-  }
-  const dirVec = (dir: 'left' | 'right' | 'top' | 'bottom' | undefined, frac: number, targetW = width, targetH = height): string => {
-    if (!dir) return '0%,0%'
-    const scaleX = targetW > 0 ? Math.min(1, width / targetW) : 1
-    const scaleY = targetH > 0 ? Math.min(1, height / targetH) : 1
-    const x = (dir === 'left' ? -frac : dir === 'right' ? frac : 0) * 100 * scaleX
-    const y = (dir === 'top' ? -frac : dir === 'bottom' ? frac : 0) * 100 * scaleY
-    return `${x}%,${y}%`
-  }
   const dir = transitionDir(state.transitionStyle)
   const style = state.transitionStyle ?? ''
   const isSlideIn = style.startsWith('slide-') && !style.startsWith('slide-out-')
@@ -805,15 +789,15 @@ export function PrototypePlayer({
   const isPush = style.startsWith('push-')
   // Slide-in names its origin edge; move-in and push name the motion direction.
   const slideOffset = animateBaseScreen && directionalTransition && progress < 1 && !isOutOnly
-    ? (isSlideIn ? dirVec(dir, 1 - slideProgress, contentWidth, contentHeight)
-      : (isMoveIn || isPush) ? dirVec(dir, slideProgress - 1, contentWidth, contentHeight) : '0%,0%')
+    ? (isSlideIn ? transitionVector(width, height, dir, 1 - slideProgress, contentWidth, contentHeight)
+      : (isMoveIn || isPush) ? transitionVector(width, height, dir, slideProgress - 1, contentWidth, contentHeight) : '0%,0%')
     : '0%,0%'
   const viewportSlideOffset = animateBaseScreen && directionalTransition && progress < 1 && !isOutOnly
-    ? (isSlideIn ? dirVec(dir, 1 - slideProgress, width, height)
-      : (isMoveIn || isPush) ? dirVec(dir, slideProgress - 1, width, height) : '0%,0%')
+    ? (isSlideIn ? transitionVector(width, height, dir, 1 - slideProgress, width, height)
+      : (isMoveIn || isPush) ? transitionVector(width, height, dir, slideProgress - 1, width, height) : '0%,0%')
     : '0%,0%'
   const previousOffset = animateBaseScreen && directionalTransition && progress < 1 && (isOutOnly || isPush)
-    ? dirVec(dir, slideProgress, width, height)
+    ? transitionVector(width, height, dir, slideProgress, width, height)
     : '0%,0%'
   const screenTransitionOpacity = animateBaseScreen && state.transitionStyle === 'dissolve' && progress < 1
     ? slideProgress : animateBaseScreen && lightweight && progress < 1 ? progress : 1

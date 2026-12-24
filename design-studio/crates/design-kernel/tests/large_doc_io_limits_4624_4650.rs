@@ -514,10 +514,10 @@ fn issue_4650_fig_draw_features_and_vector_geometry_override_strict_roundtrip() 
         "BRUSH parametric stroke must survive strict .fig roundtrip"
     );
     assert!(
-        reopened
-            .nodes
-            .values()
-            .any(|n| n.name == "Tile" && n.repeat.is_some()),
+        reopened.nodes.values().any(|n| n.name == "Tile"
+            && n.repeat
+                .as_ref()
+                .is_some_and(|r| r.translation.x == 24. && r.translation.y == 0.)),
         "TRANSFORM repeat must survive strict .fig roundtrip"
     );
 

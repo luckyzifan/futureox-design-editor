@@ -3,7 +3,7 @@ import { MAX_TEXT_CODE_UNITS, type DesignDocument, type DesignNode } from './mod
 import { displayedLayerChildren } from './layer-order'
 import { loweredLayerName } from './layer-tree'
 import { isEffectivelyLocked } from './layer-lock'
-import { replaceTextRanges, updateTextLayerTitle } from './text'
+import { replaceTextSpans, updateTextLayerTitle } from './text'
 import { graphemeBoundarySet, isPrintableAscii } from './intl-text'
 import { commitPendingEdits } from './pending-edits'
 import { internalPageIds } from './fig-document'
@@ -686,7 +686,7 @@ export function replaceLayerFindTextDetailed(
         else delete node.bindings
         clearBindingOverride(draft, id, 'text')
       }
-      replaceTextRanges(node, spans, replacement)
+      replaceTextSpans(node, spans)
       updateTextLayerTitle(node, node.text, previousText)
       if (node.instanceOrigin) {
         const owner = draft.nodes[node.instanceOrigin.owner]

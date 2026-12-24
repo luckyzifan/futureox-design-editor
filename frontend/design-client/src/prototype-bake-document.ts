@@ -36,4 +36,3 @@ export function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: De
   const pages = settled.pages.map((p, idx) => idx === pageIndex ? { ...p, children: [...p.children, fromRootId] } : p)
   return { document: { ...settled, nodes, pages }, fromRootId }
 }
-

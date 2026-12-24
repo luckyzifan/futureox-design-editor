@@ -3350,7 +3350,8 @@ test('open-file-dialog opens native .fd, reads bounded import bytes without leak
     assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('fd')))
     assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('heic') && filter.extensions.includes('heif')))
     assert.ok(!dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('*')))
-    assert.ok(!dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('avif') || filter.extensions.includes('bmp')))
+    assert.ok(dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('avif') && filter.extensions.includes('psd')))
+    assert.ok(!dialogCalls.at(-1).filters.some(filter => filter.extensions.includes('bmp')))
 
     nextPath = svgPath
     const svgResult = await state.invoke('open-file-dialog')
@@ -3423,7 +3424,7 @@ test('pick-import-files (#3412 #3430) uses localized host dialog filters and ret
     assert.deepEqual(dialogCalls.at(-1).properties, ['openFile', 'multiSelections'])
     assert.deepEqual(dialogCalls.at(-1).filters, [{
       name: '图片文件',
-      extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'tif', 'tiff', 'heic', 'heif'],
+      extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'tif', 'tiff', 'heic', 'heif', 'avif', 'psd'],
     }])
 
     const batch = Array.from({ length: 33 }, (_, index) => path.join(outside, `image-${index}.png`))
@@ -3735,9 +3736,16 @@ test('#2825: Finder/windowless open-file enqueues svg/svgz/pdf/json, shifts perm
     await writeFile(profileJson, '{"providers":[]}')
     await writeFile(hiddenSvg, '<svg xmlns="http://www.w3.org/2000/svg"/>')
 
-    // 1. Reject .avif, .bmp, >8 MiB image, userData file, and hidden path in open-file-dialog.
+    // AVIF bytes go to the bounded decoder without disclosing the selected path.
+    state.electron.dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [avifPath] })
+    const avifResult = await state.invoke('open-file-dialog')
+    assert.equal(avifResult.status, 'ok')
+    assert.equal(avifResult.kind, 'image')
+    assert.equal('path' in avifResult, false)
+    assert.equal(Buffer.from(avifResult.bytes).toString(), 'fake-avif')
+
+    // 1. Reject .bmp, >8 MiB image, userData file, and hidden path in open-file-dialog.
     for (const [candidate, expectedCode] of [
-      [avifPath, 'UNSUPPORTED_FORMAT'],
       [bmpPath, 'UNSUPPORTED_FORMAT'],
       [bigPngPath, 'IMAGE_TOO_LARGE'],
       [profileJson, 'INVALID_PATH'],

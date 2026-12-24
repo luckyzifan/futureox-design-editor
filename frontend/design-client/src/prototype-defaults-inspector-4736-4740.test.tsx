@@ -96,9 +96,9 @@ test('#4736 Figma Add interaction keeps an empty target when the current page ha
     trigger: 'click',
     actions: [{ kind: 'navigate', durationMs: 300, easingCurve: 'ease-out' }],
   })
-  const targetSelect = host.querySelector<HTMLSelectElement>('.interaction-card select[aria-label="动作目标"]')!
+  const targetSelect = host.querySelector<HTMLButtonElement>('.interaction-card button[role="combobox"][aria-label="动作目标"]')!
   expect(targetSelect).not.toBeNull()
-  expect(targetSelect.value).toBe('')
+  expect(targetSelect.dataset.value).toBe('')
   expect(editor.state.doc.prototype?.interactions[button.id][0].actions.some(action => action.target)).toBe(false)
 })
 

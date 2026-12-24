@@ -143,7 +143,7 @@ test('production uses the lightweight entry and keeps desktop automation registr
   expect(current).toContain('export { AutomationPanel } from \'./AutomationPanelLauncher\'')
   expect(current).toContain('download(out.filename,out.content ?? base64ToBytes(out.base64!),out.mimeType)')
   expect(app).toContain('const automation = desktop?.automation')
-  expect(app).toContain('if (!ready || !automation || source || largeDocument) return')
+  expect(app).toContain('if (!ready || !automation || source || largeDocument || showHome) return')
   expect(app).toContain('const detach = attachDesktopAutomation(editor, automation, { host })')
   expect(app).not.toContain('<AutomationPanel')
   expect(app).not.toContain('设计 API')

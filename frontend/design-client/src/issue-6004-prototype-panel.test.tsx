@@ -107,8 +107,8 @@ describe('#6004 Figma prototype panel interaction cards', () => {
     })
     const cards = mount!.querySelectorAll<HTMLElement>('.interaction-card')
     expect(cards).toHaveLength(1)
-    expect(cards[0].querySelector<HTMLSelectElement>('select[aria-label="交互触发"]')?.value).toBe('click')
-    expect(cards[0].querySelector<HTMLSelectElement>('select[aria-label="条件变量"]')?.value).toBe('count')
+    expect(cards[0].querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="交互触发"]')?.dataset.value).toBe('click')
+    expect(cards[0].querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="条件变量"]')?.dataset.value).toBe('count')
     expect(cards[0].textContent).toContain('测试数字量')
     expect(cards[0].textContent).toContain('试颜量')
     expect(cards[0].textContent).toContain('返回')
@@ -148,12 +148,12 @@ describe('#6004 Figma prototype panel interaction cards', () => {
     })
     const cards = () => mount!.querySelectorAll<HTMLElement>('.interaction-card')
     expect(cards()).toHaveLength(1)
-    const trigger = cards()[0].querySelector<HTMLSelectElement>('select[aria-label="交互触发"]')!
-    expect(trigger.value).toBe('click')
-    await act(async () => {
-      trigger.value = 'hover'
-      trigger.dispatchEvent(new dom!.window.Event('change', { bubbles: true }))
-    })
+    const trigger = cards()[0].querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="交互触发"]')!
+    expect(trigger.dataset.value).toBe('click')
+    await act(async () => trigger.click())
+    const hover = document.querySelector<HTMLButtonElement>('[role="option"][data-value="hover"]')
+    if (!hover) throw new Error('missing hover trigger')
+    await act(async () => hover.click())
     const written = editor.state.doc.nodes[instance.id].instance!.overrides.$root.prototypeInteractions as Interaction[]
     expect(written[0].trigger).toBe('hover')
     expect(editor.state.doc.prototype?.interactions[instance.id]).toBeUndefined()

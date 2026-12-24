@@ -260,9 +260,9 @@ fn issue_4654_all_seven_sketch_endpoint_markers_roundtrip_exact_codes() {
         (1, Marker::Arrow, 1),
         (2, Marker::Triangle, 2),
         (3, Marker::Bar, 3),
-        (4, Marker::Circle, 4),
+        (4, Marker::OpenCircle, 4),
         (5, Marker::Circle, 5),
-        (6, Marker::Square, 6),
+        (6, Marker::OpenSquare, 6),
         (7, Marker::Square, 7),
     ];
     for (src_code, expected_marker, expected_rt_code) in expected {

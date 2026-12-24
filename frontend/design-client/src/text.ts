@@ -408,26 +408,38 @@ export function replaceTextRanges(
   inserted: string,
   source?: FontSourceRecord,
 ) {
+  const records = spans.map(span => {
+    if (!Array.isArray(span) || span.length !== 2) throw new Error('请选择完整字素范围')
+    return { start: span[0], end: span[1], value: inserted }
+  })
+  return replaceTextSpans(node, records, source)
+}
+
+/** Regex capture substitutions can differ per hit. Validate all original
+ * ranges, then rebuild text and inherited run offsets in a single pass. */
+export function replaceTextSpans(
+  node: DesignNode,
+  spans: readonly { start: number; end: number; value: string }[],
+  source?: FontSourceRecord,
+) {
   const old = node.text
   if (node.kind !== 'text' && !node.connector) throw new Error('请选择完整字素范围')
-  if (typeof inserted !== 'string' || /[\uD800-\uDFFF]/u.test(inserted)) throw new Error('插入文字必须是有效的 UTF-16')
   const valid = boundaries(old)
   let previousEnd = 0
-  for (const span of spans) {
-    if (!Array.isArray(span) || span.length !== 2) throw new Error('请选择完整字素范围')
-    const [start, end] = span
+  for (const { start, end, value } of spans) {
+    if (typeof value !== 'string' || /[\uD800-\uDFFF]/u.test(value)) throw new Error('插入文字必须是有效的 UTF-16')
     if (!Number.isInteger(start) || !Number.isInteger(end) || start > end || start < previousEnd || !valid.has(start) || !valid.has(end))
       throw new Error('请选择完整字素范围')
     previousEnd = end
   }
-  const active = spans.filter(([start, end]) => old.slice(start, end) !== inserted)
+  const active = spans.filter(({ start, end, value: inserted }) => old.slice(start, end) !== inserted)
   if (!active.length) return
-  const nextLength = old.length + active.reduce((sum, [start, end]) => sum + inserted.length - (end - start), 0)
+  const nextLength = old.length + active.reduce((sum, { start, end, value: inserted }) => sum + inserted.length - (end - start), 0)
   if (nextLength > MAX_TEXT_CODE_UNITS && nextLength > old.length)
     throw new Error(`文字不能超过 ${MAX_TEXT_CODE_UNITS} 个 UTF-16 单元`)
   const parts: string[] = []
   let cursor = 0
-  for (const [start, end] of active) {
+  for (const { start, end, value: inserted } of active) {
     parts.push(old.slice(cursor, start), inserted)
     cursor = end
   }
@@ -435,7 +447,7 @@ export function replaceTextRanges(
   const text = parts.join('')
   const nextBoundaries = boundaries(text)
   let shift = 0
-  for (const [start, end] of active) {
+  for (const { start, end, value: inserted } of active) {
     const nextStart = start + shift, nextEnd = nextStart + inserted.length
     if (!nextBoundaries.has(nextStart) || !nextBoundaries.has(nextEnd))
       throw new Error('插入或删除会连接选区外的字素；请扩大选区并显式提供完整字素')
@@ -472,7 +484,7 @@ export function replaceTextRanges(
   }
   let originalCursor = 0
   shift = 0
-  for (const [start, end] of active) {
+  for (const { start, end, value: inserted } of active) {
     emitRange(originalCursor, start, shift)
     if (inserted.length) {
       const inherited = inheritedRunAt(start)

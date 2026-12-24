@@ -454,6 +454,7 @@ pub(super) fn restore_editable_text(
     (node.font_size, node.text_style) =
         restore_text_defaults(node, receipt, saved_style, &restored_runs);
     node.text_runs = restored_runs.into();
+    restore_fallback_paint(node, receipt);
     // The receipt can store the editable fallback while the
     // native descriptor still names the original source face.
     if let Some(style) = node.text_style.as_mut()
@@ -572,5 +573,64 @@ pub(super) fn normalize_sketch_text_runs(
             crate::sketch_keys::TEXT_KERNING.into(),
             Value::Object(explicit_kerning).to_string(),
         );
+    }
+}
+
+/// Sketch reads a simple text color from the attributed string. Preserve
+/// the editable separation between a solid sRGB color and its paint alpha
+/// without emitting a second enabled native fill.
+pub(super) fn remember_fallback_paint(model: &mut Value, node: &Node) {
+    if let [paint] = node.fills.as_slice()
+        && paint.visible
+        && paint.kind == "solid"
+        && paint.blend == "normal"
+        && paint.opacity < 1.0
+        && paint.color.starts_with('#')
+        && node.text_runs.iter().all(|run| run.color.is_none())
+    {
+        model["fallbackPaint"] = json!({"color": paint.color, "opacity": paint.opacity});
+    }
+}
+
+/// Called only after the entire native text projection was matched.
+/// Verify the actual native colors too, so stale or edited data cannot
+/// replace a gradient, a blend paint or a changed attributed color.
+fn restore_fallback_paint(node: &mut Node, receipt: &Value) {
+    let Some(saved) = receipt.get("fallbackPaint") else {
+        return;
+    };
+    let (Some(color), Some(opacity)) = (saved["color"].as_str(), saved["opacity"].as_f64()) else {
+        return;
+    };
+    if !(0.0..1.0).contains(&opacity)
+        || !color.starts_with('#')
+        || color.len() != 7
+        || node.text_runs.iter().any(|r| r.color.is_some())
+    {
+        return;
+    }
+    let Some(runs) = receipt
+        .pointer("/native/attributedString/attributes")
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    let Ok(expected) = super::sketch_export::hex_to_rgba(color, opacity, Default::default()) else {
+        return;
+    };
+    if runs.is_empty()
+        || !runs.iter().all(|run| {
+            run.pointer("/attributes/MSAttributedStringColorAttribute") == Some(&expected)
+        })
+    {
+        return;
+    }
+    if let [paint] = node.fills.as_mut_slice()
+        && paint.kind == "solid"
+        && paint.blend == "normal"
+        && paint.opacity == 1.0
+    {
+        paint.color = color.to_owned();
+        paint.opacity = opacity;
     }
 }

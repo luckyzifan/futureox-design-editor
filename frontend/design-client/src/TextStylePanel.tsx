@@ -1,3 +1,4 @@
+import { useActiveTextEditRange } from './active-text-edit'
 import { SketchSelect } from './SketchSelect'
 import { usePropertyText, translateProperty } from './property-interface-messages'
 import { HostFileInput } from './HostFileInput'
@@ -153,7 +154,7 @@ export function TextStylePanel({
   const activeTextRange = useActiveTextEditRange(editor, node.kind === 'text' ? node.id : undefined)
   const applyStyle = (target: DesignNode, patch: Partial<TextStyle>) => {
     if (activeTextRange && target.kind === 'text') {
-      applyTextStyleToRange(target, activeTextRange.start, activeTextRange.end, patch)
+      applyTextStyleToRange(target, activeTextRange[0], activeTextRange[1], patch)
     } else {
       applyWholeTextStyle(target, patch)
     }
@@ -506,13 +507,11 @@ export function TextStylePanel({
   // uniform override shows that value, mixed runs fall back to the Mixed
   // presentation instead of the untouched layer weight.
   const runWeights = wholeTextRunValues(node, run => run?.weight ?? style.weight)
-  const runFontIds = wholeTextRunValues(node, run => run?.fontId ?? style.fontId ?? 'default')
   const runItalics = wholeTextRunValues(node, run => !!(run?.italic ?? style.italic ?? false))
   const weightMixed = runWeights.length > 1
   const italicMixed = runItalics.length > 1
   const fontStyleMixed = weightMixed || italicMixed || fontIdMixed
   const effectiveWeight = runWeights.length === 1 ? runWeights[0] : style.weight
-  const mixedFontStyle = runWeights.length > 1 || runFontIds.length > 1 || runItalics.length > 1
   const rawWeightField = (
     <MixedNumberField historyLabel="字重" diagnosticFamily={2} unit="number"
       label={tr("字重")}
@@ -700,7 +699,6 @@ export function TextStylePanel({
             activeItalic={activeItalic}
             mixed={fontStyleMixed}
             hostFont={resolvedHostFont}
-            mixed={mixedFontStyle}
             onSelectResolved={applyResolvedFont}
           />
           {fontSizeField}
@@ -715,7 +713,6 @@ export function TextStylePanel({
             activeItalic={activeItalic}
             mixed={fontStyleMixed}
             hostFont={resolvedHostFont}
-            mixed={mixedFontStyle}
             onSelectResolved={applyResolvedFont}
           />
           {weightField}
@@ -749,6 +746,11 @@ export function TextStylePanel({
               }}
               onChange={value => updateLineHeight('percent', value)} />
           )
+          const lineHeightValues = wholeTextRunValues(node, run => lineHeightMode === 'pixels'
+            ? run?.lineHeight !== undefined ? run.lineHeight * (run.fontSize ?? node.fontSize)
+              : style.lineHeightPixels ?? style.lineHeight * node.fontSize
+            : (run?.lineHeight ?? style.lineHeight) * 100)
+          const lineHeightMixed = lineHeightValues.length > 1
           const lineHeightCell = uiMode === 'figma' && lineHeightMode === 'auto' ? autoLineHeightField : (
             <div className="figma-line-height-cell">
               <MenuSelect<LineHeightMode> label={tr('行高模式')} value={lineHeightMode}
@@ -845,6 +847,8 @@ export function TextStylePanel({
             <button type="button" aria-label={decCopy.none} title={decCopy.none} aria-pressed={!hasUnderline && !hasStrike} onClick={() => toggleDecoration('none')}>
               <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true"><path d="M3 7h8" /></svg>
             </button>
+            <button type="button" data-testid="figma-text-italic-toggle" aria-label={decCopy.italic} title={decCopy.italic} aria-pressed={activeItalic}
+              onClick={() => update({ italic: !activeItalic })} style={{ fontStyle: 'italic' }}>I</button>
             <button type="button" aria-label={decCopy.underline} title={decCopy.underline} aria-pressed={hasUnderline} onClick={() => toggleDecoration('underline')}>
               <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" aria-hidden="true"><path d="M4 2.5v4.2a3 3 0 0 0 6 0V2.5M3 11.5h8" /></svg>
             </button>

@@ -179,7 +179,7 @@ test('#2811.1 Layers virtual scroll commits rename draft & clears renamingLayer 
   }
 })
 
-test('#2811.2 LayerFindPanel replace mode disables type filters, auto-selects first match, flags locked layers, and closes across layout switches', async () => {
+test('#2811.2 LayerFindPanel replace mode keeps type filters accessible, auto-selects first match, flags locked layers, and closes across layout switches', async () => {
   interfacePreference.set({ locale: 'en', uiMode: 'figma' })
   const d = blank('Find Replace')
   const lockedFrame = node('frame', 0, 0, 200, 100); lockedFrame.locked = true
@@ -197,9 +197,9 @@ test('#2811.2 LayerFindPanel replace mode disables type filters, auto-selects fi
   const replaceModeBtn = mount.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!
   await act(async () => { replaceModeBtn.click() })
 
-  // Type filter button is disabled in replace mode.
+  // The find/replace type filter stays available in replace mode (#6090).
   const filterTypesBtn = [...mount.querySelectorAll<HTMLButtonElement>('.layer-find-toolbar button')].find(b => b.getAttribute('aria-controls') === 'layer-find-types')!
-  expect(filterTypesBtn.disabled).toBe(true)
+  expect(filterTypesBtn.disabled).toBe(false)
 
   // Typing query with empty selection auto-selects first match in replace mode.
   const searchInput = mount.querySelector<HTMLInputElement>('.layer-search input')!
@@ -826,7 +826,7 @@ test('#2814.3 FontFaceOptions & FontManagementPanel preserve document font style
 
   const replaceOne = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Replace this font')!
   await act(async () => { replaceOne.click(); await Promise.resolve() })
-  expect(mount.querySelector('p[role="status"]')?.textContent).toBe('Confirmed 2 missing-font references in 1 text layer.')
+  expect(mount.querySelector('p[role="status"]')?.textContent).toBe('Confirmed 1 missing-font reference in 1 text layer.')
 
   expect(css('styles.css')).toMatch(/\.labeled-select\s*\{[^}]*color:\s*var\(--workspace-muted,\s*#5d6673\)/)
 })

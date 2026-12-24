@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
 import { logicActionLegend, useProfessionalDialogText } from './professional-dialog-messages'
@@ -250,7 +251,7 @@ function Actions({ actions, onChange, doc, variables, pageNodeIds, depth = 0 }: 
       ? logicTargetsForAction(doc, pageNodeIds, a.kind, a.target)
       : []
     const actionKind = modeAction ? 'set-variable-mode' : a.kind
-    return <fieldset key={i}><legend>{logicActionLegend(i + 1, locale)}</legend><select aria-label={tr('逻辑动作类型')} value={actionKind} onChange={e => {
+    return <fieldset key={i}><legend>{logicActionLegend(i + 1, locale)}</legend><SketchSelect aria-label={tr('逻辑动作类型')} value={actionKind} onChange={e => {
       const nextKind = e.target.value as PrototypeAction['kind'] | 'set-variable-mode'
       if (nextKind === 'if') update(i, { kind: 'if', expression: literal(), thenActions: [], elseActions: [] })
       else if (nextKind === 'set-variable') update(i, { kind: 'set-variable', target: variables[0]?.[0], expression: literalFor(variables[0]?.[1].kind) })
@@ -265,9 +266,9 @@ function Actions({ actions, onChange, doc, variables, pageNodeIds, depth = 0 }: 
         const nextTargets = logicTargetsForAction(doc, pageNodeIds, nextKind)
         update(i, { kind: nextKind, target: nextTargets[0]?.id })
       }
-    }}>{(['if', 'set-variable', 'set-variable-mode', 'navigate', 'overlay', 'swap-overlay', 'change-to', 'open-link', 'back', 'close-overlay', 'scroll-to'] as const).map(k => <option key={k} value={k} disabled={k === 'set-variable-mode' && !Object.keys(collections).length}>{LOGIC_ACTION_LABELS[k][locale === 'en' ? 1 : 0]}</option>)}</select>
+    }}>{(['if', 'set-variable', 'set-variable-mode', 'navigate', 'overlay', 'swap-overlay', 'change-to', 'open-link', 'back', 'close-overlay', 'scroll-to'] as const).map(k => <option key={k} value={k} disabled={k === 'set-variable-mode' && !Object.keys(collections).length}>{LOGIC_ACTION_LABELS[k][locale === 'en' ? 1 : 0]}</option>)}</SketchSelect>
     {a.kind === 'if' && <><Expression variables={variables} value={a.expression ?? literal()} onChange={expression => update(i, { ...a, expression })} /><h5>{tr('如果成立')}</h5><Actions doc={doc} variables={variables} pageNodeIds={pageNodeIds} depth={depth + 1} actions={a.thenActions || []} onChange={thenActions => update(i, { ...a, thenActions })} /><h5>{tr('否则')}</h5><Actions doc={doc} variables={variables} pageNodeIds={pageNodeIds} depth={depth + 1} actions={a.elseActions || []} onChange={elseActions => update(i, { ...a, elseActions })} /></>}
-    {a.kind === 'set-variable' && !modeAction && <><select aria-label={tr('赋值变量')} value={variableTarget} onChange={e => {
+    {a.kind === 'set-variable' && !modeAction && <><SketchSelect aria-label={tr('赋值变量')} value={variableTarget} onChange={e => {
       const nextTarget = e.target.value
       const v = doc.designSystem?.variables[nextTarget]
       const next: PrototypeAction = { ...a, target: nextTarget, expression: literalFor(v?.kind) }
@@ -275,18 +276,18 @@ function Actions({ actions, onChange, doc, variables, pageNodeIds, depth = 0 }: 
       delete next.targetVariable
       delete next.targetVariableData
       update(i, next)
-    }}>{variables.map(([id, v]) => <option key={id} value={id}>{v.name}</option>)}</select><Expression variables={variables} value={a.expression || { kind: 'literal', value: a.value ?? 0 }} onChange={expression => update(i, { ...a, value: undefined, expression })} /></>}
+    }}>{variables.map(([id, v]) => <option key={id} value={id}>{v.name}</option>)}</SketchSelect><Expression variables={variables} value={a.expression || { kind: 'literal', value: a.value ?? 0 }} onChange={expression => update(i, { ...a, value: undefined, expression })} /></>}
     {modeAction && <>
-      <select aria-label={tr('变量集合')} value={a.targetVariableSetId || ''} onChange={e => {
+      <SketchSelect aria-label={tr('变量集合')} value={a.targetVariableSetId || ''} onChange={e => {
         const collection = collections[e.target.value]
         update(i, { ...a, targetVariableSetId: e.target.value, targetVariableModeId: collection?.defaultMode ?? collection?.modes[0] })
-      }}>{Object.entries(collections).map(([id, collection]) => <option key={id} value={id}>{collection.name}</option>)}</select>
-      <select aria-label={tr('变量模式')} value={a.targetVariableModeId || ''} onChange={e => update(i, { ...a, targetVariableModeId: e.target.value })}>
+      }}>{Object.entries(collections).map(([id, collection]) => <option key={id} value={id}>{collection.name}</option>)}</SketchSelect>
+      <SketchSelect aria-label={tr('变量模式')} value={a.targetVariableModeId || ''} onChange={e => update(i, { ...a, targetVariableModeId: e.target.value })}>
         {(collections[a.targetVariableSetId || '']?.modes || []).map(mode => <option key={mode} value={mode}>{mode}</option>)}
-      </select>
+      </SketchSelect>
     </>}
     {a.kind === 'open-link' && <input aria-label={tr('外部链接地址')} value={a.url || ''} onChange={e => update(i, { ...a, url: e.target.value })} />}
-    {['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(a.kind) && <select aria-label={tr('逻辑目标')} value={a.target || ''} onChange={e => update(i, { ...a, target: e.target.value })}>{targets.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}</select>}
+    {['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(a.kind) && <SketchSelect aria-label={tr('逻辑目标')} value={a.target || ''} onChange={e => update(i, { ...a, target: e.target.value })}>{targets.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}</SketchSelect>}
     <button type="button" onClick={() => onChange(actions.filter((_, j) => j !== i))}>{tr('删除逻辑动作')}</button><button type="button" disabled={i === 0} onClick={() => { const next = [...actions];[next[i - 1], next[i]] = [next[i], next[i - 1]]; onChange(next) }}>{tr('上移')}</button>
   </fieldset>})}<button type="button" disabled={actions.length >= 32 || depth >= 16} onClick={() => onChange([...actions, { kind: 'if', expression: literal(), thenActions: [], elseActions: [] }])}>{tr('添加条件分支')}</button><button type="button" disabled={actions.length >= 32} onClick={() => onChange([...actions, { kind: 'back' }])}>{tr('添加顺序动作')}</button></div>
 }

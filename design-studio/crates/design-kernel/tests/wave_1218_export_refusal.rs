@@ -382,7 +382,7 @@ fn fig_relaxed_export_drops_color_controls_where_default_refuses() {
 }
 
 #[test]
-fn fig_relaxed_export_still_refuses_unlisted_unsupported_features() {
+fn sketch_fade_requires_explicit_relaxed_export_and_a_discard_notice() {
     let nodes = json!({
         "a": {"id":"a","name":"Fade","kind":"rectangle","width":40,"height":40,
             "sketchFade": {
@@ -395,9 +395,16 @@ fn fig_relaxed_export_still_refuses_unlisted_unsupported_features() {
     let strict =
         fig::export_fig(&doc).expect_err("default FIG export must keep refusing Sketch Fade");
     assert!(strict.to_string().contains("Sketch Fade"), "{strict}");
-    let error =
-        fig::export_fig_relaxed(&doc, None).expect_err("unlisted feature must keep refusing");
-    assert!(error.to_string().contains("Sketch Fade"), "{error}");
+    let (bytes, discarded) = fig::export_fig_relaxed(&doc, None).unwrap();
+    assert!(discarded.contains("discarded-sketch-fade"));
+    let decoded = fig::import_fig_native(&bytes).unwrap();
+    assert!(
+        decoded
+            .nodes
+            .values()
+            .all(|node| node.sketch_fade.is_none())
+    );
+    assert!(doc.nodes["a"].sketch_fade.is_some());
 }
 
 fn gradient_document(kind: &str) -> Document {

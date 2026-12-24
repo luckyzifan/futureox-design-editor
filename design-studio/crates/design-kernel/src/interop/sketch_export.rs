@@ -5304,6 +5304,7 @@ pub(super) fn export_prepared_layer(
             if sketch_binding(doc, n, crate::fig::weight::KEY).is_some() {
                 model["weightSlots"] = json!(crate::fig::weight::WeightSlots::read(doc, n));
             }
+            super::text_features::remember_fallback_paint(&mut model, n);
             user_info.insert("textModel".into(), model);
             let behaviour = sketch_text_behaviour(n);
             let wrap = n.text_style.as_ref().is_some_and(|s| s.wrap);

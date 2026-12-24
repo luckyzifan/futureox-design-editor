@@ -1177,13 +1177,13 @@ export function CanvasTextEditor({
     let next = focus
     let nextAffinity: CaretAffinity = 'downstream'
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      if (!e.shiftKey && selection[0] !== selection[1]) {
+      if (!e.shiftKey && liveStart !== liveEnd) {
         if (!verticalText) {
-          const startX = point(selection[0]).x, endX = point(selection[1]).x
+          const startX = point(liveStart).x, endX = point(liveEnd).x
           next = e.key === 'ArrowLeft'
-            ? (startX <= endX ? selection[0] : selection[1])
-            : (startX >= endX ? selection[0] : selection[1])
-        } else next = (e.key === 'ArrowLeft') !== isRtl ? selection[0] : selection[1]
+            ? (startX <= endX ? liveStart : liveEnd)
+            : (startX >= endX ? liveStart : liveEnd)
+        } else next = (e.key === 'ArrowLeft') !== isRtl ? liveStart : liveEnd
       } else next = mixedStep(e.key, 'grapheme') ?? adjacentGraphemeBoundary(draft.text, focus, visualStep(e.key))
     } else {
       const i = lineIndexAtOffset(layout.lines, focus, caretAffinityRef.current),

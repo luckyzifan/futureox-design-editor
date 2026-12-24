@@ -199,7 +199,10 @@ test('presenter submission failure cannot move feedback before the successful re
   expect(h.messages.some(m=>m.presentation?.residentSample?.sequence===sequence&&m.presentation.residentSample.needsRebase)).toBe(true)
   state.renderGate=undefined;release()
   await act(async()=>{await vi.waitFor(()=>expect(h.feedback.mock.calls.slice(before).map(([pose])=>pose.sequence),JSON.stringify(h.messages.map(m=>({id:m.id,error:m.error,sample:m.presentation?.residentSample&&{sequence:m.presentation.residentSample.sequence,rebase:m.presentation.residentSample.needsRebase},ack:m.presentation?.input?.sequence})))).toEqual([sequence]),{timeout:5000})})
-  expect(warn).toHaveBeenCalled()
+  // Failed sends are accounted for by needsRebase above. With no diagnostic
+  // sink, the presenter must not leak even an abbreviated console message.
+  expect(state.failPresent).toBe(0)
+  expect(warn).not.toHaveBeenCalled()
 })
 test('only the newest early real ACK survives while sample notifications are delayed',async()=>{
   const h=await harness();await warmAffine(h)

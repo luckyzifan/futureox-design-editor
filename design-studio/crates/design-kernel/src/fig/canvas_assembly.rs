@@ -1,6 +1,25 @@
 use super::*;
 use crate::design_system::MAX_DOCUMENT_VARIABLE_MODES;
 
+/// Old Draw snapshots wrote a scalar along the modifier axis. The current
+/// Vector wire field needs explicit coordinates. Unknown units must still
+/// reach the strict encoder and fail instead of being silently converted.
+pub(super) fn scalar_repeat_offset(modifier: &Value) -> Option<(f64, f64)> {
+    let offset = modifier.get("offset")?;
+    let scalar = offset.as_f64().or_else(|| {
+        let map = offset.as_object()?;
+        if map.len() != 2 || map.get("units")?.as_str()? != "RAW" {
+            return None;
+        }
+        map.get("value")?.as_f64()
+    })?;
+    match modifier.get("axis").and_then(Value::as_str) {
+        Some("Y") => Some((0., scalar)),
+        Some("X") | None => Some((scalar, 0.)),
+        _ => None,
+    }
+}
+
 pub(super) fn guid_string(guid: &Value) -> String {
     let session = f64_of(Some(guid), "sessionID");
     let local = f64_of(Some(guid), "localID");
@@ -1022,15 +1041,8 @@ pub fn document_from_canvas_generated(
                     }
                     Some("LINEAR") => {
                         let offset = m.get("offset");
-                        let (raw_x, raw_y) = if let Some(n) = offset.and_then(Value::as_f64) {
-                            if str_of(m, "axis") == Some("Y") {
-                                (0., n)
-                            } else {
-                                (n, 0.)
-                            }
-                        } else {
-                            (f64_of(offset, "x"), f64_of(offset, "y"))
-                        };
+                        let (raw_x, raw_y) = scalar_repeat_offset(m)
+                            .unwrap_or_else(|| (f64_of(offset, "x"), f64_of(offset, "y")));
                         let relative = str_of(m, "unitType") == Some("RELATIVE");
                         let dx = (if relative {
                             raw_x * cw.max(0.01)

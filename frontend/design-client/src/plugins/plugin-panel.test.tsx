@@ -1037,17 +1037,17 @@ test('the codegen units control switches actual generated output without editing
         document.querySelector('[role="alert"]')?.textContent ?? undefined).toBe(code)
     }, { timeout: 6000 })
     await observeCode('PIXEL')
-    const units=document.querySelector<HTMLSelectElement>('.plugin-codegen select')
+    const units=document.querySelector<HTMLButtonElement>('.plugin-codegen [role="combobox"]')
     expect(units).not.toBeNull()
-    expect(units?.parentElement?.textContent).toContain('Code generation units')
-    expect(units?.value).toBe('PIXEL')
+    expect(units?.closest('label')?.textContent).toContain('Code generation units')
+    expect(units?.dataset.value).toBe('PIXEL')
     for(const [unit,code] of [['SCALED','SCALED/0.7'],['PIXEL','PIXEL']]){
-      await act(async () => {
-        units!.value=unit
-        units!.dispatchEvent(new Event('change',{bubbles:true}))
-      })
+      await act(async () => units?.click())
+      const option = document.querySelector<HTMLButtonElement>(`[role="option"][data-value="${unit}"]`)
+      if (!option) throw Error('Missing code generation unit')
+      await act(async () => option.click())
       await observeCode(code)
-      expect(units?.value).toBe(unit)
+      expect(units?.dataset.value).toBe(unit)
     }
     expect(current.authoredDocument).toBe(before)
     expect(current.canUndo).toBe(false)

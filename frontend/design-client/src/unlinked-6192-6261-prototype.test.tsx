@@ -74,13 +74,6 @@ async function render(ui: React.ReactElement) {
   await act(async () => { root.render(ui); for (let i = 0; i < 6; i++) await Promise.resolve() })
 }
 
-async function selectValue(select: HTMLSelectElement, value: string) {
-  await act(async () => {
-    select.value = value
-    select.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  })
-}
-
 async function chooseOption(trigger: HTMLButtonElement, value: string) {
   await act(async () => { trigger.click() })
   const option = document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${value}"]`)
@@ -148,16 +141,16 @@ describe('#6261 Set variable inspector and logic builder', () => {
     const editor = editorFor(doc)
     editor.select([button.id])
     await render(<DesignTools editor={editor} initialTab="prototype" embedded onClose={() => {}} />)
-    const target = mount.querySelector<HTMLSelectElement>('select[aria-label="Action target"]')!
+    const target = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Action target"]')!
     expect(target).not.toBeNull()
-    expect(target.value).toBe('other')
-    expect(target.selectedOptions[0]?.textContent).toBe('OtherNum')
+    expect(target.dataset.value).toBe('other')
+    expect(target.querySelector('.app-select-label')?.textContent).toBe('OtherNum')
     const value = mount.querySelector<HTMLInputElement>('input[aria-label="New variable value"]')!
     expect(value).not.toBeNull()
     expect(value.value).toBe('42')
     expect(mount.querySelector<HTMLElement>('[data-testid="prototype-var-mode-collection"]')).not.toBeNull()
 
-    await selectValue(target, 'counter')
+    await chooseOption(target, 'counter')
     const action = editor.state.doc.prototype!.interactions[button.id][0].actions[0]
     expect(action).toMatchObject({ kind: 'set-variable', target: 'counter', value: 0 })
     expect(action.targetVariable).toBeUndefined()
@@ -179,21 +172,21 @@ describe('#6261 Set variable inspector and logic builder', () => {
     const changes: import('./prototype').PrototypeAction[][] = []
     await render(<PrototypeLogicBuilder doc={doc} event={event} onChange={actions => changes.push(actions)} />)
 
-    const kinds = [...mount.querySelectorAll<HTMLSelectElement>('select[aria-label="Logic action type"]')]
-    expect(kinds.map(select => select.value)).toEqual(['set-variable', 'set-variable-mode'])
-    expect(kinds[1].selectedOptions[0]?.textContent).toBe('Set variable mode')
-    const variable = mount.querySelector<HTMLSelectElement>('select[aria-label="Variable to assign"]')!
-    expect(variable.value).toBe('other')
+    const kinds = [...mount.querySelectorAll<HTMLButtonElement>('button[role="combobox"][aria-label="Logic action type"]')]
+    expect(kinds.map(select => select.dataset.value)).toEqual(['set-variable', 'set-variable-mode'])
+    expect(kinds[1].querySelector('.app-select-label')?.textContent).toBe('Set variable mode')
+    const variable = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Variable to assign"]')!
+    expect(variable.dataset.value).toBe('other')
     const literals = [...mount.querySelectorAll<HTMLInputElement>('input[aria-label="Literal value"]')]
     expect(literals).toHaveLength(1)
     expect(literals[0].value).toBe('42')
-    const collection = mount.querySelector<HTMLSelectElement>('select[aria-label="Variable collections"]')!
-    const mode = mount.querySelector<HTMLSelectElement>('select[aria-label="Variable mode"]')!
-    expect(collection.value).toBe('theme')
-    expect(mode.value).toBe('Dark')
+    const collection = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Variable collections"]')!
+    const mode = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Variable mode"]')!
+    expect(collection.dataset.value).toBe('theme')
+    expect(mode.dataset.value).toBe('Dark')
 
-    await selectValue(variable, 'counter')
-    await selectValue(mode, 'Light')
+    await chooseOption(variable, 'counter')
+    await chooseOption(mode, 'Light')
     const apply = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Apply logic')!
     await act(async () => { apply.click() })
     expect(mount.querySelector('[role="alert"]')).toBeNull()
@@ -258,19 +251,19 @@ describe('#6192 prototype interaction editing and multi-select', () => {
     const editor = editorFor(doc)
     editor.select([button.id])
     await render(<DesignTools editor={editor} initialTab="prototype" embedded onClose={() => {}} />)
-    const actionSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="Interaction action"]')!
-    await selectValue(actionSelect, 'overlay')
+    const actionSelect = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Interaction action"]')!
+    await chooseOption(actionSelect, 'overlay')
     let action = editor.state.doc.prototype!.interactions[button.id][0].actions[0]
     expect(action).toMatchObject({
       kind: 'overlay', target: sheet.id, transitionStyle: 'slide-left', durationMs: 420, easingCurve: 'ease-in-out',
     })
-    await selectValue(actionSelect, 'navigate')
+    await chooseOption(actionSelect, 'navigate')
     action = editor.state.doc.prototype!.interactions[button.id][0].actions[0]
     expect(action).toMatchObject({
       kind: 'navigate', target: sheet.id, transitionStyle: 'slide-left', durationMs: 420, easingCurve: 'ease-in-out',
     })
-    await selectValue(actionSelect, 'back')
-    await selectValue(actionSelect, 'navigate')
+    await chooseOption(actionSelect, 'back')
+    await chooseOption(actionSelect, 'navigate')
     action = editor.state.doc.prototype!.interactions[button.id][0].actions[0]
     expect(action.target).toBe(detail.id)
     expect(action.target).not.toBe(home.id)
@@ -399,10 +392,10 @@ describe('#6192 prototype interaction editing and multi-select', () => {
 
     editor.select([inner.id])
     await render(<DesignTools editor={editor} initialTab="prototype" embedded onClose={() => {}} />)
-    const targetSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="Action target"]')!
+    const targetSelect = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Action target"]')!
     expect(targetSelect).not.toBeNull()
-    expect(targetSelect.value).toBe(secondTarget.id)
-    await selectValue(targetSelect, firstTarget.id)
+    expect(targetSelect.dataset.value).toBe(secondTarget.id)
+    await chooseOption(targetSelect, firstTarget.id)
     const override = editor.state.doc.nodes[instanceId].instance!.overrides[key].prototypeInteractions as Interaction[]
     expect(override[0].actions[0]).toMatchObject({ kind: 'navigate', target: firstTarget.id, transitionStyle: 'dissolve' })
     expect(editor.state.doc.prototype?.interactions[inner.id]).toBeUndefined()

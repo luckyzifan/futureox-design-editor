@@ -1,3 +1,4 @@
+import { ColorSwatchPicker } from './ColorInput'
 import { variantActionLabels } from './variant-action-labels'
 import { SketchLibraryActions } from './SketchLibraryActions'
 import { HostFileInput } from './HostFileInput'
@@ -601,34 +602,36 @@ function SketchSymbolOverridesSection({
               const tintPaint = child.fills.find(entry => entry.id === 'sketch-instance-tint') ??
                 (containerTint ? undefined : child.fills.find(entry => entry.kind === 'solid' && entry.visible))
               const tintColor = tintPaint?.color && /^#[0-9a-f]{6}$/i.test(tintPaint.color) ? tintPaint.color.toLowerCase() : '#000000'
-              return <label className="component-text sketch-override-tint">
-                <span>{en ? `${child.name} tint` : `${child.name} 色调`}</span>
-                <input type="color" aria-label={en ? `Tint override ${child.name}` : `色调覆盖 ${child.name}`}
-                  data-testid={`sketch-override-tint-${child.id}`} value={tintColor} disabled={locked}
-                  onChange={event => {
-                    if (locked || dis.has('tintColor')) return
-                    const nextColor = event.currentTarget.value.toLowerCase()
-                    if (!/^#[0-9a-f]{6}$/i.test(nextColor)) return
-                    editOverride(child.id, '覆盖实例色调', fields => {
-                      const fills: Paint[] = Array.isArray(fields.fills)
-                        ? cloneValue(fields.fills as Paint[])
-                        : cloneValue(sourceChild?.fills ?? child.fills)
-                      const container = !!child.instance || child.kind === 'frame'
-                      const targetTint = fills.find(entry => entry.id === 'sketch-instance-tint') ??
-                        (container ? undefined : fills.find(entry => entry.kind === 'solid' && !entry.id.startsWith('sketch-')))
-                      if (targetTint) {
-                        targetTint.kind = 'solid'
-                        targetTint.color = nextColor
-                        targetTint.visible = true
-                      } else if (container) {
-                        fills.push({ ...paint(nextColor), id: 'sketch-instance-tint' })
-                      } else {
-                        fills.push(paint(nextColor))
-                      }
-                      fields.fills = fills
-                    })
-                  }} />
-              </label>
+              const applyTint = (color: string) => {
+                if (locked || dis.has('tintColor')) return
+                const nextColor = color.toLowerCase()
+                if (!/^#[0-9a-f]{6}$/i.test(nextColor)) return
+                editOverride(child.id, '覆盖实例色调', fields => {
+                  const fills: Paint[] = Array.isArray(fields.fills)
+                    ? cloneValue(fields.fills as Paint[])
+                    : cloneValue(sourceChild?.fills ?? child.fills)
+                  const container = !!child.instance || child.kind === 'frame'
+                  const targetTint = fills.find(entry => entry.id === 'sketch-instance-tint') ??
+                    (container ? undefined : fills.find(entry => entry.kind === 'solid' && !entry.id.startsWith('sketch-')))
+                  if (targetTint) {
+                    targetTint.kind = 'solid'
+                    targetTint.color = nextColor
+                    targetTint.visible = true
+                  } else if (container) {
+                    fills.push({ ...paint(nextColor), id: 'sketch-instance-tint' })
+                  } else {
+                    fills.push(paint(nextColor))
+                  }
+                  fields.fills = fills
+                })
+              }
+              const caption = en ? `Tint override ${child.name}` : `色调覆盖 ${child.name}`
+              return <div className="component-text sketch-override-tint">
+                <ColorSwatchPicker value={tintColor} disabled={locked} label={caption} onChange={applyTint} />
+                <DraftInput editor={editor} value={tintColor} disabled={locked} aria-label={caption}
+                  data-testid={`sketch-override-tint-${child.id}`} revertOnInvalid
+                  validate={value => /^#[0-9a-f]{6}$/i.test(value)} onCommit={applyTint} />
+              </div>
             })()}
             {hasHotspotFlow(child) && !dis.has('flowDestination') && (() => {
               const sourceFields = instanceOverrideFields(doc, child.id)
@@ -817,9 +820,6 @@ export function ComponentPanel({
         data-testid={`sketch-variant-axis-delete-${axis}`} disabled={locked}
         onClick={() => editor.removeVariantAxis(editableSet.id, axis)}>×</button>
     </>}
-    {value !== undefined && <datalist id={list(axis)}>{choices(axis).map(choice=>
-      <option key={choice} value={choice}/>)}
-    </datalist>}
   </div>
   const allowedProperty = sketch && source ? sketchSourcePropertyFilter(d, source) : () => true
   const nestedMasterInstances = masterDescendants.filter(child => !!child.instance && !child.instanceOrigin)

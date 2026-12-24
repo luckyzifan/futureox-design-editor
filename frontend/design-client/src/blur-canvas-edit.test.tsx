@@ -378,7 +378,8 @@ test('Figma progressive settings opens the guide and restores the edited start a
   await changeField('终点强度', 3)
   await changeField('终点 X', 53)
   await act(async () => button('均匀')!.click())
-  expect(fx().radius).toBe(3)
+  // The uniform mode uses the strongest endpoint.
+  expect(fx().radius).toBe(7)
   expect(fx().gradientBlur).toBeUndefined()
   expect(mount.querySelector('[data-testid="blur-end-handle"]')).toBeNull()
   expect(mount.querySelector('[data-testid="canvas-selection-outline"]')).toBeTruthy()
@@ -422,8 +423,8 @@ test('Sketch adds one motion and zoom effect and preserves angle and canvas orig
   const fx = () => editor.state.doc.nodes[shape.id].effects[0]
   expect(fx()).toMatchObject({kind: 'motion-blur', radius: 10})
   addMenu = await openAdd()
-  expect(addMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="background-blur"]')!.disabled).toBe(true)
-  expect(addMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="motion-blur"]')!.disabled).toBe(true)
+  expect(addMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="background-blur"]')!.disabled).toBe(false)
+  expect(addMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="motion-blur"]')!.disabled).toBe(false)
   await act(async () => addTrigger().click())
   expect(document.querySelector('[role="listbox"][aria-label="添加效果"]')).toBeNull()
   await changeField('角度', 45)

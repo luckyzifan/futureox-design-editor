@@ -54,7 +54,7 @@ let root: Root
 function installGlobals(next: JSDOM) {
   const names = [
     'window', 'document', 'navigator', 'Element', 'HTMLElement', 'HTMLButtonElement',
-    'HTMLDetailsElement', 'HTMLInputElement', 'HTMLSelectElement', 'HTMLTextAreaElement',
+    'HTMLDetailsElement', 'FileReader', 'File', 'Blob', 'HTMLInputElement', 'HTMLSelectElement', 'HTMLTextAreaElement',
     'SVGElement', 'Node', 'Event', 'KeyboardEvent', 'MouseEvent', 'PointerEvent',
     'CustomEvent', 'MutationObserver', 'getComputedStyle', 'requestAnimationFrame',
     'cancelAnimationFrame', 'localStorage', 'sessionStorage', 'DOMRect',

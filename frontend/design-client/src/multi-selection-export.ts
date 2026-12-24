@@ -89,7 +89,10 @@ export async function buildMultiSelectionExportFiles(
       if (!Number.isFinite(pixels) || pixels < 0) throw new Error('导出尺寸无效')
       const affixMode = readSketchExportAffixMode(doc, node, index)
       const naming = layerExportNamingSetting(setting, size, options.figmaMode, encoded, affixMode)
-      const exportName = uniqueExportPath(formatLayerExportPath(node.name, naming, affixMode, encoded === 'svg' && rowOpts.svgCompression === 'gzip' ? 'svgz' : undefined), names)
+      const path = formatLayerExportPath(node.name, naming, affixMode, encoded === 'svg' && rowOpts.svgCompression === 'gzip' ? 'svgz' : undefined)
+      // Figma automatically suffixes duplicate filenames. Preserve Sketch's
+      // strict preset collision check before starting any raster work.
+      const exportName = options.figmaMode ? uniqueExportPath(path, names) : path
       rows.push({ nodeId, name: node.name, setting, index, encoded, target, size, scale, pixels, isVector, exportName })
     }
   }

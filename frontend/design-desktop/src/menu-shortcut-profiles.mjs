@@ -215,7 +215,7 @@ const DECOUPLED_COMBOS = {
     "toggle-rulers": "Ctrl+R",
     "toggle-outlines": "Shift+O",
     "outline-stroke": "Mod+Alt+O",
-    "toggle-ui": null,
+    "toggle-ui": "Mod+.",
     "minimize-ui": null,
     "zoom-fit": "Mod+1",
     "zoom-selection": "Mod+2",

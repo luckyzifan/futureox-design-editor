@@ -1881,13 +1881,23 @@ pub(super) fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String
                         }
                     }
                     "tintColor" if is_sketch_color_dict(value) => {
-                        if !apply_sketch_tint_color_override(
-                            &mut overrides,
-                            &key,
-                            target_node,
-                            value,
-                            color_space,
-                        )? {
+                        // An explicit native fill override is more specific than
+                        // a legacy tint on an ordinary painted leaf. Preserve
+                        // the tint receipt instead of replacing its authored fill.
+                        let direct_fill = target_node.instance.is_none()
+                            && !matches!(target_node.kind.as_str(), "frame" | "group" | "text")
+                            && fields.iter().any(|(key, color)| {
+                                key.starts_with("color:fill-") && is_sketch_color_dict(color)
+                            });
+                        if direct_fill
+                            || !apply_sketch_tint_color_override(
+                                &mut overrides,
+                                &key,
+                                target_node,
+                                value,
+                                color_space,
+                            )?
+                        {
                             stale_by_instance
                                 .entry(node.id.clone())
                                 .or_default()

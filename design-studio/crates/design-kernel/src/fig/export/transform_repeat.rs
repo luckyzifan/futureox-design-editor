@@ -27,7 +27,16 @@ fn parse_fig_transform_modifiers(raw: &str) -> Option<Vec<Value>> {
     if array.is_empty() || array.len() > 16 || array.iter().any(|item| !item.is_object()) {
         return None;
     }
-    Some(array.clone())
+    let mut modifiers = array.clone();
+    for modifier in &mut modifiers {
+        if modifier["type"] == "REPEAT"
+            && modifier["repeatType"] == "LINEAR"
+            && let Some((x, y)) = crate::fig::canvas_assembly::scalar_repeat_offset(modifier)
+        {
+            modifier["offset"] = serde_json::json!({ "x": x, "y": y });
+        }
+    }
+    Some(modifiers)
 }
 
 /// Undo the parent-space lift applied to the outer repeat when a Figma

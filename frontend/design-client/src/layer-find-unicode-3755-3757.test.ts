@@ -87,7 +87,7 @@ test('#3757: cross-edge grapheme protection stays and its reason is reported', (
   doc.nodes[locked.id] = locked
   doc.pages[0].children.push(locked.id)
   const lockedOutcome = replaceLayerFindTextDetailed(editor, [locked], 'X', '', true, false)
-  expect(lockedOutcome).toEqual({ changed: 0 })
+  expect(lockedOutcome).toEqual({ changed: 0, editable: 0 })
 })
 
 test('#6155 excerpt windows long emoji copy on grapheme boundaries without tearing surrogate pairs or ZWJ clusters', () => {

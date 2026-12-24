@@ -154,7 +154,8 @@ describe('#2685 color management, 8-bit PNG export, truncation maxLines, and gra
   test('#1911: translucent Display P3 hex readout preserves alpha, gradient flip mirrors offsets, and Figma click does not jump', () => {
     // 1. Translucent Display P3 Hex edit preserves alpha 0.5!
     const committed = commitPaintReadout('#ff0000', 'color(display-p3 0 1 0 / 0.5)')
-    expect(committed).toBe('color(display-p3 1 0 0 / 0.5)')
+    // Hex input is sRGB. Encode that red in Display P3 and retain the prior alpha.
+    expect(committed).toBe('color(display-p3 0.91748756 0.20028681 0.13856059 / 0.5)')
 
     // 2. ColorPickerPopover Figma single-click zero-drag does NOT jump stop offset or create undo history,
     //    and Flip gradient mirrors stop offsets (0.2 -> 0.8).

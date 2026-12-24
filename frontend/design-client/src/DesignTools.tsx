@@ -1033,7 +1033,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                 triggerTestId="prototype-var-mode-select"
                                 ariaLabel={locale === 'en' ? 'Variable mode' : '变量模式'}
                                 value={a.targetVariableModeId || ''}
-                                options={(system.collections[a.targetVariableSetId]?.modes || []).map((mode) => ({
+                                options={((a.targetVariableSetId ? system.collections[a.targetVariableSetId]?.modes : undefined) || []).map((mode) => ({
                                   value: mode,
                                   label: mode,
                                 }))}
@@ -1065,7 +1065,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             !(a.kind === 'set-variable' && !a.target && !a.targetVariable && !!a.targetVariableSetId) && (
                             <AppSelect
                               ariaLabel={tr('动作目标')}
-                              value={a.target || ''}
+                              value={a.kind === 'set-variable' ? prototypeActionVariableTarget(a) || '' : a.target || ''}
                               options={[
                                 ...(!a.target && ['navigate', 'overlay', 'swap-with', 'swap-overlay', 'scroll-to'].includes(a.kind)
                                   ? [{ value: '', label: tr('无') }]
@@ -1094,6 +1094,22 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               ]}
                               onChange={(nextTarget) =>
                                 interaction(i, (e) => {
+                                  if (a.kind === 'set-variable') {
+                                    delete e.actions[j].targetVariable
+                                    delete e.actions[j].targetVariableData
+                                    if (nextTarget) {
+                                      e.actions[j].target = nextTarget
+                                      e.actions[j].value = variableValue(system, nextTarget)
+                                      delete e.actions[j].expression
+                                      const nextCollection = system.variables[nextTarget]?.collection
+                                      const nextMode = e.actions[j].targetVariableModeId
+                                      if (nextMode && !(system.collections[nextCollection ?? '']?.modes ?? []).includes(nextMode))
+                                        delete e.actions[j].targetVariableModeId
+                                    } else {
+                                      delete e.actions[j].target
+                                    }
+                                    return
+                                  }
                                   if (nextTarget) e.actions[j].target = nextTarget
                                   else delete e.actions[j].target
                                 })
@@ -1149,13 +1165,20 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               }
                             />
                           )}
-                          {a.kind === 'set-variable' && a.target && system.variables[a.target] && renderTypedValueField(
-                            `setvar-${n.id}-${i}-${j}`,
-                            system.variables[a.target].kind,
-                            a.value,
-                            tr('变量新值'),
-                            (next) => interaction(i, (ev) => { ev.actions[j].value = next }),
-                          )}
+                          {a.kind === 'set-variable' && !isPrototypeVariableModeAction(a) && (() => {
+                            const variableTarget = prototypeActionVariableTarget(a)
+                            const variable = variableTarget ? system.variables[variableTarget] : undefined
+                            return variable && renderTypedValueField(
+                              `setvar-${n.id}-${i}-${j}`,
+                              variable.kind,
+                              a.value,
+                              tr('变量新值'),
+                              (next) => interaction(i, (ev) => {
+                                ev.actions[j].value = next
+                                delete ev.actions[j].expression
+                              }),
+                            )
+                          })()}
                           {['navigate', 'swap-with', 'back', 'overlay', 'swap-overlay', 'change-to'].includes(a.kind) && <AppSelect
                             ariaLabel={tr('过渡方式')}
                             value={a.transitionStyle ?? ''}

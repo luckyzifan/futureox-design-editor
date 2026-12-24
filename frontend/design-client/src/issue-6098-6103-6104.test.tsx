@@ -318,7 +318,7 @@ describe('#6104 dual-layout inspector parity', () => {
     doc.pages[0].children = [shape.id]
     validateDocument(doc)
     await renderInspector(doc, shape.id)
-    expect(host!.querySelector<HTMLSelectElement>('select[aria-label="四边描边"]')?.value).toBe('top')
+    expect(host!.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="四边描边"]')?.dataset.value).toBe('top')
     const width = host!.querySelector<HTMLInputElement>('input[aria-label="粗细"]')!
     commitInput(width, '12')
     expect(editor!.authoredDocument.nodes[shape.id].strokes[0].sideWeights).toEqual([12, 0, 0, 0])
