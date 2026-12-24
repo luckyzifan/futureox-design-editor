@@ -619,8 +619,8 @@ mod pdf_import {
         // node id and each page frame allocates one more, so a one-page
         // document with `limit - 1` rectangles consumes exactly the allowance
         // and imports, while one rectangle more fails closed on every host.
-        let limit = u64::try_from(futureox_design_kernel::capacity::pdf_import_node_limit())
-            .unwrap();
+        let limit =
+            u64::try_from(futureox_design_kernel::capacity::pdf_import_node_limit()).unwrap();
         let content = |rectangles: u64| {
             let mut content = String::new();
             for _ in 0..rectangles {
@@ -783,6 +783,8 @@ mod pdf_import {
                 background: None,
                 raster_png_data_uri: None,
                 world_to_page: None,
+                title: None,
+                comments: Vec::new(),
             }],
         )
         .unwrap();
@@ -1539,7 +1541,11 @@ mod pdf_import {
         // Multiply: red (255,0,0) × blue (0,0,255) = black (0,0,0) at overlap (48,53).
         let mul_report = import_pdf_report(&make_blend_pdf("/Multiply", false)).unwrap();
         mul_report.document.validate().unwrap();
-        assert!(mul_report.warnings.is_empty(), "warnings={:?}", mul_report.warnings);
+        assert!(
+            mul_report.warnings.is_empty(),
+            "warnings={:?}",
+            mul_report.warnings
+        );
         let mul_rgba = render_page_rgba(&mul_report.document, 100, 100);
         assert_eq!(pixel_rgb(&mul_rgba, 100, 48, 53), [0, 0, 0]);
         assert_eq!(pixel_rgb(&mul_rgba, 100, 20, 45), [255, 0, 0]);
@@ -1555,7 +1561,11 @@ mod pdf_import {
         // Screen: red + blue = magenta (255,0,255) at overlap (48,53).
         let scr_report = import_pdf_report(&make_blend_pdf("/Screen", false)).unwrap();
         scr_report.document.validate().unwrap();
-        assert!(scr_report.warnings.is_empty(), "warnings={:?}", scr_report.warnings);
+        assert!(
+            scr_report.warnings.is_empty(),
+            "warnings={:?}",
+            scr_report.warnings
+        );
         let scr_rgba = render_page_rgba(&scr_report.document, 100, 100);
         assert_eq!(pixel_rgb(&scr_rgba, 100, 48, 53), [255, 0, 255]);
 
@@ -1564,15 +1574,26 @@ mod pdf_import {
         norm_report.document.validate().unwrap();
         assert!(norm_report.warnings.is_empty());
         assert_eq!(
-            pixel_rgb(&render_page_rgba(&norm_report.document, 100, 100), 100, 48, 53),
+            pixel_rgb(
+                &render_page_rgba(&norm_report.document, 100, 100),
+                100,
+                48,
+                53
+            ),
             [0, 0, 255]
         );
 
         // ISO 32000-1 fallback array selects first recognized blend mode.
-        let arr_report = import_pdf_report(&make_blend_pdf("[/CustomUnknown /Multiply]", false)).unwrap();
+        let arr_report =
+            import_pdf_report(&make_blend_pdf("[/CustomUnknown /Multiply]", false)).unwrap();
         assert!(arr_report.warnings.is_empty());
         assert_eq!(
-            pixel_rgb(&render_page_rgba(&arr_report.document, 100, 100), 100, 48, 53),
+            pixel_rgb(
+                &render_page_rgba(&arr_report.document, 100, 100),
+                100,
+                48,
+                53
+            ),
             [0, 0, 0]
         );
 
@@ -1665,7 +1686,11 @@ mod pdf_import {
             ),
         ];
         let ap_report = import_pdf_report(&build_pdf(&ap_objects, 1)).unwrap();
-        assert!(ap_report.warnings.is_empty(), "warnings={:?}", ap_report.warnings);
+        assert!(
+            ap_report.warnings.is_empty(),
+            "warnings={:?}",
+            ap_report.warnings
+        );
         let ap_rgba = render_page_rgba(&ap_report.document, 100, 100);
         assert_eq!(pixel_rgb(&ap_rgba, 100, 40, 60), [0, 255, 0]);
 
@@ -1687,7 +1712,9 @@ mod pdf_import {
             // Hidden annotation (/F 2) must not trigger warning or render.
             (
                 6,
-                text_object("<< /Type /Annot /Subtype /Highlight /F 2 /Rect [50 50 80 80] /C [1 1 0] >>"),
+                text_object(
+                    "<< /Type /Annot /Subtype /Highlight /F 2 /Rect [50 50 80 80] /C [1 1 0] >>",
+                ),
             ),
         ];
         let unsup_report = import_pdf_report(&build_pdf(&unsupported_annot, 1)).unwrap();
@@ -1773,7 +1800,10 @@ mod pdf_import {
                     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << >> >>",
                 ),
             ),
-            (4, content_stream("/Pattern cs /Missing scn 10 10 80 80 re f")),
+            (
+                4,
+                content_stream("/Pattern cs /Missing scn 10 10 80 80 re f"),
+            ),
         ];
         let missing_report = import_pdf_report(&build_pdf(&missing_pat_objects, 1)).unwrap();
         assert!(

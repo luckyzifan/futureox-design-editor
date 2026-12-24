@@ -124,7 +124,17 @@ fn invalid_regions_fail_before_any_frame_allocation() {
     let side = f64::from(max_side());
     assert!(region_plan(ExportBounds { width: side, ..b }, 1.).is_ok());
     let rows = (max_pixels() / u64::from(max_side())) as f64;
-    assert!(region_plan(ExportBounds { width: side, height: rows, ..b }, 1.).is_ok());
+    assert!(
+        region_plan(
+            ExportBounds {
+                width: side,
+                height: rows,
+                ..b
+            },
+            1.
+        )
+        .is_ok()
+    );
     for bounds in [
         ExportBounds { width: 0., ..b },
         ExportBounds { height: -1., ..b },
@@ -580,12 +590,11 @@ fn multi_page_pdf_book_streams_each_page_content_once_with_valid_xref() {
         background: background.map(str::to_owned),
         raster_png_data_uri: None,
         world_to_page: None,
+        title: None,
+        comments: Vec::new(),
     };
-    let pdf = encode_pdf_vector_pages(
-        &doc,
-        &[spec(50.0, None), spec(80.0, Some("#000000"))],
-    )
-    .unwrap();
+    let pdf =
+        encode_pdf_vector_pages(&doc, &[spec(50.0, None), spec(80.0, Some("#000000"))]).unwrap();
     assert!(pdf.starts_with(b"%PDF-1.7"));
     let text = String::from_utf8_lossy(&pdf);
     assert!(text.contains("/Kids [3 0 R 5 0 R] /Count 2"));
@@ -595,9 +604,16 @@ fn multi_page_pdf_book_streams_each_page_content_once_with_valid_xref() {
     assert!(text.contains("/MediaBox [0 0 80 20]"));
     assert_eq!(text.matches("/Type /Page ").count(), 2, "two page objects");
     let marker = b"startxref\n";
-    let at = pdf.windows(marker.len()).rposition(|window| window == marker).unwrap() + marker.len();
+    let at = pdf
+        .windows(marker.len())
+        .rposition(|window| window == marker)
+        .unwrap()
+        + marker.len();
     let newline = pdf[at..].iter().position(|b| *b == b'\n').unwrap();
-    let xref: usize = std::str::from_utf8(&pdf[at..at + newline]).unwrap().parse().unwrap();
+    let xref: usize = std::str::from_utf8(&pdf[at..at + newline])
+        .unwrap()
+        .parse()
+        .unwrap();
     assert_eq!(&pdf[xref..xref + 5], b"xref\n");
     let mut lines = pdf[xref..].split(|b| *b == b'\n');
     lines.next();
@@ -629,11 +645,10 @@ fn transparent_page_export_transcodes_png_webp_and_pdf_without_parsing_backgroun
         "scale": 1.0,
         "includePageBackground": true
     });
-    let opaque_img = image::load_from_memory(
-        &engine.render_region_png_json(&opaque.to_string()).unwrap(),
-    )
-    .unwrap()
-    .into_rgba8();
+    let opaque_img =
+        image::load_from_memory(&engine.render_region_png_json(&opaque.to_string()).unwrap())
+            .unwrap()
+            .into_rgba8();
     assert_eq!(opaque_img.get_pixel(0, 0).0, [242, 242, 242, 255]);
     assert_eq!(opaque_img.get_pixel(30, 20).0, [255, 0, 0, 255]);
 
@@ -644,7 +659,9 @@ fn transparent_page_export_transcodes_png_webp_and_pdf_without_parsing_backgroun
         "bounds": {"x": 0, "y": 0, "width": 80, "height": 60},
         "scale": 1.0
     });
-    let png = engine.render_region_png_json(&transparent.to_string()).unwrap();
+    let png = engine
+        .render_region_png_json(&transparent.to_string())
+        .unwrap();
     let png_img = image::load_from_memory(&png).unwrap().into_rgba8();
     assert_eq!(png_img.get_pixel(0, 0).0, [0, 0, 0, 0]);
     assert_eq!(png_img.get_pixel(30, 20).0, [255, 0, 0, 255]);
@@ -659,6 +676,9 @@ fn transparent_page_export_transcodes_png_webp_and_pdf_without_parsing_backgroun
     let pdf = futureox_design_kernel::export_formats::transcode(&png, "pdf", 1.).unwrap();
     assert!(pdf.starts_with(b"%PDF-1.4"));
     let pdf_text = String::from_utf8_lossy(&pdf);
-    assert!(pdf_text.contains("/SMask 6 0 R"), "raster PDF lost alpha mask");
+    assert!(
+        pdf_text.contains("/SMask 6 0 R"),
+        "raster PDF lost alpha mask"
+    );
     assert!(pdf_text.contains("/MediaBox [0 0 80 60]"));
 }
