@@ -724,7 +724,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   if (sameStartup && startupDocument.current?.preview !== startupPreview) startupDocument.current = {
     document: state.doc, session: editor.sessionGeneration, preview: startupPreview!,
   }
-  const exactCurrent = presentationScopeMatches && presented.document === state.doc && !presented.preview && !editPreviewVisible
+  const currentPresentation = presentationScopeMatches && presented.document === state.doc && !editPreviewVisible, exactCurrent = currentPresentation && !presented.preview
   const openingFrame = onOpeningStatus && !loading && !nativeSource && !openingSource &&
     exactCurrent && !presented.interactionDocument ? presented : null
   useEffect(() => {
@@ -770,7 +770,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     timer = setTimeout(warm, 200)
     return () => { cancelled = true; clearTimeout(timer) }
   }, [exactCurrent, loading, !!nativeSource, !!openingSource, state.doc, editor, editor.sessionGeneration])
-  useEffect(() => { if (sameStartup && exactCurrent) setStartupConsumed(startupPreview) }, [sameStartup, exactCurrent, startupPreview])
+  useEffect(() => { if (sameStartup && currentPresentation) setStartupConsumed(startupPreview) }, [sameStartup, currentPresentation, startupPreview])
   const untouchedStartup = state.doc === startupOwner.current.document && state.page === startupOwner.current.pageId &&
     editor.sessionGeneration === startupOwner.current.session
   const showStartup = !screenPaper && !!startupPreview && startupConsumed !== startupPreview &&
