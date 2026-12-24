@@ -1513,8 +1513,7 @@ impl<'a> FigExporter<'a> {
             .as_mut()
             .ok_or_else(|| Error::Unsupported("missing internal canvas for brush master".into()))?;
         let carrier = *carrier_gid;
-        let pos = figma_sort_position(*next_child);
-        *next_child += 1;
+        let pos = figma_sort_position(*next_child); *next_child += 1;
         let (fill_path, _) = brush.source.paths().map_err(Error::Malformed)?;
         let mut bx0 = f64::INFINITY;
         let mut by0 = f64::INFINITY;
@@ -2134,9 +2133,8 @@ impl<'a> FigExporter<'a> {
                     next_child,
                     &mut style_sort,
                     "ROUNDED_RECTANGLE",
-                    &style.name,
+                    style,
                     "FILL",
-                    !style.hidden_from_publishing,
                 );
                 let mut paints = Vec::new();
                 for (i, fill) in fills.iter().enumerate() {
@@ -2170,9 +2168,8 @@ impl<'a> FigExporter<'a> {
                     next_child,
                     &mut style_sort,
                     "ROUNDED_RECTANGLE",
-                    &style.name,
+                    style,
                     "STROKE",
-                    !style.hidden_from_publishing,
                 );
                 self.write_style_strokes(&style.strokes, &style.name, &mut node)?;
                 if let Some(paints) = node.get_mut("strokePaints").and_then(Value::as_array_mut) {
@@ -2215,9 +2212,8 @@ impl<'a> FigExporter<'a> {
                     next_child,
                     &mut style_sort,
                     "ROUNDED_RECTANGLE",
-                    &style.name,
+                    style,
                     "EFFECT",
-                    !style.hidden_from_publishing,
                 );
                 let mut encoded = Vec::with_capacity(effects.len());
                 for (i, effect) in effects.iter().enumerate() {
@@ -2247,9 +2243,8 @@ impl<'a> FigExporter<'a> {
                     next_child,
                     &mut style_sort,
                     "TEXT",
-                    &style.name,
+                    style,
                     "TEXT",
-                    !style.hidden_from_publishing,
                 );
                 node.insert("strokeWeight".into(), json!(0.0));
                 self.write_text_style(&text, &mut node)?;
@@ -2280,9 +2275,8 @@ impl<'a> FigExporter<'a> {
                     next_child,
                     &mut style_sort,
                     "FRAME",
-                    &style.name,
+                    style,
                     "GRID",
-                    !style.hidden_from_publishing,
                 );
                 node.insert(
                     "layoutGrids".into(),
@@ -2295,7 +2289,6 @@ impl<'a> FigExporter<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn style_shell(
         &mut self,
         gid: (u32, u32),
@@ -2303,9 +2296,8 @@ impl<'a> FigExporter<'a> {
         next_child: &mut usize,
         style_sort: &mut usize,
         node_type: &str,
-        name: &str,
+        style: &crate::design_system::SharedStyle,
         style_type: &str,
-        is_publishable: bool,
     ) -> Map<String, Value> {
         let pos = figma_sort_position(*next_child);
         *next_child += 1;
@@ -2320,7 +2312,7 @@ impl<'a> FigExporter<'a> {
             json!({ "guid": guid_json(carrier), "position": pos }),
         );
         node.insert("type".into(), json!(node_type));
-        node.insert("name".into(), json!(name));
+        node.insert("name".into(), json!(style.name));
         node.insert("visible".into(), json!(false));
         node.insert("locked".into(), json!(true));
         node.insert("opacity".into(), json!(1.0));
@@ -2332,7 +2324,7 @@ impl<'a> FigExporter<'a> {
         node.insert("version".into(), json!(ver.clone()));
         node.insert("userFacingVersion".into(), json!(ver));
         node.insert("sortPosition".into(), json!(sort_pos));
-        node.insert("isPublishable".into(), json!(is_publishable));
+        node.insert("isPublishable".into(), json!(!style.hidden_from_publishing));
         node.insert("styleType".into(), json!(style_type));
         node
     }
@@ -5757,21 +5749,7 @@ impl<'a> FigExporter<'a> {
                 if !self.apply_transition_fields(a, &mut m) {
                     return None;
                 }
-                if a.kind == "scroll-to"
-                    && let Some(offset) = &a.scroll_offset
-                {
-                    if !offset.x.is_finite()
-                        || !offset.y.is_finite()
-                        || offset.x.abs() > 1e7
-                        || offset.y.abs() > 1e7
-                    {
-                        return None;
-                    }
-                    m.insert(
-                        "extraScrollOffset".into(),
-                        json!({ "x": offset.x, "y": offset.y }),
-                    );
-                }
+                if a.kind == "scroll-to" && let Some(offset) = &a.scroll_offset { if !offset.x.is_finite() || !offset.y.is_finite() || offset.x.abs() > 1e7 || offset.y.abs() > 1e7 { return None; } m.insert("extraScrollOffset".into(), json!({ "x": offset.x, "y": offset.y })); }
                 if let Some(pos) = &a.overlay_position {
                     if !overlay::overlay_position_representable(pos) {
                         return None;
@@ -5936,12 +5914,7 @@ impl<'a> FigExporter<'a> {
         if let Some(flag) = a.transition_reset_scroll_position {
             m.insert("transitionResetScrollPosition".into(), json!(flag));
         }
-        if let Some(flag) = a.transition_reset_interactive_components {
-            m.insert("transitionResetInteractiveComponents".into(), json!(flag));
-        }
-        if let Some(flag) = a.transition_reset_video_position {
-            m.insert("transitionResetVideoPosition".into(), json!(flag));
-        }
+        if let Some(flag) = a.transition_reset_interactive_components { m.insert("transitionResetInteractiveComponents".into(), json!(flag)); } if let Some(flag) = a.transition_reset_video_position { m.insert("transitionResetVideoPosition".into(), json!(flag)); }
         if let Some(flag) = a.transition_should_smart_animate {
             m.insert("transitionShouldSmartAnimate".into(), json!(flag));
         }

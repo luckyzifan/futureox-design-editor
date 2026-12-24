@@ -1079,9 +1079,9 @@ export function CanvasPrototypeInteractionPopover({
             onChange={nextEasing => {
               updateInteraction(en ? 'Change prototype easing' : '修改原型缓动', (_, targetAction) => {
                 if (nextEasing === 'custom-bezier') {
-                  targetAction.easingCurve = parseBezierEasing(targetAction.easingCurve || '')
-                    ? targetAction.easingCurve!
-                    : 'cubic-bezier(0.25, 0.1, 0.25, 1)'
+                  if (!parseBezierEasing(targetAction.easingCurve || '')) {
+                    targetAction.easingCurve = 'cubic-bezier(0.25, 0.1, 0.25, 1)'
+                  }
                   delete targetAction.springPreset
                   delete targetAction.springParams
                   return

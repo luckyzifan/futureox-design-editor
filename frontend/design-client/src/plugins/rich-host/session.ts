@@ -50,7 +50,7 @@ import { PLUGIN_FETCH_METHODS, matchNetworkAccess, pluginFetchHeaders, type Plug
 import { figmaColorToDocumentColor, hexToFigmaColor } from './colors'
 import { color_project_bounded_sdr } from '../../generated/design-kernel/design_kernel'
 import { figmaDocumentColorProfile, figmaDocumentColorSpace } from './document-color-profile'
-import { boolean, finite, record, shortText } from './value-guards'
+import { applyCollectionPatch, boolean, finite, hiddenPublishingFlag, record, shortText } from './value-guards'
 import { BLEND_TO_FIGMA, blankStroke, mapEffects, mapFills, toFigmaEffects, toFigmaFills, type PluginImage } from './figma-paints'
 import { PluginApiError, PluginClosed, PluginPromptSuspend, textReviewUnavailable } from './errors'
 import { readPluginSelfLockedIds, syncPluginSelfLockedIds } from './plugin-self-locked'
@@ -2937,19 +2937,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         execute('collection.update', { collectionId: shortText(body.id, 'id', 128), name: shortText(body.name, 'name', 200) }, true)
         return null
       }
-      if (op === 'collectionPatch') {
-        const id = shortText(body.id, 'id', 128)
-        const patch: Record<string, unknown> = { collectionId: id }
-        if (body.name !== undefined) patch.name = shortText(body.name, 'name', 200)
-        if (body.hiddenFromPublishing !== undefined) {
-          if (typeof body.hiddenFromPublishing !== 'boolean') throw new PluginApiError('invalid_value', 'hiddenFromPublishing must be a boolean')
-          patch.hiddenFromPublishing = body.hiddenFromPublishing
-        }
-        if (Object.keys(patch).length === 1) return null
-        flushQueued()
-        execute('collection.update', patch, true)
-        return null
-      }
+      if (op === 'collectionPatch') { applyCollectionPatch(body, flushQueued, execute); return null }
       if (op === 'collectionAddMode') {
         const id = shortText(body.id, 'id', 128)
         const modeName = shortText(body.name, 'mode', 80)
@@ -3029,15 +3017,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         variableInfoOf(id)
         const cmd: Extract<Command, { type: 'variableUpdateMeta' }> = { type: 'variableUpdateMeta', id }
         if (body.description !== undefined) {
-          if (typeof body.description !== 'string' || body.description.length > 4096) {
-            throw new PluginApiError('invalid_value', 'Variable description must be a string up to 4096 characters')
-          }
+          if (typeof body.description !== 'string' || body.description.length > 4096) throw new PluginApiError('invalid_value', 'Variable description must be a string up to 4096 characters')
           cmd.description = body.description
         }
-        if (body.hiddenFromPublishing !== undefined) {
-          if (typeof body.hiddenFromPublishing !== 'boolean') throw new PluginApiError('invalid_value', 'hiddenFromPublishing must be a boolean')
-          cmd.hiddenFromPublishing = body.hiddenFromPublishing
-        }
+        if (body.hiddenFromPublishing !== undefined) cmd.hiddenFromPublishing = hiddenPublishingFlag(body.hiddenFromPublishing)
         if (body.scopes !== undefined) {
           if (!Array.isArray(body.scopes) || body.scopes.some(item => typeof item !== 'string')) {
             throw new PluginApiError('invalid_value', 'Variable scopes must be an array of scope names')

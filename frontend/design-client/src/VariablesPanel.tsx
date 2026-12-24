@@ -14,6 +14,7 @@ import type { InterfaceLocale } from './interface-preference'
 import { bindingHeading, collectionModeLabel, copyModeOption, deleteModeLabel, deleteVariableLabel, exportModeLabel, layerModeLabel, modeCapacity, modePageStatus, removalMore, removalReferences, removalTitle, renameModeLabel, translateProfessional, useProfessionalDialogText, variableCountStatus, variableDetailsLabel, variablePageStatus, variableQualifiedLabel } from './professional-dialog-messages'
 import { commitPendingEdits, registerPendingEdit } from './pending-edits'
 import { variableModeLimit } from './variable-limits'
+import { publishingCopy } from './publish-copy'
 import {
   clearCollectionOverride,
   createExtendedCollection,
@@ -261,7 +262,7 @@ function VariableDetails({ editor, id, variable, change, onClose }: {
     <label className="variables-publish-toggle">
       <input type="checkbox" checked={variable.hiddenFromPublishing === true}
         onChange={event => change('设置变量隐藏发布', draft => setVariableHiddenFromPublishing(draft, id, event.target.checked))} />
-      {locale === 'en' ? 'Hide from publishing' : '发布时隐藏'}
+      {publishingCopy(locale).hideFromPublishing}
     </label>
     <label>{tr('描述')}<VariableDescription editor={editor} id={id} value={variable.description || ''} change={change} /></label>
     {code('WEB', 'Web 代码名')}
@@ -716,10 +717,10 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       <div className="variables-main">
         {!collection ? <div className="variables-empty"><strong>{tr('用变量统一颜色、尺寸与文案')}</strong><p>{tr('新建集合后，可为不同模式设置值，并绑定到图层。')}</p></div> : <>
           <div className="variables-collection-title"><DraftInput key={collectionId} editor={editor} aria-label={tr('重命名集合')} value={collection.name} normalize={value => value.trim()} validate={validVariableName} onCommit={value => change('重命名变量集合', d => renameVariableCollection(d, collectionId, value))} />
-            <label className="variables-publish-toggle" title={locale === 'en' ? 'Hide collection from published libraries' : '在发布的组件库中隐藏此集合'}>
-              <input type="checkbox" aria-label={locale === 'en' ? `Hide collection ${collection.name} from publishing` : `隐藏集合 ${collection.name} 的发布`} checked={collection.hiddenFromPublishing === true}
+            <label className="variables-publish-toggle" title={publishingCopy(locale).hideCollectionTitle}>
+              <input type="checkbox" aria-label={publishingCopy(locale).hideCollectionLabel(collection.name)} checked={collection.hiddenFromPublishing === true}
                 onChange={event => change('设置变量集合隐藏发布', d => setVariableCollectionHiddenFromPublishing(d, collectionId, event.target.checked))} />
-              {locale === 'en' ? 'Hide from publishing' : '发布时隐藏'}
+              {publishingCopy(locale).hideFromPublishing}
             </label>
             <button
               type="button"
@@ -867,10 +868,10 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                       : (locale === 'en' ? 'Inherited' : '继承')}
                   </span>
                 )}
-                {!inherited && <label className="variables-publish-toggle variables-row-publish-toggle" title={locale === 'en' ? 'Hide this variable from published libraries' : '在发布的组件库中隐藏此变量'}>
-                  <input type="checkbox" aria-label={locale === 'en' ? `Hide variable ${v.name} from publishing` : `隐藏变量 ${v.name} 的发布`} checked={v.hiddenFromPublishing === true}
+                {!inherited && <label className="variables-publish-toggle variables-row-publish-toggle" title={publishingCopy(locale).hideVariableTitle}>
+                  <input type="checkbox" aria-label={publishingCopy(locale).hideVariableLabel(v.name)} checked={v.hiddenFromPublishing === true}
                     onChange={event => run('设置变量隐藏发布', d => setVariableHiddenFromPublishing(d, id, event.target.checked))} />
-                  {locale === 'en' ? 'Hide from publishing' : '发布时隐藏'}
+                  {publishingCopy(locale).hideFromPublishing}
                 </label>}
                 {!inherited && scopesForKind(v.kind).length > 0 && <details className="variables-scopes">
                   <summary>{locale === 'en' ? 'Scopes' : '范围'}</summary>

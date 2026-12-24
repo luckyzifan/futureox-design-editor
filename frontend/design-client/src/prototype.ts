@@ -1085,14 +1085,14 @@ function applyPrototypeMediaCommand(
 }
 
 
-function resetPrototypeVideoState(doc: DesignDocument, state: PrototypeState, roots: string[]) {
+function resetPrototypeVideoState(doc: DesignDocument, state: PrototypeState, roots: Array<string | undefined>) {
   const descendants = new Set<string>()
   const visit = (id: string) => {
     if (!id || descendants.has(id) || !doc.nodes[id]) return
     descendants.add(id)
     for (const childId of doc.nodes[id].children) visit(childId)
   }
-  for (const root of roots) visit(root)
+  for (const root of roots) if (root) visit(root)
   if (!descendants.size) return
   const runtime = state.mediaRuntime ??= {}
   for (const id of descendants) {
@@ -1123,7 +1123,7 @@ function resetFrameInteractiveStates(doc: DesignDocument, state: PrototypeState,
     descendants.add(id)
     for (const childId of doc.nodes[id].children) visit(childId)
   }
-  for (const root of roots) visit(root)
+  for (const root of roots) if (root) visit(root)
   if (state.instanceStates) {
     for (const key of Object.keys(state.instanceStates)) {
       const sep = key.indexOf('::')
@@ -1711,7 +1711,7 @@ export function prototypeEvent(
           next.overlays = []; next.overlayPositions = []
         }
         if (next.overlays.length >= 16) throw new Error('弹层超过 16 层')
-        if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [a.target!])
+        if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [a.target])
         next.overlays.push(a.target!)
         ;(next.overlayPositions ??= []).push({ origin: 'center', padding: 0, background: false,
           ...(next.sketch && { sketchSource: id, sketchHold: hold, toggle, motion: {
@@ -1847,7 +1847,7 @@ export function prototypeEvent(
           }
           if (next.overlays.length >= 16) throw new Error('弹层超过 16 层')
           if (a.transitionResetInteractiveComponents === true) resetFrameInteractiveStates(doc, next, [a.target!])
-          if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [a.target!])
+          if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [a.target])
           const overlayStyle = a.transitionStyle ?? (next.transitionMs > 0 ? 'dissolve' : 'none')
           const overlayDuration = overlayStyle === 'none' ? 0 : next.transitionMs
           const serial = (next.transitionSerial ?? 0) + 1
@@ -1888,7 +1888,7 @@ export function prototypeEvent(
           if (a.transitionResetInteractiveComponents === true) {
             resetFrameInteractiveStates(doc, next, previousTop ? [previousTop, a.target!] : [a.target!])
           }
-          if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [a.target!])
+          if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [a.target])
           const wantsSmartAnimate = !!previousTop && previousTop !== a.target! && !a.transitionStyle &&
             a.transitionShouldSmartAnimate !== false && next.transitionMs > 0
           const planned = wantsSmartAnimate
@@ -1952,7 +1952,7 @@ export function prototypeEvent(
           break
         }
         case 'change-to': {
-          if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [a.target!])
+          if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [a.target])
           const beforeStates = next.instanceStates ? structuredClone(next.instanceStates) : undefined
           const beforeDoc = prototypeDocument(doc, next)
           const resolved = resolveChangeToTargetInstance(beforeDoc, id, a.target!)

@@ -18,3 +18,18 @@ export function record(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new PluginApiError('invalid_value', `${label} must be an object`)
   return value as Record<string, unknown>
 }
+
+export function hiddenPublishingFlag(value: unknown): boolean {
+  if (typeof value !== 'boolean') throw new PluginApiError('invalid_value', 'hiddenFromPublishing must be a boolean')
+  return value
+}
+export function applyCollectionPatch(
+  body: Record<string, unknown>,
+  flushQueued: () => void,
+  execute: (method: string, params: Record<string, unknown>, mutate: boolean) => void,
+): void {
+  const id = shortText(body.id, 'id', 128)
+  if (body.hiddenFromPublishing === undefined) return
+  flushQueued()
+  execute('collection.update', { collectionId: id, hiddenFromPublishing: hiddenPublishingFlag(body.hiddenFromPublishing) }, true)
+}

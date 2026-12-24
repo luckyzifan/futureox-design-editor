@@ -2,6 +2,7 @@ import { PrototypeLogicBuilder } from './PrototypeLogicBuilder'
 import { PrototypeOpenLinkEditor } from './PrototypeOpenLinkEditor'
 import { MenuSelect } from './MenuSelect'
 import { interactionsHeading, saveStyleButton, useProfessionalDialogText } from './professional-dialog-messages'
+import { publishingCopy } from './publish-copy'
 import { hasLogic } from './prototype-logic'
 import { normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
 import { validatePrototype } from './automation/interactions'
@@ -372,10 +373,10 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         <strong style={{ flex: 1, minWidth: 0 }}>{s.name}</strong>
                       )}
                       <span className="dialog-badge" data-style-kind={s.kind}>{styleKindBadgeLabel(s.kind, locale)}</span>
-                      <label className="check-row" title={locale === 'en' ? 'Hide this style from published libraries' : '在发布的组件库中隐藏此样式'}>
+                      <label className="check-row" title={publishingCopy(locale).hideStyleTitle}>
                         <input
                           type="checkbox"
-                          aria-label={locale === 'en' ? `Hide style ${s.name} from publishing` : `隐藏样式 ${s.name} 的发布`}
+                          aria-label={publishingCopy(locale).hideStyleLabel(s.name)}
                           checked={s.hiddenFromPublishing === true}
                           onChange={event => {
                             const hidden = event.target.checked
@@ -387,7 +388,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             })
                           }}
                         />
-                        {locale === 'en' ? 'Hide from publishing' : '发布时隐藏'}
+                        {publishingCopy(locale).hideFromPublishing}
                       </label>
                       <button
                         type="button"
@@ -1044,14 +1045,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             <div className="prototype-scroll-offset-editor" data-testid="prototype-scroll-offset-editor">
                               {(['x', 'y'] as const).map(axis => (
                                 <label className="prototype-inline-field" key={axis}>
-                                  <span>{locale === 'en' ? `Offset ${axis.toUpperCase()}` : `偏移 ${axis.toUpperCase()}`}</span>
+                                  <span>{publishingCopy(locale).offset(axis.toUpperCase())}</span>
                                   <input
                                     type="number"
                                     min={-10000000}
                                     max={10000000}
                                     step={1}
                                     data-testid={`prototype-scroll-offset-${axis}`}
-                                    aria-label={locale === 'en' ? `Scroll offset ${axis.toUpperCase()}` : `滚动偏移 ${axis.toUpperCase()}`}
+                                    aria-label={publishingCopy(locale).scrollOffset(axis.toUpperCase())}
                                     value={a.scrollOffset?.[axis] ?? 0}
                                     onChange={ev => {
                                       const value = Number(ev.target.value)
