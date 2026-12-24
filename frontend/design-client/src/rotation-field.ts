@@ -127,6 +127,28 @@ export function panelRotationFromClockwise(
   return normalizeDegrees(-clockwiseDegrees)
 }
 
+/** Clockwise and panel readouts for one rotated layer in a live drag. The
+ * remembered flip axis is synchronized from the drag's start matrix first,
+ * matching the inspector and live preview. A singular parent returns null. */
+export function panelRotationDragSample(
+  nodeId: string,
+  owner: Matrix,
+  worldStart: Matrix,
+  delta: Matrix,
+  uiMode: UiMode,
+): { clockwise: number; panel: number } | null {
+  try {
+    const inverseOwner = inverse(owner)
+    const startLocal = multiply(inverseOwner, worldStart)
+    const local = multiply(inverseOwner, multiply(delta, worldStart))
+    syncRememberedFlipAxis(nodeId, startLocal, startLocal)
+    syncRememberedFlipAxis(nodeId, startLocal, local)
+    return { clockwise: figmaRotationDegrees(local, nodeId), panel: panelRotationDegrees(local, uiMode, nodeId) }
+  } catch {
+    return null
+  }
+}
+
 /** Panel angle for a live rotation drag, accounting for a vertical mirror in
  * the layer's parent-local start matrix while ignoring a singular parent. */
 export function panelRotationAfterDrag(
