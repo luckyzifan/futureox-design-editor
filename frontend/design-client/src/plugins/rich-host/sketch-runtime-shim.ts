@@ -1640,9 +1640,14 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         return legacyList(ids.map(function (id) { return figma.getNodeById(id) }).filter(Boolean).map(legacyLayer))
       }
       obj.selectedLayers = function () {
-        return { layers: function () {
+        const readSelection = function () {
           return figma.currentPage.id === node.id ? legacySelection() : legacyList([])
-        } }
+        }
+        // Modern Sketch returns a directly enumerable selection; retain the
+        // older selectedLayers().layers() accessor for legacy commands.
+        const selection = readSelection()
+        Object.defineProperty(selection, 'layers', { value: readSelection })
+        return selection
       }
     }
     __installSketchRulerSurface(obj, node, __touchApi, figma, legacyLayer, __cocoaBridge.makeRectValue)
