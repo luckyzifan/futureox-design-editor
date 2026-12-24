@@ -1042,7 +1042,10 @@ export function KernelSurface(props: SurfaceProps) {
     frame.epoch === (props.presentationEpoch || 0)
   const tiledPixelPreview = !!props.pixelPreview && pixelPreviewNeedsCpuTiles(props.width, props.height, props.view, dpr, props.pixelPreview)
   const targetCompute = fallback || tiledPixelPreview ? 'cpu' : backend
-  const visualFrame = previewed && previewed.computeBackend === targetCompute && presentationContentMatches(previewed, requested)
+  // While the CPU reference covers the GPU surface, a hidden GPU preview
+  // cannot replace the visible camera or invalidate a complete CPU frame.
+  const liveReference = referenceDisplays(presented, props, referenceFirst)
+  const visualFrame = !liveReference && previewed && previewed.computeBackend === targetCompute && presentationContentMatches(previewed, requested)
     ? previewed : sameIdentity ? frame : null
   const holding = sameIdentity && (presented?.backend !== target || presented.computeBackend !== targetCompute)
   const renderProps: SurfaceProps = { ...props, view: renderView, requestedView: props.view, onRenderFailure }
@@ -1060,8 +1063,6 @@ export function KernelSurface(props: SurfaceProps) {
   const renderFailed = failedPresentation?.contract === contract &&
     failedPresentation.view.x === props.view.x && failedPresentation.view.y === props.view.y &&
     failedPresentation.view.zoom === props.view.zoom
-  // The reference the launch policy displays is an exact picture of the request.
-  const liveReference = referenceDisplays(presented, props, referenceFirst)
   // An out-and-back gesture can match the previous exact camera while the
   // canvas still displays a projected image. Only the visible frame can settle.
   const ready = !visualFrame?.preview && !renderFailed && !props.interactionPreview && (!holding || liveReference) && !(fallback && !fallback.committed) &&

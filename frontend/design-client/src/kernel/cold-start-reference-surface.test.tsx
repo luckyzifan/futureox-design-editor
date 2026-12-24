@@ -86,6 +86,14 @@ test('under the launch policy the exact CPU reference displays while the GPU pre
   expect(shown.props.onRenderFailure).toBeUndefined()
   expect(child(tree, ProgressiveSurface).props.paused).toBe(false)
   const moved = { ...props, view: { x: 240, y: -80, zoom: 2 } }
+  // A covered GPU preview cannot invalidate the visible CPU frame or publish
+  // a different camera. A real camera change still requires a new exact frame.
+  child(tree, ProgressiveSurface).props.onPresentation({ ...frame(moved, 'webgpu'), preview: true })
+  tree = render(props)
+  expect(tree.props['data-presentation-backend']).toBe('cpu')
+  expect(tree.props['data-visual-camera-x']).toBe(props.view.x)
+  expect(tree.props['data-preview-active']).toBe('false')
+  expect(tree.props['data-presentation-ready']).toBe('true')
   tree = render(moved)
   expect(child(tree, ReferenceSurface).props.view).toEqual(moved.view)
   expect(tree.props['data-presentation-ready']).toBe('false')
