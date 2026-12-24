@@ -21,7 +21,7 @@ export const sketchOrdinaryGroupExtension: AutomationExtension = {
 }
 
 
-export function sketchGroupFitPatches(doc: DesignDocument, id: string, allowLockedIds?: ReadonlySet<string>) {
+export function sketchGroupFitPatches(doc: DesignDocument, id: string, allowLockedIds?: ReadonlySet<string>, compatibility?: { pluginId: string; command?: string }) {
   const node = doc.nodes[id]
   if (!node) throw new PluginApiError('not_found', 'Group does not exist')
   if ((node.kind !== 'frame' && node.kind !== 'group') || (node.layout && node.layout.mode !== 'none'))
@@ -36,7 +36,13 @@ export function sketchGroupFitPatches(doc: DesignDocument, id: string, allowLock
         throw new PluginApiError('unsupported_api', 'Adjust to Fit cannot rebase a group positioned by its parent layout')
     }
   }
-  const box = unionBounds(node.children.map(child => selectionParentBounds(doc, child)))
+  // The author's v1.2.2 normal commands fit visible children, while its
+  // include-invisible commands use separate frame math. Other APIs are unchanged.
+  const visibleOnly = compatibility?.pluginId === 'com.andyault.adjusttofit' &&
+    (compatibility.command === 'adjust-selected' || compatibility.command === 'adjust-nested')
+  const children = visibleOnly ? node.children.filter(child => doc.nodes[child]?.visible) : node.children
+  if (!children.length) return []
+  const box = unionBounds(children.map(child => selectionParentBounds(doc, child)))
   if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0)
     throw new PluginApiError('invalid_value', 'Group children do not have a finite non-empty bounds')
   const near = (a: number, b: number) => Math.abs(a - b) <= 1e-10 * Math.max(1, Math.abs(b))
