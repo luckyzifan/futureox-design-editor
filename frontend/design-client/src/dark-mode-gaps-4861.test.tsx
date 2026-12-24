@@ -165,6 +165,15 @@ describe('#4861 CSS dark-mode rules', () => {
     }
   })
 
+  test('Sketch variant labels keep dark overrides out of the light palette', () => {
+    const css = readCss('./sketch-variants.css')
+    const containers = findRules(css, selector => selector === '.sketch-variant-pills')
+    expect(containers).toHaveLength(1)
+    const items = findRules(css, selector => selector === '.sketch-variant-pills :is(span, button, input)')
+    expect(declsOf(items[0]).color).toBe('inherit')
+    expect(contrast(declsOf(containers[0]).color, declsOf(items[0]).background)).toBeGreaterThanOrEqual(4.5)
+  })
+
   test('Sketch variant pills and inputs have dark readable colors', () => {
     const css = readCss('./sketch-variants.css')
     for (const root of DARK_ROOTS) {
