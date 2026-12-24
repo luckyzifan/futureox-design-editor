@@ -79,9 +79,26 @@ export function assetLink(doc: DesignDocument, category: Category, id: string): 
     if (entry) return ref(library, entry[0])
   }
   const node = doc.nodes[id]
-  if (!node) return
-  const library = readSketchNodeBinding(doc, node, 'sketchForeignLibraryID')
-  if (library) return ref(library.toLowerCase())
+  if (node) {
+    const library = readSketchNodeBinding(doc, node, 'sketchForeignLibraryID')
+    if (library) return ref(library.toLowerCase())
+  } else {
+    const metadata = system.sketchContainers?.nodeMetadata as
+      | Record<string, { bindings?: Record<string, unknown> }>
+      | undefined
+    const stored = metadata?.[id]?.bindings?.sketchForeignLibraryID
+    if (typeof stored === 'string' && stored) return ref(stored.toLowerCase())
+    const unresolved = system.sketchContainers?.foreignSymbolsUnresolved
+    if (Array.isArray(unresolved)) {
+      for (const row of unresolved as Array<Record<string, unknown>>) {
+        if (!row || typeof row !== 'object') continue
+        const symbolId = row.symbolID ?? row.do_objectID ??
+          (row.originalMaster as { symbolID?: unknown } | undefined)?.symbolID
+        if (symbolId === id && typeof row.libraryID === 'string' && row.libraryID)
+          return ref(row.libraryID.toLowerCase())
+      }
+    }
+  }
 }
 
 export type LibraryActions = {

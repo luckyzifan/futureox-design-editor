@@ -9,6 +9,7 @@ import { applySketchLayerStyle } from './sketch-layer-style'
 import { applySketchTextStyle } from './sketch-text-style'
 import { setSketchNodeBinding } from './sketch-node-bindings'
 import { sketchComponentEntries } from './sketch-variants'
+import { sketchAssetDisabled } from './sketch-library-external'
 
 export const sketchReplaceCommands = ['sketch-replace-with-component','sketch-replace-layer-style','sketch-replace-text-style'] as const
 export type SketchReplaceKind = 'component' | 'paint' | 'text'
@@ -54,8 +55,10 @@ export function replacementSelection(editor:Editor,kind:SketchReplaceKind):Repla
 export function sketchReplacementCandidates(target:ReplaceSelection) {
   const {base,kind,ids}=target
   if (kind==='paint' || kind==='text') return Object.entries(base.designSystem?.styles??{})
-    .filter(([,style])=>style.kind===kind).map(([id,{name}])=>({id,name}))
+    .filter(([id,style])=>style.kind===kind && !sketchAssetDisabled(base, kind==='paint'?'layer':'text', id))
+    .map(([id,{name}])=>({id,name}))
   return sketchComponentEntries(base, ids.length===1 ? base.nodes[ids[0]].instance?.componentId : undefined)
+    .filter(source=>!sketchAssetDisabled(base,'symbols',source.id))
     .filter(source=>!ids.every(id=>base.nodes[id].instance?.componentId===source.id))
 }
 

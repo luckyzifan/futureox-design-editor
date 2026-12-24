@@ -1,5 +1,5 @@
 import { ChevronRight, Folder, LogIn } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { ActionContextMenu } from './ActionContextMenu'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import type { Editor } from './engine'
@@ -8,6 +8,8 @@ import { allParents } from './geometry'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { SketchLibraryActions } from './SketchLibraryActions'
 import { assetLink, editLibrary } from './sketch-library-links'
+import { sketchAssetDisabled } from './sketch-library-external'
+import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
 import { ConfirmAssetRemoval } from './ConfirmAssetRemoval'
 import { canManageAssets, copyAssets, removeAssets } from './sketch-asset-actions'
 import { AssetField, SketchAssetInspector } from './SketchAssetInspector'
@@ -58,7 +60,7 @@ function rowAtOffset(offsets: readonly number[], y: number): number {
 export function SketchAssetBrowser({
   editor,
   doc,
-  items,
+  items: sourceItems,
   category,
   id,
   title,
@@ -92,6 +94,11 @@ export function SketchAssetBrowser({
   sourceFilter?: ReactNode
   viewMode?: SketchComponentsViewMode
 }) {
+  const libraryRevision = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
+  const items = useMemo(
+    () => sourceItems.filter(item => !sketchAssetDisabled(doc, category, item.id)),
+    [sourceItems, doc, category, libraryRevision],
+  )
   const t = (zh: string, english: string) => (en ? english : zh)
   const list = useRef<HTMLDivElement>(null)
   const name = useRef<HTMLInputElement>(null)

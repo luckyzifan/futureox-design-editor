@@ -255,6 +255,106 @@ function updateVariantSetBindingPaths(doc: DesignDocument, setId: string, update
   }
 }
 
+export type VariantAxisMigration = {
+  renames: ReadonlyMap<string, string>
+  removed: ReadonlySet<string>
+  validAxes: ReadonlySet<string>
+}
+
+/** Migrate consumer bindings after a library update changed variant axes on
+ * specific master components. Unrelated components in the same document are
+ * left untouched, and nested override bindings are scoped to their own
+ * resolved instance target. */
+export function migrateVariantAxisBindings(
+  doc: DesignDocument,
+  migrations: ReadonlyMap<string, VariantAxisMigration>,
+) {
+  if (!migrations.size) return
+  const materialized = new Map<string, string>()
+  for (const node of Object.values(doc.nodes)) {
+    const origin = node.instanceOrigin
+    if (!origin || !node.instance) continue
+    const key = `${origin.owner}\0${origin.key}`
+    if (!materialized.has(key)) materialized.set(key, node.instance.componentId)
+  }
+  const templates = new Map<string, Map<string, string>>()
+  const overrideComponent = (node: DesignNode, path: string, fields: Record<string, unknown>): string | undefined => {
+    if (path === '$root') return node.instance?.componentId
+    const swapped = fields.swapComponent
+    if (typeof swapped === 'string' && doc.nodes[swapped]?.component) return swapped
+    const direct = materialized.get(`${node.id}\0${path}`)
+    if (direct) return direct
+    const origin = node.instanceOrigin
+    if (origin && materialized.has(`${origin.owner}\0${origin.key}/${path}`))
+      return materialized.get(`${origin.owner}\0${origin.key}/${path}`)
+    const componentId = node.instance?.componentId
+    if (!componentId) return undefined
+    let map = templates.get(componentId)
+    if (!map) {
+      map = templateMapFor(doc, componentId)
+      templates.set(componentId, map)
+    }
+    const targetId = map.get(path)
+    if (!targetId) return undefined
+    const target = doc.nodes[targetId]
+    if (target?.instance) return target.instance.componentId
+    return undefined
+  }
+  const reconcile = (
+    bindings: Record<string, string>,
+    componentId: string | undefined,
+  ): Record<string, string> | undefined => {
+    if (!componentId) return undefined
+    const migration = migrations.get(componentId)
+    if (!migration) return undefined
+    const next: Record<string, string> = {}
+    let changed = false
+    for (const [path, variableId] of Object.entries(bindings)) {
+      if (!isVariantPath(path)) {
+        next[path] = variableId
+        continue
+      }
+      const axis = variantBindingAxis(path)
+      if (axis === undefined) {
+        changed = true
+        continue
+      }
+      if (migration.removed.has(axis)) {
+        changed = true
+        continue
+      }
+      const renamed = migration.renames.get(axis)
+      const targetAxis = renamed ?? axis
+      if (!migration.validAxes.has(targetAxis)) {
+        changed = true
+        continue
+      }
+      if (renamed !== undefined && renamed !== axis) changed = true
+      next[`${VARIANT_BINDING_PREFIX}${targetAxis}`] = variableId
+    }
+    return changed ? next : undefined
+  }
+  for (const node of Object.values(doc.nodes)) {
+    if (!node.instance) continue
+    if (node.bindings) {
+      const next = reconcile(node.bindings, node.instance.componentId)
+      if (next) setNodeBindings(node, next)
+    }
+    for (const [path, fields] of Object.entries(node.instance.overrides)) {
+      if (!fields || typeof fields !== 'object' || Array.isArray(fields)) continue
+      const bindings = plainRecord((fields as { bindings?: unknown }).bindings)
+      if (!bindings) continue
+      const target = path === '$root'
+        ? node.instance.componentId
+        : overrideComponent(node, path, fields as Record<string, unknown>)
+      const next = reconcile(bindings, target)
+      if (!next) continue
+      if (Object.keys(next).length) (fields as { bindings?: Record<string, string> }).bindings = next
+      else delete (fields as { bindings?: Record<string, string> }).bindings
+    }
+  }
+}
+
 /** Rename binding paths for one component set axis after an axis rename. */
 export function renameVariantAxisBindingPaths(doc: DesignDocument, setId: string, oldAxis: string, newAxis: string) {
   if (oldAxis === newAxis) return

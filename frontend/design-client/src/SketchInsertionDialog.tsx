@@ -1,5 +1,5 @@
 import { SketchSelect } from './SketchSelect'
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { assetDescription } from './sketch-assets'
 import { SketchAssetPicker } from './SketchAssetPicker'
 import { placeSketchTemplate, sketchTemplates } from './sketch-templates'
@@ -13,6 +13,7 @@ import { commitPendingEdits } from './pending-edits'
 import { AppSelect } from './AppSelect'
 import { assetLink } from './sketch-library-links'
 import { allSketchLibraries, sketchLibraryDisabled, sketchLibraryName } from './sketch-library-external'
+import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
 
 export type SketchInsertionAnchor = {
   documentId: string
@@ -28,6 +29,7 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
   onClose: () => void
 }) {
   const { locale, sketchHideInsertWindow } = useInterfacePreferences()
+  const libraryRevision = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
   const en = locale === 'en'
   const symbol = anchor.kind === 'symbol'
   const frameTemplate = anchor.kind === 'frame-template'
@@ -43,7 +45,7 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
       ...(doc.designSystem?.libraries[lib.id]?.componentIds ?? []),
       ...Object.values(doc.designSystem?.libraries[lib.id]?.nodeMap ?? {}),
     ]),
-  })), [doc])
+  })), [doc, libraryRevision])
   const entries = symbol
     ? sketchComponentEntries(doc)
     : template
@@ -53,7 +55,8 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
   const category = symbol ? 'symbols' : frameTemplate ? 'frames' : graphicTemplate ? 'graphics' : 'text'
   const ownerFor = (id: string) => libraries.find(lib => (symbol || template)
     ? lib.componentIds.has(id)
-    : (id.startsWith(`${lib.id}/`) || installedStyles?.[id] === lib.id))
+    : (id.toLowerCase().startsWith(`${lib.id.toLowerCase()}/`) ||
+        (installedStyles?.[id] ?? '').toLowerCase() === lib.id.toLowerCase()))
     ?? (() => { const link = assetLink(doc, category, id); return link ? { id: link.library, name: sketchLibraryName(doc, link.library) } : undefined })()
   const candidates = entries.flatMap(entry => {
     const owner = ownerFor(entry.id)

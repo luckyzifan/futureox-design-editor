@@ -6,6 +6,7 @@ import { useProfessionalDialogText } from './professional-dialog-messages'
 import { usePropertyText } from './property-interface-messages'
 import { placeSketchTemplate, sketchTemplates } from './sketch-templates'
 import { sketchLibraryDisabled, sketchLibraryName } from './sketch-library-external'
+import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
 import { figmaTemplateSectionLabels, figmaTemplateSummaries, insertFigmaTemplate } from './figma-templates'
 import './sketch-variants.css'
 
@@ -13,6 +14,7 @@ export function SketchTemplateBrowser({editor,graphic,query='',swap=false,childr
   const {locale}=usePropertyText(), en=locale==='en'
   const [selected,setSelected]=useState('builtin')
   const doc=useSyncExternalStore(editor.subscribe,()=>editor.authoredDocument)
+  useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
   const items=sketchTemplates(doc,graphic).filter(t=>!t.library||!sketchLibraryDisabled(t.library))
   const catalogs=new Set(items.map(t=>t.library??'local'))
   const current=catalogs.has(selected)?selected:'builtin'

@@ -48,12 +48,22 @@ export function SketchLibraryActions({
   const link = assetLink(doc, category, id)
   if (!link && !instance) return null
   const source = link && librarySource(editor, link.library)
-  const unavailable = !!link && !(source && (source.file || source.workingId || source.packageJson) && desktopBridge()?.workspace)
+  const missingMaster = !!instance && !doc.nodes[id]?.component
+  const missingLibrary = (!!link && !source) || missingMaster
+  const unavailable = (!!link || missingMaster) && !(
+    !!link && source && (source.file || source.workingId || source.packageJson) && desktopBridge()?.workspace
+  )
+  const linkTargetExists = !!link && (
+    category === 'symbols' || category === 'frames' || category === 'graphics'
+      ? !!doc.nodes[link.id]
+      : true
+  )
   const locateLabel = en ? 'Locate Library…' : '定位组件库文件…'
   async function locate(file: File) {
     if (!link || editor.state.busy || editor.interactionActive) return
     const request = owner.begin(editor)
     const selection = editor.state.selection.join()
+    const session = editor.sessionGeneration
     try {
       if (file.size > 32 * 1024 * 1024)
         throw Error(en ? 'Invalid library file' : '组件库文件无效')
@@ -69,7 +79,8 @@ export function SketchLibraryActions({
         return
       const result = await importSketchLibraryFile(editor, file, locale, request, { expectedId: link.library })
       if (
-        editor.authoredDocument !== doc ||
+        editor.authoredDocument.id !== doc.id ||
+        editor.sessionGeneration !== session ||
         editor.state.selection.join() !== selection ||
         editor.state.busy ||
         editor.interactionActive ||
@@ -93,15 +104,26 @@ export function SketchLibraryActions({
   const title = link ? (en ? 'Edit in Library' : '在组件库中编辑') : en ? 'Edit Component' : '编辑组件'
   const sizeLabel = en ? 'Preserve dimensions when replacing' : '替换时保留当前尺寸'
   const unlinkLabel = en ? 'Unlink from Library' : '与组件库取消关联'
+  const canUnlink = link
+    ? linkTargetExists || (missingMaster && !!instance)
+    : missingMaster && !!instance
   const unlink = () => {
     setMenu(undefined)
-    if (!link) return
+    if (!link || !linkTargetExists) {
+      if (instance && missingMaster) detachSketchSymbols(editor, 'instance', [instance])
+      return
+    }
     const local = unlinkAsset(editor, doc, link)
     if (local) onUnlink?.(local)
   }
   return (
     <div className="sketch-source-actions">
       {instance && <b>{en ? 'Instance' : '实例'}</b>}
+      {missingLibrary && (
+        <b className="sketch-missing-library-badge" data-testid="sketch-missing-library">
+          {en ? 'Missing Library' : '缺少组件库'}
+        </b>
+      )}
       {instance && (
         <button
           type="button"
@@ -123,7 +145,7 @@ export function SketchLibraryActions({
         {link ? <BookOpen size={16} /> : <CircleArrowOutUpRight size={16} />}
         {!instance && title}
       </button>
-      {link && unavailable && desktopBridge()?.workspace && (
+      {link && unavailable && (
         <>
           <HostFileInput
             hidden
@@ -145,9 +167,20 @@ export function SketchLibraryActions({
           </button>
         </>
       )}
-      {!instance && link && (
+      {canUnlink && (!instance || missingLibrary) && (
         <button type="button" title={unlinkLabel} aria-label={unlinkLabel} onClick={unlink}>
           <Unlink size={16} />
+        </button>
+      )}
+      {instance && missingLibrary && (
+        <button
+          type="button"
+          title={en ? 'Detach Instance' : '分离实例'}
+          aria-label={en ? 'Detach Instance' : '分离实例'}
+          disabled={!canDetachSketchSymbols(editor, [instance])}
+          onClick={() => detachSketchSymbols(editor, 'instance', [instance])}
+        >
+          <CircleArrowOutUpRight size={16} />
         </button>
       )}
       {instance && (
@@ -207,7 +240,7 @@ export function SketchLibraryActions({
           >
             {en ? 'Reset Overrides' : '重设覆盖'}
           </button>
-          {link && (
+          {canUnlink && (
             <button type="button" role="menuitem" onClick={unlink}>
               {unlinkLabel}
             </button>

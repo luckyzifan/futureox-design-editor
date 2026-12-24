@@ -9,7 +9,7 @@ import { sketchSourceDisabledFieldIndex, sketchSourcePropertyFilter } from './sk
 import { ChevronDown, ImagePlus, Orbit, RotateCcw } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
-import { useId, useMemo, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, ComponentProperty, Paint } from './model'
 import { container, defaultPatternTile, paint } from './model'
@@ -30,7 +30,8 @@ import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindi
 import { effectivePrototypeInteractions } from './prototype'
 import { isSketchHotspot } from './sketch-hotspot'
 import { sketchFrameTargets } from './sketch-prototype-actions'
-import { sketchLibraryDisabled, sketchLibraryName } from './sketch-library-external'
+import { sketchLibraryDisabled, sketchLibraryName, sketchSymbolDisabled } from './sketch-library-external'
+import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
 
 function collectSubtreeDescendants(doc: DesignDocument, rootId: string): DesignNode[] {
   const result: DesignNode[] = []
@@ -251,11 +252,13 @@ function SketchSymbolOverridesSection({
 }) {
   const en = locale === 'en'
   const { tr } = usePropertyText()
+  const libraryRevision = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
   const disabledKeys = new Set(source.component?.disabledOverrides ?? [])
   const overrideState = useMemo(() => {
     const fieldIndex = sketchSourceDisabledFieldIndex(doc, source)
     const parents = editor.parentMap(doc)
     const entries = sketchComponentEntries(doc, undefined, parents)
+      .filter(entry => !sketchSymbolDisabled(doc, entry.id))
     const familyEntry = new Map<string, number>()
     entries.forEach((entry, index) => {
       const owner = variantOwner(doc, entry.id, parents)
@@ -277,7 +280,7 @@ function SketchSymbolOverridesSection({
       return result
     }
     return { fieldIndex, catalogFor }
-  }, [doc, editor, source.id])
+  }, [doc, editor, source.id, libraryRevision])
   const inventory = overrideState.fieldIndex.inventory
   if (inventory && inventory.rows.length > 0 && inventory.rows.every(row => !row.enabled)) {
     return null
@@ -709,6 +712,7 @@ export function ComponentPanel({
   const { locale, tr } = usePropertyText()
   const en = locale === 'en'
   const {uiMode,sketchPreserveInstanceSize} = useInterfacePreferences()
+  useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
   const sketch = uiMode === 'sketch'
   const locked = isEffectivelyLocked(d, n.id, parents)
   const instanceLocked = locked || (!!target && isEffectivelyLocked(d, target.id, parents))
@@ -833,6 +837,7 @@ export function ComponentPanel({
     return typeof library === 'string' && library ? sketchLibraryName(d, library) : undefined
   }
   const libraryOwnedDisabled = (id: string) => {
+    if (sketchSymbolDisabled(d, id)) return true
     const libraries = d.designSystem?.libraries ?? {}
     for (const libId of Object.keys(libraries)) {
       const library = libraries[libId]
@@ -1477,7 +1482,14 @@ export function ComponentPanel({
             </div>
             )
           })}
-          {sketch && source && <SketchLibraryActions editor={editor} id={source.id} category="symbols" instance={target.id} />}
+          {sketch && target?.instance && (
+            <SketchLibraryActions
+              editor={editor}
+              id={source?.id ?? target.instance.componentId}
+              category="symbols"
+              instance={target.id}
+            />
+          )}
           {!sketch && <p className="component-source">{source?.name || tr('主组件缺失')}</p>}
           {!sketch && source?.component?.description && (
             <p className="muted component-description-readout">{source.component.description}</p>
@@ -1492,7 +1504,9 @@ export function ComponentPanel({
                 disabled={instanceLocked}
                 minMenuWidth={180}
                 placeholder={swapSelectedLabel}
-                options={sketchComponentEntries(d, target.instance.componentId).map(c => ({ value: c.id, label: c.name }))}
+                options={sketchComponentEntries(d, target.instance.componentId)
+                  .filter(c => c.id === target.instance?.componentId || !libraryOwnedDisabled(c.id))
+                  .map(c => ({ value: c.id, label: c.name }))}
                 onChange={(next) => editor.swapInstance(target.id, next, sketchPreserveInstanceSize)}
               />
             </label>

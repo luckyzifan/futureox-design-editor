@@ -14,6 +14,7 @@ import {
   libraryIsReferenced,
   libraryMessage,
   prepareSketchLibraryFile,
+  releaseLibraryKeepingInstances,
 } from './sketch-library-operations'
 import {
   applyRegisteredSketchLibraries,
@@ -125,7 +126,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
       })
     }
     return [...map.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
-  }, [installed, records])
+  }, [installed, records, doc])
 
   const chooseFile = (id: string | 'new') => {
     imports.invalidate()
@@ -203,7 +204,9 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
         if (fallback) editor.switchPage(fallback.id)
       }
       if (libraryIsReferenced(doc, entry.id)) {
-        done = detachAndUninstallLibrary(editor, editor.authoredDocument, entry.id, locale)
+        done = sketchMode
+          ? releaseLibraryKeepingInstances(editor, editor.authoredDocument, entry.id, locale)
+          : detachAndUninstallLibrary(editor, editor.authoredDocument, entry.id, locale)
       } else {
         try {
           const result = editor.change('卸载组件库', draft => {
@@ -361,10 +364,10 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
                       type="button"
                       className="dialog-btn"
                       disabled={busy}
-                      title={referenced ? tr('解除当前文档中的引用后卸载组件库') : undefined}
+                      title={referenced && !sketchMode ? tr('解除当前文档中的引用后卸载组件库') : undefined}
                       onClick={() => uninstall(entry)}
                     >
-                      {referenced ? tr('解绑并卸载') : tr('卸载组件库')}
+                      {referenced && !sketchMode ? tr('解绑并卸载') : tr('卸载组件库')}
                     </button>
                   )}
                   {!entry.installedDigest && record && (

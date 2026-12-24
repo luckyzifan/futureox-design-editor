@@ -91,3 +91,87 @@ export function allSketchLibraries(doc: DesignDocument): ExternalLibraryRef[] {
 export function sketchLibraryDisabled(id: string): boolean {
   return !isSketchLibraryEnabled(id)
 }
+
+/** Owning library for a Sketch symbol, including embedded foreign symbols
+ * and retained/imported metadata. Returns the installed key verbatim. */
+export function sketchSymbolLibraryOwner(doc: DesignDocument, id: string): string | undefined {
+  for (const [libraryId, library] of Object.entries(doc.designSystem?.libraries ?? {})) {
+    if (library.componentIds.includes(id) || Object.values(library.nodeMap).includes(id)) return libraryId
+  }
+  const node = doc.nodes[id]
+  const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as
+    | Record<string, { bindings?: Record<string, unknown> }>
+    | undefined
+  const raw = node?.bindings?.sketchForeignLibraryID ?? metadata?.[id]?.bindings?.sketchForeignLibraryID
+  return typeof raw === 'string' && raw ? raw : undefined
+}
+
+export function sketchSymbolDisabled(doc: DesignDocument, id: string): boolean {
+  const owner = sketchSymbolLibraryOwner(doc, id)
+  return !!owner && sketchLibraryDisabled(owner)
+}
+
+/** Owning library for any Sketch asset category, matched by installed
+ * membership or source identity without relying on names. */
+export function sketchAssetLibraryOwner(
+  doc: DesignDocument,
+  category: 'symbols' | 'frames' | 'graphics' | 'text' | 'layer' | 'color',
+  id: string,
+): string | undefined {
+  if (category === 'symbols' || category === 'frames' || category === 'graphics') {
+    const symbols = sketchSymbolLibraryOwner(doc, id)
+    if (symbols) return symbols
+    const snapshot = doc.designSystem?.sketchContainers
+    const tables = category === 'symbols'
+      ? [snapshot?.foreignSymbols, snapshot?.foreignVariantSets, snapshot?.foreignSymbolsUnresolved]
+      : []
+    for (const rows of tables) {
+      if (!Array.isArray(rows)) continue
+      for (const row of rows as Array<Record<string, unknown>>) {
+        if (!row || typeof row !== 'object') continue
+        const symbolId = row.symbolID ?? row.do_objectID ??
+          (row.originalMaster as { symbolID?: unknown } | undefined)?.symbolID
+        if (symbolId === id && typeof row.libraryID === 'string' && row.libraryID) return row.libraryID
+      }
+    }
+    return undefined
+  }
+  const slash = id.indexOf('/')
+  if (slash > 0) return id.slice(0, slash)
+  const system = doc.designSystem
+  if (!system) return undefined
+  if (category === 'text' || category === 'layer') {
+    const installed = system.sketchContainers?.sketchInstalledStyles as Record<string, string> | undefined
+    if (installed?.[id]) return installed[id]
+    const table = category === 'text' ? 'foreignTextStyles' : 'foreignLayerStyles'
+    const rows = system.sketchContainers?.[table]
+    if (Array.isArray(rows)) {
+      const row = (rows as Array<Record<string, any>>).find(entry =>
+        entry?.localSharedStyle?.do_objectID === id)
+      if (typeof row?.libraryID === 'string' && row.libraryID) return row.libraryID
+    }
+    return undefined
+  }
+  if (category === 'color') {
+    const wires = system.sketchContainers?.sketchSwatchVariables as Record<string, string> | undefined
+    const wire = (wires?.[id] ?? id).toUpperCase()
+    const rows = system.sketchContainers?.foreignSwatches
+    if (Array.isArray(rows)) {
+      const row = (rows as Array<Record<string, any>>).find(entry => {
+        const local = String(entry?.localSwatch?.do_objectID ?? '').toUpperCase()
+        return local && (local === id.toUpperCase() || local === wire)
+      })
+      if (typeof row?.libraryID === 'string' && row.libraryID) return row.libraryID
+    }
+  }
+  return undefined
+}
+
+export function sketchAssetDisabled(
+  doc: DesignDocument,
+  category: 'symbols' | 'frames' | 'graphics' | 'text' | 'layer' | 'color',
+  id: string,
+): boolean {
+  const owner = sketchAssetLibraryOwner(doc, category, id)
+  return !!owner && sketchLibraryDisabled(owner)
+}

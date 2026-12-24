@@ -62,6 +62,7 @@ import { sketchWireSources } from './sketch-prototype-actions'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
 import { applySketchLayerStyle } from './sketch-layer-style'
 import { placeSketchTemplate, sketchTemplates } from './sketch-templates'
+import { sketchAssetDisabled, sketchLibraryDisabled, sketchSymbolDisabled } from './sketch-library-external'
 import { requestSketchWorkspaceAction, type SketchWorkspaceAction } from './sketch-workspace-actions'
 import { canSetSelectionFillRule } from './vector-fill-rule'
 import { localizedToolCommands, toolForCommand, unavailableReason } from './tool-registry'
@@ -1144,6 +1145,7 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale, context?: Re
   const readOnly = readOnlyBlock(editor, context, locale)
   const selectionLocked = selection.length > 0 && lockedSelectionIds(editor).length > 0
   for (const [id, style] of Object.entries(doc.designSystem?.styles ?? {})) {
+    if (sketchAssetDisabled(doc, style.kind === 'text' ? 'text' : 'layer', id)) continue
     const fields = style.kind === 'text' ? ['textStyle'] as const
       : style.kind === 'effect' ? ['effects'] as const
         : style.kind === 'grid' ? ['layoutGrids'] as const
@@ -1169,6 +1171,7 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale, context?: Re
     })
   }
   for (const [id, variable] of Object.entries(doc.designSystem?.variables ?? {})) {
+    if (sketchAssetDisabled(doc, 'color', id)) continue
     const pathOf = (node: DesignNode) => variable.kind === 'color'
       ? node.fills.length ? 'fills.0.color' : node.strokes.length ? 'strokes.0.paint.color' : undefined
       : variable.kind === 'number' ? 'width'
@@ -1190,6 +1193,7 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale, context?: Re
   }
   if (interfacePreference.getSnapshot().uiMode === 'sketch') {
     for (const graphic of [false, true]) for (const { node, library } of sketchTemplates(doc, graphic)) {
+      if (library && sketchLibraryDisabled(library)) continue
       const reason = readOnly ?? (busy || editor.interactionActive
         ? phrase(locale, '请先结束当前操作', 'Finish the current operation first') : undefined)
       push({
@@ -1544,8 +1548,9 @@ function componentSearchRows(editor: Editor, locale: InterfaceLocale, mode: UiMo
   for (const library of Object.values(doc.designSystem?.libraries ?? {})) {
     for (const id of [...library.componentIds, ...Object.values(library.nodeMap)]) libraries.set(id, library.name)
   }
-  const candidates = mode === 'sketch' ? sketchComponentEntries(doc, undefined, parents) : componentSources(doc)
   const sketch = mode === 'sketch'
+  const candidates = (sketch ? sketchComponentEntries(doc, undefined, parents) : componentSources(doc))
+    .filter(item => !sketch || !sketchSymbolDisabled(doc, item.id))
   return candidates.map(({ id, name }, index): CommandSearchEntry => {
     const node = doc.nodes[id]
     const parent = doc.nodes[parents.get(node.id) ?? '']
