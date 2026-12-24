@@ -8,12 +8,12 @@ import type { UiMode } from './interface-preference'
 import {apply,inverse,worldMatrix} from './geometry'
 import type {CanvasCamera,CanvasSize} from './canvas-camera'
 import {screenToWorld} from './canvas-camera'
-import {adjustLayoutHandle,formatGridTrackReadout,gridLayoutOverlay,layoutHandles,mutateGridTrackCount,resizeGridTrack,updateGridChildSpan,type GridTrackDivider,type LayoutHandle} from './canvas-layout-handles'
+import {adjustLayoutHandle,formatGridTrackReadout,gridLayoutOverlay,layoutHandleForPair,layoutHandles,mutateGridTrackCount,resizeGridTrack,updateGridChildSpan,type GridTrackDivider,type LayoutHandle} from './canvas-layout-handles'
 import {NumberField} from './fields'
 import {useProfessionalDialogText} from './professional-dialog-messages'
 import { SKETCH_SELECTION } from './selection-blue'
 
-function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTargetCell=null}:{editor:Editor;view:CanvasCamera;size:CanvasSize;visible:boolean;uiMode?:UiMode;dropTargetCell?:{columnStart:number;rowStart:number}|null}){
+function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTargetCell=null,stackDrop=null}:{editor:Editor;view:CanvasCamera;size:CanvasSize;visible:boolean;uiMode?:UiMode;dropTargetCell?:{columnStart:number;rowStart:number}|null;stackDrop?:import('./stack-drag-preview').StackDropIndicator|null}){
   const {tr}=useProfessionalDialogText()
   const panel = useEditorPanelSlice(
     editor,
@@ -188,11 +188,22 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
       </>
     )
   }
+  const stackDropMarkup = (() => {
+    if (!stackDrop || !visible) return null
+    const wm = worldMatrix(panel.doc, stackDrop.frameId, parentMap ?? editor.parentMap(panel.doc))
+    const toScreen = (x: number, y: number) => { const w = apply(wm, { x, y }); return { x: w.x * view.zoom + view.x, y: w.y * view.zoom + view.y } }
+    const a = toScreen(stackDrop.x1, stackDrop.y1), b = toScreen(stackDrop.x2, stackDrop.y2)
+    return <g data-testid="stack-insertion-indicator" data-frame-id={stackDrop.frameId} data-axis={stackDrop.axis} pointerEvents="none">
+      <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={accent} strokeWidth={2.5} strokeLinecap="round"/>
+      <circle cx={a.x} cy={a.y} r={3} fill={accent}/><circle cx={b.x} cy={b.y} r={3} fill={accent}/>
+    </g>
+  })()
   if (!n.layout || !layoutGeometry) {
     return (
       <div ref={host} className="canvas-layout-handles canvas-grid-child-handles" data-ui-mode={uiMode} style={{ visibility: visible ? 'visible' : 'hidden' }}>
         <svg width={size.width} height={size.height} style={{ visibility: visible ? 'visible' : 'hidden' }}>
           {renderChildGridEmptyCells()}
+          {stackDropMarkup}
         </svg>
         {renderChildGridSpanControls()}
       </div>
@@ -201,11 +212,29 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   const nodeId = id, nodeLayout = n.layout
   const matrix=layoutGeometry.matrix
   // When the layers overlap, the geometric gap can disappear during preview.
-  // Keep the captured element mounted until the drag commits or cancels.
+  // Track the captured child pair and evaluate it from the live document so
+  // deep negative gaps never freeze the handle at its pointer-down position.
   const drag = active.current
-  const handles = drag?.id === nodeId && !layoutGeometry.handles.some(handle => handle.key === drag.handle.key)
-    ? [...layoutGeometry.handles, drag.handle]
-    : layoutGeometry.handles
+  let handles = layoutGeometry.handles
+  if (drag?.id === nodeId) {
+    const pair = drag.handle.pair
+    if (pair) {
+      const samePair = (handle: LayoutHandle) => handle.pair?.[0] === pair[0] && handle.pair?.[1] === pair[1]
+      const live = layoutGeometry.handles.find(samePair)
+      if (live) {
+        if (live.key !== drag.handle.key) {
+          const rebound: LayoutHandle = { ...live, key: drag.handle.key }
+          Object.defineProperty(rebound, 'pair', { value: live.pair, enumerable: false })
+          handles = layoutGeometry.handles.map(handle => handle === live ? rebound : handle)
+        }
+      } else {
+        const next = layoutHandleForPair(panel.doc, nodeId, pair, drag.handle.axis, drag.handle.key)
+        if (next) handles = [...layoutGeometry.handles, next]
+      }
+    } else if (!layoutGeometry.handles.some(handle => handle.key === drag.handle.key)) {
+      handles = [...layoutGeometry.handles, drag.handle]
+    }
+  }
   const inputProperty = input?.handle.property
   const inputMin = inputProperty ? layoutGapMinimum(nodeLayout.mode, inputProperty, uiMode) : 0
   const point=(e:{clientX:number;clientY:number},camera=view)=>{const b=host.current!.getBoundingClientRect();return screenToWorld(camera,{x:e.clientX-b.left,y:e.clientY-b.top})}
@@ -436,6 +465,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
           </g>
         )
       })}
+      {stackDropMarkup}
       {handles.map(h=>{const p=handleScreenPoint(h);if(!p)return null;return <g key={h.key} data-testid={`layout-handle-${h.key}`} pointerEvents="all" onPointerDown={e=>start(e,h)} onPointerEnter={()=>setHoverKey(h.key)} onPointerLeave={()=>setHoverKey(key=>key===h.key?null:key)} style={{cursor:cursorFor(h.axis,matrix)}}>
       <rect x={p.x-6} y={p.y-6} width={12} height={12} fill="transparent"/>
       <line x1={p.x-(h.axis==='y'?5:0)} y1={p.y-(h.axis==='x'?5:0)} x2={p.x+(h.axis==='y'?5:0)} y2={p.y+(h.axis==='x'?5:0)} stroke={accent} strokeWidth={2.5}/>
@@ -531,5 +561,6 @@ export const CanvasLayoutHandles = memo(CanvasLayoutHandlesImpl, (prev, next) =>
   prev.size.width === next.size.width &&
   prev.size.height === next.size.height &&
   prev.dropTargetCell?.columnStart === next.dropTargetCell?.columnStart &&
-  prev.dropTargetCell?.rowStart === next.dropTargetCell?.rowStart
+  prev.dropTargetCell?.rowStart === next.dropTargetCell?.rowStart &&
+  prev.stackDrop === next.stackDrop
 )

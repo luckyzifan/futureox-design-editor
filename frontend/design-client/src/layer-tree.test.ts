@@ -168,7 +168,7 @@ test('Figma panel keeps the flow order through both stacking choices and caches 
   expect(display(implicit, true)).toEqual(flow)
   expect(display(first, true)).toEqual(flow)
   expect(display(last, true)).toEqual(flow)
-  expect(display(last, false)).toEqual([...flow].reverse())
+  expect(display(last, false)).toEqual(flow)
   expect(display(last, true)).toEqual(flow)
 })
 

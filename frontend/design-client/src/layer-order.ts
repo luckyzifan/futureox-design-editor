@@ -11,13 +11,14 @@ export function stackOrder(layout: Pick<AutoLayout, 'reverseFlow' | 'stackingOrd
   return layout.stackingOrder ?? (layout.reverseFlow ? 'first-on-top' : 'last-on-top')
 }
 
-/** Whether storage order already matches the layer list. Figma stacks
- * display their layout flow, with the same direction as the layout kernel. */
+/** Whether storage order already matches the layer list. Both Figma and
+ * Sketch stacks display their layout flow; explicit stacking order only
+ * changes painter slots, never layer-list order. */
 export function layerFlowOrder(node: LayerOrder | undefined, figmaFlow = false) {
   const layout = node?.layout
   if (!layout || layout.mode === 'none') return false
   if (layout.mode === 'grid') return true
-  return figmaFlow ? stackOrder(layout) === 'last-on-top' : !layout.stackingOrder && !layout.reverseFlow
+  return stackOrder(layout) === 'last-on-top'
 }
 
 export function displayedLayerChildren<T>(node: LayerOrder | undefined, children: readonly T[], figmaFlow = false): T[] {

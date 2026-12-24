@@ -12,7 +12,9 @@ pub(crate) mod axis;
 mod graphic_resize;
 mod grid_solver;
 mod text_constraints;
+mod relative;
 use axis::*;
+use relative::fit_relative_line;
 use graphic_resize::resize_graphic_member;
 use grid_solver::*;
 use text_constraints::{scale_text_for_constraint, scaled_source_text_box, text_constraint_scale};
@@ -994,98 +996,6 @@ fn distribution_for_stack(
         Align::Center | Align::UnsafeCenter => (free / 2., gap),
         Align::End | Align::UnsafeEnd => (free, gap),
         _ => (align.offset(free), gap),
-    }
-}
-fn fit_relative_line(
-    doc: &mut Document,
-    ids: &[String],
-    axis: usize,
-    capacity: f64,
-    gap: f64,
-    outset: impl Fn(&str) -> [f64; 4],
-    sketch_stack: bool,
-) {
-    let mut space = capacity - gap * ids.len().saturating_sub(1) as f64;
-    let mut requested = 0.;
-    // (id, local_axis, desired_local_size, projected_extent, min_projected_extent, fixed_part, coeff, local_min, local_max)
-    let mut relative = Vec::new();
-    // Relative children whose local relative axis projects ~0 onto the container
-    // axis must apply their own local size without mutating an orthogonal Fixed axis (#4617).
-    let mut uncoupled = Vec::new();
-    for id in ids {
-        let node = &doc.nodes[id];
-        let border = outset(id);
-        if let Some((local_axis, size, extent, coeff)) =
-            relative_size_with_mode(node, axis, capacity, border, sketch_stack)
-        {
-            if coeff <= 1e-9 {
-                space -= extent;
-                uncoupled.push((id, local_axis, size));
-            } else {
-                let s = node.sizing_ref();
-                let (local_min, local_max) = if local_axis == 0 {
-                    (s.min_width, s.max_width)
-                } else {
-                    (s.min_height, s.max_height)
-                };
-                let fixed_part = (extent - coeff * size).max(0.);
-                let minimum = coeff * local_min + fixed_part;
-                relative.push((
-                    id, local_axis, size, extent, minimum, fixed_part, coeff, local_min, local_max,
-                ));
-                requested += extent;
-            }
-        } else if mode(&node.sizing_value(), axis) == SizeMode::Fill {
-            space -= box_limits(node, axis, border, sketch_stack).0;
-        } else {
-            space -= box_metrics(node, border, sketch_stack)[axis + 2];
-        }
-    }
-    for (id, local_axis, size) in uncoupled {
-        resize_axis(doc.nodes.get_mut(id).unwrap(), local_axis, size);
-    }
-    if requested <= space || requested == 0. {
-        for (id, local_axis, size, _, _, _, _, _, _) in relative {
-            resize_axis(doc.nodes.get_mut(id).unwrap(), local_axis, size);
-        }
-        return;
-    }
-    // Shrink proportionally if the requested widths and fixed siblings
-    // overrun the line. Remove items at their minimum before distributing
-    // the remaining space. Resize ONLY the authored relative local axis so
-    // rotated children never mutate a Fixed orthogonal axis (#4617).
-    let minimum_fraction = |extent: f64, minimum: f64| {
-        if extent > 0. { minimum / extent } else { 0. }
-    };
-    relative.sort_by(|a, b| minimum_fraction(b.3, b.4).total_cmp(&minimum_fraction(a.3, a.4)));
-    let mut remaining = relative.as_slice();
-    while let Some((&(id, local_axis, size, extent, minimum, _, _, local_min, _), rest)) =
-        remaining.split_first()
-    {
-        if extent * (space.max(0.) / requested.max(f64::MIN_POSITIVE)) >= minimum {
-            break;
-        }
-        let node = doc.nodes.get_mut(id).unwrap();
-        if extent > minimum + 1e-9 {
-            resize_axis(node, local_axis, local_min);
-        } else {
-            resize_axis(node, local_axis, size);
-        }
-        space -= minimum;
-        requested -= extent;
-        remaining = rest;
-    }
-    let scale = (space.max(0.) / requested.max(f64::MIN_POSITIVE)).min(1.);
-    for &(id, local_axis, size, extent, minimum, fixed_part, coeff, local_min, local_max) in
-        remaining
-    {
-        let n = doc.nodes.get_mut(id).unwrap();
-        if scale < 1. && extent > minimum + 1e-9 {
-            let target_local = ((extent * scale - fixed_part) / coeff).clamp(local_min, local_max);
-            resize_axis(n, local_axis, target_local);
-        } else {
-            resize_axis(n, local_axis, size);
-        }
     }
 }
 fn enforce_stack_layout_invariants(

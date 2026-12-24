@@ -29,7 +29,6 @@ import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemov
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { clipboardRenderSnapshot, type ClipboardRenderSnapshot } from './clipboard-render-snapshot'
 import { SelectionCommandError, assertStructuralParent, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
-
 import { absoluteSizing, clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
 import { switchToGridLayout } from './layout-properties'
 import { uprightTransformPatches } from './text-transform'
@@ -40,7 +39,6 @@ import { layerExpanded } from './layer-tree'
 import { removeVariantAxisBindingPaths } from './variant-binding-paths'
 import { bindVariantAxisVariable, unbindVariantAxisVariable } from './variant-bindings'
 import { permitsFigmaDevMutation, type FigmaDevMutationExemption } from './editor-mutation-policy'
-
 export { strokeHasInk } from './stroke-ink'
 import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
@@ -105,6 +103,7 @@ import { nextVectorEditLatch } from './figma-vector-edit'
 import { defaultPencil, defaultBrush, defaultMarker, defaultTape, freehandToolActionLabel, SKETCH_PENCIL_COLOR, type FreehandTool, type PencilSettings } from './freehand'
 import { drawBrushPresetId, reconcileDrawBrush } from './draw-brush-style'
 import { wrappedInsertion } from './layout-order'
+import { previewParkedStackOrder, stackDropPreview as stackDropIndicator } from './stack-drag-preview'
 import { sketchMaskScene } from './render-outline-mask'
 import { breakOpenPageMaskChain, creationToolStaysArmed } from './shape-creation'
 import { isEmptyLeafAlphaMask } from './mask-coverage'
@@ -154,7 +153,6 @@ function disabledOverrideFields(doc: DesignDocument, id: string): Set<string> | 
   const fields = sketchSourceDisabledFields(doc, sourceRoot, sourceNodeId)
   return fields.size ? fields : null
 }
-
 import type { Tool, View, PickSnapshot, EditorState } from './engine-types'
 export type { Tool, View, PickSnapshot, EditorState } from './engine-types'
 /** Internal audit receipt, not replay authorization. The normalized document is
@@ -1073,12 +1071,10 @@ export class Editor {
   // instead of one component.
   private pendingView: EditorState['view'] | null = null
   private commandView?: EditorState['view']
-
   /** Fit, typed zoom and zoom shortcuts publish a complete camera target. */
   setViewFromCommand(view: EditorState['view']) {
     this.setState({ view }, undefined, 'command')
   }
-
   isCommandView(view: EditorState['view']) {
     return this.commandView === view
   }
@@ -2982,7 +2978,7 @@ export class Editor {
             && materializeGroupContent(doc, roots[0])
           if (hugGroup) inferred.padding = [0, 0, 0, 0]
           if (!sketch || target.kind !== 'section') target.kind = 'frame'
-          target.layout = { ...defaultLayout(), ...target.layout, mode: 'horizontal' }
+          target.layout = { ...defaultLayout(), ...target.layout, mode: 'horizontal', ...(sketch && (!target.layout || target.layout.mode === 'none') ? { stackingOrder: 'first-on-top' as const } : {}) }
           if (!applyInferredFrame(doc, target.id, inferred) && target.kind !== 'section' && target.children.length >= 2) {
             const tree = JSON.parse(
               inferred_hierarchy_json(
@@ -3014,7 +3010,7 @@ export class Editor {
       frame.name = roots.length === 1 ? autoLayoutWrapperName(this.state.doc.nodes[roots[0]], createdName) : createdName
       frame.fills = []
       frame.clip = false
-      frame.layout = defaultLayout(); frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+      frame.layout = sketch ? { ...defaultLayout(), stackingOrder: 'first-on-top' } : defaultLayout(); frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
       frame.transform = multiply(inverse(pm), translate(box.x - outset, box.y - outset))
       const result = this.change(sketch ? sketchStackHistoryLabel('create', pref.locale) : '创建自动布局', doc => {
         assertOwner(doc); layoutCommandAdmission(doc, ids)
@@ -3079,13 +3075,16 @@ export class Editor {
     return result
   }
   previewLayoutOrder(id: string, point: Point): boolean {
-    const base = this.transaction?.previewBase || this.transaction?.doc || this.state.doc,
+    const tx=this.transaction,saved=tx?.copy?.flowSizing.get(id)??tx?.flow?.sizing.get(id)??tx?.placementSizing?.get(id)
+    if(saved){const parked=previewParkedStackOrder(this,id,point,saved);if(parked!==undefined)return parked}
+    const base = tx?.previewBase || tx?.doc || this.state.doc,
       parents = this.parentMap(base), parent = parents.get(id),
       // Flow order comes from the live preview so dragging back still updates.
       p = this.state.doc.nodes[parent || ''] ?? base.nodes[parent || ''], n = base.nodes[id]
     if (!p?.layout || p.layout.mode === 'none' || n.sizing?.absolute || n.kind === 'slice') return false
     const cursor = apply(inverse(worldMatrix(base, p.id, parents)), point),
       axis = p.layout.mode === 'vertical' ? 1 : 0
+    if(cursor.x<0||cursor.y<0||cursor.x>p.width||cursor.y>p.height)return false
     if (p.layout.mode === 'grid') {
       const preview = gridDragPreview(base, p.id, id, cursor)
       if (!preview) return false
@@ -3097,17 +3096,15 @@ export class Editor {
     const flow = p.children.filter(child => child !== id && base.nodes[child].visible && !base.nodes[child].sizing?.absolute && base.nodes[child].kind !== 'slice')
     if (reverse) flow.reverse()
     let before: string | undefined
-    if (p.layout.wrap)
-      before = wrappedInsertion(this.state.doc.nodes, flow, cursor, axis)
-    else
-      before = flow.find((child) => {
-        const c = this.state.doc.nodes[child]
-        const m = c.transform
-        const center = axis
-          ? m[5] + (m[1] * c.width + m[3] * c.height) / 2
-          : m[4] + (m[0] * c.width + m[2] * c.height) / 2
-        return (axis ? cursor.y : cursor.x) < center
-      })
+    if (p.layout.wrap) before = wrappedInsertion(this.state.doc.nodes, flow, cursor, axis)
+    else {
+      const at = flow.filter((child) => {
+        const c = this.state.doc.nodes[child], m = c.transform
+        const center = axis ? m[5] + (m[1] * c.width + m[3] * c.height) / 2 : m[4] + (m[0] * c.width + m[2] * c.height) / 2
+        return (axis ? cursor.y : cursor.x) >= center
+      }).length
+      before = flow[at]
+    }
     const children = p.children.filter((child) => child !== id)
     const at = before ? children.indexOf(before) + Number(!!reverse) : reverse ? 0 : children.length
     children.splice(at, 0, id)
@@ -3137,6 +3134,7 @@ export class Editor {
     }
     return true
   }
+  stackDropPreview(ids: readonly string[], point: Point) { return stackDropIndicator(this, ids, point) }
   createComponent() {
     const ids = this.topSelection()
     const figma = interfacePreference.getSnapshot().uiMode === 'figma'

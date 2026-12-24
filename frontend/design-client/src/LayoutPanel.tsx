@@ -213,10 +213,9 @@ export function LayoutPanel({
     const current = target.layout
     if (!current || (current.mode !== 'horizontal' && current.mode !== 'vertical')) return
     if (stackOrder(current) !== order) {
-      // Mirror the painter slots while preserving the flow's visual sequence.
-      const flowing = target.children.filter(id => !doc.nodes[id].sizing?.absolute).reverse()
-      let index = 0
-      target.children = target.children.map(id => doc.nodes[id].sizing?.absolute ? id : flowing[index++])
+      // Mirror every painter slot so Ignore Stack children also follow the
+      // stack's stacking order while preserving the flow's visual sequence.
+      target.children = [...target.children].reverse()
     }
     current.stackingOrder = order
     delete current.reverseFlow

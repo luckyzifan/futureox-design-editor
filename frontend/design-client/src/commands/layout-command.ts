@@ -110,6 +110,14 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
   if (inplace && (options.id !== undefined || options.name !== undefined)) reject('invalid_params', 'id and name apply only to newly created wrappers')
   const layout = { ...defaultLayout(), ...(inplace ? target.layout : undefined), mode: options.mode }
   if (layout.mode !== 'horizontal' && layout.align === 'baseline') layout.align = 'start'
+  const newSketchStack = sketch && (inplace ? !target.layout || target.layout.mode === 'none' : true)
+  if (newSketchStack && layout.stackingOrder === undefined && !layout.reverseFlow) layout.stackingOrder = 'first-on-top'
+  const storageOrder = (ids: string[]) => {
+    if (layout.stackingOrder !== 'first-on-top' || !newSketchStack) return ids
+    const flowing = ids.filter(id => !doc.nodes[id]?.sizing?.absolute).reverse()
+    let at = 0
+    return ids.map(id => doc.nodes[id]?.sizing?.absolute ? id : flowing[at++])
+  }
   if (sketch) {
     layout.justify = sketchAlignment(layout.justify) as AutoLayout['justify']
     layout.align = sketchAlignment(layout.align) as AutoLayout['align']
@@ -127,7 +135,7 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
     layout.padding = padding
   }
   if (inplace) {
-    const children = childOrder(doc, target.children, options.mode, options.order ?? 'scene')
+    const children = storageOrder(childOrder(doc, target.children, options.mode, options.order ?? 'scene'))
     const needsSketchTag = sketch && target.bindings?.sketchStack !== 'true'
     return { pageId: index.pageId, target: target.id, layout, childOrder: children, changed: target.kind !== 'frame' || !equalValue(target.layout, layout) || !equalValue(target.children, children) || needsSketchTag, sketch }
   }
@@ -140,7 +148,7 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
   if (options.name !== undefined && (!options.name.trim() || options.name.length > 200)) reject('invalid_params', 'Wrapper name must contain 1–200 characters')
   configureSelectionWrapper(wrapper, wrap); wrapper.name = options.name ?? '自动布局'
   wrapper.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
-  return { pageId: index.pageId, target: wrapper.id, wrapper, wrap, layout, childOrder: childOrder(doc, wrap.ids, options.mode, options.order ?? 'axis'), changed: true, sketch }
+  return { pageId: index.pageId, target: wrapper.id, wrapper, wrap, layout, childOrder: storageOrder(childOrder(doc, wrap.ids, options.mode, options.order ?? 'axis')), changed: true, sketch }
 }
 export function applyLayoutAdd(doc: DesignDocument, plan: LayoutAddPlan, flow = true) {
   if (!plan.changed) return

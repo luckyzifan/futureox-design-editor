@@ -21,16 +21,14 @@ import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { recoverInteractionPreview } from './kernel/interaction-preview-recovery'
 import { avoidSelectionSizePillText, selectionSizeLabel, selectionSizePillLayout, pillTextQuery } from './selection-size-label'
 import { sketchStackArrowPlan } from './sketch-stack-commands'
+import { sameStackDrop, type StackDropIndicator } from './stack-drag-preview'
 import { dragFade } from './sketch-fade-geometry'
-
 import { MakeGridCanvasPreview, OffsetPathOriginalPreview, RotateCopiesCanvasPreview, VectorEditBar, VectorPathHover, type VectorHoverProbe } from './VectorEditOverlay'
 import { FigmaVectorOperationToolbar } from './FigmaVectorOperationToolbar'
 import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode, vectorVertexDegrees } from './vector-editing-depth'
 import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance } from './typography-advanced'
-
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
 import { nextUniqueSketchFrameName } from './sketch-container-commands'
-
 import { sketchLayoutShown } from './sketch-canvas-grids'
 import { COMPONENT_PURPLE, HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX, KEYBOARD_CURSOR_STROKE_PX, KEYBOARD_MARQUEE_DASH_PX, KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, SELECTION_BLUE, selectionStroke, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
@@ -52,7 +50,6 @@ import { clippedEntryBounds, localMeasurementSpace } from './canvas-measurement-
 import { canvasText } from './canvas-interface-messages'
 import { sketchSectionCoversViewport } from './sketch-sections'
 import { sketchRevealTopMargin, sketchStatusOffset } from './sketch-layout-metrics'
-
 import { sketchComponentAction } from './sketch-variants'
 import { frameTitleShown, visibleTitleEntries } from './page-frame-chrome'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
@@ -989,7 +986,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       finishDragTrace(previous, ActionOutcome.cancelled, layoutChanged ? ActionReason.none : ActionReason.staleSession)
       drag.current = null; pendingBoardMove.current = null; pendingSourceDrag.current = null
       setActiveTransformKind(null); setShapePreview(null); setHeldCreation(null)
-      dropGestureFollow(); restoreGpuOverlays(); retainedMove.current?.restore(); setPanning(false); setRubber(null); clearMoveGuides()
+      dropGestureFollow(); restoreGpuOverlays(); retainedMove.current?.restore(); setPanning(false); setRubber(null); clearMoveGuides(); setStackDrop(null)
       if (host.current?.hasPointerCapture(previous.pointerId)) host.current.releasePointerCapture(previous.pointerId)
     }
     return () => { cancelQueuedMove(); clearMouseCaptureRecovery() }
@@ -1297,6 +1294,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!next) setMarqueePreview(null)
   }
   const [activeTransformKind, setActiveTransformKind] = useState<'move' | 'rotate' | 'resize' | 'scale' | null>(null)
+  const [stackDrop, setStackDrop] = useState<StackDropIndicator | null>(null)
   type MoveGuides = {
     x?: SmartGuideSegment
     y?: SmartGuideSegment
@@ -5141,7 +5139,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       } : placementPoint
       const free = !insideParentFrame(d.sourceDocument || editor.state.doc, d.ids, placementPoint, d.sourceParents)
       if (!d.duplicating) editor.previewFreeMove(d.ids, free, uiMode === 'figma')
-      if (!space.current && !free && !d.duplicating && d.ids.length === 1 && editor.previewLayoutOrder(d.ids[0], layoutPointer)) {
+      const stackPreview = !space.current && d.ids.length === 1 ? editor.stackDropPreview(d.ids, layoutPointer) ?? null : null
+      setStackDrop(previous => sameStackDrop(previous, stackPreview) ? previous : stackPreview)
+      if (!space.current && d.ids.length === 1 && editor.previewLayoutOrder(d.ids[0], layoutPointer)) {
         dropGestureFollow()
         clearMoveGuides()
         return
@@ -5326,7 +5326,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     dropGestureFollow()
     restoreGpuOverlays()
     setActiveTransformKind(null)
-    setPanning(false); setShapePreview(null); setHeldCreation(null); setRubber(null); clearMoveGuides()
+    setPanning(false); setShapePreview(null); setHeldCreation(null); setRubber(null); clearMoveGuides(); setStackDrop(null)
     restoreCancelledMarqueeSelection(draft)
   }
   function recoverMouseCapture(e: React.PointerEvent, draft: Drag) {
@@ -5492,7 +5492,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if(d.sourceTap && distance(release,d.screen)<=3)onSelectSourcePoint?.(screenToWorld(d.view,release))
     if (d.gestureCursor && host.current?.style) host.current.style.cursor = ''
     drag.current = null
-    setActiveTransformKind(null)
+    setActiveTransformKind(null); setStackDrop(null)
     setPanning(false)
     if (host.current?.hasPointerCapture(e.pointerId))
       host.current.releasePointerCapture(e.pointerId)
@@ -5664,7 +5664,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const behind = displayedHoverHit(screenToWorld(d.view, release))
       if (uiMode === 'sketch') editor.select(behind ? [behind] : []); else if (!behind) editor.select([])
     } else if (d.kind === 'move' && !d.moved) {
-      editor.cancel()
+      editor.cancel(); setStackDrop(null)
       finishDragTrace(d, ActionOutcome.cancelled, ActionReason.belowThreshold)
       if (uiMode === 'sketch' && d.alignmentReferenceClick) editor.set({
         alignmentReference: editor.state.alignmentReference === d.alignmentReferenceClick
@@ -6639,7 +6639,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         enabled={frameHoverActive() && !hidePanChrome && !keyboardMark && exactOverlayMatches && !ownedDrag && !editor.interactionActive}
         onFocusCanvas={focusCanvasHost} />
       {cameraLeaf((camera, display) => <>
-      <CanvasLayoutHandles editor={editor} view={display} size={size} visible={exactOverlayMatches && !hidePanChrome && !hideSelection} uiMode={uiMode}/>
+      <CanvasLayoutHandles editor={editor} view={display} size={size} visible={exactOverlayMatches && !hidePanChrome && !hideSelection} uiMode={uiMode} stackDrop={stackDrop}/>
       <CanvasQuadTransform editor={editor} view={display}/>
       <CanvasSmartSelection editor={editor} view={display} size={size} entries={entries} visible={exactOverlayMatches && !hidePanChrome && !hideSelection}/>
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="measurement-announcement">

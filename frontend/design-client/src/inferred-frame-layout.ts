@@ -4,13 +4,19 @@ import { interfacePreference } from './interface-preference'
 import { type DesignDocument, type DesignNode, defaultLayout, defaultSizing, node } from './model'
 import { allParents, multiply, translate } from './geometry'
 
+function firstOnTop(layout: DesignNode['layout'] | undefined) {
+  return layout?.stackingOrder === 'first-on-top' ||
+    (layout?.stackingOrder === undefined && layout?.reverseFlow === true)
+}
+
 export function applyInferredFrame(doc: DesignDocument, id: string, inferred: {direction:string;gap:number|null;padding:[number,number,number,number];bannerChildren:string[];flowOrder:string[]}) {
   if (inferred.direction !== 'horizontal' && inferred.direction !== 'vertical') return false
   const n=doc.nodes[id]
   n.layout={...defaultLayout(),...n.layout,mode:inferred.direction,gap:inferred.gap??0,padding:inferred.padding}
   for(const child of inferred.bannerChildren) doc.nodes[child].sizing={...defaultSizing(),...doc.nodes[child].sizing,absolute:true}
   const flow=new Set(inferred.flowOrder);let at=0
-  n.children=n.children.map(id=>flow.has(id)?inferred.flowOrder[at++]:id)
+  const order=firstOnTop(n.layout)?[...inferred.flowOrder].reverse():inferred.flowOrder
+  n.children=n.children.map(id=>flow.has(id)?order[at++]:id)
   return true
 }
 
@@ -85,9 +91,12 @@ export function applyInferredHierarchyToFrame(doc: DesignDocument, frameId: stri
     sub.strokes = []
     sub.effects = []
     sub.clip = false
-    sub.layout = { ...defaultLayout(), mode: item.direction, gap: item.gap, padding: item.padding }
+    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    sub.layout = { ...defaultLayout(), mode: item.direction, gap: item.gap, padding: item.padding,
+      ...(sketch ? { stackingOrder: 'first-on-top' as const } : {}) }
     sub.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
-    sub.children = item.children.map(child => materialize(child, bx, by))
+    const children = item.children.map(child => materialize(child, bx, by))
+    sub.children = sketch ? children.reverse() : children
     doc.nodes[sub.id] = sub
     return sub.id
   }
@@ -100,6 +109,7 @@ export function applyInferredHierarchyToFrame(doc: DesignDocument, frameId: stri
     padding: rootTree.padding,
   }
   const flowChildren = rootTree.children.map(child => materialize(child, 0, 0))
+  if (firstOnTop(rootFrame.layout)) flowChildren.reverse()
   rootFrame.children = [...flowChildren, ...preserved]
   return true
 }
