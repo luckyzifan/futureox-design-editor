@@ -1,3 +1,4 @@
+import { cssLinearGradient, cssRadialGradient } from './automation/css-gradient'
 import { exportDevCssCode as exportDesignCode } from './automation/export'
 import { resolveDocumentFontFamily } from './font-family-resolution'
 import { focusDevCss } from './dev-handoff'
@@ -180,16 +181,29 @@ function parseColorRgba(color: string): Rgba | undefined {
 }
 
 function formatCssColor(color: string, opacity = 1): string {
-  const rgba = parseColorRgba(color)
+  const trimmed = color.trim()
+  // Display-P3 paints must stay in their authored wide-gamut space instead
+  // of being clipped to 8-bit sRGB. Underscores keep the value safe inside
+  // Tailwind arbitrary classes and JSX attributes.
+  const p3 = /^color\(\s*display-p3\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)(?:\s*\/\s*([\d.eE+-]+))?\s*\)$/i.exec(trimmed)
+  if (p3) {
+    const channels = [Number(p3[1]), Number(p3[2]), Number(p3[3]), p3[4] === undefined ? 1 : Number(p3[4])]
+    if (channels.every(Number.isFinite)) {
+      const alpha = round(Math.max(0, Math.min(1, channels[3] * opacity)), 3)
+      const body = `display-p3_${p3[1]}_${p3[2]}_${p3[3]}`
+      return alpha >= 0.999 ? `color(${body})` : `color(${body}_/_${alpha})`
+    }
+  }
+  const rgba = parseColorRgba(trimmed)
   if (!rgba) {
-    const cleaned = color.trim().replace(/\s+/g, '_')
+    const cleaned = trimmed.replace(/\s+/g, '_')
     // Unrecognized colors are passed through as CSS text; reject characters
     // that would break out of Tailwind arbitrary values or JSX/template output.
     if (!cleaned || /[`"'\\<>{}\[\];\u0000-\u001f\u007f\u2028\u2029]/.test(cleaned)) return 'transparent'
     return cleaned
   }
   const alpha = round(Math.max(0, Math.min(1, rgba.a * opacity)), 3)
-  if (alpha >= 0.999 && /^#[0-9a-f]{6}$/i.test(color.trim())) return color.trim()
+  if (alpha >= 0.999 && /^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed
   const r = Math.round(rgba.r * 255)
   const g = Math.round(rgba.g * 255)
   const b = Math.round(rgba.b * 255)
@@ -246,16 +260,27 @@ function nodeBaseTextDecoration(node: DesignNode): { underline: boolean; lineThr
 }
 
 function effectiveRadii(node: DesignNode): [number, number, number, number] {
-  if (node.radii && node.radii.length === 4) {
-    return [
-      Math.max(0, node.radii[0] || 0),
-      Math.max(0, node.radii[1] || 0),
-      Math.max(0, node.radii[2] || 0),
-      Math.max(0, node.radii[3] || 0),
-    ]
+  const radii: [number, number, number, number] = node.radii && node.radii.length === 4
+    ? [
+        Math.max(0, node.radii[0] || 0),
+        Math.max(0, node.radii[1] || 0),
+        Math.max(0, node.radii[2] || 0),
+        Math.max(0, node.radii[3] || 0),
+      ]
+    : (() => {
+        const r = Math.max(0, node.cornerRadius ?? 0)
+        return [r, r, r, r]
+      })()
+  // 1e7 is the document's "fully rounded" sentinel. Clamp every corner to the
+  // real pill limit so nonuniform corners and scaled units never emit a huge
+  // arbitrary radius.
+  const limit = Math.min(Math.max(0, node.width), Math.max(0, node.height)) / 2
+  const clamp = (value: number) => {
+    if (!Number.isFinite(value)) return 0
+    if (limit > 0) return Math.min(value, limit)
+    return value >= 1e7 ? 0 : value
   }
-  const r = Math.max(0, node.cornerRadius ?? 0)
-  return [r, r, r, r]
+  return radii.map(clamp) as [number, number, number, number]
 }
 
 function uniformRadius(radii: [number, number, number, number]): boolean {
@@ -360,7 +385,10 @@ function formatTrackCss(track: GridTrack, unit: DevCodeUnit, scale: number, remB
   return formatUnitValue(track.value, unit, scale, remBase)
 }
 
-function tailwindGradientClass(paint: Paint): string | undefined {
+function tailwindGradientClass(paint: Paint, width: number, height: number): string | undefined {
+  const interpolation = paint.colorInterpolation && paint.colorInterpolation !== 'rgb'
+    ? `_in_${paint.colorInterpolation}`
+    : ''
   if (paint.kind === 'mesh') {
     if (!paint.mesh?.points?.length) return undefined
     const layers = paint.mesh.points.slice(0, 64).map(point => {
@@ -372,20 +400,33 @@ function tailwindGradientClass(paint: Paint): string | undefined {
     return `bg-[${layers.join(',')}]`
   }
   if (!paint.stops || paint.stops.length < 2) return undefined
-  const stops = [...paint.stops]
+  const stopObjects = [...paint.stops]
     .sort((left, right) => left.offset - right.offset)
-    .map(stop => `${formatCssColor(stop.color, paint.opacity)}_${round(stop.offset * 100, 1)}%`)
+    .map(stop => ({ offset: stop.offset, color: formatCssColor(stop.color, paint.opacity) }))
+  const stops = stopObjects
+    .map(stop => `${stop.color}_${round(stop.offset * 100, 1)}%`)
     .join(',')
   if (paint.kind === 'linear') {
+    if (paint.transform) {
+      const transformed = cssLinearGradient(width, height, paint.angle, paint.transform, stopObjects, paint.colorInterpolation)
+      return transformed ? `bg-[${transformed.replace(/\s+/g, '_')}]` : undefined
+    }
     const cssAngle = round((((paint.angle ?? 180) + 90) % 360 + 360) % 360, 1)
-    return `bg-[linear-gradient(${cssAngle}deg,${stops})]`
+    return `bg-[linear-gradient(${cssAngle}deg${interpolation},${stops})]`
   }
-  if (paint.kind === 'radial' || paint.kind === 'diamond') {
-    return `bg-[radial-gradient(circle,${stops})]`
+  if (paint.kind === 'radial') {
+    if (paint.transform) {
+      const transformed = cssRadialGradient(stopObjects, paint.transform, paint.colorInterpolation)
+      return transformed ? `bg-[${transformed.replace(/\s+/g, '_')}]` : undefined
+    }
+    return `bg-[radial-gradient(circle${interpolation},${stops})]`
+  }
+  if (paint.kind === 'diamond') {
+    return `bg-[radial-gradient(circle${interpolation},${stops})]`
   }
   if (paint.kind === 'angular') {
     const cssAngle = round((((paint.angle ?? 0) + 90) % 360 + 360) % 360, 1)
-    return `bg-[conic-gradient(from_${cssAngle}deg,${stops})]`
+    return `bg-[conic-gradient(from_${cssAngle}deg${interpolation},${stops})]`
   }
   return undefined
 }
@@ -478,7 +519,7 @@ function tailwindTextFillClasses(node: DesignNode, document: DesignDocument): st
     if (top.kind === 'solid' && top.color) {
       classes.push(`text-[${formatCssColor(top.color, top.opacity)}]`)
     } else {
-      const grad = tailwindGradientClass(top)
+      const grad = tailwindGradientClass(top, node.width, node.height)
       if (grad) classes.push(grad, 'bg-clip-text', 'text-transparent')
     }
     return classes
@@ -488,7 +529,7 @@ function tailwindTextFillClasses(node: DesignNode, document: DesignDocument): st
     if (top.kind === 'solid' && top.color) {
       classes.push(`bg-[${formatCssColor(top.color, top.opacity)}]`)
     } else {
-      const grad = tailwindGradientClass(top)
+      const grad = tailwindGradientClass(top, node.width, node.height)
       if (grad) classes.push(grad)
       else classes.push(...tailwindImageClasses(top))
     }
@@ -504,7 +545,7 @@ function tailwindTextFillClasses(node: DesignNode, document: DesignDocument): st
         ? [`url('${paint.image}')`]
         : []
     }
-    const grad = tailwindGradientClass(paint)
+    const grad = tailwindGradientClass(paint, node.width, node.height)
     return grad ? [grad.slice('bg-['.length, -1).replace(/^image:/, '')] : []
   })
   if (layers.length) classes.push(`bg-[image:${layers.join(',')}]`)
@@ -747,7 +788,9 @@ function renderTailwindNode(
 
   // Corner radii (ellipse, uniform, or individual corners)
   const radii = effectiveRadii(node)
-  if (node.kind === 'ellipse') {
+  const radiusLimit = Math.min(Math.max(0, node.width), Math.max(0, node.height)) / 2
+  const pill = radiusLimit > 0 && radii.every(r => r >= radiusLimit - 1e-6)
+  if (node.kind === 'ellipse' || pill) {
     classes.push('rounded-full')
   } else if (radii.some(r => r > 0)) {
     if (unit === 'px') {
@@ -1776,9 +1819,14 @@ function renderComposeNode(
   return out
 }
 
-function convertCssUnits(css: string, unit: DevCodeUnit, scale: number, remBase: number): string {
+const CSS_UNIT_CONVERSION_TOKEN = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|url\((?:[^()"']+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')*\)|\$[A-Za-z_\u0080-\uFFFF][\w\u0080-\uFFFF-]*|var\(--[A-Za-z_0-9-]+\)|--[A-Za-z_][\w-]*|(-?\d+(?:\.\d+)?)px\b/gi
+
+export function convertCssUnits(css: string, unit: DevCodeUnit, scale: number, remBase: number): string {
   if (unit === 'px' && scale === 1) return css
-  return css.replace(/var\(--[A-Za-z_0-9-]+\)|(-?\d+(?:\.\d+)?)px\b/g, (match, raw) => {
+  // Skip constructs whose `px` text is not a CSS length: SCSS/CSS identifiers
+  // ($spacing-16px, --gap-16px), quoted strings, comments and url(...) tokens.
+  CSS_UNIT_CONVERSION_TOKEN.lastIndex = 0
+  return css.replace(CSS_UNIT_CONVERSION_TOKEN, (match, raw) => {
     if (raw === undefined) return match
     const n = Number(raw)
     if (!Number.isFinite(n)) return `${raw}px`
