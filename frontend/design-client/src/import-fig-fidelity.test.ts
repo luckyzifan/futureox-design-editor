@@ -1340,15 +1340,18 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // varValue schema additions grow the embedded schema to 6252 bytes without
   // changing this document's message payload or image/vector blobs. Pin each
   // independently; also assert the new native field numbers.
+  // #5906 aligns foreign Sketch solid border import opacity with native Sketch
+  // 2026.4.2 (`color.alpha * contextSettings.opacity`), updating 57 borders on
+  // 117.sketch while keeping the embedded 6252-byte schema identical.
   const canvas = figArchive(bytes)['canvas.fig']
   expect(createHash('sha256').update(canvas).digest('hex'))
-    .toBe('808ab11a16ee590a0505b912bc043f7411c85ae56ce2525ac915558b5ecc0734')
+    .toBe('869addd935b5d908da90155d8b2e942e09fca8329208ce12d239e6b3361ae112')
   const schemaLength = new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength).getUint32(12, true)
   expect(schemaLength).toBe(6252)
   expect(createHash('sha256').update(canvas.slice(16, 16 + schemaLength)).digest('hex'))
     .toBe('0abcaae34908d9e1b8c00fdff3636391c347eb1ef25c694c6321e0d0927a5f87')
   expect(createHash('sha256').update(canvas.slice(16 + schemaLength)).digest('hex'))
-    .toBe('1619cde5757cc6ee5953a4979e25b09ab14b0dcee0b7387c3fb867ebe3dfbb34')
+    .toBe('e57854a9379a3cf17027ef42d5343d4d4aed7320a613aa7cba4073d8d62b990d')
   const nativeSchema = decodeBinarySchema(inflateSync(canvas.slice(16, 16 + schemaLength)))
   const nativeField = (type: string, name: string) => nativeSchema.definitions.find(d => d.name === type)?.fields.find(f => f.name === name)
   expect(nativeField('VariableDataType', 'MAP')?.value).toBe(6)

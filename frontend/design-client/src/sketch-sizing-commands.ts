@@ -151,6 +151,10 @@ export function sizeSelectionToFill(
         // A stack width that is no longer auto-width must wrap the text box,
         // exactly like the `sketch-width-*` menu commands do (#5431, #5840).
         if (fillWidth) applyWholeTextStyle(target, { wrap: nextSizing.width !== 'hug' })
+        else if (target.kind === 'text' && (nextSizing.width === 'fill' || nextSizing.width === 'relative') &&
+            target.textStyle?.wrap !== true) {
+          applyWholeTextStyle(target, { wrap: true })
+        }
         continue
       }
 

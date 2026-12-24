@@ -100,11 +100,12 @@ test('#5933 native plugin process tree is killed on timeout on POSIX', posix, as
   const pidFile = path.join(root, 'pids.json')
   let pids = null
   try {
-    const fixture = writeTreeFixture(root, { timeoutMs: 2000 })
+    const fixture = writeTreeFixture(root, { timeoutMs: 3500 })
     host = createPluginDirectoryHost({ nativePolicyPath: fixture.policyPath })
     const opened = await host.take(fixture.directory)
-    await assert.rejects(() => host.runNative(opened.grant, { pidFile }), error => error.code === 'NATIVE_TIMEOUT')
+    const pending = host.runNative(opened.grant, { pidFile })
     pids = await waitForPids(pidFile)
+    await assert.rejects(() => pending, error => error.code === 'NATIVE_TIMEOUT')
     assert.equal(await waitForProcessExit(pids.parent), true, 'plugin parent process stayed alive')
     assert.equal(await waitForProcessExit(pids.child), true, 'plugin child process stayed alive')
   } finally {

@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url'
 
 // Exercise the real main module's registered handlers. Only OS/Electron/stdio boundaries
 // are replaced; no production test hooks or renderer privilege exceptions are shipped.
-async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, gpuPreference, tileFrameBudget, customRendererRoot = false, displays, prepare, unixDomainSockets, workspaceFailure } = {}) {
+async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWorkingBudget, gpuStartupMemory = {}, gpuPreference, tileFrameBudget, customRendererRoot = false, missingNativeRender = false, displays, prepare, unixDomainSockets, workspaceFailure } = {}) {
   // macOS tmpdir is a /var -> /private/var symlink; resolved grant paths use it.
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-host-')))
   const key = `__formaHost_${randomUUID()}`
@@ -433,6 +433,12 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
     source = source.replace(
       "const rendererRoot = renderCheck?.rendererRoot || path.join(assets, 'renderer')",
       `const rendererRoot = ${JSON.stringify(path.join(root, 'renderer'))}`,
+    )
+  }
+  if (missingNativeRender) {
+    source = source.replace(
+      'const closeNativeRender = registerNativeRender(ipcMain, {\n  transferBudget,\n  resourcesRoot: app.isPackaged ? process.resourcesPath : assets,',
+      `const closeNativeRender = registerNativeRender(ipcMain, {\n  transferBudget,\n  resourcesRoot: ${JSON.stringify(path.join(root, 'empty-resources'))},`,
     )
   }
   // The data-URL harness needs absolute imports for every actual host module,
@@ -2300,7 +2306,7 @@ async function withHostErrorLog(value, action) {
 
 test('diagnostics fixed-path IPC persists sanitized local records and rejects untrusted senders', async () => {
  await withHostErrorLog('1', async () => {
-  const h = await host()
+  const h = await host({ missingNativeRender: true })
   try {
    await waitForDiagnosticFile(h.root)
    const data = JSON.stringify({schema:1,dropped:0,records:[{time:Date.now(),component:'workspace',code:'STORAGE_ERROR',severity:'error',message:'private document',requestId:'token'}]})
@@ -2338,7 +2344,7 @@ test('host diagnostics create no files and ignore IPC unless CORE_HOST_ERROR_LOG
 
 test('enabled host diagnostics map host warnings to warning, stay owner-only and avoid renderer double writes (#5984)', async () => {
  await withHostErrorLog('1', async () => {
-  const h = await host()
+  const h = await host({ missingNativeRender: true })
   try {
    const file = path.join(h.root, 'diagnostics', 'local-errors-v1.json')
    const state = await waitForDiagnosticFile(h.root)

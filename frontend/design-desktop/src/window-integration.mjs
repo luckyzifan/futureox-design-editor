@@ -387,10 +387,15 @@ export async function runHostPrint({
         try { existing = await lstat(pdfPath) }
         catch (error) { if (error?.code !== 'ENOENT') throw error }
         if (existing) {
-          if (existing.isSymbolicLink() || !existing.isFile() || typeof messageBox?.showMessageBox !== 'function') {
+          const confirmMessage = typeof messageBox === 'function'
+            ? messageBox
+            : typeof messageBox?.showMessageBox === 'function'
+              ? (target, opts) => messageBox.showMessageBox(target, opts)
+              : null
+          if (existing.isSymbolicLink() || !existing.isFile() || !confirmMessage) {
             return { status: 'error', code: 'PRINT_PDF_EXTENSION', message: text.exportSaveRejected }
           }
-          const answer = await messageBox.showMessageBox(parentWindow, {
+          const answer = await confirmMessage(parentWindow, {
             type: 'warning',
             title: text.exportReplaceTitle,
             message: text.exportReplaceMessage(path.basename(pdfPath)),
