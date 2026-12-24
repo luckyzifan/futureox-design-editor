@@ -6,8 +6,10 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ButtonHTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type Ref,
 } from 'react'
 import { createPortal } from 'react-dom'
 import { menuPlacementScale } from './menu-placement-scale'
@@ -73,6 +75,8 @@ export function AppSelect<T extends string>({
   placeholder,
   onOptionHover,
   onDocumentHistory,
+  triggerProps,
+  triggerRef,
 }: {
   id?: string
   value: T
@@ -91,9 +95,16 @@ export function AppSelect<T extends string>({
   menuTestId?: string
   minMenuWidth?: number
   placeholder?: ReactNode
+  triggerProps?: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'role' | 'className' | 'id' | 'type' | 'disabled' | 'value'> & Record<string, unknown>
+  triggerRef?: Ref<HTMLButtonElement>
 }) {
   const menuId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
+  const setTrigger = useCallback((node: HTMLButtonElement | null) => {
+    trigger.current = node
+    if (typeof triggerRef === 'function') triggerRef(node)
+    else if (triggerRef && typeof triggerRef === 'object') (triggerRef as { current: HTMLButtonElement | null }).current = node
+  }, [triggerRef])
   const menu = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const [portal, setPortal] = useState<HTMLElement | null>(null)
@@ -291,7 +302,8 @@ export function AppSelect<T extends string>({
     <>
       <div className={`app-select${className ? ` ${className}` : ''}`}>
         <button
-          ref={trigger}
+          {...triggerProps}
+          ref={setTrigger}
           id={id}
           type="button"
           role="combobox"
@@ -307,7 +319,10 @@ export function AppSelect<T extends string>({
           data-testid={triggerTestId}
           data-document-history={onDocumentHistory ? '' : undefined}
           onClick={() => { if (open) close(true); else show() }}
-          onKeyDown={onTriggerKeyDown}
+          onKeyDown={event => {
+            ;(triggerProps?.onKeyDown as ((event: ReactKeyboardEvent<HTMLButtonElement>) => void) | undefined)?.(event)
+            if (!event.defaultPrevented) onTriggerKeyDown(event)
+          }}
         >
           <span className="app-select-label">{selected?.triggerLabel ?? selected?.label ?? placeholder ?? ''}</span>
           <span className="app-select-chevron" aria-hidden="true">▾</span>

@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 export type VariableChoice = { id: string; name: string; keywords?: string; collectionId: string; collectionName: string }
@@ -56,10 +57,10 @@ export function VariablePicker({ variables, selectedId, searchLabel, filterLabel
   }}>
     <input ref={search} type="search" aria-label={searchLabel} value={query}
       onChange={event => { setQuery(event.target.value); setActive(0) }} />
-    <select aria-label={filterLabel} value={collection} onChange={event => { setCollection(event.target.value); setActive(0) }}>
+    <SketchSelect aria-label={filterLabel} value={collection} onChange={event => { setCollection(event.target.value); setActive(0) }}>
       <option value="">{allLabel}</option>
       {collections.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-    </select>
+    </SketchSelect>
     <div role="listbox" aria-label={listLabel}>
       {matches.map((variable, index) => <button type="button" role="option" key={variable.id}
         aria-selected={index === active} data-active={index === active ? 'true' : 'false'}

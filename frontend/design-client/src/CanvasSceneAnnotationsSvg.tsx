@@ -413,6 +413,11 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
             )
           }
           const section = uiMode === 'sketch' && label.kind === 'section-title' ? state.doc.nodes[entry.id] : undefined
+          const darkCanvas = paper === '#121212'
+          const titleNode = state.doc.nodes[entry.id]
+          const titleComponent = !!(titleNode?.component || titleNode?.componentSet || titleNode?.instance)
+          const titleColor = titleComponent ? (titleNode?.componentSet ? COMPONENT_SET_PURPLE : COMPONENT_PURPLE)
+            : label.color === '#73778b' && darkCanvas ? '#a8a8b0' : label.color
           const shown = gpuOverlay ? 0 : 1
           return (
             <g key={entry.id} data-frame-title-owner={entry.id}>
@@ -457,11 +462,11 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
                   fontWeight={label.bold ? 'bold' : undefined}
                   fontSize={label.size / zoom}
                   fill={
-                    uiMode === 'figma' && (state.doc.nodes[entry.id]?.componentSet || componentChromeNode(state.doc.nodes[entry.id]))
-                      ? (state.doc.nodes[entry.id]?.componentSet ? COMPONENT_SET_PURPLE : COMPONENT_PURPLE)
+                    titleComponent
+                      ? (titleNode?.componentSet ? COMPONENT_SET_PURPLE : COMPONENT_PURPLE)
                       : !hidePanChrome && (selection.has(entry.id) || hover === entry.id)
                         ? selectionColor
-                        : label.color
+                        : titleColor
                   }
                   pointerEvents="all"
                   style={{ cursor: entry.locked ? 'default' : state.tool === 'hand' || spaceHeld ? 'grab' : 'default' }}

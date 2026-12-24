@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { applyGlassMaterial, glassDepthForDisplay, glassDepthForModel, glassTintColor } from './GlassEffectPanel'
 import { degToRad, radToDeg } from './blur-settings'
 import { ColorInput } from './ColorInput'
@@ -179,7 +180,7 @@ export function SketchMultiGlassFields({ editor, slot, selected, label, styleSca
     })}
     <label className="labeled-select">
       <span>{en ? 'Material' : '玻璃材质'}</span>
-      <select
+      <SketchSelect
         data-testid="multi-sketch-glass-material"
         aria-label={en ? 'Glass material' : '玻璃材质'}
         value={material}
@@ -190,7 +191,7 @@ export function SketchMultiGlassFields({ editor, slot, selected, label, styleSca
         <option value="clear">{en ? 'Clear' : '清透'}</option>
         <option value="tinted">{en ? 'Tinted' : '染色'}</option>
         <option value="custom">{en ? 'Custom' : '自定义'}</option>
-      </select>
+      </SketchSelect>
     </label>
     {material !== 'clear' && (
       <div data-testid="multi-sketch-glass-tint" className="sketch-glass-tint">

@@ -69,6 +69,7 @@ export function ColorSwatchPicker({
 }) {
   const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
+  const [initialTab, setInitialTab] = useState<'custom' | 'libraries'>('custom')
   const lastCloseSignal = useRef(closeSignal)
   useEffect(() => {
     if (closeSignal === lastCloseSignal.current) return
@@ -108,6 +109,7 @@ export function ColorSwatchPicker({
           if (commitPending && editor && (editor.interactionActive || !commitPendingEdits(editor))) return
           setError('')
           if (!open) onBeforeOpen?.()
+          setInitialTab(e.altKey ? 'libraries' : 'custom')
           setPickerOpen(!open)
         }}
       >
@@ -116,6 +118,7 @@ export function ColorSwatchPicker({
       {open && (
         <InlineColorDialog
           trigger={trigger}
+          initialTab={initialTab}
           color={hex}
           portalContainer={portalContainer}
           onCommit={(next) => {
@@ -152,6 +155,7 @@ function LegacyColorInput({
   const swatch = useRef<HTMLButtonElement>(null)
   const wideSwatch = useRef<HTMLButtonElement>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [pickerTab, setPickerTab] = useState<'custom' | 'libraries'>('custom')
   const { editor, diagnostic, applyColor, sample, error, setError } = useColorSample(value, onChange)
   const documentSpace = editor?.state.doc.colorManagement?.documentSpace
   const shown = documentSpace === 'display-p3' && /^#[0-9a-f]{6}$/i.test(value) ? null : displayColorHex(value)
@@ -191,6 +195,7 @@ function LegacyColorInput({
               if (e.currentTarget.matches(':disabled')) return
               if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
               setError('')
+              setPickerTab(e.altKey ? 'libraries' : 'custom')
               setPickerOpen(open => !open)
             }}
             onFocus={() => diagnostic.event(InputPhase.focus)}
@@ -198,7 +203,7 @@ function LegacyColorInput({
           >
             <span className="sr-only">{editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}</span>
           </button>
-          {pickerOpen && <InlineColorDialog trigger={swatch} color={shown.toLowerCase()} opacity={opacity} opacityMixed={opacityMixed}
+          {pickerOpen && <InlineColorDialog trigger={swatch} initialTab={pickerTab} color={shown.toLowerCase()} opacity={opacity} opacityMixed={opacityMixed}
             onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(/^#[0-9a-f]{6}$/i.test(next) ? next.toLowerCase() : next, nextOpacity) }}
             onCancel={() => setPickerOpen(false)}
             onSample={() => void sample()} />}
@@ -224,6 +229,7 @@ function LegacyColorInput({
               if (e.currentTarget.matches(':disabled')) return
               if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
               setError('')
+              setPickerTab(e.altKey ? 'libraries' : 'custom')
               setPickerOpen(open => !open)
             }}
             onFocus={() => diagnostic.event(InputPhase.focus)}
@@ -231,7 +237,7 @@ function LegacyColorInput({
           >
             <span className="sr-only">{editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}</span>
           </button>
-          {pickerOpen && <InlineColorDialog trigger={swatch} color={value} opacity={opacity} opacityMixed={opacityMixed}
+          {pickerOpen && <InlineColorDialog trigger={swatch} initialTab={pickerTab} color={value} opacity={opacity} opacityMixed={opacityMixed}
             onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(next, nextOpacity) }}
             onCancel={() => setPickerOpen(false)}
             onSample={() => void sample()} />}
@@ -261,10 +267,11 @@ function LegacyColorInput({
               if (e.currentTarget.matches(':disabled')) return
               if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
               setError('')
+              setPickerTab(e.altKey ? 'libraries' : 'custom')
               setPickerOpen(open => !open)
             }} />
           <GamutBadge color={value} />
-          {pickerOpen && <InlineColorDialog trigger={wideSwatch} color={value} opacity={opacity} opacityMixed={opacityMixed}
+          {pickerOpen && <InlineColorDialog trigger={wideSwatch} initialTab={pickerTab} color={value} opacity={opacity} opacityMixed={opacityMixed}
             onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(next, nextOpacity) }}
             onCancel={() => setPickerOpen(false)}
             onSample={() => void sample()} />}

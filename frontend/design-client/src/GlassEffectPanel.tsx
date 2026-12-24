@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { SlidersHorizontal, X } from 'lucide-react'
 import { GLASS_DEFAULT_TINT_OPACITY, defaultColorControls, effect, type ColorControls, type DesignNode, type Effect } from './model'
@@ -276,7 +277,7 @@ export function GlassEffectPanel({ effect: fx, nodeId, effectIndex, mode, styleS
         </> : <>
           <label className="labeled-select" data-testid="sketch-glass-material">
             <span>{locale === 'en' ? 'Material' : '玻璃材质'}</span>
-            <select
+            <SketchSelect
               aria-label={locale === 'en' ? 'Glass material' : '玻璃材质'}
               value={glass.material ?? 'custom'}
               onChange={event => {
@@ -289,7 +290,7 @@ export function GlassEffectPanel({ effect: fx, nodeId, effectIndex, mode, styleS
               <option value="clear">{locale === 'en' ? 'Clear' : '清透'}</option>
               <option value="tinted">{locale === 'en' ? 'Tinted' : '染色'}</option>
               <option value="custom">{locale === 'en' ? 'Custom' : '自定义'}</option>
-            </select>
+            </SketchSelect>
           </label>
           {(glass.material ?? 'custom') !== 'clear' && (
             <div data-testid="sketch-glass-tint" className="sketch-glass-tint">

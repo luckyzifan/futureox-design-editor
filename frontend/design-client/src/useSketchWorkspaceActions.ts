@@ -93,7 +93,7 @@ export function useSketchWorkspaceActions({
         ['comments', 'annotate'].includes(editor.state.tool) || !commitPendingEdits(editor)) return false
     flushSync(() => { setShowInspector(true); setUiMinimized(false) })
     if (command === 'text-change-typeface') {
-      return openTypefaceSelect(document.querySelector<HTMLSelectElement>('.properties-content select[data-layer-typeface]'))
+      return openTypefaceSelect(document.querySelector<HTMLElement>('.properties-content [data-layer-typeface]'))
     }
     if (requestSketchListOptionsDialog(editor)) return true
     const list = document.querySelector<HTMLElement>('.properties-content [data-testid="data-layer-list-type"]')

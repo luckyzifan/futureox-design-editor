@@ -7,6 +7,7 @@ import {
   bindRotateCopiesDialog,
   DEFAULT_ROTATE_COPIES,
   MAX_ROTATE_COPIES,
+  rotateCopiesTarget,
   rotateCopiesTargetIsCurrent,
   validRotateCopies,
   type SketchRotateCopiesTarget,
@@ -19,6 +20,7 @@ import {
 } from './vector-editing-depth'
 import { useRotateCopiesPreview } from './VectorEditOverlay'
 import './frame-presets.css'
+import { useFloatingPanelOffset } from './floating-panel-position'
 
 export function SketchRotateCopiesDialog({ editor }: { editor: Editor }) {
   const [target, setTarget] = useState<SketchRotateCopiesTarget | null>(null)
@@ -26,6 +28,16 @@ export function SketchRotateCopiesDialog({ editor }: { editor: Editor }) {
   useEffect(() => {
     if (!target) clearRotateCopiesPreview(editor)
     return () => clearRotateCopiesPreview(editor)
+  }, [editor, target])
+  useEffect(() => {
+    if (!target) return
+    return editor.subscribe(() => {
+      if (rotateCopiesTargetIsCurrent(editor, target)) return
+      // Follow a new single valid selection instead of locking the panel to
+      // the old layer; an empty/invalid selection still reports the change.
+      const next = rotateCopiesTarget(editor)
+      if (next && next.selection.join('\n') !== target.selection.join('\n')) setTarget(next)
+    })
   }, [editor, target])
   return target && <RotateCopies editor={editor} target={target} onClose={() => {
     clearRotateCopiesPreview(editor)
@@ -39,6 +51,7 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
   const text = (zh: string, en: string) => locale === 'en' ? en : zh
   const title = text('旋转副本', 'Rotate Copies')
   const dialog = useRef<HTMLElement>(null), first = useRef<HTMLInputElement>(null)
+  const panelDrag = useFloatingPanelOffset('futureox.sketch.floating.rotate-copies')
   useLayoutEffect(() => {
     const panel = dialog.current
     const previous = document.activeElement
@@ -112,13 +125,16 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
   const centerChanged = Math.hypot(center.x - target.center.x, center.y - target.center.y) > 0.5
   return createPortal(<div className="rotate-copies-floating-layer">
     <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel rotate-copies-floating-hud" role="dialog"
-      aria-modal="false" aria-label={title} data-testid="rotate-copies-dialog" onKeyDown={event => {
+      aria-modal="false" aria-label={title} data-testid="rotate-copies-dialog"
+      data-panel-offset-x={panelDrag.offset.x || undefined} data-panel-offset-y={panelDrag.offset.y || undefined}
+      style={{ transform: `translate(${panelDrag.offset.x}px, ${panelDrag.offset.y}px)` }}
+      onKeyDown={event => {
         if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
         event.preventDefault()
         event.stopPropagation()
         if (!event.repeat) onClose()
       }}>
-      <header>
+      <header {...panelDrag.dragHandleProps}>
         <strong>{title}</strong>
         <button type="button" className="dialog-close-btn" aria-label={text('关闭', 'Close')} onClick={onClose}>×</button>
       </header>

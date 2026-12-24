@@ -7,8 +7,13 @@
     button { display: grid; place-items: center; }
     .number-field { margin: 0; }
     .number-field .number-scrub { min-width: 13px; font-size: 12px; }
-    select {
-      width: 100%; min-width: 0; height: 25px; padding: 0 5px; border: 0;
+    select,
+    .app-select {
+      width: 100%; min-width: 0;
+    }
+    select,
+    .app-select > .app-select-trigger {
+      width: 100%; height: 25px; min-height: 25px; padding: 0 5px; border: 0;
       border-radius: 8px; font-size: 11.5px; line-height: normal;
       background-color: var(--workspace-field); color: var(--workspace-text);
     }
@@ -27,10 +32,10 @@
   }
   .sketch-stack-grid {
     display: grid; gap: 10px; grid-template-columns: minmax(0,1fr) 70px;
-    > label:has(select) {
+    > label:has(select, .app-select) {
       grid-column: 1; display: block; margin: 0; position: relative;
-      svg { position: absolute; left: 8px; top: 6px; color: var(--workspace-muted); pointer-events: none; }
-      select { padding-left: 25px; }
+      svg { position: absolute; left: 8px; top: 6px; color: var(--workspace-muted); pointer-events: none; z-index: 1; }
+      select, .app-select > .app-select-trigger { padding-left: 25px; }
     }
   }
   .sketch-stack-direction { display: grid; grid-template-columns: 1fr 1fr; border-radius: 8px; background: var(--workspace-field); }

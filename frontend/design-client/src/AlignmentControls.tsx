@@ -1,6 +1,6 @@
 import { usePropertyText } from './property-interface-messages'
 import { useEffect, useRef, useState } from 'react'
-import { AlignLeft, AlignCenterHorizontal, AlignRight, AlignStartVertical, AlignCenterVertical, AlignEndVertical, FlipHorizontal2, FlipVertical2, AlignHorizontalDistributeCenter, AlignVerticalDistributeCenter, MoreHorizontal, Grid2X2 } from 'lucide-react'
+import { AlignLeft, AlignCenterHorizontal, AlignRight, AlignStartVertical, AlignCenterVertical, AlignEndVertical, FlipHorizontal2, FlipVertical2, AlignHorizontalDistributeCenter, AlignVerticalDistributeCenter, MoreHorizontal, Grid2X2, RotateCcw, RotateCw } from 'lucide-react'
 import type { Editor } from './engine'
 import { alignmentAvailability, alignSelection, canTidySelection, previewAlignment, previewTidy, tidySelection } from './alignment-availability'
 import { useInterfacePreferences } from './interface-preference'
@@ -11,6 +11,22 @@ export function FlipControls({ editor }: { editor: Editor }) {
   const { tr } = usePropertyText()
   const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
   const showLabels = uiMode === 'figma' && figmaPropertyLabels
+  const [optionHeld, setOptionHeld] = useState(false)
+  useEffect(() => {
+    if (uiMode !== 'sketch') { setOptionHeld(false); return }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Alt') setOptionHeld(event.altKey)
+    }
+    const clear = () => setOptionHeld(false)
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('keyup', onKey, true)
+    window.addEventListener('blur', clear)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keyup', onKey, true)
+      window.removeEventListener('blur', clear)
+    }
+  }, [uiMode])
   const ids = editor.topSelection()
   const disabled = editor.state.busy || editor.interactionActive || !ids.length || editor.selectionSplitsLocked() ||
     editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')
@@ -33,12 +49,15 @@ export function FlipControls({ editor }: { editor: Editor }) {
     'flip-vertical': FlipHorizontal2,
   } as const
   return <>
-    {([['flip-horizontal', '水平翻转'], ['flip-vertical', '垂直翻转']] as const).map(([command, title]) => {
-      const Icon = flipIcons[command]
-      return <button type="button" key={command} title={tr(title)} aria-label={tr(title)} disabled={disabled}
-        aria-pressed={pressed[command]}
-        onClick={() => void dispatchEditorCommand(editor, command)}><Icon size={16}/>
-        {showLabels && <span className="property-control-caption" aria-hidden="true">{tr(title)}</span>}</button>
+    {([['flip-horizontal', '水平翻转', '逆时针旋转 90°', 'rotate-90-left'],
+      ['flip-vertical', '垂直翻转', '顺时针旋转 90°', 'rotate-90-right']] as const).map(([command, title, rotateTitle, rotateCommand]) => {
+      const rotate = uiMode === 'sketch' && optionHeld
+      const Icon = rotate ? (command === 'flip-horizontal' ? RotateCcw : RotateCw) : flipIcons[command]
+      const label = tr(rotate ? rotateTitle : title)
+      return <button type="button" key={command} title={label} aria-label={label} disabled={disabled}
+        aria-pressed={rotate ? undefined : pressed[command]} data-option-command={rotate ? rotateCommand : undefined}
+        onClick={event => void dispatchEditorCommand(editor, (event.altKey || optionHeld) && uiMode === 'sketch' ? rotateCommand : command)}><Icon size={16}/>
+        {showLabels && <span className="property-control-caption" aria-hidden="true">{label}</span>}</button>
     })}
   </>
 }

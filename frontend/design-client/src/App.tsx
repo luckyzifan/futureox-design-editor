@@ -3766,12 +3766,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               onChange={value => interfacePreference.set({ locale: value === 'en' ? 'en' : 'zh-CN' })}
             />
           </span>
-          {uiMode === 'sketch' && sketchComponentsVisible && agentLauncher}
           {uiMode === 'figma' && uiMinimized && agentLauncher}
           {uiMode === 'figma' && !figmaZoomDocked && !showHome && !figmaChromeHidden && figmaZoom}
           {!figmaPreviewDocked && previewPrototype}
           {uiMode === 'figma' && !figmaPreviewDocked && presentationChoices}
-          {!figmaInspectorDocked && workspaceExport}
+          {!figmaInspectorDocked && !(uiMode === 'sketch' && sketchComponentsVisible) && workspaceExport}
           <button type="button" className="app-settings-button" aria-label={panelText.openSettings}
             disabled={!ready || switching || desktopStatus.transitioning}
             title={!ready || switching || desktopStatus.transitioning ? translateProfessional('正在处理设计文件，完成后可打开设置', locale) :

@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { ArrowLeftRight, ArrowUpDown, Blend, CircleHelp, Droplet, Plus } from 'lucide-react'
 import { ColorSwatchPicker } from './ColorInput'
 import { opaqueHexColor } from './color-field'
@@ -155,7 +156,7 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
         </div>
       </div>
       <label>{english ? 'Interaction' : '交互行为'}
-        <select data-testid="sketch-overlay-background" disabled={disabled} value={options.interaction}
+        <SketchSelect data-testid="sketch-overlay-background" disabled={disabled} value={options.interaction}
           onChange={e => {
             const behavior = Number(e.currentTarget.value) as BackgroundInteraction
             update((doc, target) => setSketchOverlay(doc, target.id, behavior))
@@ -163,7 +164,7 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
           <option value="0">{english ? 'None' : '无'}</option>
           <option value="1">{english ? 'Close Overlay' : '关闭覆盖层'}</option>
           <option value="2">{english ? 'Allow All' : '允许所有'}</option>
-        </select>
+        </SketchSelect>
       </label>
     </>}
   </section>

@@ -149,9 +149,9 @@ export function BlurEffectPanel({
 
   const name = tr(label)
   const settings = tr(`${label} · 设置`)
-  const radiusField = (label: string, value: number, change: (effect: Effect, value: number) => void) =>
+  const radiusField = (label: string, value: number, change: (effect: Effect, value: number) => void, resetValue = 8) =>
     <UnitNumberField label={tr(label)} historyLabel={label} diagnosticFamily={2} unit="length"
-      sliderLabel={motion || sketchModes ? '模糊强度滑块' : undefined} unitScale={styleScale} unitDescription={styleDescription} min={0} max={1000} value={value}
+      sliderLabel={motion || sketchModes ? '模糊强度滑块' : undefined} sliderResetValue={resetValue * styleScale} unitScale={styleScale} unitDescription={styleDescription} min={0} max={1000} value={value}
       onChange={number => onChange(label, draft => change(draft, number))} />
   const ramp = gradient?.sketch
   const activeStop = ramp ? Math.min(blurStopIndex ?? 0, ramp.stops.length - 1) : 0
@@ -287,7 +287,7 @@ export function BlurEffectPanel({
           </details>
         </> : zoom && effect.zoomBlur ? <>
           <NumberField label={tr('模糊')} historyLabel="缩放模糊强度" diagnosticFamily={2}
-            sliderLabel="模糊强度滑块" unit="length" value={effect.zoomBlur.amount} min={0} max={1000}
+            sliderLabel="模糊强度滑块" sliderResetValue={10} unit="length" value={effect.zoomBlur.amount} min={0} max={1000}
             onChange={value => onChange('缩放模糊强度', draft => { if (draft.zoomBlur) draft.zoomBlur.amount = value })} />
           <details className="blur-coordinates">
             <summary>{tr('缩放模糊焦点')}</summary>

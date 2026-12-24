@@ -62,7 +62,7 @@
 .sketch-property-values > div { display: flex; justify-content: space-between; align-items: center; }
 .modal-backdrop.sketch-library-backdrop { z-index: 1200; }
 .remote-modal.sketch-library-preview label { display: flex; align-items: center; gap: 9px; min-height: 30px; }
-.sketch-library-preview label select { width: 70%; min-width: 0; margin-left: auto; }
+.sketch-library-preview label select, .sketch-library-preview label .app-select { width: 70%; min-width: 0; margin-left: auto; }
 .remote-modal.sketch-library-preview label input[type=checkbox] { width: 14px; margin: 0; flex: none; }
 .sketch-library-matches { max-height: 36vh; overflow: auto; margin: 8px 0; }
 .sketch-library-matches label { border-top: 1px solid var(--workspace-border); padding: 6px 0; }
@@ -83,6 +83,7 @@
 .editor-shell[data-ui-mode="sketch"] .layer-row[data-sketch-variant-set]:not(.selected) [data-layer-type-icon] { color: #a113be; }
 .editor-shell[data-ui-mode="sketch"] .layer-row[data-sketch-variant-set].selected [data-layer-type-icon] { color: inherit; }
 .sketch-template-library { width: calc(100% - 24px); margin: 8px 12px 0; }
+.sketch-template-library .app-select > .app-select-trigger { width: 100%; height: 25px; min-height: 25px; }
 .sketch-frame-template-tools { display: flex; align-items: center; gap: 8px; padding: 8px 12px 4px; flex-wrap: wrap; }
 .sketch-frame-template-tools input[type="text"], .sketch-frame-template-tools input:not([type]) { width: 100%; min-width: 0; flex: 1 1 100%; box-sizing: border-box; }
 .sketch-frame-template-tools label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
@@ -96,10 +97,11 @@
 
 .modal-backdrop .remote-modal.sketch-library-preview {
   accent-color: #595bff;
-  > label:has(> select) {
+  > label:has(> select, > .app-select) {
     display: grid; grid-template-columns: minmax(92px, 25%) minmax(0, 1fr);
     width: 100%; margin: 5px 0;
-    select { width: 100%; margin: 0; }
+    select, > .app-select { width: 100%; margin: 0; }
+    > .app-select > .app-select-trigger { width: 100%; height: 28px; min-height: 28px; }
   }
   .remote-actions { display: flex; justify-content: flex-end; gap: 8px; }
   .primary:not(:disabled) { background-color: #595bff; }

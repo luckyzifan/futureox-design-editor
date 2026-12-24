@@ -1,4 +1,5 @@
 import { variantActionLabels } from './variant-action-labels'
+import { SketchSelect } from './SketchSelect'
 import { usePropertyText, propertyLayerCount, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { lockedInHierarchy } from './geometry'
 import { figmaPositionOffset, sketchFrameDistance } from './sketch-frame-distance'
@@ -131,10 +132,10 @@ function SharedTextFontControl({ editor, nodes, sketch }: { editor: Editor; node
       activeWeight={weights.size === 1 ? [...weights][0] : 400}
       activeItalic={italicSet.size === 1 ? [...italicSet][0] : false}
       onSelectResolved={apply} onImportFiles={importFiles} />
-    <select aria-label={tr('文字字体')} data-layer-typeface tabIndex={-1} className="sr-only-typeface-select"
+    <SketchSelect aria-label={tr('文字字体')} data-layer-typeface tabIndex={-1} className="sr-only-typeface-select"
       value={fontId ?? 'default'} onChange={event => void selectFont(event.currentTarget.value)}>
       <FontFaceOptions fonts={doc.fonts} />
-    </select>
+    </SketchSelect>
     {missing.length > 0 && <p role="status" aria-label={tr('原字体匹配状态')}>
       {tr('原字体未匹配：')}{missing.join('、')}{tr('。当前使用回退字体，可选择本机字体或导入字体替换。')}
     </p>}
@@ -688,7 +689,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         {fillRuleState.eligibleIds.length > 0 && (
           <label className="labeled-select" data-testid="vector-fill-rule">
             {en ? 'Fill Rule' : '填充规则'}
-            <select
+            <SketchSelect
               aria-label={en ? 'Fill Rule' : '填充规则'}
               value={fillRuleState.value ?? 'mixed'}
               disabled={!fillRuleState.unlockedIds.length || editor.state.busy || editor.interactionActive}
@@ -700,7 +701,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
               {fillRuleState.value === 'mixed' && <option value="mixed" disabled>{tr('混合')}</option>}
               <option value="nonzero">{en ? 'Non-Zero' : '非零'}</option>
               <option value="evenodd">{en ? 'Even-Odd' : '奇偶'}</option>
-            </select>
+            </SketchSelect>
           </label>
         )}
         </fieldset>

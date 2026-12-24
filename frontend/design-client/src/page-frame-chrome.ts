@@ -136,21 +136,37 @@ export type FrameChrome = {
   bold?: true
 }
 
+export function frameTitleRenameLabel(node: DesignNode | undefined, locale: UiMode extends never ? never : 'zh-CN' | 'en'): string {
+  const kind = node?.kind === 'section' ? 'section' : node?.graphic ? 'graphic' : node?.component || node?.componentSet ? 'component' : 'frame'
+  const labels = {
+    frame: { 'zh-CN': '重命名画板', en: 'Rename frame' },
+    section: { 'zh-CN': '重命名分区', en: 'Rename section' },
+    graphic: { 'zh-CN': '重命名图形', en: 'Rename graphic' },
+    component: { 'zh-CN': '重命名组件', en: 'Rename component' },
+  } as const
+  return labels[kind][locale]
+}
+
 export function frameChromeLabel(node: DesignNode, selected: boolean, uiMode?: UiMode): FrameChrome {
-  if (node.componentSet && uiMode !== 'sketch') {
+  if (node.componentSet) {
     return { offset: { x: 0, y: -12 }, color: COMPONENT_SET_PURPLE, kind: 'section-title' }
   }
   if (node.kind === 'section') {
-    if (uiMode === 'sketch') return {
-      offset: { x: 0, y: -12 }, color: selected ? SKETCH_SELECTION : '#73778b', kind: 'section-title', bold: true,
-    }
     const chip = sectionChipFill(node)
-    return { offset: { x: 6, y: -6 }, color: selected ? SELECTION_BLUE : sectionLabelColor(chip), kind: 'section-title', chip }
-  }
-  if (uiMode === 'sketch') {
-    return { offset: { x: 0, y: -12 }, color: selected ? SKETCH_SELECTION : '#73778b', kind: 'frame-title' }
+    return {
+      offset: { x: 6, y: -6 },
+      color: selected ? (uiMode === 'sketch' ? SKETCH_SELECTION : SELECTION_BLUE) : sectionLabelColor(chip),
+      kind: 'section-title', chip,
+    }
   }
   const component = !!(node.component || node.componentSet || node.instance)
+  if (uiMode === 'sketch') {
+    return {
+      offset: { x: 0, y: -12 },
+      color: component ? COMPONENT_PURPLE : selected ? SKETCH_SELECTION : '#73778b',
+      kind: 'frame-title',
+    }
+  }
   return {
     offset: { x: 0, y: -12 },
     color: component ? COMPONENT_PURPLE : selected ? SELECTION_BLUE : '#73778b',

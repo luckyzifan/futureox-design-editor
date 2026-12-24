@@ -14,6 +14,10 @@ const glyphs = {
   horizontal: stack, vertical: <g transform="rotate(90 12 12)">{stack}</g>,
   forward, backward: <g transform="rotate(180 12 12)">{forward}</g>,
   rectangle: <path d="M2 5h20v14H2z" />,
+  union: <><rect x="3" y="3" width="12" height="12" rx="2" /><rect x="9" y="9" width="12" height="12" rx="2" /></>,
+  subtract: <><rect x="3" y="3" width="12" height="12" rx="2" /><path d="M15 9h6v12H9v-6" strokeDasharray="2 2" /></>,
+  intersect: <><rect x="3" y="3" width="12" height="12" rx="2" /><rect x="9" y="9" width="12" height="12" rx="2" /><rect x="9" y="9" width="6" height="6" fill="currentColor" stroke="none" /></>,
+  exclude: <><rect x="3" y="3" width="12" height="12" rx="2" /><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M9 9h6v6H9zM9 9v6m6-6v6M9 15h6" fill="none" /></>,
   ellipse: <circle cx="12" cy="12" r="10" />,
   line: <path d="M4 20 20 4" />,
   polygon: <polygon points="12 3 21 19 3 19" />,
@@ -23,7 +27,13 @@ const glyphs = {
 }
 export function sketchLayerGlyph(node: DesignNode) {
   if (node.component || node.instance || node.componentSet) return 'component'
-  if (node.booleanOperation) return undefined
+  if (node.booleanOperation) {
+    if (node.booleanOperation === 'subtract') return 'subtract'
+    if (node.booleanOperation === 'intersect') return 'intersect'
+    if (node.booleanOperation === 'exclude') return 'exclude'
+    if (node.booleanOperation === 'compoundEvenodd') return 'exclude'
+    return 'union'
+  }
   if (node.layout?.mode === 'horizontal' || node.layout?.mode === 'vertical') return node.layout.mode
   if (node.graphic) return 'graphic'
   if (node.fills.some(fill => fill.kind === 'image' || !!fill.image || !!fill.video)) return undefined

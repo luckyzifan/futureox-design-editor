@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useMemo, useState } from 'react'
 import type { Editor } from './engine'
 import type { CurveMode, DesignNode, Network } from './model'
@@ -151,7 +152,7 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
         {cornerSettings && (sharedSmoothing !== undefined
           ? <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
             unit="percent" label={tr('圆角平滑 %')} caption="%" min={0} max={100}
-            sliderLabel={en ? 'Smoothing' : '平滑度'} value={sharedSmoothing * 100}
+            sliderLabel={en ? 'Smoothing' : '平滑度'} sliderResetValue={0} value={sharedSmoothing * 100}
             onChange={value => {
               if (!ownsPoints()) return
               editor.update([node.id], target => setEditablePointSmoothings(target, corners, value / 100), '圆角平滑 %')
@@ -168,7 +169,7 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
     {hasClosedVectorPath(node) && (
       <label className="labeled-select" data-testid="vector-fill-rule">
         {en ? 'Fill Rule' : '填充规则'}
-        <select
+        <SketchSelect
           aria-label={en ? 'Fill Rule' : '填充规则'}
           value={readVectorFillRule(node) ?? 'nonzero'}
           disabled={!enabled || node.locked}
@@ -180,7 +181,7 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
         >
           <option value="nonzero">{en ? 'Non-Zero' : '非零'}</option>
           <option value="evenodd">{en ? 'Even-Odd' : '奇偶'}</option>
-        </select>
+        </SketchSelect>
       </label>
     )}
     <div className="vector-quick-tools">

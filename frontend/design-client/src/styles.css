@@ -3545,7 +3545,8 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .property-color-popover > :not(.property-color-close):not(.property-color-tabs):not(.property-color-add) { grid-column: 1 / -1; }
 .property-color-close { grid-column: 3; grid-row: 1; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: #444; font-size: 16px; transition: background-color 120ms ease, color 120ms ease; }
 .property-color-close:hover:not(:disabled), .property-color-add:hover:not(:disabled), .property-color-dropper:hover:not(:disabled) { background: color-mix(in srgb, currentColor 10%, transparent); }
-.property-color-tabs { grid-column: 1; grid-row: 1; display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: #f2f2f2; }
+.property-color-tabs {
+  cursor: grab; touch-action: none; user-select: none; grid-column: 1; grid-row: 1; display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: #f2f2f2; }
 .property-color-tabs button { border: 0; border-radius: 6px; background: transparent; padding: 4px 8px; font-size: 12px; color: #666; transition: background-color 120ms ease, color 120ms ease; }
 .property-color-tabs button:not([aria-selected="true"]):hover:not(:disabled) { background: color-mix(in srgb, currentColor 8%, transparent); color: #111; }
 .property-color-tabs button[aria-selected="true"] { background: #fff; color: #111; box-shadow: 0 1px 2px #00000014; }
@@ -3714,6 +3715,19 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .property-color-popover input.property-color-raw, .property-color-raw { position: absolute; width: 1px; height: 1px; min-width: 0; padding: 0; border: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); pointer-events: none; }
 .property-color-alpha input { text-align: right; }
 .property-color-libraries { display: grid; gap: 6px; }
+.property-color-variable-toolbar { display: flex; align-items: center; gap: 4px; }
+.property-color-variable-toolbar input { flex: 1; min-width: 0; height: 24px; border-radius: 6px; border: 1px solid var(--workspace-border); background: var(--workspace-field); color: inherit; padding: 0 6px; font-size: 11px; }
+.property-color-variable-toolbar button { width: 24px; height: 24px; border-radius: 6px; padding: 0; }
+.property-color-variable-toolbar button[aria-pressed="true"] { background: var(--workspace-selected); color: var(--workspace-accent); }
+.property-color-variable-list { display: grid; gap: 2px; max-height: 176px; overflow: auto; }
+.property-color-variable-list.is-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.property-color-variable-list button { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; padding: 4px 6px; border-radius: 6px; border: 0; text-align: left; background: transparent; color: inherit; }
+.property-color-variable-list button[aria-selected="true"] { background: var(--workspace-selected); }
+.property-color-variable-dot { width: 14px; height: 14px; border-radius: 50%; flex: none; box-shadow: inset 0 0 0 1px #0002; }
+.property-color-variable-copy { display: grid; min-width: 0; line-height: 1.15; }
+.property-color-variable-copy strong { font-weight: 600; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.property-color-variable-copy small { color: var(--workspace-muted); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.property-color-copy { width: 100%; height: 25px; border-radius: 7px; background: var(--workspace-field); font-size: 11px; }
 .property-color-swatches { display: flex; flex-wrap: wrap; gap: 6px; }
 .property-color-swatches button { width: 22px; height: 22px; border-radius: 4px; border: 1px solid #00000022; padding: 0; transition: transform 100ms ease, box-shadow 120ms ease; }
 .property-color-swatches button:hover:not(:disabled) { transform: scale(1.08); box-shadow: 0 0 0 1.5px var(--workspace-accent); }
@@ -5356,6 +5370,8 @@ html[data-reduced-motion=true] .animation-modal * {
   pointer-events: none;
 }
 .rotate-copies-floating-hud { pointer-events: auto; width: 280px; box-shadow: var(--workspace-shadow); }
+.rotate-copies-floating-hud > header { cursor: grab; touch-action: none; user-select: none; }
+.rotate-copies-floating-hud > header:active { cursor: grabbing; }
 .rotate-copies-center-row { display: flex; align-items: flex-end; gap: 6px; margin: 8px 0; }
 .rotate-copies-center-row label { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
 .rotate-copies-center-row input { width: 100%; }

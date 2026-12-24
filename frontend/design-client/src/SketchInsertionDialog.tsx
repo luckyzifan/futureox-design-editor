@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useMemo, useRef, useState } from 'react'
 import { assetDescription } from './sketch-assets'
 import { SketchAssetPicker } from './SketchAssetPicker'
@@ -114,17 +115,12 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
   const sourceControl = enabledLibraries.length > 0 ? (
     <label className="sketch-insert-source">
       <span>{en ? 'Source' : '来源'}</span>
-      <AppSelect
-        ariaLabel={en ? 'Insert source' : '组件来源'}
-        value={sourceFilter}
-        minMenuWidth={140}
-        options={[
-          { value: 'all', label: en ? 'All Libraries' : '全部资源库' },
-          { value: 'document', label: en ? 'Current Document' : '当前文档' },
-          ...enabledLibraries.map(lib => ({ value: lib.id, label: lib.name })),
-        ]}
-        onChange={next => setSourceFilter(next)}
-      />
+      <SketchSelect aria-label={en ? 'Insert source' : '组件来源'} value={sourceFilter}
+        onChange={e => setSourceFilter(e.target.value)}>
+        <option value="all">{en ? 'All Libraries' : '全部资源库'}</option>
+        <option value="document">{en ? 'Current Document' : '当前文档'}</option>
+        {enabledLibraries.map(lib => <option key={lib.id} value={lib.id}>{lib.name}</option>)}
+      </SketchSelect>
     </label>
   ) : null
   const hideToggle = (

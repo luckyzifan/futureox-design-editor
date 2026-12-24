@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { HostFileInput } from './HostFileInput'
 import { createPortal } from 'react-dom'
@@ -246,13 +247,13 @@ function MultiLibraryPreview({ editor, base, selection, scope, close }: LibraryS
         <p>{label('只替换已勾选且有唯一匹配的项目。组件库文件保持不变。',
           'Only checked items with one match will change. Library files stay untouched.')}</p>
         <label>{label('组件类型', 'Component type')}
-          <select aria-label={label('组件类型', 'Component type')} value={kind} onChange={e => setKind(e.currentTarget.value as LibraryKind)}>
+          <SketchSelect aria-label={label('组件类型', 'Component type')} value={kind} onChange={e => setKind(e.currentTarget.value as LibraryKind)}>
             <option value="all">{label('所有组件', 'All Components')}</option>
             <option value="symbol">{label('组件实例', 'Symbols')}</option>
             <option value="layer">{label('图层样式', 'Layer Styles')}</option>
             <option value="text">{label('文字样式', 'Text Styles')}</option>
             <option value="color">{label('颜色变量', 'Color Variables')}</option>
-          </select>
+          </SketchSelect>
         </label>
         <label>{label('来源组件库', 'Source Library')}
           <select aria-label={label('来源组件库', 'Source Library')} value={from} ref={input} onChange={event => {

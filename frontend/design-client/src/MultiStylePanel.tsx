@@ -1,3 +1,4 @@
+import { SketchSelect } from './SketchSelect'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { Eye, EyeOff, Minus, Trash2 } from 'lucide-react'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
@@ -227,9 +228,9 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
     }
     const choice = (path: string, label: string, options: readonly (readonly [string, string])[]) => {
       const value = commonValue(items.map(item => styleValue(item, path)))
-      return <label className="labeled-select" key={path}><span>{displayLabel(label)}</span><select aria-label={displayLabel(label)} value={typeof value === 'string' ? value : ''} onChange={e => update(path, e.target.value)}>
+      return <label className="labeled-select" key={path}><span>{displayLabel(label)}</span><SketchSelect aria-label={displayLabel(label)} value={typeof value === 'string' ? value : ''} onChange={e => update(path, e.target.value)}>
         <option value="" disabled>{tr("混合")}</option>{options.map(([v, text]) => <option key={v} value={v}>{tr(text)}</option>)}
-      </select></label>
+      </SketchSelect></label>
     }
     const appChoice = (path: string, label: string, options: readonly (readonly [string, string])[]) => {
       const value = commonValue(items.map(item => styleValue(item, path)))
@@ -390,10 +391,10 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
             }, `批量修改${title}四边`)
           }
           return <>
-            <label className="labeled-select">{displayLabel(`${title}四边`)}<select aria-label={displayLabel(`${title}四边`)} value={typeof sharedSide === 'string' ? sharedSide : ''} onChange={e => applySidePreset(e.target.value as IndividualStrokeSide)}>
+            <label className="labeled-select">{displayLabel(`${title}四边`)}<SketchSelect aria-label={displayLabel(`${title}四边`)} value={typeof sharedSide === 'string' ? sharedSide : ''} onChange={e => applySidePreset(e.target.value as IndividualStrokeSide)}>
               <option value="" disabled>{tr("混合")}</option>
               {([['all', '全部'], ['top', '上'], ['left', '左'], ['bottom', '下'], ['right', '右'], ['custom', '自定义']] as const).map(([v, text]) => <option key={v} value={v}>{tr(text)}</option>)}
-            </select></label>
+            </SketchSelect></label>
             {showCustomInputs && ([0, 1, 2, 3] as const).map(sideIdx => {
               const sideSuffix = INDIVIDUAL_STROKE_SIDE_LABELS[sideIdx]
               const sideLabel = `${title}${sideSuffix}`
@@ -447,7 +448,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
               return (
                 <label className="labeled-select" key={markerField}>
                   <span>{markerLabel}</span>
-                  <select
+                  <SketchSelect
                     aria-label={markerLabel}
                     data-testid={`multi-stroke-${markerField}`}
                     value={typeof markerValue === 'string' ? markerValue : ''}
@@ -455,7 +456,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
                   >
                     <option value="" disabled>{tr('混合')}</option>
                     {strokeMarkerOptions.map(([v, text]) => <option key={v} value={v}>{tr(text)}</option>)}
-                  </select>
+                  </SketchSelect>
                 </label>
               )
             })}

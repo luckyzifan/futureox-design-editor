@@ -44,6 +44,10 @@ import {
   Rows2 as Rows2Glyph,
   LayoutGrid as LayoutGridGlyph,
   Combine as CombineGlyph,
+  SquaresUnite as SquaresUniteGlyph,
+  SquaresSubtract as SquaresSubtractGlyph,
+  SquaresIntersect as SquaresIntersectGlyph,
+  SquaresExclude as SquaresExcludeGlyph,
   Type as TypeGlyph,
   PenTool as PenToolGlyph,
   Search as SearchGlyph,
@@ -76,6 +80,10 @@ const Columns2 = memo(Columns2Glyph)
 const Rows2 = memo(Rows2Glyph)
 const LayoutGrid = memo(LayoutGridGlyph)
 const Combine = memo(CombineGlyph)
+const SquaresUnite = memo(SquaresUniteGlyph)
+const SquaresSubtract = memo(SquaresSubtractGlyph)
+const SquaresIntersect = memo(SquaresIntersectGlyph)
+const SquaresExclude = memo(SquaresExcludeGlyph)
 const Type = memo(TypeGlyph)
 const PenTool = memo(PenToolGlyph)
 const Search = memo(SearchGlyph)
@@ -172,6 +180,7 @@ const LAYER_GLYPHS = {
   square: Square, dashed: SquareDashed, wrap: AutoLayoutWrapIcon, columns: Columns2, rows: Rows2, grid: LayoutGrid,
   frame: Frame, type: Type, scissors: Scissors, image: ImageIcon, circle: Circle, slash: Slash, triangle: Triangle,
   star: Star, arrow: ArrowRight, pen: PenTool,
+  union: SquaresUnite, subtract: SquaresSubtract, intersect: SquaresIntersect, exclude: SquaresExclude,
 } as const
 type LayerGlyphKey = keyof typeof LAYER_GLYPHS
 function layerGlyphForNode(n: DesignNode, uiMode: UiMode, sketchSet: boolean) {
@@ -182,7 +191,14 @@ function layerGlyphForNode(n: DesignNode, uiMode: UiMode, sketchSet: boolean) {
       : { glyph: 'diamond' as const, Icon: Diamond, kind: n.componentSet ? 'component-set' : 'component' }
   }
   if (n.instance) return { glyph: 'diamond' as const, Icon: Diamond, kind: 'instance' }
-  if (n.booleanOperation) return { glyph: 'combine' as const, Icon: Combine, kind: 'boolean' }
+  if (n.booleanOperation) {
+    const operation = n.booleanOperation === 'subtract' ? 'subtract'
+      : n.booleanOperation === 'intersect' ? 'intersect'
+      : n.booleanOperation === 'exclude' ? 'exclude' : 'union'
+    const glyph = { union: 'union', subtract: 'subtract', intersect: 'intersect', exclude: 'exclude' } as const
+    const Icon = { union: SquaresUnite, subtract: SquaresSubtract, intersect: SquaresIntersect, exclude: SquaresExclude }[operation]
+    return { glyph: glyph[operation], Icon, kind: 'boolean' }
+  }
   if (container(n)) {
     if (n.kind === 'group') return uiMode === 'sketch'
       ? { glyph: 'folder' as const, Icon: Folder, kind: 'group' }
@@ -209,9 +225,20 @@ function layerGlyphForNode(n: DesignNode, uiMode: UiMode, sketchSet: boolean) {
   return { glyph: 'square' as const, Icon: Square, kind: 'rectangle' }
 }
 
-const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, glyph, iconKind, iconSize = 13, iconColor, iconFill, sketchGlyph, sketchAspect }: {
+function booleanOperationTitle(operation: DesignNode['booleanOperation'], locale: 'zh-CN' | 'en') {
+  if (!operation) return undefined
+  const labels = {
+    union: ['布尔并集', 'Union'], subtract: ['布尔减去', 'Subtract'], intersect: ['布尔交集', 'Intersect'],
+    exclude: ['布尔排除', 'Exclude'], compoundNonzero: ['复合路径（非零）', 'Compound path (Nonzero)'],
+    compoundEvenodd: ['复合路径（奇偶）', 'Compound path (Evenodd）'],
+  } as const
+  const [zh, en] = labels[operation]
+  return [zh, en][{ 'zh-CN': 0, en: 1 }[locale]]
+}
+
+const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, glyph, iconKind, iconSize = 13, iconColor, iconFill, sketchGlyph, sketchAspect, title }: {
   layer: DesignNode; glyph: LayerGlyphKey; iconKind: string; iconSize?: number; iconColor?: string; iconFill?: 'currentColor' | 'none'
-  sketchGlyph?: NonNullable<ReturnType<typeof sketchLayerGlyph>>; sketchAspect?: number
+  sketchGlyph?: NonNullable<ReturnType<typeof sketchLayerGlyph>>; sketchAspect?: number; title?: string
 }) {
   const Icon = LAYER_GLYPHS[glyph]
   const fallback = sketchGlyph
@@ -222,9 +249,9 @@ const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, glyph, icon
   if ((!fill && !stroke) || layer.kind === 'text' || layer.children.length || layer.vectorBrush ||
       layer.network && layer.network.vertices.length > 128 || (layer.vectorGeometry?.fill.length ?? 0) > 128 ||
       fill && fill.kind !== 'solid' || stroke && stroke.paint.kind !== 'solid' || layer.fills.some(paint => paint.visible !== false && paint.image))
-    return <span className="draw-layer-thumbnail" data-layer-type-icon="" data-layer-icon-kind={iconKind} data-sketch-glyph={sketchGlyph} aria-hidden="true">{fallback}</span>
+    return <span className="draw-layer-thumbnail" data-layer-type-icon="" data-layer-icon-kind={iconKind} data-sketch-glyph={sketchGlyph} data-layer-boolean={layer.booleanOperation} title={title} aria-hidden="true">{fallback}</span>
   const paths = kernelSvgPaths(layer)
-  return <span className="draw-layer-thumbnail" data-layer-type-icon="" data-layer-icon-kind={iconKind} data-sketch-glyph={sketchGlyph} aria-hidden="true">
+  return <span className="draw-layer-thumbnail" data-layer-type-icon="" data-layer-icon-kind={iconKind} data-sketch-glyph={sketchGlyph} data-layer-boolean={layer.booleanOperation} title={title} aria-hidden="true">
     {paths ? <svg viewBox={`0 0 ${Math.max(1, layer.width)} ${Math.max(1, layer.height)}`}>
       <path d={paths.fill} fill={fill?.color ?? 'none'} fillOpacity={fill?.opacity}
         fillRule={layer.vectorGeometry?.fillRule ?? layer.network?.fillRule} />
@@ -300,6 +327,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const { uiMode, locale } = useInterfacePreferences()
   const windowFocused = useSyncExternalStore(subscribeWindowFocus, () => (typeof document === 'undefined' || (document.hasFocus?.() ?? true)), () => true)
   const optionStore = useMemo(createOptionActiveStore, [])
+  const optionActive = useSyncExternalStore(optionStore.subscribe, optionStore.getSnapshot)
   const optionActiveRef = useRef(false)
   // Only an Option gesture opts a layer row into native PDF drag-out.
   // Keep the browser's drag recognizer out of ordinary pointer reordering.
@@ -405,7 +433,8 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   // The Sketch footer owns these filters. Keep them for a return to
   // Sketch without hiding Figma rows that have no matching clear control.
   const layerQuery = uiMode === 'sketch' ? deferredSearch : ''
-  const [relatedOnly, setRelatedOnly] = useState(false)
+  const [relatedOnly, setRelatedOnly] = useState(uiMode === 'sketch')
+  useEffect(() => { setRelatedOnly(uiMode === 'sketch') }, [uiMode])
   const findGeneration = useSyncExternalStore(subscribeLayerFind, layerFindSnapshot)
   const findRefocus = useSyncExternalStore(subscribeLayerFind, layerFindRefocus)
   const findOpen = findGeneration > 0
@@ -1529,6 +1558,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const zeroMatch = rows.length === 0 && (activeTypeFilters || !!layerQuery.trim())
   return (
     <aside ref={panel} className="layers-panel" data-window-inactive={uiMode === 'sketch' && !windowFocused || undefined}
+      data-option-active={uiMode === 'sketch' && optionActive ? 'true' : undefined}
       aria-label={tab === 'assets' ? text.componentAssetsLabel : text.pagesAndLayersLabel}>
       {documents}
       {showPages && showDocumentTitle && uiMode === 'figma' && <div className="layers-document-title" title={s.doc.name}>{documentTitle || s.doc.name}</div>}
@@ -1820,6 +1850,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 data-sketch-container={uiMode === 'sketch' && (n.kind === 'section' || n.kind === 'frame') || undefined}
                 data-sketch-variant-set={sketchSet || undefined}
                 data-figma-component={figmaComponent || undefined}
+                data-layer-boolean={n.booleanOperation}
                 data-mask-role={n.mask ? 'mask' : undefined}
                 data-mask-crop={crop ? 'up' : undefined}
                 data-mask-id={crop?.maskId}
@@ -1943,16 +1974,18 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 <LayerHoverAttribute editor={editor} id={id} checkHighlight={checkHighlight} />
                 {uiMode === 'sketch' ? <DrawLayerThumbnail layer={n} glyph={glyph} iconKind={iconKind}
                   sketchGlyph={sketchLayerGlyph(n) ?? undefined} sketchAspect={n.height > 0 ? n.width / n.height : 1}
+                  title={booleanOperationTitle(n.booleanOperation, locale)}
                   iconSize={13}
                   iconColor={n.component || n.instance || n.componentSet || sketchSet ? 'var(--workspace-accent)' : undefined}
                   iconFill={n.component ? 'currentColor' : 'none'} /> :
-                drawThumbnails ? <DrawLayerThumbnail layer={n} glyph={glyph} iconKind={iconKind} iconSize={13} /> : <Icon
+                drawThumbnails ? <DrawLayerThumbnail layer={n} glyph={glyph} iconKind={iconKind} iconSize={13} title={booleanOperationTitle(n.booleanOperation, locale)} /> : <span className="layer-glyph-wrap" title={booleanOperationTitle(n.booleanOperation, locale)}><Icon
                   data-layer-type-icon=""
                   data-layer-icon-kind={iconKind}
-                  size={14}
+                  data-layer-boolean={n.booleanOperation}
+                  size={13}
                   color={figmaComponent ? 'var(--figma-component-purple, #9747ff)' : (n.component || n.instance || n.componentSet || sketchSet ? 'var(--workspace-accent)' : undefined)}
                   fill={n.component ? 'currentColor' : 'none'}
-                />}
+                /></span>}
                 {startFrame && <span className="layer-start-badge" data-layer-start-badge="" data-sketch-start-badge="true"
                   data-testid="layer-start-badge" role="img" title={enLocale ? 'Start Point' : '起点'}
                   aria-label={enLocale ? 'Start Point' : '起点'}>
@@ -2051,9 +2084,18 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       >
         {sketchBreadcrumb.map((item, index) => <Fragment key={item.id}>
           {index > 0 && <span className="sketch-layer-breadcrumb-sep" aria-hidden="true">/</span>}
-          <span data-layer-path-id={item.id} aria-current={index === sketchBreadcrumb.length - 1 ? 'true' : undefined}>{item.name}</span>
+          <button type="button" data-layer-path-id={item.id} aria-current={index === sketchBreadcrumb.length - 1 ? 'true' : undefined}
+            title={enLocale ? `Select ${item.name}` : `选择 ${item.name}`}
+            onClick={() => { if (index !== sketchBreadcrumb.length - 1) choose(item.id) }}>{item.name}</button>
         </Fragment>)}
       </nav>}
+      {uiMode === 'sketch' && relatedOnly && s.selection.length > 0 && <div className="sketch-focus-status" data-testid="sketch-focus-status" role="status">
+        <SketchIcon name="focus" size={12} />
+        <span>{enLocale ? 'Focus Mode' : '聚焦模式'}{sketchBreadcrumb.length > 1 ? ` · ${sketchBreadcrumb[sketchBreadcrumb.length - 2].name}` : ''}</span>
+        <button type="button" aria-label={enLocale ? 'Turn off Focus Mode' : '关闭聚焦模式'} onClick={() => setRelatedOnly(false)}>
+          {enLocale ? 'Show all' : '显示全部'}
+        </button>
+      </div>}
       {uiMode === 'sketch' && <div className="sketch-layer-search" role="search" aria-label={text.searchLayers}
         data-find-active={findOpen || undefined} aria-disabled={findOpen || undefined}>
         <div className="layer-search">
