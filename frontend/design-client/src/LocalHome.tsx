@@ -807,8 +807,8 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
           if(result.purged>0){
            if(purgedIds.length){setSelected(current=>current.filter(id=>!purgedIds.includes(id)));commitOrganization(removeHomeEntries(organization,purgedIds))}
            setNotice(locale==='en'
-            ? `${result.purged} designs permanently deleted${result.reclaimedBytes>0?` · ${Math.round(result.reclaimedBytes/1024)} KB reclaimed`:''}`
-            : `已永久删除 ${result.purged} 个设计${result.reclaimedBytes>0?` · 回收 ${Math.round(result.reclaimedBytes/1024)} KB`:''}`)
+            ? `${result.purged} designs permanently deleted${result.reclaimedBytes>0?` · ${Math.round(result.reclaimedBytes/1024)} KB reclaimed`:''}${result.warning?' · Space was not reclaimed; free disk space and retry':''}`
+            : `已永久删除 ${result.purged} 个设计${result.reclaimedBytes>0?` · 回收 ${Math.round(result.reclaimedBytes/1024)} KB`:''}${result.warning?' · 尚未回收磁盘空间，请清理空间后重试':''}`)
           }
           return result.purged>0
         }
@@ -816,16 +816,16 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
           const targets=deletedEntries.filter(entry=>entry.deleted&&choice.ids.includes(entry.id))
           if(!targets.length)return false
           const purged:string[]=[]
-          for(const entry of targets){
-           const ok=await latest.current.ops?.purge?.(entry.id,entry.revision)
-           if(!ok){
-            if(purged.length){setSelected(current=>current.filter(id=>!purged.includes(id)));commitOrganization(removeHomeEntries(organization,purged))}
-            return false
+          try{
+           for(const entry of targets){
+            const ok=await latest.current.ops?.purge?.(entry.id,entry.revision)
+            if(!ok)return false
+            purged.push(entry.id)
            }
-           purged.push(entry.id)
+           return purged.length>0
+          }finally{
+           if(purged.length){setSelected(current=>current.filter(id=>!purged.includes(id)));commitOrganization(removeHomeEntries(organization,purged))}
           }
-          if(purged.length){setSelected(current=>current.filter(id=>!purged.includes(id)));commitOrganization(removeHomeEntries(organization,purged))}
-          return purged.length>0
         }
         const entry=deletedEntries.find(item=>item.id===choice.id)
         if(!entry)return false

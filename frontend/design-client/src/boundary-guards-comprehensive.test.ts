@@ -204,7 +204,8 @@ describe('host-owned policy immutability & non-widening guards', () => {
     // Caller attempting to relax cpuOnly or change gpuWorkingBudgetMiB fails closed
     expect(() => pinRenderPolicy(pinned, { ...strictCpu, cpuOnly: false })).toThrow()
     expect(() => pinRenderPolicy(pinned, { ...strictCpu, gpuWorkingBudgetMiB: 0 })).toThrow()
-    expect(() => pinRenderPolicy(pinned, { ...strictCpu, gpuWorkingBudgetMiB: 16384 })).toThrow()
+    expect(() => pinRenderPolicy(pinned, { ...strictCpu, gpuWorkingBudgetMiB: 65537 })).toThrow()
+    expect(pinRenderPolicy(undefined, { ...strictCpu, gpuWorkingBudgetMiB: 6144 }).gpuWorkingBudgetMiB).toBe(6144)
     expect(() => createRenderPolicy(false, false, false, false, false, false, 255)).toThrow()
     expect(() => createRenderPolicy(false, false, false, false, false, false, -1)).toThrow()
     expect(() => createRenderPolicy(false, false, false, false, false, false, Number.NaN)).toThrow()

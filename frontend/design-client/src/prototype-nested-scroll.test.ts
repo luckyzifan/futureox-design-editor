@@ -4,7 +4,7 @@ import { scene } from './geometry'
 import { nestedPrototypeView, nestedPrototypeScroll, nestedPrototypeClip } from './prototype-nested-scroll'
 import { prototypeFixedViews } from './prototype'
 
-test('Independent nested scrolling clamps, clips interactions, skips pinned layers, and bubbles at the boundary', () => {
+test('Independent nested scrolling clamps, clips interactions, skips pinned layers, and consumes its own axis at boundaries', () => {
   const doc = blank('Screens')
   const root = node('frame', 10, 15, 500, 480), outer = node('frame', 50, 40, 180, 120)
   const inner = node('frame', 0, 0, 130, 180), child = node('rectangle', 0, 40, 130, 200)
@@ -32,7 +32,13 @@ test('Independent nested scrolling clamps, clips interactions, skips pinned laye
   expect(fixed.fixed.nodes[pinned.id].visible).toBe(true)
   expect(fixed.main.nodes[pinned.id].visible).toBe(false)
   expect(nestedPrototypeClip(scroll, lookup, lookup.get(child.id)!, 1)).toContain('20px')
-  expect(nestedPrototypeScroll(scroll, entries, point, delta, offsets)).toEqual({ id: outer.id, x: 0, y: 60 })
+  // Once the inner list reaches its edge, the same pure-vertical gesture stays
+  // consumed by that list instead of scrolling the parent frame.
+  expect(nestedPrototypeScroll(scroll, entries, point, delta, offsets)).toEqual({ id: inner.id, x: 0, y: 60 })
+  expect(nestedPrototypeScroll(scroll, entries, point, { x: 0, y: -500 }, offsets)).toEqual({ id: inner.id, x: 0, y: 0 })
+  const atTop = { [inner.id]: { x: 0, y: 0 } }
+  expect(nestedPrototypeScroll(scroll, entries, point, { x: 0, y: -120 }, atTop)).toEqual({ id: inner.id, x: 0, y: 0 })
+  expect(nestedPrototypeScroll(scroll, entries, { x: 200, y: 120 }, delta, offsets)).toEqual({ id: outer.id, x: 0, y: 60 })
   expect(nestedPrototypeScroll(scroll, entries, { x: 90, y: 195 }, delta, offsets)).toBeUndefined()
   expect(nestedPrototypeView(doc, root.id, offsets, false).doc).toBe(doc)
   expect(doc).toEqual(before)

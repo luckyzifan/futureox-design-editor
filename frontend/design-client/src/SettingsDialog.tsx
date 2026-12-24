@@ -49,7 +49,7 @@ import { resetSketchGridDefaults } from './sketch-canvas-grids'
 import { guidesLockedPreference } from './guides-preferences'
 import { resetSketchPreviewPreferences } from './SketchDesktopPreview'
 import { desktopBridge } from './desktop'
-import { hostHdrDisplay } from './kernel/host-display-policy'
+import { hostHdrDisplay, hostRenderLaunchBit } from './kernel/host-display-policy'
 import { buildRenderFlagValue } from './kernel/render-build-flags'
 import {
   EXPERIMENTAL_OPT_IN_FLAGS,
@@ -112,9 +112,11 @@ const SKETCH_SETTINGS_COPY = {
     mipsTitle: 'Deterministic image mip-chain sampling',
     mipsHelp: 'Enable deterministic kernel mip-chain sampling for minified images on next reload.',
     mipsLockedBuild: 'Locked by build environment (VITE_DESIGN_MIPS)',
+    mipsLockedHost: 'Locked by desktop host launch policy',
     atlasTitle: 'Grid-sampled image atlas packing',
     atlasHelp: 'Enable byte-exact texture atlas residency for grid-sampled images on next reload.',
     atlasLockedBuild: 'Locked by build environment (VITE_DESIGN_IMAGE_ATLAS)',
+    atlasLockedHost: 'Locked by desktop host launch policy',
     labsHeading: 'Sketch Labs (Opt-in Beta Features)',
     labsHelp: 'Experimental display options default to Off to preserve exact rendering. Local toggles apply on next reload; desktop host launch policy always takes precedence.',
     labsScope: 'Experimental display settings · Saved in this app profile; render switches take effect after reloading the window.',
@@ -152,9 +154,11 @@ const SKETCH_SETTINGS_COPY = {
     mipsTitle: '确定性图像 Mipmap 采样',
     mipsHelp: '在下一次重载时为缩小图像启用内核确定性 Mipmap 采样。',
     mipsLockedBuild: '由构建环境变量锁定（VITE_DESIGN_MIPS）',
+    mipsLockedHost: '由桌面宿主启动策略锁定',
     atlasTitle: '网格采样图像图集打包',
     atlasHelp: '在下一次重载时对网格采样图像启用字节精确纹理图集常驻。',
     atlasLockedBuild: '由构建环境变量锁定（VITE_DESIGN_IMAGE_ATLAS）',
+    atlasLockedHost: '由桌面宿主启动策略锁定',
     labsHeading: 'Sketch 实验室（可选 Beta 渲染功能）',
     labsHelp: '实验性显示选项默认关闭以保证渲染精确性。本地开关在下一次重载后生效；桌面宿主启动策略始终具有最高优先级。',
     labsScope: '实验性显示设置 · 保存在当前应用配置；渲染开关需重新加载窗口后生效。',
@@ -975,6 +979,8 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
             {(() => {
               const hostRenderPolicy = desktopBridge()?.renderPolicy
               const hostHdr = hostHdrDisplay(hostRenderPolicy)
+              const hostMips = hostRenderLaunchBit(hostRenderPolicy, 'imageMips')
+              const hostAtlas = hostRenderLaunchBit(hostRenderPolicy, 'imageAtlas')
               const buildHdrValue = buildRenderFlagValue('VITE_DESIGN_HDR')
               const buildHdr = buildHdrValue === '1'
               const buildMipsValue = buildRenderFlagValue('VITE_DESIGN_MIPS')
@@ -988,6 +994,8 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                 : !!rustKernelFlags && typeof rustKernelFlags === 'object' &&
                   (rustKernelFlags as Record<string, unknown>)[name] === true
               const labEffectiveHdr = hostHdr !== undefined ? hostHdr : (buildHdr || labToggles['forma.render.hdr'])
+              const labEffectiveMips = hostMips !== undefined ? hostMips : buildMips ? buildMipsValue === '1' : labToggles['forma.render.mips']
+              const labEffectiveAtlas = hostAtlas !== undefined ? hostAtlas : buildAtlas ? buildAtlasValue === '1' : labToggles['forma.render.atlas']
               const localLabItems: {
                 key: LocalLabStorageKey
                 testId: string
@@ -1011,18 +1019,18 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   testId: 'sketch-lab-mips',
                   title: sketchCopy.mipsTitle,
                   help: sketchCopy.mipsHelp,
-                  locked: buildMips,
-                  effective: buildMips ? buildMipsValue === '1' : labToggles['forma.render.mips'],
-                  sourceNote: buildMips ? sketchCopy.mipsLockedBuild : '',
+                  locked: hostMips !== undefined || buildMips,
+                  effective: labEffectiveMips,
+                  sourceNote: hostMips !== undefined ? sketchCopy.mipsLockedHost : buildMips ? sketchCopy.mipsLockedBuild : '',
                 },
                 {
                   key: 'forma.render.atlas',
                   testId: 'sketch-lab-atlas',
                   title: sketchCopy.atlasTitle,
                   help: sketchCopy.atlasHelp,
-                  locked: buildAtlas,
-                  effective: buildAtlas ? buildAtlasValue === '1' : labToggles['forma.render.atlas'],
-                  sourceNote: buildAtlas ? sketchCopy.atlasLockedBuild : '',
+                  locked: hostAtlas !== undefined || buildAtlas,
+                  effective: labEffectiveAtlas,
+                  sourceNote: hostAtlas !== undefined ? sketchCopy.atlasLockedHost : buildAtlas ? sketchCopy.atlasLockedBuild : '',
                 },
               ]
               const term = labsQuery.trim().toLowerCase()
@@ -1070,11 +1078,15 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   <ul className="sketch-labs-flag-list" data-testid="sketch-labs-flag-list">
                     {optInFlags.map(flag => {
                       const buildActive = isOptInFlagEnabled({ [flag]: buildRenderFlagValue(flag) }, flag)
-                      const active = flag === 'VITE_DESIGN_HDR' ? labEffectiveHdr : buildActive
+                      const flagName: string = flag
+                      const active = flagName === 'VITE_DESIGN_HDR' ? labEffectiveHdr
+                        : flagName === 'VITE_DESIGN_MIPS' ? labEffectiveMips
+                          : flagName === 'VITE_DESIGN_IMAGE_ATLAS' ? labEffectiveAtlas : buildActive
+                      const localOnly = (flagName === 'VITE_DESIGN_HDR' && hostHdr === undefined && !buildHdr) ||
+                        (flagName === 'VITE_DESIGN_MIPS' && hostMips === undefined && !buildMips) ||
+                        (flagName === 'VITE_DESIGN_IMAGE_ATLAS' && hostAtlas === undefined && !buildAtlas)
                       const label = active
-                        ? flag === 'VITE_DESIGN_HDR' && hostHdr === undefined && !buildHdr
-                          ? sketchCopy.flagEnabledLocal
-                          : sketchCopy.flagEnabledHost
+                        ? localOnly ? sketchCopy.flagEnabledLocal : sketchCopy.flagEnabledHost
                         : sketchCopy.flagOffDefault
                       return <li key={flag} data-flag={flag} data-enabled={active ? 'true' : 'false'}>
                         <code>{flag}</code>

@@ -43,21 +43,71 @@ export interface ProviderQuotaLimit {
   windowLabel: string // e.g. '每 5 小时' | '每日' | '每月'
 }
 
+function normalizeQuotas(raw: unknown): Record<string, ProviderQuotaLimit> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const out: Record<string, ProviderQuotaLimit> = {}
+  for (const [providerId, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!providerId || !value || typeof value !== 'object' || Array.isArray(value)) continue
+    const row = value as Partial<ProviderQuotaLimit>
+    const tokenLimit = Number(row.tokenLimit)
+    const usdLimit = Number(row.usdLimit)
+    if (!Number.isFinite(tokenLimit) || tokenLimit < 0 || !Number.isFinite(usdLimit) || usdLimit < 0) continue
+    out[providerId] = {
+      providerId,
+      tokenLimit,
+      usdLimit,
+      windowLabel: typeof row.windowLabel === 'string' ? row.windowLabel : '每月',
+    }
+  }
+  return out
+}
+
 export function getProviderQuotas(): Record<string, ProviderQuotaLimit> {
   return readLocal<Record<string, ProviderQuotaLimit>>(QUOTA_KEY, {})
 }
 
-export function setProviderQuota(limit: ProviderQuotaLimit): Record<string, ProviderQuotaLimit> {
-  const all = getProviderQuotas()
-  all[limit.providerId] = limit
-  writeLocal(QUOTA_KEY, all)
-  // The desktop host mirrors the same limits into design-agent config so the
-  // Rust loop enforces them even for direct requests.
-  const bridge = typeof desktopBridge === 'function' ? desktopBridge() : null
+/** Desktop's Rust design-agent-config.json is the source of truth for quota
+ * enforcement; mirror its quotas into the local cache when available so UI,
+ * preflight checks, and the Rust loop never diverge. */
+export async function loadProviderQuotas(desktop?: DesktopBridge | null): Promise<Record<string, ProviderQuotaLimit>> {
+  const bridge = desktop ?? (typeof desktopBridge === 'function' ? desktopBridge() : null)
+  if (bridge?.designAgent?.getConfig) {
+    const res = await bridge.designAgent.getConfig().catch(() => null)
+    if (res?.status === 'ok' && res.config) {
+      const remote = normalizeQuotas((res.config as { quotas?: unknown }).quotas)
+      if (remote && Object.keys(remote).length > 0) {
+        writeLocal(QUOTA_KEY, remote)
+        return remote
+      }
+    }
+  }
+  return getProviderQuotas()
+}
+
+export async function setProviderQuota(
+  limit: ProviderQuotaLimit,
+  desktop?: DesktopBridge | null,
+): Promise<Record<string, ProviderQuotaLimit>> {
+  const bridge = desktop ?? (typeof desktopBridge === 'function' ? desktopBridge() : null)
+  const all = { ...(await loadProviderQuotas(bridge)), [limit.providerId]: limit }
   const setConfig = bridge?.designAgent?.setConfig
   if (typeof setConfig === 'function') {
-    try { void Promise.resolve(setConfig.call(bridge!.designAgent, { quotas: all })).catch(error => { recordLocalError('desktop', error) }) } catch (error) { recordLocalError('desktop', error) }
+    // Persist to the Rust host's design-agent-config.json BEFORE reporting
+    // success/failure; never fire-and-forget a policy mutation.
+    const res = await setConfig.call(bridge!.designAgent, { quotas: all })
+    if (res.status !== 'ok') {
+      const message = res.status === 'error' ? res.message : '配额保存失败'
+      recordLocalError('desktop', new Error(message))
+      throw Object.assign(new Error(message || '配额保存失败'), { code: 'QUOTA_SAVE_FAILED' })
+    }
+    const remote = normalizeQuotas((res.config as { quotas?: unknown } | undefined)?.quotas)
+    if (remote) {
+      writeLocal(QUOTA_KEY, remote)
+      notifyChange()
+      return remote
+    }
   }
+  writeLocal(QUOTA_KEY, all)
   notifyChange()
   return all
 }
@@ -114,7 +164,7 @@ export async function checkProviderQuota(
   desktop?: DesktopBridge | null,
 ): Promise<ProviderQuotaEvaluation | null> {
   if (!providerId) return null
-  const quotas = getProviderQuotas()
+  const quotas = await loadProviderQuotas(desktop)
   if (!Object.hasOwn(quotas, providerId)) return null
   const summary = await getUsageSummary(desktop)
   const status = evaluateProviderQuota(providerId, summary, quotas)
@@ -741,7 +791,17 @@ export interface GatewayConfigUpdate {
     customSecrets?: string[]
     appendCustomSecrets?: string[]
     allowlist?: string[]
+    appendAllowlist?: string[]
   }
+}
+
+export interface PrivacyTestFormConfig {
+  enabled?: boolean
+  strictEntropy?: boolean
+  restoreOnReturn?: boolean
+  skipLocalhost?: boolean
+  kindActions?: Record<string, PrivacyAction>
+  allowlist?: string[]
 }
 
 export async function getGatewayConfig(desktop?: DesktopBridge | null): Promise<GatewayConfigView> {
@@ -794,8 +854,21 @@ export async function saveGatewayConfig(
     }
     nextCustomSecrets = merged
   }
-  const nextAllowlist = update.privacy.allowlist === undefined ? previousSecrets.allowlist : update.privacy.allowlist
-  if (update.privacy.customSecrets !== undefined || update.privacy.appendCustomSecrets !== undefined || update.privacy.allowlist !== undefined)
+  let nextAllowlist = update.privacy.allowlist === undefined ? previousSecrets.allowlist : update.privacy.allowlist
+  if (update.privacy.appendAllowlist !== undefined) {
+    const merged = [...(nextAllowlist ?? [])]
+    for (const entry of update.privacy.appendAllowlist) {
+      const clean = entry.trim()
+      if (clean && !merged.includes(clean)) merged.push(clean)
+    }
+    nextAllowlist = merged
+  }
+  if (
+    update.privacy.customSecrets !== undefined ||
+    update.privacy.appendCustomSecrets !== undefined ||
+    update.privacy.allowlist !== undefined ||
+    update.privacy.appendAllowlist !== undefined
+  )
     writeLocal(GATEWAY_SECRETS_KEY, { customSecrets: nextCustomSecrets, allowlist: nextAllowlist })
   const view: GatewayConfigView = {
     autoFallback: update.autoFallback,
@@ -824,30 +897,44 @@ export async function testPrivacyRedaction(
   text: string,
   desktop?: DesktopBridge | null,
   customSecrets?: string[],
+  form?: PrivacyTestFormConfig,
 ): Promise<PrivacyTestResult> {
   const bridge = desktop ?? desktopBridge()
   const cfg = await getGatewayConfig(bridge)
+  const effectiveEnabled = form?.enabled ?? cfg.privacy.enabled
+  const effectiveStrictEntropy = form?.strictEntropy ?? cfg.privacy.strictEntropy
+  const effectiveKindActions = form?.kindActions ?? cfg.privacy.kindActions
   if (bridge?.designAgent?.testPrivacy) {
-    // Forward the transient secrets and the current policy as a config override;
-    // the bridge otherwise tests only the stored gateway config and silently
-    // misses a secret typed into this dialog.
+    // Forward the transient secrets/allowlist and the current unsaved form policy
+    // as a config override; the bridge otherwise tests only the stored gateway
+    // config and silently misses values typed into this dialog.
     const config = {
-      enabled: cfg.privacy.enabled,
-      strictEntropy: cfg.privacy.strictEntropy,
-      restoreOnReturn: cfg.privacy.restoreOnReturn,
-      skipLocalhost: cfg.privacy.skipLocalhost,
-      kindActions: cfg.privacy.kindActions,
+      enabled: effectiveEnabled,
+      strictEntropy: effectiveStrictEntropy,
+      restoreOnReturn: form?.restoreOnReturn ?? cfg.privacy.restoreOnReturn,
+      skipLocalhost: form?.skipLocalhost ?? cfg.privacy.skipLocalhost,
+      kindActions: effectiveKindActions,
       ...(customSecrets?.length ? { customSecrets } : {}),
+      ...(form?.allowlist !== undefined ? { allowlist: form.allowlist } : {}),
     }
     const res = await bridge.designAgent.testPrivacy({ text, baseUrl: 'https://api.openai.com/v1', config })
     if (res.status === 'ok') {
       return { maskedText: res.maskedText, hits: res.hits || [], blockedKinds: res.blockedKinds || [] }
     }
+    // The desktop Rust tester is authoritative: never downgrade to the
+    // heuristic JS regex engine when it rejects or fails.
+    throw Object.assign(
+      new Error(res.status === 'error' && res.message ? res.message : '隐私脱敏测试失败'),
+      { code: res.status === 'error' ? (res.code || 'AGENT_PRIVACY_TEST') : 'AGENT_PRIVACY_TEST' },
+    )
   }
-  if (!cfg.privacy.enabled) return { maskedText: text, hits: [], blockedKinds: [] }
+  if (!effectiveEnabled) return { maskedText: text, hits: [], blockedKinds: [] }
   const storedSecrets = readLocal<{ customSecrets?: string[]; allowlist?: string[] }>(GATEWAY_SECRETS_KEY, {})
   const secrets = [...new Set([...(storedSecrets.customSecrets ?? []), ...(customSecrets ?? [])])]
-  const allowlist = new Set((storedSecrets.allowlist ?? []).map(value => value.trim()).filter(Boolean))
+  const allowlist = new Set([
+    ...(storedSecrets.allowlist ?? []).map(value => value.trim()),
+    ...((form?.allowlist ?? []).map(value => value.trim())),
+  ].filter(Boolean))
   const hits: PrivacyHit[] = []
   const blockedKinds: string[] = []
   let maskedText = text
@@ -861,7 +948,7 @@ export async function testPrivacyRedaction(
   ]
   let idx = 1
   for (const { kind, re } of patterns) {
-    const action = cfg.privacy.kindActions[kind] || 'mask'
+    const action = effectiveKindActions[kind] || 'mask'
     maskedText = maskedText.replace(re, match => {
       if (allowlist.has(match.trim())) return match
       const placeholder = `{{${kind}_${String(idx++).padStart(4, '0')}abcd}}`
@@ -872,8 +959,8 @@ export async function testPrivacyRedaction(
       return kind === 'PASSWORD' && separator ? `${separator}${placeholder}` : placeholder
     })
   }
-  if (cfg.privacy.strictEntropy) {
-    const action = cfg.privacy.kindActions.API_KEY || 'mask'
+  if (effectiveStrictEntropy) {
+    const action = effectiveKindActions.API_KEY || 'mask'
     maskedText = maskedText.replace(/\b[A-Za-z0-9+/=_-]{24,}\b/g, match => {
       if (match.startsWith('{{') || allowlist.has(match) || !/[A-Za-z]/.test(match) || !/\d/.test(match)) return match
       const counts = new Map<string, number>()
@@ -889,7 +976,7 @@ export async function testPrivacyRedaction(
   for (const sec of secrets) {
     const clean = sec.trim()
     if (clean.length < 4 || allowlist.has(clean) || !maskedText.includes(clean)) continue
-    const action = cfg.privacy.kindActions.CUSTOM || 'mask'
+    const action = effectiveKindActions.CUSTOM || 'mask'
     const placeholder = `{{CUSTOM_${String(idx++).padStart(4, '0')}abcd}}`
     hits.push({ kind: 'CUSTOM', prefix: clean.slice(0, 4), length: clean.length, placeholder, action })
     if (action === 'block' && !blockedKinds.includes('CUSTOM')) blockedKinds.push('CUSTOM')

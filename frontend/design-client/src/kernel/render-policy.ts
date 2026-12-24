@@ -19,8 +19,12 @@ export type RenderPolicy = Readonly<{ cpuOnly: boolean; hdrCompositing: boolean;
   gpuAdapterPreference?: 'integrated' | 'discrete' }>
 /** Explicit host admission budget, not preallocation or an adapter-memory
  * query. Never derive it from documents or individual render requests. */
+/** Host launch budgets are bounded by the host's own dynamic ceiling (at most
+ * 64 GiB), not by the historical 4 GiB default. A valid host-forwarded budget
+ * must never crash module startup in the renderer. */
+export const MAX_GPU_WORKING_BUDGET_MIB = 65536
 export function validGpuWorkingBudgetMiB(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 256 && value <= 4096
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 256 && value <= MAX_GPU_WORKING_BUDGET_MIB
 }
 export type GpuAdapterPreference = 'auto' | 'integrated' | 'discrete'
 export function validGpuAdapterPreference(value: unknown): value is GpuAdapterPreference {
@@ -107,7 +111,7 @@ export function usesTransientDisplayFilters(policy: RenderPolicy, request: Displ
 export function createRenderPolicy(cpuOnly: boolean, hdrCompositing = false, imageMips = false, imageAtlas = false,
   desktopFullMath = false, desktopDisplay = false, gpuWorkingBudgetMiB?: number, displayDither = false, gpuAdapterPreference?: GpuAdapterPreference): RenderPolicy {
   if (gpuWorkingBudgetMiB !== undefined && !validGpuWorkingBudgetMiB(gpuWorkingBudgetMiB))
-    throw Error('Invalid GPU working budget; expected an integer from 256 to 4096 MiB')
+    throw Error(`Invalid GPU working budget; expected an integer from 256 to ${MAX_GPU_WORKING_BUDGET_MIB} MiB`)
   if (gpuAdapterPreference !== undefined && !validGpuAdapterPreference(gpuAdapterPreference))
     throw Error('Invalid GPU adapter preference; expected auto, integrated or discrete')
   return Object.freeze({ cpuOnly, hdrCompositing, imageMips, imageAtlas, desktopFullMath, desktopDisplay,

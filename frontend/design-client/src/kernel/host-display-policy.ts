@@ -90,9 +90,34 @@ export function hostDisplayCapability(value: unknown): HostDisplayCapability | u
  * policy. Absence means the host made no statement (web, older bridge); any
  * value other than `true` is a fail-closed off. */
 export function hostHdrDisplay(renderPolicy: unknown): boolean | undefined {
+  return hostRenderLaunchBit(renderPolicy, 'hdrDisplay')
+}
+
+/** Host-owned launch bits present in newer desktop preloads. Absence keeps the
+ * legacy build/local fallback (web and older hosts only). */
+export function hostRenderLaunchBit(renderPolicy: unknown, key: 'hdrDisplay' | 'imageMips' | 'imageAtlas'): boolean | undefined {
   if (!renderPolicy || typeof renderPolicy !== 'object') return undefined
-  if (!Object.hasOwn(renderPolicy, 'hdrDisplay')) return undefined
-  return (renderPolicy as { hdrDisplay?: unknown }).hdrDisplay === true
+  if (!Object.hasOwn(renderPolicy, key)) return undefined
+  return (renderPolicy as Record<string, unknown>)[key] === true
+}
+
+/** Image sampling/packing policy resolution mirrors HDR precedence: an explicit
+ * host launch bit is authoritative; otherwise gated builds may pin the bit; a
+ * local toggle is only the last-resort dev/web fallback. */
+export function imageMipsSetting(input: { hostRenderPolicy: unknown; buildFlag: unknown; storedFlag: string | null }): boolean {
+  const host = hostRenderLaunchBit(input.hostRenderPolicy, 'imageMips')
+  if (host !== undefined) return host
+  if (input.buildFlag === '1') return true
+  if (input.buildFlag === '0') return false
+  return input.storedFlag === '1'
+}
+
+export function imageAtlasSetting(input: { hostRenderPolicy: unknown; buildFlag: unknown; storedFlag: string | null }): boolean {
+  const host = hostRenderLaunchBit(input.hostRenderPolicy, 'imageAtlas')
+  if (host !== undefined) return host
+  if (input.buildFlag === '1') return true
+  if (input.buildFlag === '0') return false
+  return input.storedFlag === '1'
 }
 
 /** Resolve the float/HDR display bit exactly once per page load. Unknown

@@ -2251,3 +2251,155 @@ fn pdf_book_omits_graphic_fill_by_default_and_honors_explicit_include_6040() {
     let explicit_omit = encode_pdf_vector(&doc, "p", 100., 80., None).unwrap();
     assert!(!content_stream(&explicit_omit).contains("1 0 0 rg"));
 }
+
+#[test]
+fn styled_text_runs_keep_link_annotations_5982() {
+    for extra in [
+        json!({"textRuns":[{"start":0,"end":10,"link":"https://styled-link.example.com","underline":true}]}),
+        json!({"textRuns":[{"start":0,"end":10,"link":"https://styled-link.example.com","color":"#ff0000"}]}),
+    ] {
+        let pdf = export_text(text_node("StyledLink", extra));
+        assert_xref_offsets(&pdf);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Subtype /Link"), "{text}");
+        assert!(
+            text.contains("/URI (https://styled-link.example.com)"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn translucent_frame_links_inherit_container_transform_5982() {
+    let mut engine = Engine::new();
+    engine.load_font(&kernel_font_bytes()).unwrap();
+    let doc = json!({
+        "schemaVersion": 4,
+        "id": "translucent-links",
+        "name": "translucent-links",
+        "pages": [{"id": "p", "name": "page", "children": ["frame"], "background": "#ffffff"}],
+        "nodes": {
+            "frame": {
+                "id": "frame", "kind": "frame", "name": "Frame",
+                "width": 300., "height": 200.,
+                "transform": [1., 0., 0., 1., 400., 300.],
+                "opacity": 0.9, "clip": true,
+                "fills": [{"kind": "solid", "color": "#3366cc"}],
+                "children": ["link"]
+            },
+            "link": {
+                "id": "link", "kind": "text", "text": "Visit", "fontSize": 20.,
+                "width": 120., "height": 40.,
+                "transform": [1., 0., 0., 1., 20., 20.],
+                "fills": [{"kind": "solid", "color": "#112233"}],
+                "textRuns": [{"start": 0, "end": 5, "link": "https://translucent.example.com"}]
+            }
+        }
+    });
+    engine.load_document(&doc.to_string()).unwrap();
+    let pdf = engine
+        .export_pdf_vector_pages(&[PdfBookPageSpec {
+            page_id: "p".into(),
+            node_ids: vec!["frame".into()],
+            origin_x: 400.,
+            origin_y: 300.,
+            width: 300.,
+            height: 200.,
+            background: None,
+            raster_png_data_uri: None,
+            world_to_page: None,
+            title: None,
+            comments: Vec::new(),
+        }])
+        .unwrap();
+    assert_xref_offsets(&pdf);
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.contains("/Subtype /Link"), "{text}");
+    assert!(text.contains("/URI (https://translucent.example.com)"), "{text}");
+    let rect = text
+        .split("/Rect [")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .expect("link rect");
+    let values: Vec<f64> = rect
+        .split_whitespace()
+        .map(|value| value.parse().unwrap())
+        .collect();
+    assert_eq!(values.len(), 4);
+    assert!(
+        values[0] > 19. && values[0] < 25. && values[2] > values[0],
+        "link rect must stay inside the local MediaBox: {values:?}"
+    );
+    assert!(
+        values.iter().all(|v| *v >= 0. && *v <= 300.),
+        "link rect must not drift off page: {values:?}"
+    );
+}
+
+#[test]
+fn utf16_cluster_slices_keep_cjk_and_surrogate_pairs_5982() {
+    use super::text_source::utf16_slice;
+    let text = "中文😀fi";
+    assert_eq!(utf16_slice(text, 0, 1), Some("中"));
+    assert_eq!(utf16_slice(text, 1, 2), Some("文"));
+    assert_eq!(utf16_slice(text, 2, 4), Some("😀"));
+    assert_eq!(utf16_slice(text, 4, 6), Some("fi"));
+    assert_eq!(utf16_slice(text, 0, 6), Some(text));
+    assert_eq!(utf16_slice("中文", 0, 2), Some("中文"));
+    assert_eq!(utf16_slice("中文", 1, 1), None);
+    assert_eq!(utf16_slice("中文", 1, 5), None);
+}
+
+#[test]
+fn linear_display_p3_document_embeds_display_p3_profile_5977() {
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 20,
+        "id": "linear-p3",
+        "name": "linear-p3",
+        "colorManagement": {
+            "documentSpace": "display-p3",
+            "referenceWhiteNits": 203.,
+            "peakLuminanceNits": 1000.
+        },
+        "pages": [{"id": "p", "name": "page", "children": ["r"], "background": "#ffffff"}],
+        "nodes": {
+            "r": {
+                "id": "r", "kind": "rectangle", "width": 100., "height": 50.,
+                "fills": [{"kind": "solid", "color": "color(display-p3 1 0 0)"}]
+            }
+        }
+    }))
+    .unwrap();
+    let pdf = encode_pdf_vector(&doc, "p", 100., 50., None).unwrap();
+    assert_xref_offsets(&pdf);
+    let p3 = crate::export::pdf_icc_based_object(
+        &crate::export::display_p3_icc_profile().unwrap(),
+    )
+    .unwrap();
+    assert!(
+        pdf.windows(p3.len()).any(|window| window == p3.as_slice()),
+        "linear Display P3 document must embed the Display P3 ICC profile"
+    );
+    let srgb = crate::export::pdf_icc_based_object(
+        &crate::export::srgb_icc_profile().unwrap(),
+    )
+    .unwrap();
+    assert!(
+        !pdf.windows(srgb.len()).any(|window| window == srgb.as_slice()),
+        "must not silently tag Display P3 content as sRGB"
+    );
+    assert!(content_stream(&pdf).contains("1 0 0 rg"));
+    let mut hdr = doc;
+    hdr.nodes.get_mut("r").unwrap().fills[0].color = "color(rec2020 1 0 0)".into();
+    let error = encode_pdf_vector(&hdr, "p", 100., 50., None).unwrap_err();
+    assert!(error.contains("HDR"), "{error}");
+}
+
+#[test]
+fn pdf_image_decode_accepts_pages_above_8192_side_limit_5977() {
+    let width = 9000_u32;
+    let rgba = vec![255_u8; width as usize * 4];
+    let png = crate::export::encode_rgba(width, 1, &rgba).unwrap();
+    let decoded = decode_image_srgb(&png).unwrap();
+    assert_eq!(decoded.dimensions(), (width, 1));
+}

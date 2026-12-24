@@ -232,11 +232,57 @@ fn remap_json_effect_bindings(fields: &mut BTreeMap<String, Value>, old_to_new: 
     }
 }
 
+/// Remove shared text-style properties that FIG has no representation for.
+/// Parsing first keeps malformed style payloads fail-closed (they still error
+/// in `plan_style`); only properties that would otherwise trigger
+/// `unrepresentable_text_style` are dropped from a valid style.
+fn discard_unrepresentable_text_style(
+    style: &mut crate::design_system::SharedStyle,
+    discarded: &mut BTreeSet<String>,
+) {
+    let Ok(text) = serde_json::from_value::<crate::font::TextStyle>(style.value.clone()) else {
+        return;
+    };
+    let Some(object) = style.value.as_object_mut() else {
+        return;
+    };
+    if !text.fallbacks.is_empty() {
+        object.remove("fallbacks");
+        discarded.insert("discarded-text-style-fallbacks".to_owned());
+    }
+    if matches!(
+        text.line_box_baseline.as_str(),
+        "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
+    ) {
+        object.remove("lineBoxBaseline");
+        discarded.insert("discarded-text-style-line-box-baseline".to_owned());
+    }
+    if !text.list.is_empty() && text.list != "none" {
+        object.remove("list");
+        object.remove("listLevel");
+        object.remove("listSpacing");
+        discarded.insert("discarded-text-style-list".to_owned());
+    }
+    if !matches!(
+        text.wrap_style.as_str(),
+        "" | "auto" | "balance" | "pretty"
+    ) {
+        object.remove("wrapStyle");
+        discarded.insert("discarded-text-style-wrap-style".to_owned());
+    }
+    if !matches!(text.truncation.as_str(), "" | "none" | "ending") {
+        object.remove("truncation");
+        object.remove("maxLines");
+        discarded.insert("discarded-text-style-truncation".to_owned());
+    }
+}
+
 /// Explicit compatibility copy: discard only the authored features a caller
 /// may continue without (#3717 painted outline masks, #3786 motion/zoom blur,
 /// #3760 set-visibility prototype actions, #3823 color-controls effects, #3912 stale component overrides
-/// whose target layer is missing). Every other unsupported feature still
-/// fails closed in `encode_canvas`, and the source is never mutated.
+/// whose target layer is missing, and shared text-style properties FIG cannot
+/// express such as lists). Every other unsupported feature still fails closed
+/// in `encode_canvas`, and the source is never mutated.
 pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String> {
     let mut discarded = BTreeSet::new();
     if discard_unresolved_instance_overrides(doc) {
@@ -256,6 +302,9 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
         for style in system.styles.values_mut() {
             if style.sketch_corners.take().is_some() {
                 discarded.insert("discarded-sketch-corners".to_owned());
+            }
+            if style.kind == "text" {
+                discard_unrepresentable_text_style(style, &mut discarded);
             }
             if style.kind == "effect" && style.value.as_array().is_some() {
                 if let Some(effects) = style.value.as_array_mut() {

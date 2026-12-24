@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest'
-import { FrameMeasurements } from './frame-measurements'
+import { FrameMeasurements, MIN_FRAME_WINDOW_MS } from './frame-measurements'
 import { bindCanvasGrid, recordCanvasGrid, gridPhaseAgreement, GridMeasurements } from './grid-measurements'
 import { pixelGridPathData } from '../pixel-grid'
 import { residentFrameMessage } from './gpu/resident-frame'
@@ -61,6 +61,17 @@ test('request correlation evicts at 256 and pending age exposes no-submit case',
  const f=fixture();for(let i=1;i<=257;i++)f.m.request(i,view,{inputSequence:i,inputAt:i,inputTimeOrigin:10000})
  f.m.submit(1,view,1,10300);f.at(1000);f.m.tick();expect(f.rows[0]).toMatchObject({uncorrelatedSubmits:1,pendingInputAgeMs:743})
 })
+test('short reset and visibility windows never publish spike rates',()=>{
+  const f=fixture();f.m.raf(0);f.at(2);f.m.raf(2);f.m.reset()
+  expect(f.rows).toHaveLength(0)
+  f.m.raf(5);f.at(8);f.m.visibility(false)
+  expect(f.rows).toHaveLength(0)
+  f.at(MIN_FRAME_WINDOW_MS);f.m.visibility(true);f.m.raf();f.at(MIN_FRAME_WINDOW_MS*2);f.m.visibility(false)
+
+  expect(f.rows).toHaveLength(1)
+  expect(f.rows[0].windowMs).toBe(MIN_FRAME_WINDOW_MS)
+})
+
 test('grid sinks scope and release; SVG world-integer phase agrees with GPU loop',()=>{
  const owner={},rows:any[]=[];const stop=bindCanvasGrid(owner,row=>rows.push(row));recordCanvasGrid({}, {gridKind:2});recordCanvasGrid(owner,{gridKind:2});stop();recordCanvasGrid(owner,{gridKind:2});expect(rows).toHaveLength(1)
  for(const x of [-17.3,-1.5,0,9.7]) {const camera={x,y:2.3,zoom:4.2};const path=pixelGridPathData(camera,100,100,true);const first=Number(path.match(/^M([^,]+)/)![1])*camera.zoom+x;const gpu=x-Math.floor(x/camera.zoom)*camera.zoom;expect(gridPhaseAgreement(first,gpu,2)).toBe(true)}

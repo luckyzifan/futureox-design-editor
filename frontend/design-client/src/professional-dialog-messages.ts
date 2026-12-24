@@ -49,6 +49,7 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "接管编辑": "Take over editing",
   "此文件为只读或已锁定，不能修改。可另存为副本。": "This file is read-only or locked and cannot be modified. Save a copy instead.",
   "磁盘上的文件已变更。重新加载会放弃当前未保存的修改，或另存为副本。": "The file on disk changed. Reloading discards unsaved edits, or save a copy instead.",
+  "文件已从磁盘删除或移动。可另存为副本。": "This file was deleted or moved on disk. Save a copy instead.",
   "另一个窗口正在编辑此设计。当前为只读，可重新加载或接管编辑。": "Another window is editing this design. Read-only here; reload or take over editing.",
   "源文件已在磁盘上变更。请重新打开，或另存为副本。": "The source file changed on disk. Reopen it or save a copy instead.",
   "应用": "Apply",

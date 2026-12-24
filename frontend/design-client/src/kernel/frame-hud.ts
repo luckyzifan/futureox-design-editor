@@ -45,6 +45,14 @@ export function publishFrameHudWindow(fields: Record<string, number>): void {
   }
 }
 
+export function clearFrameHud(): void {
+  if (latest === undefined) return
+  latest = undefined
+  for (const listener of [...listeners]) {
+    try { listener() } catch { /* A HUD listener can never break the sink. */ }
+  }
+}
+
 export function latestFrameHudSample(): FrameHudSample | undefined { return latest }
 export function subscribeFrameHud(listener: () => void): () => void {
   listeners.add(listener)

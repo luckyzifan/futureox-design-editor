@@ -60,6 +60,7 @@ export type SourceWorkspace = {
   onOpeningStatus?:(status:'ready'|'failed')=>void
   openingOverlayActive?:boolean
   canvas:RefObject<HTMLDivElement|null>; navigation:ReactNode; showLayers:boolean; editingCanvas?:boolean; warnings:string[]
+  sourceChanged?:boolean; dismissSourceChanged?():void
   dismissWarnings():void; dismissError?():void; cancel():void; save():Promise<void>; exportFile():Promise<void>; leave():Promise<void>; openFile(file:File):Promise<void>
   prepareExport(open:()=>void):void
   exportSelectedSketch?():Promise<string|undefined>
@@ -90,7 +91,9 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const initialNodeMetadataRef=useRef<Record<string,{bindings?:Record<string,string>;styleRefs?:Record<string,string>;[key:string]:unknown}>|undefined>(undefined)
   const [nativeSnapshot,setNativeSnapshot]=useState<SourceCanvasSnapshot|null>(null),[catalogue,setCatalogue]=useState<SourceCanvasItem[]>([]),[overview,setOverview]=useState(false)
   const [openingGeneration,setOpeningGeneration]=useState<number|undefined>(0)
+  const [sourceChanged,setSourceChanged]=useState(false)
   const openingSerial=useRef(0), exactView=useRef<{x:number;y:number;zoom:number}|undefined>(undefined)
+  const sessionClosed=useRef(false)
   const reportedWindow=useRef('')
   const windowLimitSink=useRef<(message:string)=>void>(()=>{})
   const quick=useSourceOpening(bridge,openingGeneration,message=>windowLimitSink.current(message))
@@ -202,6 +205,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const alive=useRef(true),started=useRef(false),baseline=useRef<DesignDocument|null>(null),canvas=useRef<HTMLDivElement>(null),abort=useRef<AbortController|null>(null)
   const reboundJsonId = useRef<string | undefined>(undefined)
   const admittedOpen=useRef<LargeDocumentStatus|null>(null)
+  useEffect(()=>bridge.onSourceChanged?.(changed=>{if(alive.current)setSourceChanged(!!changed)}),[bridge])
   const openOutcome=useRef<'idle'|'pending'|'ok'|'cancelled'|'error'>('idle')
   const rebindTried=useRef(false)
   const activeRef=useRef(active);activeRef.current=active
@@ -749,7 +753,11 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
         const result=initialResult ?? await openSelectedFile(initialFile)
         if(result.status==='cancelled'){pendingMaterial.current=null;openOutcome.current='cancelled';openingRef.current=undefined;setOpeningGeneration(undefined);setShowOpening(false);if(alive.current)onExit();return}
         const next=admitted(result);admittedOpen.current=next;openOutcome.current='ok'
-        if(!alive.current)return
+        if(!alive.current){
+          if(!sessionClosed.current&&typeof bridge.close==='function'){sessionClosed.current=true;void bridge.close({owner:next.owner,expectedRevision:next.revision}).catch(error=>{recordLocalError('desktop',error)})}
+          return
+        }
+        sessionClosed.current=false
         updateStatus(next)
         if(next.saveWarning)setNotice(next.saveWarning)
         await openInitialCanvas()
@@ -760,7 +768,22 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       }
       finally{openingSource.current=false}
     },true)}
-    return()=>{alive.current=false;queueMicrotask(()=>{if(!alive.current){closeAfterRead.current?.(false);queuedLoad.current=null;abort.current?.abort();editor.dispose()}})}
+    return()=>{
+      alive.current=false
+      // Closing/unmounting the workspace (including ErrorBoundary teardown) must
+      // release the host session and source watcher. Cancel an in-flight open or
+      // close the admitted session exactly once; normal leave already closed it.
+      if(!sessionClosed.current){
+        const owned=statusRef.current ?? admittedOpen.current
+        if(owned&&typeof bridge.close==='function'){
+          sessionClosed.current=true
+          void bridge.close({owner:owned.owner,expectedRevision:owned.revision}).catch(error=>{recordLocalError('desktop',error)})
+        }else if(!owned&&openOutcome.current==='pending'&&typeof bridge.cancel==='function'){
+          void bridge.cancel().catch(()=>{})
+        }
+      }
+      queueMicrotask(()=>{if(!alive.current){closeAfterRead.current?.(false);queuedLoad.current=null;abort.current?.abort();editor.dispose()}})
+    }
   },[])
   useEffect(()=>{
     if(status||busy)return
@@ -828,7 +851,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const suspendingParentEdit=useRef(false)
   useEffect(()=>{const release=registerPendingEdit(parentEditor,{dirty:()=>!suspendingParentEdit.current,commit:()=>false});pendingEditsChanged(parentEditor);return release},[parentEditor])
   const saveSource = () => afterAutosave(save, true)
-  const leave=()=>afterAutosave(async()=>{await save();if(statusRef.current)admitted(await bridge.close(request()));onExit()},true)
+  const leave=()=>afterAutosave(async()=>{await save();if(statusRef.current){admitted(await bridge.close(request()));sessionClosed.current=true}setSourceChanged(false);onExit()},true)
   const exportFile=()=>afterAutosave(async()=>{await save();const result=await bridge.export(request());if(result.status==='cancelled')return;const next=admitted(result);updateStatus(next);setNotice(`完整文件已导出：${next.displayName}`)})
   useEffect(()=>{
     const desktop=desktopBridge()
@@ -880,7 +903,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
           finally{if(!approved){suspendingParentEdit.current=false;pendingEditsChanged(parentEditor)}}
           if(!approved){handedOff=true;return}
         }
-        if(statusRef.current)admitted(await bridge.close(request()))
+        if(statusRef.current){admitted(await bridge.close(request()));sessionClosed.current=true}
         flushSync(onExit)
         await onWindowClose(requestId)
         handedOff=true
@@ -901,9 +924,9 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   },true)
   const openFile=(file:File)=>afterAutosave(async()=>{
     await save()
-    if(statusRef.current)admitted(await bridge.close(request()))
+    if(statusRef.current){admitted(await bridge.close(request()));sessionClosed.current=true}
     if(!/\.(json|sketch)$/i.test(file.name)){flushSync(()=>onExit(file));return}
-    admittedOpen.current=null;openOutcome.current='pending';rebindTried.current=false
+    admittedOpen.current=null;openOutcome.current='pending';rebindTried.current=false;sessionClosed.current=false;setSourceChanged(false)
     pendingPage.current=null
     baseline.current=null;initialNodeMetadataRef.current=undefined;editor.setPasteRootContainer(undefined);activeRef.current=null;setActive(null);updatePageRange(null);itemsForSnapshot.current=[]
     editor.setMutationRestriction(undefined);editor.load(blank(),true);editor.setMutationRestriction('正在准备源文件，暂时只能浏览。');editor.set({selection:[]})
@@ -923,7 +946,8 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       if(!openingRef.current&&bound.format==='sketch')setOpeningGeneration(++openingSerial.current)
       return
     }
-    if(!alive.current){admittedOpen.current=next;return}
+    if(!alive.current){admittedOpen.current=next;if(!sessionClosed.current&&typeof bridge.close==='function'){sessionClosed.current=true;void bridge.close({owner:next.owner,expectedRevision:next.revision}).catch(error=>{recordLocalError('desktop',error)})}return}
+    sessionClosed.current=false
     baseline.current=null;initialNodeMetadataRef.current=undefined;editor.setPasteRootContainer(undefined);activeRef.current=null;setActive(null);updatePageRange(null);nativeSnapshotRef.current=null;setNativeSnapshot(null);setCatalogue([]);setOverview(false);admittedOpen.current=next;openOutcome.current='ok';updateStatus(next)
     if(next.saveWarning)setNotice(next.saveWarning)
     await openInitialCanvas()
@@ -1165,7 +1189,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   return renderWorkbench({editor,ready:!!active||overview||!!opening,busy,locked:editorLocked,dirty:!!active&&editor.authoredDocument!==baseline.current,
     onOpeningStatus:onInitialOpening?onOpeningStatus:undefined,
     openingOverlayActive:Boolean(outerOpeningOverlayActive||(onInitialOpening&&openingOverlayPending)),
-    name:status?.name||initialFile?.name||'正在打开文件',notice:opening&&busy&&!active?`${pages.length} 页，素材预览 ${opening.images.size}/${materialRows.length}。可切页、平移和缩放，原始图层正在后台准备。`:notice,error,failureStage,stageReport,canvas,navigation,showLayers:!!active&&!overview,editingCanvas:!!active&&!overview,warnings,
+    name:status?.name||initialFile?.name||'正在打开文件',notice:opening&&busy&&!active?`${pages.length} 页，素材预览 ${opening.images.size}/${materialRows.length}。可切页、平移和缩放，原始图层正在后台准备。`:notice,error,failureStage,stageReport,canvas,navigation,showLayers:!!active&&!overview,editingCanvas:!!active&&!overview,warnings,sourceChanged,dismissSourceChanged:()=>setSourceChanged(false),
     prepareExport,exportSelectedSketch:status?.format==='sketch'?exportSelectedSketch:undefined,
     selectMaterialAt:browsing?point=>setSelectedMaterialId(pickMaterial(point)?.id):undefined,
     interactCanvasPoint:browsing?interactCanvasPoint:undefined,

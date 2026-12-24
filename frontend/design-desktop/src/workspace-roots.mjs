@@ -28,6 +28,18 @@ async function regularFile(filename, optional = true) {
     return stat
   } catch (error) { if (optional && error.code === 'ENOENT') return undefined; throw error }
 }
+const ROLLBACK_JOURNAL_MAGIC = Buffer.from([0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7])
+async function hasHotRollbackJournal(filename) {
+  const journal = `${filename}-journal`
+  const stat = await regularFile(journal)
+  if (!stat || stat.size < ROLLBACK_JOURNAL_MAGIC.length) return false
+  const fd = await open(journal, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
+  try {
+    const header = Buffer.alloc(ROLLBACK_JOURNAL_MAGIC.length)
+    const { bytesRead } = await fd.read(header, 0, header.length, 0)
+    return bytesRead === header.length && header.equals(ROLLBACK_JOURNAL_MAGIC)
+  } finally { await fd.close() }
+}
 async function smallJson(filename, optional = false) {
   const stat = await regularFile(filename, optional)
   if (!stat) return undefined
@@ -155,11 +167,15 @@ export class WorkspaceRoots {
       const stat = await regularFile(filename)
       if (stat && stat.size) {
         const fd = await open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW || 0))
+        let validHeader = false
         try {
           const header = Buffer.alloc(16)
           const { bytesRead } = await fd.read(header, 0, 16, 0)
-          if (bytesRead !== 16 || header.toString('utf8') !== 'SQLite format 3\0') throw failure('WORKSPACE_INVALID')
+          validHeader = bytesRead === 16 && header.toString('utf8') === 'SQLite format 3\0'
         } finally { await fd.close() }
+        // A torn main-database first page is recoverable when SQLite has a
+        // valid hot rollback journal and will restore it on writable open.
+        if (!validHeader && !(await hasHotRollbackJournal(filename))) throw failure('WORKSPACE_INVALID')
       }
       for (const suffix of ['-wal', '-shm', '-journal']) await regularFile(`${filename}${suffix}`)
     }

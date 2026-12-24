@@ -118,6 +118,14 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     }
   }
 
+  function validRecordedToken(raw) {
+    if (typeof raw !== 'string') return ''
+    const token = raw.trim()
+    if (token.length < 16 || token.length > 512) return ''
+    if (/[\u0000-\u001f\u007f]/.test(token)) return ''
+    return token
+  }
+
   async function readRecordedPid() {
     const file = pidFile()
     if (!file) return null
@@ -129,16 +137,18 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
       if (!Number.isInteger(parsed.pid) || parsed.pid <= 0) return null
       if (!Number.isInteger(parsed.parentPid) || parsed.parentPid <= 0) return null
       if (parsed.port !== port) return null
-      return parsed
+      const token = validRecordedToken(parsed.token) || validRecordedToken(parsed.authToken)
+      return { pid: parsed.pid, parentPid: parsed.parentPid, port: parsed.port, token }
     } catch {
       return null
     }
   }
 
-  async function writeRecordedPid(pid) {
+  async function writeRecordedPid(pid, token) {
     const file = pidFile()
     if (!file || !Number.isInteger(pid) || pid <= 0) return
-    await writeJsonAtomic(file, { pid, parentPid: process.pid, port }).catch(() => {})
+    const authToken = validRecordedToken(token)
+    await writeJsonAtomic(file, { pid, parentPid: process.pid, port, ...(authToken ? { token: authToken } : {}) }).catch(() => {})
   }
 
   async function clearRecordedPid(expectedPid) {
@@ -151,19 +161,23 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     await rm(file, { force: true }).catch(() => {})
   }
 
-  async function probePortHolderPid() {
+  async function probePortHolder(token = '') {
     const attempt = new AbortController()
     const timer = setTimeout(() => attempt.abort(), 350)
     try {
-      const response = await fetchImpl(`${root()}/health`, { signal: attempt.signal })
-      if (!response.ok) return null
+      const response = await fetchImpl(`${root()}/health`, {
+        headers: authHeaders({}, token),
+        signal: attempt.signal,
+      })
+      if (response.status === 401) return { pid: null, unauthorized: true }
+      if (!response.ok) return { pid: null, unauthorized: false }
       const body = await response.json().catch(() => null)
       if (body?.ok === true && body?.service === 'futureox-design-agent' && Number.isSafeInteger(body.pid)) {
-        return body.pid
+        return { pid: body.pid, unauthorized: false }
       }
-      return null
+      return { pid: null, unauthorized: false }
     } catch {
-      return null
+      return { pid: null, unauthorized: false }
     } finally {
       clearTimeout(timer)
     }
@@ -174,7 +188,18 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     if (!recorded) return false
     // Never terminate an agent owned by a still-living host process.
     if (recorded.parentPid === process.pid || isPidAlive(recorded.parentPid)) return false
-    const holderPid = reportedPid ?? await probePortHolderPid()
+    let holderPid = reportedPid
+    if (holderPid == null) {
+      const probe = await probePortHolder(recorded.token)
+      holderPid = probe.pid
+      // Legacy pid files did not store the per-launch token. If the loopback
+      // health endpoint proves an authenticated agent is listening (401) and
+      // the recorded daemon is still alive under a dead host, it is the only
+      // provable orphan candidate.
+      if (holderPid == null && probe.unauthorized && !recorded.token && isPidAlive(recorded.pid)) {
+        holderPid = recorded.pid
+      }
+    }
     if (holderPid !== recorded.pid) return false
     if (platform === 'win32') {
       await killTree(recorded.pid).catch(() => {})
@@ -281,16 +306,17 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
     try {
       await waitUntilReady(() => ({ spawnError, closed, stderr, pid: proc.pid }), launchToken)
       if (token !== generation) throw Object.assign(new Error('设计助手已关闭'), { code: 'AGENT_EXIT' })
-      await writeRecordedPid(proc.pid)
+      await writeRecordedPid(proc.pid, launchToken)
       authToken = launchToken
       base = root()
-      await restore().catch(() => {})
+      await restore()
       if (token !== generation) throw Object.assign(new Error('设计助手已关闭'), { code: 'AGENT_EXIT' })
       return base
     } catch (error) {
       if (child === proc) child = null
       base = ''
       authToken = ''
+      await clearRecordedPid(proc.pid)
       stop(proc)
       throw error
     }
@@ -343,27 +369,24 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
   async function restore() {
     const file = store()
     if (file && base) {
-      const raw = await readFile(file, 'utf8').catch(() => '')
-      if (raw) {
-        let saved
-        try { saved = JSON.parse(raw) } catch { saved = null }
-        if (saved && Array.isArray(saved.providers)) {
-          await Promise.all(saved.providers.map(provider => postDirect('/v1/providers', provider).catch(() => {})))
-          if (saved.active) {
-            const row = saved.providers.find(item => item?.id === saved.active)
-            const body = { id: saved.active }
-            if (row?.profile_id) body.profile_id = row.profile_id
-            await postDirect('/v1/providers/activate', body).catch(() => {})
-          }
+      const saved = await readSaved(file)
+      if (saved.providers.length) {
+        await Promise.all(saved.providers.map(provider => postDirect('/v1/providers', provider).catch(() => {})))
+        if (saved.active) {
+          const row = saved.providers.find(item => item?.id === saved.active)
+          const body = { id: saved.active }
+          if (row?.profile_id) body.profile_id = row.profile_id
+          await postDirect('/v1/providers/activate', body).catch(() => {})
         }
       }
     }
     const cfile = cfgFile()
     if (cfile && base) {
-      const rawCfg = await readFile(cfile, 'utf8').catch(() => '')
-      if (rawCfg) {
-        try { await postDirect('/v1/config', JSON.parse(rawCfg)) } catch {}
-      }
+      // Corrupt privacy configuration must never fall through to the daemon's
+      // empty default privacy policy: quarantine, preserve the original file,
+      // and fail closed with a structured error.
+      const savedCfg = await readConfigSaved(cfile)
+      if (Object.keys(savedCfg).length) await postDirect('/v1/config', savedCfg)
     }
     const ufile = usageFile()
     if (ufile && base) {
@@ -503,7 +526,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
               delete requestBody.clear_secret
             }
           }
-          await request('POST', '/v1/providers', requestBody)
+          const upsertPayload = await request('POST', '/v1/providers', requestBody)
           if (file) {
             const existing = saved.providers.find(item => item?.id === value?.id)
             const persisted = value && typeof value === 'object' ? { ...value } : value
@@ -537,8 +560,17 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
             }
             const providers = saved.providers.filter(item => item?.id !== value?.id)
             providers.push(persisted)
+            // Upsert must not report an edited connection as active: prefer the
+            // kernel's reported active id, then the saved one (the Rust kernel
+            // only changes the active connection via /activate).
+            const reportedActive = typeof upsertPayload?.active === 'string' && upsertPayload.active
+              ? upsertPayload.active
+              : ''
+            const active = reportedActive || (typeof saved.active === 'string' && saved.active
+              ? saved.active
+              : (typeof value?.id === 'string' && value.id ? value.id : (typeof existing?.id === 'string' ? existing.id : '')))
             try {
-              await writeSaved(file, { providers, active: value.id })
+              await writeSaved(file, { providers, active })
             } catch {
               try {
                 if (!existing && typeof value?.id === 'string' && value.id) {
@@ -657,11 +689,20 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, configPath,
             }
             nextSecrets = appended
           }
-          const nextAllowlist = Array.isArray(value?.privacy?.allowlist)
+          let nextAllowlist = Array.isArray(value?.privacy?.allowlist)
             ? value.privacy.allowlist
             : (Array.isArray(prevPrivacy.allowlist) ? prevPrivacy.allowlist : undefined)
+          if (Array.isArray(value?.privacy?.appendAllowlist)) {
+            const appended = [...(nextAllowlist || [])]
+            for (const raw of value.privacy.appendAllowlist) {
+              const entry = typeof raw === 'string' ? raw.trim() : ''
+              if (entry && !appended.includes(entry)) appended.push(entry)
+            }
+            nextAllowlist = appended
+          }
           const mergedPrivacy = { ...prevPrivacy, ...(value?.privacy || {}) }
           delete mergedPrivacy.appendCustomSecrets
+          delete mergedPrivacy.appendAllowlist
           if (nextSecrets !== undefined) mergedPrivacy.customSecrets = nextSecrets
           if (nextAllowlist !== undefined) mergedPrivacy.allowlist = nextAllowlist
           const merged = prev ? { ...prev, ...value, privacy: mergedPrivacy } : null

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { EventEmitter } from 'node:events'
-import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, parseDisplayDither, parseHdrDisplay, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay, selectWindowDisplay, watchWindowDisplayFrequency } from '../src/display-policy.mjs'
+import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, parseDisplayDither, parseHdrDisplay, parseImageAtlas, parseImageMips, selectDisplayDither, selectDisplayFrequencyHz, selectHdrDisplay, selectImageAtlas, selectImageMips, selectWindowDisplay, watchWindowDisplayFrequency } from '../src/display-policy.mjs'
 import { displayProbeCapability, displayProbeReport, probeHostDisplay } from '../src/display-probe.mjs'
 
 test('HDR display launches stay off unless the host explicitly opts in', () => {
@@ -47,11 +47,36 @@ test('display dither launches stay off unless the host explicitly opts in', () =
   assert.throws(() => selectDisplayDither({ flag: true, env: 'nope' }), /CORE_DISPLAY_DITHER/)
 })
 
+test('image mips and atlas launch bits resolve flag/env and reject unknown values', () => {
+  for (const [parse, select, env] of [
+    [parseImageMips, selectImageMips, 'CORE_IMAGE_MIPS'],
+    [parseImageAtlas, selectImageAtlas, 'CORE_IMAGE_ATLAS'],
+  ]) {
+    assert.equal(select(), false)
+    assert.equal(select({ env: undefined }), false)
+    assert.equal(select({ env: 'auto' }), false)
+    assert.equal(select({ env: '0' }), false)
+    assert.equal(select({ env: '1' }), true)
+    assert.equal(select({ flag: true, env: undefined }), true)
+    assert.equal(select({ flag: true, env: '0' }), true)
+    assert.equal(select({ flag: '1', env: undefined }), false)
+    assert.equal(parse('1'), true)
+    assert.equal(parse('0'), false)
+    for (const value of ['', 'on', 'true', 'yes', ' 1', '1\n', 1, true, {}, []])
+      assert.throws(() => parse(value), new RegExp(`${env}.*0.*1.*auto`), String(value))
+    assert.throws(() => select({ flag: true, env: 'nope' }), new RegExp(env))
+  }
+})
+
 test('main forwards the dither bit only when the host launch policy selects it', async () => {
   const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
   assert.match(main, /const displayDither = !cpuOnly && selectDisplayDither\(\{\s*flag: process\.argv\.includes\('--desktop-display-dither'\),\s*env: process\.env\.CORE_DISPLAY_DITHER,\s*\}\)/)
   assert.ok(main.indexOf('const displayDither = ') < main.indexOf('.whenReady()'), 'The dither bit must be fixed before the first window')
   assert.match(main, /\.\.\.\(displayDither \? \['--desktop-display-dither'\] : \[\]\)/)
+  assert.match(main, /const imageMips = !cpuOnly && selectImageMips\(\{ flag: process\.argv\.includes\('--desktop-image-mips'\), env: process\.env\.CORE_IMAGE_MIPS \}\)/)
+  assert.match(main, /const imageAtlas = !cpuOnly && selectImageAtlas\(\{ flag: process\.argv\.includes\('--desktop-image-atlas'\), env: process\.env\.CORE_IMAGE_ATLAS \}\)/)
+  assert.match(main, /\.\.\.\(imageMips \? \['--desktop-image-mips'\] : \[\]\)/)
+  assert.match(main, /\.\.\.\(imageAtlas \? \['--desktop-image-atlas'\] : \[\]\)/)
 })
 
 test('only recognized display capability fields are forwarded to the renderer preload', () => {

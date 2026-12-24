@@ -27,6 +27,7 @@ const BLOCK_LABELS: Record<FramePdfBlock, readonly [string, string]> = {
   'extended-srgb': ['PDF 无法保留扩展 sRGB，请导出 PNG', 'PDF cannot preserve extended sRGB. Export PNG instead.'],
   'linear-hdr': ['PDF 无法保留线性 HDR 合成，请导出 PNG', 'PDF cannot preserve linear HDR compositing. Export PNG instead.'],
   inspection: ['无法确认此画框可导出 PDF', 'Could not verify that this frame can be exported to PDF'],
+  'raster-scale': ['位图回退超过 8192 px 边长或 8388608 像素，请降低分辨率', 'Raster fallback exceeds 8,192 px per side or 8,388,608 pixels; choose a lower resolution'],
 }
 
 export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onClose: () => void }) {
@@ -63,7 +64,11 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
   useModalOwnership(backdrop, closeButton)
 
   const pageId = scope === 'current-page' ? s.page : undefined
-  const candidates = useMemo(() => collectExportablePdfFrames(s.doc, { pageId }), [s.doc, pageId])
+  const qualityScale = FRAME_PDF_SCALES[quality]
+  const candidates = useMemo(
+    () => collectExportablePdfFrames(s.doc, { pageId, rasterScale: qualityScale }),
+    [s.doc, pageId, qualityScale],
+  )
   const frames = useMemo(() => {
     const sorted = automaticOrder === 'reading-row' ? candidates : sortExportablePdfFrames(candidates, automaticOrder)
     if (!manualOrder) return sorted
@@ -519,7 +524,7 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
                     <span className="pdf-frame-metadata">
                       <span>{frame.width} × {frame.height} pt</span>
                       <span className="dialog-badge">
-                        {frame.blocked ? tx('不可导出', 'Unavailable') : frame.vectorIssues.length
+                        {frame.blocked ? tx('不可导出', 'Unavailable') : frame.vectorIssues.length || frame.rasterFallback
                           ? tx('位图', 'Raster') : tx('矢量', 'Vector')}
                       </span>
                     </span>
@@ -543,7 +548,14 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
                     >
                       <span aria-hidden="true">⠿</span>
                     </button>
-                    {frame.blocked && <p className="pdf-frame-block">{tx(...BLOCK_LABELS[frame.blocked])}</p>}
+                    {frame.blocked && (
+                      <p className="pdf-frame-block">
+                        {tx(...BLOCK_LABELS[frame.blocked])}
+                        {frame.blocked === 'raster-scale' && frame.maxRasterScale !== undefined
+                          ? tx(`（≤ ${frame.maxRasterScale}×）`, ` (≤ ${frame.maxRasterScale}×)`)
+                          : ''}
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>

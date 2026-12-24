@@ -15,6 +15,7 @@ const CORE_FAMILY_SET = new Set(CORE_RENDERER_FONT_FAMILIES)
 const CORE_ROOT_FONT_FILES = new Set([
   'fonts/NotoSansSC.ttf',
   'fonts/OFL.txt',
+  'fonts/README.md',
   'fonts/source.json',
 ])
 const MAX_EXTENSION_FONT_BYTES = 20 * 1024 * 1024
@@ -149,6 +150,42 @@ export async function stageOfflineFontPack({ publicFontsDir, outputDir }) {
 // both the inode and modification time, so always verify the source bytes.
 let manifestIndex
 
+function isSafeManifestEntryPath(value) {
+  if (typeof value !== 'string' || !value || value.length > 512 || !value.startsWith('fonts/') || value.includes('\\')) {
+    return false
+  }
+  if (!isExtensionFontPath(value)) return false
+  const segments = value.split('/')
+  return segments.length >= 3 && segments.every(segment => segment && segment !== '.' && segment !== '..')
+}
+
+function validateOfflineFontManifest(manifest) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) ||
+      manifest.schema !== 1 || manifest.format !== 'futureox-offline-font-pack' ||
+      !Array.isArray(manifest.entries) || manifest.entries.length > 4096 ||
+      typeof manifest.packSha256 !== 'string' || !SHA256_HEX_RE.test(manifest.packSha256)) {
+    return null
+  }
+  const fonts = new Map()
+  const seen = new Set()
+  const digestInput = []
+  for (const item of manifest.entries) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null
+    const { path: rel, family, bytes, sha256, kind } = item
+    if (!isSafeManifestEntryPath(rel) || seen.has(rel)) return null
+    if (typeof family !== 'string' || family !== rel.split('/')[1]) return null
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > MAX_EXTENSION_FONT_BYTES) return null
+    if (typeof sha256 !== 'string' || !SHA256_HEX_RE.test(sha256)) return null
+    if (kind !== (rel.endsWith('.ttf') ? 'font' : 'notice')) return null
+    seen.add(rel)
+    digestInput.push(`${rel}:${bytes}:${sha256}`)
+    if (kind === 'font') fonts.set(rel, { path: rel, family, bytes, sha256, kind })
+  }
+  const expectedPackSha256 = sha256Buffer(Buffer.from(digestInput.join('\n'), 'utf8'))
+  if (expectedPackSha256 !== manifest.packSha256) return null
+  return fonts
+}
+
 async function loadFontManifestIndex(manifestPath) {
   let manifest, bytes
   try {
@@ -159,13 +196,8 @@ async function loadFontManifestIndex(manifestPath) {
   } catch {
     return null
   }
-  if (!manifest || manifest.schema !== 1 || manifest.format !== 'futureox-offline-font-pack' || !Array.isArray(manifest.entries)) {
-    return null
-  }
-  const fonts = new Map()
-  for (const item of manifest.entries) {
-    if (item && item.kind === 'font' && typeof item.path === 'string' && !fonts.has(item.path)) fonts.set(item.path, item)
-  }
+  const fonts = validateOfflineFontManifest(manifest)
+  if (!fonts) return null
   manifestIndex = { bytes, fonts }
   return fonts
 }
@@ -182,6 +214,8 @@ export async function resolveAuthenticatedOfflineFont({ offlineFontPackRoot, pat
     return null
   }
   const root = path.resolve(typeof offlineFontPackRoot === 'function' ? offlineFontPackRoot() : offlineFontPackRoot)
+  const rootStat = await lstat(root).catch(() => null)
+  if (!rootStat || !rootStat.isDirectory() || rootStat.isSymbolicLink()) return null
   const manifestPath = path.join(root, 'manifest.json')
   const manifestStat = await lstat(manifestPath).catch(() => null)
   if (!manifestStat || !manifestStat.isFile() || manifestStat.isSymbolicLink() || manifestStat.size > 4 * 1024 * 1024) {

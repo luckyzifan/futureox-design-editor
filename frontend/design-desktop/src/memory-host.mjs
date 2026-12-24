@@ -201,9 +201,12 @@ export function createDesignMemoryHost({ storePath } = {}) {
         const scored = active
           .map(item => {
             const analysis = analyzeItem(item)
-            let score = item.pinned ? 1.5 : 0
+            let score = 0
             if (analysis.contentLower.includes(qLower)) score += 4
             for (const tok of qTokens) if (analysis.hay.has(tok)) score += 1
+            // Pinned items get a ranking boost only after an actual query match;
+            // they must never match every unrelated query.
+            if (score > 0 && item.pinned) score += 1.5
             return { item, score }
           })
           .filter(x => x.score > 0)

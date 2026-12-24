@@ -80,6 +80,35 @@ test('only the active source page swatch and node edits can share a metadata tra
   expect(()=>sourceSceneEdits(before,after)).toThrow()
 })
 
+test('sourceSubtreeEdits allows interaction-only edits on a single-root working set', () => {
+  const root = node('frame', 0, 0, 320, 480)
+  root.name = 'Screen'
+  const target = node('frame', 360, 0, 320, 480)
+  const before = blank('Prototype source subtree')
+  before.schemaVersion = 41
+  before.nodes = { [root.id]: root, [target.id]: target }
+  before.pages[0].children = [root.id]
+  before.prototype = { interactions: {} }
+  const after = structuredClone(before)
+  const interaction = {
+    trigger: 'click' as const,
+    actions: [{ kind: 'navigate' as const, target: target.id, transitionStyle: 'none' as const }],
+  }
+  after.prototype!.interactions[root.id] = [interaction]
+  expect(sourceSubtreeEdits(before, after, root.id)).toEqual({
+    subtree: {},
+    nodePatches: { [root.id]: { set: {} } },
+    prototypeInteractions: after.prototype!.interactions,
+  })
+  const removed = structuredClone(after)
+  delete removed.prototype
+  expect(sourceSubtreeEdits(after, removed, root.id)).toEqual({
+    subtree: {},
+    nodePatches: { [root.id]: { set: {} } },
+    prototypeInteractions: {},
+  })
+})
+
 test('source prototype interactions share the existing layer edit transaction without widening document settings', async () => {
  const { sourceSceneEdits } = await import('./source-scene-patch')
  const { blank, node } = await import('./model')

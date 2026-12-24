@@ -34,6 +34,7 @@ import {
   validateSketchManifestSubset, type SketchCommandIndex, type SketchCommandSpec, type SketchManifestSubsetInfo,
 } from '../../../../design-desktop/src/sketch-manifest-admission.mjs'
 import { adaptOriginalSketchPalettesFiles } from './sketch-palettes'
+import { adaptGlyphPaletteResourceBytes, GLYPH_PALETTE_RESOURCE } from '../../../../design-desktop/src/glyph-palette-offline.mjs'
 import { SKETCH_PALETTE_SHIM } from './sketch-palette-shim'
 import { SKETCH_SYNC_PROMPT_COMPAT_SOURCE } from './sketch-sync-prompt-compat'
 import { SKETCH_LEGACY_COCOA_GLOBALS_SOURCE } from './sketch-legacy-cocoa-globals'
@@ -2242,6 +2243,20 @@ ${SKETCH_FIND_SOURCE}
       })
       return Array.isArray(layers) ? bytes : bytes[0]
     }
+    // Sketch's sketch.export() is synchronous when output:false, and plugins
+    // such as color-blindless read the Buffer immediately (#6077). Serve
+    // simple resource-free layers from the bounded local CPU raster; fall back
+    // to the deferred worker for complex artwork so #5365's fail-closed
+    // synchronous read guard still protects the truly asynchronous path.
+    if (format === 'PNG') {
+      try {
+        const bytes = objects.map(function (raw) {
+          const scale = settings.constraint.type === 'WIDTH' ? value / raw.width : settings.constraint.type === 'HEIGHT' ? value / raw.height : value
+          return Buffer.from(host('sketchSmallPng', { id: raw.id, scale: scale }), 'base64')
+        })
+        return Array.isArray(layers) ? bytes : bytes[0]
+      } catch (_error) { /* Not a simple local layer or exceeds the bounded sync raster. */ }
+    }
     const results = objects.map(function (raw) { return deferredExport(raw.exportAsync(settings)) })
     return Array.isArray(layers) ? Promise.all(results) : results[0]
   }
@@ -2523,6 +2538,11 @@ export function buildSketchPluginBundle(
     }
   }
   const parsedInput = parseSketchManifest(manifestForRuntime)
+  const glyphHtml = sketchResources.get(GLYPH_PALETTE_RESOURCE)
+  if (glyphHtml) {
+    const adapted = adaptGlyphPaletteResourceBytes(parsedInput.id, GLYPH_PALETTE_RESOURCE, glyphHtml)
+    if (adapted) sketchResources = new Map(sketchResources).set(GLYPH_PALETTE_RESOURCE, adapted)
+  }
   scriptFiles = adaptOriginalSketchPalettesFiles(manifestForRuntime, scriptFiles) ?? scriptFiles
   const expandedScripts = new Map<string, string>()
   let totalBytes = 0

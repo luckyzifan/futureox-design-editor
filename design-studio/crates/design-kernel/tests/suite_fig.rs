@@ -2,6 +2,9 @@
 //! tests/ (fixture paths unchanged) and is included as a module so the whole
 //! domain links into one test binary instead of one binary per file.
 
+#[path = "fig_text_style_relaxed_export.rs"]
+mod fig_text_style_relaxed_export;
+
 #[path = "fig_geometry.rs"]
 mod fig_geometry;
 

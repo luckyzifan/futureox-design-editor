@@ -218,11 +218,47 @@ impl FileSessions {
         }
     }
 
+    /// Acquire the destination's advisory lock before a save, including Save As
+    /// and export copies to a path this process has never opened. Holding the
+    /// lock across the atomic replace prevents clobbering another process's file.
+    /// Returns the lock file for a new path; an already-open session retains its
+    /// own exclusive lock after the write gate accepts it.
+    pub(crate) fn begin_save(&mut self, path: &Path) -> Result<Option<File>> {
+        if self.open.contains_key(path) {
+            self.write_gate_normalized(path)?;
+            return Ok(None);
+        }
+        match try_exclusive(path) {
+            Ok(file) => Ok(Some(file)),
+            Err(LockFail::Busy) => Err(BackendError::new(
+                "FILE_LOCKED",
+                "Another window already has this file open for editing",
+            )),
+            Err(LockFail::Denied) => Err(BackendError::new(
+                "READ_ONLY",
+                "The selected file is read-only",
+            )),
+            Err(LockFail::Io(error)) => {
+                Err(BackendError::io("Cannot lock the design file", error))
+            }
+        }
+    }
+
     pub(crate) fn note_saved_prepared(
         &mut self,
         path: PathBuf,
         meta: Option<fs::Metadata>,
         hash: &str,
+    ) -> Result<()> {
+        self.note_saved_prepared_with_lock(path, meta, hash, None)
+    }
+
+    pub(crate) fn note_saved_prepared_with_lock(
+        &mut self,
+        path: PathBuf,
+        meta: Option<fs::Metadata>,
+        hash: &str,
+        held_lock: Option<File>,
     ) -> Result<()> {
         if let Some(session) = self.open.get_mut(&path) {
             session.hash = hash.to_string();
@@ -246,19 +282,24 @@ impl FileSessions {
             len: meta.as_ref().map(|m| m.len()).unwrap_or(0),
             modified: meta.as_ref().and_then(|m| m.modified().ok()),
         };
-        match try_exclusive(&path) {
-            Ok(file) => {
-                session.lock_file = Some(file);
-                session.exclusive = true;
+        if held_lock.is_some() {
+            session.lock_file = held_lock;
+            session.exclusive = true;
+        } else {
+            match try_exclusive(&path) {
+                Ok(file) => {
+                    session.lock_file = Some(file);
+                    session.exclusive = true;
+                }
+                Err(LockFail::Busy) => {
+                    session.external_lock = true;
+                    session.readonly = true;
+                }
+                Err(LockFail::Denied) => {
+                    session.readonly = true;
+                }
+                Err(LockFail::Io(_)) => {}
             }
-            Err(LockFail::Busy) => {
-                session.external_lock = true;
-                session.readonly = true;
-            }
-            Err(LockFail::Denied) => {
-                session.readonly = true;
-            }
-            Err(LockFail::Io(_)) => {}
         }
         self.open.insert(path, session);
         Ok(())
@@ -439,6 +480,38 @@ mod tests {
         sessions.release_normalized(&path);
         assert!(!sessions.open.contains_key(&path));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_target_refuses_external_lock_and_keeps_target_intact() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("futureox-file-session-lock-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("locked.fd");
+        fs::write(&path, b"original-bytes").unwrap();
+        let external = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path(&path))
+            .unwrap();
+        external.try_lock_exclusive().unwrap();
+
+        let mut sessions = FileSessions::new();
+        let error = sessions.begin_save(&path).unwrap_err();
+        assert_eq!(error.code, "FILE_LOCKED");
+        assert_eq!(fs::read(&path).unwrap(), b"original-bytes");
+        assert!(!sessions.open.contains_key(&path));
+
+        external.unlock().unwrap();
+        drop(external);
+        let held = sessions.begin_save(&path).unwrap();
+        assert!(held.is_some());
         let _ = fs::remove_dir_all(&dir);
     }
 }

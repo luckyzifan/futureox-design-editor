@@ -16,7 +16,9 @@ test('only bounded own numeric fields pass; no getters, strings, paths or payloa
   assert.deepEqual(sanitizeRuntimeConfiguration({ ...config, env: 'secret', document: 'private' }), config)
   for (const invalid of [NaN, Infinity, -1, .5, 2, '1', true, {}])
     assert(!('runtimeImageAtlas' in sanitizeFields({ runtimeConfigVersion: 1, runtimeImageAtlas: invalid })))
-  assert(!('runtimeWorkingBudgetBytes' in sanitizeFields({ runtimeConfigVersion: 1, runtimeWorkingBudgetBytes: 4294967297 })))
+  assert(!('runtimeWorkingBudgetBytes' in sanitizeFields({ runtimeConfigVersion: 1, runtimeWorkingBudgetBytes: 68719476737 })))
+  assert.equal(sanitizeFields({ runtimeConfigVersion: 1, runtimeWorkingBudgetBytes: 6442450944, runtimeConfiguredBudgetMiB: 6144 }).runtimeWorkingBudgetBytes, 6442450944)
+  assert.equal(sanitizeRuntimeConfiguration({ ...config, runtimeWorkingBudgetBytes: 68719476736, runtimeConfiguredBudgetMiB: 65536 }).runtimeConfiguredBudgetMiB, 65536)
   assert.deepEqual(sanitizeRuntimeConfiguration({ runtimeConfigVersion: 2, runtimeImageAtlas: 1 }), {})
 })
 

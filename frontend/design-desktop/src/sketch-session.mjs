@@ -267,6 +267,7 @@ export class SketchSessionHost {
   async dispose() {
     const active = this.#active
     this.#active = undefined
+    this.onSource(null)
     if (!active) return
     try {
       await this.request('sketch.session.close', { owner: active.status.owner, expectedRevision: active.status.revision, discard: true })

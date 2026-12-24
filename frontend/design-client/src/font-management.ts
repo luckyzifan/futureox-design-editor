@@ -1,5 +1,6 @@
 import { isBundledCjkTypeface, isBundledTypeface } from './bundled-import-fonts'
 import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-fonts'
+import { resolveListedFace, type FontFaceInfo } from './font-catalog'
 import type { Editor } from './engine'
 import { defaultTextStyle, type DesignDocument, type DesignNode } from './model'
 import { interfacePreference } from './interface-preference'
@@ -171,6 +172,30 @@ export function unmatchedEditableSourceFontUsage(doc: DesignDocument): readonly 
 }
 export function unmatchedEditableSourceFonts(doc: DesignDocument): string[] {
   return unmatchedEditableSourceFontUsage(doc).map(row => row.name)
+}
+export type MissingEditableSourceFontUsage = { name: string; references: number; digestReferences: number; requiresDigest: boolean }
+/** A source identity is missing when it requires a verified digest or no
+ * installed face matches its name. Locally matched plain names are not missing. */
+export function sourceFontNameMissing(name: string, digest: string | undefined, localFonts: readonly FontFaceInfo[]): boolean {
+  return !!digest || !resolveListedFace(name, localFonts)
+}
+/** Shared badge/panel/audit missing-font criterion. Plain source names matched
+ * by an installed local face are omitted; digest-qualified references stay missing. */
+export function missingEditableSourceFontUsage(doc: DesignDocument, localFonts: readonly FontFaceInfo[] = []): readonly MissingEditableSourceFontUsage[] {
+  const rows: MissingEditableSourceFontUsage[] = []
+  for (const usage of unmatchedEditableSourceFontUsage(doc)) {
+    const plain = usage.references - usage.digestReferences
+    const resolvedPlain = plain > 0 && localFonts.length > 0 && !!resolveListedFace(usage.name, localFonts)
+    const references = resolvedPlain ? usage.digestReferences : usage.references
+    if (!references) continue
+    rows.push({
+      name: usage.name,
+      references,
+      digestReferences: usage.digestReferences,
+      requiresDigest: usage.digestReferences > 0,
+    })
+  }
+  return rows
 }
 export function detachTextStyle(node: DesignNode) {
   if (!node.styleRefs?.textStyle) return
@@ -444,8 +469,13 @@ export function replaceFontReferences(editor: Editor, scope: FontScope, from: st
         if (changed) changedReferences++
       }
     }
-    pruneNonEmbeddedFontReferences(doc, [from, to, doc.fonts?.[from]?.postscript, doc.fonts?.[from]?.family,
-      doc.fonts?.[to]?.postscript, doc.fonts?.[to]?.family])
+    if (scope.kind === 'document') {
+      // A selection replacement can leave other layers using the original
+      // installed font declaration, so prune global Sketch metadata only for
+      // document-wide replacements.
+      pruneNonEmbeddedFontReferences(doc, [from, to, doc.fonts?.[from]?.postscript, doc.fonts?.[from]?.family,
+        doc.fonts?.[to]?.postscript, doc.fonts?.[to]?.family])
+    }
   }, undefined, targets.targets.map(target => target.id))
   const skipped = targets.skippedLocked + targets.skippedLinked
   return { ...targets, status: change?.status === 'rejected' ? 'rejected' : change?.status === 'committed' ? 'committed' : 'unchanged', changedNodes, changedReferences, visitedRuns,
@@ -456,6 +486,7 @@ export function replaceFontReferences(editor: Editor, scope: FontScope, from: st
 export function matchSourceFontsInDocument(doc: DesignDocument, matches: Map<string, { id: string; resource: FontResource }>) {
   const targets = fontTargets(doc, { kind: 'document' }, { detachSharedStyle: true })
   let changed = 0, deferredInherited = 0
+  const resolvedNames = new Set<string>()
   const install = (match: { id: string; resource: FontResource }) => {
     doc.fonts ??= {}
     const existing = doc.fonts[match.id]
@@ -470,6 +501,7 @@ export function matchSourceFontsInDocument(doc: DesignDocument, matches: Map<str
       const run = n.textRuns?.[Number(index)], match = lookupMatchedFont(matches, name, source.runDigests?.[index])
       if (run && match && (run.fontId ?? original) === 'default') {
         install(match); run.fontId = match.id
+        resolvedNames.add(name)
         if (run.weight === undefined && !hasExplicitRunWeight(explicit, run)) {
           const weight = namedInstanceWeight(match.resource, name)
           if (weight !== undefined) run.weight = weight
@@ -489,6 +521,7 @@ export function matchSourceFontsInDocument(doc: DesignDocument, matches: Map<str
       // Inherited run fields remain owned by their component master.
       if (target.runs) preserveUnmatchedSourceRuns(n, source)
       install(match)
+      if (styleName) resolvedNames.add(styleName)
       const currentWeight = n.textStyle?.weight ?? 400
       const weight = !explicit.layer && currentWeight === 400 ? namedInstanceWeight(match.resource, styleName) : undefined
       if (n.textStyle) {
@@ -508,12 +541,14 @@ export function matchSourceFontsInDocument(doc: DesignDocument, matches: Map<str
     if (!match) continue
     install(match)
     applySharedTextStyleFont(doc, styleId, match.id)
+    resolvedNames.add(name)
     const weight = namedInstanceWeight(match.resource, name)
     if (weight !== undefined && (value.weight ?? 400) === 400) value.weight = weight
     changed++
   }
+  const stillUnmatched = new Set(unmatchedEditableSourceFontRequests(doc).map(request => request.name))
   pruneNonEmbeddedFontReferences(doc, [
-    ...[...matches.keys()].map(key => key.split('\0')[0]),
+    ...[...resolvedNames].filter(name => !stillUnmatched.has(name)),
     ...[...matches.values()].flatMap(match => [match.id, match.resource.postscript, match.resource.family]),
   ])
   return { ...targets, changed, deferredInherited }
@@ -559,7 +594,7 @@ export function formatFontByteSize(bytes: number): string {
 /** Complete read-only audit of all fonts used or embedded in a document:
  * embedded binaries (with decoded byte size & reference count), built-in font usage,
  * and missing/unmatched source fonts. */
-export function auditDocumentFonts(doc: DesignDocument): DocumentFontAudit {
+export function auditDocumentFonts(doc: DesignDocument, localFonts: readonly FontFaceInfo[] = []): DocumentFontAudit {
   const layerUsage = new Map<string, Set<string>>()
   const weightUsage = new Map<string, Set<number>>()
   const styleUsage = new Map<string, number>()
@@ -676,7 +711,8 @@ export function auditDocumentFonts(doc: DesignDocument): DocumentFontAudit {
     })
   }
 
-  const missingNames = unmatchedEditableSourceFonts(doc)
+  const missingNames = missingEditableSourceFontUsage(doc, localFonts).map(row => row.name)
+  const missingNameSet = new Set(missingNames)
   const missingLayerCounts = new Map<string, Set<string>>()
   const missingWeights = new Map<string, Set<number>>()
   for (const layer of Object.values(doc.nodes)) {
@@ -684,7 +720,8 @@ export function auditDocumentFonts(doc: DesignDocument): DocumentFontAudit {
     const src = sourceFonts(doc, layer)
     const baseId = layer.textStyle?.fontId ?? 'default'
     const baseWeight = layer.textStyle?.weight ?? 400
-    if (typeof src.style === 'string' && baseId === 'default' && !sourceNameResolved(src, src.style)) {
+    if (typeof src.style === 'string' && baseId === 'default' && !sourceNameResolved(src, src.style) &&
+        missingNameSet.has(src.style) && sourceFontNameMissing(src.style, src.digest, localFonts)) {
       const set = missingLayerCounts.get(src.style) ?? new Set<string>()
       set.add(layer.id)
       missingLayerCounts.set(src.style, set)
@@ -694,7 +731,8 @@ export function auditDocumentFonts(doc: DesignDocument): DocumentFontAudit {
     }
     for (const [index, name] of Object.entries(src.runs ?? {})) {
       const run = layer.textRuns?.[Number(index)]
-      if (run && typeof name === 'string' && (run.fontId ?? baseId) === 'default' && !sourceNameResolved(src, name)) {
+      if (run && typeof name === 'string' && (run.fontId ?? baseId) === 'default' && !sourceNameResolved(src, name) &&
+          missingNameSet.has(name) && sourceFontNameMissing(name, src.runDigests?.[index], localFonts)) {
         const set = missingLayerCounts.get(name) ?? new Set<string>()
         set.add(layer.id)
         missingLayerCounts.set(name, set)
@@ -820,12 +858,15 @@ export function removeEmbeddedFont(
             ts.fallbacks = [...new Set(ts.fallbacks.map(id => (id === fontId ? replacementFontId : id)))]
             touched = true
           }
-          const runs = Array.isArray(override.textRuns) ? (override.textRuns as Array<{ fontId?: string }>) : undefined
+          const runs = Array.isArray(override.textRuns) ? (override.textRuns as Array<{ fontId?: string; variations?: unknown }>) : undefined
           if (runs) {
             for (const run of runs) {
               if (run?.fontId === fontId) {
                 run.fontId = replacementFontId
+                delete run.variations
                 touched = true
+              } else if (run && changesBaseFace && run.fontId === undefined) {
+                delete run.variations
               }
             }
           }
@@ -833,15 +874,22 @@ export function removeEmbeddedFont(
       }
       if (touched) reassignedLayers += 1
     }
-    for (const style of Object.values(doc.designSystem?.styles ?? {})) {
-      if (style.kind !== 'text' || !style.value || typeof style.value !== 'object') continue
+    for (const [styleId, style] of Object.entries(doc.designSystem?.styles ?? {})) {
+      if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
       const ts = style.value as { fontId?: string; fallbacks?: string[]; variations?: unknown }
-      if (ts.fontId === fontId) {
-        ts.fontId = replacementFontId
-        delete ts.variations
+      const fidelityValue = (doc.designSystem?.sketchContainers?.sharedStyleFidelity as
+        Record<string, { model?: { value?: unknown } }> | undefined)?.[styleId]?.model?.value
+      const fidelity = fidelityValue && typeof fidelityValue === 'object' && !Array.isArray(fidelityValue)
+        ? fidelityValue as { fontId?: string; fallbacks?: string[]; variations?: unknown }
+        : undefined
+      if (ts.fontId === fontId || fidelity?.fontId === fontId) {
+        applySharedTextStyleFont(doc, styleId, replacementFontId)
       }
       if (Array.isArray(ts.fallbacks) && ts.fallbacks.includes(fontId)) {
         ts.fallbacks = [...new Set(ts.fallbacks.map(id => (id === fontId ? replacementFontId : id)))]
+      }
+      if (fidelity && Array.isArray(fidelity.fallbacks) && fidelity.fallbacks.includes(fontId)) {
+        fidelity.fallbacks = [...new Set(fidelity.fallbacks.map(id => (id === fontId ? replacementFontId : id)))]
       }
     }
     const sourceLayouts = doc.designSystem?.sketchContainers?.textSourceLayouts as
@@ -855,6 +903,10 @@ export function removeEmbeddedFont(
         }
       }
     }
+    pruneNonEmbeddedFontReferences(doc, [
+      fontId, existing.postscript, existing.family,
+      replacementFontId, doc.fonts?.[replacementFontId]?.postscript, doc.fonts?.[replacementFontId]?.family,
+    ])
     if (doc.fonts) {
       const next = { ...doc.fonts }
       delete next[fontId]

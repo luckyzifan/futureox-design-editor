@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest'
 import {
+  clearFrameHud,
   frameRateHudEnabled,
   latestFrameHudSample,
   MAX_FRAME_HUD_INTERVAL_MS,
@@ -30,6 +31,18 @@ test('missing, negative or overflowing values stay finite and bounded', () => {
   expect(latestFrameHudSample()).toEqual({})
   publishFrameHudWindow({ uiFrames: 2, uiRafHz: 1e9, uiIntervalCount: 1, uiIntervalP95Ms: 1e9 })
   expect(latestFrameHudSample()).toEqual({ uiRafHz: MAX_FRAME_HUD_RATE, uiIntervalP95Ms: MAX_FRAME_HUD_INTERVAL_MS })
+})
+
+test('clearing the HUD drops the stale sample and notifies subscribers', () => {
+  publishFrameHudWindow({ uiFrames: 58, uiRafHz: 58, uiIntervalCount: 57, uiIntervalP95Ms: 17 })
+  const seen = vi.fn()
+  const stop = subscribeFrameHud(seen)
+  clearFrameHud()
+  stop()
+  expect(latestFrameHudSample()).toBeUndefined()
+  expect(seen).toHaveBeenCalledOnce()
+  clearFrameHud()
+  expect(seen).toHaveBeenCalledOnce()
 })
 
 test('subscribers observe each window once and unsubscribe cleanly', () => {

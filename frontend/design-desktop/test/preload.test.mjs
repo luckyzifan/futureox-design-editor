@@ -442,6 +442,22 @@ test('HDR display is an off-by-default host launch bit pinned into the render po
     assert.throws(() => load(invalid), /--desktop-hdr-display/, invalid.join(' '))
 })
 
+test('image mips and atlas are off-by-default immutable host launch bits', () => {
+  for (const [name, flag] of [['imageMips', '--desktop-image-mips'], ['imageAtlas', '--desktop-image-atlas']]) {
+    assert.equal(load().api.renderPolicy[name], false)
+    assert.equal(load([`?${name}=true`]).api.renderPolicy[name], false)
+    const argv = [flag]
+    const { api } = load(argv)
+    assert.equal(api.renderPolicy[name], true)
+    assert.equal(Object.isFrozen(api.renderPolicy), true)
+    argv.length = 0
+    assert.equal(api.renderPolicy[name], true)
+    assert.throws(() => { api.renderPolicy[name] = false }, TypeError)
+    for (const invalid of [[`${flag}=1`], [`${flag}=false`], [flag, flag]])
+      assert.throws(() => load(invalid), new RegExp(flag), invalid.join(' '))
+  }
+})
+
 test('display dither is an off-by-default host launch bit absent from a default policy', () => {
   assert.equal(Object.hasOwn(load().api.renderPolicy, 'displayDither'), false)
   assert.equal(Object.hasOwn(load(['?displayDither=true']).api.renderPolicy, 'displayDither'), false)
@@ -571,7 +587,7 @@ test('the Windows cold-start program flag is a bare launch argument outside rend
 })
 
 test('GPU working budget is an optional immutable launch argument, separate from CPU policy', () => {
-  assert.deepEqual(Object.keys(load().api.renderPolicy), ['cpuOnly', 'hdrDisplay'])
+  assert.deepEqual(Object.keys(load().api.renderPolicy), ['cpuOnly', 'hdrDisplay', 'imageMips', 'imageAtlas'])
   assert.equal(Object.hasOwn(load().api.renderPolicy, 'gpuWorkingBudgetMiB'), false)
   for (const value of [256, 1024, 4096]) {
     const argv = [`--core-gpu-working-budget-mib=${value}`]

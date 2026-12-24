@@ -768,9 +768,9 @@ export function kernelPdfVectorPageSets(
     })
   } finally { restoreResidentLayoutScene(trackedFonts) }
 }
-/** Small isolated CPU raster used by the bounded local Sketch TIFF bridge. */
-export function kernelSmallLocalRasterPng(doc: DesignDocument, width: number, height: number, zoom: number): Uint8Array {
-  if (!ready || width < 1 || height < 1 || width > 256 || height > 256) throw new Error('Unsupported local raster size')
+/** Small isolated CPU raster used by the bounded local Sketch raster bridge. */
+export function kernelSmallLocalRasterPng(doc: DesignDocument, width: number, height: number, zoom: number, maxSide = 256): Uint8Array {
+  if (!ready || width < 1 || height < 1 || width > maxSide || height > maxSide) throw new Error('Unsupported local raster size')
   const engine = new VectorEngine()
   try {
     engine.load_document(JSON.stringify(doc))

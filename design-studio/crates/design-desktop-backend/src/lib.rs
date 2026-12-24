@@ -355,6 +355,16 @@ impl Backend {
             .write_gate_normalized(&normalized)
     }
 
+    /// Lock the save destination (including Save As / export copy targets) before
+    /// writing, failing closed when another process already holds its lock.
+    pub fn begin_file_save(&self, path: &Path) -> Result<Option<std::fs::File>> {
+        let normalized = storage::document_path(path)?;
+        self.files
+            .write()
+            .map_err(|_| file_sessions_poisoned())?
+            .begin_save(&normalized)
+    }
+
     pub fn note_file_saved(&self, path: &Path, hash: &str) -> Result<()> {
         let normalized = storage::document_path(path)?;
         let meta = storage::checked_metadata(&normalized)?;
@@ -362,6 +372,20 @@ impl Backend {
             .write()
             .map_err(|_| file_sessions_poisoned())?
             .note_saved_prepared(normalized, meta, hash)
+    }
+
+    pub fn note_file_saved_with_lock(
+        &self,
+        path: &Path,
+        hash: &str,
+        lock: Option<std::fs::File>,
+    ) -> Result<()> {
+        let normalized = storage::document_path(path)?;
+        let meta = storage::checked_metadata(&normalized)?;
+        self.files
+            .write()
+            .map_err(|_| file_sessions_poisoned())?
+            .note_saved_prepared_with_lock(normalized, meta, hash, lock)
     }
 
     pub fn release_file(&self, path: &Path) -> Result<()> {
@@ -402,9 +426,9 @@ impl Backend {
         document: &Value,
         expected_hash: Option<&str>,
     ) -> Result<SavedDocument> {
-        self.file_write_gate(path)?;
+        let held_lock = self.begin_file_save(path)?;
         let saved = storage::save(path, document, expected_hash)?;
-        self.note_file_saved(&saved.path, &saved.hash)?;
+        self.note_file_saved_with_lock(&saved.path, &saved.hash, held_lock)?;
         Ok(saved)
     }
 
@@ -958,6 +982,32 @@ mod lock_safety_tests {
             "INTERNAL_ERROR"
         );
         assert_eq!(backend.open(&path).unwrap_err().code, "INTERNAL_ERROR");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn externally_locked_save_as_target_fails_closed_without_overwrite() {
+        use fs2::FileExt;
+        use std::fs::OpenOptions;
+        let root = std::env::temp_dir().join(format!("fo-files-locked-save-{}", unique_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let backend = Backend::new(&root.join("recovery")).unwrap();
+        let path = root.join("target.fd");
+        std::fs::write(&path, b"original-bytes").unwrap();
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join(".target.fd.futureox-lock"))
+            .unwrap();
+        lock.try_lock_exclusive().unwrap();
+        let error = backend.save(&path, &sample_doc("overwrite"), None).unwrap_err();
+        assert_eq!(error.code, "FILE_LOCKED");
+        assert_eq!(std::fs::read(&path).unwrap(), b"original-bytes");
+        lock.unlock().unwrap();
+        drop(lock);
         let _ = std::fs::remove_dir_all(&root);
     }
 

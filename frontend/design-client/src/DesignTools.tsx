@@ -26,7 +26,7 @@ import {
 } from './design-system'
 import { download } from './persistence'
 import type { Interaction, PrototypeAction, PrototypeEasing, PrototypeOverflow, PrototypeScrollBehavior, SpringPreset } from './prototype'
-import { assignPrototypeScrollBehavior, parseBezierEasing, prototypeNeedsSchema12, readPrototypeScrollBehavior, SPRING_PRESETS } from './prototype'
+import { assignPrototypeScrollBehavior, editablePrototypeWireInteractions, parseBezierEasing, prototypeCanvasInteractions, prototypeNeedsSchema12, readPrototypeScrollBehavior, SPRING_PRESETS } from './prototype'
 import { prototypeNeedsSchema38 } from './schema-features'
 import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
 import { addPrototypeFlow, defaultPrototypeNavigateTarget, outerPrototypeFrame, prototypeFlowsOnPage, topLevelPrototypeTargets } from './prototype-flows'
@@ -206,14 +206,13 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
   }
   const interaction = (index: number, fn: (e: Interaction) => void, reportError = true) => {
     const result = editor.change('修改交互', (d) => {
-      const prototype = d.prototype
-      const event = prototype?.interactions[n.id]?.[index]
-      if (!prototype || !event) throw new Error('Interaction not found')
+      const event = prototypeCanvasInteractions(d, n.id, true)?.[index]
+      if (!event) throw new Error('Interaction not found')
       fn(event)
-      validatePrototype(d, prototype)
+      if (d.prototype) validatePrototype(d, d.prototype)
       if (prototypeNeedsSchema38(d)) d.schemaVersion = Math.max(d.schemaVersion, 38) as DesignDocument['schemaVersion']
       if (hasExtendedPrototypeTriggers(d)) d.schemaVersion = Math.max(d.schemaVersion, 37) as DesignDocument['schemaVersion']
-      if (Object.values(prototype.interactions).some(events => events.some(e => hasLogic(e.actions) || (e.endActions ? hasLogic(e.endActions) : false))))
+      if (Object.values(d.prototype?.interactions ?? {}).some(events => events.some(e => hasLogic(e.actions) || (e.endActions ? hasLogic(e.endActions) : false))))
         d.schemaVersion = Math.max(d.schemaVersion, 15) as DesignDocument['schemaVersion']
       if (prototypeNeedsSchema12(d)) d.schemaVersion = Math.max(d.schemaVersion, 12) as DesignDocument['schemaVersion']
     })
@@ -571,10 +570,9 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     type="button"
                     onClick={() =>
                       editor.change('添加交互', (d) => {
-                        d.prototype ??= { interactions: {} }
-                          const start = outerPrototypeFrame(d, n.id)
-                          if (start && !d.nodes[start].locked && prototypeFlowsOnPage(d, page).length === 0)
-                            addPrototypeFlow(d, page, start)
+                        const start = outerPrototypeFrame(d, n.id)
+                        if (start && !d.nodes[start].locked && prototypeFlowsOnPage(d, page).length === 0)
+                          addPrototypeFlow(d, page, start)
                         const defaultTarget = defaultPrototypeNavigateTarget(d, page, n.id)
                         const actions: PrototypeAction[] = [{
                           kind: 'navigate',
@@ -583,7 +581,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           durationMs: 300,
                           easingCurve: 'ease-out',
                         }]
-                        ;(d.prototype.interactions[n.id] ??= []).push({
+                        editablePrototypeWireInteractions(d, n.id).push({
                           trigger: 'click',
                           actions,
                         })
@@ -593,7 +591,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                   >
                     {tr('添加交互')}
                   </button>
-                  {(doc.prototype?.interactions[n.id] || []).map((e, i) => (
+                  {(prototypeCanvasInteractions(doc, n.id, true) || []).map((e, i) => (
                     <div className="interaction-card" key={i}>
                       <select
                         aria-label={tr('交互触发')}
@@ -758,7 +756,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         tr('条件等于'),
                         (next) => interaction(i, (ev) => { ev.condition!.equals = next }),
                       )}
-                      <PrototypeLogicBuilder doc={doc} pageId={page} event={e} onChange={actions => interaction(i, e => { e.actions = actions })}/>
+                      <PrototypeLogicBuilder doc={doc} pageId={page} ownerId={n.id} event={e} onChange={actions => interaction(i, e => { e.actions = actions })}/>
                       {e.actions.map((a, j) => a.kind === 'if' || a.expression ? null : (
                         <div className="feature-row" key={j}>
                           <select
@@ -1631,7 +1629,11 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         type="button"
                         onClick={() =>
                           editor.change('删除交互', (d) => {
-                            d.prototype!.interactions[n.id].splice(i, 1)
+                            const list = prototypeCanvasInteractions(d, n.id, true)
+                            if (!list || i >= list.length) return
+                            list.splice(i, 1)
+                            const direct = d.prototype?.interactions[n.id]
+                            if (list === direct && !list.length) delete d.prototype!.interactions[n.id]
                           })
                         }
                       >

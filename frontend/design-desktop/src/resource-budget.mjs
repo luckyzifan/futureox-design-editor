@@ -81,7 +81,8 @@ export function selectHostResourceLimits({ memoryBytes, diskAvailableBytes, disk
     maxExportFolderTotalBytes,
     maxDragExportFiles: mem(16, 32 * MIB, 256),
     maxDragExportTotalBytes,
-    maxPdfBookFrames: disk(512, 8 * MIB, 100_000),
+    // Matches Rust `pdf_export::MAX_BOOK_PAGES`.
+    maxPdfBookFrames: 512,
     maxPdfBookBytes,
     maxAssetZipEntries: disk(2001, 1 * MIB, 2_000_000),
     maxProductFdBytes: maxArchiveExportFileBytes,
@@ -91,7 +92,7 @@ export function selectHostResourceLimits({ memoryBytes, diskAvailableBytes, disk
     maxMotionBytes,
     maxMotionSvgBytes: mem(16 * MIB, 32, 1024 * MIB),
     maxMotionVideoBytes,
-    maxPdfSetFiles: disk(512, 8 * MIB, 100_000),
+    maxPdfSetFiles: 512,
     maxRecentDocuments: disk(10, 4 * GIB, 256),
     maxSketchHistoryEntries: mem(32, 64 * MIB, 512),
     maxSketchHistoryBytes: mem(64 * MIB, 8, 1024 * MIB),

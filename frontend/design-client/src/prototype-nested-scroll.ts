@@ -4,7 +4,7 @@ import { clamp } from './shared/format-helpers'
 import type { DesignDocument, Point } from './model'
 
 type Offsets = Record<string, Point>
-type Range = { offset: Point; max: Point }
+type Range = { offset: Point; max: Point; horizontal: boolean; vertical: boolean }
 
 /** A preview-only projection of the kernel's solved layout. Scroll affects
  * both the displayed document and its hit regions, never the authored file. */
@@ -26,7 +26,7 @@ export function nestedPrototypeView(doc: DesignDocument, root: string, offsets: 
         if (mode !== 'horizontal') max.y = Math.max(max.y, rect.y + rect.height + (padding?.[2] ?? 0) - frame.height)
       }
       const offset = { x: clamp(offsets[id]?.x || 0, 0, max.x), y: clamp(offsets[id]?.y || 0, 0, max.y) }
-      ranges.set(id, { max, offset })
+      ranges.set(id, { max, offset, horizontal: mode !== 'vertical', vertical: mode !== 'horizontal' })
       if (!frame.clip || offset.x || offset.y) {
         if (nodes === doc.nodes) nodes = { ...nodes }
         nodes[id] = { ...frame, clip: true }
@@ -91,6 +91,12 @@ export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[]
     const x = clamp(old.x + dx, 0, range.max.x)
     const y = clamp(old.y + dy, 0, range.max.y)
     if (x !== old.x || y !== old.y) return { id: entry.id, x, y }
+    // A scroll area that owns the requested axis also consumes the gesture at
+    // its edge: continuing to wheel inside a vertical list must not scroll the
+    // parent screen. Cross-axis wheel deltas (e.g. vertical wheel over a
+    // horizontal-only carousel) still pass through to an ancestor.
+    if ((range.horizontal && dx !== 0) || (range.vertical && dy !== 0))
+      return { id: entry.id, x, y }
   }
 }
 

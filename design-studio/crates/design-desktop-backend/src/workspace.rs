@@ -588,11 +588,12 @@ pub(crate) fn prepare_database_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// True only when a crashed writer left a hot rollback journal or an unindexed
-/// WAL (`-wal` without `-shm`) and the main database header is not an unrelated
-/// or future-schema file. Allowing a writable preflight in that narrow case
-/// lets SQLite roll back the hot journal or rebuild `-shm` instead of failing
-/// permanently under `SQLITE_OPEN_READONLY`.
+/// True only when a crashed writer left a hot rollback journal or a WAL whose
+/// index is missing, zero-byte, truncated, or otherwise unusable, and the main
+/// database header is not an unrelated or future-schema file. Allowing a
+/// writable preflight in that narrow case lets SQLite roll back the hot
+/// journal or rebuild `-shm` instead of failing permanently under
+/// `SQLITE_OPEN_READONLY`.
 fn needs_writable_journal_recovery(path: &Path) -> Result<bool> {
     const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
     const ROLLBACK_JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
@@ -602,14 +603,13 @@ fn needs_writable_journal_recovery(path: &Path) -> Result<bool> {
     };
     let journal = path.with_file_name(format!("{file_name}-journal"));
     let wal = path.with_file_name(format!("{file_name}-wal"));
-    let shm = path.with_file_name(format!("{file_name}-shm"));
     let has_journal = fs::symlink_metadata(&journal)
         .ok()
         .is_some_and(|m| m.is_file() && !m.file_type().is_symlink());
-    let has_unindexed_wal = fs::symlink_metadata(&wal)
+    let has_wal = fs::symlink_metadata(&wal)
         .ok()
-        .is_some_and(|m| m.is_file() && !m.file_type().is_symlink())
-        && !shm.exists();
+        .is_some_and(|m| m.is_file() && !m.file_type().is_symlink());
+    let has_unindexed_wal = has_wal && !reserve::wal_index_usable(path);
     if !has_journal && !has_unindexed_wal {
         return Ok(false);
     }

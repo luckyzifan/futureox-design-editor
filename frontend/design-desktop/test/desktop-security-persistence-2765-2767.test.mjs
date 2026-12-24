@@ -474,6 +474,12 @@ server.listen(port, '127.0.0.1')
     assert.equal(await readFile(configPath, 'utf8'), corruptCfg)
     assert.equal(daemonRequests.some(r => r.url.endsWith('/v1/config')), false)
 
+    // 1b. Startup with the corrupt privacy config must fail closed with a structured alert.
+    const corruptStart = await host.status()
+    assert.equal(corruptStart.status, 'error')
+    assert.equal(corruptStart.code, 'AGENT_CONFIG_CORRUPT')
+    assert.equal(await readFile(configPath, 'utf8'), corruptCfg)
+
     // 2. Corrupt providers file must fail closed BEFORE pushing API key to daemon.
     const corruptProviders = '{ broken'
     await writeFile(storePath, corruptProviders, 'utf8')
@@ -485,6 +491,7 @@ server.listen(port, '127.0.0.1')
 
     // 3. Valid startup: verify dangerous env vars were stripped from child process.
     await writeFile(storePath, JSON.stringify({ providers: [], active: '' }), 'utf8')
+    await writeFile(configPath, JSON.stringify({ privacy: { enabled: true } }), 'utf8')
     const st = await host.status()
     assert.equal(st.status, 'ok')
     const childEnv = JSON.parse(await readFile(envLogPath, 'utf8'))

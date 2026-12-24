@@ -298,6 +298,112 @@ test('issue #4489: routing settings allow typing 16000 compaction tokens and app
   expect(allowlistCount).toBe(0)
 })
 
+test('issue #6014: routing allowlist appends by default and privacy test forwards unsaved form config fail-closed', async () => {
+  const designAgent = (window as unknown as { coreDesktop: { designAgent: Record<string, any> } }).coreDesktop.designAgent
+  const configCalls: Array<Record<string, any>> = []
+  const testCalls: Array<Record<string, any>> = []
+  let allowlistCount = 1
+  const view = () => ({
+    autoFallback: true,
+    fallbackOrder: [],
+    cooldownSecs: 60,
+    defaultPermissionMode: 'auto' as const,
+    autoCompactTokens: 32_000,
+    privacy: {
+      enabled: true,
+      strictEntropy: false,
+      restoreOnReturn: true,
+      skipLocalhost: true,
+      kindActions: { API_KEY: 'mask', PRIVATE_KEY: 'mask', TOKEN: 'mask', PASSWORD: 'mask', CONNECTION_STRING: 'mask', CUSTOM: 'mask' },
+      customSecretCount: 0,
+      allowlistCount,
+    },
+    cooldowns: [],
+  })
+  designAgent.getConfig = async () => ({ status: 'ok' as const, config: view() })
+  designAgent.testPrivacy = async (body: Record<string, any>) => {
+    testCalls.push(body)
+    return { status: 'error' as const, code: 'AGENT_CONFIG_CORRUPT', message: 'rust tester unavailable' }
+  }
+  designAgent.setConfig = async (body: Record<string, any>) => {
+    configCalls.push(body)
+    if (Array.isArray(body.privacy?.allowlist)) allowlistCount = body.privacy.allowlist.filter((item: string) => item.trim()).length
+    if (Array.isArray(body.privacy?.appendAllowlist)) {
+      for (const item of body.privacy.appendAllowlist) if (item.trim()) allowlistCount += 1
+    }
+    return { status: 'ok' as const, config: view() }
+  }
+  await act(async () => root.render(<AgentSettings initialSection="routing" />))
+  await settle()
+
+  const allowlist = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="脱敏白名单"]')!
+  await act(async () => { setValue(allowlist, 'allow-new') })
+  const save = () => [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '保存路由与隐私')!
+  await act(async () => { save().click() })
+  await settle()
+  const appended = configCalls.at(-1)!
+  expect(appended.privacy.appendAllowlist).toEqual(['allow-new'])
+  expect(Object.hasOwn(appended.privacy, 'allowlist')).toBe(false)
+  expect(allowlistCount).toBe(2)
+
+  const secrets = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="自定义敏感词"]')!
+  await act(async () => {
+    setValue(allowlist, 'allow-unsaved')
+    setValue(secrets, 'secret-unsaved')
+  })
+  const testBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '测试脱敏效果')!
+  await act(async () => { testBtn.click() })
+  await settle()
+  expect(testCalls).toHaveLength(1)
+  expect(testCalls[0].config.allowlist).toEqual(['allow-unsaved'])
+  expect(testCalls[0].config.customSecrets).toEqual(['secret-unsaved'])
+  expect(testCalls[0].config.enabled).toBe(true)
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('rust tester unavailable')
+  expect(document.querySelector('.nomi-privacy-output')).toBeNull()
+})
+
+test('issue #6014: probe/models send providerId, single backup key is saved, and backup key field is masked', async () => {
+  const designAgent = (window as unknown as { coreDesktop: { designAgent: Record<string, any> } }).coreDesktop.designAgent
+  const probeCalls: Array<Record<string, any>> = []
+  const modelCalls: Array<Record<string, any>> = []
+  const upserts: Array<Record<string, any>> = []
+  designAgent.probe = async (body: Record<string, any>) => {
+    probeCalls.push(body)
+    return { status: 'ok' as const, probe: { ok: true, detail: 'probe ok' } }
+  }
+  designAgent.models = async (body: Record<string, any>) => {
+    modelCalls.push(body)
+    return { status: 'ok' as const, models: [{ id: 'gpt-5.4' }] }
+  }
+  designAgent.upsert = async (body: Record<string, any>) => {
+    upserts.push(body)
+    return { status: 'ok' as const }
+  }
+  await act(async () => root.render(<AgentSettings />))
+  await settle()
+
+  const preset = document.querySelector<HTMLButtonElement>('button[data-preset-id="openai"]')!
+  await act(async () => { preset.click() })
+  const probeBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '探测协议')!
+  await act(async () => { probeBtn.click() })
+  await settle()
+  const modelsBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '拉取模型')!
+  await act(async () => { modelsBtn.click() })
+  await settle()
+  expect(probeCalls[0].providerId).toBe('api-openai')
+  expect(modelCalls[0].providerId).toBe('api-openai')
+
+  const backup = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="备用密钥池"]')!
+  expect((backup.getAttribute('style') || '').toLowerCase()).toContain('text-security')
+  await act(async () => { setValue(backup, 'backup-only-secret') })
+  const save = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '保存并使用')!
+  await act(async () => { save.click() })
+  await settle()
+  expect(upserts).toHaveLength(1)
+  expect(upserts[0].secret).toBe('')
+  expect(upserts[0].secrets).toEqual(['backup-only-secret'])
+})
+
 test('#4860 save ignores a second click while the first save is still pending', async () => {
   const designAgent = (window as unknown as { coreDesktop: { designAgent: Record<string, any> } }).coreDesktop.designAgent
   let release: () => void = () => {}

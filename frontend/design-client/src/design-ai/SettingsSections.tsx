@@ -64,6 +64,7 @@ import {
   getUsageSummary,
   listDesignKnowledge,
   listDesignMemories,
+  loadProviderQuotas,
   removeDesignKnowledge,
   removeDesignMemory,
   resetUsageLedger,
@@ -424,7 +425,8 @@ export function RoutingPrivacySection({
             kindActions: config.privacy.kindActions,
             ...(customSecrets.length ? { appendCustomSecrets: customSecrets } : {}),
             ...(clearCustomSecrets ? { customSecrets: [] } : {}),
-            ...(clearAllowlist || allowlist.length ? { allowlist } : {}),
+            ...(allowlist.length ? { appendAllowlist: allowlist } : {}),
+            ...(clearAllowlist ? { allowlist: [] } : {}),
           },
         },
         desktop,
@@ -450,8 +452,21 @@ export function RoutingPrivacySection({
     setTesting(true)
     try {
       const extras = customSecretsInput.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
-      const res = await testPrivacyRedaction(testInput, desktop, extras)
+      const allowlist = allowlistInput.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+      const res = await testPrivacyRedaction(testInput, desktop, extras, {
+        enabled: config.privacy.enabled,
+        strictEntropy: config.privacy.strictEntropy,
+        restoreOnReturn: config.privacy.restoreOnReturn,
+        skipLocalhost: config.privacy.skipLocalhost,
+        kindActions: config.privacy.kindActions,
+        allowlist,
+      })
       setTestResult(res)
+    } catch (error) {
+      setTestResult(null)
+      onNotify('error', error instanceof Error && error.message
+        ? error.message
+        : tr('隐私脱敏测试失败。'))
     } finally {
       setTesting(false)
     }
@@ -802,7 +817,7 @@ export function UsageSection({
     setLoading(true)
     try {
       setSummary(await getUsageSummary(desktop))
-      setQuotas(getProviderQuotas())
+      setQuotas(await loadProviderQuotas(desktop))
     } finally {
       setLoading(false)
     }
@@ -900,16 +915,22 @@ export function UsageSection({
     setQuotaWindowDraft(existing?.windowLabel || (codingPlan ? tr('每 5 小时') : tr('每月')))
   }
 
-  const saveQuotaEditor = (providerId: string) => {
-    const updated = setProviderQuota({
-      providerId,
-      tokenLimit: Math.max(0, Number(quotaTokensDraft) || 0),
-      usdLimit: Math.max(0, Number(quotaUsdDraft) || 0),
-      windowLabel: quotaWindowDraft.trim() || tr('每月'),
-    })
-    setQuotas(updated)
-    setEditingQuotaId(null)
-    onNotify('status', tr('已保存本机套餐/预算额度上限。'))
+  const saveQuotaEditor = async (providerId: string) => {
+    try {
+      const updated = await setProviderQuota({
+        providerId,
+        tokenLimit: Math.max(0, Number(quotaTokensDraft) || 0),
+        usdLimit: Math.max(0, Number(quotaUsdDraft) || 0),
+        windowLabel: quotaWindowDraft.trim() || tr('每月'),
+      }, desktop)
+      setQuotas(updated)
+      setEditingQuotaId(null)
+      onNotify('status', tr('已保存本机套餐/预算额度上限。'))
+    } catch (error) {
+      onNotify('error', error instanceof Error && error.message
+        ? error.message
+        : tr('保存配额上限失败。'))
+    }
   }
 
   const maxProviderTokens = Math.max(1, ...scopedSummary.byProvider.map(b => b.totalTokens))
@@ -1040,7 +1061,7 @@ export function UsageSection({
                       <label>{en ? 'Period' : '周期'}<input value={quotaWindowDraft} onChange={e => setQuotaWindowDraft(e.target.value)} /></label>
                       <label>{en ? 'Token limit' : '词元上限'}<input type="number" min={0} value={quotaTokensDraft} onChange={e => setQuotaTokensDraft(e.target.value)} /></label>
                       <label>{en ? 'USD budget' : 'USD 预算'}<input type="number" min={0} step="0.5" value={quotaUsdDraft} onChange={e => setQuotaUsdDraft(e.target.value)} /></label>
-                      <button type="button" className="nomi-btn-primary" style={{ minHeight: 26, padding: '2px 10px' }} onClick={() => saveQuotaEditor(card.id)}>
+                      <button type="button" className="nomi-btn-primary" style={{ minHeight: 26, padding: '2px 10px' }} onClick={() => void saveQuotaEditor(card.id)}>
                         {en ? 'Save limit' : '保存额度'}
                       </button>
                     </div>

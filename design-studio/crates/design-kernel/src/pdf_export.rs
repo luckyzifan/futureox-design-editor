@@ -52,6 +52,9 @@ use omit_fills::strip_omitted_frame_fills;
 mod links;
 mod num;
 mod text_source;
+#[path = "pdf_export/color_output.rs"]
+mod color_output;
+use color_output::color;
 use fade::coverage_alpha;
 use num::{join_nums, num};
 #[path = "pdf_book_extras.rs"]
@@ -140,7 +143,7 @@ fn encode(
         .find(|p| p.id == page_id)
         .ok_or("Page not found")?;
     let mut pdf = Pdf::new();
-    pdf.encoded_p3 = doc.color_management.is_some_and(|s| s.uses_encoded_p3());
+    pdf.encoded_p3 = color_output::outputs_display_p3(doc.color_management);
     pdf.page_height = height;
     if let Some(background) = background {
         let (rgb, alpha) = color(doc.color_management, background, 1.)?;
@@ -278,7 +281,7 @@ fn encode_pages(
     let stripped = strip_omitted_frame_fills(doc, &selections);
     let doc = stripped.as_ref().unwrap_or(doc);
     let mut pdf = Pdf::with_page_count(pages.len());
-    pdf.encoded_p3 = doc.color_management.is_some_and(|s| s.uses_encoded_p3());
+    pdf.encoded_p3 = color_output::outputs_display_p3(doc.color_management);
     let mut selected_by_page = BTreeMap::<&str, BTreeMap<&str, Option<Transform>>>::new();
     for spec in pages
         .iter()
@@ -1060,11 +1063,12 @@ fn visit_body(
     // Plain horizontal text paints through native text operators with an
     // embedded Type0 font; everything else keeps the outline path below.
     let mut text = false;
-    if node.kind == "text" {
+    if node.kind == "text" || node.derived_text_paint {
         if !pdf.in_mask {
             links::collect_text_links(node, fonts, pdf.ctm, pdf.page_height, &mut pdf.links);
         }
-        if let Some(fonts) = fonts
+        if node.kind == "text"
+            && let Some(fonts) = fonts
             && text_operators_apply(node)
         {
             text = write_text_operators(pdf, settings, node, fonts, layer_opacity, node_blend)?;
@@ -1280,7 +1284,8 @@ fn write_text_operators(
     }
     for glyph in &layout.glyphs {
         if glyph.cluster < glyph.cluster_end
-            && let Some(slice) = node.text.get(glyph.cluster..glyph.cluster_end)
+            && let Some(slice) =
+                text_source::utf16_slice(&node.text, glyph.cluster, glyph.cluster_end)
             && !slice.is_empty()
         {
             fallback_unicode
@@ -2019,40 +2024,6 @@ fn write_contours(out: &mut String, contours: &[crate::path::Contour]) -> Result
     }
     out.push('\n');
     Ok(())
-}
-
-/// Straight sRGB components in [0, 1], applying the managed-document
-/// conversion the CPU renderer uses; unmanaged hex is already sRGB.
-fn color(
-    settings: Option<ColorSettings>,
-    value: &str,
-    opacity: f32,
-) -> Result<([f32; 3], f32), String> {
-    if let Some(s) = settings.filter(|s| s.uses_encoded_p3()) {
-        use crate::color::ColorSpace;
-        let (space, rgb, alpha) = crate::color::parse(value, s.document_space)?;
-        if !matches!(space, ColorSpace::DisplayP3 | ColorSpace::Srgb)
-            || rgb.iter().any(|v| !(0. ..=1.).contains(v))
-        {
-            return Err("HDR or extended-range colors require an explicit raster encoding".into());
-        }
-        // Convert only tagged sRGB inputs. Untagged hex channels in a
-        // Sketch P3 document already belong to the P3 working space.
-        let working = s.to_working(rgb, space);
-        return Ok((working.map(|v| v as f32), alpha as f32 * opacity));
-    }
-    let pixel = crate::color::pixel(settings, value, opacity)?;
-    let straight = settings.map_or_else(
-        || {
-            let rgb = pixel.rgb();
-            [rgb[0], rgb[1], rgb[2], pixel.0[3]]
-        },
-        |s| s.output(pixel, crate::color::ColorOutput::default()),
-    );
-    Ok((
-        [straight[0], straight[1], straight[2]].map(|v| v.clamp(0., 1.)),
-        straight[3].clamp(0., 1.),
-    ))
 }
 
 /// Hand-written object table: objects 1-2 are catalog and pages, followed by

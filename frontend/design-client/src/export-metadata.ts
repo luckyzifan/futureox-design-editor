@@ -870,6 +870,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   const page = scopePageRoots ? doc.pages.find(page => page.id === pageId) : undefined
   const roots = page && selected && [...selected].every(id => page.children.includes(id)) ? selected : undefined
   const encodedP3 = doc.colorManagement?.compositingSpace === 'display-p3'
+  const displayP3 = encodedP3 || doc.colorManagement?.documentSpace === 'display-p3'
   let opacityGroup = false, dependentBlend = false, transparentRamp = false, premultipliedTransparentRamp = false, gradientStroke = false
   let rectangularBorder = false, maskOrFade = false
   const inspect = (n: DesignNode) => {
@@ -899,7 +900,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
     const mask = maskChild(doc, n)
     if (mask?.visible && !orderedSketchMask(mask)) issues.add('蒙版')
     if (n.mask && !orderedSketchMask(n) && (n.sketchFade?.enabled || (n.maskType === 'outline' && n.children.length > 0))) issues.add('蒙版')
-    if (encodedP3 && !boundedVectorColors(n))
+    if (displayP3 && !boundedVectorColors(n))
       issues.add('线性光广色域/HDR 合成')
     const strokes = n.strokes.filter(s => s.visible)
     const paints = [...n.fills, ...strokes.map(s => s.paint)]

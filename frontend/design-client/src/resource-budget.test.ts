@@ -28,7 +28,7 @@ test('product limits scale with trusted memory and disk with conservative floors
     'maxSmartSelectionLayers', 'maxLiveSelection', 'maxShapeBuilderSources', 'maxGridCells',
     'maxCodegenNodes', 'maxCodegenDepth', 'maxHtmlExportNodes', 'maxSketchLibrarySaveBytes',
     'maxExportSide', 'maxExportPixels', 'maxExportFileBytes', 'maxExportFolderFiles',
-    'maxExportFolderTotalBytes', 'maxPdfBookFrames', 'maxPdfBookBytes', 'maxAssetZipEntries',
+    'maxExportFolderTotalBytes', 'maxPdfBookBytes', 'maxAssetZipEntries',
     'maxPdfImportNodes', 'maxPdfImportFonts', 'maxPdfImportTotalFontBytes', 'maxFigImageBytes',
     'maxFigImageDimension', 'maxFigImagePixels', 'maxWebIrNodes',
     'maxFfmpegFrames', 'maxFfmpegFrameBytes', 'maxPluginImageBytes', 'maxSceneNodes',
@@ -40,6 +40,8 @@ test('product limits scale with trusted memory and disk with conservative floors
   // enforced by Rust animation_audio.rs so saved documents always reopen.
   expect(small.maxMotionAudioBytes).toBe(6 * MiB)
   expect(large.maxMotionAudioBytes).toBe(6 * MiB)
+  expect(small.maxPdfBookFrames).toBe(512)
+  expect(large.maxPdfBookFrames).toBe(512)
   expect(large.maxFillsPerLayer).toBe(128)
   expect(large.maxVariableModes).toBe(40)
   expect(large.maxCodegenNodes).toBe(1024)

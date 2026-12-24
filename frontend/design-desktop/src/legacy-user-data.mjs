@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { closeSync, constants, copyFileSync, cpSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, statSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, constants, copyFileSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, statSync, unlinkSync, writeSync } from 'node:fs'
 import path from 'node:path'
 import { renameWithRetrySync } from './atomic-replace.mjs'
 
@@ -109,20 +109,71 @@ function writeFileAtomicSync(targetPath, data) {
   }
 }
 
-/** Execute a plan. Never overwrites: every destination was verified missing at
- * planning time, and the copy still refuses existing targets. */
+function assertLegacySource(from, kind) {
+  const stat = lstatSync(from)
+  if (stat.isSymbolicLink()) {
+    throw Object.assign(new Error('Legacy migration source must not be a symbolic link'), { code: 'ELOOP' })
+  }
+  if (kind === 'dir') {
+    if (!stat.isDirectory()) throw Object.assign(new Error('Legacy migration source is not a directory'), { code: 'EINVAL' })
+    for (const name of readdirSync(from)) assertLegacySource(path.join(from, name), 'any')
+  } else if (kind === 'file') {
+    if (!stat.isFile()) throw Object.assign(new Error('Legacy migration source is not a regular file'), { code: 'EINVAL' })
+  } else if (!stat.isFile() && !stat.isDirectory()) {
+    throw Object.assign(new Error('Legacy migration source is not a regular file or directory'), { code: 'EINVAL' })
+  }
+}
+
+/** Execute a plan. All source entries are validated and staged before any
+ * destination is published; a failure rolls back newly published targets and
+ * writes no migration marker. Existing targets are never overwritten. */
 export function runLegacyUserDataMigration(plan) {
   if (!plan) return null
+  for (const entry of plan.entries) assertLegacySource(entry.from, entry.kind)
+  mkdirSync(plan.userData, { recursive: true, mode: 0o700 })
+  const stagingRoot = path.join(plan.userData, `.legacy-migration-${process.pid}.${randomBytes(12).toString('hex')}.tmp`)
+  mkdirSync(stagingRoot, { mode: 0o700 })
+  const staged = []
+  const published = []
   const copied = []
-  for (const entry of plan.entries) {
-    mkdirSync(path.dirname(entry.to), { recursive: true })
-    if (entry.kind === 'dir') cpSync(entry.from, entry.to, { recursive: true, force: false, errorOnExist: true })
-    else copyFileSync(entry.from, entry.to, constants.COPYFILE_EXCL)
-    copied.push(path.relative(plan.userData, entry.to))
+  try {
+    for (const [index, entry] of plan.entries.entries()) {
+      const stagePath = path.join(stagingRoot, String(index))
+      if (entry.kind === 'dir') cpSync(entry.from, stagePath, { recursive: true, force: false, errorOnExist: true })
+      else copyFileSync(entry.from, stagePath, constants.COPYFILE_EXCL)
+      staged.push({ entry, stagePath })
+    }
+    for (const { entry, stagePath } of staged) {
+      mkdirSync(path.dirname(entry.to), { recursive: true })
+      if (entry.kind === 'dir') {
+        if (existsSync(entry.to)) throw Object.assign(new Error('Migration target already exists'), { code: 'EEXIST' })
+        cpSync(stagePath, entry.to, { recursive: true, force: false, errorOnExist: true })
+        published.push({ kind: 'dir', to: entry.to })
+      } else {
+        try {
+          copyFileSync(stagePath, entry.to, constants.COPYFILE_EXCL)
+        } catch (error) {
+          if (error.code !== 'EEXIST') { try { unlinkSync(entry.to) } catch {} }
+          throw error
+        }
+        published.push({ kind: 'file', to: entry.to })
+      }
+      copied.push(path.relative(plan.userData, entry.to))
+    }
+    writeFileAtomicSync(
+      plan.marker,
+      `${JSON.stringify({ source: plan.source, copied, at: new Date().toISOString() }, null, 2)}\n`,
+    )
+  } catch (error) {
+    for (const entry of published.reverse()) {
+      try {
+        if (entry.kind === 'dir') rmSync(entry.to, { recursive: true, force: true })
+        else unlinkSync(entry.to)
+      } catch {}
+    }
+    try { rmSync(stagingRoot, { recursive: true, force: true }) } catch {}
+    throw error
   }
-  writeFileAtomicSync(
-    plan.marker,
-    `${JSON.stringify({ source: plan.source, copied, at: new Date().toISOString() }, null, 2)}\n`,
-  )
+  try { rmSync(stagingRoot, { recursive: true, force: true }) } catch {}
   return { source: plan.source, copied }
 }

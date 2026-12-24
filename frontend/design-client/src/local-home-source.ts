@@ -17,7 +17,7 @@ export type HomeDocumentOps = {
   trash?:(id:string,revision:number)=>Promise<boolean>
   restore?:(id:string,revision:number)=>Promise<boolean>
   purge?:(id:string,revision:number)=>Promise<boolean>
-  emptyTrash?:()=>Promise<{purged:number;reclaimedBytes:number}>
+  emptyTrash?:()=>Promise<{purged:number;reclaimedBytes:number;warning?:string}>
   exportFile?:(id:string,revision:number)=>Promise<boolean>
   reveal?:(id:string)=>Promise<boolean>
 }

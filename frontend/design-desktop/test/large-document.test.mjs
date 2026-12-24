@@ -483,6 +483,20 @@ test('native JSON canvas streams a multi-megabyte working set across the real si
     assert.equal(budget.bytes,0)
   })
 
+test('#6013 dispose releases the watched source callback', async () => {
+  const sources = [], win = { isDestroyed: () => false }
+  const host = new LargeDocumentHost(async (method, params) => {
+    if (method === 'large.open') return status({ documentId: params.documentId, sessionEpoch: params.sessionEpoch })
+    if (method === 'large.close') return {}
+    throw Error(method)
+  }, { showOpenDialog: async () => ({ canceled: false, filePaths: ['/approved/source.sketch'] }) }, () => win,
+  undefined, undefined, undefined, path => sources.push(path))
+  await host.open()
+  assert.equal(sources.at(-1), '/approved/source.sketch')
+  await host.dispose()
+  assert.equal(sources.at(-1), null)
+})
+
 test('isCanonicalBase64 matches Buffer round-trip across padding and malformed inputs', async () => {
   const { isCanonicalBase64 } = await import('../src/large-document.mjs')
   for (const payload of [Buffer.from([0]), Buffer.from([1, 2]), Buffer.from([3, 4, 5]), Buffer.from('设计🖌️'), Buffer.alloc(1027, 0xab)]) {

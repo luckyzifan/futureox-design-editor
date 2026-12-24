@@ -1,4 +1,4 @@
-import { exportRasterBatch, filename } from './export'
+import { exportRasterBatch, filename, visualExportDocument } from './export'
 import { resourceLimits } from './resource-budget'
 import { bytesToDataUrl } from './shared/encoding'
 import { isSketchFrameFillIncludedInExport, pdfVectorIssues, rotatedFrameViewport } from './export-metadata'
@@ -6,6 +6,7 @@ import { realPages } from './fig-document'
 import { inverse, scene } from './geometry'
 import { immutableDocument } from './immutable-document'
 import {
+  kernelExportPlan,
   kernelLayout,
   kernelPdfVectorPages,
   kernelPdfVectorPageSets,
@@ -39,29 +40,66 @@ export interface ExportablePdfFrame {
   blocked?: FramePdfBlock
   worldToPage?: Matrix
   rotated?: boolean
+  rasterFallback?: boolean
+  maxRasterScale?: number
 }
 
-export type FramePdfBlock = 'bounds' | 'extended-srgb' | 'linear-hdr' | 'inspection'
+export type FramePdfBlock = 'bounds' | 'extended-srgb' | 'linear-hdr' | 'inspection' | 'raster-scale'
 export type FramePdfQuality = 'high' | 'medium' | 'low'
 export const FRAME_PDF_SCALES: Readonly<Record<FramePdfQuality, number>> = { high: 2, medium: 1.5, low: 1 }
 const pdfBookLimits = resourceLimits()
 export const MAX_PDF_BOOK_FRAMES = pdfBookLimits.maxPdfBookFrames
 export const MAX_PDF_BOOK_BYTES = pdfBookLimits.maxPdfBookBytes
 const MAX_PDF_SIDE_POINTS = 14400
+// Mirrors the kernel's managed/Figma export and PDF image decode ceilings.
+const MAX_PDF_RASTER_SIDE = 8192
+const MAX_PDF_RASTER_PIXELS = 8_388_608
 
-function frameBlock(width: number, height: number, issues: readonly string[]): FramePdfBlock | undefined {
+function frameRasterPlan(width: number, height: number, scale: number) {
+  let widthPx: number
+  let heightPx: number
+  try {
+    const plan = kernelExportPlan({ x: 0, y: 0, width, height }, scale)
+    widthPx = plan.width
+    heightPx = plan.height
+  } catch {
+    widthPx = Math.ceil(width * scale)
+    heightPx = Math.ceil(height * scale)
+  }
+  const fits = widthPx <= MAX_PDF_RASTER_SIDE && heightPx <= MAX_PDF_RASTER_SIDE &&
+    widthPx * heightPx <= MAX_PDF_RASTER_PIXELS
+  const safe = Math.min(
+    MAX_PDF_RASTER_SIDE / width,
+    MAX_PDF_RASTER_SIDE / height,
+    Math.sqrt(MAX_PDF_RASTER_PIXELS / (width * height)),
+  )
+  return { width: widthPx, height: heightPx, fits, maxScale: Math.floor(safe * 100) / 100 }
+}
+
+function frameBlock(
+  width: number,
+  height: number,
+  issues: readonly string[],
+  rasterFallback: boolean,
+  rasterScale: number,
+): FramePdfBlock | undefined {
   if (![width, height].every(size => Number.isFinite(size) && size >= 1 && size <= MAX_PDF_SIDE_POINTS)) return 'bounds'
   if (issues.includes('扩展 sRGB 预览')) return 'extended-srgb'
   if (issues.includes('线性光广色域/HDR 合成')) return 'linear-hdr'
+  if (rasterFallback && !frameRasterPlan(width, height, rasterScale).fits) return 'raster-scale'
   return undefined
 }
 
-function frameExportError(frame: ExportablePdfFrame) {
+function frameExportError(frame: ExportablePdfFrame, rasterScale = FRAME_PDF_SCALES.high) {
   switch (frame.blocked) {
     case 'bounds': return `Frame “${frame.name}” (${frame.width}×${frame.height} pt) exceeds PDF 1–14400 pt page bounds`
     case 'extended-srgb': return `Frame “${frame.name}” uses extended sRGB values that PDF cannot preserve losslessly`
     case 'linear-hdr': return `Frame “${frame.name}” uses linear wide-gamut/HDR mask compositing; export PNG instead`
     case 'inspection': return `Frame “${frame.name}” could not be checked for PDF export`
+    case 'raster-scale': {
+      const plan = frameRasterPlan(frame.width, frame.height, rasterScale)
+      return `Frame “${frame.name}” raster fallback at ${rasterScale}× is ${plan.width}×${plan.height} px, exceeding the PDF limit of ${MAX_PDF_RASTER_SIDE} px per side or ${MAX_PDF_RASTER_PIXELS} pixels; use at most ${plan.maxScale}×`
+    }
     default: return 'Frame cannot be exported to PDF'
   }
 }
@@ -145,8 +183,10 @@ export function sortExportablePdfFrames(
 
 export function collectExportablePdfFrames(
   doc: DesignDocument,
-  options: { pageId?: string; order?: FramePdfOrder } = {},
+  options: { pageId?: string; order?: FramePdfOrder; rasterScale?: number } = {},
 ): ExportablePdfFrame[] {
+  doc = visualExportDocument(doc)
+  const rasterScale = options.rasterScale ?? FRAME_PDF_SCALES.high
   const pages = options.pageId
     ? realPages(doc).filter(page => page.id === options.pageId)
     : realPages(doc)
@@ -179,9 +219,14 @@ export function collectExportablePdfFrames(
         const height = axes?.bounds.height ?? bounds.height
         let issues: string[] = []
         let blocked: FramePdfBlock | undefined
+        let rasterFallback = false
+        let maxRasterScale: number | undefined
         try {
           issues = pdfVectorIssues(doc, page.id, { kind: 'selection', nodeIds: [id] })
-          blocked = frameBlock(width, height, issues)
+          rasterFallback = issues.length > 0 || requiresSpatialRaster(doc, [id])
+          const plan = rasterFallback ? frameRasterPlan(width, height, rasterScale) : undefined
+          blocked = frameBlock(width, height, issues, rasterFallback, rasterScale)
+          if (blocked === 'raster-scale' && plan) maxRasterScale = plan.maxScale
         } catch {
           blocked = 'inspection'
         }
@@ -201,6 +246,8 @@ export function collectExportablePdfFrames(
           layerIndex: layerIndex++,
           ...(worldToPage ? { worldToPage } : {}),
           ...(axes ? { rotated: true } : {}),
+          ...(rasterFallback ? { rasterFallback: true } : {}),
+          ...(maxRasterScale !== undefined ? { maxRasterScale } : {}),
         })
       }
     }
@@ -255,28 +302,46 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
     throw new Error(`Export at most ${MAX_PDF_BOOK_FRAMES} frames per PDF document`)
   }
   if (new Set(options.frameIds).size !== options.frameIds.length) throw new Error('PDF frame selection contains duplicate layers')
-  const laidOut = kernelLayout(inputDoc, immutableDocument(inputDoc) ? inputDoc : undefined)
+  const rasterScale = options.rasterScale ?? 2
+  if (!Number.isFinite(rasterScale) || rasterScale < 0.001 || rasterScale > 128) {
+    throw new Error('PDF raster fallback scale must be between 0.001× and 128×')
+  }
+  const visualDoc = visualExportDocument(inputDoc)
+  const laidOut = kernelLayout(
+    visualDoc,
+    immutableDocument(inputDoc) && visualDoc === inputDoc ? inputDoc : undefined,
+  )
   const spatial = kernelSpatialDocument(expandRepeats(laidOut))
   const available = collectExportablePdfFrames(spatial, {
     pageId: options.pageId,
     order: options.order ?? 'reading-row',
+    rasterScale,
   })
   const byId = new Map(available.map(frame => [frame.id, frame]))
   const selectedFrames: ExportablePdfFrame[] = []
   for (const id of options.frameIds) {
     const found = byId.get(id)
     if (!found) throw new Error('The PDF frame selection changed. Refresh the export list.')
-    if (found.blocked) throw new Error(frameExportError(found))
+    if (found.blocked) throw new Error(frameExportError(found, rasterScale))
     selectedFrames.push(found)
   }
   const ordered = options.order
     ? sortExportablePdfFrames(selectedFrames, options.order)
     : selectedFrames
+  const fallbackIds = new Set(ordered.filter(frame =>
+    frame.vectorIssues.length > 0 || requiresSpatialRaster(laidOut, [frame.id])).map(frame => frame.id))
+  for (const frame of ordered) {
+    if (fallbackIds.has(frame.id) && !frameRasterPlan(frame.width, frame.height, rasterScale).fits) {
+      throw new Error(frameExportError({ ...frame, blocked: 'raster-scale' }, rasterScale))
+    }
+  }
 
-  const colorOutput = spatial.colorManagement?.compositingSpace === 'display-p3'
+  const colorManagement = spatial.colorManagement
+  const p3Document = colorManagement?.documentSpace === 'display-p3' ||
+    colorManagement?.compositingSpace === 'display-p3'
+  const colorOutput = p3Document
     ? ({ space: 'display-p3', toneMap: 'none' } as const)
     : undefined
-  const rasterScale = options.rasterScale ?? 2
 
   const specs: KernelPdfBookPageSpec[] = []
   let vectorCount = 0
@@ -288,19 +353,21 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
     let rasterPngDataUri: string | undefined
     // Projected 3D composition cannot be represented by the flat vector PDF
     // writer (strokes and preserve3d depth ordering). Rasterize that frame.
-    const spatialRaster = requiresSpatialRaster(laidOut, [frame.id])
-    if (options.renderAsBitmaps || frame.vectorIssues.length > 0 || spatialRaster) {
+    if (options.renderAsBitmaps || fallbackIds.has(frame.id)) {
       // Unrotated frame fallbacks must rasterize at the frame's exact layer box
       // so outer drop-shadow/blur expansion is never squashed into the PDF MediaBox.
-      // Rotated frames omit boundsMode so exportAxes projects them to their exact local axes.
+      // Rotated frames project to their local axes; clip their bitmap to the
+      // same local box so shadow expansion cannot squash the MediaBox image.
       const rendered = await exportRasterBatch(
-        inputDoc,
+        visualDoc,
         frame.pageId,
         [rasterScale],
         {
           kind: 'selection',
           nodeIds: [frame.id],
-          ...(frame.rotated ? {} : { boundsMode: 'layer-box' as const }),
+          ...(frame.rotated
+            ? { bounds: { x: 0, y: 0, width: frame.width, height: frame.height } }
+            : { boundsMode: 'layer-box' as const }),
         },
         colorOutput,
         options.signal,

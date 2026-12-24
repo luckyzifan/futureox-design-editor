@@ -111,7 +111,7 @@ import {
   selectLinuxNoHardwareGpuFallback,
   selectNativeRenderTimeoutMs,
 } from './gpu-preference.mjs'
-import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectHdrDisplay, selectWindowDisplay, watchWindowDisplayFrequency } from './display-policy.mjs'
+import { displayCapabilityArguments, displayFrequencyArgument, displayProbeArguments, selectDisplayDither, selectHdrDisplay, selectImageAtlas, selectImageMips, selectWindowDisplay, watchWindowDisplayFrequency } from './display-policy.mjs'; import { RecoverySlots } from './recovery-slots.mjs'
 import { probeHostDisplay } from './display-probe.mjs'
 import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import { hostRustKernelFlagArguments, selectHostRustKernelFlags } from './render-host-flags.mjs'
@@ -254,6 +254,9 @@ const displayDither = !cpuOnly && selectDisplayDither({
   flag: process.argv.includes('--desktop-display-dither'),
   env: process.env.CORE_DISPLAY_DITHER,
 })
+// Host-owned image sampling/packing launch policy, default off.
+const imageMips = !cpuOnly && selectImageMips({ flag: process.argv.includes('--desktop-image-mips'), env: process.env.CORE_IMAGE_MIPS })
+const imageAtlas = !cpuOnly && selectImageAtlas({ flag: process.argv.includes('--desktop-image-atlas'), env: process.env.CORE_IMAGE_ATLAS })
 // Host-owned Rust kernel opt-in flags, forwarded read-only so Settings > Labs
 // reports the same trusted environment the native sidecars inherit.
 const hostRustKernelFlags = selectHostRustKernelFlags(process.env)
@@ -563,6 +566,7 @@ async function createSessionBackend(config) {
         }
         if (!canRespawn()) return current
         const next = await spawnRawSessionBackend(config)
+        await next.request('recovery.configure', { limit: savingPreferences.recoveryLimit }).catch(() => { hostErrors('saving-preferences-apply') })
         current = next
         return next
       } finally {
@@ -664,7 +668,7 @@ let pendingParentMergeId = null
 let approvedMergeRequestId = null; let mergeCommitRequestId = null; let peerInitialSourceHandle = null
 let mergeAllPending = false
 let childrenQuitPending = false
-let recoveryId = randomUUID()
+const recoverySlots = new RecoverySlots()
 let shutdownPromise
 let shutdownComplete = false
 let quitRequested = false
@@ -778,7 +782,7 @@ function publishFileAccess(handle, access) {
     readonly: !!access.readonly,
     immutable: !!access.immutable,
     externalLock: !!access.externalLock,
-    changed: !!access.changed,
+    changed: !!access.changed, missing: !!access.missing,
   })
 }
 function watchGrant(handle) {
@@ -790,16 +794,17 @@ function watchGrant(handle) {
     if (!current || quitRequested || !backend) return
     let polled
     try { polled = await backend.request('file.poll', { path: current.path }) }
-    catch { return }
+    catch (error) { if (!current.missing && RecoverySlots.missingPollError(error)) { current.missing = true; publishFileAccess(handle, { missing: true, changed: true }) } return }
+    const wasMissing = !!current.missing; current.missing = false
     const changed = !!polled.changed && polled.hash !== current.hash
-    const accessChanged = !!polled.readonly !== !!current.readonly || !!polled.externalLock !== !!current.externalLock || !!polled.immutable !== !!current.immutable
+    const accessChanged = wasMissing || !!polled.readonly !== !!current.readonly || !!polled.externalLock !== !!current.externalLock || !!polled.immutable !== !!current.immutable
     current.readonly = !!polled.readonly
     current.externalLock = !!polled.externalLock
     current.immutable = !!polled.immutable
     if (changed && !current.changeNotified) {
       current.changeNotified = true
-      publishFileAccess(handle, { ...polled, changed: true })
-    } else if (accessChanged) publishFileAccess(handle, { ...polled, changed: false })
+      publishFileAccess(handle, { ...polled, changed: true, missing: false })
+    } else if (accessChanged) publishFileAccess(handle, { ...polled, changed: false, missing: false })
   }
   try {
     state.watcher = watch(target.path, { persistent: false }, () => { void publish() })
@@ -818,14 +823,16 @@ function watchExternalSource(kind, filePath) {
   sourceWatch?.close()
   sourceWatch = undefined
   if (!filePath) return
-  let last
+  const channel = kind === 'large' ? 'design-desktop:large-source-changed' : 'design-desktop:sketch-source-changed'; let last
   try { last = statSync(filePath).mtimeMs } catch { return }
   const notify = () => {
     let mtime
     try { mtime = statSync(filePath).mtimeMs } catch { return }
     if (mtime === last) return
     last = mtime
-    if (window && !window.isDestroyed()) window.webContents.send('design-desktop:file-access', { sourceKind: kind, changed: true })
+    // Deliver directly to the active large/native source workspace instead of
+    // the generic file-access channel used by ordinary .fd editors.
+    if (window && !window.isDestroyed()) window.webContents.send(channel, { changed: true })
   }
   let watcher
   try {
@@ -1767,7 +1774,7 @@ register('file-reload',async value=>{
   const target=await lookup(params.handle,true)
   if(target.readOnly)throw Object.assign(new Error('No accepted source file'),{code:'SOURCE_UNAVAILABLE'})
   const opened=await backend.request('open',{path:target.path,...(target.directoryHandle?{directoryId:(await directoryGrants.lookup(target.directoryHandle)).directoryId}:{})})
-  Object.assign(target,{hash:opened.hash,readonly:!!opened.readonly,immutable:!!opened.immutable,externalLock:!!opened.externalLock,changeNotified:false})
+  Object.assign(target,{hash:opened.hash,readonly:!!opened.readonly,immutable:!!opened.immutable,externalLock:!!opened.externalLock,changeNotified:false,missing:false})
   if (target.accepted) {
     activeHandle = params.handle
     syncRepresentedFilename(window, target.path, process.platform)
@@ -1785,8 +1792,7 @@ register('file-release',async value=>{
   const held=fileWatches.get(params.handle)
   if(held){clearTimeout(held.timer);clearInterval(held.interval);held.watcher?.close();fileWatches.delete(params.handle)}
   await backend.request('file.release',{path:target.path})
-  target.readonly=false
-  target.externalLock=false
+  target.readonly=false; target.externalLock=false; target.missing=false
   return {status:'ok'}
 },false)
 register('live-observe',async value=>{
@@ -2413,8 +2419,7 @@ register('source-save', async (value) => {
   const saved = eagerDocument !== undefined
     ? await backend.request('save', { ...location, expectedHash: target.hash, document: eagerDocument })
     : await requestDocumentWrite('save', params, { ...location, expectedHash: target.hash })
-  target.hash = saved.hash
-  target.changeNotified = false
+  target.hash = saved.hash; target.changeNotified = false; target.missing = false; target.readonly = false; target.externalLock = false
   activeHandle = params.handle
   noteRecent(saved.path)
   syncRepresentedFilename(window, saved.path, process.platform)
@@ -2456,36 +2461,28 @@ registerExports({
 })
 
 register('recovery-write', async (value) => {
-  const params = record(value, ['handle', 'documentJson', 'documentDeflate', 'displayName'])
+  const params = record(value, ['handle', 'documentId', 'documentJson', 'documentDeflate', 'displayName'])
   if (
     params.displayName !== undefined &&
     (typeof params.displayName !== 'string' || params.displayName.length > 256)
   ) {
     throw new Error('Invalid display name')
   }
-  const source = params.handle === undefined ? null : await lookup(params.handle, true)
+  const owner = recoverySlots.owner(params, validHandle), source = params.handle === undefined ? null : await lookup(params.handle, true)
   const saved = await requestDocumentWrite('recovery.write', params, {
-    recoveryId,
-    sourcePath: source?.path ?? null,
-    sourceHash: source?.hash ?? null,
+    recoveryId: recoverySlots.id(owner), sourcePath: source?.path ?? null, sourceHash: source?.hash ?? null,
   })
   return { status: 'ok', ...(saved.warning ? { warning: saved.warning } : {}) }
 }, 'recovery')
 register('recovery-clear', async (value) => {
-  const params = value === undefined ? {} : record(value, ['recoveryHandle'])
-  if (
-    params.recoveryHandle !== undefined &&
-    (!validHandle(params.recoveryHandle) || !recoveredSources.has(params.recoveryHandle))
-  )
+  const params = value === undefined ? {} : record(value, ['recoveryHandle', 'documentId'])
+  if (params.recoveryHandle !== undefined && (!validHandle(params.recoveryHandle) || !recoveredSources.has(params.recoveryHandle)))
     throw new Error('Unknown adopted recovery handle')
-  await backend.request('recovery.remove', { recoveryId })
+  if (params.documentId !== undefined) await recoverySlots.remove(recoverySlots.documentOwner(params.documentId), backend)
+  else if (params.recoveryHandle === undefined) await recoverySlots.remove('default', backend)
   if (params.recoveryHandle) {
-    await backend.request('recovery.remove', {
-      recoveryId: recoveredSources.get(params.recoveryHandle),
-    })
-    recoveredSources.delete(params.recoveryHandle)
+    await backend.request('recovery.remove', { recoveryId: recoveredSources.get(params.recoveryHandle) }); recoveredSources.delete(params.recoveryHandle)
   }
-  recoveryId = randomUUID()
   return { status: 'ok' }
 }, 'recovery')
 register('recovery-read', async (value) => {
@@ -2504,32 +2501,24 @@ register('recovery-read', async (value) => {
   const recoveryWarning = found.issues.length
     ? desktopText[interfaceLocale].recoveryWarning(found.issues.length)
     : ''
+  const text = desktopText[interfaceLocale]
   // Read-only recovery selection. Never reattach an original writable capability.
-  for (const candidate of entries) {
-    const answer = await hostMessageBox(window, {
-      type: 'question',
-      title: desktopText[interfaceLocale].recoverTitle,
-      message: desktopText[interfaceLocale].recoverMessage(String(candidate.name).slice(0, 160)),
-      detail:
-        recoveryWarning +
-        desktopText[interfaceLocale].recoverDetail,
-      buttons: [desktopText[interfaceLocale].recoverCopy, desktopText[interfaceLocale].nextSnapshot, desktopText[interfaceLocale].cancel],
-      defaultId: 0,
-      cancelId: 2,
-      noLink: true,
-    })
-    if (answer.response === 2) return cancelled()
-    if (answer.response === 1) continue
-    const restored = await backend.request('recovery.read', { recoveryId: candidate.recoveryId })
-    const recoveryHandle = randomUUID()
+  for (let index = 0; index < entries.length;) {
+    const candidate = entries[index], prompt = RecoverySlots.prompt(text, candidate, index, entries.length, recoveryWarning, interfaceLocale)
+    const { nextIndex, discardIndex, cancelIndex, name, ...dialog } = prompt
+    const answer = await hostMessageBox(window, dialog)
+    if (answer.response === cancelIndex) return cancelled()
+    if (nextIndex >= 0 && answer.response === nextIndex) { index++; continue }
+    if (answer.response === discardIndex) {
+      const confirm = await hostMessageBox(window, RecoverySlots.confirm(text, name))
+      if (confirm.response !== 1) return cancelled()
+      await backend.request('recovery.remove', { recoveryId: candidate.recoveryId }); entries.splice(index, 1); continue
+    }
+    if (answer.response !== 0) return cancelled()
+    const restored = await backend.request('recovery.read', { recoveryId: candidate.recoveryId }), recoveryHandle = randomUUID()
     if (recoveryGrants.size >= 16) recoveryGrants.delete(recoveryGrants.keys().next().value)
     recoveryGrants.set(recoveryHandle, { recoveryId: candidate.recoveryId, hash: restored.hash })
-    return {
-      status: 'ok',
-      recoveryHandle,
-      displayName: desktopText[interfaceLocale].recoveredDisplayName(String(restored.name).slice(0, 160)),
-      documentJson: publishedDocumentJson(restored),
-    }
+    return { status: 'ok', recoveryHandle, displayName: text.recoveredDisplayName(String(restored.name).slice(0, 160)), documentJson: publishedDocumentJson(restored) }
   }
   return cancelled()
 }, 'recovery-dialog')
@@ -2542,11 +2531,10 @@ register('recovery-accept', async (value) => {
   const restored = await backend.request('recovery.read', { recoveryId: sourceId })
   if (restored.hash !== source.hash)
     throw Object.assign(new Error('Recovery changed'), { code: 'CONFLICT' })
-  const nextId = randomUUID()
   // Fork the writable identity without consuming a snapshot slot yet. The source remains
   // durable and immutable, including when all recovery slots are full. A user can restore
   // and save that source to free a slot; later edits report quota errors rather than evicting.
-  recoveryId = nextId
+  recoverySlots.forgetAdopted(sourceId)
   recoveredSources.set(params.recoveryHandle, sourceId)
   recoveryGrants.delete(params.recoveryHandle)
   syncRepresentedFilename(window, '', process.platform)
@@ -2772,6 +2760,8 @@ async function buildWindow() {
         ...(cpuOnly ? ['--core-cpu-only'] : []),
         ...(gpuPreference === undefined || cpuOnly ? [] : [`--core-gpu-adapter-preference=${gpuPreference}`]),
         ...(hdrDisplay ? ['--desktop-hdr-display'] : []),
+        ...(imageMips ? ['--desktop-image-mips'] : []),
+        ...(imageAtlas ? ['--desktop-image-atlas'] : []),
         ...(displayDither ? ['--desktop-display-dither'] : []),
         ...hostRustKernelFlagArguments(hostRustKernelFlags),
         ...displayCapabilityArguments(windowDisplay),
@@ -2974,8 +2964,7 @@ async function buildWindow() {
     pendingCommands.length = 0
     activeHandle = undefined
     const openGrantHandles = [...grants.keys()]
-    recoveryGrants.clear(); recoveredSources.clear()
-    recoveryId = randomUUID()
+    recoveryGrants.clear(); recoveredSources.clear(); recoverySlots.clearWindow()
     detachMemoryWindow()
     detachMemoryWindow = () => {}
     const releaseWindowWorkspaceLease = async () => {
@@ -3301,8 +3290,7 @@ async function shutdown() {
       await sqliteCodec.close()
       await directoryGrants.clear()
       grants.clear()
-      recoveryGrants.clear()
-      recoveredSources.clear()
+      recoveryGrants.clear(); recoveredSources.clear(); recoverySlots.clearWindow()
       if (peerProfilePath) cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
       else sweepOrphanedLocalWindowProfiles(workspaceRoot)
       await hostDiagnosticChain

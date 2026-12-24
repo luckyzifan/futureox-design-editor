@@ -359,13 +359,16 @@ export function sourceSubtreeEdits(
       nodePatches[id] = { set, ...(remove.length ? { remove } : {}) }
   }
   if (interactionsChanged) {
-    const edited = new Set([...Object.keys(subtree), ...Object.keys(nodePatches), ...authoredChanges.map(([id]) => id)])
     const beforeInteractions = before.prototype?.interactions ?? {}
     const afterInteractions = after.prototype?.interactions ?? {}
     for (const id of new Set([...Object.keys(beforeInteractions), ...Object.keys(afterInteractions)])) {
       if (equalValue(beforeInteractions[id], afterInteractions[id])) continue
-      if (!edited.has(id) || (!before.nodes[id] && !after.nodes[id]))
+      if (!before.nodes[id] && !after.nodes[id])
         throw Error('请在当前源对象内编辑图层，保留页面设置。')
+      // Interaction-only edits still name the unchanged source layer so the
+      // native transaction is allowed to rewrite its prototypeInteractions.
+      if (!Object.hasOwn(subtree, id) && !Object.hasOwn(nodePatches, id))
+        nodePatches[id] = { set: {} }
     }
   }
   const copiedIds = Object.keys(copiedExportMetadata)

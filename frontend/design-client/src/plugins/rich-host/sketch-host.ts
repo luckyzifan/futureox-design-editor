@@ -1,5 +1,5 @@
 import { nudgePreference } from '../../nudge-preference'
-import { localSketchSmallTiff } from './sketch-small-tiff'
+import { localSketchSmallPng, localSketchSmallTiff } from './sketch-small-tiff'
 import type { Editor } from '../../engine'
 import { uid, type DesignDocument, type RulerGuide } from '../../model'
 import { rasterizePdfFirstPagePng } from '../../pdf-first-page-png'
@@ -215,11 +215,13 @@ export function createSketchHostSupport(options: HostSupportOptions) {
         const nudge = nudgePreference.getSnapshot()
         return { handled: true, value: { nudgeDistanceSmall: nudge.small, nudgeDistanceBig: nudge.big, tryToFitToPixelBounds: options.editor.state.snapPixels } }
       }
-      if (op === 'sketchSmallTiff') {
+      if (op === 'sketchSmallTiff' || op === 'sketchSmallPng') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch adapter')
         const id = finiteText(body.id, 'layer id', 80)
-        const bytes = localSketchSmallTiff(options.stagedDocument(), id, body.scale)
-        if (bytes.byteLength > options.hostLimits.imageBytes) throw new PluginApiError('plugin_limit', 'Local TIFF exceeds plugin byte limit')
+        const isPng = op === 'sketchSmallPng'
+        const bytes = isPng ? localSketchSmallPng(options.stagedDocument(), id, body.scale) : localSketchSmallTiff(options.stagedDocument(), id, body.scale)
+        const byteLimit = isPng ? Math.min(options.hostLimits.imageBytes, 1024 * 1024) : options.hostLimits.imageBytes
+        if (bytes.byteLength > byteLimit) throw new PluginApiError('plugin_limit', isPng ? 'Local PNG exceeds plugin byte limit' : 'Local TIFF exceeds plugin byte limit')
         return { handled: true, value: bytesToBase64(bytes) }
       }
       if (op === 'sketchTextSupplyPrepare' || op === 'sketchTextSupplyApply')

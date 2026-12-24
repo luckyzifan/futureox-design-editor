@@ -1703,8 +1703,11 @@ export function prototypeEvent(
         unwindMaintainedInteractions(doc, next)
         if (departing !== target) rememberSection(departing)
         rememberSection(target)
+        // Figma's Reset component state resets only the destination frame's
+        // interactive state. Departing-frame variant/visibility/media memory
+        // stays intact so Back can restore it.
         if (a.transitionResetInteractiveComponents === true) {
-          resetFrameInteractiveStates(doc, next, [departing, target])
+          resetFrameInteractiveStates(doc, next, [target])
         }
         if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [target])
         next.transitionFrom = departing

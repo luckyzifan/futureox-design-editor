@@ -143,6 +143,15 @@ const hdrDisplayArguments = process.argv.filter(value => value === '--desktop-hd
 if (hdrDisplayArguments.length > 1 || (hdrDisplayArguments.length === 1 && hdrDisplayArguments[0] !== '--desktop-hdr-display'))
   throw new TypeError('--desktop-hdr-display must occur at most once without a value')
 const hdrDisplay = hdrDisplayArguments.length === 1
+// Host-owned image sampling/packing launch bits. Same bare-switch shape as HDR.
+const imageMipsArguments = process.argv.filter(value => value === '--desktop-image-mips' || value.startsWith('--desktop-image-mips='))
+if (imageMipsArguments.length > 1 || (imageMipsArguments.length === 1 && imageMipsArguments[0] !== '--desktop-image-mips'))
+  throw new TypeError('--desktop-image-mips must occur at most once without a value')
+const imageMips = imageMipsArguments.length === 1
+const imageAtlasArguments = process.argv.filter(value => value === '--desktop-image-atlas' || value.startsWith('--desktop-image-atlas='))
+if (imageAtlasArguments.length > 1 || (imageAtlasArguments.length === 1 && imageAtlasArguments[0] !== '--desktop-image-atlas'))
+  throw new TypeError('--desktop-image-atlas must occur at most once without a value')
+const imageAtlas = imageAtlasArguments.length === 1
 // Host-owned 8-bit display dither launch bit. Same shape as the HDR bit: only
 // the exact bare switch enables it, and any value form or duplicate fails closed
 // before a bridge is exposed. Absent means off, so the render policy keeps its
@@ -584,6 +593,9 @@ contextBridge.exposeInMainWorld(
       // Default off. The renderer pins this once; documents and render
       // requests cannot override it.
       hdrDisplay,
+      // Image sampling/packing host launch bits, default off and immutable.
+      imageMips,
+      imageAtlas,
       // Presentation-only launch bit, default off. Only the canvas present is
       // allowed to dither; texture passes (exports/readbacks) stay exact.
       ...(displayDither ? { displayDither: true } : {}),
@@ -705,6 +717,15 @@ contextBridge.exposeInMainWorld(
       close: value => invoke('large-document-close', value),
       cancel: () => invoke('large-document-cancel'),
       progress: () => invoke('large-document-progress'),
+      onSourceChanged: callback => {
+        if (typeof callback !== 'function') throw new TypeError('Expected a callback')
+        const listener = (_event, value) => {
+          if (value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 1 && typeof value.changed === 'boolean')
+            callback(value.changed)
+        }
+        ipcRenderer.on('design-desktop:large-source-changed', listener)
+        return () => ipcRenderer.removeListener('design-desktop:large-source-changed', listener)
+      },
     }),
     sketchSession: Object.freeze({
       open: () => invoke('sketch-session-open'),
@@ -730,7 +751,8 @@ contextBridge.exposeInMainWorld(
     onFileAccess: callback => subscribe('design-desktop:file-access', callback, value =>
       !!value && (value.handle === undefined || typeof value.handle === 'string') &&
       (value.sourceKind === undefined || value.sourceKind === 'portable' || value.sourceKind === 'sketch' || value.sourceKind === 'large') &&
-      (value.changed === undefined || typeof value.changed === 'boolean')),
+      (value.changed === undefined || typeof value.changed === 'boolean') &&
+      (value.missing === undefined || typeof value.missing === 'boolean')),
     saveDocument: (value) => invoke('save', value),
     saveDocumentDeflate: (value) => invoke('save', value),
     // The main process validates exports and selects the destination through a native dialog.

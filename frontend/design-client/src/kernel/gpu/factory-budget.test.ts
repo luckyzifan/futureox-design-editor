@@ -18,7 +18,7 @@ test('the GPU factory passes the host budget to the real renderer without eager 
 
 test('an invalid budget rejects before allocating a GPU device', async () => {
   const device = vi.spyOn(WebGpuDriver, 'create')
-  await expect(createGpu('webgpu', true, true, undefined, undefined, false, true, false, false, false, 4097))
+  await expect(createGpu('webgpu', true, true, undefined, undefined, false, true, false, false, false, 65537))
     .rejects.toThrow('Invalid GPU working budget')
   expect(device).not.toHaveBeenCalled()
 })
