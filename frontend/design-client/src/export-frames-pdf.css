@@ -4,6 +4,7 @@
 }
 
 .export-frames-pdf-dialog .pdf-background,
+.export-frames-pdf-dialog .pdf-option,
 .export-frames-pdf-dialog .pdf-list-toolbar,
 .export-frames-pdf-dialog .pdf-list-toolbar > div,
 .export-frames-pdf-dialog .pdf-frame-metadata {
@@ -13,6 +14,7 @@
 }
 
 .export-frames-pdf-dialog .pdf-background,
+.export-frames-pdf-dialog .pdf-option,
 .export-frames-pdf-dialog .pdf-list-toolbar {
   font-size: 12px;
 }

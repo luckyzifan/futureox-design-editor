@@ -56,13 +56,15 @@ use fade::coverage_alpha;
 use num::{join_nums, num};
 #[path = "pdf_gradient.rs"]
 mod gradient;
+#[path = "pdf_book_extras.rs"]
+mod book_extras;
 
 /// Acrobat's 14400-unit default user-space bound still applies to pages.
 const MAX_SIDE_POINTS: f64 = 14400.;
 /// Bounded multi-frame PDF book page count per export call.
 const MAX_BOOK_PAGES: usize = 512;
 
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PdfBookPageSpec {
     pub page_id: String,
@@ -80,6 +82,7 @@ pub struct PdfBookPageSpec {
     pub raster_png_data_uri: Option<String>,
     #[serde(default)]
     pub world_to_page: Option<Transform>,
+    #[serde(default)] pub title: Option<String>, #[serde(default)] pub comments: Vec<book_extras::BookComment>,
 }
 
 struct FinishedPdfPage {
@@ -88,6 +91,7 @@ struct FinishedPdfPage {
     content: String,
     blend_in_document_space: bool,
     links: Vec<links::PdfLinkAnnot>,
+    comments: Vec<book_extras::PdfCommentAnnot>,
 }
 /// Kernel images admit PNG, JPEG, WebP, GIF (first frame) and single-page TIFF.
 
@@ -294,7 +298,8 @@ fn encode_pages(
         pdf.blend_in_document_space = false;
         pdf.in_mask = false;
         pdf.ctm = Transform::default();
-        pdf.page_height = spec.height;
+        let total_height = book_extras::page_height(spec)?;
+        pdf.page_height = total_height;
         pdf.links.clear();
         if let Some(background) = spec.background.as_deref() {
             let (rgb, alpha) = color(doc.color_management, background, 1.)?;
@@ -430,12 +435,14 @@ fn encode_pages(
                 }
             }
         }
+        book_extras::emit_title(&mut pdf, doc.color_management, fonts, doc, spec)?;
         finished.push(FinishedPdfPage {
             width: spec.width,
-            height: spec.height,
+            height: total_height,
             content: std::mem::take(&mut pdf.content),
             blend_in_document_space: pdf.blend_in_document_space,
             links: std::mem::take(&mut pdf.links),
+            comments: book_extras::comment_annots(&spec.comments, spec.width, total_height)?,
         });
     }
     pdf.finish_pages(finished)
@@ -2465,6 +2472,7 @@ impl Pdf {
             content,
             blend_in_document_space: blend,
             links,
+            comments: Vec::new(),
         }])
     }
 
@@ -2580,6 +2588,7 @@ impl Pdf {
             for annot in &page_spec.links {
                 refs.push(self.add_object(links::format_annot_object(annot)?));
             }
+            for annot in &page_spec.comments { refs.push(self.add_object(book_extras::format_comment_object(annot)?)); }
             page_annot_refs.push(refs);
         }
         let kids: Vec<String> = (0..pages.len())

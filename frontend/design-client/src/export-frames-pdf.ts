@@ -211,8 +211,37 @@ export type FramePdfOptions = {
   pageId?: string
   order?: FramePdfOrder
   includePageBackground?: boolean
+  includeFrameTitles?: boolean
+  renderAsBitmaps?: boolean
+  includeComments?: boolean
   rasterScale?: number
   signal?: AbortSignal
+}
+
+function frameCommentAnnotations(doc: DesignDocument, frame: ExportablePdfFrame): { text: string; author?: string }[] {
+  const subtree = new Set<string>()
+  const stack = [frame.id]
+  while (stack.length) {
+    const id = stack.pop()
+    if (!id || subtree.has(id)) continue
+    subtree.add(id)
+    const node = doc.nodes[id]
+    if (node) stack.push(...node.children)
+  }
+  const comments: { text: string; author?: string }[] = []
+  for (const review of doc.reviews ?? []) {
+    if (review.kind !== 'comment' || review.pageId !== frame.pageId) continue
+    const onNode = review.nodeId !== undefined && subtree.has(review.nodeId)
+    const onFrame = review.nodeId === undefined &&
+      review.position.x >= frame.x && review.position.x <= frame.x + frame.width &&
+      review.position.y >= frame.y && review.position.y <= frame.y + frame.height
+    if (!onNode && !onFrame) continue
+    for (const message of review.messages) {
+      const text = message.text.trim()
+      if (text) comments.push({ text, ...(message.author.trim() ? { author: message.author.trim() } : {}) })
+    }
+  }
+  return comments
 }
 
 async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOptions) {
@@ -257,7 +286,7 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
     // Projected 3D composition cannot be represented by the flat vector PDF
     // writer (strokes and preserve3d depth ordering). Rasterize that frame.
     const spatialRaster = requiresSpatialRaster(laidOut, [frame.id])
-    if (frame.vectorIssues.length > 0 || spatialRaster) {
+    if (options.renderAsBitmaps || frame.vectorIssues.length > 0 || spatialRaster) {
       // Unrotated frame fallbacks must rasterize at the frame's exact layer box
       // so outer drop-shadow/blur expansion is never squashed into the PDF MediaBox.
       // Rotated frames omit boundsMode so exportAxes projects them to their exact local axes.
@@ -283,6 +312,7 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
       vectorCount += 1
     }
 
+    const comments = options.includeComments ? frameCommentAnnotations(inputDoc, frame) : []
     specs.push({
       pageId: frame.pageId,
       nodeIds: [frame.id],
@@ -293,6 +323,8 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
       background: options.includePageBackground ? frame.pageBackground : null,
       ...(rasterPngDataUri ? { rasterPngDataUri } : {}),
       ...(!rasterPngDataUri && frame.worldToPage ? { worldToPage: frame.worldToPage } : {}),
+      ...(options.includeFrameTitles ? { title: frame.name || 'Frame' } : {}),
+      ...(comments.length ? { comments } : {}),
     })
   }
 

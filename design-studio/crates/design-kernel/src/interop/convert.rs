@@ -1345,16 +1345,14 @@ impl<'a> Importer<'a> {
             };
             // Sketch's "Include fill in exports" is independent of the fill
             // rendered on the canvas or inside a parent frame.
-            if matches!(
-                layer.get("includeBackgroundColorInExport"),
-                Some(Value::Bool(false))
-            ) || layer
-                .get("includeBackgroundColorInExport")
-                .and_then(Value::as_u64)
-                == Some(0)
-            {
-                node.bindings
-                    .insert("sketchOmitFrameFillInExport".into(), "true".into());
+            let declared = layer.get("includeBackgroundColorInExport");
+            let omit = matches!(declared, Some(Value::Bool(false)))
+                || declared.and_then(Value::as_u64) == Some(0)
+                || (node.graphic && declared.is_none());
+            if omit {
+                node.bindings.insert(crate::interop::SKETCH_OMIT_FRAME_FILL_IN_EXPORT.into(), "true".into());
+            } else if node.graphic && declared.is_some() {
+                node.bindings.insert(crate::interop::SKETCH_OMIT_FRAME_FILL_IN_EXPORT.into(), "false".into());
             }
         }
         // Import-side degradation ledger (mirror of the exporter's userInfo

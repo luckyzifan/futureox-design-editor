@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { EXPORT_LIMITS, exportDesignCode } from './automation/export'
 import { DEV_CODEGEN_LIMITS, generateDevCode, type DevCodePlatform, type DevCodeUnit } from './dev-codegen'
 import { devBoxModel, devExportRows, devHandoffCode, devTokenRows, type DevSyntax } from './dev-handoff'
@@ -34,6 +34,9 @@ import { getNumberFormat } from './intl-text'
 import { useInterfacePreferences } from './interface-preference'
 import { defaultReviewAuthor } from './review-export'
 import { DevCodeConnectEntry } from './CodeConnectPanel'
+import { DEV_COLOR_FORMAT_OPTIONS, formatDevColor, readDevColorFormat, writeDevColorFormat, type DevColorFormat } from './dev-color-formats'
+import { DevComponentSources, DevSharedStyles } from './dev-sources'
+import { svgFileBytes } from './export-options'
 
 const DEV_INSPECTOR_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({ maximumFractionDigits: 3 })
 
@@ -154,11 +157,17 @@ export function formatDevTokenPath(path: string, en: boolean): string {
   return en ? 'Bound token' : '绑定变量'
 }
 
-function summarizeDevPaint(paint: Paint, en: boolean, formatNumber: (n: number) => string): string | null {
+function summarizeDevPaint(
+  paint: Paint,
+  en: boolean,
+  formatNumber: (n: number) => string,
+  colorFormat: DevColorFormat = 'hex',
+  documentSpace = 'srgb',
+): string | null {
   if (!paint.visible) return null
   const alphaSuffix = paint.opacity < 1 ? ` · ${formatNumber(paint.opacity * 100)}%` : ''
   if (paint.kind === 'solid') {
-    return paint.color ? `${paint.color}${alphaSuffix}` : null
+    return paint.color ? formatDevColor(paint.color, paint.opacity, colorFormat, documentSpace) : null
   }
   if (paint.kind === 'linear' || paint.kind === 'radial' || paint.kind === 'angular' || paint.kind === 'diamond') {
     const kindLabels: Record<'linear' | 'radial' | 'angular' | 'diamond', readonly [string, string]> = {
@@ -168,7 +177,7 @@ function summarizeDevPaint(paint: Paint, en: boolean, formatNumber: (n: number) 
       diamond: ['菱形渐变', 'Diamond gradient'],
     }
     const stops = (paint.stops ?? [])
-      .map(stop => `${stop.color} ${formatNumber(stop.offset * 100)}%`)
+      .map(stop => `${formatDevColor(stop.color, 1, colorFormat, documentSpace)} ${formatNumber(stop.offset * 100)}%`)
       .join(', ')
     const angleText = paint.kind === 'linear' || paint.kind === 'angular'
       ? ` ${formatNumber(paint.angle ?? 0)}°`
@@ -197,6 +206,8 @@ function summarizeDevStroke(
   scaleStyle: number,
   formatLength: (px: number) => string,
   formatNumber: (n: number) => string,
+  colorFormat: DevColorFormat = 'hex',
+  documentSpace = 'srgb',
 ): string | null {
   if (!stroke.visible || !stroke.paint.visible) return null
   const alignLabels: Record<Stroke['align'], readonly [string, string]> = {
@@ -204,12 +215,18 @@ function summarizeDevStroke(
     center: ['居中', 'Center'],
     outside: ['外部', 'Outside'],
   }
-  const paintSummary = summarizeDevPaint(stroke.paint, en, formatNumber)
+  const paintSummary = summarizeDevPaint(stroke.paint, en, formatNumber, colorFormat, documentSpace)
   const parts = [
     formatLength(stroke.width * scaleStyle),
     alignLabels[stroke.align]?.[en ? 1 : 0] ?? stroke.align,
     ...(paintSummary ? [paintSummary] : []),
   ]
+  const dash = stroke.dash.trim()
+  if (dash) {
+    const offset = stroke.dashOffset ? (en ? ` (offset ${formatNumber(stroke.dashOffset)})` : `（偏移 ${formatNumber(stroke.dashOffset)}）`) : ''
+    parts.push(`${en ? 'Dash' : '虚线'} ${dash}${offset}`)
+  }
+  parts.push(`${en ? 'Cap' : '端点'} ${stroke.cap}`, `${en ? 'Join' : '连接'} ${stroke.join}`)
   return parts.join(' · ')
 }
 
@@ -218,6 +235,8 @@ function summarizeDevEffect(
   en: boolean,
   scaleStyle: number,
   formatLength: (px: number) => string,
+  colorFormat: DevColorFormat = 'hex',
+  documentSpace = 'srgb',
 ): [string, string] | null {
   if (!fx.visible) return null
   if (fx.kind === 'shadow' || fx.kind === 'inner-shadow') {
@@ -226,7 +245,7 @@ function summarizeDevEffect(
     const y = formatLength((fx.y ?? 0) * scaleStyle)
     const blur = formatLength((fx.radius ?? 0) * scaleStyle)
     const spread = fx.spread ? ` / ${formatLength(fx.spread * scaleStyle)}` : ''
-    const color = fx.color ? ` · ${fx.color}` : ''
+    const color = fx.color ? ` · ${formatDevColor(fx.color, fx.opacity ?? 1, colorFormat, documentSpace)}` : ''
     return [label, `X ${x}, Y ${y}, ${en ? 'Blur' : '模糊'} ${blur}${spread}${color}`]
   }
   if (fx.kind === 'blur' || fx.kind === 'gaussian-blur' || fx.kind === 'background-blur' || fx.kind === 'motion-blur' || fx.kind === 'zoom-blur') {
@@ -483,6 +502,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const [customGeneratedLabel, setCustomGeneratedLabel] = useState<string | null>(null)
   const [previewDoc, setPreviewDoc] = useState<string | null>(null)
   const [message, setMessage] = useState('')
+  const [colorFormat, setColorFormat] = useState<DevColorFormat>(() => readDevColorFormat())
   const [exportingKey, setExportingKey] = useState<string | null>(null)
   const [exportStatus, setExportStatus] = useState<{ kind: 'status' | 'alert'; text: string } | null>(null)
   const mounted = useRef(true)
@@ -493,6 +513,23 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   }, [])
   const devUnit = useDevUnit()
   const en = locale === 'en'
+  const documentSpace = document.colorManagement?.documentSpace ?? 'srgb'
+  const copyPlain = useCallback(async (text: string, label: string) => {
+    try {
+      const clipboard = desktopBridge()?.clipboard
+      if (clipboard) {
+        const result = await clipboard.write({ text })
+        if (!mounted.current) return
+        if (result.status === 'cancelled') { setMessage(en ? 'Copy cancelled' : '已取消复制'); return }
+        if (result.status !== 'ok') { setMessage(result.message); return }
+      } else {
+        await writeClipboardPlainText(text)
+      }
+      if (mounted.current) setMessage(en ? `Copied ${label}` : `已复制 ${label}`)
+    } catch (error) {
+      if (mounted.current) setMessage(error instanceof Error ? error.message : (en ? 'Clipboard unavailable' : '无法访问剪贴板'))
+    }
+  }, [en])
   const parents = useMemo(() => allParents(document), [document])
   const unitsFor = propertyUnitReader(document, parents)
   const codeDisplay = useMemo(() => (language === 'css' || language === 'scss' || language === 'html' ? breakableCode(code) : code), [code, language])
@@ -654,7 +691,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       const presetTarget = layerExportTarget(document, page, row.layer, row.settingIndex, true)
       const size = readSketchExportSize(document, row.layer, row.settingIndex)
       const bounds = rasterExportBounds(document, page, presetTarget, encoder)
-      const scale = isVector ? 1 : sketchExportScale(size, bounds)
+      const scale = sketchExportScale(size, bounds)
       if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
       const target = isVector ? presetTarget : fitSketchExport(presetTarget, size, 64_000_000)
       const encoding = rowOptions.colorProfile === 'DISPLAY_P3' ? 'display-p3'
@@ -667,11 +704,15 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         svgSimplifyStroke: encoder === 'svg' ? rowOptions.svgSimplifyStroke : undefined,
       }
       const asset = await exportImage(document, page, encoder, scale, colorOutput, undefined, target, runOptions)
+      const svgGzip = encoder === 'svg' && rowOptions.svgCompression === 'gzip'
+      const blob = svgGzip
+        ? new Blob([new Uint8Array(svgFileBytes(await asset.blob.text(), 'gzip'))], { type: 'image/svg+xml' })
+        : asset.blob
       const affixMode = readSketchExportAffixMode(document, row.layer, row.settingIndex)
       const naming = layerExportNamingSetting(row.setting, size, true, encoder, affixMode)
-      const ext = row.setting.format === 'jpeg' ? 'jpg' : row.setting.format === 'pdf-vector' ? 'pdf' : row.setting.format
+      const ext = row.setting.format === 'jpeg' ? 'jpg' : row.setting.format === 'pdf-vector' ? 'pdf' : svgGzip ? 'svgz' : row.setting.format
       const outName = ensureExportExtension(filename(formatLayerExportStem(row.layer.name, naming, affixMode)), ext)
-      const saved = await saveSingleExport(outName, asset.blob, en ? 'en' : 'zh-CN')
+      const saved = await saveSingleExport(outName, blob, en ? 'en' : 'zh-CN')
       if (mounted.current) {
         if (saved.status === 'cancelled') {
           setExportStatus({ kind: 'status', text: en ? 'Export cancelled' : '已取消导出' })
@@ -700,6 +741,16 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           value={devUnit}
           options={DEV_UNITS.map(unit => ({ value: unit, label: unit }))}
           onChange={unit => devUnitPreference.set(unit)}
+        />
+      </label>
+      <label>
+        <span>{en ? 'Color format' : '颜色格式'}</span>
+        <AppSelect<DevColorFormat>
+          ariaLabel={en ? 'Color format' : '颜色格式'}
+          triggerTestId="dev-color-format"
+          value={colorFormat}
+          options={DEV_COLOR_FORMAT_OPTIONS.map(option => ({ value: option.value, label: option.label }))}
+          onChange={format => { setColorFormat(format); writeDevColorFormat(format) }}
         />
       </label>
     </div>
@@ -761,41 +812,87 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
               ? formatLength(radii[0] * units.style)
               : radii.map(r => formatLength(r * units.style)).join(' / '))
             : null
-          return [
-          ['X', formatLength(bounds.x * units.parentX)],
-          ['Y', formatLength(bounds.y * units.parentY)],
-          [en ? 'Width' : '宽度', formatLength(layer.width * units.x)],
-          [en ? 'Height' : '高度', formatLength(layer.height * units.y)],
-          [en ? 'Opacity' : '不透明度', `${formatNumber(layer.opacity * 100)}%`],
-          ...(radiusText ? [[en ? 'Corner radius' : '圆角', radiusText]] : []),
-          ...(layer.layout && layer.layout.mode !== 'none'
-            ? [[en ? 'Gap' : '间距', formatLength(layer.layout.gap * (layer.layout.mode === 'vertical' ? units.y : units.x))]] : []),
-          ...(layer.kind === 'text' ? [
-            [en ? 'Font' : '字体', document.fonts?.[layer.textStyle?.fontId ?? 'default']?.family ?? 'Inter'],
-            [en ? 'Font size' : '字号', formatLength(layer.fontSize * units.style)],
-          ] : []),
-          ...layer.fills.flatMap(fill => {
-            const summary = summarizeDevPaint(fill, en, formatNumber)
-            return summary ? [[en ? 'Fill' : '填充', summary]] : []
-          }),
-          ...layer.strokes.flatMap(st => {
-            const summary = summarizeDevStroke(st, en, units.style, formatLength, formatNumber)
-            return summary ? [[en ? 'Stroke' : '描边', summary]] : []
-          }),
-          ...layer.effects.flatMap(fx => {
-            const summary = summarizeDevEffect(fx, en, units.style, formatLength)
-            return summary ? [summary] : []
-          }),
-          ...devTokenRows(document, layer).flatMap(token => [
-            [formatDevTokenPath(token.path, en), token.name],
-            ...(token.web ? [['Web', token.web]] : []),
-            ...(token.ios ? [['iOS', token.ios]] : []),
-            ...(token.android ? [['Android', token.android]] : []),
-          ]),
-        ].map(([label, value], index) => <div key={`${label}:${index}`}><dt>{label}</dt>
-          <dd>{typeof value === 'number' ? formatNumber(value) : value}</dd></div>)
+          const groups: { key: string; label: string; rows: [string, string][] }[] = [
+            {
+              key: 'layout', label: en ? 'Layout' : '布局',
+              rows: [
+                ['X', formatLength(bounds.x * units.parentX)],
+                ['Y', formatLength(bounds.y * units.parentY)],
+                [en ? 'Width' : '宽度', formatLength(layer.width * units.x)],
+                [en ? 'Height' : '高度', formatLength(layer.height * units.y)],
+                ...(radiusText ? [[en ? 'Corner radius' : '圆角', radiusText]] as [string, string][] : []),
+                ...(layer.layout && layer.layout.mode !== 'none'
+                  ? [[en ? 'Gap' : '间距', formatLength(layer.layout.gap * (layer.layout.mode === 'vertical' ? units.y : units.x))]] as [string, string][] : []),
+              ],
+            },
+            { key: 'appearance', label: en ? 'Appearance' : '外观', rows: [[en ? 'Opacity' : '不透明度', `${formatNumber(layer.opacity * 100)}%`]] },
+            ...(layer.kind === 'text' ? [{
+              key: 'text', label: en ? 'Text' : '文本',
+              rows: [
+                [en ? 'Font' : '字体', document.fonts?.[layer.textStyle?.fontId ?? 'default']?.family ?? 'Inter'],
+                [en ? 'Font size' : '字号', formatLength(layer.fontSize * units.style)],
+                [en ? 'Content' : '内容', layer.text],
+              ] as [string, string][],
+            }] : []),
+            {
+              key: 'fills', label: en ? 'Fills' : '填充',
+              rows: layer.fills.flatMap(fill => {
+                const summary = summarizeDevPaint(fill, en, formatNumber, colorFormat, documentSpace)
+                return summary ? [[en ? 'Fill' : '填充', summary] as [string, string]] : []
+              }),
+            },
+            {
+              key: 'strokes', label: en ? 'Strokes' : '描边',
+              rows: layer.strokes.flatMap(st => {
+                const summary = summarizeDevStroke(st, en, units.style, formatLength, formatNumber, colorFormat, documentSpace)
+                return summary ? [[en ? 'Stroke' : '描边', summary] as [string, string]] : []
+              }),
+            },
+            {
+              key: 'effects', label: en ? 'Effects' : '效果',
+              rows: layer.effects.flatMap(fx => {
+                const summary = summarizeDevEffect(fx, en, units.style, formatLength, colorFormat, documentSpace)
+                return summary ? [summary] : []
+              }),
+            },
+            {
+              key: 'tokens', label: en ? 'Variables & Styles' : '变量与样式',
+              rows: devTokenRows(document, layer).flatMap(token => [
+                [formatDevTokenPath(token.path, en), token.name] as [string, string],
+                ...(token.web ? [['Web', token.web] as [string, string]] : []),
+                ...(token.ios ? [['iOS', token.ios] as [string, string]] : []),
+                ...(token.android ? [['Android', token.android] as [string, string]] : []),
+              ]),
+            },
+          ]
+          return groups.filter(group => group.rows.length > 0).map(group => <Fragment key={group.key}>
+            <div className="dev-property-group-heading" data-testid={`dev-property-group-${group.key}`}>
+              <span>{group.label}</span>
+              <button type="button"
+                aria-label={en ? `Copy ${group.label}` : `复制${group.label}`}
+                title={en ? `Copy ${group.label}` : `复制${group.label}`}
+                onClick={() => void copyPlain(group.rows.map(([label, value]) => `${label}: ${value}`).join('\n'), group.label)}>
+                {en ? 'Copy' : '复制'}
+              </button>
+            </div>
+            {group.rows.map(([label, value], index) => <div key={`${label}:${index}`}
+              className="dev-property-row" data-testid="dev-property-row" data-property={label}
+              role="button" tabIndex={0}
+              title={en ? `Copy ${label}` : `复制${label}`}
+              onClick={() => void copyPlain(value, label)}
+              onKeyDown={event => {
+                if (event.key !== 'Enter' && event.key !== ' ') return
+                event.preventDefault()
+                void copyPlain(value, label)
+              }}>
+              <dt>{label}</dt>
+              <dd>{typeof value === 'number' ? formatNumber(value) : value}</dd>
+            </div>)}
+          </Fragment>)
         })()}
       </dl>
+      <DevComponentSources editor={editor} document={document} node={layer} parents={parents} en={en} onCopy={copyPlain} />
+      <DevSharedStyles document={document} node={layer} en={en} onCopy={copyPlain} />
     </section>)}
     <DevAnnotationsSection key="dev-annotations" editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} unitsFor={unitsFor} />
     <section aria-label={en ? 'Code' : '代码'}>

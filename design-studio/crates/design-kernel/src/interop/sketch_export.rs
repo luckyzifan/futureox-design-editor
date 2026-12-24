@@ -3569,6 +3569,9 @@ pub(super) fn export_prepared_layer(
             layer.insert("groupBehavior".into(), json!(2));
             layer.insert("clippingBehavior".into(), json!(if n.clip { 1 } else { 2 }));
         }
+        if class == "group" && n.kind == "frame" && n.instance.is_none() {
+            layer.insert("includeBackgroundColorInExport".into(), json!(crate::interop::sketch_frame_fill_included(doc, n)));
+        }
         match class {
             "rectangle" => {
                 layer.insert(
@@ -3613,11 +3616,7 @@ pub(super) fn export_prepared_layer(
                 layer.insert("hasBackgroundColor".into(), json!(false));
                 layer.insert(
                     "includeBackgroundColorInExport".into(),
-                    json!(
-                        n.bindings
-                            .get("sketchOmitFrameFillInExport")
-                            .is_none_or(|v| v != "true")
-                    ),
+                    json!(crate::interop::sketch_frame_fill_included(doc, n)),
                 );
                 layer.insert(
                     "backgroundColor".into(),

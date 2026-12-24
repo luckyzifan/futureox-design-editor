@@ -42,6 +42,9 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
   const [output, setOutput] = useState<'book' | 'separate'>('book')
   const [quality, setQuality] = useState<FramePdfQuality>('high')
   const [includePageBackground, setIncludePageBackground] = useState(false)
+  const [includeFrameTitles, setIncludeFrameTitles] = useState(false)
+  const [renderAsBitmaps, setRenderAsBitmaps] = useState(false)
+  const [includeComments, setIncludeComments] = useState(false)
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
   const [dropTarget, setDropTarget] = useState<string>()
@@ -200,6 +203,9 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
         pageId,
         order: manualOrder ? undefined : automaticOrder,
         includePageBackground,
+        includeFrameTitles,
+        renderAsBitmaps,
+        includeComments,
         rasterScale: FRAME_PDF_SCALES[quality],
         signal: controller.signal,
       }
@@ -395,6 +401,24 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
               <input type="checkbox" checked={includePageBackground}
                 onChange={event => setIncludePageBackground(event.target.checked)} />
               {tx('透明画框衬底页面背景色', 'Fill transparent frames with page background')}
+            </label>
+            <label className="pdf-option">
+              <input type="checkbox" data-testid="export-frames-pdf-titles" checked={includeFrameTitles}
+                aria-label={tx('包含画框标题', 'Include frame titles')}
+                onChange={event => setIncludeFrameTitles(event.target.checked)} />
+              {tx('包含画框标题', 'Include frame titles')}
+            </label>
+            <label className="pdf-option">
+              <input type="checkbox" data-testid="export-frames-pdf-bitmaps" checked={renderAsBitmaps}
+                aria-label={tx('栅格化为位图', 'Render as bitmaps')}
+                onChange={event => setRenderAsBitmaps(event.target.checked)} />
+              {tx('栅格化为位图', 'Render as bitmaps')}
+            </label>
+            <label className="pdf-option">
+              <input type="checkbox" data-testid="export-frames-pdf-comments" checked={includeComments}
+                aria-label={tx('包含评论', 'Include comments')}
+                onChange={event => setIncludeComments(event.target.checked)} />
+              {tx('包含评论', 'Include comments')}
             </label>
           </fieldset>
 

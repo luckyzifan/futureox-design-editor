@@ -18,6 +18,18 @@ pub(crate) fn sketch_binding<'a>(doc: &'a Document, node: &'a Node, key: &str) -
     })
 }
 
+/// Sketch frames include their background fill unless omitted; graphics
+/// default to excluding it until explicitly enabled (stored as `"false"`).
+pub(crate) const SKETCH_OMIT_FRAME_FILL_IN_EXPORT: &str = "sketchOmitFrameFillInExport";
+
+pub(crate) fn sketch_frame_fill_included(doc: &Document, node: &Node) -> bool {
+    match sketch_binding(doc, node, SKETCH_OMIT_FRAME_FILL_IN_EXPORT) {
+        Some("true") => false,
+        Some("false") => true,
+        _ => !node.graphic,
+    }
+}
+
 /// Older FD files stored the Sketch spacing code in format metadata but
 /// rendered all fixed boxes using the generic nearest-point fallback.
 pub(crate) fn restore_legacy_sketch_line_box(node: &mut Node, metadata: Option<&Value>) {
