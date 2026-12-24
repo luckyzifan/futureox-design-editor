@@ -60,6 +60,7 @@ test('#6014 imports 200000 chars then stores all bytes through the actual knowle
    expect(add).toHaveBeenCalledTimes(1)
    const result=await host.list()
    expect(result.status).toBe('ok')
+   if(result.status!=='ok')throw new Error('expected ok')
    expect(result.docs[0].charCount).toBe(200000)
    const persisted=JSON.parse(readFileSync(storePath,'utf8'))
    expect(persisted.docs[0].content).toBe(text)

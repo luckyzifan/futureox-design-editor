@@ -19,7 +19,7 @@ function workbench(source: SourceWorkspace) {
 }
 beforeEach(() => {
   installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} disconnect() {} }, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {} })
-  window.matchMedia = vi.fn(() => ({ matches:false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
+  window.matchMedia = vi.fn(() => ({ matches:false, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList)
   parent = new Editor(blank('Original design'))
   mount = document.createElement('div')
   document.body.append(mount)
@@ -36,7 +36,7 @@ afterEach(async () => {
 
 for (const kind of ['desktop-error', 'initial-error', 'delayed-error'] as const) {
   test(`#6013 ${kind}: failed open stops ownerless preview polling`, async () => {
-    const failed = { status: 'error' as const, message: 'Corrupt Sketch source' }
+    const failed = { status: 'error' as const, code: 'OPEN_FAILED', message: 'Corrupt Sketch source' }
     const openingView = vi.fn(async () => ({ status: 'cancelled' as const }))
     const open = vi.fn(async () => {
       if (kind === 'delayed-error') await new Promise(resolve => setTimeout(resolve, 200))
@@ -76,7 +76,7 @@ test('#6013 failed replacement after a valid source does not leave a preview tim
   const openingView = vi.fn(async () => closed ? { status:'cancelled' as const } : {status:'ok' as const,phase:'unavailable' as const})
   const bridge = { open: async () => opened, openingView, close: async () => { closed=true; return {status:'ok' as const} },
     children: async () => ({status:'ok' as const,items:[],total:0,hasMore:false}),
-    openFile: async () => ({status:'error' as const,message:'Corrupt replacement source'}),
+    openFile: async () => ({status:'error' as const,code:'OPEN_FAILED',message:'Corrupt replacement source'}),
     status: async () => ({status:'cancelled' as const}) } as unknown as LargeDocumentBridge
   await act(async () => root.render(<LargeDocumentWorkspace bridge={bridge} parentEditor={parent} renderWorkbench={workbench} onExit={() => {}} onWindowClose={async () => {}} />))
   await act(async () => binding.source?.openFile(new File(['bad'],'corrupt.sketch')))
