@@ -186,7 +186,8 @@ test('#5060.1 Figma Shift+H / Shift+V on a frame keeps frame transform positive,
   expect(worldBox(editor.state.doc, rect.id).y).toBeCloseTo(230, 6)
   expect(editor.state.doc.nodes[text.id].transform).toEqual([1, 0, 0, 1, 20, 80])
 
-  // 8. Standalone shape flips in Figma and frame flips in Sketch preserve existing reflection semantics.
+  // 8. Standalone shapes keep reflection semantics in both layouts; since
+  // #5830 a Sketch frame flip also keeps the container upright like Figma.
   const shapeDoc = blank('ShapeAndSketchFlip')
   const solo = node('rectangle', 50, 50, 100, 60)
   const sketchFrame = node('frame', 200, 50, 100, 60)
@@ -200,7 +201,7 @@ test('#5060.1 Figma Shift+H / Shift+V on a frame keeps frame transform positive,
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
   shapeEditor.select([sketchFrame.id])
   await dispatchEditorCommand(shapeEditor, 'flip-horizontal')
-  expect(det(shapeEditor.state.doc.nodes[sketchFrame.id].transform)).toBeLessThan(0)
+  expect(det(shapeEditor.state.doc.nodes[sketchFrame.id].transform)).toBeGreaterThan(0)
 })
 
 test('#5060.2 multi-selected nested sections across parent sections cannot be flipped or rotated', async () => {

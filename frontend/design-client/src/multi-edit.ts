@@ -4,7 +4,6 @@ import { allParents, apply, around, bounds, boxPoints, inverse, multiply, scene,
 import { repeatAfterLocalTransform } from './repeat-transforms'
 import { flipAxisFromLocalDelta, mirrorAutoLayoutNode } from './figma-flip'
 import type { AlignCommand } from './align-engine'
-import { interfacePreference } from './interface-preference'
 import { uprightTransformPatches, type WorldTransformTarget } from './text-transform'
 
 /** Resolve the nearest enclosing frame or section ancestor of `id`, if any. */
@@ -155,9 +154,10 @@ export function multiFrameLocalTransform(
 
   const targets: WorldTransformTarget[] = []
   const flips = new Map<string, import('./figma-flip').FlipAxis>()
+  // #5830: desktop Sketch also keeps Artboard/Frame containers upright on
+  // Shift+H / Shift+V, so upright flipping is no longer a Figma-only rule.
   const keepFramesUpright =
-    interfacePreference.getSnapshot().uiMode === 'figma' &&
-    (mode === 'flip-horizontal' || mode === 'flip-vertical')
+    mode === 'flip-horizontal' || mode === 'flip-vertical'
   for (const id of ids) {
     const node = doc.nodes[id]
     if (!node || node.locked || node.instanceOrigin || node.kind === 'section') continue
