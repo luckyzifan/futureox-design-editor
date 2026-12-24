@@ -25,12 +25,12 @@ async function checkSurface(surface, foreground, dark) {
     }
     return {
       background: luminance(getComputedStyle(element).backgroundColor),
-      ink: luminance(getComputedStyle(element.querySelector(selector)).color),
+      ink: luminance(getComputedStyle(selector ? element.querySelector(selector) : element).color),
     }
   }, foreground)
   assert.equal(background < ink, dark, 'Surface does not follow the selected appearance')
   const contrast = (Math.max(background, ink) + .05) / (Math.min(background, ink) + .05)
-  assert.ok(contrast >= 4.5, `Insufficient contrast for ${foreground} in ${dark ? 'dark' : 'light'} mode (${contrast.toFixed(2)})`)
+  assert.ok(contrast >= 4.5, `Insufficient contrast for ${foreground || surface} in ${dark ? 'dark' : 'light'} mode (${contrast.toFixed(2)})`)
 }
 
 await assertCurrentDesktopBuild(desktop)
@@ -79,16 +79,41 @@ try {
   }
   for (const mode of ['Figma', 'Sketch']) {
     if (mode === 'Sketch') await page.locator('.ui-mode-switch:visible').getByText(mode, { exact: true }).click()
-    await page.locator('.brand:visible').first().click()
-    await checkSurface(page.locator('.file-menu'), 'button:not(:disabled)', true)
+    for (const [trigger, panel, text] of [
+      ['.brand', '.file-menu', 'button:not(:disabled)'],
+      ['.app-settings-button', '.settings-dialog', 'h2'],
+      ['.workspace-export', '.export-panel', 'header strong'],
+      ['.color-swatch-trigger', '.property-color-popover', null],
+    ]) {
+      await page.locator(trigger + ':visible').first().click()
+      await checkSurface(page.locator(panel), text, true)
+      await page.keyboard.press('Escape')
+      await page.locator(panel).waitFor({ state: 'hidden' })
+    }
+    // The same shortcut activates different tools in the two layouts.
+    if (mode === 'Figma') {
+      await page.keyboard.press('p')
+      await page.getByTestId('canvas').click({ position: { x: 180, y: 215 } })
+      await checkSurface(page.getByTestId('pen-hint'), null, true)
+      await page.keyboard.press('Escape')
+      await page.getByTestId('pen-hint').waitFor({ state: 'hidden' })
+    }
+    await page.keyboard.press(mode === 'Sketch' ? 'p' : 'Shift+p')
+    const pencil = page.locator('.pencil-controls:visible')
+    await checkSurface(pencil, '.brush-pressure-label', true)
+    await checkSurface(pencil, 'small', true)
     await page.keyboard.press('Escape')
-    await page.locator('.file-menu').waitFor({ state: 'hidden' })
+    await pencil.waitFor({ state: 'hidden' })
   }
   assert.equal(errors, 0)
-  console.log('Passed Home and file menu contrast in both layouts and compact canvas status placement')
+  console.log('Passed Home, menu, dialog and drawing tool contrast checks and compact canvas status placement')
 } catch (error) {
   priorError = error
   throw error
 } finally {
-  await closeTestElectron(scratch, app, child, { priorError })
+  // Drawing a point may leave an unsaved draft in this isolated profile.
+  const discard = app?.windows()[0]?.locator('[data-desktop-dialog] [aria-labelledby="desktop-unsaved-title"]')
+    .getByRole('button', { name: /^(不保存|Don[’']t save)$/i })
+  const closing = closeTestElectron(scratch, app, child, { priorError })
+  await Promise.all([closing, discard?.click({ timeout: 10000 }).catch(() => {})])
 }

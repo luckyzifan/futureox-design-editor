@@ -87,8 +87,9 @@ node scripts/check-render-backends.mjs
 ```
 
 Run `node scripts/check-windows-appearance.mjs` on Windows to verify Home
-contrast in light and dark mode, dark file menus in both layouts, and clearance
-between the CPU status and help button at five window widths.
+contrast in light and dark mode, dark file menus, settings, export dialogs,
+color pickers and drawing tools in both layouts, and clearance between the CPU
+status and help button at five window widths.
 
 The smoke test starts with its own hidden window and the normal Chromium sandbox. It opens a new design from Home, waits for a completed WASM-backed CPU canvas frame, checks the preload API and Rust health, and prints the frame result. The test wrapper removes the isolated profile and screenshot when it exits. Host unit tests exercise the package's Node paths. Run packaged GUI and GPU checks separately. [Local test commands](../../testing/README.md) · Package acceptance
 
