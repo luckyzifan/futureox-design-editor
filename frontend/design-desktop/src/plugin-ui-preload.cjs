@@ -180,17 +180,21 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
       try { delete selfWindow.__futureoxPluginFetch } catch {}
 
       // Plugin windows are host-owned sandboxed documents: never let them open
-      // native file/directory pickers or trigger <input type=file>. Non-file
-      // clicks and ordinary controls keep their normal behavior.
-      const filePickerError = () => {
-        const message = 'File pickers are not available in plugin windows'
+      // native file/directory/color pickers or trigger <input type=file> /
+      // <input type=color>. Non-picker clicks and ordinary controls keep their
+      // normal behavior.
+      const pickerError = kind => {
+        const message = kind === 'color'
+          ? 'Color pickers are not available in plugin windows'
+          : 'File pickers are not available in plugin windows'
         if (typeof DOMException === 'function') return new DOMException(message, 'NotAllowedError')
         const error = new Error(message)
         error.name = 'NotAllowedError'
         return error
       }
+      const filePickerError = () => pickerError('file')
       const rejectFilePicker = () => Promise.reject(filePickerError())
-      for (const name of ['showOpenFilePicker', 'showDirectoryPicker']) {
+      for (const name of ['showOpenFilePicker', 'showSaveFilePicker', 'showDirectoryPicker']) {
         try {
           Object.defineProperty(selfWindow, name, {
             value: rejectFilePicker,
@@ -201,36 +205,38 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
           try { selfWindow[name] = rejectFilePicker } catch {}
         }
       }
-      const isFileInput = node => {
+      const inputType = node => {
         const tag = typeof node?.tagName === 'string' ? node.tagName.toUpperCase() : ''
-        return tag === 'INPUT' && String(node?.type || '').toLowerCase() === 'file'
+        return tag === 'INPUT' ? String(node?.type || '').toLowerCase() : ''
       }
-      const isFileInputTarget = target => {
+      const isFileInput = node => inputType(node) === 'file'
+      const isPickerInput = node => inputType(node) === 'file' || inputType(node) === 'color'
+      const isPickerInputTarget = target => {
         let node = target
         for (let depth = 0; node && depth < 16; depth++) {
-          if (isFileInput(node)) return true
+          if (isPickerInput(node)) return true
           if (typeof node.closest === 'function') {
-            try { if (node.closest('input[type="file"]')) return true } catch {}
+            try { if (node.closest('input[type="file"], input[type="color"]')) return true } catch {}
           }
           node = node.parentElement || node.parentNode
         }
         return false
       }
-      const blockFileInputClick = event => {
-        if (!event || !isFileInputTarget(event.target)) return
+      const blockPickerInputClick = event => {
+        if (!event || !isPickerInputTarget(event.target)) return
         if (typeof event.preventDefault === 'function') event.preventDefault()
         if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation()
         else if (typeof event.stopPropagation === 'function') event.stopPropagation()
       }
       if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
-        document.addEventListener('click', blockFileInputClick, true)
+        document.addEventListener('click', blockPickerInputClick, true)
       }
       const inputPrototype = selfWindow.HTMLInputElement && selfWindow.HTMLInputElement.prototype
       const nativeInputClick = inputPrototype && inputPrototype.click
       if (typeof nativeInputClick === 'function') {
         try {
           inputPrototype.click = function () {
-            if (isFileInput(this)) return
+            if (isPickerInput(this)) return
             return nativeInputClick.apply(this, arguments)
           }
         } catch {}
@@ -240,6 +246,7 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
         try {
           inputPrototype.showPicker = function () {
             if (isFileInput(this)) throw filePickerError()
+            if (inputType(this) === 'color') throw pickerError('color')
             return nativeShowPicker.apply(this, arguments)
           }
         } catch {}

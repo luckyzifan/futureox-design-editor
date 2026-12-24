@@ -781,7 +781,6 @@ export function ComponentPanel({
   const siblings = set ? variantMembers(d,set) : []
   const choices = (axis:string) => editableSet
     ? sketchVariantChoices(d, editableSet, axis, members.map(id => d.nodes[id].component!.variants[axis])) : []
-  const list = (axis:string) => listScope+'-'+encodeURIComponent(axis)
   const isValidVariantValue = (axis: string, candidate: string) => {
     const trimmed = candidate.trim()
     if (!validVariantValue(trimmed)) return false
@@ -802,7 +801,7 @@ export function ComponentPanel({
       onCommit={next => editableSet && renameSketchVariantAxis(editor, editableSet.id, axis, next)} />
     {value === undefined
       ? <span>{choices(axis).join(', ')}</span>
-      : <DraftInput editor={editor} value={value} list={list(axis)} disabled={locked} normalize={input => input.trim()}
+      : <DraftInput editor={editor} value={value} suggestions={choices(axis)} disabled={locked} normalize={input => input.trim()}
           validate={next => isValidVariantValue(axis, next)} revertOnInvalid
           aria-label={locale === 'en' ? `Variant value ${axis}` : `变体值 ${axis}`}
           onCommit={next => setSketchVariantValue(editor, n.id, axis, next)} />}

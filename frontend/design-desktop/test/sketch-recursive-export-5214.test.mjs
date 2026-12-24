@@ -109,6 +109,12 @@ test('#5214 Sketch catalog install adapts commonpike/sketch-recursive-export int
     assert.equal(isOriginalRecursiveExportScript(ADAPTED_SKETCH_RECURSIVE_EXPORT_SCRIPT), false)
     // Verify adapted script syntax is valid JS.
     new vm.Script(ADAPTED_SKETCH_RECURSIVE_EXPORT_SCRIPT)
+    // Issue #6133: the built-in RecursiveExport plugin UI renders app-owned
+    // combobox listboxes, never OS-native selects/datalists.
+    assert.doesNotMatch(ADAPTED_SKETCH_RECURSIVE_EXPORT_SCRIPT, /<select\b/i)
+    assert.doesNotMatch(ADAPTED_SKETCH_RECURSIVE_EXPORT_SCRIPT, /<datalist\b/i)
+    assert.match(ADAPTED_SKETCH_RECURSIVE_EXPORT_SCRIPT, /role="combobox"/)
+    assert.match(ADAPTED_SKETCH_RECURSIVE_EXPORT_SCRIPT, /app-select-menu/)
 
     const catalogJson = JSON.stringify([
       {

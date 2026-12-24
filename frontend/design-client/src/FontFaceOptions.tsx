@@ -2,6 +2,23 @@ import { bundledTypefaceOptions, isBundledTypeface } from './bundled-import-font
 import { documentFontStyleLabel } from './font-management'
 import type { DesignDocument } from './model'
 import { usePropertyText } from './property-interface-messages'
+import type { AppSelectOption } from './AppSelect'
+
+/** App-owned font listbox options for the hidden typeface hook in TextEditor. */
+export function useFontFaceSelectOptions(fonts: DesignDocument['fonts']): AppSelectOption<string>[] {
+  const { tr } = usePropertyText()
+  const builtIn = tr('内置字体')
+  const documentGroup = tr('文档字体')
+  const documentFonts = Object.entries(fonts ?? {}).filter(([id]) => !isBundledTypeface(id))
+  return [
+    { value: 'default', label: tr('Noto Sans SC（内置）'), group: builtIn },
+    ...bundledTypefaceOptions.map(({ id, label }) => ({ value: id, label, group: builtIn })),
+    ...documentFonts.map(([id, font]) => {
+      const style = documentFontStyleLabel(font)
+      return { value: id, label: `${font.family}${style ? ` · ${style}` : ''}`, group: documentGroup }
+    }),
+  ]
+}
 
 export function fontFaceOptionEntries(fonts: DesignDocument['fonts'], tr: (source: string) => string) {
   const entries: { value: string; label: string; group: string }[] = [

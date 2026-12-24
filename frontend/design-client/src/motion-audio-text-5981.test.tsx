@@ -75,11 +75,12 @@ function blurInput(input: HTMLInputElement) {
   })
 }
 
-function changeSelect(select: HTMLSelectElement, value: string) {
-  act(() => {
-    setNativeValue(select, value)
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-  })
+function changeSelect(trigger: HTMLButtonElement, value: string) {
+  act(() => { trigger.click() })
+  const option = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    .find(item => item.dataset.value === value)
+  if (!option) throw new Error(`Missing option ${value}`)
+  act(() => { option.click() })
 }
 
 function deleteAudioTestGlobals(): void {
@@ -198,7 +199,8 @@ describe('#5981 motion audio headers, budgets and text animation numeric drafts'
       })
     }
     renderPanel()
-    const property = host.querySelector<HTMLSelectElement>('select[name="motion-text-property"]')!
+    expect(host.querySelector('select[name="motion-text-property"]')).toBeNull()
+    const property = host.querySelector<HTMLButtonElement>('button[name="motion-text-property"]')!
     changeSelect(property, 'x')
     const amount = () => host.querySelector<HTMLInputElement>('input[name="motion-text-amount"]')!
     expect(amount().value).toBe('20')

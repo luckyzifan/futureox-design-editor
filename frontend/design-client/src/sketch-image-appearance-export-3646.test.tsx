@@ -206,8 +206,13 @@ test('#5527 applies the reviewed mesh resolution to the combined copy', async ()
   await act(async()=>button('保留外观并审核字体去重').click())
   await vi.waitFor(()=>expect(document.querySelector('[data-testid="sketch-export-review"]')).not.toBeNull())
   const review = document.querySelector('[data-testid="sketch-export-review"]')!
-  const resolution = review.querySelector<HTMLSelectElement>('select')!
-  await act(async()=>{ resolution.value='1024'; resolution.dispatchEvent(new Event('change',{bubbles:true})) })
+  expect(review.querySelector('select')).toBeNull()
+  const resolution = review.querySelector<HTMLButtonElement>('[role="combobox"]')!
+  await act(async()=>{ resolution.click() })
+  await act(async()=>{
+    document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="1024"]')!.click()
+  })
+  expect(resolution.dataset.value).toBe('1024')
   expect(download).not.toHaveBeenCalled()
   await act(async()=>[...review.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent?.includes('继续导出'))!.click())
   await vi.waitFor(()=>expect(download).toHaveBeenCalledTimes(1))

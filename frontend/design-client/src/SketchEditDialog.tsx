@@ -1,3 +1,4 @@
+import { AppSelect } from './AppSelect'
 import { SketchLegacyResizeEditor } from './SketchLegacyResizeEditor'
 import { SketchFrameEditor } from './SketchFrameEditor'
 import { SketchTextOverrideEditor } from './SketchTextOverrideEditor'
@@ -55,10 +56,19 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
               <div className="dialog-card">
                 <label className="dialog-field">
                   <span>{tr('原生页 / 图层')}</span>
-                  <select value={selected} disabled={blocked} onChange={e => { setSelected(e.target.value); setName('') }}>
-                    <option value="">{tr('请选择')}</option>
-                    {s.layers.map(layer => <option key={layer.id} value={layer.id}>{sketchLayerOption(layer.depth, layer.name, layer.id, locale)}</option>)}
-                  </select>
+                  <AppSelect
+                    ariaLabel={tr('原生页 / 图层')}
+                    value={selected}
+                    disabled={blocked}
+                    options={[
+                      { value: '', label: tr('请选择') },
+                      ...s.layers.map(layer => ({
+                        value: layer.id,
+                        label: sketchLayerOption(layer.depth, layer.name, layer.id, locale),
+                      })),
+                    ]}
+                    onChange={next => { setSelected(next); setName('') }}
+                  />
                 </label>
                 {s.layersTruncated && total > 0 && (
                   <div className="dialog-row" style={{ flexWrap: 'wrap' }}>
@@ -105,10 +115,19 @@ export function SketchEditDialog({ bridge, onClose }: { bridge: SketchSessionBri
                 <div className="dialog-row">
                   <label className="dialog-field" style={{ flex: 1 }}>
                     <span>{tr('会话预览页面')}</span>
-                    <select value={pageId} disabled={state.pending} onChange={e => setPageId(e.target.value)}>
-                      <option value="">{tr('选择页面')}</option>
-                      {s.layers.filter(layer => layer.depth === 0).map(page => <option key={page.id} value={page.id}>{sketchPageOption(page.name, page.id, locale)}</option>)}
-                    </select>
+                    <AppSelect
+                      ariaLabel={tr('会话预览页面')}
+                      value={pageId}
+                      disabled={state.pending}
+                      options={[
+                        { value: '', label: tr('选择页面') },
+                        ...s.layers.filter(layer => layer.depth === 0).map(page => ({
+                          value: page.id,
+                          label: sketchPageOption(page.name, page.id, locale),
+                        })),
+                      ]}
+                      onChange={setPageId}
+                    />
                   </label>
                 </div>
                 <SketchSessionPreview bridge={bridge} session={s} pageId={pageId} />

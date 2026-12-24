@@ -31,6 +31,13 @@ afterEach(async()=>{
 })
 const button=(text:string)=>{const b=[...element.querySelectorAll('button')].find(b=>b.textContent===text);if(!b)throw Error(`Missing ${text}`);return b}
 const click=async(text:string)=>{await act(async()=>button(text).click())}
+const appSelect=(label:string)=>element.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+const chooseAppSelect=async(label:string,value:string)=>{
+  await act(async()=>appSelect(label).click())
+  const option=document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${value}"]`)!
+  if(!option)throw Error(`Missing option ${value}`)
+  await act(async()=>option.click())
+}
 describe('automation actual DOM controls (no browser/GPU)',()=>{
   it('opens/closes an accessible dialog without auto-enabling MCP',async()=>{
     await act(async()=>root.render(<AutomationPanel editor={editor} desktop={undefined}/>));expect(element.querySelector('[role=dialog]')).toBeNull()
@@ -64,15 +71,16 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     const automation={status:async()=>disabled,onStatus:()=>()=>{},enable}
     const render=()=>root.render(<AutomationDialog editor={editor} desktop={{automation} as unknown as DesktopBridge} onClose={()=>{}}/>)
     await act(async()=>render())
-    const workspace=element.querySelector<HTMLSelectElement>('[aria-label="工作区 MCP 权限"]')!,settings=element.querySelector<HTMLSelectElement>('[aria-label="设置 MCP 权限"]')!
-    expect(workspace.value).toBe('none');expect(settings.value).toBe('none')
-    await act(async()=>{workspace.value='write';workspace.dispatchEvent(new dom.window.Event('change',{bubbles:true}));settings.value='read';settings.dispatchEvent(new dom.window.Event('change',{bubbles:true}))})
+    expect(appSelect('工作区 MCP 权限').dataset.value).toBe('none')
+    expect(appSelect('设置 MCP 权限').dataset.value).toBe('none')
+    await chooseAppSelect('工作区 MCP 权限','write')
+    await chooseAppSelect('设置 MCP 权限','read')
     expect(enable).not.toHaveBeenCalled();expect(element.textContent).toContain('未启用')
     await click('启用只读');expect(enable).toHaveBeenLastCalledWith({scope:'read',workspaceScope:'write',settingsScope:'read'})
     expect(element.textContent).toContain('当前文档只读');expect(element.textContent).toContain('工作区读写 · 应用设置只读')
     await act(async()=>root.render(<div/>));await act(async()=>render())
-    expect(element.querySelector<HTMLSelectElement>('[aria-label="工作区 MCP 权限"]')!.value).toBe('none')
-    expect(element.querySelector<HTMLSelectElement>('[aria-label="设置 MCP 权限"]')!.value).toBe('none')
+    expect(appSelect('工作区 MCP 权限').dataset.value).toBe('none')
+    expect(appSelect('设置 MCP 权限').dataset.value).toBe('none')
   })
   it('native gate errors show without claiming enabled',async()=>{
     const automation={status:async()=>({enabled:false,connectedClients:0,pendingRequests:0,journal:[]}),onStatus:()=>()=>{},enable:async()=>{throw Error('Permission declined')}}
@@ -192,8 +200,7 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{})
     vi.spyOn(dom.window.HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
     await act(async()=>root.render(<AutomationDialog editor={editor} desktop={undefined} onClose={()=>{}}/>))
-    const scope=element.querySelector<HTMLSelectElement>('[aria-label="HTML 转化范围"]')!
-    expect(scope.value).toBe('selection')
+    expect(appSelect('HTML 转化范围').dataset.value).toBe('selection')
     await click('预览 HTML')
     expect(element.querySelector('[role=alert]')).toBeNull()
     const iframe=element.querySelector('iframe')!
@@ -206,7 +213,7 @@ describe('automation actual DOM controls (no browser/GPU)',()=>{
     expect(strFromU8(files['index.html'])).toContain('Hero Card')
     const manifest=JSON.parse(strFromU8(files['design-manifest.json']))
     expect(Object.keys(manifest.nodeIdMap)).toEqual([card.id,a.id,b.id])
-    await act(async()=>{scope.value='page';scope.dispatchEvent(new dom.window.Event('change',{bubbles:true}))})
+    await chooseAppSelect('HTML 转化范围','page')
     await click('预览 HTML')
     expect(element.querySelector('[role=alert]')?.textContent).toContain('maxNodes')
   })

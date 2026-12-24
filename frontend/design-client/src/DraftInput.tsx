@@ -1,4 +1,5 @@
 import { usePropertyText } from './property-interface-messages'
+import { AppSuggestionInput } from './AppSuggestionInput'
 import { createInputDiagnostics, InputFamily, InputPhase } from './input-diagnostics'
 import { modalOwnsKeyboard } from './modal-keyboard'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type InputHTMLAttributes, type MutableRefObject } from 'react'
@@ -8,13 +9,15 @@ import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
 
 /** Deferred document field: preserve invalid/conflicting drafts and veto lifecycle boundaries. */
 export function DraftInput({ value, onCommit, validate = () => true, normalize = (value) => value,
-  editor: explicitEditor, diagnosticFamily = InputFamily.generic, selectOnMount, resetRef, revertOnInvalid = false, forwardHistoryKeys = false, ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'defaultValue' | 'onChange'> & {
+  editor: explicitEditor, diagnosticFamily = InputFamily.generic, selectOnMount, resetRef, revertOnInvalid = false, forwardHistoryKeys = false, suggestions, ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'defaultValue' | 'onChange'> & {
   value: string
   onCommit: (value: string) => void
   validate?: (value: string) => boolean
   normalize?: (value: string) => string
   editor?: Editor
   diagnosticFamily?: number
+  /** Optional app-owned suggestion values; never rendered as a native datalist. */
+  suggestions?: readonly string[]
   /** Select the whole value once the field is mounted, for fields that replace it. */
   selectOnMount?: boolean
   /** Revert invalid or rejected edits back to `value` on Enter/blur instead of staying dirty. */
@@ -122,7 +125,7 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
   useEffect(() => {
     if (!dirty()) { original.current = value; latest.current = value; setDraft(value); session.current = editor?.sessionGeneration }
   }, [value, dirty, editor?.state.doc, editor?.sessionGeneration])
-  return <input {...props} ref={input} value={draft} data-document-number={editor && forwardHistoryKeys ? '' : undefined}
+  return <AppSuggestionInput {...props} ref={input} suggestions={suggestions ?? []} value={draft} data-document-number={editor && forwardHistoryKeys ? '' : undefined}
     aria-invalid={dirty() ? !validate(normalize(draft)) : (draft !== '' && !validate(normalize(draft)))}
     onFocus={(event) => { startDraft(); diagnostic.event(InputPhase.focus); props.onFocus?.(event) }}
     onChange={(event) => { startDraft(); diagnostic.start(); latest.current = event.currentTarget.value; setDraft(latest.current); event.currentTarget.setCustomValidity(''); changed() }}

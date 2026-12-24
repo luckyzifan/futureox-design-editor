@@ -208,8 +208,12 @@ describe('#2636 Animation timeline, scrubber, and video export regressions', () 
     expect(pauseBtn).toBeTruthy()
 
     // FPS selector is available and exports with chosen FPS.
-    const fpsSelect = host.querySelector<HTMLSelectElement>('select[aria-label="视频帧率"]')!
-    expect([...fpsSelect.options].map((o) => Number(o.value))).toEqual([12, 24, 30, 60])
+    expect(host.querySelector('select[aria-label="视频帧率"]')).toBeNull()
+    const fpsSelect = host.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="视频帧率"]')!
+    await act(async () => { fpsSelect.click() })
+    expect([...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+      .map((option) => Number(option.dataset.value))).toEqual([12, 24, 30, 60])
+    await act(async () => { fpsSelect.click() })
   })
 
   test('ExportPanel lets the user pick among multiple page clips, choose FPS, and exports full alternate cycles', async () => {

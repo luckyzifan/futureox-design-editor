@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { AppSelect } from './AppSelect'
 import type { DesignDocument } from './model'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { sketchExportNoticeText } from './sketch-export-failure-text'
@@ -55,13 +56,12 @@ function ReviewDialog({ review, en, onRasterSize }: {
         </ul>}
         {review.meshRasterSize > 0 && <label className="labeled-select sketch-export-mesh-resolution">
           {en ? 'Mesh gradient bake resolution' : '网格渐变烘焙分辨率'}
-          <select
-            aria-label={en ? 'Mesh gradient bake resolution' : '网格渐变烘焙分辨率'}
+          <AppSelect
+            ariaLabel={en ? 'Mesh gradient bake resolution' : '网格渐变烘焙分辨率'}
             value={String(review.meshRasterSize)}
-            onChange={event => onRasterSize(Number(event.currentTarget.value))}
-          >
-            {SKETCH_MESH_RASTER_SIZES.map(size => <option key={size} value={String(size)}>{size} × {size}</option>)}
-          </select>
+            options={SKETCH_MESH_RASTER_SIZES.map(size => ({ value: String(size), label: `${size} × ${size}` }))}
+            onChange={value => onRasterSize(Number(value))}
+          />
         </label>}
         <p className="dialog-status-note">{en
           ? 'The editable source document stays unchanged. Keep the .fd file for full fidelity.'

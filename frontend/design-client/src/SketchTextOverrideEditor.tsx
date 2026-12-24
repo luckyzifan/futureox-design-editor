@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import { AppSelect } from './AppSelect'
 import type { SketchEditSession } from './sketch-edit-session'
 import type { SketchSessionBridge, SketchSessionStatus } from './desktop'
 import { SketchTextQuery } from './sketch-text-query'
@@ -19,9 +20,15 @@ export function SketchTextOverrideEditor({ bridge, session, controller, selected
   return <fieldset className="dialog-card" disabled={blocked}>
     <legend>{tr('原生 Symbol 实例文本覆盖')}</legend>
     {state.targets === null ? <p className="dialog-status-note" role="status">{state.pending ? tr('正在查询本地原生文本目标…') : tr(state.error || '')}</p> : <>
-      <label className="dialog-field"><span>{tr('原生文本目标')}</span><select value={state.path} onChange={event => { void query.selectPath(event.target.value) }}>
-        <option value="">{tr('请选择目标')}</option>{state.targets.map(target => <option key={target.targetPath} value={target.targetPath}>{target.targetPath}</option>)}
-      </select></label>
+      <label className="dialog-field"><span>{tr('原生文本目标')}</span><AppSelect
+        ariaLabel={tr('原生文本目标')}
+        value={state.path}
+        options={[
+          { value: '', label: tr('请选择目标') },
+          ...state.targets.map(target => ({ value: target.targetPath, label: target.targetPath })),
+        ]}
+        onChange={value => { void query.selectPath(value) }}
+      /></label>
       {!state.targets.length && <p className="dialog-status-note">{tr('当前本地主组件没有可枚举的文本目标。')}</p>}
       {state.pending && <p className="dialog-status-note" role="status">{tr('正在核对所选目标的原生记录…')}</p>}
       {state.error && <p role="alert">{tr(state.error)}</p>}

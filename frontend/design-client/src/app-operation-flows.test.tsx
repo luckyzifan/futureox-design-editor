@@ -291,8 +291,13 @@ test('Sketch swaps document and layer inspectors across selections and uses the 
   expect(dialog).not.toBeNull()
   expect(instance.authoredDocument).toBe(authored)
   await act(async () => [...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('启用广色域'))!.click())
-  const space = dialog.querySelector<HTMLSelectElement>('select[aria-label="默认颜色空间"]')!
-  await act(async () => { space.value = 'display-p3'; space.dispatchEvent(new Event('change', { bubbles: true })) })
+  expect(dialog.querySelector('select[aria-label="默认颜色空间"]')).toBeNull()
+  const space = dialog.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="默认颜色空间"]')!
+  await act(async () => { space.click() })
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="display-p3"]')!.click()
+  })
+  expect(space.dataset.value).toBe('display-p3')
   expect(instance.authoredDocument.colorManagement?.documentSpace).toBe('srgb')
   await act(async () => [...dialog.querySelectorAll('button')].find(button => button.textContent === '指定')!.click())
   await act(async () => dialog.querySelector<HTMLButtonElement>('.dialog-close-btn')!.click())

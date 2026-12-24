@@ -81,19 +81,23 @@ test('Escape during loading closes synchronously and an old failure stays silent
 
 test('loaded close/reopen returns focus, unsubscribes and resets workspace/settings scopes', async () => {
   await render(); await open(); await loaded()
-  const workspace = mount.querySelector<HTMLSelectElement>('[aria-label="工作区 MCP 权限"]')!
-  const settings = mount.querySelector<HTMLSelectElement>('[aria-label="设置 MCP 权限"]')!
-  await act(async () => {
-    workspace.value = 'write'; workspace.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-    settings.value = 'read'; settings.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  })
+  const workspace = () => mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="工作区 MCP 权限"]')!
+  const settings = () => mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="设置 MCP 权限"]')!
+  const choose = async (trigger: HTMLButtonElement, value: string) => {
+    await act(async () => { trigger.click() })
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${value}"]`)!.click()
+    })
+  }
+  await choose(workspace(), 'write')
+  await choose(settings(), 'read')
   expect(enable).not.toHaveBeenCalled()
   await act(async () => { key(close(), 'Escape') })
   expect(dialog()).toBeNull(); expect(document.activeElement).toBe(trigger()); expect(unsubscribe).toHaveBeenCalledTimes(1)
   await act(async () => trigger().click())
   expect(dialog()).not.toBeNull(); expect(load).toHaveBeenCalledTimes(1)
-  expect(mount.querySelector<HTMLSelectElement>('[aria-label="工作区 MCP 权限"]')!.value).toBe('none')
-  expect(mount.querySelector<HTMLSelectElement>('[aria-label="设置 MCP 权限"]')!.value).toBe('none')
+  expect(workspace().dataset.value).toBe('none')
+  expect(settings().dataset.value).toBe('none')
   expect(document.activeElement).toBe(close()); expect(subscribe).toHaveBeenCalledTimes(2)
 })
 

@@ -8,6 +8,7 @@ import {
   useState,
   type ButtonHTMLAttributes,
   type FocusEvent as ReactFocusEvent,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type Ref,
@@ -61,15 +62,22 @@ function containsTarget(element: HTMLElement | null, target: EventTarget | null)
  */
 export function AppSelect<T extends string>({
   id,
+  name,
   value,
   options,
   onChange,
   ariaLabel,
   ariaLabelledBy,
   ariaDescribedBy,
+  ariaInvalid,
   disabled = false,
+  tabIndex,
   className,
+  triggerClassName,
   menuClassName,
+  triggerStyle,
+  menuStyle,
+  triggerRef,
   triggerTestId,
   menuTestId,
   minMenuWidth = 160,
@@ -77,9 +85,10 @@ export function AppSelect<T extends string>({
   onOptionHover,
   onDocumentHistory,
   triggerProps,
-  triggerRef,
+  onTriggerKeyDown,
 }: {
   id?: string
+  name?: string
   value: T
   options: readonly AppSelectOption<T>[]
   onChange: (value: T) => void
@@ -89,15 +98,21 @@ export function AppSelect<T extends string>({
   ariaLabel?: string
   ariaLabelledBy?: string
   ariaDescribedBy?: string
+  ariaInvalid?: boolean | 'false' | 'true' | 'grammar' | 'spelling'
   disabled?: boolean
+  tabIndex?: number
   className?: string
+  triggerClassName?: string
   menuClassName?: string
+  triggerStyle?: CSSProperties
+  menuStyle?: CSSProperties
+  triggerRef?: Ref<HTMLButtonElement>
   triggerTestId?: string
   menuTestId?: string
   minMenuWidth?: number
   placeholder?: ReactNode
   triggerProps?: Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'role' | 'className' | 'id' | 'type' | 'disabled' | 'value'> & Record<string, unknown>
-  triggerRef?: Ref<HTMLButtonElement>
+  onTriggerKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>) => void
 }) {
   const menuId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
@@ -261,7 +276,7 @@ export function AppSelect<T extends string>({
     menu.current?.querySelector<HTMLElement>(`[data-option-index="${active}"]`)?.scrollIntoView?.({ block: 'nearest' })
   }, [open, active])
 
-  const onTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+  const handleTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return
     if (!open && onDocumentHistory && !event.defaultPrevented && !event.nativeEvent.isComposing &&
         !event.altKey && !event.getModifierState('AltGraph') && event.ctrlKey !== event.metaKey &&
@@ -325,17 +340,22 @@ export function AppSelect<T extends string>({
           {...triggerProps}
           ref={setTrigger}
           id={id}
+          name={name}
           type="button"
           role="combobox"
-          className="app-select-trigger"
+          className={`app-select-trigger${triggerClassName ? ` ${triggerClassName}` : ''}`}
+          style={triggerStyle}
           aria-label={ariaLabel}
           aria-labelledby={ariaLabelledBy}
           aria-describedby={ariaDescribedBy}
+          aria-invalid={ariaInvalid === undefined || ariaInvalid === false ? undefined : ariaInvalid}
           aria-haspopup="listbox"
           aria-expanded={open}
           aria-controls={open ? menuId : undefined}
           aria-activedescendant={open ? `${menuId}-option-${active}` : undefined}
           disabled={disabled}
+          tabIndex={tabIndex}
+          data-value={value}
           data-testid={triggerTestId}
           data-document-history={onDocumentHistory ? '' : undefined}
           onClick={() => { if (open) close(true); else show() }}
@@ -345,7 +365,8 @@ export function AppSelect<T extends string>({
           }}
           onKeyDown={event => {
             ;(triggerProps?.onKeyDown as ((event: ReactKeyboardEvent<HTMLButtonElement>) => void) | undefined)?.(event)
-            if (!event.defaultPrevented) onTriggerKeyDown(event)
+            if (!event.defaultPrevented) onTriggerKeyDown?.(event)
+            if (!event.defaultPrevented) handleTriggerKeyDown(event)
             // A host Escape handler may restore canvas focus itself. Close
             // the portal without stealing that focus on the next open.
             else if (open && event.key === 'Escape' && !event.nativeEvent.isComposing &&
@@ -365,7 +386,7 @@ export function AppSelect<T extends string>({
           aria-labelledby={ariaLabelledBy}
           className={`app-select-menu${menuClassName ? ` ${menuClassName}` : ''}`}
           data-testid={menuTestId}
-          style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight }}
+          style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight, ...menuStyle }}
           onMouseDown={event => event.preventDefault()}
           onMouseLeave={() => emitHover(null)}
         >

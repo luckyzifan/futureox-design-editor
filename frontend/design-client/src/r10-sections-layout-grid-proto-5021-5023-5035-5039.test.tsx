@@ -683,12 +683,14 @@ describe('#5035 Prototype interaction popover, flow starting points, and overlay
     await act(async () => {
       root.render(<PendingEditContext.Provider value={editor}><DesignTools editor={editor} initialTab="prototype" onClose={() => {}} embedded /></PendingEditContext.Provider>)
     })
-    const actionSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="交互动作"]')!
+    expect(mount.querySelector('select[aria-label="交互动作"]')).toBeNull()
+    const actionSelect = () => mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="交互动作"]')!
     for (const kind of ['overlay', 'swap-with', 'swap-overlay', 'scroll-to'] as const) {
+      await act(async () => { actionSelect().click() })
       await act(async () => {
-        actionSelect.value = kind
-        actionSelect.dispatchEvent(new Event('change', { bubbles: true }))
+        document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${kind}"]`)!.click()
       })
+      expect(actionSelect().dataset.value).toBe(kind)
       const actObj = editor.state.doc.prototype?.interactions[btn.id]?.[0]?.actions[0]
       expect(actObj?.kind).toBe(kind)
       expect(actObj?.target).not.toBe(btn.id)

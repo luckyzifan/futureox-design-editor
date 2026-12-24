@@ -1,4 +1,5 @@
-import { Fragment, useId, useState } from 'react'
+import { Fragment, useState } from 'react'
+import { AppSuggestionInput } from './AppSuggestionInput'
 import type { Editor } from './engine'
 import type { DesignNode, DesignDocument } from './model'
 import { VariantPropertyButton } from './SketchVariantProperty'
@@ -51,7 +52,6 @@ function InactivePills({editor,node,owner,selected,editable,english}: PillProps)
 /** Only the selected variant is editable. The other labels remain drag targets. */
 export function SketchVariantPills(pill: PillProps) {
   const { editor, node, owner, selected, editable, english } = pill
-  const list = useId()
   const [axis, setAxis] = useState<string>()
   if (!owner.componentSet) return <InactivePills {...pill}/>
   const props = node.component!.variants
@@ -68,7 +68,8 @@ export function SketchVariantPills(pill: PillProps) {
         </Fragment>
       const values = variantMembers(editor.state.doc, owner).map(id => editor.state.doc.nodes[id].component!.variants[name])
       return <label key={name} onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-        <input list={list} aria-label={name} autoFocus defaultValue={value}
+        <AppSuggestionInput suggestions={sketchVariantChoices(editor.state.doc, owner, name, values)}
+          aria-label={name} autoFocus defaultValue={value}
           onFocus={event => event.currentTarget.select()}
           onBlur={() => setAxis(undefined)}
           onInput={event => event.currentTarget.setCustomValidity('')}
@@ -88,7 +89,6 @@ export function SketchVariantPills(pill: PillProps) {
             setAxis(undefined)
             input.closest<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
           }} />
-        <datalist id={list}>{sketchVariantChoices(editor.state.doc,owner,name,values).map(option => <option key={option} value={option} />)}</datalist>
       </label>
     })}
   </div>

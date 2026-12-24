@@ -212,18 +212,16 @@ export function TrackGraphView({
       <div className="animation-graph-header">
         <label>
           {tr('属性通道')}
-          <select
-            aria-label={tr('曲线属性通道')}
-            data-testid="graph-channel-select"
+          <AppSelect
+            ariaLabel={tr('曲线属性通道')}
+            triggerTestId="graph-channel-select"
             value={channel}
-            onChange={(e) => onChannelChange(e.target.value as NumericGraphChannel)}
-          >
-            {(Object.keys(GRAPH_CHANNEL_LABELS) as NumericGraphChannel[]).map((ch) => (
-              <option key={ch} value={ch}>
-                {tr(GRAPH_CHANNEL_LABELS[ch])}
-              </option>
-            ))}
-          </select>
+            options={(Object.keys(GRAPH_CHANNEL_LABELS) as NumericGraphChannel[]).map((ch) => ({
+              value: ch,
+              label: tr(GRAPH_CHANNEL_LABELS[ch]),
+            }))}
+            onChange={next => onChannelChange(next as NumericGraphChannel)}
+          />
         </label>
         <span>
           {mode === 'speed'
@@ -1741,51 +1739,39 @@ export function AnimationPreview({
             onPointerCancel={() => finishScrub()}
           />
           <output aria-label={tr('当前动画时间')}>{Math.round(display)} ms</output>
-          <select
-            aria-label={tr('播放速度')}
-            value={speed}
-            onChange={(e) => {
-              const rate = Number(e.target.value)
+          <AppSelect
+            ariaLabel={tr('播放速度')}
+            value={String(speed)}
+            options={[0.25, 0.5, 1, 2, 4].map((v) => ({ value: String(v), label: `${v}×` }))}
+            onChange={next => {
+              const rate = Number(next)
               clock.current.speed(rate, performance.now())
               setSpeed(rate)
               syncPlaybackToClock()
             }}
-          >
-            {[0.25, 0.5, 1, 2, 4].map((v) => (
-              <option key={v} value={v}>
-                {v}×
-              </option>
-            ))}
-          </select>
+          />
           <button type="button" disabled={exporting} onClick={() => void exportFrame()}>
             {tr('导出当前帧 PNG')}
           </button>
-          <select
-            aria-label={tr('导出分辨率')}
-            data-testid="motion-export-resolution"
+          <AppSelect
+            ariaLabel={tr('导出分辨率')}
+            triggerTestId="motion-export-resolution"
             value={resolutionPreset}
             disabled={exporting}
-            onChange={(e) => setResolutionPreset(e.target.value as MotionExportResolutionPreset)}
-          >
-            {MOTION_EXPORT_RESOLUTION_PRESETS.map((preset) => (
-              <option key={preset.id} value={preset.id}>
-                {locale === 'en' ? preset.labelEn : preset.labelZh}
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label={tr('视频帧率')}
-            data-testid="motion-export-fps"
-            value={videoFps}
+            options={MOTION_EXPORT_RESOLUTION_PRESETS.map((preset) => ({
+              value: preset.id,
+              label: locale === 'en' ? preset.labelEn : preset.labelZh,
+            }))}
+            onChange={next => setResolutionPreset(next as MotionExportResolutionPreset)}
+          />
+          <AppSelect
+            ariaLabel={tr('视频帧率')}
+            triggerTestId="motion-export-fps"
+            value={String(videoFps)}
             disabled={exporting}
-            onChange={(e) => setVideoFps(Number(e.target.value))}
-          >
-            {MOTION_VIDEO_FPS_OPTIONS.map((fps) => (
-              <option key={fps} value={fps}>
-                {fps} fps
-              </option>
-            ))}
-          </select>
+            options={MOTION_VIDEO_FPS_OPTIONS.map((fps) => ({ value: String(fps), label: `${fps} fps` }))}
+            onChange={next => setVideoFps(Number(next))}
+          />
           <button type="button" disabled={exporting} data-testid="preview-export-gif" onClick={() => void exportOfflineRaster('gif')}>
             {tr('导出 GIF')}
           </button>
@@ -2212,19 +2198,20 @@ export function AnimationPanel({
             </label>
             <label>
               {tr('重复')}
-              <select
-                aria-label={tr('动画重复')}
+              <AppSelect
+                ariaLabel={tr('动画重复')}
                 value={clip.repeat}
-                onChange={(e) =>
+                options={[
+                  { value: 'once', label: tr('一次') },
+                  { value: 'loop', label: tr('循环') },
+                  { value: 'alternate', label: tr('往返') },
+                ]}
+                onChange={next =>
                   update('修改动画重复', (c) => {
-                    c.repeat = e.target.value as AnimationClip['repeat']
+                    c.repeat = next as AnimationClip['repeat']
                   })
                 }
-              >
-                <option value="once">{tr('一次')}</option>
-                <option value="loop">{tr('循环')}</option>
-                <option value="alternate">{tr('往返')}</option>
-              </select>
+              />
             </label>
             <button
               type="button"
@@ -2357,32 +2344,25 @@ export function AnimationPanel({
                 )}
               </>
             )}
-            <select
-              aria-label={tr('导出分辨率')}
-              data-testid="panel-export-resolution"
+            <AppSelect
+              ariaLabel={tr('导出分辨率')}
+              triggerTestId="panel-export-resolution"
               value={panelResolution}
               disabled={panelExporting}
-              onChange={(e) => setPanelResolution(e.target.value as MotionExportResolutionPreset)}
-            >
-              {MOTION_EXPORT_RESOLUTION_PRESETS.map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  {locale === 'en' ? preset.labelEn : preset.labelZh}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label={tr('导出帧率')}
-              data-testid="panel-export-fps"
-              value={panelFps}
+              options={MOTION_EXPORT_RESOLUTION_PRESETS.map((preset) => ({
+                value: preset.id,
+                label: locale === 'en' ? preset.labelEn : preset.labelZh,
+              }))}
+              onChange={next => setPanelResolution(next as MotionExportResolutionPreset)}
+            />
+            <AppSelect
+              ariaLabel={tr('导出帧率')}
+              triggerTestId="panel-export-fps"
+              value={String(panelFps)}
               disabled={panelExporting}
-              onChange={(e) => setPanelFps(Number(e.target.value))}
-            >
-              {MOTION_VIDEO_FPS_OPTIONS.map((fps) => (
-                <option key={fps} value={fps}>
-                  {fps} fps
-                </option>
-              ))}
-            </select>
+              options={MOTION_VIDEO_FPS_OPTIONS.map((fps) => ({ value: String(fps), label: `${fps} fps` }))}
+              onChange={next => setPanelFps(Number(next))}
+            />
             <button
               type="button"
               onClick={() => {

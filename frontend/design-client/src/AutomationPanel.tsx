@@ -1,4 +1,5 @@
 import { flushSync } from 'react-dom'
+import { AppSelect } from './AppSelect'
 import { HostFileInput } from './HostFileInput'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
@@ -150,19 +151,29 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
             <div className="dialog-grid-2">
               <label className="dialog-field">
                 <span>{text.workspaceLibrary}</span>
-                <select aria-label={text.workspacePermission} value={workspaceScope} onChange={event=>setWorkspaceScope(event.target.value as typeof workspaceScope)}>
-                  <option value="none">{text.none}</option>
-                  <option value="read">{text.read}</option>
-                  <option value="write">{text.write}</option>
-                </select>
+                <AppSelect
+                  ariaLabel={text.workspacePermission}
+                  value={workspaceScope}
+                  options={[
+                    { value: 'none', label: text.none },
+                    { value: 'read', label: text.read },
+                    { value: 'write', label: text.write },
+                  ]}
+                  onChange={next => setWorkspaceScope(next as typeof workspaceScope)}
+                />
               </label>
               <label className="dialog-field">
                 <span>{text.preferences}</span>
-                <select aria-label={text.settingsPermission} value={settingsScope} onChange={event=>setSettingsScope(event.target.value as typeof settingsScope)}>
-                  <option value="none">{text.none}</option>
-                  <option value="read">{text.read}</option>
-                  <option value="write">{text.write}</option>
-                </select>
+                <AppSelect
+                  ariaLabel={text.settingsPermission}
+                  value={settingsScope}
+                  options={[
+                    { value: 'none', label: text.none },
+                    { value: 'read', label: text.read },
+                    { value: 'write', label: text.write },
+                  ]}
+                  onChange={next => setSettingsScope(next as typeof settingsScope)}
+                />
               </label>
             </div>
             <div className="automation-action-grid">
@@ -197,10 +208,15 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
           </div>
           <label className="dialog-field">
             <span>{text.htmlScope}</span>
-            <select aria-label={text.htmlScope} value={htmlScope} onChange={e=>{setHtml(null);setHtmlScope(e.target.value as 'selection'|'page')}}>
-              <option value="selection" disabled={!editor.state.selection.length}>{text.scopeSelection}</option>
-              <option value="page">{text.scopePage}</option>
-            </select>
+            <AppSelect
+              ariaLabel={text.htmlScope}
+              value={htmlScope}
+              options={[
+                { value: 'selection', label: text.scopeSelection, disabled: !editor.state.selection.length },
+                { value: 'page', label: text.scopePage },
+              ]}
+              onChange={next => { setHtml(null); setHtmlScope(next as 'selection' | 'page') }}
+            />
           </label>
           <div className="automation-copy-bar">
             <button type="button" onClick={()=>void task(async signal=>{if(signal.aborted)return;const r=api.execute({method:'document.export',params:{format:'fd'}});if(!r.ok)throw new Error(r.error.message);const out=r.result as {base64:string;encoding?:string;filename?:string;mimeType?:string};if(out.encoding!=='base64')throw new Error(text.fdNotReady);if(signal.aborted)return;const bytes=base64ToBytes(out.base64);await publishProduct('fd',out.filename??'design.fd',bytes)})}>{text.exportFd}</button>
@@ -236,7 +252,16 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
               <p>{text.auditHelp}</p>
               <div className="dialog-toolbar">
                 <label style={{display:'inline-flex',alignItems:'center',gap:6,margin:0}}><input type="checkbox" checked={currentDocOnly} onChange={e=>{setCurrentDocOnly(e.target.checked);setAuditRows([]);setNextAudit(null)}}/>{text.currentDocumentOnly}</label>
-                <label style={{display:'inline-flex',alignItems:'center',gap:6,margin:0}}>{text.source} <select aria-label={text.sourceLabel} value={auditSource} onChange={e=>{setAuditSource(e.target.value as typeof auditSource);setAuditRows([]);setNextAudit(null)}}><option value="all">{text.all}</option><option value="user">{text.manual}</option><option value="automation">{text.aiApi}</option></select></label>
+                <label style={{display:'inline-flex',alignItems:'center',gap:6,margin:0}}>{text.source} <AppSelect
+                  ariaLabel={text.sourceLabel}
+                  value={auditSource}
+                  options={[
+                    { value: 'all', label: text.all },
+                    { value: 'user', label: text.manual },
+                    { value: 'automation', label: text.aiApi },
+                  ]}
+                  onChange={next => { setAuditSource(next as typeof auditSource); setAuditRows([]); setNextAudit(null) }}
+                /></label>
                 <button type="button" className="dialog-btn" onClick={()=>void task(signal=>readAudit(false,signal))}>{text.viewAudit}</button>
                 <button type="button" className="dialog-btn" onClick={()=>void task(async signal=>{const next=await bridge.config();if(!signal.aborted&&mounted.current)setConfig(next)})}>{text.readAuditSettings}</button>
                 {nextAudit!==null&&<button type="button" className="dialog-btn" onClick={()=>void task(signal=>readAudit(true,signal))}>{text.loadOlder}</button>}

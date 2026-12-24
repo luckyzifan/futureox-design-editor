@@ -22,6 +22,17 @@ bootstrap.window.close()
 const fontBytes = new Uint8Array(readFileSync(new URL('../public/fonts/dejavu/DejaVuSans.ttf', import.meta.url)))
 const dejavu = { family: 'DejaVu Sans', data: Buffer.from(fontBytes).toString('base64'), index: 0 }
 
+const combobox = (label: string) => mount.querySelector<HTMLButtonElement>(`button[role="combobox"][aria-label="${label}"]`)!
+function pick(label: string, value: string) {
+  const trigger = combobox(label)
+  expect(trigger).toBeTruthy()
+  act(() => trigger.click())
+  const option = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    .find(item => item.dataset.value === value)
+  expect(option, `Missing option ${value}`).toBeTruthy()
+  act(() => option!.click())
+}
+
 let dom: any, root: Root, mount: HTMLDivElement
 const editors: Editor[] = []
 
@@ -58,14 +69,11 @@ test('missing font rows render a per-font replacement selector that overrides th
 
   await act(async () => root.render(<FontManagementPanel editor={editor} />))
 
-  const selector = [...mount.querySelectorAll<HTMLSelectElement>('select')]
-    .find(el => el.getAttribute('aria-label') === '替换 MissingBrand-Regular 的字体')
+  expect(mount.querySelectorAll('select')).toHaveLength(0)
+  const selector = combobox('替换 MissingBrand-Regular 的字体')
   expect(selector).toBeTruthy()
-  act(() => {
-    selector!.value = 'dejavu'
-    selector!.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  })
-  expect(selector!.value).toBe('dejavu')
+  pick('替换 MissingBrand-Regular 的字体', 'dejavu')
+  expect(selector.dataset.value).toBe('dejavu')
 
   const replaceOne = [...mount.querySelectorAll<HTMLButtonElement>('button')]
     .find(b => b.textContent?.trim() === '替换这一项')!
@@ -93,15 +101,22 @@ test('#4500 missing font replacement lists installed local system fonts and inst
   editor.select([text.id])
   editors.push(editor)
   await act(async () => root.render(<FontManagementPanel editor={editor} />))
-  const selector = () => [...mount.querySelectorAll<HTMLSelectElement>('select')]
-    .find(el => el.getAttribute('aria-label') === '替换 MissingLocal-Regular 的字体')
-  await vi.waitFor(() => expect(selector()?.querySelector('optgroup[label="本机字体"] option')).toBeTruthy())
-  const localOption = [...selector()!.options].find(option => option.value.startsWith('local:sys-dejavu'))
-  expect(localOption?.textContent).toContain(face.family)
-  act(() => {
-    selector()!.value = localOption!.value
-    selector()!.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  const selector = () => combobox('替换 MissingLocal-Regular 的字体')
+  await vi.waitFor(() => {
+    const trigger = selector()
+    expect(trigger).toBeTruthy()
+    act(() => trigger.click())
+    const options = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    const localOption = options.find(option => option.dataset.value?.startsWith('local:sys-dejavu'))
+    const text = localOption?.textContent
+    act(() => trigger.click())
+    expect(text).toContain(face.family)
   })
+  act(() => selector().click())
+  const localOption = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    .find(option => option.dataset.value?.startsWith('local:sys-dejavu'))!
+  expect(localOption?.textContent).toContain(face.family)
+  act(() => localOption.click())
   const replaceOne = [...mount.querySelectorAll<HTMLButtonElement>('button')]
     .find(b => b.textContent?.trim() === '替换这一项')!
   await act(async () => { replaceOne.click() })
@@ -137,12 +152,8 @@ test('#4500 missing font replacement updates shared text styles and honors the l
   expect(mount.textContent).toContain('MissingShared-Regular')
   expect(mount.textContent).toContain('2 处可编辑引用')
   expect(auditDocumentFonts(editor.state.doc).entries.find(entry => entry.family === 'MissingShared-Regular')?.layerCount).toBe(1)
-  const selector = () => [...mount.querySelectorAll<HTMLSelectElement>('select')]
-    .find(el => el.getAttribute('aria-label') === '替换 MissingShared-Regular 的字体')!
-  act(() => {
-    selector().value = 'dejavu'
-    selector().dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  })
+  const selector = () => combobox('替换 MissingShared-Regular 的字体')
+  pick('替换 MissingShared-Regular 的字体', 'dejavu')
   const replaceOne = () => [...mount.querySelectorAll<HTMLButtonElement>('button')]
     .find(b => b.textContent?.trim() === '替换这一项')!
   await act(async () => { replaceOne().click() })
@@ -156,7 +167,7 @@ test('#4500 missing font replacement updates shared text styles and honors the l
 
   act(() => editor.undo())
   await act(async () => root.render(<FontManagementPanel editor={editor} />))
-  await vi.waitFor(() => expect(selector().value).toBe('dejavu'))
+  await vi.waitFor(() => expect(selector().dataset.value).toBe('dejavu'))
   const detachLabel = [...mount.querySelectorAll('label')].find(label => label.textContent?.includes('转为本地文字样式'))
   const detach = detachLabel?.querySelector<HTMLInputElement>('input[type="checkbox"]')
   expect(detach).toBeTruthy()

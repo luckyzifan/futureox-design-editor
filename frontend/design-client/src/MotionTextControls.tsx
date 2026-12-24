@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { AppSelect } from './AppSelect'
 import { utf8ByteLength } from './shared/encoding'
 import type { AnimationClip, Easing } from './animation'
 import { emptySystem } from './design-system'
@@ -132,15 +133,26 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
       onCommit={value => setEffect(previous => ({ ...previous, [field]: value }))} />
   return <fieldset className="motion-extension" data-testid="motion-text-animation">
     <legend>{en ? 'Text animation' : '文字动画'}</legend>
-    <label>{en ? 'Property' : '属性'} <select name="motion-text-property" value={effect.property} onChange={event => {
-      const property = event.target.value as TextMotionEffect['property']
-      setEffect(previous => ({ ...previous, property, amount: property === 'opacity' ? 0 : 20 }))
-    }}>{Object.entries(props).map(([id, label]) => <option value={id} key={id}>{label}</option>)}</select></label>
-    <label>{en ? 'Unit' : '单位'} <select name="motion-text-unit" value={effect.unit}
-      onChange={event => {
-        const unit = event.target.value as TextMotionEffect['unit']
+    <label>{en ? 'Property' : '属性'} <AppSelect
+      name="motion-text-property"
+      ariaLabel={en ? 'Property' : '属性'}
+      value={effect.property}
+      options={Object.entries(props).map(([id, label]) => ({ value: id, label }))}
+      onChange={next => {
+        const property = next as TextMotionEffect['property']
+        setEffect(previous => ({ ...previous, property, amount: property === 'opacity' ? 0 : 20 }))
+      }}
+    /></label>
+    <label>{en ? 'Unit' : '单位'} <AppSelect
+      name="motion-text-unit"
+      ariaLabel={en ? 'Unit' : '单位'}
+      value={effect.unit}
+      options={Object.entries(units).map(([id, label]) => ({ value: id, label }))}
+      onChange={next => {
+        const unit = next as TextMotionEffect['unit']
         setEffect(previous => ({ ...previous, unit }))
-      }}>{Object.entries(units).map(([id, label]) => <option value={id} key={id}>{label}</option>)}</select></label>
+      }}
+    /></label>
     {numeric('amount', en ? 'Amount' : '幅度', effect.property === 'opacity' ? 0 : -4096, effect.property === 'opacity' ? 1 : 4096)}
     {numeric('durationMs', en ? 'Duration (ms)' : '时长 (ms)', 1, 600000)}
     {numeric('staggerMs', en ? 'Stagger (ms)' : '错开 (ms)', 0, 600000)}
@@ -166,12 +178,19 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
           onClick={() => edit(effects.filter((_, index) => i !== index))}>×</button>
       </li>)}
     </ol>}
-    {styles.length > 0 && <label>{en ? 'Saved styles' : '保存的样式'} <select name="motion-text-styles" value=""
-      onChange={event => {
-        const style = doc.designSystem?.motionTextStyles?.[event.target.value]
+    {styles.length > 0 && <label>{en ? 'Saved styles' : '保存的样式'} <AppSelect
+      name="motion-text-styles"
+      ariaLabel={en ? 'Saved styles' : '保存的样式'}
+      value=""
+      options={[
+        { value: '', label: en ? 'Apply a style' : '应用样式' },
+        ...styles.map(([id, style]) => ({ value: id, label: style.name })),
+      ]}
+      onChange={id => {
+        const style = doc.designSystem?.motionTextStyles?.[id]
         if (style) edit(style.effects)
-      }}><option value="">{en ? 'Apply a style' : '应用样式'}</option>
-      {styles.map(([id, style]) => <option key={id} value={id}>{style.name}</option>)}</select></label>}
+      }}
+    /></label>}
     <input type="text" aria-label={en ? 'Text animation style name' : '文字动画样式名称'} value={name}
       onChange={event => setName(event.target.value)} />
     <button type="button" disabled={!validName || !effects.length} onClick={save}>{en ? 'Save style' : '保存样式'}</button>

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { AppSelect } from './AppSelect'
 import { modalKeyDown, modalOwnsKeyboard } from './modal-keyboard'
 import { interfacePreference } from './interface-preference'
 import { profileBars, renderProfile, type RenderProfileSample } from './kernel/render-profile'
@@ -134,15 +135,18 @@ export function RenderProfilePanel() {
     </div>
     <p>{renderProfileShortcut().display} · {tr('最多保留 512 次结果。横宽表示阶段耗时，子层包含在父层内；不是调用栈采样或时间轴。')}</p>
     <p>{tr('诊断日志记录缩放、DPR、请求与发布采样密度、缓存命中和错误分类；不记录文档内容、图片地址或原始错误文本。关闭面板即停止记录。')}</p>
-    <select
-      aria-label={tr('渲染样本')}
+    <AppSelect
+      className="render-profile-sample-select"
+      ariaLabel={tr('渲染样本')}
       value={selection !== null && selected ? String(selected.id) : ''}
-      onChange={e=>setSelection(e.target.value===''?null:Number(e.target.value))}
-      style={{width:'100%',marginBottom:10,background:'#222b3d',color:'#eef2f9',border:'1px solid #3c4a66',borderRadius:6,padding:'5px 8px',fontSize:12}}
-    >
-      <option value="" style={{background:'#222b3d',color:'#eef2f9'}}>{tr('跟随最新结果')}</option>
-      {samples.map((s,i)=><option key={s.id} value={s.id} style={{background:'#222b3d',color:'#eef2f9'}}>{i+1} · {tr(s.kind)} · {s.total.toFixed(1)} ms</option>)}
-    </select>
+      options={[
+        { value: '', label: tr('跟随最新结果') },
+        ...samples.map((s, i) => ({ value: String(s.id), label: `${i + 1} · ${tr(s.kind)} · ${s.total.toFixed(1)} ms` })),
+      ]}
+      onChange={next => setSelection(next === '' ? null : Number(next))}
+      triggerStyle={{ width: '100%', marginBottom: 10, background: '#222b3d', color: '#eef2f9', border: '1px solid #3c4a66', borderRadius: 6, padding: '5px 8px', fontSize: 12 }}
+      menuStyle={{ background: '#222b3d', color: '#eef2f9', borderColor: '#3c4a66' }}
+    />
     {sample ? <>
       <div>{locale === 'en' ? 'This' : '本次'} {tr(sample.kind)}: {sample.total.toFixed(2)} ms · {sample.drawCalls ?? '—'} {locale === 'en' ? 'draws' : '次绘制'} · {sample.passPixels?.toLocaleString() ?? '—'} pass {locale === 'en' ? 'pixels' : '像素'}</div>
       {(sample.fieldUploadBytes!==undefined||sample.geometryUploadBytes!==undefined)&&<div>

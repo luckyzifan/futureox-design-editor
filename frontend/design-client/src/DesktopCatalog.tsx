@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { AppSelect } from './AppSelect'
 import { FolderOpen, RefreshCw } from 'lucide-react'
 import { FileMark } from './chrome-icons'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
@@ -105,9 +106,16 @@ export function DesktopCatalog({ bridge, onOpen, onClose, disabled = false, susp
         </div>
         {error && <p role="alert">{tr(error)} {tr('目录丢失或授权失效时，请重新选择目录。')}</p>}
         {!catalog.directories.length && !busy && <div className="library-empty"><FolderOpen size={26} aria-hidden="true" /><strong>{tr('添加你的项目文件夹')}</strong><p>{tr('从本机文件夹浏览设计文件。首次访问或授权失效时，重新选择文件夹即可。')}</p></div>}
-        {!!catalog.directories.length && <label className="dialog-field"><span>{tr('项目 / 目录')}</span><select aria-label={tr('项目目录')} value={selected} disabled={blocked} onChange={(event) => { setSelected(event.target.value); setError(''); setNotice('') }}>
-          {catalog.directories.map((item) => <option key={item.id} value={item.id}>{catalog.projects.find((project) => project.id === item.projectId)?.name || tr('本机项目')} / {item.displayName}</option>)}
-        </select></label>}
+        {!!catalog.directories.length && <label className="dialog-field"><span>{tr('项目 / 目录')}</span><AppSelect
+          ariaLabel={tr('项目目录')}
+          value={selected}
+          disabled={blocked}
+          options={catalog.directories.map((item) => ({
+            value: item.id,
+            label: `${catalog.projects.find((project) => project.id === item.projectId)?.name || tr('本机项目')} / ${item.displayName}`,
+          }))}
+          onChange={(next) => { setSelected(next); setError(''); setNotice('') }}
+        /></label>}
         {directory && <>
           <div className="dialog-row">
             <strong>{tr('设计文件')} ({files.length})</strong>

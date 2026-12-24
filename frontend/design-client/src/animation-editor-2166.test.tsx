@@ -415,13 +415,12 @@ describe('AnimationPanel interactive UI (#2166)', () => {
     await act(async () => {
       kf500!.click()
     })
-    const selects = [...document.querySelectorAll<HTMLSelectElement>('select')]
-    const kindSelect = selects.find(sel => [...sel.options].some(o => o.value === 'cubic'))
+    expect(document.querySelectorAll('select')).toHaveLength(0)
+    const kindSelect = document.querySelector<HTMLButtonElement>('.animation-easing-fields button[role="combobox"]')
     expect(kindSelect).toBeTruthy()
-    const selectSetter = Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')!.set!
+    await act(async () => { kindSelect!.click() })
     await act(async () => {
-      selectSetter.call(kindSelect!, 'cubic')
-      kindSelect!.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+      document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="cubic"]')!.click()
     })
     await act(async () => {
       document.querySelector<HTMLButtonElement>('[data-testid="apply-easing-selected-keyframe"]')?.click()

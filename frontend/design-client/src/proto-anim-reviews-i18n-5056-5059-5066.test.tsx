@@ -101,6 +101,22 @@ function setSelectValue(element: HTMLSelectElement, value: string) {
   element.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
+async function chooseAppSelect(trigger: HTMLButtonElement, value: string) {
+  await act(async () => { trigger.click() })
+  const option = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    .find(item => item.dataset.value === value)
+  if (!option) throw new Error(`Missing option ${value}`)
+  await act(async () => { option.click() })
+}
+
+async function appSelectOptions(trigger: HTMLButtonElement) {
+  await act(async () => { trigger.click() })
+  const options = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    .map(item => ({ value: item.dataset.value ?? '', label: item.textContent ?? '' }))
+  await act(async () => { trigger.click() })
+  return options
+}
+
 async function flush(times = 6) {
   await act(async () => {
     for (let i = 0; i < times; i += 1) await Promise.resolve()
@@ -442,14 +458,14 @@ describe('#5057 Prototype Device Frames, Hotspots & Overlays', () => {
       root?.render(<DesignTools editor={ed} initialTab="prototype" embedded onClose={() => {}} />)
     })
     await flush()
-    const actionSelect = document.querySelector<HTMLSelectElement>('select[aria-label="交互动作"]')
-    expect(actionSelect?.value).toBe('swap-overlay')
-    const posSelect = document.querySelector<HTMLSelectElement>('select[aria-label="浮层位置"]')
-    expect(posSelect?.value).toBe('')
+    const actionSelect = document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="交互动作"]')
+    expect(actionSelect?.dataset.value).toBe('swap-overlay')
+    const posSelect = document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="浮层位置"]')
+    expect(posSelect?.dataset.value).toBe('')
     // Switching to overlay -> top-left must default padding to 0 (not 24) and render editable margin input.
-    await act(async () => { setSelectValue(actionSelect as HTMLSelectElement, 'overlay') })
-    const overlayPosSelect = document.querySelector<HTMLSelectElement>('select[aria-label="浮层位置"]')
-    await act(async () => { setSelectValue(overlayPosSelect as HTMLSelectElement, 'top-left') })
+    await chooseAppSelect(actionSelect!, 'overlay')
+    const overlayPosSelect = document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="浮层位置"]')
+    await chooseAppSelect(overlayPosSelect!, 'top-left')
     expect(ed.state.doc.prototype?.interactions[swapBtn.id][0].actions[0].overlayPosition?.padding).toBe(0)
     const padInput = document.querySelector<HTMLInputElement>('[data-testid="overlay-padding-input"]')
     expect(padInput).not.toBeNull()
@@ -458,7 +474,7 @@ describe('#5057 Prototype Device Frames, Hotspots & Overlays', () => {
     expect(ed.state.doc.prototype?.interactions[swapBtn.id][0].actions[0].overlayPosition?.padding).toBe(12)
 
     // Switching back to swap-overlay leaves overlayPosition undefined (inherits active overlay).
-    await act(async () => { setSelectValue(actionSelect as HTMLSelectElement, 'swap-overlay') })
+    await chooseAppSelect(actionSelect!, 'swap-overlay')
     expect(ed.state.doc.prototype?.interactions[swapBtn.id][0].actions[0].overlayPosition).toBeUndefined()
 
     // 2. swap-overlay preserves active overlay's top-left + background:false settings.
@@ -696,12 +712,13 @@ describe('#5059 Comments & Annotations', () => {
         <CommentDraftComposer editor={ed} draft={draft} view={{ x: 0, y: 0, zoom: 1 }} viewport={{ width: 800, height: 600 }} />,
       )
     })
-    const catSelect = document.querySelector<HTMLSelectElement>('[data-testid="annotation-draft-category"]')
-    const optionTexts = [...(catSelect?.options ?? [])].map(o => o.textContent)
+    const catSelect = document.querySelector<HTMLButtonElement>('[data-testid="annotation-draft-category"]')
+    expect(document.querySelector('select[data-testid="annotation-draft-category"]')).toBeNull()
+    const optionTexts = (await appSelectOptions(catSelect!)).map(option => option.label)
     expect(optionTexts).toEqual(['无分类', '开发', '交互', '无障碍', '文案'])
 
+    await chooseAppSelect(catSelect!, 'development')
     await act(async () => {
-      setSelectValue(catSelect as HTMLSelectElement, 'development')
       document.querySelector<HTMLInputElement>('[data-testid="annotation-draft-pin-width"]')?.click()
       document.querySelector<HTMLInputElement>('[data-testid="annotation-draft-pin-strokes"]')?.click()
       setFormValue(document.querySelector('textarea') as HTMLTextAreaElement, 'Check stroke & radius')
@@ -730,9 +747,10 @@ describe('#5059 Comments & Annotations', () => {
     expect(updated?.pinnedProperties).toEqual(['strokes', 'cornerRadius', 'opacity'])
     expect(updated?.properties).toEqual(['strokes', 'cornerRadius', 'opacity'])
 
-    const panelCatSelect = document.querySelector<HTMLSelectElement>('[data-testid="annotation-category-select"]')
-    await act(async () => { setSelectValue(panelCatSelect as HTMLSelectElement, 'general') })
-    await act(async () => { setSelectValue(panelCatSelect as HTMLSelectElement, 'development') })
+    const panelCatSelect = document.querySelector<HTMLButtonElement>('[data-testid="annotation-category-select"]')
+    expect(document.querySelector('select[data-testid="annotation-category-select"]')).toBeNull()
+    await chooseAppSelect(panelCatSelect!, 'general')
+    await chooseAppSelect(panelCatSelect!, 'development')
     expect(typeof ed.state.doc.reviews?.[0].category).toBe('object')
     const badge = document.querySelector('[data-testid="annotation-category-badge"]')
     expect(badge?.textContent).toContain('开发')

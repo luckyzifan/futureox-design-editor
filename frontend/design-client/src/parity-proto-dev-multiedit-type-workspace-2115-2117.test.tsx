@@ -69,6 +69,22 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+async function chooseOption(trigger: HTMLButtonElement, value: string) {
+  await act(async () => { trigger.click() })
+  const option = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    .find(item => item.dataset.value === value)
+  if (!option) throw new Error(`Missing option ${value}`)
+  await act(async () => { option.click() })
+}
+
+async function readOptions(trigger: HTMLButtonElement) {
+  await act(async () => { trigger.click() })
+  const values = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')]
+    .map(item => item.dataset.value!)
+  await act(async () => { trigger.click() })
+  return values
+}
+
 /** Build a synthetic minimal OpenType SFNT buffer with a valid `fvar` + `name` table. */
 function makeSyntheticVariableFontBytes(): Uint8Array {
   const numTables = 2
@@ -244,25 +260,23 @@ describe('#2115 Prototyping & Dev Mode parity', () => {
       await act(async () => {
         root.render(<DesignTools editor={editor} onClose={() => {}} initialTab="prototype" embedded />)
       })
-      const actionSelect = document.querySelector<HTMLSelectElement>('select[aria-label="交互动作"]')!
-      const actionValues = [...actionSelect.options].map((o) => o.value)
+      expect(document.querySelectorAll('select')).toHaveLength(0)
+      const actionSelect = document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="交互动作"]')!
+      const actionValues = await readOptions(actionSelect)
       expect(actionValues).toEqual(expect.arrayContaining(['change-to', 'swap-overlay', 'open-link', 'set-variable-mode']))
 
-      const transitionSelect = document.querySelector<HTMLSelectElement>('select[aria-label="过渡方式"]')!
-      const transitionValues = [...transitionSelect.options].map((o) => o.value)
+      const transitionSelect = document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="过渡方式"]')!
+      const transitionValues = await readOptions(transitionSelect)
       expect(transitionValues).toEqual(expect.arrayContaining(['move-in-left', 'move-out-right', 'push-left', 'slide-out-bottom']))
 
-      const targetSelect = document.querySelector<HTMLSelectElement>('select[aria-label="动作目标"]')!
-      expect([...targetSelect.options].some((o) => o.value === sec.id)).toBe(true)
+      const targetSelect = document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="动作目标"]')!
+      expect((await readOptions(targetSelect)).includes(sec.id)).toBe(true)
 
       expect(document.querySelector('[data-testid="prototype-spring-editor"]')).not.toBeNull()
       expect(document.querySelector<HTMLInputElement>('[data-testid="prototype-spring-stiffness"]')?.value).toBe('600')
 
-      const easingSelect = document.querySelector<HTMLSelectElement>('select[aria-label="过渡曲线"]')!
-      await act(async () => {
-        easingSelect.value = 'custom-bezier'
-        easingSelect.dispatchEvent(new Event('change', { bubbles: true }))
-      })
+      const easingSelect = document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="过渡曲线"]')!
+      await chooseOption(easingSelect, 'custom-bezier')
       expect(document.querySelector('[data-testid="prototype-bezier-editor"]')).not.toBeNull()
     } finally {
       await act(async () => root.unmount())
@@ -370,7 +384,8 @@ describe('#2115 Prototyping & Dev Mode parity', () => {
       await act(async () => {
         root.render(<ReviewsPanel editor={editor} />)
       })
-      expect(document.querySelector<HTMLSelectElement>('[data-testid="annotation-category-select"]')?.value).toBe('accessibility')
+      expect(document.querySelector<HTMLButtonElement>('[data-testid="annotation-category-select"]')?.dataset.value).toBe('accessibility')
+      expect(document.querySelector('select[data-testid="annotation-category-select"]')).toBeNull()
       expect(document.querySelector('[data-testid="annotation-chip-width"]')?.textContent).toContain('144px')
       expect(document.querySelector('[data-testid="annotation-chip-cornerRadius"]')?.textContent).toContain('8px')
     } finally {

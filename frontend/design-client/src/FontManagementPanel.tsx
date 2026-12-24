@@ -328,43 +328,33 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
               ? ' The original font file has not been verified. A matching name alone is insufficient.'
               : ' 原字体文件尚未校验，只有名称相同不能确认匹配。'}</small>}
           </span>
-          <select
-            aria-label={locale === 'en' ? `Replacement font for ${item.name}` : `替换 ${item.name} 的字体`}
+          <AppSelect
+            ariaLabel={locale === 'en' ? `Replacement font for ${item.name}` : `替换 ${item.name} 的字体`}
             value={selectedReplacement}
-            onChange={event => {
-              const nextFontId = event.currentTarget.value
+            options={[
+              ...(!rowHasSuggestedChoice ? [{
+                value: suggestedId,
+                label: `${suggestion.family || suggestedId}${locale === 'en' ? ' (Suggested)' : '（建议）'}`,
+              }] : []),
+              ...rowDocumentChoices.map(font => ({
+                value: font.id,
+                label: `${font.family}${font.style ? ` · ${font.style}` : ''}`,
+              })),
+              ...rowBundledChoices.map(entry => ({
+                value: entry.choice,
+                label: entry.label,
+                group: ({ en: 'Built-in fonts', 'zh-CN': '内置字体' } as const)[locale],
+              })),
+              ...rowLocalChoices.map(font => ({
+                value: localFontChoice(font),
+                label: localFontLabel(font),
+                group: tr('本机字体'),
+              })),
+            ]}
+            onChange={nextFontId => {
               setMissingOverrides(prev => ({ ...prev, [item.name]: nextFontId }))
             }}
-          >
-            {!rowHasSuggestedChoice && (
-              <option value={suggestedId}>
-                {suggestion.family || suggestedId}{locale === 'en' ? ' (Suggested)' : '（建议）'}
-              </option>
-            )}
-            {rowDocumentChoices.map(font => (
-              <option key={font.id} value={font.id}>
-                {font.family}{font.style ? ` · ${font.style}` : ''}
-              </option>
-            ))}
-            {rowBundledChoices.length > 0 && (
-              <optgroup label={({ en: 'Built-in fonts', 'zh-CN': '内置字体' } as const)[locale]}>
-                {rowBundledChoices.map(entry => (
-                  <option key={entry.choice} value={entry.choice}>
-                    {entry.label}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {rowLocalChoices.length > 0 && (
-              <optgroup label={tr('本机字体')}>
-                {rowLocalChoices.map(font => (
-                  <option key={localFontChoice(font)} value={localFontChoice(font)}>
-                    {localFontLabel(font)}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+          />
           <button type="button" onClick={() => void confirmMissing([item])}>{tr('替换这一项')}</button>
         </div>
       })}

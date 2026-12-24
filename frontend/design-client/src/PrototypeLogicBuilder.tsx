@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { AppSelect } from './AppSelect'
 import { logicActionLegend, useProfessionalDialogText } from './professional-dialog-messages'
 import { validatePrototype } from './automation/interactions'
 import type { DesignDocument, DesignNode } from './model'
@@ -124,9 +125,15 @@ function LiteralValue({ value, onChange }: { value: Expr & { kind: 'literal' }; 
   const [draft, setDraft] = useState(String(value.value))
   const editing = useRef(false)
   useEffect(() => { if (!editing.current) setDraft(String(value.value)) }, [value.value])
-  if (typeof value.value === 'boolean') return <select aria-label={tr('常量值')} value={String(value.value)} onChange={e => onChange({ ...value, value: e.target.value === 'true' })}>
-    <option value="true">{locale === 'en' ? 'True' : '真'}</option><option value="false">{locale === 'en' ? 'False' : '假'}</option>
-  </select>
+  if (typeof value.value === 'boolean') return <AppSelect
+    ariaLabel={tr('常量值')}
+    value={String(value.value)}
+    options={[
+      { value: 'true', label: locale === 'en' ? 'True' : '真' },
+      { value: 'false', label: locale === 'en' ? 'False' : '假' },
+    ]}
+    onChange={next => onChange({ ...value, value: next === 'true' })}
+  />
   const update = (text: string) => {
     setDraft(text)
     // Intermediate `-`, `.` or an empty field stays in the draft only.
@@ -159,25 +166,61 @@ function Expression({ value, onChange, variables, depth = 0 }: {
     else if (kind === 'ternary') onChange({ kind: 'ternary', cond: literal(), thenExpr: literal(), elseExpr: literal() })
     else onChange({ kind: 'literal', value: true })
   }
-  return <fieldset><legend>{tr('表达式')}</legend><select aria-label={tr('表达式类型')} value={value.kind} onChange={e => changeKind(e.target.value)}>
-    <option value="literal">{tr('常量')}</option><option value="variable">{tr('变量')}</option><option value="unary">{tr('一元运算')}</option><option value="binary">{tr('二元运算')}</option><option value="ternary">{tr('三元运算')}</option></select>
+  return <fieldset><legend>{tr('表达式')}</legend><AppSelect
+    ariaLabel={tr('表达式类型')}
+    value={value.kind}
+    options={[
+      { value: 'literal', label: tr('常量') },
+      { value: 'variable', label: tr('变量') },
+      { value: 'unary', label: tr('一元运算') },
+      { value: 'binary', label: tr('二元运算') },
+      { value: 'ternary', label: tr('三元运算') },
+    ]}
+    onChange={changeKind}
+  />
     {value.kind === 'literal' && <>
-      <select aria-label={tr('常量类型')} value={literalKindFor(value)} onChange={e => onChange({ kind: 'literal', value: literalValueFor(e.target.value) })}>
-        <option value="boolean">{tr('布尔')}</option><option value="number">{tr('数字')}</option><option value="string">{tr('文本')}</option><option value="color">{tr('颜色')}</option>
-      </select>
+      <AppSelect
+        ariaLabel={tr('常量类型')}
+        value={literalKindFor(value)}
+        options={[
+          { value: 'boolean', label: tr('布尔') },
+          { value: 'number', label: tr('数字') },
+          { value: 'string', label: tr('文本') },
+          { value: 'color', label: tr('颜色') },
+        ]}
+        onChange={kind => onChange({ kind: 'literal', value: literalValueFor(kind) })}
+      />
       <LiteralValue value={value} onChange={onChange} />
     </>}
-    {value.kind === 'variable' && <select aria-label={tr('表达式变量')} value={value.id} onChange={e => onChange({ ...value, id: e.target.value })}>{variables.map(([id, v]) => <option key={id} value={id}>{v.name}</option>)}</select>}
+    {value.kind === 'variable' && <AppSelect
+      ariaLabel={tr('表达式变量')}
+      value={value.id}
+      options={variables.map(([id, v]) => ({ value: id, label: v.name }))}
+      onChange={id => onChange({ ...value, id })}
+    />}
     {value.kind === 'unary' && <>
-      <select aria-label={tr('一元运算符')} value={value.op} onChange={e => onChange({ ...value, op: e.target.value as UnaryOp })}>
-        <option value="not">{tr('非')}</option><option value="negate">{tr('取负')}</option><option value="stringify">{tr('转为文本')}</option>
-      </select>
+      <AppSelect
+        ariaLabel={tr('一元运算符')}
+        value={value.op}
+        options={[
+          { value: 'not', label: tr('非') },
+          { value: 'negate', label: tr('取负') },
+          { value: 'stringify', label: tr('转为文本') },
+        ]}
+        onChange={op => onChange({ ...value, op: op as UnaryOp })}
+      />
       <Expression variables={variables} depth={depth + 1} value={value.arg} onChange={arg => onChange({ ...value, arg })} />
     </>}
     {value.kind === 'binary' && <>
-      <select aria-label={tr('二元运算符')} value={value.op} onChange={e => onChange({ ...value, op: e.target.value as typeof value.op })}>
-        {(['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'and', 'or', 'add', 'subtract', 'multiply', 'divide', 'concat'] as const).map(op => <option key={op} value={op}>{BINARY_OP_LABELS[op][locale === 'en' ? 1 : 0]}</option>)}
-      </select>
+      <AppSelect
+        ariaLabel={tr('二元运算符')}
+        value={value.op}
+        options={(['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'and', 'or', 'add', 'subtract', 'multiply', 'divide', 'concat'] as const).map(op => ({
+          value: op,
+          label: BINARY_OP_LABELS[op][locale === 'en' ? 1 : 0],
+        }))}
+        onChange={op => onChange({ ...value, op: op as typeof value.op })}
+      />
       <Expression variables={variables} depth={depth + 1} value={value.left} onChange={left => onChange({ ...value, left })} />
       <Expression variables={variables} depth={depth + 1} value={value.right} onChange={right => onChange({ ...value, right })} />
     </>}

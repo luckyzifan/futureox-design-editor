@@ -62,9 +62,11 @@ test('#4736 Figma Add interaction chooses another top-level frame, never an earl
     trigger: 'click',
     actions: [{ kind: 'navigate', target: detail.id }],
   })
-  const targetSelect = host.querySelector<HTMLSelectElement>('.interaction-card select[aria-label="动作目标"]')!
-  expect(targetSelect.value).toBe(detail.id)
-  const values = [...targetSelect.options].map(option => option.value)
+  const targetSelect = host.querySelector<HTMLButtonElement>('.interaction-card button[role="combobox"][aria-label="动作目标"]')!
+  expect(targetSelect.dataset.value).toBe(detail.id)
+  await act(async () => targetSelect.click())
+  const values = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')].map(option => option.dataset.value!)
+  await act(async () => targetSelect.click())
   expect(values).toEqual([home.id, detail.id])
   expect(values).not.toContain(mask.id)
   expect(values).not.toContain(button.id)

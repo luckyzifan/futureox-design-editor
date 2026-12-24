@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
+import {AppSelect} from './AppSelect'
 import type {SketchDisplaySnapshot} from '../../design-desktop/src/sketch-display-contract.mjs'
 import type {DesignDocument,Bounds} from './model'
 import {sketchDisplayDocument} from './sketch-display'
@@ -38,7 +39,14 @@ export function SketchDisplayPreview({snapshot}:{snapshot:SketchDisplaySnapshot}
   },[])
   return <div className="sketch-display-preview" data-testid="sketch-display-preview" data-ready={ready}>
     <div className="sketch-preview-controls">
-      <label>{tr('画板')}<select aria-label={tr('Sketch 预览画板')} value={root} onChange={e=>setRoot(e.target.value)}>{snapshot.artboards.length?snapshot.artboards.map(id=><option key={id} value={id}>{snapshot.document.nodes[id].name||id}</option>):<option value="">{tr('当前页面')}</option>}</select></label>
+      <label>{tr('画板')}<AppSelect
+        ariaLabel={tr('Sketch 预览画板')}
+        value={root}
+        options={snapshot.artboards.length
+          ? snapshot.artboards.map(id => ({ value: id, label: snapshot.document.nodes[id].name || id }))
+          : [{ value: '', label: tr('当前页面') }]}
+        onChange={setRoot}
+      /></label>
       <button type="button" onClick={fit}>{tr('适合画板')}</button><button type="button" onClick={()=>zoom(1)}>100%</button><button type="button" aria-label={tr('缩小')} onClick={()=>zoom(view.zoom/1.25)}>−</button><span>{Number((view.zoom*100).toFixed(1))}%</span><button type="button" aria-label={tr('放大')} onClick={()=>zoom(view.zoom*1.25)}>＋</button>
     </div>
     <p role="status">{error?tr(importWarningText(error,locale)):(!document?tr('正在准备原生图层…'):ready?platformModifierText(tr('原生图层已完成绘制；拖动平移，滚轮导航，Ctrl / ⌘＋滚轮缩放'),shortcutPlatform()):tr('正在按文档精度绘制…'))}</p>

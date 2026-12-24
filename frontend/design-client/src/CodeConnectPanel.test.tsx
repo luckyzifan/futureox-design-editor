@@ -96,18 +96,28 @@ function field<T extends HTMLElement = HTMLElement>(testId: string): T {
   return element as T
 }
 
-async function setFieldValue(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
+async function setFieldValue(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
   await act(async () => {
     const view = element.ownerDocument.defaultView
     if (!view) throw new Error('Missing window')
-    const proto = element.tagName === 'SELECT' ? view.HTMLSelectElement.prototype
-      : element.tagName === 'TEXTAREA' ? view.HTMLTextAreaElement.prototype
-        : view.HTMLInputElement.prototype
+    const proto = element.tagName === 'TEXTAREA' ? view.HTMLTextAreaElement.prototype
+      : view.HTMLInputElement.prototype
     const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
     setter?.call(element, value)
-    element.dispatchEvent(new view.Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+    element.dispatchEvent(new view.Event('input', { bubbles: true }))
     element.dispatchEvent(new view.Event('change', { bubbles: true }))
   })
+}
+
+function selectedTarget(): HTMLButtonElement {
+  return field<HTMLButtonElement>('code-connect-target-select')
+}
+
+async function chooseTarget(value: string) {
+  await act(async () => selectedTarget().click())
+  const option = document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${value}"]`)
+  expect(option).not.toBeNull()
+  await act(async () => option!.click())
 }
 
 function clickButton(text: string) {
@@ -146,8 +156,11 @@ describe('Code Connect dialog', () => {
     expect(targets.some(text => text.includes('Card') && text.includes('Component'))).toBe(true)
     expect(targets.some(text => text.includes('Instance') && text.includes(instance.id))).toBe(true)
     expect(targets.some(text => text.includes('Plain layer'))).toBe(false)
-    expect(field<HTMLSelectElement>('code-connect-target-select').value).toBe(instance.id)
-    expect(field<HTMLSelectElement>('code-connect-target-select').querySelector(`option[value="${button.id}"]`)).not.toBeNull()
+    expect(selectedTarget().dataset.value).toBe(instance.id)
+    expect(selectedTarget().querySelector('.app-select-label')?.textContent).toContain(instance.id)
+    await act(async () => selectedTarget().click())
+    expect(document.querySelector(`[role="listbox"] [role="option"][data-value="${button.id}"]`)).not.toBeNull()
+    await act(async () => selectedTarget().click())
     expect(listCodeConnectMappings(doc.id)).toEqual([])
   })
 
@@ -156,7 +169,7 @@ describe('Code Connect dialog', () => {
     const stateDoc = editor!.state.doc
     const documentBefore = JSON.stringify(stateDoc)
     const versionBefore = editor?.state.version
-    expect(field<HTMLSelectElement>('code-connect-target-select').value).toBe(instance.id)
+    expect(selectedTarget().dataset.value).toBe(instance.id)
     await setFieldValue(field<HTMLInputElement>('code-connect-label'), 'React')
     await setFieldValue(field<HTMLInputElement>('code-connect-component-name'), 'Button')
     await setFieldValue(field<HTMLInputElement>('code-connect-source'), "import { Button } from './Button'")
@@ -186,7 +199,7 @@ describe('Code Connect dialog', () => {
     expect(document.querySelector('[data-testid="code-connect-mapping"]')?.textContent).toContain('PrimaryButton')
 
     // A duplicate node+label with different fields is refused like the local MCP map.
-    await setFieldValue(field<HTMLSelectElement>('code-connect-target-select'), instance.id)
+    await chooseTarget(instance.id)
     await setFieldValue(field<HTMLInputElement>('code-connect-label'), 'React')
     await setFieldValue(field<HTMLInputElement>('code-connect-component-name'), 'Duplicate')
     await setFieldValue(field<HTMLInputElement>('code-connect-source'), "import { Duplicate } from './Duplicate'")
@@ -196,7 +209,7 @@ describe('Code Connect dialog', () => {
     expect(document.querySelector('[data-testid="code-connect-error"]')?.getAttribute('role')).toBe('alert')
 
     // Missing fields are rejected with an accessible error before save.
-    await setFieldValue(field<HTMLSelectElement>('code-connect-target-select'), instance.id)
+    await chooseTarget(instance.id)
     await setFieldValue(field<HTMLInputElement>('code-connect-label'), '')
     await act(async () => field<HTMLButtonElement>('code-connect-save').click())
     expect(document.querySelector('[data-testid="code-connect-error"]')?.textContent).toContain('Framework / label is required')
@@ -235,7 +248,7 @@ describe('Code Connect dialog', () => {
     expect(entry?.textContent).toContain('Instance')
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="dev-code-connect-open"]')?.click())
     expect(dialog()).not.toBeNull()
-    expect(field<HTMLSelectElement>('code-connect-target-select').value).toBe(instance.id)
+    expect(selectedTarget().dataset.value).toBe(instance.id)
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="code-connect-close"]')?.click())
     expect(dialog()).toBeNull()
     expect(button.name).toBe('Button')
@@ -287,7 +300,7 @@ describe('Code Connect entries', () => {
 
     await act(async () => { requestOpenCodeConnect({ nodeId: instance.id }) })
     expect(dialog()).not.toBeNull()
-    expect(field<HTMLSelectElement>('code-connect-target-select').value).toBe(instance.id)
+    expect(selectedTarget().dataset.value).toBe(instance.id)
     await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="code-connect-close"]')?.click())
     expect(dialog()).toBeNull()
   })
@@ -338,7 +351,7 @@ describe('Code Connect persistent desktop host', () => {
     expect(document.querySelector('[data-testid="code-connect-session-note"]')?.textContent).toContain('persist across app restarts')
     expect(document.querySelector('[data-testid="code-connect-session-note"]')?.textContent?.includes('not kept across app restarts')).toBe(false)
     expect(document.querySelector('[data-testid="code-connect-dialog"]')?.textContent).toContain('PersistedButton')
-    expect(field<HTMLSelectElement>('code-connect-target-select').value).toBe(instance.id)
+    expect(selectedTarget().dataset.value).toBe(instance.id)
 
     await setFieldValue(field<HTMLInputElement>('code-connect-label'), 'Vue')
     await setFieldValue(field<HTMLInputElement>('code-connect-component-name'), 'VueButton')

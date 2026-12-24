@@ -201,8 +201,15 @@ function buildRecursiveExportHtml() {
     '.card{border:1px solid var(--figma-color-border,#dcdfe6);border-radius:8px;padding:10px;background:var(--figma-color-bg-secondary,#f7f7f8);display:flex;flex-direction:column;gap:8px}' +
     '.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}' +
     '.label{font-weight:600;font-size:11px;color:var(--figma-color-text-secondary,#606773)}' +
-    'select,button{font:inherit;border-radius:6px}' +
-    'select{height:28px;padding:0 8px;border:1px solid var(--figma-color-border,#dcdfe6);background:var(--figma-color-bg,#ffffff);color:var(--figma-color-text,#181a1f)}' +
+    '.app-select-trigger,button{font:inherit;border-radius:6px}' +
+    '.app-select{position:relative;display:inline-block;min-width:150px}' +
+    '.app-select-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;height:28px;padding:0 8px;border:1px solid var(--figma-color-border,#dcdfe6);background:var(--figma-color-bg,#ffffff);color:var(--figma-color-text,#181a1f);cursor:pointer;text-align:left}' +
+    '.app-select-trigger:focus-visible{outline:2px solid var(--figma-color-border-brand,#0d99ff);outline-offset:1px}' +
+    '.app-select-caret{font-size:10px;color:var(--figma-color-text-secondary,#606773);flex-shrink:0}' +
+    '.app-select-menu{position:absolute;left:0;top:calc(100% + 4px);z-index:20;min-width:100%;max-height:180px;overflow:auto;padding:4px;border:1px solid var(--figma-color-border,#dcdfe6);border-radius:8px;background:var(--figma-color-bg,#ffffff);box-shadow:0 8px 24px rgba(0,0,0,.18)}' +
+    '.app-select-option{display:flex;align-items:center;width:100%;min-height:26px;padding:4px 8px;border:0;border-radius:6px;background:transparent;color:var(--figma-color-text,#181a1f);text-align:left;cursor:pointer;font-size:12px}' +
+    '.app-select-option:hover,.app-select-option.active{background:var(--figma-color-bg-hover,#f0f1f4)}' +
+    '.app-select-option.selected{background:var(--figma-color-bg-selected,#e5f4ff);color:var(--figma-color-text-brand,#007be5);font-weight:600}' +
     '.radio-group{display:flex;flex-direction:column;gap:5px}' +
     '.radio-opt{display:flex;align-items:center;gap:6px;cursor:pointer}' +
     '.list-wrap{flex:1;min-height:110px;border:1px solid var(--figma-color-border,#dcdfe6);border-radius:8px;overflow:auto;background:var(--figma-color-bg,#ffffff);padding:6px 8px}' +
@@ -226,7 +233,7 @@ function buildRecursiveExportHtml() {
     '<div class="wrap">' +
     '<div class="header"><div><h1 class="title">RecursiveExport</h1><p class="sub" id="summary">Loading selection…</p></div><button type="button" class="btn" id="refresh-btn">Refresh</button></div>' +
     '<div class="card">' +
-    '<div class="row"><span class="label">Scope</span><select id="scope-select"><option value="selection">Selected layers</option><option value="page">Current page</option></select></div>' +
+    '<div class="row"><span class="label">Scope</span><div class="app-select"><button type="button" id="scope-select" class="app-select-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="scope-menu" aria-label="Scope" data-menu="scope-menu" data-value="selection" value="selection"><span class="app-select-value">Selected layers</span><span class="app-select-caret" aria-hidden="true">▾</span></button><div id="scope-menu" class="app-select-menu hidden" role="listbox" aria-label="Scope"><button type="button" class="app-select-option selected" role="option" aria-selected="true" data-value="selection">Selected layers</button><button type="button" class="app-select-option" role="option" aria-selected="false" data-value="page">Current page</button></div></div></div>' +
     '<div class="label">Export structure</div>' +
     '<div class="radio-group">' +
     '<label class="radio-opt"><input type="radio" name="structure" value="flat" checked /><span>parent-sub-layer.xxx (flat)</span></label>' +
@@ -235,8 +242,8 @@ function buildRecursiveExportHtml() {
     '</div>' +
     '<div class="row">' +
     '<label class="radio-opt"><input type="checkbox" id="fallback-toggle" /><span>Include layers without export presets</span></label>' +
-    '<select id="format-select"><option value="png">PNG</option><option value="svg">SVG</option><option value="jpg">JPG</option><option value="pdf">PDF</option></select>' +
-    '<select id="scale-select"><option value="1x">1x</option><option value="2x">2x</option><option value="3x">3x</option></select>' +
+    '<div class="app-select"><button type="button" id="format-select" class="app-select-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="format-menu" aria-label="Fallback format" data-menu="format-menu" data-value="png" value="png"><span class="app-select-value">PNG</span><span class="app-select-caret" aria-hidden="true">▾</span></button><div id="format-menu" class="app-select-menu hidden" role="listbox" aria-label="Fallback format"><button type="button" class="app-select-option selected" role="option" aria-selected="true" data-value="png">PNG</button><button type="button" class="app-select-option" role="option" aria-selected="false" data-value="svg">SVG</button><button type="button" class="app-select-option" role="option" aria-selected="false" data-value="jpg">JPG</button><button type="button" class="app-select-option" role="option" aria-selected="false" data-value="pdf">PDF</button></div></div>' +
+    '<div class="app-select"><button type="button" id="scale-select" class="app-select-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="scale-menu" aria-label="Fallback scale" data-menu="scale-menu" data-value="1x" value="1x"><span class="app-select-value">1x</span><span class="app-select-caret" aria-hidden="true">▾</span></button><div id="scale-menu" class="app-select-menu hidden" role="listbox" aria-label="Fallback scale"><button type="button" class="app-select-option selected" role="option" aria-selected="true" data-value="1x">1x</button><button type="button" class="app-select-option" role="option" aria-selected="false" data-value="2x">2x</button><button type="button" class="app-select-option" role="option" aria-selected="false" data-value="3x">3x</button></div></div>' +
     '</div></div>' +
     '<div class="list-wrap" id="preview-list"></div>' +
     '<div class="status" id="status"></div>' +
@@ -330,13 +337,96 @@ function buildRecursiveExportHtml() {
     '  for (var i = 0; i < radios.length; i++) if (radios[i].checked) return radios[i].value;' +
     '  return "flat";' +
     '}' +
+    'function getSelectValue(id) {' +
+    '  var trigger = el(id);' +
+    '  return (trigger && trigger.getAttribute("data-value")) || "";' +
+    '}' +
+    'function setSelectValue(id, value) {' +
+    '  var trigger = el(id);' +
+    '  if (!trigger) return;' +
+    '  trigger.setAttribute("data-value", value);' +
+    '  trigger.value = value;' +
+    '  var menu = el(trigger.getAttribute("data-menu"));' +
+    '  var valueNode = trigger.querySelector(".app-select-value");' +
+    '  if (!menu) return;' +
+    '  for (var i = 0; i < menu.children.length; i++) {' +
+    '    var option = menu.children[i];' +
+    '    var selected = option.getAttribute("data-value") === value;' +
+    '    option.setAttribute("aria-selected", selected ? "true" : "false");' +
+    '    if (selected) {' +
+    '      option.classList.add("selected");' +
+    '      if (valueNode) valueNode.textContent = option.textContent;' +
+    '    } else {' +
+    '      option.classList.remove("selected");' +
+    '    }' +
+    '  }' +
+    '}' +
+    'function closeMenus(except) {' +
+    '  var menus = document.querySelectorAll(".app-select-menu");' +
+    '  for (var i = 0; i < menus.length; i++) {' +
+    '    if (menus[i] !== except) menus[i].classList.add("hidden");' +
+    '  }' +
+    '  var triggers = document.querySelectorAll(".app-select-trigger");' +
+    '  for (var j = 0; j < triggers.length; j++) triggers[j].setAttribute("aria-expanded", "false");' +
+    '}' +
+    'function initAppSelect(id) {' +
+    '  var trigger = el(id);' +
+    '  if (!trigger) return;' +
+    '  var menu = el(trigger.getAttribute("data-menu"));' +
+    '  if (!menu) return;' +
+    '  function close() { menu.classList.add("hidden"); trigger.setAttribute("aria-expanded", "false"); }' +
+    '  function open() {' +
+    '    closeMenus(menu);' +
+    '    var selected = getSelectValue(id);' +
+    '    for (var i = 0; i < menu.children.length; i++) {' +
+    '      menu.children[i].classList.toggle("active", menu.children[i].getAttribute("data-value") === selected);' +
+    '    }' +
+    '    menu.classList.remove("hidden");' +
+    '    trigger.setAttribute("aria-expanded", "true");' +
+    '  }' +
+    '  function choose(value) {' +
+    '    setSelectValue(id, value);' +
+    '    close();' +
+    '    trigger.focus();' +
+    '    requestPlan();' +
+    '  }' +
+    '  trigger.addEventListener("click", function (event) { event.stopPropagation(); if (menu.classList.contains("hidden")) open(); else close(); });' +
+    '  menu.addEventListener("click", function (event) { event.stopPropagation(); var option = event.target; while (option && option !== menu && !option.hasAttribute("data-value")) option = option.parentElement; if (option && option !== menu) choose(option.getAttribute("data-value")); });' +
+    '  trigger.addEventListener("keydown", function (event) {' +
+    '    var options = menu.children;' +
+    '    if (event.key === "ArrowDown" || event.key === "ArrowUp") {' +
+    '      event.preventDefault();' +
+    '      if (menu.classList.contains("hidden")) {' +
+    '        open();' +
+    '        if (event.key === "ArrowUp" && options.length) {' +
+    '          for (var k = 0; k < options.length; k++) options[k].classList.toggle("active", k === options.length - 1);' +
+    '        }' +
+    '      } else {' +
+    '        var current = -1;' +
+    '        for (var i = 0; i < options.length; i++) if (options[i].classList.contains("active")) current = i;' +
+    '        var next = (current + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;' +
+    '        if (current < 0) next = event.key === "ArrowDown" ? 0 : options.length - 1;' +
+    '        for (var j = 0; j < options.length; j++) options[j].classList.toggle("active", j === next);' +
+    '      }' +
+    '    } else if (event.key === "Enter" || event.key === " ") {' +
+    '      event.preventDefault();' +
+    '      if (menu.classList.contains("hidden")) { open(); return; }' +
+    '      var active = menu.querySelector(".app-select-option.active");' +
+    '      if (active) choose(active.getAttribute("data-value")); else close();' +
+    '    } else if (event.key === "Escape") {' +
+    '      if (!menu.classList.contains("hidden")) { event.preventDefault(); event.stopPropagation(); close(); }' +
+    '    } else if (event.key === "Tab") {' +
+    '      close();' +
+    '    }' +
+    '  });' +
+    '}' +
     'function currentOptions() {' +
     '  return {' +
-    '    scope: el("scope-select").value,' +
+    '    scope: getSelectValue("scope-select"),' +
     '    structure: currentStructure(),' +
     '    includeFallback: el("fallback-toggle").checked,' +
-    '    fallbackFormat: el("format-select").value,' +
-    '    fallbackScale: el("scale-select").value,' +
+    '    fallbackFormat: getSelectValue("format-select"),' +
+    '    fallbackScale: getSelectValue("scale-select"),' +
     '  };' +
     '}' +
     'function setStatus(text, kind) {' +
@@ -360,10 +450,10 @@ function buildRecursiveExportHtml() {
     '  link.click();' +
     '}' +
     'function renderPlan(msg) {' +
-    '  el("scope-select").value = msg.scope;' +
+    '  setSelectValue("scope-select", msg.scope);' +
     '  el("fallback-toggle").checked = !!msg.includeFallback;' +
-    '  el("format-select").value = msg.fallbackFormat || "png";' +
-    '  el("scale-select").value = msg.fallbackScale || "1x";' +
+    '  setSelectValue("format-select", msg.fallbackFormat || "png");' +
+    '  setSelectValue("scale-select", msg.fallbackScale || "1x");' +
     '  var radios = document.querySelectorAll("input[name=structure]");' +
     '  for (var i = 0; i < radios.length; i++) radios[i].checked = radios[i].value === msg.structure;' +
     '  el("summary").textContent = "Selection: " + msg.selectionCount + " | Page (" + msg.pageName + "): " + msg.pageCount + " | Export files: " + msg.items.length;' +
@@ -442,10 +532,11 @@ function buildRecursiveExportHtml() {
     '    setStatus(msg.message || "Export failed.", "err");' +
     '  }' +
     '};' +
-    'el("scope-select").addEventListener("change", requestPlan);' +
+    'initAppSelect("scope-select");' +
+    'initAppSelect("format-select");' +
+    'initAppSelect("scale-select");' +
+    'document.addEventListener("click", function () { closeMenus(null); });' +
     'el("fallback-toggle").addEventListener("change", requestPlan);' +
-    'el("format-select").addEventListener("change", requestPlan);' +
-    'el("scale-select").addEventListener("change", requestPlan);' +
     'var radios = document.querySelectorAll("input[name=structure]");' +
     'for (var r = 0; r < radios.length; r++) radios[r].addEventListener("change", requestPlan);' +
     'el("refresh-btn").addEventListener("click", requestPlan);' +

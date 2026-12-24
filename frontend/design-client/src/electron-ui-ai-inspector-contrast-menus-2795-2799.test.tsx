@@ -440,7 +440,9 @@ describe('#2797 Modal & Inspector contrast blindness, Escape/focus traps & theme
     expect(panel!.getAttribute('role')).toBe('dialog')
     expect(panel!.contains(document.activeElement)).toBe(true)
 
-    const select = panel!.querySelector<HTMLSelectElement>('select')!
+    expect(panel!.querySelector('select')).toBeNull()
+    const select = panel!.querySelector<HTMLButtonElement>('.render-profile-sample-select [role="combobox"]')!
+    expect(select.dataset.value).toBe('')
     expect(select.style.backgroundColor).toBe('rgb(34, 43, 61)')
     expect(select.style.color).toBe('rgb(238, 242, 249)')
 
