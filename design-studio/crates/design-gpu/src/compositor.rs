@@ -13,10 +13,10 @@ use futureox_design_kernel::{
     texture_replay::{SourcePlan, TileOutcome, TilePlan as TextureTilePlan},
 };
 mod images;
-use images::{image_adjust_tag, Variant};
+use foldhash::{HashMap, HashMapExt};
+use images::{Variant, image_adjust_tag};
 #[cfg(test)]
 use images::{adjusted_image_pixels, image_key, image_key_parts};
-use foldhash::{HashMap, HashMapExt};
 
 const BLENDS: [&str; 21] = [
     "normal",
@@ -2262,15 +2262,8 @@ impl<'c> Compositor<'_, '_, 'c> {
             let level = self.paint_level(n, p, dims);
             let adjust = image_adjust_tag(p.adjust.as_ref());
             let key = Variant(asset, level, adjust);
-            let image = *self
-                .images
-                .get(&key)
-                .ok_or("Missing image texture")?;
-            let origin = self
-                .image_slots
-                .get(&key)
-                .copied()
-                .unwrap_or([0, 0]);
+            let image = *self.images.get(&key).ok_or("Missing image texture")?;
+            let origin = self.image_slots.get(&key).copied().unwrap_or([0, 0]);
             atlased_image = origin != [0, 0];
             inputs.push(image);
             if self.scene.float_compositing || sample < 4 {
@@ -3514,7 +3507,10 @@ impl<'c> Compositor<'_, '_, 'c> {
                 .copied()
                 .ok_or("Missing Gaussian source dimensions")?;
             let key = Variant(id, 0, None);
-            let asset = *self.images.get(&key).ok_or("Missing Gaussian source texture")?;
+            let asset = *self
+                .images
+                .get(&key)
+                .ok_or("Missing Gaussian source texture")?;
             (
                 asset,
                 Some(size),
@@ -4246,10 +4242,9 @@ impl<'c> Compositor<'_, '_, 'c> {
                     1.,
                 ]);
                 if fx.evaluated_glass().is_some() {
-                    let values =
-                        futureox_design_kernel::material::GlassMaterial::new(fx, scale)
-                            .with_center([center.x, center.y])
-                            .uniforms();
+                    let values = futureox_design_kernel::material::GlassMaterial::new(fx, scale)
+                        .with_center([center.x, center.y])
+                        .uniforms();
                     u[36..39].copy_from_slice(&values[..3]);
                     u[40..49].copy_from_slice(&values[4..13]);
                 }

@@ -824,7 +824,10 @@ impl SdrStorage {
                 let upper = f32::from_bits((bucket_id << 15) | 0x7fff);
                 let lo = thresholds.partition_point(|&threshold| threshold <= lower);
                 let hi = thresholds.partition_point(|&threshold| threshold <= upper);
-                debug_assert!(hi - lo <= 1, "at most one threshold per 15-bit float bucket");
+                debug_assert!(
+                    hi - lo <= 1,
+                    "at most one threshold per 15-bit float bucket"
+                );
                 let bias = if lo < 255 && (thresholds[lo].to_bits() >> 15) == bucket_id {
                     let t_lo = thresholds[lo].to_bits() & 0x7fff;
                     debug_assert!(t_lo > 0);
@@ -1274,7 +1277,11 @@ mod sdr_storage_tests {
         let first_bucket = storage.first_bit_bucket_m1 + 1;
         let last_key = 1f32.to_bits() >> 15;
         let bucket_len = (last_key + 1 - first_bucket) as usize;
-        for (offset, &packed) in storage.packed_buckets[1..].iter().take(bucket_len).enumerate() {
+        for (offset, &packed) in storage.packed_buckets[1..]
+            .iter()
+            .take(bucket_len)
+            .enumerate()
+        {
             let lo = (packed >> 16) as u8;
             let bits = (first_bucket + offset as u32) << 15;
             let high = f32::from_bits(bits | 0x7fff);

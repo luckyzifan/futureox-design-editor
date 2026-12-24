@@ -155,7 +155,9 @@ fn pack_atlas_pages(
     order.sort_unstable_by(|&a, &b| {
         let sa = sources[a].2.rect;
         let sb = sources[b].2.rect;
-        sb.h.cmp(&sa.h).then_with(|| sb.w.cmp(&sa.w)).then_with(|| a.cmp(&b))
+        sb.h.cmp(&sa.h)
+            .then_with(|| sb.w.cmp(&sa.w))
+            .then_with(|| a.cmp(&b))
     });
     struct Shelf {
         y: u32,

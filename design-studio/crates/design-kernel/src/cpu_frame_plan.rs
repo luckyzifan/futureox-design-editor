@@ -44,8 +44,11 @@ impl PageHalo {
                 concealed.insert(id.to_owned());
             }
             let matrix = parent.concat(node.transform);
-            let own = if coherent { effect_halo(node, matrix) }
-                else { crate::geometry_snapshot::effect_read_halo(doc, node, matrix) };
+            let own = if coherent {
+                effect_halo(node, matrix)
+            } else {
+                crate::geometry_snapshot::effect_read_halo(doc, node, matrix)
+            };
             own.saturating_add(
                 node.children
                     .iter()
@@ -160,18 +163,24 @@ impl CpuFramePlan {
             let mut entries = Vec::new();
             let mut overflow = false;
             let mut first_tile_support = 0.;
-            crate::export::visit_backdrops(doc, &page.children, camera, false, |bounds, support| {
-                if !bounds.intersect(region).empty() {
-                    first_tile_support += support;
-                }
-                // At most 96 KiB of ordered bounds; larger pages retain the
-                // exact traversal including its per-tile dependency checks.
-                if !overflow && entries.len() < 4096 && entries.try_reserve(1).is_ok() {
-                    entries.push((bounds, support));
-                } else {
-                    overflow = true;
-                }
-            })?;
+            crate::export::visit_backdrops(
+                doc,
+                &page.children,
+                camera,
+                false,
+                |bounds, support| {
+                    if !bounds.intersect(region).empty() {
+                        first_tile_support += support;
+                    }
+                    // At most 96 KiB of ordered bounds; larger pages retain the
+                    // exact traversal including its per-tile dependency checks.
+                    if !overflow && entries.len() < 4096 && entries.try_reserve(1).is_ok() {
+                        entries.push((bounds, support));
+                    } else {
+                        overflow = true;
+                    }
+                },
+            )?;
             self.backdrops = if overflow {
                 Backdrops::Traverse
             } else {
@@ -283,7 +292,9 @@ impl FrameGeometry {
         Some(result)
     }
     pub fn cull(&mut self, node: &Node, matrix: Transform, support: Rect) {
-        if self.retiring { return; }
+        if self.retiring {
+            return;
+        }
         let key = std::ptr::from_ref(node);
         let charge = 4 * (std::mem::size_of::<(*const Node, Leaf)>() + 16);
         if self.bytes + charge <= self.limit && self.leaves.try_reserve(1).is_ok() {
@@ -305,7 +316,9 @@ impl FrameGeometry {
         path: &Path,
         prepared: &Prepared,
     ) {
-        if self.retiring { return; }
+        if self.retiring {
+            return;
+        }
         self.cull(node, prepared.matrix, support);
         let Some(entry) = self.leaves.get_mut(&std::ptr::from_ref(node)) else {
             return;

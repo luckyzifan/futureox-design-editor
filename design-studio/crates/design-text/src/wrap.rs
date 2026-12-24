@@ -42,11 +42,7 @@ pub fn coalesce_cluster_advances(
 /// Pack sorted legal break byte offsets into a `u64` bitset indexed by cluster
 /// position `0..=entries.len()` in `O(entries.len() + breaks.len())` time via
 /// two-pointer merge, eliminating per-cluster binary searches during wrapping.
-pub fn build_break_bitset(
-    entries: &[(usize, f64)],
-    end_byte: usize,
-    breaks: &[usize],
-) -> Vec<u64> {
+pub fn build_break_bitset(entries: &[(usize, f64)], end_byte: usize, breaks: &[usize]) -> Vec<u64> {
     let total = entries.len() + 1;
     let mut bits = vec![0u64; total.div_ceil(64)];
     if breaks.is_empty() {
@@ -627,15 +623,9 @@ mod tests {
                 |i| break_bitset_contains(&bits, i),
             );
             assert_eq!(
-                greedy_wrap_line_count(
-                    &entries,
-                    width,
-                    [0.; 2],
-                    false,
-                    usize::MAX,
-                    measure,
-                    |i| break_bitset_contains(&bits, i)
-                ),
+                greedy_wrap_line_count(&entries, width, [0.; 2], false, usize::MAX, measure, |i| {
+                    break_bitset_contains(&bits, i)
+                }),
                 ranges.len()
             );
             if ranges.len() > 2 {
@@ -659,12 +649,24 @@ mod tests {
         let bits = build_break_bitset(&entries, text.len(), &breaks);
         let measure = |i: usize| (text[entries[i].0..].starts_with(' '), 0.0);
         let width = 6.0;
-        let greedy = greedy_wrap_ranges(&entries, 0..text.len(), width, [0.; 2], false, measure, |i| {
-            break_bitset_contains(&bits, i)
-        });
-        let kp = knuth_plass_wrap_ranges(&entries, 0..text.len(), width, [0.; 2], false, measure, |i| {
-            break_bitset_contains(&bits, i)
-        });
+        let greedy = greedy_wrap_ranges(
+            &entries,
+            0..text.len(),
+            width,
+            [0.; 2],
+            false,
+            measure,
+            |i| break_bitset_contains(&bits, i),
+        );
+        let kp = knuth_plass_wrap_ranges(
+            &entries,
+            0..text.len(),
+            width,
+            [0.; 2],
+            false,
+            measure,
+            |i| break_bitset_contains(&bits, i),
+        );
         assert_eq!(
             kp.iter().map(|r| &text[r.clone()]).collect::<String>(),
             text

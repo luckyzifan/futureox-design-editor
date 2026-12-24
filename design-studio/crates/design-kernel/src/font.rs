@@ -1790,17 +1790,20 @@ impl Fonts {
         // bytes that shaping actually read. Paint, node id and outlines are
         // absent: this entry is a measurement, not a raster.
         key.clear();
-        serde_json::to_writer(&mut *key, &(
-            text,
-            size.to_bits(),
-            width.map(f64::to_bits),
-            style,
-            runs,
-            text_path,
-            font_line_box,
-            max_height.map(f64::to_bits),
-            overflow_unbroken,
-        ))
+        serde_json::to_writer(
+            &mut *key,
+            &(
+                text,
+                size.to_bits(),
+                width.map(f64::to_bits),
+                style,
+                runs,
+                text_path,
+                font_line_box,
+                max_height.map(f64::to_bits),
+                overflow_unbroken,
+            ),
+        )
         .ok()?;
         if key.len() > 65_536 {
             return None;
@@ -1817,7 +1820,11 @@ impl Fonts {
             .get(key);
         Ok(hit)
     }
-    fn remember_measure(&self, key: Vec<u8>, layout: TextLayout) -> Result<Arc<TextLayout>, String> {
+    fn remember_measure(
+        &self,
+        key: Vec<u8>,
+        layout: TextLayout,
+    ) -> Result<Arc<TextLayout>, String> {
         let charge = 256
             + key.len()
             + layout.glyphs.len() * 160
@@ -2170,7 +2177,10 @@ impl Fonts {
         let fallback_source;
         let source = match self.source_names.get(&node.id) {
             Some(source) => source,
-            None => { fallback_source = SketchSourceNames::from_bindings(&node.bindings)?; &fallback_source }
+            None => {
+                fallback_source = SketchSourceNames::from_bindings(&node.bindings)?;
+                &fallback_source
+            }
         };
         let mut styled: Option<TextStyle> = None;
         let mut changed = false;
@@ -2190,15 +2200,24 @@ impl Fonts {
             }
         }
         for name in &source.fallbacks {
-            if styled.as_ref().map_or(style.fallbacks.len(), |s| s.fallbacks.len()) >= 16 {
+            if styled
+                .as_ref()
+                .map_or(style.fallbacks.len(), |s| s.fallbacks.len())
+                >= 16
+            {
                 break;
             }
             if let Some(id) = self.local_face_id(name) {
-                let present = styled.as_ref().map_or(style.fallbacks.as_slice(), |s| s.fallbacks.as_slice())
+                let present = styled
+                    .as_ref()
+                    .map_or(style.fallbacks.as_slice(), |s| s.fallbacks.as_slice())
                     .iter()
                     .any(|font| font == id);
                 if !present {
-                    styled.get_or_insert_with(|| style.clone()).fallbacks.push(id.to_owned());
+                    styled
+                        .get_or_insert_with(|| style.clone())
+                        .fallbacks
+                        .push(id.to_owned());
                     changed = true;
                 }
             }
@@ -2227,14 +2246,22 @@ impl Fonts {
         }
         if had_unresolved {
             for fb in &self.local.sketch_system_fallbacks {
-                let target = styled.get_or_insert_with(|| style.clone()); if target.fallbacks.len() >= 16 { break; }
+                let target = styled.get_or_insert_with(|| style.clone());
+                if target.fallbacks.len() >= 16 {
+                    break;
+                }
                 if target.font_id != *fb && !target.fallbacks.iter().any(|font| font == fb) {
                     target.fallbacks.push(fb.clone());
                     changed = true;
                 }
             }
         }
-        changed.then(|| (styled.unwrap_or_else(|| style.clone()), resolved_runs.unwrap_or_else(|| runs.to_vec())))
+        changed.then(|| {
+            (
+                styled.unwrap_or_else(|| style.clone()),
+                resolved_runs.unwrap_or_else(|| runs.to_vec()),
+            )
+        })
     }
     fn host_outline_token(&self, node: &Node) -> String {
         if !self.local_source_fonts || self.local.faces.is_empty() {
@@ -2244,8 +2271,11 @@ impl Fonts {
         let source = match self.source_names.get(&node.id) {
             Some(source) => source,
             None => {
-                let Some(source) = SketchSourceNames::from_bindings(&node.bindings) else { return String::new(); };
-                fallback_source = source; &fallback_source
+                let Some(source) = SketchSourceNames::from_bindings(&node.bindings) else {
+                    return String::new();
+                };
+                fallback_source = source;
+                &fallback_source
             }
         };
         let fallback_tag = if self.local.sketch_system_fallbacks.is_empty() {
@@ -2293,7 +2323,10 @@ impl Fonts {
             Some(source) => source,
             None => {
                 let Some(source) = SketchSourceNames::from_bindings(&node.bindings)
-                    .or_else(|| crate::fig::weight::WeightSlots::retained_source_names(node)) else { return false; };
+                    .or_else(|| crate::fig::weight::WeightSlots::retained_source_names(node))
+                else {
+                    return false;
+                };
                 fallback_source = source;
                 &fallback_source
             }
@@ -2400,7 +2433,11 @@ impl Fonts {
         }
         Ok(result)
     }
-    pub(crate) fn node_measure_shared(&self, node: &Node, width: Option<f64>) -> Result<Arc<TextLayout>, String> {
+    pub(crate) fn node_measure_shared(
+        &self,
+        node: &Node,
+        width: Option<f64>,
+    ) -> Result<Arc<TextLayout>, String> {
         validate_node(node)?;
         let fallback;
         let style = match &node.text_style {
@@ -3238,16 +3275,31 @@ impl Fonts {
             thread_local! {
                 static MEASURE_KEY_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
             }
-            MEASURE_KEY_SCRATCH.with(|cell| -> Result<Option<Result<Arc<TextLayout>, Vec<u8>>>, String> {
-                let mut buf = cell.borrow_mut();
-                let out = self.measure_key_into(text, size, style, runs, width, text_path, font_line_box, max_height, overflow_unbroken, &mut buf)
-                    .map(|()| self.cached_measure(&buf)).transpose()?
-                    .map(|hit| hit.ok_or_else(|| buf.clone()));
-                if buf.capacity() > 65_536 {
-                    *buf = Vec::new();
-                }
-                Ok(out)
-            })?
+            MEASURE_KEY_SCRATCH.with(
+                |cell| -> Result<Option<Result<Arc<TextLayout>, Vec<u8>>>, String> {
+                    let mut buf = cell.borrow_mut();
+                    let out = self
+                        .measure_key_into(
+                            text,
+                            size,
+                            style,
+                            runs,
+                            width,
+                            text_path,
+                            font_line_box,
+                            max_height,
+                            overflow_unbroken,
+                            &mut buf,
+                        )
+                        .map(|()| self.cached_measure(&buf))
+                        .transpose()?
+                        .map(|hit| hit.ok_or_else(|| buf.clone()));
+                    if buf.capacity() > 65_536 {
+                        *buf = Vec::new();
+                    }
+                    Ok(out)
+                },
+            )?
         } else {
             None
         };
@@ -3256,8 +3308,19 @@ impl Fonts {
             Some(Err(key)) => Some(key),
             None => None,
         };
-        let layout = self.layout_computed(text, size, style, runs, width, output, text_path,
-            font_line_box, max_height, overflow_unbroken, underline_styles)?;
+        let layout = self.layout_computed(
+            text,
+            size,
+            style,
+            runs,
+            width,
+            output,
+            text_path,
+            font_line_box,
+            max_height,
+            overflow_unbroken,
+            underline_styles,
+        )?;
         if let Some(key) = key {
             return self.remember_measure(key, layout);
         }
@@ -3716,7 +3779,11 @@ impl Fonts {
                             &can_break,
                         )
                     };
-                    if balanced_ranges.len() > greedy.len() { greedy } else { balanced_ranges }
+                    if balanced_ranges.len() > greedy.len() {
+                        greedy
+                    } else {
+                        balanced_ranges
+                    }
                 } else {
                     greedy
                 };
@@ -4700,9 +4767,17 @@ impl Fonts {
                     raster.transform = shear_matrix.concat(raster.transform);
                 }
             }
-            let coalesce_deco = text_path.is_none() && glyph.path_transform.is_none() && output != OutlineOutput::MotionSpans && raster.is_none() && colr_layer_paths.is_empty() && !outline.commands.is_empty();
+            let coalesce_deco = text_path.is_none()
+                && glyph.path_transform.is_none()
+                && output != OutlineOutput::MotionSpans
+                && raster.is_none()
+                && colr_layer_paths.is_empty()
+                && !outline.commands.is_empty();
             for (underline, enabled) in [
-                (true, !is_marker && run.is_some_and(|r| r.underline || r.link.is_some())),
+                (
+                    true,
+                    !is_marker && run.is_some_and(|r| r.underline || r.link.is_some()),
+                ),
                 (false, !is_marker && run.is_some_and(|r| r.strikethrough)),
             ] {
                 if !enabled {
@@ -4740,11 +4815,26 @@ impl Fonts {
                     if coalesce_deco {
                         list_decorations::push_coalesced_bar(
                             &mut glyph_bars,
-                            list_decorations::DecoBar { x0: x, x1: x + glyph.advance, y: bar_y, h, color: color.clone(), link: link.clone() },
+                            list_decorations::DecoBar {
+                                x0: x,
+                                x1: x + glyph.advance,
+                                y: bar_y,
+                                h,
+                                color: color.clone(),
+                                link: link.clone(),
+                            },
                         );
                     } else {
                         outline.commands.extend(
-                            list_decorations::bar_to_path(&list_decorations::DecoBar { x0: x, x1: x + glyph.advance, y: bar_y, h, color: None, link: None }).commands,
+                            list_decorations::bar_to_path(&list_decorations::DecoBar {
+                                x0: x,
+                                x1: x + glyph.advance,
+                                y: bar_y,
+                                h,
+                                color: None,
+                                link: None,
+                            })
+                            .commands,
                         );
                     }
                 };
@@ -4870,12 +4960,24 @@ impl Fonts {
             } else {
                 push_span(color, outline, None);
             }
-            list_decorations::assign_bars(&mut glyph_bars, output, &spans, &mut span_bars, &mut path_bars);
+            list_decorations::assign_bars(
+                &mut glyph_bars,
+                output,
+                &spans,
+                &mut span_bars,
+                &mut path_bars,
+            );
             if total_commands > 2_000_000 {
                 return Err("Text outline work budget exceeded".into());
             }
         }
-        list_decorations::flush_bars(output, &mut path, &mut spans, &mut path_bars, &mut span_bars);
+        list_decorations::flush_bars(
+            output,
+            &mut path,
+            &mut spans,
+            &mut path_bars,
+            &mut span_bars,
+        );
         drop(outline_guard);
         Ok(TextLayout {
             spans: spans
@@ -4904,201 +5006,11 @@ impl Fonts {
         })
     }
 }
-/// Unicode `Default_Ignorable_Code_Point` property (UAX #44 / DerivedCoreProperties).
-/// Standalone default-ignorable code points have zero advance and paint no ink
-/// (never falling through to `.notdef`), while remaining addressable in UTF-16
-/// caret/cluster ranges and participating in ZWJ / Variation-Selector shaping.
-fn is_default_ignorable(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x00AD                  // SOFT HYPHEN
-        | 0x034F                // COMBINING GRAPHEME JOINER
-        | 0x061C                // ARABIC LETTER MARK
-        | 0x115F..=0x1160       // HANGUL CHOSEONG / JUNGSEONG FILLER
-        | 0x17B4..=0x17B5       // KHMER VOWEL INHERENT AQ / AA
-        | 0x180B..=0x180F       // MONGOLIAN FREE VARIATION SELECTORS & MVS
-        | 0x200B..=0x200F       // ZWSP, ZWNJ, ZWJ, LRM, RLM
-        | 0x202A..=0x202E       // BiDi LRE, RLE, PDF, LRO, RLO
-        | 0x2060..=0x206F       // WORD JOINER, invisible operators, BiDi isolates
-        | 0x3164                // HANGUL FILLER
-        | 0xFE00..=0xFE0F       // VARIATION SELECTORS VS1..VS16
-        | 0xFEFF                // ZERO WIDTH NO-BREAK SPACE (BOM)
-        | 0xFFA0                // HALFWIDTH HANGUL FILLER
-        | 0xFFF0..=0xFFF8       // Specials default-ignorables
-        | 0x1BCA0..=0x1BCA3     // Shorthand format controls
-        | 0x1D173..=0x1D17A     // Musical symbol beam/tie/slur controls
-        | 0xE0000..=0xE0FFF     // Tags & Variation Selectors Supplement (VS17..VS256)
-    )
-}
-
-fn is_ignorable_or_control(c: char) -> bool {
-    c.is_control() || is_default_ignorable(c)
-}
-
-enum PlatformScriptPreference {
-    Ordered(&'static [&'static str]),
-    CjkHan,
-    None,
-}
-
-fn is_cjk_han_platform_family(key: &str) -> bool {
-    matches!(
-        key,
-        "microsoftyaheiui"
-            | "microsoftyahei"
-            | "microsoftjhengheiui"
-            | "microsoftjhenghei"
-            | "notosanscjksc"
-            | "notosanscjktc"
-            | "yugothicui"
-            | "yugothic"
-            | "notosanscjkjp"
-            | "malgungothic"
-            | "notosanscjkkr"
-    )
-}
-
-/// UTS #51 `Emoji_Presentation=Yes` ranges plus keycap/pictographic blocks so
-/// emoji clusters prioritize `Segoe UI Emoji` / `Noto Color Emoji` ahead of
-/// `Segoe UI Symbol` and CJK fullwidth symbol tables.
-fn is_default_emoji_presentation(c: char) -> bool {
-    matches!(
-        c as u32,
-        0x231A..=0x231B
-        | 0x23E9..=0x23EC
-        | 0x23F0
-        | 0x23F3
-        | 0x25FD..=0x25FE
-        | 0x2614..=0x2615
-        | 0x2648..=0x2653
-        | 0x267F
-        | 0x2693
-        | 0x26A1
-        | 0x26AA..=0x26AB
-        | 0x26BD..=0x26BE
-        | 0x26C4..=0x26C5
-        | 0x26CE
-        | 0x26D4
-        | 0x26EA
-        | 0x26F2..=0x26F3
-        | 0x26F5
-        | 0x26FA
-        | 0x26FD
-        | 0x2705
-        | 0x270A..=0x270B
-        | 0x2728
-        | 0x274C
-        | 0x274E
-        | 0x2753..=0x2755
-        | 0x2757
-        | 0x2795..=0x2797
-        | 0x27B0
-        | 0x27BF
-        | 0x2B1B..=0x2B1C
-        | 0x2B50
-        | 0x2B55
-        | 0x1F004
-        | 0x1F0CF
-        | 0x1F18E
-        | 0x1F191..=0x1F19A
-        | 0x1F1E6..=0x1F1FF
-        | 0x1F201..=0x1F251
-        | 0x1F300..=0x1F6FF
-        | 0x1F7E0..=0x1F7EB
-        | 0x1F900..=0x1FAFF
-    )
-}
-
-/// DirectWrite-style script-to-family priority for host platform fallbacks.
-/// Script-specialized OS faces are tried first for their script; all remaining
-/// installed platform families still follow in host-declared order.
-fn cluster_platform_script_preference(cluster: &str) -> PlatformScriptPreference {
-    const EMOJI: &[&str] = &["segoeuiemoji", "notocoloremoji", "applecoloremoji", "applesymbols", "segoeuisymbol"];
-    const TEXT_SYMBOL: &[&str] = &[
-        "applesymbols",
-        "segoeuisymbol",
-        "segoeui",
-        "tahoma",
-        "dejavusans",
-        "segoeuiemoji",
-        "notocoloremoji",
-    ];
-    const INDIC: &[&str] = &["nirmalaui", "kohinoordevanagari"];
-    const THAI: &[&str] = &["leelawadeeui", "thonburi", "tahoma"];
-    const LAO: &[&str] = &["leelawadeeui", "laoui"];
-    const KHMER: &[&str] = &["leelawadeeui", "khmerui"];
-    const MYANMAR: &[&str] = &["myanmartext"];
-    const JAVANESE: &[&str] = &["javanesetext"];
-    const AFRICAN: &[&str] = &["ebrima"];
-    const SYLLABICS_CHEROKEE: &[&str] = &["gadugi"];
-    const HISTORIC: &[&str] = &["segoeuihistoric"];
-    const RTL_SEMITIC: &[&str] = &["geezapro", "sfarabic", "segoeui", "tahoma", "dejavusans", "arial"];
-    const EUROPEAN: &[&str] = &["segoeui", "tahoma", "dejavusans", "arial"];
-    const HANGUL: &[&str] = &["malgungothic", "notosanscjkkr", "applegothic"];
-    const KANA: &[&str] = &["yugothicui", "yugothic", "notosanscjkjp"];
-
-    if cluster.contains('\u{fe0e}') {
-        return PlatformScriptPreference::Ordered(TEXT_SYMBOL);
-    }
-    if cluster.contains('\u{fe0f}') || cluster.contains('\u{20e3}') {
-        return PlatformScriptPreference::Ordered(EMOJI);
-    }
-    let Some(base) = cluster.chars().find(|&c| !is_ignorable_or_control(c)) else {
-        return PlatformScriptPreference::None;
-    };
-    if is_default_emoji_presentation(base) {
-        return PlatformScriptPreference::Ordered(EMOJI);
-    }
-    match base as u32 {
-        0x0900..=0x0DFF | 0x1CD0..=0x1CFF | 0xA8E0..=0xA8FF | 0x11000..=0x1107F => {
-            PlatformScriptPreference::Ordered(INDIC)
-        }
-        0x0E00..=0x0E7F => PlatformScriptPreference::Ordered(THAI),
-        0x0E80..=0x0EFF => PlatformScriptPreference::Ordered(LAO),
-        0x1780..=0x17FF | 0x19E0..=0x19FF => PlatformScriptPreference::Ordered(KHMER),
-        0x1000..=0x109F | 0xA9E0..=0xA9FF | 0xAA60..=0xAA7F => {
-            PlatformScriptPreference::Ordered(MYANMAR)
-        }
-        0xA980..=0xA9DF => PlatformScriptPreference::Ordered(JAVANESE),
-        0x07C0..=0x07FF
-        | 0x1200..=0x139F
-        | 0x2D30..=0x2DDF
-        | 0xA500..=0xA63F
-        | 0xA6A0..=0xA6FF
-        | 0xAB00..=0xAB2F
-        | 0x10480..=0x104AF
-        | 0x1E900..=0x1E95F => PlatformScriptPreference::Ordered(AFRICAN),
-        0x13A0..=0x167F | 0x18B0..=0x18FF | 0xAB70..=0xABBF => {
-            PlatformScriptPreference::Ordered(SYLLABICS_CHEROKEE)
-        }
-        0x10300..=0x1047F | 0x10800..=0x10BFF | 0x12000..=0x1254F | 0x13000..=0x1342F => {
-            PlatformScriptPreference::Ordered(HISTORIC)
-        }
-        0x0590..=0x07BF | 0x08A0..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE => {
-            PlatformScriptPreference::Ordered(RTL_SEMITIC)
-        }
-        0x0021..=0x058F
-        | 0x10A0..=0x10FF
-        | 0x1C80..=0x1CBF
-        | 0x1D00..=0x1FFF
-        | 0x2C60..=0x2C7F
-        | 0xA640..=0xA69F
-        | 0xA720..=0xA7FF => PlatformScriptPreference::Ordered(EUROPEAN),
-        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF => {
-            PlatformScriptPreference::Ordered(HANGUL)
-        }
-        0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF65..=0xFF9F => {
-            PlatformScriptPreference::Ordered(KANA)
-        }
-        0x2E80..=0x303F
-        | 0x3400..=0x4DBF
-        | 0x4E00..=0x9FFF
-        | 0xF900..=0xFAFF
-        | 0x20000..=0x323AF => PlatformScriptPreference::CjkHan,
-        0x2190..=0x2BFF | 0x1F000..=0x1FAFF => PlatformScriptPreference::Ordered(EMOJI),
-        _ => PlatformScriptPreference::None,
-    }
-}
+mod script_preference;
+use script_preference::{
+    PlatformScriptPreference, cluster_platform_script_preference, is_cjk_han_platform_family,
+    is_default_emoji_presentation, is_default_ignorable, is_ignorable_or_control,
+};
 
 /// Ideographic / CJK scripts eligible for inter-character justification when a
 /// wrapped line has no expandable word spaces.

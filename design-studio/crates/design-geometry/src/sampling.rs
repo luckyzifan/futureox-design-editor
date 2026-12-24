@@ -128,8 +128,8 @@ impl Accumulator {
         let g_idx = guard >> 6;
         let g_off = guard & 63;
         let guard_bit = (self.0[g_idx] & (1u64 << g_off)) != 0;
-        let sticky = (self.0[g_idx] & ((1u64 << g_off) - 1)) != 0
-            || self.0[..g_idx].iter().any(|&w| w != 0);
+        let sticky =
+            (self.0[g_idx] & ((1u64 << g_off) - 1)) != 0 || self.0[..g_idx].iter().any(|&w| w != 0);
         mantissa += u32::from(guard_bit && (sticky || mantissa & 1 != 0));
         let mut exponent = if top < 321 { 0 } else { top as i32 - 447 + 127 };
         if mantissa >= 0x1000000 {

@@ -1907,7 +1907,10 @@ impl NativeGpu {
         &'a mut self,
         scene: &GpuScene,
     ) -> Result<(Frame<'a>, Surface, u32, u32), String> {
-        self.compose_with_command_limit(scene, futureox_design_kernel::capacity::gpu_commands_limit())
+        self.compose_with_command_limit(
+            scene,
+            futureox_design_kernel::capacity::gpu_commands_limit(),
+        )
     }
 
     pub(crate) fn compose_with_command_limit<'a>(

@@ -35,7 +35,8 @@ fn filter_exact_unit_alpha_range(
     let mid_end = end.min(len.saturating_sub(radius + 1));
     if mid_end > mid_start {
         let mut at = mid_start;
-        for (&entering, &leaving_sample) in source_line[mid_start + radius + 1..mid_end + radius + 1]
+        for (&entering, &leaving_sample) in source_line
+            [mid_start + radius + 1..mid_end + radius + 1]
             .iter()
             .zip(&source_line[mid_start - radius..mid_end - radius])
         {
@@ -56,11 +57,7 @@ fn filter_exact_unit_alpha_range(
 /// Three-phase branchless fast path for exact unit-alpha lines (`exact_unit_line`),
 /// matching [`filter_unit_alpha_line`] bit-for-bit without per-pixel bounds checks,
 /// certification arithmetic, or nonzero counters.
-fn filter_exact_unit_alpha_line(
-    source_line: &[f32],
-    radius: usize,
-    write: impl FnMut(usize, f32),
-) {
+fn filter_exact_unit_alpha_line(source_line: &[f32], radius: usize, write: impl FnMut(usize, f32)) {
     filter_exact_unit_alpha_range(source_line, radius, 0, source_line.len(), write);
 }
 
@@ -373,7 +370,6 @@ fn scatter_unit_alpha_block(
     );
 }
 
-
 #[cfg(not(target_arch = "wasm32"))]
 struct UnitAlphaBand<'a> {
     r: i32,
@@ -384,7 +380,10 @@ struct UnitAlphaBand<'a> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn check_unit_alpha_cancel(cancel: &std::sync::atomic::AtomicBool, caller: bool) -> Result<(), String> {
+fn check_unit_alpha_cancel(
+    cancel: &std::sync::atomic::AtomicBool,
+    caller: bool,
+) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     if cancel.load(Ordering::Relaxed) {
         return Err(futureox_design_foundation::error_codes::PREVIEW_CANCELLED.into());
@@ -572,13 +571,7 @@ fn parallel_unit_alpha(
         }
     }
     crate::scanline_parallel::run_bands(bands, true, |index, mut rows, is_caller| {
-        vertical_unit_alpha_band(
-            &mut rows,
-            index * band,
-            vertical_block,
-            &ctx,
-            is_caller,
-        )
+        vertical_unit_alpha_band(&mut rows, index * band, vertical_block, &ctx, is_caller)
     })
 }
 
