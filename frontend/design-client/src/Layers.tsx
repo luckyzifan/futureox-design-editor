@@ -110,6 +110,7 @@ import { LayerFindPanel } from './LayerFindPanel'
 import { closeLayerFind, layerFindRefocus, layerFindReturnTarget, layerFindSnapshot, requestLayerFind, subscribeLayerFind } from './layer-find-session'
 import { rememberDocumentEditor } from './sketch-document-editor'
 import { usePanelSnapshotSlice } from './deferred-panel-release'
+import { isSketchStartFrame } from './sketch-prototype-actions'
 
 export type LayerDisclosures = {
   session: number
@@ -1711,6 +1712,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
               selected = selectionSet.has(id),
               expanded = layerExpanded(n, depth, expansion),
               sketchSet = uiMode === 'sketch' && (n.componentSet || dormantVariantSet(s.doc,n)),
+              startFrame = uiMode === 'sketch' && isSketchStartFrame(s.doc, id),
               figmaComponent = uiMode === 'figma' && !!(n.component || n.instance || n.componentSet),
               { glyph, Icon, kind: iconKind } = layerGlyphForNode(n, uiMode, sketchSet),
               crop = maskCrops?.get(id),
@@ -1951,6 +1953,11 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   color={figmaComponent ? 'var(--figma-component-purple, #9747ff)' : (n.component || n.instance || n.componentSet || sketchSet ? 'var(--workspace-accent)' : undefined)}
                   fill={n.component ? 'currentColor' : 'none'}
                 />}
+                {startFrame && <span className="layer-start-badge" data-layer-start-badge="" data-sketch-start-badge="true"
+                  data-testid="layer-start-badge" role="img" title={enLocale ? 'Start Point' : '起点'}
+                  aria-label={enLocale ? 'Start Point' : '起点'}>
+                  <svg viewBox="0 0 8 8" width="8" height="8" aria-hidden="true"><path d="M2 1.1v5.8L6.6 4z" fill="currentColor" /></svg>
+                </span>}
                 {crop && <span className="mask-crop-arrow" data-testid="mask-crop-arrow" title={locale === 'en' ? 'Clipped by the mask below' : '受下方蒙版裁切'} aria-hidden="true">↑</span>}
                 {renaming === id ? <span className="layer-name layer-rename" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
                   onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { setRenaming(null); restoreFocusAfterRename(id) } else if (event.key === 'Tab' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); renameAdjacentLayer(id, event.shiftKey ? -1 : 1) } }}

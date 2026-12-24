@@ -35,6 +35,7 @@ import {
 } from 'lucide-react'
 import { nestedPrototypeView, nestedPrototypeScroll, nestedPrototypeClip } from './prototype-nested-scroll'
 import { layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
+import { previewDisplayMode, previewHideHints, writePreviewPreference } from './prototype-preview-preferences'
 import { Overlay } from './PrototypeOverlay'
 import { SketchFramePicker } from './PrototypeSketchFramePicker'
 import { computeEffectiveLayerOpacity, computeVideoLocalClipPath, PrototypeVideoLayer } from './PrototypeVideoLayer'
@@ -169,7 +170,7 @@ export function PrototypePlayer({
   const [openingDocument] = useState(liveDocument)
   const openingStart = presentation ? presentationFrame(openingDocument, startPage, startNode) ?? startNode : startNode
   const [displayMode, setDisplayMode] = useState(() =>
-    nativePreview ? sessionStorage.getItem('preview-size') || 'fit' : 'fit')
+    nativePreview ? previewDisplayMode() : 'fit')
   const [figmaScaleMode, setFigmaScaleMode] = useState<FigmaScaleMode>('fit')
   const [responsive, setResponsive] = useState(false)
   const [followPrototype, setFollowPrototype] = useState(false)
@@ -177,7 +178,7 @@ export function PrototypePlayer({
   const [isFullscreen, setIsFullscreen] = useState(false)
   const native = !!nativePreview
   const presentMode = !inline && !sketch && !native
-  const [hideHints, setHideHints] = useState(() => native && sessionStorage.getItem('hide-hints') === 'true')
+  const [hideHints, setHideHints] = useState(() => native && previewHideHints())
   const [hideToolbar, setHideToolbar] = useState(false)
   const [hint, setHint] = useState(0)
   const [deviceOverride, setDeviceOverride] = useState<DeviceFramePresetId | null>(null)
@@ -191,7 +192,7 @@ export function PrototypePlayer({
     const timer = window.setTimeout(() => setHint(0), 700)
     return () => window.clearTimeout(timer)
   }, [hint])
-  useEffect(() => { if (native) sessionStorage.setItem('preview-size', displayMode) }, [native, displayMode])
+  useEffect(() => { if (native) writePreviewPreference('preview-size', displayMode) }, [native, displayMode])
   useEffect(() => {
     if (!presentMode) return
     const syncFullscreen = () => setIsFullscreen(!!document.fullscreenElement)
@@ -2405,7 +2406,7 @@ export function PrototypePlayer({
             const overlay = sketchOverlay(doc, doc.nodes[id])
             const position = state.overlayPositions?.[index]
             const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
-            const tint = sketchBackdrop(sketch ? overlay?.backdrop : undefined)
+            const tint = sketchBackdrop(sketch ? overlay?.backdrop : undefined, doc)
             const authoredOverlayBackdrop = !sketch ? readAuthoredOverlayBackdropConfig(doc, doc.nodes[id]) : null
             // Absence of an authored backdrop keeps Figma's default (click
             // outside closes); a deleted default binding must not disable it.
@@ -2553,7 +2554,7 @@ export function PrototypePlayer({
               onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back' }] })}>
               <ChevronLeft size={17} /></button>}
             {nativePreview && <button type="button" data-testid="prototype-flag" className="prototype-narrow-toolbar" aria-pressed={isStart}
-              disabled={n.locked || page.id !== nativePreview.page || !!sketchOverlay(doc, n)}
+              disabled={n.locked || !!sketchOverlay(doc, n)}
               aria-label={playerText.useAsStartPoint[locale]}
               title={playerText.useAsStartPoint[locale]}
               onClick={() => nativePreview.onFlag(current, !isStart)}><Flag size={16} fill={isStart ? 'currentColor' : 'none'} /></button>}
@@ -2584,7 +2585,7 @@ export function PrototypePlayer({
                   onChange={event => nativePreview.onFollow(event.target.checked)} />{playerText.followSelection[locale]}</label>
                 <label><input type="checkbox" checked={hideHints} data-testid="prototype-hide-hints"
                   onChange={event => {
-                    sessionStorage.setItem('hide-hints', String(event.target.checked))
+                    writePreviewPreference('hide-hints', String(event.target.checked))
                     setHideHints(event.target.checked)
                   }} />{playerText.hideHotspotHints[locale]}</label>
                 <label><input type="checkbox" checked={hideToolbar} data-testid="prototype-hide-toolbar"
@@ -2603,7 +2604,7 @@ export function PrototypePlayer({
               <summary aria-label={playerText.moreToolbarItems[locale]} title={playerText.moreToolbarItems[locale]}><Ellipsis size={17} /></summary>
               <div>
                 {nativePreview && <button type="button" aria-pressed={isStart}
-                  disabled={n.locked || page.id !== nativePreview.page || !!sketchOverlay(doc, n)}
+                  disabled={n.locked || !!sketchOverlay(doc, n)}
                   onClick={() => nativePreview.onFlag(current, !isStart)}>{playerText.useAsStartPoint[locale]}</button>}
                 {picker && <SketchFramePicker picker={picker} current={current} locale={locale} onSelect={id => restartFrom(id)} />}
                 {nativePreview && <button type="button" onClick={() => { nativePreview.onReveal(current); }}>{playerText.viewFrameInCanvas[locale]}</button>}

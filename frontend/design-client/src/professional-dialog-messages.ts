@@ -836,6 +836,7 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '设置原型起点': 'Set Prototype Start Point',
   '转换为热区': 'Convert to Hotspot Layer',
   '移除链接': 'Remove Links',
+  '移除所有交互': 'Remove All Interactions',
   '设置原型溢出滚动': 'Set Prototype Overflow',
   '设置原型滚动方向': 'Set Prototype Scroll Direction',
   '设置滚动视口': 'Set Scroll Viewport',

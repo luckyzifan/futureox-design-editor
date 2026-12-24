@@ -195,7 +195,7 @@ const catalog: readonly Spec[] = [
   { command: 'sketch-link-back', layout: 'sketch', zh: '链接到上一个画框', en: 'Link to Previous Frame', group: 'prototype' },
   { command: 'set-prototype-start', layout: 'sketch', zh: '将画框设为起点', en: 'Use Frame as Start Point', group: 'prototype', aliases: ['start point', '原型起点'] },
   { command: 'convert-to-hotspot', layout: 'sketch', zh: '转换为热区', en: 'Convert to Hotspot Layer', group: 'prototype', aliases: ['hotspot', '热区'] },
-  { command: 'remove-prototype-links', layout: 'sketch', zh: '移除链接', en: 'Remove Links', group: 'prototype', aliases: ['remove links', '移除原型链接'] },
+  { command: 'remove-prototype-links', layout: 'sketch', zh: '移除所有交互', en: 'Remove All Interactions', group: 'prototype', aliases: ['remove all interactions', 'remove links', '移除所有交互', '移除原型链接'] },
   { command: 'select-containing-symbol', layout: 'sketch', zh: '选择包含的组件', en: 'Select Containing Component', group: 'selection' },
   { command: 'fit-pixel-bounds', layout: 'sketch', zh: '使边界贴合像素', en: 'Fit to pixel bounds', group: 'transform' },
   { command: 'round-to-pixel', zh: '舍入到像素', en: 'Round to pixel', group: 'transform' },
@@ -656,7 +656,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command === 'convert-to-hotspot') return canConvertToHotspot(editor) ? undefined :
     phrase(locale, '请选择未锁定的非画框图层', 'Select unlocked non-frame layers')
   if (command === 'remove-prototype-links') return canRemovePrototypeLinks(editor) ? undefined :
-    phrase(locale, '所选图层没有原型链接', 'The selected layers have no prototype links')
+    phrase(locale, '所选图层及其子层没有原型交互', 'The selected layers and their children have no prototype interactions')
   if (command === 'select-containing-symbol') {
     const target = nodes.length === 1 ? containingSymbolId(doc, nodes[0].id, editor.parentMap()) : undefined
     return target ? undefined : phrase(locale, '当前图层不在控件内', 'The layer is not inside a component')

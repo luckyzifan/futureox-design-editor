@@ -78,3 +78,25 @@ test('#4409 switching to design clears selected prototype link so Backspace dele
   await act(async () => key('Backspace'))
   expect(editor.state.doc.nodes[f1.id]).toBeUndefined()
 })
+
+
+test('Design tab keeps the selected frame connector visible without opening the prototype popover', async () => {
+  const doc = blank('Design connector')
+  doc.schemaVersion = 35
+  const f1 = node('frame', 50, 50, 160, 200); f1.name = 'Frame 1'
+  const f2 = node('frame', 350, 50, 160, 200); f2.name = 'Frame 2'
+  doc.nodes = { [f1.id]: f1, [f2.id]: f2 }
+  doc.pages[0].children = [f1.id, f2.id]
+  doc.prototype = { interactions: { [f1.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: f2.id, transitionStyle: 'none' }] }] } }
+  editor.load(doc)
+  editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false })
+  editor.select([f1.id])
+  setPrototypeTab('design')
+  await act(async () => {
+    root.render(<Canvas editor={editor} inspectorVisible={false} />)
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+  })
+  expect(mount.querySelector('[data-testid="prototype-link"]')).not.toBeNull()
+  expect(mount.querySelector('[data-testid="prototype-wire-handle"]')).not.toBeNull()
+  expect(mount.querySelector('[data-testid="prototype-interaction-popover"]')).toBeNull()
+})

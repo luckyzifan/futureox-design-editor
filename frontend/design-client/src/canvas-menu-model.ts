@@ -410,7 +410,7 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'toggle-pixel-snapping': ['将图层对齐到像素边缘', 'Fit Layers to Pixel Bounds'],
   'set-prototype-start': ['将画框设为起点', 'Use Frame as Start Point'],
   'convert-to-hotspot': ['转换为热区', 'Convert to Hotspot Layer'],
-  'remove-prototype-links': ['移除链接', 'Remove Links'],
+  'remove-prototype-links': ['移除所有交互', 'Remove All Interactions'],
   'set-tool-scale': ['缩放…', 'Scale…'],
   'boolean-union': ['合并', 'Union'],
   'boolean-subtract': ['减去', 'Subtract'],
@@ -552,7 +552,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     }
     if (canSetPrototypeStart(editor)) add('set-prototype-start', '将画框设为起点', 'Use Frame as Start Point', mutable, 'prototype')
     if (canConvertToHotspot(editor)) add('convert-to-hotspot', '转换为热区', 'Convert to Hotspot Layer', mutable, 'prototype')
-    if (canRemovePrototypeLinks(editor)) add('remove-prototype-links', '移除链接', 'Remove Links', mutable, 'prototype')
+    if (canRemovePrototypeLinks(editor)) add('remove-prototype-links', '移除所有交互', 'Remove All Interactions', mutable, 'prototype')
     const pasteStyle = available.get('paste-properties')
     if (pasteStyle) available.set('paste-properties-no-corners', {
       ...pasteStyle, command: 'paste-properties-no-corners',

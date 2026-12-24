@@ -1,4 +1,4 @@
-import { sketchOverlay, setSketchFlowOverlay, setSketchOverlay } from './sketch-overlay'
+import { sketchFlowOverlay, sketchOverlay, setSketchFlowOverlay, setSketchOverlay } from './sketch-overlay'
 import { isSketchVisibility } from './sketch-visibility'
 import { SKETCH_AUTO_LINK } from './sketch-auto-link'
 import { realPages } from './fig-document'
@@ -6,7 +6,9 @@ import { interactivePath } from './selection-hierarchy'
 import type { Interaction, PrototypeAction } from './prototype'
 import { addPrototypeFlow, prototypeFlowsOnPage, removePrototypeFlow, outerPrototypeFrame } from './prototype-flows'
 import type { Editor } from './engine'
-import type { DesignDocument, DesignNode } from './model'
+import { node, type DesignDocument, type DesignNode } from './model'
+import { allParents } from './geometry'
+import { applySelectionWrap, configureSelectionWrapper, prepareSelectionWrap } from './commands/selection-command'
 import { authorSketchHotspot, isSketchHotspot, subtreeHasComponentSource } from './sketch-hotspot'
 
 /** Native Sketch Prototype menu edits. All three go through the same
@@ -90,9 +92,23 @@ export function convertSelectionToHotspot(editor: Editor) {
   return result.status === 'committed'
 }
 
+function selectionSubtree(doc: DesignDocument, roots: readonly string[]) {
+  const seen = new Set<string>(), stack = [...roots]
+  while (stack.length) {
+    const id = stack.pop()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const layer = doc.nodes[id]
+    if (layer) for (const child of layer.children) stack.push(child)
+  }
+  return [...seen]
+}
+
+/** Remove All Interactions covers the selected layers and all descendants. */
 export function linkedSelection(editor: Editor) {
   const { doc, selection } = editor.state
-  return selection.filter(id => !!doc.prototype?.interactions[id]?.length)
+  return selectionSubtree(doc, selection).filter(id =>
+    !!doc.prototype?.interactions[id]?.length || !!sketchFlowOverlay(doc, doc.nodes[id]))
 }
 
 export function canRemovePrototypeLinks(editor: Editor) {
@@ -100,19 +116,73 @@ export function canRemovePrototypeLinks(editor: Editor) {
 }
 
 export function removePrototypeLinks(editor: Editor) {
-  const ids = linkedSelection(editor)
+  const ids = selectionSubtree(editor.state.doc, editor.state.selection)
   if (!ids.length) return false
-  const result = editor.change('移除链接', draft => {
+  const { doc } = editor.state
+  if (!ids.some(id => !!doc.prototype?.interactions[id]?.length || !!sketchFlowOverlay(doc, doc.nodes[id]))) return false
+  const result = editor.change('移除所有交互', draft => {
     const prototype = draft.prototype
-    if (!prototype) return
     for (const id of ids) {
-      delete prototype.interactions[id]
-      setSketchFlowOverlay(draft, draft.nodes[id])
+      if (prototype?.interactions[id]) delete prototype.interactions[id]
+      const layer = draft.nodes[id]
+      if (layer && sketchFlowOverlay(draft, layer)) setSketchFlowOverlay(draft, layer)
     }
-    if (!Object.keys(prototype.interactions).length && !prototype.startNode && !prototype.flows?.length)
+    if (prototype && !Object.keys(prototype.interactions).length && !prototype.startNode && !prototype.flows?.length)
       delete draft.prototype
   })
   return result.status === 'committed'
+}
+
+export function isSketchStartFrame(doc: DesignDocument, id: string) {
+  const layer = doc.nodes[id]
+  if (!layer || layer.kind !== 'frame' || layer.componentSet || layer.instanceOrigin || sketchOverlay(doc, layer)) return false
+  return doc.prototype?.startNode === id || !!doc.prototype?.flows?.some(flow => flow.startNode === id)
+}
+
+/** Disconnect the primary navigation action without touching visibility or
+ * other reactions on the same layer. */
+export function removeSketchNavigation(doc: DesignDocument, ids: readonly string[]) {
+  const prototype = doc.prototype
+  if (!prototype) return false
+  let changed = false
+  for (const id of ids) {
+    const events = prototype.interactions[id]
+    if (!events?.length) continue
+    const event = sketchPrimaryInteraction(events, id)
+    if (!event) continue
+    const index = sketchNavigationIndex(event)
+    if (index < 0) continue
+    event.actions.splice(index, 1)
+    changed = true
+    if (!event.actions.length && !event.endActions?.length) {
+      const at = events.indexOf(event)
+      if (at >= 0) events.splice(at, 1)
+      if (!events.length) delete prototype.interactions[id]
+    }
+    const layer = doc.nodes[id]
+    if (layer) setSketchFlowOverlay(doc, layer)
+  }
+  if (changed && !Object.keys(prototype.interactions).length && !prototype.startNode && !prototype.flows?.length)
+    delete doc.prototype
+  return changed
+}
+
+/** Wrap a loose page layer/group/component into an Overlay frame in place,
+ * preserving its world geometry and the surrounding document structure. */
+export function wrapSketchOverlayTarget(doc: DesignDocument, id: string) {
+  const target = doc.nodes[id]
+  if (!target || target.locked || target.instanceOrigin || target.componentSet ||
+      target.kind === 'slice' || target.kind === 'section') return
+  if (outerPrototypeFrame(doc, id, allParents(doc))) return
+  let plan
+  try { plan = prepareSelectionWrap(doc, [id], { fresh: true }) }
+  catch { return }
+  const wrapper = node('frame', 0, 0, plan.width, plan.height)
+  configureSelectionWrapper(wrapper, plan)
+  wrapper.name = target.name
+  applySelectionWrap(doc, plan, wrapper)
+  setSketchOverlay(doc, wrapper.id, 0)
+  return wrapper.id
 }
 /** Only authored, editable layers can begin a Sketch wire. */
 export function sketchWireSources(editor: Editor) {
@@ -188,7 +258,12 @@ export function sketchPreviewStart(doc: DesignDocument, page: string, selected?:
 /** Empty target disables navigation. Null links back to the previous frame. */
 export function setSketchNavigation(doc: DesignDocument, ids: readonly string[], target: string | null, automatic = false) {
   const prototype = doc.prototype ??= { interactions: {} }
-  if (target && doc.nodes[target]?.kind !== 'frame') throw new Error('无效的目标画框')
+  let targetId = target
+  if (target && doc.nodes[target]?.kind !== 'frame') {
+    const wrapped = wrapSketchOverlayTarget(doc, target)
+    if (!wrapped) throw new Error('无效的目标画框')
+    targetId = wrapped
+  }
   for (const id of ids) {
     const events = prototype.interactions[id] ??= []
     let event = sketchPrimaryInteraction(events, id)
@@ -197,16 +272,16 @@ export function setSketchNavigation(doc: DesignDocument, ids: readonly string[],
       events.push(event)
     }
     const index = sketchNavigationIndex(event)
-    if (event.actions[index]?.target !== (automatic ? id : target)) setSketchFlowOverlay(doc, doc.nodes[id])
-    if (!automatic && target === '') {
+    if (event.actions[index]?.target !== (automatic ? id : targetId)) setSketchFlowOverlay(doc, doc.nodes[id])
+    if (!automatic && targetId === '') {
       if (index >= 0) event.actions.splice(index, 1)
       continue
     }
     const old = event.actions[index]
-    const targetIsOverlay = !!target && !!sketchOverlay(doc, doc.nodes[target])
+    const targetIsOverlay = !!targetId && !!sketchOverlay(doc, doc.nodes[targetId])
     const kind = automatic
       ? 'navigate'
-      : target === null
+      : targetId === null
         ? 'back'
         : targetIsOverlay
           ? 'overlay'
@@ -218,7 +293,7 @@ export function setSketchNavigation(doc: DesignDocument, ids: readonly string[],
       next.value = SKETCH_AUTO_LINK
     } else {
       if (next.value === SKETCH_AUTO_LINK) delete next.value
-      if (target) next.target = target
+      if (targetId) next.target = targetId
       else delete next.target
     }
     if (index < 0) event.actions.push(next)

@@ -7,20 +7,28 @@ import type { PrototypeOverflow } from './prototype'
 import { canSetPrototypeStart, sketchWireSources } from './sketch-prototype-actions'
 import { sketchViewport, validViewportDimension, writeSketchViewport, type SketchViewport } from './sketch-prototype-viewport'
 
-export function SketchScrollControls({ editor, layer, english }: { editor: Editor; layer: DesignNode; english: boolean }) {
+export function SketchScrollControls({ editor, layer, layers, english }: { editor: Editor; layer?: DesignNode; layers?: readonly DesignNode[]; english: boolean }) {
+  const nodes = layers ?? (layer ? [layer] : [])
+  const first = nodes[0]
+  if (!first) return null
   const custom = english ? 'Custom' : '自定义'
-  const overflow = layer.prototypeOverflow ?? 'none', active = overflow !== 'none'
-  const viewport = sketchViewport(editor.state.doc, layer)
-  const editable = sketchWireSources(editor).includes(layer.id)
+  const overflows = nodes.map(node => node.prototypeOverflow ?? 'none')
+  const overflow = overflows.every(mode => mode === overflows[0]) ? overflows[0] : 'mixed'
+  const active = overflows.some(mode => mode !== 'none')
+  const viewport = nodes.length === 1 ? sketchViewport(editor.state.doc, first) : undefined
+  const sources = sketchWireSources(editor)
+  const editable = nodes.every(node => sources.includes(node.id) && !node.locked)
   const label = active ? (english ? 'Remove scrolling' : '移除滚动') : (english ? 'Add scrolling' : '添加滚动')
-  const setDirection = (mode: PrototypeOverflow) => editor.updateProperties([layer.id],
-    target => { target.prototypeOverflow = mode }, '设置原型滚动方向')
-  const setSize = (size?: SketchViewport) => editor.change('设置滚动视口', doc => writeSketchViewport(doc, layer.id, size))
+  const setDirection = (mode: PrototypeOverflow) => editor.updateProperties(nodes.map(node => node.id),
+    target => { target.prototypeOverflow = mode; if (mode !== 'none') target.clip = true }, '设置原型滚动方向')
+  const addScrolling = () => { if (editable && !active) setDirection('vertical') }
+  const setSize = (size?: SketchViewport) => editor.change('设置滚动视口', doc => writeSketchViewport(doc, first.id, size))
   const preset = viewport && sketchFramePresets.find(p => p.width === viewport.width &&
     p.height === viewport.height && p.name === viewport.name)
   return <>
     <header className="sketch-interaction-header">
-      <h3>{english ? 'Scrolling' : '滚动'}</h3>
+      <h3 className={!active && editable ? 'sketch-section-add' : undefined} title={!active && editable ? label : undefined}
+        onClick={addScrolling}>{english ? 'Scrolling' : '滚动'}</h3>
       <button type="button" aria-label={label} title={label} disabled={!editable}
         onClick={() => setDirection(active ? 'none' : 'vertical')}>{active ? '−' : '+'}</button>
     </header>
@@ -31,11 +39,11 @@ export function SketchScrollControls({ editor, layer, english }: { editor: Edito
           <button type="button" role="radio" key={mode} disabled={!editable} aria-checked={overflow === mode}
             aria-label={english ? en : zh} title={english ? en : zh} onClick={() => setDirection(mode)}><Icon size={16}/></button>)}
       </div>
-      {canSetPrototypeStart(editor) && <>
+      {nodes.length === 1 && canSetPrototypeStart(editor) && <>
         <label>{english ? 'Viewport' : '视口'}
           <select value={viewport ? 'custom' : 'frame'} aria-label={english ? 'Viewport' : '视口'} disabled={!editable}
             onChange={e => setSize(e.currentTarget.value === 'frame' ? undefined :
-              { name: custom, width: layer.width, height: layer.height })}>
+              { name: custom, width: first.width, height: first.height })}>
             <option value="frame">{english ? 'Frame' : '画框'}</option>
             <option value="custom">{custom}</option>
           </select>
@@ -60,7 +68,7 @@ export function SketchScrollControls({ editor, layer, english }: { editor: Edito
                 aria-label={english ? 'Viewport ' + axis : axis === 'width' ? '视口宽度' : '视口高度'}
                 validate={raw => validViewportDimension(Number(raw))}
                 onCommit={raw => {
-                  const size = sketchViewport(editor.state.doc, editor.state.doc.nodes[layer.id])
+                  const size = sketchViewport(editor.state.doc, editor.state.doc.nodes[first.id])
                   if (size) setSize({ ...size, name: custom, [axis]: Number(raw) })
                 }} />
             </label>)}

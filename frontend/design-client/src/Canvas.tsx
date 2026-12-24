@@ -196,6 +196,7 @@ import { CanvasAdjacentFrameButtons, CanvasMaterialAndShapeHandlesSvgLive, Canva
 import { usePrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
 import { createSliceFromLayer } from './slice-from-layer'
+import { sketchNavigationIndex, sketchPrimaryInteraction } from './sketch-prototype-actions'
 import { canvasLayerFeedback } from './canvas-layer-feedback'
 import { applyWholeTextStyle } from './text'
 import { createTextPresentationDocument } from './canvas-text-presentation'
@@ -1404,6 +1405,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const resume = useSketchPenResume(editor, state, uiMode)
   const sketchInteraction = uiMode === 'sketch' && (sketchPrototype || state.sketchWire || state.tool === 'hotspot' ||
     state.selection.length === 1 && isSketchHotspot(state.doc, state.doc.nodes[state.selection[0]]))
+  const sketchSelected = state.selection.length === 1 ? state.selection[0] : undefined
+  const sketchDesignWire = uiMode === 'sketch' && !sketchInteraction && state.tool === 'select' && !!sketchSelected &&
+    sketchNavigationIndex(sketchPrimaryInteraction(state.doc.prototype?.interactions[sketchSelected], sketchSelected)) >= 0
   const penRef = useRef(pen)
   penRef.current = pen
   const finishPenRef = useRef<(mode?: 'select' | 'deselect') => void>(() => {})
@@ -1495,9 +1499,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     ? entries.filter(entry => isSketchHotspot(state.doc, state.doc.nodes[entry.id])) : [],
   [sketchInteraction, entries, state.doc])
   const links = useMemo(() => {
-    if (!figmaPrototype && !sketchInteraction) return []
+    if (!figmaPrototype && !sketchInteraction && !sketchDesignWire) return []
     return prototypeLinks(state.doc, state.page, entries, figmaPrototype)
-  }, [figmaPrototype, sketchInteraction, state.doc, state.page, entries, uiMode, sketchFrameOrder])
+  }, [figmaPrototype, sketchInteraction, sketchDesignWire, state.doc, state.page, entries, uiMode, sketchFrameOrder])
   const selectedPrototypeInteraction = useMemo(() => (
     selectedLinkId && (figmaPrototype || sketchInteraction)
       ? resolveSelectedPrototypeInteraction(state.doc, entries, links, selectedLinkId, figmaPrototype)
@@ -7142,7 +7146,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           onClose={() => setSelectedLinkId(null)}
         />
       )}
-      {(figmaPrototype || sketchInteraction) && state.tool === 'select' && !drag.current && !textEdit && !devInspect &&
+      {(figmaPrototype || sketchInteraction || sketchDesignWire) && state.tool === 'select' && !drag.current && !textEdit && !devInspect &&
         displayedSnapshot?.document === state.doc && <>
           {((figmaPrototype) || (uiMode === 'sketch' && sketchPrototype && !state.selection.length)) && onPreviewFlow &&
             <PrototypeFlowBadges document={state.doc} page={state.page} entries={entries} entryById={entryById}

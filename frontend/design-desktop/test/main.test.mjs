@@ -2552,7 +2552,7 @@ test('Sketch menu bar follows the native 2025.1.3 groups and each available leaf
     prototype.find(item => item.label === 'Preview Prototype…').click()
     prototype.find(item => item.label === 'Use Frame as Start Point').click()
     prototype.find(item => item.label === 'Convert to Hotspot Layer').click()
-    prototype.find(item => item.label === 'Remove Links').click()
+    prototype.find(item => item.label === 'Remove All Interactions').click()
     top('Help').submenu.find(item => item.label === 'Run Command…').click()
     top('File').submenu.find(item => item.label === 'Command Bar').click()
     assert.deepEqual(state.sent.map(([, command]) => command), [

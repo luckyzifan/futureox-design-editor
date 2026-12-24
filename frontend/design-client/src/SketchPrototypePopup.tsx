@@ -22,6 +22,9 @@ export function SketchPrototypePopup({ editor, armed, english, preview, playStar
   const interaction = source && sketchPrimaryInteraction(doc.prototype?.interactions[source.id], source.id)
   const visible = frame && sketchOverlay(doc, frame) &&
     (!source || interaction?.actions[sketchNavigationIndex(interaction)]?.target === frame.id)
+  const selectedNodes = selection.flatMap(id => doc.nodes[id] ? [doc.nodes[id]] : [])
+  const batchOverlays = !visible && selectedNodes.length > 1 &&
+    selectedNodes.every(node => node.kind === 'frame' && !!sketchOverlay(doc, node))
   const title = english ? 'Prototyping' : '原型设计'
   return <aside className="sketch-prototype-inspector sketch-prototype-popup" aria-label={title}>
     <header>
@@ -45,6 +48,7 @@ export function SketchPrototypePopup({ editor, armed, english, preview, playStar
     {visible ? <SketchOverlayOptions editor={editor} frame={frame} source={source} english={english} />
       : <>
         {!selection.length && playStart && <SketchStartPoints editor={editor} english={english} play={playStart} />}
+        {batchOverlays && <SketchOverlayOptions editor={editor} frames={selectedNodes} english={english} />}
         <SketchInteractionPanel editor={editor} doc={doc} selection={selection} armed={armed} floating
           showOverlay={(frame, source) => { if (commitPendingEdits(editor)) setOptions({ frame, source }) }} />
       </>}

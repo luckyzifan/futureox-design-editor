@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import { Editor } from './engine'
 import { blank, node, validateDocument } from './model'
 import { assignFixedToViewport, prototypeFixedViews } from './prototype'
+import { writeSketchViewport } from './sketch-prototype-viewport'
 
 function scrollingFrame() {
   const doc = blank('fixed prototype')
@@ -128,4 +129,26 @@ test('authoring the pin promotes schema 37 and undo restores the previous docume
   } finally {
     editor.dispose()
   }
+})
+
+
+test('custom viewport preservation keeps authored bottom and right margins for tall and wide frames', () => {
+  const doc = blank('fixed margins')
+  doc.schemaVersion = 37
+  const root = node('frame', 80, 120, 1600, 1600)
+  root.prototypeOverflow = 'vertical'
+  const footer = node('rectangle', 0, 1500, 300, 60)
+  footer.fixedToViewport = true
+  const rightBar = node('rectangle', 1480, 0, 80, 100)
+  rightBar.fixedToViewport = true
+  rightBar.constraints = { horizontal: 'end', vertical: 'start' }
+  const body = node('rectangle', 0, 0, 1600, 1600)
+  root.children = [body.id, footer.id, rightBar.id]
+  doc.nodes = Object.fromEntries([root, body, footer, rightBar].map(item => [item.id, item]))
+  doc.pages[0].children = [root.id]
+  writeSketchViewport(doc, root.id, { name: 'Custom', width: 390, height: 844 })
+  const views = prototypeFixedViews(doc, root.id, true, true, true)!
+  expect(views.fixed.nodes[footer.id].transform[5]).toBeCloseTo(744, 9)
+  expect(views.fixed.nodes[rightBar.id].transform[4]).toBeCloseTo(270, 9)
+  expect(doc.nodes[footer.id].transform).toEqual([1, 0, 0, 1, 0, 1500])
 })

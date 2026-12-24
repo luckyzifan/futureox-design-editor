@@ -3,7 +3,7 @@ import { SketchCanvasOverlay } from './SketchCanvasOverlay'
 import { sketchOverlay } from './sketch-overlay'
 import { jumpToNode } from './canvas-navigation'
 import { activeSketchFrameOrder, autoLinkLabel, isSketchAutoLink, nextSketchFrame } from './sketch-auto-link'
-import { setSketchNavigation, sketchNavigationIndex, sketchPrimaryInteraction, sketchWireSources } from './sketch-prototype-actions'
+import { removeSketchNavigation, setSketchNavigation, sketchNavigationIndex, sketchPrimaryInteraction, sketchWireSources } from './sketch-prototype-actions'
 import { ArrowRight, ArrowLeft, Play, Plus } from 'lucide-react'
 import type { Editor } from './engine'
 import { screenToWorld, worldToScreen, type CanvasCamera, type CanvasSize } from './canvas-camera'
@@ -61,7 +61,7 @@ function wireCurveControls(edge: WireEdge, from: Point, to: Point): { c1: Point;
   return { c1: { x: from.x + dist, y: from.y }, c2: { x: to.x - dist, y: to.y } }
 }
 
-type WirePress = { pointer: number; origin: Point; session: number; revision: number; moved: boolean; sourceId: string; edge: WireEdge }
+type WirePress = { pointer: number; origin: Point; session: number; revision: number; moved: boolean; sourceId: string; edge: WireEdge; head: boolean }
 
 /** The handle owns pointer input until release. The wire and target outline
  * are transient canvas chrome and never enter the rendering document. */
@@ -116,7 +116,9 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
       if (!node || node.instanceOrigin || node.kind === 'slice') return false
       if (node.kind === 'section') return true
       if (node.component) return true
-      return node.kind === 'frame' && outerPrototypeFrame(doc, entry.id, parents) === entry.id
+      const outer = outerPrototypeFrame(doc, entry.id, parents)
+      if (node.kind === 'frame') return outer === entry.id
+      return sketch && !outer
     })
   }, [doc, editor, entries, source?.id])
   const clear = () => { press.current = null; setPreview(null) }
@@ -230,7 +232,16 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
     if (shortcut) { link('', expected, shortcut.mode); return }
     const target = match(point)
     if (target) link(target.id, expected)
-    else if (armed) editor.set({ sketchWire: false })
+    else if (expected?.head) {
+      if (editor.state.doc !== doc || editor.state.page !== page || editor.interactionActive || editor.state.busy ||
+          !commitPendingEdits(editor) || editor.state.doc !== doc || editor.sessionGeneration !== generation ||
+          editor.state.page !== page || (sketch && editor.state.selection !== selection) || source.locked) return
+      const ids = sketch ? sketchWireSources(editor) : []
+      if (!ids.length) return
+      const sources = ids.includes(source.id) ? ids : [source.id]
+      editor.change('断开原型连接', draft => { removeSketchNavigation(draft, sources) })
+      editor.set({ sketchWire: false })
+    } else if (armed) editor.set({ sketchWire: false })
   }
   const quick = preview && shortcutAt(preview.point)
   const to = quick?.point ?? (preview?.target ? worldToScreen(view, {
@@ -304,7 +315,7 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
         event.currentTarget.focus({ preventScroll: true })
         event.currentTarget.setPointerCapture(event.pointerId)
         press.current = { pointer: event.pointerId, origin: position(event), session: editor.sessionGeneration,
-          revision: editor.state.version, moved: false, sourceId: source.id, edge }
+          revision: editor.state.version, moved: false, sourceId: source.id, edge, head: isHead }
       }}
       onPointerMove={event => {
         if (press.current?.pointer !== event.pointerId) return

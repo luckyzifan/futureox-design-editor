@@ -716,7 +716,7 @@ export function buildSketchMenus({
       { label: 'Use Frame as Start Point', click: () => sendCommand('set-prototype-start') },
       { label: 'Convert to Hotspot Layer', click: () => sendCommand('convert-to-hotspot') },
       ...prototypeItems('remove'),
-      { label: 'Remove Links', click: () => sendCommand('remove-prototype-links') },
+      { label: 'Remove All Interactions', click: () => sendCommand('remove-prototype-links') },
     ],
   }, {
     label: 'Arrange',
