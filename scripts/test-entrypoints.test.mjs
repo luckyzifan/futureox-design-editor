@@ -20,9 +20,16 @@ async function fixture(t, script, { ready = true, exit = 0 } = {}) {
   const logParent = join(directory, 'logs with spaces')
   await mkdir(client, { recursive: true })
   await copyFile(join(repository, script), join(root, script))
-  const listed = spawnSync('bash', [join(root, script), '--list'], { cwd: tmpdir(), encoding: 'utf8' })
+  const windows = process.platform === 'win32'
+  const wrapper = script.replace(/\.sh$/, '.ps1')
+  if (windows) await copyFile(join(repository, wrapper), join(root, wrapper))
+  const command = windows ? 'powershell.exe' : 'bash'
+  const prefix = windows
+    ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(root, wrapper)]
+    : [join(root, script)]
+  const listed = invoke('--list')
   assert.equal(listed.status, 0, listed.stderr)
-  const targets = listed.stdout.trim().split('\n').slice(1)
+  const targets = listed.stdout.trim().split(/\r?\n/).slice(1)
   assert.ok(targets.length > 0)
   if (ready) {
     const paths = [...targets, 'public/kernel/design_kernel_bg.wasm', 'src/generated/design-kernel/design_kernel.js', 'public/fonts/NotoSansSC.ttf']
@@ -36,7 +43,7 @@ async function fixture(t, script, { ready = true, exit = 0 } = {}) {
     await writeFile(runner, `import assert from 'node:assert/strict';\nassert.equal(process.cwd(), ${JSON.stringify(client)});\nassert.deepEqual(process.argv.slice(2), ${JSON.stringify(['run', ...targets])});\nconsole.log('fake runner stdout; 999 passed is not an exit status');\nconsole.error('fake runner stderr');\nprocess.exit(${exit});\n`)
   }
   function invoke(...args) {
-    return spawnSync('bash', [join(root, script), ...args], {
+    return spawnSync(command, [...prefix, ...args], {
       cwd: tmpdir(), env: { ...process.env, TMPDIR: directory }, encoding: 'utf8', timeout: 10000,
     })
   }

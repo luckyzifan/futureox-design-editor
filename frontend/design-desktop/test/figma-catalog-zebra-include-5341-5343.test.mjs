@@ -227,7 +227,7 @@ test('#5341 zebra fresh catalog install materializes offline APCA main/UI and al
       await rm(legacyProfile, { recursive: true, force: true })
     }
   } finally {
-    await rm(profileRoot, { recursive: true, force: true })
+    await rm(profileRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -335,6 +335,6 @@ test('#5343 legacy unbuilt catalog-figma Include hydrates published GitHub relea
       host.onWindowClosed()
     }
   } finally {
-    await rm(profileRoot, { recursive: true, force: true })
+    await rm(profileRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })

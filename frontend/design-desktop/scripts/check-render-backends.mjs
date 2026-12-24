@@ -1,0 +1,86 @@
+// Exercise both production paths on one host, with independent cold profiles.
+// A software WebGPU adapter or an automatic fallback cannot satisfy either run.
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import { assertCurrentDesktopBuild } from './build-inputs.mjs'
+import { electronAppDirectory, electronLaunchArgs } from './lib/electron-app-path.mjs'
+import { assertNativeZoomFrame, describeAcceptedZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
+
+const desktop = electronAppDirectory(import.meta.url)
+const electron = createRequire(import.meta.url)('electron')
+const { _electron } = createRequire(path.resolve(desktop, '../design-client/package.json'))('@playwright/test')
+const fixture = path.resolve(desktop, '../../testing/fixtures/design/fig-interop-v106.fig')
+const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+  !/^(CORE_|VITE_DESIGN_|FUTUREOX_ACCEPTANCE_PROFILE|ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/i.test(key)))
+
+async function check(backend) {
+  const cpu = backend === 'cpu'
+  const scratch = await createTestScratch('desktop-render-backend-')
+  let app, child, priorError
+  try {
+    const flags = ['--desktop-isolated-profile']
+    if (cpu) flags.push('--core-cpu-only')
+    app = await _electron.launch({
+      executablePath: electron, args: electronLaunchArgs(desktop, flags), cwd: desktop,
+      env: scratch.environment({ ...env, CORE_RENDER_DIAGNOSTICS: '1' }), chromiumSandbox: true, timeout: 45000,
+    })
+    child = app.process()
+    const page = await app.firstWindow({ timeout: 45000 })
+    let errors = 0
+    page.on('pageerror', () => { errors++ })
+    await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('design-app:'))
+      win.setContentSize(1280, 820)
+      win.webContents.setBackgroundThrottling(false)
+    })
+    await page.locator('.app-shell[data-editor-ready="true"]').waitFor({ timeout: 45000 })
+    const policy = await page.evaluate(() => {
+      const { renderPolicy, gpuColdStartHoldMs } = window.coreDesktop
+      return { cpuOnly: renderPolicy.cpuOnly, workers: renderPolicy.cpuTileWorkers, hold: gpuColdStartHoldMs }
+    })
+    assert.equal(policy.cpuOnly, cpu)
+    assert.ok(Number.isInteger(policy.workers) && policy.workers >= 1 && policy.workers <= 8)
+    if (cpu) assert.equal(policy.hold, undefined)
+    await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
+    await page.waitForFunction(() => Number(document.querySelector('[data-testid="canvas"]')?.dataset.documentNodes) > 0,
+      undefined, { timeout: 60000 })
+    const options = { acceptStrictCpu: cpu, timeoutMs: 180000 }
+    const { current } = await waitForNativeZoomFrame(page, options)
+    assertNativeZoomFrame(current, options)
+    const frame = describeAcceptedZoomFrame(current)
+    assert.equal(frame?.presentationBackend, backend)
+    assert.equal(frame.fallbackPhase, 'none')
+    assert.equal(frame.fallbackReason, '')
+    let adapter
+    if (cpu) {
+      const nonempty = await page.locator('canvas.kernel-surface[data-frame-visible="true"]').first().evaluate(canvas => {
+        const { width, height } = canvas
+        const ctx = new OffscreenCanvas(width, height).getContext('2d')
+        ctx.drawImage(canvas, 0, 0)
+        return ctx.getImageData(0, 0, width, height).data.some(value => value !== 0)
+      })
+      assert.ok(nonempty, 'The CPU bitmap was empty')
+    } else {
+      adapter = await page.evaluate(async () => {
+        const device = await navigator.gpu?.requestAdapter()
+        if (!device) return null
+        const { vendor, architecture, isFallbackAdapter } = device.info
+        return { vendor, architecture, isFallbackAdapter }
+      })
+      assert.equal(adapter?.isFallbackAdapter, false, 'Hardware WebGPU is required')
+    }
+    assert.equal(errors, 0)
+    console.log(JSON.stringify({ backend, dpr: current.dpr, policy, adapter, frame }))
+  } catch (error) {
+    priorError = error
+    throw error
+  } finally {
+    await closeTestElectron(scratch, app, child, { priorError })
+  }
+}
+
+await assertCurrentDesktopBuild(desktop)
+await check('cpu')
+await check('gpu')

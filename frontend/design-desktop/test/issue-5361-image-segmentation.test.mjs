@@ -122,7 +122,7 @@ test('#5361 local vision validates WebP/HEIC and forwards the segmentation mode'
     )
     assert.equal(args.at(-1), 'people')
     await assert.rejects(
-      () => removeBackgroundWithLocalVision(png(32), { mode: 'unknown' }),
+      () => removeBackgroundWithLocalVision(png(32), { mode: 'unknown', platform: 'darwin', release: '24.0.0', existsSyncImpl: () => true }),
       { code: 'DESIGN_AI_INVALID' },
     )
   } finally {

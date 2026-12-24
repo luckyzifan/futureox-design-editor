@@ -413,7 +413,8 @@ describe('2.5D spatial presets, vanishing point, extrusion & GPU gradient projec
 
   test('WebGPU vector.glsl and renderer.ts apply inverse homography before all 4 gradient kinds', () => {
     const glsl = readFileSync(new URL('./kernel/gpu/vector.glsl', import.meta.url), 'utf8')
-    const renderer = readFileSync(new URL('./kernel/gpu/renderer.ts', import.meta.url), 'utf8')
+    // Checked-out sources keep the platform line endings; this contract spans lines.
+    const renderer = readFileSync(new URL('./kernel/gpu/renderer.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
     expect(glsl).toContain('if(mode==2||mode==16){vec2 q=local(p+u[46].xy);if(u[11].w>1.5)q=projectiveLocal(q);')
     expect(glsl).toContain('if(!sketch&&(kind==1||kind==2||kind==4||kind==5)&&u[60].x<.5){float t=gradientT(p,q,kind);')
     expect(renderer).toContain('private gradientAxisGrid(n:GpuNode,p:GpuPaint):Surface|undefined {\n    if (p.paintProjection) return')

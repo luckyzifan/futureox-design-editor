@@ -746,6 +746,10 @@ export interface DesktopBridge {
   /** Launch budget for the first GPU program set of a canvas. Absent keeps the
    * ordinary preview silence bound. It is not part of the execution policy. */
   readonly gpuColdStartFallbackMs?: number
+  /** Launch bound for a worker that is still building the first GPU programs of
+   * a canvas: it may keep its GPU attempt this long. Absent keeps the launch
+   * budget as the only bound. It is not part of the execution policy. */
+  readonly gpuColdStartHoldMs?: number
   /** Launch policy for the first GPU program set of a canvas: an application
    * surface shows its exact CPU picture meanwhile and the GPU takes over when
    * its first frame is ready. It is not part of the execution policy. */

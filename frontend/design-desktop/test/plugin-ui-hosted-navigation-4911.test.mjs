@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events'
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { createDesktopPluginHost } from '../src/ipc-plugin-handlers.mjs'
 import { createPluginUiHost } from '../src/plugin-ui.mjs'
@@ -247,7 +248,7 @@ test('#4911 blocked hosted navigation rejects with a bounded code/message and no
 
 test('#4911 plugin UI preload keeps the sandbox bridge for granted hosted http(s) pages', async () => {
   const vm = await import('node:vm')
-  const preloadPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../src/plugin-ui-preload.cjs')
+  const preloadPath = fileURLToPath(new URL('../src/plugin-ui-preload.cjs', import.meta.url))
   const preloadCode = await readFile(preloadPath, 'utf8')
   for (const protocol of ['http:', 'https:']) {
     const ipcSent = []

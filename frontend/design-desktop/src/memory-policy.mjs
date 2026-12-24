@@ -52,8 +52,9 @@ export function selectMemoryGovernorPolicy({ documentMemoryBytes, configured, to
   return Object.freeze({
     rendererBudgetBytes: budgetBytes,
     groupBudgetBytes,
-    // This only limits the existing opt-in CPU tile pool. It cannot enable it.
-    cpuTileWorkers: Math.max(1, Math.floor(Math.min(budgetBytes, groupBudgetBytes) / (1024 * MIB))),
+    // Preload admits 1..8. Large host budgets must not widen the opt-in
+    // pool beyond that limit or prevent both CPU and GPU windows starting.
+    cpuTileWorkers: Math.min(8, Math.max(1, Math.floor(Math.min(budgetBytes, groupBudgetBytes) / (1024 * MIB)))),
     sampleIntervalMs: DEFAULT_MEMORY_SAMPLE_INTERVAL_MS,
     signalCooldownMs: DEFAULT_MEMORY_SIGNAL_COOLDOWN_MS,
   })

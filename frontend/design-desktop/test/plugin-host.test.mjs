@@ -4,6 +4,7 @@ import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Script } from 'node:vm'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import {
   PLUGIN_UI_BYTES,
@@ -60,9 +61,9 @@ test('plugin folder reads stay inside the selected directory and manifest-declar
     host.clear()
     await assert.rejects(() => host.read(opened.grant, ['code.js']))
   } finally {
-    await rm(root, { recursive: true, force: true })
-    await rm(missingRoot, { recursive: true, force: true })
-    await rm(outside, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await rm(missingRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await rm(outside, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -249,8 +250,8 @@ test('startup scan enables declared plugins and ignores symlinks, duplicates and
     await assert.rejects(() => host.read(enabled[1].grant, ['code.js']))
     assert.equal((await host.read(again[0].grant, ['code.js'])).files['code.js'], 'first()')
   } finally {
-    await rm(root, { recursive: true, force: true })
-    await rm(outside, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+    await rm(outside, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -283,7 +284,7 @@ test('desktop scan admits named UI and requires every declared page within its s
     const loaded = await host.read(enabled.grant, ['nested/import.html', 'export.html'])
     assert.deepEqual(loaded.files, { 'nested/import.html': '<p>Import</p>', 'export.html': '<p>Export</p>' })
   } finally {
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -325,7 +326,7 @@ test('desktop scan counts a shared named UI file only once against PLUGIN_UI_BYT
     const loaded = await host.read(enabled.grant, ['ui.html'])
     assert.equal(loaded.files['ui.html'], sharedHtml)
   } finally {
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -372,7 +373,7 @@ test('desktop scan validates declared main, UI and Sketch files from metadata wi
     assert.equal((await host.read(grant('com.example.metadata'), ['script.cocoascript'])).files['script.cocoascript'], 'function onRun() {}')
   } finally {
     for (const file of unreadable) await chmod(file, 0o600).catch(() => {})
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -399,7 +400,7 @@ test('desktop plugin ids are stable for locally granted folders and safe JSON nu
     assert.equal(JSON.parse(picked.manifestText).id, a)
     assert.equal(picked.manifestText.includes(root), false)
   } finally {
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -427,7 +428,7 @@ test('desktop folders load a bounded sibling TypeScript entry without executing 
     await rm(path.join(folder, 'code.js'))
     await writeFile(path.join(folder, 'code.ts'), "import { run } from './helper.js'; run()")
     await assert.rejects(read, error => error.code === 'PLUGIN_SOURCE_UNSUPPORTED')
-  } finally { await rm(root, { recursive: true, force: true }) }
+  } finally { await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) }
 })
 
 test('desktop folders resolve unbuilt dist entries inside a bounded source set', async () => {
@@ -474,7 +475,7 @@ test('desktop folders resolve unbuilt dist entries inside a bounded source set',
 
     await assert.rejects(() => host.read(grant('unbuilt.jsx'), ['code.tsx']), error => error.code === 'PLUGIN_SOURCE_UNSUPPORTED')
   } finally {
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -667,7 +668,7 @@ test('plugin catalog watcher closes self-renamed Windows extended-length paths a
   } finally {
     clearTimeout(removalDeadline)
     watcher.close()
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -716,7 +717,7 @@ test('plugin catalog watcher rescans once after adding watches so a removal in t
   } finally {
     watcher.close()
     assert.equal(active.size, 0)
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -1036,7 +1037,7 @@ test('#2678 plugins-ui-open and plugins-fetch derive allowedDomains strictly fro
     desktopHost.onWindowClosed()
     await desktopHost.closeWatcher()
   } finally {
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -1076,7 +1077,7 @@ test('#2679 desktop folder loader admits .sketchplugin bundles and 65-80 char Fi
     assert.equal(picked.manifestPath, 'Contents/Sketch/manifest.json')
     assert.deepEqual(picked.sketchFiles, ['helper.js', 'script.cocoascript'])
   } finally {
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -1179,13 +1180,13 @@ test('desktop catalog, folder picker and archive picker read a single bundled Fi
     assert.throws(() => parseDeclaredPluginManifest(manifestText.replace('"build/ui.js"', '{"main":"build/ui.js"}')), /Invalid plugin UI/)
   } finally {
     host.clear()
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
 test('#4699 #4702 plugin-ui-preload intercepts outgoing pluginMessage/pluginDrop without self-echo onto window.onmessage', async () => {
   const vm = await import('node:vm')
-  const preloadPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../src/plugin-ui-preload.cjs')
+  const preloadPath = fileURLToPath(new URL('../src/plugin-ui-preload.cjs', import.meta.url))
   const preloadCode = await readFile(preloadPath, 'utf8')
 
   const ipcSent = []

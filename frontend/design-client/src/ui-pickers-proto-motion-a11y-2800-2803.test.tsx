@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import React, { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -39,8 +40,9 @@ import { SketchDataDialog } from './SketchDataDialog'
 import { LibraryPreview } from './SketchLibraryReplacement'
 import { translateProfessional } from './professional-dialog-messages'
 
-const SRC_DIR = path.dirname(new URL(import.meta.url).pathname)
-const readCss = (file: string) => fs.readFileSync(path.join(SRC_DIR, file), 'utf8')
+// A file URL pathname is not a Windows path; checked-out sources keep the platform line endings.
+const SRC_DIR = path.dirname(fileURLToPath(import.meta.url))
+const readCss = (file: string) => fs.readFileSync(path.join(SRC_DIR, file), 'utf8').replace(/\r\n/g, '\n')
 
 function relativeLuminance(r: number, g: number, b: number): number {
   const channel = (v: number) => {

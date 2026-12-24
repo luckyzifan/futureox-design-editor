@@ -28,7 +28,7 @@ import { hostRenderPolicy, effectiveBackend, allowsResidentSdr } from './render-
 import { currentTileSchedulePolicy, subscribeTileSchedulePolicy } from './tile-schedule-source'
 export { currentTileSchedulePolicy } from './tile-schedule-source'
 import { hdrCompositingSetting as hostHdrCompositingSetting } from './host-display-policy'
-import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartPrograms as launchGpuColdStartPrograms, gpuColdStartReference as launchGpuColdStartReference, previewSilenceMs } from './gpu-cold-start'
+import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartHoldMs as launchGpuColdStartHoldMs, gpuColdStartPrograms as launchGpuColdStartPrograms, gpuColdStartReference as launchGpuColdStartReference, previewSilenceMs } from './gpu-cold-start'
 import {residentFrameMessage} from './gpu/resident-frame'
 import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
@@ -231,6 +231,9 @@ export function canWarmDesktopCanvas(): boolean {
 // Pinned once per page load from the immutable bridge. It only bounds how long
 // a preview waits for its first GPU programs; it never selects a renderer.
 const gpuColdStartFallbackMs = launchGpuColdStartFallbackMs(desktopHost)
+// Pinned once per page load from the immutable bridge. It only bounds how long
+// a worker that is still building GPU programs may keep its first attempt.
+const gpuColdStartHoldMs = launchGpuColdStartHoldMs(desktopHost)
 // Pinned once per page load from the immutable bridge. It only lets an
 // application surface show its exact CPU picture while its first GPU programs
 // compile; the GPU takes over when its first frame is ready. It never selects
@@ -711,7 +714,7 @@ export class KernelClient {
     this.presentationAttached = true
     this.workerCamera = newWorkerCamera(atomic)
     this.worker.postMessage({ command: 'display-attach', canvas, atomic,
-      ...(this.workerCamera ? { cameraBuffer: this.workerCamera.buffer } : {}), executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), documentMemoryBytes: documentCapacity().memoryBytes }, [canvas])
+      ...(this.workerCamera ? { cameraBuffer: this.workerCamera.buffer } : {}), executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), ...(gpuColdStartHoldMs !== undefined ? { coldStartHold: true } : {}), documentMemoryBytes: documentCapacity().memoryBytes }, [canvas])
   }
   acceptPresentation(token:number|undefined,accepted=true){if(Number.isSafeInteger(token)&&token!>0)this.worker?.postMessage({command:'display-accept',token,accepted})}
   presentationDiagnosticsEnabled() { return this.terminalDiagnostics.detail }
@@ -837,6 +840,7 @@ export class KernelClient {
       workProgress?: number
       /** Set while the worker is constructing this preview's GPU programs. */
       gpuBuild?: number
+      gpuBuildDeadline?: number
       channel: 'canvas' | 'interaction'
     }
   >()
@@ -890,6 +894,7 @@ export class KernelClient {
   private startWorker() {
     if (this.worker || this.disposed || this.terminalError) return
     if (this.nextRestartAt > Date.now()) return
+    let lastBuildPulse = 0
     const worker = new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' })
     this.worker = worker
     this.workerBuildsPrograms = false
@@ -1005,6 +1010,19 @@ export class KernelClient {
         }
         return
       }
+      // A live asynchronous build may belong to device startup or to a
+      // later on-demand pipeline. Stale owners cannot extend a new request.
+      if (e.data.gpuBuildPulse !== undefined) {
+        const { id, gpuBuildPulse: pulse } = e.data
+        const owner = this.pending.get(id)
+        if (gpuColdStartHoldMs !== undefined && gpuColdStartFallbackMs !== undefined &&
+            owner?.preview && !owner.sourceWork && Number.isSafeInteger(pulse) && pulse > lastBuildPulse) {
+          lastBuildPulse = pulse
+          owner.gpuBuildDeadline ??= performance.now() + gpuColdStartHoldMs
+          this.renewPreviewWatchdogs(id)
+        }
+        return
+      }
       // Announced before every device creation, for any request: the worker may
       // hold GPU programs from here on, whatever becomes of that request.
       if (e.data.gpuBuild !== undefined) this.workerBuildsPrograms = true
@@ -1024,6 +1042,8 @@ export class KernelClient {
         const sequence=e.data.gpuBuild
         if(p.preview&&!p.sourceWork&&gpuColdStartFallbackMs!==undefined&&Number.isSafeInteger(sequence)&&sequence>(p.gpuBuild??0)){
           p.gpuBuild=sequence
+          // Repeated announcements and pulses may renew silence, never the deadline.
+          if (gpuColdStartHoldMs !== undefined) p.gpuBuildDeadline ??= performance.now() + gpuColdStartHoldMs
           this.renewPreviewWatchdogs()
         }
         return
@@ -1179,7 +1199,7 @@ export class KernelClient {
     this.sourceSnapshotToken = undefined
     this.fail(effectiveError)
   }
-  private renewPreviewWatchdogs() {
+  private renewPreviewWatchdogs(buildOwner?: number) {
     // One worker serializes viewport requests and can yield to interaction.
     // Completed GPU work proves it is alive; a newer queued preview must not
     // destroy its device merely because queue wait exceeded one idle timeout.
@@ -1187,10 +1207,15 @@ export class KernelClient {
     // messages never renew it, and only complete tiles reach the UI callback.
     // A preview still constructing its GPU programs waits only for the launch
     // cold-start budget, when the host supplied one.
-    for(const pending of this.pending.values())if(pending.preview&&!pending.sourceWork){
+    for(const [id,pending] of this.pending)if(pending.preview&&!pending.sourceWork){
       clearTimeout(pending.timer)
       const silenceMs=previewSilenceMs(pending,gpuColdStartFallbackMs)
-      pending.timer=setTimeout(()=>this.reset(new Error(silenceMs===PREVIEW_SILENCE_MS?'画布瓦片预览超时，请重试':'GPU 画布程序准备超时，请重试'), 1),silenceMs)
+      // Use the existing timer so cancellation, completion and retirement
+      // cannot leave a second timeout targeting a later request or worker.
+      const delay = (pending.gpuBuild !== undefined || id === buildOwner) && pending.gpuBuildDeadline !== undefined
+        ? Math.max(0, Math.min(silenceMs, pending.gpuBuildDeadline - performance.now()))
+        : silenceMs
+      pending.timer=setTimeout(()=>this.reset(new Error(silenceMs===PREVIEW_SILENCE_MS?'画布瓦片预览超时，请重试':'GPU 画布程序准备超时，请重试'), 1),delay)
     }
   }
   /** Acquire the page GPU slot, or return a promise that resolves once a
@@ -1790,7 +1815,7 @@ export class KernelClient {
         if (this.navigationJournal.recording && options?.view) this.navigationJournal.record(1, {
           requestId: id, channel: (payload as {channel?:string}).channel === 'interaction' ? 1 : 0,
           x: options.view?.x, y: options.view?.y, zoom: options.view?.zoom, width: options.width, height: options.height })
-        activeWorker.postMessage({ id, ...payload, executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), documentMemoryBytes: documentCapacity().memoryBytes },transfer)
+        activeWorker.postMessage({ id, ...payload, executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), ...(gpuColdStartHoldMs !== undefined ? { coldStartHold: true } : {}), documentMemoryBytes: documentCapacity().memoryBytes },transfer)
       } catch (error) {
         rejectSubmission?.()
         this.reset(error instanceof Error ? error : new Error(String(error)))

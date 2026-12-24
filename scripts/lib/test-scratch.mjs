@@ -71,22 +71,27 @@ export function windowsTaskkillArgs(pid) {
 
 function killWindowsTree(pid) {
   return new Promise(resolve => {
-    execFile('taskkill', windowsTaskkillArgs(pid), { windowsHide: true, timeout: 10_000 }, () => resolve())
+    // False when taskkill could not run or found no such process, so the caller
+    // still stops the direct process itself.
+    execFile('taskkill', windowsTaskkillArgs(pid), { windowsHide: true, timeout: 10_000 }, error => resolve(!error))
   })
 }
 
 // The CLI and Playwright each launch a private process group on POSIX.
 // On Windows, `child.kill()` only stops the direct process and orphans Electron/
 // sidecar grandchildren holding locks on scratch directories; use `taskkill /T /F`.
+// That command walks the parent links, so it has to run while the direct process
+// is alive: once a signal has stopped it, the command finds nothing to walk and
+// the grandchildren it exists for stay running.
 export async function stopTestTree(child, signal = 'SIGTERM', graceMs = 2000) {
   if (!child?.pid) return
   if (process.platform === 'win32') {
     if (child.exitCode === null && child.signalCode === null) {
-      try { child.kill(signal) } catch {}
-      await waitForTestTree(child, Math.min(graceMs, 1000))
+      if (!(await killWindowsTree(child.pid))) {
+        try { child.kill(signal) } catch {}
+      }
+      await waitForTestTree(child, 2000)
     }
-    await killWindowsTree(child.pid)
-    await waitForTestTree(child, 2000)
     return
   }
   if (!signalTestTree(child, signal) || await waitForTestTree(child, graceMs)) return

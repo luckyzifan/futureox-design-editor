@@ -142,10 +142,17 @@ describe('versioned offline app compiler and actual emitted DOM runtime', () => 
 
   it('supports browser hash Back/Forward and unknown-route recovery without external URLs', async () => {
     const { bundle, ids } = exportFixture(), f = await openApp(bundle, { hash: '#/overview' })
+    // jsdom performs history traversal on its own task queue, and one fixed pause
+    // is too short on hosts with coarse timers (Windows), so wait for the route.
+    const settled = async (expected: string) => {
+      for (let attempt = 0; attempt < 100 && f.route() !== expected; attempt++) await f.tick()
+      return f.route()
+    }
     f.get(ids.openTasks).click(); await f.tick(); f.get(ids.addTask).click(); await f.tick()
-    f.dom.window.history.back(); await f.tick(); expect(f.route()).toBe('/tasks')
-    f.dom.window.history.forward(); await f.tick(); expect(f.route()).toBe('/edit')
-    f.dom.window.location.hash = '/unknown'; await f.tick()
+    f.dom.window.history.back(); expect(await settled('/tasks')).toBe('/tasks')
+    f.dom.window.history.forward(); expect(await settled('/edit')).toBe('/edit')
+    f.dom.window.location.hash = '/unknown'
+    expect(await settled('/overview')).toBe('/overview'); await f.tick()
     expect(f.route()).toBe('/overview'); expect(f.status()).toContain('Unknown route')
     expect(f.document.querySelectorAll('section[data-app-route]:not([hidden])')).toHaveLength(1)
   })
