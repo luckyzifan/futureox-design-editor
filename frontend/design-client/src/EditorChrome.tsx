@@ -373,20 +373,20 @@ export function WorkspaceRail({ section, onSection, onFiles, onTools, onVariable
   const { locale, figmaPropertyLabels } = useInterfacePreferences(), text = canvasText[locale]
   return <nav className="workspace-rail" data-property-labels={figmaPropertyLabels ? 'true' : undefined} aria-label={text.workspaceNavigation} onKeyDown={event => event.stopPropagation()}>
     {onFiles && <>
-      <button type="button" onClick={onFiles} title={text.localDesignFiles} aria-label={text.files}><FolderOpen size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.files}</span>}</button>
+      <button type="button" onClick={onFiles} title={text.localDesignFiles} aria-label={text.files}><FolderOpen size={20} aria-hidden="true" />{figmaPropertyLabels && <span>{text.files}</span>}</button>
       <div className="workspace-rail-divider" role="separator" />
     </>}
     {!dockedSections && <>
-    <button type="button" title={text.pagesAndLayers} aria-label={text.layers} aria-pressed={!variablesOpen && !toolsOpen && section === 'layers'} onClick={() => onSection('layers')}><Layers size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.layers}</span>}</button>
-    <button type="button" title={text.componentsAndAssets} aria-label={text.assets} aria-pressed={!variablesOpen && !toolsOpen && section === 'assets'} onClick={() => onSection('assets')}><Shapes size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.assets}</span>}</button>
+    <button type="button" title={text.pagesAndLayers} aria-label={text.layers} aria-pressed={!variablesOpen && !toolsOpen && section === 'layers'} onClick={() => onSection('layers')}><Layers size={20} aria-hidden="true" />{figmaPropertyLabels && <span>{text.layers}</span>}</button>
+    <button type="button" title={text.componentsAndAssets} aria-label={text.assets} aria-pressed={!variablesOpen && !toolsOpen && section === 'assets'} onClick={() => onSection('assets')}><Shapes size={20} aria-hidden="true" />{figmaPropertyLabels && <span>{text.assets}</span>}</button>
     </>}
     {dockedSections && <>
-    <button type="button" className="rail-slot-hidden" tabIndex={-1} aria-hidden="true"><Layers size={19} aria-hidden="true" /></button>
-    <button type="button" className="rail-slot-hidden" tabIndex={-1} aria-hidden="true"><Shapes size={19} aria-hidden="true" /></button>
+    <button type="button" className="rail-slot-hidden" tabIndex={-1} aria-hidden="true"><Layers size={20} aria-hidden="true" /></button>
+    <button type="button" className="rail-slot-hidden" tabIndex={-1} aria-hidden="true"><Shapes size={20} aria-hidden="true" /></button>
     </>}
-    <button type="button" ref={toolsTrigger} title={text.designTools} aria-label={text.tools} aria-pressed={toolsOpen} onClick={onTools}><SlidersHorizontal size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.tools}</span>}</button>
+    <button type="button" ref={toolsTrigger} title={text.designTools} aria-label={text.tools} aria-pressed={toolsOpen} onClick={onTools}><SlidersHorizontal size={20} aria-hidden="true" />{figmaPropertyLabels && <span>{text.tools}</span>}</button>
     <button type="button" ref={variablesTrigger} title={text.localDesignVariables} aria-label={text.variables} aria-pressed={!!variablesOpen}
-      aria-controls={variablesOpen ? 'variables-workspace' : undefined} onClick={onVariables}><Variable size={19} aria-hidden="true" />{figmaPropertyLabels && <span>{text.variables}</span>}</button>
+      aria-controls={variablesOpen ? 'variables-workspace' : undefined} onClick={onVariables}><Variable size={20} aria-hidden="true" />{figmaPropertyLabels && <span>{text.variables}</span>}</button>
     {agents}
   </nav>
 }
@@ -474,7 +474,7 @@ export function ToolPopover({ label, children, open, onOpenChange, icon, primary
   }}>
     {primary && <button type="button" aria-label={primary.label} data-tooltip={primary.title || primary.label} aria-pressed={primary.active} className={primary.active ? 'active' : ''} onClick={() => { dismiss(); primary.onClick() }}>{icon}</button>}
     <button ref={trigger} type="button" className={[primary ? 'tool-picker-arrow' : undefined, className].filter(Boolean).join(' ') || undefined} data-tooltip={label} aria-label={label}
-      disabled={disabled} aria-haspopup="menu" aria-controls={open ? id : undefined} aria-expanded={open} onClick={() => change.current(!open)}>{primary ? <ChevronDown size={10} /> : icon}</button>
+      disabled={disabled} aria-haspopup="menu" aria-controls={open ? id : undefined} aria-expanded={open} onClick={() => change.current(!open)}>{primary ? <ChevronDown size={12} /> : icon}</button>
     {open && createPortal(<div ref={menu} id={id} className="tool-popover-content" data-ui-mode={uiMode} role="menu" aria-label={label} tabIndex={-1}
       style={menuStyle(position, host.current)}
       onPointerDown={event => event.stopPropagation()} onPointerMove={event => {

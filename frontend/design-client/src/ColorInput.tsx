@@ -287,7 +287,7 @@ function LegacyColorInput({
         </>
       )}
       <button type="button" aria-label={en ? `Sample ${label}` : `吸取${label}`} title={tr("从画布取样")} onClick={() => void sample()}>
-        <Pipette size={13} />
+        <Pipette size={14} />
       </button>
       {error && <span role="alert">{error}</span>}
     </span>

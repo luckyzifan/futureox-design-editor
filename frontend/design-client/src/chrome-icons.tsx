@@ -19,15 +19,15 @@ export function FileMark({ name, kind, size = 28 }: { name?: string; kind?: File
   const resolved = kind ?? fileKind(name ?? '')
   const label = fileLabel[resolved]
   return <svg className="file-mark" width={size} height={Math.round(size * 1.25)} viewBox="0 0 32 40" aria-hidden="true" style={{ color: 'var(--workspace-accent, #3459d4)' }}>
-    <path d="M7 2.2h12.2L26.2 9.2V35.2a2.2 2.2 0 0 1-2.2 2.2H7a2.2 2.2 0 0 1-2.2-2.2V4.4A2.2 2.2 0 0 1 7 2.2Z" fill="#fff" stroke="currentColor" strokeWidth="1.6" />
-    <path d="M19.2 2.6V9.2h6.6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+    <path d="M7 2.2h12.2L26.2 9.2V35.2a2.2 2.2 0 0 1-2.2 2.2H7a2.2 2.2 0 0 1-2.2-2.2V4.4A2.2 2.2 0 0 1 7 2.2Z" fill="#fff" stroke="currentColor" strokeWidth="1.5" />
+    <path d="M19.2 2.6V9.2h6.6" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
     <path d="M4.8 24.2h22.4V35a2.2 2.2 0 0 1-2.2 2.2H7a2.2 2.2 0 0 1-2.2-2.2v-10.8Z" fill="currentColor" />
     <text x="16" y="33.2" textAnchor="middle" fill="#fff" fontSize={label.length > 2 ? 6.2 : 7.4} fontFamily="Inter, sans-serif" fontWeight={700}>{label}</text>
   </svg>
 }
 
-function Icon({ size = 18, filled = false, children }: { size?: number; filled?: boolean; children: ReactNode }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill={filled ? 'currentColor' : 'none'} stroke={filled ? 'none' : 'currentColor'} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+function Icon({ size = 16, filled = false, children }: { size?: number; filled?: boolean; children: ReactNode }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill={filled ? 'currentColor' : 'none'} stroke={filled ? 'none' : 'currentColor'} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     {children}
   </svg>
 }

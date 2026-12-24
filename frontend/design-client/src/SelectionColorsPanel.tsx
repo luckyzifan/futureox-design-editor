@@ -338,14 +338,14 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
         <span className={opacity === undefined ? "selection-color-count" : "sr-only selection-color-count"} title={references} aria-label={references}>{uiMode === 'figma' ? count : references}</span>
         <button type="button" className="selection-color-select" aria-label={tr("选择使用此颜色的图层")} title={tr("选择使用此颜色的图层")}
           onClick={() => selectLayersUsingColor(editor, group)}>
-          <ChevronRight size={13} />
+          <ChevronRight size={14} />
         </button>
         {linked && <button type="button" className="selection-color-convert" disabled={allLocked}
           aria-label={tr("转为本地颜色")}
           title={`${tr("转为本地颜色")} · ${tr("保留当前外观；所在填充、描边或效果列表的共享样式将转为本地属性")}`} onClick={() => {
           if (!editableIds.length) return
           editor.updateProperties(editableIds, node => replaceSelectionColor(node, editableUses, group.color, true), '将选区颜色转为本地覆盖')
-        }}><Link2Off size={13} aria-hidden="true" /></button>}
+        }}><Link2Off size={14} aria-hidden="true" /></button>}
       </div>
     })}
     {expanded && capped && !showAll && <button type="button" className="sketch-selection-colors-show-all"

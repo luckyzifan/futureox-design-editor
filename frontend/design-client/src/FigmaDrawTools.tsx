@@ -33,7 +33,7 @@ export function FigmaToolbeltMode({ mode, disabled, onChange }: {
         aria-keyshortcuts={value === 'dev' ? 'Shift+D' : value === 'draw' ? 'Alt+Shift+D' : undefined}
         data-tooltip={value === 'dev' ? label + ' (Shift+D)' : value === 'draw' ? label + ' (Alt+Shift+D)' : label}
         disabled={disabled} tabIndex={mode === value ? 0 : -1} onClick={() => onChange(value === 'motion' && mode === 'motion' ? 'design' : value)}>
-        <Icon size={18} aria-hidden="true" />
+        <Icon size={16} aria-hidden="true" />
       </button>
     ))}
   </div>
@@ -45,7 +45,7 @@ export function DrawPencilToolbar({ editor }: { editor: Editor }) {
   const pencil = editor.state.pencil
   const updateWidth = (width: number) => editor.set({ pencil: { ...editor.state.pencil, width: Math.max(0.5, Math.min(200, width)) } })
   return <div className="draw-pencil-tools" role="group" aria-label={label('铅笔工具栏', 'Pencil toolbar')}>
-    <Pencil size={15} aria-hidden="true" />
+    <Pencil size={16} aria-hidden="true" />
     <label className="draw-pencil-color" title={label('描边颜色', 'Stroke color')}>
       <ColorSwatchPicker
         label={label('描边颜色', 'Stroke color')}

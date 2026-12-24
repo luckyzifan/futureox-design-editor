@@ -48,7 +48,7 @@ export function WorkspaceTools({ title, groups, onClose }: {
           <button key={label} type="button" aria-label={label} aria-pressed={active} className={active ? 'active' : undefined} disabled={disabled} onClick={activate}>
             <Icon size={16} aria-hidden="true" />
             <span>{label}</span>
-            {shortcut ? <kbd>{shortcut}</kbd> : <ArrowUpRight size={13} aria-hidden="true" />}
+            {shortcut ? <kbd>{shortcut}</kbd> : <ArrowUpRight size={14} aria-hidden="true" />}
           </button>)}
       </section>)}
       {!filtered.length && <p role="status">{en ? 'No matching tools' : '未找到匹配的工具'}</p>}

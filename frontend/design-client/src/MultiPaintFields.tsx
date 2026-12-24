@@ -97,9 +97,9 @@ export function MultiFillRow({ editor, title, displayTitle, kind, sketch, manage
       onChange={onVisible} />
       : <button type="button" aria-label={hideLabel} title={hideLabel}
         aria-pressed={visibleMixed ? 'mixed' : !visible}
-        onClick={onVisible}>{visible ? <Eye size={13} /> : <EyeOff size={13} />}</button>}
+        onClick={onVisible}>{visible ? <Eye size={14} /> : <EyeOff size={14} />}</button>}
     <button type="button" aria-label={removeLabel} title={removeLabel} onClick={onRemove}>
-      {sketch ? <Trash2 size={13} /> : <Minus size={14} />}
+      {sketch ? <Trash2 size={14} /> : <Minus size={14} />}
     </button>
     {picker.dialog}
     {picker.error && <span role="alert">{picker.error}</span>}

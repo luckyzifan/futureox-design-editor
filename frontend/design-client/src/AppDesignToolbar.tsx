@@ -8,7 +8,6 @@ import {
   AlignVerticalJustifyCenter,
   ArrowDownToLine,
   ArrowUpToLine,
-  Braces,
   Component,
   FileText,
   ImagePlus,
@@ -186,7 +185,6 @@ export function AppDesignToolbar({
   const RegionIcon = regionTool.icon
   const ShapeIcon = shapeTool.icon
   const DrawingIcon = drawingTool.icon
-  const UtilityIcon = utilityTool.icon
 
   return (
     <DesignToolbar disabled={toolbarDisabled} className={figmaDraw && !figmaDev ? 'figma-workspace-tools figma-draw-toolbelt' : 'figma-workspace-tools'}>
@@ -198,20 +196,20 @@ export function AppDesignToolbar({
           </div>
         )}
         <div className="tool-group">
-          <ToolPopover label={toolbarText.moveTools} icon={<MoveIcon size={18} />} open={showMove} onOpenChange={open => openToolbarMenu('move', open)}
+          <ToolPopover label={toolbarText.moveTools} icon={<MoveIcon size={16} />} open={showMove} onOpenChange={open => openToolbarMenu('move', open)}
             primary={{ label: moveTool.label, title: `${moveTool.label}${moveTool.key ? ` (${moveTool.key})` : ''}`, active: s.tool === moveTool.id, onClick: () => chooseTool(moveTool.id) }}>
             {tools.filter(({ id }) => ['select', 'hand', 'scale'].includes(id)).map(({ id, label, key, icon: Icon }) => (
               <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={moveTool.id === id} onClick={() => { chooseTool(id); setShowMove(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
             ))}
           </ToolPopover>
-          <ToolPopover label={toolbarText.regionTools} icon={<RegionIcon size={18} />} open={showRegions} onOpenChange={open => openToolbarMenu('regions', open)}
+          <ToolPopover label={toolbarText.regionTools} icon={<RegionIcon size={16} />} open={showRegions} onOpenChange={open => openToolbarMenu('regions', open)}
             primary={{ label: regionTool.label, title: `${regionTool.label}${regionTool.key ? ` (${regionTool.key})` : ''}`, active: s.tool === regionTool.id, onClick: () => chooseTool(regionTool.id) }}>
             {(['frame', 'section', 'slice'] as const).map(id => tools.find(tool => tool.id === id)!).map(({ id, label, key, icon: Icon }) => (
               <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={regionTool.id === id} onClick={() => { chooseTool(id); setShowRegions(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
             ))}
             <button type="button" role="menuitem" tabIndex={-1} onClick={() => { if (!commitPendingEdits(editor)) return; setShowRegions(false); setShowFramePresets('create') }}>{toolbarText.devicePresets}</button>
           </ToolPopover>
-          <ToolPopover label={toolbarText.shapeTools} icon={<ShapeIcon size={18} />} open={showShapes} onOpenChange={open => openToolbarMenu('shapes', open)}
+          <ToolPopover label={toolbarText.shapeTools} icon={<ShapeIcon size={16} />} open={showShapes} onOpenChange={open => openToolbarMenu('shapes', open)}
             primary={{ label: shapeTool.label, title: `${shapeTool.label}${shapeTool.key ? ` (${shapeTool.key})` : ''}`, active: s.tool === shapeTool.id, onClick: () => chooseTool(shapeTool.id) }}>
             {shapeTools.map(({ id, label, key, icon: Icon }) => (
               <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={shapeTool.id === id} onClick={() => { chooseTool(id); setShowShapes(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
@@ -233,7 +231,7 @@ export function AppDesignToolbar({
             <button key={id} type="button" aria-label={label} aria-pressed={s.tool === id}
               aria-keyshortcuts={key || undefined} data-tooltip={key ? `${label} (${key})` : label}
               className={s.tool === id ? 'active' : undefined}
-              onClick={() => chooseTool(id)}><Icon size={18} aria-hidden="true" /></button>)}
+              onClick={() => chooseTool(id)}><Icon size={16} aria-hidden="true" /></button>)}
           {figmaDraw && (() => {
             const sbLabel = localizedToolLabel('shape-builder', locale, '形状构建器')
             const sbKey = toolShortcutLabel('shape-builder', shortcutContext)
@@ -242,7 +240,7 @@ export function AppDesignToolbar({
               aria-pressed={s.tool === 'shape-builder'} aria-keyshortcuts={sbKey || undefined}
               data-tooltip={sbKey ? `${sbLabel} (${sbKey})` : sbLabel}
               className={s.tool === 'shape-builder' ? 'active' : undefined}
-              onClick={() => chooseTool('shape-builder')}><SbIcon size={18} aria-hidden="true" /></button>
+              onClick={() => chooseTool('shape-builder')}><SbIcon size={16} aria-hidden="true" /></button>
           })()}
           {figmaDraw && (() => {
             const widthLabel = localizedToolLabel('width', locale, '宽度')
@@ -253,9 +251,9 @@ export function AppDesignToolbar({
               aria-pressed={s.tool === 'width'} aria-keyshortcuts={widthAria || undefined}
               data-tooltip={widthKey ? `${widthLabel} (${widthKey})` : widthLabel}
               className={s.tool === 'width' ? 'active' : undefined} disabled={toolbarDisabled}
-              onClick={() => chooseTool('width')}><WidthIcon size={18} aria-hidden="true" /></button>
+              onClick={() => chooseTool('width')}><WidthIcon size={16} aria-hidden="true" /></button>
           })()}
-          <ToolPopover label={figmaDesignTools ? toolbarText.creationTools : toolbarText.drawingTools} icon={<DrawingIcon size={18} />} open={showDrawing} onOpenChange={open => openToolbarMenu('drawing', open)}
+          <ToolPopover label={figmaDesignTools ? toolbarText.creationTools : toolbarText.drawingTools} icon={<DrawingIcon size={16} />} open={showDrawing} onOpenChange={open => openToolbarMenu('drawing', open)}
             primary={figmaDraw ? undefined : { label: drawingTool.label, title: `${drawingTool.label}${drawingTool.key ? ` (${drawingTool.key})` : ''}`, active: s.tool === drawingTool.id, onClick: () => chooseTool(drawingTool.id) }}>
             {drawingTools.map(({ id, label, key, icon: Icon }) => (
               <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={drawingTool.id === id} onClick={() => { chooseTool(id); setShowDrawing(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
@@ -266,7 +264,7 @@ export function AppDesignToolbar({
               <button type="button" role="menuitem" tabIndex={-1} disabled={commandDisabled('outline-stroke')} onClick={() => { void dispatchEditorCommand(editor, 'outline-stroke'); setShowDrawing(false) }}>{toolbarText.outlineStroke}</button>
             </>}
           </ToolPopover>
-          <button type="button" data-tooltip={`${localizedToolLabel('text', locale, '文字')}${toolShortcutLabel('text', shortcutContext) ? ` (${toolShortcutLabel('text', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('text', locale, '文字')} aria-pressed={s.tool === 'text'} className={s.tool === 'text' ? 'active' : ''} onClick={() => chooseTool('text')}><toolGlyph.text size={18} /></button>
+          <button type="button" data-tooltip={`${localizedToolLabel('text', locale, '文字')}${toolShortcutLabel('text', shortcutContext) ? ` (${toolShortcutLabel('text', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('text', locale, '文字')} aria-pressed={s.tool === 'text'} className={s.tool === 'text' ? 'active' : ''} onClick={() => chooseTool('text')}><toolGlyph.text size={16} /></button>
           {!figmaDraw && (() => {
             const label = localizedToolLabel('sticky', locale, '便签')
             const boardContext = { ...shortcutContext, figjam: boardShortcutContext(s.tool, s.selection, s.doc) }
@@ -276,37 +274,30 @@ export function AppDesignToolbar({
               data-tooltip={key ? `${label} (${key})` : label}
               aria-keyshortcuts={aria || undefined} aria-pressed={s.tool === 'sticky'}
               className={s.tool === 'sticky' ? 'active' : undefined} disabled={toolbarDisabled}
-              onClick={() => chooseTool('sticky')}><StickyNote size={18} aria-hidden="true" /></button>
+              onClick={() => chooseTool('sticky')}><StickyNote size={16} aria-hidden="true" /></button>
           })()}
-          {!figmaDraw && !sidebarUtilities && <button type="button" aria-label={codeToolLabel}
-            data-tooltip={codeToolKey ? `${codeToolLabel} (${codeToolKey})` : codeToolLabel}
-            aria-keyshortcuts={codeToolKey || undefined} aria-pressed={s.tool === 'code-block'}
-            className={s.tool === 'code-block' ? 'active' : ''}
-            onClick={() => chooseTool('code-block')}><Braces size={17} aria-hidden="true" /></button>}
           <button type="button" data-testid="canvas-specification"
             data-tooltip={s.selection.length === 1 && isSpecification(s.doc.nodes[s.selection[0]]) ? specificationText[locale].edit : specificationText[locale].insert}
             aria-label={s.selection.length === 1 &&
             isSpecification(s.doc.nodes[s.selection[0]]) ? specificationText[locale].edit : specificationText[locale].insert}
             disabled={toolbarDisabled || !!source || !!largeDocument} onClick={insertSpecification}>
-            <FileText size={17} aria-hidden="true" />
+            <FileText size={16} aria-hidden="true" />
           </button>
-          <button type="button" data-tooltip={`${localizedToolLabel('comments', locale, '评论')}${toolShortcutLabel('comments', shortcutContext) ? ` (${toolShortcutLabel('comments', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('comments', locale, '评论')} aria-pressed={s.tool === 'comments'} className={s.tool === 'comments' ? 'active' : ''} onClick={() => chooseTool('comments')}><toolGlyph.comments size={18} /></button>
-          {!sidebarUtilities && <ToolPopover label={toolbarText.utilityTools} icon={<UtilityIcon size={18} />} open={showUtility} onOpenChange={open => openToolbarMenu('utility', open)}
-            primary={{ label: utilityTool.label, title: `${utilityTool.label}${utilityTool.key ? ` (${utilityTool.key})` : ''}`, active: s.tool === utilityTool.id, onClick: () => chooseTool(utilityTool.id) }}>
-            {utilityTools.map(({ id, label, key, icon: Icon }) => (
-              <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={utilityTool.id === id} onClick={() => { chooseTool(id); setShowUtility(false) }}><Icon size={16} /><span>{label}</span>{key ? <kbd>{key}</kbd> : null}</button>
-            ))}
-          </ToolPopover>}
+          <button type="button" data-tooltip={`${localizedToolLabel('comments', locale, '评论')}${toolShortcutLabel('comments', shortcutContext) ? ` (${toolShortcutLabel('comments', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('comments', locale, '评论')} aria-pressed={s.tool === 'comments'} className={s.tool === 'comments' ? 'active' : ''} onClick={() => chooseTool('comments')}><toolGlyph.comments size={16} /></button>
         </div>
         <i />
         <div className="tool-group">
           <button type="button" aria-label={resourcesLabel} data-tooltip={`${resourcesLabel} (Shift+I)`}
-            aria-haspopup="dialog" onClick={insertResource}><Component size={17} aria-hidden="true" /></button>
-          <ToolPopover label={toolbarText.arrangeAndEdit} icon={<SlidersHorizontal size={18} />} open={showCommands} onOpenChange={open => openToolbarMenu('commands', open)}>
+            aria-haspopup="dialog" onClick={insertResource}><Component size={16} aria-hidden="true" /></button>
+          <ToolPopover label={toolbarText.arrangeAndEdit} icon={<SlidersHorizontal size={16} />} open={showCommands} onOpenChange={open => openToolbarMenu('commands', open)}>
             {action('撤销', toolGlyph.undo, () => { void dispatchEditorCommand(editor, 'undo'); setShowCommands(false) }, !editor.canUndo || s.busy, true)}
             {action('重做', toolGlyph.redo, () => { void dispatchEditorCommand(editor, 'redo'); setShowCommands(false) }, !editor.canRedo || s.busy, true)}
             {figmaCommandTools.map(id => <button type="button" role="menuitem" tabIndex={-1} key={id} aria-label={localizedToolLabel(id, locale, utilityToolNames[id])} onClick={() => { chooseTool(id); setShowCommands(false) }}>{localizedToolLabel(id, locale, utilityToolNames[id])}</button>)}
             <strong>{toolbarText.whiteboardAndResponsive}</strong>{(Object.entries(boardToolNames) as [BoardTool, string][]).map(([id, label]) => { const itemLabel = localizedToolLabel(id, locale, label), itemKey = toolShortcutLabel(id, shortcutContext); return <button type="button" role="menuitem" tabIndex={-1} key={id} aria-label={itemLabel} onClick={() => { chooseTool(id); setShowCommands(false) }}><span>{itemLabel}</span>{itemKey ? <kbd>{itemKey}</kbd> : null}</button> })}
+            {/* With the sidebar collapsed, keep utility tools in this menu rather than adding top-level toolbar controls. */}
+            {!sidebarUtilities && <><strong>{toolbarText.utilityTools}</strong>{utilityTools.map(({ id, label, key, icon: Icon }) => (
+              <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={utilityTool.id === id} onClick={() => { chooseTool(id); setShowCommands(false) }}><Icon size={16} aria-hidden="true" /><span>{label}</span>{key ? <kbd>{key}</kbd> : null}</button>
+            ))}</>}
             <strong>{toolbarText.alignAndDistribute}</strong><div className="arrangement-grid">
               {action('左对齐', AlignLeft, () => alignSelection(editor, 'x', 'start'), !alignment.align, true)}
               {action('水平居中', AlignCenterHorizontal, () => alignSelection(editor, 'x', 'center'), !alignment.align, true)}
@@ -337,7 +328,7 @@ export function AppDesignToolbar({
           <button type="button" className="command-search-trigger" aria-label={commandSearchLabel} aria-haspopup="dialog" aria-expanded={commandSearchOpen}
             data-tooltip={`${commandSearchLabel} (${shortcutLabels('open-command-search', shortcutContext)})`}
             onClick={() => requestCommandSearch()}>
-            <Search size={18} />
+            <Search size={16} />
           </button>
         </div>
       </>}
@@ -355,7 +346,7 @@ export function AppDesignToolbar({
             data-tooltip={key ? `${label} (${key})` : label}
             className={s.tool === id ? 'active' : undefined}
             onClick={() => chooseTool(id)}>
-            <Icon size={18} aria-hidden="true" />
+            <Icon size={16} aria-hidden="true" />
           </button>
         })}
       </div>}

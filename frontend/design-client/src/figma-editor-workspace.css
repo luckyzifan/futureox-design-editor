@@ -116,6 +116,23 @@
 .editor-shell[data-ui-mode="figma"] .adaptive-layers-shell {
   flex-direction: column;
 }
+/* Figma UI3 chrome icons share one 1.5px optical stroke. Canvas stage and
+   overlays stay outside this selector so exact render strokes remain untouched. */
+.editor-shell[data-ui-mode="figma"] :is(
+  .editor-header,
+  .adaptive-layers-shell,
+  .properties-workspace,
+  .floating-toolbar,
+  .canvas-panel-toggles,
+  .figma-help-trigger,
+  .figma-restore-ui-button,
+  .creation-tool-hint
+) svg {
+  stroke-width: 1.5;
+}
+body > .tool-popover-content[data-ui-mode="figma"] svg {
+  stroke-width: 1.5;
+}
 .editor-shell[data-ui-mode="figma"] .adaptive-layers-shell > .layers-panel {
   flex: 1;
   min-height: 0;
@@ -158,6 +175,9 @@
   clip-path: none;
   white-space: nowrap;
 }
+/* The rails slot holders only exist for the Tools-panel switching layout; do
+   not leave invisible gaps that isolate Files from the right-hand actions. */
+.editor-shell[data-ui-mode="figma"] .workspace-rail button.rail-slot-hidden { display: none; }
 .editor-shell[data-ui-mode="figma"] .workspace-rail-divider { display: none; }
 .editor-shell[data-ui-mode="figma"] .workspace-rail button[aria-pressed="true"] {
   color: var(--workspace-selected-ink);
@@ -464,7 +484,7 @@
    narrow 241px inspector cannot fit both (#4734). */
 .property-selection-title { min-width: 0; max-width: 100%; flex: 0 0 auto; }
 .property-selection-title .figma-container-type { display: inline-flex; max-width: 100%; }
-.property-selection-title .figma-container-type > .app-select-trigger {
+.editor-shell[data-ui-mode="figma"] .properties-content .property-selection-context .property-selection-title .figma-container-type > .app-select-trigger {
   height: 24px;
   min-height: 24px;
   padding: 0 6px;
@@ -904,13 +924,6 @@
   .editor-shell[data-side-panels-docked][data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .tool-popover > button.tool-picker-arrow {
     width: 12px;
     min-width: 12px;
-  }
-}
-@media (min-width: 901px) and (max-width: 999px) {
-  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar:not(.figma-draw-toolbelt, .figma-vector-edit-toolbar),
-  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar:not(.figma-draw-toolbelt, .figma-vector-edit-toolbar) > .tool-group {
-    flex-wrap: wrap;
-    overflow: visible;
   }
 }
 @media (max-width: 1180px) {

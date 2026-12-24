@@ -355,19 +355,19 @@ const PageListView = memo(function PageListView({
         aria-expanded={open && filterOpen} onClick={() => {
           if (open && filterOpen) { setFilterOpen(false); setSearch('') }
           else { setCollapsed(value => ({ ...value, [uiMode]: false })); setFilterOpen(true) }
-        }}><Search size={15} /></button>
+        }}><Search size={16} /></button>
       <button type="button" data-testid="add-page-divider" disabled={devLock || busy} title={locale === 'en' ? 'Add page divider (---)' : '添加页面分隔线 (---)'} aria-label={locale === 'en' ? 'Add page divider' : '添加页面分隔线'} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage({ divider: true }) } }}>―</button>
       {uiMode === 'sketch' && <button type="button" className="sketch-pages-toggle" data-testid="sketch-pages-toggle"
         title={open ? text.collapsePages : text.expandPages}
         aria-label={locale === 'en' ? (open ? 'Collapse page list' : 'Expand page list') : (open ? '折叠页面列表' : '展开页面列表')}
         aria-expanded={open} aria-controls={listId}
         onClick={() => setCollapsed(value => ({ ...value, sketch: open }))}>
-        {open ? <ChevronsDownUp size={15} /> : <ChevronsUpDown size={15} />}
+        {open ? <ChevronsDownUp size={16} /> : <ChevronsUpDown size={16} />}
       </button>}
-      <button type="button" disabled={devLock || busy} title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}>{uiMode === 'sketch' ? <CirclePlus size={16}/> : <Plus size={15} />}</button>
+      <button type="button" disabled={devLock || busy} title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}>{uiMode === 'sketch' ? <CirclePlus size={16}/> : <Plus size={16} />}</button>
     </div>
     <div id={listId} className="page-list-body" hidden={!open} style={{ height: effectivePaneHeight }}>
-    {filterOpen && <label className="layer-search page-search"><Search size={13} /><input ref={filterInput}
+    {filterOpen && <label className="layer-search page-search"><Search size={14} /><input ref={filterInput}
       aria-label={text.searchPages} placeholder={text.searchPagesPlaceholder} value={search}
       onChange={event => { if (commitPendingEdits(editor)) setSearch(event.target.value) }}
       onKeyDown={event => {

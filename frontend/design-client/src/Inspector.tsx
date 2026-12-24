@@ -346,7 +346,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {sketchStyles && onOpenDocumentColors && <section data-property-section="document">
           <h3>{tr('文档')}
             <button type="button" title={`${locale === 'en' ? 'Document Settings' : '文档设置'} · ${formatShortcutCombo('Mod+Shift+,', shortcutPlatform())}`}
-              aria-label={locale === 'en' ? 'Document settings' : '文档设置'} onClick={onOpenDocumentFonts ?? onOpenDocumentColors}><DocumentSettings size={15}/></button>
+              aria-label={locale === 'en' ? 'Document settings' : '文档设置'} onClick={onOpenDocumentFonts ?? onOpenDocumentColors}><DocumentSettings size={16}/></button>
           </h3>
           <div className="sketch-document-field">
             <span>{tr('色彩配置文件')}</span>
@@ -492,7 +492,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 aria-haspopup="dialog"
                 title={locale === 'en' ? 'Open local variables' : '打开本地变量'}
                 disabled={s.busy || editor.interactionActive} onClick={onOpenPageVariables}>
-                <Variable size={15} aria-hidden="true" />
+                <Variable size={16} aria-hidden="true" />
               </button>
             </h3>
             {collections.length > 0
@@ -505,7 +505,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {onOpenPageStyles && <section data-property-section="styles" className="page-inspector-action">
           <h3>{locale === 'en' ? 'Styles' : '样式'}
             <button type="button" aria-label={locale === 'en' ? 'Manage local styles' : '管理本地样式'} onClick={onOpenPageStyles}>
-              <Palette size={15} aria-hidden="true" />
+              <Palette size={16} aria-hidden="true" />
             </button>
           </h3>
           {uiMode === 'figma' && (() => {
@@ -525,7 +525,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {onOpenPageExport && <section data-property-section="export" className="page-inspector-action">
           <h3>{tr('导出')}
             <button type="button" aria-label={locale === 'en' ? 'Export page' : '导出页面'} onClick={onOpenPageExport}>
-              <Plus size={15} aria-hidden="true" />
+              <Plus size={16} aria-hidden="true" />
             </button>
           </h3>
         </section>}
@@ -617,7 +617,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     title={uiMode === 'sketch' ? tr('选择模板') : undefined}
     disabled={presetGate !== 'ready' || s.busy || editor.interactionActive}
     onClick={() => { if (commitPendingEdits(editor) && frameSizePresetGate(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap()) === 'ready') setPresetFrameId(n.id) }}>
-    {uiMode === 'sketch' ? <><FrameGlyph size={15} aria-hidden/><span className="sr-only">{tr('选择模板')}</span></> : tr('画框尺寸预设')}
+    {uiMode === 'sketch' ? <><FrameGlyph size={16} aria-hidden/><span className="sr-only">{tr('选择模板')}</span></> : tr('画框尺寸预设')}
   </button> : null
   const units = propertyUnits(s.doc, n.id, parents)
   const authoredFills = editor.authoredDocument.nodes[n.id]?.fills ?? n.fills
@@ -838,7 +838,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     return <button type="button" title={label} aria-label={label}
       disabled={removeStacks && !n[field].length && !n.styleRefs?.[field]}
       onClick={() => removeStacks ? clearStack(field) : add?.()}>
-      {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
+      {removeStacks ? <Minus size={16} /> : <Plus size={16} />}
     </button>
   }
   const rowEdit = (fn: Parameters<Editor['updateProperties']>[1], label: string) => editTargets([n.id], fn, label)
@@ -892,7 +892,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           })
         }
       >
-        <ChevronUp size={13} />
+        <ChevronUp size={14} />
       </button>
       <button
         title={tr("下移")}
@@ -904,7 +904,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           })
         }
       >
-        <ChevronDown size={13} />
+        <ChevronDown size={14} />
       </button>
       </>}
       {!sketchStyles && <button
@@ -918,7 +918,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           })
         }
       >
-        {n[field][i].visible ? <Eye size={13} /> : <EyeOff size={13} />}
+        {n[field][i].visible ? <Eye size={14} /> : <EyeOff size={14} />}
       </button>}
       <button
         title={tr("删除")}
@@ -929,7 +929,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           })
         }
       >
-        {!sketchStyles && uiMode === 'figma' ? <Minus size={14} /> : <Trash2 size={13} />}
+        {!sketchStyles && uiMode === 'figma' ? <Minus size={14} /> : <Trash2 size={14} />}
       </button>
     </div>
   )
@@ -1140,7 +1140,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 aria-pressed={!n.visible}
                 aria-label={tr(n.visible ? '隐藏所选图层' : '显示所选图层')} title={tr(n.visible ? '隐藏所选图层' : '显示所选图层')}
                 onClick={() => void dispatchEditorCommand(editor, n.visible ? 'hide-selection' : 'show-selection')}>
-                {n.visible ? <Eye size={15} /> : <EyeOff size={15} />}
+                {n.visible ? <Eye size={16} /> : <EyeOff size={16} />}
               </button>
             )
             return uiMode === 'figma' ? (
@@ -1189,7 +1189,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               <div className="geometry-actions">
                 <button type="button" aria-label={tr("顺时针旋转 90°")} title={tr("顺时针旋转 90°")}
                   disabled={s.busy || editor.interactionActive || layerLocked}
-                  onClick={() => void dispatchEditorCommand(editor, 'rotate-90-right')}><RotateCw size={15} /></button>
+                  onClick={() => void dispatchEditorCommand(editor, 'rotate-90-right')}><RotateCw size={16} /></button>
                 <FlipControls editor={editor} />
                 <RotationOriginButton editor={editor} ariaLabel={tr("切换自定义旋转中心")} title={tr("切换自定义旋转中心")}
                   disabled={s.busy || editor.interactionActive || layerLocked}
@@ -1205,7 +1205,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               <div className="geometry-actions">
                 <button type="button" aria-label={tr("顺时针旋转 90°")} title={tr("顺时针旋转 90°")}
                   disabled={s.busy || editor.interactionActive || layerLocked}
-                  onClick={() => void dispatchEditorCommand(editor, 'rotate-90-right')}><RotateCw size={15} />
+                  onClick={() => void dispatchEditorCommand(editor, 'rotate-90-right')}><RotateCw size={16} />
                   {figmaPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr("顺时针旋转 90°")}</span>}
                 </button>
                 <FlipControls editor={editor} />
@@ -1350,16 +1350,16 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 <button type="button" aria-label={tr('调整尺寸以适应内容')}
                 title={tr('调整尺寸以适应内容') + (sketchStyles ? ' ' + shortcutLabel('fit-frame-content', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: shortcutProfileMode !== 'follow-layout' }) : '')}
                 disabled={layerLocked || !canFitFrameContents(s.doc, n, sketchStyles)}
-                onClick={() => void dispatchEditorCommand(editor, 'fit-frame-content')}><Minimize2 size={15} /></button>}
+                onClick={() => void dispatchEditorCommand(editor, 'fit-frame-content')}><Minimize2 size={16} /></button>}
               {sketchStyles && <button type="button" data-testid="sketch-size-to-fill"
                 aria-label={locale === 'en' ? 'Size to Fill' : '调整为填充'}
                 title={locale === 'en' ? 'Size to Fill' : '调整为填充'}
                 disabled={layerLocked || !canSizeToFill(s.doc, ids, parents)}
-                onClick={() => void dispatchEditorCommand(editor, 'size-to-fill')}><Maximize size={15} /></button>}
+                onClick={() => void dispatchEditorCommand(editor, 'size-to-fill')}><Maximize size={16} /></button>}
               {n.kind !== 'slice' && !n.graphic && !(uiMode === 'figma' && n.kind === 'section' && !hasAutoLayout) && <button type="button" aria-label={autoLayoutLabel} title={autoLayoutLabel}
                 disabled={layerLocked || s.busy || editor.interactionActive} onClick={() => void dispatchEditorCommand(editor,
                   hasAutoLayout ? 'remove-auto-layout' : 'auto-layout')}>
-                {hasAutoLayout ? <Minus size={15} aria-hidden="true" /> : <Plus size={15} aria-hidden="true" />}
+                {hasAutoLayout ? <Minus size={16} aria-hidden="true" /> : <Plus size={16} aria-hidden="true" />}
               </button>}
             </span>
           </h3>
