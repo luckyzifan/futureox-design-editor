@@ -289,6 +289,67 @@ test('AllAssetsExport supports native Save to Folder on desktop and passes JPEG/
   }
 })
 
+test('#5942 AllAssetsExport invalidates completed batch links when JPEG/WebP encoding options change', async () => {
+  setupDom()
+  const doc = blank('Batch cache key')
+  const card = node('rectangle', 0, 0, 80, 40)
+  card.name = 'Card'
+  card.exportSettings = [
+    { id: 'j1', format: 'jpeg', scale: 1, suffix: '' },
+    { id: 'w1', format: 'webp', scale: 1, suffix: '-w' },
+  ]
+  doc.nodes = { [card.id]: card }
+  doc.pages[0].children = [card.id]
+  const editor = new Editor(doc)
+  const encode = vi.fn(async () => ({ bytes: new Uint8Array([1, 2, 3, 4]), width: 80, height: 40 }))
+  const root = createRoot(document.getElementById('root')!)
+  const setInput = (input: HTMLInputElement, value: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  const run = async () => {
+    const button = [...document.querySelectorAll<HTMLButtonElement>('button')]
+      .find(item => item.textContent === '导出所选预设')!
+    await act(async () => { button.click() })
+    await vi.waitFor(() => expect([...document.querySelectorAll('a')]
+      .some(anchor => anchor.textContent?.includes('下载 ZIP（2 个文件和清单）'))).toBe(true))
+  }
+  const zipVisible = () => [...document.querySelectorAll('a')]
+    .some(anchor => anchor.textContent?.includes('下载 ZIP（2 个文件和清单）'))
+  try {
+    await act(async () => { root.render(<AllAssetsExport editor={editor} encode={encode} />) })
+    await run()
+    expect(zipVisible()).toBe(true)
+
+    const quality = document.querySelector<HTMLInputElement>('input[aria-label="批量 JPEG 质量"]')!
+    await act(async () => { setInput(quality, '80') })
+    expect(zipVisible()).toBe(false)
+    await run()
+
+    const matte = document.querySelector<HTMLButtonElement>('button[aria-label="批量 JPEG 底色"]')!
+    await act(async () => { matte.click() })
+    const hex = document.querySelector<HTMLInputElement>('.property-color-popover input[aria-label="填充颜色值"]')!
+    await act(async () => { setInput(hex, '#102030') })
+    await act(async () => {
+      hex.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    expect(zipVisible()).toBe(false)
+    await run()
+
+    const lossless = document.querySelector<HTMLInputElement>('input[aria-label="批量 WebP 无损编码"]')!
+    await act(async () => { lossless.click() })
+    expect(zipVisible()).toBe(false)
+    await run()
+    const webpQuality = document.querySelector<HTMLInputElement>('input[aria-label="批量 WebP 质量"]')!
+    await act(async () => { setInput(webpQuality, '70') })
+    expect(zipVisible()).toBe(false)
+  } finally {
+    await act(async () => root.unmount())
+    editor.dispose()
+  }
+})
+
 test('export-transcode helpers normalize matte hex, parse RGB, and fall back cleanly to lossless Rust WebP when canvas unavailable', async () => {
   expect(normalizeMatteHex('#abc')).toBe('#aabbcc')
   expect(normalizeMatteHex('invalid')).toBe('#ffffff')

@@ -10,6 +10,7 @@ import {
   type ExportPresetFormat,
   type ExportPresetItem,
 } from './export-presets'
+import { supportsAvifEncode } from './export'
 import { AppSelect } from './AppSelect'
 import { useInterfacePreferences } from './interface-preference'
 import './export-presets-manager.css'
@@ -32,6 +33,18 @@ export function ExportPresetsManager({
   const { locale } = useInterfacePreferences()
   const tx = (zh: string, en: string) => (locale === 'en' ? en : zh)
   const presets = useExportPresets()
+  const avifSupported = supportsAvifEncode()
+  const formatLabel = (format: ExportPresetFormat) =>
+    format === 'avif' && !avifSupported
+      ? tx('AVIF（当前环境不可用）', 'AVIF (unavailable)')
+      : presetFormatLabel(format)
+  const formatOptions = (selected: ExportPresetFormat) => EXPORT_PRESET_FORMATS
+    .filter(format => format !== 'avif' || avifSupported || selected === 'avif')
+    .map(format => ({
+      value: format,
+      label: formatLabel(format),
+      disabled: format === 'avif' && !avifSupported,
+    }))
 
   const [editingId, setEditingId] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
@@ -80,6 +93,10 @@ export function ExportPresetsManager({
         const value = trimmed === '' ? NaN : Number(trimmed)
         return { ...item, scale: value }
       })
+      if (!avifSupported && items.some(item => item.format === 'avif')) {
+        setStatus(tx('当前环境不支持 AVIF 编码，无法保存含 AVIF 的预设。', 'AVIF encoding is unavailable in this runtime; presets with AVIF cannot be saved.'))
+        return
+      }
       if (creating) {
         exportPresetsPreference.createPreset(draftName, items)
         setCreating(false)
@@ -223,10 +240,7 @@ export function ExportPresetsManager({
                   ariaLabel={tx(`规则格式 ${index + 1}`, `Item format ${index + 1}`)}
                   value={item.format}
                   minMenuWidth={130}
-                  options={EXPORT_PRESET_FORMATS.map(fmt => ({
-                    value: fmt,
-                    label: presetFormatLabel(fmt),
-                  }))}
+                  options={formatOptions(item.format)}
                   onChange={format => updateRow(index, { format })}
                 />
                 <button
@@ -321,7 +335,7 @@ export function ExportPresetsManager({
             <small className="export-preset-description">
               {preset.items.map((item, index) => (
                 <span key={index} className="export-preset-description-item" style={{ whiteSpace: 'nowrap' }}>
-                  {`${item.scale}x ${item.suffix ? `(${item.mode === 'prefix' ? `${tx('前缀', 'prefix')} ` : ''}${item.suffix}) ` : ''}${presetFormatLabel(item.format)}`}
+                  {`${item.scale}x ${item.suffix ? `(${item.mode === 'prefix' ? `${tx('前缀', 'prefix')} ` : ''}${item.suffix}) ` : ''}${formatLabel(item.format)}`}
                   {index < preset.items.length - 1 ? ' · ' : ''}
                 </span>
               ))}

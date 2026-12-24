@@ -191,6 +191,21 @@ test('a faded shape mask preserves the clipped sibling viewport in PNG, SVG and 
   expect(svgSource(structuredClone(doc),page.id,sibling).box).toEqual(pngBox())
 })
 
+test('#5942 vector PDF honors explicit sRGB/Display P3 output and rejects sRGB on P3 documents', async () => {
+  const { doc, page, target, ink } = fixture()
+  ink.fills = [paint('#ff0000')]
+  const srgb = await (await exportPdfVector(doc, page.id, target, undefined, { space: 'srgb', toneMap: 'clip' })).blob.text()
+  expect(srgb).toContain('1 0 0 rg')
+  const p3 = await (await exportPdfVector(doc, page.id, target, undefined, { space: 'display-p3', toneMap: 'clip' })).blob.text()
+  expect(p3).toContain('/Group << /S /Transparency /CS [/ICCBased')
+  expect(p3).toContain('1 0 0 rg')
+  const managed = structuredClone(doc)
+  managed.schemaVersion = 38
+  managed.rasterProfile = 'figma'
+  managed.colorManagement = { ...defaultColorSettings(), documentSpace: 'display-p3', compositingSpace: 'display-p3' }
+  await expect(exportPdfVector(managed, page.id, target, undefined, { space: 'srgb', toneMap: 'clip' })).rejects.toThrow('Display P3')
+})
+
 test('SVG retains an alpha mask with its own opacity ramp even when its underpaint is hidden', async () => {
   const { doc,page,frame,ink,target } = fixture()
   doc.schemaVersion = 38

@@ -7,6 +7,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { ExportPresetsManager } from './ExportPresetsManager'
+import * as exportApi from './export'
 import { exportPresetsPreference } from './export-presets'
 import { interfacePreference } from './interface-preference'
 
@@ -27,6 +28,7 @@ afterEach(async () => {
   mount.remove()
   exportPresetsPreference.reset()
   interfacePreference.reset()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -63,4 +65,38 @@ test('#3331 #3332 export preset card buttons stay on one line and preset names s
   const firstRow = mount.querySelector<HTMLElement>('[data-testid="export-preset-row"]')!
   expect([...firstRow.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Apply', 'Edit', 'Delete'])
   expect(firstRow.querySelector('strong')?.style.whiteSpace).toBe('nowrap')
+})
+
+test('#5942 export presets hide AVIF without runtime encoding, mark existing AVIF presets, and block saving them', async () => {
+  const supportsAvif = vi.spyOn(exportApi, 'supportsAvifEncode').mockReturnValue(false)
+  await act(async () => root.render(<ExportPresetsManager />))
+  await act(async () => { mount.querySelector<HTMLButtonElement>('[data-testid="create-export-preset"]')!.click() })
+  const openFormat = async () => {
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="规则格式 1"]')!
+    await act(async () => trigger.click())
+    return document.querySelector<HTMLElement>('[role="listbox"][aria-label="规则格式 1"]')!
+  }
+  let menu = await openFormat()
+  expect(menu.querySelector('[role="option"][data-value="avif"]')).toBeNull()
+  await act(async () => { document.querySelector<HTMLButtonElement>('button[aria-label="规则格式 1"]')!.click() })
+
+  let presetId = ''
+  await act(async () => {
+    presetId = exportPresetsPreference.createPreset('QA-AVIF-Test', [
+      { scale: 1, suffix: '', format: 'avif', mode: 'suffix' },
+    ]).id
+  })
+  const row = document.querySelector<HTMLElement>(`[data-preset-id="${presetId}"]`)!
+  expect(row.textContent).toContain('AVIF（当前环境不可用）')
+  const edit = [...row.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '编辑')!
+  await act(async () => edit.click())
+  await act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="save-export-preset"]')!.click() })
+  expect(document.querySelector('[role="status"]')?.textContent).toContain('当前环境不支持 AVIF 编码')
+  expect(exportPresetsPreference.getSnapshot().find(preset => preset.id === presetId)?.items[0].format).toBe('avif')
+
+  supportsAvif.mockReturnValue(true)
+  await act(async () => root.render(<ExportPresetsManager key="avif-supported" />))
+  await act(async () => { mount.querySelector<HTMLButtonElement>('[data-testid="create-export-preset"]')!.click() })
+  menu = await openFormat()
+  expect(menu.querySelector<HTMLElement>('[role="option"][data-value="avif"]')).not.toBeNull()
 })

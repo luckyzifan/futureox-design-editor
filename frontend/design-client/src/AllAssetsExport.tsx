@@ -103,6 +103,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
   const [busy, setBusy] = useState(false)
   const [run, setRun] = useState<AllAssetRun | null>(null)
   const [runEncoding, setRunEncoding] = useState<'srgb' | 'display-p3' | ''>('')
+  const [runRasterKey, setRunRasterKey] = useState('')
   const [progress, setProgress] = useState('')
   const [jpegQuality, setJpegQuality] = useState(100)
   const [jpegMatteColor, setJpegMatteColor] = useState(DEFAULT_JPEG_MATTE)
@@ -208,8 +209,10 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
   // A completed run belongs to the exact preset set and encoding it encoded.
   // Showing its ZIP after the user changes the set would write files that are
   // no longer selected, even when the new count happens to match.
+  const rasterOptionKey = `${jpegQuality}:${normalizeMatteHex(jpegMatteColor)}:${webpLossless}:${webpQuality}`
   const currentRun = run?.documentId === plan.documentId && run.revision === plan.revision &&
     run.scope === plan.scope && run.pageId === plan.pageId && runEncoding === encodingForRun &&
+    runRasterKey === rasterOptionKey &&
     run.items.length === checked.size && run.items.every(item => checked.has(item.task.id)) ? run : null
   function focusLayer(pageId: string, nodeId: string) {
     if (editor.state.page !== pageId && !editor.switchPage(pageId)) return
@@ -373,7 +376,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
       if (written.status === 'ok') {
         setProgress(text(`已导出 ${written.count} 个文件到「${written.displayName}」`, `Exported ${written.count} file(s) to “${written.displayName}”`))
       } else if (written.status === 'cancelled') {
-        setProgress(text('已取消选择文件夹，未写入任何文件。', 'Folder selection cancelled. No files were written.'))
+        setProgress(text('已取消导出，未写入任何文件。', 'Export cancelled. No files were written.'))
       } else {
         setProgress(written.message)
       }
@@ -391,6 +394,13 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
     const document = immutableDocument(current.doc) ? current.doc : structuredClone(current.doc)
     const fresh = planAllAssets(document, { scope, pageId: current.page, revision: current.version,
       nodeIds: selection?.ids, figmaMode })
+    const rasterOptions = {
+      jpegQuality,
+      jpegMatteColor: normalizeMatteHex(jpegMatteColor),
+      webpLossless,
+      webpQuality,
+    }
+    const runRasterOptionsKey = `${rasterOptions.jpegQuality}:${rasterOptions.jpegMatteColor}:${rasterOptions.webpLossless}:${rasterOptions.webpQuality}`
     const session = editor.sessionGeneration
     const controller = new AbortController()
     request.current = controller
@@ -411,12 +421,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
         encoding: encodingForRun,
         signal: controller.signal,
         encode,
-        rasterOptions: {
-          jpegQuality,
-          jpegMatteColor,
-          webpLossless,
-          webpQuality,
-        },
+        rasterOptions,
         onItem: () => {
           seen += 1
           reportDesktopProgress(total > 0 ? seen / total : 1)
@@ -427,6 +432,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
       const merged = previous ? mergeAllAssetRuns(previous, next) : next
       setRun(merged)
       setRunEncoding(encodingForRun)
+      setRunRasterKey(runRasterOptionsKey)
       setProgress('')
       return merged
     } finally {
