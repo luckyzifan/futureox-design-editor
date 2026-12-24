@@ -636,8 +636,17 @@ impl Walk<'_> {
         previous: &[String],
         proof_work: &mut usize,
     ) -> Option<Option<NodeRegion>> {
+        // `node_passes_backdrop` containers (Sketch 2026.4.2 groups/frames whose
+        // subtree carries a Sketch backdrop, #5149) composite their children
+        // straight onto the enclosing target. The renderer therefore samples
+        // such a descendant's backdrop from the true through-container
+        // composite, so the walk's region proofs stay exact when it descends
+        // into these plain containers. Only genuinely self-composited
+        // pass-through-blend containers keep refusing the whole plan; a plan
+        // refusal here would fall back to the whole-page extent and reject
+        // otherwise-admissible high-zoom frames (#5815).
         if n.mask
-            || self.doc.node_passes_backdrop(n)
+            || n.passes_backdrop()
             || n.tint_paint().is_some()
             || self.doc.mask_child(n).is_some()
             || !n.background_fills().all(bounded_paint)
