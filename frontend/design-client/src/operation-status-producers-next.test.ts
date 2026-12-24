@@ -36,7 +36,7 @@ const sources: Record<OperationStatus['key'], string> = {
  switchDuringDrag: desktopSession,
  exportPreviewGenerating: exportActions, exportFileReady: exportActions, sketchExportGenerating: exportActions, sketchExportReadyCompatibility: exportActions, sketchExportReadyStaticGrid: exportActions,
  figExportGenerating: exportActions, figExportFailed: exportActions, sketchExportFailed: exportActions, sketchExportReadyNotices: exportActions, exportCancelled: exportActions, exportDiscarded: exportActions, exportBusy: exportActions, exportBlocked: app, exportStaleRefusal: exportActions,
- openBlockedActiveOperation: app, imageImportBlockedActiveOperation: app, singleDesignFileRequired: app, importedGroupsAppended: app, designImportComplete: app,
+ openBlockedActiveOperation: app, imageImportBlockedActiveOperation: app, importedGroupsAppended: app, designImportComplete: app,
  detachTabWindowUnavailable: app, detachTabWindowSaveBlocked: app, detachTabWindowOpenFailed: app, detachTabWindowClosePending: app, detachTabWindowFailed: app,
  mergeWindowsUnavailable: app, mergeWindowsBusy: app, mergeWindowsCancelled: app, mergeWindowsFailed: app, mergeWindowsTabsIncomplete: app, mergeWindowsMerged: app,
  layersMovedToPage: commands,
@@ -83,4 +83,9 @@ test('raw failure/author boundaries stay explicit and errors are never globally 
  expect(commands).toContain('未知工具命令 ${command}')
  expect(appStatus).toContain('const statusMessage = operationStatusText(s.message, s.messagePresentation, locale)')
  expect(appStatus).toContain('{pageMoveFeedback ? statusMessage : translateProfessional(canvasStatusLabel(statusMessage), locale)}')
+})
+
+test('multi-file drops use the batch opener without the obsolete single-file rejection', () => {
+ expect(app).toContain('await openDroppedDesignBatch(decision.indexes.map(index => files[index]), skipped)')
+ expect(app).not.toContain("'singleDesignFileRequired'")
 })

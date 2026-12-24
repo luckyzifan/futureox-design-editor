@@ -13,7 +13,7 @@ const PERSISTENT_STATUS_KEYS = new Set<string>([
   'flattenSameParent', 'flattenUnsupported', 'flattenNoShapes', 'flattenNoOutline', 'geometrySelection', 'geometrySameParent', 'flattenLimit',
   'confirmChanged', 'readChanged', 'openHandleUnavailable', 'closePendingCalculation', 'closeChanged', 'fileOperationBusy',
   'saveDuringDrag', 'diskFileChanged', 'noDiskVersion', 'restoreDuringDrag', 'switchDuringDrag',
-  'openBlockedActiveOperation', 'imageImportBlockedActiveOperation', 'singleDesignFileRequired', 'finishOrCancelDrag',
+  'openBlockedActiveOperation', 'imageImportBlockedActiveOperation', 'finishOrCancelDrag',
   'sharedFontStyleNeedsLocalOverride', 'importInputTooLarge', 'importInputInvalid', 'openCanvasBeforeImageImport',
   'exportPreviewGenerating', 'figExportGenerating', 'sketchExportGenerating', 'exportCancelled', 'exportDiscarded', 'exportBusy', 'exportBlocked', 'exportStaleRefusal',
   'figExportFailed', 'sketchExportFailed',

@@ -361,7 +361,7 @@ async function exerciseKimiKeepAliveFalseProfile(bridge, { resourcesPath, execut
   }
 }
 
-test('staged design-mcp closes external AI client config profiles (Claude Code, Codex TOML, Kimi 1.x keep_alive:false, Kimi Code 2.x, DSH, Figma stdio & loopback HTTP) and fails closed on revoke', async t => {
+test('staged design-mcp closes external AI client config profiles (Claude Code, Codex TOML, Kimi 1.x keep_alive:false, Kimi Code 2.x, DSH, Sketch stdio, Figma stdio & loopback HTTP) and fails closed on revoke', async t => {
   const tempRoot = await mkdtemp(path.join(tmpdir(), 'fx-mcp-profiles-'))
   t.after(() => rm(tempRoot, { recursive: true, force: true }))
 
@@ -429,13 +429,24 @@ test('staged design-mcp closes external AI client config profiles (Claude Code, 
     })
     assert.deepEqual(
       Object.keys(profiles).sort(),
-      ['claude-code', 'codex', 'dsh', 'figma-http', 'figma-stdio', 'kimi-cli-1', 'kimi-code'],
+      ['claude-code', 'codex', 'dsh', 'figma-http', 'figma-stdio', 'kimi-cli-1', 'kimi-code', 'sketch-stdio'],
     )
 
     const designProfile = profiles['claude-code']
     const designClient = stdioClient(designProfile.launch.command, designProfile.launch.args, designProfile.launch.env, { cwd: tempRoot })
     openClients.push(designClient)
     await designClient.init()
+
+    const sketchProfile = profiles['sketch-stdio']
+    assert.deepEqual(parseCodexMcpToml(sketchProfile.toml).mcp_servers.futureox_design_sketch, sketchProfile.launch)
+    assert.deepEqual(sketchProfile.launch.args.slice(1), ['--catalog', 'sketch'])
+    const sketchClient = stdioClient(sketchProfile.launch.command, sketchProfile.launch.args, sketchProfile.launch.env, { cwd: tempRoot })
+    openClients.push(sketchClient)
+    await sketchClient.init()
+    const sketchTools = (await sketchClient.rpc('tools/list')).result.tools.map(tool => tool.name)
+    for (const name of ['get_guide', 'get_document_info', 'get_layer_tree_summary', 'run_code']) {
+      assert.ok(sketchTools.includes(name), `sketch-stdio missing ${name}`)
+    }
 
     const figmaProfile = profiles['figma-stdio']
     const reparsedFigmaToml = parseCodexMcpToml(figmaProfile.toml)
@@ -537,6 +548,8 @@ test('staged design-mcp closes external AI client config profiles (Claude Code, 
     // Revoke / disable session and verify fail-closed rejection across figma-stdio, figma-http, and fresh process spawn
     await bridge.close()
     await waitForRevokedResource(figmaClient, figmaShotUri)
+    const revokedSketch = await sketchClient.rpc('tools/call', { name: 'get_document_info', arguments: {} })
+    assert.ok(revokedSketch.error || revokedSketch.result?.isError, 'sketch-stdio must reject calls after revoke')
     const revokedAssetStatus = await fetch(figmaAssetUrl, { headers: { authorization: `Bearer ${token}` } }).then(res => res.status, () => 404)
     assert.equal(revokedAssetStatus, 404)
 
