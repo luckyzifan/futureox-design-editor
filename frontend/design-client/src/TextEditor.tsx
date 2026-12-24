@@ -1255,6 +1255,12 @@ export function CanvasTextEditor({
   const fontSizeInput = useRef<HTMLInputElement>(null)
   const fontWeightInput = useRef<HTMLInputElement>(null)
   const linkInput = useRef<HTMLInputElement>(null)
+  const [linkRequested, setLinkRequested] = useState(false)
+  useLayoutEffect(() => {
+    if (!linkRequested) return
+    linkInput.current?.focus({ preventScroll: true })
+    linkInput.current?.select()
+  }, [linkRequested])
   const replaceSelectionText = (range: [number, number], inserted: string, plain = false) => {
     const [start, end] = range
     const current = latest.current
@@ -1366,6 +1372,7 @@ export function CanvasTextEditor({
   const boxTopY = Math.min(...boxCorners.map(c => c.y))
   const boxBottomY = Math.max(...boxCorners.map(c => c.y))
   const uiModeNow = interfacePreference.getSnapshot().uiMode
+  const hideNewTextToolbar = uiModeNow === 'figma' && discardIfEmpty && newLayer && selection[0] === selection[1] && !linkRequested
   const floatingToolbar = typeof globalThis.document !== 'undefined'
     ? globalThis.document.querySelector<HTMLElement>('.canvas-workspace > .floating-toolbar')
     : null
@@ -1436,7 +1443,7 @@ export function CanvasTextEditor({
         className="rich-text-toolbar"
         role="toolbar"
         aria-label={tr('文字格式')}
-        style={{ zIndex: 21, left: toolbarLeft, top: toolbarTop, maxWidth: Math.max(0, viewport.width - 16), maxHeight: Math.max(0, viewport.height - topClearance - 8), pointerEvents: 'auto' }}
+        style={{ display: hideNewTextToolbar ? 'none' : undefined, zIndex: 21, left: toolbarLeft, top: toolbarTop, maxWidth: Math.max(0, viewport.width - 16), maxHeight: Math.max(0, viewport.height - topClearance - 8), pointerEvents: 'auto' }}
         onMouseDown={(e) => {
           if ((e.target as HTMLElement).closest('button')) e.preventDefault()
         }}
@@ -1706,6 +1713,7 @@ export function CanvasTextEditor({
         ref={input}
         aria-label={tr('画布文字编辑')}
         data-canvas-text-editor=""
+        onFocus={() => setLinkRequested(false)}
         value={compositionText ?? draft.text}
         spellCheck={false}
         style={{
@@ -1780,18 +1788,14 @@ export function CanvasTextEditor({
           }
           const letter = e.key.toLowerCase()
           const primary = shortcutPlatform() === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
-          if (primary && !e.altKey && !e.shiftKey && letter === 'k' && e.nativeEvent.keyCode !== 229) {
+          if (primary && !e.altKey && ((!e.shiftKey && letter === 'k') || (e.shiftKey && letter === 'u' && !sketch)) && e.nativeEvent.keyCode !== 229) {
             e.preventDefault()
             if (e.repeat || done.current || (isCurrent && !isCurrent())) return
             const field = e.currentTarget
             const range: [number, number] = [field.selectionStart, field.selectionEnd]
             clearMovedTypingStyle(range[0], range[1])
             setSelection(range)
-            const target = linkInput.current
-            if (target) {
-              target.focus({ preventScroll: true })
-              target.select()
-            }
+            setLinkRequested(true)
             return
           }
           if (primary && !e.altKey && e.nativeEvent.keyCode !== 229 && (
