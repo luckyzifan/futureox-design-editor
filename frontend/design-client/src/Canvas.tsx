@@ -5515,7 +5515,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       const source = editor.state.doc
       // Figma's Section tool also wraps every layer enclosed by the drawn box.
-      const wrapEnclosed = (d.creationTool === 'section' || (uiMode === 'sketch' && d.creationTool === 'frame')) &&
+      const wrapEnclosed = (d.creationTool === 'section' || (uiMode === 'sketch' && (d.creationTool === 'frame' || d.creationTool === 'graphic'))) &&
         !d.creationClick && !space.current
       const created = editor.change(`创建${n.name}`, document => {
         if (d.creationTool === 'text' && d.creationClick) {
@@ -6792,7 +6792,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           })}
           {selectionChromeOn && (
             <g className="selection" data-selection-readonly={selectionFeedback.readOnly} data-selection-locked={selectionFeedback.locked || undefined}
-              data-selection-count={chromeSelected.length} data-selection-accent={chromeComponentSelection ? 'component' : undefined}>
+              data-selection-count={chromeSelected.length} data-selection-accent={chromeComponentSelection ? 'component' : undefined} data-selection-graphic={uiMode === 'sketch' && !!soleChrome?.graphic ? 'true' : undefined}>
               {chromeDocument === state.doc && state.sketchColorHover?.map(id => {
                 const entry = chromeScene.entry(id)
                 const corners = entry && selectionMemberCorners(chromeDocument, id, entry.matrix)
@@ -6892,7 +6892,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                   style={{cursor:h.rotateCursor}} onPointerDown={e=>{e.stopPropagation();start(e,'rotate',h.index)}} />
               </g>)}
               {zoom <= 16 && showTransformHandles && <SelectionScaleHandles handles={drawnHandles}
-                figma={uiMode === 'figma'} zoom={zoom} opacity={documentChromeOpacity}
+                figma={uiMode === 'figma'} zoom={zoom} opacity={documentChromeOpacity} graphic={uiMode === 'sketch' && !!soleChrome?.graphic}
                 accent={selectionDash || chromeComponentSelection ? selectionAccent : undefined}
                 onResize={(event, index) => {
                   event.stopPropagation()
@@ -6993,7 +6993,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           showSelectionChrome={showSelectionChrome}
           heldRotationMembers={heldRotationMembers}
           chromeSelectionMembers={chromeSelectionMembers}
-          uiMode={uiMode}
+          uiMode={uiMode} graphicSelection={uiMode === 'sketch' && !!soleChrome?.graphic}
           state={state}
           size={size}
           documentChromeOpacity={documentChromeOpacity}

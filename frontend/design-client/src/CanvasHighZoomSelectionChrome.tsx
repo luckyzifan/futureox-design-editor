@@ -27,6 +27,7 @@ export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelecti
   heldRotationMembers,
   chromeSelectionMembers,
   uiMode,
+  graphicSelection = false,
   state,
   size,
   documentChromeOpacity,
@@ -60,6 +61,7 @@ export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelecti
   heldRotationMembers: readonly (Point[] | null | undefined)[] | null | undefined
   chromeSelectionMembers: readonly { corners: Point[] | null }[]
   uiMode: 'figma' | 'sketch'
+  graphicSelection?: boolean
   state: Omit<EditorState, 'view'>
   size: { width: number; height: number }
   documentChromeOpacity: number
@@ -94,6 +96,7 @@ export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelecti
       data-selection-locked={selectionFeedback.locked || undefined}
       data-selection-count={chromeSelected.length}
       data-selection-accent={selectionAccent === COMPONENT_PURPLE ? 'component' : undefined}
+      data-selection-graphic={graphicSelection ? 'true' : undefined}
     >
       {showSelectionChrome &&
         chromeSelected.length > 1 &&
@@ -216,6 +219,7 @@ export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelecti
         <SelectionScaleHandles
           handles={drawnHandles}
           figma={uiMode === 'figma'}
+          graphic={graphicSelection}
           zoom={zoom}
           opacity={documentChromeOpacity}
           project={toScreen}

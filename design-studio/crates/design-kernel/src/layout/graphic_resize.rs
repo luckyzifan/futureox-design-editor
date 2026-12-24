@@ -1,5 +1,55 @@
 use super::{Document, Flow, SizeMode, resize};
 
+/// Descendants of a Graphic scale with the container, so their measured Hug
+/// boxes and retained source text layouts must re-solve after a resize.
+pub(super) fn graphic_member_ids(doc: &Document) -> rustc_hash::FxHashSet<String> {
+    let mut members = rustc_hash::FxHashSet::default();
+    let mut stack: Vec<String> = doc
+        .nodes
+        .values()
+        .filter(|node| node.graphic)
+        .flat_map(|node| node.children.iter().cloned())
+        .collect();
+    while let Some(id) = stack.pop() {
+        if members.insert(id.clone()) {
+            if let Some(node) = doc.nodes.get(&id) {
+                stack.extend(node.children.iter().cloned());
+            }
+        }
+    }
+    members
+}
+
+/// Scale each dash length while keeping the authored separators. A Graphic
+/// scales its dashed border as part of the material, like stroke width.
+fn scale_dash_pattern(dash: &str, factor: f64) -> String {
+    let mut out = String::with_capacity(dash.len());
+    let mut token = String::new();
+    let flush = |token: &mut String, out: &mut String| {
+        if token.is_empty() {
+            return;
+        }
+        match token.parse::<f64>() {
+            Ok(value) if value.is_finite() => {
+                let scaled = (value * factor).clamp(0., 1e7);
+                out.push_str(&format!("{scaled}"));
+            }
+            _ => out.push_str(token),
+        }
+        token.clear();
+    };
+    for ch in dash.chars() {
+        if ch == ',' || ch.is_whitespace() {
+            flush(&mut token, &mut out);
+            out.push(ch);
+        } else {
+            token.push(ch);
+        }
+    }
+    flush(&mut token, &mut out);
+    out
+}
+
 /// Resize the editable boxes within a Graphic. Keep a rotated child's basis
 /// and appearance so Sketch can represent it as its original layer type.
 pub(super) fn resize_graphic_member(
@@ -49,29 +99,44 @@ pub(super) fn resize_graphic_member(
         } else {
             (node.corner_radius * style).clamp(0., max)
         };
-        // A fixed text box follows the Graphic box without growing its type.
-        // Hug text has no independent box, so its type participates in the
-        // proportional scale.
-        let sizing = node.sizing_value();
-        // Non-uniform scaling cannot scale glyphs on two axes without
-        // distorting them. Uniform Graphic scaling (the 2× Athens manual case)
-        // scales Hug type; fixed text boxes keep their type at any ratio.
-        let uniform = (sx.abs() - sy.abs()).abs() <= 1e-9 * sx.abs().max(sy.abs()).max(1.);
-        if node.kind != "text"
-            || (uniform && (sizing.width == SizeMode::Hug || sizing.height == SizeMode::Hug))
-        {
-            node.font_size *= style;
-            if let Some(text) = node.text_style.as_mut() {
-                text.letter_spacing *= style;
-                text.paragraph_spacing *= style;
-                text.paragraph_indent *= style;
-                if let Some(line) = text.line_height_pixels.as_mut() {
-                    *line *= style;
-                }
+        // Type participates in the Graphic's proportional scale even in fixed
+        // boxes, rich-text runs and slight non-uniform drags (one-pixel
+        // rounding). Glyph scale stays isotropic at the geometric mean.
+        node.font_size *= style;
+        if let Some(text) = node.text_style.as_mut() {
+            text.letter_spacing *= style;
+            text.paragraph_spacing *= style;
+            text.paragraph_indent *= style;
+            if let Some(spacing) = text.list_spacing.as_mut() {
+                *spacing *= style;
+            }
+            if let Some(line) = text.line_height_pixels.as_mut() {
+                *line *= style;
+            }
+        }
+        for run in node.text_runs.iter_mut() {
+            if let Some(size) = run.font_size.as_mut() {
+                *size *= style;
+            }
+            if let Some(spacing) = run.letter_spacing.as_mut() {
+                *spacing *= style;
+            }
+            if let Some(offset) = run.baseline_offset.as_mut() {
+                *offset *= style;
+            }
+            if let Some(paragraph) = run.paragraph.as_mut() {
+                paragraph.minimum_line_height *= style;
+                paragraph.maximum_line_height *= style;
+                paragraph.spacing *= style;
+                paragraph.indent *= style;
             }
         }
         for stroke in &mut node.strokes {
             stroke.width *= style;
+            stroke.dash_offset *= style;
+            if !stroke.dash.is_empty() {
+                stroke.dash = scale_dash_pattern(&stroke.dash, style);
+            }
             if let Some(weights) = stroke.side_weights.as_mut() {
                 for weight in weights.iter_mut() {
                     *weight *= style;
