@@ -1,6 +1,6 @@
 import { GeometryCancelled, applyGeometry, flattenSelection } from './editor-geometry-actions'
 import { materializeGroupContent, applyInferredFrame, applyInferredHierarchyToFrame, autoLayoutWrapperName, type InferredHierarchyNode } from './inferred-frame-layout'
-import { utf8ByteLength } from './shared/encoding'
+import { utf8ByteLength } from './shared/encoding'; import { hasControlCharacters } from './shared/text'
 import { freehandRecipe } from './freehand-placement'; import { resourceLimits } from './resource-budget'
 import { serializeDocumentJson } from './document-compact-json'
 import { pointNetworkPatch, withEditableCornerSource } from './vector-point-corners'
@@ -2791,8 +2791,7 @@ export class Editor {
               strokeColor: n.strokes[0]?.paint.kind === 'solid' ? n.strokes[0].paint.color : undefined,
               preset: drawBrushPresetId(n.vectorBrush),
             } : undefined
-            if (typeof patch === 'function') patch(n, d)
-            else Object.assign(n, patch)
+            if (typeof patch === 'function') patch(n, d); else Object.assign(n, patch); if (typeof n.name === 'string' && hasControlCharacters(n.name)) throw new Error('图层名称不能包含控制字符')
             if (disabledOverrides && overrideBefore) {
               const blocked = [...changedOverrideFields(n, overrideBefore)].filter(field => disabledOverrides.has(field))
               if (blocked.length) throw new Error(interfacePreference.getSnapshot().locale === 'en'
@@ -3570,7 +3569,7 @@ export class Editor {
     const action = beginEditorAction(this, CanvasAction.page, ActionSource.unknown, 215)
     try {
     const trimmed = name.trim()
-    if (!trimmed) return
+    if (!trimmed || hasControlCharacters(trimmed)) return
     const target = this.state.doc.pages.find(p => p.id === pageId)
     if (!target) return
     const becomesDivider = pageDivider({ ...target, name: trimmed })

@@ -18,6 +18,7 @@ import {compatibleRamps, type CompatibleRamps} from './svg-perceptual'
 import { boundedVectorColors, hasExtendedSketchPreview } from './export-metadata'
 import { sketchMaskScene } from './render-outline-mask'
 import { svgTileExpressible } from './svg-image-tile'
+import { xmlSafeText } from './svg-xml'
 import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, intersectBounds, inverse, multiply, translate, worldMatrix, type SceneEntry } from './geometry'
 import { individualStrokeWeights } from './stroke-profile'
 import { maskChild, container, isIdentityImageAdjust, node as createDesignNode, paint as createPaint, stroke as createStroke, defaultTextStyle, type DesignDocument, type DesignNode, type Bounds, type Matrix, type Paint } from './model'
@@ -973,7 +974,7 @@ export async function exportVisualSvg(doc: DesignDocument, pageId: string, scale
   )
   const dataUrl = bytesToDataUrl(await readBlobBytes(asset.blob), 'image/png')
   const box = exportBounds(doc, pageId)
-  const source = renderToStaticMarkup(
+  const source = xmlSafeText(renderToStaticMarkup(
     <svg
       xmlns="http://www.w3.org/2000/svg"
       width={box.width}
@@ -981,11 +982,11 @@ export async function exportVisualSvg(doc: DesignDocument, pageId: string, scale
       viewBox={`0 0 ${box.width} ${box.height}`}
       colorInterpolation="sRGB"
     >
-      <title>{doc.name}</title>
+      <title>{xmlSafeText(doc.name)}</title>
       <metadata>{`futureox-desgin: embedded raster for ${issues.join(', ')}`}</metadata>
       <image width={box.width} height={box.height} href={dataUrl} />
     </svg>,
-  )
+  ))
   return { name: `${doc.name}-visual.svg`, blob: new Blob([source], { type: 'image/svg+xml' }) }
 }
 function pointAlongConnectorNetwork(n: DesignNode, tRaw: number): { x: number; y: number } {
@@ -1206,7 +1207,7 @@ function svgSourceFromAuthored(
   // inside an SVG filter primitive or silently drops the blend.
   const blocking = issues.find(issue => issue === '线性加深/减淡混合' || issue === '投影混合模式')
   if (blocking) throw new Error(`SVG 暂不能保留${blocking}，请导出 PNG`)
-  let source = renderToStaticMarkup(
+  let source = xmlSafeText(renderToStaticMarkup(
     <svg
       xmlns="http://www.w3.org/2000/svg"
       width={dimension(b.width * scale)}
@@ -1214,7 +1215,7 @@ function svgSourceFromAuthored(
       viewBox={`${localOrigin ? 0 : b.x} ${localOrigin ? 0 : b.y} ${dimension(b.width)} ${dimension(b.height)}`}
       colorInterpolation="sRGB"
     >
-      <title>{doc.name}</title>
+      <title>{xmlSafeText(doc.name)}</title>
       {ramps && <desc>Perceptual gradients use an sRGB vector approximation. The stop interpolation error is bounded by 0.5/255 per RGB component before rendering.</desc>}
       {fontMode === 'embed' && <defs>{svgEmbeddedFonts(embeddedFonts ?? doc.fonts, new Set(entries.filter((e) => doc.nodes[e.id].kind === 'text').flatMap((e) => ['default', doc.nodes[e.id].textStyle?.fontId || 'default', ...(doc.nodes[e.id].textStyle?.fallbacks || []), ...(doc.nodes[e.id].textRuns || []).map((r) => r.fontId || doc.nodes[e.id].textStyle?.fontId || 'default')])), fontByteLimit).map((font) => <style key={font.id} data-svg-font="1" data-font-id={font.id} data-font-family={font.family}>{font.css}</style>)}</defs>}
       {target.kind === 'slice' && <defs><clipPath id="futureox-slice-clip"><rect width={dimension(b.width)} height={dimension(b.height)} /></clipPath></defs>}
@@ -1226,7 +1227,7 @@ function svgSourceFromAuthored(
         return target.kind === 'slice' ? <g clipPath="url(#futureox-slice-clip)">{content}</g> : content
       })()}
     </svg>,
-  )
+  ))
   if (includeIds) {
     const rootNodeId = target.kind === 'selection' && target.nodeIds.length === 1 ? target.nodeIds[0] : undefined
     source = applySvgLayerIds(source, id => doc.nodes[id]?.name, rootNodeId)
