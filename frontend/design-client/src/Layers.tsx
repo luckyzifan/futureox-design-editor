@@ -685,10 +685,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     const active = pointerDrag.current, payload = dragged.current
     if (!active || !payload || active.range) return
     const { target, position } = resolvePointerRowDrop(host, bounds, clientX, clientY, payload.ids)
-    if (position === 'union' && target) {
+    if (position === 'union') {
       active.plan = undefined
-      active.unionTarget = target
-      setDrop({ id: target, position })
+      active.unionTarget = target ?? undefined
+      setDrop(target ? { id: target, position } : null)
       return
     }
     active.unionTarget = undefined
