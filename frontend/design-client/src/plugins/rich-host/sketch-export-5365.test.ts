@@ -78,6 +78,27 @@ function frameFixture() {
   return ed
 }
 
+function complexFrameFixture() {
+  const doc = blank('Sketch composed artboard export')
+  const frame = { ...node('frame', 437.5, 146.49, 180, 120), name: '画框', fills: [paint('#ffffff')] }
+  const red = { ...node('rectangle', 10, 12, 25, 45), name: 'Red', fills: [paint('#ff0000')], strokes: [stroke('#111827', 2)] }
+  const label = { ...node('text', 48, 12, 80, 20), name: 'Label', text: 'Preview' }
+  frame.children = [red.id, label.id]
+  for (let i = 0; i < 66; i++) {
+    const tick = { ...node('rectangle', 4 + i * 2, 90, 2, 12), name: `Tick ${i}` }
+    frame.children.push(tick.id)
+    doc.nodes[tick.id] = tick
+  }
+  doc.nodes[frame.id] = frame
+  doc.nodes[red.id] = red
+  doc.nodes[label.id] = label
+  doc.pages[0].children = [frame.id]
+  const ed = new Editor(doc)
+  ed.select([frame.id])
+  cleanup.push(() => ed.dispose())
+  return ed
+}
+
 async function run(ed: Editor, source: string) {
   const bundle = buildSketchPluginBundle(
     { name: 'Sketch export fixture', identifier: 'local.sketch.export.buffer', commands: [{ identifier: 'run', name: 'Run', script: 'cmd.js', handler: 'onRun' }] },
@@ -194,6 +215,30 @@ it('exports simple rectangles and artboards synchronously as real PNG Buffers fo
     doubled: true,
     doubledWidth: 240,
     doubledHeight: 160,
+    base64Prefix: expect.stringMatching(/^iVBORw0KGgo/),
+  })
+})
+
+it('exports composed frames with strokes, text and more than 64 nodes synchronously (#6077)', async () => {
+  const frame = await run(complexFrameFixture(), `
+    function onRun() {
+      ${SELECTED}
+      const image = sketch.export(layer, { formats: 'png', output: false })
+      report({
+        thenType: typeof image.then,
+        isBuffer: Buffer.isBuffer(image),
+        firstBytes: Array.from(image.subarray(0, 8)),
+        width: image[16] * 16777216 + image[17] * 65536 + image[18] * 256 + image[19],
+        height: image[20] * 16777216 + image[21] * 65536 + image[22] * 256 + image[23],
+        base64Prefix: image.toString('base64').slice(0, 22),
+      })
+    }`)
+  expect(frame).toMatchObject({
+    thenType: 'undefined',
+    isBuffer: true,
+    firstBytes: PNG_SIGNATURE,
+    width: 180,
+    height: 120,
     base64Prefix: expect.stringMatching(/^iVBORw0KGgo/),
   })
 })
