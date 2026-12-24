@@ -35,6 +35,7 @@ export function DocumentHistoryDialog({
   selection = [],
   unsaved,
   initialCreateMilestone = false,
+  initialCompare = false,
   readOnly: readOnlyProp,
   onLocalAdopt,
   onOpenCopy,
@@ -48,6 +49,7 @@ export function DocumentHistoryDialog({
   selection?: readonly string[]
   unsaved: boolean
   initialCreateMilestone?: boolean
+  initialCompare?: boolean
   readOnly?: boolean
   beforeLocalRestore?: () => (() => boolean)
   onLocalAdopt: (record: { document: DesignDocument; revision: number }) => Promise<boolean> | boolean
@@ -77,6 +79,7 @@ export function DocumentHistoryDialog({
   const [compareTo, setCompareTo] = useState<number | ''>('')
   const [milestonesOnly, setMilestonesOnly] = useState(false)
   const [creatingMilestone, setCreatingMilestone] = useState(Boolean(initialCreateMilestone))
+  const initialCompareRef = useRef(Boolean(initialCompare))
   const [milestoneTitle, setMilestoneTitle] = useState('')
   const [milestoneNote, setMilestoneNote] = useState('')
   const [editingRevision, setEditingRevision] = useState<number | null>(null)
@@ -235,6 +238,15 @@ export function DocumentHistoryDialog({
         setPage(result)
         setDiffPage(0)
         syncCompareDefaults(selectedCompareEntries(result))
+        if (initialCompareRef.current) {
+          initialCompareRef.current = false
+          const entries = selectedCompareEntries(result)
+          if (entries.length >= 2) {
+            void guarded(() => compareRevisions(entries[1].revision, entries[0].revision))
+          } else {
+            setNotice(tx('至少需要两个已保存版本才能比较更改。', 'At least two saved versions are needed to compare changes.'))
+          }
+        }
       })
       .catch((e) => {
         if (alive) setError(String(e))
