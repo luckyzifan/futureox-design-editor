@@ -1466,9 +1466,7 @@ fn adjusted_index(
         return rebuild_index(s, p, changes, cancel);
     }
     let mut index = old.clone();
-    for (span, bytes) in edits {
-        index.scalar_edit(*span, bytes)?
-    }
+    index.apply_scalar_edits(edits)?;
     Ok(index)
 }
 #[cfg(test)]

@@ -46,11 +46,10 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const rowHeight = 32
   // Build the lowercase name/text index once per document (and page while the
   // panel opens) so the first keystroke never re-walks the tree.
-  const findIndex = useMemo(() => {
-    const index = createLayerFindIndex(s.doc)
-    index.entries('page', s.page)
-    return index
-  }, [s.doc, s.page])
+  const findIndex = useMemo(() => createLayerFindIndex(s.doc), [s.doc])
+  useMemo(() => {
+    findIndex.entries('page', s.page)
+  }, [findIndex, s.page])
   const results = useMemo(() => layerFindResultsFromIndex(findIndex, {
     query: deferredQuery, scope, pageId: s.page, matchCase, wholeWords,
     types: mode === 'replace' ? new Set() : types,

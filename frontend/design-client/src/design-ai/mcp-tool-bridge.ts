@@ -259,6 +259,31 @@ export interface SkillSummary {
   enabled: boolean
 }
 
+type ToolSearchMeta = {
+  name: string
+  description: string
+  group: string | undefined
+  server: string | undefined
+  hay: string
+  nameLower: string
+}
+const toolSearchMetaCache = new WeakMap<AgentToolSpec, ToolSearchMeta>()
+function toolSearchMeta(tool: AgentToolSpec): ToolSearchMeta {
+  const cached = toolSearchMetaCache.get(tool)
+  if (cached && cached.name === tool.name && cached.description === tool.description &&
+      cached.group === tool.group && cached.server === tool.server) return cached
+  const next: ToolSearchMeta = {
+    name: tool.name,
+    description: tool.description,
+    group: tool.group,
+    server: tool.server,
+    hay: `${tool.name} ${tool.description} ${tool.group} ${tool.server}`.toLowerCase(),
+    nameLower: tool.name.toLowerCase(),
+  }
+  toolSearchMetaCache.set(tool, next)
+  return next
+}
+
 export class DesignMcpBridge {
   private readonly backend: OperationBackend
   private readonly designApiTools: AgentToolSpec[]
@@ -938,7 +963,13 @@ export class DesignMcpBridge {
         const filterList = (val: unknown) => {
           const arr = Array.isArray(val) ? val : Array.isArray((val as { items?: unknown[] })?.items) ? (val as { items: unknown[] }).items : []
           if (!query) return arr.slice(0, 30)
-          return arr.filter(item => JSON.stringify(item).toLowerCase().includes(query)).slice(0, 30)
+          const matches: unknown[] = []
+          for (const item of arr) {
+            if (!JSON.stringify(item).toLowerCase().includes(query)) continue
+            matches.push(item)
+            if (matches.length === 30) break
+          }
+          return matches
         }
         const data = {
           query,
@@ -956,12 +987,12 @@ export class DesignMcpBridge {
         const all = this.allTools()
         const scored = all
           .map(tool => {
-            const hay = `${tool.name} ${tool.description} ${tool.group} ${tool.server}`.toLowerCase()
+            const meta = toolSearchMeta(tool)
             let score = 0
-            if (tool.name.toLowerCase().includes(query)) score += 6
+            if (meta.nameLower.includes(query)) score += 6
             for (const tok of tokens) {
-              if (tool.name.toLowerCase().includes(tok)) score += 3
-              else if (hay.includes(tok)) score += 1
+              if (meta.nameLower.includes(tok)) score += 3
+              else if (meta.hay.includes(tok)) score += 1
             }
             return { tool, score }
           })

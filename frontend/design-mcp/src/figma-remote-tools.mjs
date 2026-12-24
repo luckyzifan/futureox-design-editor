@@ -637,13 +637,18 @@ async function searchDesignSystem(facade, args, context, { failure, done, identi
   const styleList = listOf(styles?.result)
   const componentList = listOf(components?.result)
   const lowerNamesBySource = new Map()
-  const lowerNamesOf = source => {
+  const lowerNameAt = (source, index, item) => {
     let names = lowerNamesBySource.get(source)
     if (!names) {
-      names = source.map(item => String(item.name ?? '').toLowerCase())
+      names = new Array(source.length)
       lowerNamesBySource.set(source, names)
     }
-    return names
+    let name = names[index]
+    if (name === undefined) {
+      name = String(item.name ?? '').toLowerCase()
+      names[index] = name
+    }
+    return name
   }
   const results = args.queries.map(entry => {
     const query = entry.query.toLowerCase()
@@ -654,20 +659,24 @@ async function searchDesignSystem(facade, args, context, { failure, done, identi
       }
     }
     const source = entry.entity === 'component' ? componentList : entry.entity === 'variable' ? variableList : styleList
-    const names = lowerNamesOf(source)
-    const matches = source.filter((item, index) => names[index].includes(query)).slice(0, MATCH_LIMIT).map(item => ({
-      id: item.id,
-      name: item.name,
-      kind: entry.entity === 'component' ? (item.componentSet ? 'component-set' : 'component') : item.kind,
-      ...(entry.entity === 'variable' ? { collectionId: item.collection, values: item.values } : {}),
-      ...(entry.entity === 'component' ? {
-        componentSet: item.componentSet === true,
-        variants: isRecord(item.variants) ? item.variants : {},
-        propertyKeys: isRecord(item.properties) ? Object.keys(item.properties) : [],
-        slotIds: isRecord(item.slots) ? Object.keys(item.slots) : [],
-      } : {}),
-      ...(args.includeLibraryKeys ? { libraryKey: 'local-document' } : {}),
-    }))
+    const matches = []
+    for (let index = 0; index < source.length && matches.length < MATCH_LIMIT; index += 1) {
+      const item = source[index]
+      if (!lowerNameAt(source, index, item).includes(query)) continue
+      matches.push({
+        id: item.id,
+        name: item.name,
+        kind: entry.entity === 'component' ? (item.componentSet ? 'component-set' : 'component') : item.kind,
+        ...(entry.entity === 'variable' ? { collectionId: item.collection, values: item.values } : {}),
+        ...(entry.entity === 'component' ? {
+          componentSet: item.componentSet === true,
+          variants: isRecord(item.variants) ? item.variants : {},
+          propertyKeys: isRecord(item.properties) ? Object.keys(item.properties) : [],
+          slotIds: isRecord(item.slots) ? Object.keys(item.slots) : [],
+        } : {}),
+        ...(args.includeLibraryKeys ? { libraryKey: 'local-document' } : {}),
+      })
+    }
     return { entity: entry.entity, query: entry.query, status: 'ok', matches }
   })
   return done('search_design_system', identity, {

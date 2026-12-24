@@ -13,7 +13,8 @@ use crate::scene::{Document, Node};
 use crate::snapshot::NodeStore;
 use crate::tile_stack::{Rect, TileKey, TileStack};
 use serde::Deserialize;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Debug)]
 pub enum Error {
@@ -71,10 +72,20 @@ struct OpsSubmission {
     write_in_readonly: bool,
 }
 
+/// Immutable lookup projections derived lazily from the active base/store.
+/// Invalidated on every install (commit, undo, redo, import) while node handles
+/// themselves stay owned by the arena.
+struct DerivedGraphIndex {
+    page_by_id: HashMap<String, usize>,
+    parents: HashMap<String, String>,
+}
+
 pub struct GraphApi {
     base: Arc<Document>,
     store: NodeStore,
     nodes: Arena<String>,
+    handle_by_id: HashMap<String, u32>,
+    derived: OnceLock<DerivedGraphIndex>,
     tiles: TileStack,
     // One chronological journal for document replacements and op batches.
     undo: Vec<GraphSnapshot>,
@@ -102,6 +113,8 @@ impl GraphApi {
             store,
             base: Arc::new(document),
             nodes: Arena::default(),
+            handle_by_id: HashMap::new(),
+            derived: OnceLock::new(),
             tiles: TileStack::default(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -146,22 +159,59 @@ impl GraphApi {
     fn install(&mut self, snapshot: GraphSnapshot) {
         self.base = snapshot.base;
         self.store = snapshot.store;
+        self.derived = OnceLock::new();
         self.revision += 1;
+    }
+
+    fn derived(&self) -> &DerivedGraphIndex {
+        self.derived.get_or_init(|| {
+            let mut page_by_id = HashMap::with_capacity(self.base.pages.len());
+            for (index, page) in self.base.pages.iter().enumerate() {
+                page_by_id.entry(page.id.clone()).or_insert(index);
+            }
+            let mut parents = HashMap::new();
+            // Store ids are lexicographically ordered; first occurrence wins,
+            // matching the original linear parent scan. Pages are fallback
+            // parents in authored order.
+            for parent in self.store.ids() {
+                if let Some(node) = self.store.get(parent) {
+                    for child in &node.children {
+                        parents
+                            .entry(child.clone())
+                            .or_insert_with(|| parent.clone());
+                    }
+                }
+            }
+            for page in &self.base.pages {
+                for child in &page.children {
+                    parents
+                        .entry(child.clone())
+                        .or_insert_with(|| page.id.clone());
+                }
+            }
+            DerivedGraphIndex { page_by_id, parents }
+        })
     }
 
     fn retire_missing_handles(&mut self) {
         // Keep existing identities, retire removed ones; never reset generations.
-        let stale: Vec<_> = self
-            .nodes
-            .handles()
-            .filter(|h| {
-                self.nodes.get(*h).is_some_and(|id| {
-                    self.store.get(id).is_none() && !self.base.pages.iter().any(|p| &p.id == id)
+        let stale: Vec<_> = {
+            let derived = self.derived();
+            self.nodes
+                .handles()
+                .filter(|h| {
+                    self.nodes.get(*h).is_some_and(|id| {
+                        self.store.get(id).is_none() && !derived.page_by_id.contains_key(id)
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        };
         for h in stale {
-            self.nodes.free(h);
+            if let Some(id) = self.nodes.free(h) {
+                if self.handle_by_id.get(&id).copied() == Some(h.raw()) {
+                    self.handle_by_id.remove(&id);
+                }
+            }
         }
     }
 
@@ -341,18 +391,20 @@ impl GraphApi {
     // -- handle plumbing ----------------------------------------------------
 
     pub fn node_handle(&mut self, id: &str) -> u32 {
-        if let Some(handle) = self
-            .nodes
-            .handles()
-            .find(|&h| self.nodes.get(h).is_some_and(|v| v == id))
-        {
-            return handle.raw();
+        if let Some(&raw) = self.handle_by_id.get(id) {
+            let handle = Handle::from_raw(raw);
+            if self.nodes.get(handle).is_some_and(|v| v == id) {
+                return raw;
+            }
+            self.handle_by_id.remove(id);
         }
-        match self.store.get(id) {
-            Some(_) => self.nodes.alloc(id.into()).raw(),
-            None if self.base.pages.iter().any(|p| p.id == id) => self.nodes.alloc(id.into()).raw(),
-            None => INVALID,
+        let known = self.store.get(id).is_some() || self.derived().page_by_id.contains_key(id);
+        if !known {
+            return INVALID;
         }
+        let raw = self.nodes.alloc(id.into()).raw();
+        self.handle_by_id.insert(id.into(), raw);
+        raw
     }
 
     fn node_id(&self, handle: u32) -> Result<&str, Error> {
@@ -377,7 +429,7 @@ impl GraphApi {
 
     pub fn node_kind(&self, handle: u32) -> Result<String, Error> {
         let id = self.node_id(handle)?;
-        if self.base.pages.iter().any(|p| p.id == id) {
+        if self.derived().page_by_id.contains_key(id) {
             return Ok("page".into());
         }
         Ok(self.node(handle)?.kind.clone())
@@ -385,16 +437,16 @@ impl GraphApi {
 
     pub fn node_name(&self, handle: u32) -> Result<String, Error> {
         let id = self.node_id(handle)?;
-        if let Some(p) = self.base.pages.iter().find(|p| p.id == id) {
-            return Ok(p.name.clone());
+        if let Some(&index) = self.derived().page_by_id.get(id) {
+            return Ok(self.base.pages[index].name.clone());
         }
         Ok(self.node(handle)?.name.clone())
     }
 
     pub fn node_children(&mut self, handle: u32) -> Result<Vec<u32>, Error> {
         let id = self.node_id(handle)?;
-        let ids = if let Some(p) = self.base.pages.iter().find(|p| p.id == id) {
-            p.children.clone()
+        let ids = if let Some(&index) = self.derived().page_by_id.get(id) {
+            self.base.pages[index].children.clone()
         } else {
             self.node(handle)?.children.clone()
         };
@@ -402,28 +454,9 @@ impl GraphApi {
     }
 
     pub fn node_parent(&mut self, handle: u32) -> Result<u32, Error> {
-        let id = self.node_id(handle)?.to_owned();
-        let parent = self
-            .store
-            .ids()
-            .find(|pid| {
-                self.store
-                    .get(pid)
-                    .is_some_and(|p| p.children.contains(&id))
-            })
-            .cloned();
-        match parent {
-            Some(pid) => Ok(self.node_handle(&pid)),
-            None => {
-                let page = self
-                    .base
-                    .pages
-                    .iter()
-                    .find(|p| p.children.contains(&id))
-                    .map(|p| p.id.clone());
-                Ok(page.map(|id| self.node_handle(&id)).unwrap_or(INVALID))
-            }
-        }
+        let id = self.node_id(handle)?;
+        let parent = self.derived().parents.get(id).cloned();
+        Ok(parent.map(|id| self.node_handle(&id)).unwrap_or(INVALID))
     }
 
     /// Nearest page (canvas) ancestor, or the node itself when it is a page.

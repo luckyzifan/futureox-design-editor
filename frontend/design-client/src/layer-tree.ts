@@ -203,22 +203,38 @@ export function createLayerTreeSearchIndex(
 /** Filter a prebuilt flat index with the exact inclusion semantics of
  * layerTreeRows (own matches, ancestors, and direct siblings of a matching
  * child). O(nodes) without per-node Sets or tree recursion. */
+const layerTreeSearchScratch = new WeakMap<LayerTreeSearchIndex, {
+  matches: Uint8Array
+  childOwn: Uint8Array
+  included: Uint8Array
+}>()
 function searchLayerTreeIndex(index: LayerTreeSearchIndex, search: string): LayerTreeRow[] {
   const query = search.trim().toLocaleLowerCase()
   if (!query) return []
   const entries = index.entries, count = entries.length
-  const own = new Uint8Array(count), childOwn = new Uint8Array(count)
-  const included = new Uint8Array(count), matches = new Uint8Array(count)
+  let scratch = layerTreeSearchScratch.get(index)
+  if (!scratch || scratch.matches.length !== count) {
+    scratch = {
+      matches: new Uint8Array(count),
+      childOwn: new Uint8Array(count),
+      included: new Uint8Array(count),
+    }
+    layerTreeSearchScratch.set(index, scratch)
+  }
+  const { matches, childOwn, included } = scratch
+  matches.fill(0)
+  childOwn.fill(0)
+  included.fill(0)
   for (let i = 0; i < count; i++) {
     if (!entries[i].lower.includes(query)) continue
-    own[i] = 1
+    included[i] = 1
     matches[i] = 1
     const parent = entries[i].parent
     if (parent >= 0) childOwn[parent] = 1
   }
   for (let i = 0; i < count; i++) {
     const parent = entries[i].parent
-    if (own[i] || (parent >= 0 && childOwn[parent])) included[i] = 1
+    if (parent >= 0 && childOwn[parent]) included[i] = 1
   }
   for (let i = count - 1; i >= 0; i--) {
     if (!included[i]) continue

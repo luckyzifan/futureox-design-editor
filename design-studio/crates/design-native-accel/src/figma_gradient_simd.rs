@@ -34,13 +34,14 @@ pub fn figma_gradient_dense_field(
     values
         .try_reserve_exact(count)
         .map_err(|_| "Parameter field allocation failed")?;
-    values.resize(count, 0.0);
     if count == 0 {
         return Ok(values);
     }
     // SAFETY: all slices meet the kernel's prefix-length contract; `values`
-    // has `width * height * 4` writable floats and the input vectors/tables
-    // stay live for the call.
+    // has exactly `width * height * 4` writable floats of spare capacity (its
+    // length stays zero until the kernel reports success) and the input
+    // vectors/tables stay live for the call. Error paths drop the still-empty
+    // vector without ever observing unwritten floats.
     let status = unsafe {
         futureox_cpp_simd_figma_gradient_dense_field(
             values.as_mut_ptr(),
@@ -57,6 +58,11 @@ pub fn figma_gradient_dense_field(
     };
     if status != 0 {
         return Err("Nonfinite material parameter");
+    }
+    // SAFETY: status == 0 certifies the kernel initialized exactly `count`
+    // (width * height * 4) floats in spare capacity.
+    unsafe {
+        values.set_len(count);
     }
     Ok(values)
 }

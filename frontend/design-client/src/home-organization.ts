@@ -171,6 +171,55 @@ export function toggleHomeStar(organization: HomeOrganization, id: string): Home
 
 export type HomeListEntry = { id: string; name: string; updatedAt: number; deleted: boolean; format?: HomeFileFormat }
 
+type EntryNameCache = { name: string; lower: string }
+type EntryFormatCache = { name: string; explicit: HomeFileFormat | undefined; format: HomeFileFormat }
+const homeEntryNames = new WeakMap<object, EntryNameCache>()
+const homeEntryFormats = new WeakMap<object, EntryFormatCache>()
+function homeEntryNameLower(entry: HomeListEntry): string {
+  const cached = homeEntryNames.get(entry)
+  if (cached && cached.name === entry.name) return cached.lower
+  const lower = entry.name.toLocaleLowerCase()
+  homeEntryNames.set(entry, { name: entry.name, lower })
+  return lower
+}
+function homeEntryFormat(entry: HomeListEntry): HomeFileFormat {
+  const cached = homeEntryFormats.get(entry)
+  if (cached && cached.name === entry.name && cached.explicit === entry.format) return cached.format
+  const format = homeFileFormat(entry.name, entry.format)
+  homeEntryFormats.set(entry, { name: entry.name, explicit: entry.format, format })
+  return format
+}
+type SortedHomeVariant = { sorted: HomeListEntry[]; fields: Array<{ name: string; updatedAt: number }> }
+type SortedHomeCache = { order: HomeListEntry[]; variants: Map<string, SortedHomeVariant> }
+const sortedHomeEntries = new WeakMap<readonly HomeListEntry[], SortedHomeCache>()
+
+function sortedHomeVariant(entries: readonly HomeListEntry[], sort: HomeSortKey, direction: 1 | -1, locale: string): HomeListEntry[] {
+  let cache = sortedHomeEntries.get(entries)
+  if (!cache || cache.order.length !== entries.length || cache.order.some((entry, index) => entry !== entries[index])) {
+    cache = { order: [...entries], variants: new Map() }
+    sortedHomeEntries.set(entries, cache)
+  }
+  const key = `${sort}|${direction}|${locale}`
+  const cached = cache.variants.get(key)
+  if (cached && cached.sorted.length === entries.length && cached.sorted.every((entry, index) =>
+    entry.name === cached.fields[index].name && entry.updatedAt === cached.fields[index].updatedAt)) return cached.sorted
+  const sorted = [...entries].sort((a, b) => {
+    const compared = sort === 'name'
+      ? a.name.localeCompare(b.name, locale) || a.updatedAt - b.updatedAt
+      : a.updatedAt - b.updatedAt || a.name.localeCompare(b.name, locale)
+    return compared * direction
+  })
+  cache.variants.set(key, {
+    sorted,
+    fields: sorted.map(entry => ({ name: entry.name, updatedAt: entry.updatedAt })),
+  })
+  if (cache.variants.size > 8) {
+    const oldest = cache.variants.keys().next().value
+    if (oldest !== undefined) cache.variants.delete(oldest)
+  }
+  return sorted
+}
+
 export function visibleHomeEntries<T extends HomeListEntry>(entries: readonly T[], options: {
   section: HomeSection
   folderId?: string | null
@@ -182,25 +231,24 @@ export function visibleHomeEntries<T extends HomeListEntry>(entries: readonly T[
   locale: string
 }): T[] {
   const query = options.query.trim().toLocaleLowerCase()
-  const visible = entries.filter(entry => {
-    if (options.section === 'trash') { if (!entry.deleted) return false }
-    else if (entry.deleted || options.section === 'templates' || options.section === 'libraries') return false
-    else if (options.section === 'drafts' && options.organization.membership[entry.id]) return false
-    else if (options.section === 'starred' && !options.organization.starred.includes(entry.id)) return false
-    else if (options.section === 'projects') {
-      if (!options.folderId || options.organization.membership[entry.id] !== options.folderId) return false
-    }
-    if (options.format !== 'all' && homeFileFormat(entry.name, entry.format) !== options.format) return false
-    return !query || entry.name.toLocaleLowerCase().includes(query)
-  })
   const direction = options.direction === 'asc' ? 1 : -1
   const locale = options.locale === 'en' ? 'en' : 'zh-Hans'
-  return [...visible].sort((a, b) => {
-    const compared = options.sort === 'name'
-      ? a.name.localeCompare(b.name, locale) || a.updatedAt - b.updatedAt
-      : a.updatedAt - b.updatedAt || a.name.localeCompare(b.name, locale)
-    return compared * direction
-  })
+  const sorted = sortedHomeVariant(entries, options.sort, direction, locale)
+  const starred = options.section === 'starred' ? new Set(options.organization.starred) : undefined
+  const visible: T[] = []
+  for (const entry of sorted) {
+    if (options.section === 'trash') { if (!entry.deleted) continue }
+    else if (entry.deleted || options.section === 'templates' || options.section === 'libraries') continue
+    else if (options.section === 'drafts' && options.organization.membership[entry.id]) continue
+    else if (options.section === 'starred' && !(starred?.has(entry.id) ?? false)) continue
+    else if (options.section === 'projects') {
+      if (!options.folderId || options.organization.membership[entry.id] !== options.folderId) continue
+    }
+    if (options.format !== 'all' && homeEntryFormat(entry) !== options.format) continue
+    if (query && !homeEntryNameLower(entry).includes(query)) continue
+    visible.push(entry as T)
+  }
+  return visible
 }
 
 export function defaultHomeSortDirection(sort: HomeSortKey): HomeSortDirection {

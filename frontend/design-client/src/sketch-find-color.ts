@@ -7,6 +7,7 @@ import type { DesignDocument, DesignNode, Paint } from './model'
 import { internalPageIds } from './fig-document'
 import { interfacePreference } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
+import { immutableDocument } from './immutable-document'
 
 export type ColorChoice = { color: string; opacity: number; variable?: string }
 export type DocumentColorChoice = { key: string; color: string; label: string; variable?: string }
@@ -160,6 +161,99 @@ function slots(n:DesignNode, visit:(path:string, slot:Slot, bindable:boolean)=>v
   n.textRuns?.forEach((run,i)=>{if(run.color)visit('textRuns.'+i+'.color',run,false)})
 }
 
+type ParsedRgba = { space: string; channels: number[]; alpha: number }
+type ProjectedSlot = {
+  id: string
+  path: string
+  color: string
+  now: ParsedRgba
+  before: number
+  slotOpacity: number | undefined
+  locked: boolean
+  shared: string | undefined
+  bindingValue: string | undefined
+  opacityBinding: string | undefined
+  channel: string
+  bindable: boolean
+}
+type InstanceSlot = {
+  bindingValue: string | undefined
+  now: ParsedRgba
+  before: number
+}
+type PlanEvent =
+  | { kind: 'slot'; slot: ProjectedSlot }
+  | { kind: 'instance'; slots: InstanceSlot[] }
+type ColorPlanProjection = { events: PlanEvent[] }
+const colorPlanProjections = new WeakMap<DesignDocument, ColorPlanProjection>()
+
+function projectSlot(node: DesignNode, path: string, slot: Slot, bindable: boolean, locked: boolean, space: string) {
+  if (!slot.color) return undefined
+  const now = rgba(slot.color, space)
+  const channel = path.split('.')[0]
+  let shared: string | undefined = node.styleRefs?.[channel]
+  if (!shared && (channel === 'strokes' || channel === 'effects')) shared = node.styleRefs?.fills
+  if (!shared && channel === 'textRuns') shared = node.styleRefs?.textStyle
+  return {
+    id: node.id,
+    path,
+    color: slot.color,
+    now,
+    before: now.alpha * (slot.opacity ?? 1),
+    slotOpacity: slot.opacity,
+    locked,
+    shared,
+    bindingValue: node.bindings?.[path],
+    opacityBinding: node.bindings?.[path.replace(/color$/, 'opacity')],
+    channel,
+    bindable,
+  }
+}
+
+function buildColorPlanProjection(doc: DesignDocument, space: string): ColorPlanProjection {
+  const events: PlanEvent[] = []
+  const hiddenPages = excludedPageIds(doc)
+  const instanceSlots = (root: DesignNode): InstanceSlot[] => {
+    const result: InstanceSlot[] = []
+    const stack = [root], seen = new Set<string>()
+    while (stack.length) {
+      const node = stack.pop()
+      if (!node || seen.has(node.id)) continue
+      seen.add(node.id)
+      slots(node, (path, slot) => {
+        if (!slot.color) return
+        const now = rgba(slot.color, space)
+        result.push({
+          bindingValue: node.bindings?.[path],
+          now,
+          before: now.alpha * (slot.opacity ?? 1),
+        })
+      })
+      for (const child of node.children) {
+        const next = doc.nodes[child]
+        if (next) stack.push(next)
+      }
+    }
+    return result
+  }
+  const visit = (id: string, protectedParent: boolean) => {
+    const n = doc.nodes[id]
+    if (!n) return
+    if (n.instance || n.instanceOrigin) {
+      events.push({ kind: 'instance', slots: instanceSlots(n) })
+      return
+    }
+    const locked = protectedParent || n.locked
+    slots(n, (path, slot, bindable) => {
+      const projected = projectSlot(n, path, slot, bindable, locked, space)
+      if (projected) events.push({ kind: 'slot', slot: projected })
+    })
+    n.children.forEach(child => visit(child, locked))
+  }
+  for (const page of doc.pages) if (!hiddenPages.has(page.id)) page.children.forEach(id => visit(id, false))
+  return { events }
+}
+
 export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
   const {find,allOpacities,preserveOpacity}=options
   const space=doc.colorManagement?.documentSpace ?? 'srgb'
@@ -176,64 +270,41 @@ export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
   if(options.create!==undefined && (!options.create.trim()||options.create.length>120||replace.variable)) return {changes,skipped}
   const makeBinding=!!(replace.variable||options.create)
   const src=rgba(find.color,space), dst=rgba(replace.color,space)
-  const hiddenPages=excludedPageIds(doc)
-  const matches=(n:DesignNode,path:string,slot:Slot)=>{
-    if(!slot.color || n.bindings?.[path]!==find.variable) return false
-    const now=rgba(slot.color,space)
-    const before=now.alpha*(slot.opacity ?? 1)
-    if(!find.variable && (src.space!==now.space || src.channels.some((v,i)=>Math.abs(v-now.channels[i])>1e-8))) return false
-    if(!allOpacities && Math.abs(before-src.alpha*find.opacity)>1e-8) return false
+  let projection: ColorPlanProjection
+  if (immutableDocument(doc)) {
+    const cached = colorPlanProjections.get(doc)
+    if (cached) projection = cached
+    else { projection = buildColorPlanProjection(doc, space); colorPlanProjections.set(doc, projection) }
+  } else {
+    projection = buildColorPlanProjection(doc, space)
+  }
+  const matchesSlot = (bindingValue: string | undefined, now: ParsedRgba, before: number) => {
+    if (bindingValue !== find.variable) return false
+    if (!find.variable && (src.space !== now.space || src.channels.some((v, i) => Math.abs(v - now.channels[i]) > 1e-8))) return false
+    if (!allOpacities && Math.abs(before - src.alpha * find.opacity) > 1e-8) return false
     return true
   }
-  const instanceMatches=(root:DesignNode)=>{
-    const stack=[root], seen=new Set<string>()
-    while(stack.length) {
-      const node=stack.pop()
-      if(!node || seen.has(node.id)) continue
-      seen.add(node.id)
-      let found=false
-      slots(node,(path,slot)=>{ if(!found && matches(node,path,slot)) found=true })
-      if(found) return true
-      for(const child of node.children) { const next=doc.nodes[child]; if(next) stack.push(next) }
+  for (const event of projection.events) {
+    if (event.kind === 'instance') {
+      if (event.slots.some(slot => matchesSlot(slot.bindingValue, slot.now, slot.before))) skipped++
+      continue
     }
-    return false
+    const slot = event.slot
+    if (!matchesSlot(slot.bindingValue, slot.now, slot.before)) continue
+    const targetOpacity = preserveOpacity ? slot.before : dst.alpha * replace.opacity
+    if (slot.locked || slot.shared || slot.opacityBinding ||
+        (makeBinding && (!slot.bindable || dst.alpha < targetOpacity))) { skipped++; continue }
+    if (!options.create && find.variable === replace.variable && slot.now.space === dst.space &&
+        dst.channels.every((v, i) => Math.abs(v - slot.now.channels[i]) <= 1e-8) &&
+        Math.abs(targetOpacity - slot.before) <= 1e-8) continue
+    let next: ColorChoice
+    if (makeBinding) next = { ...replace, opacity: dst.alpha > 0 ? targetOpacity / dst.alpha : 1 }
+    else if (slot.slotOpacity !== undefined && dst.alpha === 1) next = { color: replace.color, opacity: targetOpacity }
+    else next = { opacity: 1, color: targetOpacity === dst.alpha ? replace.color :
+      `color(${dst.space} ${dst.channels.join(' ')} / ${targetOpacity})` }
+    changes.push({ id: slot.id, path: slot.path, next })
   }
-  const visit=(id:string, protectedParent:boolean)=>{
-    const n=doc.nodes[id]
-    if(!n) return
-    if(n.instance || n.instanceOrigin) {
-      // Instance-owned colors live in source definitions or override records;
-      // report only instances that actually carry a matching color.
-      if(instanceMatches(n)) skipped++
-      return
-    }
-    const locked=protectedParent||n.locked
-    slots(n,(path,slot,bindable)=>{
-      if(!slot.color || n.bindings?.[path]!==find.variable) return
-      const now=rgba(slot.color,space)
-      const before=now.alpha*(slot.opacity ?? 1)
-      if(!find.variable && (src.space!==now.space || src.channels.some((v,i)=>Math.abs(v-now.channels[i])>1e-8))) return
-      if(!allOpacities && Math.abs(before-src.alpha*find.opacity)>1e-8) return
-      const channel=path.split('.')[0]
-      const shared=n.styleRefs?.[channel] ||
-        ((channel==='strokes'||channel==='effects') && n.styleRefs?.fills) ||
-        (channel==='textRuns' && n.styleRefs?.textStyle)
-      const targetOpacity=preserveOpacity ? before : dst.alpha*replace.opacity
-      if(locked || shared || n.bindings?.[path.replace(/color$/,'opacity')] ||
-          makeBinding && (!bindable || dst.alpha<targetOpacity)) {skipped++;return}
-      if(!options.create && find.variable===replace.variable && now.space===dst.space &&
-          dst.channels.every((v,i)=>Math.abs(v-now.channels[i])<=1e-8) && Math.abs(targetOpacity-before)<=1e-8) return
-      let next:ColorChoice
-      if(makeBinding) next={...replace,opacity:dst.alpha>0 ? targetOpacity/dst.alpha : 1}
-      else if (slot.opacity!==undefined && dst.alpha===1) next={color:replace.color,opacity:targetOpacity}
-      else next={opacity:1,color:targetOpacity===dst.alpha ? replace.color :
-        `color(${dst.space} ${dst.channels.join(' ')} / ${targetOpacity})`}
-      changes.push({id,path,next})
-    })
-    n.children.forEach(child=>visit(child,locked))
-  }
-  for(const page of doc.pages) if(!hiddenPages.has(page.id)) page.children.forEach(id=>visit(id,false))
-  return {changes,skipped}
+  return { changes, skipped }
 }
 
 export function replaceDocumentColors(editor:Editor, snapshot:DesignDocument, options:FindColorOptions):boolean {

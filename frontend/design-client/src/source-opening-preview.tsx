@@ -160,7 +160,7 @@ export function catalogueBaseSide(items: readonly SourceCanvasItem[]) {
 export function visibleMaterialDetail(source: OpeningView, view: CanvasCamera, width:number, height:number, dpr:number,
   pageId?:string, focused?:number) {
   const visible:{index:number;area:number;screenSide:number}[]=[]
-  const ranks = view.zoom > 0 ? catalogueIndex(source.items)?.candidates(view,width,height) : undefined
+  const ranks = view.zoom > 0 ? catalogueIndex(source.items)?.candidates(view,width,height,pageId) : undefined
   for (let pos=0; pos<(ranks?.length ?? source.items.length); pos++) {
     const i = ranks ? ranks[pos] : pos
     const item=source.items[i];if(pageId&&item.pageId!==pageId)continue
@@ -216,7 +216,7 @@ export function viewportMaterialsMeetScreenDensity(
   if (!(width > 0) || !(height > 0) || !(view.zoom > 0) || !(dpr > 0)) return false
   const screenScale = view.zoom * dpr
   let anyVisible = false
-  const ranks = view.zoom > 0 ? catalogueIndex(source.items)?.candidates(view,width,height) : undefined
+  const ranks = view.zoom > 0 ? catalogueIndex(source.items)?.candidates(view,width,height,pageId) : undefined
   for (let pos=0; pos<(ranks?.length ?? source.items.length); pos++) {
     const i = ranks ? ranks[pos] : pos
     const item = source.items[i]
@@ -316,7 +316,7 @@ export function SourceOpeningSurface({source,view,width,height,pageId,focused,on
   const panned=panRef.current.zoom===view.zoom&&(panRef.current.x!==view.x||panRef.current.y!==view.y)
   panRef.current=view
   let cover=0
-  const candidates = view.zoom > 0 ? index?.candidates(view,width,height) : undefined
+  const candidates = view.zoom > 0 ? index?.candidates(view,width,height,pageId) : undefined
   for(let pos=0;pos<(candidates?.length ?? source.items.length);pos++){
     const item=source.items[candidates ? candidates[pos] : pos]
     if(pageId && item.pageId!==pageId)continue

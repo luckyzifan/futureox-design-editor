@@ -297,10 +297,46 @@ export type LayerFindIndex = {
   entries(scope: LayerFindScope, pageId: string): readonly LayerFindIndexEntry[]
 }
 
+type LayerFindPageShards = {
+  entries: LayerFindIndexEntry[]
+  textEntries?: LayerFindIndexEntry[]
+  byType?: Map<LayerFindType, LayerFindIndexEntry[]>
+}
+const layerFindShards = new WeakMap<LayerFindIndex, { pages: Map<string, LayerFindPageShards>; allEntries?: LayerFindIndexEntry[]; allShards?: { textEntries?: LayerFindIndexEntry[]; byType?: Map<LayerFindType, LayerFindIndexEntry[]> } }>()
+function shardsForPage(state: NonNullable<ReturnType<typeof layerFindShards.get>>, pageId: string): LayerFindPageShards | undefined {
+  const page = state.pages.get(pageId)
+  if (!page) return undefined
+  if (!page.textEntries) page.textEntries = page.entries.filter(entry => entry.kind === 'text')
+  if (!page.byType) {
+    const byType = new Map<LayerFindType, LayerFindIndexEntry[]>()
+    for (const entry of page.entries) {
+      const list = byType.get(entry.type)
+      if (list) list.push(entry)
+      else byType.set(entry.type, [entry])
+    }
+    page.byType = byType
+  }
+  return page
+}
+function shardsForAll(state: NonNullable<ReturnType<typeof layerFindShards.get>>): { textEntries?: LayerFindIndexEntry[]; byType?: Map<LayerFindType, LayerFindIndexEntry[]> } {
+  if (!state.allShards) {
+    const entries = state.allEntries ?? []
+    const byType = new Map<LayerFindType, LayerFindIndexEntry[]>()
+    for (const entry of entries) {
+      const list = byType.get(entry.type)
+      if (list) list.push(entry)
+      else byType.set(entry.type, [entry])
+    }
+    state.allShards = { textEntries: entries.filter(entry => entry.kind === 'text'), byType }
+  }
+  return state.allShards
+}
+
 export function createLayerFindIndex(doc: DesignDocument): LayerFindIndex {
   const { hiddenPageIds: hidden, readOnlyLibraryNodes: libraryNodes } = layerFindExclusions(doc)
-  const pages = new Map<string, LayerFindIndexEntry[]>()
+  const pages = new Map<string, LayerFindPageShards>()
   let all: LayerFindIndexEntry[] | undefined
+  const state: NonNullable<ReturnType<typeof layerFindShards.get>> = { pages }
   const build = (page: DesignDocument['pages'][number]) => {
     const entries: LayerFindIndexEntry[] = []
     const frames: { ids: readonly string[]; index: number }[] = [{ ids: displayedLayerChildren(undefined, page.children), index: 0 }]
@@ -319,16 +355,18 @@ export function createLayerFindIndex(doc: DesignDocument): LayerFindIndex {
       })
       if (node.children.length) frames.push({ ids: displayedLayerChildren(node, node.children, true), index: 0 })
     }
-    pages.set(page.id, entries)
+    const shards: LayerFindPageShards = { entries }
+    pages.set(page.id, shards)
+    state.pages.set(page.id, shards)
     return entries
   }
-  return {
+  const index: LayerFindIndex = {
     doc, hiddenPageIds: hidden, readOnlyLibraryNodes: libraryNodes,
     entries(scope, pageId) {
       if (scope === 'page') {
         const page = doc.pages.find(item => item.id === pageId)
         if (!page || hidden.has(pageId)) return []
-        return pages.get(pageId) ?? build(page)
+        return pages.get(pageId)?.entries ?? build(page)
       }
       if (!all) {
         all = []
@@ -337,10 +375,13 @@ export function createLayerFindIndex(doc: DesignDocument): LayerFindIndex {
           const pageEntries = build(page)
           for (const entry of pageEntries) all.push(entry)
         }
+        state.allEntries = all
       }
       return all
     },
   }
+  layerFindShards.set(index, state)
+  return index
 }
 
 export function layerFindResultsFromIndex(index: LayerFindIndex, options: LayerFindOptions): LayerFindResult[] {
@@ -361,7 +402,22 @@ export function layerFindResultsFromIndex(index: LayerFindIndex, options: LayerF
     return fallback(value)
   }
   const results: LayerFindResult[] = []
-  for (const entry of index.entries(options.scope, options.pageId)) {
+  const fullEntries = index.entries(options.scope, options.pageId)
+  const state = layerFindShards.get(index)
+  let candidates: readonly LayerFindIndexEntry[] = fullEntries
+  if (state) {
+    const shards = options.scope === 'page'
+      ? shardsForPage(state, options.pageId)
+      : state.allEntries ? shardsForAll(state) : undefined
+    if (shards) {
+      if (options.textOnly) candidates = shards.textEntries ?? fullEntries
+      else if (options.types.size === 1) {
+        const [only] = options.types
+        candidates = shards.byType?.get(only) ?? fullEntries
+      }
+    }
+  }
+  for (const entry of candidates) {
     if (options.types.size && !options.types.has(entry.type) &&
         !(options.textOnly && entry.kind === 'text' && options.types.has('text'))) continue
     if (options.textOnly && entry.kind !== 'text') continue
@@ -433,18 +489,38 @@ export function locateLayerFindResult(editor: Editor, result: LayerFindResult): 
  * recording redundant overrides that sever inheritance.
  * Returns how many layers changed.
  */
+type LayerFindReplaceability = {
+  parents: ReadonlyMap<string, string>
+  exclusions: LayerFindExclusions
+  values: Map<string, boolean>
+}
+const layerFindReplaceabilityCache = new WeakMap<DesignDocument, LayerFindReplaceability>()
 export function canReplaceLayerFindTarget(
   doc: DesignDocument,
   id: string,
   parents: ReadonlyMap<string, string>,
   exclusions?: LayerFindExclusions,
 ): boolean {
-  const node = doc.nodes[id]
-  if (node?.kind !== 'text') return false
   const excluded = exclusions ?? layerFindExclusions(doc)
-  if (excluded.readOnlyLibraryNodes.has(id)) return false
-  const ownerPage = owningPageId(doc, id, parents)
-  return !!ownerPage && !excluded.hiddenPageIds.has(ownerPage) && !isEffectivelyLocked(doc, id, parents)
+  let cache: LayerFindReplaceability | undefined
+  if (immutableDocument(doc)) {
+    cache = layerFindReplaceabilityCache.get(doc)
+    if (!cache || cache.parents !== parents || cache.exclusions !== excluded) {
+      cache = { parents, exclusions: excluded, values: new Map() }
+      layerFindReplaceabilityCache.set(doc, cache)
+    } else {
+      const hit = cache.values.get(id)
+      if (hit !== undefined) return hit
+    }
+  }
+  const node = doc.nodes[id]
+  let value = false
+  if (node?.kind === 'text' && !excluded.readOnlyLibraryNodes.has(id)) {
+    const ownerPage = owningPageId(doc, id, parents)
+    value = !!ownerPage && !excluded.hiddenPageIds.has(ownerPage) && !isEffectivelyLocked(doc, id, parents)
+  }
+  cache?.values.set(id, value)
+  return value
 }
 
 export type LayerFindReplaceOutcome = {
