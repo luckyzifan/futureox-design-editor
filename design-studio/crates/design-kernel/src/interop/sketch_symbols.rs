@@ -2596,6 +2596,22 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
             }
         }
     }
+    // A Graphic is a static container in this model and never carries a stack.
+    // Keep the Graphic — its clipping survives — and record the dropped stack
+    // instead of failing the whole reopen (#5843). The archived arrangement is
+    // already baked into the children's frames, exactly like the editor's own
+    // Graphic conversion, which strips stacks the same way.
+    for node in document.nodes.values_mut() {
+        if node.graphic
+            && node
+                .layout
+                .as_ref()
+                .is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+        {
+            node.layout = None;
+            warnings.insert("Sketch: graphic-stack-layout-omitted".into());
+        }
+    }
     document.validate().map_err(Error::InvalidDocument)?;
     let warnings = warnings.into_iter().take(MAX_IMPORT_WARNINGS).collect();
     Ok(SketchImportReport { document, warnings })

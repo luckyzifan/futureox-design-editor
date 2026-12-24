@@ -1,4 +1,6 @@
 use super::sketch_canvas_grids;
+#[path = "sketch_export/stack_behavior.rs"]
+mod stack_behavior;
 use super::sketch_export_bake::baked_subtree;
 use super::sketch_export_compat::{
     MESH_RASTER_NOTE_PREFIX, NOISE_NOTE, SketchExportOptions, SketchExportRefusal, TEXTURE_NOTE,
@@ -4797,10 +4799,8 @@ pub(super) fn export_prepared_layer(
             layer.insert("bottomPadding".into(), json!(l.padding[2]));
             layer.insert("leftPadding".into(), json!(l.padding[3]));
             if l.reverses_flow() || l.stacking_order.is_some() {
-                layer.insert(
-                    "groupBehavior".into(),
-                    json!(u8::from(class == "artboard" || class == "canvasFrame")),
-                );
+                let behavior = stack_behavior::group_behavior(class, layer.get("groupBehavior"));
+                layer.insert("groupBehavior".into(), json!(behavior));
             }
             // Sketch 2026.4.2 paddingSelection: 0 = uniform (all 4 equal),
             // 1 = paired (top==bottom & left==right), 2 = individual (#4615).

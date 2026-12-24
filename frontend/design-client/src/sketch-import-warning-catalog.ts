@@ -32,6 +32,10 @@ export const SKETCH_DIAGNOSTIC_CATALOG: Readonly<Record<string, BilingualMessage
     '网格自动布局属性在 Sketch 格式中无法直接表示，已保留图层位置。',
     'Grid auto-layout settings cannot be represented directly in Sketch format; layer positions were kept.',
   ],
+  'graphic-stack-layout-omitted': [
+    '图形（Graphic）容器不支持自动布局，已按归档中的静态位置导入并保留裁剪。',
+    'A Graphic container cannot hold auto-layout; it was imported with the archived static positions and its clipping preserved.',
+  ],
   'stack-justify-stretch->start': [
     '堆叠布局的拉伸分布方式在 Sketch 中近似为起点对齐，可能需要核对间距。',
     'Stack stretch distribution was approximated as start alignment for Sketch; check spacing.',

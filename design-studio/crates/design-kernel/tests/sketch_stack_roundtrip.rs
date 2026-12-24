@@ -792,6 +792,96 @@ fn sketch_stack_receipt_restores_figma_alignment_only_while_native_alignment_mat
     assert_eq!(box_at(&reopened.document, "b"), [105., 15., 80., 10.]);
 }
 
+fn stacked_containers() -> Document {
+    serde_json::from_value(json!({
+        "schemaVersion": 29, "id": "d", "name": "Stacked containers",
+        "pages": [{"id":"p","name":"Page","background":"#ffffff",
+            "children":["graphic","master","plain","frame"]}],
+        "nodes": {
+            "graphic": {"id":"graphic","name":"graphic","kind":"frame","graphic":true,"clip":true,
+                "width":200,"height":80,"children":["ga","gb"],
+                "layout":{"mode":"horizontal","gap":10,"padding":[0,0,0,0],
+                    "stackingOrder":"last-on-top"}},
+            "ga": {"id":"ga","kind":"rectangle","width":40,"height":20},
+            "gb": {"id":"gb","kind":"rectangle","width":30,"height":50},
+            "master": {"id":"master","name":"master","kind":"frame","width":120,"height":60,
+                "children":["ma"],"component":{"variants":{},"properties":{}},
+                "layout":{"mode":"vertical","gap":8,"padding":[0,0,0,0],
+                    "reverseFlow":true}},
+            "ma": {"id":"ma","kind":"rectangle","width":40,"height":20},
+            "plain": {"id":"plain","name":"plain","kind":"group","width":100,"height":40,
+                "children":["pa"],
+                "layout":{"mode":"horizontal","gap":4,"padding":[0,0,0,0],
+                    "reverseFlow":true}},
+            "pa": {"id":"pa","kind":"rectangle","width":40,"height":20},
+            "frame": {"id":"frame","name":"frame","kind":"frame","width":140,"height":60,
+                "children":["fa"],
+                "layout":{"mode":"horizontal","gap":6,"padding":[0,0,0,0],
+                    "stackingOrder":"last-on-top"}},
+            "fa": {"id":"fa","kind":"rectangle","width":40,"height":20}
+        }
+    }))
+    .unwrap()
+}
+
+#[test]
+fn stacked_graphic_and_symbol_master_keep_their_group_behavior() {
+    let fonts = Fonts::new();
+    let doc = stacked_containers();
+    let archive = export_sketch(&doc).unwrap();
+    let page = first_sketch_page(&archive);
+    let graphic = layer_named(&page, "graphic").unwrap();
+    assert_eq!(
+        graphic["groupBehavior"], 2,
+        "a stacked Graphic keeps its graphic-container code (#5843)"
+    );
+    assert_eq!(graphic["clippingBehavior"], 1);
+    let master = layer_named(&page, "master").unwrap();
+    assert_eq!(
+        master["groupBehavior"], 1,
+        "a stacked symbol master keeps Frame semantics (#5843)"
+    );
+    let plain = layer_named(&page, "plain").unwrap();
+    assert_eq!(
+        plain["groupBehavior"], 0,
+        "a stacked plain group still marks the stack without becoming a frame"
+    );
+    let frame = layer_named(&page, "frame").unwrap();
+    assert_eq!(
+        frame["groupBehavior"], 1,
+        "a stacked artboard-class frame keeps its Frame code"
+    );
+
+    let report = import_sketch_report(&archive).unwrap();
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("graphic-stack-layout-omitted")),
+        "the stack a Graphic cannot hold in this model is dropped with an explicit note"
+    );
+    let mut reopened = report.document;
+    layout::resolve(&mut reopened, &fonts).unwrap();
+    let graphic = &reopened.nodes["graphic"];
+    assert!(graphic.graphic, "reopened stacked container stays a Graphic");
+    assert!(graphic.clip, "reopened stacked Graphic keeps its clipping");
+    assert_eq!(graphic.kind, "frame");
+    assert!(
+        graphic.layout.is_none(),
+        "the model keeps Graphics stack-free; the archived arrangement stays baked into the children"
+    );
+    let master = &reopened.nodes["master"];
+    assert_eq!(master.kind, "frame");
+    assert!(
+        master.component.is_some() || master.bindings.contains_key("symbolID"),
+        "reopened stacked master stays a component master"
+    );
+    assert!(master.layout.as_ref().unwrap().reverse_flow);
+    let plain = &reopened.nodes["plain"];
+    assert_eq!(plain.kind, "group", "stacked plain group stays a group");
+    assert!(plain.layout.as_ref().unwrap().reverse_flow);
+}
+
 #[test]
 fn native_unwrapped_archive_stretch_code_executes_without_an_export_receipt() {
     let fonts = Fonts::new();
