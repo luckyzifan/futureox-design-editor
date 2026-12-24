@@ -1042,10 +1042,25 @@ export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, 
       { label: 'Show Plugins Folder', click: () => sendCommand('figma-show-plugins-folder') },
       { label: 'Code Connect…', click: () => sendCommand('figma-code-connect') },
       ...localPluginItems,
+      { type: 'separator' },
+      { label: 'Development', submenu: [
+        { label: 'Import plugin from manifest…', click: () => sendCommand('figma-import-plugin') },
+        { label: 'Hot reload plugin', click: () => sendCommand('figma-hot-reload-plugin') },
+        { label: 'Show/Hide console', click: () => sendCommand('figma-toggle-plugin-console') },
+      ] },
     ],
   }
+  const widgetsMenu = figmaMenu ? {
+    label: 'Widgets',
+    submenu: [
+      { label: 'Import widget from manifest…', click: () => sendCommand('figma-import-widget') },
+      { label: 'Manage widgets…', click: () => sendCommand('figma-manage-widgets') },
+      { label: 'Select all widgets', click: () => sendCommand('figma-select-all-widgets') },
+    ],
+  } : null
   return [
     pluginsMenu,
+    ...(widgetsMenu ? [widgetsMenu] : []),
     ...(!figmaMenu ? [viewMenu] : []),
     ...(sketchMenu ? [] : [automationMenu]),
     ...(platform === 'darwin' ? [{

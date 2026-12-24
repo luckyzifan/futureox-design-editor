@@ -220,7 +220,7 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     await state.invoke('set-interface-locale', 'en')
     // Default Figma layout exposes Figma Desktop View (after Edit), Object, Text, Arrange, Vector, and Help menus.
     const figmaTop = state.menu.map(item => item.label).filter(Boolean)
-    assert.deepEqual(figmaTop, ['File', 'Edit', 'View', 'Object', 'Text', 'Arrange', 'Vector', 'Plugins', 'Automation', 'Window', 'Help'])
+    assert.deepEqual(figmaTop, ['File', 'Edit', 'View', 'Object', 'Text', 'Arrange', 'Vector', 'Plugins', 'Widgets', 'Automation', 'Window', 'Help'])
     const figmaObjectLabels = state.menu.find(item => item.label === 'Object').submenu.filter(item => item.label).map(item => item.label)
     assert.ok(figmaObjectLabels.includes('Group') && figmaObjectLabels.includes('Ungroup'))
 

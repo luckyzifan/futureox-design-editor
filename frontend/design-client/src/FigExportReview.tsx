@@ -58,6 +58,7 @@ const warnings = {
   'discarded-overlay-position': ['兼容副本无法保留浮层的预设定位或关闭设置，浮层位置或行为可能变化。', 'The copy cannot keep preset overlay positioning or close settings; overlay placement or behavior may change.'],
   'discarded-prototype-action-outside-page': ['兼容副本将移除指向其他页面的原型动作或动画引用。', 'Prototype actions or animation references outside the exported page will be removed from the compatibility copy.'],
   'discarded-prototype-action': ['兼容副本将移除无法保存的原型动作。', 'Prototype actions that cannot be saved will be removed from the copy.'],
+  'discarded-prototype-end-action': ['兼容副本将移除自定义的悬停或按下结束动作，恢复 .fig 原生的默认结束行为。', 'The copy will omit custom hover or press end actions and keep the native .fig release behavior.'],
   'discarded-prototype-easing': ['兼容副本将无法保留自定义原型缓动，过渡动画可能变化。', 'The copy cannot keep custom prototype easing; transition animation may change.'],
   'discarded-unsupported-feature': ['兼容副本将移除此 .fig 无法保留的功能。', 'A feature that .fig cannot preserve will be removed from the copy.'],
   'image-adjust-highlight-shadow-threshold-not-expressible-in-fig': ['FIG 无法保存图片调整的高光/阴影阈值。', 'FIG cannot keep the image adjustment highlight/shadow threshold.'],

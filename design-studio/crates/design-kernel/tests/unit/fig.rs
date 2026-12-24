@@ -2180,6 +2180,116 @@ mod conversion_tests {
         assert!(export_fig(&reopened).is_ok());
     }
 
+    #[test]
+    fn issue_5857_media_prototype_triggers_survive_export_import_export() {
+        let doc: crate::scene::Document = serde_json::from_value(json!({
+            "schemaVersion": 38,
+            "id": "media-triggers-5857",
+            "name": "Media triggers",
+            "pages": [{"id": "page", "name": "Page", "background": "#ffffff", "children": ["a", "b"]}],
+            "nodes": {
+                "a": {"id": "a", "kind": "frame", "name": "Video", "width": 100, "height": 80},
+                "b": {"id": "b", "kind": "frame", "name": "Next", "width": 100, "height": 80}
+            },
+            "prototype": {"interactions": {"a": [
+                {"trigger": "on-media-hit", "mediaHitTimeMs": 2500, "actions": [{"kind": "navigate", "target": "b"}]},
+                {"trigger": "on-media-end", "actions": [{"kind": "navigate", "target": "b"}]}
+            ]}}
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        let bytes = export_fig(&doc).expect("media triggers must export natively");
+        let reopened = import_fig_native(&bytes).expect("media trigger archive reopens");
+        reopened.validate().unwrap();
+        let source = reopened
+            .nodes
+            .values()
+            .find(|node| node.name == "Video")
+            .expect("video node");
+        let target = reopened
+            .nodes
+            .values()
+            .find(|node| node.name == "Next")
+            .expect("next node");
+        let events = &reopened
+            .prototype
+            .as_ref()
+            .and_then(|prototype| prototype.interactions.get(&source.id))
+            .expect("video interactions");
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].trigger, "on-media-hit");
+        assert_eq!(events[0].delay_ms, 2500);
+        assert_eq!(events[0].actions[0].target.as_deref(), Some(target.id.as_str()));
+        assert_eq!(events[1].trigger, "on-media-end");
+        assert_eq!(events[1].delay_ms, 0);
+        assert_eq!(events[1].actions[0].target.as_deref(), Some(target.id.as_str()));
+        assert!(export_fig(&reopened).is_ok());
+    }
+
+    #[test]
+    fn issue_5857_custom_end_actions_refuse_strict_and_degrade_in_compat_copy() {
+        let doc: crate::scene::Document = serde_json::from_value(json!({
+            "schemaVersion": 38,
+            "id": "end-actions-5857",
+            "name": "Custom end actions",
+            "pages": [{"id": "page", "name": "Page", "background": "#ffffff", "children": ["a", "b"]}],
+            "nodes": {
+                "a": {"id": "a", "kind": "frame", "name": "Trigger", "width": 100, "height": 80},
+                "b": {"id": "b", "kind": "frame", "name": "Next", "width": 100, "height": 80}
+            },
+            "prototype": {"interactions": {"a": [
+                {"trigger": "while-hovering",
+                 "actions": [{"kind": "navigate", "target": "b"}],
+                 "endActions": [{"kind": "navigate", "target": "a"}]}
+            ]}}
+        }))
+        .unwrap();
+        doc.validate().unwrap();
+        let before = serde_json::to_value(&doc).unwrap();
+        let error = export_fig(&doc).expect_err("strict export must refuse custom end actions");
+        assert!(
+            error.to_string().contains("prototype end action"),
+            "{error}"
+        );
+        let (bytes, _, _notes, discarded) =
+            crate::fig::export::export_fig_relaxed_owned(doc.clone(), None, None)
+                .expect("compatibility copy must degrade custom end actions");
+        assert!(
+            discarded.contains("discarded-prototype-end-action"),
+            "{discarded:?}"
+        );
+        assert!(!bytes.is_empty());
+        let reopened = import_fig_native(&bytes).expect("compatibility archive reopens");
+        reopened.validate().unwrap();
+        let source = reopened
+            .nodes
+            .values()
+            .find(|node| node.name == "Trigger")
+            .expect("trigger node");
+        let target = reopened
+            .nodes
+            .values()
+            .find(|node| node.name == "Next")
+            .expect("next node");
+        let event = &reopened
+            .prototype
+            .as_ref()
+            .and_then(|prototype| prototype.interactions.get(&source.id))
+            .and_then(|events| events.first())
+            .expect("maintained interaction survives");
+        assert_eq!(event.trigger, "while-hovering");
+        assert_eq!(event.actions[0].target.as_deref(), Some(target.id.as_str()));
+        let end = event.end_actions.as_ref().expect("native release behavior");
+        assert_eq!(end.len(), 1);
+        assert_eq!(end[0].kind, "back");
+        assert_eq!(
+            serde_json::to_value(&doc).unwrap(),
+            before,
+            "source document must not change"
+        );
+        assert!(export_fig(&reopened).is_ok());
+    }
+
     // ---------------- transform ----------------
 
     #[test]

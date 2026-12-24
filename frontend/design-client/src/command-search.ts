@@ -26,7 +26,8 @@ import { container, effect, paint, stroke, type DesignNode, type Effect } from '
 import { strokeHasInk } from './stroke-ink'
 import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
 import { canAddSketchEffect } from './blur-settings'
-import { requestOpenPlugins } from './plugins/open-plugins'
+import { requestOpenPlugins, requestOpenWidgetCatalog, type PluginDevAction } from './plugins/open-plugins'
+import { selectAllWidgets } from './plugins/widgets'
 import { componentSourceId, containingSymbolId } from './component-navigation'
 import { sendSelection } from './sketch-send'
 import { pageMoveRoots } from './layer-drop'
@@ -100,7 +101,8 @@ export type CommandSearchAction =
   | { kind: 'reset-instance' }
   | { kind: 'effect'; effectKind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'motion-blur' | 'fade' | 'glass' | 'clear' | 'pose' | 'perspective' }
   | { kind: 'paint'; target: 'fill' | 'stroke'; op: 'add' | 'clear' }
-  | { kind: 'open-plugins'; grant?: string }
+  | { kind: 'open-plugins'; grant?: string; view?: 'widgets'; devAction?: PluginDevAction }
+  | { kind: 'select-all-widgets' }
   | { kind: 'sketch-action'; action: SketchWorkspaceAction }
   | { kind: 'toggle-sketch-prototyping' }
   | { kind: 'agent-open' }
@@ -113,7 +115,7 @@ export type CommandSearchTab = 'all' | 'assets' | 'plugins' | 'actions'
 
 export function commandSearchTabForEntry(entry: Pick<CommandSearchEntry, 'action' | 'group'>): Exclude<CommandSearchTab, 'all'> {
   if (entry.action.kind === 'insert-component' || entry.action.kind === 'apply-style' || entry.action.kind === 'bind-variable' || entry.action.kind === 'place-template') return 'assets'
-  if (entry.action.kind === 'run-plugin' || entry.action.kind === 'open-plugins' || entry.group === 'plugins') return 'plugins'
+  if (entry.action.kind === 'run-plugin' || entry.action.kind === 'open-plugins' || entry.action.kind === 'select-all-widgets' || entry.group === 'plugins') return 'plugins'
   return 'actions'
 }
 
@@ -501,7 +503,7 @@ function isWriteAction(action: CommandSearchAction): boolean {
     return !READ_ONLY_COMMANDS.has(action.command)
   }
   return ![
-    'open-panel', 'go-to-page', 'run-plugin', 'open-plugins', 'sketch-action',
+    'open-panel', 'go-to-page', 'run-plugin', 'open-plugins', 'select-all-widgets', 'sketch-action',
     'toggle-sketch-prototyping', 'agent-open', 'first-draft', 'local-visual-search',
   ].includes(action.kind)
 }
@@ -603,7 +605,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (action.kind === 'agent-open' || action.kind === 'first-draft' || action.kind === 'local-visual-search') return undefined
   if (action.kind === 'selection-ai') return selectionAiReason(editor, action.action, locale)
   if (action.kind === 'image-ai') return imageAiMenuReason(editor, action.action, locale)
-  if (action.kind === 'insert-component' || action.kind === 'find-color' || action.kind === 'open-plugins' || action.kind === 'toggle-sketch-prototyping') return undefined
+  if (action.kind === 'insert-component' || action.kind === 'find-color' || action.kind === 'open-plugins' || action.kind === 'select-all-widgets' || action.kind === 'toggle-sketch-prototyping') return undefined
   if (action.kind === 'apply-style' || action.kind === 'bind-variable' || action.kind === 'place-template') return undefined
   if (action.kind === 'sketch-action') {
     if (action.action === 'show-in-assets') {
@@ -1459,6 +1461,50 @@ export function commandSearchEntries(
     group: 'plugins',
     action: { kind: 'open-plugins' },
   })
+  if (mode === 'figma') {
+    push({
+      id: 'widgets-import',
+      label: phrase(locale, '从清单导入小组件…', 'Import widget from manifest…'),
+      aliases: ['widget', 'widgets', '小组件', '导入小组件', 'import widget'],
+      group: 'plugins',
+      action: { kind: 'open-plugins', devAction: 'import-plugin' },
+    })
+    push({
+      id: 'widgets-manage',
+      label: phrase(locale, '管理小组件…', 'Manage widgets…'),
+      aliases: ['widget', 'widgets', '小组件', '管理小组件', 'manage widgets'],
+      group: 'plugins',
+      action: { kind: 'open-plugins', view: 'widgets' },
+    })
+    push({
+      id: 'widgets-select-all',
+      label: phrase(locale, '选择所有小组件', 'Select all widgets'),
+      aliases: ['widget', 'widgets', '小组件', '选择小组件', 'select all widgets'],
+      group: 'plugins',
+      action: { kind: 'select-all-widgets' },
+    })
+    push({
+      id: 'plugins-import-manifest',
+      label: phrase(locale, '从清单导入插件…', 'Import plugin from manifest…'),
+      aliases: ['plugin', 'plugins', '插件', '导入插件', 'import plugin', 'manifest'],
+      group: 'plugins',
+      action: { kind: 'open-plugins', devAction: 'import-plugin' },
+    })
+    push({
+      id: 'plugins-hot-reload',
+      label: phrase(locale, '热重载插件', 'Hot reload plugin'),
+      aliases: ['plugin', 'plugins', '插件', '热重载', 'hot reload', 'reload plugin'],
+      group: 'plugins',
+      action: { kind: 'open-plugins', devAction: 'hot-reload' },
+    })
+    push({
+      id: 'plugins-toggle-console',
+      label: phrase(locale, '显示/隐藏控制台', 'Show/Hide console'),
+      aliases: ['plugin', 'plugins', '插件', '控制台', 'console', 'plugin console'],
+      group: 'plugins',
+      action: { kind: 'open-plugins', devAction: 'toggle-console' },
+    })
+  }
   // Context AI actions (Figma 126 selection parity). Prompts route through the
   // existing assistant gateway; image jobs use the host-owned Seedream bridge.
   push({
@@ -1728,7 +1774,12 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
       writeActionReadOnlyReason(editor, action, layout, locale)) return
   if (action.kind==='find-color') {requestFindColor(editor);record();return}
   if (action.kind === 'run-plugin') { requestOpenPlugins(action.grant); record(); return }
-  if (action.kind === 'open-plugins') { requestOpenPlugins(action.grant); record(); return }
+  if (action.kind === 'open-plugins') {
+    if (action.view === 'widgets') requestOpenWidgetCatalog()
+    else requestOpenPlugins(action.grant, action.devAction)
+    record(); return
+  }
+  if (action.kind === 'select-all-widgets') { selectAllWidgets(editor); record(); return }
   if (action.kind === 'sketch-action') { requestSketchWorkspaceAction(editor, action.action); record(); return }
   if (action.kind === 'toggle-sketch-prototyping') {
     interfacePreference.set({ sketchPrototyping: !interfacePreference.getSnapshot().sketchPrototyping })

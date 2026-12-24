@@ -1505,11 +1505,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (textHost.handled) return textHost.value
       if (op === 'log') {
         const message = String(body.message ?? '').slice(0, PLUGIN_LIMITS.logChars)
-        if (logs.length < PLUGIN_LIMITS.logLines) logs.push(message)
+        if (logs.length < PLUGIN_LIMITS.logLines) { logs.push(message); options.hooks?.onLog?.(message) }
         return null
       }
       if (op === 'logClear') {
-        logs.length = 0
+        logs.length = 0; options.hooks?.onLogClear?.()
         return null
       }
       if (op === 'timerSchedule') {
