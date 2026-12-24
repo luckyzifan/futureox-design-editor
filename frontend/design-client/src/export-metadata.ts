@@ -25,7 +25,7 @@ export type SketchExportSize = { unit: 'x' | 'w' | 'h'; value: number }
 export type FitTrimmed = { axis: 'width' | 'height'; remainingPixels: number }
 
 export type ExportTarget = (
-  | { kind: 'page'; padding?: number }
+  | { kind: 'page'; padding?: number; includePageBackground?: boolean }
   | { kind: 'selection'; nodeIds: string[]; bounds?: Bounds; boundsMode?: 'layer-box' | 'text-ink' }
   | {
       kind: 'slice'

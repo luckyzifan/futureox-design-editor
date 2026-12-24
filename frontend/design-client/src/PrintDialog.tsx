@@ -14,6 +14,7 @@ import {
   loadPageSetup,
   normalizePageSetup,
   pageDimensionsMm,
+  pageSetupNumericDrafts,
   PAPER_SIZES_MM,
   runWebPrintFallback,
   savePageSetup,
@@ -59,33 +60,28 @@ export function PrintDialog({
   editor,
   initialMode = 'print',
   onClose,
+  onModeChange,
   renderSheet,
 }: {
   editor: Editor
   initialMode?: PrintDialogMode
   onClose: () => void
+  onModeChange?: (mode: PrintDialogMode) => void
   renderSheet?: (
     plan: ReturnType<typeof collectPrintableSheets>[number],
     signal: AbortSignal,
   ) => Promise<RenderedPrintSheet>
 }) {
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot)
-  const { locale } = useInterfacePreferences()
+  const { locale, uiMode } = useInterfacePreferences()
   const tx = (zh: string, en: string) => (locale === 'en' ? en : zh)
 
   const [mode, setMode] = useState<PrintDialogMode>(initialMode)
+  useEffect(() => { setMode(initialMode) }, [initialMode])
   const [setup, setSetup] = useState<PageSetupConfig>(() => loadPageSetup())
-  const [numericDrafts, setNumericDrafts] = useState<Record<string, string>>(() => ({
-    customWidthMm: String(setup.customWidthMm),
-    customHeightMm: String(setup.customHeightMm),
-    scalePercent: String(setup.scalePercent),
-    'margin-top': String(setup.marginsMm.top),
-    'margin-right': String(setup.marginsMm.right),
-    'margin-bottom': String(setup.marginsMm.bottom),
-    'margin-left': String(setup.marginsMm.left),
-  }))
+  const [numericDrafts, setNumericDrafts] = useState<Record<string, string>>(() => pageSetupNumericDrafts(setup))
   const [scope, setScope] = useState<PrintScope>(() => {
-    const frames = collectPrintableSheets(s.doc, s.page, s.selection, 'page-frames')
+    const frames = collectPrintableSheets(s.doc, s.page, s.selection, 'page-frames', uiMode === 'figma')
     if (frames.length > 0) return 'page-frames'
     if (s.selection.length > 0) return 'selection'
     return 'current-page'
@@ -107,8 +103,8 @@ export function PrintDialog({
   useModalOwnership(backdrop, closeButton)
 
   const plans = useMemo(
-    () => collectPrintableSheets(s.doc, s.page, s.selection, scope),
-    [s.doc, s.page, s.selection, scope],
+    () => collectPrintableSheets(s.doc, s.page, s.selection, scope, uiMode === 'figma'),
+    [s.doc, s.page, s.selection, scope, uiMode],
   )
   const dims = useMemo(() => pageDimensionsMm(setup), [setup])
   const desktop = desktopBridge()
@@ -137,10 +133,14 @@ export function PrintDialog({
     webCleanupRef.current = null
   }, [])
 
-  const updateSetup = useCallback((patch: Partial<PageSetupConfig>) => {
-    setSetup(prev => normalizePageSetup({ ...prev, ...patch }))
-    setStatus('')
+  const applySetup = useCallback((next: PageSetupConfig) => {
+    setSetup(next)
+    setNumericDrafts(pageSetupNumericDrafts(next))
   }, [])
+  const updateSetup = useCallback((patch: Partial<PageSetupConfig>) => {
+    applySetup(normalizePageSetup({ ...setup, ...patch }))
+    setStatus('')
+  }, [applySetup, setup])
   const collectDraftSetup = (): PageSetupConfig => {
     const valueOf = (key: string, fallback: number) => {
       const draft = numericDrafts[key]
@@ -162,22 +162,26 @@ export function PrintDialog({
       },
     })
   }
+  const switchMode = (next: PrintDialogMode) => {
+    applySetup(collectDraftSetup())
+    setMode(next)
+    onModeChange?.(next)
+  }
 
   const commitNumericDraft = (
-    key: string,
+    _key: string,
     raw: string,
     apply: (value: number, current: PageSetupConfig) => Partial<PageSetupConfig>,
-    read: (next: PageSetupConfig) => number,
+    _read: (next: PageSetupConfig) => number,
   ) => {
     const trimmed = raw.trim()
     const value = trimmed === '' ? NaN : Number(trimmed)
     if (!Number.isFinite(value)) {
-      setNumericDrafts(prev => ({ ...prev, [key]: String(read(setup)) }))
+      setNumericDrafts(pageSetupNumericDrafts(setup))
       return
     }
     const next = normalizePageSetup({ ...setup, ...apply(value, setup) })
-    setSetup(next)
-    setNumericDrafts(prev => ({ ...prev, [key]: String(read(next)) }))
+    applySetup(next)
     setStatus('')
   }
   const numericKeyDown = (commit: (raw: string) => void) => (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -325,6 +329,7 @@ export function PrintDialog({
     const documentRef = editor.state.doc
     const documentChanged = () => editor.sessionGeneration !== session || editor.state.doc !== documentRef
     const printSetup = collectDraftSetup()
+    applySetup(printSetup)
     savePageSetup(printSetup)
     previewAbortRef.current?.abort()
     previewAbortRef.current = null
@@ -474,7 +479,17 @@ export function PrintDialog({
         aria-label={mode === 'page-setup' ? tx('打印设置', 'Page Setup') : tx('打印文档', 'Print Document')}
         tabIndex={-1}
         style={{ width: 'min(620px, 94vw)', maxHeight: 'min(740px, 92vh)' }}
-        onKeyDown={event => modalKeyDown(event, closeDialog)}
+        onKeyDown={event => {
+          const mod = event.metaKey || event.ctrlKey
+          if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'p' &&
+              !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+            event.preventDefault()
+            event.stopPropagation()
+            switchMode('print')
+            return
+          }
+          modalKeyDown(event, closeDialog)
+        }}
       >
         <header className="dialog-header">
           <div className="dialog-header-title">
@@ -799,8 +814,7 @@ export function PrintDialog({
             className="dialog-btn"
             disabled={busy}
             onClick={() => {
-              setSetup(collectDraftSetup())
-              setMode(mode === 'page-setup' ? 'print' : 'page-setup')
+              switchMode(mode === 'page-setup' ? 'print' : 'page-setup')
             }}
           >
             {mode === 'page-setup' ? tx('前往打印…', 'Continue to Print…') : tx('打印设置…', 'Page Setup…')}
@@ -815,7 +829,9 @@ export function PrintDialog({
                 className="dialog-btn primary"
                 disabled={busy}
                 onClick={() => {
-                  savePageSetup(collectDraftSetup())
+                  const next = collectDraftSetup()
+                  applySetup(next)
+                  savePageSetup(next)
                   setStatus(tx('已保存页面设置', 'Page setup saved.'))
                   closeDialog()
                 }}

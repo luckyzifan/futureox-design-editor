@@ -1374,7 +1374,7 @@ export async function encodePngBytesToAvifBlob(pngBytes: Uint8Array): Promise<Bl
 
 function targetCacheKey(pageId: string, target: ExportTarget): string {
   const transparent = target.transparentBackground ? ':transparent=1' : ''
-  if (target.kind === 'page') return `page:${pageId}:${target.padding ?? 40}${transparent}`
+  if (target.kind === 'page') return `page:${pageId}:${target.padding ?? 40}${transparent}${target.includePageBackground ? ':bg=1' : ''}`
   if (target.kind === 'slice') {
     const b = target.bounds
     const t = target.transform ? target.transform.join(',') : ''
@@ -1561,7 +1561,11 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     // would keep the old scale and double the physical page, so the PDF path
     // keeps the authored scale and trims the raster without refitting.
     const fitTrimmed = omittedFrameFill || format === 'pdf' ? undefined : target.fitTrimmed
-    const includePageBackground = resolvedTarget.kind === 'slice' && !!resolvedTarget.includePageBackground && !resolvedTarget.transparentBackground
+    const includePageBackground = !resolvedTarget.transparentBackground && (
+      resolvedTarget.kind === 'slice'
+        ? !!resolvedTarget.includePageBackground
+        : resolvedTarget.kind === 'page' && !!resolvedTarget.includePageBackground
+    )
     const requestedDepth = pngDepth ?? colorOutput?.bitDepth ?? (clipboardPng ? 8 : undefined)
     const wireColorOutput = colorOutput ? { space: colorOutput.space, toneMap: colorOutput.toneMap } : undefined
     const client = ensureKernel()

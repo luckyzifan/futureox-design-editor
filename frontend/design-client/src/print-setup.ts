@@ -1,5 +1,5 @@
 import type { DesktopPrintPageSize, DesktopPrintRequest } from './desktop'
-import type { ExportTarget } from './export-metadata'
+import { selectionExportTarget, type ExportTarget } from './export-metadata'
 import { collectExportablePdfFrames } from './export-frames-pdf'
 import { escapeHtml } from './shared/format-helpers'
 import type { DesignDocument } from './model'
@@ -45,6 +45,21 @@ export const DEFAULT_PAGE_SETUP: PageSetupConfig = Object.freeze({
   printBackground: true,
   showFrameTitles: false,
 })
+
+/** Render every normalized numeric field as the exact draft text shown in
+ * PrintDialog. Refreshing the whole map after each normalization keeps the
+ * displayed values equal to the values handed to save/print. */
+export function pageSetupNumericDrafts(setup: PageSetupConfig): Record<string, string> {
+  return {
+    customWidthMm: String(setup.customWidthMm),
+    customHeightMm: String(setup.customHeightMm),
+    scalePercent: String(setup.scalePercent),
+    'margin-top': String(setup.marginsMm.top),
+    'margin-right': String(setup.marginsMm.right),
+    'margin-bottom': String(setup.marginsMm.bottom),
+    'margin-left': String(setup.marginsMm.left),
+  }
+}
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
@@ -183,6 +198,7 @@ export function collectPrintableSheets(
   pageId: string,
   selection: readonly string[],
   scope: PrintScope,
+  figmaMode = false,
 ): PrintableSheetPlan[] {
   const activePage = doc.pages.find(p => p.id === pageId) ?? doc.pages[0]
   if (!activePage) return []
@@ -192,14 +208,16 @@ export function collectPrintableSheets(
     if (!valid.length) return []
     const label = valid.length === 1 ? doc.nodes[valid[0]].name : `${activePage.name} (${valid.length})`
     const first = doc.nodes[valid[0]]
+    const target = selectionExportTarget(doc, valid, figmaMode)
+    const bounds = target.kind === 'slice' ? target.bounds : undefined
     return [{
       id: `selection:${valid.join(',')}`,
       title: label,
       pageId: activePage.id,
       pageName: activePage.name,
-      target: { kind: 'selection', nodeIds: [...valid] },
-      width: Math.max(1, first.width),
-      height: Math.max(1, first.height),
+      target,
+      width: Math.max(1, bounds?.width ?? first.width),
+      height: Math.max(1, bounds?.height ?? first.height),
     }]
   }
 
@@ -224,7 +242,7 @@ export function collectPrintableSheets(
     title: activePage.name,
     pageId: activePage.id,
     pageName: activePage.name,
-    target: { kind: 'page', padding: 16 },
+    target: { kind: 'page', padding: 16, includePageBackground: true },
     width: 1,
     height: 1,
   }]
