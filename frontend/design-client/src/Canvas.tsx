@@ -140,7 +140,7 @@ import { isOptInFlagEnabled } from './kernel/render-flag-policy'
 import { NativeSourceSurface } from './kernel/NativeSourceSurface'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
 import { needsDocumentRotation } from './kernel/interaction-limit'
-import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, paint, node, identity, defaultSizing, defaultTextStyle, defaultNodeName, isDefaultNodeName } from './model'
+import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, node, identity, defaultSizing, defaultTextStyle, defaultNodeName, isDefaultNodeName } from './model'
 import { apply, inverse, translate, multiply, around, rotate, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance, regularShapeCornerRadiusLimit } from './geometry'
 
 import { importDroppedImages } from './canvas-drop-images'
@@ -2490,9 +2490,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             delete n.vectorGeometry
             delete n.arc
             delete n.cornerRadius
-            // Sketch 2026.4 closes a new pen path stroke-only; Figma keeps its
-            // closing fill. A later explicit fill still renders normally.
-            if (p.closed && uiMode !== 'sketch' && !n.fills.some(fill => fill.visible)) n.fills = [paint()]
           }, '编辑矢量网络')
         created = p.id
       } else {
@@ -2513,7 +2510,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         })
         const createdNode = node('vector', b.x, b.y, Math.max(b.width, 1), Math.max(b.height, 1))
         createdNode.network = g
-        if (p.closed && uiMode !== 'sketch') createdNode.fills = [paint()]
         editor.change(`创建${createdNode.name}`, (document) => {
           document.nodes[createdNode.id] = createdNode
           const page = document.pages.find(page => page.id === editor.state.page)!
@@ -2530,6 +2526,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
     }
     if (mode === 'deselect') editor.set({ tool: 'pen', selection: [], editingVertex: null, editingVertices: [] })
+    else if (uiMode === 'figma' && p.closed && created) editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] })
     else editor.set({ tool: 'select', ...(created ? {} : { editingVertex: null }) })
   }
   finishPenRef.current = finishPen
@@ -2931,7 +2928,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       if (e.key === 'Escape' && penRef.current?.network.edges.length && (!drag.current || (drag.current.kind === 'vertex' && !drag.current.node))) {
         e.preventDefault()
-        // An open path stays on the pen. A closed path returns to the move tool.
+        // An open path stays on the pen. A closed path enters its selection/vector edit state.
         finishPen(penRef.current.closed ? 'select' : 'deselect')
         return
       }

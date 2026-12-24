@@ -133,7 +133,7 @@ test('set-tool-pen: one point and Escape discards the draft and returns to selec
   await activate('set-tool-pen'); await clickPoint(40, 40)
   await act(async () => key('Escape')); unchanged(before); expect(editor.state.tool).toBe('select')
 })
-test('set-tool-pen: Shift snaps to 45 degrees, Option breaks the mirror, and closing adds the shape fill', async () => {
+test('set-tool-pen: Shift snaps to 45 degrees, Option breaks the mirror, and Figma closing keeps only the stroke', async () => {
   await render([])
   await activate('set-tool-pen')
   await clickPoint(100, 100)
@@ -160,10 +160,11 @@ test('set-tool-pen: Shift snaps to 45 degrees, Option breaks the mirror, and clo
   await act(async () => editor.undo())
   await activate('set-tool-pen')
   await clickPoint(100, 100); await clickPoint(180, 100); await clickPoint(140, 170); await clickPoint(100, 100)
-  await act(async () => key('Enter'))
+  expect(editor.state.tool).toBe('vector')
   const closed = editor.state.doc.nodes[editor.state.selection[0]]
   expect(closed.network!.edges).toHaveLength(3)
-  expect(closed.fills.some(fill => fill.visible && fill.color === '#818cf8')).toBe(true)
+  expect(closed.fills.filter(fill => fill.visible)).toHaveLength(0)
+  expect(closed.strokes.filter(item => item.visible && item.width > 0)).toHaveLength(1)
 })
 test('#3041 a closed Sketch pen path keeps its stroke and adds no fill', async () => {
   interfacePreference.set({ uiMode: 'sketch' })
@@ -181,19 +182,22 @@ test('#3041 a closed Sketch pen path keeps its stroke and adds no fill', async (
   }
 })
 
-test('set-tool-pen: clicking the starting anchor closes, commits, exits pen, and subsequent clicks never append (#2291)', async () => {
+test('set-tool-pen: clicking the starting anchor closes, commits, keeps Figma vector edit, and subsequent clicks never append (#2291)', async () => {
   interfacePreference.reset()
   await render([])
   await activate('set-tool-pen')
   await clickPoint(100, 100); await clickPoint(180, 100); await clickPoint(140, 170); await clickPoint(100, 100)
-  expect(editor.state.tool).toBe('select')
+  expect(editor.state.tool).toBe('vector')
+  expect(editor.state.vectorEditLatched).toBe(true)
   expect(editor.state.selection).toHaveLength(1)
   expect(mount.querySelector('[data-testid="pen-hint"]')).toBeNull()
   expect(mount.querySelectorAll('[data-testid="pen-anchor"]')).toHaveLength(0)
+  expect(mount.querySelector('[data-testid="vector-edit-toolbar"]')).not.toBeNull()
   const closed = editor.state.doc.nodes[editor.state.selection[0]]
   expect(closed.network!.vertices).toHaveLength(3)
   expect(closed.network!.edges).toHaveLength(3)
-  expect(closed.fills.some(fill => fill.visible)).toBe(true)
+  expect(closed.fills.filter(fill => fill.visible)).toHaveLength(0)
+  expect(closed.strokes.filter(item => item.visible && item.width > 0)).toHaveLength(1)
   // Clicking elsewhere after closing must never append points to the closed vector.
   await clickPoint(300, 300); await clickPoint(360, 340)
   expect(editor.state.doc.nodes[closed.id].network!.vertices).toHaveLength(3)
@@ -215,11 +219,15 @@ test('set-tool-pen: dragging the closing anchor shapes the closing curve and com
   expect(mount.querySelector('[data-testid="pen-hint"]')?.getAttribute('data-pen-closed')).toBe('true')
   await act(async () => pointer('pointermove', 70, 70))
   await act(async () => pointer('pointerup', 70, 70))
-  expect(editor.state.tool).toBe('select')
+  expect(editor.state.tool).toBe('vector')
+  expect(editor.state.selection).toHaveLength(1)
   expect(mount.querySelector('[data-testid="pen-hint"]')).toBeNull()
+  expect(mount.querySelector('[data-testid="vector-edit-toolbar"]')).not.toBeNull()
   const closed = editor.state.doc.nodes[editor.state.selection[0]]
   expect(closed.network!.edges).toHaveLength(3)
   expect(closed.network!.edges[2].c2).toBeDefined()
+  expect(closed.fills.filter(fill => fill.visible)).toHaveLength(0)
+  expect(closed.strokes.filter(item => item.visible && item.width > 0)).toHaveLength(1)
 })
 test('set-tool-pen: switching layout commits a held closed draft and leaves the pen tool', async () => {
   interfacePreference.reset()
