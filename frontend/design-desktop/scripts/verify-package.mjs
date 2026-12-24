@@ -96,7 +96,8 @@ try {
   const archive = path.join(resources, 'app.asar')
   const binaryName = `futureox-design-desktop-backend${targetPlatform === 'win32' ? '.exe' : ''}`
   const binary = path.join(resources, 'sidecar', binaryName)
-  const crossTarget = targetPlatform !== process.platform || targetArch !== process.arch
+  const crossTarget = targetPlatform !== process.platform ||
+    (targetArch !== 'universal' && targetArch !== process.arch)
   const windows = targetPlatform === 'win32'
   if (windows) {
     const contract = targetCrtContract(build.rustTarget)

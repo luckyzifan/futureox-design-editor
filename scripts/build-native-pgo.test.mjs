@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { buildNativePgo, checkPackets, compilerIdentity, mergeProfiles, pgoBuild } from './build-native-pgo.mjs'
+import { buildNativePgo, checkPackets, compilerIdentity, mergeProfiles, pgoBuild, pgoFeatures, PGO_BINARIES } from './build-native-pgo.mjs'
 
 const script = fileURLToPath(new URL('build-native-pgo.mjs', import.meta.url))
 const host = 'aarch64-apple-darwin'
@@ -36,7 +36,20 @@ test('release phases have a common feature graph, distinct artifacts and matchin
   assert.notEqual(train.target, use.target)
   assert.deepEqual(train.args.filter(v => v !== train.target), use.args.filter(v => v !== use.target))
   assert.ok(train.args.includes('--locked') && train.args.includes('--release'))
-  assert.ok(train.args.includes('futureox-design-desktop-backend/multi-call'))
+  const featureValue = train.args[train.args.indexOf('--features') + 1]
+  assert.ok(featureValue.split(',').includes('futureox-design-desktop-backend/multi-call'))
+  assert.equal(featureValue.split(',').includes('futureox-design-kernel/fast-rgba8'), false)
+  const appleFeatures = pgoBuild(host, 'generate', dir, {}).features
+  assert.deepEqual(appleFeatures, [
+    'futureox-design-desktop-backend/multi-call',
+    'futureox-design-kernel/fast-rgba8',
+  ])
+  assert.deepEqual(pgoFeatures(host), appleFeatures)
+  assert.deepEqual(pgoFeatures(windows), ['futureox-design-desktop-backend/multi-call'])
+  for (const item of PGO_BINARIES) {
+    assert.ok(train.args.includes('-p') && train.args.includes(item.package))
+    assert.ok(train.args.includes('--bin') && train.args.includes(item.binary))
+  }
   assert.ok(train.flags.split('\x1f').includes('-Cprofile-generate=' + join(dir, 'raw')))
   assert.ok(use.flags.split('\x1f').includes('-Cprofile-use=' + join(dir, 'merged.profdata')))
   for (const plan of [train, use]) assert.ok(plan.flags.split('\x1f').includes('-Ctarget-feature=+crt-static'))
@@ -75,8 +88,17 @@ test('PGO produces an isolated, checked release from real Rust counters', { skip
   const protocol = join(root, 'frontend/design-desktop/src/preparation-methods-v1.ts')
   writeFileSync(protocol, 'v1')
   writeFileSync(join(root, 'frontend/design-client/public/fonts/NotoSansSC.ttf'), 'fixture')
-  writeFileSync(join(dir, 'Cargo.toml'), '[workspace]\nresolver = "2"\nmembers=["crates/backend"]\n[profile.release]\nlto = "thin"\ncodegen-units = 1\n')
-  writeFileSync(join(dir, 'crates/backend/Cargo.toml'), '[package]\nname="futureox-design-desktop-backend"\nversion="0.1.0"\nedition="2024"\n[features]\nmulti-call=[]\n')
+  writeFileSync(join(dir, 'Cargo.toml'), '[workspace]\nresolver = "2"\nmembers=["crates/backend", "crates/kernel", "crates/agent", "crates/probe"]\n[profile.release]\nlto = "thin"\ncodegen-units = 1\n')
+  mkdirSync(join(dir, 'crates/kernel/src'), { recursive: true })
+  writeFileSync(join(dir, 'crates/kernel/Cargo.toml'), '[package]\nname="futureox-design-kernel"\nversion="0.1.0"\nedition="2024"\n[features]\nfast-rgba8=[]\n')
+  writeFileSync(join(dir, 'crates/kernel/src/lib.rs'), 'pub fn fixture() {}\n')
+  for (const [crate, name] of [['agent', 'futureox-design-agent'], ['probe', 'design-display-probe']]) {
+    mkdirSync(join(dir, 'crates', crate, 'src'), { recursive: true })
+    writeFileSync(join(dir, 'crates', crate, 'Cargo.toml'), `[package]\nname="${name}"\nversion="0.1.0"\nedition="2024"\n`)
+    writeFileSync(join(dir, 'crates', crate, 'src/main.rs'), 'fn main() {}\n')
+  }
+  mkdirSync(join(dir, 'crates/backend/src'), { recursive: true })
+  writeFileSync(join(dir, 'crates/backend/Cargo.toml'), '[package]\nname="futureox-design-desktop-backend"\nversion="0.1.0"\nedition="2024"\n[features]\nmulti-call=[]\n[dependencies]\nfutureox-design-kernel={path="../kernel"}\n')
   writeFileSync(join(dir, 'crates/backend/build.rs'), `
 fn main() {
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
@@ -123,6 +145,12 @@ fn main() {
   assert.match(result.profileSha256, /^[a-f0-9]{64}$/)
   const ext = process.platform === 'win32' ? '.exe' : ''
   assert.deepEqual(readFileSync(join(result.output, 'bin/design-render' + ext)), readFileSync(join(result.output, 'bin/design-prepare' + ext)))
+  for (const name of ['futureox-design-agent', 'design-display-probe']) {
+    assert.ok(readFileSync(join(result.output, 'bin', name + ext)).length > 0, name)
+  }
   assert.deepEqual(readdirSync(resolve(result.output, '..')), ['release'])
-  assert.equal(JSON.parse(readFileSync(join(result.output, 'pgo.json'))).exactCases, 3)
+  const manifest = JSON.parse(readFileSync(join(result.output, 'pgo.json')))
+  assert.equal(manifest.exactCases, 3)
+  assert.deepEqual(Object.keys(manifest.binaries).sort(), [...PGO_BINARIES.map(item => item.binary)].sort())
+  assert.deepEqual(manifest.features, pgoFeatures(result.host))
 })

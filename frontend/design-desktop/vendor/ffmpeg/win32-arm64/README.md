@@ -9,5 +9,5 @@ Vendor a verified GPL-licensed PE ARM64 build here:
 - `win32-arm64/source.json`
 
 `build.mjs` validates the PE format and arm64 architecture when present.
-`FUTUREOX_RELEASE_PACKAGING=1` and `FUTUREOX_FFMPEG_REQUIRED=1` fail closed for
-Windows ARM64 packaging until those files exist.
+`FUTUREOX_RELEASE_PACKAGING=1` warns and packages without FFmpeg until those
+files exist; set `FUTUREOX_FFMPEG_REQUIRED=1` to fail closed on Windows ARM64.

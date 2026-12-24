@@ -1,0 +1,130 @@
+name: Cross-platform desktop packaging
+
+# Native build, package, and byte/contract verification for every supported
+# desktop target, including the macOS universal (x86_64 + arm64) bundle. The
+# bundle stays explicitly unsigned; signing/notarization/installers remain a
+# separate release step.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - '.cargo/config.toml'
+      - '.github/scripts/hosted-cargo-source.py'
+      - '.github/workflows/release-desktop-platforms.yml'
+      - 'rust-toolchain.toml'
+      - 'design-studio/Cargo.toml'
+      - 'design-studio/Cargo.lock'
+      - 'frontend/design-desktop/package.json'
+      - 'frontend/design-desktop/bun.lock'
+      - 'frontend/design-desktop/scripts/build-inputs.mjs'
+      - 'frontend/design-desktop/scripts/build-universal.mjs'
+      - 'frontend/design-desktop/scripts/build.mjs'
+      - 'frontend/design-desktop/scripts/ffmpeg-bundle.mjs'
+      - 'frontend/design-desktop/scripts/ffmpeg-fetch.mjs'
+      - 'frontend/design-desktop/scripts/install-sidecar.mjs'
+      - 'frontend/design-desktop/scripts/package.mjs'
+      - 'frontend/design-desktop/scripts/verify-package.mjs'
+      - 'frontend/design-desktop/vendor/ffmpeg/**'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - triple: linux-x64
+            runner: ubuntu-24.04
+            rust-targets: wasm32-unknown-unknown x86_64-unknown-linux-gnu
+          - triple: linux-arm64
+            runner: ubuntu-24.04-arm
+            rust-targets: wasm32-unknown-unknown aarch64-unknown-linux-gnu
+          - triple: darwin-arm64
+            runner: macos-15
+            rust-targets: wasm32-unknown-unknown aarch64-apple-darwin
+          - triple: darwin-x64
+            runner: macos-15-intel
+            rust-targets: wasm32-unknown-unknown x86_64-apple-darwin
+          - triple: darwin-universal
+            runner: macos-15
+            rust-targets: wasm32-unknown-unknown x86_64-apple-darwin aarch64-apple-darwin
+          - triple: win32-x64
+            runner: windows-2025
+            rust-targets: wasm32-unknown-unknown x86_64-pc-windows-msvc
+          - triple: win32-arm64
+            runner: windows-11-arm
+            rust-targets: wasm32-unknown-unknown aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      FREETYPE2_NO_PKG_CONFIG: '1'
+      FUTUREOX_RELEASE_PACKAGING: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Use the upstream Cargo registry on hosted Unix
+        if: runner.environment == 'github-hosted' && runner.os != 'Windows'
+        run: python3 .github/scripts/hosted-cargo-source.py
+      - name: Use the upstream Cargo registry on hosted Windows
+        if: runner.environment == 'github-hosted' && runner.os == 'Windows'
+        shell: pwsh
+        run: python .github/scripts/hosted-cargo-source.py
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.5.0'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - name: Install the required Rust targets
+        shell: bash
+        run: rustup target add ${{ matrix.rust-targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
+          key: ${{ matrix.triple }}-packaging
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - name: Install the locked client and desktop dependencies
+        shell: bash
+        run: |
+          bun install --cwd frontend/design-client --frozen-lockfile
+          bun install --cwd frontend/design-desktop --frozen-lockfile
+      - name: Fetch the pinned Windows x64 FFmpeg archive
+        if: matrix.triple == 'win32-x64'
+        shell: bash
+        run: node frontend/design-desktop/scripts/ffmpeg-fetch.mjs --download
+      - name: Build, package, and verify ${{ matrix.triple }}
+        shell: bash
+        run: |
+          if [ "${{ matrix.triple }}" = "darwin-universal" ]; then
+            node frontend/design-desktop/scripts/build-universal.mjs --release
+          else
+            node frontend/design-desktop/scripts/build.mjs --release
+          fi
+          node frontend/design-desktop/scripts/package.mjs --build-tag=ci
+          node frontend/design-desktop/scripts/verify-package.mjs --build-tag=ci
+      - name: Retain the unsigned package and verification report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-package-${{ matrix.triple }}
+          path: |
+            frontend/design-desktop/release/ci/package-verification.json
+            frontend/design-desktop/release/ci/package-verification.log
+          if-no-files-found: ignore
+          retention-days: 7

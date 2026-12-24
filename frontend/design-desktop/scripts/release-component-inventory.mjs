@@ -31,7 +31,9 @@ const SHIPPED_CRATES = [
 const WASM_TREE = { id: 'wasm32-unknown-unknown', target: 'wasm32-unknown-unknown', crates: ['futureox-design-kernel'] }
 const PLATFORM_TREES = [
   { id: 'x86_64-unknown-linux-gnu', target: 'x86_64-unknown-linux-gnu', crates: SHIPPED_CRATES },
+  { id: 'aarch64-unknown-linux-gnu', target: 'aarch64-unknown-linux-gnu', crates: SHIPPED_CRATES },
   { id: 'aarch64-apple-darwin', target: 'aarch64-apple-darwin', crates: SHIPPED_CRATES },
+  { id: 'x86_64-apple-darwin', target: 'x86_64-apple-darwin', crates: SHIPPED_CRATES },
   { id: 'x86_64-pc-windows-msvc', target: 'x86_64-pc-windows-msvc', crates: SHIPPED_CRATES },
   // The arm64 Windows build chain ships the same crates; i686 is unsupported and
   // deliberately absent so an x86 release cannot be described by this inventory.

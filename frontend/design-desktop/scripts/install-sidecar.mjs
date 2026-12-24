@@ -108,13 +108,16 @@ export function binaryArchitectures(header) {
 export function assertBinaryTargetBuffer(header, { platform, arch, label = 'native executable' } = {}) {
   const expectedFormat = TARGET_FORMATS[platform]
   if (!expectedFormat) throw new Error(`Unsupported target platform: ${platform}`)
-  if (!['x64', 'arm64', 'x86'].includes(arch)) throw new Error(`Unsupported target architecture: ${arch}`)
+  const required = arch === 'universal' ? ['x64', 'arm64'] : [arch]
+  if (arch !== 'universal' && !['x64', 'arm64'].includes(arch)) throw new Error(`Unsupported target architecture: ${arch}`)
+  if (arch === 'universal' && platform !== 'darwin') throw new Error(`Universal binaries are supported only on darwin, not ${platform}`)
   const { format, architectures } = binaryArchitectures(header)
   if (format !== expectedFormat) {
     throw new Error(`${label} is not a valid ${FORMAT_LABELS[expectedFormat]} image for ${platform}/${arch}`)
   }
-  if (!architectures.includes(arch)) {
-    throw new Error(`${label} is a ${architectures.join('/')} image, expected ${arch}`)
+  if (!required.every(item => architectures.includes(item))) {
+    const expected = arch === 'universal' ? 'universal (x64/arm64)' : arch
+    throw new Error(`${label} is a ${architectures.join('/')} image, expected ${expected}`)
   }
   return { format, architectures }
 }

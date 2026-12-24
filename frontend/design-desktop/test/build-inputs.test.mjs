@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promis
 import os from 'node:os'
 import path from 'node:path'
 import { writeDesktopFixture } from './desktop-build-fixture.mjs'
-import { appleSiliconRowEncoder, FAST_RGBA8_FEATURE, assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, desktopNativeFeatures, nativeBuildEnvironment, isCurrentDesktopBuild, renderExperiments, rendererSwitchEnvironment, staticDxcBuildRequested, BUILD_DIRECTORIES, BUILD_FILES, PROFILING_SIDECAR_MARKER } from '../scripts/build-inputs.mjs'
+import { appleSiliconRowEncoder, FAST_RGBA8_FEATURE, assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, desktopElectronArch, desktopNativeFeatures, nativeBuildEnvironment, isCurrentDesktopBuild, renderExperiments, rendererSwitchEnvironment, staticDxcBuildRequested, targetDetails, UNIVERSAL_DARWIN_TARGET, validateDesktopTarget, BUILD_DIRECTORIES, BUILD_FILES, PROFILING_SIDECAR_MARKER } from '../scripts/build-inputs.mjs'
 
 test('isolated desktop output is explicit and cannot erase an existing directory or symlink', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'forma-build-output-'))
@@ -272,11 +272,25 @@ test('profile capture admits a completed profiling install while a normal deskto
 })
 
 
-test('static DXC is an exact trusted build opt-in recorded in native features', async () => {
-  assert.equal(staticDxcBuildRequested({}), false)
-  assert.equal(staticDxcBuildRequested({ FUTUREOX_DX12_STATIC_DXC: '1' }), true)
-  for (const value of ['', '0', 'true', 'yes', 'on', ' 1 ', '01', '10'])
-    assert.equal(staticDxcBuildRequested({ FUTUREOX_DX12_STATIC_DXC: value }), false, JSON.stringify(value))
+test('static DXC is an exact target-gated trusted build opt-in recorded in native features', async () => {
+  const enabled = { FUTUREOX_DX12_STATIC_DXC: '1' }
+  assert.equal(staticDxcBuildRequested({}, 'x86_64-pc-windows-msvc'), false)
+  assert.equal(staticDxcBuildRequested(enabled, 'x86_64-pc-windows-msvc'), true)
+  assert.equal(staticDxcBuildRequested(enabled, null, 'win32', 'x64'), true)
+  assert.equal(staticDxcBuildRequested(enabled, null, 'darwin', 'arm64'), false)
+  for (const triple of [
+    'aarch64-pc-windows-msvc',
+    'x86_64-pc-windows-gnu',
+    'x86_64-pc-windows-gnullvm',
+    'x86_64-apple-darwin',
+    'aarch64-apple-darwin',
+    'x86_64-unknown-linux-gnu',
+    'aarch64-unknown-linux-gnu',
+    UNIVERSAL_DARWIN_TARGET,
+  ]) assert.equal(staticDxcBuildRequested(enabled, triple), false, triple)
+  for (const value of ['', '0', 'true', 'yes', 'on', ' 1 ', '01', '10']) {
+    assert.equal(staticDxcBuildRequested({ FUTUREOX_DX12_STATIC_DXC: value }, 'x86_64-pc-windows-msvc'), false, JSON.stringify(value))
+  }
 
   assert.deepEqual(desktopNativeFeatures(), ['futureox-design-desktop-backend/multi-call'])
   assert.deepEqual(desktopNativeFeatures({ separateBinaries: true }), [])
@@ -296,7 +310,27 @@ test('static DXC is an exact trusted build opt-in recorded in native features', 
   ])
   const buildScript = await readFile(new URL('../scripts/build.mjs', import.meta.url), 'utf8')
   assert.match(buildScript, /desktopNativeFeatures\(\{/)
-  assert.match(buildScript, /staticDxc:\s*staticDxcBuildRequested\(process\.env\)/)
+  assert.match(buildScript, /staticDxc:\s*staticDxcBuildRequested\(process\.env,\s*triple\)/)
+})
+
+test('32-bit i686 desktop targets are rejected before Cargo, while universal macOS packaging stays scoped to darwin', () => {
+  for (const triple of ['i686-pc-windows-msvc', 'i686-unknown-linux-gnu', 'i686-apple-darwin']) {
+    assert.throws(() => targetDetails(triple), /32-bit|i686/)
+  }
+  assert.throws(() => targetDetails(null, 'linux', 'ia32'), /32-bit|i686/)
+  assert.throws(() => desktopElectronArch('x86'), /Unsupported desktop architecture/)
+  assert.throws(() => desktopElectronArch('ia32'), /Unsupported desktop architecture/)
+  assert.equal(desktopElectronArch('x64'), 'x64')
+  assert.equal(desktopElectronArch('arm64'), 'arm64')
+  assert.equal(desktopElectronArch('universal'), 'universal')
+
+  assert.deepEqual(targetDetails(UNIVERSAL_DARWIN_TARGET), { platform: 'darwin', arch: 'universal', windows: false })
+  assert.deepEqual(validateDesktopTarget({
+    platform: 'darwin', arch: 'universal', target: UNIVERSAL_DARWIN_TARGET, rustTarget: UNIVERSAL_DARWIN_TARGET, crt: 'system',
+  }), { platform: 'darwin', arch: 'universal' })
+  assert.throws(() => validateDesktopTarget({ platform: 'linux', arch: 'universal' }), /only on macOS/)
+  assert.throws(() => validateDesktopTarget({ platform: 'win32', arch: 'x86' }), /Unsupported desktop build platform or architecture/)
+  assert.throws(() => validateDesktopTarget({ platform: 'darwin', arch: 'x86', target: 'x86_64-apple-darwin' }), /Unsupported desktop build platform or architecture/)
 })
 
 test('fast-rgba8 follows the Rust target and stays bound to the macOS aarch64 row-encoder cfg', async () => {
@@ -310,6 +344,7 @@ test('fast-rgba8 follows the Rust target and stays bound to the macOS aarch64 ro
     ['x86_64-apple-darwin', 'darwin', 'arm64', false],
     ['aarch64-pc-windows-msvc', 'darwin', 'arm64', false],
     ['aarch64-unknown-linux-gnu', 'darwin', 'arm64', false],
+    [UNIVERSAL_DARWIN_TARGET, 'win32', 'x64', true],
   ]) assert.equal(appleSiliconRowEncoder(triple, platform, arch), expected, `${triple} on ${platform}-${arch}`)
   assert.equal(FAST_RGBA8_FEATURE, 'futureox-design-kernel/fast-rgba8')
   assert.deepEqual(desktopNativeFeatures({ fastRgba8: true }), ['futureox-design-desktop-backend/multi-call', FAST_RGBA8_FEATURE])

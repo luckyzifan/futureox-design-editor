@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
   readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { cargoArtifactDirectory, targetDetails } from '../frontend/design-desktop/scripts/build-inputs.mjs'
+import { appleSiliconRowEncoder, cargoArtifactDirectory, FAST_RGBA8_FEATURE, targetDetails } from '../frontend/design-desktop/scripts/build-inputs.mjs'
 import { installSidecar, installSidecarLink } from '../frontend/design-desktop/scripts/install-sidecar.mjs'
 import { NativePreparationFrame } from '../frontend/design-desktop/src/preparation-frame.mjs'
 import { hashFilesNode, sha256Hex } from './fastscan.mjs'
@@ -15,6 +15,11 @@ import { isMainScript } from './lib/invoked.mjs'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const binary = 'futureox-design-desktop-backend'
 const feature = binary + '/multi-call'
+export const PGO_BINARIES = Object.freeze([
+  { package: 'futureox-design-desktop-backend', binary },
+  { package: 'futureox-design-agent', binary: 'futureox-design-agent' },
+  { package: 'design-display-probe', binary: 'design-display-probe' },
+])
 const font = 'frontend/design-client/public/fonts/NotoSansSC.ttf'
 const lut = 'futureox-noise-luts.v1.bin'
 const trainingLabels = ['commit', 'delta', 'open', 'prepare', 'render-0', 'render-1', 'render-2']
@@ -49,6 +54,10 @@ function toolchain(repo) {
   return { ...identity, profiler, cargo: text('cargo', ['--version'], repo) }
 }
 
+export function pgoFeatures(host) {
+  return [feature, ...(appleSiliconRowEncoder(host) ? [FAST_RGBA8_FEATURE] : [])]
+}
+
 export function pgoBuild(host, phase, scratch, env = process.env) {
   if (phase !== 'generate' && phase !== 'use') throw Error('Invalid PGO build phase')
   if (/[\x1f%]/.test(scratch)) throw Error('Invalid profile directory')
@@ -59,10 +68,13 @@ export function pgoBuild(host, phase, scratch, env = process.env) {
   const flags = ['-Cstrip=symbols', '-Cprofile-' + phase + '=' + profile]
   // Encoded rustflags replace target config, including the Windows CRT pin.
   if (host.endsWith('-msvc')) flags.push('-Ctarget-feature=+crt-static')
+  const features = pgoFeatures(host)
   return {
     target,
+    features,
     args: ['build', '--locked', '--release', '--target', host, '--target-dir', target,
-      '-p', binary, '--bin', binary, '--features', feature],
+      ...PGO_BINARIES.flatMap(item => ['-p', item.package, '--bin', item.binary]),
+      '--features', features.join(',')],
     flags: flags.join('\x1f'),
   }
 }
@@ -189,22 +201,27 @@ export function mergeProfiles(profiler, scratch) {
   return sha256Hex(readFileSync(profile))
 }
 
-async function build(repo, scratch, tool, phase) {
+async function buildPgoBinaries(repo, scratch, tool, phase) {
   const plan = pgoBuild(tool.host, phase, scratch)
   execFileSync('cargo', plan.args, {
     cwd: join(repo, 'design-studio'), stdio: 'inherit',
     env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: plan.flags, CARGO_INCREMENTAL: '0', CARGO_TARGET_DIR: plan.target },
   })
   const native = cargoArtifactDirectory(plan.target, tool.host, 'release')
-  const name = binary + (process.platform === 'win32' ? '.exe' : '')
-  return { executable: requireRegular(join(native, name)), native }
+  const suffix = process.platform === 'win32' ? '.exe' : ''
+  const executables = Object.fromEntries(PGO_BINARIES.map(item => [
+    item.binary,
+    requireRegular(join(native, item.binary + suffix)),
+  ]))
+  return { executable: executables[binary], executables, native }
 }
 
 export async function buildNativePgo(repo = root, dryRun = true) {
   if (typeof dryRun !== 'boolean') throw Error('Expected explicit build mode')
   const tool = toolchain(repo)
   const inputs = await nativeInputs(repo)
-  const plan = { binary, feature, profile: 'release', host: tool.host, rust: tool.rust, llvm: tool.llvm,
+  const plan = { binary, feature, features: pgoFeatures(tool.host), binaries: PGO_BINARIES.map(item => item.binary),
+    profile: 'release', host: tool.host, rust: tool.rust, llvm: tool.llvm,
     compiler: tool.compiler, cargo: tool.cargo, inputs, workload: sha256Hex(JSON.stringify(workload())) }
   const base = join(repo, '.local')
   pgoBuild(tool.host, 'generate', base)
@@ -219,11 +236,11 @@ export async function buildNativePgo(repo = root, dryRun = true) {
   }
   try {
     mkdirSync(join(scratch, 'raw'), { recursive: true })
-    const training = await build(repo, scratch, tool, 'generate')
+    const training = await buildPgoBinaries(repo, scratch, tool, 'generate')
     exerciseNative(training.executable, repo, scratch, 'generate')
     const profile = mergeProfiles(tool.profiler, scratch)
     await unchanged()
-    const result = await build(repo, scratch, tool, 'use')
+    const result = await buildPgoBinaries(repo, scratch, tool, 'use')
     await unchanged()
     if (sha256Hex(readFileSync(join(scratch, 'merged.profdata'))) !== profile) throw Error('Profile changed during PGO build')
     mkdirSync(join(output, 'sidecar'), { recursive: true })
@@ -232,6 +249,9 @@ export async function buildNativePgo(repo = root, dryRun = true) {
     const sidecar = join(output, 'sidecar', binary + suffix)
     await installSidecar(result.executable, sidecar)
     for (const role of ['render', 'prepare']) await installSidecarLink(sidecar, join(output, 'bin', 'design-' + role + suffix))
+    for (const item of PGO_BINARIES.filter(item => item.binary !== binary)) {
+      await installSidecar(result.executables[item.binary], join(output, 'bin', item.binary + suffix))
+    }
     const buildDir = join(result.native, 'build')
     const tables = readdirSync(buildDir).filter(name => name.startsWith('futureox-design-noise-'))
       .map(name => join(buildDir, name, 'out', 'texture_noise', lut)).filter(existsSync)
@@ -239,8 +259,12 @@ export async function buildNativePgo(repo = root, dryRun = true) {
     copyFileSync(requireRegular(tables[0]), join(output, lut))
     exerciseNative(sidecar, repo, scratch, 'use')
     await unchanged()
-    const manifest = { ...plan, profileSha256: profile, binarySha256: sha256Hex(readFileSync(sidecar)),
-      resourceSha256: sha256Hex(readFileSync(join(output, lut))), exactCases: workload().length }
+    const binaryHashes = Object.fromEntries(PGO_BINARIES.map(item => [
+      item.binary,
+      sha256Hex(readFileSync(join(output, item.binary === binary ? `sidecar/${item.binary}${suffix}` : `bin/${item.binary}${suffix}`))),
+    ]))
+    const manifest = { ...plan, profileSha256: profile, binarySha256: binaryHashes[binary],
+      binaries: binaryHashes, resourceSha256: sha256Hex(readFileSync(join(output, lut))), exactCases: workload().length }
     writeFileSync(join(output, 'pgo.json'), JSON.stringify(manifest, null, 2) + '\n')
     renameSync(output, join(run, 'release'))
     return { ...manifest, output: join(run, 'release') }

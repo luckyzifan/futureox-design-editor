@@ -145,8 +145,8 @@ if (invoked) {
     console.log(JSON.stringify({
       archive: result.archivePath,
       verification: result.verificationPath,
-      zipSha256: result.record.packages['win32-x64'].sha256,
-      appAsarSha256: result.record.packages['win32-x64'].appAsarSha256,
+      zipSha256: result.record.packages[result.triple].sha256,
+      appAsarSha256: result.record.packages[result.triple].appAsarSha256,
     }, null, 2))
   } catch (error) {
     console.error(`ERROR: ${error.message}`)

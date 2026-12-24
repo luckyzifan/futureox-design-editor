@@ -26,10 +26,15 @@ const packageName = exact ? `${product} Exact` : preview ? `${product} Preview` 
 // Fail before touching the staging directory or prior package.
 const build = await assertCurrentDesktopBuild(root)
 // Package the target recorded by the verified build manifest rather than the
-// host that happens to run the packager.
+// host that happens to run the packager. macOS universal builds carry lipo
+// merged Rust sidecars from build-universal.mjs and let @electron/packager
+// stitch the x64 and arm64 Electron slices.
 const targetPlatform = build.platform
 const targetArch = build.arch
 const electronArch = desktopElectronArch(targetArch)
+if (targetArch === 'universal' && process.env.ELECTRON_ZIP_DIR) {
+  throw new Error('ELECTRON_ZIP_DIR cannot supply both macOS Electron slices for arch=universal; use the Electron cache')
+}
 const bundleIdBase = targetPlatform === 'win32' ? PRODUCT_ID : 'com.futureox.desgin'
 const bundleId = local ? bundleIdBase + '.local' : exact ? bundleIdBase + '.exact' : preview ? bundleIdBase + '.preview' : bundleIdBase
 if (targetPlatform === 'win32' && build.crt !== undefined && build.crt !== 'static-msvc') {
@@ -157,7 +162,8 @@ await writeFile(
     2,
   ),
 )
-// Package only for this machine: the bundled Rust executable must match the OS/CPU.
+// Package for the target recorded above; the bundled Rust executable must match
+// that target, and macOS universal binaries must carry both architectures.
 // Code signing, notarization and installers are separate release work on each target OS.
 const mcp = path.join(root, 'dist/design-mcp')
 await stageMcp(path.resolve(root, '../..'), mcp)
