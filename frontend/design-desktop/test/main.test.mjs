@@ -3255,7 +3255,7 @@ test('the real host gates Windows shader cache opt-in and cold-start launch flag
   }
 })
 
-test('#2765 & #2766: picked-file IPC blocks profile/hidden/symlink paths, grants read-only .fd handles, and validates design-agent-stream', async () => {
+test('#2765 & #2766 & #5938: picked-file IPC blocks profile/hidden/symlink paths, binds dropped .fd to the writable source, and validates design-agent-stream', async () => {
   const state = await host()
   const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-picked-outside-')))
   try {
@@ -3276,16 +3276,18 @@ test('#2765 & #2766: picked-file IPC blocks profile/hidden/symlink paths, grants
     assert.equal(hiddenDeny.status, 'error')
     assert.equal(hiddenDeny.code, 'INVALID_PATH')
 
-    // 3. Regular .fd outside userData opens read-only: document-accept + source-save must fail closed!
+    // 3. Regular .fd outside userData uses the normal accepted source binding so dropped-file Save works (#5938).
     const outsideFd = path.join(outside, 'dropped.fd')
     await writeFile(outsideFd, '{"schemaVersion":1}')
     const picked = await state.invoke('open-picked-fd', { path: outsideFd })
     assert.equal(picked.status, 'ok')
+    assert.equal(picked.readonly, false)
+    assert.equal(typeof picked.sourceKey, 'string')
     assert.equal((await state.invoke('document-accept', { handle: picked.handle })).status, 'ok')
-    const overwriteAttempt = await state.invoke('source-save', { handle: picked.handle, documentJson: '{"schemaVersion":1,"name":"pwned"}' })
-    assert.equal(overwriteAttempt.status, 'error')
-    assert.equal(overwriteAttempt.code, 'SOURCE_UNAVAILABLE')
-    assert.equal(state.requests.some(r => r.method === 'save'), false)
+    const saved = await state.invoke('source-save', { handle: picked.handle, documentJson: '{"schemaVersion":1,"name":"dropped copy"}' })
+    assert.equal(saved.status, 'ok')
+    assert.equal(state.requests.some(r => r.method === 'save'), true)
+    assert.deepEqual(state.documents.get(outsideFd), { schemaVersion: 1, name: 'dropped copy' })
 
     // 4. Leaf symlink in readNativeImport (open-file-dialog) and open-picked-fd must fail closed on POSIX.
     if (process.platform !== 'win32') {

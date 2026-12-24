@@ -349,6 +349,16 @@ export class DesktopSession {
     this.sourceDirtyDocuments.delete(id); this.externalChangedDocuments.delete(id); this.editedDocuments.delete(id)
     this.sourceSavedText.set(id, savedText)
   }
+  private async focusSourceTab(id: string) {
+    const store = this.bridge.workspace
+    if (id === this.currentDocument.id) return true
+    if (!store) return false
+    const result = await store.open({ id })
+    if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
+    const document = await this.parse(result.documentJson)
+    this.assertWorkspace(document, result, id)
+    return this.adoptWorkspace(document, result, false, false)
+  }
   isWorkspacePersisted(id = this.currentDocument.id) {
     return this.workspaceHeads.has(id)
   }
@@ -1767,14 +1777,22 @@ export class DesktopSession {
       if(this.disposed||this.generation!==decodingGeneration){this.editor.notify('读取期间设计有新修改，当前画布已保留；请重试', { key: 'readChanged' });return false}
       const approved = await this.leave('open')
       if (!this.authorized(approved)) return false
+      const boundSource = result.sourceKey !== undefined
+        ? [...this.sourceBindings].find(([, binding]) => binding.sourceKey === result.sourceKey || binding.handle === result.handle)
+        : [...this.sourceBindings].find(([id, binding]) => id === document.id || binding.handle === result.handle)
+      if (boundSource) {
+        const [boundSourceId, boundBinding] = boundSource; if (result.handle !== boundBinding.handle) void this.bridge.releaseDocument?.({ handle: result.handle, forget: true })
+        if (!(await this.focusSourceTab(boundSourceId))) return false
+        this.applyReadonly(boundSourceId, sourceReadonlyMessage(result.readonly, result.externalLock))
+        return true
+      }
       let importedCopy = false
       if (this.bridge.workspace) {
         const store = this.bridge.workspace
         const existing = await (store.head ? store.head({ id: document.id }) : store.open({ id: document.id }))
         if (!this.authorized(approved)) return false
         if (existing.status === 'ok') {
-          // Opening a portable file is an import. Never replace an existing
-          // local document merely because its external copy shares an ID.
+          // A different disk path with the same document ID is still an import.
           document = forkPreparedDocument(document)
           importedCopy = true
         } else if (existing.status !== 'error' || existing.code !== 'WORKSPACE_NOT_FOUND') {

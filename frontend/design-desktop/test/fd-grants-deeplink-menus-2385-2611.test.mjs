@@ -325,6 +325,36 @@ test('#2611.2 & #2611.3: opening 12 .fd tabs never evicts Tab 1 handle, source-s
   }
 })
 
+test('#5938 dropped .fd uses the normal writable source binding and a stable opaque sourceKey', async () => {
+  const state = await startDesktopHost({ platform: 'darwin' })
+  try {
+    const fdPath = path.join(state.diskDir, 'dropped.fd')
+    const docId = '22222222-3333-4444-8555-666666666666'
+    await writeFile(fdPath, makeFdJson(docId, 'Dropped', 10), 'utf8')
+    const first = await state.invoke('open-picked-fd', { path: fdPath })
+    assert.equal(first.status, 'ok')
+    assert.equal(first.readonly, false)
+    assert.equal(typeof first.sourceKey, 'string')
+    assert.ok(first.sourceKey.length > 0)
+    assert.equal('path' in first, false)
+    assert.deepEqual(await state.invoke('document-accept', { handle: first.handle }), { status: 'ok' })
+    const saved = await state.invoke('source-save', {
+      handle: first.handle,
+      documentJson: makeFdJson(docId, 'Dropped', 70),
+    })
+    assert.equal(saved.status, 'ok')
+    assert.equal(JSON.parse(await readFile(fdPath, 'utf8')).nodes['rect-1'].x, 70)
+    const reopened = await state.invoke('source-open', { handle: first.handle })
+    assert.equal(reopened.status, 'ok')
+    assert.equal(JSON.parse(reopened.documentJson).nodes['rect-1'].x, 70)
+    const second = await state.invoke('open-picked-fd', { path: fdPath })
+    assert.equal(second.status, 'ok')
+    assert.equal(second.sourceKey, first.sourceKey)
+  } finally {
+    await state.dispose()
+  }
+})
+
 test('#2611.4: Figma native File menu exposes Save, Duplicate document, Revert to Saved, and macOS open-file serves .sketch/.fig', async () => {
   const state = await startDesktopHost({ platform: 'darwin' })
   try {
