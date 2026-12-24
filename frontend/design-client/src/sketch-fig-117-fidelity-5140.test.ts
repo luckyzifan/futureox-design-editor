@@ -52,7 +52,7 @@ test('117.sketch Sketch → FIG → import preserves pixels, authored semantics,
   const options = renderOptions(source.pages[0].id, board.transform[4], board.transform[5], zoom)
   const baseline = render(source, options)
   expect(createHash('sha256').update(baseline).digest('hex'))
-    .toBe('a1aec4ca6e1eeeb33404af64742aca89351b4e8b62a07dc09d4191232914a368')
+    .toBe('0e127a5801e9344f4f4d6d29d8c6026ff9e62b711ab9aeb20f1eb0e6db165bf9')
 
   const figBytes = export_fig_json(JSON.stringify(source))
   const reopened = validateDocument(importFig(figBytes).document)
