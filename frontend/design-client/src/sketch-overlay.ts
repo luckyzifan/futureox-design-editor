@@ -1,7 +1,7 @@
 import type { Bounds, DesignDocument, DesignNode, Point } from './model'
 import type { PrototypeAction } from './prototype'
 import { variableValue } from './design-system'
-import { opaqueHexColor } from './color-field'
+import { convertEncoded, documentPickerColor, opaqueHexColor, parsePickerColor } from './color-field'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 
 // Preserve the native timing codes via the equivalent named Back families.
@@ -157,17 +157,35 @@ export function sketchBackdropSwatchWire(doc: DesignDocument, variableId: string
   return (typeof wire === 'string' && wire ? wire : variableId).toUpperCase()
 }
 
+const colorNumberText = (value: number) => Object.is(value, -0) ? '0' : String(value)
+
 export function sketchBackdropSwatchColor(doc: DesignDocument, swatchID: string | undefined) {
   const system = doc.designSystem
   const id = sketchBackdropSwatchId(doc, swatchID)
   if (!system || !id) return
   try {
     const value = variableValue(system, id, system.activeModes)
-    return typeof value === 'string' ? opaqueHexColor(value) ?? undefined : undefined
+    if (typeof value !== 'string') return undefined
+    const text = value.trim()
+    if (/^color\(/i.test(text)) return parsePickerColor(text) ? text : undefined
+    if (/^#[0-9a-f]{6}$/i.test(text) && doc.colorManagement?.documentSpace === 'display-p3') {
+      const rgb = [1, 3, 5].map(start => parseInt(text.slice(start, start + 2), 16) / 255)
+      return `color(display-p3 ${rgb.map(colorNumberText).join(' ')})`
+    }
+    return opaqueHexColor(text) ?? undefined
   } catch (error) {
     void error
     return undefined
   }
+}
+
+function backdropChannels(color: string, documentSpace: 'srgb' | 'display-p3'): [number, number, number] | undefined {
+  const parsed = documentPickerColor(color, documentSpace)
+  if (!parsed) return undefined
+  const rgb = parsed.space === documentSpace ? parsed.rgb : convertEncoded(parsed.rgb, parsed.space, documentSpace)
+  if (documentSpace === 'display-p3') return rgb.map(value => Number.isFinite(value) ? value : 0) as [number, number, number]
+  // sRGB archives remain bounded 8-bit-compatible channels.
+  return rgb.map(value => Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0))) as [number, number, number]
 }
 
 export function sketchBackdrop(raw?: OverlayBackdrop, doc?: DesignDocument): SketchBackdrop {
@@ -176,11 +194,25 @@ export function sketchBackdrop(raw?: OverlayBackdrop, doc?: DesignDocument): Ske
   const { fill, blur } = raw ?? {}
   const swatchID = typeof fill?.color?.swatchID === 'string' && fill.color.swatchID ? fill.color.swatchID : undefined
   const resolved = doc && swatchID ? sketchBackdropSwatchColor(doc, swatchID) : undefined
-  const color = resolved ? resolved.slice(1) : [fill?.color?.red, fill?.color?.green, fill?.color?.blue]
-    .map(value => Math.round(255 * number(value, 0)).toString(16).padStart(2, '0')).join('')
-  return { color: '#' + color, enabled: fill?.isEnabled === true, opacity: number(fill?.color?.alpha, .6),
+  const p3 = doc?.colorManagement?.documentSpace === 'display-p3'
+  const color = resolved ?? (p3
+    ? `color(display-p3 ${[fill?.color?.red, fill?.color?.green, fill?.color?.blue]
+        .map(value => colorNumberText(typeof value === 'number' && Number.isFinite(value) ? value : 0)).join(' ')})`
+    : '#' + [fill?.color?.red, fill?.color?.green, fill?.color?.blue]
+        .map(value => Math.round(255 * number(value, 0)).toString(16).padStart(2, '0')).join(''))
+  return { color, enabled: fill?.isEnabled === true, opacity: number(fill?.color?.alpha, .6),
     blur: blur?.isEnabled === true, saturation: number(blur?.saturation, 1, 2), radius: number(blur?.radius, 10, 1000),
     ...(swatchID ? { swatchID } : {}) }
+}
+
+/** CSS paint for a Sketch overlay backdrop; keeps P3 color() values in their
+ * authored space instead of quantizing to an sRGB 8-bit hex color. */
+export function formatSketchBackdropCss(color: string, opacity: number): string {
+  const clamped = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : .6
+  if (/^#[0-9a-f]{6}$/i.test(color)) return color + Math.round(clamped * 255).toString(16).padStart(2, '0')
+  const parsed = parsePickerColor(color)
+  if (!parsed) return color
+  return `color(${parsed.space} ${parsed.rgb.map(colorNumberText).join(' ')} / ${colorNumberText(clamped)})`
 }
 
 export function writeSketchBackdrop(doc: DesignDocument, frame: DesignNode, patch: SketchBackdropPatch) {
@@ -191,13 +223,19 @@ export function writeSketchBackdrop(doc: DesignDocument, frame: DesignNode, patc
   const requestedSwatch = patch.swatchID !== undefined ? patch.swatchID || undefined : patch.color !== undefined ? undefined : next.swatchID
   const variableId = requestedSwatch ? sketchBackdropSwatchId(doc, requestedSwatch) : undefined
   const swatchID = variableId ? sketchBackdropSwatchWire(doc, variableId) : requestedSwatch
-  const resolvedSwatch = swatchID ? sketchBackdropSwatchColor(doc, swatchID) ?? next.color : next.color
-  const shown = patch.color ? next.color : resolvedSwatch
-  const [red, green, blue] = [1, 3, 5].map(start => parseInt(shown.slice(start, start + 2), 16) / 255)
-  const existingColor = !patch.color && patch.swatchID === undefined && backdrop.fill?.color
-    ? { ...backdrop.fill.color } : {}
-  if (!swatchID) delete existingColor.swatchID
-  const color = { ...existingColor, red, green, blue, ...(swatchID ? { swatchID } : {}) }
+  const resolvedSwatch = swatchID ? sketchBackdropSwatchColor(doc, swatchID) : undefined
+  const shown = patch.color !== undefined ? patch.color : resolvedSwatch ?? next.color
+  const existingColor = backdrop.fill?.color ? { ...backdrop.fill.color } : undefined
+  // Preserve authored floating/extended channels when only opacity or blur changes.
+  const keepRaw = !!existingColor && patch.color === undefined && !resolvedSwatch
+  const channels = keepRaw ? undefined : backdropChannels(shown, doc.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb') ??
+    (existingColor ? undefined : [0, 0, 0] as [number, number, number])
+  const color = {
+    ...(existingColor ?? {}),
+    ...(channels ? { red: channels[0], green: channels[1], blue: channels[2] } : {}),
+    ...(swatchID ? { swatchID } : {}),
+  }
+  if (!swatchID) delete color.swatchID
   setSketchNodeBinding(doc, frame, key, JSON.stringify({ ...value, backdrop: {
     fill: { ...backdrop.fill, _class: 'fill', layeringType: 2, fillType: 0, isEnabled: next.enabled,
       color: { ...color, _class: 'color', alpha: next.opacity } },

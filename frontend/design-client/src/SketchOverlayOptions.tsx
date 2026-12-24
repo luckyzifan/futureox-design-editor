@@ -128,7 +128,10 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
               onChange={e => tint({ enabled: e.currentTarget.checked })} />
           </label>
           <ColorSwatchPicker value={backdrop.color} disabled={disabled} label={english ? 'Color' : '颜色'}
-            onChange={color => tint({ color: opaqueHexColor(color) ?? backdrop.color, swatchID: null, enabled: true })} />
+            onChange={color => tint({
+              color: doc.colorManagement?.documentSpace === 'display-p3' ? color : opaqueHexColor(color) ?? backdrop.color,
+              swatchID: null, enabled: true,
+            })} />
         </div>
         <div className="overlay-pair"><div><Blend size={12} />{field(english ? 'Opacity' : '不透明度',
           backdrop.opacity * 100, 0, 100, value => tint({ opacity: value / 100, enabled: true }), true)}</div></div>
