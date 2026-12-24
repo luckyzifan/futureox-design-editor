@@ -1,9 +1,41 @@
-import type { Editor } from '../engine'
+import type { CommittedEditReceipt, Editor } from '../engine'
 import { node, type DesignDocument, type DesignNode, type Kind, type Paint } from '../model'
 
 const READ_LIMIT = 500
 const MAX_TITLE = 200
 const MAX_TEXT = 10_000
+
+function nativeRpcError(code: string, message: string) {
+  return Object.assign(new Error(message), { code })
+}
+
+function buildParentMap(document: DesignDocument) {
+  const parents = new Map<string, string>()
+  for (const page of document.pages) {
+    for (const id of page.children) {
+      if (document.nodes[id] && !parents.has(id)) parents.set(id, page.id)
+    }
+  }
+  for (const parent of Object.values(document.nodes)) {
+    for (const id of parent.children) {
+      if (document.nodes[id] && !parents.has(id)) parents.set(id, parent.id)
+    }
+  }
+  return parents
+}
+
+function isLockedLayer(document: DesignDocument, parents: Map<string, string>, id: string) {
+  const visited = new Set<string>()
+  let current: string | undefined = id
+  while (current && !visited.has(current)) {
+    visited.add(current)
+    const node = document.nodes[current]
+    if (!node) return false
+    if (node.locked === true) return true
+    current = parents.get(current)
+  }
+  return false
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -134,16 +166,20 @@ function sanitizeChanges(raw: unknown): Record<string, unknown> {
   return changes
 }
 
-export function writeNativeDocument(editor: Editor, raw: unknown) {
+function applyNativeDocumentWrite(editor: Editor, raw: unknown): { result: { applied: number; createdIds: string[]; revision: number }; receipt?: CommittedEditReceipt } {
   if (!isRecord(raw) || !Array.isArray(raw.operations) || raw.operations.length < 1 || raw.operations.length > 64) {
     throw new Error('Native plugin document write requires 1–64 operations')
   }
   const document = editor.authoredDocument
+  const parents = buildParentMap(document)
   const planned: PlannedOperation[] = []
   for (const item of raw.operations) {
     if (!isRecord(item) || typeof item.type !== 'string') throw new Error('Native plugin document operation is invalid')
     if (item.type === 'update') {
       if (typeof item.id !== 'string' || !document.nodes[item.id]) throw new Error('Native plugin update target does not exist')
+      if (isLockedLayer(document, parents, item.id)) {
+        throw nativeRpcError('NATIVE_NODE_LOCKED', 'Native plugin cannot modify a locked layer')
+      }
       planned.push({ type: 'update', id: item.id, changes: sanitizeChanges(item.changes) })
     } else if (item.type === 'create') {
       if (typeof item.kind !== 'string' || !CREATE_KINDS.has(item.kind as Kind)) throw new Error('Native plugin create kind is invalid')
@@ -167,6 +203,9 @@ export function writeNativeDocument(editor: Editor, raw: unknown) {
       if (item.parentId !== undefined && item.parentId !== null) {
         if (typeof item.parentId !== 'string') throw new Error('Native plugin parentId is invalid')
         if (item.parentId !== editor.state.page && !document.nodes[item.parentId]) throw new Error('Native plugin parent does not exist')
+        if (item.parentId !== editor.state.page && isLockedLayer(document, parents, item.parentId)) {
+          throw nativeRpcError('NATIVE_NODE_LOCKED', 'Native plugin cannot create inside a locked layer')
+        }
         parentId = item.parentId
       }
       planned.push({ type: 'create', node: created, parentId })
@@ -203,9 +242,56 @@ export function writeNativeDocument(editor: Editor, raw: unknown) {
     }
   })
   if (result.status !== 'committed') throw new Error(result.message || 'Native plugin document update was rejected')
+  const receipt = editor.committedEditReceipt(result)
   return {
-    applied: planned.length,
-    createdIds: planned.flatMap(operation => operation.type === 'create' ? [operation.node.id] : []),
-    revision: result.revision,
+    result: {
+      applied: planned.length,
+      createdIds: planned.flatMap(operation => operation.type === 'create' ? [operation.node.id] : []),
+      revision: result.revision,
+    },
+    ...(receipt ? { receipt } : {}),
+  }
+}
+
+export function writeNativeDocument(editor: Editor, raw: unknown) {
+  return applyNativeDocumentWrite(editor, raw).result
+}
+
+/** Rollback-capable transaction for one v2 native plugin run. Successful writes
+ * are ordinary undoable editor edits; a failed or cancelled run rolls back the
+ * exact consecutive committed tail without leaving ghost layers or undo steps. */
+export function createNativeDocumentTransaction(editor: Editor) {
+  let receipts: CommittedEditReceipt[] = []
+  let state: 'open' | 'committed' | 'rolled-back' = 'open'
+  const assertOpen = () => {
+    if (state !== 'open') throw nativeRpcError('NATIVE_TRANSACTION_CLOSED', 'Native plugin document transaction is no longer active')
+  }
+  return {
+    get active() { return state === 'open' },
+    read(raw: unknown) {
+      assertOpen()
+      return readNativeDocument(editor, raw)
+    },
+    write(raw: unknown) {
+      assertOpen()
+      const outcome = applyNativeDocumentWrite(editor, raw)
+      if (outcome.receipt) receipts.push(outcome.receipt)
+      return outcome.result
+    },
+    commit() {
+      if (state !== 'open') return false
+      state = 'committed'
+      receipts = []
+      return true
+    },
+    rollback() {
+      if (state === 'rolled-back') return true
+      if (state === 'committed') return false
+      state = 'rolled-back'
+      if (!receipts.length) return true
+      const pending = receipts
+      receipts = []
+      try { return editor.rollbackCommittedEdits(pending) } catch { return false }
+    },
   }
 }

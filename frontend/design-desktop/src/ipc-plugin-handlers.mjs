@@ -586,7 +586,7 @@ export function createDesktopPluginHost({
     return { status: 'ok' }
   }, false)
   register('plugins-native-host-response', async value => {
-    const { token, id, ok, result, error } = record(value, ['token', 'id', 'ok', 'result', 'error'])
+    const { token, id, ok, result, error, code } = record(value, ['token', 'id', 'ok', 'result', 'error', 'code'])
     if (typeof token !== 'string' || typeof id !== 'string' || typeof ok !== 'boolean') {
       throw new Error('Invalid native plugin host response')
     }
@@ -600,7 +600,10 @@ export function createDesktopPluginHost({
     session.pending.delete(id)
     clearTimeout(pending.timer)
     if (ok) pending.resolve(result === undefined ? null : result)
-    else pending.reject(Object.assign(new Error(typeof error === 'string' ? error.slice(0, 300) : 'Native plugin host request failed'), { code: 'NATIVE_HOST_ERROR' }))
+    else {
+      const errorCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'NATIVE_HOST_ERROR'
+      pending.reject(Object.assign(new Error(typeof error === 'string' ? error.slice(0, 300) : 'Native plugin host request failed'), { code: errorCode }))
+    }
     return { status: 'ok' }
   }, false)
   register('plugins-native-event', async value => {

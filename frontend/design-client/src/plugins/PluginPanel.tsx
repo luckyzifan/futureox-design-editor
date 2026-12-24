@@ -31,7 +31,7 @@ import {
 import { SketchScriptCaseRepairRequiredError, type SketchScriptCaseRepair } from './rich-host/sketch-script-case-repair'
 import { createSketchSelectionListener, type SketchSelectionListener } from './rich-host/sketch-selection-listener'
 import { isNativePluginManifest, parseNativePluginManifest, type NativePluginManifest } from './rich-host/native-plugin'
-import { readNativeDocument, writeNativeDocument } from './native-plugin-rpc'
+import { createNativeDocumentTransaction } from './native-plugin-rpc'
 import { pluginEditorEvents } from './rich-host/ui-document'
 import { samplePlugin, upgradeLegacyBundledSampleFiles } from './sample-plugin'
 import { clearLastPlugin, rememberLastPlugin } from './last-plugin'
@@ -1692,7 +1692,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     let offRequest: (() => void) | null = null
     let uiOpened = false
     let nativeToken = ''
+    let tokenBound = false
+    let nativeClosed = false
+    const nativeTransaction = createNativeDocumentTransaction(editor)
     const cleanupNative = () => {
+      nativeClosed = true
       uiUnsubscribe?.()
       uiUnsubscribe = null
       offRequest?.()
@@ -1702,16 +1706,24 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const handleRequest = async (request: NativePluginHostRequest) => {
       const respond = plugins?.respondNativeHostRequest
       if (!respond) return
-      if (token !== generation.current || interfacePreference.getSnapshot().uiMode !== launchUiMode) {
+      if (!tokenBound) {
+        nativeToken = request.token
+        tokenBound = true
+      }
+      if (request.token !== nativeToken) {
+        try { await respond({ token: request.token, id: request.id, ok: false, error: 'Native plugin session is not active' }) }
+        catch (error) { void error }
+        return
+      }
+      if (nativeClosed || token !== generation.current || interfacePreference.getSnapshot().uiMode !== launchUiMode) {
         try { await respond({ token: request.token, id: request.id, ok: false, error: 'Plugin stopped' }) }
         catch (error) { void error }
         return
       }
-      nativeToken = request.token
       try {
         let result: unknown
-        if (request.method === 'document.read') result = readNativeDocument(editor, request.params)
-        else if (request.method === 'document.write') result = writeNativeDocument(editor, request.params)
+        if (request.method === 'document.read') result = nativeTransaction.read(request.params)
+        else if (request.method === 'document.write') result = nativeTransaction.write(request.params)
         else if (request.method === 'ui.open') {
           if (!plugins?.openUi) throw new Error('Plugin UI window is unavailable')
           const raw = request.params && typeof request.params === 'object' && !Array.isArray(request.params)
@@ -1756,7 +1768,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         await respond({ token: request.token, id: request.id, ok: true, result })
       } catch (cause) {
         const message = cause instanceof Error ? cause.message.slice(0, 300) : 'Native plugin host request failed'
-        try { await respond({ token: request.token, id: request.id, ok: false, error: message }) }
+        const rawCode = (cause as { code?: unknown } | null)?.code
+        const code = typeof rawCode === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(rawCode) ? rawCode : undefined
+        try { await respond({ token: request.token, id: request.id, ok: false, ...(code ? { code } : {}), error: message }) }
         catch (error) { if (token === generation.current) setError(error instanceof Error ? error.message : 'Native plugin host request failed') }
       }
     }
@@ -1769,14 +1783,25 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     rememberLastPlugin({ grant, pluginId: manifest.id, ...(command === undefined ? {} : { command }) }, launchUiMode)
     try {
       const reply = await runNative({ grant, input: command === undefined ? {} : { command } })
-      if (token !== generation.current) return
+      const currentRun = token === generation.current && !nativeClosed
+      if (reply.status === 'ok' && currentRun) nativeTransaction.commit()
+      else if (!nativeTransaction.rollback() && currentRun) {
+        setError('Native plugin document changes could not be rolled back')
+        return
+      }
+      if (!currentRun) return
       if (reply.status === 'cancelled') return
       if (reply.status !== 'ok') { setError(reply.message); return }
       const message = reply.messages.length ? reply.messages[reply.messages.length - 1].text : ''
       setStatus(message || text.finished(manifest.name))
     } catch (cause) {
+      if (!nativeTransaction.rollback() && token === generation.current) {
+        setError('Native plugin document changes could not be rolled back')
+        return
+      }
       if (token === generation.current) setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
+      if (nativeTransaction.active) nativeTransaction.rollback()
       if (nativeCleanup.current === cleanupNative) nativeCleanup.current = null
       cleanupNative()
       if (nativeRun.current === activeNative) nativeRun.current = null

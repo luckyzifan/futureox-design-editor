@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createHash, createPublicKey, randomUUID, timingSafeEqual, verify } from 'node:crypto'
 import { renameWithRetrySync } from './atomic-replace.mjs'
+import { nativeChildSpawnOptions, terminateNativeProcessTree } from './native-plugin-process.mjs'
 
 export const NATIVE_PLUGIN_SCHEMA = 'futureox.native-plugin@1'
 export const NATIVE_PLUGIN_PROTOCOL = 1
@@ -530,7 +531,7 @@ function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spaw
     let child
     try {
       child = spawnImpl(sandbox ? sandbox.command[0] : executable, sandbox ? [...sandbox.command.slice(1), executable] : [], {
-        cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: false,
+        cwd, env, ...nativeChildSpawnOptions(),
       })
     } catch {
       reject(nativePluginError('NATIVE_PLUGIN_FAILED', 'Native plugin could not be started'))
@@ -551,7 +552,7 @@ function runChild(executable, cwd, env, request, timeoutMs, maxOutputBytes, spaw
     }
     const fail = (code, message) => {
       if (settled) return
-      try { child.kill('SIGKILL') } catch { /* already gone */ }
+      terminateNativeProcessTree(child)
       finish(() => reject(nativePluginError(code, message)))
     }
     const timer = setTimeout(() => fail('NATIVE_TIMEOUT', 'Native plugin timed out'), timeoutMs)
@@ -587,7 +588,7 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
     let child
     try {
       child = spawnImpl(sandbox ? sandbox.command[0] : executable, sandbox ? [...sandbox.command.slice(1), executable] : [], {
-        cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: false,
+        cwd, env, ...nativeChildSpawnOptions(),
       })
     } catch {
       reject(nativePluginError('NATIVE_PLUGIN_FAILED', 'Native plugin could not be started'))
@@ -610,7 +611,7 @@ function runChildV2(executable, cwd, env, request, timeoutMs, maxOutputBytes, sp
     }
     const fail = (code, message) => {
       if (settled) return
-      try { child.kill('SIGKILL') } catch { /* already gone */ }
+      terminateNativeProcessTree(child)
       finish(() => reject(nativePluginError(code, message)))
     }
     const timer = setTimeout(() => fail('NATIVE_TIMEOUT', 'Native plugin timed out'), timeoutMs)
