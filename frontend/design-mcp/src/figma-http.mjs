@@ -59,7 +59,7 @@ class SseStream {
 }
 
 class HttpMcpSession {
-  constructor(backend, clientId, { artifactStore } = {}) {
+  constructor(backend, clientId, { artifactStore, instructions = FIGMA_MCP_INSTRUCTIONS, artifactCount = FIGMA_ASSET_LIMIT } = {}) {
     this.input = new PassThrough()
     this.output = new PassThrough()
     this.pending = new Map()
@@ -72,7 +72,7 @@ class HttpMcpSession {
       backend: { ...backend, callTool: (name, args, context) => backend.callTool(name, args, { ...context, localSessionId: clientId }) },
       input: this.input, output: this.output, diagnostics: { write() {} },
       responseSink: (message, line) => this.receiveResponse(message, line),
-      instructions: FIGMA_MCP_INSTRUCTIONS, artifactCount: FIGMA_ASSET_LIMIT, artifactStore,
+      instructions, artifactCount, artifactStore,
     }).start()
   }
 
@@ -253,6 +253,7 @@ export async function startLoopbackFigmaMcp({
   endpoint, sessionId, token, backend, host = '127.0.0.1', port,
   allowPortFallback, allowUnauthenticatedLoopback,
   connectTimeoutMs = 10000, pluginBridge, localWeave, weaveRuntime,
+  defaultPort = DEFAULT_FIGMA_MCP_PORT, instructions, artifactCount, advertisedHost,
 } = {}) {
   if (host !== '127.0.0.1' && host !== '::1') throw new TypeError('Figma MCP HTTP listens on loopback only')
   const hasToken = typeof token === 'string' && token.length > 0
@@ -268,7 +269,7 @@ export async function startLoopbackFigmaMcp({
   if (!hasToken && !unauthenticatedLoopback) {
     throw new TypeError('An ephemeral bridge token is required')
   }
-  const requestedPort = port === undefined ? DEFAULT_FIGMA_MCP_PORT : port
+  const requestedPort = port === undefined ? defaultPort : port
   if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
     throw new TypeError('port must be an integer between 0 and 65535')
   }
@@ -276,6 +277,7 @@ export async function startLoopbackFigmaMcp({
   const requiresBearer = !unauthenticatedLoopback
 
   const urlHost = host === '::1' ? '[::1]' : host
+  const advertisedHostValue = advertisedHost ?? urlHost
   const owned = backend ? null : await facadeFromSocket({ endpoint, sessionId, token, connectTimeoutMs, pluginBridge, localWeave, weaveRuntime })
   const source = backend ?? owned.facade
   const assets = new TemporaryAssetStore()
@@ -351,7 +353,7 @@ export async function startLoopbackFigmaMcp({
       respond(response, 429, rpcError(-32000, 'Too many HTTP requests', message.id))
       return
     }
-    const requestSession = new HttpMcpSession(sharedBackend, modernClientId, { artifactStore: modernArtifacts })
+    const requestSession = new HttpMcpSession(sharedBackend, modernClientId, { artifactStore: modernArtifacts, instructions, artifactCount })
     modernPending += 1
     modernRequests.add(requestSession)
     let result
@@ -380,7 +382,12 @@ export async function startLoopbackFigmaMcp({
       return
     }
     const origin = request.headers.origin
-    if (origin !== undefined && origin !== new URL(`http://${urlHost}:${request.socket.localPort}`).origin) {
+    const localPort = request.socket.localPort
+    const allowedOrigins = new Set([
+      `http://${urlHost}:${localPort}`, `http://127.0.0.1:${localPort}`,
+      `http://localhost:${localPort}`, `http://[::1]:${localPort}`,
+    ])
+    if (origin !== undefined && !allowedOrigins.has(origin)) {
       response.writeHead(403, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Origin is not allowed' } }))
       return
@@ -538,7 +545,7 @@ export async function startLoopbackFigmaMcp({
           return
         }
         const clientId = randomUUID()
-        const session = new HttpMcpSession(sharedBackend, clientId)
+        const session = new HttpMcpSession(sharedBackend, clientId, { instructions, artifactCount })
         sessions.set(clientId, session)
         void session.server.done.then(() => retire(clientId, session))
         const result = await session.dispatch(message, bytes)
@@ -576,7 +583,7 @@ export async function startLoopbackFigmaMcp({
   const boundPort = typeof address === 'object' && address ? address.port : requestedPort
   assetBaseUrl = `http://${urlHost}:${boundPort}`
   return {
-    url: `http://${urlHost}:${boundPort}/mcp`,
+    url: `http://${advertisedHostValue}:${boundPort}/mcp`,
     port: boundPort,
     requiresBearer,
     close: async () => {

@@ -2,7 +2,7 @@ import { isRecord } from './framing.mjs'
 
 const name = 'get_design_assets'
 const localFormat = 'futureox.sketch-local.assets.v1'
-const limits = { nodes: 10000, swatchReceipts: 4096, rows: 128, outputBytes: 48 * 1024 }
+const limits = { nodes: 10000, swatchReceipts: 4096, rows: 1024, outputBytes: 48 * 1024 }
 const sources = Object.freeze({ symbol: 'design_component_list', 'text-style': 'design_style_list', 'frame-template': 'design_document_get', 'graphic-template': 'design_document_get', 'color-swatch': 'design_document_get', 'layer-style': 'design_document_get' })
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 512
 const wireUuid = value => typeof value === 'string' && value.length === 36 && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
@@ -15,7 +15,7 @@ export const sketchAssets = {
   inputSchema: {
     type: 'object',
     additionalProperties: false,
-    required: ['kind', 'targetDocumentID', 'expectedSession', 'expectedRevision'],
+    required: ['kind'],
     properties: {
       kind: { type: 'string', enum: Object.keys(sources) },
       targetDocumentID: { type: 'string', minLength: 1, maxLength: 512 },
@@ -37,15 +37,17 @@ export function sketchAssetKinds(nativeNames) {
 
 export async function discoverSketchAssets(operation, kinds, args, context, terminalSignal) {
   if (!isRecord(args) || Object.keys(args).some(key => !Object.hasOwn(sketchAssets.inputSchema.properties, key)) ||
-      !id(args.targetDocumentID) || !counter(args.expectedSession) || !counter(args.expectedRevision) ||
+      (args.targetDocumentID !== undefined && !id(args.targetDocumentID)) ||
+      (args.expectedSession !== undefined && !counter(args.expectedSession)) ||
+      (args.expectedRevision !== undefined && !counter(args.expectedRevision)) ||
       typeof args.kind !== 'string' || !args.kind) {
-    return failure('invalid_params', 'Supply kind, targetDocumentID, expectedSession and expectedRevision from the current document overview.')
+    return failure('invalid_params', 'Supply kind with optional exact targetDocumentID, expectedSession and expectedRevision guards.')
   }
   if (!Object.hasOwn(sources, args.kind)) return failure('unsupported_asset_kind', 'This local catalog reads only component sources, text styles, document-owned layer styles, explicitly marked Frame or Graphic templates, and admitted document-local Sketch swatches.')
   if (!kinds.includes(args.kind)) return failure('asset_kind_unavailable', 'This bridge grant does not expose this asset kind.')
   const { documentId, session } = operation.target
-  if (args.targetDocumentID !== documentId) return failure('document_mismatch', 'The requested document is not granted.')
-  if (args.expectedSession !== session) return failure('session_mismatch', 'The requested editor session is not granted.')
+  if (args.targetDocumentID !== undefined && args.targetDocumentID !== documentId) return failure('document_mismatch', 'The requested document is not granted.')
+  if (args.expectedSession !== undefined && args.expectedSession !== session) return failure('session_mismatch', 'The requested editor session is not granted.')
 
   const isSymbol = args.kind === 'symbol'
   const isGraphic = args.kind === 'graphic-template'
@@ -54,13 +56,16 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
   const isLayerStyle = args.kind === 'layer-style'
   const params = isSymbol || isSwatch || isLayerStyle ? {} : isTemplate ? { includeNodes: true } : { kind: 'text' }
   const expectedRevision = args.expectedRevision
-  const reply = await operation.callTool(sources[args.kind], { params, documentId, session, expectedRevision }, context)
+  const reply = await operation.callTool(sources[args.kind], { params, documentId, session,
+    ...(expectedRevision === undefined ? {} : { expectedRevision }) }, context)
   context?.signal?.throwIfAborted()
   terminalSignal?.throwIfAborted()
   if (reply?.ok !== true) return failure('assets_unavailable', 'The fenced asset read did not complete. Refresh the document overview before retrying.')
-  if (reply.documentId !== documentId || reply.session !== session || reply.revision !== expectedRevision) {
+  if (reply.documentId !== documentId || reply.session !== session || !counter(reply.revision) ||
+      (expectedRevision !== undefined && reply.revision !== expectedRevision)) {
     return failure('invalid_assets_snapshot', 'The native receipt does not match the requested document, session, revision, or asset list.')
   }
+  const revision = reply.revision
   const overLimit = () => failure('asset_limit', 'The local inventory exceeds the result limit; no partial list was returned.')
   let rows = reply.result
   if (isTemplate) {
@@ -142,7 +147,7 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
         }
       }
       if (entries.some(([, style]) => !isRecord(style) || !['paint', 'text', 'effect', 'grid'].includes(style.kind))) return invalid()
-      rows = entries.filter(([key, style]) => style.kind === 'paint' && !foreign.has(key))
+      rows = entries.filter(([key, style]) => (style.kind === 'paint' || style.kind === 'effect') && !foreign.has(key))
         .map(([id, style]) => ({id, name: style.name, kind: style.kind}))
     }
   }
@@ -151,7 +156,8 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
   const items = [], seen = new Set()
   for (const row of rows) {
     if (!isRecord(row) || !id(row.id) || typeof row.name !== 'string' || seen.has(row.id) ||
-        (isSymbol ? typeof row.componentSet !== 'boolean' : !isTemplate && !isSwatch && row.kind !== (isLayerStyle ? 'paint' : 'text'))) {
+        (isSymbol ? typeof row.componentSet !== 'boolean' : !isTemplate && !isSwatch &&
+          (isLayerStyle ? !['paint', 'effect'].includes(row.kind) : row.kind !== 'text'))) {
       return failure('invalid_assets_snapshot', 'The native receipt contains an invalid or duplicate asset.')
     }
     seen.add(row.id)
@@ -162,5 +168,5 @@ export async function discoverSketchAssets(operation, kinds, args, context, term
   const result = { format: localFormat, compatibility: 'partial-local', scope: 'present-in-granted-document', kind: args.kind, items }
   // Never substitute a successful empty or truncated result.
   if (Buffer.byteLength(JSON.stringify(result)) > limits.outputBytes) return overLimit()
-  return { ok: true, method: name, documentId, session, revision: expectedRevision, result }
+  return { ok: true, method: name, documentId, session, revision, result }
 }

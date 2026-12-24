@@ -6,7 +6,7 @@ import { createHostErrorReporter } from './host-error-log.mjs'
 
 const reportFigmaMcpHostError = createHostErrorReporter()
 
-function safeFigmaMcpFailureReason(error, token) {
+export function safeMcpFailureReason(error, token) {
   const raw = String(error?.message || 'unavailable')
   const redacted = typeof token === 'string' && token ? raw.replaceAll(token, '[redacted]') : raw
   const cleaned = redacted.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
@@ -17,7 +17,7 @@ function safeFigmaMcpFailureReason(error, token) {
 /** Outside ASAR so both Electron and external stdio clients can run these exact files. */
 export function desktopMcpPaths(resourcesPath) {
   const root = resourcesPath ? path.join(resourcesPath, 'design-mcp', 'src') : fileURLToPath(new URL('../../design-mcp/src/', import.meta.url))
-  return { cli: path.join(root, 'cli.mjs'), figmaCli: path.join(root, 'figma-cli.mjs'), http: path.join(root, 'figma-http.mjs') }
+  return { cli: path.join(root, 'cli.mjs'), figmaCli: path.join(root, 'figma-cli.mjs'), http: path.join(root, 'figma-http.mjs'), sketchHttp: path.join(root, 'sketch-http.mjs') }
 }
 
 // Some clients replace the child environment with this object. Packaged Electron
@@ -43,19 +43,21 @@ export function packagedElectronLaunchEnv(baseEnv = process.env, platform = proc
 export function desktopMcpClientConfig(connection, {
   resourcesPath, format, executable = process.execPath, env = process.env, platform = process.platform,
 } = {}) {
-  if (format === 'figma-http') {
-    const url = connection?.figmaMcp?.url
+  if (format === 'figma-http' || format === 'sketch-http') {
+    const url = format === 'figma-http' ? connection?.figmaMcp?.url : connection?.sketchMcp?.url
     if (!url) return null
-    return { mcpServers: { futureox_design_figma_http: {
+    const serverName = format === 'figma-http' ? 'futureox_design_figma_http' : 'futureox_design_sketch_http'
+    return { mcpServers: { [serverName]: {
       type: 'http', url, headers: { Authorization: `Bearer ${connection.token}` },
     } } }
   }
   const paths = desktopMcpPaths(resourcesPath)
   const figma = format === 'figma-stdio'
-  const name = figma ? 'futureox_design_figma' : 'futureox_design'
+  const sketch = format === 'sketch-stdio'
+  const name = figma ? 'futureox_design_figma' : sketch ? 'futureox_design_sketch' : 'futureox_design'
   const baseEntry = {
     command: executable,
-    args: [figma ? paths.figmaCli : paths.cli],
+    args: figma ? [paths.figmaCli] : sketch ? [paths.cli, '--catalog', 'sketch'] : [paths.cli],
     env: {
       ...packagedElectronLaunchEnv(env, platform),
       // Windows has no standalone native-memory probe.
@@ -165,6 +167,8 @@ export function externalMcpClientProfiles(connection, options = {}) {
   const dsh = desktopMcpClientConfig(connection, { ...options, format: 'dsh' })
   const figmaStdio = desktopMcpClientConfig(connection, { ...options, format: 'figma-stdio' })
   const figmaHttp = desktopMcpClientConfig(connection, { ...options, format: 'figma-http' })
+  const sketchStdio = desktopMcpClientConfig(connection, { ...options, format: 'sketch-stdio' })
+  const sketchHttp = desktopMcpClientConfig(connection, { ...options, format: 'sketch-http' })
   return {
     'claude-code': {
       id: 'claude-code',
@@ -244,6 +248,31 @@ export function externalMcpClientProfiles(connection, options = {}) {
         launch: figmaHttp.mcpServers.futureox_design_figma_http,
       },
     } : {}),
+    ...(sketchStdio ? {
+      'sketch-stdio': {
+        id: 'sketch-stdio',
+        title: 'Sketch-compatible stdio MCP',
+        transport: 'stdio',
+        entry: 'cli.mjs',
+        keepAlive: true,
+        serverName: 'futureox_design_sketch',
+        toml: codexMcpToml(sketchStdio),
+        config: sketchStdio,
+        launch: sketchStdio.mcpServers.futureox_design_sketch,
+      },
+    } : {}),
+    ...(sketchHttp ? {
+      'sketch-http': {
+        id: 'sketch-http',
+        title: 'Loopback HTTP Sketch MCP',
+        transport: 'http',
+        entry: 'sketch-http.mjs',
+        keepAlive: true,
+        serverName: 'futureox_design_sketch_http',
+        config: sketchHttp,
+        launch: sketchHttp.mcpServers.futureox_design_sketch_http,
+      },
+    } : {}),
   }
 }
 
@@ -298,7 +327,7 @@ export function attachFigmaMcp(bridge, start) {
       } catch (error) {
         await host?.close?.()
         reportFigmaMcpHostError('figma-mcp-start')
-        const reason = safeFigmaMcpFailureReason(error, config.token)
+        const reason = safeMcpFailureReason(error, config.token)
         const info = { available: false, reason }
         if (bridge.active?.sessionId === config.sessionId) { published = { sessionId: config.sessionId, info }; changed() }
         return { ...config, figmaMcp: info }

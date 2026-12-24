@@ -181,6 +181,25 @@ describe('live renderer automation bridge', () => {
     f.editor.set({ busy: false })
     expect(Object.values(f.editor.state.doc.nodes).some(node => node.name === 'Fenced plugin')).toBe(false)
   })
+  it('runs Sketch run_code through sketch.run only for write grants without advertising the method', async () => {
+    const f = fixture()
+    const registration = f.register.mock.calls[0][0] as { methods: Array<{ name: string }> }
+    expect(registration.methods.some(method => method.name === 'sketch.run')).toBe(false)
+    const code = "const sketch = require('sketch'); new sketch.ShapePath({ name: 'Sketch card', parent: sketch.getSelectedDocument().selectedPage, frame: new sketch.Rectangle(30, 40, 50, 20) })"
+    const denied = await f.call('sketch.run', { code })
+    expect(denied).toMatchObject({ ok: false, error: { code: 'PERMISSION_DENIED' } })
+    const placed = await f.call('sketch.run', { code }, 'write')
+    expect(placed.ok).toBe(true)
+    if (!placed.ok) return
+    expect(placed.method).toBe('run_code')
+    expect(JSON.stringify(placed.result)).not.toContain('Sketch card')
+    const card = Object.values(f.editor.state.doc.nodes).find(node => node.name === 'Sketch card')
+    expect(card?.transform.slice(4)).toEqual([30, 40])
+    const invalid = await f.call('sketch.run', { code: '   ' }, 'write')
+    expect(invalid).toMatchObject({ ok: false, error: { code: 'INVALID_PARAMS' } })
+    const extra = await f.call('sketch.run', { code, operations: [] }, 'write')
+    expect(extra).toMatchObject({ ok: false, error: { code: 'INVALID_PARAMS' } })
+  })
 })
 
 describe('preview lifecycle and truthful capabilities', () => {

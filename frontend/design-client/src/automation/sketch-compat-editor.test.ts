@@ -102,11 +102,11 @@ it('negotiates an explicit local Sketch catalog, then inspects a real document u
       expect(overview.result.documentID).toBe(doc.id)
       expect(overview.result.fileNameSource).toBe('authored-document-name')
       expect(overview.result.pages).toEqual([
-        { id: doc.pages[0].id, name: doc.pages[0].name, layerCount: 3, frames: [
+        { id: doc.pages[0].id, name: doc.pages[0].name, layerCount: 3, sections: [], frames: [
           { id: graphic.id, type: 'Graphic', name: graphic.name, x: 200, y: 30, width: 20, height: 32 },
           { id: frame.id, type: 'Frame', name: frame.name, x: 10, y: 20, width: 48, height: 28 },
         ] },
-        { id: doc.pages[1].id, name: 'Empty page', layerCount: 0, frames: [] },
+        { id: doc.pages[1].id, name: 'Empty page', layerCount: 0, sections: [], frames: [] },
       ])
       expect(overview.result.nodes).toBeUndefined()
     }

@@ -34,17 +34,23 @@ test('authorized opt-in catalog exposes local sketch reads and never broadens re
   for (const scope of ['read', 'write']) {
     const { backend, requests } = native(success, [method, mutation], { documentId: doc.id, session: 5 }, scope)
     const facade = new SketchCompatibilityBackend({ connect: async () => backend })
-    assert.deepEqual((await facade.listTools()).map(tool => tool.name), ['get_guide', 'get_document_info', 'get_layer_tree_summary', 'get_libraries'])
-    for (const topic of ['mcp', 'use']) {
+    assert.deepEqual((await facade.listTools()).map(tool => tool.name),
+      ['get_guide', 'get_document_info', 'get_layer_tree_summary', 'get_libraries', ...(scope === 'write' ? ['run_code'] : [])])
+    for (const topic of ['mcp', 'use', 'styling']) {
       const result = await facade.callTool('get_guide', { topic })
       assert.equal(result.ok, true)
       assert.equal(result.result.topic, topic)
-      assert.match(result.result.modelText, /Futureox|frame/)
+      assert.match(result.result.modelText, /Futureox|frame|style/)
     }
     assert.equal((await facade.callTool('get_guide', { topic: 'assets' })).error.code, 'unsupported_topic')
     assert.equal((await facade.callTool('get_guide', { topic: 'constructor' })).error.code, 'unsupported_topic')
     assert.equal((await facade.callTool('get_guide', {})).error.code, 'invalid_params')
-    assert.equal((await facade.callTool('run_code', {})).error.code, 'unsupported_method')
+    if (scope === 'read') {
+      assert.equal((await facade.callTool('run_code', {})).error.code, 'unsupported_method')
+    } else {
+      assert.equal((await facade.callTool('run_code', {})).error.code, 'invalid_params')
+      assert.equal((await facade.callTool('run_code', { code: 'x', extra: true })).error.code, 'invalid_params')
+    }
     assert.equal((await facade.callTool('get_document_info', { targetDocumentID: 'other' })).error.code, 'document_mismatch')
     assert.equal((await facade.callTool('get_document_info', { session: 5 })).error.code, 'invalid_params')
     assert.deepEqual(requests, [])
@@ -53,9 +59,33 @@ test('authorized opt-in catalog exposes local sketch reads and never broadens re
     assert.equal(result.revision, 9)
     assert.equal(result.session, 5)
     assert.equal(result.result.pages[0].frames[0].id, 'frame')
+    assert.deepEqual(result.result.pages[0].sections, [])
     assert.equal(result.result.pages[0].layerCount, 1)
     assert.equal(result.result.nodes, undefined)
   }
+})
+
+test('get_document_info reports Sections, Variant Sets and Frames inside Sections with page-space geometry', async () => {
+  const section = { id: 'section', name: 'HeroSection', kind: 'section', transform: [1, 0, 0, 1, 100, 200], width: 500, height: 400, children: ['child-frame', 'variant'] }
+  const child = { id: 'child-frame', name: 'FrameInsideSection', kind: 'frame', transform: [1, 0, 0, 1, 20, 30], width: 120, height: 80, children: [] }
+  const variant = { id: 'variant', name: 'ButtonVariants', kind: 'section', componentSet: true, transform: [1, 0, 0, 1, 40, 50], width: 200, height: 100, children: ['variant-frame'] }
+  const variantFrame = { id: 'variant-frame', name: 'ButtonInner', kind: 'frame', transform: [1, 0, 0, 1, 5, 6], width: 60, height: 40, children: [] }
+  const top = { id: 'top', name: 'TopFrame', kind: 'frame', transform: [1, 0, 0, 1, 10, 20], width: 48, height: 20, children: [] }
+  const full = { id: doc.id, name: 'Sections', nodeCount: 5, pages: [{ id: 'page', name: 'Page', children: ['section', 'top'] }],
+    nodes: { section, 'child-frame': child, variant, 'variant-frame': variantFrame, top } }
+  const facade = new SketchCompatibilityBackend({ connect: async () => native({ ...success, result: full }).backend })
+  const result = await facade.callTool('get_document_info', {})
+  assert.equal(result.ok, true)
+  const page = result.result.pages[0]
+  assert.deepEqual(page.sections, [
+    { id: 'section', name: 'HeroSection', type: 'Section', x: 100, y: 200, width: 500, height: 400 },
+    { id: 'variant', name: 'ButtonVariants', type: 'VariantSet', x: 140, y: 250, width: 200, height: 100, parentSectionID: 'section' },
+  ])
+  const frames = Object.fromEntries(page.frames.map(frame => [frame.id, frame]))
+  assert.deepEqual(frames['top'], { id: 'top', name: 'TopFrame', type: 'Frame', x: 10, y: 20, width: 48, height: 20 })
+  assert.deepEqual(frames['child-frame'], { id: 'child-frame', name: 'FrameInsideSection', type: 'Frame', x: 120, y: 230, width: 120, height: 80, sectionID: 'section' })
+  assert.deepEqual(frames['variant-frame'], { id: 'variant-frame', name: 'ButtonInner', type: 'Frame', x: 145, y: 256, width: 60, height: 40, sectionID: 'variant' })
+  assert.equal(page.layerCount, 5)
 })
 
 test('layer tree summary reports bounded hierarchy, scope and depth without leaking hidden nodes', async () => {
@@ -302,11 +332,11 @@ test('Frame template inventory keeps fenced and complete result limits', async (
   const withCount = n => ({ ...success, result: { ...doc, nodeCount: n, nodes: Object.fromEntries(
     Array.from({ length: n }, (_, i) => ['f'+i, frame('f'+i)]),
   ) } })
-  const atLimit = await call(withCount(128))
+  const atLimit = await call(withCount(1024))
   assert.equal(atLimit.ok, true)
-  assert.equal(atLimit.result.items.length, 128)
+  assert.equal(atLimit.result.items.length, 1024)
   for (const [reply, code, override] of [
-    [withCount(129), 'asset_limit'],
+    [withCount(1025), 'asset_limit'],
     [{ ...success, result: { ...doc, nodeCount: 10001 } }, 'asset_limit'],
     [{ ...success, result: { ...doc, nodeCount: 2 } }, 'invalid_assets_snapshot'],
     [{ ...success, result: { ...doc, nodes: { frame: { ...frame('other') } } } }, 'invalid_assets_snapshot'],
@@ -325,7 +355,7 @@ test('Frame template inventory keeps fenced and complete result limits', async (
 
 test('Graphic templates share the same no-prefix result budget as Frame templates', async () => {
   const componentRead = { name: 'component.list', inputSchema: { type: 'object' }, description: 'Components', mutates: false }
-  for (const count of [128, 129]) {
+  for (const count of [1024, 1025]) {
     const nodes = Object.fromEntries(Array.from({ length: count }, (_, i) => {
       const id = 'g' + i
       return [id, { id, name: id, kind: 'frame', sketchTemplate: true, graphic: true }]
@@ -335,9 +365,9 @@ test('Graphic templates share the same no-prefix result budget as Frame template
     const result = await facade.callTool('get_design_assets', {
       kind: 'graphic-template', targetDocumentID: doc.id, expectedSession: 5, expectedRevision: 9,
     })
-    if (count === 128) {
+    if (count === 1024) {
       assert.equal(result.ok, true)
-      assert.equal(result.result.items.length, 128)
+      assert.equal(result.result.items.length, 1024)
     } else {
       assert.equal(result.error.code, 'asset_limit')
       assert.equal(result.result, undefined)
@@ -366,13 +396,13 @@ test('Sketch swatches use an exact local admission receipt and no node request',
   assert.deepEqual(noAsset.requests, [])
   const read = async (reply) => new SketchCompatibilityBackend({ connect: async () => native(reply, [method, componentRead]).backend }).callTool('get_design_assets', args)
   assert.deepEqual((await read({ ...success, result: { id: doc.id } })).result.items, [])
-  for (const length of [128, 129]) {
+  for (const length of [512, 1025]) {
     const vars = Array.from({ length }, (_, i) => uuid(i))
     const result = await read({ ...success, result: { id: doc.id, designSystem: {
       variables: Object.fromEntries(vars.map(k => [k, { kind: 'color', name: 'Swatch' }])),
       sketchContainers: { sketchSwatchVariables: Object.fromEntries(vars.map(k => [k, k])) },
     } } })
-    if (length === 128) assert.equal(result.result.items.length, 128)
+    if (length === 512) assert.equal(result.result.items.length, 512)
     else {
       assert.equal(result.error.code, 'asset_limit')
       assert.equal(result.result, undefined)
@@ -400,7 +430,7 @@ test('layer assets report only native Sketch-exportable owned shared styles', as
     assert.equal(found,methods.includes(method)&&methods.includes(styleRead))
     const got=await f.callTool('get_design_assets',params)
     if(!found){assert.equal(got.error.code,'asset_kind_unavailable');assert.deepEqual(requests,[]);continue}
-    assert.deepEqual(got.result.items,[{id:'local',name:'Line'},{id:'second',name:'Line'}])
+    assert.deepEqual(got.result.items,[{id:'local',name:'Line'},{id:'second',name:'Line'},{id:'fx',name:'Standalone Effect'}])
     assert.deepEqual(requests,[{method:'document.get',params:{},documentId:doc.id,session:5,expectedRevision:9}])
   }
 })
@@ -412,11 +442,11 @@ test('layer style metadata is all-or-nothing at output and scan limits', async (
   const styles=(n,name='Style')=>Object.fromEntries(Array.from({length:n},(_,i)=>['p'+i,{kind:'paint',name}]))
   const packet=(data,fields={})=>({...success,...fields,result:{id:doc.id,...data}})
   assert.deepEqual((await ask(packet({}))).result.items,[])
-  assert.equal((await ask(packet({designSystem:{styles:styles(128)}}))).result.items.length,128)
+  assert.equal((await ask(packet({designSystem:{styles:styles(1024)}}))).result.items.length,1024)
   for(const [reply,code] of [
-    [packet({designSystem:{styles:styles(129)}}),'asset_limit'],
+    [packet({designSystem:{styles:styles(1025)}}),'asset_limit'],
     [packet({designSystem:{styles:styles(10001)}}),'asset_limit'],
-    [packet({designSystem:{styles:styles(128,'长'.repeat(300))}}),'asset_limit'],
+    [packet({designSystem:{styles:styles(1024,'长'.repeat(300))}}),'asset_limit'],
     [packet({designSystem:{styles:{},sketchContainers:{foreignLayerStyles:{}}}}),'invalid_assets_snapshot'],
     [packet({designSystem:{styles:styles(1),sketchContainers:{foreignLayerStyles:[{}]}}}),'invalid_assets_snapshot'],
     [packet({designSystem:{styles:styles(1),sketchContainers:{sharedStyleIds:[]}}}),'invalid_assets_snapshot'],
@@ -425,4 +455,94 @@ test('layer style metadata is all-or-nothing at output and scan limits', async (
   ]) {
     const r=await ask(reply);assert.equal(r.error.code,code);assert.equal(r.result,undefined)
   }
+})
+
+
+test('run_code is exposed only for write grants and delegates to the isolated sketch.run host method', async () => {
+  const calls = []
+  const backend = new OperationBackend({
+    capabilities: { version: 1, methods: [method] }, scope: 'write', target: { documentId: doc.id, session: 5 },
+    execute: async request => {
+      calls.push(request)
+      if (request.method === 'sketch.run') {
+        return { ok: true, method: 'sketch.run', documentId: doc.id, session: 5, revision: 9,
+          result: { closeMessage: 'done', logs: ['ran'] } }
+      }
+      return success
+    },
+  })
+  const facade = new SketchCompatibilityBackend({ connect: async () => backend })
+  const denied = await facade.callTool('run_code', {})
+  assert.equal(denied.error.code, 'invalid_params')
+  const result = await facade.callTool('run_code', { code: "const sketch = require('sketch')" })
+  assert.equal(result.ok, true)
+  assert.equal(result.method, 'run_code')
+  assert.equal(result.revision, 9)
+  assert.deepEqual(result.result, { closeMessage: 'done', logs: ['ran'] })
+  assert.deepEqual(calls.map(call => call.method), ['document.get', 'sketch.run'])
+  assert.deepEqual(calls[1], { method: 'sketch.run', params: { code: "const sketch = require('sketch')" }, documentId: doc.id, session: 5, expectedRevision: 9 })
+  const read = new OperationBackend({ capabilities: { version: 1, methods: [method] }, scope: 'read', target: { documentId: doc.id, session: 5 }, execute: async () => success })
+  const readFacade = new SketchCompatibilityBackend({ connect: async () => read })
+  assert.equal((await readFacade.callTool('run_code', { code: 'x' })).error.code, 'unsupported_method')
+})
+
+test('get_symbol_overrides reads more than 12 text children plus image, style, variable and nested component overrides', async () => {
+  const calls = []
+  const children = Array.from({ length: 14 }, (_, i) => `text-${i}`)
+  const nodes = new Map()
+  for (let i = 0; i < children.length; i++) {
+    nodes.set(children[i], {
+      id: children[i], kind: 'text', name: `Text ${i}`, text: `Source ${i}`, componentKey: `text-${i}`,
+      parentId: 'component', children: [],
+    })
+  }
+  nodes.set('image', { id: 'image', kind: 'rectangle', name: 'Photo', componentKey: 'photo', parentId: 'component', children: [],
+    fills: [{ kind: 'image', image: 'image-hash' }] })
+  nodes.set('styled', { id: 'styled', kind: 'frame', name: 'Styled', componentKey: 'styled', parentId: 'component', children: [],
+    styleRefs: { fills: 'style-1' }, bindings: { 'fills.0.color': 'color-var' } })
+  nodes.set('nested', { id: 'nested', kind: 'frame', name: 'Nested', componentKey: 'nested', parentId: 'component', children: [],
+    instance: { componentId: 'inner-component', overrides: {}, propertyValues: {} } })
+  nodes.set('inner-text', { id: 'inner-text', kind: 'text', name: 'Inner', text: 'Inner source', componentKey: 'inner', parentId: 'inner-component', children: [] })
+  const sourceChildren = [...children, 'image', 'styled', 'nested']
+  const template = Object.fromEntries(sourceChildren.flatMap(id => { const key = nodes.get(id).componentKey; return key && key !== id ? [[id, id], [key, id]] : [[id, id]] }))
+  const componentTemplate = { 'inner': 'inner-text' }
+  const operation = {
+    target: { documentId: doc.id, session: 5 },
+    listTools: () => ['design_document_get', 'design_node_get', 'design_component_get'].map(name => ({ name })),
+    callTool: async (name, args) => {
+      calls.push({ name, args })
+      if (args.documentId !== doc.id || args.session !== 5 || args.expectedRevision !== 9) return { ok: false, error: { code: 'stale_revision' } }
+      const base = { ok: true, documentId: doc.id, session: 5, revision: 9 }
+      if (name === 'design_node_get') {
+        const id = args.params.id
+        if (id === 'instance') return { ...base, result: { node: { id: 'instance', kind: 'frame', name: 'Instance', instanceOrigin: null,
+          instance: { componentId: 'component', overrides: {
+            'text-12': { text: 'Changed 12' }, 'photo': { fills: [{ kind: 'image', image: 'stored-image' }] },
+            'styled': { styleRefs: { fills: 'style-2' }, bindings: { 'fills.0.color': 'color-override' } },
+            'nested': { swapComponent: 'swapped-component' }, 'nested/inner': { text: 'Nested changed' },
+          }, propertyValues: {} } }, parentId: 'page' } }
+        const node = nodes.get(id)
+        const parentId = node?.parentId === 'inner-component' ? 'inner-component' : node?.parentId
+        return { ...base, result: { node, parentId } }
+      }
+      if (name === 'design_component_get') {
+        if (args.params.componentId === 'component') return { ...base, result: { id: 'component', component: { disabledOverrides: [] }, children: sourceChildren, template } }
+        if (args.params.componentId === 'inner-component') return { ...base, result: { id: 'inner-component', component: { disabledOverrides: [] }, children: ['inner-text'], template: componentTemplate } }
+        return { ok: false, error: { code: 'not_found' } }
+      }
+      return { ok: false, error: { code: 'unsupported_method' } }
+    },
+  }
+  const facade = new SketchCompatibilityBackend({ connect: async () => operation })
+  const result = await facade.callTool('get_symbol_overrides', { targetDocumentID: doc.id, instanceID: 'instance', expectedSession: 5, expectedRevision: 9 })
+  assert.equal(result.ok, true)
+  assert.match(result.result.scope, /overrides/)
+  assert.equal(result.result.rows.filter(row => row.property === 'stringValue').length, 15)
+  assert.equal(result.result.rows.find(row => row.templateKey === 'text-13').storedText, null)
+  assert.equal(result.result.rows.find(row => row.templateKey === 'text-12').storedText, 'Changed 12')
+  assert.equal(result.result.rows.find(row => row.templateKey === 'photo').property, 'image')
+  assert.equal(result.result.rows.find(row => row.templateKey === 'styled' && row.property === 'layerStyle').storedValue, 'style-2')
+  assert.equal(result.result.rows.find(row => row.templateKey === 'styled' && row.property === 'colorVariable').storedValue, 'color-override')
+  assert.equal(result.result.rows.find(row => row.templateKey === 'nested' && row.property === 'symbolID').storedValue, 'swapped-component')
+  assert.equal(result.result.rows.find(row => row.templateKey === 'nested/inner').storedText, 'Nested changed')
 })

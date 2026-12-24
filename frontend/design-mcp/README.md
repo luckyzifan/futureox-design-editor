@@ -262,13 +262,16 @@ Revocation prevents subsequent cache reads and late results from repopulating it
 
 ### Local Sketch compatibility catalog (opt-in)
 `--catalog sketch` is a partial local Sketch compatibility profile over the
-existing document-bound desktop bridge, not a Sketch application, Workspace
-service or remote HTTP transport. Read-only grants expose only read tools;
-write-authorized grants may also offer bounded local review, scale, component
-and stack write tools.
+existing document-bound desktop bridge, not a Sketch application or Workspace
+service. It is available over stdio and the loopback Streamable HTTP endpoint
+`http://localhost:31126/mcp` (`sketch-http.mjs`, bearer token required by
+default). Read-only grants expose only read tools; write-authorized grants may
+also offer bounded local review, scale, component, stack and isolated QuickJS
+`run_code` writes.
 
-`get_document_info` reports the available `assetKinds` and unsupported
-operations. `get_layer_tree_summary` returns a bounded readable text hierarchy
+`get_document_info` reports pages with Sections (including Variant Sets) and
+Frames/Graphics, including Frames inside Sections with page-space geometry, plus
+the available `assetKinds` and unsupported operations. `get_layer_tree_summary` returns a bounded readable text hierarchy
 with layer kind, name, ID, position, dimensions, inline text, stack hints and
 instance override counts; optional `pageID` or `layerID`/`rootID` and
 `maxDepth`/`depth` scope it. `get_libraries` lists libraries embedded in the
@@ -280,7 +283,9 @@ using the document ID, editor session and revision from the overview receipt.
 `symbol` lists Futureox component sources (not component-set containers);
 `text-style` lists shared text styles; `frame-template` and `graphic-template`
 list explicitly marked local templates; `color-swatch` lists admitted local
-Sketch swatch identifiers; `layer-style` lists owned shared paint styles. It
+Sketch swatch identifiers; `layer-style` lists owned shared paint and effect
+styles. Document/session/revision guards are optional for standard calls and
+validated when supplied. It
 returns IDs and names for the granted document, not entitlements,
 imported-library provenance or vendor IDs. The backend only offers kinds backed
 by this grant. A stale revision, unsupported kind or results beyond the
@@ -296,9 +301,11 @@ the grant allows writes, selected Futureox operations also appear with their
 native schemas: `design_selection_scale` (baked Sketch-style scale),
 `design_component_*` mutations and `design_layout_*` stack mutations. These
 bridges use the native `documentId`/`session`/`expectedRevision` fences and
-never widen the grant; `run_code`, arbitrary code execution, app screenshots,
-downloads, preset export and filesystem writes remain unavailable. The native
-`design_*` catalog is unchanged when `--catalog sketch` is omitted.
+never widen the grant; `run_code` appears only for write-authorized grants and
+executes bounded Sketch Plugin API code in the existing isolated QuickJS plugin
+host without host filesystem, process, or network access. App screenshots,
+downloads, preset export and host filesystem writes remain unavailable. The
+native `design_*` catalog is unchanged when `--catalog sketch` is omitted.
 
 ### Local Sketch symbol override inspection (opt-in)
 
@@ -313,7 +320,9 @@ Source eligibility does not grant edits, and neither saved value nor source text
 is a statement about resolved/effective text or whether the instance looks
 different from its source. Nested instances, non-text overrides and component
 properties are outside this inspection. Ordinary layers and detached copies
-are not instances. The operation refuses a changed snapshot or an inspection
-beyond 12 direct children or 48 KiB instead of returning partial rows.
+are not instances. The operation reads nested component templates, text, image fills, shared style
+references, color variable bindings and component swaps within the bounded read
+and 48 KiB response budget; it refuses a changed snapshot or an inspection
+beyond that budget instead of returning partial rows.
 No desktop grant, mutation, rendering, filesystem access or native catalog
 change is introduced.
