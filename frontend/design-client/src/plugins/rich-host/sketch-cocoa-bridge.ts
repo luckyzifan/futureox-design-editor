@@ -24,6 +24,11 @@ function __installSketchCocoaBridge(options) {
     throw new Error('unsupported_api: NSString file reads/writes are not available in this isolated Sketch plugin host; use a host-granted palette file picker')
   }
   const NSStringToken = makeClassToken('NSString', {
+    class: function () { return NSStringToken },
+    isSubclassOfClass_: function (cls) {
+      const target = __classNameOf(cls)
+      return target === 'NSString' || target === 'NSObject'
+    },
     stringWithString: function (value) { return __makeNSString(textOf(value)) },
     stringWithUTF8String: function (value) { return __makeNSString(textOf(value)) },
     stringWithContentsOfFile: unsupportedStringFile,
@@ -96,6 +101,7 @@ function __installSketchCocoaBridge(options) {
   const nsStringProto = Object.create(null)
   Object.defineProperties(nsStringProto, {
     __sketchClass: { value: 'NSString' },
+    class: { value: function () { return NSStringToken } },
     isKindOfClass: {
       value: function (cls) {
         const target = __classNameOf(cls)

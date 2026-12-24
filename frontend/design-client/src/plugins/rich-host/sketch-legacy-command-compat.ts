@@ -443,6 +443,40 @@ function __installSketchLegacyCommandCompat(options) {
         return obj
       }
     }
+    // The legacy dictionary view is limited to explicit editable text values.
+    // Other override types, defaults and disabled values are not deleted or rewritten.
+    if (node.type === 'INSTANCE' && !Object.prototype.hasOwnProperty.call(obj, 'overrides')) {
+      function editableTextOverrides() {
+        return host('listSketchInstanceOverrides', { id: node.id }).filter(function (row) {
+          return row.property === 'stringValue' && row.editable && !row.isDefault
+        })
+      }
+      Object.defineProperty(obj, 'overrides', {
+        configurable: true,
+        get: function () { return function () {
+          const values = Object.create(null)
+          for (const row of editableTextOverrides()) values[row.id] = makeNSString(row.value)
+          return NSDictionary.dictionaryWithDictionary(values)
+        } },
+        set: function (next) {
+          if (!next || typeof next !== 'object' || Array.isArray(next)) fail('invalid_value', 'Symbol overrides requires a local text dictionary')
+          const rows = editableTextOverrides(), known = new Map(rows.map(function (row) { return [row.id, row] }))
+          const changes = []
+          for (const key of Object.keys(next)) {
+            const row = known.get(key)
+            if (!row) fail('unsupported_api', 'Legacy dictionary only supports explicit editable text overrides')
+            const value = next[key]
+            if (value == null && row.value === '') continue
+            if (typeof value !== 'string' && !(value && value.__sketchClass === 'NSString')) fail('invalid_value', 'Legacy text override requires a string')
+            const text = textOf(value)
+            if (text.length > 100_000 || /[\uD800-\uDFFF]/u.test(text)) fail('invalid_value', 'Legacy text override requires bounded valid UTF-16')
+            if (text !== row.value) changes.push([row.id, text])
+          }
+          if (Object.keys(next).length !== rows.length) fail('unsupported_api', 'Deleting existing overrides through the legacy dictionary is not supported')
+          for (const change of changes) host('writeSketchInstanceOverride', { id: node.id, overrideId: change[0], value: change[1] })
+        },
+      })
+    }
     if (typeof obj.setSharedStyle !== 'function') {
       obj.setSharedStyle = function (style) {
         applyLegacyTextStyle(node, style)
