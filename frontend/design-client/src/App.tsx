@@ -93,7 +93,7 @@ import { getPrototypeTab, setPrototypeTab, subscribePrototypeTab } from './proto
 import { inlinePrototypePreviewChord, pageHasFrame, presentPrototypeChord, prototypePlaybackReady } from './prototype-playback-shortcut'
 import { resolveInitialFigmaStartNode } from './prototype-preview-layout'
 import { allParents } from './geometry'
-import { shortcutPlatform, toolShortcutLabel, shortcutLabel, shortcutLabels, formatShortcutCombo, resolveShortcut } from './shortcut-profiles'
+import { effectiveShortcutOverrides, shortcutPlatform, toolShortcutLabel, shortcutLabel, shortcutLabels, formatShortcutCombo, resolveShortcut } from './shortcut-profiles'
 import { platformModifierText } from './interface-messages'
 import { useNativeEditorMenu } from './native-editor-menu'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
@@ -261,7 +261,7 @@ import { ExportOwner } from './export-ownership'
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
   const workspaceCanvas = useRef<HTMLDivElement>(null)
   const previewCanvas = source?.canvas ?? workspaceCanvas
-  const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices, figmaEnhancedContrast, figmaScreenReader, shortcutOverrides } = useInterfacePreferences()
+  const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices, figmaEnhancedContrast, figmaScreenReader, shortcutOverrides: shortcutOverridesByScheme } = useInterfacePreferences()
   const figmaDevState = useFigmaDevMode()
   const figmaDev = uiMode === 'figma' && figmaDevState
   const [devSyntax, setDevSyntax] = useState<DevSyntax>('css')
@@ -584,11 +584,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => {
     if (!desktop?.setShortcutOverrides || !ownsWorkspaceShell) return
     let active = true
-    void desktop.setShortcutOverrides(shortcutOverrides).then(result => {
+    void desktop.setShortcutOverrides(effectiveShortcutOverrides(shortcutContext)).then(result => {
       if (active && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (active) editor.notify(String(error)) })
     return () => { active = false }
-  }, [desktop, editor, shortcutOverrides, ownsWorkspaceShell])
+  }, [desktop, editor, shortcutOverridesByScheme, shortcutContext, figmaKeyboardLayout, ownsWorkspaceShell])
   useEffect(() => {
     if (!desktop?.setFigmaPropertyLabels || !ownsWorkspaceShell) return
     let active = true
@@ -1282,7 +1282,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useDesktopInterfaceSync({
     desktop, editor, uiMode, shortcutProfile, locale, enabled: ownsWorkspaceShell,
     sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping,
-    sketchCommandBar, sketchFrameOrder, sketchPause, librarySwap, libraryEdit, shortcutOverrides,
+    sketchCommandBar, sketchFrameOrder, sketchPause, librarySwap, libraryEdit, shortcutOverrides: effectiveShortcutOverrides(shortcutContext),
     snapPixels: !!s.snapPixels, grid: s.grid, rulers: !!s.rulers, showOverview: !!s.showOverview,
     pixelPreview: s.pixelPreview > 0, pixelGrid: !!s.pixelGrid, showAuthoredLayout: !!s.showAuthoredLayout,
     outlines: !!s.outlines, doc: s.doc, selection: s.selection,
@@ -2036,7 +2036,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       // when using Sketch layout (#4983).
       const activeProfile = getShortcutProfile()
       if (activeProfile === 'figma-like') return
-      const overrides = interfacePreference.getSnapshot().shortcutOverrides
+      const overrides = effectiveShortcutOverrides({ profile: activeProfile, platform: shortcutPlatform(), uiMode, desktop: !!desktopBridge(), profileExplicit: isShortcutProfileExplicit() })
       if (Object.keys(overrides).length > 0) {
         const matched = resolveShortcut(event, {
           profile: activeProfile,

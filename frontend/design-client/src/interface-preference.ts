@@ -5,6 +5,11 @@ import { setFigmaDevMode } from './figma-dev-mode'
 import { setFigmaDrawMode } from './figma-toolbelt'
 import { interfaceText } from './interface-messages'
 import { setRuntimeErrorLocale } from './runtime-error-i18n'
+import {
+  EMPTY_SHORTCUT_OVERRIDES, EMPTY_SHORTCUT_OVERRIDES_BY_SCHEME,
+  shortcutOverridesForProfile, shortcutSchemeForUiMode,
+  type ShortcutOverrides, type ShortcutOverridesByScheme,
+} from './shortcut-overrides'
 
 export type InterfaceLocale = 'zh-CN' | 'en'
 export type UiMode = 'figma' | 'sketch'
@@ -120,14 +125,38 @@ export function sketchCommandBarCombo(value: unknown) {
     return DEFAULT_SKETCH_COMMAND_BAR
   return value
 }
-export type ShortcutOverrides = Readonly<Record<string, string>>
-function readShortcutOverrides(value: unknown): ShortcutOverrides {
-  if (!value || typeof value !== 'object') return Object.freeze({})
+export type { ShortcutOverrides, ShortcutOverridesByScheme }
+export { shortcutOverridesForProfile }
+function readShortcutOverrideEntries(value: unknown): ShortcutOverrides {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return EMPTY_SHORTCUT_OVERRIDES
   const entries = Object.entries(value as Record<string, unknown>)
     .filter((entry): entry is [string, string] =>
       /^[a-z][a-z0-9-]{1,64}$/.test(entry[0]) && isShortcutCombo(entry[1]))
     .slice(0, 256)
-  return Object.freeze(Object.fromEntries(entries))
+  return entries.length ? Object.freeze(Object.fromEntries(entries)) : EMPTY_SHORTCUT_OVERRIDES
+}
+function readShortcutOverrides(value: unknown, active: 'figma' | 'sketch'): ShortcutOverridesByScheme {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return EMPTY_SHORTCUT_OVERRIDES_BY_SCHEME
+  const record = value as Record<string, unknown>
+  const nested = ['figma', 'sketch'].some(scheme => {
+    const slot = record[scheme]
+    return !!slot && typeof slot === 'object' && !Array.isArray(slot)
+  })
+  if (nested) {
+    return Object.freeze({
+      figma: readShortcutOverrideEntries(record.figma),
+      sketch: readShortcutOverrideEntries(record.sketch),
+    })
+  }
+  // Pre-#5943 data was one flat map shared by both schemes. Keep it only in
+  // the layout scheme that was active when it was saved, so it can never leak
+  // into and collide with the other scheme's defaults.
+  const legacy = readShortcutOverrideEntries(record)
+  if (legacy === EMPTY_SHORTCUT_OVERRIDES) return EMPTY_SHORTCUT_OVERRIDES_BY_SCHEME
+  return Object.freeze({
+    figma: active === 'figma' ? legacy : EMPTY_SHORTCUT_OVERRIDES,
+    sketch: active === 'sketch' ? legacy : EMPTY_SHORTCUT_OVERRIDES,
+  })
 }
 export type SketchAppearance = 'system' | 'light' | 'dark'
 export type MarqueeContainMode = 'intersect' | 'contain'
@@ -192,9 +221,9 @@ export type InterfacePreferences = Readonly<{ sketchAppearance: SketchAppearance
   sketchComments: boolean; sketchResolved: boolean; sketchPrototyping: boolean; sketchPreserveInstanceSize: boolean; sketchCommandBar: string; sketchOutlines: boolean; sketchHighlights: boolean; sketchGuides: boolean; leftWidth: number; leftWidths: LayersWidths; rightWidth: number; inspectorWidths: InspectorWidths; panelVisibility: PanelVisibilityByMode; leftOpen: boolean; rightOpen: boolean; reducedMotion: boolean; rememberViewport: boolean; locale: InterfaceLocale; uiMode: UiMode; figmaKeyboardLayout: FigmaKeyboardLayout; figmaPropertyLabels: boolean;
   sketchAnimateZoom: boolean; sketchZoomSelection: boolean; sketchZoomBack: boolean; sketchInvertScroll: boolean; sketchGuideColor: string;
   sketchMeasureColor: string; sketchPrototypeColor: string; sketchNewDocumentColorProfile: SketchNewDocumentColorProfile;
-  letterSpacingUnits: LetterSpacingUnits; shortcutOverrides: ShortcutOverrides }>
+  letterSpacingUnits: LetterSpacingUnits; shortcutOverrides: ShortcutOverridesByScheme }>
 export const INTERFACE_PREFERENCE_KEY = 'forma.interface-preferences.v1'
-export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, figmaKeepToolSelected: false, figmaRightClickDragToPan: false, figmaShowSlices: true, figmaFrameOutlines: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchSelectionColorsCombineOpacity: false, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR, sketchMeasureColor: DEFAULT_SKETCH_MEASURE_COLOR, sketchPrototypeColor: DEFAULT_SKETCH_PROTOTYPE_COLOR, sketchNewDocumentColorProfile: DEFAULT_SKETCH_NEW_DOCUMENT_COLOR_PROFILE, letterSpacingUnits: DEFAULT_LETTER_SPACING_UNITS, shortcutOverrides: Object.freeze({}) })
+export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, figmaKeepToolSelected: false, figmaRightClickDragToPan: false, figmaShowSlices: true, figmaFrameOutlines: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchSelectionColorsCombineOpacity: false, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR, sketchMeasureColor: DEFAULT_SKETCH_MEASURE_COLOR, sketchPrototypeColor: DEFAULT_SKETCH_PROTOTYPE_COLOR, sketchNewDocumentColorProfile: DEFAULT_SKETCH_NEW_DOCUMENT_COLOR_PROFILE, letterSpacingUnits: DEFAULT_LETTER_SPACING_UNITS, shortcutOverrides: EMPTY_SHORTCUT_OVERRIDES_BY_SCHEME })
 export function panelWidth(value: number, side: 'left' | 'right') { return Math.round(Math.min(RIGHT_PANEL_MAX, Math.max(side === 'left' ? 208 : RIGHT_PANEL_MIN, value))) }
 function finiteLeft(value: unknown, fallback: number) {
   return typeof value === 'number' && Number.isFinite(value) ? panelWidth(value, 'left') : fallback
@@ -282,7 +311,7 @@ export function createInterfacePreference(
       sketchPrototypeColor: prototypeColorValue(value.sketchPrototypeColor),
       sketchNewDocumentColorProfile: newDocumentColorProfileValue(value.sketchNewDocumentColorProfile),
       letterSpacingUnits: readLetterSpacingUnits(value.letterSpacingUnits),
-      shortcutOverrides: readShortcutOverrides(value.shortcutOverrides),
+      shortcutOverrides: readShortcutOverrides(value.shortcutOverrides, shortcutSchemeForUiMode(uiMode)),
     })
   }
   const read = () => {

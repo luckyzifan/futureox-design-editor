@@ -356,7 +356,7 @@ test('#5155.3 Linux App menu arms Rounded Rectangle and Triangle from canvas and
 
   await settle(() => setSketchViewOptions.mock.calls.at(-1)?.[0]?.commandBar === 'Mod+K')
   await act(async () => {
-    interfacePreference.set({ shortcutOverrides: { ...interfacePreference.getSnapshot().shortcutOverrides, 'open-command-search': 'Mod+/' } })
+    interfacePreference.set({ shortcutOverrides: { figma: {}, sketch: { ...interfacePreference.getSnapshot().shortcutOverrides.sketch, 'open-command-search': 'Mod+/' } } })
     for (let i = 0; i < 20; i++) await Promise.resolve()
   })
   // Windows/Linux hide Sketch's Command Bar preference and keep the fixed Mod+K chord.

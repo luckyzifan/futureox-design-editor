@@ -8,7 +8,7 @@ import type { DesktopBridge } from './desktop'
 import { useDesktopInterfaceSync } from './desktop-interface-sync'
 import { Editor } from './engine'
 import { applyInterfaceLayout } from './interface-layout'
-import { interfacePreference, useInterfacePreferences } from './interface-preference'
+import { interfacePreference, shortcutOverridesForProfile, useInterfacePreferences } from './interface-preference'
 import { useLayoutTransition } from './layout-transition'
 import { blank } from './model'
 import { shortcutPreference, useShortcutProfile } from './shortcut-preference'
@@ -114,7 +114,7 @@ function SyncHarness({ desktop, enabled = true }: { desktop: DesktopBridge; enab
     desktop, enabled, editor, uiMode, locale,
     sketchOutlines: true, sketchHighlights: true, sketchGuides: true, sketchComments: true, sketchResolved: false,
     sketchPrototyping: false, sketchCommandBar: 'Mod+K', sketchFrameOrder: 'ltr', sketchPause: null,
-    librarySwap: 'none', libraryEdit: 'none', shortcutOverrides,
+    librarySwap: 'none', libraryEdit: 'none', shortcutOverrides: shortcutOverridesForProfile(shortcutOverrides, profile),
     snapPixels: true, grid: false, rulers: false, showOverview: false, pixelPreview: false,
     pixelGrid: true, showAuthoredLayout: false, outlines: false, doc: editor.state.doc, selection: [],
     figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices,

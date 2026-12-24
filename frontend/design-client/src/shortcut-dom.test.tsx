@@ -131,16 +131,16 @@ test('#4819 keyboard settings list allows per-command rebinding with live confli
     edit.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', code: 'KeyG', ctrlKey: true, bubbles: true, cancelable: true }))
   })
   expect(row.querySelector('[role="alert"]')?.textContent).toContain('Group')
-  expect(interfacePreference.getSnapshot().shortcutOverrides.duplicate).toBeUndefined()
+  expect(interfacePreference.getSnapshot().shortcutOverrides.figma.duplicate).toBeUndefined()
   await act(async () => {
     edit.dispatchEvent(new KeyboardEvent('keydown', { key: '9', code: 'Digit9', ctrlKey: true, altKey: true, shiftKey: true, bubbles: true, cancelable: true }))
   })
-  expect(interfacePreference.getSnapshot().shortcutOverrides.duplicate).toBe('Mod+Alt+Shift+9')
+  expect(interfacePreference.getSnapshot().shortcutOverrides.figma.duplicate).toBe('Mod+Alt+Shift+9')
   expect(row.textContent).toContain('Ctrl+Alt+Shift+9')
   const reset = mount.querySelector<HTMLButtonElement>('[data-testid="shortcut-reset-duplicate"]')!
   expect(reset).not.toBeNull()
   await act(async () => reset.click())
-  expect(interfacePreference.getSnapshot().shortcutOverrides.duplicate).toBeUndefined()
+  expect(interfacePreference.getSnapshot().shortcutOverrides.figma.duplicate).toBeUndefined()
 })
 
 test('#4825 Sketch command bar recorder UI accepts extra-modifier chords and punctuation without browser copy', async () => {
