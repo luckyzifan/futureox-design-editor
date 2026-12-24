@@ -88,7 +88,6 @@ import {
 } from './export-transcode'
 import { buildLayerDragExportFiles, deliverExportDrag } from './export-drag'
 import { presentExportError } from './export-error-text'
-import { svgFileBytes } from './export-options'
 import { EXPORT_PREVIEW_DEBOUNCE_MS } from './export-preview-debounce'
 import { usePropertyText } from './property-interface-messages'
 import { useInterfacePreferences } from './interface-preference'
@@ -437,15 +436,13 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           svgIncludeId: format === 'svg' ? rowOpts.svgIncludeId : undefined,
           svgOutlineText: format === 'svg' ? rowOpts.svgOutlineText : undefined,
           svgSimplifyStroke: format === 'svg' ? rowOpts.svgSimplifyStroke : undefined,
+          svgCompression: format === 'svg' ? rowOpts.svgCompression : undefined,
         }
         const rawAsset = format==='svg' && approximate
-          ? compatibleSketchSvg(document,request.page,fitted,scale)
+          ? compatibleSketchSvg(document,request.page,fitted,scale,rowOpts.svgCompression)
           : await exportImage(document, request.page, (customJpeg || customWebp) ? 'png' : format, scale, colorOutput, request.signal, fitted, runOptions)
         let blob = rawAsset.blob
         const svgGzip = format === 'svg' && rowOpts.svgCompression === 'gzip'
-        if (svgGzip) {
-          blob = new Blob([new Uint8Array(svgFileBytes(await blob.text(), 'gzip'))], { type: 'image/svg+xml' })
-        }
         if (needsTranscode && (format === 'png' || format === 'jpeg' || format === 'webp')) {
           const transcoded = await transcodePngBlob(rawAsset.blob, format, scale, {
             ...rasterOpts,

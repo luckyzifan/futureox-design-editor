@@ -8,7 +8,7 @@ import { applySvgLayerIds } from './svg-layer-ids'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import { expandRepeats, repeatSourceId, hasRepeats } from './repeat-transforms'
 import { prunePrototypeReferences } from './prototype'
-import { roundSvgCoordinates } from './export-options'
+import { roundSvgCoordinates, svgFileBytes } from './export-options'
 import { exportFileName, filename, svgExportFileName } from './export-names'
 import { AVIF_P3_UNSUPPORTED, detectPngColorSpaceTag } from './export-transcode'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -1235,11 +1235,11 @@ function svgSourceFromAuthored(
 
 /** Opt-in, static vector approximation. Keep strict SVG and visual raster
  * exports on their original paths. No projection edits the input document. */
-export function compatibleSketchSvg(doc:DesignDocument,pageId:string,target:ExportTarget,scale=1):ExportImageAsset {
+export function compatibleSketchSvg(doc:DesignDocument,pageId:string,target:ExportTarget,scale=1,compression:'none'|'gzip'='none'):ExportImageAsset {
   const authored=resolveExportLayout(doc,pageId)
   const {source}=svgSourceFromAuthored(authored,pageId,target,scale,undefined,'outlines','references',
     false,0,undefined,undefined,true)
-  return {name:svgExportFileName(targetName(authored,target)),blob:new Blob([source],{type:'image/svg+xml'})}
+  return {name:svgExportFileName(targetName(authored,target)),blob:new Blob([new Uint8Array(svgFileBytes(source,compression))],{type:'image/svg+xml'})}
 }
 
 export function svgSource(doc: DesignDocument, pageId: string, target: ExportTarget = {kind:'page'}, scale = 1, precision?: number, textMode: 'outlines' | 'editable' = 'outlines', fontMode: 'references' | 'embed' = 'references', fontEmbeddingAllowed = false, fontByteLimit = 4 * 1024 * 1024, embeddedFonts?: DesignDocument['fonts']) {
@@ -1285,6 +1285,7 @@ export type LayerExportRunOptions = {
   svgIncludeId?: boolean
   svgOutlineText?: boolean
   svgSimplifyStroke?: boolean
+  svgCompression?: 'none' | 'gzip'
 }
 
 export const MAX_RASTER_BATCH_PIXELS = resourceLimits().maxRasterBatchPixels
@@ -1773,7 +1774,8 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     )
     if (issues.length)
       throw new Error(`SVG 暂不能无损保留${issues.join('、')}，请导出 PNG；原设计已保留`)
-    return { name: svgExportFileName(targetName(authored, target)), blob: new Blob([rawSource], { type: 'image/svg+xml' }) }
+    const bytes = svgFileBytes(rawSource, runOptions?.svgCompression === 'gzip' ? 'gzip' : 'none')
+    return { name: svgExportFileName(targetName(authored, target)), blob: new Blob([new Uint8Array(bytes)], { type: 'image/svg+xml' }) }
   }
 
   return {

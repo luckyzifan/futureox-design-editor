@@ -175,6 +175,7 @@ test('#6040 SVG per-row compression emits .svgz with lossless gzip bytes', async
 
 test('#6040 Export Frames to PDF exposes titles, bitmaps, and comments and passes them to export', async () => {
   const doc = blank('PDF options UI')
+  doc.schemaVersion = 10
   const frame = node('frame', 0, 0, 120, 80)
   frame.name = 'Red Card'
   frame.fills = [paint('#ffffff')]

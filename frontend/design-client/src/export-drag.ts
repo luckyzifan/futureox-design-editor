@@ -21,7 +21,6 @@ import {
 import { exportFileName, uniqueExportPath } from './export-names'
 import { layerExportEncoder, layerExportNamingSetting } from './layer-export-choices'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
-import { svgFileBytes } from './export-options'
 import type { DesignDocument, ExportSetting } from './model'
 
 export type DragExportFile = {
@@ -120,12 +119,10 @@ export async function buildLayerDragExportFiles(
         svgIncludeId: format === 'svg' ? rowOpts.svgIncludeId : undefined,
         svgOutlineText: format === 'svg' ? rowOpts.svgOutlineText : undefined,
         svgSimplifyStroke: format === 'svg' ? rowOpts.svgSimplifyStroke : undefined,
+        svgCompression: format === 'svg' ? rowOpts.svgCompression : undefined,
       } : undefined)
       let blob = asset.blob
       const svgGzip = format === 'svg' && rowOpts?.svgCompression === 'gzip'
-      if (svgGzip) {
-        blob = new Blob([new Uint8Array(svgFileBytes(await blob.text(), 'gzip'))], { type: 'image/svg+xml' })
-      }
       if (customPng || customJpeg || customWebp) {
         const transcoded = await transcodePngBlob(asset.blob, format as 'png' | 'jpeg' | 'webp', scale, {
           ...rasterOpts,
