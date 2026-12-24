@@ -29,8 +29,16 @@ use bindings::{
 use grid::*;
 mod compat;
 mod easing;
+mod override_styles;
 mod overlay;
 mod variables;
+
+/// `centerDashes` only changes geometry when there is an actual dash pattern.
+/// Solid strokes imported from Sketch commonly carry the default `true` flag;
+/// FIG has no field for it, and without dashes there is no visual difference.
+pub(super) fn stroke_center_dashes_unrepresentable(stroke: &crate::scene::Stroke) -> bool {
+    stroke.center_dashes && !stroke.dash.trim().is_empty()
+}
 fn fig_style_name(weight: f32, italic: bool) -> &'static str {
     let w = if weight.is_finite() { weight } else { 400. };
     match (w, italic) {
@@ -2346,7 +2354,7 @@ impl<'a> FigExporter<'a> {
         if strokes.iter().any(|stroke| {
             !stroke.dash_offset.is_finite()
                 || stroke.dash_offset.abs() > 1e7
-                || stroke.center_dashes
+                || stroke_center_dashes_unrepresentable(stroke)
                 || stroke.side_weights.is_some()
                 || !stroke.width_profile.is_empty()
                 || !stroke.start_marker.is_none()
@@ -2627,7 +2635,7 @@ impl<'a> FigExporter<'a> {
                 crate::individual_stroke::weights_for(n, st) != weights
                     || !st.dash_offset.is_finite()
                     || st.dash_offset.abs() > 1e7
-                    || st.center_dashes
+                    || stroke_center_dashes_unrepresentable(st)
                     || st.width_profile != first.width_profile
                     // Endpoint vertex styles live on the node's vectorData table
                     // and cannot diverge per stroke.
@@ -5150,7 +5158,7 @@ impl<'a> FigExporter<'a> {
                     "styleRefs" => {
                         let refs: BTreeMap<String, String> =
                             serde_json::from_value(value.clone()).map_err(|_| unsupported(key))?;
-                        self.encode_override_styles(target, &refs, path, &mut ov)?;
+                        override_styles::encode(&self.style_parts, target, &refs, path, &mut ov)?;
                     }
                     "bindings" => {
                         let bindings: BTreeMap<String, String> =
@@ -5429,66 +5437,6 @@ impl<'a> FigExporter<'a> {
             }
         }
         Ok(out)
-    }
-
-    fn encode_override_styles(
-        &self,
-        target: &Node,
-        refs: &BTreeMap<String, String>,
-        path: &str,
-        out: &mut Map<String, Value>,
-    ) -> Result<(), Error> {
-        for (field, id_key, link_key) in [
-            ("fills", "styleIdForFill", "inheritFillStyleID"),
-            ("strokes", "styleIdForStrokeFill", "inheritStrokeStyleID"),
-            ("effects", "styleIdForEffect", "inheritEffectStyleID"),
-            ("textStyle", "styleIdForText", "inheritTextStyleID"),
-        ] {
-            let Some(id) = refs.get(field) else {
-                if target.style_refs.contains_key(field) {
-                    // A removed style reference detaches the template style.
-                    // `styleIdFor*` is a StyleId record; `inherit*` is a bare GUID.
-                    out.insert(id_key.into(), json!({ "guid": guid_json((0, 0)) }));
-                    out.insert(link_key.into(), guid_json((0, 0)));
-                    if field == "strokes" {
-                        out.insert("inheritFillStyleIDForStroke".into(), guid_json((0, 0)));
-                    }
-                }
-                continue;
-            };
-            let Some(parts) = self.style_parts.get(id) else {
-                return Err(Error::Unsupported(format!(
-                    "FIG cannot preserve component override {path}.{field} style"
-                )));
-            };
-            let gid = match field {
-                "fills" => parts.fill,
-                "strokes" => parts.stroke.or(parts.fill),
-                "effects" => parts.effect,
-                "textStyle" => parts.text,
-                _ => None,
-            }
-            .ok_or_else(|| {
-                Error::Unsupported(format!(
-                    "FIG cannot preserve component override {path}.{field} style"
-                ))
-            })?;
-            out.insert(id_key.into(), json!({ "guid": guid_json(gid) }));
-            out.insert(link_key.into(), guid_json(gid));
-            if field == "strokes" {
-                out.insert("inheritFillStyleIDForStroke".into(), guid_json(gid));
-            }
-            if field == "fills" && !refs.contains_key("effects") {
-                if let Some(effect) = parts.effect {
-                    out.insert("inheritEffectStyleID".into(), guid_json(effect));
-                    out.insert(
-                        "styleIdForEffect".into(),
-                        json!({ "guid": guid_json(effect) }),
-                    );
-                }
-            }
-        }
-        Ok(())
     }
 
     fn encode_override_property_values(

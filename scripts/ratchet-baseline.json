@@ -8,7 +8,7 @@
     "design-studio/crates/design-kernel/src/effects.rs": 3076,
     "design-studio/crates/design-kernel/src/fig.rs": 3921,
     "design-studio/crates/design-kernel/src/fig/components.rs": 3947,
-    "design-studio/crates/design-kernel/src/fig/export.rs": 6589,
+    "design-studio/crates/design-kernel/src/fig/export.rs": 6537,
     "design-studio/crates/design-kernel/src/font.rs": 4994,
     "design-studio/crates/design-kernel/src/gpu.rs": 6971,
     "design-studio/crates/design-kernel/src/interop/convert.rs": 4443,
@@ -44,7 +44,7 @@
     "test-jsdom-type-suppression": 344,
     "kernel-use-super-glob": 27,
     "rust-allow-too-many-arguments": 44,
-    "rust-stringly-error": 536,
+    "rust-stringly-error": 535,
     "rust-quoted-kernel-error-code": 2,
     "rust-sketch-binding-key-literal": 354
   }

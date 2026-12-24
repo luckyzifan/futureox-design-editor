@@ -346,6 +346,10 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
         }
         for stroke in &mut node.strokes {
             discard_paint_features(&mut stroke.paint, &node_ids, &mut discarded);
+            if super::stroke_center_dashes_unrepresentable(stroke) {
+                stroke.center_dashes = false;
+                discarded.insert("discarded-center-dashes".to_owned());
+            }
         }
         if node.sketch_fade.take().is_some() {
             discarded.insert("discarded-sketch-fade".to_owned());
@@ -817,7 +821,10 @@ fn style_capabilities(doc: &Document) -> HashMap<String, [bool; 5]> {
             .is_some_and(|values| !values.is_empty());
         let caps = match style.kind.as_str() {
             "paint" => [
-                nonempty || (style.strokes.is_empty() && style.effects.is_empty()),
+                // A paint style with no fills is still encodable on
+                // `styleRefs.fills`: the override clears fills and links the
+                // style's stroke/effect part (common Sketch outline styles).
+                true,
                 nonempty || !style.strokes.is_empty() || style.effects.is_empty(),
                 !style.effects.is_empty(),
                 false,
@@ -875,6 +882,10 @@ fn discard_shared_style_features(
             }
             for stroke in &mut style.strokes {
                 discard_paint_features(&mut stroke.paint, node_ids, discarded);
+                if super::stroke_center_dashes_unrepresentable(stroke) {
+                    stroke.center_dashes = false;
+                    discarded.insert("discarded-center-dashes".to_owned());
+                }
             }
         }
         "effect" => {
@@ -959,6 +970,16 @@ fn discard_override_fields(
         for value in values {
             if let Some(paint) = value.get_mut("paint") {
                 discard_paint_json(paint, node_ids, discarded);
+            }
+            let dashed = value
+                .get("dash")
+                .and_then(Value::as_str)
+                .is_some_and(|dash| !dash.trim().is_empty());
+            if dashed && value.get("centerDashes").and_then(Value::as_bool) == Some(true) {
+                if let Some(object) = value.as_object_mut() {
+                    object.remove("centerDashes");
+                }
+                discarded.insert("discarded-center-dashes".to_owned());
             }
         }
     }
