@@ -410,7 +410,7 @@ export function closeSelectionPath(editor: Editor): boolean {
 /** Sketch Path/Arrange > Reverse Order: swap each edge direction on a single
  * vector path (keeping vertices and point corner radii aligned to traversal
  * order), or reverse the sibling layer order of 2+ selected siblings. */
-export function reverseSelectionPath(editor: Editor): boolean {
+export function reversePathDirection(editor: Editor): boolean {
   if (editor.state.busy || editor.interactionActive) return false
   const ids = editor.topSelection()
   const line = ids.length === 1 ? editor.state.doc.nodes[ids[0]] : undefined
@@ -456,6 +456,14 @@ export function reverseSelectionPath(editor: Editor): boolean {
     }, '反转路径方向')
     return editor.state.doc !== before
   }
+  return false
+}
+
+/** Sketch Path > Reverse Order: reverse a path direction, or reverse the
+ * stacking order of same-parent layers when no single path is selected. */
+export function reverseSelectionPath(editor: Editor): boolean {
+  if (reversePathDirection(editor)) return true
+  if (editor.state.busy || editor.interactionActive) return false
   const roots = reversibleSiblingRoots(editor)
   if (!roots) return false
   const { doc, page } = editor.state

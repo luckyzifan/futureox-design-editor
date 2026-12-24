@@ -542,6 +542,8 @@ pub(crate) fn fig_outline_key(
                     &s.width_profile,
                     s.start_marker,
                     s.end_marker,
+                    s.start_cap.as_deref(),
+                    s.end_cap.as_deref(),
                 )
             })
             .collect();

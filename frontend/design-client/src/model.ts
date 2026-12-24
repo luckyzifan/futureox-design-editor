@@ -182,6 +182,9 @@ export type Stroke = {
   width: number
   align: 'inside' | 'center' | 'outside'
   cap: 'butt' | 'round' | 'square'
+  /** Independent open-path endpoint caps; absent inherits `cap`. */
+  startCap?: 'butt' | 'round' | 'square'
+  endCap?: 'butt' | 'round' | 'square'
   join: 'miter' | 'round' | 'bevel'
   /** FIG/Sketch/SVG miter limit. Absent means 4, the historical renderer cap. Sketch's usual authored value is 10. */
   miterLimit?: number

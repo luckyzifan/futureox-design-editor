@@ -25,6 +25,8 @@ pub fn validate(s: &Stroke) -> Result<(), String> {
         || !(0. ..=10000.).contains(&s.width)
         || !["center", "inside", "outside"].contains(&s.align.as_str())
         || !["butt", "round", "square"].contains(&s.cap.as_str())
+        || s.start_cap.as_deref().is_some_and(|cap| !["butt", "round", "square"].contains(&cap))
+        || s.end_cap.as_deref().is_some_and(|cap| !["butt", "round", "square"].contains(&cap))
         || !["miter", "round", "bevel"].contains(&s.join.as_str())
         || !s.miter_limit.is_finite()
         || !(1. ..=MITER_LIMIT_MAX).contains(&s.miter_limit)
@@ -585,10 +587,11 @@ fn expand_geometry(
                     &mut dots,
                 )?
             };
-            let mut out = super::outline_geometry(
+            let mut out = super::outline_geometry_ends(
                 &dashed,
                 width + dilation * 2.,
-                &s.cap,
+                super::resolved_start_cap(s),
+                super::resolved_end_cap(s),
                 &s.join,
                 s.miter_limit,
                 tolerance,
@@ -625,10 +628,11 @@ fn expand_geometry(
                     &mut dots,
                 )?
             };
-            out.extend(super::outline_geometry(
+            out.extend(super::outline_geometry_ends(
                 &dashed,
                 width + dilation * 2.,
-                &s.cap,
+                super::resolved_start_cap(s),
+                super::resolved_end_cap(s),
                 &s.join,
                 s.miter_limit,
                 tolerance,
@@ -1093,7 +1097,7 @@ fn emit(
     };
     if ps.len() < 2 {
         if let Some(p) = ps.first()
-            && s.cap == "round"
+            && (super::resolved_start_cap(s) == "round" || super::resolved_end_cap(s) == "round")
         {
             push(super::disk(p.p, (p.left + p.right) / 2., tolerance)?)?;
         }
@@ -1121,7 +1125,8 @@ fn emit(
             let left = p.p + normal * p.left;
             let right = p.p - normal * p.right;
             let r = (p.left + p.right) / 2.;
-            if s.cap == "round" && r > 0. {
+            let cap = if i == 0 { super::resolved_start_cap(s) } else { super::resolved_end_cap(s) };
+            if cap == "round" && r > 0. {
                 push(arc(
                     (left + right) * 0.5,
                     left,
@@ -1132,7 +1137,7 @@ fn emit(
                     },
                     tolerance,
                 )?)?;
-            } else if s.cap == "square" {
+            } else if cap == "square" {
                 push(super::polygon(vec![
                     left,
                     left - inward * r,
@@ -1255,6 +1260,8 @@ mod r5_marker_tests {
             width,
             align: "center".into(),
             cap: "butt".into(),
+            start_cap: None,
+            end_cap: None,
             join: "miter".into(),
             miter_limit: 4.,
             dash: String::new(),

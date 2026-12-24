@@ -58,8 +58,8 @@ const figmaBindings: ShortcutBinding[] = [
   // The native Plugins item displays this accelerator; the renderer owns it
   // because Windows/Linux Alt chords stay out of the native menu accelerator table.
   { command: 'figma-run-last-plugin', combo: 'Alt+Mod+P', physicalCode: 'KeyP' },
-  { command: 'toggle-outlines', combo: 'Shift+O' },
   { command: 'toggle-outlines', combo: 'Mod+Y' },
+  { command: 'toggle-outlines', combo: 'Shift+O' },
   { command: 'detach-instance', combo: 'Mod+Alt+B' },
   { command: 'toggle-pixel-grid', combo: "Shift+'", physicalCode: 'Quote' },
   { command: 'toggle-pixel-snapping', combo: "Mod+Shift+'", physicalCode: 'Quote' },
@@ -674,7 +674,6 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       )
     }
   } else {
-    if (platform === 'mac') bindings.unshift({ command: 'toggle-outlines', combo: 'Mod+Shift+O' })
     if (uiMode !== 'sketch' && (profile === 'figma-like' || uiMode === 'figma')) {
       bindings.push(
         { command: 'toggle-dev-mode', combo: 'Shift+D', physicalCode: 'KeyD' },
@@ -705,7 +704,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       // conversion of strokes have separate shortcuts.
       { command: 'eraser-or-prototype', combo: 'Shift+E' },
       { command: 'delete-and-heal', combo: platform === 'mac' ? 'Shift+Backspace' : 'Shift+Delete' },
-      { command: 'outline-stroke', combo: platform === 'mac' ? 'Mod+Alt+O' : 'Mod+Shift+O' },
+      { command: 'outline-stroke', combo: 'Mod+Shift+O' },
       { command: 'join-paths', combo: 'Mod+J', physicalCode: 'KeyJ' },
       // Mac desktop Figma "Remove stroke" is Shift+/. On a US keyboard that
       // chord reports key "?" and code Slash. Control is not part of it:

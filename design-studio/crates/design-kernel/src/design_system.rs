@@ -1792,6 +1792,8 @@ fn default_stroke_with_paint(paint: crate::scene::Paint) -> crate::scene::Stroke
         width: 1.0,
         align: "center".into(),
         cap: "round".into(),
+        start_cap: None,
+        end_cap: None,
         join: "round".into(),
         miter_limit: crate::stroke::default_miter_limit(),
         dash: String::new(),

@@ -816,7 +816,7 @@ pub struct Stroke {
     #[serde(default = "center", skip_serializing_if = "is_center")]
     pub align: String,
     #[serde(default = "round", skip_serializing_if = "is_round")]
-    pub cap: String,
+    pub cap: String, #[serde(default, skip_serializing_if = "Option::is_none")] pub start_cap: Option<String>, #[serde(default, skip_serializing_if = "Option::is_none")] pub end_cap: Option<String>,
     #[serde(default = "round", skip_serializing_if = "is_round")]
     pub join: String,
     /// SVG/FIG/Sketch miter limit. 4 is the historical renderer cap and is omitted.
@@ -2658,7 +2658,7 @@ impl Node {
                 let open = crate::vector_offset_edit::offset_open_contours(
                     &lines,
                     self.path_offset,
-                    false,
+                    crate::vector_offset_edit::OffsetJoin::Round,
                     0.005,
                 )?;
                 return Ok(LocalPaths::Owned(Box::new((Path::default(), open))));

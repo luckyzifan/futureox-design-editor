@@ -111,12 +111,17 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
     if (edge.from === edge.to) continue
     endpointRoles.add(edge.from === point.id ? 'start' : 'end')
   }
-  const primaryStroke = node.strokes[0]
+  const primaryStrokeIndex = Math.max(0, node.strokes.findIndex(stroke => stroke.visible))
+  const primaryStroke = node.strokes[primaryStrokeIndex]
+  const restoreCanvasFocus = () => {
+    if (typeof document === 'undefined') return
+    document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+  }
   const updateStroke = (label: string, fn: (stroke: Stroke) => void) => {
     if (!enabled || !primaryStroke || editor.state.doc.nodes[node.id] !== node || editor.sessionGeneration !== session ||
         editor.topSelection()[0] !== node.id) return
     editor.update([node.id], draft => {
-      const stroke = draft.strokes[0]
+      const stroke = draft.strokes[primaryStrokeIndex]
       if (stroke) fn(stroke)
     }, label)
   }
@@ -184,15 +189,23 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
     {primaryStroke && endpointRoles.size > 0 && <div className="vector-point-endpoints" data-testid="vector-point-endpoints">
       {(['start', 'end'] as const).filter(role => endpointRoles.has(role)).map(role => {
         const marker = (role === 'start' ? primaryStroke.startMarker : primaryStroke.endMarker) ?? 'none'
+        const initialCap = role === 'start' ? primaryStroke.startCap : primaryStroke.endCap
+        const activeCap = initialCap ?? primaryStroke.cap
         const roleLabel = role === 'start' ? (en ? 'Start point' : '起点') : (en ? 'End point' : '终点')
         return <div key={role} className="vector-point-endpoint" data-testid={`vector-point-endpoint-${role}`}>
           <h4>{roleLabel}</h4>
           <div className="vector-point-caps" role="group" aria-label={`${roleLabel} ${en ? 'cap' : '端点样式'}`}>
             {CAPS.map(cap => <button key={cap.value} type="button"
               aria-label={`${roleLabel} ${en ? cap.en : cap.zh}`}
-              aria-pressed={primaryStroke.cap === cap.value}
+              aria-pressed={activeCap === cap.value}
               data-testid={`vector-point-cap-${role}-${cap.value}`}
-              disabled={!enabled} onClick={() => updateStroke('修改矢量端点样式', stroke => { stroke.cap = cap.value })}>
+              disabled={!enabled} onClick={() => {
+                updateStroke('修改矢量端点样式', stroke => {
+                  if (role === 'start') stroke.startCap = cap.value
+                  else stroke.endCap = cap.value
+                })
+                restoreCanvasFocus()
+              }}>
               {en ? cap.en : cap.zh}
             </button>)}
           </div>
@@ -204,15 +217,18 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
               disabled={!enabled}
               minMenuWidth={120}
               options={MARKERS.map(item => ({ value: item.value, label: en ? item.en : item.zh }))}
-              onChange={next => updateStroke('修改矢量端点箭头', stroke => {
-                if (role === 'start') {
-                  if (next === 'none') delete stroke.startMarker
-                  else stroke.startMarker = next
-                } else {
-                  if (next === 'none') delete stroke.endMarker
-                  else stroke.endMarker = next
-                }
-              })}
+              onChange={next => {
+                updateStroke('修改矢量端点箭头', stroke => {
+                  if (role === 'start') {
+                    if (next === 'none') delete stroke.startMarker
+                    else stroke.startMarker = next
+                  } else {
+                    if (next === 'none') delete stroke.endMarker
+                    else stroke.endMarker = next
+                  }
+                })
+                restoreCanvasFocus()
+              }}
             />
           </label>
         </div>

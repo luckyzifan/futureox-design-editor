@@ -81,7 +81,7 @@ const NATIVE_RESERVED_SHORTCUTS: readonly ReservedShortcutRule[] = [
   { combo: 'Mod+.', command: 'toggle-ui', uiMode: 'sketch' },
   { combo: 'Mod+Alt+S', command: 'save-version-history', uiMode: 'figma' },
   { combo: 'Mod+T', command: 'new-tab', uiMode: 'figma', desktopOnly: true },
-  // Native Sketch File > Open; Figma keeps Mod+Shift+O for Toggle Outlines.
+  // Native Sketch File > Open; Figma uses Mod+Shift+O for Outline Stroke.
   { combo: 'Mod+Shift+O', command: 'open-document', uiMode: 'sketch' },
   // Sketch's Control+1/2 workspace switch; Figma's Windows/Linux Mod+1/2
   // remain the existing zoom defaults and are intentionally not reserved.

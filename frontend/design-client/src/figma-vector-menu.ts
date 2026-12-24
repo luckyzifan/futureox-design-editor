@@ -12,7 +12,8 @@ import { uid, type DesignDocument, type DesignNode, type Edge, type Network, typ
 /** Commands in Figma's Vector menu that operate on the selected path. The
  * application menu sends these by name; the canvas keeps one undoable edit. */
 export type FigmaVectorOperationKind = 'simplify' | 'offset'
-export type FigmaOffsetJoin = 'round' | 'square'
+export type FigmaOffsetJoin = 'round' | 'square' | 'miter' | 'bevel'
+const figmaOffsetJoins: readonly FigmaOffsetJoin[] = ['round', 'square', 'miter', 'bevel']
 
 export type FigmaVectorOperationTarget = {
   document: DesignDocument
@@ -863,9 +864,9 @@ export function previewFigmaVectorOperation(target: FigmaVectorOperationTarget, 
   if (!target.offsetJoins) {
     // Retain the existing live round offset for derived layers and strokes
     // with side-specific attributes that cannot be baked as an ordinary path.
-    return { ...source, pathOffset: amount }
+    return join === 'round' ? { ...source, pathOffset: amount } : undefined
   }
-  const { bounds, geometry } = kernelPrepareVectorOffset(source, amount, join === 'square')
+  const { bounds, geometry } = kernelPrepareVectorOffset(source, amount, join)
   const next = structuredClone(source)
   clearPrimitiveShapeProperties(next)
   delete next.network
@@ -878,7 +879,7 @@ export function previewFigmaVectorOperation(target: FigmaVectorOperationTarget, 
 
 export function applyFigmaVectorOperation(editor: Editor, target: FigmaVectorOperationTarget, raw: number, join: FigmaOffsetJoin = 'round') {
   if (!figmaVectorOperationIsCurrent(editor, target) || !validFigmaVectorValue(target, raw) ||
-      (join === 'square' && !target.offsetJoins)) return
+      !figmaOffsetJoins.includes(join) || (join !== 'round' && !target.offsetJoins)) return
   const prepared = previewFigmaVectorOperation(target, raw, join)
   if (!prepared) return { status: 'unchanged' as const, revision: editor.state.version }
   return editor.change(target.kind === 'simplify' ? '简化矢量' : '偏移矢量', draft => {

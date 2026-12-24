@@ -15,6 +15,8 @@ fn same_stroke_geometry(old: &Stroke, next: &Stroke) -> bool {
         width,
         align,
         cap,
+        start_cap,
+        end_cap,
         join,
         miter_limit,
         dash,
@@ -30,6 +32,8 @@ fn same_stroke_geometry(old: &Stroke, next: &Stroke) -> bool {
         && *width == next.width
         && *align == next.align
         && *cap == next.cap
+        && *start_cap == next.start_cap
+        && *end_cap == next.end_cap
         && *join == next.join
         && *miter_limit == next.miter_limit
         && *dash == next.dash

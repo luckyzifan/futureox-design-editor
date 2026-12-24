@@ -646,10 +646,34 @@ pub(crate) fn outline_with_miter_limit(
     outline_geometry(cs, width, cap, join, limit, tolerance, &mut 0)
 }
 // Internal normalized units must not be tested against authored width limits.
+pub(crate) fn resolved_start_cap(s: &crate::scene::Stroke) -> &str { s.start_cap.as_deref().unwrap_or(&s.cap) }
+pub(crate) fn resolved_end_cap(s: &crate::scene::Stroke) -> &str { s.end_cap.as_deref().unwrap_or(&s.cap) }
 pub(super) fn outline_geometry(
     cs: &[Contour],
     width: f64,
     cap: &str,
+    join: &str,
+    miter_limit: f64,
+    tolerance: f64,
+    output_points: &mut usize,
+) -> Result<Vec<Contour>, String> {
+    outline_geometry_ends(
+        cs,
+        width,
+        cap,
+        cap,
+        join,
+        miter_limit,
+        tolerance,
+        output_points,
+    )
+}
+
+pub(super) fn outline_geometry_ends(
+    cs: &[Contour],
+    width: f64,
+    start_cap: &str,
+    end_cap: &str,
     join: &str,
     miter_limit: f64,
     tolerance: f64,
@@ -678,7 +702,7 @@ pub(super) fn outline_geometry(
             ps.pop();
         }
         if ps.len() < 2 {
-            if cap == "round" && !ps.is_empty() {
+            if (start_cap == "round" || end_cap == "round") && !ps.is_empty() {
                 push(disk(ps[0], r, tolerance)?)?;
             }
             continue;
@@ -694,13 +718,11 @@ pub(super) fn outline_geometry(
             }
             let tangent = delta * (1. / len);
             let normal = tangent.normal() * r;
-            if !c.closed && cap == "square" {
-                if i == 0 {
-                    a = a - tangent * r;
-                }
-                if i == edges - 1 {
-                    b = b + tangent * r;
-                }
+            if !c.closed && i == 0 && start_cap == "square" {
+                a = a - tangent * r;
+            }
+            if !c.closed && i == edges - 1 && end_cap == "square" {
+                b = b + tangent * r;
             }
             push(polygon(vec![
                 a + normal,
@@ -712,6 +734,7 @@ pub(super) fn outline_geometry(
         for i in 0..ps.len() {
             let p = ps[i];
             if !c.closed && (i == 0 || i == ps.len() - 1) {
+                let cap = if i == 0 { start_cap } else { end_cap };
                 if cap == "round" {
                     push(disk(p, r, tolerance)?)?;
                 }
@@ -980,7 +1003,7 @@ pub(crate) fn expand_network_with_zero_seams(
                         pts[0],
                         pts[0] - pts[1],
                         half_width,
-                        &stroke.cap,
+                        resolved_start_cap(stroke),
                         expansion,
                         &mut out,
                     )?;
@@ -991,7 +1014,7 @@ pub(crate) fn expand_network_with_zero_seams(
                         pts[n - 1],
                         pts[n - 1] - pts[n - 2],
                         half_width,
-                        &stroke.cap,
+                        resolved_end_cap(stroke),
                         expansion,
                         &mut out,
                     )?;

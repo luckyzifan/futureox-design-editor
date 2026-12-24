@@ -95,14 +95,18 @@ test('#4726a Sketch binds Convert to Outlines to Alt+Cmd+O and leaves Close Path
   expect(shortcutLabel('close-path', sketchMac)).toBeUndefined()
 })
 
-test('#4726a Figma keeps the official split: ⇧⌘O shows outlines, ⌥⌘O outlines strokes', () => {
+test('#4726a Figma keeps the official split: ⇧⌘O outlines strokes, ⌘Y / ⇧O show outlines', () => {
   const figmaMac = { profile: 'figma-like', platform: 'mac', uiMode: 'figma' } as const satisfies ShortcutContext
   const bindings = shortcutBindings(figmaMac)
   expect(bindings.filter(binding => binding.combo === 'Mod+Shift+O').map(binding => binding.command))
-    .toEqual(['toggle-outlines'])
-  expect(bindings.filter(binding => binding.combo === 'Mod+Alt+O').map(binding => binding.command))
     .toEqual(['outline-stroke'])
-  expect(shortcutLabel('outline-stroke', figmaMac)).toBe('⌥⌘O')
+  expect(bindings.filter(binding => binding.combo === 'Mod+Y').map(binding => binding.command))
+    .toEqual(['toggle-outlines'])
+  expect(bindings.filter(binding => binding.combo === 'Shift+O').map(binding => binding.command))
+    .toEqual(['toggle-outlines'])
+  expect(bindings.filter(binding => binding.combo === 'Mod+Alt+O')).toEqual([])
+  expect(shortcutLabel('outline-stroke', figmaMac)).toBe('⇧⌘O')
+  expect(shortcutLabel('toggle-outlines', figmaMac)).toBe('⌘Y')
 })
 
 test('#4726b the hotspot tool reads Hotspot/热点 in both locales while W stays on the tool and I on the interaction', () => {

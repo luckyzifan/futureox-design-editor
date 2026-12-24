@@ -5213,7 +5213,7 @@ export class Editor {
       }
       if (source.repeat || source.strokeWeights || source.strokes.some(stroke => stroke.sideWeights) ||
           createNewLayer && (source.mask || source.maskChain)) return false
-      const { bounds: box, geometry } = kernelPrepareVectorOffset(source, offset, false)
+      const { bounds: box, geometry } = kernelPrepareVectorOffset(source, offset, 'round')
       const baked = cloneValue(source)
       baked.kind = 'vector'
       // A horizontal or vertical line offsets to a zero-extent axis; the

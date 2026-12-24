@@ -246,7 +246,7 @@ import { createImportedCopy } from './import-identity'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { openAppImportDialog, type AppImportDialogMode } from './app-import-dialog'
 import { AppDesignToolbar } from './AppDesignToolbar'
-import { FigmaMainMenuSections, figmaFileSectionLabel } from './FigmaMainMenuSections'
+import { FigmaMainMenuSections, FigmaFileHistoryItems, figmaFileSectionLabel } from './FigmaMainMenuSections'
 import {
   figmaDrawPaintTools,
   loadAgentDock,
@@ -3833,7 +3833,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 {desktopSession?.supportsWorkspace && !source && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.duplicateDocument() }}>
                   {menuText.duplicateDocument} {uiMode === 'sketch' && <kbd>{formatShortcutCombo('Mod+Shift+S', shortcutContext.platform)}</kbd>}
                 </button>}
-                {desktopSession && desktopStatus.sourceName && !source && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.revert() }}>{menuText.revertToSaved}</button>}
+                {desktopSession && desktopStatus.sourceName && !source && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.revert() }}>{menuText.revertToSaved}</button>}<FigmaFileHistoryItems editor={editor} locale={locale} shortcutContext={shortcutContext} disabled={!ready || switching || desktopStatus.busy || !!source || !!largeDocument} openHistory={milestone => { setMenu(false); setHistoryCreateMilestone(milestone); setShowHistory(true) }} />
                 <button disabled={!ready || desktopStatus.busy} onClick={() => {
                   if (source) { setMenu(false); void source.exportFile() }
                   else if (desktopSession) { setMenu(false); void desktopSession.save(true) }
@@ -3859,10 +3859,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 <button type="button" disabled={!!source && !source.editingCanvas} onClick={() => { if (source && !source.editingCanvas) return; setShowFramesPdf(true); setMenu(false) }}>{menuText.exportFramesPdf}</button>
                 <button type="button" disabled={!!source && !source.editingCanvas} onClick={() => { if (source && !source.editingCanvas) return; setPrintDialogMode('page-setup'); setMenu(false) }}>{menuText.pageSetup}</button>
                 <button type="button" disabled={!!source && !source.editingCanvas} onClick={() => { if (source && !source.editingCanvas) return; setPrintDialogMode('print'); setMenu(false) }}>{menuText.printDocument}{uiMode !== 'sketch' && <kbd>{formatShortcutCombo('Mod+P', shortcutContext.platform)}</kbd>}</button>
-                {(['svg', 'png'] as const).map((format) => <button key={format} onClick={() => { void generateExport(format); setMenu(false) }}>{locale === 'en' ? 'Export' : '导出'} {format.toUpperCase()}{format === 'png' ? ' @2x' : ''}</button>)}
+                <button type="button" onClick={() => { void generateExport('png'); setMenu(false) }}>{menuText.exportPng2x}</button>
               </>
               return uiMode === 'figma' ? <>
-                <details className="figma-menu-group" data-figma-menu-section="file" open><summary>{figmaFileSectionLabel(locale)}</summary><div className="figma-menu-group-items">{fileActions}</div></details>
+                <details className="figma-menu-group" data-figma-menu-section="file"><summary>{figmaFileSectionLabel(locale)}</summary><div className="figma-menu-group-items">{fileActions}</div></details>
                 <FigmaMainMenuSections editor={editor} locale={locale} shortcutContext={shortcutContext} close={() => setMenu(false)} openSettings={openSettings} />
               </> : fileActions
             })()}

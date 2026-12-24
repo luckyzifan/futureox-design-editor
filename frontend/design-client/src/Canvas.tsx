@@ -104,7 +104,7 @@ import { SelectionCommandError } from './commands/selection-command'
 import { selectionErrorNotice } from './selection-error-messages'
 import { boardTextEntryTarget, nextStickyNoteObjects, stickyNoteRootForText } from './board-tools'
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
-import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutLabels, shortcutPlatform } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit, useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { shortcutReferenceChord } from './shortcut-reference-chord'
 import { closeShortcutReference, recordShortcutUse, shortcutReferenceOpen } from './shortcut-reference-session'
@@ -244,7 +244,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const state = cameraFreeFlag ? { ...shell.state, view } as EditorState : shell.state
   const { locale, uiMode, interfaceScale, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder, sketchMeasureColor, figmaMaskOutlines } = useInterfacePreferences()
   const shortcutProfile = useShortcutProfile(), shortcutProfileMode = useShortcutProfileMode()
-  const outlineExitKey = shortcutLabel('toggle-outlines', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: shortcutProfileMode !== 'follow-layout' })
+  const outlineExitKey = shortcutLabels('toggle-outlines', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: shortcutProfileMode !== 'follow-layout' })
   const { paper } = useSketchAppearance()
   const hideSelection = uiMode === 'sketch' && !sketchOutlines
   const componentDrag = useSyncExternalStore(subscribeComponentDrag, componentDragSnapshot, componentDragSnapshot)
@@ -6160,11 +6160,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           e.preventDefault()
           e.stopPropagation()
           const hitId = displayedHit(world(e))
-          if (hitId && hitId !== patternPick.ownerNodeId) {
-            completePatternSourcePick(hitId)
-          } else {
-            cancelPatternSourcePick()
-          }
+          if (!hitId || !completePatternSourcePick(hitId)) cancelPatternSourcePick()
           return
         }
         // A handle that already claimed this pointer must keep its gesture.

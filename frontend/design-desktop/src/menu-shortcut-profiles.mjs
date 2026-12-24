@@ -166,7 +166,8 @@ const DECOUPLED_COMBOS = {
     "zoom-fit": "Shift+1",
     "zoom-selection": "Shift+2",
     "toggle-pixel-grid": "Shift+'",
-    "toggle-outlines": "Mod+Shift+O"
+    "toggle-outlines": "Mod+Y",
+    "outline-stroke": "Mod+Shift+O"
   },
   "mac:figma": {
     "copy-as-png": null,
@@ -176,6 +177,7 @@ const DECOUPLED_COMBOS = {
     "toggle-pixel-grid": "Ctrl+X",
     "toggle-rulers": "Ctrl+R",
     "toggle-outlines": "Shift+O",
+    "outline-stroke": "Mod+Alt+O",
     "toggle-ui": null,
     "minimize-ui": null,
     "zoom-fit": "Mod+1",

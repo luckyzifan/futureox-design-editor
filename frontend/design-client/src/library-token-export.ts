@@ -731,7 +731,7 @@ function encodePaint(value: unknown, managed: boolean, code: LibraryTokenExportE
 }
 
 const strokeKeys = new Set([
-  'sideWeights', 'startMarker', 'endMarker', 'id', 'paint', 'width', 'align', 'cap', 'join',
+  'sideWeights', 'startMarker', 'endMarker', 'id', 'paint', 'width', 'align', 'cap', 'startCap', 'endCap', 'join',
   'miterLimit', 'dash', 'dashOffset', 'centerDashes', 'widthProfile', 'visible',
 ])
 const widthPointKeys = new Set(['position', 'left', 'right'])
@@ -757,6 +757,14 @@ function encodeStroke(value: unknown, managed: boolean, code: LibraryTokenExport
   out.width = dimension(finite(stroke.width, code, 'stroke.width'))
   out.align = stroke.align
   out.lineCap = stroke.cap
+  if (stroke.startCap !== undefined) {
+    if (!strokeCaps.has(stroke.startCap)) fail(code, 'stroke.startCap')
+    out.startCap = stroke.startCap
+  }
+  if (stroke.endCap !== undefined) {
+    if (!strokeCaps.has(stroke.endCap)) fail(code, 'stroke.endCap')
+    out.endCap = stroke.endCap
+  }
   out.lineJoin = stroke.join
   out.dashArray = parseDashArray(stroke.dash, code).map(item => dimension(item))
   out.visible = optionalBoolean(stroke.visible, code, 'stroke.visible')

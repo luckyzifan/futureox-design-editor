@@ -31,7 +31,7 @@ import { sendSelection } from './sketch-send'
 import { pageMoveRoots } from './layer-drop'
 import { navigateSelection } from './selection-hierarchy'
 import { commandRecentRank, recordCommandSearchUse } from './command-recent'
-import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionOrder } from './sketch-path-commands'
+import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionOrder, canReverseSelectionPath } from './sketch-path-commands'
 import { canFlattenSelectionToBitmap, canSketchConvertToOutlines } from './sketch-flatten-bitmap'
 import { canEditBitmapSelection, canResizeBitmapToOriginalSize } from './bitmap-pixel-edit'
 import { canRotateCopies } from './sketch-rotate-copies'
@@ -639,8 +639,12 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command === 'join-paths') return canJoinSelectionPaths(editor) ? undefined :
     phrase(locale, '请选择同一父级下两条相邻的开放路径，端点重合且描边一致',
       'Select two adjacent open paths with a shared endpoint and matching strokes')
-  if (command === 'reverse-order') return canReverseSelectionOrder(editor) ? undefined :
-    phrase(locale, '请选择一条矢量路径，或同一父级下至少两个未锁定图层', 'Select a vector path or at least two unlocked sibling layers')
+  if (command === 'reverse-order') {
+    if ((context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'figma')
+      return canReverseSelectionPath(editor) ? undefined : phrase(locale, '请选择一条矢量路径', 'Select a vector path')
+    return canReverseSelectionOrder(editor) ? undefined :
+      phrase(locale, '请选择一条矢量路径，或同一父级下至少两个未锁定图层', 'Select a vector path or at least two unlocked sibling layers')
+  }
   if (command === 'rotate-copies') return canRotateCopies(editor) ? undefined :
     phrase(locale, '请选择可旋转的未锁定图层', 'Select mutable layers to rotate')
   if (command === 'fill-rule-evenodd' || command === 'fill-rule-nonzero') return canSetSelectionFillRule(editor) ? undefined :

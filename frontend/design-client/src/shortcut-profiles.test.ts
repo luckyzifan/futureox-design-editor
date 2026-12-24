@@ -25,7 +25,7 @@ function key(key: string, overrides: Partial<ShortcutKey> & { target?: EventTarg
 function mod(context: ShortcutContext) { return context.platform === 'mac' ? { metaKey: true } : { ctrlKey: true } }
 const contexts: ShortcutContext[] = ['figma-like', 'sketch-like'].flatMap(profile => ['mac', 'windows', 'linux'].flatMap(platform => [false, true].map(desktop => ({ profile, platform, desktop } as ShortcutContext))))
 
-test('Figma Shift+Command+O toggles the view without editing a selected stroked layer', async () => {
+test('Figma macOS Command+Y and Shift+O toggle outlines without editing a selected stroked layer', async () => {
   const previous = interfacePreference.getSnapshot()
   interfacePreference.set({ uiMode: 'figma' })
   try {
@@ -38,11 +38,11 @@ test('Figma Shift+Command+O toggles the view without editing a selected stroked 
     editors.push(editor)
     const before = editor.state.doc, revision = editor.state.version
     const context: ShortcutContext = { platform: 'mac', profile: 'figma-like', desktop: true, uiMode: 'figma' }
-    const outlines = () => key('O', { code: 'KeyO', metaKey: true, shiftKey: true })
+    const outlines = () => key('y', { code: 'KeyY', metaKey: true })
     await dispatchEditorShortcut(editor, outlines(), context)
     expect(editor.state.outlines).toBe(true)
     editor.select([shape.id])
-    await dispatchEditorShortcut(editor, outlines(), context)
+    await dispatchEditorShortcut(editor, key('O', { code: 'KeyO', shiftKey: true }), context)
     expect(editor.state.outlines).toBe(false)
     expect(editor.state.selection).toEqual([shape.id])
     expect(editor.state.doc).toBe(before)
@@ -404,12 +404,12 @@ describe('bounded keyboard presets', () => {
     expect(resolveShortcut(key('e', { shiftKey: true }), context)?.command).toBe('eraser-or-prototype')
     expect(resolveShortcut(key('O', { code: 'KeyO', shiftKey: true }), context)?.command).toBe('toggle-outlines')
     expect(resolveShortcut(key('y', { code: 'KeyY', metaKey: true }), context)?.command).toBe('toggle-outlines')
-    expect(resolveShortcut(key('O', { code: 'KeyO', metaKey: true, shiftKey: true }), context)?.command).toBe('toggle-outlines')
+    expect(resolveShortcut(key('O', { code: 'KeyO', metaKey: true, shiftKey: true }), context)?.command).toBe('outline-stroke')
     expect(resolveShortcut(key('O', { code: 'KeyO', ctrlKey: true, shiftKey: true }), { ...context, platform: 'windows' })?.command).toBe('outline-stroke')
-    expect(resolveShortcut(key('ø', { code: 'KeyO', metaKey: true, altKey: true }), context)?.command).toBe('outline-stroke')
+    expect(resolveShortcut(key('ø', { code: 'KeyO', metaKey: true, altKey: true }), context)).toBeNull()
     expect(resolveShortcut(key('O', { code: 'KeyO', ctrlKey: true, altKey: true }), { ...context, platform: 'windows' })).toBeNull()
-    expect(shortcutLabel('toggle-outlines', context)).toBe('⇧⌘O')
-    expect(shortcutLabel('outline-stroke', context)).toBe('⌥⌘O')
+    expect(shortcutLabel('toggle-outlines', context)).toBe('⌘Y')
+    expect(shortcutLabel('outline-stroke', context)).toBe('⇧⌘O')
     expect(resolveShortcut(key('G', { code: 'KeyG', shiftKey: true }), context)?.command).toBe('toggle-layout-guides')
     expect(resolveShortcut(key('g', { code: 'KeyG', ctrlKey: true }), context)).toBeNull()
     expect(resolveShortcut(key('g', { code: 'KeyG', ctrlKey: true }), { ...context, profile: 'sketch-like' })?.command).toBe('toggle-grid')

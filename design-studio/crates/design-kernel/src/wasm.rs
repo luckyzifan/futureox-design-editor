@@ -428,7 +428,7 @@ pub fn geometry_bounds_json(node: &str, matrix: &str) -> Result<String, JsValue>
     serde_json::to_string(&bounds::paths_bounds(&fill, &stroke, m))
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
-mod editor_geometry;
+mod editor_geometry; mod vector_offset_edit;
 #[wasm_bindgen]
 pub fn vector_fill_region_json(
     network: &str,
