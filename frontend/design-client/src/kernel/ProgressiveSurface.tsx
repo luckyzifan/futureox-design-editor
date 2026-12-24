@@ -32,6 +32,7 @@ import { FloatDisplayError, floatDisplayFailureReason } from './float-canvas-con
 import { bridgeDisplayCapability } from './host-display-policy'
 import { displayPresentationPlan } from './display-presentation-plan'
 import { TILE_SIDE, budgetTileLimit, displayTileBudget, lodBucketScale, tilesCoverBounds, type RasterTile } from './tile-cache'
+import { NATIVE_PAN_BACKING_MARGIN_X, NATIVE_PAN_BACKING_MARGIN_Y } from './navigation-backing'
 import { clipAlignedTile, planTilesAligned, planTilesWithPrefetchRim, tilePrefetchRings } from './tile-plan-aligned'
 import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingDpr, canvasSamplingScale, motionRasterScale, nativeTileMotionScale, gestureRasterScale, gestureViewportCapture } from './canvas-raster-plan'
 import { needsEffectViewport, pageHasFilteredContent, pageHasSketchBackdrop } from './canvas-effect-sampling'
@@ -44,7 +45,7 @@ import { MAX_PREVIEW_SCALE_RATIO, previewCameraScaleWithinLimit, tileHasNativePh
 import { presentKernelStatus } from '../canvas-status-label'
 import { interfacePreference, type InterfaceLocale } from '../interface-preference'
 import { fitBounds, MAX_CANVAS_ZOOM, type CanvasCamera } from '../canvas-camera'
-import { boundsContain, intersectBounds } from './page-translation'
+import { boundsContain, intersectBounds, isolatedSrgbBoard } from './page-translation'
 import { useRasterDensity } from './use-raster-density'
 import { useZoomActivity, useCameraActivity } from './use-zoom-activity'
 import { useSharpZoomActivity } from './use-sharp-zoom-activity'
@@ -58,7 +59,6 @@ import { panPrefetch } from './pan-prefetch'
 import { tilePrepareViewport, tileBatchPrepareViewport } from './tile-prepare-viewport'
 import { TileCompositeSurface } from './TileCompositeSurface'
 import { ResidentCompositeSurface, type ProjectedPageOverview } from './ResidentCompositeSurface'
-import { isolatedSrgbBoard } from './page-translation'
 import { clippedBoardPrefetch, clippedBoardSource, clippedCommitTiles, tileOnBoardLattice } from './clipped-board-drag'
 import { PresentationOwnership } from './presentation-ownership'
 import { PageResidencyCache, pageResidencyScope, prioritizePageResidents } from './page-residency-cache'
@@ -4290,7 +4290,7 @@ export function ProgressiveSurfaceImpl(
       !!tile.gpuTile && !tile.viewportPreview && !tile.lod && tile.zoom === detailLevel &&
       tileHasNativePhase(tile, requestedView, dpr) &&
       (!tile.residentDevice || tile.residentDevice.client === rasterClient && tile.residentDevice.key === previewDevice.current.key) &&
-      tileIntersectsView(tile, { ...requestedView, x: requestedView.x + 112, y: requestedView.y + 48 }, { width: width + 224, height: height + 96 })
+      tileIntersectsView(tile, { ...requestedView, x: requestedView.x + NATIVE_PAN_BACKING_MARGIN_X, y: requestedView.y + NATIVE_PAN_BACKING_MARGIN_Y }, { width: width + 2 * NATIVE_PAN_BACKING_MARGIN_X, height: height + 2 * NATIVE_PAN_BACKING_MARGIN_Y })
     const held = keepShownPreview ? heldPreviews.find(item => item === tile) : undefined
     const previewAbove = !!held && shownZoom > 0 && held.zoom > shownZoom && !previewCameraScaleWithinLimit(shownZoom, held.zoom)
     const previewUnder = !!held && !previewAbove
