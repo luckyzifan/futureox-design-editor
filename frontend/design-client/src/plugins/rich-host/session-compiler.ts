@@ -705,9 +705,13 @@ export function createCommandCompiler({
     groupPositionPrecompensated: Set<string> = new Set(flushedGroupPrecompensated),
     doc: DesignDocument = currentDoc(),
   ): AutomationOp[] {
+    if (!list.length) return []
     const ops: AutomationOp[] = []
     const synthetic = new Map<string, Working>()
-    const parentById = collectParents(doc)
+    // Pure Sketch fit patches only update existing geometry. The identical
+    // compiler loop needs no parent topology until a structural/mixed batch.
+    const parentById = list.every(command => command.type === 'sketchFitGeometry')
+      ? new Map<string, string>() : collectParents(doc)
     const childOrder = createFigmaChildOrder(doc, id => synthetic.has(id))
     const groupRemaining = new Map<string, Set<string>>()
     const kindOf = (nodeId: string): Kind | undefined => synthetic.get(nodeId)?.kind ?? projectedNode(doc, nodeId)?.kind
