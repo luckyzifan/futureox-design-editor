@@ -1,6 +1,7 @@
 import type { EditorCommand } from './editor-commands'
 import { TOOL_COMMANDS } from './tool-registry'
-import { interfacePreference, isSketchCommandBarCombo, shortcutOverridesForProfile, type FigmaKeyboardLayout, type ShortcutOverrides, type UiMode } from './interface-preference'
+import { interfacePreference, isShortcutCombo, isSketchCommandBarCombo, shortcutOverridesForProfile, type FigmaKeyboardLayout, type ShortcutOverrides, type UiMode } from './interface-preference'
+import { EMPTY_SHORTCUT_OVERRIDES } from './shortcut-overrides'
 import { sketchBooleanCommands, sketchBooleanCommandIds } from './sketch-boolean-commands'
 import { pixelPreviewShortcut } from '../../design-desktop/src/shortcut-platform.mjs'
 
@@ -352,6 +353,65 @@ function pixelPreviewBinding(platform: ShortcutPlatform): ShortcutBinding {
   return { command: 'toggle-pixel-preview', combo: pixelPreviewShortcut(platform), physicalCode: 'KeyP' }
 }
 
+export function shortcutComboSignature(combo: string, platform: ShortcutPlatform): string | undefined {
+  if (!isShortcutCombo(combo)) return undefined
+  const parts = combo.split('+')
+  const key = parts.pop()!
+  const modifiers = new Set<string>()
+  for (const part of parts) {
+    if (part === 'Mod') modifiers.add(platform === 'mac' ? 'Meta' : 'Ctrl')
+    else if (part === 'Ctrl') modifiers.add('Ctrl')
+    else if (part === 'Alt') modifiers.add('Alt')
+    else if (part === 'Shift') modifiers.add('Shift')
+    else if (part === 'Meta') modifiers.add('Meta')
+  }
+  return `${[...modifiers].sort().join('+')}|${key.toUpperCase()}`
+}
+
+// Persisted/customized keys may predate profile isolation. Keep their saved
+// values, but never apply an override that steals another current shortcut.
+// A preset may itself have intentional contextual aliases; only conflicting
+// custom entries are deactivated. Iteration handles restored default aliases.
+const effectiveOverridesCache = new WeakMap<ShortcutOverrides, WeakMap<readonly ShortcutBinding[], ShortcutOverrides>>()
+export function effectiveShortcutOverrides(context: ShortcutContext, saved?: ShortcutOverrides): ShortcutOverrides {
+  const layout = shortcutContextForLayout(context)
+  const raw = saved ?? shortcutOverridesForProfile(interfacePreference.getSnapshot().shortcutOverrides, layout.profile)
+  if (!Object.keys(raw).length) return raw
+  const defaults = shortcutBindings(layout, EMPTY_SHORTCUT_OVERRIDES)
+  let byDefault = effectiveOverridesCache.get(raw)
+  if (!byDefault) { byDefault = new WeakMap(); effectiveOverridesCache.set(raw, byDefault) }
+  const cached = byDefault.get(defaults)
+  if (cached) return cached
+  const defaultOwners = new Map<string, Set<string>>()
+  for (const binding of defaults) {
+    const signature = shortcutComboSignature(binding.combo, layout.platform)
+    if (!signature) continue
+    const owners = defaultOwners.get(signature) ?? new Set<string>()
+    owners.add(binding.command); defaultOwners.set(signature, owners)
+  }
+  const active = new Map(Object.entries(raw))
+  while (active.size) {
+    const owners = new Map<string, string[]>()
+    const rejected = new Set<string>()
+    for (const [command, combo] of active) {
+      const signature = shortcutComboSignature(combo, layout.platform)
+      if (!signature) { rejected.add(command); continue }
+      const custom = owners.get(signature) ?? []
+      custom.push(command); owners.set(signature, custom)
+      for (const owner of defaultOwners.get(signature) ?? []) {
+        if (owner !== command && !active.has(owner)) rejected.add(command)
+      }
+    }
+    for (const commands of owners.values()) if (commands.length > 1)
+      for (const command of commands) rejected.add(command)
+    if (!rejected.size) break
+    for (const command of rejected) active.delete(command)
+  }
+  const result = active.size === Object.keys(raw).length ? raw : Object.freeze(Object.fromEntries(active))
+  byDefault.set(defaults, result)
+  return result
+}
+
 /** Bindings belong to the active editor layout; portable editing keys are shared. */
 const bindingCache = new Map<string, readonly ShortcutBinding[]>()
 export function shortcutBindings(context: ShortcutContext, overridesOverride?: ShortcutOverrides): readonly ShortcutBinding[] {
@@ -370,12 +430,15 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
   const preferences = interfacePreference.getSnapshot()
   const commandBar = profile === 'sketch-like' && platform === 'mac'
     ? preferences.sketchCommandBar : 'Mod+K'
-  const overrides = overridesOverride ?? shortcutOverridesForProfile(preferences.shortcutOverrides, profile)
-  const overrideSignature = Object.entries(overrides).sort(([a], [b]) => a.localeCompare(b))
+  const rawOverrides = overridesOverride ?? shortcutOverridesForProfile(preferences.shortcutOverrides, profile)
+  const overrideSignature = Object.entries(rawOverrides).sort(([a], [b]) => a.localeCompare(b))
     .map(([command, combo]) => `${command}=${combo}`).join(',')
-  const cacheKey = `${commandBar}:${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}:${figmaDev ? 'dev' : 'design'}:${layout.vectorEdit ? 'vector-edit' : 'design'}:${layout.figjam ? 'figjam' : 'design'}:${layout.profileExplicit ? 'explicit' : 'layout'}:${overrideSignature}`
+  const cacheKey = `${commandBar}:${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}:${figmaDev ? 'dev' : 'design'}:${layout.vectorEdit ? 'vector-edit' : 'design'}:${layout.figjam ? 'figjam' : 'design'}:${layout.profileExplicit ? 'explicit' : 'layout'}:${overridesOverride && overrideSignature ? 'raw' : 'safe'}:${overrideSignature}`
   const cached = bindingCache.get(cacheKey)
   if (cached) return cached
+  // Validate a stored set only on the cache miss; repeated key dispatch keeps
+  // the original lookup path. Raw explicit overrides are a separate cache key.
+  const overrides = overridesOverride ?? effectiveShortcutOverrides(layout, rawOverrides)
   const tools = new Map<string, string | undefined>(TOOL_COMMANDS.filter(c => c.tool && c.shortcut).map(c => [c.id, c.shortcut]))
   const sketchMarquee = uiMode === 'sketch' || (!uiMode && profile === 'sketch-like')
   tools.delete(sketchMarquee ? 'set-tool-cut' : 'set-tool-marquee')

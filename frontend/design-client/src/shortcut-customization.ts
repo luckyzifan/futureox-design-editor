@@ -4,7 +4,7 @@ import {
   shortcutOverridesForScheme, shortcutSchemeForProfile, shortcutSchemeForUiMode, withShortcutOverrides,
 } from './shortcut-overrides'
 import {
-  shortcutBindings, shortcutKeyFromKeyEvent, shortcutPlatform, type ShortcutContext, type ShortcutKey, type ShortcutPlatform,
+  shortcutBindings, shortcutComboSignature as comboSignature, shortcutKeyFromKeyEvent, shortcutPlatform, type ShortcutContext, type ShortcutKey, type ShortcutPlatform,
 } from './shortcut-profiles'
 
 export type ShortcutAssignmentResult =
@@ -51,20 +51,6 @@ export function recordShortcutCombo(event: ShortcutKey, platform: ShortcutPlatfo
   return result.ok ? result.combo : undefined
 }
 
-function comboSignature(combo: string, platform: ShortcutPlatform): string | undefined {
-  if (!isShortcutCombo(combo)) return undefined
-  const parts = combo.split('+')
-  const key = parts.pop()!
-  const modifiers = new Set<string>()
-  for (const part of parts) {
-    if (part === 'Mod') modifiers.add(platform === 'mac' ? 'Meta' : 'Ctrl')
-    else if (part === 'Ctrl') modifiers.add('Ctrl')
-    else if (part === 'Alt') modifiers.add('Alt')
-    else if (part === 'Shift') modifiers.add('Shift')
-    else if (part === 'Meta') modifiers.add('Meta')
-  }
-  return `${[...modifiers].sort().join('+')}|${key.toUpperCase()}`
-}
 
 type ReservedShortcutRule = Readonly<{
   combo: string

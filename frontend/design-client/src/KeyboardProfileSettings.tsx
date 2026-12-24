@@ -3,7 +3,7 @@ import { platformModifierText } from './interface-messages'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
 import { desktopBridge } from './desktop'
-import { formatShortcutCombo, recordSketchCommandBar, shortcutBindings, shortcutLabel, shortcutPlatform, toolShortcutLabel, type ShortcutAction } from './shortcut-profiles'
+import { effectiveShortcutOverrides, formatShortcutCombo, recordSketchCommandBar, shortcutBindings, shortcutLabel, shortcutPlatform, toolShortcutLabel, type ShortcutAction } from './shortcut-profiles'
 import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type ShortcutProfileMode } from './shortcut-preference'
 import { shortcutOverridesForScheme, shortcutSchemeForProfile, withShortcutOverrides } from './shortcut-overrides'
 import { applyShortcutOverride, recordShortcutComboDetailed, reservedShortcutLabel, resetAllShortcutOverrides, resetShortcutOverride, shortcutConflictCommand } from './shortcut-customization'
@@ -35,6 +35,7 @@ const copy = {
     storage: '当前存储不可用，快捷键仅在本次会话生效。',
     customised: '已自定义',
     resetAll: '重置全部快捷键',
+    inactiveOverride: '已保存的自定义快捷键与当前方案冲突，暂未生效。请改键或恢复默认。',
   },
   en: {
     follow: (layout: string) => `Follow Layout (${layout})`,
@@ -60,6 +61,7 @@ const copy = {
     storage: 'Storage is unavailable; shortcuts apply to this session only.',
     customised: 'Customized',
     resetAll: 'Reset all shortcuts',
+    inactiveOverride: 'This saved shortcut conflicts with the current scheme and is inactive. Change or reset it.',
   },
 } as const
 
@@ -95,7 +97,8 @@ export function KeyboardProfileSettings() {
       shortcutOverrides: withShortcutOverrides(snapshot.shortcutOverrides, scheme, overrides),
     }))
   }
-  const commandBarValue = sketchCommandBarCombo(shortcutOverrides['open-command-search'] ?? sketchCommandBar)
+  const effectiveOverrides = effectiveShortcutOverrides(context, shortcutOverrides)
+  const commandBarValue = sketchCommandBarCombo(effectiveOverrides['open-command-search'] ?? sketchCommandBar)
   const layoutName = uiMode === 'sketch' ? 'Sketch' : 'Figma'
   const profileName = profile === 'sketch-like' ? local.sketchLike : local.figmaLike
   const followLabel = local.follow(layoutName)
@@ -131,9 +134,10 @@ export function KeyboardProfileSettings() {
     return [...map.entries()].map(([command, row]) => ({
       command,
       ...row,
-      overridden: Object.prototype.hasOwnProperty.call(shortcutOverrides, command),
+      overridden: Object.hasOwn(shortcutOverrides, command),
+      inactive: Object.hasOwn(shortcutOverrides, command) && !Object.hasOwn(effectiveOverrides, command),
     }))
-  }, [bindings, locale, platform, shortcutOverrides, tools, uiMode])
+  }, [bindings, locale, platform, shortcutOverrides, effectiveOverrides, tools, uiMode])
   const normalizedQuery = query.trim().toLowerCase()
   const visibleRows = useMemo(() => rows.filter(row => !normalizedQuery ||
     row.label.toLowerCase().includes(normalizedQuery) || row.command.includes(normalizedQuery) ||
@@ -253,7 +257,7 @@ export function KeyboardProfileSettings() {
           const isEditing = editing === row.command
           const rowError = error?.command === row.command ? error : null
           return <div key={row.command} className="keyboard-shortcut-row" role="listitem" data-shortcut-command={row.command}
-            data-customized={row.overridden || undefined}>
+            data-customized={row.overridden && !row.inactive || undefined} data-inactive-override={row.inactive || undefined}>
             <span className="keyboard-shortcut-name">{row.label}</span>
             <span className="keyboard-shortcut-keys">{row.keys.join(' / ') || '—'}</span>
             {row.command !== 'opacity-digit' && <button type="button" className="keyboard-shortcut-edit" data-testid={`shortcut-edit-${row.command}`}
@@ -267,6 +271,7 @@ export function KeyboardProfileSettings() {
             {row.overridden && <button type="button" className="keyboard-shortcut-reset"
               data-testid={`shortcut-reset-${row.command}`} aria-label={`${local.resetCommand} ${row.label}`}
               onClick={() => { resetShortcutOverride(row.command, context); setError(null) }}>{local.reset}</button>}
+            {row.inactive && !rowError && <span role="alert" className="keyboard-shortcut-error">{local.inactiveOverride}</span>}
             {rowError && <span role="alert" className="keyboard-shortcut-error">
               {rowError.kind === 'invalid' ? local.invalid
                 : rowError.kind === 'unsupported-key' ? local.unsupportedKey(rowError.key ?? '')
