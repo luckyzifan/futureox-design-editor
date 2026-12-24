@@ -30,7 +30,7 @@ export type DesktopFontData = { font: DesktopFont; data: string; index: number; 
  * backends omit both fields, which consumers treat as a complete listing. */
 export type DesktopFontListing = { fonts: DesktopFont[]; truncated: boolean; skippedCollections: number; skippedTooLarge?: number; complete?: boolean; scanId?: string }
 export type SketchLayerAction = 'sketch-collapse-layers' | 'sketch-focus-layers' | 'sketch-find-layer' | 'sketch-reveal-layer'
-export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' | 'sketch-replace-selected-library' | 'sketch-show-comments' | 'sketch-include-resolved' | 'sketch-show-prototyping' | 'sketch-open-workspace' | 'sketch-document-settings' | 'sketch-show-selection' | 'sketch-show-highlight' | 'sketch-show-guides' |
+export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' | 'sketch-replace-selected-library' | 'sketch-show-comments' | 'sketch-include-resolved' | 'sketch-show-prototyping' | 'sketch-open-workspace' | 'sketch-document-settings' | 'sketch-add-as-library' | 'sketch-enable-library' | 'sketch-show-selection' | 'sketch-show-highlight' | 'sketch-show-guides' |
   'sketch-select-next' | 'sketch-select-previous' | 'sketch-deselect' | 'sketch-show-canvas' | 'sketch-show-assets' |
   'sketch-assets-symbols' | 'sketch-assets-text' | 'sketch-assets-layer' | 'sketch-assets-color' | 'sketch-assets-frames' | 'sketch-assets-graphics' |
   'sketch-assets-view-grid' | 'sketch-assets-view-list' |

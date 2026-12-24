@@ -29,6 +29,7 @@ import { closeShortcutReference, requestShortcutReference, shortcutReferenceOpen
 import { keyboardPlacementPoint } from './keyboard-placement'
 import { defaultLayerExportSetting } from './export-metadata'
 import { assetLink, librarySource } from './sketch-library-links'
+import { runSketchLibraryMenuCommand } from './sketch-library-commands'
 import { componentSourceId } from './component-navigation'
 import { useSketchLibraryWorkspace } from './SketchLibraryWorkspace'
 import { useDocumentWindowTitle } from './document-window-title'
@@ -154,9 +155,7 @@ import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { useFigExportReview } from './FigExportReview'
 import { fileMenuText } from './file-menu-messages'
-
 import { useSketchExportReview } from './SketchExportReview'
-
 import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, documentOpeningSuppressesCanvasLoading, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
@@ -240,7 +239,6 @@ import { reportDesktopProgress } from './desktop-progress'
 import { guidesLockedPreference } from './guides-preferences'
 import { refreshSketchData } from './sketch-data'
 import { exportDocument, exportDocumentAsync, readDesignFile } from './persistence'
-
 import { createImportedCopy } from './import-identity'
 
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
@@ -394,7 +392,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [lastDrawingTool, setLastDrawingTool] = useState<Tool>('pen')
   const [lastUtilityTool, setLastUtilityTool] = useState<Tool>('eraser')
   const [showColor, setShowColor] = useState(false)
-  const [colorPanelTab, setColorPanelTab] = useState<'color' | 'fonts'>('color')
+  const [colorPanelTab, setColorPanelTab] = useState<'general' | 'color' | 'fonts' | 'libraries'>('color')
   const [showExport, setShowExport] = useState(false)
   const [exportEntry, setExportEntry] = useState<'merged' | 'assets' | 'selection-presets' | 'page'>('merged')
   const [showSketchData, setShowSketchData] = useState(false)
@@ -2349,12 +2347,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         setLibraryPreview({base:editor.authoredDocument,selection:[...editor.state.selection],scope:only?'selection':'all'})
         return
       }
-      if (name === 'sketch-open-workspace' || name === 'sketch-document-settings') {
+      if (name === 'sketch-open-workspace' || name === 'sketch-document-settings' ||
+          name === 'sketch-add-as-library' || name === 'sketch-enable-library') {
         if (uiMode !== 'sketch' || !ready || switching || desktopStatus.busy || desktopStatus.transitioning ||
             modalOwnsKeyboard(document.activeElement) || !commitPendingEdits(editor)) return
         setMenu(false)
         if (name === 'sketch-open-workspace') openPersistentLibrary()
-        else if (!showHome) { setColorPanelTab('fonts'); setShowColor(true) }
+        else if (name === 'sketch-document-settings') { if (!showHome) { setColorPanelTab('fonts'); setShowColor(true) } }
+        else if (runSketchLibraryMenuCommand(name, editor, locale) === 'libraries' && !showHome) { setColorPanelTab('libraries'); setShowColor(true) }
         return
       }
       if (name === 'command-search') { setMenu(false); requestCommandSearch(document.activeElement); return }

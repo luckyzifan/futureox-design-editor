@@ -110,8 +110,10 @@ describe('#2243 — Sketch 2026.4.1 Text Style Picker, Include Color/Alignment/C
       expect(styleOption).toBeTruthy()
       await act(async () => { styleOption.click() })
       expect(editor.state.doc.nodes[t2.id].fontSize).toBe(24)
-      expect(editor.state.doc.nodes[t2.id].fills[0].color).toBe('#cc1122')
-      expect(editor.state.doc.nodes[t2.id].textStyle?.align).toBe('center')
+      // New Text Styles exclude Color and Alignment by default (official Sketch),
+      // so the target layer keeps its own blue color and end alignment.
+      expect(editor.state.doc.nodes[t2.id].fills[0].color).toBe('#0055ff')
+      expect(editor.state.doc.nodes[t2.id].textStyle?.align).toBe('end')
 
       // Override fontSize on t2, verify overridden detection, then Reset Overrides
       act(() => editor.update([t2.id], n => { n.fontSize = 30 }, 'Override size'))
@@ -182,8 +184,7 @@ describe('#2243 — Sketch 2026.4.1 Text Style Picker, Include Color/Alignment/C
       const styleId = createSketchTextStyle(editor, 'Body')!
       expect(styleId).toBeTruthy()
 
-      await dispatchEditorCommand(editor, 'sketch-style-include-color')
-      await dispatchEditorCommand(editor, 'sketch-style-include-alignment')
+      // New Text Styles exclude Color and Alignment by default (official Sketch).
       const styleValue = editor.state.doc.designSystem!.styles[styleId].value as Typography
       expect(styleValue.includeColor).toBe(false)
       expect(styleValue.includeAlignment).toBe(false)

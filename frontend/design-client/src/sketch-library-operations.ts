@@ -13,6 +13,7 @@ import {
 import type { Editor } from './engine'
 import { exportSketchInWorker, importFileInWorker } from './import-file-worker'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
+import { commitPendingEdits } from './pending-edits'
 import type { InterfaceLocale } from './interface-preference'
 import { interfacePreference } from './interface-preference'
 import { validateDocument, type DesignDocument } from './model'
@@ -23,6 +24,7 @@ import {
   sketchLibraryRecord,
   type SketchLibraryRecord,
 } from './sketch-library-registry'
+import { setSketchDocumentLibraryDisabledInDraft, setSketchDocumentTypeInDraft, sketchDocumentType } from './sketch-document-settings'
 
 export const SKETCH_LIBRARY_MAX_BYTES = 32 * 1024 * 1024
 
@@ -82,6 +84,79 @@ export type PreparedSketchLibraryFile = {
   warnings: string[]
   updated: boolean
   sourceFormat?: 'fig' | 'fd'
+}
+
+/** Per-document library selection is explicit in the document settings so a
+ * globally enabled library can still stay disabled in one document. */
+export function markSketchDocumentLibraryEnabled(doc: DesignDocument, id: string, enabled = true) {
+  setSketchDocumentLibraryDisabledInDraft(doc, id, !enabled)
+}
+
+/** Turn the current local document into a Library (File > Add as Library) or
+ * register a document already marked as a Library (File > Enable Library).
+ * The document body is published as a local package and the saved library type
+ * is committed through the normal Editor history before registration. */
+export async function registerCurrentDocumentAsLibrary(editor: Editor, locale: InterfaceLocale, options?: { markAsLibrary?: boolean }): Promise<boolean> {
+  const en = locale === 'en'
+  if (!commitPendingEdits(editor)) return false
+  if (options?.markAsLibrary) {
+    const result = editor.change(en ? 'Add as Library' : '添加为组件库', draft => {
+      setSketchDocumentTypeInDraft(draft, 'library')
+    })
+    if (result.status === 'rejected') {
+      const message = result.message || (en ? 'Could not set the document as a library.' : '无法将文档设为组件库。')
+      editor.notify(message, { key: 'sketchLibraryImportFailed', error: message })
+      return false
+    }
+  }
+  if (sketchDocumentType(editor.authoredDocument) !== 'library') {
+    const message = en ? 'Set this document as a Library in Document Settings first.' : '请先在文档设置中将此文档设为组件库。'
+    editor.notify(message, { key: 'sketchLibraryImportFailed', error: message })
+    return false
+  }
+  const document = editor.authoredDocument
+  try {
+    const previous = sketchLibraryRecord(document.id)
+    const probe = await publishLibrary(document, previous?.version ?? 1, true)
+    const version = previous
+      ? previous.digest === probe.digest
+        ? previous.version
+        : previous.version + 1
+      : 1
+    const pkg = { ...probe, version }
+    if (editor.authoredDocument !== document) {
+      const message = libraryMessage(locale, '文档已更改，请重试', 'The document changed. Try again.')
+      editor.notify(message, { key: 'sketchLibraryImportFailed', error: message })
+      return false
+    }
+    registerSketchLibrary({
+      id: pkg.id,
+      name: pkg.name,
+      version: pkg.version,
+      digest: pkg.digest,
+      package: pkg,
+      enabled: true,
+    })
+    editor.notify(
+      options?.markAsLibrary
+        ? libraryMessage(locale, '已将文档设为组件库', 'Added the document as a Library')
+        : libraryMessage(locale, '已启用组件库', 'Library enabled'),
+      { key: options?.markAsLibrary ? 'sketchLibraryImported' : 'sketchLibraryUpdated' },
+    )
+    return true
+  } catch (reason) {
+    const message = reason instanceof Error ? reason.message : String(reason)
+    editor.notify(message, { key: 'sketchLibraryImportFailed', error: message })
+    return false
+  }
+}
+
+export function addCurrentDocumentAsLibrary(editor: Editor, locale: InterfaceLocale) {
+  return registerCurrentDocumentAsLibrary(editor, locale, { markAsLibrary: true })
+}
+
+export function enableCurrentDocumentLibrary(editor: Editor, locale: InterfaceLocale) {
+  return registerCurrentDocumentAsLibrary(editor, locale)
 }
 
 async function beginLibraryImport(editor: Editor, request?: ImportRequest) {
@@ -179,6 +254,7 @@ export async function importSketchLibraryFile(
     const pkg = prepared.package
     activeRequest.assertCurrent()
     const result = editor.change('安装组件库', draft => {
+      markSketchDocumentLibraryEnabled(draft, pkg.id)
       installLibrary(draft, pkg, prepared.sourceFormat === 'fig' || prepared.sourceFormat === 'fd')
     })
     if (result.status === 'rejected') {

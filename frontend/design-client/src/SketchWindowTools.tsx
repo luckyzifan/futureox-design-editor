@@ -36,6 +36,7 @@ import { editableFrameCrop } from './selection-properties'
 import { frameSizePresetGate } from './frame-presets'
 import { sketchInsertTools, sketchToolMenu } from './interface-layout'
 import { rememberDocumentEditor } from './sketch-document-editor'
+import { SketchLibraryUpdateNotice } from './SketchLibraryUpdateNotice'
 
 type Menu = 'insert' | 'shapes' | 'group' | 'tools' | 'combine' | 'view' | 'overflow'
 export type SketchToolbarGroupKey = 'create' | 'edit' | 'tools' | 'combine' | 'preview'
@@ -312,6 +313,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     <ToolPopover label={name} icon={icon} className={className} disabled={!enabled} open={enabled && open === id}
       onOpenChange={next => setOpen(next ? id : null)}>{children}</ToolPopover>
   return <DesignToolbar className="sketch-window-tools" disabled={disabled}>
+    <SketchLibraryUpdateNotice editor={editor} enabled={!disabled} />
     <div className="tool-group">
       <button type="button" className="sketch-secondary-tool sketch-tier-1 command-search-trigger" aria-label={commandSearchText[locale].label}
         data-tooltip={`${commandSearchText[locale].label}${commandSearchKey ? ` (${commandSearchKey})` : ''}`} onClick={() => requestCommandSearch()}><Gem size={20} strokeWidth={1.7} fill="#ffc32d" color="#ae6500" /></button>

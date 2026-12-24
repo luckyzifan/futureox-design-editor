@@ -1,6 +1,7 @@
 use super::sketch_canvas_grids;
 #[path = "sketch_export/stack_behavior.rs"]
 mod stack_behavior;
+#[path = "sketch_export/thumbnail.rs"] mod thumbnail;
 use super::sketch_export_bake::baked_subtree;
 use super::sketch_export_compat::{
     MESH_RASTER_NOTE_PREFIX, NOISE_NOTE, SketchExportOptions, SketchExportRefusal, TEXTURE_NOTE,
@@ -12,7 +13,6 @@ use std::collections::HashMap;
 /// Handles bound by the native source session to existing archive members.
 /// The source layer codec can preserve a link without opening its pixels.
 pub type SketchImageLinks = BTreeMap<String, (String, [u32; 2])>;
-
 /// Authored `patternTileScale` for an imported tile fill. Modeled whole-pixel
 /// cells (`{scale, size}`) only replay their source scale while the fill still
 /// carries that imported cell; an edited cell keeps the derived scale.
@@ -29,7 +29,6 @@ fn pattern_scale_splice(entry: &Value, paint: Option<&Paint>, images: &ExportedI
     }
     (tile.size == cell).then(|| scale.clone())
 }
-
 pub(super) fn export_sketch_layout_grids(
     doc: &Document,
     id: &str,
@@ -123,7 +122,6 @@ pub(super) fn export_sketch_layout_grids(
     }
     note_lossy(lossy, "layout-grid-color-not-in-sketch-document");
 }
-
 pub(super) struct ExportedImages {
     source_links: Option<SketchImageLinks>,
     pub(super) archive_version: u32,
@@ -7100,6 +7098,7 @@ fn encode_sketch(
     if let Some(system) = &doc.design_system {
         for (key, value) in &system.sketch_containers {
             if key.as_str() == sketch_canvas_grids::CONTAINER_KEY
+                || thumbnail::is_private_key(key.as_str())
                 || matches!(
                     key.as_str(),
                     "sharedStyleFidelity"
@@ -7198,6 +7197,7 @@ fn encode_sketch(
         .unwrap_or_else(|| json!({}));
     push_json(&mut entries, "user.json", &user);
     push_json(&mut entries, "archive.json", &json!({"version": 1}));
+    if images.source_links.is_none() && let Some(preview) = thumbnail::sketch_thumbnail_preview(doc) && preview.len() <= 4 * 1024 * 1024 { entries.push(("previews/preview.png".into(), preview)); }
     entries.extend(page_entries);
     entries.extend(images.entries);
     write_sketch_zip(&entries)

@@ -28,6 +28,8 @@ const fileMenu = (sketch: boolean): AppMenu => ({
     ...(sketch ? [
       cmd('sketch-open-workspace', '打开工作区文档…', 'Open Workspace Document…', 'sketch-open-workspace'),
       cmd('sketch-document-settings', '文档设置…', 'Document Settings…', 'sketch-document-settings'),
+      cmd('sketch-add-as-library', '添加为组件库…', 'Add as Library…', 'sketch-add-as-library'),
+      cmd('sketch-enable-library', '启用组件库…', 'Enable Library…', 'sketch-enable-library'),
     ] : []),
     cmd('open', '打开…', 'Open…', 'open'),
     cmd('reopen-closed-tab', '重新打开已关闭的标签页', 'Reopen Closed Tab', 'reopen-closed-tab'),
@@ -96,6 +98,7 @@ const editMenu = (sketch: boolean): AppMenu => ({
       cmd('delete', '删除', 'Delete', 'delete'),
       sep,
       cmd('sketch-find-color', '查找并替换颜色…', 'Find and Replace Color…', 'sketch-find-color'),
+      cmd('sketch-replace-selected-library', '替换所选项目的组件库…', 'Replace Library for Selected Items…', 'sketch-replace-selected-library'),
       cmd('sketch-replace-library', '替换组件库…', 'Replace Library…', 'sketch-replace-library'),
       sep,
       cmd('select-all', '全选', 'Select All', 'select-all'),

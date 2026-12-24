@@ -3,7 +3,7 @@ import { CornerUpLeft, BookOpen } from 'lucide-react'
 import { jumpToNode } from './canvas-navigation'
 import { desktopBridge } from './desktop'
 import type { DesktopSession } from './desktop-session'
-import { installLibrary, prepareSketchLibrary, publishLibrary } from './design-system'
+import { prepareSketchLibrary, publishLibrary, type LibraryPackage } from './design-system'
 import type { Editor } from './engine'
 import { exportSketchInWorker, importFileInWorker } from './import-file-worker'
 import { importStep, type ImportOwner, type ImportRequest } from './import-ownership'
@@ -12,9 +12,11 @@ import { uid, type DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { resourceLimits } from './resource-budget'
 import { sketchExportFailureText } from './sketch-export-failure-text'
-import { bindLibraryActions, librarySource, registerLibrarySource, type LinkedAsset } from './sketch-library-links'
+import { bindLibraryActions, librarySource, type LinkedAsset } from './sketch-library-links'
 import { loadLibraryDocumentForEdit } from './sketch-library-operations'
 import type { SketchComponentCategory as Category } from './SketchComponentsView'
+import { applySketchLibraryUpdatePackage } from './sketch-library-updates'
+import { SketchLibraryUpdateDialog } from './SketchLibraryUpdateDialog'
 import {
   applyRegisteredSketchLibraries,
   clearSketchLibraryWorkingId,
@@ -85,6 +87,14 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
   const sketchMode = uiMode === 'sketch'
   const [trail, setTrail] = useState<Trail>()
   const [busy, setBusy] = useState(false)
+  const [pendingUpdate, setPendingUpdate] = useState<{
+    base: DesignDocument
+    previous?: DesignDocument
+    next: LibraryPackage
+    file?: File
+    workingId?: string
+    origin: Origin
+  }>()
   const lock = useRef(false)
   const registryRevision = useSyncExternalStore(
     subscribeSketchLibraryRegistry,
@@ -270,10 +280,9 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
             editor.interactionActive
           )
             return
-          const result = editor.change('更新组件库', draft => installLibrary(draft, release))
-          if (result.status === 'rejected') throw Error(result.message)
-          registerLibrarySource(editor, lib.id, file, active.current, release)
-          restore(active.origin)
+          const previous = sketchLibraryPackage(lib.id, lib.digest)?.document
+          setPendingUpdate({ base: consumer, previous, next: release, file, workingId: active.current, origin: active.origin })
+          return
         } else {
           registerSketchLibrary({
             id: lib.id,
@@ -323,10 +332,9 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
           editor.interactionActive
         )
           return
-        const result = editor.change('更新组件库', draft => installLibrary(draft, release))
-        if (result.status === 'rejected') throw Error(result.message)
-        registerLibrarySource(editor, lib.id, file, active.current, release)
-        restore(active.origin)
+        const previous = sketchLibraryPackage(lib.id, lib.digest)?.document
+        setPendingUpdate({ base: consumer, previous, next: release, file, workingId: active.current, origin: active.origin })
+        return
       } else {
         const previous = sketchLibraryRecord(lib.id)
         const nextVersion = Math.max(previous?.version ?? 1, lib.consumerVersion ?? 0) + 1
@@ -351,7 +359,35 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
   useLayoutEffect(() => {
     saveAction.current = save
   })
-  const bar = active && (
+  function finishPendingUpdate(pkg?: LibraryPackage) {
+    const pending = pendingUpdate
+    if (!pending) return
+    setPendingUpdate(undefined)
+    if (pkg) {
+      const applied = applySketchLibraryUpdatePackage(editor, pending.base, pkg, {
+        ...(pending.file ? { file: pending.file } : {}),
+        ...(pending.workingId ? { workingId: pending.workingId } : {}),
+        locale,
+      })
+      if (applied) editor.notify(en ? 'Library saved and updated' : '组件库已存储并更新', { key: 'sketchLibraryUpdated' })
+      else {
+        const message = en ? 'Could not update the linked document.' : '无法更新关联文档中的组件库。'
+        editor.notify(message, { key: 'sketchLibraryImportFailed', error: message })
+      }
+    }
+    restore(pending.origin)
+    setTrail(undefined)
+  }
+  const updateDialog = pendingUpdate ? (
+    <SketchLibraryUpdateDialog
+      previous={pendingUpdate.previous}
+      next={pendingUpdate.next}
+      locale={locale}
+      onCancel={() => finishPendingUpdate()}
+      onApply={pkg => finishPendingUpdate(pkg)}
+    />
+  ) : undefined
+  const trailBar = active && (
     <div className="sketch-library-trail">
       <button type="button" onClick={() => void back()} disabled={busy}>
         <CornerUpLeft size={14} />
@@ -388,5 +424,5 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
       )}
     </div>
   )
-  return { bar, saveAction, library: active?.library, openLibrary }
+  return { bar: <>{trailBar}{updateDialog}</>, saveAction, library: active?.library, openLibrary }
 }

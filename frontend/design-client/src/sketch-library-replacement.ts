@@ -17,6 +17,8 @@ type Library = NonNullable<DesignDocument['designSystem']>['libraries'][string]
 type Problem = 'missing'|'ambiguous'|'unavailable'|'incompatible'
 export type LibrarySwapRow = {
   id:string; page:string; from:string; label:string; to?:string; problem?:Problem
+  /** Stable remote target ID when the replacement library is installed in the same transaction. */
+  toSource?:string
   overrideKey?:string; propertyKey?:string
 }
 
@@ -184,15 +186,36 @@ function resourceIndex(doc: DesignDocument, library:string) {
 }
 
 /** Revalidate the same rows before committing a mixed replacement. An
- * ambiguous style or color never silently chooses the first namesake. */
+ * ambiguous style or color never silently chooses the first namesake. When a
+ * global library package is supplied it is installed into a probe copy so the
+ * same preview works before the target is embedded in the document. */
 export function previewLibraryResources(doc:DesignDocument, from:string, to:string, kind:LibraryKind,
-  selection?:readonly string[]):AssetRow[] {
-  const s=doc.designSystem
-  if (!s?.libraries[from] || !s.libraries[to] || from===to) return []
-  const rows:AssetRow[] = kind==='symbol'||kind==='all' ? previewLibrarySwaps(doc,from,to,selection) : []
-  if (kind==='symbol') return rows
-  const a=resourceIndex(doc,from),b=resourceIndex(doc,to)
-  const parent=allParents(doc)
+  selection?:readonly string[], targetPackage?:LibraryPackage):AssetRow[] {
+  const initial=doc.designSystem
+  if (!initial?.libraries[from] || from===to) return []
+  let working=doc
+  const installingTarget=!initial.libraries[to]
+  if (installingTarget) {
+    if (!targetPackage || targetPackage.id.toLowerCase()!==to.toLowerCase() || !targetPackage.document?.id) return []
+    working=cloneValue(doc)
+    installLibrary(working, targetPackage)
+  }
+  const s=working.designSystem
+  if (!s) return []
+  const rows:AssetRow[] = kind==='symbol'||kind==='all' ? previewLibrarySwaps(working,from,to,selection) : []
+  const attachSourceTargets=(list:AssetRow[])=>{
+    if (!installingTarget) return list
+    const library=working.designSystem?.libraries[to]
+    if (!library) return list
+    const localToSource=new Map(Object.entries(library.nodeMap).map(([source,local])=>[local,source]))
+    for (const row of list) {
+      if (row.kind===undefined && row.to && localToSource.has(row.to)) row.toSource=localToSource.get(row.to)
+    }
+    return list
+  }
+  if (kind==='symbol') return attachSourceTargets(rows)
+  const a=resourceIndex(working,from),b=resourceIndex(working,to)
+  const parent=allParents(working)
   const pages=new Set(Object.values(s.libraries).map(lib=>lib.pageId))
   const libraryNodes=new Set(Object.values(s.libraries).flatMap(lib=>Object.values(lib.nodeMap)))
   const roots=selection && new Set(selection)
@@ -200,15 +223,15 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
     if(!roots) return undefined
     const keys=new Set<string>()
     for(const sel of roots) {
-      const node=doc.nodes[sel]
+      const node=working.nodes[sel]
       if(node?.instanceOrigin?.owner===ownerId) keys.add(node.instanceOrigin.key)
     }
     return keys
   }
-  for (const page of doc.pages) {
+  for (const page of working.pages) {
     if(pages.has(page.id)) continue
     const visit=(id:string,within:boolean)=>{
-      const n=doc.nodes[id]
+      const n=working.nodes[id]
       if (!n || n.instanceOrigin || libraryNodes.has(id)) return
       const included=within||!!roots?.has(id)
       const check=(type:NonNullable<AssetRow['kind']>, field:string, source:string,
@@ -222,7 +245,7 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
           id,page:page.id,from:source,kind:type,field,label:entry.label,
           ...(overrideKey!==undefined ? {overrideKey} : {}),
         }
-        if (!interactivePath(doc,page.id,id,false,parent).length) row.problem='unavailable'
+        if (!interactivePath(working,page.id,id,false,parent).length) row.problem='unavailable'
         else if (targets.length>1 || a.byPath.get(entry.key)!.length>1) row.problem='ambiguous'
         else if (!targets.length) row.problem='missing'
         else if (type==='layer' && (targetRecord.sketchLayerStyleOverridden || targetRecord.styleRefs?.strokes || targetRecord.styleRefs?.effects ||
@@ -257,7 +280,7 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
     }
     page.children.forEach(id=>visit(id,!roots))
   }
-  return rows
+  return attachSourceTargets(rows)
 }
 
 function orderReplacementRows(rows: readonly AssetRow[]): AssetRow[] {
@@ -346,50 +369,82 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
 }
 
 export function replaceLibraryInstances(editor:Editor,base:DesignDocument,from:string,to:string,
-  chosen:readonly AssetRow[],selection?:readonly string[],keepSize=true) {
+  chosen:readonly AssetRow[],selection?:readonly string[],keepSize=true,targetPackage?:LibraryPackage) {
   const {uiMode,locale}=interfacePreference.getSnapshot()
   if (uiMode!=='sketch' || editor.state.busy || editor.interactionActive || !chosen.length ||
       !commitPendingEdits(editor) || editor.authoredDocument!==base ||
       selection && !equalValue(editor.state.selection,selection)) return false
-  const allowed=new Map(previewLibraryResources(base,from,to,'all',selection).map(row=>[libraryRowKey(row),row]))
+  if (!base.designSystem?.libraries[from]) return false
+  const installingTarget = !base.designSystem.libraries[to]
+  if (installingTarget && (!targetPackage || targetPackage.id.toLowerCase()!==to.toLowerCase())) return false
+  const normalize=(row:AssetRow):AssetRow=>installingTarget && row.kind===undefined && row.toSource
+    ? {...row, to:row.toSource}
+    : row
+  const allowed=new Map(previewLibraryResources(base,from,to,'all',selection,targetPackage).map(row=>[libraryRowKey(row),normalize(row)]))
   const seen=new Set<string>()
   for (const row of chosen) {
-    if (!row.to || row.problem || seen.has(libraryRowKey(row)) || !equalValue(row,allowed.get(libraryRowKey(row)))) return false
+    if (!row.to || row.problem || seen.has(libraryRowKey(row)) || !equalValue(normalize(row),allowed.get(libraryRowKey(row)))) return false
     seen.add(libraryRowKey(row))
   }
   // Resource overrides feed nested swaps, which feed top-level resources and
   // property/instance swaps; deepest nested swaps apply first.
-  const ordered=orderReplacementRows(chosen)
-  return editor.change(chosen.some(row=>row.kind) ? '替换组件库' : '替换组件库实例',doc=>{
-    applyReplacementRows(doc, ordered, locale, keepSize)
-  }).status==='committed'
+  const ordered=orderReplacementRows(chosen).map(row => installingTarget && row.kind === undefined && row.toSource
+    ? { ...row, to: row.toSource }
+    : row)
+  try {
+    return editor.change(chosen.some(row=>row.kind) ? '替换组件库' : '替换组件库实例',doc=>{
+      if (installingTarget) {
+        if (!targetPackage) throw new Error('缺少目标组件库')
+        installLibrary(doc, targetPackage)
+        const target=doc.designSystem?.libraries[to]
+        for (const row of ordered) {
+          if (row.kind===undefined && row.toSource) {
+            const local=target?.nodeMap[row.toSource]
+            if (local) row.to=local
+          }
+        }
+      }
+      applyReplacementRows(doc, ordered, locale, keepSize)
+    }).status==='committed'
+  } catch {
+    return false
+  }
 }
 
 /** Replace the only installed external library with a newly prepared local
  * library file in one transaction. Same-ID files update in place; a different
- * library ID remaps every matching resource and removes the old library. */
+ * library ID remaps every matching resource. A scoped selection or resource
+ * type filter keeps the old library for remaining resources instead of
+ * silently replacing the whole document. */
 export function replaceSingleLibraryWithPackage(editor: Editor, base: DesignDocument, from: string,
-  pkg: LibraryPackage, keepSize = true) {
+  pkg: LibraryPackage, keepSize = true, options?: { kind?: LibraryKind; selection?: readonly string[] }) {
   const { uiMode, locale } = interfacePreference.getSnapshot()
   if (uiMode !== 'sketch' || editor.state.busy || editor.interactionActive ||
       !commitPendingEdits(editor) || editor.authoredDocument !== base ||
       !base.designSystem?.libraries[from]) return false
-  const result = editor.change('替换组件库', draft => {
-    if (pkg.id === from) {
+  const kind = options?.kind ?? 'all'
+  const selection = options?.selection
+  const partial = kind !== 'all' || !!selection
+  try {
+    const result = editor.change('替换组件库', draft => {
+      if (pkg.id === from) {
+        installLibrary(draft, pkg)
+        return
+      }
       installLibrary(draft, pkg)
-      return
-    }
-    installLibrary(draft, pkg)
-    const probe = cloneValue(draft)
-    const rows = previewLibraryResources(probe, from, pkg.id, 'all') as AssetRow[]
-    if (rows.some(row => !row.to || row.problem)) {
-      let message = '部分组件库资源没有唯一匹配项。'
-      if (locale === 'en') message = 'Some library resources have no unique match.'
-      throw new Error(message)
-    }
-    const ordered = orderReplacementRows(rows)
-    applyReplacementRows(draft, ordered, locale, keepSize)
-    uninstallLibrary(draft, from)
-  })
-  return result.status === 'committed'
+      const probe = cloneValue(draft)
+      const rows = previewLibraryResources(probe, from, pkg.id, kind, selection) as AssetRow[]
+      if (!rows.length || rows.some(row => !row.to || row.problem)) {
+        let message = '部分组件库资源没有唯一匹配项。'
+        if (locale === 'en') message = 'Some library resources have no unique match.'
+        throw new Error(message)
+      }
+      const ordered = orderReplacementRows(rows)
+      applyReplacementRows(draft, ordered, locale, keepSize)
+      if (!partial) uninstallLibrary(draft, from)
+    })
+    return result.status === 'committed'
+  } catch {
+    return false
+  }
 }
