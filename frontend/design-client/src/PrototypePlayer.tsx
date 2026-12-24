@@ -1,6 +1,5 @@
 import { recordLocalError } from './local-diagnostics'
 import { playerText } from './prototype-player-text'
-import { rasterUri } from './raster-assets'
 import { parseDocumentJson, serializeDocumentJson } from './document-compact-json'
 import {
   effectivePrototypeInteractions,
@@ -18,6 +17,7 @@ import {
   stepPrototypeFrameState,
   type Interaction,
   type PrototypeMediaRuntime,
+  type PrototypeState,
 } from './prototype'
 import {
   ChevronDown,
@@ -39,7 +39,8 @@ import { layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverla
 import { previewDisplayMode, previewHideHints, writePreviewPreference } from './prototype-preview-preferences'
 import { Overlay } from './PrototypeOverlay'
 import { SketchFramePicker } from './PrototypeSketchFramePicker'
-import { computeEffectiveLayerOpacity, computeVideoLocalClipPath, PrototypeVideoLayer } from './PrototypeVideoLayer'
+import { findPrototypeGifFill, findPrototypeVideoFill, PrototypeGifLayer, PrototypeVideoFromFill } from './prototype-player-media'
+import { releasePrototypeDragScrub, type PrototypeDragScrub } from './prototype-drag-scrub'
 import { applyScrollHistoryTransition, type PrototypeScrollOffset } from './prototype-history-scroll'
 import { AppSelect } from './AppSelect'
 import { sketchViewport } from './sketch-prototype-viewport'
@@ -66,7 +67,6 @@ import {
   normalizePrototypeKey,
   resolveDragScrubAxis,
   shouldCommitDragScrub,
-  type DragScrubAxis,
   type PrototypeGesture,
   type PrototypePointerEvent,
 } from './prototype-triggers'
@@ -262,7 +262,17 @@ export function PrototypePlayer({
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
     [videoAsset, setVideoAsset] = useState<{ url: string; name: string } | null>(null)
-  const source = liveDocument.nodes[state.current] ? liveDocument : openingDocument
+  // A drag scrub renders the target transition as an ephemeral preview. The
+  // committed state (scroll history, nested offsets, after-delay timers and
+  // navigation serial) stays untouched until the release commits the drag.
+  const [dragPreviewState, setDragPreviewState] = useState<PrototypeState | null>(null)
+  const dragPreviewStateRef = useRef<PrototypeState | null>(null)
+  const setDragPreview = (next: PrototypeState | null) => {
+    dragPreviewStateRef.current = next
+    setDragPreviewState(next)
+  }
+  const viewState = dragPreviewState ?? state
+  const source = liveDocument.nodes[viewState.current] ? liveDocument : openingDocument
   const sketchVisibilityRulesRef = useRef<SketchVisibilityMap | null>(null)
   useEffect(() => {
     if (!sketch) { sketchVisibilityRulesRef.current = null; return }
@@ -305,7 +315,7 @@ export function PrototypePlayer({
   // exposes it; Present keeps the authored frame and its scale modes.
   const responsiveStage = useMemo(() => {
     if (!inline || sketch || native || !responsive) return null
-    const authored = source.nodes[state.current]
+    const authored = source.nodes[viewState.current]
     if (!authored) return null
     const requestedDevice = deviceOverride ?? readPrototypeDevicePreset(source, authored)
     const preset = resolveDeviceFrame(requestedDevice, authored.width, authored.height)
@@ -316,16 +326,16 @@ export function PrototypePlayer({
       width: Math.max(200, Math.round(inlineSize.width - 20 - padW)),
       height: Math.max(140, Math.round(inlineSize.height - 56 - padH)),
     }
-  }, [deviceOverride, inline, inlineSize.height, inlineSize.width, native, responsive, sketch, source, state.current])
+  }, [deviceOverride, inline, inlineSize.height, inlineSize.width, native, responsive, sketch, source, viewState.current])
   const layoutSource = useMemo(() => {
     if (!responsiveStage) return source
-    const authored = source.nodes[state.current]
+    const authored = source.nodes[viewState.current]
     if (!authored) return source
     return {
       ...source,
-      nodes: { ...source.nodes, [state.current]: { ...authored, width: responsiveStage.width, height: responsiveStage.height } },
+      nodes: { ...source.nodes, [viewState.current]: { ...authored, width: responsiveStage.width, height: responsiveStage.height } },
     }
-  }, [responsiveStage, source, state.current])
+  }, [responsiveStage, source, viewState.current])
   exportingRef.current = exporting
   useModalOwnership(backdrop, closeButton, undefined, !inline)
   useLayoutEffect(() => {
@@ -344,66 +354,58 @@ export function PrototypePlayer({
   // Preview deliberately owns an immutable design version and temporary values.
   const [progress, setProgress] = useState(1)
   const [dragScrubActive, setDragScrubActive] = useState(false)
-  const dragScrubRef = useRef<{
-    hotspotId: string
-    sourceState: typeof state
-    targetState: typeof state
-    startX: number
-    startY: number
-    lastX: number
-    lastY: number
-    lastTime: number
-    axis: DragScrubAxis
-    sign: 1 | -1
-    distance: number
-    progress: number
-    velocity: number
-    started: boolean
-  } | null>(null)
+  const dragScrubRef = useRef<PrototypeDragScrub | null>(null)
   const dragScrubbingRef = useRef(false)
   dragScrubbingRef.current = dragScrubActive
-  const transition = state.transition
-  const animateBaseScreen = state.transitionTarget !== 'overlay'
-  const lightweight = !!state.transitionFallback || (!!transition && framesNeedLightweightMotion(snapshot.current, transition.from, transition.to))
+  const dragClockActiveRef = useRef(false)
+  const dragClockReleasePendingRef = useRef(false)
+  const transition = viewState.transition
+  const animateBaseScreen = viewState.transitionTarget !== 'overlay'
+  const lightweight = !!viewState.transitionFallback || (!!transition && framesNeedLightweightMotion(snapshot.current, transition.from, transition.to))
   useLayoutEffect(() => {
-    if (dragScrubbingRef.current) return
-    const isDirectional = !!state.transitionStyle && (
-      state.transitionStyle.startsWith('slide-') ||
-      state.transitionStyle.startsWith('move-in-') ||
-      state.transitionStyle.startsWith('move-out-') ||
-      state.transitionStyle.startsWith('push-')
+    if (dragScrubbingRef.current || dragClockActiveRef.current || dragPreviewState) return
+    const isDirectional = !!viewState.transitionStyle && (
+      viewState.transitionStyle.startsWith('slide-') ||
+      viewState.transitionStyle.startsWith('move-in-') ||
+      viewState.transitionStyle.startsWith('move-out-') ||
+      viewState.transitionStyle.startsWith('push-')
     )
-    const crossfade = animateBaseScreen && (lightweight || state.transitionStyle === 'dissolve' || isDirectional)
-    if ((!transition && !crossfade) || !state.transitionMs || reducedMotionRequested()) { setProgress(1); return }
+    const crossfade = animateBaseScreen && (lightweight || viewState.transitionStyle === 'dissolve' || isDirectional)
+    if ((!transition && !crossfade) || !viewState.transitionMs || reducedMotionRequested()) { setProgress(1); return }
     setProgress(0)
-    const stop = startTransitionClock(state.transitionMs, setProgress)
+    const stop = startTransitionClock(viewState.transitionMs, setProgress)
     // rAF can stall between frames; converge exactly at the authored duration
     // so the departing screen can never linger as a translucent ghost.
-    const finish = setTimeout(() => setProgress(1), state.transitionMs)
+    const finish = setTimeout(() => setProgress(1), viewState.transitionMs)
     return () => {
       stop()
       clearTimeout(finish)
     }
-  }, [animateBaseScreen, lightweight, transition, state.transitionMs, state.transitionSerial, state.transitionStyle, state.transitionFallback])
-  const valuesKey = useMemo(() => JSON.stringify([state.values, state.modeValues, state.activeModes, state.instanceStates, state.layerVisibility]),
-    [state.values, state.modeValues, state.activeModes, state.instanceStates, state.layerVisibility])
-  const settled = useMemo(() => kernelLayout(prototypeDocument(layoutSource, state)), [layoutSource, valuesKey])
+  }, [animateBaseScreen, lightweight, transition, viewState.transitionMs, viewState.transitionSerial, viewState.transitionStyle, viewState.transitionFallback, dragPreviewState])
+  useLayoutEffect(() => {
+    if (!dragClockReleasePendingRef.current) return
+    dragClockReleasePendingRef.current = false
+    dragClockActiveRef.current = false
+  })
+  const valuesKey = useMemo(() => JSON.stringify([viewState.values, viewState.modeValues, viewState.activeModes, viewState.instanceStates, viewState.layerVisibility]),
+    [viewState.values, viewState.modeValues, viewState.activeModes, viewState.instanceStates, viewState.layerVisibility])
+  const settled = useMemo(() => kernelLayout(prototypeDocument(layoutSource, viewState)), [layoutSource, valuesKey])
   const beforeChangeDoc = useMemo(() => {
-    if (!state.changeToTransition || !state.transitionMs) return undefined
+    if (!viewState.changeToTransition || !viewState.transitionMs) return undefined
     try {
-      return kernelLayout(prototypeDocument(layoutSource, { ...state, instanceStates: state.changeToTransition.fromStates }))
+      return kernelLayout(prototypeDocument(layoutSource, { ...viewState, instanceStates: viewState.changeToTransition.fromStates }))
     } catch {
       return undefined
     }
-  }, [layoutSource, valuesKey, state.changeToTransition?.serial, state.transitionMs])
+  }, [layoutSource, valuesKey, viewState.changeToTransition?.serial, viewState.transitionMs])
   const bakeTarget = useMemo(() => {
-    if (!transition || !state.transitionMs || lightweight) return undefined
-    if (state.changeToTransition && beforeChangeDoc) {
-      const built = buildChangeToBakeDocument(settled, beforeChangeDoc, state.changeToTransition.root)
-      if (built) return { document: built.document, from: built.fromRootId, to: state.changeToTransition.root }
+    if (!transition || !viewState.transitionMs || lightweight) return undefined
+    if (viewState.changeToTransition && beforeChangeDoc) {
+      const built = buildChangeToBakeDocument(settled, beforeChangeDoc, viewState.changeToTransition.root)
+      if (built) return { document: built.document, from: built.fromRootId, to: viewState.changeToTransition.root }
     }
     return { document: settled, from: transition.from, to: transition.to }
-  }, [settled, beforeChangeDoc, transition, state.changeToTransition, state.transitionMs, lightweight])
+  }, [settled, beforeChangeDoc, transition, viewState.changeToTransition, viewState.transitionMs, lightweight])
   // One bake per (document, from, to) transition through the kernel's stateful
   // bake session (plan cache + in-flight mutex); per-frame ticks only sample.
   // The stateless per-frame sampler below stays as the fallback when the
@@ -445,7 +447,7 @@ export function PrototypePlayer({
       if (!bakeTarget || !bakeTargetJson || progress >= 1) return { document: settled, error: '' }
       // Time remains [0,1]; eased position may overshoot. The kernel clamps
       // opacity and dimensions independently, preserving spring movement.
-      const eased = prototypeEase(state.transitionEasing, progress, state.transitionSpringParams)
+      const eased = prototypeEase(viewState.transitionEasing, progress, viewState.transitionSpringParams)
       const parsed = parseDocumentJson(bakeSession
         ? bakeSession.sample_json(eased)
         : animation_plan_sample_json(bakeTargetJson, bakeTarget.from, bakeTarget.to, eased)) as DesignDocument
@@ -456,7 +458,7 @@ export function PrototypePlayer({
       return { document, error: '' }
     }
     catch { return { document: settled, error: '' } }
-  }, [settled, bakeTarget, bakeTargetJson, progress, bakeSession, state.transitionEasing, state.transitionSpringParams])
+  }, [settled, bakeTarget, bakeTargetJson, progress, bakeSession, viewState.transitionEasing, viewState.transitionSpringParams])
   const [nestedOffsets, setNestedOffsets] = useState<Record<string, { x: number; y: number }>>({})
   const nestedOffsetsRef = useRef(nestedOffsets)
   nestedOffsetsRef.current = nestedOffsets
@@ -464,10 +466,10 @@ export function PrototypePlayer({
   const previousNestedFrameRef = useRef(state.current)
   // Nested overflow frames scroll in both preview flavours. Figma and Sketch
   // share the same prototype document model; only chrome differs.
-  const nested = useMemo(() => nestedPrototypeView(sampled.document, state.current, nestedOffsets, true),
-    [sampled.document, state.current, nestedOffsets])
+  const nested = useMemo(() => nestedPrototypeView(sampled.document, viewState.current, nestedOffsets, true),
+    [sampled.document, viewState.current, nestedOffsets])
   const doc = nested.doc
-  const current = state.current
+  const current = viewState.current
   const n = doc.nodes[current]
   const parents = useMemo(() => allParents(doc), [doc])
   const page = useMemo(() => {
@@ -484,7 +486,7 @@ export function PrototypePlayer({
   const isStart = picker?.starts.some(frame => frame.id === current)
   const overlayState = useMemo(() => {
     const overlayScenes = new Map([[page.id, entries]])
-    const visibleOverlays = state.overlays.flatMap((id, index) => {
+    const visibleOverlays = viewState.overlays.flatMap((id, index) => {
       let pageId = id
       while (parents.has(pageId)) pageId = parents.get(pageId)!
       if (!doc.pages.some(p => p.id === pageId)) return []
@@ -501,12 +503,12 @@ export function PrototypePlayer({
     })
     const blockers = visibleOverlays.filter(({ id }) => sketchOverlay(doc, doc.nodes[id])?.interaction !== 2)
     return { visibleOverlays, blockers }
-  }, [doc, parents, page.id, entries, state.overlays, sketch])
+  }, [doc, parents, page.id, entries, viewState.overlays, sketch])
   const { visibleOverlays, blockers } = overlayState
   const blocked = blockers.length > 0
   const blockedOwner = (id: string, index = -1) => blockers.some(layer => {
     if (layer.index <= index) return false
-    const position = state.overlayPositions?.[layer.index]
+    const position = viewState.overlayPositions?.[layer.index]
     // Leave only the opening layer active for toggle, pointer leave or
     // release. A modal backdrop still disables unrelated links below it.
     if (position?.triggerId === id && position?.figmaHold) return false
@@ -542,7 +544,7 @@ export function PrototypePlayer({
     [deviceShellColor],
   )
   const activeAnimationEntry = useMemo(() => {
-    const runtime = state.animationRuntime
+    const runtime = viewState.animationRuntime
     if (!runtime) return undefined
     const entriesList = Object.values(runtime).filter((item) => {
       const clipDef = doc.animations?.find((c) => c.id === item.clipId)
@@ -550,7 +552,7 @@ export function PrototypePlayer({
     })
     entriesList.sort((a, b) => b.serial - a.serial)
     return entriesList[0]
-  }, [state.animationRuntime, doc.animations, page.id])
+  }, [viewState.animationRuntime, doc.animations, page.id])
   const activeAnimationClip = useMemo(
     () => (activeAnimationEntry ? doc.animations?.find((c) => c.id === activeAnimationEntry.clipId) : undefined),
     [activeAnimationEntry, doc.animations],
@@ -710,6 +712,7 @@ export function PrototypePlayer({
   const suppressSyntheticClickRef = useRef<{ id: string; ownerKey?: string } | null>(null)
   const suppressClickIdRef = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
+    if (dragPreviewState) return
     const departing = previousNestedFrameRef.current
     const frameChanged = departing !== current
     if (frameChanged) {
@@ -774,15 +777,15 @@ export function PrototypePlayer({
       canDragMainX: scrollX, canDragMainY: scrollY,
       nestedOffsetsRef, setNestedOffsets, setScrollPosition })
   }, [overflow, scrollX, scrollY, blocked, nested, entries, frame.x, frame.y, zoom, deviceFrameCrop, deviceFrameLeft, deviceFrameTop])
-  const slideProgress = prototypeEase(state.transitionEasing, progress, state.transitionSpringParams)
-  const directionalTransition = !!state.transitionStyle && (
-    state.transitionStyle.startsWith('slide-') ||
-    state.transitionStyle.startsWith('move-in-') ||
-    state.transitionStyle.startsWith('move-out-') ||
-    state.transitionStyle.startsWith('push-')
+  const slideProgress = prototypeEase(viewState.transitionEasing, progress, viewState.transitionSpringParams)
+  const directionalTransition = !!viewState.transitionStyle && (
+    viewState.transitionStyle.startsWith('slide-') ||
+    viewState.transitionStyle.startsWith('move-in-') ||
+    viewState.transitionStyle.startsWith('move-out-') ||
+    viewState.transitionStyle.startsWith('push-')
   )
-  const dir = transitionDir(state.transitionStyle)
-  const style = state.transitionStyle ?? ''
+  const dir = transitionDir(viewState.transitionStyle)
+  const style = viewState.transitionStyle ?? ''
   const isSlideIn = style.startsWith('slide-') && !style.startsWith('slide-out-')
   const isMoveIn = style.startsWith('move-in-')
   const isOutOnly = style.startsWith('move-out-') || style.startsWith('slide-out-')
@@ -799,29 +802,34 @@ export function PrototypePlayer({
   const previousOffset = animateBaseScreen && directionalTransition && progress < 1 && (isOutOnly || isPush)
     ? transitionVector(width, height, dir, slideProgress, width, height)
     : '0%,0%'
-  const screenTransitionOpacity = animateBaseScreen && state.transitionStyle === 'dissolve' && progress < 1
+  const screenTransitionOpacity = animateBaseScreen && viewState.transitionStyle === 'dissolve' && progress < 1
     ? slideProgress : animateBaseScreen && lightweight && progress < 1 ? progress : 1
   const previousScrollRef = useRef<PrototypeScrollOffset>({ left: 0, top: 0 })
   const previous = useMemo(()=> {
-    if (state.transitionFrom && settled.nodes[state.transitionFrom]) {
-      const view = prototypeFrameView(settled, state.transitionFrom, true)
-      return { key: state.transitionFrom, ...view, entry: scene(view.document, view.pageId).find(e => e.id === state.transitionFrom) }
+    if (viewState.transitionFrom && settled.nodes[viewState.transitionFrom]) {
+      const view = prototypeFrameView(settled, viewState.transitionFrom, true)
+      return { key: viewState.transitionFrom, ...view, entry: scene(view.document, view.pageId).find(e => e.id === viewState.transitionFrom) }
     }
-    if (state.changeToTransition && state.changeToTransition.root === current && beforeChangeDoc?.nodes[current]) {
+    if (viewState.changeToTransition && viewState.changeToTransition.root === current && beforeChangeDoc?.nodes[current]) {
       const view = prototypeFrameView(beforeChangeDoc, current, scrollX || scrollY)
-      return { key: `change-${state.changeToTransition.serial}`, ...view, entry: scene(view.document, view.pageId).find(e => e.id === current) }
+      return { key: `change-${viewState.changeToTransition.serial}`, ...view, entry: scene(view.document, view.pageId).find(e => e.id === current) }
     }
     return undefined
-  }, [settled, beforeChangeDoc, state.transitionFrom, state.changeToTransition, current, scrollX, scrollY])
+  }, [settled, beforeChangeDoc, viewState.transitionFrom, viewState.changeToTransition, current, scrollX, scrollY])
   const previousFrameWidth = previous?.entry ? Math.max(1, Math.ceil(previous.entry.bounds.width * zoom)) : 1
   const previousFrameHeight = previous?.entry ? Math.max(1, Math.ceil(previous.entry.bounds.height * zoom)) : 1
   const scrollHistoryRef = useRef<PrototypeScrollOffset[]>([])
   const scrollSnapshotRef = useRef<PrototypeScrollOffset>({ left: 0, top: 0 })
   const prevNavStateRef = useRef(state)
   const dragRevertCancelRef = useRef<(() => void) | null>(null)
-  const cancelDragRevert = () => {
+  const stopDragRevertClock = () => {
     dragRevertCancelRef.current?.()
     dragRevertCancelRef.current = null
+    dragClockActiveRef.current = false
+  }
+  const cancelDragRevert = () => {
+    stopDragRevertClock()
+    if (dragPreviewStateRef.current !== null) setDragPreview(null)
   }
   const captureScrollSnapshot = () => {
     const host = scroll.current
@@ -854,7 +862,12 @@ export function PrototypePlayer({
       setError(String(e))
     }
   }
-  useEffect(() => () => cancelDragRevert(), [])
+  useEffect(() => () => {
+    dragRevertCancelRef.current?.()
+    dragRevertCancelRef.current = null
+    dragClockActiveRef.current = false
+    dragPreviewStateRef.current = null
+  }, [])
   const firedMediaHitsRef = useRef<Map<string, Set<number>>>(new Map())
   const lastMediaTimeRef = useRef<Map<string, number>>(new Map())
 
@@ -870,53 +883,39 @@ export function PrototypePlayer({
   const finishDragScrub = (commit: boolean) => {
     const scrub = dragScrubRef.current
     if (!scrub) return
-    cancelDragRevert()
+    stopDragRevertClock()
     dragScrubRef.current = null
     setDragScrubActive(false)
     dragScrubbingRef.current = false
     if (!scrub.started) return
-    const canAnimate = !reducedMotionRequested() && typeof requestAnimationFrame === 'function'
-    if (commit) {
-      const startP = scrub.progress
-      if (startP >= 0.99 || !canAnimate) {
-        setProgress(1)
-        return
-      }
-      const remainingMs = Math.max(80, Math.round((scrub.targetState.transitionMs || 280) * (1 - startP)))
-      let cancelCommit: () => void = () => {}
-      cancelCommit = startTransitionClock(remainingMs, (t) => {
-        if (dragRevertCancelRef.current !== cancelCommit) return
-        const eased = prototypeEase('ease-out', t)
-        setProgress(startP + (1 - startP) * eased)
-        if (t >= 1) dragRevertCancelRef.current = null
-      })
-      dragRevertCancelRef.current = cancelCommit
-    } else {
-      const startP = scrub.progress
-      if (startP <= 0.01 || !canAnimate) {
-        stateRef.current = scrub.sourceState
-        setState(scrub.sourceState)
-        setProgress(1)
-        return
-      }
-      const revertMs = Math.max(120, Math.round((scrub.targetState.transitionMs || 280) * Math.max(0.4, startP)))
-      let cancel: () => void = () => {}
-      cancel = startTransitionClock(revertMs, (t) => {
-        // A newer navigation cancels the rebound so this stale clock can never
-        // pull the preview back to the pre-drag frame.
-        if (dragRevertCancelRef.current !== cancel) return
-        const eased = prototypeEase('spring', t)
-        const nextP = Math.max(0, startP * (1 - eased))
-        setProgress(nextP)
-        if (t >= 1) {
-          dragRevertCancelRef.current = null
-          stateRef.current = scrub.sourceState
-          setState(scrub.sourceState)
-          setProgress(1)
+    releasePrototypeDragScrub({
+      scrub, commit,
+      previewState: dragPreviewStateRef.current,
+      committedState: stateRef.current,
+      settledDoc: settledRef.current,
+      sourceDoc: snapshot.current,
+      animationInput: readAnimationInput(),
+      canAnimate: !reducedMotionRequested() && typeof requestAnimationFrame === 'function',
+      captureScroll: () => ({ ...captureScrollSnapshot() }),
+      scrollElement: scroll.current,
+      setScrollOffset: (offset) => { scrollSnapshotRef.current = offset; setScrollPosition(offset) },
+      setDragPreview,
+      commitState: (next, departing) => {
+        if (sketch) for (const position of next.overlayPositions ?? []) {
+          if (position?.sketchSource && !position.sketchAnchor) position.sketchAnchor = overlayAnchor(position.sketchSource)
         }
-      })
-      dragRevertCancelRef.current = cancel
-    }
+        scrollSnapshotRef.current = departing
+        stateRef.current = next
+        setState(next)
+        setError('')
+      },
+      restoreState: (next) => { stateRef.current = next; setState(next) },
+      lockTransition: () => { dragClockActiveRef.current = true; dragClockReleasePendingRef.current = true },
+      setClockActive: (active) => { dragClockActiveRef.current = active },
+      setCancel: (cancel) => { dragRevertCancelRef.current = cancel },
+      isCurrentCancel: (cancel) => dragRevertCancelRef.current === cancel,
+      setProgress, setError,
+    })
   }
 
   const runPointer = (event: PrototypePointerEvent) => {
@@ -952,6 +951,7 @@ export function PrototypePlayer({
               progress: 0,
               velocity: 0,
               started: false,
+              departingScroll: { ...captureScrollSnapshot() },
             }
           }
         } catch {
@@ -967,7 +967,8 @@ export function PrototypePlayer({
         dragScrubbingRef.current = true
         setDragScrubActive(true)
         pointer.current = { gesture: pointer.current.gesture ? { ...pointer.current.gesture, dragged: true } : null, suppressClick: true }
-        setState(scrub.targetState)
+        if (!scrub.departingScroll) scrub.departingScroll = { ...captureScrollSnapshot() }
+        setDragPreview(scrub.targetState)
         setError('')
       }
       if (scrub.started) {
@@ -984,16 +985,15 @@ export function PrototypePlayer({
         setProgress(scrub.progress)
         return
       }
-    } else if (event.type === 'up' && dragScrubRef.current && dragScrubRef.current.hotspotId === event.id) {
+    } else if ((event.type === 'up' || event.type === 'cancel') && dragScrubRef.current && dragScrubRef.current.hotspotId === event.id) {
       const scrub = dragScrubRef.current
       if (scrub.started) {
         const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
         const effectiveVelocity = now - scrub.lastTime > 80 ? 0 : scrub.velocity
-        const commit = shouldCommitDragScrub(scrub.progress, effectiveVelocity)
+        const commit = event.type === 'up' && shouldCommitDragScrub(scrub.progress, effectiveVelocity)
         finishDragScrub(commit)
         pointer.current = { gesture: null, suppressClick: true }
         suppressClickIdRef.current = event.id
-        publish(current => endPrototypeMaintainedTrigger(settledRef.current, current, event.id, 'while-pressing', readAnimationInput()))
         return
       }
       dragScrubRef.current = null
@@ -1059,8 +1059,11 @@ export function PrototypePlayer({
     }
     const releaseStrayPress = (event: globalThis.PointerEvent) => {
       releaseDetachedHover(event)
+      const cancelled = event.type === 'pointercancel'
       if (dragScrubRef.current) {
-        runPointerRef.current({ type: 'up', id: dragScrubRef.current.hotspotId })
+        const scrubId = dragScrubRef.current.hotspotId
+        runPointerRef.current({ type: cancelled ? 'cancel' : 'up', id: scrubId })
+        activePressedRef.current.delete(scrubId)
       }
       if (activePressedRef.current.size === 0) return
       const pending = [...activePressedRef.current.entries()]
@@ -1077,10 +1080,10 @@ export function PrototypePlayer({
         const insideRect = hasBox && event.clientX >= rect.left && event.clientX <= rect.right &&
           event.clientY >= rect.top && event.clientY <= rect.bottom
         const outside = hasBox ? !insideRect : !stillInsideByDom
-        if (event.type === 'pointercancel') record.suppressClick = true
+        if (cancelled) record.suppressClick = true
         else if (hasBox && !insideRect) record.suppressClick = true
         else if (!hasBox && targetOwner && targetOwner !== pressedId && !sameOwner && !pressedIdPresent) record.suppressClick = true
-        runPointerRef.current({ type: 'up', id: pressedId })
+        runPointerRef.current({ type: cancelled ? 'cancel' : 'up', id: pressedId })
         activePressedRef.current.delete(pressedId)
         if (outside && (activeHoveredRef.current.has(pressedId) || !!stateRef.current.maintainedInteractions?.[pressedId]?.some(m => m.trigger === 'while-hovering'))) {
           activeHoveredRef.current.delete(pressedId)
@@ -1277,7 +1280,7 @@ export function PrototypePlayer({
       const record = activePressedRef.current.get(id)
       if (record) record.suppressClick = true
       activePressedRef.current.delete(id)
-      runPointer({ type: 'up', id })
+      runPointer({ type: 'cancel', id })
     },
     onClick: () => {
       if (pointer.current.suppressClick && suppressClickIdRef.current && suppressClickIdRef.current !== id) {
@@ -1310,7 +1313,12 @@ export function PrototypePlayer({
   }
   dispatchRef.current = dispatch
   useLayoutEffect(() => {
+    if (dragPreviewState) return
     const previous = prevNavStateRef.current
+    if (state.navigation?.serial === previous.navigation?.serial && state.current === previous.current) {
+      prevNavStateRef.current = state
+      return
+    }
     prevNavStateRef.current = state
     if (!state.navigation) return
     previousScrollRef.current = { ...scrollSnapshotRef.current }
@@ -1329,13 +1337,15 @@ export function PrototypePlayer({
     const applied = { left: element.scrollLeft, top: element.scrollTop }
     scrollSnapshotRef.current = applied
     setScrollPosition(applied)
-  }, [state.navigation?.serial, overflow, scrollX, scrollY])
+  }, [state.navigation?.serial, overflow, scrollX, scrollY, dragPreviewState])
   const afterDelayTimersRef = useRef<Map<string, number>>(new Map())
   const afterDelayFiredRef = useRef<Set<string>>(new Set())
   const afterDelayEpochRef = useRef('')
-  const variantSignature = useMemo(() => Object.entries(state.instanceStates ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('|'), [state.instanceStates])
+  const variantSignature = useMemo(() => Object.entries(viewState.instanceStates ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('|'), [viewState.instanceStates])
   useEffect(() => {
-    const epoch = `${current}:${state.navigation?.serial ?? 0}:${restartEpoch}`, map = afterDelayTimersRef.current, fired = afterDelayFiredRef.current
+    const map = afterDelayTimersRef.current, fired = afterDelayFiredRef.current
+    if (dragPreviewState) { map.forEach(clearTimeout); map.clear(); return }
+    const epoch = `${current}:${state.navigation?.serial ?? 0}:${restartEpoch}`
     if (afterDelayEpochRef.current !== epoch) { map.forEach(clearTimeout); map.clear(); fired.clear(); afterDelayEpochRef.current = epoch }
     if (blocked) { map.forEach(clearTimeout); map.clear(); return }
     const activeKeys = new Set<string>()
@@ -1350,7 +1360,7 @@ export function PrototypePlayer({
       })
     }
     for (const [key, timer] of [...map.entries()]) if (!activeKeys.has(key)) { clearTimeout(timer); map.delete(key) }
-  }, [current, state.navigation?.serial, restartEpoch, variantSignature, descendants, doc, blocked])
+  }, [current, state.navigation?.serial, restartEpoch, variantSignature, descendants, doc, blocked, dragPreviewState])
   useEffect(() => () => { afterDelayTimersRef.current.forEach(clearTimeout); afterDelayTimersRef.current.clear(); afterDelayFiredRef.current.clear(); afterDelayEpochRef.current = '' }, [])
   useEffect(() => {
     if (!state.scrollTarget) return
@@ -1454,21 +1464,21 @@ export function PrototypePlayer({
       y: bounds.y - frame.y + (stickyDelta ? stickyDelta.y : fixed ? 0 : -scrollPosition.top / zoom) }
   }
   if (sketch) for (const layer of visibleOverlays) {
-    const position = state.overlayPositions?.[layer.index]
+    const position = viewState.overlayPositions?.[layer.index]
     if (!position?.sketchSource) continue
     const anchor = overlayAnchor(position.sketchSource) ?? position.sketchAnchor
     const override = sketchFlowOverlay(doc, doc.nodes[position.sketchSource])
     const align = overlayAlignment(override?.settings ?? sketchOverlay(doc, doc.nodes[layer.id])?.settings)
     placed.push({ layer, ...layoutSketchOverlay(align, { width: width / zoom, height: height / zoom }, layer.box, anchor) })
   } else for (const layer of visibleOverlays) {
-    placed.push({ layer, ...layoutFigmaOverlayOffset(state.overlayPositions?.[layer.index], layer.box, { width, height }, scrollPosition, zoom, fixedIds, overlayAnchor) })
+    placed.push({ layer, ...layoutFigmaOverlayOffset(viewState.overlayPositions?.[layer.index], layer.box, { width, height }, scrollPosition, zoom, fixedIds, overlayAnchor) })
   }
   const renderedDoc = stickySplit?.main ?? fixedViews?.main ?? visibleDoc
   // Keep the last complete preview picture mounted over the next screen until
   // its own surface presents a frame. Instant hotspot navigation used to
   // unmount the painted canvas immediately, exposing the blank page backdrop.
   const transitionLayerVisible = animateBaseScreen && !!previous?.entry && progress < 1 &&
-    (lightweight || directionalTransition || state.transitionStyle === 'dissolve')
+    (lightweight || directionalTransition || viewState.transitionStyle === 'dissolve')
   const activeVisualLayer = useMemo<PrototypeVisualLayer>(() => ({
     key: current,
     document: renderedDoc,
@@ -1877,7 +1887,7 @@ export function PrototypePlayer({
   // header and close button remain reachable on small displays.
   const resizeInlineToActual = () => {
     if (!inline) return
-    const authored = source.nodes[state.current]
+    const authored = source.nodes[viewState.current]
     if (!authored) return
     setResponsive(false)
     setFigmaScaleMode('actual')
@@ -1890,7 +1900,7 @@ export function PrototypePlayer({
   // the current width when it fits and falling back to the height otherwise.
   const resetInlineAspect = () => {
     if (!inline) return
-    const authored = source.nodes[state.current]
+    const authored = source.nodes[viewState.current]
     if (!authored || authored.width <= 0 || authored.height <= 0) return
     const maxW = inlineArea.right - inlineArea.left
     const maxH = inlineArea.bottom - inlineArea.top
@@ -2130,7 +2140,7 @@ export function PrototypePlayer({
         onClickCapture={sketch ? event => {
           const top = visibleOverlays.at(-1)
           if (!top || sketchOverlay(doc, doc.nodes[top.id])?.interaction !== 1) return
-          const p = state.overlayPositions?.[top.index], hit = event.target as HTMLElement
+          const p = viewState.overlayPositions?.[top.index], hit = event.target as HTMLElement
           if (!p?.toggle || hit.closest<HTMLElement>('[data-prototype-owner]')?.dataset.prototypeOwner === p.sketchSource ||
               hit.closest<HTMLElement>('[data-prototype-overlay]')?.dataset.prototypeOverlay === top.id) return
           event.stopPropagation()
@@ -2191,7 +2201,7 @@ export function PrototypePlayer({
             background: 'transparent',
           }}
         >
-          {transitionLayerVisible && previous?.entry && <div key={previous.key} data-testid="prototype-previous-layer" aria-hidden="true" style={{ position: 'absolute', left: (deviceFrameCrop ? deviceFrameLeft : 0) + scrollPosition.left, top: (deviceFrameCrop ? deviceFrameTop : 0) + scrollPosition.top, width: previousFrameWidth, height: previousFrameHeight, borderRadius: frameRadiiCss || undefined, overflow: 'hidden', pointerEvents: 'none', zIndex: isOutOnly ? 2 : 0, transform: `translate(${previousOffset})`, opacity: state.transitionStyle === 'dissolve' ? 1 - slideProgress : lightweight ? 1 - progress : 1 }}>
+          {transitionLayerVisible && previous?.entry && <div key={previous.key} data-testid="prototype-previous-layer" aria-hidden="true" style={{ position: 'absolute', left: (deviceFrameCrop ? deviceFrameLeft : 0) + scrollPosition.left, top: (deviceFrameCrop ? deviceFrameTop : 0) + scrollPosition.top, width: previousFrameWidth, height: previousFrameHeight, borderRadius: frameRadiiCss || undefined, overflow: 'hidden', pointerEvents: 'none', zIndex: isOutOnly ? 2 : 0, transform: `translate(${previousOffset})`, opacity: viewState.transitionStyle === 'dissolve' ? 1 - slideProgress : lightweight ? 1 - progress : 1 }}>
             <StillFrame document={previous.document} pageId={previous.pageId} width={previousFrameWidth} height={previousFrameHeight} x={-previous.entry.bounds.x * zoom - previousScrollRef.current.left} y={-previous.entry.bounds.y * zoom - previousScrollRef.current.top} zoom={zoom} />
           </div>}
           {retainedVisualLayer && <PrototypeFrameLayer
@@ -2227,61 +2237,28 @@ export function PrototypePlayer({
                 .filter((e) => {
                   if (!descendants.has(e.id) || fixedIds.has(e.id) || stickyIds.has(e.id)) return false
                   const node = doc.nodes[e.id]
-                  return !!node?.visible && node.fills.some((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)
+                  return !!node?.visible && !!findPrototypeVideoFill(node)
                 })
                 .map((e) => {
                   const node = doc.nodes[e.id]
-                  const fill = node.fills.find((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)!
-                  const m = e.matrix
-                  return (
-                    <PrototypeVideoLayer
-                      key={`video-${e.id}`}
-                      nodeId={e.id}
-                      src={fill.video!}
-                      poster={fill.image}
-                      fit={fill.fit}
-                      width={Math.max(1, node.width)}
-                      height={Math.max(1, node.height)}
-                      transform={`matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - frame.x) * zoom},${(m[5] - frame.y) * zoom})`}
-                      opacity={computeEffectiveLayerOpacity(doc, e, current, fill.opacity)}
-                      clipPath={computeVideoLocalClipPath(doc, entryTable, e, current, nested.ranges)}
-                      radii={node.radii}
-                      runtime={state.mediaRuntime?.[e.id]}
-                      onRuntimeSync={syncVideoRuntime}
-                      settings={fill.videoSettings}
-                    />
-                  )
+                  return <PrototypeVideoFromFill key={`video-${e.id}`} document={doc} entry={e} node={node} frame={frame}
+                    zoom={zoom} opacityRoot={current} table={entryTable} nestedRanges={nested.ranges}
+                    runtime={viewState.mediaRuntime?.[e.id]} onRuntimeSync={syncVideoRuntime} />
                 })}
               {entries
                 .filter((e) => {
-                  if (!descendants.has(e.id) || fixedIds.has(e.id)) return false
+                  if (!descendants.has(e.id) || fixedIds.has(e.id) || stickyIds.has(e.id)) return false
                   const node = doc.nodes[e.id]
-                  return !!node?.visible && node.fills.some((f) => f.visible && !f.video && typeof f.image === 'string' && f.image.startsWith('data:image/gif;base64,'))
+                  return !!node?.visible && !!findPrototypeGifFill(node)
                 })
                 .map((e) => {
                   const node = doc.nodes[e.id]
-                  const fill = node.fills.find((f) => f.visible && !f.video && typeof f.image === 'string' && f.image.startsWith('data:image/gif;base64,'))!
-                  const objectFit = fill.fit === 'contain' ? 'contain' : fill.fit === 'stretch' ? 'fill' : 'cover'
-                  return (
-                    <img
-                      key={`gif-${e.id}`}
-                      data-testid={`prototype-gif-${e.id}`}
-                      src={rasterUri(doc, fill.image!)}
-                      alt=""
-                      aria-hidden="true"
-                      style={{
-                        position: 'absolute',
-                        left: (e.bounds.x - frame.x) * zoom,
-                        top: (e.bounds.y - frame.y) * zoom,
-                        width: Math.max(1, e.bounds.width * zoom),
-                        height: Math.max(1, e.bounds.height * zoom),
-                        objectFit,
-                        borderRadius: `${node.radii[0] * zoom}px ${node.radii[1] * zoom}px ${node.radii[2] * zoom}px ${node.radii[3] * zoom}px`,
-                        pointerEvents: 'none',
-                        zIndex: 1,
-                      }}
-                    />
-                  )
+                  const fill = findPrototypeGifFill(node)
+                  if (!fill) return null
+                  return <PrototypeGifLayer key={`gif-${e.id}`} document={doc} nodeId={e.id} fill={fill}
+                    left={(e.bounds.x - frame.x) * zoom} top={(e.bounds.y - frame.y) * zoom}
+                    width={Math.max(1, e.bounds.width * zoom)} height={Math.max(1, e.bounds.height * zoom)}
+                    zoom={zoom} radii={node.radii} />
                 })}
               {entries
                 .filter((e) => descendants.has(e.id) && !fixedIds.has(e.id) && !stickyIds.has(e.id) && doc.nodes[e.id]?.visible !== false && effectivePrototypeInteractions(doc, e.id).length > 0)
@@ -2292,7 +2269,7 @@ export function PrototypePlayer({
                       key={e.id}
                       aria-label={doc.nodes[e.id].name || tr('交互区域')}
                       className="prototype-hotspot"
-                      data-prototype-owner={e.id} data-visible={state.layerVisibility?.[e.id]}
+                      data-prototype-owner={e.id} data-visible={viewState.layerVisibility?.[e.id]}
                       style={prototypeHotspotStyle(doc.nodes[e.id], e, frame, zoom, {
                         clipPath: nestedEntries
                           ? (isAxisAlignedHotspotMatrix(e.matrix)
@@ -2300,7 +2277,7 @@ export function PrototypePlayer({
                             : nestedPrototypeLocalClip(nested.ranges, doc, nestedEntries, e))
                           : undefined,
                       })}
-                      disabled={blockedOwner(e.id) || (!!state.transitionFrom && progress < 1)}
+                      disabled={blockedOwner(e.id) || (!!viewState.transitionFrom && progress < 1)}
                       {...hotspotEvents(e.id)}
                     />
                   )
@@ -2308,7 +2285,7 @@ export function PrototypePlayer({
               {collectTextLinkHotspots(doc, entries, descendants, fixedIds, stickyIds, id => effectivePrototypeInteractions(doc, id).length > 0, normalizeSafePrototypeUrl).map(link => (
                 <button type="button" key={`text-link-${link.id}`} aria-label={`${link.name || tr('文字链接')}: ${link.url}`} title={link.url}
                   className="prototype-hotspot prototype-text-link-hotspot" data-testid="prototype-text-link-hotspot" data-link-url={link.url}
-                  disabled={blocked || (!!state.transitionFrom && progress < 1)}
+                  disabled={blocked || (!!viewState.transitionFrom && progress < 1)}
                   style={{ position: 'absolute', left: (link.bounds.x - frame.x) * zoom, top: (link.bounds.y - frame.y) * zoom, width: Math.max(1, link.bounds.width * zoom), height: Math.max(1, link.bounds.height * zoom), zIndex: 2, cursor: 'pointer' }}
                   onClick={event => { event.stopPropagation(); setState(current => ({ ...current, pendingLink: { url: link.url, openInNewTab: true, serial: (current.pendingLink?.serial ?? 0) + 1 } })) }}
                 />
@@ -2328,32 +2305,23 @@ export function PrototypePlayer({
               const dy = scrollY ? computeStickyScreenTop(layer.naturalY, layer.maxY, scrollPosition.top / zoom) - layer.naturalY : 0
               const stuck = scrollY && scrollPosition.top / zoom >= layer.naturalY && scrollPosition.top / zoom <= layer.maxY
               const stickyVideos = entries
-                .filter(entry => {
-                  if (!layer.descendantIds.has(entry.id)) return false
-                  const node = doc.nodes[entry.id]
-                  return !!node?.visible && node.fills.some(f => f.visible && typeof f.video === 'string' && f.video.length > 0)
-                })
+                .filter(entry => layer.descendantIds.has(entry.id) && !!doc.nodes[entry.id]?.visible && !!findPrototypeVideoFill(doc.nodes[entry.id]))
                 .map(entry => {
                   const node = doc.nodes[entry.id]
-                  const fill = node.fills.find(f => f.visible && typeof f.video === 'string' && f.video.length > 0)!
-                  const m = entry.matrix
-                  return (
-                    <PrototypeVideoLayer
-                      key={`sticky-video-${entry.id}`}
-                      nodeId={entry.id}
-                      src={fill.video!}
-                      poster={fill.image}
-                      fit={fill.fit}
-                      width={Math.max(1, node.width)}
-                      height={Math.max(1, node.height)}
-                      transform={`matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - frame.x + dx) * zoom},${(m[5] - frame.y + dy) * zoom})`}
-                      opacity={computeEffectiveLayerOpacity(doc, entry, current, fill.opacity)}
-                      clipPath={computeVideoLocalClipPath(doc, entryTable, entry, current, nested.ranges)}
-                      radii={node.radii}
-                      runtime={state.mediaRuntime?.[entry.id]}
-                      onRuntimeSync={syncVideoRuntime}
-                    />
-                  )
+                  return <PrototypeVideoFromFill key={`sticky-video-${entry.id}`} document={doc} entry={entry} node={node}
+                    frame={frame} zoom={zoom} dx={dx} dy={dy} opacityRoot={current} table={entryTable} nestedRanges={nested.ranges}
+                    runtime={viewState.mediaRuntime?.[entry.id]} onRuntimeSync={syncVideoRuntime} />
+                })
+              const stickyGifs = entries
+                .filter(entry => layer.descendantIds.has(entry.id) && !!doc.nodes[entry.id]?.visible && !!findPrototypeGifFill(doc.nodes[entry.id]))
+                .map(entry => {
+                  const node = doc.nodes[entry.id]
+                  const fill = findPrototypeGifFill(node)
+                  if (!fill) return null
+                  return <PrototypeGifLayer key={`sticky-gif-${entry.id}`} document={doc} nodeId={entry.id} fill={fill}
+                    left={(entry.bounds.x - frame.x + dx) * zoom} top={(entry.bounds.y - frame.y + dy) * zoom}
+                    width={Math.max(1, entry.bounds.width * zoom)} height={Math.max(1, entry.bounds.height * zoom)}
+                    zoom={zoom} radii={node.radii} />
                 })
               const stickyHotspots = entries.filter(entry => layer.descendantIds.has(entry.id) && effectivePrototypeInteractions(doc, entry.id).length > 0)
                 .map(entry => (
@@ -2361,11 +2329,11 @@ export function PrototypePlayer({
                     data-sticky-pinned={stuck ? 'true' : 'false'} aria-label={doc.nodes[entry.id].name || tr('交互区域')}
                     className="prototype-hotspot"
                     style={prototypeHotspotStyle(doc.nodes[entry.id], entry, frame, zoom, { dx, dy, pointerEvents: 'auto' })}
-                    disabled={blockedOwner(entry.id) || (!!state.transitionFrom && progress < 1)}
+                    disabled={blockedOwner(entry.id) || (!!viewState.transitionFrom && progress < 1)}
                     {...hotspotEvents(entry.id)}
                   />
                 ))
-              return [...stickyVideos, ...stickyHotspots]
+              return [...stickyVideos, ...stickyGifs, ...stickyHotspots]
             })}
           </div>}
           {fixedViews && <div data-testid="prototype-fixed-layer" style={{ position: 'absolute', left: deviceFrameCrop ? deviceFrameLeft : 0, top: deviceFrameCrop ? deviceFrameTop : 0, width: layerWidth, height: layerHeight, borderRadius: frameRadiiCss || undefined, pointerEvents: 'none', zIndex: 2, overflow: 'hidden', transform: `translate(${viewportSlideOffset})`, opacity: screenTransitionOpacity }}>
@@ -2377,29 +2345,24 @@ export function PrototypePlayer({
               .filter((e) => {
                 if (!fixedIds.has(e.id)) return false
                 const node = doc.nodes[e.id]
-                return !!node?.visible && node.fills.some(f => f.visible && typeof f.video === 'string' && f.video.length > 0)
+                return !!node?.visible && !!findPrototypeVideoFill(node)
               })
               .map((e) => {
                 const node = doc.nodes[e.id]
-                const fill = node.fills.find(f => f.visible && typeof f.video === 'string' && f.video.length > 0)!
-                const m = e.matrix
-                return (
-                  <PrototypeVideoLayer
-                    key={`fixed-video-${e.id}`}
-                    nodeId={e.id}
-                    src={fill.video!}
-                    poster={fill.image}
-                    fit={fill.fit}
-                    width={Math.max(1, node.width)}
-                    height={Math.max(1, node.height)}
-                    transform={`matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - frame.x) * zoom},${(m[5] - frame.y) * zoom})`}
-                    opacity={computeEffectiveLayerOpacity(doc, e, current, fill.opacity)}
-                    clipPath={computeVideoLocalClipPath(doc, fixedEntryTable ?? entryTable, e, current, nested.ranges)}
-                    radii={node.radii}
-                    runtime={state.mediaRuntime?.[e.id]}
-                    onRuntimeSync={syncVideoRuntime}
-                  />
-                )
+                return <PrototypeVideoFromFill key={`fixed-video-${e.id}`} document={doc} entry={e} node={node} frame={frame}
+                  zoom={zoom} opacityRoot={current} table={fixedEntryTable ?? entryTable} nestedRanges={nested.ranges}
+                  runtime={viewState.mediaRuntime?.[e.id]} onRuntimeSync={syncVideoRuntime} />
+              })}
+            {(fixedEntries ?? [])
+              .filter((e) => fixedIds.has(e.id) && !!doc.nodes[e.id]?.visible && !!findPrototypeGifFill(doc.nodes[e.id]))
+              .map((e) => {
+                const node = doc.nodes[e.id]
+                const fill = findPrototypeGifFill(node)
+                if (!fill) return null
+                return <PrototypeGifLayer key={`fixed-gif-${e.id}`} document={doc} nodeId={e.id} fill={fill}
+                  left={(e.bounds.x - frame.x) * zoom} top={(e.bounds.y - frame.y) * zoom}
+                  width={Math.max(1, e.bounds.width * zoom)} height={Math.max(1, e.bounds.height * zoom)}
+                  zoom={zoom} radii={node.radii} />
               })}
             {(fixedEntries ?? [])
               .filter((e) => fixedIds.has(e.id) && doc.nodes[e.id]?.visible !== false && effectivePrototypeInteractions(doc, e.id).length > 0)
@@ -2411,14 +2374,14 @@ export function PrototypePlayer({
                   aria-label={doc.nodes[e.id].name || tr('交互区域')}
                   className="prototype-hotspot"
                   style={prototypeHotspotStyle(doc.nodes[e.id], e, frame, zoom, { pointerEvents: 'auto' })}
-                  disabled={blockedOwner(e.id) || (!!state.transitionFrom && progress < 1)}
+                  disabled={blockedOwner(e.id) || (!!viewState.transitionFrom && progress < 1)}
                   {...hotspotEvents(e.id)}
                 />
               ))}
           </div>}
           {visibleOverlays.map(({ id, index, pageId, layers, box }, visibleIndex) => {
             const overlay = sketchOverlay(doc, doc.nodes[id])
-            const position = state.overlayPositions?.[index]
+            const position = viewState.overlayPositions?.[index]
             const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
             const tint = sketchBackdrop(sketch ? overlay?.backdrop : undefined, doc)
             const authoredOverlayBackdrop = !sketch ? readAuthoredOverlayBackdropConfig(doc, doc.nodes[id]) : null
@@ -2473,7 +2436,7 @@ export function PrototypePlayer({
               >
                 <Overlay sketch={sketch} motion={position?.motion} doc={doc} id={id} pageId={pageId}
                   entries={layers} box={box} zoom={zoom}
-                  mediaRuntime={state.mediaRuntime} onRuntimeSync={syncVideoRuntime}
+                  mediaRuntime={viewState.mediaRuntime} onRuntimeSync={syncVideoRuntime}
                   inactive={blockers.some(layer => layer.index > index)} blocked={owner => blockedOwner(owner, index)}
                   dispatch={dispatch} hotspotEvents={hotspotEvents}
                   onOpenLink={url => setState(currentState => ({ ...currentState,
@@ -2548,9 +2511,9 @@ export function PrototypePlayer({
         data-drag-scrub-progress={dragScrubActive ? progress.toFixed(3) : undefined}
         data-active-animation-clip={activeAnimationEntry?.clipId}
         data-active-animation-status={activeAnimationEntry?.status}
-        data-transition-ms={state.transitionMs}
-        data-transition-easing={state.transitionEasing || 'linear'}
-        data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : state.transitionStyle === 'dissolve' ? 'dissolve' : directionalTransition ? (isPush ? 'push' : state.transitionStyle?.startsWith('move-') ? 'move' : 'slide') : 'none'}
+        data-transition-ms={viewState.transitionMs}
+        data-transition-easing={viewState.transitionEasing || 'linear'}
+        data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : viewState.transitionStyle === 'dissolve' ? 'dissolve' : directionalTransition ? (isPush ? 'push' : viewState.transitionStyle?.startsWith('move-') ? 'move' : 'slide') : 'none'}
         data-animation-plan={lightweight ? 'opacity' : transition ? (bakeSession ? "kernel-baked" : "kernel") : "none"}
         role="dialog"
         aria-modal={inline ? undefined : true}
@@ -2573,7 +2536,7 @@ export function PrototypePlayer({
         {sketch ? (
           <header hidden={hideToolbar}>
             {nativePreview && <button type="button" aria-label={tr('返回')} title={tr('返回')}
-              disabled={!state.history.length && !state.overlays.length}
+              disabled={!viewState.history.length && !viewState.overlays.length}
               onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back' }] })}>
               <ChevronLeft size={17} /></button>}
             {nativePreview && <button type="button" data-testid="prototype-flag" className="prototype-narrow-toolbar" aria-pressed={isStart}
@@ -2655,7 +2618,7 @@ export function PrototypePlayer({
             </button>
             {!native && <button
               type="button"
-              disabled={!state.history.length && !state.overlays.length}
+              disabled={!viewState.history.length && !viewState.overlays.length}
               onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back' }] })}
             >
               {tr('返回')}
@@ -2698,7 +2661,7 @@ export function PrototypePlayer({
                 type="button"
                 className="prototype-icon-btn"
                 data-testid="prototype-back"
-                disabled={!state.history.length && !state.overlays.length}
+                disabled={!viewState.history.length && !viewState.overlays.length}
                 aria-label={tr('返回')}
                 title={tr('返回')}
                 onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back' }] })}
@@ -2803,7 +2766,7 @@ export function PrototypePlayer({
                 type="button"
                 className="prototype-icon-btn"
                 data-testid="prototype-back"
-                disabled={!state.history.length && !state.overlays.length}
+                disabled={!viewState.history.length && !viewState.overlays.length}
                 aria-label={tr('返回')}
                 title={tr('返回')}
                 onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back' }] })}
@@ -2850,7 +2813,7 @@ export function PrototypePlayer({
 
         {previewNotice && <div role="note" className="prototype-local-notice">{previewNotice}</div>}
         {error && <p role="alert">{tr(error)}</p>}
-        {state.pendingLink && (
+        {viewState.pendingLink && (
           <div
             role="region"
             aria-label={tr('外部链接确认')}
@@ -2858,11 +2821,11 @@ export function PrototypePlayer({
             className="prototype-link-confirm"
             style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', background: '#fefce8', color: '#20202b', borderBottom: '1px solid #fde047', fontSize: 13 }}
           >
-            <span>{tr('即将打开外部链接：')}<code>{state.pendingLink.url}</code></span>
+            <span>{tr('即将打开外部链接：')}<code>{viewState.pendingLink.url}</code></span>
             <button
               type="button"
               onClick={() => {
-                const pending = state.pendingLink
+                const pending = viewState.pendingLink
                 setState(s => ({ ...s, pendingLink: undefined }))
                 if (!pending) return
                 const safe = normalizeSafePrototypeUrl(pending.url)

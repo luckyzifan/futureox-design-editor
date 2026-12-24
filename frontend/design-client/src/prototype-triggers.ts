@@ -48,6 +48,7 @@ export function interactionMatches(
 export type PrototypeGesture = { id: string; x: number; y: number; dragged: boolean }
 export type PrototypePointerEvent =
   | { type: 'enter' | 'leave' | 'up' | 'click'; id: string }
+  | { type: 'cancel'; id: string }
   | { type: 'down' | 'move'; id: string; x: number; y: number }
 export type PrototypeCue = { id: string; trigger: PrototypeTrigger; phase: 'run' | 'end' }
 
@@ -80,6 +81,12 @@ export function applyPrototypePointer(
       return {
         gesture: null,
         suppressClick: gesture?.id === event.id && gesture.dragged ? true : suppressClick,
+        cues: [run('mouse-up'), end('while-pressing')],
+      }
+    case 'cancel':
+      return {
+        gesture: null,
+        suppressClick: true,
         cues: [run('mouse-up'), end('while-pressing')],
       }
     case 'click':

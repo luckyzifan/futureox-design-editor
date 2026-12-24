@@ -1,10 +1,67 @@
-import { apply, boxPoints, inverse, multiply, translate, type SceneEntry } from './geometry'
+import { apply, bounds, boxPoints, inverse, multiply, translate, type SceneEntry } from './geometry'
 import { selectionParentBounds } from './canvas-view'
 import { clamp } from './shared/format-helpers'
-import type { DesignDocument, Point } from './model'
+import type { DesignDocument, DesignNode, Matrix, Point } from './model'
+import { PROTOTYPE_SCROLL_BEHAVIOR_KEY } from './prototype-presentation'
+import { readSketchNodeBinding } from './sketch-node-bindings'
+import { stickyCameraDelta } from './prototype-sticky'
 
 type Offsets = Record<string, Point>
 type Range = { offset: Point; max: Point; horizontal: boolean; vertical: boolean }
+type NestedSticky = {
+  id: string
+  parentMatrix: Matrix
+  naturalX: number
+  naturalY: number
+  maxX: number
+  maxY: number
+  descendantIds: Set<string>
+}
+
+function isStickyNode(doc: DesignDocument, node: DesignNode) {
+  return node.stickyScroll === true ||
+    readSketchNodeBinding(doc, node, PROTOTYPE_SCROLL_BEHAVIOR_KEY) === 'sticky'
+}
+
+/** Sticky layers inside a nested scrolling viewport pin to that viewport's
+ * own clip instead of the root screen's sticky surface. */
+function collectNestedStickies(doc: DesignDocument, root: DesignNode): NestedSticky[] {
+  const stickies: NestedSticky[] = []
+  const localBounds = (node: DesignNode, matrix: Matrix) =>
+    bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(matrix, point)))
+  const collectDescendants = (node: DesignNode, target: Set<string>) => {
+    target.add(node.id)
+    for (const childId of node.children) {
+      const child = doc.nodes[childId]
+      if (child) collectDescendants(child, target)
+    }
+  }
+  const visit = (id: string, parentMatrix: Matrix, parentBounds: ReturnType<typeof bounds> | undefined, direct: boolean) => {
+    const node = doc.nodes[id]
+    if (!node || node.visible === false || node.fixedToViewport === true) return
+    const matrix = multiply(parentMatrix, node.transform)
+    if (isStickyNode(doc, node)) {
+      const box = localBounds(node, matrix)
+      const descendantIds = new Set<string>()
+      collectDescendants(node, descendantIds)
+      stickies.push({
+        id,
+        parentMatrix,
+        naturalX: box.x,
+        naturalY: box.y,
+        maxX: parentBounds && !direct ? Math.max(box.x, parentBounds.x + parentBounds.width - box.width) : Number.POSITIVE_INFINITY,
+        maxY: parentBounds && !direct ? Math.max(box.y, parentBounds.y + parentBounds.height - box.height) : Number.POSITIVE_INFINITY,
+        descendantIds,
+      })
+      return
+    }
+    if (node.kind === 'frame' && node.prototypeOverflow && node.prototypeOverflow !== 'none') return
+    const box = localBounds(node, matrix)
+    for (const childId of node.children) visit(childId, matrix, box, false)
+  }
+  for (const childId of root.children) visit(childId, [1, 0, 0, 1, 0, 0], undefined, true)
+  return stickies
+}
 
 /** A preview-only projection of the kernel's solved layout. Scroll affects
  * both the displayed document and its hit regions, never the authored file. */
@@ -27,7 +84,26 @@ export function nestedPrototypeView(doc: DesignDocument, root: string, offsets: 
       }
       const offset = { x: clamp(offsets[id]?.x || 0, 0, max.x), y: clamp(offsets[id]?.y || 0, 0, max.y) }
       ranges.set(id, { max, offset, horizontal: mode !== 'vertical', vertical: mode !== 'horizontal' })
-      if (!frame.clip || offset.x || offset.y) {
+      const stickies = collectNestedStickies(doc, frame)
+      const horizontal = mode !== 'vertical'
+      const vertical = mode !== 'horizontal'
+      const stickyDeltas = stickies.flatMap(sticky => {
+        const dx = horizontal ? stickyCameraDelta(sticky.naturalX, sticky.maxX, offset.x) + offset.x : 0
+        const dy = vertical ? stickyCameraDelta(sticky.naturalY, sticky.maxY, offset.y) + offset.y : 0
+        if (!dx && !dy) return []
+        let localDx = dx
+        let localDy = dy
+        try {
+          const inv = inverse(sticky.parentMatrix)
+          localDx = inv[0] * dx + inv[2] * dy
+          localDy = inv[1] * dx + inv[3] * dy
+        } catch {
+          localDx = 0
+          localDy = 0
+        }
+        return localDx || localDy ? [{ id: sticky.id, localDx, localDy }] : []
+      })
+      if (!frame.clip || offset.x || offset.y || stickyDeltas.length) {
         if (nodes === doc.nodes) nodes = { ...nodes }
         nodes[id] = { ...frame, clip: true }
         if (offset.x || offset.y) {
@@ -50,6 +126,14 @@ export function nestedPrototypeView(doc: DesignDocument, root: string, offsets: 
               ...layer, transform: multiply(translate(-offset.x, -offset.y), layer.transform),
             }
           }
+        }
+        for (const delta of stickyDeltas) {
+          const layer = nodes[delta.id]
+          if (!layer) continue
+          const transform = layer.transform.slice() as Matrix
+          transform[4] += delta.localDx
+          transform[5] += delta.localDy
+          nodes[delta.id] = { ...layer, transform }
         }
       }
     }

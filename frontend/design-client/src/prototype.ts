@@ -230,6 +230,16 @@ export function isPrototypeVariableModeAction(
 const FORBIDDEN_PROTOTYPE_URL_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
 const FORBIDDEN_PROTOTYPE_URL_WS_RE = /[\u0000-\u0020\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
 const FORBIDDEN_HOST_CHAR_RE = /[!"#$%&'()*+,/:;<=>?@[\\\]^`{|}~]/
+const IPV4_LABEL_RE = /^(?:0|[1-9]\d{0,2})$/
+
+/** WHATWG URL parses `https://123` as 0.0.0.123, but Rust's
+ * `Ipv4Addr::from_str` (and therefore kernel document admission) rejects
+ * numeric final labels that are not strict dotted-quad IPv4. Keep TS aligned
+ * and fail closed before a URL reaches the document. */
+function isStrictIpv4Host(host: string): boolean {
+  const labels = host.split('.')
+  return labels.length === 4 && labels.every(label => IPV4_LABEL_RE.test(label) && Number(label) <= 255)
+}
 
 /** Normalize and validate an external prototype URL. Only `https://`, `http://`,
  * and `mailto:` are allowed; `javascript:`, `data:`, `file:`, `blob:`, `vbscript:`,
@@ -265,6 +275,7 @@ export function normalizeSafePrototypeUrl(raw: unknown): string | undefined {
       const trimmedHost = host.endsWith('.') ? host.slice(0, -1) : host
       const labels = trimmedHost.split('.')
       if (!trimmedHost || labels.some(l => !l || l.length > 63 || l.startsWith('-') || l.endsWith('-'))) return undefined
+      if (/^\d+$/.test(labels[labels.length - 1]) && !isStrictIpv4Host(trimmedHost)) return undefined
     }
     const candidate = `${scheme}://${afterSlashes}`
     try {
