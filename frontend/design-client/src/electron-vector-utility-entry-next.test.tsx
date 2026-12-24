@@ -64,7 +64,7 @@ beforeEach(() => {
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
 })
 afterEach(async () => {
-  await act(async () => root.unmount()); setPrototypeTab('design'); editor.dispose(); dom.window.close()
+  await act(async () => root.unmount()); setPrototypeTab('design'); interfacePreference.reset(); editor.dispose(); dom.window.close()
   vi.unstubAllGlobals(); vi.restoreAllMocks(); expect(errors).toEqual([])
 })
 const host = () => mount.querySelector<HTMLElement>('[data-testid="canvas"]')!
@@ -116,6 +116,32 @@ test('set-tool-pen: open path commits exact endpoints through Enter, one undo an
   expect(n.network!.vertices.map(v => apply(worldMatrix(editor.state.doc, n.id), v))).toEqual([{ x: 100, y: 100 }, { x: 200, y: 160 }])
   expect(n.width).toBe(100); expect(n.height).toBe(60); expect(editor.state.tool).toBe('select')
   await history(before)
+})
+test('#6082 Sketch Backspace removes only the latest uncommitted pen anchor', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  await render([]); const before = editor.state.doc
+  await act(async () => key('v')); expect(editor.state.tool).toBe('pen')
+  await clickPoint(100, 180); await clickPoint(150, 100); await clickPoint(200, 180)
+  expect(mount.querySelectorAll('[data-testid="pen-anchor"]')).toHaveLength(3)
+  await act(async () => key('Backspace'))
+  expect(editor.state.tool).toBe('pen'); expect(mount.querySelectorAll('[data-testid="pen-anchor"]')).toHaveLength(2)
+  unchanged(before)
+  await clickPoint(230, 150); await act(async () => key('Enter'))
+  expect(editor.state.doc.pages[0].children).toHaveLength(1)
+  const n = editor.state.doc.nodes[editor.state.doc.pages[0].children[0]]
+  expect(n.network!.vertices.map(v => apply(worldMatrix(editor.state.doc, n.id), v))).toEqual([{x:100,y:180},{x:150,y:100},{x:230,y:150}])
+  await history(before)
+  await act(async () => key('Backspace')); expect(editor.state.doc.pages[0].children).toHaveLength(0)
+})
+test('#6082 Sketch Backspace down to an empty draft still permits a new open path', async () => {
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  await render([]); const before = editor.state.doc
+  await activate('set-tool-pen'); await clickPoint(100, 100)
+  await act(async () => key('Backspace')); expect(editor.state.tool).toBe('pen')
+  expect(mount.querySelectorAll('[data-testid="pen-anchor"]')).toHaveLength(0); unchanged(before)
+  await clickPoint(200, 100); await clickPoint(260, 160); await act(async () => key('Enter'))
+  const n = editor.state.doc.nodes[editor.state.doc.pages[0].children[0]]
+  expect(n.network!.vertices.map(v => apply(worldMatrix(editor.state.doc, n.id), v))).toEqual([{x:200,y:100},{x:260,y:160}]); await history(before)
 })
 test('set-tool-pen: Escape keeps the open path, deselects it, and stays on the pen', async () => {
   await render([]); const before = editor.state.doc
