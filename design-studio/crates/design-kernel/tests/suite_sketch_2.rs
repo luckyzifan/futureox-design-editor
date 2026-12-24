@@ -115,3 +115,6 @@ mod issue_5261_text_style_roundtrip;
 
 #[path = "sketch_sections_stack_5871.rs"]
 mod sketch_sections_stack_5871;
+
+#[path = "issue_6040_sketch_fill.rs"]
+mod issue_6040_sketch_fill;
