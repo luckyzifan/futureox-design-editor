@@ -1,13 +1,57 @@
-import { constants } from 'node:fs'
-import { chmod, lstat, mkdir, open } from 'node:fs/promises'
+import { chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmod, lstat, mkdir, open, rm } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { writeFileAtomic } from './atomic-replace.mjs'
-import { DIAGNOSTIC_BYTES, parseDiagnosticExport, parseDiagnostics } from './diagnostic-store.mjs'
+import { renameWithRetrySync, writeFileAtomic } from './atomic-replace.mjs'
+import { DIAGNOSTIC_BYTES, mergeDiagnosticStates, parseDiagnosticExport, parseDiagnostics } from './diagnostic-store.mjs'
 
 const FILENAME = 'local-errors-v1.json'
+const LOCK_FILENAME = '.local-errors-v1.lock'
+const ASYNC_LOCK_TIMEOUT_MS = 3000
+const SYNC_LOCK_TIMEOUT_MS = 1000
+const STALE_LOCK_MS = 5000
+const SYNC_STALE_LOCK_MS = 2000
 
 function ownEntry(info) {
   return typeof process.getuid !== 'function' || typeof info.uid !== 'number' || info.uid === process.getuid()
+}
+
+function checkOwnerDirectorySync(directory) {
+  let info = lstatSync(directory)
+  if (info.isSymbolicLink() || !info.isDirectory()) throw new Error('Unsafe diagnostic directory')
+  if (process.platform === 'win32') return
+  if (!ownEntry(info)) throw new Error('Unsafe diagnostic directory')
+  if ((info.mode & 0o077) !== 0) {
+    chmodSync(directory, 0o700)
+    info = lstatSync(directory)
+    if (info.isSymbolicLink() || !info.isDirectory() || !ownEntry(info) || (info.mode & 0o077) !== 0) {
+      throw new Error('Unsafe diagnostic directory')
+    }
+  }
+}
+
+function ensureOwnerDirectorySync(directory) {
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  checkOwnerDirectorySync(directory)
+}
+
+function checkOwnerFileSync(filename) {
+  let info
+  try { info = lstatSync(filename) } catch (error) {
+    if (error?.code === 'ENOENT') return false
+    throw error
+  }
+  if (info.isSymbolicLink() || !info.isFile()) throw new Error('Unsafe diagnostic file')
+  if (process.platform === 'win32') return true
+  if (!ownEntry(info)) throw new Error('Unsafe diagnostic file')
+  if ((info.mode & 0o077) !== 0) {
+    chmodSync(filename, 0o600)
+    info = lstatSync(filename)
+    if (info.isSymbolicLink() || !info.isFile() || !ownEntry(info) || (info.mode & 0o077) !== 0) {
+      throw new Error('Unsafe diagnostic file')
+    }
+  }
+  return true
 }
 
 async function checkOwnerDirectory(directory) {
@@ -59,6 +103,135 @@ async function checkExportTarget(targetPath) {
   }
 }
 
+function readBoundedSync(filename) {
+  if (!checkOwnerFileSync(filename)) return null
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0)
+  const fd = openSync(filename, flags)
+  try {
+    const info = fstatSync(fd)
+    if (!info.isFile()) throw new Error('Unsafe diagnostic file')
+    if (info.size > DIAGNOSTIC_BYTES) throw new Error('Oversized diagnostic file')
+    const buffer = Buffer.alloc(DIAGNOSTIC_BYTES + 1)
+    const bytesRead = readSync(fd, buffer, 0, buffer.length, 0)
+    if (bytesRead > DIAGNOSTIC_BYTES) throw new Error('Oversized diagnostic file')
+    return buffer.subarray(0, bytesRead).toString('utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
+
+async function readBounded(filename) {
+  if (!(await checkOwnerFile(filename))) return null
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0)
+  const file = await open(filename, flags)
+  try {
+    const info = await file.stat()
+    if (!info.isFile()) throw new Error('Unsafe diagnostic file')
+    if (info.size > DIAGNOSTIC_BYTES) throw new Error('Oversized diagnostic file')
+    const buffer = Buffer.alloc(DIAGNOSTIC_BYTES + 1)
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
+    if (bytesRead > DIAGNOSTIC_BYTES) throw new Error('Oversized diagnostic file')
+    return buffer.subarray(0, bytesRead).toString('utf8')
+  } finally {
+    await file.close()
+  }
+}
+
+function acquireLockSync(directory) {
+  const lockPath = path.join(directory, LOCK_FILENAME)
+  const deadline = Date.now() + SYNC_LOCK_TIMEOUT_MS
+  for (;;) {
+    try {
+      const fd = openSync(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0), 0o600)
+      try { writeFileSync(fd, `${process.pid}\n`) } finally { closeSync(fd) }
+      return () => { try { unlinkSync(lockPath) } catch {} }
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+      try {
+        const info = lstatSync(lockPath)
+        if (info.isSymbolicLink() || !info.isFile()) throw new Error('Unsafe diagnostic lock')
+        let owner = null
+        if (info.size <= 32) {
+          try { owner = readFileSync(lockPath, 'utf8').trim() } catch {}
+        }
+        if (owner === String(process.pid) || Date.now() - info.mtimeMs > SYNC_STALE_LOCK_MS) { unlinkSync(lockPath); continue }
+      } catch (readError) {
+        if (readError?.code === 'ENOENT') continue
+        throw readError
+      }
+      if (Date.now() >= deadline) throw Object.assign(new Error('Diagnostic storage busy'), { code: 'BUSY' })
+      const until = Date.now() + 5
+      while (Date.now() < until) { /* bounded wait for the writer holding the lock */ }
+    }
+  }
+}
+
+async function acquireLock(directory) {
+  const lockPath = path.join(directory, LOCK_FILENAME)
+  const deadline = Date.now() + ASYNC_LOCK_TIMEOUT_MS
+  for (;;) {
+    try {
+      const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0)
+      const file = await open(lockPath, flags, 0o600)
+      try { await file.writeFile(`${process.pid}\n`) } finally { await file.close() }
+      return async () => { try { await rm(lockPath, { force: true }) } catch {} }
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error
+      try {
+        const info = await lstat(lockPath)
+        if (info.isSymbolicLink() || !info.isFile()) throw new Error('Unsafe diagnostic lock')
+        if (Date.now() - info.mtimeMs > STALE_LOCK_MS) { await rm(lockPath, { force: true }); continue }
+      } catch (readError) {
+        if (readError?.code === 'ENOENT') continue
+        throw readError
+      }
+      if (Date.now() >= deadline) throw Object.assign(new Error('Diagnostic storage busy'), { code: 'BUSY' })
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
+}
+
+function writeReplaceSync(directory, filename, data) {
+  const temporary = path.join(directory, `.${randomUUID()}.tmp`)
+  const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW || 0), 0o600)
+  let committed = false
+  try {
+    try {
+      if (!fstatSync(fd).isFile()) throw new Error('Unsafe diagnostic file')
+      writeFileSync(fd, data)
+      fsyncSync(fd)
+    } finally {
+      closeSync(fd)
+    }
+    renameWithRetrySync(temporary, filename)
+    committed = true
+  } finally {
+    if (!committed) try { unlinkSync(temporary) } catch {}
+  }
+}
+
+/** Synchronous atomic merge for fatal host crashes (Node exits immediately
+ * after uncaughtExceptionMonitor returns; Promise I/O never completes). */
+export function appendDiagnosticSync(directory, row) {
+  const filename = path.join(directory, FILENAME)
+  ensureOwnerDirectorySync(directory)
+  const release = acquireLockSync(directory)
+  try {
+    checkOwnerFileSync(filename)
+    const raw = readBoundedSync(filename)
+    let state = { schema: 1, dropped: 0, records: [] }
+    if (raw != null) {
+      try { state = parseDiagnostics(raw) } catch { state = { schema: 1, dropped: 0, records: [] } }
+    }
+    const next = mergeDiagnosticStates(state, { schema: 1, dropped: 0, records: [row] })
+    const safe = JSON.stringify(parseDiagnostics(JSON.stringify(next)))
+    writeReplaceSync(directory, filename, safe)
+    return parseDiagnostics(safe)
+  } finally {
+    release()
+  }
+}
+
 /** Fixed app-owned path, never a renderer-provided filesystem path. */
 export function diagnosticFileAdapter(directory) {
   const filename = path.join(directory, FILENAME)
@@ -70,20 +243,7 @@ export function diagnosticFileAdapter(directory) {
       await tail
       try {
         await checkOwnerDirectory(directory)
-        if (!(await checkOwnerFile(filename))) return null
-        const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0)
-        const file = await open(filename, flags)
-        try {
-          const info = await file.stat()
-          if (!info.isFile()) throw new Error('Unsafe diagnostic file')
-          if (info.size > DIAGNOSTIC_BYTES) throw new Error('Oversized diagnostic file')
-          const buffer = Buffer.alloc(DIAGNOSTIC_BYTES + 1)
-          const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
-          if (bytesRead > DIAGNOSTIC_BYTES) throw new Error('Oversized diagnostic file')
-          return buffer.subarray(0, bytesRead).toString('utf8')
-        } finally {
-          await file.close()
-        }
+        return await readBounded(filename)
       } catch (error) {
         if (error?.code === 'ENOENT') return null
         throw error
@@ -94,10 +254,41 @@ export function diagnosticFileAdapter(directory) {
       const write = tail.then(async () => {
         await ensureOwnerDirectory(directory)
         await checkOwnerFile(filename)
-        await writeFileAtomic(filename, safe, { mode: 0o600 })
+        const release = await acquireLock(directory)
+        try {
+          await checkOwnerFile(filename)
+          await writeFileAtomic(filename, safe, { mode: 0o600 })
+        } finally {
+          await release()
+        }
       })
       tail = write.catch(() => {})
       return write
+    },
+    /** Serialize a read-merge-write across processes sharing this profile. */
+    async update(mutator) {
+      const run = tail.then(async () => {
+        await ensureOwnerDirectory(directory)
+        await checkOwnerFile(filename)
+        const release = await acquireLock(directory)
+        try {
+          await checkOwnerFile(filename)
+          const raw = await readBounded(filename)
+          let current = null
+          if (raw != null) {
+            try { current = parseDiagnostics(raw) } catch { current = null }
+          }
+          const next = await mutator(current)
+          const safe = JSON.stringify(parseDiagnostics(JSON.stringify(next)))
+          await checkOwnerFile(filename)
+          await writeFileAtomic(filename, safe, { mode: 0o600 })
+          return parseDiagnostics(safe)
+        } finally {
+          await release()
+        }
+      })
+      tail = run.catch(() => {})
+      return run
     },
   }
 }

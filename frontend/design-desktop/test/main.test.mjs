@@ -104,6 +104,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
         setWindowOpenHandler() {},
         setZoomFactor(value) { state.pageZoom = value },
         setIgnoreMenuShortcuts(value) { state.ignoreMenuShortcuts = value },
+        reload() { state.reloadCalls = (state.reloadCalls ?? 0) + 1 },
         undo() { state.textCommand = 'undo' }, redo() { state.textCommand = 'redo' },
         cut() { state.textCommand = 'cut' }, copy() { state.textCommand = 'copy' },
         paste() { state.textCommand = 'paste' }, delete() { state.textCommand = 'delete' }, selectAll() { state.textCommand = 'selectAll' },
@@ -2313,7 +2314,10 @@ test('diagnostics fixed-path IPC persists sanitized local records and rejects un
    const write = await h.invoke('diagnostics-write', data)
    assert.equal(write.ok,true)
    const read = await h.invoke('diagnostics-read')
-   assert.equal(read.ok,true);assert.equal(JSON.parse(read.data).records.length,1)
+   assert.equal(read.ok,true);const records=JSON.parse(read.data).records
+   assert.equal(records.length,2)
+   assert.ok(records.some(row=>row.code==='STORAGE_ERROR'))
+   assert.ok(records.some(row=>row.operation==='native-render-binary'))
    assert.ok(!read.data.includes('private'));assert.ok(!read.data.includes('token'))
    assert.equal((await h.invoke('diagnostics-write', 'broken')).status,'error')
    await assert.rejects(h.invoke('diagnostics-read', undefined, {sender:h.window.webContents,senderFrame:{url:'design-app://app/index.html'}}))
@@ -2369,6 +2373,20 @@ test('enabled host diagnostics map host warnings to warning, stay owner-only and
    assert.equal(pushed[0][1].code, 'GPU_CRASHED')
    await new Promise(resolve => setTimeout(resolve, 50))
    assert.equal(JSON.parse(await readFile(file, 'utf8')).records.length, 2)
+   h.sent = []
+   h.electron.app.emit('child-process-gone', {}, { type: 'Utility', reason: 'crashed', exitCode: 1 })
+   const utility = h.sent.filter(([channel]) => channel === 'design-desktop:diagnostics-record')
+   assert.equal(utility.length, 1)
+   assert.equal(utility[0][1].code, 'UTILITY_CRASHED')
+   assert.equal(utility[0][1].component, 'render')
+   h.sent = []
+   h.electron.app.emit('child-process-gone', {}, { type: 'Network', reason: 'crashed', exitCode: 1 })
+   const network = h.sent.filter(([channel]) => channel === 'design-desktop:diagnostics-record')
+   assert.equal(network.length, 1)
+   assert.equal(network[0][1].code, 'NETWORK_CRASHED')
+   h.sent = []
+   h.electron.app.emit('child-process-gone', {}, { type: 'Utility', reason: 'clean-exit', exitCode: 0 })
+   assert.deepEqual(h.sent.filter(([channel]) => channel === 'design-desktop:diagnostics-record'), [])
   } finally { await h.dispose() }
  })
 })
@@ -2396,6 +2414,134 @@ test('diagnostics export preserves exportedAt, sanitizes records and writes atom
    assert.equal((await h.invoke('diagnostics-export', payload)).status, 'error')
    assert.equal(await readFile(victim, 'utf8'), 'keep')
   }
+ } finally { await h.dispose() }
+})
+
+test('diagnostics writes merge across windows and preserve direct host crash records (#6135)', async () => {
+ await withHostErrorLog('1', async () => {
+  const h = await host({ missingNativeRender: true })
+  try {
+   await waitForDiagnosticFile(h.root)
+   const file = path.join(h.root, 'diagnostics', 'local-errors-v1.json')
+   const payload = id => JSON.stringify({ schema: 1, dropped: 0, records: [{ time: 1000, severity: 'error', component: 'workspace', code: 'STORAGE_ERROR', requestId: id }] })
+   const idA = 'diag-1111111111111111-1', idB = 'diag-2222222222222222-2', idC = 'diag-3333333333333333-3'
+   const [a, b] = await Promise.all([h.invoke('diagnostics-write', payload(idA)), h.invoke('diagnostics-write', payload(idB))])
+   assert.deepEqual(a, { ok: true })
+   assert.deepEqual(b, { ok: true })
+   h.window.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+   const waitFor = async predicate => {
+     const deadline = Date.now() + 2000
+     while (Date.now() < deadline) {
+       try { if (predicate(JSON.parse(await readFile(file, 'utf8')))) return } catch {}
+       await new Promise(resolve => setTimeout(resolve, 10))
+     }
+     assert.ok(predicate(JSON.parse(await readFile(file, 'utf8'))), 'diagnostic file did not converge')
+   }
+   await waitFor(state => state.records.some(row => row.code === 'RENDERER_CRASHED'))
+   assert.deepEqual(await h.invoke('diagnostics-write', payload(idC)), { ok: true })
+   const merged = JSON.parse(await readFile(file, 'utf8'))
+   for (const id of [idA, idB, idC]) assert.ok(merged.records.some(row => row.requestId === id))
+   assert.ok(merged.records.some(row => row.code === 'RENDERER_CRASHED'))
+  } finally { await h.dispose() }
+ })
+})
+
+test('diagnostics export confirms replacing a file after appending .json (#6135)', async () => {
+ const h = await host()
+ try {
+  const stem = path.join(h.root, 'report')
+  const target = `${stem}.json`
+  await writeFile(target, 'keep')
+  const payload = JSON.stringify({ schema: 1, exportedAt: 1700000000000, dropped: 0, records: [{ time: 1, severity: 'warning', component: 'desktop', code: 'HOST_ERROR', operation: 'window-state-save' }] })
+  h.save.push({ canceled: false, filePath: stem })
+  h.messages.push({ response: 0 })
+  const beforePrompts = h.prompts.length
+  assert.deepEqual(await h.invoke('diagnostics-export', payload), { status: 'cancelled' })
+  assert.equal(h.prompts.length, beforePrompts + 1)
+  assert.equal(h.prompts.at(-1).message, desktopText['zh-CN'].exportReplaceMessage('report.json'))
+  assert.equal(await readFile(target, 'utf8'), 'keep')
+  h.save.push({ canceled: false, filePath: stem })
+  h.messages.push({ response: 1 })
+  assert.deepEqual(await h.invoke('diagnostics-export', payload), { status: 'ok', displayName: 'report.json' })
+  const parsed = JSON.parse(await readFile(target, 'utf8'))
+  assert.equal(parsed.exportedAt, 1700000000000)
+  assert.equal(parsed.records[0].severity, 'warning')
+ } finally { await h.dispose() }
+})
+
+test('uncaughtExceptionMonitor writes the fatal crash record synchronously (#6135)', async () => {
+ await withHostErrorLog('1', async () => {
+  const before = new Set(process.listeners('uncaughtExceptionMonitor'))
+  const h = await host()
+  try {
+   const added = process.listeners('uncaughtExceptionMonitor').filter(listener => !before.has(listener))
+   const fatal = added.find(listener => String(listener).includes('recordFatalSync'))
+   assert.ok(fatal, 'main registered a synchronous fatal crash recorder')
+   const file = path.join(h.root, 'diagnostics', 'local-errors-v1.json')
+   fatal()
+   const raw = readFileSync(file, 'utf8')
+   const parsed = JSON.parse(raw)
+   assert.ok(parsed.records.some(row => row.code === 'UNCAUGHT_ERROR'))
+   assert.equal(raw.includes('/Users/'), false)
+  } finally { await h.dispose() }
+ })
+})
+
+test('host error log exposes a bounded read and export channel when enabled (#6135)', async () => {
+ await withHostErrorLog('1', async () => {
+  const h = await host({ missingNativeRender: true })
+  try {
+   await waitForDiagnosticFile(h.root)
+   const read = await h.invoke('diagnostics-host-read')
+   assert.equal(read.ok, true)
+   const snapshot = JSON.parse(read.data)
+   assert.equal(snapshot.schema, 1)
+   assert.ok(snapshot.entries.some(entry => entry.operation === 'native-render-binary' && entry.severity === 'warning'))
+   h.save.push({ canceled: false, filePath: path.join(h.root, 'host-export') })
+   assert.deepEqual(await h.invoke('diagnostics-host-export'), { status: 'ok', displayName: 'host-export.json' })
+   const exported = JSON.parse(await readFile(path.join(h.root, 'host-export.json'), 'utf8'))
+   assert.ok(exported.exportedAt > 0)
+   assert.ok(exported.entries.some(entry => entry.operation === 'native-render-binary'))
+  } finally { await h.dispose() }
+ })
+ await withHostErrorLog(undefined, async () => {
+  const h = await host()
+  try {
+   assert.deepEqual(await h.invoke('diagnostics-host-read'), { ok: false, error: { code: 'PERMISSION_DENIED' } })
+   const exported = await h.invoke('diagnostics-host-export')
+   assert.equal(exported.status, 'error')
+   assert.equal(exported.code, 'PERMISSION_DENIED')
+  } finally { await h.dispose() }
+ })
+})
+
+test('render-process-gone offers reload recovery for every crash reason but not clean exit (#6135)', async () => {
+ const h = await host()
+ try {
+  const zh = desktopText['zh-CN']
+  const reasons = ['abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure']
+  for (const reason of reasons) {
+   h.window.webContents.emit('did-finish-load')
+   h.messages.push({ response: 1 })
+   const before = h.prompts.length
+   h.window.webContents.emit('render-process-gone', {}, { reason, exitCode: 1 })
+   await new Promise(resolve => setImmediate(resolve))
+   assert.equal(h.prompts.length, before + 1, reason)
+   assert.equal(h.prompts.at(-1).title, reason === 'oom' ? zh.rendererOutOfMemoryTitle : zh.rendererCrashedTitle)
+   assert.deepEqual(h.prompts.at(-1).buttons, [zh.reload, zh.closeWindow])
+  }
+  h.window.webContents.emit('did-finish-load')
+  h.messages.push({ response: 0 })
+  const beforeReload = h.prompts.length
+  h.window.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.prompts.length, beforeReload + 1)
+  assert.equal(h.reloadCalls, 1)
+  h.window.webContents.emit('did-finish-load')
+  const cleanPrompts = h.prompts.length
+  h.window.webContents.emit('render-process-gone', {}, { reason: 'clean-exit', exitCode: 0 })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.prompts.length, cleanPrompts)
  } finally { await h.dispose() }
 })
 

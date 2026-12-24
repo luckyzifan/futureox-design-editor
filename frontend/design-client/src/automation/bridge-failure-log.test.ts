@@ -9,15 +9,16 @@ const cleanups: Array<() => void> = []
 afterEach(() => { cleanups.splice(0).reverse().forEach(fn => fn()); vi.restoreAllMocks() })
 
 describe('automation bridge failure logging', () => {
-  test('registration and edit-history failures emit one bounded line and remain traceable locally', async () => {
+  test('registration and edit-history failures stay traceable locally without default console output', async () => {
     await localDiagnostics.ready
     const editor = new Editor(blank('Automation failures'))
     cleanups.push(() => editor.dispose())
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const transport = {
       register: vi.fn(async () => { throw new Error('register failed') }),
       respond: vi.fn(async () => ({ accepted: true })),
-      recordEdit: vi.fn(async () => { throw new Error('edit history failed /Users/alice/secret.fd') }),
+      recordEdit: vi.fn(async () => { throw new Error('edit history failed /Volumes/alice/secret.fd') }),
       onRequest: () => () => {},
       onCancel: () => () => {},
     } as unknown as DesktopAutomationTransport
@@ -25,9 +26,10 @@ describe('automation bridge failure logging', () => {
     cleanups.push(attachDesktopAutomation(editor, transport))
     await Promise.resolve()
     await Promise.resolve()
-    expect(warn).toHaveBeenCalledTimes(1)
-    const registrationId = localDiagnostics.snapshot().records.at(-1)?.requestId
-    expect(warn.mock.calls[0][0]).toBe(`Local automation registration failed: register failed [${registrationId}]`)
+    expect(warn).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
+    expect(localDiagnostics.snapshot().records.length).toBe(before + 1)
+    expect(localDiagnostics.snapshot().records.at(-1)?.component).toBe('automation')
 
     editor.load(blank('Second document'))
     await Promise.resolve()
@@ -35,10 +37,11 @@ describe('automation bridge failure logging', () => {
     editor.change('Edit', draft => { draft.name = 'Edited' })
     await Promise.resolve()
     await Promise.resolve()
-    expect(warn).toHaveBeenCalledTimes(2)
-    const historyId = localDiagnostics.snapshot().records.at(-1)?.requestId
-    expect(warn.mock.calls[1][0]).toBe(`Local edit history could not be saved: edit history failed <path> [${historyId}]`)
+    expect(warn).not.toHaveBeenCalled()
+    expect(error).not.toHaveBeenCalled()
     expect(localDiagnostics.snapshot().records.length).toBe(before + 2)
     expect(localDiagnostics.snapshot().records.slice(-2).every(row => row.component === 'automation')).toBe(true)
+    expect(JSON.stringify(localDiagnostics.snapshot().records)).not.toContain('secret')
+    expect(JSON.stringify(localDiagnostics.snapshot().records)).not.toContain('/Volumes/')
   })
 })

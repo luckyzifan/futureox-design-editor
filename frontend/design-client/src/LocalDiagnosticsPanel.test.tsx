@@ -13,7 +13,12 @@ test('shared local error panel shows safe rows and exports only on user click', 
  class TestURL extends URL { static createObjectURL = create; static revokeObjectURL = revoke }
  vi.stubGlobal('URL',TestURL)
  const {localDiagnostics, recordLocalError}=await import('./local-diagnostics')
- const {LocalDiagnosticsPanel}=await import('./LocalDiagnosticsPanel')
+ const {LocalDiagnosticsPanel, diagnosticStatusMessage, diagnosticPersistenceNote}=await import('./LocalDiagnosticsPanel')
+ const {translateProfessional}=await import('./professional-dialog-messages')
+ expect(diagnosticStatusMessage('host-disabled')).toContain('主机策略未启用本地日志落盘')
+ expect(diagnosticStatusMessage('session-only')).toContain('本地存储不可用')
+ expect(translateProfessional(diagnosticStatusMessage('host-disabled'),'en')).toContain('Host policy')
+ expect(translateProfessional(diagnosticPersistenceNote('host-disabled'),'en')).toContain('Host policy')
  const root=createRoot(document.getElementById('root')!)
  try{
   await localDiagnostics.ready
@@ -44,6 +49,8 @@ test('shared local error panel shows safe rows and exports only on user click', 
   expect(document.querySelectorAll('[data-code]')).toHaveLength(1)
   await chooseFilter('diagnostics-level-filter', 'diagnostics-level-menu', 'warning')
   const search = document.querySelector<HTMLInputElement>('input[type="search"]')!
+  expect(search.style.minWidth).toBe('240px')
+  expect(search.style.flex).toContain('260px')
   act(()=>{ Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(search, 'storage'); search.dispatchEvent(new dom.window.Event('input', { bubbles: true })) })
   expect(document.querySelectorAll('[data-code]')).toHaveLength(0)
   const clear=[...document.querySelectorAll('button')].find(button=>button.textContent==='清空日志')!

@@ -597,9 +597,11 @@ export interface DesktopBridge {
   readonly diagnostics?: {
     onError?(callback: (error: unknown) => void): () => void
     onRecord?(callback: (row: unknown) => void): () => void
-    read(): Promise<{ ok: boolean; data?: string | null }>
-    write(value: string): Promise<{ ok: boolean }>
+    read(): Promise<{ ok: boolean; data?: string | null; error?: { code?: string } }>
+    write(value: string): Promise<{ ok: boolean; error?: { code?: string } }>
     exportJSON?(value: string): Promise<DesktopResult<{ displayName?: string }>>
+    readHost?(): Promise<{ ok: boolean; data?: string | null; error?: { code?: string } }>
+    exportHostJSON?(): Promise<DesktopResult<{ displayName?: string }>>
   }
   onPetStatus?(callback: (status: import('./desktop-pet').PetStatus) => void): () => void
   /* Host-owned AC/battery snapshot from the main-process powerMonitor. The

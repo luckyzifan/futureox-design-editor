@@ -453,6 +453,7 @@ contextBridge.exposeInMainWorld(
       Number.isSafeInteger(value.crashCount) && value.crashCount >= 0 && typeof value.gpuDisabled === 'boolean'),
     diagnostics: Object.freeze({ read: () => invoke('diagnostics-read'), write: value => invoke('diagnostics-write', value),
       exportJSON: value => invoke('diagnostics-export', value),
+      readHost: () => invoke('diagnostics-host-read'), exportHostJSON: () => invoke('diagnostics-host-export'),
       onError: callback => { if (typeof callback !== 'function') throw new TypeError('Expected a callback'); diagnosticListeners.add(callback); return () => diagnosticListeners.delete(callback) },
       onRecord: callback => subscribe('design-desktop:diagnostics-record', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) &&

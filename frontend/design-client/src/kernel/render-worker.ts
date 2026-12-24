@@ -114,10 +114,10 @@ import { fixedSketchMaskWindow } from './interaction-scene-bounds'
 import { withResidentPose } from './gpu/resident-pose-frame'
 import { TranslationPatchSession } from './gpu/translation-patch-session'
 import { DisplayCommandOrder } from './display-command-order'
-import { boundedErrorSummary, createBoundedFailureReporter } from '../bounded-error'
+import { boundedErrorCode, createBoundedFailureReporter } from '../bounded-error'
 let terminalDiagnostics = createRenderDiagnostics()
 const reportResidentCaptureFailure = createBoundedFailureReporter({ label: '[resident-interaction] rebuilding capture', record: error => { terminalDiagnostics.record('error', renderFailureFields(error)) } })
-const reportInteractionRetirementFailure = createBoundedFailureReporter({ label: '[render-worker] Interaction document retirement failed', record: error => { terminalDiagnostics.record('error', renderFailureFields(error)) }, sink: line => console.error(line) })
+const reportInteractionRetirementFailure = createBoundedFailureReporter({ label: '[render-worker] Interaction document retirement failed', record: error => { terminalDiagnostics.record('error', renderFailureFields(error)) } })
 let diagnosticRequestId = 0
 setDeviceDiagnosticRequestContext(() => diagnosticRequestId)
 let diagnosticFailureAttempts: RenderFailureAttempts | undefined
@@ -1893,7 +1893,7 @@ if(session.patch)session.patch.accept(next,renderTransforms)
       // Preparation/compilation can fail before GPU.render. Retire the lease
       // just like a raster failure so input never waits for an impossible ACK.
       if(runningPose && poseSession?.slot === runningPose.slot && !poseSession.stopped)rebasePose(runningPose)
-      if(import.meta.env.DEV)console.warn('DESIGN_POSE',boundedErrorSummary(error,'interaction pose failed'))
+      if(import.meta.env.DEV)console.warn('DESIGN_POSE',boundedErrorCode(error))
     }finally{
       prioritizeTerminalPose=undefined
       preparePendingMotion=undefined

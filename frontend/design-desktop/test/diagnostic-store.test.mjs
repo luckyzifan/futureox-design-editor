@@ -185,6 +185,37 @@ test('CPU: diagnostic exports preserve exportedAt, normalize warn severity and r
  assert.equal(await readFile(victim, 'utf8'), 'keep')
 })
 
+test('CPU: structured BUSY preserves pending dirty records and retries on the next flush (#6135)', async () => {
+ let writes = 0, saved
+ const adapter = { read: () => null, write: value => { writes++; if (writes === 1) throw Object.assign(new Error('busy'), { code: 'BUSY', message: 'secret /Volumes/private' }); saved = value } }
+ const store = createDiagnosticStore({ ...opts, adapter, delay: 60000 })
+ await store.ready
+ const id = store.record({ component: 'storage', code: 'STORAGE_ERROR' })
+ await store.flush()
+ assert.equal(writes, 1)
+ assert.equal(store.snapshot().status, 'pending')
+ assert.equal(store.snapshot().records.length, 1)
+ assert.equal(saved, undefined)
+ await store.flush()
+ assert.equal(writes, 2)
+ assert.equal(store.snapshot().status, 'saved')
+ assert.equal(parseDiagnostics(saved).records[0].requestId, id)
+ assert.equal(saved.includes('secret'), false)
+})
+
+test('CPU: PERMISSION_DENIED is reported as host-disabled without retry storm (#6135)', async () => {
+ let writes = 0
+ const denied = Object.assign(new Error('denied'), { code: 'PERMISSION_DENIED' })
+ const store = createDiagnosticStore({ ...opts, adapter: { read: () => { throw denied }, write: () => { writes++; throw denied } } })
+ await store.ready
+ assert.equal(store.snapshot().status, 'host-disabled')
+ store.record({ component: 'storage', code: 'STORAGE_ERROR' })
+ await store.flush()
+ await new Promise(resolve => setTimeout(resolve, 15))
+ assert.equal(writes, 1)
+ assert.equal(store.snapshot().status, 'host-disabled')
+})
+
 test('CPU: supplied host requestId is preserved and duplicate rows are coalesced (#5984)', async () => {
  let raw
  const store = createDiagnosticStore({ ...opts, adapter: { read: () => null, write: value => { raw = value } } })

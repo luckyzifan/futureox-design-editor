@@ -6,9 +6,25 @@ import { browserDiagnosticAdapter, classifyDiagnostic, createDiagnosticStore, in
 // Identical schema/UI on both hosts; Electron uses a fixed app-owned local file.
 const desktop: DesktopBridge['diagnostics'] | undefined = (typeof window === 'undefined' ? undefined : desktopBridge()?.diagnostics)
   ?? (globalThis as typeof globalThis & { coreDesktop?: { diagnostics?: DesktopBridge['diagnostics'] } }).coreDesktop?.diagnostics
+type DiagnosticReply = { ok: boolean; data?: string | null; error?: { code?: unknown } }
+function diagnosticStorageError(reply: DiagnosticReply) {
+  const error = Object.assign(new Error('Diagnostic storage unavailable'), { code: undefined as string | undefined })
+  try {
+    const code = reply?.error?.code
+    if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)) error.code = code
+  } catch (failure) { void failure }
+  return error
+}
 const adapter: DiagnosticAdapter = desktop ? {
-  async read() { const reply = await desktop.read(); if (!reply.ok) throw new Error('Diagnostic storage unavailable'); return reply.data ?? null },
-  async write(value) { if (!(await desktop.write(value)).ok) throw new Error('Diagnostic storage unavailable') },
+  async read() {
+    const reply: DiagnosticReply = await desktop.read()
+    if (!reply.ok) throw diagnosticStorageError(reply)
+    return reply.data ?? null
+  },
+  async write(value) {
+    const reply: DiagnosticReply = await desktop.write(value)
+    if (!reply.ok) throw diagnosticStorageError(reply)
+  },
 } : browserDiagnosticAdapter(() => localStorage)
 export const localDiagnostics = createDiagnosticStore({adapter})
 // React error boundaries and host callbacks can report the same Error instance
