@@ -81,7 +81,7 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, re
         if (state.busy || editor.interactionActive || editor.propertyPreviewActive || state.version !== event.revision ||
             !interactivePath(state.doc, page, event.id, false, editor.parentMap()).length ||
             !sketchFrameTargets(state.doc).some(group => group.page.id === page && group.frames.some(n => n.id === event.id)) ||
-            event.enabled && !!sketchOverlay(state.doc, state.doc.nodes[event.id]) ||
+            (event.enabled && !!sketchOverlay(state.doc, state.doc.nodes[event.id])) ||
             !commitPendingEdits(editor) || editor.sessionGeneration !== session || editor.state !== state) return
         editor.change('设置原型起点', doc => setSketchStart(doc, page, event.id, event.enabled))
       }
