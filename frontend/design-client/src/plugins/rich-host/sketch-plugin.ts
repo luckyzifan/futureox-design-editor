@@ -251,6 +251,8 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
   const pendingSettingWrites = []
   const SETTING_PREFIX = 'sketchSetting:'
   let pendingPrompts = 0
+  let usedPrompt = false
+  let promptDrainScheduled = false
   const activeTimeouts = new Set()
   let onDrain = null
   let onDrainReject = null
@@ -281,8 +283,21 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
       if (failure !== null) { if (fail) fail(failure) }
       else if (cb) cb()
     }
-    if (!writes.length) { Promise.resolve().then(settle); return }
-    Promise.all(writes).then(settle, settle)
+    // A callback may resolve a detached Promise chain whose later jobs issue
+    // another prompt. Use the existing bounded timer queue to wait until the
+    // current guest microtask queue drains, not an arbitrary Promise depth.
+    const settleAfterPrompt = function () {
+      if (!usedPrompt || typeof origSetTimeout !== 'function') { settle(); return }
+      if (promptDrainScheduled) return
+      promptDrainScheduled = true
+      origSetTimeout(function () { promptDrainScheduled = false; settle() }, 0)
+    }
+    if (!writes.length) {
+      if (usedPrompt) settleAfterPrompt()
+      else Promise.resolve().then(settle)
+      return
+    }
+    Promise.all(writes).then(settleAfterPrompt, settleAfterPrompt)
   }
 
   // Track one-shot timers (including skpm/core-js setImmediate -> setTimeout(fn, 0)
@@ -2048,6 +2063,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     },
     getInputFromUser: function (msg, opts, cb) {
       __touchApi()
+      usedPrompt = true
       const callback = typeof opts === 'function' ? opts : cb
       const options = opts && typeof opts === 'object' ? opts : {}
       const message = String(msg ?? '')
@@ -2388,7 +2404,7 @@ ${SKETCH_MODEL_ARCHIVE_SHIM}${SKETCH_TEXT_BASELINE_SHIM}${SKETCH_PATH_SHIM}${SKE
           reject(error)
           return
         }
-        if (!hasPendingWork() && !pendingSettingWrites.length) { resolve(); return }
+        if (!usedPrompt && !hasPendingWork() && !pendingSettingWrites.length) { resolve(); return }
         onDrain = resolve
         onDrainReject = reject
         flushAndMaybeClose()
