@@ -11,6 +11,8 @@ import { MixedNumberField } from './MixedNumberField'
 import { AppSelect } from './AppSelect'
 import { DraftInput } from './DraftInput'
 import { gradientPreview, isEditableGradient } from './ColorPickerPopover'
+import { gradientInterpolationMode, gradientInterpolationValue, type GradientInterpolationMode } from './gradient-paint-editing'
+import { rememberGradientInterpolation } from './gradient-presets'
 import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
 import { setGradientAngle } from './canvas-material-handles'
 import { propertyExpression, type NumericUnit } from './numeric-expression'
@@ -286,6 +288,19 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
     })
     const sharedPaintOpacity = commonValue(opacityValues)
     const gradientSource = isEditableGradient(slot.kind) ? styleValue(items[0], `${prefix}stops`) : undefined
+    const sharedInterpolation = isEditableGradient(slot.kind)
+      ? commonValue(items.map(item => gradientInterpolationMode((field === 'strokes' ? (item as Stroke).paint : item as Paint))))
+      : undefined
+    const updateInterpolation = (mode: GradientInterpolationMode) => {
+      rememberGradientInterpolation(mode)
+      editTargets(slot.ids, n => editStyleSlot(n, field, slot, item => {
+        const targetPaint = field === 'strokes' ? (item as Stroke).paint : item as Paint
+        const next = gradientInterpolationValue(targetPaint.stops, mode, sketch)
+        if (next) targetPaint.colorInterpolation = next
+        else delete targetPaint.colorInterpolation
+        if (field === 'fills') clearWholeTextRunColor(n)
+      }), `批量修改${title}渐变插值`)
+    }
     const hideLabel = locale === 'en' ? `${visible ? 'Hide' : 'Show'} ${displayTitle}` : `${tr(visible ? '隐藏' : '显示')}${title}`
     const removeLabel = locale === 'en' ? `Remove ${displayTitle}` : `删除${title}`
     return <div className="property-card" key={`${slot.index}:${slot.kind}`}
@@ -322,7 +337,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         sketch={sketch}
         managed={!!editor.authoredDocument.colorManagement}
         color={typeof sharedPaintColor === 'string' ? sharedPaintColor : undefined}
-        gradient={isEditableGradient(slot.kind) ? gradientPreview({ kind: slot.kind, angle: typeof styleValue(items[0], `${prefix}angle`) === 'number' ? styleValue(items[0], `${prefix}angle`) as number : undefined, transform: Array.isArray(styleValue(items[0], `${prefix}transform`)) ? styleValue(items[0], `${prefix}transform`) as Paint['transform'] : undefined, stops: Array.isArray(gradientSource) ? gradientSource as { offset: number; color: string }[] : undefined }) : undefined}
+        gradient={isEditableGradient(slot.kind) ? gradientPreview({ kind: slot.kind, angle: typeof styleValue(items[0], `${prefix}angle`) === 'number' ? styleValue(items[0], `${prefix}angle`) as number : undefined, transform: Array.isArray(styleValue(items[0], `${prefix}transform`)) ? styleValue(items[0], `${prefix}transform`) as Paint['transform'] : undefined, stops: Array.isArray(gradientSource) ? gradientSource as { offset: number; color: string }[] : undefined, colorInterpolation: (field === 'strokes' ? (items[0] as Stroke).paint : items[0] as Paint).colorInterpolation }) : undefined}
         opacity={sharedPaintOpacity} opacityLabel={displayLabel(`${title}不透明度 %`)} colorLabel={displayLabel(`${title}颜色`)}
         visible={visible} visibleMixed={visibleMixed} hideLabel={hideLabel}
         removeLabel={removeLabel}
@@ -352,6 +367,18 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         {!fillRow && number(`${prefix}opacity`, `${title}不透明度 %`, 0, 100, false, true)}
         {appChoice(`${prefix}blend`, `${title}混合模式`, blendModes.map(v => [v, blendModeLabel(v, locale)]))}
         {['linear', 'radial', 'angular', 'diamond'].includes(slot.kind) && <>
+          {sketch && <label className="labeled-select"><span>{displayLabel(`${title}渐变插值`)}</span><AppSelect<GradientInterpolationMode | ''>
+            ariaLabel={displayLabel(`${title}渐变插值`)}
+            value={sharedInterpolation ?? ''}
+            minMenuWidth={140}
+            options={[
+              ...(sharedInterpolation === undefined ? [{ value: '' as const, label: tr('混合'), disabled: true }] : []),
+              { value: 'classic' as const, label: tr('经典') },
+              { value: 'oklab' as const, label: tr('感知') },
+              { value: 'oklch' as const, label: tr('鲜艳') },
+            ]}
+            onChange={next => { if (next) updateInterpolation(next) }}
+          /></label>}
           {number(`${prefix}angle`, `${title}渐变角度`, -360, 360)}
           {Array.from({ length: Math.max(...items.map(item => (styleValue(item, `${prefix}stops`) as unknown[]).length)) }, (_, i) => <div key={i}>
             {color(`${prefix}stops.${i}.color`, `${title}色标 ${i + 1}`)}{number(`${prefix}stops.${i}.offset`, `${title}色标位置 ${i + 1} %`, 0, 100, false, true)}

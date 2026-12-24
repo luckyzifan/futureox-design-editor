@@ -376,16 +376,18 @@ function tailwindGradientClass(paint: Paint): string | undefined {
     .sort((left, right) => left.offset - right.offset)
     .map(stop => `${formatCssColor(stop.color, paint.opacity)}_${round(stop.offset * 100, 1)}%`)
     .join(',')
+  const interpolation = paint.colorInterpolation === 'oklab' || paint.colorInterpolation === 'oklch'
+    ? `_in_${paint.colorInterpolation}` : ''
   if (paint.kind === 'linear') {
     const cssAngle = round((((paint.angle ?? 180) + 90) % 360 + 360) % 360, 1)
-    return `bg-[linear-gradient(${cssAngle}deg,${stops})]`
+    return `bg-[linear-gradient(${cssAngle}deg${interpolation},${stops})]`
   }
   if (paint.kind === 'radial' || paint.kind === 'diamond') {
-    return `bg-[radial-gradient(circle,${stops})]`
+    return `bg-[radial-gradient(circle${interpolation},${stops})]`
   }
   if (paint.kind === 'angular') {
     const cssAngle = round((((paint.angle ?? 0) + 90) % 360 + 360) % 360, 1)
-    return `bg-[conic-gradient(from_${cssAngle}deg,${stops})]`
+    return `bg-[conic-gradient(from_${cssAngle}deg${interpolation},${stops})]`
   }
   return undefined
 }

@@ -589,7 +589,9 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                 gradient.channel === 'stroke'
                   ? editor.state.doc.nodes[n.id]?.strokes[gradient.index]?.paint
                   : editor.state.doc.nodes[n.id]?.fills[gradient.index]
-              const next = currentPaint && currentPaint.id === gradient.paint.id ? insertGradientStop(currentPaint.stops, offset) : null
+              const next = currentPaint && currentPaint.id === gradient.paint.id
+                ? insertGradientStop(currentPaint.stops, offset, currentPaint.colorInterpolation, editor.state.doc.colorManagement?.documentSpace)
+                : null
               if (!next) return
               editor.updateProperties(
                 [n.id],
