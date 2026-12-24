@@ -11,6 +11,7 @@ import { resolveListedFace } from './font-catalog'
 import { installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
 import { ImportOwner } from './import-ownership'
 import { MultiStylePanel } from './MultiStylePanel'
+import { SketchMultiLayerStylePicker } from './SketchMultiLayerStylePicker'
 import { FigmaMultiSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { pruneInvalidIndexedBindings } from './paint-row-clipboard'
@@ -777,6 +778,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
           }), textIds)}
         /></label>}
       </section>}
+      {sketch && <SketchMultiLayerStylePicker editor={editor} nodes={nodes} />}
       {(['fills', 'strokes', 'effects'] as const).map(field => <MultiStylePanel key={field} editor={editor} nodes={nodes}
         field={field} readUnits={readUnits} removeStacks={removeStacks} />)}
       {!sketch && frameNodes.length > 0 && <LayoutGuidePanel

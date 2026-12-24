@@ -4,9 +4,12 @@ export type StyleField = 'fills' | 'strokes' | 'effects'
 export type StyleItem = Paint | Stroke | Effect
 export type StyleSlot = { index: number; kind: string; ids: string[] }
 export const styleKind = (field: StyleField, item: StyleItem) => field === 'strokes' ? (item as Stroke).paint.kind : (item as Paint | Effect).kind
-export function styleSlots(nodes: DesignNode[], field: StyleField): StyleSlot[] {
+export function styleSlots(nodes: DesignNode[], field: StyleField, skip?: (item: StyleItem) => boolean): StyleSlot[] {
   const slots = new Map<string, StyleSlot>()
   for (const node of nodes) node[field].forEach((item, index) => {
+    // #5838: internal placeholders (Sketch container tints) form no slot so
+    // multi-selection editing cannot reach them through the fills list.
+    if (skip?.(item)) return
     const kind = styleKind(field, item), key = `${index}:${kind}`
     if (!slots.has(key)) slots.set(key, { index, kind, ids: [] })
     slots.get(key)!.ids.push(node.id)

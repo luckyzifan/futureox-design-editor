@@ -51,6 +51,21 @@ export function createGlassEffect(mode: UiMode): Effect {
   }
 }
 
+/** Shared material switch (Clear drops the tint, Tinted authors the native
+ * translucent tint, Custom starts untinted) used by the single-selection
+ * panel and the Sketch multi-select glass card (#5838). */
+export function applyGlassMaterial(fx: Effect, material: 'clear' | 'tinted' | 'custom') {
+  if (!fx.glass) return
+  fx.glass.material = material
+  if (material === 'clear') {
+    delete fx.glass.tintColor
+  } else if (material === 'tinted' && !fx.glass.tintColor) {
+    fx.glass.tintColor = glassTintColor(fx.color || '#ffffff')
+  } else if (material === 'custom' && !fx.glass.tintColor) {
+    fx.glass.tintColor = glassTintColor(splitColorAlpha(fx.color || '#ffffff').color, 0)
+  }
+}
+
 /** The native actions make an opaque solid lens transmissive. The authored
  * fill stays in the layer and Undo restores it with the effect transaction. */
 export function prepareGlassFill(node: DesignNode, mode: UiMode) {
@@ -260,18 +275,7 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
               onChange={event => {
                 const material = event.currentTarget.value as 'clear' | 'tinted' | 'custom'
                 onChange(effect => {
-                  if (!effect.glass) return
-                  effect.glass.material = material
-                  if (material === 'clear') {
-                    delete effect.glass.tintColor
-                  } else if (material === 'tinted' && !effect.glass.tintColor) {
-                    effect.glass.tintColor = glassTintColor(effect.color || '#ffffff')
-                  } else if (material === 'custom' && !effect.glass.tintColor) {
-                    effect.glass.tintColor = glassTintColor(
-                      splitColorAlpha(effect.color || '#ffffff').color,
-                      0,
-                    )
-                  }
+                  applyGlassMaterial(effect, material)
                 })
               }}
             >

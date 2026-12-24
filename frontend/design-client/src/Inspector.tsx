@@ -45,6 +45,7 @@ import { colorSpaceName, defaultColorSettings } from './color'
 import { documentFitsUnmanagedSrgb, rewriteDocumentColorsForSpace, type PickerSpace } from './color-field'
 import { FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
+import { editableFillRows, isPlainSketchGroupTintHost } from './sketch-tint-fills'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { StrokeProfilePanel, syncSingleSideStrokeWeight } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
@@ -558,6 +559,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const opaqueFill = visibleFills.length === 1 && visibleFills[0].kind === 'solid'
     && visibleFills[0].blend === 'normal' && visibleFills[0].opacity === 1
     && /^#[0-9a-f]{6}$/i.test(visibleFills[0].color) ? visibleFills[0] : undefined
+  // #5838: Frame/Symbol container Tints live in `n.fills` as an explicit
+  // `sketch-instance-tint` placeholder; the Fills list edits only real fills.
+  const fillRows = editableFillRows(n.fills)
   const activeBackdrop = opaqueFill && backdropEffect(n.effects)
   const styleDescription = styleUnitDescription(s.doc, [n.id], parents)
   const constraintParent = s.doc.nodes[parents.get(n.id) || '']
@@ -1667,7 +1671,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           </section>
           })()}
         {n.kind!=='slice' && <>
-        {!n.spatial?.preserve3d && <section data-property-section="fill">
+        {!n.spatial?.preserve3d && !(sketchStyles && isPlainSketchGroupTintHost(n)) && <section data-property-section="fill">
           <h3>{tr("填充")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="fills" />}{stackButton('fills', () => update(node => {
             if (node.fills.length < resourceLimits().maxFillsPerLayer) {
               node.fills.push(paint(sketchStyles && !node.fills.length &&
@@ -1675,10 +1679,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               clearWholeTextRunColor(node)
             }
           }, '添加填充'))}</span></h3>
-          {n.fills.map((p, i) => (
+          {fillRows.map(({ paint: p, index: i }) => (
             <PaintRowShell key={p.id} {...paintRowProps('fills', i, p.id)}>
             <StylePropertyRow sketch={sketchStyles} figmaFlat={uiMode === 'figma'} label={`${tr('填充')}${i + 1}`}
-              drag={sketchStyles && !sketchPropertyLock && n.fills.length > 1 ? reorderSketchStyle(n, 'fills', p.id) : undefined}
+              drag={sketchStyles && !sketchPropertyLock && fillRows.length > 1 ? reorderSketchStyle(n, 'fills', p.id) : undefined}
               dragLabel={locale === 'en' ? 'Drag to reorder fill' : '拖动排列填充'}
               blendTooltip={p.blend !== 'normal' ? blendModeLabel(p.blend, locale) : undefined}
               check={sketchStyles && visibilityCheckbox('fills', i)} actions={listControls('fills', i, true)}>
@@ -1703,7 +1707,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </StylePropertyRow>
             </PaintRowShell>
           ))}
-          {!n.fills.length && uiMode !== 'figma' && <p className="muted">{tr("无填充")}</p>}
+          {!fillRows.length && uiMode !== 'figma' && <p className="muted">{tr("无填充")}</p>}
           {hasClosedVectorPath(n) && (
             <label className="labeled-select" data-testid="vector-fill-rule">
               {locale === 'en' ? 'Fill Rule' : '填充规则'}

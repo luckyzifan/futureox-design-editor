@@ -20,6 +20,8 @@ import { moveEffectRow, movePaintRow, pruneInvalidIndexedBindings, removeEffectR
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { FigmaMultiSharedStylePicker } from './FigmaSharedStylePicker'
 import { clearStyleStack, styleSlots, editStyleSlot, styleValue, setStyleValue, type StyleField } from './style-stack'
+import { isSketchInstanceTintPaint } from './sketch-tint-fills'
+import { SketchMultiColorAdjustFields, SketchMultiGlassFields } from './SketchMultiEffectFields'
 import { MultiFillRow, MultiStrokeColorField, paintNames } from './MultiPaintFields'
 import {
   clearIndividualStrokeBindings,
@@ -105,7 +107,9 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
   }
   const styleTargets = nodes.filter(node => supportsStyleField(node, field))
   return <section aria-label={locale === 'en' ? `Multi-selection ${tr(fieldNames[field]).toLowerCase()}` : `多选${fieldNames[field]}`}><h3>{tr(fieldNames[field])}
-    {styleTargets.length > 0 && <FigmaMultiSharedStylePicker editor={editor} nodes={styleTargets} field={field} />}
+    {/* #5838: the Sketch layout carries one shared layer style menu in the
+        multi-select inspector instead of the per-field Figma picker. */}
+    {!sketch && styleTargets.length > 0 && <FigmaMultiSharedStylePicker editor={editor} nodes={styleTargets} field={field} />}
     {sketch && removeStacks ? <button type="button" aria-label={tr(`移除全部${fieldNames[field]}`)}
       disabled={!nodes.some(node => node[field].length || node.styleRefs?.[field])}
       onClick={() => {
@@ -125,7 +129,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       }))}
       onChange={next => { if (next) add(next as Effect['kind']) }}
     /> : <button type="button" aria-label={locale === 'en' ? `Add ${tr(fieldNames[field]).toLowerCase()} to selection` : `批量添加${fieldNames[field]}`} onClick={() => add()}>{tr("＋ 添加")}</button>}
-  </h3>{(() => { const slots = styleSlots(nodes, field); return slots.map(slot => {
+  </h3>{(() => { const slots = styleSlots(nodes, field, field === 'fills' ? isSketchInstanceTintPaint : undefined); return slots.map(slot => {
     const slotIds = new Set(slot.ids), selected = nodes.filter(n => slotIds.has(n.id)), items = selected.map(n => n[field][slot.index])
     const title = `${fieldNames[field]} ${slot.index + 1}`, displayTitle = `${tr(fieldNames[field])} ${slot.index + 1}`, prefix = field === 'strokes' ? 'paint.' : ''
     const displayLabel = (label: string) => stylePropertyLabel(field, slot.index, label.slice(title.length), locale, uiMode)
@@ -472,7 +476,15 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         )}
       </>}
       {field === 'effects' && <>
-        {slot.kind === 'glass' && number('radius', `${title}磨砂`, 0, 1000, true)}
+        {slot.kind === 'glass' && number('radius', sketch ? `${title}模糊` : `${title}磨砂`, 0, 1000, true)}
+        {/* #5838: Sketch multi-select cards carry the native color adjust
+            sliders and glass material/tint/optical depth, not an empty card
+            or the Figma bevel/splay/raw-depth parameter set. */}
+        {sketch && slot.kind === 'color-controls' &&
+          <SketchMultiColorAdjustFields editor={editor} slot={slot} selected={selected} label={suffix => displayLabel(`${title}${suffix}`)} />}
+        {sketch && slot.kind === 'glass' &&
+          <SketchMultiGlassFields editor={editor} slot={slot} selected={selected} label={suffix => displayLabel(`${title}${suffix}`)}
+            styleScale={selected.length ? readUnits(selected[0].id).style : 1} />}
         {!['zoom-blur', 'glass', 'noise', 'color-controls'].includes(slot.kind) && number('radius', `${title}模糊`, 0, 1000, true)}
         {slot.kind === 'motion-blur' && number('motionAngle', `${title}角度`, -360, 360)}
         {['shadow', 'inner-shadow'].includes(slot.kind) && <>{color('color', `${title}阴影颜色`)}{number('x', `${title}偏移 X`, -1000, 1000, true)}{number('y', `${title}偏移 Y`, -1000, 1000, true)}{number('spread', `${title}扩展`, -1000, 1000, true)}</>}
@@ -483,7 +495,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         {number('zoomBlur.center.0', `${title}焦点 X %`, -1e8, 1e8, false, true)}
         {number('zoomBlur.center.1', `${title}焦点 Y %`, -1e8, 1e8, false, true)}
         {(['refraction', 'depth', 'dispersion', 'lightAngle', 'lightIntensity', 'bevelSize', 'splay'] as const)
-          .filter(key => !sketch || key !== 'lightAngle').map(key => {
+          .filter(key => !sketch || key === 'lightIntensity').map(key => {
           const percent = ['refraction', 'dispersion', 'lightIntensity', 'splay'].includes(key)
           const label = {depth:'深度',bevelSize:'倒角宽度',refraction:'折射',dispersion:'色散',lightAngle:'光线角度',lightIntensity:'照明',splay:'光线扩散'}[key]
           return number(`glass.${key}`, `${title}${label}${percent ? ' %' : ''}`, key === 'lightAngle' ? -360 : key === 'depth' ? 1 : key === 'bevelSize' ? .001 : 0, percent ? 100 : key === 'lightAngle' ? 360 : 1000, ['depth', 'bevelSize'].includes(key), percent)
