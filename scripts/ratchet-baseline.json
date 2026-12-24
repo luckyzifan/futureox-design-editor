@@ -32,11 +32,11 @@
     "frontend/design-desktop/src/main.mjs": 3346
   },
   "counts": {
-    "client-inline-locale-branch": 1039,
+    "client-inline-locale-branch": 1035,
     "host-inline-locale-branch": 14,
     "client-raw-kernel-binding-import": 68,
     "client-notify-without-status": 268,
-    "client-non-null-assertion": 2385,
+    "client-non-null-assertion": 2383,
     "client-empty-catch": 257,
     "client-quoted-kernel-error-code": 0,
     "test-vi-stub-global": 2063,

@@ -2633,3 +2633,74 @@ async fn image_adjust_bakes_into_native_texture_uploads() {
         assert_parity(&mut gpu, &document, &options);
     }
 }
+
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
+async fn stacked_glass_preserves_prefix_across_two_concealed_solid_leaves() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let glass = json!({"kind":"glass","color":"#000000","radius":0.,"glass":{
+        "depth":6.,"bevelSize":3.,"refraction":0.8,"dispersion":0.5,
+        "lightAngle":37.,"lightIntensity":0.7}});
+    let mut document = json!({
+        "schemaVersion":38,"id":"stack","name":"Glass stack",
+        "pages":[{"id":"p","name":"p","children":["stripe","rear","a","b","front"],"background":"#ffffff"}],
+        "nodes":{
+            "stripe":rect("stripe",18.,9.,"#d63744"),
+            "rear":{"id":"rear","kind":"rectangle","width":60.,"height":50.,
+                "transform":[1,0,0,1,6.,5.],"effects":[glass]},
+        }
+    });
+    for id in ["a", "b", "front"] {
+        document["nodes"][id] = json!({"id":id,"kind":"rectangle","width":36.,"height":30.,
+            "transform":[1,0,0,1,12.,11.],"effects":[glass]});
+    }
+    let opts = options();
+    for (visible, opacity) in [(true, 1.0), (false, 1.0), (true, 0.25)] {
+        for id in ["a", "b"] {
+            document["nodes"][id]["fills"] =
+                json!([{"kind":"solid","color":"#392c75","opacity":opacity,"visible":visible}]);
+        }
+        let mut engine = Engine::new();
+        engine.load_document(&document.to_string()).unwrap();
+        let scene = engine.compile_gpu(&opts).unwrap();
+        assert!(!scene.float_compositing);
+        for (id, next) in [("rear", "a"), ("a", "b"), ("b", "front")] {
+            assert_eq!(scene.nodes[id].optical_prefix_next.as_deref(), Some(next));
+        }
+        assert!(scene.nodes["a"].effects.is_empty() && scene.nodes["b"].effects.is_empty());
+        let actual = gpu.render(&scene).unwrap().rgba;
+        // A separate optical oracle for every fill opacity: inside the
+        // common foreground mask only paint from the lower lenses survives.
+        let mut unpainted = document.clone();
+        for id in ["rear", "a", "b"] {
+            unpainted["nodes"][id]["effects"] = json!([]);
+        }
+        let mut reference = Engine::new();
+        reference.load_document(&unpainted.to_string()).unwrap();
+        let clean = gpu
+            .render(&reference.compile_gpu(&opts).unwrap())
+            .unwrap()
+            .rgba;
+        for y in 11..41 {
+            let span = (y * 97 + 12) * 4..(y * 97 + 48) * 4;
+            assert_eq!(
+                &actual[span.clone()],
+                &clean[span],
+                "row {y} at opacity {opacity}"
+            );
+        }
+        // Explicit partial paint opacity takes a different, non-instanced
+        // path with pre-existing CPU/GPU rounding differences.
+        if opacity != 1.0 {
+            continue;
+        }
+        let expected = engine.render(&opts).unwrap();
+        assert_eq!(actual.len(), expected.len());
+        let mismatches = actual
+            .chunks_exact(4)
+            .zip(expected.chunks_exact(4))
+            .filter(|(x, y)| x != y)
+            .count();
+        assert_eq!(mismatches, 0, "stacked glass, visible={visible}");
+    }
+}
