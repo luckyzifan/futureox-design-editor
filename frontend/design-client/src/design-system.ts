@@ -991,12 +991,50 @@ export function styleBindableSlots(style: DesignSystem['styles'][string]): Style
           { path: `effects.${i}.spread`, kind: 'number', labelZh: `阴影 ${i + 1} 扩展`, labelEn: `Shadow ${i + 1} spread` },
           { path: `effects.${i}.x`, kind: 'number', labelZh: `阴影 ${i + 1} 偏移 X`, labelEn: `Shadow ${i + 1} X` },
           { path: `effects.${i}.y`, kind: 'number', labelZh: `阴影 ${i + 1} 偏移 Y`, labelEn: `Shadow ${i + 1} Y` },
+          { path: `effects.${i}.opacity`, kind: 'number', labelZh: `阴影 ${i + 1} 不透明度`, labelEn: `Shadow ${i + 1} opacity` },
         )
       } else if (e.kind === 'blur' || e.kind === 'background-blur' || e.kind === 'gaussian-blur') {
-        slots.push({ path: `effects.${i}.radius`, kind: 'number', labelZh: `模糊 ${i + 1} 半径`, labelEn: `Blur ${i + 1} radius` })
-      }
-      if (e.kind === 'glass' && e.glass?.tintColor) {
-        slots.push({ path: `effects.${i}.glass.tintColor`, kind: 'color', labelZh: `玻璃 ${i + 1} 染色`, labelEn: `Glass ${i + 1} tint` })
+        slots.push(
+          { path: `effects.${i}.radius`, kind: 'number', labelZh: `模糊 ${i + 1} 半径`, labelEn: `Blur ${i + 1} radius` },
+          { path: `effects.${i}.opacity`, kind: 'number', labelZh: `模糊 ${i + 1} 不透明度`, labelEn: `Blur ${i + 1} opacity` },
+        )
+      } else if (e.kind === 'glass') {
+        slots.push(
+          { path: `effects.${i}.radius`, kind: 'number', labelZh: `玻璃 ${i + 1} 磨砂`, labelEn: `Glass ${i + 1} frost` },
+          { path: `effects.${i}.amount`, kind: 'number', labelZh: `玻璃 ${i + 1} 强度`, labelEn: `Glass ${i + 1} amount` },
+          { path: `effects.${i}.opacity`, kind: 'number', labelZh: `玻璃 ${i + 1} 不透明度`, labelEn: `Glass ${i + 1} opacity` },
+        )
+        if (e.glass) {
+          slots.push(
+            { path: `effects.${i}.glass.depth`, kind: 'number', labelZh: `玻璃 ${i + 1} 深度`, labelEn: `Glass ${i + 1} depth` },
+            { path: `effects.${i}.glass.splay`, kind: 'number', labelZh: `玻璃 ${i + 1} 光线扩散`, labelEn: `Glass ${i + 1} splay` },
+            { path: `effects.${i}.glass.refraction`, kind: 'number', labelZh: `玻璃 ${i + 1} 折射`, labelEn: `Glass ${i + 1} refraction` },
+            { path: `effects.${i}.glass.dispersion`, kind: 'number', labelZh: `玻璃 ${i + 1} 色散`, labelEn: `Glass ${i + 1} dispersion` },
+            { path: `effects.${i}.glass.lightAngle`, kind: 'number', labelZh: `玻璃 ${i + 1} 光线角度`, labelEn: `Glass ${i + 1} light angle` },
+            { path: `effects.${i}.glass.lightIntensity`, kind: 'number', labelZh: `玻璃 ${i + 1} 照明强度`, labelEn: `Glass ${i + 1} light intensity` },
+            { path: `effects.${i}.glass.tintColor`, kind: 'color', labelZh: `玻璃 ${i + 1} 染色`, labelEn: `Glass ${i + 1} tint` },
+          )
+        }
+      } else if (e.kind === 'noise') {
+        slots.push(
+          { path: `effects.${i}.color`, kind: 'color', labelZh: `噪点 ${i + 1} 颜色`, labelEn: `Noise ${i + 1} color` },
+          { path: `effects.${i}.amount`, kind: 'number', labelZh: `噪点 ${i + 1} 密度`, labelEn: `Noise ${i + 1} density` },
+          { path: `effects.${i}.opacity`, kind: 'number', labelZh: `噪点 ${i + 1} 不透明度`, labelEn: `Noise ${i + 1} opacity` },
+        )
+        if (e.noise) {
+          slots.push(
+            { path: `effects.${i}.noise.density`, kind: 'number', labelZh: `噪点 ${i + 1} 颗粒密度`, labelEn: `Noise ${i + 1} grain density` },
+            { path: `effects.${i}.noise.noiseSize`, kind: 'number', labelZh: `噪点 ${i + 1} 尺寸`, labelEn: `Noise ${i + 1} size` },
+          )
+        }
+      } else if (e.kind === 'texture') {
+        slots.push(
+          { path: `effects.${i}.radius`, kind: 'number', labelZh: `纹理 ${i + 1} 半径`, labelEn: `Texture ${i + 1} radius` },
+          { path: `effects.${i}.opacity`, kind: 'number', labelZh: `纹理 ${i + 1} 不透明度`, labelEn: `Texture ${i + 1} opacity` },
+        )
+        if (e.texture) {
+          slots.push({ path: `effects.${i}.texture.noiseSize`, kind: 'number', labelZh: `纹理 ${i + 1} 尺寸`, labelEn: `Texture ${i + 1} size` })
+        }
       }
     })
   } else if (style.kind === 'text') {
@@ -1046,7 +1084,7 @@ export function resolveStylePreviewColor(
     }
   }
   if (field === 'effects') {
-    const bound = resolveVar('effects.0.color')
+    const bound = resolveVar('effects.0.color') ?? resolveVar('effects.0.glass.tintColor')
     if (bound) return bound
     if (Array.isArray(style.value)) {
       const first = style.value[0] as { color?: string } | undefined

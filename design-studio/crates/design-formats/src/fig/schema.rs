@@ -52,6 +52,7 @@ struct ExportSchemaFeatures {
     cut_corners: bool,
     handle_mirroring: bool,
     futureox_effect_kind: bool,
+    effect_material_bindings: bool,
     futureox_stroke_cap: bool,
     sketch_semantics: bool,
     frame_overlay: bool,
@@ -109,6 +110,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         cut_corners,
         handle_mirroring,
         futureox_effect_kind,
+        effect_material_bindings,
         futureox_stroke_cap,
         sketch_semantics,
         frame_overlay,
@@ -2123,6 +2125,25 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .expect("Effect schema");
         fields.push(("futureoxEffectKind", "string", false));
     }
+    if effect_material_bindings {
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "Effect")
+            .expect("Effect schema");
+        fields.extend([
+            ("amountVar", "VariableData", false),
+            ("opacityVar", "VariableData", false),
+            ("refractionRadiusVar", "VariableData", false),
+            ("reflectionDistanceVar", "VariableData", false),
+            ("refractionIntensityVar", "VariableData", false),
+            ("chromaticAberrationVar", "VariableData", false),
+            ("specularAngleVar", "VariableData", false),
+            ("specularIntensityVar", "VariableData", false),
+            ("tintColorVar", "VariableData", false),
+            ("densityVar", "VariableData", false),
+            ("noiseSizeVar", "VariableData", false),
+        ]);
+    }
     if futureox_stroke_cap {
         // Figma's StrokeCap enum has no Square/Bar endpoint marker values.
         // Keep a valid line cap in strokeCap and archive the exact Futureox
@@ -2704,6 +2725,30 @@ pub fn encode_snapshot(
             })
         {
             features.futureox_effect_kind = true;
+        }
+        if n.get("effects")
+            .and_then(Value::as_array)
+            .is_some_and(|effects| {
+                effects.iter().any(|e| {
+                    [
+                        "amountVar",
+                        "opacityVar",
+                        "refractionRadiusVar",
+                        "reflectionDistanceVar",
+                        "refractionIntensityVar",
+                        "chromaticAberrationVar",
+                        "specularAngleVar",
+                        "specularIntensityVar",
+                        "tintColorVar",
+                        "densityVar",
+                        "noiseSizeVar",
+                    ]
+                    .iter()
+                    .any(|key| e.get(*key).is_some())
+                })
+            })
+        {
+            features.effect_material_bindings = true;
         }
         if n.get("futureoxStrokeCap").is_some() {
             features.futureox_stroke_cap = true;

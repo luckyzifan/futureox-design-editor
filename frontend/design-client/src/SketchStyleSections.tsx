@@ -1,6 +1,6 @@
 import { SketchSelect } from './SketchSelect'
 import { ChevronDown, ChevronRight, ChevronUp, Minus, Plus, RotateCcw, Trash2 } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 import { AppSelect } from './AppSelect'
 import { LiveBlurEffectPanel } from './inspector-live-controls'
 import { canAddSketchEffect, degToRad, isMotionZoomBlur, isSketchProgressiveBlur, radToDeg, switchSketchBlurKind } from './blur-settings'
@@ -33,6 +33,7 @@ import { StylePropertyRow, useSketchStyleReorder } from './StylePropertyRow'
 import { resourceLimits } from './resource-budget'
 import { clearWholeTextRunColor } from './text'
 import { UnitNumberField } from './UnitNumberField'
+import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { noiseSettings, patchNoiseSettings } from './effect-noise'
 
 const SKETCH_BLUR_ADD_KINDS = ['gaussian-blur', 'motion-blur', 'background-blur', 'glass'] as const
@@ -117,6 +118,12 @@ export function SketchStyleSections({
   rememberDocumentEditor(editor)
   const { tr, locale } = usePropertyText()
   const en = locale === 'en'
+  const bindEffect = (path: string, label: string, child: ReactNode) => (
+    <PropertyVariableSlot editor={editor} nodeId={n.id} path={path} kinds={['number']}
+      applyLabel={`应用${label}变量`} boundPrefix={{ zh: `${label}变量`, en: 'Effect variable' }}
+      unbindLabel={`解除${label}变量`} searchLabel="搜索效果变量" filterLabel="效果变量集合"
+      listLabel="效果变量" emptyLabel="没有匹配的数值变量">{child}</PropertyVariableSlot>
+  )
   const reorder = useSketchStyleReorder(editor)
   const [openSections, setOpenSections] = useState({
     tints: true,
@@ -752,6 +759,7 @@ export function SketchStyleSections({
                   extra={fx.glass && (
                     <GlassEffectPanel
                       effect={fx}
+                      editor={editor}
                       nodeId={n.id}
                       effectIndex={index}
                       mode="sketch"
@@ -818,7 +826,7 @@ export function SketchStyleSections({
                 {fx.kind === 'noise' && noise ? (
                   <>
                     <div className="field-grid effect-fields">
-                      <UnitNumberField
+                      {bindEffect(`effects.${index}.opacity`, '噪点强度', <UnitNumberField
                         historyLabel="强度 %"
                         unit="percent"
                         diagnosticFamily={2}
@@ -832,7 +840,7 @@ export function SketchStyleSections({
                           const current = target.effects.find(item => item.id === fx.id)
                           if (current) current.opacity = value / 100
                         })}
-                      />
+                      />)}
                     </div>
                     <div className="noise-effect-controls" data-testid="noise-effect-controls">
                       <label className="labeled-select">
@@ -859,7 +867,7 @@ export function SketchStyleSections({
                         </SketchSelect>
                       </label>
                       <div className="field-grid effect-fields">
-                        <UnitNumberField
+                        {bindEffect(`effects.${index}.noise.density`, '颗粒密度', <UnitNumberField
                           historyLabel="颗粒密度"
                           unit="number"
                           diagnosticFamily={2}
@@ -873,7 +881,7 @@ export function SketchStyleSections({
                             const current = target.effects.find(item => item.id === fx.id)
                             if (current) patchNoiseSettings(current, values => { values.density = value })
                           }, '修改颗粒密度')}
-                        />
+                        />)}
                         <NumberField
                           historyLabel="噪点种子"
                           unit="number"
@@ -889,8 +897,7 @@ export function SketchStyleSections({
                           }, '修改噪点种子')}
                         />
                         {([0, 1] as const).map(axis => (
-                          <UnitNumberField
-                            key={axis}
+                          <Fragment key={axis}>{bindEffect(`effects.${index}.noise.noiseSize`, '噪点尺寸', <UnitNumberField
                             historyLabel={axis === 0 ? '噪点尺寸 X' : '噪点尺寸 Y'}
                             unit="length"
                             diagnosticFamily={2}
@@ -904,7 +911,7 @@ export function SketchStyleSections({
                               const current = target.effects.find(item => item.id === fx.id)
                               if (current) patchNoiseSettings(current, values => { values.noiseSize[axis] = value })
                             }, axis === 0 ? '修改噪点尺寸 X' : '修改噪点尺寸 Y')}
-                          />
+                          />)}</Fragment>
                         ))}
                       </div>
                       {noise.mode !== 'multitone' && (
@@ -948,7 +955,7 @@ export function SketchStyleSections({
                 ) : fx.texture ? (
                   <>
                     <div className="field-grid effect-fields">
-                      <UnitNumberField
+                      {bindEffect(`effects.${index}.radius`, '位移半径', <UnitNumberField
                         unitDescription={styleDescription}
                         historyLabel="位移半径"
                         unit="length"
@@ -963,8 +970,8 @@ export function SketchStyleSections({
                           const current = target.effects.find(item => item.id === fx.id)
                           if (current) current.radius = value
                         })}
-                      />
-                      <UnitNumberField
+                      />)}
+                      {bindEffect(`effects.${index}.opacity`, '纹理强度', <UnitNumberField
                         historyLabel="强度 %"
                         unit="percent"
                         diagnosticFamily={2}
@@ -978,7 +985,7 @@ export function SketchStyleSections({
                           const current = target.effects.find(item => item.id === fx.id)
                           if (current) current.opacity = value / 100
                         })}
-                      />
+                      />)}
                     </div>
                     <label className="labeled-select">
                       {tr('纹理样式')}
@@ -1000,8 +1007,7 @@ export function SketchStyleSections({
                     </label>
                     <div className="field-grid effect-fields">
                       {([0, 1] as const).map(axis => (
-                        <UnitNumberField
-                          key={axis}
+                        <Fragment key={axis}>{bindEffect(`effects.${index}.texture.noiseSize`, '纹理尺寸', <UnitNumberField
                           historyLabel={axis === 0 ? '纹理尺寸 X' : '纹理尺寸 Y'}
                           unit="length"
                           diagnosticFamily={2}
@@ -1015,7 +1021,7 @@ export function SketchStyleSections({
                             const t = target.effects.find(item => item.id === fx.id)?.texture
                             if (t) t.noiseSize[axis] = value
                           })}
-                        />
+                        />)}</Fragment>
                       ))}
                     </div>
                     <label className="check-row">

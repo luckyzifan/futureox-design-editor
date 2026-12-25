@@ -39,7 +39,14 @@ const STROKE_STOP_COLOR_RE = /^strokes\.(?:[0-9]|1[0-5])\.paint\.stops\.(?:[0-9]
 const STROKE_OPACITY_RE = /^strokes\.(?:[0-9]|1[0-5])\.paint\.opacity$/
 const EFFECT_COLOR_RE = /^effects\.(?:[0-9]|1[0-5])\.color$/
 const EFFECT_GLASS_TINT_RE = /^effects\.(?:[0-9]|1[0-5])\.glass\.tintColor$/
-const EFFECT_FLOAT_RE = /^effects\.(?:[0-9]|1[0-5])\.(?:radius|x|y|spread)$/
+const EFFECT_FLOAT_RE = /^effects\.(?:[0-9]|1[0-5])\.(?:radius|x|y|spread|amount|opacity)$/
+const EFFECT_GLASS_FLOAT_RE = /^effects\.(?:[0-9]|1[0-5])\.glass\.(?:depth|splay|refraction|dispersion|lightAngle|lightIntensity)$/
+const EFFECT_NOISE_FLOAT_RE = /^effects\.(?:[0-9]|1[0-5])\.noise\.(?:density|noiseSize)$/
+const EFFECT_TEXTURE_FLOAT_RE = /^effects\.(?:[0-9]|1[0-5])\.texture\.noiseSize$/
+function numericEffectPath(path: string) {
+  return EFFECT_FLOAT_RE.test(path) || EFFECT_GLASS_FLOAT_RE.test(path) ||
+    EFFECT_NOISE_FLOAT_RE.test(path) || EFFECT_TEXTURE_FLOAT_RE.test(path)
+}
 const LAYOUT_GRID_COLOR_RE = /^layoutGrids\.(?:[0-9]|[12][0-9]|3[01])\.color$/
 const LAYOUT_GRID_FLOAT_RE = /^layoutGrids\.(?:[0-9]|[12][0-9]|3[01])\.(?:count|sectionSize|gutterSize|offset)$/
 const TEXT_RUN_COLOR_RE = /^textRuns\.(?:[0-9]|[1-5][0-9]|6[0-3])\.color$/
@@ -48,7 +55,7 @@ export function bindingScopeNames(path: string, nodeKind?: DesignNode['kind']): 
   if (FILL_COLOR_RE.test(path) || FILL_STOP_COLOR_RE.test(path) || TEXT_RUN_COLOR_RE.test(path)) return fillScopesForNodeKind(nodeKind)
   if (STROKE_COLOR_RE.test(path) || STROKE_STOP_COLOR_RE.test(path)) return ['STROKE_COLOR']
   if (EFFECT_COLOR_RE.test(path) || EFFECT_GLASS_TINT_RE.test(path) || LAYOUT_GRID_COLOR_RE.test(path)) return ['EFFECT_COLOR']
-  if (EFFECT_FLOAT_RE.test(path) || LAYOUT_GRID_FLOAT_RE.test(path)) return ['EFFECT_FLOAT']
+  if (numericEffectPath(path) || LAYOUT_GRID_FLOAT_RE.test(path)) return ['EFFECT_FLOAT']
   if (/^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path)) return ['STROKE_FLOAT']
   if (/^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || STROKE_OPACITY_RE.test(path)) return ['COLOR_OPACITY']
   if (path === 'width' || path === 'height' || path.startsWith('sizing.')) return ['WIDTH_HEIGHT']
@@ -637,7 +644,7 @@ export function bindingKindsForProperty(path: string): VariableKind[] {
   if (path === 'textStyle.fontId') return ['string']
   if (COMPONENT_OVERRIDE_RE.test(path)) return ['string', 'boolean', 'number']
   if (path === 'visible') return ['boolean']
-  if (NUMBER_BINDING_PATHS.some(candidate => candidate === path) || /^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || STROKE_OPACITY_RE.test(path) || EFFECT_FLOAT_RE.test(path) || LAYOUT_GRID_FLOAT_RE.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path) || /^radii\.[0-3]$/.test(path) || /^layout\.padding\.[0-3]$/.test(path)) return ['number']
+  if (NUMBER_BINDING_PATHS.some(candidate => candidate === path) || /^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || STROKE_OPACITY_RE.test(path) || numericEffectPath(path) || LAYOUT_GRID_FLOAT_RE.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path) || /^radii\.[0-3]$/.test(path) || /^layout\.padding\.[0-3]$/.test(path)) return ['number']
   throw new Error(`Unsupported variable binding path: ${path}`)
 }
 export function validVariableDescription(value: string) {

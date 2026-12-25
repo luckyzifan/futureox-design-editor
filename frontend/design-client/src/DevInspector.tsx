@@ -159,6 +159,29 @@ export function formatDevTokenPath(path: string, en: boolean): string {
     const idx = Number(effectRadius[1]) + 1
     return en ? `Effect ${idx} blur` : `效果 ${idx} 模糊`
   }
+  const effectField = /^effects\.(\d+)\.([\w.]+)$/.exec(path)
+  if (effectField) {
+    const idx = Number(effectField[1]) + 1
+    const labels: Record<string, readonly [zh: string, en: string]> = {
+      spread: ['扩展', 'spread'],
+      x: ['偏移 X', 'X'],
+      y: ['偏移 Y', 'Y'],
+      amount: ['强度', 'amount'],
+      opacity: ['不透明度', 'opacity'],
+      'glass.depth': ['玻璃深度', 'glass depth'],
+      'glass.splay': ['玻璃光线扩散', 'glass splay'],
+      'glass.refraction': ['玻璃折射', 'glass refraction'],
+      'glass.dispersion': ['玻璃色散', 'glass dispersion'],
+      'glass.lightAngle': ['玻璃光线角度', 'glass light angle'],
+      'glass.lightIntensity': ['玻璃照明强度', 'glass light intensity'],
+      'glass.tintColor': ['玻璃染色', 'glass tint'],
+      'noise.density': ['噪点密度', 'noise density'],
+      'noise.noiseSize': ['噪点尺寸', 'noise size'],
+      'texture.noiseSize': ['纹理尺寸', 'texture size'],
+    }
+    const label = labels[effectField[2]]
+    if (label) return en ? `Effect ${idx} ${label[1]}` : `效果 ${idx} ${label[0]}`
+  }
   const radiiMatch = /^radii\.(\d+)$/.exec(path)
   if (radiiMatch) {
     const corners = en ? ['Top-left radius', 'Top-right radius', 'Bottom-right radius', 'Bottom-left radius']
@@ -283,6 +306,7 @@ function summarizeDevEffect(
   en: boolean,
   scaleStyle: number,
   formatLength: (px: number) => string,
+  formatNumber: (n: number) => string,
   colorFormat: DevColorFormat = 'hex',
   documentSpace = 'srgb',
 ): [string, string] | null {
@@ -308,7 +332,63 @@ function summarizeDevEffect(
     return [labels[fx.kind][en ? 1 : 0], radius]
   }
   if (fx.kind === 'glass') {
-    return [en ? 'Glass' : '液态玻璃', formatLength((fx.radius ?? 0) * scaleStyle)]
+    const parts = [`${en ? 'Frost' : '磨砂'} ${formatLength((fx.radius ?? 0) * scaleStyle)}`]
+    const glass = fx.glass
+    if (glass) {
+      parts.push(`${en ? 'Depth' : '深度'} ${formatLength(glass.depth * scaleStyle)}`)
+      parts.push(`${en ? 'Refraction' : '折射'} ${formatNumber(glass.refraction * 100)}%`)
+      parts.push(`${en ? 'Dispersion' : '色散'} ${formatNumber(glass.dispersion * 100)}%`)
+      parts.push(`${en ? 'Splay' : '光线扩散'} ${formatNumber((glass.splay ?? 0) * 100)}%`)
+      parts.push(`${en ? 'Light angle' : '光线角度'} ${formatNumber(glass.lightAngle)}°`)
+      parts.push(`${en ? 'Light intensity' : '照明强度'} ${formatNumber(glass.lightIntensity * 100)}%`)
+      if (glass.bevelSize !== undefined && glass.bevelSize !== 1) parts.push(`${en ? 'Bevel' : '倒角宽度'} ${formatLength(glass.bevelSize * scaleStyle)}`)
+      if (glass.material) {
+        const materials: Record<string, readonly [string, string]> = {
+          clear: ['清透', 'Clear'],
+          tinted: ['染色', 'Tinted'],
+          custom: ['自定义', 'Custom'],
+        }
+        parts.push(`${en ? 'Material' : '材质'} ${materials[glass.material]?.[en ? 1 : 0] ?? glass.material}`)
+      }
+      const tint = glass.tintColor ?? (glass.material === 'tinted' ? fx.color : undefined)
+      if (tint) parts.push(`${en ? 'Tint' : '染色'} ${formatDevColor(tint, 1, colorFormat, documentSpace)}`)
+    }
+    if (fx.amount) parts.push(`${en ? 'Amount' : '强度'} ${formatNumber(fx.amount)}`)
+    return [en ? 'Glass' : '液态玻璃', parts.join(' · ')]
+  }
+  if (fx.kind === 'noise') {
+    const noise = fx.noise ?? { mode: 'monotone' as const, density: fx.amount || 0.5, noiseSize: [4, 4] as [number, number], seed: 1 }
+    const modes: Record<string, readonly [string, string]> = {
+      monotone: ['单色', 'Mono'],
+      duotone: ['双色', 'Duo'],
+      multitone: ['多色', 'Multi'],
+    }
+    const parts = [
+      `${en ? 'Mode' : '模式'} ${modes[noise.mode]?.[en ? 1 : 0] ?? noise.mode}`,
+      `${en ? 'Density' : '密度'} ${formatNumber(noise.density)}`,
+      `${en ? 'Noise size' : '噪点尺寸'} ${formatLength(noise.noiseSize[0] * scaleStyle)} × ${formatLength(noise.noiseSize[1] * scaleStyle)}`,
+      `${en ? 'Seed' : '种子'} ${noise.seed ?? 1}`,
+      `${en ? 'Opacity' : '不透明度'} ${formatNumber(fx.opacity * 100)}%`,
+      `${en ? 'Noise color' : '噪点颜色'} ${formatDevColor(fx.color, fx.opacity, colorFormat, documentSpace)}`,
+    ]
+    if (noise.secondaryColor) {
+      parts.push(`${en ? 'Secondary color' : '辅色'} ${formatDevColor(noise.secondaryColor, 1, colorFormat, documentSpace)}`)
+    }
+    return [en ? 'Noise' : '噪声', parts.join(' · ')]
+  }
+  if (fx.kind === 'texture') {
+    const texture = fx.texture
+    const parts = [
+      `${en ? 'Radius' : '半径'} ${formatLength((fx.radius ?? 0) * scaleStyle)}`,
+      `${en ? 'Opacity' : '不透明度'} ${formatNumber(fx.opacity * 100)}%`,
+    ]
+    if (texture) {
+      parts.push(`${en ? 'Texture size' : '纹理尺寸'} ${formatLength(texture.noiseSize[0] * scaleStyle)} × ${formatLength(texture.noiseSize[1] * scaleStyle)}`)
+      parts.push(`${en ? 'Clip to shape' : '裁剪到形状'} ${texture.clipToShape ? (en ? 'Yes' : '是') : (en ? 'No' : '否')}`)
+      const style = texture.noise ?? 'figma'
+      parts.push(`${en ? 'Style' : '样式'} ${style === 'figma' ? (en ? 'Grain' : '颗粒') : style === 'gabor' ? 'Gabor' : style === 'perlin' ? 'Perlin' : style}`)
+    }
+    return [en ? 'Texture' : '纹理', parts.join(' · ')]
   }
   return null
 }
@@ -1087,7 +1167,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
             {
               key: 'effects', label: en ? 'Effects' : '效果',
               rows: layer.effects.flatMap(fx => {
-                const summary = summarizeDevEffect(fx, en, units.style, formatLength, colorFormat, documentSpace)
+                const summary = summarizeDevEffect(fx, en, units.style, formatLength, formatNumber, colorFormat, documentSpace)
                 return summary ? [summary] : []
               }),
             },

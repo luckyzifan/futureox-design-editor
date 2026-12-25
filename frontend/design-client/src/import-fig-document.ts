@@ -569,8 +569,31 @@ export function figBindingAccepts(path: string, kind: string) {
   if (path === 'text') return kind === 'string' || kind === 'number'
   if (path === 'textStyle.fontId') return kind === 'string'
   if (path === 'visible') return kind === 'boolean'
-  if (path.endsWith('color')) return kind === 'color'
+  if (path.endsWith('color') || path.endsWith('tintColor')) return kind === 'color'
   return kind === 'number'
+}
+
+function figEffectBindingFields(type: unknown) {
+  const fields: [string, string, string, 'color' | 'number'][] = [
+    ['colorVar', 'color', 'color', 'color'],
+    ['radiusVar', 'radius', 'radius', 'number'],
+    ['spreadVar', 'spread', 'spread', 'number'],
+    ['xVar', 'offsetX', 'x', 'number'],
+    ['yVar', 'offsetY', 'y', 'number'],
+    ['amountVar', 'amount', 'amount', 'number'],
+    ['opacityVar', 'opacity', 'opacity', 'number'],
+    ['refractionRadiusVar', 'depth', 'glass.depth', 'number'],
+    ['reflectionDistanceVar', 'splay', 'glass.splay', 'number'],
+    ['refractionIntensityVar', 'refraction', 'glass.refraction', 'number'],
+    ['chromaticAberrationVar', 'dispersion', 'glass.dispersion', 'number'],
+    ['specularAngleVar', 'lightAngle', 'glass.lightAngle', 'number'],
+    ['specularIntensityVar', 'lightIntensity', 'glass.lightIntensity', 'number'],
+    ['tintColorVar', 'tintColor', 'glass.tintColor', 'color'],
+    ['densityVar', 'density', 'noise.density', 'number'],
+  ]
+  if (type === 'NOISE') fields.push(['noiseSizeVar', 'noiseSize', 'noise.noiseSize', 'number'])
+  else if (type === 'GRAIN') fields.push(['noiseSizeVar', 'noiseSize', 'texture.noiseSize', 'number'])
+  return fields
 }
 
 /** Axis-to-VariableData pairs from a FIG `RESOLVE_VARIANT` consumption entry. */
@@ -999,16 +1022,10 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
           if (!['DROP_SHADOW', 'INNER_SHADOW', 'FOREGROUND_BLUR', 'LAYER_BLUR', 'BACKGROUND_BLUR', 'GLASS', 'GRAIN', 'NOISE'].includes(eff?.type)) continue
           if (effOut >= node.effects.length || effOut >= 16) break
           const ei = effOut++
-          const cData = eff.colorVar || eff.boundVariables?.color
-          const cTarget = aliasTarget(cData?.value || cData, keyToId, known)
-          if (cTarget && systemDoc.variables[cTarget]?.kind === 'color') {
-            const path = `effects.${ei}.color`
-            if (!node.bindings?.[path]) node.bindings = { ...node.bindings, [path]: cTarget }
-          }
-          for (const [figK, bvK, field] of [['radiusVar', 'radius', 'radius'], ['spreadVar', 'spread', 'spread'], ['xVar', 'offsetX', 'x'], ['yVar', 'offsetY', 'y']] as const) {
+          for (const [figK, bvK, field, expected] of figEffectBindingFields(eff.type)) {
             const vData = eff[figK] || eff.boundVariables?.[bvK]
             const vTarget = aliasTarget(vData?.value || vData, keyToId, known)
-            if (vTarget && systemDoc.variables[vTarget]?.kind === 'number') {
+            if (vTarget && systemDoc.variables[vTarget]?.kind === expected) {
               const path = `effects.${ei}.${field}`
               if (!node.bindings?.[path]) node.bindings = { ...node.bindings, [path]: vTarget }
             }
@@ -1080,13 +1097,10 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
       } else if (style.kind === 'effect' && Array.isArray(styleRec.effects) && Array.isArray(style.value)) {
         for (let i = 0; i < Math.min(styleRec.effects.length, style.value.length, 16); i++) {
           const eff = styleRec.effects[i] as FigRecord
-          const cData = eff?.colorVar || eff?.boundVariables?.color
-          const cTarget = aliasTarget(cData?.value || cData, keyToId, known)
-          if (cTarget && systemDoc.variables[cTarget]?.kind === 'color') bindStyle(`effects.${i}.color`, cTarget)
-          for (const [figK, bvK, field] of [['radiusVar', 'radius', 'radius'], ['spreadVar', 'spread', 'spread'], ['xVar', 'offsetX', 'x'], ['yVar', 'offsetY', 'y']] as const) {
+          for (const [figK, bvK, field, expected] of figEffectBindingFields(eff?.type)) {
             const vData = eff?.[figK] || eff?.boundVariables?.[bvK]
             const vTarget = aliasTarget(vData?.value || vData, keyToId, known)
-            if (vTarget && systemDoc.variables[vTarget]?.kind === 'number') bindStyle(`effects.${i}.${field}`, vTarget)
+            if (vTarget && systemDoc.variables[vTarget]?.kind === expected) bindStyle(`effects.${i}.${field}`, vTarget)
           }
         }
       } else if (style.kind === 'text') {
