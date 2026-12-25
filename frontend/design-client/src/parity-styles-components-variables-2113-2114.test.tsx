@@ -135,10 +135,15 @@ describe('PR 3 (#2113): Styles, Effects, Gradient, Glass & Plus-Darker parity', 
     // JSDOM has no layout. An empty anchor represents a dismissed inspector.
     trigger.getBoundingClientRect = () => new DOMRect(24, 24, 28, 28)
     act(() => { trigger.click() })
-    const materialSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Glass material"]')!
+    const materialSelect = host.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Glass material"]')
     expect(materialSelect).toBeTruthy()
-    expect(materialSelect.value).toBe('clear')
-    act(() => { setInputValue(materialSelect, 'tinted') })
+    expect(host.querySelector('select[aria-label="Glass material"]')).toBeNull()
+    act(() => { materialSelect?.click() })
+    const englishMenu = document.querySelector('[role="listbox"][aria-label="Glass material"]')
+    expect(englishMenu?.querySelector('[data-value="clear"]')?.getAttribute('aria-selected')).toBe('true')
+    const tinted = englishMenu?.querySelector<HTMLButtonElement>('[role="option"][data-value="tinted"]')
+    expect(tinted).toBeTruthy()
+    act(() => { tinted?.click() })
     expect(fx.glass.material).toBe('tinted')
     expect(host.querySelector('[aria-label="Light angle"]')).toBeNull()
     expect(host.querySelector('[aria-label="Specular %"]')).toBeTruthy()
@@ -147,8 +152,16 @@ describe('PR 3 (#2113): Styles, Effects, Gradient, Glass & Plus-Darker parity', 
     act(() => { interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' }) })
     rerender(<GlassEffectPanel effect={fx} mode="sketch" styleScale={1}
       openOnCreate={false} onOpened={() => {}} onChange={apply => apply(fx)} />)
-    const zhSelect = host.querySelector<HTMLSelectElement>('select[aria-label="玻璃材质"]')!
-    expect([...zhSelect.options].map(option => option.textContent)).toEqual(['清透', '染色', '自定义'])
+    const zhSelect = host.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="玻璃材质"]')
+    expect(zhSelect).toBeTruthy()
+    act(() => { zhSelect?.click() })
+    const zhMenu = document.querySelector('[role="listbox"][aria-label="玻璃材质"]')
+    expect(zhMenu).toBeTruthy()
+    expect([...zhMenu?.querySelectorAll('[role="option"]') ?? []].map(option => option.textContent)).toEqual(['清透', '染色', '自定义'])
+    const custom = zhMenu?.querySelector<HTMLButtonElement>('[data-value="custom"]')
+    expect(custom).toBeTruthy()
+    act(() => { custom?.click() })
+    expect(fx.glass.material).toBe('custom')
   })
 })
 
