@@ -311,7 +311,7 @@ describe('#7163 Replace Library preserves remapped color variable bindings witho
 })
 
 describe('#7164 Selection Colors textStyle/textRuns link & detach without regressing #6778', () => {
-  test('links rich text and Sketch text fills to textStyle, detaches textStyle on edit, and preserves textStyle when detaching a color variable (#6778)', () => {
+  test('keeps explicit rich text colors local, links actual shared Sketch base fills, and preserves textStyle when detaching a color variable (#6778)', () => {
     const doc = blank('SelectionColors TextStyle')
     doc.schemaVersion = 38
     const sys = doc.designSystem = emptySystem()
@@ -343,13 +343,13 @@ describe('#7164 Selection Colors textStyle/textRuns link & detach without regres
 
     const richGroups = selectionColors(doc, [rich.id], { separateStyles: true })
     const red = richGroups.find(g => g.color === '#ff0000')
-    expect(red?.styleId).toBe('body')
-    expect(red?.uses[0].linked).toBe(true)
+    expect(red?.styleId).toBeUndefined()
+    expect(red?.uses[0].linked).toBe(false)
 
-    const detachRich = structuredClone(doc)
-    replaceSelectionColor(detachRich.nodes[rich.id], red?.uses ?? [], '#00ff00', true, detachRich)
-    expect(detachRich.nodes[rich.id].styleRefs).toBeUndefined()
-    expect(detachRich.nodes[rich.id].textRuns?.[0].color).toBe('#00ff00')
+    const editRich = structuredClone(doc)
+    replaceSelectionColor(editRich.nodes[rich.id], red?.uses ?? [], '#00ff00', false, editRich)
+    expect(editRich.nodes[rich.id].styleRefs?.textStyle).toBe('body')
+    expect(editRich.nodes[rich.id].textRuns?.[0].color).toBe('#00ff00')
 
     // #6778: detaching color variable on textRuns.0.color keeps styleRefs.textStyle intact
     const boundGroups = selectionColors(doc, [bound.id], { separateVariables: true, separateStyles: true })

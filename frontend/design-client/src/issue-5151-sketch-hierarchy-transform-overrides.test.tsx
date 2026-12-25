@@ -470,7 +470,7 @@ test('#5151.4 Sketch booleans inherit bottom style and Add Shapes dropdown remai
   expect(editor.state.doc.nodes[wrapper.id].booleanOperation).toBe('compoundEvenodd')
 })
 
-test('#5151.5 selection colors use textStyle, detach it, and respect component override locks', () => {
+test('#5151.5 selection colors preserve independent run typography and respect component override locks', () => {
   interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
   const doc = blank('Selection colors')
   doc.schemaVersion = 38
@@ -484,12 +484,12 @@ test('#5151.5 selection colors use textStyle, detach it, and respect component o
   doc.pages[0].children = [text.id]
   const groups = selectionColors(doc, [text.id], { separateStyles: true })
   const red = groups.find(group => group.color === '#ff0000')!
-  expect(red.styleId).toBe('body')
-  expect(red.uses[0].linked).toBe(true)
-  const detachDoc = structuredClone(doc)
-  replaceSelectionColor(detachDoc.nodes[text.id], red.uses, '#00ff00', true)
-  expect(detachDoc.nodes[text.id].styleRefs).toBeUndefined()
-  expect(detachDoc.nodes[text.id].textRuns?.[0].color).toBe('#00ff00')
+  expect(red.styleId).toBeUndefined()
+  expect(red.uses[0].linked).toBe(false)
+  const editDoc = structuredClone(doc)
+  replaceSelectionColor(editDoc.nodes[text.id], red.uses, '#00ff00', false, editDoc)
+  expect(editDoc.nodes[text.id].styleRefs?.textStyle).toBe('body')
+  expect(editDoc.nodes[text.id].textRuns?.[0].color).toBe('#00ff00')
 
   const master = node('frame', 0, 200, 120, 80)
   master.component = { variants: {}, properties: {} }
