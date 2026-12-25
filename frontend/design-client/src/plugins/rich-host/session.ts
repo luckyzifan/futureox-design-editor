@@ -1892,6 +1892,29 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (draftLayout.needsInstanceLayout(doc, ids)) { resolveDraftLayout(); doc = draft!.document }
         return { nodes: readNodeSummaryBatch(doc, ids, PLUGIN_LIMITS.nodeReadBatch) }
       }
+      if (op === 'pluginDropTarget') {
+        const x = body.x, y = body.y
+        if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y))
+          throw new PluginApiError('invalid_value', 'Drop coordinates must be finite')
+        const doc = currentDoc(), page = currentPageId()
+        const fallback = { id: page, x, y }
+        const id = editor.hit({ x, y }, true)
+        if (!id) return fallback
+        const target = doc.nodes[id]
+        if (!target || !['frame', 'group', 'section'].includes(target.kind) || target.componentSet) return fallback
+        const parents = allParents(doc)
+        let at: string | undefined = id
+        while (at && doc.nodes[at]) {
+          const ancestor = doc.nodes[at]
+          if (ancestor.locked || ancestor.visible === false || ancestor.instance || ancestor.instanceOrigin) return fallback
+          at = parents.get(at)
+        }
+        if (at !== page) return fallback
+        try {
+          const local = apply(inverse(worldMatrix(doc, id)), { x, y })
+          return Number.isFinite(local.x) && Number.isFinite(local.y) ? { id, x: local.x, y: local.y } : fallback
+        } catch { return fallback }
+      }
       if (op === 'readNode') {
         const id = shortText(body.id, 'id', 80)
         const doc = documentView()
