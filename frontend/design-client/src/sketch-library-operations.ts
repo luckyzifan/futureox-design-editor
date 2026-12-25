@@ -5,9 +5,11 @@ import {
   prepareDesignLibrary,
   prepareSketchLibrary,
   publishLibrary,
+  remapDesignDependencies,
   uninstallLibrary,
   variableValue,
   verifyLibrary,
+  type DesignDependencyMap,
   type LibraryPackage,
 } from './design-system'
 import type { Editor } from './engine'
@@ -17,7 +19,7 @@ import { commitPendingEdits } from './pending-edits'
 import { stripPrototypeVariableReferences } from './prototype-logic'
 import type { InterfaceLocale } from './interface-preference'
 import { interfacePreference } from './interface-preference'
-import { validateDocument, type DesignDocument } from './model'
+import { uid, validateDocument, type DesignDocument } from './model'
 import { deleteSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bindings'
 import { registerLibrarySource } from './sketch-library-links'
 import {
@@ -533,6 +535,254 @@ export function detachAndUninstallLibrary(editor: Editor, base: DesignDocument, 
         }
       }
       uninstallLibrary(draft, id)
+    })
+    committed = result.status === 'committed'
+  } catch (error) {
+    editor.notify(error instanceof Error ? error.message : String(error), {
+      key: 'sketchLibraryUninstallFailed',
+      error: error instanceof Error ? error.message : String(error),
+    })
+    committed = false
+  }
+  return committed
+}
+
+/** Sketch removing a library keeps components already placed in a document.
+ * Convert the installed snapshot into local masters, styles and variables in
+ * one transaction so existing instances stay live instead of being detached. */
+export function releaseLibraryKeepingInstances(editor: Editor, base: DesignDocument, id: string, locale: InterfaceLocale) {
+  if (
+    editor.authoredDocument !== base ||
+    editor.interactionActive ||
+    editor.state.busy ||
+    interfacePreference.getSnapshot().uiMode !== 'sketch'
+  )
+    return false
+  const en = locale === 'en'
+  let committed = false
+  try {
+    const result = editor.change(en ? 'Uninstall Library' : '卸载组件库', draft => {
+      const system = draft.designSystem
+      const library = system?.libraries[id]
+      if (!system || !library) throw new Error(en ? 'The library does not exist.' : '组件库不存在')
+      const prefix = `${id}/`
+      const lowerPrefix = `${id.toLowerCase()}/`
+      const ownedKey = (key: string) => key.startsWith(prefix) || key.toLowerCase().startsWith(lowerPrefix)
+      const reserved = new Set<string>([
+        ...Object.keys(system.collections),
+        ...Object.keys(system.variables),
+        ...Object.keys(system.styles),
+        ...Object.keys(system.activeModes),
+      ])
+      const nextLocalId = (suffix = '') => {
+        let candidate = suffix && !suffix.includes('/') ? suffix : ''
+        if (!candidate || reserved.has(candidate)) {
+          do { candidate = uid().toUpperCase() } while (reserved.has(candidate))
+        }
+        reserved.add(candidate)
+        return candidate
+      }
+      const suffixOf = (key: string) => key.slice(id.length + 1)
+      const collectionMap = new Map<string, string>()
+      const variableMap = new Map<string, string>()
+      const styleMap = new Map<string, string>()
+      for (const key of Object.keys(system.collections))
+        if (ownedKey(key)) collectionMap.set(key, nextLocalId(suffixOf(key)))
+      for (const key of Object.keys(system.variables))
+        if (ownedKey(key)) variableMap.set(key, nextLocalId())
+      for (const key of Object.keys(system.styles))
+        if (ownedKey(key)) styleMap.set(key, nextLocalId())
+      const dependencies: DesignDependencyMap = {
+        collections: collectionMap,
+        variables: variableMap,
+        styles: styleMap,
+      }
+      const remapAlias = (value: unknown) => {
+        if (value && typeof value === 'object' && 'alias' in value) {
+          const alias = (value as { alias?: unknown }).alias
+          if (typeof alias === 'string') return { alias: variableMap.get(alias) ?? alias }
+        }
+        return value
+      }
+      const nextCollections: typeof system.collections = {}
+      for (const [oldKey, collection] of Object.entries(system.collections)) {
+        const key = collectionMap.get(oldKey) ?? oldKey
+        if (collection.extendsCollectionId)
+          collection.extendsCollectionId = collectionMap.get(collection.extendsCollectionId) ?? collection.extendsCollectionId
+        if (collection.overrides) {
+          const nextOverrides: Record<string, Record<string, unknown>> = {}
+          for (const [variableId, modeMap] of Object.entries(collection.overrides)) {
+            const mapped: Record<string, unknown> = {}
+            for (const [mode, value] of Object.entries(modeMap)) mapped[mode] = remapAlias(value)
+            nextOverrides[variableMap.get(variableId) ?? variableId] = mapped
+          }
+          collection.overrides = nextOverrides as typeof collection.overrides
+        }
+        nextCollections[key] = collection
+      }
+      system.collections = nextCollections
+      const nextActiveModes: typeof system.activeModes = {}
+      for (const [oldKey, mode] of Object.entries(system.activeModes))
+        nextActiveModes[collectionMap.get(oldKey) ?? oldKey] = mode
+      system.activeModes = nextActiveModes
+      const nextVariables: typeof system.variables = {}
+      for (const [oldKey, variable] of Object.entries(system.variables)) {
+        const key = variableMap.get(oldKey) ?? oldKey
+        variable.collection = collectionMap.get(variable.collection) ?? variable.collection
+        for (const [mode, value] of Object.entries(variable.values))
+          variable.values[mode] = remapAlias(value) as typeof value
+        nextVariables[key] = variable
+      }
+      system.variables = nextVariables
+      const nextStyles: typeof system.styles = {}
+      for (const [oldKey, style] of Object.entries(system.styles)) {
+        const key = styleMap.get(oldKey) ?? oldKey
+        if (style.bindings) {
+          const bindings: Record<string, string> = {}
+          for (const [path, variableId] of Object.entries(style.bindings))
+            bindings[path] = variableMap.get(variableId) ?? variableId
+          style.bindings = bindings
+        }
+        nextStyles[key] = style
+      }
+      system.styles = nextStyles
+      for (const node of Object.values(draft.nodes)) remapDesignDependencies(node, dependencies)
+      for (const page of draft.pages) {
+        if (!page.variableModes) continue
+        const nextModes: Record<string, string> = {}
+        for (const [oldKey, mode] of Object.entries(page.variableModes))
+          nextModes[collectionMap.get(oldKey) ?? oldKey] = mode
+        if (Object.keys(nextModes).length) page.variableModes = nextModes
+        else delete page.variableModes
+      }
+      const containers = system.sketchContainers
+      const sameLibrary = (value: unknown) => typeof value === 'string' && sameId(value, id)
+      const removeFields = [
+        'sketchForeignLibraryID',
+        'sketchForeignSymbolRaw',
+        'sketchForeignVariantSetRaw',
+        'sketchInstalledWireID',
+        'sketchLibrarySource',
+      ] as const
+      if (containers) {
+        for (const key of ['foreignLayerStyles', 'foreignTextStyles', 'foreignSymbols', 'foreignVariantSets', 'foreignSymbolsUnresolved'] as const) {
+          const rows = containers[key]
+          if (!Array.isArray(rows)) continue
+          const remaining = (rows as Array<Record<string, unknown>>).filter(row =>
+            !(row && typeof row === 'object' && sameLibrary((row as { libraryID?: unknown }).libraryID)))
+          if (remaining.length) containers[key] = remaining
+          else delete containers[key]
+        }
+        const foreignSwatches = containers.foreignSwatches
+        if (Array.isArray(foreignSwatches)) {
+          const remaining = (foreignSwatches as Array<Record<string, unknown>>).filter(row =>
+            !(row && typeof row === 'object' && sameLibrary((row as { libraryID?: unknown }).libraryID)))
+          if (remaining.length) containers.foreignSwatches = remaining
+          else delete containers.foreignSwatches
+        }
+        const swatchWires = containers.sketchSwatchVariables as Record<string, string> | undefined
+        if (swatchWires) {
+          const nextWires: Record<string, string> = {}
+          for (const [key, wire] of Object.entries(swatchWires))
+            nextWires[variableMap.get(key) ?? key] = wire
+          containers.sketchSwatchVariables = nextWires
+        }
+        const installedStyles = containers.sketchInstalledStyles as Record<string, string> | undefined
+        if (installedStyles) {
+          for (const [key, owner] of Object.entries(installedStyles))
+            if (styleMap.has(key) || sameLibrary(owner)) delete installedStyles[key]
+          if (!Object.keys(installedStyles).length) delete containers.sketchInstalledStyles
+        }
+        for (const key of ['sharedStyleFidelity', 'sharedStyleFades'] as const) {
+          const table = containers[key] as Record<string, unknown> | undefined
+          if (!table) continue
+          const nextTable: Record<string, unknown> = {}
+          for (const [styleId, value] of Object.entries(table))
+            nextTable[styleMap.get(styleId) ?? styleId] = value
+          containers[key] = nextTable
+        }
+        const sharedStyleIds = containers.sharedStyleIds as Record<string, string> | undefined
+        if (sharedStyleIds) {
+          for (const [wire, mapped] of Object.entries(sharedStyleIds)) {
+            if (styleMap.has(mapped)) {
+              const target = styleMap.get(mapped)
+              if (target) sharedStyleIds[wire] = target
+              else delete sharedStyleIds[wire]
+            }
+          }
+          if (!Object.keys(sharedStyleIds).length) delete containers.sharedStyleIds
+        }
+        const metadata = containers.nodeMetadata as Record<string, { bindings?: Record<string, unknown> }> | undefined
+        if (metadata) {
+          for (const [nodeId, entry] of Object.entries(metadata)) {
+            const fields = entry?.bindings
+            if (!fields || !sameLibrary(fields.sketchForeignLibraryID)) continue
+            for (const field of removeFields) delete fields[field]
+            if (!Object.keys(fields).length) delete entry.bindings
+            if (!Object.keys(entry).length) delete metadata[nodeId]
+          }
+        }
+      }
+      for (const node of Object.values(draft.nodes)) {
+        if (!sameLibrary(readSketchNodeBinding(draft, node, 'sketchForeignLibraryID'))) continue
+        for (const field of removeFields) deleteSketchNodeBinding(draft, node, field)
+      }
+      const remapResourceValue = (value: unknown): unknown => {
+        if (typeof value === 'string') {
+          return styleMap.get(value) ?? variableMap.get(value) ?? collectionMap.get(value) ?? value
+        }
+        if (Array.isArray(value)) return value.map(remapResourceValue)
+        if (value && typeof value === 'object') {
+          const out: Record<string, unknown> = {}
+          for (const [key, entry] of Object.entries(value as Record<string, unknown>))
+            out[styleMap.get(key) ?? variableMap.get(key) ?? collectionMap.get(key) ?? key] = remapResourceValue(entry)
+          return out
+        }
+        return value
+      }
+      if (containers) system.sketchContainers = remapResourceValue(containers) as NonNullable<typeof containers>
+      if (draft.prototype) draft.prototype = remapResourceValue(draft.prototype) as NonNullable<typeof draft.prototype>
+      const oldPage = draft.pages.find(page => page.id === library.pageId)
+      const reservedPages = new Set(
+        Object.entries(system.libraries)
+          .filter(([libraryId]) => libraryId !== id)
+          .flatMap(([, other]) => other.pageId ? [other.pageId] : []),
+      )
+      let localPage = draft.pages.find(page =>
+        ['Components', '组件'].includes(page.name) && !reservedPages.has(page.id) && page.id !== library.pageId)
+      if (!localPage) {
+        if (oldPage) {
+          oldPage.name = en ? 'Components' : '组件'
+          localPage = oldPage
+        } else {
+          localPage = { id: uid(), name: en ? 'Components' : '组件', background: '#ffffff', children: [] }
+          draft.pages.push(localPage)
+        }
+      }
+      if (!localPage) throw new Error(en ? 'The components page is unavailable.' : '组件页面不可用')
+      const roots = library.componentIds.filter(rootId => !!draft.nodes[rootId])
+      for (const page of draft.pages) {
+        if (page.id === localPage.id) continue
+        page.children = page.children.filter(child => !roots.includes(child))
+      }
+      const auxiliary = system.sketchContainers?.sketchAuxiliaryPages as Record<string, string> | undefined
+      for (const page of draft.pages) {
+        if (page.id === localPage.id) continue
+        if (page.children.length) continue
+        if (page.id === oldPage?.id) {
+          draft.pages = draft.pages.filter(candidate => candidate.id !== page.id)
+          if (auxiliary) delete auxiliary[page.id]
+        }
+      }
+      for (const rootId of roots)
+        if (!localPage.children.includes(rootId)) localPage.children.push(rootId)
+      if (auxiliary && oldPage) delete auxiliary[localPage.id]
+      const activeContainers = system.sketchContainers
+      if (auxiliary && activeContainers) {
+        if (Object.keys(auxiliary).length) activeContainers.sketchAuxiliaryPages = auxiliary
+        else delete activeContainers.sketchAuxiliaryPages
+      }
+      delete system.libraries[id]
     })
     committed = result.status === 'committed'
   } catch (error) {

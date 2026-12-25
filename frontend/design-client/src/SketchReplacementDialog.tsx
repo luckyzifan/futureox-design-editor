@@ -1,4 +1,5 @@
 import { replaceSketchSelection, sketchReplacementCandidates, type ReplaceSelection } from './sketch-replace-selection'
+import { useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
@@ -7,7 +8,8 @@ import { applySketchLayerStyle } from './sketch-layer-style'
 import { sketchComponentEntries } from './sketch-variants'
 import { assetDescription } from './sketch-assets'
 import { SketchAssetPicker } from './SketchAssetPicker'
-import { sketchLibraryDisabled, sketchLibraryName } from './sketch-library-external'
+import { sketchAssetLibraryOwner, sketchLibraryDisabled, sketchLibraryName } from './sketch-library-external'
+import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
 
 export type SketchReplacementTarget = {
   id: string
@@ -45,20 +47,12 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
   onClose: () => void
 }) {
   const { locale } = useInterfacePreferences()
+  useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
   const en = locale === 'en'
   const title = headings[target.kind][en ? 1 : 0]
   const { doc } = editor.state
-  const ownerOf = (id: string, kind: SketchReplacementTarget['kind']) => {
-    const installedStyles = doc.designSystem?.sketchContainers?.sketchInstalledStyles as Record<string, string> | undefined
-    for (const [libId, library] of Object.entries(doc.designSystem?.libraries ?? {})) {
-      if (kind === 'symbol') {
-        if (library.componentIds.includes(id) || Object.values(library.nodeMap).includes(id)) return libId
-      } else if (id.startsWith(`${libId}/`) || installedStyles?.[id] === libId) return libId
-    }
-    const slash = id.indexOf('/')
-    if (slash > 0 && /^[0-9a-f-]{36}$/i.test(id.slice(0, slash))) return id.slice(0, slash)
-    return undefined
-  }
+  const ownerOf = (id: string, kind: SketchReplacementTarget['kind']) =>
+    sketchAssetLibraryOwner(doc, kind === 'symbol' ? 'symbols' : kind === 'text' ? 'text' : 'layer', id)
   const visible = (id: string, kind: SketchReplacementTarget['kind']) => {
     const owner = ownerOf(id, kind)
     return !owner || !sketchLibraryDisabled(owner)

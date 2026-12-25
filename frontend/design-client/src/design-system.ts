@@ -20,7 +20,7 @@ import { copyReferencedRasterAssets } from './raster-assets'
 import { effectiveComponentProperties, remapReferences } from './components'
 import { prototypeInteractionsReference } from './prototype-logic'
 import { interfacePreference } from './interface-preference'
-import { removeVariantAxisBindingPaths, renameVariantAxisBindingPaths, variantBindingAxis } from './variant-binding-paths'
+import { migrateVariantAxisBindings, type VariantAxisMigration } from './variant-binding-paths'
 export type VariableValue = string | number | boolean | { alias: string }
 export type VariableCodeSyntax = { WEB?: string; ANDROID?: string; iOS?: string }
 export const MOTION_VARIABLE_SCHEMA = 36
@@ -2201,58 +2201,21 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
   // instance bindings atomically so a rejected Rust validation never leaves
   // the whole release un-installable.
   if (previousAxes.size) {
-    const renameAxes = new Map<string, string>()
-    const removedAxes = new Set<string>()
+    const migrations = new Map<string, VariantAxisMigration>()
     for (const [local, oldKeys] of previousAxes) {
       const nextKeys = Object.keys(doc.nodes[local]?.component?.variants ?? {})
       const oldSet = new Set(oldKeys), nextSet = new Set(nextKeys)
-      for (const key of oldKeys) if (!nextSet.has(key)) removedAxes.add(key)
+      const renames = new Map<string, string>()
+      const removed = new Set<string>()
       const unmatchedOld = oldKeys.filter(key => !nextSet.has(key))
       const unmatchedNew = nextKeys.filter(key => !oldSet.has(key))
       if (unmatchedOld.length && unmatchedOld.length === unmatchedNew.length)
-        unmatchedOld.forEach((key, index) => renameAxes.set(key, unmatchedNew[index]))
+        unmatchedOld.forEach((key, index) => renames.set(key, unmatchedNew[index]))
+      else for (const key of unmatchedOld) removed.add(key)
+      if (renames.size || removed.size)
+        migrations.set(local, { renames, removed, validAxes: nextSet })
     }
-    const allAxes = new Set<string>()
-    for (const n of Object.values(doc.nodes)) if (n.component) for (const axis of Object.keys(n.component.variants)) allAxes.add(axis)
-    const reconcile = (bindings: Record<string, string> | undefined, valid?: Set<string>) => {
-      if (!bindings) return undefined
-      const next: Record<string, string> = {}
-      let changed = false
-      for (const [path, variable] of Object.entries(bindings)) {
-        const axis = path.startsWith('componentVariants.') ? variantBindingAxis(path) : undefined
-        if (!axis) { next[path] = variable; continue }
-        const rename = renameAxes.get(axis)
-        const candidateAxis = rename ?? axis
-        const allowed = valid ? valid.has(candidateAxis)
-          : removedAxes.has(axis) ? (!!rename && allAxes.has(candidateAxis))
-          : (allAxes.has(candidateAxis) || !!rename)
-        if (!allowed) {
-          changed = true
-          continue
-        }
-        const nextPath = `componentVariants.${candidateAxis}`
-        if (nextPath !== path) changed = true
-        next[nextPath] = variable
-      }
-      return changed ? next : bindings
-    }
-    for (const n of Object.values(doc.nodes)) {
-      if (!n.instance) continue
-      const validRoot = new Set(Object.keys(doc.nodes[n.instance.componentId]?.component?.variants ?? {}))
-      const nodeBindings = reconcile(n.bindings, validRoot)
-      if (nodeBindings) {
-        if (Object.keys(nodeBindings).length) n.bindings = nodeBindings
-        else delete n.bindings
-      }
-      for (const [path, ov] of Object.entries(n.instance.overrides)) {
-        if (!ov || typeof ov !== 'object' || Array.isArray(ov)) continue
-        const bindings = (ov as { bindings?: Record<string, string> }).bindings
-        if (!bindings) continue
-        const next = reconcile(bindings, path === '$root' ? validRoot : undefined)
-        if (next && Object.keys(next).length) (ov as { bindings?: Record<string, string> }).bindings = next
-        else delete (ov as { bindings?: Record<string, string> }).bindings
-      }
-    }
+    migrateVariantAxisBindings(doc, migrations)
   }
   // Copy only provenance for installed authored nodes, remapped to their
   // stable local identities. Document-level foreign containers are not merged.
@@ -2352,12 +2315,17 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
   }
   page.children.push(...roots)
   if (topRetainedRoots.length) {
+    const metadata = sketchMetadata(doc)
     for (const id of retainedAll) {
       const node = doc.nodes[id]
-      if (!node?.bindings) continue
-      for (const field of ['sketchForeignLibraryID','sketchForeignSymbolRaw','sketchForeignVariantSetRaw','sketchInstalledWireID','sketchLibrarySource'])
-        delete node.bindings[field]
-      if (!Object.keys(node.bindings).length) delete node.bindings
+      const entry = metadata[id]
+      for (const field of ['sketchForeignLibraryID','sketchForeignSymbolRaw','sketchForeignVariantSetRaw','sketchInstalledWireID','sketchLibrarySource']) {
+        if (node?.bindings && Object.hasOwn(node.bindings, field)) delete node.bindings[field]
+        if (entry?.bindings && Object.hasOwn(entry.bindings, field)) delete entry.bindings[field]
+      }
+      if (node?.bindings && !Object.keys(node.bindings).length) delete node.bindings
+      if (entry?.bindings && !Object.keys(entry.bindings).length) delete entry.bindings
+      if (entry && !Object.keys(entry).length) delete metadata[id]
     }
     const reserved = new Set<string>([page.id])
     for (const lib of Object.values(s.libraries)) if (lib.pageId) reserved.add(lib.pageId)
