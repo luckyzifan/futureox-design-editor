@@ -3,7 +3,7 @@ import { createDeflateDocumentText, validZlibEnvelope, type DocumentText } from 
 
 export type WorkspaceSwapSource =
   | { kind: 'json'; json: string }
-  | { kind: 'zlib'; bytes: Uint8Array }
+  | { kind: 'zlib' | 'deflate'; bytes: Uint8Array }
   | { kind: 'raw-deflate'; bytes: Uint8Array; uncompressedBytes: number }
 
 export type WorkspacePageText = {
@@ -127,7 +127,8 @@ function decodeSwapText(compressed: Uint8Array): DocumentText | Promise<Document
 function makeSwapText(slot: SwapSlot, onCorrupt?: () => void): WorkspacePageText {
   const compressed = slot.compressed
   if (slot.format === 'zlib-passthrough') {
-    const bytes = compressed
+    const bytes = compressed.buffer instanceof ArrayBuffer
+      ? new Uint8Array(compressed.buffer, compressed.byteOffset, compressed.byteLength) : compressed.slice()
     return {
       bytes: bytes.byteLength,
       read: () => {
@@ -419,7 +420,7 @@ export class WorkspacePager<P = unknown> {
     let compressed: Uint8Array
     let format: SwapSlot['format']
     let uncompressedBytes: number
-    if (source.kind === 'zlib') {
+    if (source.kind === 'zlib' || source.kind === 'deflate') {
       if (!validZlibEnvelope(source.bytes)) {
         this.evictions += 1
         return
