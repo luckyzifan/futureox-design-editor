@@ -292,6 +292,10 @@ export function renameSketchVariantAxis(editor: Editor, setId: string, axis: str
         setSketchNodeBinding(draft, draft.nodes[setId], SKETCH_VARIANT_PROPERTIES, JSON.stringify(catalog))
       }
     }
+    const figmaOrder = figmaAxisOrder(draft, draft.nodes[setId])
+    if (figmaOrder.includes(axis)) {
+      setVariantAxisOrder(draft, draft.nodes[setId], figmaOrder.map(name => (name === axis ? next : name)))
+    }
     for (const id of members) {
       const component = draft.nodes[id].component!
       component.variants = Object.fromEntries(Object.entries(component.variants).map(([name, value]) =>

@@ -1,9 +1,11 @@
-import type { DesignDocument, DesignNode, Matrix } from '../model'
+import type { CurveCommand, DesignDocument, DesignNode, Matrix, VectorGeometry } from '../model'
 import { identity } from '../model'
 import { cloneValue } from '../draft'
 import { equalValue } from '../document-patch'
 import { allParents, worldMatrix, type ParentMap } from '../geometry'
 import { duplicateGraph, type Duplication, type GraphCopy } from '../duplicate-graph'
+import { kernelLayoutReady, kernelScaleGeometry } from '../kernel/picking'
+import { unbindNodeProperties } from '../node-bindings'
 import { apply, bounds, boxPoints, inverse, multiply, translate, unionBounds } from './affine'
 import { assertFreshSelection, assertStructuralParent, indexSelection, SelectionCommandError } from './selection-command'
 
@@ -283,6 +285,55 @@ function figmaRightDuplicate(doc: DesignDocument, id: string, index: { parents: 
 function localBox(node: DesignNode) {
   return bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(node.transform, point)))
 }
+const COORDINATE_LIMIT = 1e7
+
+function scaleVectorGeometry(geometry: VectorGeometry, sx: number, sy: number): VectorGeometry {
+  if (kernelLayoutReady()) return kernelScaleGeometry(geometry, sx, sy)
+  const clampCoord = (value: number, factor: number) => {
+    const scaled = value * factor
+    if (Number.isFinite(scaled) && Math.abs(scaled) <= COORDINATE_LIMIT) return scaled
+    return Math.max(-COORDINATE_LIMIT, Math.min(COORDINATE_LIMIT, scaled))
+  }
+  const scaleCmd = (command: CurveCommand): CurveCommand => {
+    if (command === 'close') return 'close'
+    if ('move' in command) return { move: [clampCoord(command.move[0], sx), clampCoord(command.move[1], sy)] }
+    if ('line' in command) return { line: [clampCoord(command.line[0], sx), clampCoord(command.line[1], sy)] }
+    if ('quad' in command) {
+      const [x1, y1, x2, y2] = command.quad
+      return { quad: [clampCoord(x1, sx), clampCoord(y1, sy), clampCoord(x2, sx), clampCoord(y2, sy)] }
+    }
+    const [x1, y1, x2, y2, x3, y3] = command.cubic
+    return {
+      cubic: [
+        clampCoord(x1, sx), clampCoord(y1, sy),
+        clampCoord(x2, sx), clampCoord(y2, sy),
+        clampCoord(x3, sx), clampCoord(y3, sy),
+      ],
+    }
+  }
+  const scaleFactor = (value: number, factor: number) => {
+    const scaled = value * factor
+    if (Number.isFinite(scaled) && scaled > 0) return scaled
+    return scaled === 0 || Number.isNaN(scaled) ? Number.MIN_VALUE : Number.MAX_VALUE
+  }
+  return {
+    ...geometry,
+    fill: geometry.fill.map(scaleCmd),
+    ...(geometry.stroke ? { stroke: geometry.stroke.map(scaleCmd) } : {}),
+    ...(geometry.cornerSource
+      ? {
+          cornerSource: {
+            ...cloneValue(geometry.cornerSource),
+            scale: [
+              scaleFactor(geometry.cornerSource.scale[0], sx),
+              scaleFactor(geometry.cornerSource.scale[1], sy),
+            ],
+          },
+        }
+      : {}),
+  }
+}
+
 /** Grow a section to the listed direct children. No padding. Existing siblings
  * keep their world position when the section origin has to move. */
 function expandSection(doc: DesignDocument, sectionId: string, childIds: readonly string[]): boolean {
@@ -311,8 +362,14 @@ function expandSection(doc: DesignDocument, sectionId: string, childIds: readonl
       ...guide, position: guide.position - (guide.axis === 'x' ? minX : minY),
     }))
   }
-  section.width = maxX - minX
-  section.height = maxY - minY
+  const nextWidth = maxX - minX
+  const nextHeight = maxY - minY
+  const unbind: string[] = []
+  if (nextWidth !== section.width) unbind.push('width')
+  if (nextHeight !== section.height) unbind.push('height')
+  section.width = nextWidth
+  section.height = nextHeight
+  if (unbind.length) unbindNodeProperties(section, unbind)
   for (const id of section.children) {
     const child = doc.nodes[id]
     if (child?.constraints) child.constraints = { ...child.constraints, referenceWidth: section.width, referenceHeight: section.height }
@@ -378,8 +435,12 @@ export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, beh
       const nextH = Math.max(0.01, Math.min(1e7, copy.height * ratio.sy))
       const actualSx = copy.width > 0 ? nextW / copy.width : 1
       const actualSy = copy.height > 0 ? nextH / copy.height : 1
+      const unbind: string[] = []
+      if (nextW !== copy.width) unbind.push('width')
+      if (nextH !== copy.height) unbind.push('height')
       copy.width = nextW
       copy.height = nextH
+      if (unbind.length) unbindNodeProperties(copy, unbind)
       if (copy.network) {
         const pt = (p: { x: number; y: number }) => ({ x: p.x * actualSx, y: p.y * actualSy })
         copy.network = {
@@ -387,6 +448,9 @@ export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, beh
           vertices: copy.network.vertices.map(v => ({ ...v, ...pt(v) })),
           edges: copy.network.edges.map(e => ({ ...e, ...(e.c1 ? { c1: pt(e.c1) } : {}), ...(e.c2 ? { c2: pt(e.c2) } : {}) })),
         }
+      }
+      if (copy.vectorGeometry) {
+        copy.vectorGeometry = scaleVectorGeometry(copy.vectorGeometry, actualSx, actualSy)
       }
     })
   }

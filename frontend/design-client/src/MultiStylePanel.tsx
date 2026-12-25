@@ -181,7 +181,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
             }
           }
         }
-        if (changed && field === 'fills') clearWholeTextRunColor(n)
+        if (changed && field === 'fills' && path !== 'visible') clearWholeTextRunColor(n)
         if (changed && field === 'strokes' && path === 'width' && slot.index === 0 && typeof nextVal === 'number') {
           syncSingleSideStrokeWeight(n, nextVal)
           clearChangedStrokeWeightBindings(n, prevWeights)
@@ -238,7 +238,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
                   }
                 }
               }
-              if (changed && field === 'fills') clearWholeTextRunColor(n)
+              if (changed && field === 'fills' && path !== 'visible') clearWholeTextRunColor(n)
               if (changed && field === 'strokes' && path === 'width' && slot.index === 0) {
                 syncSingleSideStrokeWeight(n, nextVal)
                 clearChangedStrokeWeightBindings(n, prevWeights)
@@ -286,17 +286,17 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         if (field === 'fills') clearWholeTextRunColor(n)
       }), `批量修改${title}颜色`)
     }
-    const remove = () => editTargets(slot.ids, n => {
+    const remove = () => editTargets(slot.ids, (n, doc) => {
       editStyleSlot(n, field, slot, () => {
         if (field === 'effects') removeEffectRow(n, slot.index)
-        else removePaintRow(n, field, slot.index)
+        else removePaintRow(n, field, slot.index, doc)
       })
     }, `删除${title}`)
-    const reorder = (delta: number) => editTargets(slot.ids, n => {
+    const reorder = (delta: number) => editTargets(slot.ids, (n, doc) => {
       editStyleSlot(n, field, slot, () => {
         const target = slot.index + delta
         if (field === 'effects') moveEffectRow(n, slot.index, target)
-        else movePaintRow(n, field, slot.index, target)
+        else movePaintRow(n, field, slot.index, target, doc)
       })
     }, `排列${title}`)
     const visibleCount = items.filter(item => item.visible).length
@@ -382,13 +382,13 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         const liveIds = new Set(nodes.map(node => node.id))
         const targets = dragIds.filter(id => liveIds.has(id))
         if (!targets.length) return
-        editTargets(targets, n => {
+        editTargets(targets, (n, doc) => {
           const list = n[field] as StyleItem[]
           if (from < 0 || from >= list.length || slot.index < 0 || slot.index >= list.length) return
           if (dragKind && styleKind(field, list[from]) !== dragKind) return
           if (field === 'fills' && (isSketchInstanceTintPaint(list[from] as Paint) || isSketchInstanceTintPaint(list[slot.index] as Paint))) return
           if (field === 'effects') moveEffectRow(n, from, slot.index)
-          else movePaintRow(n, field, from, slot.index)
+          else movePaintRow(n, field, from, slot.index, doc)
         }, `拖拽调整${fieldNames[field]} ${from + 1}顺序`)
       }}>
       <div className="property-title"><b>{displayTitle} · {tr(field === 'effects' ? effectNames[slot.kind as Effect['kind']] : paintNames[slot.kind])}</b><small>{locale === 'en' ? `${slot.ids.length}/${nodes.length} layers` : `${slot.ids.length}/${nodes.length} 层`}</small></div>

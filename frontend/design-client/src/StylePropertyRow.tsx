@@ -80,7 +80,7 @@ export function useSketchStyleReorder(editor: Editor) {
         if (picked.itemId === itemId || !commitPendingEdits(editor) || editor.state.doc !== picked.document) return
         beforeEdit?.()
         if (editor.state.doc !== picked.document) return
-        editor.updateProperties([node.id], draft => {
+        editor.updateProperties([node.id], (draft, doc) => {
           const list: StyleItem[] = draft[field]
           const kinds = picked.group ? picked.group.split('\u0000') : undefined
           const indexes = list.flatMap((entry, index) => kinds === undefined ||
@@ -92,7 +92,7 @@ export function useSketchStyleReorder(editor: Editor) {
           if (field !== 'effects') {
             // Keep index-addressed variable bindings attached to their paint
             // row while the Sketch drag gesture reorders the same stack.
-            movePaintRow(draft, field, indexes[from], indexes[to])
+            movePaintRow(draft, field, indexes[from], indexes[to], doc)
             return
           }
           // Effects are index-addressed too; remap bindings while reordering only

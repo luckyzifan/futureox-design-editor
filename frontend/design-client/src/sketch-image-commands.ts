@@ -18,7 +18,6 @@ import {
 import { bytesToBase64 } from './shared/encoding'
 import { kernelTranscodeExportPngWithQuality } from './kernel/picking'
 import { managedRasterReducible, managedRasterTrimmable, encodePngBytesWithColorMetadata, encodePngDataUriWithColorMetadata } from './png-color-metadata'
-import { movePaintRow } from './paint-row-clipboard'
 import { deleteSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bindings'
 
 export const sketchImageCommandIds = [
@@ -37,9 +36,14 @@ export function isSketchImageCommand(command: string): command is SketchImageCom
   return (sketchImageCommandIds as readonly string[]).includes(command)
 }
 
+function primaryImageFillIndex(node: DesignNode | undefined): number {
+  if (!node || node.kind === 'slice') return -1
+  return node.fills.findIndex(f => f.kind === 'image' && f.visible !== false && !!f.image && !f.video)
+}
+
 export function primaryImageFill(node: DesignNode | undefined): Paint | undefined {
-  if (!node || node.kind === 'slice') return undefined
-  return node.fills.find(f => f.kind === 'image' && !!f.image && !f.video)
+  const index = primaryImageFillIndex(node)
+  return index >= 0 ? node?.fills[index] : undefined
 }
 
 export function isImageLayer(node: DesignNode | undefined): boolean {
@@ -142,7 +146,7 @@ export function replaceImageLayerSource(editor: Editor, nodeId: string, imageUri
   const res = editor.change('替换图像', draft => {
     const n = draft.nodes[nodeId]
     if (!n || n.locked) return
-    const idx = n.fills.findIndex(f => f.kind === 'image' && !!f.image && !f.video)
+    const idx = primaryImageFillIndex(n)
     if (idx < 0) return
     const next = { ...n.fills[idx], image: imageUri }
     delete next.video
@@ -261,7 +265,7 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
 
   for (const id of ids) {
     const layer = before.nodes[id]
-    const fillIndex = layer.fills.findIndex(f => f.kind === 'image' && !!f.image && !f.video)
+    const fillIndex = primaryImageFillIndex(layer)
     if (fillIndex < 0) continue
     const fill = layer.fills[fillIndex]
     const sourceUri = embeddedRasterUri(before, fill.image)
@@ -332,6 +336,38 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
       layer.transform = multiply(layer.transform, [1, 0, 0, 1, plan.rect.x, plan.rect.y])
       layer.width = plan.rect.width
       layer.height = plan.rect.height
+      if (layer.sizing) {
+        const width = layer.sizing.width === 'fill' || (layer.kind !== 'text' && layer.sizing.width === 'hug')
+          ? 'fixed' : layer.sizing.width
+        const height = layer.sizing.height === 'fill' || (layer.kind !== 'text' && layer.sizing.height === 'hug')
+          ? 'fixed' : layer.sizing.height
+        if (width !== layer.sizing.width || height !== layer.sizing.height) {
+          layer.sizing = { ...layer.sizing, width, height }
+        }
+      }
+      if ((plan.rect.x !== 0 || plan.rect.y !== 0) && layer.children.length > 0) {
+        for (const childId of layer.children) {
+          const child = draft.nodes[childId]
+          if (!child) continue
+          child.transform = [
+            child.transform[0],
+            child.transform[1],
+            child.transform[2],
+            child.transform[3],
+            child.transform[4] - plan.rect.x,
+            child.transform[5] - plan.rect.y,
+          ]
+          if (child.constraints) {
+            child.constraints = { ...child.constraints, referenceWidth: layer.width, referenceHeight: layer.height }
+          }
+        }
+        if (layer.guides) {
+          layer.guides = layer.guides.map(guide => ({
+            ...guide,
+            position: guide.position - (guide.axis === 'x' ? plan.rect.x : plan.rect.y),
+          }))
+        }
+      }
       if (layer.bindings) {
         delete layer.bindings.width
         delete layer.bindings.height
@@ -343,8 +379,9 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
 }
 
 /** Layer > Image > Replace Image with Fill:
- * Losslessly converts standalone image layer(s) into standard rectangle shape layer(s)
- * carrying an `image` fill (`fit: 'cover'`), preserving transform, opacity, blend, corners, borders, shadows, and constraints. */
+ * Losslessly converts standalone image layer(s) into standard shape layer(s)
+ * carrying an `image` fill, preserving crop/transform/tile, fill stack order,
+ * opacity, blend, corners, borders, shadows, and constraints. */
 export function replaceImageWithFill(editor: Editor): boolean {
   if (!canReplaceImageWithFill(editor)) return false
   const ids = mutableSelectedImageIds(editor)
@@ -352,19 +389,16 @@ export function replaceImageWithFill(editor: Editor): boolean {
     for (const id of ids) {
       const layer = draft.nodes[id]
       if (!layer || layer.locked) continue
-      const fillIndex = layer.fills.findIndex(f => f.kind === 'image' && !!f.image && !f.video)
+      const fillIndex = primaryImageFillIndex(layer)
       if (fillIndex < 0) continue
       const fill = layer.fills[fillIndex]
       const convertedFill: Paint = {
         ...cloneValue(fill),
         id: uid(),
         kind: 'image',
-        fit: 'cover',
+        fit: fill.fit ?? 'cover',
       }
-      delete convertedFill.transform
-      delete convertedFill.tile
       layer.fills[fillIndex] = convertedFill
-      if (fillIndex > 0) movePaintRow(layer, 'fills', fillIndex, 0)
       // Imported Sketch bitmaps are image-filled rectangles tagged
       // sketchSourceBitmap; older documents may carry the legacy sketchBitmap
       // marker. Clear both so the layer exports as a normal shape fill.
@@ -928,7 +962,7 @@ export async function runHostBackgroundRemoval(
   const targets: { nodeId: string; fillIndex: number; sourceImage: string }[] = []
   for (const nodeId of editor.topSelection()) {
     const target = before.nodes[nodeId]
-    const fillIndex = target?.fills.findIndex(f => f.kind === 'image' && !!f.image && !f.video) ?? -1
+    const fillIndex = primaryImageFillIndex(target)
     const sourceImage = fillIndex >= 0 ? embeddedRasterUri(before, target.fills[fillIndex]?.image) : undefined
     if (fillIndex < 0 || !sourceImage) {
       return {

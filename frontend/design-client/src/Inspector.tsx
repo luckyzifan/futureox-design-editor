@@ -915,11 +915,11 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
       disabled={layerLocked || s.busy || editor.interactionActive}
       onClick={() => {
         if (!commitPendingEdits(editor)) return
-        update(node => {
+        update((node, doc) => {
           if (field === 'effects') {
             for (let index = node.effects.length - 1; index >= 0; index--) if (node.effects[index].visible === false) removeEffectRow(node, index)
           } else {
-            for (let index = node[field].length - 1; index >= 0; index--) if (node[field][index].visible === false) removePaintRow(node, field, index)
+            for (let index = node[field].length - 1; index >= 0; index--) if (node[field][index].visible === false) removePaintRow(node, field, index, doc)
           }
         }, label)
       }}><Trash2 size={14} /></button>
@@ -931,18 +931,17 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     count: field === 'fills' ? fillRows.length : n[field].length,
     itemId: id,
     selected: paintRow?.field === field && paintRow.id === id,
-    clipboard: field !== 'effects',
     onSelect: (next: string) => setPaintRow({ field, id: next }),
-    onReorder: (from: number, to: number) => rowEdit(node => {
+    onReorder: (from: number, to: number) => rowEdit((node, doc) => {
       if (field === 'effects') moveEffectRow(node, from, to)
-      else movePaintRow(node, field as PaintRowField, from, to)
+      else movePaintRow(node, field as PaintRowField, from, to, doc)
     }, `调整${fieldName(field)}顺序`),
-    onCopy: () => { const item = n[field][index]; if (field !== 'effects' && item) copyPaintRow(field, item as Paint | Stroke) },
-    onPaste: () => { if (field !== 'effects') rowEdit((node, doc) => { appendCopiedPaintRow(node, field as PaintRowField, !!doc.colorManagement, doc) }, `粘贴${fieldName(field)}`) },
-    onDuplicate: () => { rowEdit(node => { if (field === 'effects') duplicateEffectRow(node, index); else duplicatePaintRow(node, field as PaintRowField, index) }, `复制${fieldName(field)}`) },
-    onDelete: () => rowEdit(node => {
+    onCopy: () => { const item = n[field][index]; if (item) copyPaintRow(field, item, { node: n, index, document: s.doc }) },
+    onPaste: () => { rowEdit((node, doc) => { appendCopiedPaintRow(node, field, !!doc.colorManagement, doc) }, `粘贴${fieldName(field)}`) },
+    onDuplicate: () => { rowEdit((node, doc) => { if (field === 'effects') duplicateEffectRow(node, index); else duplicatePaintRow(node, field as PaintRowField, index, doc) }, `复制${fieldName(field)}`) },
+    onDelete: () => rowEdit((node, doc) => {
       if (field === 'effects') removeEffectRowById(node, id)
-      else removePaintRowById(node, field as PaintRowField, id)
+      else removePaintRowById(node, field as PaintRowField, id, doc)
     }, `删除${fieldName(field)}`),
     onUndo: () => void dispatchEditorCommand(editor, 'undo'),
     onRedo: () => void dispatchEditorCommand(editor, 'redo'),
@@ -956,9 +955,9 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
         if (!event.altKey) return
         event.preventDefault()
         if (field === 'effects') onEditBlur?.(null)
-        update(node => {
+        update((node, doc) => {
           if (field === 'effects') removeEffectRow(node, i)
-          else removePaintRow(node, field, i)
+          else removePaintRow(node, field, i, doc)
         }, `删除${fieldName(field)}`)
       }}
       onChange={event => {
@@ -968,7 +967,6 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           const current = node[field].find(item => item.id === property.id)
           if (!current) return
           current.visible = visible
-          if (field === 'fills') clearWholeTextRunColor(node)
         }, '切换可见性')
       }} />
   }
@@ -986,7 +984,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     const showReorder = sketchStyles || (editableIndices ? editableIndices.length > 1 : n[field].length > 1)
     const moveRow = (direction: -1 | 1) => {
       if (!commitPendingEdits(editor) || !editor.settleOwnedPropertyPreview('edit')) return
-      update(target => {
+      update((target, doc) => {
         const list = target[field]
         const current = itemId ? list.findIndex(item => item.id === itemId) : i
         if (current < 0 || current >= list.length) return
@@ -1002,7 +1000,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           if (destination < 0 || destination >= list.length) return
         }
         if (field === 'effects') moveEffectRow(target, current, destination)
-        else movePaintRow(target, field, current, destination)
+        else movePaintRow(target, field, current, destination, doc)
       }, `调整${fieldName(field)}顺序`)
     }
     return (
@@ -1033,7 +1031,6 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             const idx = itemId ? target[field].findIndex(item => item.id === itemId) : i
             if (idx >= 0 && target[field][idx]) {
               target[field][idx].visible = !target[field][idx].visible
-              if (field === 'fills') clearWholeTextRunColor(target)
             }
           })
         }
@@ -1043,9 +1040,9 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
       <button
         title={tr("删除")}
         onClick={() =>
-          update((n) => {
+          update((n, doc) => {
             if (field === 'effects') removeEffectRow(n, i)
-            else removePaintRow(n, field, i)
+            else removePaintRow(n, field, i, doc)
           })
         }
       >
@@ -2710,30 +2707,26 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             >
               <button type="button" role="menuitem" data-menu-command="copy-row" onClick={() => {
                 setRowContext(null)
-                if (field !== 'effects') {
-                  copyPaintRow(field as PaintRowField, item as Paint | Stroke)
-                } else {
-                  try { void navigator.clipboard?.writeText?.(JSON.stringify(item)) } catch {}
-                }
+                copyPaintRow(field, item, { node: n, index, document: s.doc })
               }}>
                 {en ? 'Copy' : uiMode === 'sketch' ? '拷贝' : '复制'}
               </button>
-              {field !== 'effects' && <button type="button" role="menuitem" data-menu-command="paste-row"
-                disabled={!hasCopiedPaintRow(field as PaintRowField)} onClick={() => {
+              <button type="button" role="menuitem" data-menu-command="paste-row"
+                disabled={!hasCopiedPaintRow(field)} onClick={() => {
                   setRowContext(null)
-                  rowEdit((node, doc) => { appendCopiedPaintRow(node, field as PaintRowField, !!doc.colorManagement, doc) }, `粘贴${fieldName(field)}`)
+                  rowEdit((node, doc) => { appendCopiedPaintRow(node, field, !!doc.colorManagement, doc) }, `粘贴${fieldName(field)}`)
                 }}>
-                {en ? 'Paste' : uiMode === 'sketch' ? '粘贴' : '粘贴'}
-              </button>}
+                {en ? 'Paste' : '粘贴'}
+              </button>
               {field === 'fills' && <button type="button" role="menuitem" data-menu-command="paste-image-as-fill"
                 onClick={() => { setRowContext(null); void dispatchEditorCommand(editor, 'paste-image-as-fill') }}>
                 {en ? 'Paste Image as Fill' : '将图像粘贴为填充'}
               </button>}
               <button type="button" role="menuitem" data-menu-command="duplicate-row" disabled={n[field].length >= (field === 'effects' ? resourceLimits().maxEffectsPerLayer : field === 'strokes' ? resourceLimits().maxStrokesPerLayer : resourceLimits().maxFillsPerLayer)} onClick={() => {
                 setRowContext(null)
-                rowEdit(node => {
+                rowEdit((node, doc) => {
                   if (field === 'effects') duplicateEffectRow(node, index)
-                  else duplicatePaintRow(node, field as PaintRowField, index)
+                  else duplicatePaintRow(node, field as PaintRowField, index, doc)
                 }, `复制${fieldName(field)}`)
               }}>
                 {en ? 'Duplicate' : uiMode === 'sketch' ? '复制' : '创建副本'}
@@ -2769,7 +2762,6 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                   const current = node[field][index]
                   if (!current) return
                   current.visible = !current.visible
-                  if (field === 'fills') clearWholeTextRunColor(node)
                 }, '切换可见性')
               }}>
                 {item.visible ? (en ? 'Hide' : '隐藏') : (en ? 'Show' : '显示')}
@@ -2795,9 +2787,9 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
               <button type="button" role="menuitem" data-menu-command="delete-row" onClick={() => {
                 setRowContext(null)
                 if (field === 'effects') onEditBlur?.(null)
-                rowEdit(node => {
+                rowEdit((node, doc) => {
                   if (field === 'effects') removeEffectRow(node, index)
-                  else removePaintRow(node, field as PaintRowField, index)
+                  else removePaintRow(node, field as PaintRowField, index, doc)
                 }, `删除${fieldName(field)}`)
               }}>
                 {en ? 'Delete' : '删除'}

@@ -122,9 +122,15 @@ function caseText(value: string, mode: 'u' | 'l' | 't' | 'uf' | 'c') {
   if (mode === 'u') return value.toLocaleUpperCase()
   if (mode === 'l') return value.toLocaleLowerCase()
   if (mode === 'uf') return value.replace(/^(\s*)(\p{L})/u, (_match, space: string, letter: string) => space + letter.toLocaleUpperCase())
-  if (mode === 'c') return value.replace(/[\s_-]+(\p{L})/gu, (_match, letter: string) => letter.toLocaleUpperCase())
-    .replace(/^(\p{L})/u, letter => letter.toLocaleLowerCase())
-  return value.replace(/(^|[\s_-]+)(\p{L})/gu, (_match, prefix: string, letter: string) => prefix + letter.toLocaleUpperCase())
+  if (mode === 'c') {
+    return value
+      .toLocaleLowerCase()
+      .replace(/[\s_-]+(\p{L})/gu, (_match, letter: string) => letter.toLocaleUpperCase())
+      .replace(/^(\s*)(\p{L})/u, (_match, space: string, letter: string) => space + letter.toLocaleLowerCase())
+  }
+  return value
+    .toLocaleLowerCase()
+    .replace(/(^|[\s_-]+)(\p{L})/gu, (_match, prefix: string, letter: string) => prefix + letter.toLocaleUpperCase())
 }
 function alphabeticText(index: number, uppercase: boolean) {
   if (!Number.isInteger(index) || index < 0) throw new Error('字母序列超出有效范围')
