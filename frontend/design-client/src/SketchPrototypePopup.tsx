@@ -13,8 +13,8 @@ import { useFloatingPanelOffset } from './floating-panel-position'
 export function SketchPrototypePopup({ editor, armed, english, preview, playStart, close }: {
   editor: Editor; armed: boolean; english: boolean; preview?: () => void; playStart?: (id: string) => void; close: () => void
 }) {
-  // The 设计/原型 tab already owns closing the docked inspector; keep the prop
-  // for hosts that still pass it without rendering a duplicate ×.
+  // The floating prototype panel remains available beside the design inspector;
+  // keep the prop for hosts that still pass it without rendering a duplicate ×.
   void close
   const { doc, selection } = editor.state
   const [options, setOptions] = useState<{ frame: string; source?: string }>()

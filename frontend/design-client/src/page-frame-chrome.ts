@@ -128,6 +128,16 @@ export function sectionLabelColor(fill: string): string {
   return (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255 < 0.45 ? '#ffffff' : '#1e1e1e'
 }
 
+export function isDarkCanvasBackground(color: string | undefined): boolean {
+  if (!color) return false
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color.trim())
+  if (!hex) return false
+  const raw = hex[1].length === 3 ? [...hex[1]].map(ch => ch + ch).join('') : hex[1]
+  const value = Number.parseInt(raw, 16)
+  const red = (value >> 16) & 255, green = (value >> 8) & 255, blue = value & 255
+  return (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255 < 0.45
+}
+
 export type FrameChrome = {
   offset: { x: number; y: number }
   color: string

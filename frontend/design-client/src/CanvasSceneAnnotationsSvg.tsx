@@ -10,7 +10,7 @@ import { crispOutlinePath, crispScreenOutlinePath } from './kernel/gpu/canvas-ov
 import type { StrokeHandle } from './kernel/picking'
 import type { DesignDocument, DesignNode, Matrix, Point } from './model'
 import { useInterfacePreferences } from './interface-preference'
-import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
+import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN, isDarkCanvasBackground } from './page-frame-chrome'
 import { COMPONENT_PURPLE } from './selection-blue'
 import { componentChromeNode } from './component-chrome'
 import { PEN_BLUE } from './pen-geometry'
@@ -420,7 +420,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
             )
           }
           const section = uiMode === 'sketch' && label.kind === 'section-title' ? state.doc.nodes[entry.id] : undefined
-          const darkCanvas = paper === '#121212'
+          const darkCanvas = isDarkCanvasBackground(paper)
           const titleNode = state.doc.nodes[entry.id]
           const titleComponent = !!(titleNode?.component || titleNode?.componentSet || titleNode?.instance)
           const titleColor = titleComponent ? (titleNode?.componentSet ? COMPONENT_SET_PURPLE : COMPONENT_PURPLE)

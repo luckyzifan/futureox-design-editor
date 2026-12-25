@@ -33,6 +33,7 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
   const { tr } = usePropertyText()
   const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
+  const [initialTab, setInitialTab] = useState<'custom' | 'libraries'>('custom')
   const [error, setError] = useState('')
   const managed = !!editor?.state.doc.colorManagement
   const documentSpace = editor?.state.doc.colorManagement?.documentSpace
@@ -147,12 +148,12 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
   return <span className="color-input sketch-variable-color-input" data-property-preview-trigger>
     <button ref={trigger} type="button" className="color-swatch-trigger" aria-label={label} aria-haspopup="dialog" aria-expanded={open}
       data-color={displayColorHex(value)?.toLowerCase() ?? value}
-      style={{ background: swatch }} onClick={openDialog}>
+      style={{ background: swatch }} onClick={event => { setInitialTab(event.altKey ? 'libraries' : 'custom'); openDialog() }}>
       <span className="sr-only">{label}</span>
     </button>
     {!hasOpacitySupport && <GamutBadge color={value} />}
     {editableHex && <span className="color-readout" title={value}>{displayColorHex(value) ?? value}</span>}
-    {open && <MacColorDialog trigger={trigger} focusOpacity={false} preview={false}
+    {open && <MacColorDialog trigger={trigger} focusOpacity={false} preview={false} initialTab={initialTab}
       color={draft.color} opacity={draft.opacity} valid={valid} error={error}
       targetNodeId={nodeId} bindingPath={bindingPath} bindingKind={node?.kind}
       boundVariableId={boundVariableId} variableReadOnly={readOnly}

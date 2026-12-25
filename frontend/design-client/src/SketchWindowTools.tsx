@@ -160,6 +160,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       busy: panel.busy,
       frameCrop: panel.frameCrop,
       editingVertex: panel.editingVertex,
+      sketchWire: panel.sketchWire,
     }),
   )
   rememberDocumentEditor(editor)
@@ -202,6 +203,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const selectedNodes = s.selection.map(id => s.doc.nodes[id]).filter(Boolean)
   const sketchContext = s.tool === 'vector' || s.tool === 'pen' || s.tool === 'cut' || s.tool === 'paint-bucket' || !!s.editingVertex
       ? 'vector' as const
+    : s.tool === 'hotspot' || s.sketchWire
+      ? 'prototype' as const
     : selectedNodes.length > 0 && selectedNodes.every(item => item.kind === 'text')
       ? 'text' as const
     : selectedNodes.length > 0 && selectedNodes.every(item =>
@@ -209,6 +212,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       ? 'bitmap' as const
     : selectedNodes.some(item => !!(item.component || item.componentSet || item.instance))
       ? 'component' as const
+    : selectedNodes.length === 1 && (selectedNodes[0].booleanOperation || selectedNodes[0].mask)
+      ? 'boolean' as const
     : selectedNodes.length > 1 ? 'multi' as const
     : selectedNodes.length === 1 ? 'layer' as const : 'idle' as const
   const mutable = selectedNodes.length > 0 && !s.busy && !editor.interactionActive && !lockedIds.length
@@ -324,9 +329,9 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const menu = (id: Menu, name: string, icon: ReactNode, children: ReactNode, enabled = true, className?: string) =>
     <ToolPopover label={name} icon={icon} className={className} disabled={!enabled} open={enabled && open === id}
       onOpenChange={next => setOpen(next ? id : null)}>{children}</ToolPopover>
-  const contextAction = (action: string, name: string, icon: ReactNode, onClick: () => void, active = false) =>
+  const contextAction = (action: string, name: string, icon: ReactNode, onClick: () => void, active = false, unavailable = false) =>
     <button type="button" aria-label={name} title={name} data-tooltip={name} data-sketch-context-action={action}
-      aria-pressed={active || undefined} disabled={disabled} onClick={() => { setOpen(null); onClick() }}>{icon}</button>
+      aria-pressed={active || undefined} disabled={disabled || unavailable} onClick={() => { setOpen(null); onClick() }}>{icon}</button>
   const contextualTools = sketchContext === 'vector'
     ? contextAction('finish-vector', label('完成编辑', 'Done Editing'), <SketchIcon name="edit" />, () => {
         void activateTool(editor, 'select').then(() => {
@@ -334,18 +339,40 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
           focusCanvas()
         })
       }, true)
+    : sketchContext === 'prototype'
+      ? <>{onPreview && contextAction('preview-prototype', label('预览原型', 'Preview Prototype'), <Play size={16} />,
+          () => onPreview(), false, previewDisabled)}
+        {s.tool === 'hotspot' && contextAction('finish-prototype', label('完成热点', 'Done Hotspot'), <SketchIcon name="edit" />,
+          () => { void activateTool(editor, 'select'); focusCanvas() }, true)}</>
     : sketchContext === 'text' && node
       ? contextAction('edit-text', label('编辑文本', 'Edit Text'), <Type size={18} />, () => onEditText(node.id))
-    : sketchContext === 'bitmap' || sketchContext === 'layer'
+    : sketchContext === 'bitmap'
+      ? contextAction('edit-bitmap', cropFrame ? editLabel : label('编辑位图', 'Edit Bitmap'), cropFrame ? <Crop size={17} /> : <SketchIcon name="edit" />, edit)
+    : sketchContext === 'layer'
       ? contextAction('edit-layer', editLabel, cropFrame ? <Crop size={17} /> : <SketchIcon name="edit" />, edit)
     : sketchContext === 'component'
       ? contextAction('component-action', node?.instance ? label('分离实例', 'Detach Instance') : componentLabel,
           <SketchIcon name="component" />,
           () => invoke(node?.instance ? 'detach-instance' : 'create-component'))
+    : sketchContext === 'boolean'
+      ? <>{contextAction('boolean-union', canvasPhrase('union', locale, 'sketch'), <SketchIcon name="union" />, () => invoke('boolean-union'), false)}
+        {contextAction('boolean-subtract', canvasPhrase('subtract', locale, 'sketch'), <SketchIcon name="subtract" />, () => invoke('boolean-subtract'))}
+        {contextAction('mask-selection', label('蒙版', 'Mask'), <SketchIcon name="ellipse" />, () => invoke('mask-selection'), false, !allowed('mask-selection'))}</>
     : sketchContext === 'multi'
-      ? contextAction('boolean-union', canvasPhrase('union', locale, 'sketch'), <SketchIcon name="union" />,
-          () => invoke('boolean-union'), false)
+      ? <>{contextAction('boolean-union', canvasPhrase('union', locale, 'sketch'), <SketchIcon name="union" />,
+          () => invoke('boolean-union'), false)}
+        {contextAction('boolean-subtract', canvasPhrase('subtract', locale, 'sketch'), <SketchIcon name="subtract" />,
+          () => invoke('boolean-subtract'), false, !allowed('boolean-subtract'))}
+        {contextAction('mask-selection', label('蒙版', 'Mask'), <SketchIcon name="ellipse" />,
+          () => invoke('mask-selection'), false, !allowed('mask-selection'))}</>
     : null
+  const contextGroups = {
+    create: sketchContext === 'idle',
+    edit: sketchContext !== 'idle',
+    tools: true,
+    combine: sketchContext === 'multi' || sketchContext === 'boolean',
+    preview: true,
+  }
   return <DesignToolbar className="sketch-window-tools" disabled={disabled} context={sketchContext}>
     <div className="tool-group">
       <button type="button" className="sketch-secondary-tool sketch-tier-1 command-search-trigger" aria-label={commandSearchText[locale].label}
@@ -374,7 +401,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       }} />
     </div>
     {contextualTools && <div className="tool-group sketch-context-tools" data-sketch-tools="context">{contextualTools}</div>}
-    {visibleGroups.create && <div className="tool-group" data-sketch-tools="create">
+    {visibleGroups.create && <div className="tool-group" data-sketch-tools="create" hidden={!contextGroups.create}>
       {insertTool('frame', label('画框','Frame'), <SketchIcon name="frame"/>, 4)}
       {insertTool('graphic', label('图形','Graphic'), <SketchIcon name="graphic"/>, 4)}
       {insertTool('text', label('字符','Text'), locale === 'zh-CN' ? <SketchIcon name="textZh"/> : <Type size={20}/>, 4)}
@@ -382,7 +409,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       {insertTool('pen', label('矢量','Vector'), <PenTool size={20}/>, 4)}
       {insertTool('cut', label('剪刀','Scissors'), <Scissors size={17}/>, 1)}
     </div>}
-    {visibleGroups.edit && <div className="tool-group sketch-object-edit" data-sketch-tools="edit">
+    {visibleGroups.edit && <div className="tool-group sketch-object-edit" data-sketch-tools="edit" hidden={!contextGroups.edit}>
       <button type="button" className="sketch-secondary-tool sketch-tier-4 sketch-edit-tool" aria-pressed={!!s.frameCrop || s.tool === 'vector' && node?.kind !== 'text'}
         aria-label={editLabel} data-tooltip={editLabel} disabled={!canEdit} onClick={edit}>
         {cropFrame ? <Crop size={17} /> : node?.kind === 'text' ? <TextCursor size={17} /> : <SketchIcon name="edit" />}
@@ -424,7 +451,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         </button>
       })()}
     </div>}
-    {visibleGroups.tools && <div className="tool-group" data-sketch-tools="tools">
+    {visibleGroups.tools && <div className="tool-group" data-sketch-tools="tools" hidden={!contextGroups.tools}>
       {menu('tools', label('工具', 'Tools'), <PencilRuler size={17} />, <>
         {sketchToolMenu.map(menuTool)}
         <button type="button" role="menuitem" tabIndex={-1} disabled={!canEdit} onClick={edit}>{editLabel}</button>
@@ -463,7 +490,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         </button>
       )}
     </div>}
-    {visibleGroups.combine && <div className="tool-group" data-sketch-tools="combine">
+    {visibleGroups.combine && <div className="tool-group" data-sketch-tools="combine" hidden={!contextGroups.combine}>
       {menu('combine', label('结合', 'Combine'), <Shapes size={17} />, <>
         {([['boolean-add', label('添加形状', 'Add Shapes')], ['boolean-union', canvasPhrase('union', locale, 'sketch')], ['boolean-subtract', canvasPhrase('subtract', locale, 'sketch')],
           ['boolean-intersect', canvasPhrase('intersect', locale, 'sketch')], ['boolean-exclude', canvasPhrase('exclude', locale, 'sketch')]] as const)
@@ -474,7 +501,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       </>, canCombine)}
     </div>}
     {onPreview && visibleGroups.preview && (
-    <div className="tool-group" data-sketch-tools="preview">
+    <div className="tool-group" data-sketch-tools="preview" hidden={!contextGroups.preview}>
       <button type="button" className="sketch-preview-tool" aria-label={label('预览', 'Preview')}
         data-tooltip={label('预览', 'Preview')} disabled={previewDisabled || !onPreview}
         onClick={() => { setOpen(null); onPreview?.() }}><Play size={17} /></button>

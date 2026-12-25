@@ -27,14 +27,16 @@ function useMultiPaintPicker({ editor, color, managed, opacity, onColor }: {
 }) {
   const swatch = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
+  const [initialTab, setInitialTab] = useState<'custom' | 'libraries'>('custom')
   const { sample, error, setError } = useColorSample(color ?? '', onColor)
   const opacityMixed = opacity === undefined
-  const toggle = () => {
+  const toggle = (event?: { altKey?: boolean }) => {
     if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
     setError('')
+    setInitialTab(event?.altKey ? 'libraries' : 'custom')
     setOpen(value => !value)
   }
-  const dialog = open ? <InlineColorDialog trigger={swatch}
+  const dialog = open ? <InlineColorDialog trigger={swatch} initialTab={initialTab}
     color={color && validColor(color, managed) ? color : '#d9d9d9'}
     opacity={opacity !== undefined ? Math.max(0, Math.min(1, opacity / 100)) : undefined}
     opacityMixed={opacityMixed}

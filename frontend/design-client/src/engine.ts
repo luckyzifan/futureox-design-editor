@@ -855,7 +855,8 @@ export class Editor {
         this.clearTransientPreview()
       }
     }
-    if (this.propertyPreview && !this.propertyPreviewWrite && !this.transientPreviewWrite) {
+    const sketchStickyColorSelection = this.propertyPreview !== null && interfacePreference.getSnapshot().uiMode === 'sketch' && patch.doc === undefined && patch.page === undefined && patch.tool === undefined && patch.selection !== undefined && JSON.stringify(patch.selection) !== JSON.stringify(this.state.selection)
+    if (this.propertyPreview && !this.propertyPreviewWrite && !this.transientPreviewWrite && !sketchStickyColorSelection) {
       if (patch.doc && patch.doc !== this.state.doc) {
         // An externally adopted snapshot supersedes the lease. Never restore its
         // base over the newer document or selection, including a same-id load.
@@ -890,7 +891,7 @@ export class Editor {
       (patch.selection !== undefined && JSON.stringify(patch.selection) !== JSON.stringify(this.state.selection)))) {
       const before = this.state, session = this.sessionGeneration, transaction = this.transaction
       const selection = JSON.stringify(before.selection)
-      if (!commitPendingEdits(this)) return
+      if (!commitPendingEdits(this, sketchStickyColorSelection ? { deferNavigation: true } : undefined)) return
       // Ordinary text/property input may legitimately advance the authored root
       // and revision. It must not carry an older navigation intent into a load
       // or overwrite navigation performed by a synchronous commit subscriber.
@@ -950,7 +951,6 @@ export class Editor {
       next.alignmentReference = undefined
     }
     if (next.sketchFadeEdit && (navigationChanged || next.tool !== 'select' ||
-        next.selection.length !== 1 || next.selection[0] !== next.sketchFadeEdit.id ||
         !next.doc.nodes[next.sketchFadeEdit.id]?.sketchFade)) next.sketchFadeEdit = undefined
     if (next.sketchColorHover && (navigationChanged || next.doc !== this.state.doc || patch.selection))
       next.sketchColorHover = undefined
@@ -1641,7 +1641,7 @@ export class Editor {
     return !!owner && owner.lease === lease && !this.disposed && this.transaction === owner.history &&
       this.sessionGeneration === owner.session && this.state.version === owner.revision &&
       docMatches && this.state.page === owner.history.page &&
-      JSON.stringify(this.state.selection) === JSON.stringify(owner.history.selection) &&
+      (interfacePreference.getSnapshot().uiMode === 'sketch' || JSON.stringify(this.state.selection) === JSON.stringify(owner.history.selection)) &&
       owner.targets.every(target => this.propertyTargetCurrent(owner.document, target))
   }
   setPropertyPreviewValidity(lease: PropertyPreviewLease, valid: boolean): boolean {

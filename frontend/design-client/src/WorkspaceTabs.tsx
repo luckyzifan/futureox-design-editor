@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, File, CirclePlus, X } from 'lucide-react'
+import { BookOpen, ChevronDown, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, File, LayoutTemplate, Pencil, CirclePlus, X } from 'lucide-react'
 import type { DesktopSession } from './desktop-session'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
@@ -13,12 +13,24 @@ import { blankForLocale } from './model'
 import { ActionContextMenu } from './ActionContextMenu'
 import { desktopBridge } from './desktop'
 import { alignedTabScrollLeft } from './workspace-tab-scroll'
+import { sketchDocumentType } from './sketch-document-settings'
 
 const sketchOrders = new WeakMap<DesktopSession, string[]>()
 const figmaOrders = new WeakMap<DesktopSession, string[]>()
 const closedTabsBySession = new WeakMap<DesktopSession, { id: string; name: string }[]>()
 const TAB_SELECTOR = '.workspace-tab'
 type TabSpan = { left: number; width: number }
+type WorkspaceTabKind = 'local' | 'library' | 'template'
+type WorkspaceTabMetadata = { kind?: WorkspaceTabKind; folder?: string }
+type WorkspaceTabsSession = DesktopSession & {
+  tabDocumentKind?: (id: string) => WorkspaceTabKind | undefined
+  tabDocumentMetadata?: (id: string) => WorkspaceTabMetadata | undefined
+  tabFolderFor?: (id: string) => string | undefined
+  workspaceFolderName?: () => string | undefined
+}
+function tabKindIcon(kind: WorkspaceTabKind) {
+  return kind === 'library' ? BookOpen : kind === 'template' ? LayoutTemplate : File
+}
 type TabMetrics = {
   elements: HTMLElement[]
   widths: number[]
@@ -103,6 +115,9 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
   const [expanded, setExpanded] = useState(true)
+  const [compactOpen, setCompactOpen] = useState(false)
+  const compactTrigger = useRef<HTMLButtonElement>(null)
+  const compactMenu = useRef<HTMLDivElement>(null)
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   const [overflow, setOverflow] = useState({ left: false, right: false })
   const tablistRef = useRef<HTMLDivElement>(null)
@@ -178,6 +193,36 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
     window.addEventListener(REOPEN_CLOSED_TAB_EVENT, onReopen)
     return () => window.removeEventListener(REOPEN_CLOSED_TAB_EVENT, onReopen)
   }, [session, busy, closedVersion])
+  useEffect(() => {
+    if (!sidebar || expanded || !compactOpen) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (compactTrigger.current?.contains(target) || compactMenu.current?.contains(target)) return
+      setCompactOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setCompactOpen(false)
+      compactTrigger.current?.focus({ preventScroll: true })
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [sidebar, expanded, compactOpen])
+  useEffect(() => {
+    if (expanded) setCompactOpen(false)
+  }, [expanded])
+  useLayoutEffect(() => {
+    if (!compactOpen) return
+    const selected = compactMenu.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')
+      ?? compactMenu.current?.querySelector<HTMLElement>('[role="option"]')
+    selected?.focus({ preventScroll: true })
+  }, [compactOpen])
   const newDocument = () => void open(() => {
     const prefs = interfacePreference.getSnapshot()
     const blank = blankForLocale(prefs.locale, undefined, prefs.uiMode === 'sketch' ? prefs.sketchNewDocumentColorProfile : undefined)
@@ -506,6 +551,33 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
       return session.revert()
     })
   }
+  const sessionMeta = session as WorkspaceTabsSession
+  const tabMetadata = (tab: { id: string; name: string }): { kind: WorkspaceTabKind; folder?: string; dirty: boolean } => {
+    const raw = sessionMeta.tabDocumentMetadata?.(tab.id)
+    const rawTab = tab as typeof tab & { kind?: string; documentType?: string; folder?: string }
+    const active = tab.id === activeId && editor
+    const activeType = active ? sketchDocumentType(editor.state.doc) : undefined
+    const candidate = raw?.kind ?? sessionMeta.tabDocumentKind?.(tab.id) ?? rawTab.kind ??
+      (rawTab.documentType === 'library' || rawTab.documentType === 'template' ? rawTab.documentType : undefined) ??
+      (activeType === 'library' ? 'library' : activeType === 'template' ? 'template' : 'local')
+    const kind: WorkspaceTabKind = candidate === 'library' || candidate === 'template' ? candidate : 'local'
+    const sourceName = session.sourceNameFor?.(tab.id)
+    const sourceFolder = sourceName && /[\\/]/.test(sourceName)
+      ? sourceName.slice(0, Math.max(sourceName.lastIndexOf('/'), sourceName.lastIndexOf('\\'))).split(/[\\/]/).filter(Boolean).at(-1)
+      : undefined
+    const folder = raw?.folder ?? rawTab.folder ?? sessionMeta.tabFolderFor?.(tab.id) ??
+      sourceFolder ?? (sourceName ? (en ? 'Local files' : '本地文件') : undefined) ??
+      (session.supportsWorkspace ? (sessionMeta.workspaceFolderName?.() ?? (en ? 'Local workspace' : '本地工作区')) : undefined)
+    const known = shown.find(item => item.id === tab.id)
+    return { kind, folder, dirty: !!known?.dirty }
+  }
+  const tabTooltip = (tab: { id: string; name: string }, dirty: boolean) => {
+    const base = dirty ? `${tab.name} (${en ? 'unsaved changes' : '有未保存更改'})` : tab.name
+    const folder = tabMetadata(tab).folder
+    return folder ? `${base} · ${folder}` : base
+  }
+  const activeCompactTab = shown.find(tab => tab.id === activeId)
+  const activeCompactMeta = activeCompactTab ? tabMetadata(activeCompactTab) : undefined
   return <nav className={sidebar ? 'workspace-tabs sketch-document-list' : 'workspace-tabs'}
     data-workspace-tabs data-document-chooser-strip={newDocumentTab?.selected || undefined}
     aria-label={sidebar ? docsLabel : en ? 'Design document tabs' : '设计文档标签'}>
@@ -513,6 +585,56 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
       <button type="button" aria-label={disclosureLabel} title={disclosureLabel} aria-expanded={expanded} aria-controls={listId}
         onClick={() => setExpanded(value => !value)}>{docsLabel}{expanded ? <ChevronsDownUp size={15} /> : <ChevronsUpDown size={15} />}</button>
       <button type="button" title={newLabel} aria-label={newLabel} disabled={busy} onClick={newDocument}><CirclePlus size={16} /></button>
+    </div>}
+    {sidebar && !expanded && <div className="sketch-documents-compact" data-testid="sketch-documents-compact">
+      <button ref={compactTrigger} type="button" role="combobox" className="sketch-document-compact-trigger"
+        aria-label={docsLabel} aria-haspopup="listbox" aria-expanded={compactOpen}
+        title={activeCompactTab ? tabTooltip(activeCompactTab, !!activeCompactTab.dirty) : undefined}
+        onClick={() => setCompactOpen(value => !value)}
+        onKeyDown={event => {
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault(); event.stopPropagation()
+          setCompactOpen(true)
+        }}>
+        {(() => { const Icon = tabKindIcon(activeCompactMeta?.kind ?? 'local'); return <Icon size={13} aria-hidden="true" data-document-kind={activeCompactMeta?.kind ?? 'local'} /> })()}
+        <span>{activeCompactTab?.name ?? chooserLabel}</span>
+        <ChevronDown size={12} aria-hidden="true" />
+      </button>
+      {compactOpen && <div ref={compactMenu} className="sketch-document-compact-menu" role="listbox" aria-label={docsLabel}
+        onKeyDown={event => {
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
+          const options = [...(compactMenu.current?.querySelectorAll<HTMLElement>('[role="option"]:not(:disabled)') ?? [])]
+          if (!options.length) return
+          event.preventDefault(); event.stopPropagation()
+          const at = options.indexOf(document.activeElement as HTMLElement)
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+            : (at + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length
+          options[next]?.focus({ preventScroll: true })
+        }}>
+        {shown.map(tab => {
+          const meta = tabMetadata(tab)
+          const Icon = tabKindIcon(meta.kind)
+          const selected = tab.id === activeId
+          const dirty = !!tab.dirty
+          return <button type="button" key={tab.id} role="option" aria-selected={selected}
+            className={selected ? 'selected' : undefined} data-document-id={tab.id} data-document-kind={meta.kind}
+            data-tab-folder={meta.folder} title={tabTooltip(tab, dirty)}
+            onClick={() => { setCompactOpen(false); void activateDocument(tab.id) }}
+            onKeyDown={event => {
+              if (event.key !== 'Enter' && event.key !== ' ') return
+              event.preventDefault(); event.stopPropagation()
+              setCompactOpen(false); void activateDocument(tab.id)
+            }}>
+            <Icon size={13} aria-hidden="true" />
+            <span>{tab.name}</span>
+            {dirty && <Pencil className="workspace-tab-dirty" size={11} data-tab-dirty="true" aria-hidden="true" />}
+          </button>
+        })}
+        {newDocumentTab && <button type="button" role="option" aria-selected={newDocumentTab.selected}
+          onClick={() => { setCompactOpen(false); newDocumentTab.select() }}>
+          <CirclePlus size={13} aria-hidden="true" /><span>{chooserLabel}</span>
+        </button>}
+      </div>}
     </div>}
     {!sidebar && (overflow.left || overflow.right) && (
       <button
@@ -548,6 +670,8 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
       {shown.map(tab => {
         const selected = tab.id === activeId && !newDocumentTab?.selected
         const canRename = selected && !!editor && !editor.state.busy && !editor.interactionActive && !busy
+        const meta = tabMetadata(tab)
+        const TabKindIcon = tabKindIcon(meta.kind)
         return <div key={tab.id} className={selected ? 'workspace-tab active' : 'workspace-tab'}
           data-dirty={tab.dirty ? 'true' : undefined}
           draggable={!renaming || undefined}
@@ -612,10 +736,13 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
               </span>
             : <button type="button" role="tab" aria-selected={selected} disabled={busy || (!tab.persisted && tab.id !== activeId)}
             tabIndex={sidebar && tab.id !== activeId ? -1 : undefined}
-            title={tab.dirty ? `${tab.name} (${en ? 'unsaved changes' : '有未保存更改'})` : tab.name} onClick={() => void activateDocument(tab.id)}
+            data-document-kind={sidebar ? meta.kind : undefined}
+            data-tab-folder={sidebar ? meta.folder : undefined}
+            title={sidebar ? tabTooltip(tab, !!tab.dirty) : tab.dirty ? `${tab.name} (${en ? 'unsaved changes' : '有未保存更改'})` : tab.name}
+            onClick={() => void activateDocument(tab.id)}
             onDoubleClick={canRename ? () => beginRename(tab.id) : undefined}>
-            {sidebar && <File size={13} aria-hidden="true" />}
-            {tab.dirty && <span className="workspace-tab-dirty" data-tab-dirty="true" aria-hidden="true">●</span>}
+            {sidebar && <TabKindIcon size={13} aria-hidden="true" data-document-kind={meta.kind} />}
+            {tab.dirty && <Pencil className="workspace-tab-dirty" size={11} data-tab-dirty="true" aria-hidden="true" />}
             <span>{tab.name}</span>
           </button>}
           <button type="button" className="workspace-tab-close" aria-label={en ? `Close ${tab.name}` : `关闭文档 ${tab.name}`}
