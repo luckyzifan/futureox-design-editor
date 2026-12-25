@@ -387,9 +387,11 @@ describe('Issue #2245: Sketch 2026.4.1 Assets View templates, Grid/List, and Sho
         />,
       )
     })
-    const frameSelect = document.querySelector<HTMLSelectElement>('section[role="dialog"] select')!
-    expect(frameSelect).not.toBeNull()
-    expect([...frameSelect.options].map(o => o.textContent)).toContain('Mobile Card')
+    const frameOption = document.querySelector<HTMLButtonElement>(`section[role="dialog"] [role="listbox"] [role="option"][data-value="${frameTpl.id}"]`)!
+    expect(frameOption).not.toBeNull()
+    expect(frameOption.textContent).toContain('Mobile Card')
+    await act(async () => frameOption.click())
+    expect(frameOption.getAttribute('aria-selected')).toBe('true')
     const submitFrame = document.querySelector<HTMLButtonElement>('section[role="dialog"] button[type="submit"]')!
     await act(async () => { submitFrame.click() })
     expect(onClose).toHaveBeenCalledTimes(1)
@@ -411,8 +413,11 @@ describe('Issue #2245: Sketch 2026.4.1 Assets View templates, Grid/List, and Sho
         />,
       )
     })
-    const graphicSelect = document.querySelector<HTMLSelectElement>('section[role="dialog"] select')!
-    expect([...graphicSelect.options].map(o => o.textContent)).toContain('App Icon')
+    const graphicOption = document.querySelector<HTMLButtonElement>(`section[role="dialog"] [role="listbox"] [role="option"][data-value="${graphicTpl.id}"]`)!
+    expect(graphicOption).not.toBeNull()
+    expect(graphicOption.textContent).toContain('App Icon')
+    await act(async () => graphicOption.click())
+    expect(graphicOption.getAttribute('aria-selected')).toBe('true')
     const submitGraphic = document.querySelector<HTMLButtonElement>('section[role="dialog"] button[type="submit"]')!
     await act(async () => { submitGraphic.click() })
     const insertedGraphicId = editor.state.selection[0]
