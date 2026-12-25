@@ -1,6 +1,7 @@
 import { PrototypeLogicBuilder } from './PrototypeLogicBuilder'
 import { PrototypeOpenLinkEditor } from './PrototypeOpenLinkEditor'
 import { AppSelect } from './AppSelect'
+import { DraftInput } from './DraftInput'
 import { MenuSelect } from './MenuSelect'
 import { interactionsHeading, saveStyleButton, useProfessionalDialogText } from './professional-dialog-messages'
 import { hasLogic } from './prototype-logic'
@@ -146,7 +147,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
     n = doc.nodes[selection[0]]
   const selectedNodes = selection.map(id => doc.nodes[id]).filter((node): node is DesignDocument['nodes'][string] => !!node)
   const prototypeInteractionList = n ? prototypeCanvasInteractions(doc, n.id, true) || [] : []
-  const { frameNodes, componentNodes, nonInstanceNodes, topLevelTargets } = useMemo(() => {
+  const { componentNodes, nonInstanceNodes, topLevelTargets } = useMemo(() => {
     const pageNodeIds = new Set<string>()
     const walk = (id: string) => {
       if (pageNodeIds.has(id)) return
@@ -734,16 +735,20 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               interaction(i, (event) => { event.key = key })
                             }}
                           />
-                          <input
+                          <DraftInput
+                            editor={editor}
+                            forwardHistoryKeys
+                            revertOnInvalid
                             aria-label={tr('手柄按钮')}
                             type="number"
                             min={0}
                             max={16}
+                            step={1}
                             value={e.key?.startsWith('Gamepad:') ? e.key.slice('Gamepad:'.length) : ''}
-                            onChange={(ev) => interaction(i, (event) => {
-                              if (ev.target.value === '') { event.key = 'Enter'; return }
-                              const button = Number(ev.target.value)
-                              if (Number.isInteger(button) && button >= 0 && button <= 16) event.key = `Gamepad:${button}`
+                            normalize={raw => raw.trim() === '' ? '' : String(Number(raw))}
+                            validate={raw => raw === '' || /^(?:[0-9]|1[0-6])$/.test(raw)}
+                            onCommit={value => interaction(i, (event) => {
+                              event.key = value === '' ? 'Enter' : `Gamepad:${value}`
                             })}
                           />
                         </>
@@ -765,21 +770,22 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                 }))}
                                 onChange={(next) => interaction(i, (event) => {
                                   const kind = next as PrototypeAction['kind']
-                                  event.endActions![endIndex] = {
-                                    kind,
-                                    target: kind === 'navigate' || kind === 'overlay' || kind === 'scroll-to' ? n.id : undefined,
-                                  }
+                                  const target = kind === 'navigate' ? defaultPrototypeNavigateTarget(doc, page, n.id) : undefined
+                                  event.endActions![endIndex] = { kind, ...(target ? { target } : {}) }
                                 })}
                               />
                               {endAction.kind === 'navigate' && (
                                 <AppSelect
                                   ariaLabel={tr('动作目标')}
                                   value={endAction.target || ''}
-                                  options={includeTargetNode(doc, frameNodes, endAction.target).map(node => ({
-                                    value: node.id,
-                                    label: node.name,
-                                  }))}
-                                  onChange={next => interaction(i, (event) => { event.endActions![endIndex].target = next })}
+                                  options={[
+                                    ...(!endAction.target ? [{ value: '', label: tr('无') }] : []),
+                                    ...includeTargetNode(doc, topLevelTargets.filter(node => node.kind === 'frame' && node.id !== n.id), endAction.target).map(node => ({ value: node.id, label: node.name })),
+                                  ]}
+                                  onChange={next => interaction(i, (event) => {
+                                    if (next) event.endActions![endIndex].target = next
+                                    else delete event.endActions![endIndex].target
+                                  })}
                                 />
                               )}
                               <button type="button" aria-label={tr('删除结束动作')} onClick={() => interaction(i, (event) => {
