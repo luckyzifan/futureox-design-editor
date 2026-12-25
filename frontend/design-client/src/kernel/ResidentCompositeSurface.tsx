@@ -1,3 +1,4 @@
+import { packResidentItems } from './gpu/resident-frame-transport'
 import { residentTileChanges } from './resident-tile-ownership'
 import { useLazyRef } from '../use-lazy-ref'
 import { CameraCadence, ZoomInputCadence } from './camera-cadence'
@@ -540,25 +541,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         backgroundLinear: moving?.backgroundLinear,
         pageBackground: moving && moving === interaction.current && moving.mode !== 'live-kernel' ? moving.pageBackground : undefined,
         input: moved&&moving ? {...moving.presentedInput,owner} : undefined,
-        items: items
-          .filter((item) => item.tile.gpuTile)
-          .map(({ tile, ...item }) => {
-            return {
-              ...item,
-              tile: {
-                key: tile.key,
-                serial: tile.serial,
-                gpuTile: tile.gpuTile!,
-                x: tile.x,
-                y: tile.y,
-                width: tile.width,
-                height: tile.height,
-                zoom: tile.zoom,
-                phaseX: tile.phaseX,
-                phaseY: tile.phaseY,
-              },
-            }
-          }),
+        items: packResidentItems(items),
       }
       // Pointer updates do not change a dependent snapshot until the next
       // sample completes. Do not fill the GPU queue with identical old pixels.
@@ -819,10 +802,12 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
             if(input?.sequence&&pageInputOwner)
               pageTranslation.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,actual.ids)
           }
-          // When the worker already presented directly to its OffscreenCanvas
-          // swapchain during a pan preview with no pending input/interaction
-          // handoff, avoid forcing a synchronous main-thread React flush.
-          if (!bitmap && !bitmapApplied && !input?.sequence && !actual.interaction && actual.preview) {
+          // A pure pan ACK with an owned source only updates the existing
+          // rAF mailbox. Calling flushSync here also drains unrelated React
+          // work even though no React state is committed in this task.
+          if (current.panGestureActive && source && !actual.interaction && !input?.sequence &&
+              !current.interaction?.active && !current.terminalQuality && !current.commandCamera &&
+              (actual.preview || projected?.active) && import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK !== '0') {
             commitPresented()
           } else {
             flushSync(commitPresented)

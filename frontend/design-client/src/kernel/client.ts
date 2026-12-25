@@ -29,7 +29,7 @@ import { currentTileSchedulePolicy, subscribeTileSchedulePolicy } from './tile-s
 export { currentTileSchedulePolicy } from './tile-schedule-source'
 import { hdrCompositingSetting as hostHdrCompositingSetting, imageAtlasSetting as hostImageAtlasSetting, imageMipsSetting as hostImageMipsSetting } from './host-display-policy'
 import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartHoldMs as launchGpuColdStartHoldMs, gpuColdStartPrograms as launchGpuColdStartPrograms, gpuColdStartReference as launchGpuColdStartReference, previewSilenceMs } from './gpu-cold-start'
-import {residentFrameMessage} from './gpu/resident-frame'
+import { ResidentFrameSender } from './gpu/resident-frame-transport'
 import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
 import { currentPreparedDocumentJson } from '../prepared-document'
@@ -697,6 +697,7 @@ export class KernelClient {
     const target = this.preparationWorker ?? this.worker
     try { target.postMessage({ command: 'prepare-stretch', geometry }) } catch { /* worker retiring */ }
   }
+  private readonly frameSender = new ResidentFrameSender()
   private workerCamera?: ReturnType<typeof newWorkerCamera>
   private presentationAttached = false
   attachPresentation(canvas: OffscreenCanvas, atomic=false) {
@@ -707,6 +708,7 @@ export class KernelClient {
       return
     }
     this.presentationAttached = true
+    this.frameSender.clear()
     this.workerCamera = newWorkerCamera(atomic)
     this.worker.postMessage({ command: 'display-attach', canvas, atomic,
       ...(this.workerCamera ? { cameraBuffer: this.workerCamera.buffer } : {}), executionPolicy: renderExecutionPolicy, ...(gpuColdStartPrograms ? { coldStartPrograms: true } : {}), ...coldStartHoldFields, documentMemoryBytes: documentCapacity().memoryBytes }, [canvas])
@@ -722,7 +724,9 @@ export class KernelClient {
     if (this.navigationJournal.recording) this.navigationJournal.record(2, { ...input, sequence, x: frame.view.x, y: frame.view.y, zoom: frame.view.zoom })
     if(this.terminalDiagnostics.enabled)this.frameMeasurements.request(sequence,frame.view,input)
     publishWorkerPan(this.workerCamera, frame)
-    this.worker?.postMessage({ command: 'display-frame', sequence, frame:residentFrameMessage({...frame, diagnosticSequence:this.terminalDiagnostics.enabled?sequence:undefined}) })
+    if (this.worker) this.frameSender.post(this.worker, sequence, {
+      ...frame, diagnosticSequence: this.terminalDiagnostics.enabled ? sequence : undefined,
+    })
   }
   async pickSource(token:string,query:import('../source-hover-detail').SourceHitQuery){
     const reply=await this.request({command:'source-hit',token,query})
@@ -741,7 +745,11 @@ export class KernelClient {
     }
   }
   async captureContentBitmap(){const result=await this.request({command:'display-capture-content'});if(!result.bitmap||!result.contentFrame)throw Error('Missing document snapshot');return{bitmap:result.bitmap,frame:result.contentFrame}}
-  releasePresented(ids: number[]) { if (ids.length) this.worker?.postMessage({ command: 'display-release', ids }) }
+  releasePresented(ids: number[]) {
+    if (!ids.length) return
+    this.frameSender.clear()
+    this.worker?.postMessage({ command: 'display-release', ids })
+  }
   moveResidentInteraction(slot:number,transforms:Record<string,import('../model').Matrix>,input:import('./interaction-layers').InteractionInput,terminal=false,promoteStandby=false) {
     // Resident interaction poses mutate transforms inside the worker's
     // interaction lane without changing `this.interactionSnapshot`. Mark the
@@ -1161,6 +1169,7 @@ export class KernelClient {
       this.onPresentation?.({error:`${prefix}: ${effectiveError.message}`})
     }
     const retiringWorker = this.worker
+    this.frameSender.clear()
     this.worker = undefined
     const shouldQuiesce = this.workerBuildsPrograms &&
       (gpuColdStartFallbackMs !== undefined || gpuColdStartPrograms || gpuColdStartReference)
