@@ -4,11 +4,12 @@ import { clamp } from './shared/format-helpers'
 import type { DesignDocument, Point } from './model'
 
 type Offsets = Record<string, Point>
-type Range = { offset: Point; max: Point; horizontal: boolean; vertical: boolean }
+type Viewport = { width: number; height: number }
+type Range = { offset: Point; max: Point; horizontal: boolean; vertical: boolean; viewport?: Viewport }
 
 /** A preview-only projection of the kernel's solved layout. Scroll affects
  * both the displayed document and its hit regions, never the authored file. */
-export function nestedPrototypeView(doc: DesignDocument, root: string, offsets: Offsets, enabled: boolean, includeRoot = false) {
+export function nestedPrototypeView(doc: DesignDocument, root: string, offsets: Offsets, enabled: boolean, includeRoot = false, rootViewport?: Viewport) {
   let nodes = doc.nodes
   const ranges = new Map<string, Range>()
   function visit(id: string) {
@@ -16,17 +17,22 @@ export function nestedPrototypeView(doc: DesignDocument, root: string, offsets: 
     if (!frame?.visible) return
     const mode = frame.prototypeOverflow
     if (frame.kind === 'frame' && mode && mode !== 'none') {
-      const max = { x: 0, y: 0 }
+      const viewport = id === root ? rootViewport : undefined
+      const width = viewport?.width ?? frame.width, height = viewport?.height ?? frame.height
+      const max = {
+        x: viewport && mode !== 'vertical' ? Math.max(0, frame.width - width) : 0,
+        y: viewport && mode !== 'horizontal' ? Math.max(0, frame.height - height) : 0,
+      }
       const padding = frame.layout && frame.layout.mode !== 'none' ? frame.layout.padding : undefined
       for (const child of frame.children) {
         const layer = doc.nodes[child]
         if (!layer.visible || layer.fixedToViewport) continue
         const rect = selectionParentBounds(doc, child)
-        if (mode !== 'vertical') max.x = Math.max(max.x, rect.x + rect.width + (padding?.[1] ?? 0) - frame.width)
-        if (mode !== 'horizontal') max.y = Math.max(max.y, rect.y + rect.height + (padding?.[2] ?? 0) - frame.height)
+        if (mode !== 'vertical') max.x = Math.max(max.x, rect.x + rect.width + (padding?.[1] ?? 0) - width)
+        if (mode !== 'horizontal') max.y = Math.max(max.y, rect.y + rect.height + (padding?.[2] ?? 0) - height)
       }
       const offset = { x: clamp(offsets[id]?.x || 0, 0, max.x), y: clamp(offsets[id]?.y || 0, 0, max.y) }
-      ranges.set(id, { max, offset, horizontal: mode !== 'vertical', vertical: mode !== 'horizontal' })
+      ranges.set(id, { max, offset, horizontal: mode !== 'vertical', vertical: mode !== 'horizontal', ...(viewport ? { viewport } : {}) })
       if (!frame.clip || offset.x || offset.y) {
         if (nodes === doc.nodes) nodes = { ...nodes }
         nodes[id] = { ...frame, clip: true }
@@ -70,7 +76,8 @@ export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[]
   const table = new Map(entries.map(entry => [entry.id, entry]))
   const inside = (entry: SceneEntry) => {
     const layer = view.doc.nodes[entry.id], p = apply(inverse(entry.matrix), point)
-    return p.x >= 0 && p.y >= 0 && p.x <= layer.width && p.y <= layer.height
+    const viewport = view.ranges.get(entry.id)?.viewport ?? layer
+    return p.x >= 0 && p.y >= 0 && p.x <= viewport.width && p.y <= viewport.height
   }
   let parentChain: readonly string[] | undefined
   for (let index = entries.length - 1; index >= 0; index--) {
@@ -109,7 +116,7 @@ export function nestedPrototypeClip(view: View, table: ReadonlyMap<string, Scene
   let polygon: Point[] | undefined
   for (const id of entry.ancestors) {
     if (!view.ranges.has(id)) continue
-    const frame = view.doc.nodes[id], matrix = inverse(table.get(id)!.matrix)
+    const frame = view.ranges.get(id)?.viewport ?? view.doc.nodes[id], matrix = inverse(table.get(id)!.matrix)
     polygon ??= boxPoints(entry.bounds)
     for (const distance of [
       (p: Point) => p.x, (p: Point) => frame.width - p.x,
