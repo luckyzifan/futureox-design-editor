@@ -389,7 +389,7 @@ function pluginUiLoadError(code, message) {
   return error
 }
 
-function frameEventInfo(event, legacy) {
+function frameEventInfo(event, legacy, legacyIsMainFrame) {
   const details = event && typeof event === 'object' ? event : null
   const fallback = legacy && typeof legacy === 'object' ? legacy : null
   const url = typeof details?.url === 'string'
@@ -397,7 +397,9 @@ function frameEventInfo(event, legacy) {
     : typeof legacy === 'string' ? legacy : typeof fallback?.url === 'string' ? fallback.url : ''
   const isMainFrame = typeof details?.isMainFrame === 'boolean'
     ? details.isMainFrame
-    : typeof fallback?.isMainFrame === 'boolean' ? fallback.isMainFrame : true
+    : typeof legacyIsMainFrame === 'boolean'
+      ? legacyIsMainFrame
+      : typeof fallback?.isMainFrame === 'boolean' ? fallback.isMainFrame : true
   return { url, isMainFrame }
 }
 
@@ -458,6 +460,75 @@ export function createPluginUiHost({
   const lastFocusAt = new WeakMap()
   const sketchUrlCounts = new WeakMap()
   const sketchUrlSeen = new WeakMap()
+  const pendingTeardowns = new Set()
+  const openingPendingPosts = new Map()
+  const openingTokens = new Map()
+  let latestOpeningKey = null
+  let openSerial = 0
+  let closeGeneration = 0
+
+  function beginWindowTeardown(target) {
+    if (!target) return null
+    let wc = null
+    try { wc = target.webContents ?? null } catch { wc = null }
+    const hasRealWebContents = typeof wc?.isDestroyed === 'function'
+    let winAlive = false
+    try { winAlive = typeof target.isDestroyed === 'function' && !target.isDestroyed() } catch {}
+    let wcAlive = false
+    try { wcAlive = hasRealWebContents && !wc.isDestroyed() } catch {}
+    // On Electron 44.7.0 (macOS), calling `new BrowserWindow` on the shared
+    // `pluginSession` immediately after destroying a window can race
+    // `RenderProcessHostImpl` teardown and abort the main process (#6929).
+    // Capture `webContents` and attach teardown listeners BEFORE destroy() so
+    // reading `target.webContents` never throws "Object has been destroyed".
+    let closedEmitted = !winAlive
+    let wcDestroyedEmitted = !wcAlive
+    let finish = null
+    const notify = () => finish?.()
+    if (winAlive) {
+      try { target.once?.('closed', () => { closedEmitted = true; notify() }) } catch {}
+    }
+    if (wcAlive) {
+      try { wc.once?.('destroyed', () => { wcDestroyedEmitted = true; notify() }) } catch {}
+    }
+    return () => {
+      let stillAlive = false
+      try { stillAlive = typeof target.isDestroyed === 'function' && !target.isDestroyed() } catch {}
+      // Synchronous mock windows without `webContents.isDestroyed` finish immediately.
+      if (!hasRealWebContents && !stillAlive) return
+      const teardown = new Promise(resolve => {
+        let done = false
+        let timer = null
+        const complete = () => {
+          if (done) return
+          done = true
+          if (timer) clearTimeout(timer)
+          resolve()
+        }
+        const check = () => {
+          let winGone = closedEmitted
+          if (!winGone) {
+            try { winGone = typeof target.isDestroyed !== 'function' || target.isDestroyed() } catch { winGone = true }
+          }
+          let wcGone = wcDestroyedEmitted || !hasRealWebContents
+          if (!wcGone) {
+            try { wcGone = wc.isDestroyed() } catch { wcGone = true }
+          }
+          if (winGone && wcGone) {
+            // Yield one macrotask turn so Chromium finishes unregistering the
+            // torn-down RenderProcessHostImpl from pluginSession before reuse.
+            setTimeout(complete, 0).unref?.()
+          }
+        }
+        finish = check
+        timer = setTimeout(complete, 150)
+        timer.unref?.()
+        check()
+      })
+      pendingTeardowns.add(teardown)
+      void teardown.finally(() => pendingTeardowns.delete(teardown))
+    }
+  }
 
   function restoreOwnerFocus(target) {
     const owner = owners.get(target)
@@ -473,10 +544,20 @@ export function createPluginUiHost({
   function forceCloseWindow(target) {
     if (!target || target.isDestroyed()) return
     if (focusedWindows.has(target) || target.isFocused?.() === true) restoreFocusWindows.add(target)
-    try { target.close?.() } catch {}
+    const trackTeardown = beginWindowTeardown(target)
+    // Use a single deterministic destroy() path rather than close() followed
+    // synchronously by destroy(): on Electron 44.7.0 macOS, close() can be
+    // deferred by windowShouldClose/beforeunload while destroy() rips down the
+    // window, racing RenderProcessHostImpl registration on the next open (#6929).
+    if (typeof target.destroy === 'function') {
+      try { target.destroy() } catch {}
+    } else {
+      try { target.close?.() } catch {}
+    }
     if (!target.isDestroyed()) {
       try { target.destroy?.() } catch {}
     }
+    trackTeardown?.()
   }
 
   function releaseDeferredClose(target) {
@@ -503,6 +584,14 @@ export function createPluginUiHost({
     if (!webContents) return null
     for (const candidate of children) {
       if (!candidate.isDestroyed() && !navigatedAway.has(candidate) && candidate.webContents === webContents) return candidate
+    }
+    return null
+  }
+
+  function openWindowByWebContentsId(webContentsId) {
+    if (typeof webContentsId !== 'number') return null
+    for (const candidate of children) {
+      if (!candidate.isDestroyed() && !navigatedAway.has(candidate) && candidate.webContents?.id === webContentsId) return candidate
     }
     return null
   }
@@ -710,7 +799,7 @@ export function createPluginUiHost({
         callback({ cancel: false })
         return
       }
-      const owner = newestOpenWindow()
+      const owner = openWindowByWebContentsId(details?.webContentsId) ?? newestOpenWindow()
       if (details?.resourceType === 'mainFrame' && owner && !owner.isDestroyed()) {
         if (navigationPolicies.get(owner)?.allows(url)) {
           callback({ cancel: false })
@@ -920,217 +1009,286 @@ export function createPluginUiHost({
           position = { x, y }
         }
       }
-      const opened = new BrowserWindow({
-        parent: parent && !parent.isDestroyed() ? parent : undefined,
-        width: size.width,
-        height: windowHeight,
-        ...position,
-        show: visible !== false,
-        title: safeTitle,
-        autoHideMenuBar: true,
-        // #3986: Plugin UI is app-owned content; avoid stacking a system native
-        // titlebar and OS window buttons on Linux, matching the other app-owned
-        // frameless windows (prototype preview and Linux file dialog).
-        ...(linuxChrome ? { frame: false } : {}),
-        backgroundColor: themeColors === true && theme === 'dark' ? '#2c2c2c' : '#ffffff',
-        webPreferences: {
-          sandbox: true,
-          contextIsolation: true,
-          nodeIntegration: false,
-          nodeIntegrationInWorker: false,
-          nodeIntegrationInSubFrames: false,
-          webviewTag: false,
-          navigateOnDragDrop: false,
-          allowRunningInsecureContent: false,
-          preload: preloadPath,
-          session: pluginSession,
-          v8CacheOptions: 'bypassHeatCheck',
-        },
-      })
-      if (platform === 'linux') opened.setMenuBarVisibility?.(false)
-      owners.set(opened, parent && !parent.isDestroyed?.() ? parent : null)
-      opened.on?.('focus', () => { focusedWindows.add(opened); lastFocusAt.set(opened, Date.now()) })
-      opened.on?.('blur', () => focusedWindows.delete(opened))
-      opened.on?.('close', () => {
-        if (focusedWindows.has(opened) || opened.isFocused?.() === true) restoreFocusWindows.add(opened)
-      })
-      children.add(opened)
-      child = opened
-      windowKeys.set(opened, key)
-      windowPluginIds.set(opened, resolvedPluginId)
-      windowGrants.set(opened, typeof grant === 'string' && grant ? grant : undefined)
-      activeDocumentUrls.add(url)
-      scopes.set(opened, scope)
-      if (hasWildcardAllowedDomain(allowedDomains)) wildcardDomains.add(opened)
-      urls.set(opened, url)
-      navigationPolicies.set(opened, navigation)
-      pendingPosts.set(opened, [])
-      if (resolvedPluginId) uiPluginIds.set(opened, resolvedPluginId)
-      opened.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-      let pendingAuthorizedNavigation = false
-      let settleLoad = null
-      let failLoad = null
-      const handleBlockedNavigation = (event, legacyUrl) => {
-        const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
-        if (isMainFrame) {
-          const sketchUrl = sketchPluginNavigationUrl(nextUrl)
-          if (sketchUrl) {
-            event.preventDefault()
-            const now = Date.now()
-            const seen = sketchUrlSeen.get(opened)
-            if (seen && seen.url === sketchUrl && now - seen.at < 1000) return
-            sketchUrlSeen.set(opened, { url: sketchUrl, at: now })
-            const count = sketchUrlCounts.get(opened) ?? 0
-            if (count < 128) {
-              sketchUrlCounts.set(opened, count + 1)
-              send('design-desktop:plugin-ui-sketch-url', { url: sketchUrl })
-            }
+      const createAndLoadWindow = () => {
+        const opened = new BrowserWindow({
+          parent: parent && !parent.isDestroyed() ? parent : undefined,
+          width: size.width,
+          height: windowHeight,
+          ...position,
+          show: visible !== false,
+          title: safeTitle,
+          autoHideMenuBar: true,
+          // #3986: Plugin UI is app-owned content; avoid stacking a system native
+          // titlebar and OS window buttons on Linux, matching the other app-owned
+          // frameless windows (prototype preview and Linux file dialog).
+          ...(linuxChrome ? { frame: false } : {}),
+          backgroundColor: themeColors === true && theme === 'dark' ? '#2c2c2c' : '#ffffff',
+          webPreferences: {
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+            nodeIntegrationInWorker: false,
+            nodeIntegrationInSubFrames: false,
+            webviewTag: false,
+            navigateOnDragDrop: false,
+            allowRunningInsecureContent: false,
+            preload: preloadPath,
+            session: pluginSession,
+            v8CacheOptions: 'bypassHeatCheck',
+          },
+        })
+        if (platform === 'linux') opened.setMenuBarVisibility?.(false)
+        owners.set(opened, parent && !parent.isDestroyed?.() ? parent : null)
+        opened.on?.('focus', () => { focusedWindows.add(opened); lastFocusAt.set(opened, Date.now()) })
+        opened.on?.('blur', () => focusedWindows.delete(opened))
+        opened.on?.('close', () => {
+          if (focusedWindows.has(opened) || opened.isFocused?.() === true) restoreFocusWindows.add(opened)
+        })
+        children.add(opened)
+        child = opened
+        windowKeys.set(opened, key)
+        windowPluginIds.set(opened, resolvedPluginId)
+        windowGrants.set(opened, typeof grant === 'string' && grant ? grant : undefined)
+        activeDocumentUrls.add(url)
+        scopes.set(opened, scope)
+        if (hasWildcardAllowedDomain(allowedDomains)) wildcardDomains.add(opened)
+        urls.set(opened, url)
+        navigationPolicies.set(opened, navigation)
+        const openingKey = key ?? '__default__'
+        const buffered = openingPendingPosts.get(openingKey)
+        openingPendingPosts.delete(openingKey)
+        if (latestOpeningKey === openingKey) latestOpeningKey = null
+        pendingPosts.set(opened, buffered ? buffered.slice(0, MAX_PENDING_POSTS) : [])
+        if (resolvedPluginId) uiPluginIds.set(opened, resolvedPluginId)
+        opened.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+        let pendingAuthorizedNavigation = false
+        let authorizedNavigationCommitted = false
+        let settleLoad = null
+        let failLoad = null
+        // In Chromium/Electron, `did-start-navigation` fires and aborts an
+        // in-flight `loadURL(data:...)` promise with ERR_ABORTED (-3) BEFORE
+        // `will-frame-navigate` / `will-navigate` run (#4957). Track main-frame
+        // navigation intent here so authorized hosted redirects (e.g.
+        // drag-and-drop-hosted under themeColors) survive the superseded data:
+        // abort while unauthorized targets immediately classify as blocked.
+        opened.webContents.on('did-start-navigation', (event, legacyUrl, legacyInPlace, legacyIsMainFrame) => {
+          const isInPlace = event?.isSameDocument === true || event?.isInPlace === true || legacyInPlace === true
+          if (isInPlace) return
+          const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl, legacyIsMainFrame)
+          if (!isMainFrame || !nextUrl || nextUrl === urls.get(opened) || sketchPluginNavigationUrl(nextUrl)) return
+          if (navigation.allows(nextUrl)) {
+            pendingAuthorizedNavigation = true
+            authorizedNavigationCommitted = false
             return
           }
-        }
-        if (isMainFrame && navigation.allows(nextUrl)) {
-          pendingAuthorizedNavigation = true
-          return
-        }
-        if (isMainFrame) blockedNavigations.add(opened)
-        event.preventDefault()
-      }
-      opened.webContents.on('will-navigate', handleBlockedNavigation)
-      opened.webContents.on('will-frame-navigate', handleBlockedNavigation)
-      opened.webContents.on('will-redirect', handleBlockedNavigation)
-      opened.webContents.on('will-attach-webview', event => { event.preventDefault() })
-      opened.webContents.on('did-navigate', (_event, nextUrl) => {
-        if (nextUrl === urls.get(opened)) return
-        if (navigation.allows(nextUrl)) {
-          activeDocumentUrls.delete(urls.get(opened))
-          urls.set(opened, nextUrl)
-          activeDocumentUrls.add(nextUrl)
-          return
-        }
-        navigatedAway.add(opened)
-        activeDocumentUrls.delete(urls.get(opened))
-        try { scope.close() } catch {}
-      })
-      opened.webContents.on('did-navigate-in-page', (_event, nextUrl, isMainFrame) => {
-        if (isMainFrame === false) return
-        if (navigation.allows(nextUrl)) urls.set(opened, nextUrl)
-      })
-      opened.webContents.on('before-input-event', (_event, input) => {
-        // Forwarding bare Escape lets the user dismiss the modal PluginPanel
-        // host to return to the canvas while keeping the plugin UI running (#4977).
-        if (input?.type === 'keyDown' && input.key === 'Escape' && !input.control && !input.meta && !input.alt && !input.shift && !input.isAutoRepeat && !input.isComposing) {
-          send('design-desktop:plugin-ui-notice', { kind: 'dismiss-host' })
-        }
-      })
-      opened.webContents.on('did-finish-load', () => {
-        pendingAuthorizedNavigation = false
-        flushPending(opened)
-        settleLoad?.()
-      })
-      opened.webContents.on('did-fail-load', (_event, errorCode, _description, _validatedUrl, isMainFrame) => {
-        if (isMainFrame === false) return
-        // Chromium aborts (-3) the superseded initial data: load when an
-        // authorized main-frame navigation starts before load completion (#4957).
-        if (errorCode === -3 && pendingAuthorizedNavigation && !blockedNavigations.has(opened)) return
-        pendingAuthorizedNavigation = false
-        failLoad?.()
-      })
-      opened.on('closed', () => {
-        const silentClose = silent.has(opened)
-        // A Linux frameless close can blur before the window manager emits
-        // closed. Treat a just-focused user-closed window as focused too so
-        // the owner regains keyboard focus and Close/Escape reach the manager.
-        const restoreFocus = restoreFocusWindows.has(opened) || focusedWindows.has(opened) ||
-          (!silentClose && Date.now() - (lastFocusAt.get(opened) ?? 0) < 1500)
-        try {
-          const cancelLoad = loadCancels.get(opened)
-          loadCancels.delete(opened)
-          try { cancelLoad?.(new Error('Plugin UI closed before loading finished')) } catch {}
-          try { scope.close() } catch {}
-          pendingPosts.delete(opened)
-          closingDownloads.delete(opened)
-          const timer = deferredTimers.get(opened)
-          if (timer) {
-            clearTimeout(timer)
-            deferredTimers.delete(opened)
+          blockedNavigations.add(opened)
+        })
+        const handleBlockedNavigation = (event, legacyUrl) => {
+          const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
+          if (isMainFrame) {
+            const sketchUrl = sketchPluginNavigationUrl(nextUrl)
+            if (sketchUrl) {
+              event.preventDefault()
+              const now = Date.now()
+              const seen = sketchUrlSeen.get(opened)
+              if (seen && seen.url === sketchUrl && now - seen.at < 1000) return
+              sketchUrlSeen.set(opened, { url: sketchUrl, at: now })
+              const count = sketchUrlCounts.get(opened) ?? 0
+              if (count < 128) {
+                sketchUrlCounts.set(opened, count + 1)
+                send('design-desktop:plugin-ui-sketch-url', { url: sketchUrl })
+              }
+              return
+            }
           }
-        } finally {
-          try {
-            children.delete(opened)
+          if (isMainFrame && navigation.allows(nextUrl)) {
+            pendingAuthorizedNavigation = true
+            if (nextUrl !== urls.get(opened)) authorizedNavigationCommitted = false
+            return
+          }
+          if (isMainFrame) blockedNavigations.add(opened)
+          event.preventDefault()
+        }
+        opened.webContents.on('will-navigate', handleBlockedNavigation)
+        opened.webContents.on('will-frame-navigate', handleBlockedNavigation)
+        opened.webContents.on('will-redirect', handleBlockedNavigation)
+        opened.webContents.on('will-attach-webview', event => { event.preventDefault() })
+        opened.webContents.on('did-navigate', (_event, nextUrl) => {
+          if (nextUrl === urls.get(opened)) return
+          if (navigation.allows(nextUrl)) {
             activeDocumentUrls.delete(urls.get(opened))
-            if (child === opened) child = newestOpenWindow()
-            if (restoreFocus && !child) restoreOwnerFocus(opened)
-            else { focusedWindows.delete(opened); restoreFocusWindows.delete(opened); owners.delete(opened) }
-          } catch {}
-          if (!silentClose) {
-            const closedKey = windowKeys.get(opened)
-            const closedPluginId = windowPluginIds.get(opened) ?? uiPluginIds.get(opened)
-            const closedGrant = windowGrants.get(opened)
+            urls.set(opened, nextUrl)
+            activeDocumentUrls.add(nextUrl)
+            authorizedNavigationCommitted = true
+            return
+          }
+          navigatedAway.add(opened)
+          activeDocumentUrls.delete(urls.get(opened))
+          try { scope.close() } catch {}
+        })
+        opened.webContents.on('did-navigate-in-page', (_event, nextUrl, isMainFrame) => {
+          if (isMainFrame === false) return
+          if (navigation.allows(nextUrl)) urls.set(opened, nextUrl)
+        })
+        opened.webContents.on('before-input-event', (_event, input) => {
+          // Forwarding bare Escape lets the user dismiss the modal PluginPanel
+          // host to return to the canvas while keeping the plugin UI running (#4977).
+          if (input?.type === 'keyDown' && input.key === 'Escape' && !input.control && !input.meta && !input.alt && !input.shift && !input.isAutoRepeat && !input.isComposing) {
+            send('design-desktop:plugin-ui-notice', { kind: 'dismiss-host' })
+          }
+        })
+        opened.webContents.on('did-finish-load', () => {
+          // Ignore the superseded initial data: document's did-finish-load while
+          // an authorized hosted navigation is still in flight, so dead ports
+          // still fail closed and queued messages deliver to the hosted page (#4957).
+          if (pendingAuthorizedNavigation && !authorizedNavigationCommitted && !blockedNavigations.has(opened)) return
+          pendingAuthorizedNavigation = false
+          authorizedNavigationCommitted = false
+          flushPending(opened)
+          settleLoad?.()
+        })
+        opened.webContents.on('did-fail-load', (_event, errorCode, _description, _validatedUrl, isMainFrame) => {
+          if (isMainFrame === false) return
+          // Chromium aborts (-3) the superseded initial data: load when an
+          // authorized main-frame navigation starts before load completion (#4957).
+          if (errorCode === -3 && pendingAuthorizedNavigation && !blockedNavigations.has(opened)) return
+          pendingAuthorizedNavigation = false
+          authorizedNavigationCommitted = false
+          failLoad?.()
+        })
+        opened.webContents.on?.('render-process-gone', (_event, details) => {
+          pendingAuthorizedNavigation = false
+          authorizedNavigationCommitted = false
+          if (!silent.has(opened) && details?.reason !== 'clean-exit') {
+            reportError?.('plugin-ui-render-gone')
+          }
+          failLoad?.()
+          if (!opened.isDestroyed()) forceCloseWindow(opened)
+        })
+        opened.on('closed', () => {
+          const silentClose = silent.has(opened)
+          // A Linux frameless close can blur before the window manager emits
+          // closed. Treat a just-focused user-closed window as focused too so
+          // the owner regains keyboard focus and Close/Escape reach the manager.
+          const restoreFocus = restoreFocusWindows.has(opened) || focusedWindows.has(opened) ||
+            (!silentClose && Date.now() - (lastFocusAt.get(opened) ?? 0) < 1500)
+          try {
+            const cancelLoad = loadCancels.get(opened)
+            loadCancels.delete(opened)
+            try { cancelLoad?.(new Error('Plugin UI closed before loading finished')) } catch {}
+            try { scope.close() } catch {}
+            pendingPosts.delete(opened)
+            closingDownloads.delete(opened)
+            const timer = deferredTimers.get(opened)
+            if (timer) {
+              clearTimeout(timer)
+              deferredTimers.delete(opened)
+            }
+          } finally {
             try {
-              send('design-desktop:plugin-ui-closed', {
-                closed: true,
-                ...(closedKey ? { pluginKey: closedKey } : {}),
-                ...(closedPluginId ? { pluginId: closedPluginId } : {}),
-                ...(closedGrant ? { grant: closedGrant } : {}),
-              })
+              children.delete(opened)
+              activeDocumentUrls.delete(urls.get(opened))
+              if (child === opened) child = newestOpenWindow()
+              if (restoreFocus && !child) restoreOwnerFocus(opened)
+              else { focusedWindows.delete(opened); restoreFocusWindows.delete(opened); owners.delete(opened) }
             } catch {}
+            if (!silentClose) {
+              const closedKey = windowKeys.get(opened)
+              const closedPluginId = windowPluginIds.get(opened) ?? uiPluginIds.get(opened)
+              const closedGrant = windowGrants.get(opened)
+              try {
+                send('design-desktop:plugin-ui-closed', {
+                  closed: true,
+                  ...(closedKey ? { pluginKey: closedKey } : {}),
+                  ...(closedPluginId ? { pluginId: closedPluginId } : {}),
+                  ...(closedGrant ? { grant: closedGrant } : {}),
+                })
+              } catch {}
+            }
           }
-        }
-      })
-      return new Promise((resolve, reject) => {
-        let settled = false
-        let timer = null
-        const finish = error => {
-          if (settled) return false
-          settled = true
-          if (timer) {
-            clearTimeout(timer)
-            timer = null
+        })
+        return new Promise((resolve, reject) => {
+          let settled = false
+          let timer = null
+          const finish = error => {
+            if (settled) return false
+            settled = true
+            if (timer) {
+              clearTimeout(timer)
+              timer = null
+            }
+            loadCancels.delete(opened)
+            if (error) reject(error)
+            else resolve()
+            return true
           }
-          loadCancels.delete(opened)
-          if (error) reject(error)
-          else resolve()
-          return true
+          const fail = error => {
+            if (finish(error)) reportError?.('plugin-ui-load')
+          }
+          settleLoad = () => finish(null)
+          failLoad = () => {
+            if (settled) return
+            const blocked = blockedNavigations.has(opened)
+            fail(pluginUiLoadError(
+              blocked ? 'PLUGIN_UI_NAVIGATION_BLOCKED' : 'PLUGIN_UI_LOAD_FAILED',
+              blocked ? 'Plugin UI navigation was blocked by host policy' : 'Plugin UI failed to load',
+            ))
+            if (!opened.isDestroyed()) forceCloseWindow(opened)
+          }
+          loadCancels.set(opened, error => finish(error))
+          timer = setTimeout(() => {
+            fail(pluginUiLoadError('PLUGIN_UI_LOAD_TIMEOUT', 'Plugin UI failed to load within the host timeout'))
+            if (!opened.isDestroyed()) forceCloseWindow(opened)
+          }, openLoadTimeout)
+          timer.unref?.()
+          let loading
+          try {
+            loading = opened.loadURL(url)
+          } catch (error) {
+            loading = Promise.reject(error)
+          }
+          Promise.resolve(loading)
+            .then(() => {
+              if (pendingAuthorizedNavigation && !authorizedNavigationCommitted && !blockedNavigations.has(opened)) return
+              flushPending(opened)
+              finish(null)
+            }, error => {
+              const isAborted = error?.code === 'ERR_ABORTED' || error?.errno === -3 || /\bERR_ABORTED\b|\(-3\)/.test(String(error?.message ?? ''))
+              if (isAborted && pendingAuthorizedNavigation && !blockedNavigations.has(opened)) return
+              failLoad()
+            })
+        })
+      }
+      if (pendingTeardowns.size === 0) return createAndLoadWindow()
+      const openingKey = key ?? '__default__'
+      const token = ++openSerial
+      const generation = closeGeneration
+      openingTokens.set(openingKey, token)
+      openingPendingPosts.set(openingKey, [])
+      latestOpeningKey = openingKey
+      return Promise.all([...pendingTeardowns]).then(() => {
+        if (generation !== closeGeneration || openingTokens.get(openingKey) !== token) {
+          try { scope.close() } catch {}
+          throw new Error('Plugin UI closed before loading finished')
         }
-        const fail = error => {
-          if (finish(error)) reportError?.('plugin-ui-load')
-        }
-        settleLoad = () => finish(null)
-        failLoad = () => {
-          if (settled) return
-          const blocked = blockedNavigations.has(opened)
-          fail(pluginUiLoadError(
-            blocked ? 'PLUGIN_UI_NAVIGATION_BLOCKED' : 'PLUGIN_UI_LOAD_FAILED',
-            blocked ? 'Plugin UI navigation was blocked by host policy' : 'Plugin UI failed to load',
-          ))
-          if (!opened.isDestroyed()) forceCloseWindow(opened)
-        }
-        loadCancels.set(opened, error => finish(error))
-        timer = setTimeout(() => {
-          fail(pluginUiLoadError('PLUGIN_UI_LOAD_TIMEOUT', 'Plugin UI failed to load within the host timeout'))
-          if (!opened.isDestroyed()) forceCloseWindow(opened)
-        }, openLoadTimeout)
-        timer.unref?.()
-        let loading
-        try {
-          loading = opened.loadURL(url)
-        } catch (error) {
-          loading = Promise.reject(error)
-        }
-        Promise.resolve(loading)
-          .then(() => {
-            flushPending(opened)
-            finish(null)
-          }, error => {
-            const isAborted = error?.code === 'ERR_ABORTED' || error?.errno === -3 || /\bERR_ABORTED\b|\(-3\)/.test(String(error?.message ?? ''))
-            if (isAborted && pendingAuthorizedNavigation && !blockedNavigations.has(opened)) return
-            failLoad()
-          })
+        openingTokens.delete(openingKey)
+        return createAndLoadWindow()
       })
     },
     post(pluginMessage, pluginId = undefined) {
       const target = selectWindow(pluginId)
-      if (!target || target.isDestroyed() || navigatedAway.has(target)) return
+      if (!target || target.isDestroyed() || navigatedAway.has(target)) {
+        const openingKey = typeof pluginId === 'string' && pluginId
+          ? (openingPendingPosts.has(pluginId) ? pluginId : openingPendingPosts.has(`plugin:${pluginId}`) ? `plugin:${pluginId}` : null)
+          : latestOpeningKey
+        if (openingKey && openingPendingPosts.has(openingKey)) {
+          const safe = jsonPluginMessage(pluginMessage)
+          const queue = openingPendingPosts.get(openingKey)
+          if (queue.length >= MAX_PENDING_POSTS) throw new Error('Plugin UI message queue is full')
+          queue.push(safe)
+        }
+        return
+      }
       const safe = jsonPluginMessage(pluginMessage)
       if (typeof pluginId === 'string' && pluginId && pluginId.length <= 128 && !uiPluginIds.get(target)) {
         uiPluginIds.set(target, pluginId)
@@ -1160,11 +1318,20 @@ export function createPluginUiHost({
     },
     close(selector = undefined) {
       if (typeof selector === 'string' && selector) {
+        for (const key of [selector, `plugin:${selector}`]) {
+          openingTokens.delete(key)
+          openingPendingPosts.delete(key)
+          if (latestOpeningKey === key) latestOpeningKey = null
+        }
         for (const candidate of [...children]) {
           if (windowKeys.get(candidate) === selector || uiPluginIds.get(candidate) === selector) closeWindow(candidate)
         }
         return
       }
+      closeGeneration += 1
+      openingTokens.clear()
+      openingPendingPosts.clear()
+      latestOpeningKey = null
       const alreadyDeferred = [...closingDownloads]
       for (const candidate of [...children]) closeWindow(candidate)
       for (const candidate of alreadyDeferred) {

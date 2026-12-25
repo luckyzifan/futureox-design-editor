@@ -321,6 +321,7 @@ export const SKETCH_TEXT_BASELINE_SHIM = String.raw`
   globalThis.NSBaselineOffsetAttributeName = 'NSBaselineOffset'
   globalThis.NSVerticalGlyphFormAttributeName = 'NSVerticalGlyphForm'
   globalThis.NSParagraphStyleAttributeName = 'NSParagraphStyle'
+  globalThis.NSLineBreakByWordWrapping = 0
   globalThis.NSLineBreakByTruncatingHead = 3
   globalThis.NSLineBreakByTruncatingTail = 4
   globalThis.NSLineBreakByTruncatingMiddle = 5

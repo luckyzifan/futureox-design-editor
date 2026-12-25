@@ -4,11 +4,20 @@ import { PluginApiError } from './errors'
 
 const SIMPLE_SHAPE_KINDS = new Set(['rectangle', 'ellipse', 'vector', 'polygon', 'star', 'group'])
 const SIMPLE_ARTBOARD_KINDS = new Set([...SIMPLE_SHAPE_KINDS, 'frame'])
+const LOCAL_TIFF_KINDS = new Set([...SIMPLE_ARTBOARD_KINDS, 'line'])
 const COMPOSITE_KINDS = new Set(['frame', 'group', 'section'])
+const RESOURCE_FREE_VECTOR_PAINTS = new Set(['solid', 'linear', 'radial', 'angular', 'diamond'])
+const RESOURCE_FREE_LOCAL_EFFECTS = new Set(['shadow', 'inner-shadow', 'blur', 'gaussian-blur'])
 const LOCAL_PNG_MAX_SIDE = 2048
 const LOCAL_PNG_MAX_PIXELS = 2_097_152
 const LOCAL_COMPOSITE_MAX_NODES = 4096
 const LOCAL_COMPOSITE_MAX_BYTES = 16 * 1024 * 1024
+
+function isResourceFreeVectorPaint(paint: Paint | undefined): boolean {
+  if (!paint) return true
+  if (paint.kind !== undefined && !RESOURCE_FREE_VECTOR_PAINTS.has(paint.kind)) return false
+  return !paint.image && !paint.video && !paint.sourceNodeId && !paint.shader && !paint.mesh
+}
 
 function localSketchRasterSize(
   document: DesignDocument,
@@ -33,18 +42,27 @@ function localSketchRasterPng(
   document: DesignDocument,
   id: string,
   value: unknown,
-  options: { label: string; kinds: ReadonlySet<string>; maxSide: number; maxPixels: number },
+  options: { label: string; kinds: ReadonlySet<string>; maxSide: number; maxPixels: number; allowVectorStyling?: boolean },
 ) {
   const root = document.nodes[id]
   if (!root) throw new PluginApiError('not_found', 'Layer does not exist')
   const { scale, width, height } = localSketchRasterSize(document, root, value, options.label, options.maxSide, options.maxPixels)
+  const allowVectorStyling = options.allowVectorStyling === true
   const nodes: Record<string, DesignNode> = Object.create(null)
   function add(key: string) {
     if (nodes[key] || Object.keys(nodes).length >= 64) throw new PluginApiError('plugin_limit', `Synchronous ${options.label} selection exceeds 64 local nodes`)
     const n = document.nodes[key]
-    if (!n || !options.kinds.has(n.kind) || n.effects.length || n.strokes.length || n.mask || n.booleanOperation || n.instance || n.component || n.spatial || n.graphic || n.sketchTemplate || (n.layout && n.layout.mode !== 'none')
-      || n.maskType || n.maskChain || Object.keys(n.bindings ?? {}).length || Object.keys(n.styleRefs ?? {}).length
-      || n.blend !== 'normal' || n.fills.some(p => p.kind !== 'solid' && p.kind !== undefined)) throw new PluginApiError('unsupported_api', `Synchronous ${options.label} requires simple resource-free local shapes`)
+    const unsupportedPaint = allowVectorStyling
+      ? n?.fills.some(p => !isResourceFreeVectorPaint(p)) || n?.strokes.some(s => !isResourceFreeVectorPaint(s.paint))
+      : n?.strokes.length || n?.fills.some(p => p.kind !== 'solid' && p.kind !== undefined)
+    const unsupportedEffects = allowVectorStyling
+      ? n?.effects.some(e => !RESOURCE_FREE_LOCAL_EFFECTS.has(e.kind) || !!e.shader)
+      : !!n?.effects.length
+    const unsupportedVectorOps = !allowVectorStyling && (!!n?.booleanOperation || n?.blend !== 'normal')
+    if (!n || !options.kinds.has(n.kind) || unsupportedEffects || unsupportedPaint || unsupportedVectorOps
+      || n.mask || n.instance || n.component || n.spatial || n.graphic || n.sketchTemplate || (n.layout && n.layout.mode !== 'none')
+      || n.maskType || n.maskChain || Object.keys(n.bindings ?? {}).length || Object.keys(n.styleRefs ?? {}).length)
+      throw new PluginApiError('unsupported_api', `Synchronous ${options.label} requires simple resource-free local shapes`)
     nodes[key] = structuredClone(n)
     for (const child of n.children) add(child)
   }
@@ -108,7 +126,7 @@ function localSketchCompositePng(document: DesignDocument, id: string, value: un
 
 export function localSketchSmallTiff(document: DesignDocument, id: string, value: unknown): Uint8Array {
   const { png, scale } = localSketchRasterPng(document, id, value, {
-    label: 'TIFF', kinds: SIMPLE_SHAPE_KINDS, maxSide: 256, maxPixels: 256 * 256,
+    label: 'TIFF', kinds: LOCAL_TIFF_KINDS, maxSide: 256, maxPixels: 256 * 256, allowVectorStyling: true,
   })
   return kernelTranscodeExportPng(png, 'tiff', scale)
 }
