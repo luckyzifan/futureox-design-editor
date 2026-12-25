@@ -985,9 +985,26 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   const editor = useContext(PendingEditContext)
   const panel = useRef<HTMLDivElement>(null), color = useRef<HTMLInputElement>(null), opacity = useRef<HTMLInputElement>(null)
   const returnFocusToCanvas = useRef(false)
+  const hostPopover = (() => {
+    const host = trigger.current?.closest?.('[popover]')
+    return host instanceof HTMLElement ? host : null
+  })()
+  const topLayer = !portalContainer && !!hostPopover
   // A native [popover] lives in the HTML top layer above every z-index portal.
-  // Opening the picker dismisses those panels instead of letting them cover
-  // the close button/alpha field on the picker's right edge.
+  // When this picker is launched from inside a top-layer popover (such as
+  // GlassEffectPanel or SpatialEffectsPanel), promote the picker into the top
+  // layer after its host so it always paints above the host (#6592).
+  useLayoutEffect(() => {
+    const node = panel.current
+    if (!topLayer || !node) return
+    try { node.showPopover?.() } catch (error) { void error }
+    return () => {
+      try {
+        if (typeof node.matches === 'function' && node.matches(':popover-open')) node.hidePopover?.()
+      } catch (error) { void error }
+    }
+  }, [topLayer])
+  // Dismiss unrelated top-layer editor popovers so they never cover this picker.
   useEffect(() => {
     const anchor = trigger.current
     const host = anchor?.closest?.('[popover]') as HTMLElement | null | undefined
@@ -996,7 +1013,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
       // Keep the settings popover that anchors this picker open so its trigger
       // keeps its layout rect for placement; it belongs to the same popover
       // chain and stays visible beneath the nested color picker (#4855).
-      if (panel.current?.contains(element) || (anchor && element.contains(anchor))) continue
+      if (element === panel.current || panel.current?.contains(element) || (anchor && element.contains(anchor))) continue
       try { element.hidePopover() } catch (error) { void error }
     }
     return () => { host?.removeAttribute('data-color-popover-host') }
@@ -1107,6 +1124,10 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   useLayoutEffect(() => {
     const place = () => {
       const rect = trigger.current?.getBoundingClientRect(), box = panel.current?.getBoundingClientRect()
+      const hostRect = hostPopover?.getBoundingClientRect()
+      const anchorLeft = hostRect && hostRect.width > 0
+        ? Math.min(rect?.left ?? hostRect.left, hostRect.left)
+        : (rect?.left ?? 8)
       // The body portal scales the popover visually around its top-left anchor
       // while zoomed hosts scale every CSS length; rects stay visual either way,
       // so only layout sizes and the viewport cap are converted back (#4725).
@@ -1116,7 +1137,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
       )].map(element => element.getBoundingClientRect())
       const dockLeft = inspectorDockLeft(rect?.left ?? 8, window.innerWidth)
       const width = Math.min(252, Math.max(0, window.innerWidth / scale - 16)) * scale
-      const predictedLeft = Math.max(8, Math.min((dockLeft === undefined ? (rect?.left ?? 8) - width - 8 : dockLeft - 8 - width), window.innerWidth - width - 8))
+      const predictedLeft = Math.max(8, Math.min((dockLeft === undefined ? anchorLeft - width - 8 : dockLeft - 8 - width), window.innerWidth - width - 8))
       const bottomClearance = chromeBoxes.reduce((clearance, box) => {
         if (!(box.width > 0 && box.height > 0 && Number.isFinite(box.top)) ||
             predictedLeft >= box.right + 8 || predictedLeft + width <= box.left - 8) return clearance
@@ -1130,7 +1151,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
         : 0
       const panelHeight = contentHeight > 0 ? Math.min(maxHeightVisual, contentHeight) : Math.min(maxHeightVisual, 520 * scale)
       const placed = placeColorPopover({
-        triggerLeft: rect?.left ?? 8,
+        triggerLeft: anchorLeft,
         triggerTop: rect?.top ?? 8,
         panelHeight,
         viewportWidth: window.innerWidth,
@@ -1163,7 +1184,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
       window.removeEventListener('resize', place)
       document.removeEventListener('scroll', onScroll, true)
     }
-  }, [trigger, tab, notation, variablesOpen, namingStyle, depth, parsed?.space, eightBitSrgb, error, displayMode, clipped, kind, isVideo, contrastEnabled, contrastStandard, contrastLevel, contrastCategory])
+  }, [trigger, portalContainer, topLayer, tab, notation, variablesOpen, namingStyle, depth, parsed?.space, eightBitSrgb, error, displayMode, clipped, kind, isVideo, contrastEnabled, contrastStandard, contrastLevel, contrastCategory])
   useLayoutEffect(() => {
     (focusOpacity ? opacity : color).current?.focus({ preventScroll: true })
     return () => {
@@ -1231,7 +1252,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   useEffect(() => {
     const outside = (event: PointerEvent) => {
       const target = event.target as Element | null
-      if (panel.current?.contains(target) || trigger.current?.contains(target) || target?.closest('[data-property-preview-undo]')) return
+      if (panel.current?.contains(target) || trigger.current?.contains(target) || target?.closest('[data-property-preview-undo], .editable-context-menu, .canvas-context-menu')) return
       if ((liveGradient || kind === 'mesh') && target?.closest('[data-canvas-gradient-handles]')) return
       if ((preview || liveGradient) && editor && hasCanvasColorPicker(editor) && target?.closest('[data-testid="canvas"]')) return
       // Sketch color panels stay available while editing the canvas; close
@@ -1467,7 +1488,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
       reason => { if ((reason as Error)?.name !== 'AbortError') setCopyStatus(tr('无法复制颜色')) },
     )
   }
-  return createPortal(<div ref={panel} role="dialog" aria-label={tr('填充颜色和不透明度')} aria-modal="false" tabIndex={-1}
+  return createPortal(<div ref={panel} popover={topLayer ? 'manual' : undefined} role="dialog" aria-label={tr('填充颜色和不透明度')} aria-modal="false" tabIndex={-1}
     className="property-color-popover" data-ui-mode={uiMode} data-property-preview={preview ? '' : undefined}
     onContextMenu={event => {
       if (!parsed || isMedia) return
@@ -2171,7 +2192,12 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
       setStopAtState(canvasEdit.selectedStop)
     }
   }, [canvasEdit, source.id, stopsLength])
-  const [angleDraft, setAngleDraft] = useState<string | null>(null)
+  const [angleDraft, setAngleDraftState] = useState<string | null>(null)
+  const angleDraftRef = useRef<string | null>(null)
+  const setAngleDraft = (next: string | null) => {
+    angleDraftRef.current = next
+    setAngleDraftState(next)
+  }
   const angleInput = useRef<HTMLInputElement>(null)
   useEffect(() => {
     if (document.activeElement !== angleInput.current) setAngleDraft(null)
@@ -2194,7 +2220,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     stopHexDraftRef.current = next
     setStopHexDraftState(next)
   }
-  useEffect(() => { setStopOffsetDraft(null); setStopOpacityDraft(null); setStopHexDraft(null) }, [stopsLength, source.id])
+  useEffect(() => { setAngleDraft(null); setStopOffsetDraft(null); setStopOpacityDraft(null); setStopHexDraft(null) }, [stopsLength, source.id])
   const [draft, setDraft] = useState<{ color?: string; opacity?: string }>({})
   const stopDrag = useRef<{ index: number; pointer: number; origin: number; moved: boolean } | null>(null)
   const [stopMenu, setStopMenu] = useState<{ index: number; stop: Paint['stops'][number]; x: number; y: number } | null>(null)
@@ -2299,6 +2325,16 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     setStopAt(Math.max(0, next.indexOf(moved)))
     setDraft({})
     write({ ...paintRef.current, stops: next, color: next[0]?.color ?? paintRef.current.color })
+  }
+  const commitAngleDraft = () => {
+    const current = angleDraftRef.current
+    if (current === null) return
+    setAngleDraft(null)
+    const cleaned = current.trim().replace(/[°º˚]$/, '').trim()
+    if (!cleaned) return
+    const parsed = Number(cleaned)
+    if (!Number.isFinite(parsed) || Math.abs(parsed - paintRef.current.angle) < 1e-9) return
+    write(setGradientAngle(paintRef.current, parsed, nodeSize))
   }
   const commitStopOffsetDraft = (expectedIndex?: number) => {
     const current = stopOffsetDraftRef.current
@@ -2490,9 +2526,9 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
       }
     }}
     onComposition={() => {}}
-    onCommit={() => { commitStopOffsetDraft(); commitStopOpacityDraft(); onClose(); return true }}
+    onCommit={() => { commitAngleDraft(); commitStopOffsetDraft(); commitStopOpacityDraft(); commitStopHexDraft(); onClose(); return true }}
     onCancel={onClose}
-    onUndo={editor ? () => { setStopOffsetDraft(null); setStopOpacityDraft(null); setDraft({}); editor.undo() } : undefined}
+    onUndo={editor ? () => { setAngleDraft(null); setStopOffsetDraft(null); setStopOpacityDraft(null); setStopHexDraft(null); setDraft({}); editor.undo() } : undefined}
     onSample={() => {
       if (!editor) return
       const index = selected
@@ -2673,23 +2709,20 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
             aria-label={tr('渐变角度')}
             inputMode="decimal"
             value={angleDraft ?? String(Math.round(source.angle * 100) / 100)}
-            onChange={event => {
-              const raw = event.target.value
-              setAngleDraft(raw)
-              const cleaned = raw.trim().replace(/[°º˚]$/, '').trim()
-              if (!cleaned) return
-              const parsed = Number(cleaned)
-              if (Number.isFinite(parsed)) write(setGradientAngle(paintRef.current, parsed, nodeSize))
-            }}
-            onBlur={() => setAngleDraft(null)}
+            onChange={event => setAngleDraft(event.target.value)}
+            onBlur={() => commitAngleDraft()}
             onKeyDown={event => {
               if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
               if (event.key === 'Enter') {
                 event.preventDefault()
                 event.stopPropagation()
-                const cleaned = (angleDraft ?? '').trim().replace(/[°º˚]$/, '').trim()
-                const parsed = Number(cleaned)
-                if (cleaned && Number.isFinite(parsed)) write(setGradientAngle(paintRef.current, parsed, nodeSize))
+                commitAngleDraft()
+                event.currentTarget.blur()
+                return
+              }
+              if (event.key === 'Escape' && angleDraftRef.current !== null) {
+                event.preventDefault()
+                event.stopPropagation()
                 setAngleDraft(null)
                 event.currentTarget.blur()
                 return
@@ -2698,8 +2731,11 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
                 event.preventDefault()
                 event.stopPropagation()
                 const step = event.shiftKey ? 15 : event.altKey ? 0.1 : 1
-                const next = Math.round((paintRef.current.angle + (event.key === 'ArrowUp' ? step : -step)) * 100) / 100
-                setAngleDraft(String(next))
+                const cleaned = angleDraftRef.current?.trim().replace(/[°º˚]$/, '').trim()
+                const parsed = cleaned ? Number(cleaned) : Number.NaN
+                const base = Number.isFinite(parsed) ? parsed : paintRef.current.angle
+                const next = Math.round((base + (event.key === 'ArrowUp' ? step : -step)) * 100) / 100
+                setAngleDraft(null)
                 write(setGradientAngle(paintRef.current, next, nodeSize))
               }
             }}
