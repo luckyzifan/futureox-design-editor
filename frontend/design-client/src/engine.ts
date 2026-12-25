@@ -103,7 +103,7 @@ import { invalidatedFlowStarts } from './prototype-flows'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
 import { remapCopiedConnector } from './clipboard-core'
 import { captureClipboardSourceParents, hasRestorableCutParent, restoreCutParentId } from './clipboard-cut-parents'
-import { editableNetwork, editablePointNetwork } from './editable-network'
+import { applyEditableNetwork, editableNetwork, editablePointNetwork } from './editable-network'
 import { nextVectorEditLatch } from './figma-vector-edit'
 import { defaultPencil, defaultBrush, defaultMarker, defaultTape, freehandToolActionLabel, SKETCH_PENCIL_COLOR, type FreehandTool, type PencilSettings } from './freehand'
 import { drawBrushPresetId, reconcileDrawBrush } from './draw-brush-style'
@@ -5123,13 +5123,7 @@ export class Editor {
     this.update(
       ids,
       (n) => {
-        if (!container(n) && n.kind !== 'text') {
-          n.network = editableNetwork(n)
-          delete n.vectorGeometry
-          n.kind = 'vector'
-          delete n.arc
-          delete n.cornerRadius
-        }
+        if (!container(n) && n.kind !== 'text') applyEditableNetwork(n, editableNetwork(n))
       },
       '转换为矢量',
     )

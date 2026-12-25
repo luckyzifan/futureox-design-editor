@@ -133,6 +133,24 @@ export function quadTransformPatch(node: DesignNode, quad: Quad): Partial<Design
   const width = Math.max(1e-6, box.width)
   const height = Math.max(1e-6, box.height)
   mapped.vertices = mapped.vertices.map(vertex => ({ ...vertex, x: vertex.x - box.x, y: vertex.y - box.y }))
+  const cleanedStrokes = node.strokes.some(s => s.strokeSide !== undefined && s.sideWeights === undefined)
+    ? node.strokes.map(s => {
+        if (s.strokeSide === undefined || s.sideWeights !== undefined) return s
+        const { strokeSide: _droppedSide, ...rest } = s
+        return rest
+      })
+    : undefined
+  let cleanedBindings: Record<string, string> | undefined
+  let updateBindings = false
+  if (node.bindings) {
+    const kept = Object.fromEntries(Object.entries(node.bindings).filter(([key]) =>
+      key !== 'width' && key !== 'height' && key !== 'cornerRadius' &&
+      !key.startsWith('strokeWeights.') && !key.startsWith('radii.')))
+    if (Object.keys(kept).length !== Object.keys(node.bindings).length) {
+      updateBindings = true
+      cleanedBindings = Object.keys(kept).length ? kept : undefined
+    }
+  }
   return {
     kind: 'vector',
     width,
@@ -144,6 +162,11 @@ export function quadTransformPatch(node: DesignNode, quad: Quad): Partial<Design
     cornerRadius: undefined,
     radii: [0, 0, 0, 0],
     autoCorners: undefined,
+    cornerStyle: undefined,
+    cornerStyles: undefined,
+    strokeWeights: undefined,
+    ...(cleanedStrokes ? { strokes: cleanedStrokes } : {}),
+    ...(updateBindings ? { bindings: cleanedBindings } : {}),
     vectorBrush: undefined,
     dynamicStroke: undefined,
   }

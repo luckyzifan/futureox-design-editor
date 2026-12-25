@@ -173,7 +173,29 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
         delete n.spatial
         // Fills on a Sketch Group act as a Group Tint over all descendants;
         // clear an artboard/frame's background fill when demoting to a Group (#4569).
-        if (source.kind !== 'group') n.fills = []
+        const clearedFills = source.kind !== 'group'
+        if (clearedFills) {
+          n.fills = []
+          delete n.sketchLayerStyleOverridden
+        }
+        if (n.bindings) {
+          for (const key of Object.keys(n.bindings)) {
+            if (
+              key.startsWith('strokeWeights.') ||
+              key.startsWith('layoutGrids.') ||
+              (!n.layout && (key === 'layout' || key.startsWith('layout.'))) ||
+              (clearedFills && key.startsWith('fills.'))
+            ) {
+              delete n.bindings[key]
+            }
+          }
+          if (!Object.keys(n.bindings).length) delete n.bindings
+        }
+        if (n.styleRefs) {
+          delete n.styleRefs.layoutGrids
+          if (clearedFills) delete n.styleRefs.fills
+          if (!Object.keys(n.styleRefs).length) delete n.styleRefs
+        }
       }
       if (target === 'section') {
         flags.groupBehavior = 4
@@ -182,8 +204,28 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
         delete n.layoutGrid
         delete n.layoutGrids
         delete n.spatial
+        if (n.bindings) {
+          for (const key of Object.keys(n.bindings)) {
+            if (key.startsWith('layoutGrids.') || (!n.layout && (key === 'layout' || key.startsWith('layout.')))) {
+              delete n.bindings[key]
+            }
+          }
+          if (!Object.keys(n.bindings).length) delete n.bindings
+        }
+        if (n.styleRefs) {
+          delete n.styleRefs.layoutGrids
+          if (!Object.keys(n.styleRefs).length) delete n.styleRefs
+        }
       } else if (target === 'group') flags.groupBehavior = 0
-      else delete flags.groupBehavior
+      else {
+        delete flags.groupBehavior
+        if (!n.layout && n.bindings) {
+          for (const key of Object.keys(n.bindings)) {
+            if (key === 'layout' || key.startsWith('layout.')) delete n.bindings[key]
+          }
+          if (!Object.keys(n.bindings).length) delete n.bindings
+        }
+      }
       setSketchNodeBinding(draft, n, 'sketchLayerFlags', JSON.stringify(flags))
       n.kind = target === 'graphic' ? 'frame' : target
       n.clip = target !== 'group' && code !== 2
