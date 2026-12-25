@@ -173,7 +173,7 @@ export function resolveDeviceFrame(
   } else if (frameWidth >= 1100) {
     matched = DEVICE_FRAME_PRESETS.find((preset) => preset.id === 'macbook-pro-14') ?? matched
   }
-  // Auto derives orientation from the authored frame so a landscape 852×393
-  // phone or 1194×834 iPad is not forced into the default portrait shell.
-  return orientDeviceFrame(matched, portraitFrame ? 'portrait' : 'landscape')
+  // Auto derives orientation from the authored frame when no explicit
+  // orientation override is supplied, while respecting portrait/landscape toggles.
+  return orientDeviceFrame(matched, orientation ?? (portraitFrame ? 'portrait' : 'landscape'))
 }

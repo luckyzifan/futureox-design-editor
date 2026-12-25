@@ -395,3 +395,14 @@ export function canStepPrototype(
 ): boolean {
   return !!resolvePrototypeStep(doc, state, steppableFrames, currentFrameIndex, delta, sketch)
 }
+
+/** True when keyboard focus sits inside a form control, custom select listbox/combobox,
+ * or the player options popover, where global player shortcuts and authored key triggers
+ * must not steal keys like R, Z, F, Space, or ArrowLeft/ArrowRight. */
+export function isPrototypeShortcutBlockedTarget(target: EventTarget | null): boolean {
+  const el = target as Element | null
+  if (!el?.closest) return false
+  return !!el.closest(
+    'input,select,textarea,[contenteditable="true"],[role="combobox"],[role="listbox"],[role="option"],.prototype-options-menu',
+  )
+}

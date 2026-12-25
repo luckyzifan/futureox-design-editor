@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { inflateSync } from 'node:zlib'
 import { MessageChannel } from 'node:worker_threads'
-import { NativePreparation, PreparationAdmission, registerNativePreparation, bindPosePreparationPort, bindCanvasPatchPort, bindCanvasCompilePort, poseReplyTransfers } from '../src/preparation.mjs'
+import { MAX_PREPARATION_SESSIONS, NativePreparation, PreparationAdmission, registerNativePreparation, bindPosePreparationPort, bindCanvasPatchPort, bindCanvasCompilePort, poseReplyTransfers } from '../src/preparation.mjs'
 import { createHostPoster } from '../src/preparation-post.mjs'
 import { DOCUMENT_BYTE_LIMIT } from '../src/document-capacity.mjs'
 
@@ -565,4 +565,45 @@ test('preparation utilityPort poster moves ArrayBuffers zero-copy when supported
   assert.equal(payload2.buffer.byteLength, 0)
   assert.equal(payload3.buffer.byteLength, 0)
   assert.equal(cloneOnlyCalls.length, 2)
+})
+
+test('registerNativePreparation admits prototype multi-surface sessions beyond 4 and enforces the bounded host ceiling (#6542)', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const dir = mkdtempSync(path.join(tmpdir(), 'prep-sessions-6542-'))
+  mkdirSync(path.join(dir, 'bin'), { recursive: true })
+  mkdirSync(path.join(dir, 'fonts'), { recursive: true })
+  const binName = `design-prepare${process.platform === 'win32' ? '.exe' : ''}`
+  const binPath = path.join(dir, 'bin', binName)
+  writeFileSync(binPath, '#!/usr/bin/env node\nprocess.stdin.resume()\n')
+  chmodSync(binPath, 0o755)
+  writeFileSync(path.join(dir, 'fonts', 'NotoSansSC.ttf'), '')
+  assert.ok(MAX_PREPARATION_SESSIONS >= 8, `expected default host cap >= 8, got ${MAX_PREPARATION_SESSIONS}`)
+
+  const handlers = new Map()
+  const sender = Object.assign(new EventEmitter(), { id: 77 })
+  const event = { sender, allowed: true }
+  const stop = registerNativePreparation(
+    { handle: (name, fn) => handlers.set(name, fn) },
+    { resourcesRoot: dir, assertSender: e => { if (!e.allowed) throw Error('Foreign sender') }, maxSessions: 6 },
+  )
+  try {
+    const open = handlers.get('native-preparation:open')
+    const close = handlers.get('native-preparation:close')
+    // Main canvas + prototype screen + fixed layer + sticky layer + overlay + nested overlay (6 sessions > old cap of 4).
+    const ids = []
+    for (let i = 0; i < 6; i++) ids.push(await open(event))
+    assert.equal(new Set(ids).size, 6)
+    await assert.rejects(async () => open(event), /Native preparation session limit exceeded/)
+    await close(event, ids.pop())
+    const replacement = await open(event)
+    assert.equal(typeof replacement, 'string')
+    ids.push(replacement)
+    await assert.rejects(async () => open(event), /Native preparation session limit exceeded/)
+    for (const id of ids) await close(event, id)
+  } finally {
+    await stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

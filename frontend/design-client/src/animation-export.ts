@@ -17,6 +17,7 @@ import {
   type PropertyKeyframe,
 } from './animation'
 import { apply, multiply } from './commands/affine'
+import { allParents, boxPoints, regularShapePoints } from './geometry'
 import type { CurveCommand, DesignDocument, Matrix, Network, Paint, VectorGeometry } from './model'
 import { crc32 } from './shared/checksums'
 import { xmlSafeText } from './svg-xml'
@@ -1470,6 +1471,35 @@ function svgPathFromMotionPathReversed(mp: MotionPath): string {
   return cmds.join(' ')
 }
 
+function transformMotionPath(mp: MotionPath, m: Matrix): MotionPath {
+  return {
+    ...mp,
+    points: mp.points.map((pt) => {
+      const p = apply(m, { x: pt.x, y: pt.y })
+      const inPt = pt.inX !== undefined && pt.inY !== undefined ? apply(m, { x: pt.inX, y: pt.inY }) : undefined
+      const outPt = pt.outX !== undefined && pt.outY !== undefined ? apply(m, { x: pt.outX, y: pt.outY }) : undefined
+      return {
+        x: p.x,
+        y: p.y,
+        ...(inPt ? { inX: inPt.x, inY: inPt.y } : {}),
+        ...(outPt ? { outX: outPt.x, outY: outPt.y } : {}),
+      }
+    }),
+  }
+}
+
+function translateMotionPath(mp: MotionPath, dx: number, dy: number): MotionPath {
+  return {
+    ...mp,
+    points: mp.points.map((pt) => ({
+      x: pt.x + dx,
+      y: pt.y + dy,
+      ...(pt.inX !== undefined && pt.inY !== undefined ? { inX: pt.inX + dx, inY: pt.inY + dy } : {}),
+      ...(pt.outX !== undefined && pt.outY !== undefined ? { outX: pt.outX + dx, outY: pt.outY + dy } : {}),
+    })),
+  }
+}
+
 /**
  * Emits a self-contained animated `<svg>` using SVG SMIL `<animate>`,
  * `<animateTransform>`, and `<animateMotion>` for position, scale, rotation,
@@ -1477,16 +1507,57 @@ function svgPathFromMotionPathReversed(mp: MotionPath): string {
  */
 export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip): AnimationSvgSmilExport {
   const warnings = new Set<string>()
+  const parents = allParents(doc)
+  const trackByNode = new Map(clip.tracks.map((t) => [t.nodeId, t]))
+  const ancestorNodeIds = (nodeId: string): string[] => {
+    const chain: string[] = []
+    const seen = new Set<string>([nodeId])
+    let cur = parents.get(nodeId)
+    while (cur && !seen.has(cur)) {
+      seen.add(cur)
+      if (doc.nodes[cur]) chain.push(cur)
+      cur = parents.get(cur)
+    }
+    return chain.reverse()
+  }
+  const parentWorldMatrixAt = (nodeId: string, timeMs: number): Matrix => {
+    let acc: Matrix = [1, 0, 0, 1, 0, 0]
+    for (const ancId of ancestorNodeIds(nodeId)) {
+      const ancTrack = trackByNode.get(ancId)
+      const local = ancTrack ? sampleTrackPose(ancTrack, timeMs).transform : doc.nodes[ancId]?.transform
+      if (local) acc = multiply(acc, local)
+    }
+    return acc
+  }
+  const worldMatrixAt = (track: AnimationTrack, timeMs: number, localTransform: Matrix): Matrix =>
+    multiply(parentWorldMatrixAt(track.nodeId, timeMs), localTransform)
+
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
   let maxY = -Infinity
+  const expandWorldBox = (world: Matrix, width: number, height: number) => {
+    for (const corner of boxPoints({ x: 0, y: 0, width, height })) {
+      const pt = apply(world, corner)
+      minX = Math.min(minX, pt.x)
+      minY = Math.min(minY, pt.y)
+      maxX = Math.max(maxX, pt.x)
+      maxY = Math.max(maxY, pt.y)
+    }
+  }
   for (const track of clip.tracks) {
     for (const kf of track.keyframes) {
-      minX = Math.min(minX, kf.value.transform[4])
-      minY = Math.min(minY, kf.value.transform[5])
-      maxX = Math.max(maxX, kf.value.transform[4] + kf.value.width)
-      maxY = Math.max(maxY, kf.value.transform[5] + kf.value.height)
+      expandWorldBox(worldMatrixAt(track, kf.timeMs, kf.value.transform), kf.value.width, kf.value.height)
+    }
+    if (track.motionPath && validateMotionPath(track.motionPath)) {
+      const initial = sampleTrackPose(track, 0)
+      const worldPath = transformMotionPath(track.motionPath, parentWorldMatrixAt(track.nodeId, 0))
+      for (const pt of worldPath.points) {
+        minX = Math.min(minX, pt.x)
+        minY = Math.min(minY, pt.y)
+        maxX = Math.max(maxX, pt.x + initial.width)
+        maxY = Math.max(maxY, pt.y + initial.height)
+      }
     }
   }
   const vx = Number.isFinite(minX) ? Math.min(0, Math.floor(minX)) : 0
@@ -1506,6 +1577,8 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     const node = doc.nodes[track.nodeId]
     const name = node?.name || `Layer ${idx + 1}`
     const initial = sampleTrackPose(track, 0)
+    const initialWorld = worldMatrixAt(track, 0, initial.transform)
+    const initialDecomp = decomposeTransform2d(initialWorld)
     const stops = smilTrackStops(track, clip.durationMs)
     const easingStops = stops.slice(0, -1)
     const hasSpring = easingStops.some((k) => k.easing.kind === 'spring')
@@ -1519,9 +1592,19 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     }
     const denseSampling = hasSpring || hasOvershoot
     const stopFracs = stops.map((k) => (clip.durationMs > 0 ? Math.min(1, Math.max(0, k.timeMs / clip.durationMs)) : 0))
-    const baseFracs = denseSampling
-      ? [...new Set([...Array.from({ length: 25 }, (_, i) => i / 24), ...stopFracs])].sort((a, b) => a - b)
+    const animatedAncestors = ancestorNodeIds(track.nodeId).filter((ancId) => trackByNode.has(ancId))
+    const mergedStopFracs = animatedAncestors.length > 0 && clip.durationMs > 0
+      ? [...new Set([
+          ...stopFracs,
+          ...animatedAncestors.flatMap((ancId) => {
+            const ancTrack = trackByNode.get(ancId)
+            return ancTrack ? smilTrackStops(ancTrack, clip.durationMs).map((k) => Math.min(1, Math.max(0, k.timeMs / clip.durationMs))) : []
+          }),
+        ])].sort((a, b) => a - b)
       : stopFracs
+    const baseFracs = denseSampling
+      ? [...new Set([...Array.from({ length: 25 }, (_, i) => i / 24), ...mergedStopFracs])].sort((a, b) => a - b)
+      : mergedStopFracs
     const hasMirror = alternate && baseFracs.length >= 2
     const sourceFracs = hasMirror
       ? [...baseFracs, ...baseFracs.slice(0, -1).reverse()]
@@ -1530,7 +1613,8 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
       ? [...baseFracs.map((f) => f / 2), ...baseFracs.slice(0, -1).reverse().map((f) => 1 - f / 2)]
       : baseFracs
     const keyTimesAttr = sampleFracs.map((f) => fmt(f, 4)).join(';')
-    const calcMode = denseSampling ? 'linear' : hasHold ? 'discrete' : easingStops.some((k) => k.easing.kind === 'cubic' || k.easing.kind === 'named') ? 'spline' : 'linear'
+    const canSpline = !denseSampling && animatedAncestors.length === 0
+    const calcMode = !canSpline ? 'linear' : hasHold ? 'discrete' : easingStops.some((k) => k.easing.kind === 'cubic' || k.easing.kind === 'named') ? 'spline' : 'linear'
     const forwardSplines = calcMode === 'spline'
       ? easingStops.map((k) => smilSplineForEasing(k.easing, false, warnings))
       : []
@@ -1542,7 +1626,9 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
       : ''
 
     const sampledPoses = sourceFracs.map((f) => sampleTrackPose(track, f * clip.durationMs))
-    const decomp = sampledPoses.map((p) => decomposeTransform2d(p.transform))
+    const decomp = sampledPoses.map((p, i) =>
+      decomposeTransform2d(worldMatrixAt(track, sourceFracs[i] * clip.durationMs, p.transform)),
+    )
 
     const fillColor = (p: Pose) => {
       const f = p.fills.find((item) => item.visible && item.kind === 'solid')
@@ -1556,16 +1642,38 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     const anims: string[] = []
     const motionPathValid = Boolean(track.motionPath && validateMotionPath(track.motionPath))
     const autoRotateAlongPath = motionPathValid && Boolean(track.motionPath?.orientToPath)
+    const baseTransformParts: string[] = []
     if (motionPathValid && track.motionPath) {
-      const forward = svgPathFromMotionPath(track.motionPath)
-      const d = alternate ? `${forward} ${svgPathFromMotionPathReversed(track.motionPath)}` : forward
+      const worldPath = transformMotionPath(track.motionPath, parentWorldMatrixAt(track.nodeId, 0))
+      const startPt = worldPath.points[0]
+      const emitPath = clip.delayMs > 0
+        ? translateMotionPath(worldPath, -startPt.x, -startPt.y)
+        : worldPath
+      if (clip.delayMs > 0 && (Math.abs(startPt.x) > 1e-3 || Math.abs(startPt.y) > 1e-3)) {
+        baseTransformParts.push(`translate(${fmt(startPt.x)} ${fmt(startPt.y)})`)
+      }
+      const forward = svgPathFromMotionPath(emitPath)
+      const d = alternate ? `${forward} ${svgPathFromMotionPathReversed(emitPath)}` : forward
       const rot = track.motionPath.orientToPath ? ' rotate="auto"' : ''
       anims.push(`    <animateMotion dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" path="${xmlEscape(d)}"${rot} />`)
-    } else if (sampledPoses.length >= 2) {
-      const txValues = decomp.map((d) => `${fmt(d.tx)} ${fmt(d.ty)}`).join(';')
-      anims.push(
-        `    <animateTransform attributeName="transform" type="translate" additive="sum" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${txValues}" />`,
-      )
+    } else {
+      if (Math.abs(initialDecomp.tx) > 1e-3 || Math.abs(initialDecomp.ty) > 1e-3) {
+        baseTransformParts.push(`translate(${fmt(initialDecomp.tx)} ${fmt(initialDecomp.ty)})`)
+      }
+      if (Math.abs(initialDecomp.rotationDeg) > 1e-3) {
+        baseTransformParts.push(`rotate(${fmt(initialDecomp.rotationDeg)} 0 0)`)
+      }
+      if (Math.abs(initialDecomp.sx - 1) > 1e-3 || Math.abs(initialDecomp.sy - 1) > 1e-3) {
+        baseTransformParts.push(`scale(${fmt(initialDecomp.sx)} ${fmt(initialDecomp.sy)})`)
+      }
+      if (sampledPoses.length >= 2) {
+        const txValues = decomp.map((d) => `${fmt(d.tx)} ${fmt(d.ty)}`).join(';')
+        // Replace the static initial base transform once playback begins so
+        // pre-delay frames hold the initial pose without doubling translation.
+        anims.push(
+          `    <animateTransform attributeName="transform" type="translate" additive="replace" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${txValues}" />`,
+        )
+      }
     }
 
     if (sampledPoses.length >= 2) {
@@ -1601,21 +1709,22 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
 
     const baseFill = xmlEscape(fillColor(initial))
     const baseOpacity = fmt(initial.opacity)
-    const shapeAnims = anims.join('\n')
+    const shapeAnims = anims.length ? `${anims.join('\n')}\n` : ''
     const idAttr = `id="${xmlEscape(safeIdent(name, `layer-${idx + 1}`))}"`
+    const baseTransformAttr = baseTransformParts.length ? ` transform="${baseTransformParts.join(' ')}"` : ''
 
     if (initial.kind === 'ellipse') {
       elements.push(
-        `  <g ${idAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+        `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
         `    <ellipse cx="${fmt(initial.width * 0.5)}" cy="${fmt(initial.height * 0.5)}" rx="${fmt(initial.width * 0.5)}" ry="${fmt(initial.height * 0.5)}" />\n` +
-        `${shapeAnims}\n  </g>`,
+        `${shapeAnims}  </g>`,
       )
     } else if (initial.kind === 'text') {
       const fontSize = node?.fontSize ?? 16
       elements.push(
-        `  <g ${idAttr} opacity="${baseOpacity}" fill="${baseFill}">\n` +
+        `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}">\n` +
         `    <text x="0" y="${fmt(fontSize)}" font-size="${fmt(fontSize)}">${xmlEscape(node?.text ?? '')}</text>\n` +
-        `${shapeAnims}\n  </g>`,
+        `${shapeAnims}  </g>`,
       )
     } else {
       const geom = initial.vectorGeometry ?? node?.vectorGeometry
@@ -1624,23 +1733,39 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
       if (geomCommands.length > 0) {
         const d = svgPathFromCurveCommands(geomCommands)
         elements.push(
-          `  <g ${idAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
           `    <path d="${xmlEscape(d)}" />\n` +
-          `${shapeAnims}\n  </g>`,
+          `${shapeAnims}  </g>`,
         )
       } else if (net && net.edges.length > 0) {
         const d = svgPathFromNetwork(net)
         elements.push(
-          `  <g ${idAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
           `    <path d="${xmlEscape(d)}" />\n` +
-          `${shapeAnims}\n  </g>`,
+          `${shapeAnims}  </g>`,
+        )
+      } else if (initial.kind === 'star' || initial.kind === 'polygon') {
+        const count = Math.max(3, Math.round(node?.points ?? (initial.kind === 'star' ? 5 : 3)))
+        const inner = initial.kind === 'star' ? (node?.innerRadius ?? (3 - Math.sqrt(5)) / 2) : undefined
+        const pts = regularShapePoints(initial.width, initial.height, count, inner)
+        const pointsAttr = pts.map((pt) => `${fmt(pt.x)},${fmt(pt.y)}`).join(' ')
+        elements.push(
+          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+          `    <polygon points="${pointsAttr}" />\n` +
+          `${shapeAnims}  </g>`,
+        )
+      } else if (initial.kind === 'line') {
+        elements.push(
+          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="none"${strokeAttrs}>\n` +
+          `    <line x1="0" y1="0" x2="${fmt(initial.width)}" y2="${fmt(initial.height)}" />\n` +
+          `${shapeAnims}  </g>`,
         )
       } else {
         const rx = initial.radii[0] > 0 ? ` rx="${fmt(initial.radii[0])}"` : ''
         elements.push(
-          `  <g ${idAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
           `    <rect x="0" y="0" width="${fmt(initial.width)}" height="${fmt(initial.height)}"${rx} />\n` +
-          `${shapeAnims}\n  </g>`,
+          `${shapeAnims}  </g>`,
         )
       }
     }

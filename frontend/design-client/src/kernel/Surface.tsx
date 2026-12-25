@@ -644,8 +644,9 @@ export function ReferenceSurface(
           // A native preparation session that retires mid-edit is recoverable:
           // retry once through the exact local engine instead of painting the
           // transport failure over the canvas (#5500). The retry flag bounds it.
-          if (!request.preparationRetried && !pending.current && isPreparationTransportError(message)) {
-            pending.current = { ...request, preparationRetried: true }
+          if (!request.preparationRetried && isPreparationTransportError(message)) {
+            const nextRequest: Request = pending.current ?? request
+            pending.current = { ...nextRequest, preparationRetried: true }
             continue
           }
           const displayMessage = isPreparationTransportError(message)

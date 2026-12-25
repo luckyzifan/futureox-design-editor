@@ -469,11 +469,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [editor, showHome])
   useLayoutEffect(() => {
     if (!showAnimation) return
-    if (showHome || sketchComponentsVisible || sourceBrowsing) {
+    if (showHome || sketchComponentsVisible || sourceBrowsing || figmaDev) {
       publishLiveAnimationSample(editor, null)
       setShowAnimation(false)
     }
-  }, [editor, showAnimation, showHome, sketchComponentsVisible, sourceBrowsing])
+  }, [editor, showAnimation, showHome, sketchComponentsVisible, sourceBrowsing, figmaDev])
   const requestSketchPreview = useCallback((from?: string) => {
     if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     const session = editor.sessionGeneration
@@ -3245,7 +3245,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     { label: english ? 'Document' : '文档', items: [
       { label: english ? 'Styles' : '样式', icon: Palette, active: false, activate: () => setShowTools('styles') },
       { label: english ? 'Libraries' : '资源库', icon: LibraryBig, active: false, activate: openLibraries },
-      { label: english ? 'Motion' : '动效', icon: Clapperboard, active: showAnimation, disabled: !!sourceBrowsing, activate: () => { if (sourceBrowsing) return; setFigmaDrawMode(false); setShowAnimation(v => !v) } },
+      { label: english ? 'Motion' : '动效', icon: Clapperboard, active: showAnimation, disabled: !!sourceBrowsing || figmaDev, activate: () => { if (sourceBrowsing || figmaDev) return; setFigmaDrawMode(false); setShowAnimation(v => !v) } },
       { label: english ? 'Plugins' : '插件', icon: Puzzle, active: false, disabled: !!source || !!largeDocument, activate: () => setPluginPanelView('plugins') },
     ] },
   ] : []
@@ -3688,8 +3688,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             type="button"
             role="menuitem"
             aria-pressed={showAnimation}
-            disabled={!!sourceBrowsing || sketchComponentsVisible}
-            onClick={() => { if (!sourceBrowsing && !sketchComponentsVisible) setShowAnimation((v) => !v) }}
+            disabled={!!sourceBrowsing || sketchComponentsVisible || figmaDev}
+            onClick={() => { if (!sourceBrowsing && !sketchComponentsVisible && !figmaDev) setShowAnimation((v) => !v) }}
           >
             {menuText.animation}
           </button>
@@ -4125,7 +4125,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         setSketchMode(null)
         window.setTimeout(() => { void triggerImportFile('open') }, 0)
       }} />}
-      {showAnimation && !showHome && !sketchComponentsVisible && !sourceBrowsing && <ErrorBoundary key={`animation:${editor.sessionGeneration}`} variant="panel" label="动画面板" onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={handleLiveAnimationSample} onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
+      {showAnimation && !showHome && !sketchComponentsVisible && !sourceBrowsing && !figmaDev && <ErrorBoundary key={`animation:${editor.sessionGeneration}`} variant="panel" label="动画面板" onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={handleLiveAnimationSample} onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
       {uiMode === 'figma' && pluginPanelView === 'widgets' && <ErrorBoundary variant="panel" label="组件目录" onClose={() => setPluginPanelView(null)}>
         <Suspense fallback={null}>
           <WidgetCatalog desktop={desktop} onOpenPlugins={() => setPluginPanelView('plugins')} onRunWidget={grant => { setPluginLaunch(prev => ({ grant, token: (prev?.token ?? 0) + 1 })); setPluginPanelView('plugins') }} onClose={() => setPluginPanelView(null)} />

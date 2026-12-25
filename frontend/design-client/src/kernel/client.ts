@@ -32,7 +32,7 @@ import { hdrCompositingSetting as hostHdrCompositingSetting, imageAtlasSetting a
 import { PREVIEW_SILENCE_MS, gpuColdStartFallbackMs as launchGpuColdStartFallbackMs, gpuColdStartHoldMs as launchGpuColdStartHoldMs, gpuColdStartPrograms as launchGpuColdStartPrograms, gpuColdStartReference as launchGpuColdStartReference, previewSilenceMs } from './gpu-cold-start'
 import { ResidentFrameSender } from './gpu/resident-frame-transport'
 import { recordRenderProfile } from './render-profile'
-import { connectNativePreparation } from './native-preparation'
+import { connectNativePreparation, sanitizePreparationTransportError } from './native-preparation'
 import { recordLocalError } from '../local-diagnostics'
 import { currentPreparedDocumentJson } from '../prepared-document'
 import { notifyMemoryReclaim } from './memory-reclaim-bus'
@@ -980,7 +980,7 @@ export class KernelClient {
             const localFonts = hostFonts ? await resolveHostFontPayload(document, hostFonts, captured.document) : undefined
             if (this.worker === worker) worker.postMessage({ command: 'document-fallback', id: e.data.id, document, ...(localFonts !== undefined ? { localFonts } : {}) })
           } catch (error) {
-            if (this.worker === worker) worker.postMessage({ command: 'document-fallback', id: e.data.id, error: String(error) })
+            if (this.worker === worker) worker.postMessage({ command: 'document-fallback', id: e.data.id, error: sanitizePreparationTransportError(error).message })
           }
         })()
         return

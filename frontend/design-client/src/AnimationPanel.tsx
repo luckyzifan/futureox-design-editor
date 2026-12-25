@@ -6,7 +6,7 @@ import { isEffectivelyLocked } from './layer-lock'
 import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
 import { MotionPathControls } from './MotionPathControls'
-import { EasingControls } from './EasingControls'
+import { clampEasing, EasingControls } from './EasingControls'
 export { EasingControls } from './EasingControls'
 import { useModalOwnership } from './modal-keyboard'
 import { MotionTextControls } from './MotionTextControls'
@@ -2213,11 +2213,19 @@ export function AnimationPanel({
       : []
   const easingTracksLocked = easingTrackNodeIds.some((id) => isEffectivelyLocked(s.doc, id, panelParents))
   const changeEasing = (next: Easing) => {
-    setEasing(next)
-    if (!activeKeyframeTarget || activeKeyframeLocked) return
+    const safe = clampEasing(next)
+    if (!activeKeyframeTarget) {
+      setEasing(safe)
+      return
+    }
+    if (activeKeyframeLocked) return
+    const before = editor.state.doc
     update('修改当前关键帧缓动', (c, d) => {
-      setKeyframeEasing(c, activeKeyframeTarget.nodeId, activeKeyframeTarget.timeMs, next, activeKeyframeTarget.channel, d)
+      setKeyframeEasing(c, activeKeyframeTarget.nodeId, activeKeyframeTarget.timeMs, safe, activeKeyframeTarget.channel, d)
     })
+    if (editor.state.doc !== before || editor.lastChangeOutcome === 'unchanged') {
+      setEasing(safe)
+    }
   }
 
   async function exportPanelBinary(format: 'gif' | 'apng' | 'zip' | 'mp4' | 'webm') {
@@ -2788,14 +2796,30 @@ export function AnimationPanel({
                   <>
                     <label>
                       {tr('快门角度')}
-                      <input
-                        type="number"
+                      <DraftInput
+                        editor={editor}
+                        type="text"
+                        inputMode="decimal"
                         aria-label={tr('快门角度')}
-                        min={0}
-                        max={360}
-                        value={clip.motionBlur.shutterAngle}
-                        onChange={(e) => {
-                          const v = e.currentTarget.valueAsNumber
+                        value={String(clip.motionBlur.shutterAngle)}
+                        normalize={(raw) => {
+                          const trimmed = raw.trim()
+                          if (!trimmed) return ''
+                          const parsed = Number(trimmed)
+                          if (!Number.isFinite(parsed)) return trimmed
+                          const clamped = clampMotionBlur({ enabled: true, shutterAngle: parsed }).shutterAngle
+                          return String(Object.is(clamped, -0) ? 0 : clamped)
+                        }}
+                        validate={(raw) => {
+                          const trimmed = raw.trim()
+                          if (!trimmed) return false
+                          const parsed = Number(trimmed)
+                          return Number.isFinite(parsed) && parsed >= 0 && parsed <= 360
+                        }}
+                        revertOnInvalid
+                        forwardHistoryKeys
+                        onCommit={(nextText) => {
+                          const v = Number(nextText)
                           if (!Number.isFinite(v)) return
                           update('修改运动模糊快门角度', (c) => {
                             c.motionBlur = clampMotionBlur({ ...c.motionBlur, enabled: true, shutterAngle: v })
@@ -2805,14 +2829,29 @@ export function AnimationPanel({
                     </label>
                     <label>
                       {tr('采样数')}
-                      <input
-                        type="number"
+                      <DraftInput
+                        editor={editor}
+                        type="text"
+                        inputMode="numeric"
                         aria-label={tr('运动模糊采样数')}
-                        min={2}
-                        max={8}
-                        value={clip.motionBlur.samples}
-                        onChange={(e) => {
-                          const v = e.currentTarget.valueAsNumber
+                        value={String(clip.motionBlur.samples)}
+                        normalize={(raw) => {
+                          const trimmed = raw.trim()
+                          if (!trimmed) return ''
+                          const parsed = Number(trimmed)
+                          if (!Number.isFinite(parsed)) return trimmed
+                          return String(clampMotionBlur({ enabled: true, samples: parsed }).samples)
+                        }}
+                        validate={(raw) => {
+                          const trimmed = raw.trim()
+                          if (!trimmed) return false
+                          const parsed = Number(trimmed)
+                          return Number.isFinite(parsed) && parsed >= 2 && parsed <= 8
+                        }}
+                        revertOnInvalid
+                        forwardHistoryKeys
+                        onCommit={(nextText) => {
+                          const v = Number(nextText)
                           if (!Number.isFinite(v)) return
                           update('修改运动模糊采样数', (c) => {
                             c.motionBlur = clampMotionBlur({ ...c.motionBlur, enabled: true, samples: v })

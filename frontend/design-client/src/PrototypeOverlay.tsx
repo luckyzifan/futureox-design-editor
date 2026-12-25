@@ -5,15 +5,24 @@ import { findPrototypeGifFill, findPrototypeVideoFill, PrototypeGifFromFill, Pro
 import { overlayMotionFrames } from './prototype-overlay-motion'
 import { shouldUseTransparentOverlay } from './prototype-preview-layout'
 import { rasterUri } from './raster-assets'
-import { effectivePrototypeInteractions, normalizeSafePrototypeUrl, prototypeFrameView, type Interaction, type PrototypeMediaRuntime, type SketchOverlayMotion } from './prototype'
-import { collectTextLinkHotspots } from './prototype-player-helpers'
-import { reducedMotionRequested } from './prototype-motion'
+import { effectivePrototypeInteractions, normalizeSafePrototypeUrl, prototypeEase, prototypeFrameView, type Interaction, type PrototypeEasing, type PrototypeMediaRuntime, type SketchOverlayMotion, type SpringParams } from './prototype'
+import { collectTextLinkHotspots, isAxisAlignedHotspotMatrix, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle } from './prototype-player-helpers'
+import { reducedMotionRequested, startTransitionClock } from './prototype-motion'
+import { animatePrototypeScroll } from './prototype-scroll'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { allParents, apply, scene } from './geometry'
 import type { DesignDocument } from './model'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { nestedPrototypeClip, nestedPrototypeScroll, nestedPrototypeView } from './prototype-nested-scroll'
-import { isAxisAlignedHotspotMatrix, nestedPrototypeLocalClip, prototypeHotspotStyle } from './prototype-player-helpers'
+
+export type OverlayScrollRequest = {
+  target: string
+  offset?: { x: number; y: number }
+  serial?: number
+  transitionMs?: number
+  transitionEasing?: PrototypeEasing
+  transitionSpringParams?: SpringParams
+}
 
 export function Overlay({
   sketch,
@@ -33,6 +42,7 @@ export function Overlay({
   dispatch,
   hotspotEvents,
   onOpenLink,
+  scrollRequest,
 }: {
   sketch: boolean
   motion?: SketchOverlayMotion
@@ -51,6 +61,7 @@ export function Overlay({
   dispatch: (id: string, trigger: Interaction['trigger'], only?: Interaction) => void
   hotspotEvents: (id: string) => DOMAttributes<HTMLButtonElement>
   onOpenLink?: (url: string) => void
+  scrollRequest?: OverlayScrollRequest
 }) {
   const { tr } = useProfessionalDialogText()
   const [scrollOffsets, setScrollOffsets] = useState<Record<string, { x: number; y: number }>>({})
@@ -108,6 +119,63 @@ export function Overlay({
   const scrollable = !transparent && (scrollX || scrollY)
   const contentWidth = box.width * zoom
   const contentHeight = box.height * zoom
+  const scrollContextRef = useRef({ doc, pageId, view, overlayEntryTable, children, box, zoom, scrollable, scrollX, scrollY })
+  scrollContextRef.current = { doc, pageId, view, overlayEntryTable, children, box, zoom, scrollable, scrollX, scrollY }
+  useEffect(() => {
+    if (inactive || !scrollRequest?.target) return
+    const ctx = scrollContextRef.current
+    if (!ctx.children.has(scrollRequest.target)) return
+    const cancels: Array<() => void> = []
+    if (ctx.view.ranges.size > 0) {
+      const { moves } = planNestedScrollTo(ctx.doc, ctx.pageId, ctx.view.ranges, scrollRequest.target, scrollRequest.offset)
+      if (moves.size > 0) {
+        if (!scrollRequest.transitionMs || reducedMotionRequested()) {
+          const next = { ...scrollOffsetsRef.current }
+          for (const [ancId, move] of moves) next[ancId] = move.to
+          scrollOffsetsRef.current = next
+          setScrollOffsets(next)
+        } else {
+          const stopClock = startTransitionClock(scrollRequest.transitionMs, t => {
+            const eased = prototypeEase(scrollRequest.transitionEasing, t, scrollRequest.transitionSpringParams)
+            setScrollOffsets(prev => {
+              const next = { ...prev }
+              for (const [ancId, move] of moves) {
+                next[ancId] = {
+                  x: move.from.x + (move.to.x - move.from.x) * eased,
+                  y: move.from.y + (move.to.y - move.from.y) * eased,
+                }
+              }
+              scrollOffsetsRef.current = next
+              return next
+            })
+          })
+          cancels.push(stopClock)
+        }
+      }
+    } else if (ctx.scrollable && element.current) {
+      const targetEntry = ctx.overlayEntryTable.get(scrollRequest.target)
+      if (targetEntry) {
+        const targetLeft = Math.max(0, (targetEntry.bounds.x - ctx.box.x + (scrollRequest.offset?.x ?? 0)) * ctx.zoom)
+        const targetTop = Math.max(0, (targetEntry.bounds.y - ctx.box.y + (scrollRequest.offset?.y ?? 0)) * ctx.zoom)
+        cancels.push(animatePrototypeScroll(element.current, {
+          left: ctx.scrollX ? targetLeft : 0,
+          top: ctx.scrollY ? targetTop : 0,
+        }, scrollRequest.transitionMs ?? 0, scrollRequest.transitionEasing, undefined, scrollRequest.transitionSpringParams))
+      }
+    }
+    if (!cancels.length) return
+    const host = element.current?.closest<HTMLElement>('[data-prototype-overlay]') ?? element.current
+    const interrupt = () => { for (const stop of cancels) stop() }
+    if (host) {
+      for (const name of ['wheel', 'touchstart', 'pointerdown']) host.addEventListener(name, interrupt, { passive: true })
+    }
+    return () => {
+      interrupt()
+      if (host) {
+        for (const name of ['wheel', 'touchstart', 'pointerdown']) host.removeEventListener(name, interrupt)
+      }
+    }
+  }, [scrollRequest?.target, scrollRequest?.offset?.x, scrollRequest?.offset?.y, scrollRequest?.serial, id, inactive])
   useEffect(() => {
     const target = element.current
     const host = target?.closest<HTMLElement>('[data-prototype-overlay]') ?? target
