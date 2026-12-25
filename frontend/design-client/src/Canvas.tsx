@@ -2896,10 +2896,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         const cancelOnly = !!drag.current || !!pencil.current || !!penRef.current || editor.state.tool !== 'select'
           || blurEditActive.current
-        const cancelledDraft = drag.current
+        const cancelledDraft = drag.current, cancelledPencilPointerId = pencil.current?.input.pointerId
         const cancellingBlurHandle = cancelledDraft?.kind === 'parameter' && (cancelledDraft.parameter === 'blurEndpoint' || cancelledDraft.parameter === 'blurStop' || cancelledDraft.parameter === 'zoomBlurCenter')
         edgeAutoScroll.current.stop(); flushView()
         cancelPencil(true, ActionReason.escape)
+        if (cancelledPencilPointerId !== undefined && host.current?.hasPointerCapture(cancelledPencilPointerId)) host.current.releasePointerCapture(cancelledPencilPointerId)
         if (cancelledDraft && host.current?.hasPointerCapture(cancelledDraft.pointerId)) host.current.releasePointerCapture(cancelledDraft.pointerId)
         setShapePreview(null); setCropRect(null); setHeldCreation(null); if(drag.current?.kind==='pivot'&&drag.current.originalPivot)setOrigin(drag.current.originalPivot)
         editor.cancel()
@@ -2915,7 +2916,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         setPen(null)
         penRef.current = null
         pendingEditsChanged(editor)
-        editor.set({ ...(creationToolStaysArmed(editor.state.tool, uiMode) && !(uiMode === 'sketch' && editor.state.tool === 'pencil' && cancelledPencilPointerId === undefined) ? {} : { tool: 'select' }), editingVertex: null, editingVertices: [] })
+        editor.set({ ...(creationToolStaysArmed(editor.state.tool, uiMode) && !(uiMode === 'sketch' && editor.state.tool === 'pencil' && cancelledPencilPointerId === undefined) && !((editor.state.tool === 'pencil' || editor.state.tool === 'brush') && (shortcutContext.figmaDraw || cancelledPencilPointerId !== undefined)) ? {} : { tool: 'select' }), editingVertex: null, editingVertices: [] })
         const selectParentOnEscape = shortcutContext.uiMode === 'sketch' &&
           !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey &&
           !sketchCanvasEscapeClearsSelection(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap())
