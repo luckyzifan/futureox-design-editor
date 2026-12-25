@@ -664,7 +664,7 @@ describe('#5035 Prototype interaction popover, flow starting points, and overlay
     expect(addBtn.disabled).toBe(true)
   })
 
-  test('DesignTools never defaults overlay/swap-with/swap-overlay/scroll-to target to the trigger node itself', async () => {
+  test.each([false,true])('#5035/#7196 scroll target available=%s: valid targets commit and targetless actions reject atomically', async (hasTarget) => {
     const doc = blank('Overlay default target')
     doc.schemaVersion = 4
     const screen1 = node('frame', 0, 0, 300, 400)
@@ -673,8 +673,10 @@ describe('#5035 Prototype interaction popover, flow starting points, and overlay
     btn.name = 'ProtoTriggerBtn'
     const modal = node('frame', 360, 0, 240, 180)
     modal.name = 'OverlayModal'
-    screen1.children = [btn.id]
-    for (const item of [screen1, btn, modal]) doc.nodes[item.id] = item
+    const sibling = node('rectangle', 20, 300, 100, 40)
+    sibling.name = 'Independent scroll target'
+    screen1.children = hasTarget ? [btn.id, sibling.id] : [btn.id]
+    for (const item of [screen1, btn, modal, ...(hasTarget ? [sibling] : [])]) doc.nodes[item.id] = item
     doc.pages[0].children = [screen1.id, modal.id]
     doc.prototype = { interactions: { [btn.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: modal.id }] }] } }
 
@@ -686,14 +688,23 @@ describe('#5035 Prototype interaction popover, flow starting points, and overlay
     expect(mount.querySelector('select[aria-label="交互动作"]')).toBeNull()
     const actionSelect = () => mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="交互动作"]')!
     for (const kind of ['overlay', 'swap-with', 'swap-overlay', 'scroll-to'] as const) {
+      const before = JSON.stringify(editor.authoredDocument)
       await act(async () => { actionSelect().click() })
       await act(async () => {
         document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${kind}"]`)!.click()
       })
-      expect(actionSelect().dataset.value).toBe(kind)
       const actObj = editor.state.doc.prototype?.interactions[btn.id]?.[0]?.actions[0]
-      expect(actObj?.kind).toBe(kind)
-      expect(actObj?.target).not.toBe(btn.id)
+      if (kind === 'scroll-to' && !hasTarget) {
+        expect(actionSelect().dataset.value).toBe('swap-overlay')
+        expect(actObj?.kind).toBe('swap-overlay')
+        expect(JSON.stringify(editor.authoredDocument)).toBe(before)
+        expect(mount.querySelector('[role=alert]')?.textContent).toBeTruthy()
+      } else {
+        expect(actionSelect().dataset.value).toBe(kind)
+        expect(actObj?.kind).toBe(kind)
+        expect(actObj?.target).not.toBe(btn.id)
+        if (kind === 'scroll-to') expect(actObj?.target).toBe(sibling.id)
+      }
     }
   })
 })
