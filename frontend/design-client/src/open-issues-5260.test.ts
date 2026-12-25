@@ -313,8 +313,14 @@ test('#5260 Round to Pixel rounds non-empty frame width/height, keeps cornerSour
   vectorEditor.select([vector.id])
   roundSelectionToPixels(vectorEditor)
   const snapped = vectorEditor.state.doc.nodes[vector.id].vectorGeometry!
-  expect(snapped.fill[0]).toEqual({ move: [0, 1] })
-  expect(snapped.cornerSource).toEqual(cornerSnapshot)
+  expect(snapped.cornerSource?.radii).toEqual(cornerSnapshot.radii)
+  expect(snapped.cornerSource?.network.vertices).toEqual([
+    { id: 'v0', x: 0, y: 1 },
+    { id: 'v1', x: 40, y: 1 },
+    { id: 'v2', x: 40, y: 31 },
+    { id: 'v3', x: 0, y: 31 },
+  ])
+  expect(snapped.fill[0]).toEqual({ move: [0, expect.closeTo(5, 9)] })
 
   const lockedDoc = blank('Round locked')
   const free = node('rectangle', 10.4, 20.6, 40.4, 30.6)

@@ -1,4 +1,5 @@
-import { defaultSizing, type Bounds, type CurveCommand, type DesignDocument, type DesignNode, type GradientBlur, type Matrix, type Paint, type Point } from './model'
+import { defaultSizing, type Bounds, type CurveCommand, type DesignDocument, type DesignNode, type GradientBlur, type Matrix, type Paint, type Point, type VectorGeometry } from './model'
+import type { Pose } from './animation'
 import { allParents, apply, around, inverse, multiply, scene, unionBounds, worldMatrix, type ParentMap } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { equalValue } from './document-patch'
@@ -83,16 +84,58 @@ function scaleCurveCommands(commands: readonly CurveCommand[], factor: number): 
     return { cubic: scaled(command.cubic) as [number, number, number, number, number, number] }
   })
 }
-function scaleNetwork(network: NonNullable<DesignNode['network']>, factor: number): NonNullable<DesignNode['network']> {
+function scaleVectorGeometry(geometry: VectorGeometry, factor: number): VectorGeometry {
   return {
-    ...network,
-    vertices: network.vertices.map(vertex => ({ ...vertex, x: vertex.x * factor, y: vertex.y * factor })),
-    edges: network.edges.map(edge => ({
-      ...edge,
-      ...(edge.c1 ? { c1: { x: edge.c1.x * factor, y: edge.c1.y * factor } } : {}),
-      ...(edge.c2 ? { c2: { x: edge.c2.x * factor, y: edge.c2.y * factor } } : {}),
-    })),
+    ...geometry,
+    fill: scaleCurveCommands(geometry.fill, factor),
+    ...(geometry.stroke ? { stroke: scaleCurveCommands(geometry.stroke, factor) } : {}),
+    ...(geometry.cornerSource ? {
+      cornerSource: {
+        ...geometry.cornerSource,
+        network: scaleNetwork(geometry.cornerSource.network, factor),
+        radii: geometry.cornerSource.radii.map(radius => scaleRadius(radius, factor)),
+      },
+    } : {}),
   }
+}
+function scaleStrokes(strokes: DesignNode['strokes'], factor: number): DesignNode['strokes'] {
+  return strokes.map(stroke => ({
+    ...stroke, width: clamp(stroke.width * factor, 0, 10000),
+    ...(stroke.paint.tile ? { paint: { ...stroke.paint, tile: scaleTile(stroke.paint.tile, factor) } } : {}),
+    ...(stroke.sideWeights ? { sideWeights: stroke.sideWeights.map(value => clamp(value * factor, 0, 10000)) as NonNullable<typeof stroke.sideWeights> } : {}),
+    ...(stroke.dash ? { dash: scaleDash(stroke.dash, factor) } : {}),
+    ...(stroke.dashOffset !== undefined ? { dashOffset: clamp(stroke.dashOffset * factor, -1e7, 1e7) } : {}),
+  }))
+}
+function scaleEffects(effects: DesignNode['effects'], factor: number): DesignNode['effects'] {
+  return effects.map(effect => ({
+    ...effect,
+    radius: clamp(effect.radius * factor, 0, 1000),
+    x: clamp(effect.x * factor, -1e7, 1e7),
+    y: clamp(effect.y * factor, -1e7, 1e7),
+    spread: clamp(effect.spread * factor, -1e7, 1e7),
+    ...((effect.kind === 'glass' || effect.kind === 'texture') && !effect.glass && !effect.texture
+      ? { amount: clamp(effect.amount * factor, -1e7, 1e7) } : {}),
+    ...(effect.zoomBlur ? { zoomBlur: { ...effect.zoomBlur, amount: clamp(effect.zoomBlur.amount * factor, 0, 1000) } } : {}),
+    ...(effect.gradientBlur ? { gradientBlur: scaledGradientBlur(effect.gradientBlur, factor) } : {}),
+    ...(effect.inactiveGradientBlur ? { inactiveGradientBlur: {
+      baseRadius: clamp(effect.inactiveGradientBlur.baseRadius * factor, 0, 1000),
+      parameters: scaledGradientBlur(effect.inactiveGradientBlur.parameters, factor),
+    } } : {}),
+    ...(effect.glass ? {
+      glass: {
+        ...effect.glass,
+        depth: clamp(effect.glass.depth * factor, 0, 1000),
+        ...(effect.glass.bevelSize !== undefined ? { bevelSize: clamp(effect.glass.bevelSize * factor, 0.001, 1000) } : {}),
+      },
+    } : {}),
+    ...(effect.noise ? {
+      noise: { ...effect.noise, noiseSize: effect.noise.noiseSize.map(value => clamp(value * factor, 0.001, 10000)) as [number, number] },
+    } : {}),
+    ...(effect.texture ? {
+      texture: { ...effect.texture, noiseSize: effect.texture.noiseSize.map(value => clamp(value * factor, 0.001, 10000)) as [number, number] },
+    } : {}),
+  }))
 }
 /** Sketch-style baked scale: sizes and style metrics change, transforms stay
  * rigid. A `.sketch` container rejects a non-unit scale matrix, so the K tool
@@ -146,6 +189,17 @@ function scaleRadius(value: number, factor: number): number {
 }
 // Gradient handles are local design pixels, while counts and stop strengths
 // are dimensionless multipliers of the separately scaled base radius.
+function scaleNetwork(network: NonNullable<DesignNode['network']>, factor: number): NonNullable<DesignNode['network']> {
+  return {
+    ...network,
+    vertices: network.vertices.map(vertex => ({ ...vertex, x: vertex.x * factor, y: vertex.y * factor })),
+    edges: network.edges.map(edge => ({
+      ...edge,
+      ...(edge.c1 ? { c1: { x: edge.c1.x * factor, y: edge.c1.y * factor } } : {}),
+      ...(edge.c2 ? { c2: { x: edge.c2.x * factor, y: edge.c2.y * factor } } : {}),
+    })),
+  }
+}
 function scaledGradientBlur(gradient: GradientBlur, factor: number): GradientBlur {
   const point = ([x, y]: [number, number]): [number, number] =>
     [clamp(x * factor, -1e7, 1e7), clamp(y * factor, -1e7, 1e7)]
@@ -349,21 +403,7 @@ function bakedStyle(
   if (n.cornerRadius) patch.cornerRadius = scaleRadius(n.cornerRadius, factor)
   if (n.strokeWeights) patch.strokeWeights = n.strokeWeights.map(value => clamp(value * factor, 0, 10000)) as NonNullable<DesignNode['strokeWeights']>
   if (n.network) patch.network = scaleNetwork(n.network, factor)
-  if (n.vectorGeometry) {
-    const geometry = n.vectorGeometry
-    patch.vectorGeometry = {
-      ...geometry,
-      fill: scaleCurveCommands(geometry.fill, factor),
-      ...(geometry.stroke ? { stroke: scaleCurveCommands(geometry.stroke, factor) } : {}),
-      ...(geometry.cornerSource ? {
-        cornerSource: {
-          ...geometry.cornerSource,
-          network: scaleNetwork(geometry.cornerSource.network, factor),
-          radii: geometry.cornerSource.radii.map(radius => scaleRadius(radius, factor)),
-        },
-      } : {}),
-    }
-  }
+  if (n.vectorGeometry) patch.vectorGeometry = scaleVectorGeometry(n.vectorGeometry, factor)
   if (n.layout) {
     const layout = n.layout
     const track = (value: number) => clamp(value * factor, 0, 1e5)
@@ -439,41 +479,8 @@ function bakedStyle(
       }
     }
   }
-  if (n.strokes.length) patch.strokes = n.strokes.map(stroke => ({
-    ...stroke, width: clamp(stroke.width * factor, 0, 10000),
-    ...(stroke.paint.tile ? { paint: { ...stroke.paint, tile: scaleTile(stroke.paint.tile, factor) } } : {}),
-    ...(stroke.sideWeights ? { sideWeights: stroke.sideWeights.map(value => clamp(value * factor, 0, 10000)) as NonNullable<typeof stroke.sideWeights> } : {}),
-    ...(stroke.dash ? { dash: scaleDash(stroke.dash, factor) } : {}),
-    ...(stroke.dashOffset !== undefined ? { dashOffset: clamp(stroke.dashOffset * factor, -1e7, 1e7) } : {}),
-  }))
-  if (n.effects.length) patch.effects = n.effects.map(effect => ({
-    ...effect,
-    radius: clamp(effect.radius * factor, 0, 1000),
-    x: clamp(effect.x * factor, -1e7, 1e7),
-    y: clamp(effect.y * factor, -1e7, 1e7),
-    spread: clamp(effect.spread * factor, -1e7, 1e7),
-    ...((effect.kind === 'glass' || effect.kind === 'texture') && !effect.glass && !effect.texture
-      ? { amount: clamp(effect.amount * factor, -1e7, 1e7) } : {}),
-    ...(effect.zoomBlur ? { zoomBlur: { ...effect.zoomBlur, amount: clamp(effect.zoomBlur.amount * factor, 0, 1000) } } : {}),
-    ...(effect.gradientBlur ? { gradientBlur: scaledGradientBlur(effect.gradientBlur, factor) } : {}),
-    ...(effect.inactiveGradientBlur ? { inactiveGradientBlur: {
-      baseRadius: clamp(effect.inactiveGradientBlur.baseRadius * factor, 0, 1000),
-      parameters: scaledGradientBlur(effect.inactiveGradientBlur.parameters, factor),
-    } } : {}),
-    ...(effect.glass ? {
-      glass: {
-        ...effect.glass,
-        depth: clamp(effect.glass.depth * factor, 0, 1000),
-        ...(effect.glass.bevelSize !== undefined ? { bevelSize: clamp(effect.glass.bevelSize * factor, 0.001, 1000) } : {}),
-      },
-    } : {}),
-    ...(effect.noise ? {
-      noise: { ...effect.noise, noiseSize: effect.noise.noiseSize.map(value => clamp(value * factor, 0.001, 10000)) as [number, number] },
-    } : {}),
-    ...(effect.texture ? {
-      texture: { ...effect.texture, noiseSize: effect.texture.noiseSize.map(value => clamp(value * factor, 0.001, 10000)) as [number, number] },
-    } : {}),
-  }))
+  if (n.strokes.length) patch.strokes = scaleStrokes(n.strokes, factor)
+  if (n.effects.length) patch.effects = scaleEffects(n.effects, factor)
   const scaleLayoutGrid = (grid: NonNullable<DesignNode['layoutGrid']>) => ({
     ...grid,
     gutter: clamp(grid.gutter * factor, 0, 1e7),
@@ -613,12 +620,28 @@ function scaledOverrideFields(node: DesignNode, factor: number, doc: DesignDocum
   fields.transform = [t[0], t[1], t[2], t[3], t[4] * factor, t[5] * factor]
   return { fields, baked }
 }
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+function mergedPropertyValues(...sources: Array<Record<string, unknown> | undefined>): Record<string, unknown> {
+  const merged: Record<string, unknown> = {}
+  for (const source of sources) {
+    if (!source) continue
+    for (const [k, v] of Object.entries(source)) {
+      if (v !== undefined) merged[k] = v
+    }
+  }
+  return merged
+}
 function resolveBoundInstanceSwap(
   doc: DesignDocument,
   parentNode: DesignNode,
-  source: NonNullable<DesignNode['instance']>,
+  propertyValues: Record<string, unknown>,
   key: string,
   child: DesignNode,
+  fullKey?: string,
 ): string | undefined {
   const properties: Record<string, NonNullable<DesignNode['component']>['properties'][string]> = {}
   const ownerSet = Object.values(doc.nodes).find(
@@ -634,9 +657,9 @@ function resolveBoundInstanceSwap(
       ...(prop.alsoTargets ?? []),
       ...(prop.variantTargets?.[parentNode.id] ?? []),
     ])
-    if (!targets.has(key) && !targets.has(localKey) && !targets.has(child.id)) continue
-    const value = Object.hasOwn(source.propertyValues, propId)
-      ? source.propertyValues[propId]
+    if (!targets.has(key) && !targets.has(localKey) && !targets.has(child.id) && !(fullKey && targets.has(fullKey))) continue
+    const value = Object.hasOwn(propertyValues, propId)
+      ? propertyValues[propId]
       : prop.variantValues && Object.hasOwn(prop.variantValues, parentNode.id)
         ? prop.variantValues[parentNode.id]
         : prop.defaultValue
@@ -677,7 +700,14 @@ function scaledInstanceSubtree(
     }
     return qualified
   }
-  const visit = (parent: string, prefix: string, local: OverrideFields, depth: number): void => {
+  const visit = (
+    parent: string,
+    prefix: string,
+    local: OverrideFields,
+    depth: number,
+    currentTemplate: DesignNode,
+    currentPropertyValues: Record<string, unknown>,
+  ): void => {
     if (depth > 32) return
     const container = doc.nodes[parent]
     if (!container) return
@@ -685,15 +715,24 @@ function scaledInstanceSubtree(
       const child = doc.nodes[childId]
       if (!child) continue
       const key = prefix + (child.componentKey || child.id)
+      const relativeKey = prefix ? key.slice(prefix.length) : key
       const owned: Record<string, unknown> | undefined = source.overrides[key]
       const rootScoped: Record<string, unknown> | undefined = child.instance
         ? mergeOverrideFields(local[`${key}/$root`], source.overrides[`${key}/$root`])
         : undefined
+      const derived = derivedByKey.get(key)
+      const derivedSwapId = derived?.instance?.componentId
+      const resolvedDerivedSwap =
+        child.instance && derivedSwapId && derivedSwapId !== child.instance.componentId && doc.nodes[derivedSwapId]?.component
+          ? derivedSwapId
+          : undefined
       const swap: string | undefined = child.instance
         ? (typeof owned?.swapComponent === 'string' ? owned.swapComponent
           : typeof rootScoped?.swapComponent === 'string' ? rootScoped.swapComponent
           : typeof local[key]?.swapComponent === 'string' ? local[key].swapComponent
-          : resolveBoundInstanceSwap(doc, template, source, key, child))
+          : resolveBoundInstanceSwap(doc, currentTemplate, currentPropertyValues, relativeKey, child, key)
+            ?? (currentTemplate !== template ? resolveBoundInstanceSwap(doc, template, source.propertyValues, key, child) : undefined)
+            ?? resolvedDerivedSwap)
         : undefined
       const swappedTarget = child.instance && swap && swap !== child.instance.componentId && doc.nodes[swap]?.component
         ? doc.nodes[swap]
@@ -726,7 +765,6 @@ function scaledInstanceSubtree(
         rootScoped,
         owned,
       )
-      const derived = derivedByKey.get(key)
       if (derived && (hasRootModeOverride || Object.hasOwn(explicit, 'styleRefs') || Object.hasOwn(explicit, 'bindings') || Object.hasOwn(explicit, 'variableModes'))) {
         const baseRecord = base as unknown as Record<string, unknown>
         const derivedRecord = derived as unknown as Record<string, unknown>
@@ -743,13 +781,20 @@ function scaledInstanceSubtree(
       if (child.instance) {
         const nestedLocal = { ...qualify(child.instance.overrides, key), ...local }
         const target = swap ?? child.instance.componentId
-        if (doc.nodes[target]?.component) visit(target, `${key}/`, nestedLocal, depth + 1)
+        const nextTemplate = doc.nodes[target]
+        const nestedPropertyValues = mergedPropertyValues(
+          child.instance.propertyValues,
+          recordOf(local[key]?.propertyValues),
+          recordOf(rootScoped?.propertyValues),
+          recordOf(owned?.propertyValues),
+        )
+        if (nextTemplate?.component) visit(target, `${key}/`, nestedLocal, depth + 1, nextTemplate, nestedPropertyValues)
       } else if (child.children.length > 0) {
-        visit(child.id, prefix, local, depth + 1)
+        visit(child.id, prefix, local, depth + 1, currentTemplate, currentPropertyValues)
       }
     }
   }
-  visit(template.id, '', {}, 0)
+  visit(template.id, '', {}, 0, template, source.propertyValues)
   const rootBase = overriddenNode(template, source.overrides.$root)
   if (n.bindings && Object.keys(n.bindings).length) {
     rootBase.bindings = { ...(rootBase.bindings ?? {}), ...n.bindings }
@@ -814,6 +859,11 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
         patches[id] = rest
       } else if (rootSpatial && typeof rootSpatial === 'object')
         patches[id] = { ...patches[id], spatial: rootSpatial as DesignNode['spatial'] }
+      if (n.instance.slotContents) {
+        for (const slotRoots of Object.values(n.instance.slotContents)) {
+          for (const slotRootId of slotRoots) visit(slotRootId, factor, false, undefined, true)
+        }
+      }
       return
     }
     const childFrameScaled = frameAncestorScaled || n.kind !== 'group'
@@ -835,11 +885,139 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
   }
   return patches
 }
+export type SelectionScaleBakePlan = {
+  ids: string[]
+  patches: Record<string, Partial<DesignNode>>
+  factor: number
+  rootPivots: Record<string, Point>
+}
+function scaleAnimationPose(pose: Pose, factor: number, pivot: Point): void {
+  const t = pose.transform
+  pose.transform = [
+    t[0], t[1], t[2], t[3],
+    clamp(pivot.x + (t[4] - pivot.x) * factor, -1e7, 1e7),
+    clamp(pivot.y + (t[5] - pivot.y) * factor, -1e7, 1e7),
+  ]
+  pose.width = clamp(pose.width * factor, 0, 1e7)
+  pose.height = clamp(pose.height * factor, 0, 1e7)
+  if (pose.radii.some(value => value !== 0)) {
+    pose.radii = pose.radii.map(value => scaleRadius(value, factor)) as DesignNode['radii']
+  }
+  if (pose.cornerRadius) pose.cornerRadius = scaleRadius(pose.cornerRadius, factor)
+  if (pose.layoutGap !== undefined) pose.layoutGap = clamp(pose.layoutGap * factor, -1e5, 1e5)
+  if (pose.spatial) {
+    pose.spatial = {
+      ...pose.spatial,
+      depth: clamp(pose.spatial.depth * factor, -1e6, 1e6),
+      ...(pose.spatial.extrusion ? {
+        extrusion: {
+          ...pose.spatial.extrusion,
+          depth: clamp(pose.spatial.extrusion.depth * factor, 0, 2000),
+        },
+      } : {}),
+    }
+  }
+  const fills = scaledPaints(pose.fills, factor)
+  if (fills) pose.fills = fills
+  if (pose.strokes.length) pose.strokes = scaleStrokes(pose.strokes, factor)
+  if (pose.effects.length) pose.effects = scaleEffects(pose.effects, factor)
+  if (pose.network) pose.network = scaleNetwork(pose.network, factor)
+  if (pose.vectorGeometry) pose.vectorGeometry = scaleVectorGeometry(pose.vectorGeometry, factor)
+}
+/** Apply a baked scale plan to node patches, attached review positions, and
+ * animation keyframes/properties/motion paths in one document draft. */
+export function applySelectionScaleBake(
+  doc: DesignDocument,
+  plan: { ids: readonly string[]; patches: Record<string, Partial<DesignNode>>; factor?: number; rootPivots?: Readonly<Record<string, Point>> },
+): void {
+  for (const [id, patch] of Object.entries(plan.patches)) {
+    const node = doc.nodes[id]
+    if (node) applyScaleNodePatch(node, patch, doc)
+  }
+  const factor = plan.factor ?? 1
+  if (!Number.isFinite(factor) || factor === 1) return
+  const scaledIds = new Set(Object.keys(plan.patches))
+  const isScaledNode = (nodeId: string | undefined): boolean => {
+    if (!nodeId) return false
+    if (scaledIds.has(nodeId)) return true
+    const originOwner = doc.nodes[nodeId]?.instanceOrigin?.owner
+    return !!originOwner && scaledIds.has(originOwner)
+  }
+  if (doc.reviews?.length) {
+    for (const review of doc.reviews) {
+      if (!isScaledNode(review.nodeId)) continue
+      review.position = {
+        x: clamp(review.position.x * factor, -1e7, 1e7),
+        y: clamp(review.position.y * factor, -1e7, 1e7),
+      }
+    }
+  }
+  if (doc.animations?.length) {
+    for (const clip of doc.animations) {
+      for (const track of clip.tracks) {
+        if (!isScaledNode(track.nodeId)) continue
+        const pivot = plan.rootPivots?.[track.nodeId] ?? { x: 0, y: 0 }
+        const scalePt = (x: number, y: number): Point => ({
+          x: clamp(pivot.x + (x - pivot.x) * factor, -1e7, 1e7),
+          y: clamp(pivot.y + (y - pivot.y) * factor, -1e7, 1e7),
+        })
+        for (const kf of track.keyframes) scaleAnimationPose(kf.value, factor, pivot)
+        for (const kf of track.authoredKeyframes ?? []) scaleAnimationPose(kf.value, factor, pivot)
+        if (track.properties) {
+          for (const kf of track.properties.position ?? []) kf.value = scalePt(kf.value.x, kf.value.y)
+          for (const kf of track.properties.size ?? []) {
+            kf.value = {
+              width: clamp(kf.value.width * factor, 0, 1e7),
+              height: clamp(kf.value.height * factor, 0, 1e7),
+            }
+          }
+          for (const kf of track.properties.radii ?? []) {
+            kf.value = kf.value.map(value => scaleRadius(value, factor)) as [number, number, number, number]
+          }
+          for (const kf of track.properties.fills ?? []) {
+            const fills = scaledPaints(kf.value, factor)
+            if (fills) kf.value = fills
+          }
+          for (const kf of track.properties.strokes ?? []) {
+            if (kf.value.length) kf.value = scaleStrokes(kf.value, factor)
+          }
+          for (const kf of track.properties.effects ?? []) {
+            if (kf.value.length) kf.value = scaleEffects(kf.value, factor)
+          }
+        }
+        if (track.motionPath) {
+          track.motionPath = {
+            ...track.motionPath,
+            points: track.motionPath.points.map(pt => {
+              const p = scalePt(pt.x, pt.y)
+              const inPt = pt.inX !== undefined && pt.inY !== undefined ? scalePt(pt.inX, pt.inY) : undefined
+              const outPt = pt.outX !== undefined && pt.outY !== undefined ? scalePt(pt.outX, pt.outY) : undefined
+              return {
+                x: p.x,
+                y: p.y,
+                ...(inPt ? { inX: inPt.x, inY: inPt.y } : {}),
+                ...(outPt ? { outX: outPt.x, outY: outPt.y } : {}),
+              }
+            }),
+          }
+        }
+      }
+      for (const textAnim of clip.motion?.textAnimations ?? []) {
+        if (!isScaledNode(textAnim.nodeId)) continue
+        for (const effect of textAnim.effects) {
+          if (effect.property === 'x' || effect.property === 'y') {
+            effect.amount = clamp(effect.amount * factor, -4096, 4096)
+          }
+        }
+      }
+    }
+  }
+}
 /** UI scale plan: the same guards as the matrix planner, but every patch is
  * baked geometry so Sketch export never sees a scaled transform. Auto-layout
  * flow children are allowed; their parent reflows after the size change. */
 export function prepareSelectionScaleBake(doc: DesignDocument, pageId: string, selected: readonly string[], factor: number, anchor = 4,
-  state: { fresh: boolean } = { fresh: true }): { ids: string[]; patches: Record<string, Partial<DesignNode>> } {
+  state: { fresh: boolean } = { fresh: true }): SelectionScaleBakePlan {
   if (!selected.length || selected.length !== new Set(selected).size) rejectScale('invalid_params', 'Select distinct node identifiers')
   if (!Number.isFinite(factor) || factor < .01 || factor > 1e4 || !Number.isInteger(anchor) || anchor < 0 || anchor > 8)
     rejectScale('invalid_params', 'Scale factor must be 0.01–10000 and anchor must be an integer 0–8')
@@ -864,8 +1042,16 @@ export function prepareSelectionScaleBake(doc: DesignDocument, pageId: string, s
     const frame = selectionScaleFrame(doc, pageId, ids, parents)
     if (![frame.box.x, frame.box.y, frame.width, frame.height].every(Number.isFinite))
       rejectScale('geometry_unavailable', 'Scale bounds must be finite')
-    const patches = scaleSubtreePatches(doc, ids, factor, scaleAnchor(frame, anchor))
-    return { ids, patches: factor === 1 ? {} : patches }
+    const anchorWorld = scaleAnchor(frame, anchor)
+    const rootPivots: Record<string, Point> = {}
+    for (const id of ids) {
+      const rootNode = doc.nodes[id]
+      if (!rootNode) continue
+      const local = apply(inverse(worldMatrix(doc, id, parents)), anchorWorld)
+      rootPivots[id] = apply(rootNode.transform, local)
+    }
+    const patches = scaleSubtreePatches(doc, ids, factor, anchorWorld)
+    return { ids, patches: factor === 1 ? {} : patches, factor, rootPivots }
   } catch (error) {
     if (error instanceof SelectionScaleError) throw error
     return rejectScale('unsupported_transform', error instanceof Error ? error.message : String(error))

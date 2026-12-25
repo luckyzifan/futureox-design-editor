@@ -1,14 +1,16 @@
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
-import { apply, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
+import { apply, bounds, boxPoints, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { relativeBase } from './layout-sizing'
-import { defaultSizing, type CurveCommand, type DesignDocument, type DesignNode, type Matrix, type Network, type Point, type VectorGeometry } from './model'
+import { defaultSizing, type Bounds, type CurveCommand, type DesignDocument, type DesignNode, type Matrix, type Network, type Point, type VectorCornerSource, type VectorGeometry } from './model'
 import { translateProfessional } from './professional-dialog-messages'
+import { repeatAfterLocalTransform } from './repeat-transforms'
 import { interactivePath } from './selection-hierarchy'
 import { resizedNode } from './selection-properties'
 import { nearestPixel, stablePixelEdge as stableEdge } from './commands/affine'
 import { unbindNodeProperties } from './node-bindings'
+import { cornerAnchorNetwork, editVectorCornerRadii } from './vector-point-corners'
 
 function snap(value: number) {
   return Number.isFinite(value) ? nearestPixel(value) : value
@@ -34,6 +36,32 @@ function snapCurveCommands(commands: readonly CurveCommand[]): { commands: Curve
   return { commands: out, changed }
 }
 
+function scaleNetworkAxes(network: Network, sx: number, sy: number): Network {
+  const pt = (value: { x: number; y: number }) => ({ ...value, x: value.x * sx, y: value.y * sy })
+  return {
+    ...network,
+    vertices: network.vertices.map(vertex => pt(vertex) as Network['vertices'][number]),
+    edges: network.edges.map(edge => ({
+      ...edge,
+      ...(edge.c1 ? { c1: pt(edge.c1) } : {}),
+      ...(edge.c2 ? { c2: pt(edge.c2) } : {}),
+    })),
+  }
+}
+
+function networkHasSpan(network: Network): boolean {
+  if (network.vertices.length < 2) return false
+  const [first, ...rest] = network.vertices
+  for (const v of rest) {
+    if (Math.hypot(v.x - first.x, v.y - first.y) >= 1e-6) return true
+  }
+  for (const e of network.edges) {
+    if (e.c1 && Math.hypot(e.c1.x - first.x, e.c1.y - first.y) >= 1e-6) return true
+    if (e.c2 && Math.hypot(e.c2.x - first.x, e.c2.y - first.y) >= 1e-6) return true
+  }
+  return false
+}
+
 function snapNetwork(network: Network): { network: Network; changed: boolean } {
   let changed = false
   const point = (value: { x: number; y: number }) => {
@@ -53,7 +81,55 @@ function snapNetwork(network: Network): { network: Network; changed: boolean } {
   return { network: next, changed }
 }
 
+function snappedCornerSource(source: VectorCornerSource): { source: VectorCornerSource; changed: boolean } {
+  const [sx, sy] = source.scale
+  const anchored = cornerAnchorNetwork(source)
+  const snapped = snapNetwork(anchored)
+  if (!snapped.changed) return { source, changed: false }
+  if (sx === 1 && sy === 1) {
+    return { source: { ...source, network: snapped.network }, changed: true }
+  }
+  const unscale = (p: { x: number; y: number }) => ({ ...p, x: p.x / sx, y: p.y / sy })
+  const network: Network = {
+    ...snapped.network,
+    vertices: snapped.network.vertices.map(v => unscale(v) as Network['vertices'][number]),
+    edges: snapped.network.edges.map(edge => ({
+      ...edge,
+      ...(edge.c1 ? { c1: unscale(edge.c1) } : {}),
+      ...(edge.c2 ? { c2: unscale(edge.c2) } : {}),
+    })),
+  }
+  return { source: { ...source, network }, changed: true }
+}
+
 function snappedVectorGeometry(geometry: VectorGeometry): { geometry: VectorGeometry; changed: boolean } {
+  if (geometry.cornerSource) {
+    const snappedSource = snappedCornerSource(geometry.cornerSource)
+    const stroke = geometry.stroke ? snapCurveCommands(geometry.stroke) : undefined
+    if (!snappedSource.changed && !stroke?.changed) return { geometry, changed: false }
+    if (snappedSource.changed) {
+      try {
+        const rebuilt = editVectorCornerRadii(
+          { ...geometry, cornerSource: snappedSource.source },
+          snappedSource.source.radii,
+        )
+        return {
+          changed: true,
+          geometry: {
+            ...rebuilt,
+            ...(stroke ? { stroke: stroke.commands } : {}),
+          },
+        }
+      } catch (error) {
+        void error
+      }
+    } else if (stroke?.changed) {
+      return {
+        changed: true,
+        geometry: { ...geometry, stroke: stroke.commands },
+      }
+    }
+  }
   const fill = snapCurveCommands(geometry.fill)
   const stroke = geometry.stroke ? snapCurveCommands(geometry.stroke) : undefined
   if (!fill.changed && !stroke?.changed) return { geometry, changed: false }
@@ -63,8 +139,6 @@ function snappedVectorGeometry(geometry: VectorGeometry): { geometry: VectorGeom
       ...geometry,
       fill: fill.commands,
       ...(stroke ? { stroke: stroke.commands } : {}),
-      // cornerSource is the source corner recipe, not a second render contour;
-      // snapping its points would silently detach radii from the rendered curves.
       ...(geometry.cornerSource ? { cornerSource: geometry.cornerSource } : {}),
     },
   }
@@ -169,6 +243,30 @@ function snapExactInteger(value: number | undefined): number | undefined {
   return Math.abs(value - rounded) <= 1e-9 ? rounded : value
 }
 
+function textPathParentBounds(layer: DesignNode, matrix: Matrix): Bounds {
+  return bounds(boxPoints({ x: 0, y: 0, width: layer.width, height: layer.height }).map(p => apply(matrix, p)))
+}
+
+function alignedTextPath(
+  textPath: NonNullable<DesignNode['textPath']>,
+  sx: number,
+  sy: number,
+  snapVertices: boolean,
+): NonNullable<DesignNode['textPath']> {
+  const scaled = (sx !== 1 || sy !== 1) ? scaleNetworkAxes(textPath.network, sx, sy) : textPath.network
+  const snapped = snapVertices ? snapNetwork(scaled) : { network: scaled, changed: false }
+  const network = snapped.changed && networkHasSpan(snapped.network) ? snapped.network : scaled
+  const scaleAvg = (sx + sy) / 2
+  const nextOffset = sx !== 1 || sy !== 1 ? textPath.offset * scaleAvg : textPath.offset
+  const nextNormal = sx !== 1 || sy !== 1 ? textPath.normal * scaleAvg : textPath.normal
+  return {
+    ...textPath,
+    network,
+    offset: Number.isFinite(nextOffset) ? nextOffset : textPath.offset,
+    normal: Number.isFinite(nextNormal) ? nextNormal : textPath.normal,
+  }
+}
+
 function applyPixelTransform(editor: Editor, label: string,
   transformLayer: (doc: DesignDocument, id: string, matrix: Matrix, parents: ParentMap) => Matrix | PixelPatch | undefined) {
   const { doc, page, tool, selection } = editor.state
@@ -203,15 +301,20 @@ function applyPixelTransform(editor: Editor, label: string,
     if (!result) continue
     const transform = Array.isArray(result) ? result : result.transform
     const extra = Array.isArray(result) ? undefined : result.patch
+    const sx = Math.hypot(transform[0], transform[1]) / Math.hypot(layer.transform[0], layer.transform[1])
+    const sy = Math.hypot(transform[2], transform[3]) / Math.hypot(layer.transform[2], layer.transform[3])
     const axes = (['width', 'height'] as const).filter((_, i) => {
-      const at = i * 2
-      return Math.abs(Math.hypot(transform[at], transform[at + 1]) /
-        Math.hypot(layer.transform[at], layer.transform[at + 1]) - 1) > 1e-10
+      const ratio = i === 0 ? sx : sy
+      return Math.abs(ratio - 1) > 1e-10
     })
     const base = axes.length ? resizedNode(layer, transform, axes, true) : { transform }
     if (axes.length) {
       if (base.width !== undefined) base.width = snapExactInteger(base.width)
       if (base.height !== undefined) base.height = snapExactInteger(base.height)
+      if (layer.textPath && !extra?.textPath) {
+        const rotated = Math.abs(layer.transform[0]) > 1e-9 && Math.abs(layer.transform[1]) > 1e-9
+        base.textPath = alignedTextPath(layer.textPath, sx, sy, !rotated)
+      }
       const parentNode = parent ? doc.nodes[parent] : undefined
       if (parentNode && layer.sizing) {
         const nextSizing = { ...defaultSizing(), ...(base.sizing ?? layer.sizing) }
@@ -231,7 +334,17 @@ function applyPixelTransform(editor: Editor, label: string,
         if (restoredRelative) base.sizing = nextSizing
       }
     }
-    patches.set(id, extra ? { ...base, ...extra } : base)
+    const merged: Partial<DesignNode> = extra ? { ...base, ...extra } : base
+    if (layer.repeat && merged.transform) {
+      const nextRepeat = repeatAfterLocalTransform(layer.transform, merged.transform, merged.repeat ?? layer.repeat)
+      const px = snapExactInteger(nextRepeat.pivot.x)
+      const py = snapExactInteger(nextRepeat.pivot.y)
+      merged.repeat = {
+        ...nextRepeat,
+        pivot: { x: px ?? nextRepeat.pivot.x, y: py ?? nextRepeat.pivot.y },
+      }
+    }
+    patches.set(id, merged)
     if (axes.length && layer.kind !== 'group') unbindAxes.set(id, [...axes])
   }
   if (patches.size)
@@ -248,11 +361,20 @@ export function fitSelectionToPixelBounds(editor: Editor) {
   applyPixelTransform(editor, '贴合像素边界', (doc, id, matrix, parents) => {
     const layer = doc.nodes[id]
     if (layer?.connector) return snapConnector(doc, layer, parents, 'fit')
-    const box = selectionParentBounds(doc, id, matrix)
+    const rotated = Math.abs(matrix[0]) > 1e-9 && Math.abs(matrix[1]) > 1e-9
+    const box = layer?.textPath ? textPathParentBounds(layer, matrix) : selectionParentBounds(doc, id, matrix)
     const left = stableEdge(box.x), top = stableEdge(box.y)
     const right = stableEdge(box.x + box.width), bottom = stableEdge(box.y + box.height)
     const x = Math.floor(left), y = Math.floor(top), r = Math.ceil(right), b = Math.ceil(bottom)
-    if (x === left && y === top && r === right && b === bottom) return
+    if (x === left && y === top && r === right && b === bottom) {
+      if (layer?.textPath && !rotated) {
+        const snapped = snapNetwork(layer.textPath.network)
+        if (snapped.changed && networkHasSpan(snapped.network)) {
+          return { transform: matrix, patch: { textPath: { ...layer.textPath, network: snapped.network } } }
+        }
+      }
+      return
+    }
     const hugWidth = layer?.sizing?.width === 'hug'
     const hugHeight = layer?.sizing?.height === 'hug'
     // Never write a non-unit scale matrix onto a group container (#4944) or
@@ -263,7 +385,6 @@ export function fitSelectionToPixelBounds(editor: Editor) {
     }
     // Non-axis-aligned rotated layers cannot accept unequal parent-axis scale
     // without introducing permanent parallelogram shear (#4944, #4948).
-    const rotated = Math.abs(matrix[0]) > 1e-9 && Math.abs(matrix[1]) > 1e-9
     if (rotated && (hugWidth || hugHeight)) {
       if (x === left && y === top) return
       return multiply([1, 0, 0, 1, x - box.x, y - box.y], matrix)
@@ -362,8 +483,10 @@ export function roundSelectionToPixels(editor: Editor) {
       // the correction for a rotated container and moves it along the wrong axis.
       return multiply([1, 0, 0, 1, targetX - box.x, targetY - box.y], matrix)
     }
-    const local = selectionLocalBounds(doc, id)
-    const { x, y } = selectionParentBounds(doc, id, matrix)
+    const local = layer?.textPath
+      ? { x: 0, y: 0, width: layer.width, height: layer.height }
+      : selectionLocalBounds(doc, id)
+    const { x, y } = layer?.textPath ? textPathParentBounds(layer, matrix) : selectionParentBounds(doc, id, matrix)
     const width = stableEdge(local.width * Math.hypot(matrix[0], matrix[1]))
     const height = stableEdge(local.height * Math.hypot(matrix[2], matrix[3]))
     const hugWidth = layer?.sizing?.width === 'hug'
@@ -371,10 +494,21 @@ export function roundSelectionToPixels(editor: Editor) {
     const sx = !hugWidth && width > 0 ? Math.max(1, nearestPixel(width)) / width : 1
     const sy = !hugHeight && height > 0 ? Math.max(1, nearestPixel(height)) / height : 1
     const targetX = nearestPixel(x), targetY = nearestPixel(y)
-    if (sx === 1 && sy === 1 && targetX === stableEdge(x) && targetY === stableEdge(y)) return
+    if (sx === 1 && sy === 1 && targetX === stableEdge(x) && targetY === stableEdge(y)) {
+      if (layer?.textPath) {
+        const rotated = Math.abs(matrix[0]) > 1e-9 && Math.abs(matrix[1]) > 1e-9
+        if (!rotated) {
+          const snapped = snapNetwork(layer.textPath.network)
+          if (snapped.changed && networkHasSpan(snapped.network)) {
+            return { transform: matrix, patch: { textPath: { ...layer.textPath, network: snapped.network } } }
+          }
+        }
+      }
+      return
+    }
     // Size follows the layer's own axes. Position follows the canvas bounds.
     const resized = multiply(matrix, [sx, 0, 0, sy, 0, 0])
-    const next = selectionParentBounds(doc, id, resized)
+    const next = layer?.textPath ? textPathParentBounds(layer, resized) : selectionParentBounds(doc, id, resized)
     resized[4] += targetX - next.x
     resized[5] += targetY - next.y
     return resized

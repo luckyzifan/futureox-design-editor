@@ -584,3 +584,152 @@ test('Code Connect desktop tools share a persisted host store across facade life
   assert.equal(deletedMap.mappings[0].invalidReason, 'node_missing')
   assert.equal((await third.api.callTool('get_code_connect_suggestions', { nodeId: 'comp-3' }, {})).error.code, 'unsupported_remote_capability')
 })
+
+test('#7291 get_motion_context maps named Penner easings, hold steps, width/height channels, track.properties, and clip.motion pathTrims/textAnimations', async () => {
+  const clip = {
+    id: 'clip-1',
+    name: 'Hero',
+    pageId: 'page-1',
+    durationMs: 600,
+    delayMs: 100,
+    repeat: 'once',
+    tracks: [
+      {
+        nodeId: 'n1',
+        keyframes: [
+          {
+            timeMs: 0,
+            easing: { kind: 'named', name: 'ease-out-cubic' },
+            value: { transform: [1, 0, 0, 1, 0, 0], opacity: 0, width: 100, height: 40 },
+          },
+          {
+            timeMs: 300,
+            easing: { kind: 'hold' },
+            value: { transform: [1, 0, 0, 1, 80, 0], opacity: 0.5, width: 160, height: 40 },
+          },
+          {
+            timeMs: 600,
+            easing: { kind: 'named', name: 'ease-in-out-expo' },
+            value: { transform: [1, 0, 0, 1, 120, 0], opacity: 1, width: 220, height: 80 },
+          },
+        ],
+        properties: {
+          cornerRadius: [
+            { timeMs: 0, easing: { kind: 'named', name: 'ease-in-out' }, value: 4 },
+            { timeMs: 600, easing: { kind: 'linear' }, value: 24 },
+          ],
+          fills: [
+            { timeMs: 0, easing: { kind: 'linear' }, value: [{ kind: 'linear-gradient', stops: [] }] },
+            { timeMs: 600, easing: { kind: 'linear' }, value: [{ kind: 'linear-gradient', stops: [] }] },
+          ],
+        },
+      },
+      {
+        nodeId: 'n4-props-only',
+        keyframes: [],
+        properties: {
+          radii: [
+            { timeMs: 0, easing: { kind: 'hold' }, value: [4, 4, 4, 4] },
+            { timeMs: 600, easing: { kind: 'named', name: 'ease-out-quad' }, value: [12, 8, 12, 8] },
+          ],
+        },
+      },
+    ],
+    motion: {
+      pathTrims: [
+        {
+          nodeId: 'n2',
+          start: [{ timeMs: 0, value: 0, easing: { kind: 'linear' } }],
+          end: [
+            { timeMs: 0, value: 0, easing: { kind: 'named', name: 'ease-out-cubic' } },
+            { timeMs: 600, value: 1, easing: { kind: 'linear' } },
+          ],
+        },
+      ],
+      textAnimations: [
+        {
+          nodeId: 'n3',
+          effects: [
+            {
+              property: 'opacity',
+              unit: 'character',
+              amount: 0,
+              durationMs: 300,
+              staggerMs: 40,
+              reverse: false,
+              exit: false,
+              easing: { kind: 'named', name: 'ease-out-cubic' },
+            },
+          ],
+        },
+      ],
+    },
+  }
+  const nodes = {
+    n1: { id: 'n1', pageId: 'page-1' },
+    n2: { id: 'n2', pageId: 'page-1' },
+    n3: { id: 'n3', pageId: 'page-1' },
+    'n4-props-only': { id: 'n4-props-only', pageId: 'page-1' },
+    root: { id: 'root', pageId: 'page-1' },
+  }
+  const { api } = facade({
+    'node.get': req => ({ node: nodes[req.params.id] }),
+    'node.find': () => ({ nodes: Object.values(nodes), nextCursor: null }),
+    'animation.list': () => ({ clips: [{ id: 'clip-1', name: 'Hero', pageId: 'page-1', durationMs: 600, delayMs: 100, repeat: 'once' }] }),
+    'animation.get': () => clip,
+    'prototype.get': () => ({ interactions: {} }),
+  })
+
+  // 1. Named Penner easings -> standard cubic-bezier, hold -> steps(1, end), width/height + track.properties exported
+  const n1 = ok(await api.callTool('get_motion_context', { nodeId: 'n1', fileKey: 'k' }, {})).result
+  assert.equal(n1.clips.length, 1)
+  assert.doesNotMatch(n1.css, /ease-out-cubic|ease-in-out-expo/)
+  assert.match(n1.css, /animation-timing-function: cubic-bezier\(0\.33, 1, 0\.68, 1\);/)
+  assert.match(n1.css, /animation-timing-function: steps\(1, end\);/)
+  assert.match(n1.css, /animation-timing-function: cubic-bezier\(0\.87, 0, 0\.13, 1\);/)
+  assert.match(n1.css, /width: 100px/)
+  assert.match(n1.css, /width: 160px/)
+  assert.match(n1.css, /width: 220px/)
+  assert.match(n1.css, /height: 40px/)
+  assert.match(n1.css, /height: 80px/)
+  // Independent property tracks exported in JSON & supported CSS (border-radius) + diagnostic for unmappable fills
+  assert.equal(n1.clips[0].tracks[0].properties.cornerRadius.length, 2)
+  assert.equal(n1.clips[0].tracks[0].properties.fills.length, 2)
+  assert.match(n1.css, /@keyframes futureox-clip-1-n1-cornerRadius/)
+  assert.match(n1.css, /animation-timing-function: ease-in-out; border-radius: 4px/)
+  assert.match(n1.css, /border-radius: 24px/)
+  assert.ok(n1.diagnostics.some(d => d.kind === 'unmappable_property' && d.property === 'fills' && d.nodeId === 'n1'))
+
+  // 2. Track with ONLY track.properties and empty keyframes is not skipped
+  const n4 = ok(await api.callTool('get_motion_context', { nodeId: 'n4-props-only', fileKey: 'k' }, {})).result
+  assert.equal(n4.clips.length, 1)
+  assert.equal(n4.clips[0].tracks.length, 1)
+  assert.equal(n4.clips[0].tracks[0].properties.radii.length, 2)
+  assert.match(n4.css, /border-radius: 4px/)
+  assert.match(n4.css, /border-radius: 12px 8px 12px 8px/)
+  assert.match(n4.css, /steps\(1, end\)/)
+  assert.match(n4.css, /cubic-bezier\(0\.5, 1, 0\.89, 1\)/)
+
+  // 3. Pure pathTrim-only node returns 1 clip with clip.motion.pathTrims (not 0 clips)
+  const n2 = ok(await api.callTool('get_motion_context', { nodeId: 'n2', fileKey: 'k' }, {})).result
+  assert.equal(n2.clips.length, 1)
+  assert.equal(n2.clips[0].motion.pathTrims.length, 1)
+  assert.equal(n2.clips[0].motion.pathTrims[0].nodeId, 'n2')
+  assert.equal(n2.clips[0].motion.pathTrims[0].end.length, 2)
+  assert.ok(n2.diagnostics.some(d => d.kind === 'path_trim' && d.nodeId === 'n2'))
+
+  // 4. Pure textAnimation-only node returns 1 clip with clip.motion.textAnimations (not 0 clips)
+  const n3 = ok(await api.callTool('get_motion_context', { nodeId: 'n3', fileKey: 'k' }, {})).result
+  assert.equal(n3.clips.length, 1)
+  assert.equal(n3.clips[0].motion.textAnimations.length, 1)
+  assert.equal(n3.clips[0].motion.textAnimations[0].nodeId, 'n3')
+  assert.equal(n3.clips[0].motion.textAnimations[0].effects[0].unit, 'character')
+  assert.ok(n3.diagnostics.some(d => d.kind === 'text_animation' && d.nodeId === 'n3'))
+
+  // 5. Recursive subtree query captures keyframe tracks, property tracks, pathTrims, and textAnimations together
+  const recursive = ok(await api.callTool('get_motion_context', { nodeId: 'root', fileKey: 'k', recursive: true }, {})).result
+  assert.equal(recursive.clips.length, 1)
+  assert.equal(recursive.clips[0].tracks.length, 2)
+  assert.equal(recursive.clips[0].motion.pathTrims.length, 1)
+  assert.equal(recursive.clips[0].motion.textAnimations.length, 1)
+})
