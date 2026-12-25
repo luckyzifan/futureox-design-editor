@@ -309,7 +309,7 @@ describe('#5548 Sketch Palettes 2.22 original package local workflows', () => {
     expect(editor.canUndo).toBe(false)
   })
 
-  it('reports non-JavaScript CocoaScript-style source as structured unsupported_api instead of a raw parser error', async () => {
+  it('reports malformed JavaScript as structured invalid_plugin instead of a raw parser error', async () => {
     const doc = blank('Sketch Palettes syntax fallback')
     const editor = makeEditor(doc)
     const beforeFd = encodeDocumentBinary(editor.authoredDocument)
@@ -331,8 +331,10 @@ describe('#5548 Sketch Palettes 2.22 original package local workflows', () => {
       `]]),
     )
     await expect(openPlugin(editor, broken, { command: 'loadPalette' })).rejects.toMatchObject({
-      code: 'unsupported_api',
-      message: expect.stringMatching(/not valid isolated JavaScript/),
+      // The fixture has an unmatched closing parenthesis, not a supported
+      // legacy selector. Lazy script admission marks malformed input invalid.
+      code: 'invalid_plugin',
+      message: expect.stringMatching(/Sketch script "sketchPalettes\.js" is not valid JavaScript/),
     })
     expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(beforeFd)
     expect(editor.canUndo).toBe(false)
