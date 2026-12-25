@@ -180,7 +180,8 @@ test('the surface and worker no longer keep a second refine predicate', () => {
   }
   expect(navigation.includes('export function coarsePanCoverNeeded')).toBe(false)
   expect(worker.includes('admitPreparedTile(')).toBe(true)
-  expect(worker.includes('const tileFence = (enforceFill: boolean, allowGapFill = false, canFillGap = false) =>')).toBe(true)
+  expect(worker.includes('const tileFence = (enforceFill: boolean, allowGapFill = false, canFillGap = false, reversal?: PreparedTileReversal) =>')).toBe(true)
+  expect(worker.includes('tileReversal(tile)')).toBe(true)
   expect(worker.includes("generation !== previewGenerations[channel]) throw")).toBe(false)
   expect(worker.includes('sourceSettledCohort')).toBe(false)
   expect(worker.includes('leadingCoarseTiles')).toBe(false)
