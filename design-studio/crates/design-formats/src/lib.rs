@@ -8,6 +8,8 @@ use futureox_design_runtime::capacity;
 
 #[cfg(feature = "fig")]
 pub mod fig;
+#[cfg(feature = "fig")]
+pub mod fig_typed;
 #[cfg(feature = "heic")]
 pub mod heic;
 pub mod jpeg;

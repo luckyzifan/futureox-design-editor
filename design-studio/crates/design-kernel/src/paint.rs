@@ -13,43 +13,29 @@ use std::{
     sync::Arc,
 };
 
+pub mod binary_asset_pool;
 mod tiff;
+pub use binary_asset_pool::{AssetPoolError, BinaryAssetPool};
 pub use tiff::{extract_tiff_page_data_uri, inspect_tiff_data_uri, ExtractedTiffPage, TiffPageSummary};
 
 const UNMANAGED_IMAGE_PIXEL_LIMIT: u64 = 16_777_216;
 const MANAGED_IMAGE_PIXEL_LIMIT: u64 = 8_388_608;
-/// Slots in the address-keyed memo of asset hashes. The memo is copied with
-/// every `Images` clone, so it stays small.
 const HASH_MEMO_SLOTS: usize = 64;
 #[derive(Clone, Default)]
 pub struct Images {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) source: Option<crate::source_bitmap_pixels::Access>,
-    /// Decoded assets grouped by the strong hash of their URI. Every member
-    /// is still compared as a whole URI, so a hash collision only lengthens
-    /// the bucket it lands in.
+    binary_pool: Option<Arc<BinaryAssetPool>>,
     cache: HashMap<u64, Bucket>,
-    /// Per-process hasher keys: a document cannot choose which assets share
-    /// a bucket.
     keys: RandomState,
-    /// Hashes remembered by address and length. A remembered hash only
-    /// proposes a bucket and is verified against the whole URI before use.
     memo: HashMemo,
     pixels: usize,
     settings: Option<crate::color::ColorSettings>,
-    /// The document explicitly declares encoded-sRGB compositing without a
-    /// managed working space (Sketch colorSpace 1). High-precision bitmaps keep
-    /// their source bytes and their decoded samples; only the unmanaged sampler
-    /// quantizes at the established display byte boundary.
     encoded_srgb: bool,
     mips: bool,
     pub(crate) sketch_png_footprint: bool,
 }
-/// Decoded asset plus its lazily materialized mip chain: `chain[i]` is level
-/// `i + 1`. The chain shares the admission budget with the base so residency
-/// stays bounded, and generation is deterministic per decode. Clone shares
-/// the decoded bytes through Arc — the seam parallel tile rasterisation uses
-/// to hand every worker the same asset residency.
+/// Decoded asset plus its lazily materialized mip chain (`chain[i]` = level i+1).
 #[derive(Clone)]
 struct CachedImage {
     base: Arc<Surface>,
@@ -243,6 +229,9 @@ impl Images {
     pub fn resident_pixels(&self) -> usize {
         self.pixels
     }
+    pub fn set_binary_asset_pool(&mut self, pool: Option<Arc<BinaryAssetPool>>) {
+        self.binary_pool = pool;
+    }
     pub fn image(&mut self, data: &str) -> Result<Arc<Surface>, String> {
         self.image_at(data, 0)
     }
@@ -365,10 +354,19 @@ impl Images {
         }
         let settings = self.settings;
         let encoded_srgb = self.encoded_srgb;
+        let pooled_bytes = if binary_asset_pool::is_asset_uri(data) {
+            let pool = self.binary_pool.as_ref().ok_or("Binary image asset pool is not attached")?;
+            Some(Arc::clone(pool.resolve(data).map_err(|e| e.to_string())?))
+        } else {
+            None
+        };
         let decode_owned = |resident| {
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(asset) = &asset {
                 return decode_bytes(asset.png()?, settings, encoded_srgb, resident);
+            }
+            if let Some(bytes) = &pooled_bytes {
+                return decode_bytes(bytes.as_ref().clone(), settings, encoded_srgb, resident);
             }
             decode(data, settings, encoded_srgb, resident)
         };
