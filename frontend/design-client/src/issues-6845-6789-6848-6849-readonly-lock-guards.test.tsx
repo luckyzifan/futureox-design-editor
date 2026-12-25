@@ -744,9 +744,9 @@ describe('#6849 P1: tryDeleteActiveMaterialStop & gradient stop ancestor-lock an
     const editor = makeEditor(doc)
     editor.select([child.id])
 
-    // Blur stop 3 -> 2.
+    // Blur stop 3 -> 2 (interior stop index 1; endpoints at 0 and 2 stay protected per #6565).
     const onSelectBlurStop = vi.fn()
-    expect(tryDeleteActiveMaterialStop(editor, 0, 2, onSelectBlurStop)).toBe(true)
+    expect(tryDeleteActiveMaterialStop(editor, 0, 1, onSelectBlurStop)).toBe(true)
     expect(editor.state.doc.nodes[child.id].effects[0].gradientBlur?.sketch?.stops).toHaveLength(2)
     expect(onSelectBlurStop).toHaveBeenCalledWith(1)
 

@@ -423,11 +423,14 @@ describe('#6744 Dual-layout overview/pivot cleanup, Sketch minimap clearance, De
     await act(async () => { root?.render(<Canvas editor={editor!} />) })
     await settleFrames()
 
+    const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
+    const overviewChord = isMac ? { key: 'm', code: 'KeyM', ctrlKey: true } : { key: 'm', code: 'KeyM', altKey: true }
+    const pivotChord = isMac ? { key: 'r', code: 'KeyR', ctrlKey: true, metaKey: true } : { key: 'r', code: 'KeyR', altKey: true, shiftKey: true }
     const canvas = mount!.querySelector<HTMLElement>('[data-testid="canvas"]')!
     canvas.focus()
     await act(async () => {
-      canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', code: 'KeyM', ctrlKey: true, bubbles: true, cancelable: true }))
-      canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', altKey: true, bubbles: true, cancelable: true }))
+      canvas.dispatchEvent(new KeyboardEvent('keydown', { ...overviewChord, bubbles: true, cancelable: true }))
+      canvas.dispatchEvent(new KeyboardEvent('keydown', { ...pivotChord, bubbles: true, cancelable: true }))
     })
     await settleFrames()
     expect(editor.state.showOverview).toBe(true)
@@ -446,9 +449,9 @@ describe('#6744 Dual-layout overview/pivot cleanup, Sketch minimap clearance, De
     expect(editor.selectionPivot).toBeNull()
     expect(mount!.querySelector('[data-testid="rotation-origin"]')).toBeNull()
 
-    // Ctrl+M remains blocked in Figma layout.
+    // Overview chord remains blocked in Figma layout.
     await act(async () => {
-      canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', code: 'KeyM', ctrlKey: true, bubbles: true, cancelable: true }))
+      canvas.dispatchEvent(new KeyboardEvent('keydown', { ...overviewChord, bubbles: true, cancelable: true }))
     })
     expect(editor.state.showOverview).toBe(false)
   })
