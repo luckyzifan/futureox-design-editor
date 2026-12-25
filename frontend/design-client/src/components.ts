@@ -4,6 +4,7 @@ import { retainSketchVariantCopy } from './sketch-variant-draft'
 import { cloneValue } from './draft'
 import { isSketchHotspot } from './sketch-hotspot'
 import { prototypeInteractionsForDetach, type Interaction } from './prototype'
+import { isLocalSketchColorVariable, syncSketchSwatchTables } from './sketch-swatch'
 import { readSketchNodeBinding, setSketchNodeBinding, copySketchNodeMetadata } from './sketch-node-bindings'
 import { findComponentPage, newComponentPageName } from './component-pages'
 import { interfacePreference } from './interface-preference'
@@ -468,7 +469,7 @@ function variableModeRenames(before: DesignDocument, after: DesignDocument) {
       modes.set(from, to)
     }
     maps.set(id, modes)
-    collections[id] = { ...old, modes: next.modes, defaultMode: modes.get(old.defaultMode) ?? old.defaultMode }
+    collections[id] = { ...old, modes: [...next.modes], defaultMode: modes.get(old.defaultMode) ?? old.defaultMode }
   }
   if (!maps.size) return
   const variables = Object.fromEntries(Object.entries(a.variables).map(([key, v]) => {
@@ -476,7 +477,31 @@ function variableModeRenames(before: DesignDocument, after: DesignDocument) {
     return [key, modes ? { ...v, values: Object.fromEntries(Object.entries(v.values).map(([mode, value]) => [modes.get(mode) ?? mode, value])) } : v]
   }))
   const activeModes = Object.fromEntries(Object.entries(a.activeModes).map(([id, mode]) => [id, maps.get(id)?.get(mode) ?? mode]))
-  if (!equivalentJson({ ...a, collections, variables, activeModes }, b)) return
+  const expected = cloneValue({ ...a, collections, variables, activeModes })
+  // A rename also regenerates derived native Sketch swatch tables. Seed only
+  // newly allocated UUIDs from the observed result, then verify the entire
+  // projection through the same writer, including existing IDs and metadata.
+  // This is not permission to accept unrelated swatch or variable edits.
+  const previous = (a.sketchContainers?.sketchSwatchVariables ?? {}) as Record<string, string>
+  const observed = (b.sketchContainers?.sketchSwatchVariables ?? {}) as Record<string, string>
+  const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i
+  const used = new Set(Object.values(previous).filter(w => typeof w === 'string').map(w => w.toUpperCase()))
+  const newWires: Record<string, string> = {}
+  for (const [id, variable] of Object.entries(variables))
+    if (isLocalSketchColorVariable(id, variable) && uuid.test(previous[id] ?? id))
+      used.add((previous[id] ?? id).toUpperCase())
+  for (const [id, variable] of Object.entries(variables)) {
+    if (!isLocalSketchColorVariable(id, variable) || uuid.test(previous[id] ?? id)) continue
+    const wire = observed[id]
+    if (typeof wire !== 'string' || !uuid.test(wire) || used.has(wire.toUpperCase())) return
+    used.add(wire.toUpperCase())
+    newWires[id] = wire
+  }
+  if (Object.keys(newWires).length) {
+    (expected.sketchContainers ??= {}).sketchSwatchVariables = { ...previous, ...newWires }
+  }
+  syncSketchSwatchTables({ ...before, designSystem: expected })
+  if (!equivalentJson(expected, b)) return
   return maps
 }
 /** Field-level writes explicitly applied to instances created inside one
