@@ -339,9 +339,14 @@ export function CanvasTextEditor({
     session = useRef(editor.sessionGeneration),
     blurred = useRef(false),
     inspectorInteraction = useRef(false),
-    anchor = useRef<number | null>(null),
+    anchor = useRef<{ offset: number; pointerId: number } | null>(null),
     clickRun = useRef<{ at: number; offset: number; count: number }>({ at: 0, offset: -1, count: 0 }),
     latest = useRef(draft)
+  useEffect(() => {
+    const clear = () => { anchor.current = null }
+    window.addEventListener('blur', clear)
+    return () => window.removeEventListener('blur', clear)
+  }, [])
   const [originalSource] = useState(() => sourceFonts(document, node))
   const editedSource = useRef<FontSourceRecord | undefined>(undefined)
   const beforeInputRange = useRef<[number, number] | null>(null)
@@ -1727,7 +1732,7 @@ export function CanvasTextEditor({
         height={surfaceHeight}
         style={{ overflow: 'visible', display: 'block' }}
         onPointerDown={(e) => {
-          if (e.button !== 0) return
+          if (e.button !== 0 || (anchor.current && anchor.current.pointerId !== e.pointerId)) return
           e.preventDefault()
           const hitResult = hitWithAffinity(e)
           const at = hitResult.offset
@@ -1745,19 +1750,28 @@ export function CanvasTextEditor({
             ? paragraphRangeAt(draft.text, at)
             : count === 2 ? wordRangeAt(draft.text, at) : null
           const backward = input.current?.selectionDirection === 'backward'
-          anchor.current = e.shiftKey ? (backward ? selection[1] : selection[0]) : span ? span[0] : at
-          select(anchor.current, span ? span[1] : at, span || e.shiftKey ? 'downstream' : hitResult.affinity)
+          const offset = e.shiftKey ? (backward ? selection[1] : selection[0]) : span ? span[0] : at
+          anchor.current = { offset, pointerId: e.pointerId }
+          select(offset, span ? span[1] : at, span || e.shiftKey ? 'downstream' : hitResult.affinity)
           e.currentTarget.setPointerCapture(e.pointerId)
         }}
         onPointerMove={(e) => {
-          if (anchor.current !== null) select(anchor.current, hit(e))
+          const active = anchor.current
+          if (active && active.pointerId === e.pointerId) select(active.offset, hit(e))
         }}
-        onPointerUp={() => {
-          anchor.current = null
+        onPointerUp={(e) => {
+          if (anchor.current?.pointerId === e.pointerId) anchor.current = null
+        }}
+        onPointerCancel={(e) => {
+          if (anchor.current?.pointerId === e.pointerId) anchor.current = null
+        }}
+        onLostPointerCapture={(e) => {
+          if (anchor.current?.pointerId === e.pointerId) anchor.current = null
         }}
         onContextMenu={(e) => {
           e.preventDefault()
           e.stopPropagation()
+          anchor.current = null
           if (done.current || composing.current) return
           const field = input.current
           const liveRange: [number, number] = field
