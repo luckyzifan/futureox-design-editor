@@ -32,7 +32,7 @@ import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { clipboardRenderSnapshot, type ClipboardRenderSnapshot } from './clipboard-render-snapshot'
 import { SelectionCommandError, assertStructuralParent, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 import { absoluteSizing, clearNonLayoutSizing, reconcilePastedRoots, reconcileWrappedSizing, restoreCanvasDropSizing } from './layout-sizing'
-import { setLayoutProperties, switchToGridLayout } from './layout-properties'
+import { reconcileShrunkGridChildren, setLayoutProperties, switchToGridLayout } from './layout-properties'
 import { uprightTransformPatches } from './text-transform'
 import { hasFlippedFrameChanges, mirrorFlippedFrameNode } from './figma-flip'
 import type { SketchDistributionRequest } from './sketch-distribution'
@@ -1508,7 +1508,7 @@ export class Editor {
           for(const r of draft.reviews)if(r.nodeId&&!draft.nodes[r.nodeId]){if(projectedNode(before.doc,r.nodeId))r.position=apply(worldMatrix(before.doc,r.nodeId),r.position);delete r.nodeId}
         }
         if (draft.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf(authored), featureNodesOf(authored)) || hasLayerExports(featureDocOf(authored), featureNodesOf(authored)))) draft.schemaVersion = Math.max(8,draft.schemaVersion) as 8 | 9 | 10
-        assertUnlockedAnimationEdits(before.doc, draft as DesignDocument); if (!skipDeletedScan || hasInvalidMotionPathTrim(draft as DesignDocument)) pruneAnimations(draft as DesignDocument); if (!skipDeletedScan) cleanupDeletedDocumentReferences(before.doc, authored, draft as DesignDocument)
+        assertUnlockedAnimationEdits(before.doc, draft as DesignDocument); if (!skipDeletedScan || hasInvalidMotionPathTrim(draft as DesignDocument)) pruneAnimations(draft as DesignDocument); if (!skipDeletedScan) cleanupDeletedDocumentReferences(before.doc, authored, draft as DesignDocument); reconcileShrunkGridChildren(before.doc, authored, draft as DesignDocument)
         if (!skipDeletedScan) prunePrototypeReferences(before.doc, draft as DesignDocument)
       }))
       const paused = this.pausesSmartLayout

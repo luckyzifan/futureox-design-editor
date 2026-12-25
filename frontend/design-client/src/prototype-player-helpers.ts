@@ -1,18 +1,24 @@
 import type { CSSProperties } from 'react'
-import { apply, boxPoints, inverse, scene, type SceneEntry } from './geometry'
-import type { Bounds, DesignDocument, DesignNode, Point } from './model'
+import { apply, bounds, boxPoints, multiply, scene, type SceneEntry } from './geometry'
+import { tryInverse } from './commands/affine'
+import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import { nestedPrototypeClip, type nestedPrototypeView } from './prototype-nested-scroll'
 import type { PrototypeState } from './prototype'
 import { computeStickyScreenTop, type StickySplit } from './prototype-sticky'
+import { kernelLayoutReady, kernelTextLayout } from './kernel/picking'
+import { indexTextGeometry } from './text-edit-geometry'
 
 export function nestedPrototypeLocalClip(
   ranges: ReadonlyMap<string, { viewport?: { width: number; height: number } }>,
   doc: DesignDocument,
   table: ReadonlyMap<string, SceneEntry>,
   entry: SceneEntry,
+  localSize?: { width: number; height: number },
 ): string | undefined {
   const node = doc.nodes[entry.id]
   if (!node) return undefined
+  const nodeWidth = localSize ? localSize.width : node.width
+  const nodeHeight = localSize ? localSize.height : node.height
   let polygon: Point[] | undefined
   for (const id of entry.ancestors) {
     const range = ranges.get(id) as { width?: number; height?: number; viewport?: { width: number; height: number } } | undefined
@@ -22,14 +28,15 @@ export function nestedPrototypeLocalClip(
     if (!frame || !ancestorEntry) continue
     const width = typeof range.width === 'number' ? range.width : frame.width
     const height = typeof range.height === 'number' ? range.height : frame.height
-    const matrix = inverse(ancestorEntry.matrix)
+    const matrix = tryInverse(ancestorEntry.matrix)
+    if (!matrix) continue
     if (!polygon) {
       const m = entry.matrix
       polygon = [
         apply(m, { x: 0, y: 0 }),
-        apply(m, { x: node.width, y: 0 }),
-        apply(m, { x: node.width, y: node.height }),
-        apply(m, { x: 0, y: node.height }),
+        apply(m, { x: nodeWidth, y: 0 }),
+        apply(m, { x: nodeWidth, y: nodeHeight }),
+        apply(m, { x: 0, y: nodeHeight }),
       ]
     }
     for (const distance of [
@@ -51,15 +58,12 @@ export function nestedPrototypeLocalClip(
     }
   }
   if (!polygon) return undefined
-  try {
-    const invNode = inverse(entry.matrix)
-    return 'polygon(' + polygon.map(p => {
-      const local = apply(invNode, p)
-      return `${local.x}px ${local.y}px`
-    }).join(',') + ')'
-  } catch {
-    return undefined
-  }
+  const invNode = tryInverse(entry.matrix)
+  if (!invNode) return undefined
+  return 'polygon(' + polygon.map(p => {
+    const local = apply(invNode, p)
+    return `${local.x}px ${local.y}px`
+  }).join(',') + ')'
 }
 
 export function isAxisAlignedHotspotMatrix(m: readonly number[]): boolean {
@@ -129,10 +133,12 @@ export function planNestedScrollTo(
     const ancNode = sampledDoc.nodes[ancId]
     const baseAnc = baseMap.get(ancId)
     if (!range || !ancNode || !baseAnc) continue
-    const invAnc = inverse(baseAnc.matrix)
+    const invAnc = tryInverse(baseAnc.matrix)
+    if (!invAnc) continue
     const corners = targetCorners.map(pt => apply(invAnc, { x: pt.x - absoluteShiftX, y: pt.y - absoluteShiftY }))
     const localX = Math.min(...corners.map(pt => pt.x))
     const localY = Math.min(...corners.map(pt => pt.y))
+    if (!Number.isFinite(localX) || !Number.isFinite(localY)) continue
     const mode = ancNode.prototypeOverflow
     const toX = mode !== 'vertical' ? Math.max(0, Math.min(range.max.x, localX + (scrollOffset?.x ?? 0))) : range.offset.x
     const toY = mode !== 'horizontal' ? Math.max(0, Math.min(range.max.y, localY + (scrollOffset?.y ?? 0))) : range.offset.y
@@ -194,14 +200,147 @@ export function layoutFigmaOverlayOffset(
 
 export interface TextLinkHotspot {
   id: string
+  key?: string
   name: string
   url: string
   bounds: Bounds
+  localBounds?: Bounds
+}
+
+type TextLinkSpan = { start: number; end: number; url: string }
+
+function mergedTextLinkSpans(
+  n: DesignNode,
+  normalizeUrl: (raw: string) => string | null | undefined,
+): TextLinkSpan[] {
+  const textLen = n.text.length
+  const spans: TextLinkSpan[] = []
+  for (const run of n.textRuns ?? []) {
+    if (!run.link) continue
+    const safeUrl = normalizeUrl(run.link)
+    if (!safeUrl) continue
+    const start = Math.max(0, Math.min(textLen, Math.floor(run.start)))
+    const end = Math.max(start, Math.min(textLen, Math.floor(run.end)))
+    if (textLen > 0 && end <= start) continue
+    spans.push({ start, end, url: safeUrl })
+  }
+  if (!spans.length) return spans
+  spans.sort((a, b) => a.start - b.start || a.end - b.end)
+  const merged: TextLinkSpan[] = []
+  for (const span of spans) {
+    const prev = merged.at(-1)
+    if (prev && prev.url === span.url && span.start <= prev.end) {
+      prev.end = Math.max(prev.end, span.end)
+    } else {
+      merged.push({ ...span })
+    }
+  }
+  return merged
+}
+
+function localLinkBoxesFromLayout(
+  node: DesignNode,
+  span: TextLinkSpan,
+  layout: ReturnType<typeof kernelTextLayout>,
+  geometry: ReturnType<typeof indexTextGeometry>,
+): Bounds[] {
+  if (node.textPath) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+    const lineHeight = node.fontSize || 12
+    for (const g of layout.glyphs) {
+      if (g.cluster >= span.end || g.clusterEnd <= span.start) continue
+      const adv = Math.abs(g.advance)
+      const rect = { x: Math.min(0, g.advance), y: -lineHeight, width: adv, height: lineHeight }
+      const pts = g.pathTransform
+        ? boxPoints(rect).map(pt => apply(g.pathTransform as Matrix, pt))
+        : boxPoints({ x: Math.min(g.x, g.x + g.advance), y: g.y - lineHeight, width: adv, height: lineHeight })
+      for (const pt of pts) {
+        if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue
+        if (pt.x < minX) minX = pt.x
+        if (pt.y < minY) minY = pt.y
+        if (pt.x > maxX) maxX = pt.x
+        if (pt.y > maxY) maxY = pt.y
+      }
+    }
+    return Number.isFinite(minX) && maxX > minX && maxY > minY
+      ? [{ x: minX, y: minY, width: maxX - minX, height: maxY - minY }]
+      : []
+  }
+  const boxes: Bounds[] = []
+  for (const line of layout.lines) {
+    if (line.end <= span.start || line.start >= span.end) continue
+    const rowGlyphs = geometry.glyphs(line)
+    let curLeft = Infinity, curRight = -Infinity
+    const flush = () => {
+      if (Number.isFinite(curLeft) && Number.isFinite(curRight) && curRight > curLeft && line.height > 0) {
+        boxes.push({ x: curLeft, y: line.y, width: curRight - curLeft, height: line.height })
+      }
+      curLeft = Infinity
+      curRight = -Infinity
+    }
+    for (const g of rowGlyphs) {
+      const matches = g.cluster < span.end && g.clusterEnd > span.start
+      if (!matches) {
+        flush()
+        continue
+      }
+      const left = Math.min(g.x, g.x + g.advance)
+      const right = Math.max(g.x, g.x + g.advance)
+      if (!Number.isFinite(left) || !Number.isFinite(right)) continue
+      if (left < curLeft) curLeft = left
+      if (right > curRight) curRight = right
+    }
+    flush()
+  }
+  return boxes
+}
+
+function fallbackSpanLocalBox(node: DesignNode, span: TextLinkSpan, totalSpans: number): Bounds {
+  const width = Math.max(0, node.width)
+  const height = Math.max(0, node.height)
+  const textLen = node.text.length
+  if (totalSpans <= 1 || textLen <= 0 || width <= 0) {
+    return { x: 0, y: 0, width, height }
+  }
+  const x = (span.start / textLen) * width
+  const spanWidth = Math.max(1, ((span.end - span.start) / textLen) * width)
+  return { x, y: 0, width: Math.min(width - x, spanWidth), height }
+}
+
+function mapLocalBoxToWorld(
+  node: DesignNode,
+  entry: { bounds: Bounds; matrix?: Matrix },
+  localBox: Bounds,
+): Bounds {
+  if (entry.matrix && entry.matrix.every(Number.isFinite)) {
+    return bounds(boxPoints(localBox).map(pt => apply(entry.matrix as Matrix, pt)))
+  }
+  const sx = node.width > 0 ? entry.bounds.width / node.width : 1
+  const sy = node.height > 0 ? entry.bounds.height / node.height : 1
+  return {
+    x: entry.bounds.x + localBox.x * sx,
+    y: entry.bounds.y + localBox.y * sy,
+    width: localBox.width * sx,
+    height: localBox.height * sy,
+  }
+}
+
+export function prototypeTextLinkTarget(
+  node: DesignNode,
+  entry: SceneEntry,
+  link: TextLinkHotspot,
+): { node: DesignNode; entry: SceneEntry; localSize?: { width: number; height: number } } {
+  const lb = link.localBounds
+  if (!lb) return { node, entry }
+  const subMatrix = multiply(entry.matrix, [1, 0, 0, 1, lb.x, lb.y])
+  const subEntry: SceneEntry = { ...entry, matrix: subMatrix, bounds: link.bounds }
+  const subNode: DesignNode = { ...node, width: lb.width, height: lb.height }
+  return { node: subNode, entry: subEntry, localSize: { width: lb.width, height: lb.height } }
 }
 
 export function collectTextLinkHotspots(
   doc: DesignDocument,
-  entries: readonly { id: string; bounds: Bounds }[],
+  entries: readonly { id: string; bounds: Bounds; matrix?: Matrix }[],
   descendants: ReadonlySet<string>,
   fixedIds: ReadonlySet<string>,
   stickyIds: ReadonlySet<string>,
@@ -213,8 +352,45 @@ export function collectTextLinkHotspots(
     const n = doc.nodes[e.id]
     if (!n || n.kind !== 'text' || n.visible === false || !descendants.has(e.id) || fixedIds.has(e.id) || stickyIds.has(e.id)) continue
     if (hasInteractions(e.id)) continue
-    const safeUrl = n.textRuns?.map(run => run.link ? normalizeUrl(run.link) : null).find((u): u is string => !!u)
-    if (safeUrl) out.push({ id: e.id, name: n.name, url: safeUrl, bounds: e.bounds })
+    const spans = mergedTextLinkSpans(n, normalizeUrl)
+    if (!spans.length) continue
+    let layout: ReturnType<typeof kernelTextLayout> | undefined
+    let geometry: ReturnType<typeof indexTextGeometry> | undefined
+    if (n.text.length > 0 && kernelLayoutReady()) {
+      try {
+        layout = kernelTextLayout(n)
+        if (layout?.glyphs?.length) geometry = indexTextGeometry(layout, !!n.textPath)
+      } catch (error) {
+        void error
+        layout = undefined
+        geometry = undefined
+      }
+    }
+    let rectIndex = 0
+    for (const span of spans) {
+      const localBoxes = layout && geometry
+        ? localLinkBoxesFromLayout(n, span, layout, geometry)
+        : []
+      const resolvedBoxes = localBoxes.length ? localBoxes : [fallbackSpanLocalBox(n, span, spans.length)]
+      for (const localBox of resolvedBoxes) {
+        const fullBox =
+          spans.length === 1 &&
+          localBoxes.length === 0 &&
+          localBox.x === 0 &&
+          localBox.y === 0 &&
+          localBox.width === Math.max(0, n.width) &&
+          localBox.height === Math.max(0, n.height)
+        const worldBox = fullBox ? e.bounds : mapLocalBoxToWorld(n, e, localBox)
+        out.push({
+          id: e.id,
+          key: `${e.id}:${rectIndex++}`,
+          name: n.name,
+          url: span.url,
+          bounds: worldBox,
+          ...(fullBox ? {} : { localBounds: localBox }),
+        })
+      }
+    }
   }
   return out
 }
@@ -241,11 +417,12 @@ export function nestedHotspotClip(
   doc: DesignDocument,
   entry: SceneEntry,
   zoom: number,
+  localSize?: { width: number; height: number },
 ): string | undefined {
   if (!nestedEntries) return undefined
   return isAxisAlignedHotspotMatrix(entry.matrix)
     ? nestedPrototypeClip(nested, nestedEntries, entry, zoom)
-    : nestedPrototypeLocalClip(nested.ranges, doc, nestedEntries, entry)
+    : nestedPrototypeLocalClip(nested.ranges, doc, nestedEntries, entry, localSize)
 }
 
 function eventsWatchGamepad(events: unknown): boolean {

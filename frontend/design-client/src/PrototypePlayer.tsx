@@ -2256,7 +2256,7 @@ export function PrototypePlayer({
               <PrototypeTextLinkHotspots doc={doc} entries={entries} entryTable={entryTable} descendants={descendants}
                 excludeFixedIds={fixedIds} excludeStickyIds={stickyIds} frame={frame} zoom={zoom}
                 disabled={blocked || (!!viewState.transitionFrom && progress < 1)} fallbackLabel={tr('文字链接')} keyPrefix="text-link"
-                clipForEntry={nestedEntries ? e => (isAxisAlignedHotspotMatrix(e.matrix) ? nestedPrototypeClip(nested, nestedEntries, e, zoom) : nestedPrototypeLocalClip(nested.ranges, doc, nestedEntries, e)) : undefined}
+                clipForEntry={nestedEntries ? (e, localSize) => (isAxisAlignedHotspotMatrix(e.matrix) ? nestedPrototypeClip(nested, nestedEntries, e, zoom) : nestedPrototypeLocalClip(nested.ranges, doc, nestedEntries, e, localSize)) : undefined}
                 onOpenLink={url => setState(currentState => ({ ...currentState, pendingLink: { url, openInNewTab: true, serial: (currentState.pendingLink?.serial ?? 0) + 1 } }))} />
             </div>
           </div>

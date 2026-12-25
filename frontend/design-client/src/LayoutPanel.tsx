@@ -36,7 +36,7 @@ import { propertyExpression } from './numeric-expression'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { SketchSmartLayoutEditor } from './SketchSmartLayoutEditor'
-import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
+import { clampGridChildrenToTrackCount, safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
 import { applyLayoutWrap, applyNodeSizing, notifySizingFixed, sketchRelativeRatio, type SizingNotice } from './layout-sizing'
 import { Maximize, LayoutDashboard, Rows3, Columns3, Grid2X2, WrapText } from 'lucide-react'
 const packed = ['start', 'center', 'end'] as const
@@ -167,7 +167,21 @@ export function LayoutPanel({
   const gapMin = layoutGapMinimum(layout.mode, 'gap', uiMode)
   const lineGapMin = layoutGapMinimum(layout.mode, 'lineGap', uiMode)
   const updateLayout = (patch: Partial<AutoLayout>) =>
-    editor.updateProperties(ids, target => setLayoutProperties(target, patch, sketchMode), '修改自动布局')
+    editor.updateProperties(ids, (target, doc) => {
+      const prevCols = target.layout?.mode === 'grid' ? target.layout.columns : undefined
+      const prevRows = target.layout?.mode === 'grid' ? target.layout.gridRows?.length : undefined
+      setLayoutProperties(target, patch, sketchMode)
+      if (target.layout?.mode === 'grid') {
+        const colsShrank = prevCols !== undefined && target.layout.columns < prevCols
+        const rowsShrank =
+          patch.gridRows !== undefined &&
+          !!target.layout.gridRows?.length &&
+          (prevRows === undefined || target.layout.gridRows.length < prevRows)
+        if (colsShrank || rowsShrank) {
+          clampGridChildrenToTrackCount(doc, target.id, { clampCols: colsShrank, clampRows: rowsShrank })
+        }
+      }
+    }, '修改自动布局')
   const verticalFlow = layout.mode === 'vertical'
   const autoGap = uiMode === 'figma' && layout.mode !== 'grid' && justifyValue.startsWith('space-')
   const setAlignment = (row: PackedAlignment, column: PackedAlignment) => {

@@ -1,5 +1,5 @@
 import { defaultSizing, defaultTextStyle, type Constraints, type DesignDocument, type DesignNode, type Matrix } from './model'
-import { transformRepeatPivot, translateRepeatPivot } from './repeat-transforms'
+import { repeatAfterLocalTransform, transformRepeatPivot, translateRepeatPivot } from './repeat-transforms'
 import { localBounds, parentBounds, selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import { figmaRotationDegrees } from './rotation-field'
 import { propertyUnits, type PropertyUnits } from './property-units'
@@ -139,8 +139,12 @@ export function resizeNodeDimension(node: DesignNode, axis: 'width' | 'height', 
       if (fixedY) next[5] += before.y - after.y + (vertical === 'end' ? before.height - after.height : 0)
     }
   }
+  const beforeTransform: Matrix = [...node.transform]
   Object.assign(node, resizedNode(node, next, node.constrainProportions ? ['width', 'height'] : [axis]))
   if (Object.hasOwn(node, 'bindings') && node.bindings === undefined) delete node.bindings
+  if (node.repeat) {
+    node.repeat = repeatAfterLocalTransform(beforeTransform, node.transform, node.repeat)
+  }
   // Explicit values must not acquire oldSize*(newSize/oldSize) rounding;
   // otherwise equal batch edits can incorrectly display as mixed values.
   if (node.kind !== 'group' && !node.network && !node.vectorGeometry) {
@@ -192,10 +196,8 @@ export function canFitFrameContents(doc: DesignDocument, frame: DesignNode, sket
   })
 }
 
-function isTransparentConstraintGroup(node: DesignNode | undefined): boolean {
-  if (!node || node.kind !== 'group' || node.graphic || node.instance || node.booleanOperation) return false
-  const [a, b, c, d] = node.transform
-  return Math.abs(a - 1) < 1e-6 && Math.abs(b) < 1e-6 && Math.abs(c) < 1e-6 && Math.abs(d - 1) < 1e-6
+function isConstraintGroup(node: DesignNode | undefined): boolean {
+  return !!node && node.kind === 'group' && !node.graphic && !node.instance && !node.booleanOperation
 }
 
 /** Resize the frame in its own axes. Rebase direct children so their world
@@ -208,20 +210,22 @@ export function frameCropPatches(doc: DesignDocument, id: string, patch: Partial
     ? undefined : multiply(inverse(transform), frame.transform)
   const resized = width !== frame.width || height !== frame.height
   const patches: Record<string, Partial<DesignNode>> = { [id]: patch }
+  const visitedGroups = new Set<string>()
   const rebaseGroupMembers = (groupId: string) => {
+    if (visitedGroups.has(groupId)) return
+    visitedGroups.add(groupId)
     const group = doc.nodes[groupId]
     if (!group) return
     for (const memberId of group.children) {
       const member = doc.nodes[memberId]
       if (!member) continue
-      if (isTransparentConstraintGroup(member)) {
-        rebaseGroupMembers(memberId)
-        continue
-      }
       if (member.constraints?.frameScoped && resized) {
         patches[memberId] = {
           constraints: { ...member.constraints, referenceWidth: width, referenceHeight: height },
         }
+      }
+      if (isConstraintGroup(member)) {
+        rebaseGroupMembers(memberId)
       }
     }
   }
@@ -266,7 +270,7 @@ export function frameCropPatches(doc: DesignDocument, id: string, patch: Partial
         ...(sizing && { sizing }),
       }
     }
-    if (resized && isTransparentConstraintGroup(child)) {
+    if (resized && isConstraintGroup(child)) {
       rebaseGroupMembers(childId)
     }
   }

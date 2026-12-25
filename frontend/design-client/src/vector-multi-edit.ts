@@ -5,7 +5,11 @@ import { pruneEmptyGroups } from './empty-group-cleanup'
 import type { Editor } from './engine'
 import { canEnterOutlineEdit } from './figma-basic-ops'
 import { selectAllVectorAnchors } from './figma-vector-edit'
-import { allParents, apply, vertexIndex, worldMatrix, type ParentMap } from './geometry'
+import { allParents, apply, clampConnectorPoint, vertexIndex, worldMatrix, type ParentMap } from './geometry'
+import { pruneAnimations } from './animation'
+import { pruneDevMeasures } from './dev-measures'
+import { cleanupDeletedNodeMetadata, cleanupDeletedPatternSources } from './pattern-source-cleanup'
+import { prunePrototypeReferences } from './prototype'
 import { interfacePreference } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
 import type { CurveMode, DesignDocument, DesignNode, Network, Point } from './model'
@@ -334,6 +338,49 @@ export function applySketchAnchorMode(
   }
 }
 
+function cleanupVectorDeletionReferences(beforeDoc: DesignDocument, draft: DesignDocument, beforeParents: ParentMap) {
+  const removed = new Set<string>()
+  for (const id of Object.keys(beforeDoc.nodes)) {
+    if (!draft.nodes[id]) removed.add(id)
+  }
+  if (!removed.size) return
+  for (const candidate of Object.values(draft.nodes)) {
+    const conn = candidate.connector
+    if (!conn) continue
+    for (const side of ['from', 'to'] as const) {
+      const ep = conn[side]
+      if (!ep.nodeId || !removed.has(ep.nodeId)) continue
+      const old = beforeDoc.nodes[ep.nodeId]
+      if (old && ep.anchor) {
+        const pt = clampConnectorPoint(apply(worldMatrix(beforeDoc, ep.nodeId, beforeParents), {
+          x: old.width * ep.anchor.x,
+          y: old.height * ep.anchor.y,
+        }))
+        if (pt) ep.point = pt
+      }
+      delete ep.nodeId
+      delete ep.anchor
+    }
+  }
+  if (draft.reviews?.length) {
+    draft.reviews = draft.reviews.filter(
+      review => !(review.kind === 'annotation' && review.nodeId && removed.has(review.nodeId)),
+    )
+    for (const review of draft.reviews) {
+      if (!review.nodeId || !removed.has(review.nodeId)) continue
+      if (beforeDoc.nodes[review.nodeId]) {
+        review.position = apply(worldMatrix(beforeDoc, review.nodeId, beforeParents), review.position)
+      }
+      delete review.nodeId
+    }
+  }
+  pruneAnimations(draft)
+  cleanupDeletedPatternSources(draft, removed)
+  cleanupDeletedNodeMetadata(draft, removed)
+  pruneDevMeasures(draft)
+  prunePrototypeReferences(beforeDoc, draft)
+}
+
 function removeDeletedVerticesFromNetwork(network: Network, vertices: ReadonlySet<string>) {
   network.vertices = network.vertices.filter(p => !vertices.has(p.id))
   network.edges = network.edges.filter(e => !vertices.has(e.from) && !vertices.has(e.to))
@@ -425,6 +472,7 @@ export function deleteSelectedVectorVertices(
       }
       for (const { list, drop } of byParent.values()) list.splice(0, list.length, ...list.filter(id => !drop.has(id)))
       pruneEmptyGroups(draft, draftParents, byParent.keys())
+      cleanupVectorDeletionReferences(doc, draft, parents)
     }, remainingSelection)
     if (result.status !== 'rejected') {
       editor.set({

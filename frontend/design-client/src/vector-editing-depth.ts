@@ -1,7 +1,10 @@
 import { selectionLocalBounds } from './canvas-view'
 import { createEditorPreviewChannel } from './editor-preview-channel'
 import type { Editor } from './engine'
-import { allParents, apply, around, boxPoints, cloneNetwork, cubicAt, edgeD, inverse, lerp, rotate, worldMatrix } from './geometry'
+import { allParents, apply, around, boxPoints, cloneNetwork, cubicAt, edgeD, lerp, rotate, worldMatrix } from './geometry'
+import { tryInverse } from './commands/affine'
+import { canEnterOutlineEdit } from './figma-basic-ops'
+import { isSketchHotspot } from './sketch-hotspot'
 import { editableNetwork, editablePointNetwork, applyEditableNetwork } from './editable-network'
 import { vector_fill_region_json, vector_tool_json } from './generated/design-kernel/design_kernel'
 import { commitPendingEdits } from './pending-edits'
@@ -120,17 +123,22 @@ export function commitVectorBranch(
   if (editor.state.busy || editor.interactionActive) return false
   if (!commitPendingEdits(editor)) return false
   if (editor.state.tool !== 'vector' || editor.state.selection.length !== 1 || editor.state.selection[0] !== nodeId) return false
-  const source = editor.state.doc.nodes[nodeId]
-  if (!isVectorEditableNode(source)) return false
+  const doc = editor.state.doc
+  const source = doc.nodes[nodeId]
+  if (!isVectorEditableNode(source) || isSketchHotspot(doc, source) || !canEnterOutlineEdit(source, doc)) return false
+  const parents = editor.parentMap(doc)
+  if (isEffectivelyLocked(doc, nodeId, parents) || isEffectivelyHidden(doc, nodeId, parents)) return false
   let base: Network
   try {
     base = editablePointNetwork(source, sketch)
-  } catch {
+  } catch (error) {
+    void error
     return false
   }
-  const matrix = worldMatrix(editor.state.doc, nodeId)
-  if (!matrix.every(Number.isFinite)) return false
-  const local = apply(inverse(matrix), worldPoint)
+  const matrix = worldMatrix(doc, nodeId, parents)
+  const invMatrix = tryInverse(matrix)
+  if (!invMatrix) return false
+  const local = apply(invMatrix, worldPoint)
   const branched = branchEdgeFromVertex(base, vertexId, local)
   if (!branched) return false
   const before = editor.state.doc
@@ -249,13 +257,16 @@ export function findScissorsHoverSegment(
 ): ScissorsHoverHit | null {
   if (!isVectorEditableNode(node) || !matrix.every(Number.isFinite) || !Number.isFinite(zoom) || zoom <= 0) return null
   try {
-    const local = apply(inverse(matrix), worldPoint)
+    const invMatrix = tryInverse(matrix)
+    if (!invMatrix) return null
+    const local = apply(invMatrix, worldPoint)
     const cached = cachedVectorProbe(node)
     const tol = 8 / zoom
+    const scaleX = Math.hypot(matrix[0], matrix[1])
+    const scaleY = Math.hypot(matrix[2], matrix[3])
+    if (!(scaleX > 0) || !(scaleY > 0)) return null
     if (cached.bounds) {
       // Account for matrix scale when comparing local coordinates against world tolerance.
-      const scaleX = Math.hypot(matrix[0], matrix[1]) || 1
-      const scaleY = Math.hypot(matrix[2], matrix[3]) || 1
       const localTol = tol / Math.min(scaleX, scaleY) + 1
       if (
         local.x < cached.bounds.minX - localTol || local.x > cached.bounds.maxX + localTol ||
@@ -264,14 +275,34 @@ export function findScissorsHoverSegment(
         return null
       }
     }
+    const maxScale = Math.max(scaleX, scaleY)
+    const nonUniformOrSheared =
+      Math.abs(scaleX - scaleY) > 1e-6 * maxScale ||
+      Math.abs(matrix[0] * matrix[2] + matrix[1] * matrix[3]) > 1e-6 * scaleX * scaleY
+    let queryNetwork = cached.network
+    let queryPoint = local
+    if (nonUniformOrSheared) {
+      // Cubic Beziers are affinely invariant: probing the linear-mapped network
+      // finds the true Euclidean nearest edge and parameter in world space.
+      const linear: Matrix = [matrix[0], matrix[1], matrix[2], matrix[3], 0, 0]
+      const mappedPoint = (pt: Point): Point => apply(linear, pt)
+      queryNetwork = {
+        ...cached.network,
+        vertices: cached.network.vertices.map(v => ({ ...v, ...mappedPoint(v) })),
+        edges: cached.network.edges.map(e => ({
+          ...e,
+          ...(e.c1 ? { c1: mappedPoint(e.c1) } : {}),
+          ...(e.c2 ? { c2: mappedPoint(e.c2) } : {}),
+        })),
+      }
+      queryPoint = { x: worldPoint.x - matrix[4], y: worldPoint.y - matrix[5] }
+    }
     const picked = JSON.parse(vector_tool_json(JSON.stringify({
-      network: cached.network,
+      network: queryNetwork,
       action: 'nearest',
-      point: local,
+      point: queryPoint,
     }))) as { network: Network; edge: string; parameter: number; distance: number }
-    const localScale = ((Math.hypot(matrix[0], matrix[1]) + Math.hypot(matrix[2], matrix[3])) / 2) || 1
-    if (!(picked.distance * localScale <= tol)) return null
-    const network = picked.network ?? cached.network
+    const network = cached.network
     const edge = cached.edgesById.get(picked.edge) ?? network.edges.find(item => item.id === picked.edge)
     if (!edge || !Number.isFinite(picked.parameter)) return null
     const start = cached.verticesById.get(edge.from) ?? network.vertices.find(vertex => vertex.id === edge.from)
@@ -281,15 +312,18 @@ export function findScissorsHoverSegment(
     const cutPointLocal = edge.c1 || edge.c2
       ? cubicAt(start, edge.c1 || start, edge.c2 || end, end, parameter)
       : lerp(start, end, parameter)
+    const cutPointWorld = apply(matrix, cutPointLocal)
+    if (!(Math.hypot(cutPointWorld.x - worldPoint.x, cutPointWorld.y - worldPoint.y) <= tol)) return null
     return {
       nodeId: node.id,
       edgeId: edge.id,
       matrix,
       d: edgeD(network, edge, false, true),
-      cutPointWorld: apply(matrix, cutPointLocal),
+      cutPointWorld,
       parameter,
     }
-  } catch {
+  } catch (error) {
+    void error
     return null
   }
 }
@@ -311,7 +345,9 @@ export function findPaintBucketHoverFace(
   if (!isVectorEditableNode(node) || !matrix.every(Number.isFinite)) return null
   if (['frame', 'section', 'group', 'text', 'slice'].includes(node.kind)) return null
   try {
-    const local = apply(inverse(matrix), worldPoint)
+    const invMatrix = tryInverse(matrix)
+    if (!invMatrix) return null
+    const local = apply(invMatrix, worldPoint)
     const cached = cachedVectorProbe(node)
     if (cached.bounds) {
       const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
