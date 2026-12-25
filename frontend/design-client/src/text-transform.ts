@@ -1,8 +1,9 @@
 import { allParents, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
 import { identity, type DesignDocument, type DesignNode, type Matrix } from './model'
+import { flipAxisFromLocalDelta, type FlipAxis } from './figma-flip'
 
 export type WorldTransformTarget = { id: string; world: Matrix }
-export type UprightTransformOptions = { keepFramesUpright?: boolean }
+export type UprightTransformOptions = { keepFramesUpright?: boolean; layoutFlips?: Map<string, FlipAxis> }
 
 function shouldKeepUpright(node: DesignNode, keepFramesUpright: boolean): boolean {
   if (node.kind === 'text') return true
@@ -57,12 +58,19 @@ export function uprightTransformPatches(
 ): Record<string, Matrix> {
   const keepFramesUpright = Boolean(options?.keepFramesUpright)
   const patches: Record<string, Matrix> = {}
+  const recordLayoutFlip = (node: DesignNode, raw: Matrix, actual: Matrix) => {
+    if (!options?.layoutFlips || !keepFramesUpright || node.kind !== 'frame' || node.instance || node.instanceOrigin ||
+        !node.layout || node.layout.mode === 'none' || sameMatrix(raw, actual)) return
+    const axis = flipAxisFromLocalDelta(multiply(inverse(actual), raw))
+    if (axis) options.layoutFlips.set(node.id, axis)
+  }
   const visit = (nodeId: string, parentWorldRaw: Matrix, parentWorldActual: Matrix) => {
     const node = doc.nodes[nodeId]
     if (!node) return
     const worldRaw = multiply(parentWorldRaw, node.transform)
     const keepUpright = shouldKeepUpright(node, keepFramesUpright)
     const worldActual = keepUpright ? uprightTextMatrix(worldRaw, node.width, node.height) : worldRaw
+    recordLayoutFlip(node, worldRaw, worldActual)
     if (!sameMatrix(parentWorldRaw, parentWorldActual) || !sameMatrix(worldRaw, worldActual)) {
       const localAfter = multiply(inverse(parentWorldActual), worldActual)
       if (!sameMatrix(localAfter, node.transform)) patches[nodeId] = localAfter
@@ -79,6 +87,7 @@ export function uprightTransformPatches(
     const worldRaw = world
     const keepUpright = shouldKeepUpright(node, keepFramesUpright)
     const worldActual = keepUpright ? uprightTextMatrix(worldRaw, node.width, node.height) : worldRaw
+    recordLayoutFlip(node, worldRaw, worldActual)
     const localAfter = multiply(inverse(parentWorld), worldActual)
     if (!keepUpright || !sameMatrix(localAfter, node.transform)) patches[id] = localAfter
     for (const childId of node.children) {
