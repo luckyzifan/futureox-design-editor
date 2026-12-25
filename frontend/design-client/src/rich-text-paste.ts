@@ -1,7 +1,12 @@
 /** Rich clipboard paste parser for HTML and RTF. Produces plain text plus
  * optional per-range text-run patches shared by canvas and inline editing. */
+import { defaultColorSettings, validColor, type ColorSettings } from './color'
+import { downgradeColorForDocument } from './color-field'
+import { CSS_NAMED_COLORS } from './css-color-names'
 import { graphemeBoundaries } from './intl-text'
 import type { TextRun } from './model'
+import { normalizeSafePrototypeUrl, validTextLinkUrl } from './safe-url'
+import { svgColorWithAlphaParser } from './svg-color'
 
 export type RichTextRun = {
   start: number
@@ -12,20 +17,22 @@ export type RichTextRun = {
   strikethrough?: boolean
   color?: string
   fontSize?: number
+  link?: string
 }
 export type ParsedRichText = { text: string; runs: RichTextRun[] }
 export type RichClipboardContent = { html?: string; rtf?: string; text?: string }
 
 type StyleState = {
-  bold: boolean
+  weight?: number
   italic: boolean
   underline: boolean
   strike: boolean
   color?: string
   fontSize?: number
+  link?: string
 }
 
-const emptyStyle = (): StyleState => ({ bold: false, italic: false, underline: false, strike: false })
+const emptyStyle = (): StyleState => ({ italic: false, underline: false, strike: false })
 const copyStyle = (state: StyleState): StyleState => ({ ...state })
 
 const namedEntities: Record<string, string> = {
@@ -44,32 +51,88 @@ function decodeEntities(value: string): string {
   })
 }
 
+const parseSvgColorWithAlpha = svgColorWithAlphaParser()
+
+function roundChannel(value: number): number {
+  const rounded = Math.round(value * 1e6) / 1e6
+  return Object.is(rounded, -0) ? 0 : rounded
+}
+
+function parseColorFunctionToken(raw: string): number | undefined {
+  const trimmed = raw.trim()
+  const percent = trimmed.endsWith('%')
+  const numberText = percent ? trimmed.slice(0, -1) : trimmed
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(numberText)) return undefined
+  const value = Number(numberText)
+  if (!Number.isFinite(value)) return undefined
+  return percent ? value / 100 : value
+}
+
 function normalizeColor(raw: string | null | undefined): string | undefined {
   if (!raw) return undefined
-  const value = raw.trim().toLowerCase()
-  const hex = /^#?([0-9a-f]{6})$/.exec(value)
-  if (hex) return `#${hex[1]}`
-  const short = /^#?([0-9a-f]{3})$/.exec(value)
-  if (short) return `#${short[1].split('').map(c => c + c).join('')}`
-  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(value)
-  if (rgb) {
-    const hexPart = (n: number) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0')
-    return `#${hexPart(Number(rgb[1]))}${hexPart(Number(rgb[2]))}${hexPart(Number(rgb[3]))}`
+  const value = raw.trim().replace(/\s*!important\s*$/i, '').trim()
+  if (!value) return undefined
+  const lowered = value.toLowerCase()
+  if (lowered === 'transparent') return 'color(srgb 0 0 0 / 0)'
+  if (Object.hasOwn(CSS_NAMED_COLORS, lowered)) return CSS_NAMED_COLORS[lowered]
+  // Bare legacy 3/6-digit hex without leading '#' (e.g. <font color="ff0000">)
+  if (/^[0-9a-f]{6}$/i.test(lowered)) return `#${lowered}`
+  if (/^[0-9a-f]{3}$/i.test(lowered)) return `#${lowered.split('').map(c => c + c).join('')}`
+  const colorFn = /^color\(\s*(display-p3|srgb)\s+([^\s/)]+)\s+([^\s/)]+)\s+([^\s/)]+)(?:\s*\/\s*([^\s)]+))?\s*\)$/i.exec(value)
+  if (colorFn) {
+    const space = colorFn[1].toLowerCase()
+    const channels = [colorFn[2], colorFn[3], colorFn[4]].map(parseColorFunctionToken)
+    if (channels.some(c => c === undefined)) return undefined
+    const alpha = colorFn[5] !== undefined ? parseColorFunctionToken(colorFn[5]) : undefined
+    if (colorFn[5] !== undefined && (alpha === undefined || alpha < 0 || alpha > 1)) return undefined
+    const formatted = (channels as number[]).map(roundChannel).join(' ')
+    const canonical = alpha !== undefined && alpha < 1
+      ? `color(${space} ${formatted} / ${roundChannel(alpha)})`
+      : `color(${space} ${formatted})`
+    return validColor(canonical, true) ? canonical : undefined
   }
-  if (value === 'black') return '#000000'
-  if (value === 'white') return '#ffffff'
-  if (value === 'red') return '#ff0000'
-  return undefined
+  try {
+    const parsed = parseSvgColorWithAlpha(value)
+    if (parsed.alpha >= 1) return parsed.color
+    if (/^#[0-9a-f]{6}$/i.test(parsed.color)) {
+      const channels = [1, 3, 5].map(i => roundChannel(parseInt(parsed.color.slice(i, i + 2), 16) / 255))
+      return `color(srgb ${channels.join(' ')} / ${roundChannel(parsed.alpha)})`
+    }
+    return parsed.color
+  } catch {
+    return undefined
+  }
+}
+
+function resolveRelativeFontWeight(current: number | undefined, keyword: 'bolder' | 'lighter'): number | undefined {
+  const base = current ?? 400
+  if (keyword === 'bolder') {
+    if (base < 350) return undefined
+    return base < 550 ? 700 : 900
+  }
+  if (base > 750) return 700
+  return base >= 550 ? undefined : 100
 }
 
 function parseStyleAttribute(style: string, state: StyleState) {
   for (const declaration of style.split(';')) {
-    const [rawKey, rawValue] = declaration.split(':')
-    if (!rawKey || rawValue === undefined) continue
-    const key = rawKey.trim().toLowerCase(), value = rawValue.trim().toLowerCase()
+    const colon = declaration.indexOf(':')
+    if (colon < 0) continue
+    const key = declaration.slice(0, colon).trim().toLowerCase()
+    const rawValue = declaration.slice(colon + 1).trim().replace(/\s*!important\s*$/i, '').trim()
+    const value = rawValue.toLowerCase()
+    if (!key || !value) continue
     if (key === 'font-weight') {
-      if (value === 'bold' || value === 'bolder' || Number(value) >= 600) state.bold = true
-      else if (value === 'normal' || value === 'lighter' || Number(value) < 600) state.bold = false
+      if (value === 'bold') state.weight = 700
+      else if (value === 'normal') state.weight = undefined
+      else if (value === 'bolder' || value === 'lighter') state.weight = resolveRelativeFontWeight(state.weight, value)
+      else if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) {
+        const numeric = Number(value)
+        if (Number.isFinite(numeric) && numeric >= 1 && numeric <= 1000) {
+          const rounded = Math.round(numeric)
+          state.weight = rounded === 400 ? undefined : rounded
+        }
+      }
     } else if (key === 'font-style') {
       state.italic = value === 'italic' || value === 'oblique' || value.startsWith('oblique ')
     } else if (key === 'text-decoration' || key === 'text-decoration-line') {
@@ -77,10 +140,14 @@ function parseStyleAttribute(style: string, state: StyleState) {
       if (value.includes('line-through')) state.strike = true
       if (value === 'none') { state.underline = false; state.strike = false }
     } else if (key === 'color') {
-      state.color = normalizeColor(value)
+      const parsed = normalizeColor(rawValue)
+      if (parsed) state.color = parsed
     } else if (key === 'font-size') {
-      const size = /^([\d.]+)\s*(px|pt)$/.exec(value)
-      if (size) state.fontSize = size[2] === 'pt' ? Number(size[1]) * 4 / 3 : Number(size[1])
+      const size = /^([\d.]+)\s*(px|pt|rem)$/.exec(value)
+      if (size) {
+        const amount = Number(size[1])
+        state.fontSize = size[2] === 'pt' ? (amount * 4) / 3 : size[2] === 'rem' ? amount * 16 : amount
+      }
     }
   }
 }
@@ -133,10 +200,18 @@ export function parseRichTextHtml(input: string): ParsedRichText | null {
       if (blockTags.has(tag) && text.length && !lastWasNewline) append('\n', state)
       const attrs = body.slice(tagMatch[0].length)
       const next = copyStyle(state)
-      if (tag === 'b' || tag === 'strong') next.bold = true
+      if (tag === 'b' || tag === 'strong') next.weight = 700
       else if (tag === 'i' || tag === 'em') next.italic = true
       else if (tag === 'u' || tag === 'ins') next.underline = true
       else if (tag === 's' || tag === 'strike' || tag === 'del') next.strike = true
+      else if (tag === 'a') {
+        const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs)
+        const rawHref = hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3]
+        if (rawHref) {
+          const safeUrl = normalizeSafePrototypeUrl(decodeEntities(rawHref))
+          if (safeUrl && validTextLinkUrl(safeUrl)) next.link = safeUrl
+        }
+      }
       const styleAttr = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)
       if (styleAttr) parseStyleAttribute(styleAttr[1] ?? styleAttr[2] ?? '', next)
       if (tag === 'font') {
@@ -186,18 +261,19 @@ function buildParsed(text: string, pieces: { text: string; style: StyleState }[]
     offset = end
     const style = piece.style
     const run: RichTextRun = { start, end }
-    if (style.bold) run.weight = 700
+    if (style.weight !== undefined) run.weight = style.weight
     if (style.italic) run.italic = true
     if (style.underline) run.underline = true
     if (style.strike) run.strikethrough = true
     if (style.color) run.color = style.color
     if (style.fontSize && Number.isFinite(style.fontSize) && style.fontSize >= 1 && style.fontSize <= 4096) run.fontSize = Math.round(style.fontSize * 100) / 100
+    if (style.link) run.link = style.link
     if (Object.keys(run).length === 2) continue
     const previous = runs[runs.length - 1]
     if (previous && previous.end === start) {
       const same = previous.weight === run.weight && previous.italic === run.italic &&
         previous.underline === run.underline && previous.strikethrough === run.strikethrough &&
-        previous.color === run.color && previous.fontSize === run.fontSize
+        previous.color === run.color && previous.fontSize === run.fontSize && previous.link === run.link
       if (same) { previous.end = end; continue }
     }
     run.start = snapStart(start)
@@ -217,7 +293,7 @@ function buildParsed(text: string, pieces: { text: string; style: StyleState }[]
     if (previous && previous.end === run.start &&
         previous.weight === run.weight && previous.italic === run.italic &&
         previous.underline === run.underline && previous.strikethrough === run.strikethrough &&
-        previous.color === run.color && previous.fontSize === run.fontSize) {
+        previous.color === run.color && previous.fontSize === run.fontSize && previous.link === run.link) {
       previous.end = run.end
     } else merged.push(run)
   }
@@ -227,12 +303,22 @@ function buildParsed(text: string, pieces: { text: string; style: StyleState }[]
 function rtfColorTable(rtf: string): string[] {
   const match = /\{\\colortbl\b([\s\S]*?)\}/i.exec(rtf)
   if (!match) return []
-  const colors: string[] = ['']
-  for (const entry of match[1].split(';')) {
-    const r = /\\red(\d+)/i.exec(entry), g = /\\green(\d+)/i.exec(entry), b = /\\blue(\d+)/i.exec(entry)
-    if (!r || !g || !b) { if (entry.trim()) colors.push(''); continue }
-    const hex = (n: string) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, '0')
-    colors.push(`#${hex(r[1])}${hex(g[1])}${hex(b[1])}`)
+  // Every entry in an RTF \colortbl is terminated by ';', starting at index 0.
+  // A leading ';' represents the auto-color slot at index 0; when absent, the
+  // first RGB entry directly occupies index 0.
+  const parts = match[1].split(';')
+  if (parts.length && !parts[parts.length - 1].trim()) parts.pop()
+  const colors: string[] = []
+  const hex = (n: number) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0')
+  for (const entry of parts) {
+    const r = /\\red(\d+)/i.exec(entry)
+    const g = /\\green(\d+)/i.exec(entry)
+    const b = /\\blue(\d+)/i.exec(entry)
+    if (!r && !g && !b) {
+      colors.push('')
+      continue
+    }
+    colors.push(`#${hex(r ? Number(r[1]) : 0)}${hex(g ? Number(g[1]) : 0)}${hex(b ? Number(b[1]) : 0)}`)
   }
   return colors
 }
@@ -333,15 +419,17 @@ export function parseRichTextRtf(input: string): ParsedRichText | null {
     if (name === 'tab') { append('\t'); continue }
     if (name === 'plain') { state = emptyStyle(); ucSkip = 1; continue }
     if (name === 'pard') { continue }
-    if (name === 'b') { state.bold = param !== 0; continue }
+    if (name === 'b') { state.weight = param !== 0 ? 700 : undefined; continue }
     if (name === 'i') { state.italic = param !== 0; continue }
     if (name === 'ul') { state.underline = param !== 0; continue }
     if (name === 'ulnone') { state.underline = false; continue }
     if (name === 'strike' || name === 'strikethrough') { state.strike = param !== 0; continue }
-    if (name === 'fs') { if (param && param > 0) state.fontSize = param / 2; continue }
+    // RTF \fsN is in half-points (N / 2 pt); convert pt -> CSS px at 96/72 = 4/3.
+    if (name === 'fs') { if (param && param > 0) state.fontSize = (param / 2) * (4 / 3); continue }
     if (name === 'cf') {
-      const index = param ?? 1
-      if (index >= 1 && index < colors.length && colors[index]) state.color = colors[index]
+      const index = param ?? 0
+      if (index >= 0 && index < colors.length) state.color = colors[index] || undefined
+      else if (index === 0) state.color = undefined
       continue
     }
     // Unknown control word: ignore it (and an optional delimiter was consumed by the regex).
@@ -372,13 +460,19 @@ export function parseClipboardRichText(content: RichClipboardContent | null | un
   return null
 }
 
-export function richTextRunPatch(run: RichTextRun): Partial<Omit<TextRun, 'start' | 'end'>> {
+export function richTextRunPatch(run: RichTextRun, managed = true): Partial<Omit<TextRun, 'start' | 'end'>> {
   const patch: Partial<Omit<TextRun, 'start' | 'end'>> = {}
   if (run.weight !== undefined) patch.weight = run.weight
   if (run.italic !== undefined) patch.italic = run.italic
   if (run.underline !== undefined) patch.underline = run.underline
   if (run.strikethrough !== undefined) patch.strikethrough = run.strikethrough
-  if (run.color !== undefined) patch.color = run.color
+  if (run.color !== undefined) patch.color = managed ? run.color : downgradeColorForDocument(run.color, false)
   if (run.fontSize !== undefined) patch.fontSize = run.fontSize
+  if (run.link !== undefined) patch.link = run.link
   return patch
+}
+
+export function richTextColorManagement(parsed: ParsedRichText): ColorSettings | undefined {
+  if (!parsed.runs.some(run => run.color && !validColor(run.color, false))) return undefined
+  return { ...defaultColorSettings(), documentSpace: 'display-p3', compositingSpace: 'display-p3' }
 }

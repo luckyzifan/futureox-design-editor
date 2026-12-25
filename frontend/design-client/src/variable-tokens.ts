@@ -381,21 +381,80 @@ function dtcgTokenKind(type: unknown): DtcgMapping | null {
   return null
 }
 
-function parseDtcgDimension(value: unknown, name: string): { value: number; unit: string } {
-  if (typeof value === 'number' && Number.isFinite(value)) return { value, unit: 'px' }
+function parseDtcgDimension(value: unknown, name: string): { value: number; unit: string; explicitUnit: boolean } {
+  if (typeof value === 'number' && Number.isFinite(value)) return { value, unit: 'px', explicitUnit: false }
   if (typeof value === 'string') {
     const match = /^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s*([a-z%]*)\s*$/i.exec(value)
-    if (match) return { value: Number(match[1]), unit: match[2] || 'px' }
+    if (match) return { value: Number(match[1]), unit: match[2] || 'px', explicitUnit: match[2].length > 0 }
   }
   if (isRecord(value) && typeof value.value === 'number' && Number.isFinite(value.value) &&
       typeof value.unit === 'string' && value.unit.trim())
-    return { value: value.value, unit: value.unit.trim() }
+    return { value: value.value, unit: value.unit.trim(), explicitUnit: true }
   throw new Error(`变量「${name}」的尺寸值无效`)
 }
 
 const dimensionFactors: Record<string, number> = {
   px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, pt: 96 / 72, pc: 16,
   rem: 16, em: 16, '%': 1,
+}
+
+const FONT_WEIGHT_ALIASES: Readonly<Record<string, number>> = {
+  thin: 100,
+  hairline: 100,
+  extralight: 200,
+  ultralight: 200,
+  light: 300,
+  normal: 400,
+  regular: 400,
+  book: 400,
+  medium: 500,
+  semibold: 600,
+  demibold: 600,
+  bold: 700,
+  extrabold: 800,
+  ultrabold: 800,
+  black: 900,
+  heavy: 900,
+  extrablack: 950,
+  ultrablack: 950,
+}
+
+function roundTokenNumber(value: number): number {
+  const rounded = Math.round(value * 1e6) / 1e6
+  return Object.is(rounded, -0) ? 0 : rounded
+}
+
+function parseDtcgFontWeight(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value >= 1 && value <= 1000 ? value : undefined
+  }
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed)) {
+    const parsed = Number(trimmed)
+    return Number.isFinite(parsed) && parsed >= 1 && parsed <= 1000 ? parsed : undefined
+  }
+  const normalized = trimmed.toLowerCase().replace(/[\s_-]+/g, '')
+  return Object.hasOwn(FONT_WEIGHT_ALIASES, normalized) ? FONT_WEIGHT_ALIASES[normalized] : undefined
+}
+
+function parseDtcgDurationMs(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined
+  if (typeof value === 'string') {
+    const match = /^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s*(ms|s)\s*$/i.exec(value)
+    if (!match) return undefined
+    const amount = Number(match[1])
+    if (!Number.isFinite(amount)) return undefined
+    return roundTokenNumber(match[2].toLowerCase() === 's' ? amount * 1000 : amount)
+  }
+  if (isRecord(value)) {
+    const amount = Number(value.value)
+    const unit = typeof value.unit === 'string' ? value.unit.trim().toLowerCase() : ''
+    if (!Number.isFinite(amount) || (unit !== 'ms' && unit !== 's')) return undefined
+    return roundTokenNumber(unit === 's' ? amount * 1000 : amount)
+  }
+  return undefined
 }
 
 function dimensionToPx(value: unknown, name: string, predicate?: (number: number) => boolean): number {
@@ -408,14 +467,29 @@ function dimensionToPx(value: unknown, name: string, predicate?: (number: number
   return number === 0 ? 0 : number
 }
 
+function typographyDimensionToPx(
+  value: unknown,
+  fontSize: number,
+  name: string,
+  predicate?: (number: number) => boolean,
+): number {
+  const parsed = parseDtcgDimension(value, name)
+  const unit = parsed.unit.toLowerCase()
+  let number: number
+  if (unit === '%') number = roundTokenNumber((fontSize * parsed.value) / 100)
+  else if (unit === 'em') number = roundTokenNumber(fontSize * parsed.value)
+  else number = dimensionToPx(value, name)
+  if (!Number.isFinite(number) || Math.abs(number) > 1e7 || (predicate && !predicate(number)))
+    throw new Error(`变量「${name}」的尺寸值无效`)
+  return number === 0 ? 0 : number
+}
+
 function normalizeDtcgValue(type: string, value: unknown, name: string): unknown {
   if (type === 'duration') {
-    if (typeof value === 'number') return value
-    if (isRecord(value)) {
-      const amount = Number(value.value)
-      if (!Number.isFinite(amount)) return value
-      return value.unit === 's' ? amount * 1000 : amount
-    }
+    if (aliasBody(value)) return value
+    const duration = parseDtcgDurationMs(value)
+    if (duration !== undefined) return duration
+    return value
   }
   if (type === 'cubicBezier' && Array.isArray(value) && value.length === 4 && value.every(item => typeof item === 'number'))
     return `cubic-bezier(${value.join(', ')})`
@@ -424,8 +498,12 @@ function normalizeDtcgValue(type: string, value: unknown, name: string): unknown
     return dimensionToPx(value, name)
   }
   if (type === 'fontFamily' && Array.isArray(value)) return value.map(String).join(', ')
-  if (type === 'fontWeight' && typeof value === 'string' && value.trim() && Number.isFinite(Number(value)))
-    return Number(value)
+  if (type === 'fontWeight') {
+    if (aliasBody(value)) return value
+    const weight = parseDtcgFontWeight(value)
+    if (weight !== undefined) return weight
+    return value
+  }
   if (type === 'typography' || type === 'shadow' || type === 'border' ||
       type === 'strokeStyle' || type === 'transition' || type === 'gradient') {
     if (typeof value === 'string') return value
@@ -757,15 +835,12 @@ function textStyleFromTypography(raw: unknown, name: string): Record<string, unk
       ? raw.fontFamily.map(item => item.trim()).filter(Boolean)
       : []
   if (!families.length) throw new Error(`样式「${name}」缺少有效字体`)
-  const fontSize = raw.fontSize === undefined ? 16 : dimensionToPx(raw.fontSize, name, value => value >= 1 && value <= 4096)
-  const weight = raw.fontWeight === undefined ? defaults.weight
-    : typeof raw.fontWeight === 'number' ? raw.fontWeight
-      : typeof raw.fontWeight === 'string' && raw.fontWeight.trim() && Number.isFinite(Number(raw.fontWeight))
-        ? Number(raw.fontWeight) : NaN
+  const fontSize = raw.fontSize === undefined ? 16 : typographyDimensionToPx(raw.fontSize, 16, name, value => value >= 1 && value <= 4096)
+  const weight = raw.fontWeight === undefined ? defaults.weight : (parseDtcgFontWeight(raw.fontWeight) ?? NaN)
   if (!Number.isFinite(weight) || weight < 1 || weight > 1000) throw new Error(`样式「${name}」的字重无效`)
   const letterSpacing = raw.letterSpacing === undefined ? defaults.letterSpacing
     : typeof raw.letterSpacing === 'number' ? raw.letterSpacing
-      : dimensionToPx(raw.letterSpacing, name)
+      : typographyDimensionToPx(raw.letterSpacing, fontSize, name)
   if (!Number.isFinite(letterSpacing)) throw new Error(`样式「${name}」的字距无效`)
   const style: Record<string, unknown> = {
     ...defaults,
@@ -780,15 +855,23 @@ function textStyleFromTypography(raw: unknown, name: string): Record<string, unk
       if (!Number.isFinite(raw.lineHeight) || raw.lineHeight <= 0) throw new Error(`样式「${name}」的行高无效`)
       style.lineHeight = raw.lineHeight
     } else {
-      const pixels = dimensionToPx(raw.lineHeight, name, value => value > 0)
-      style.lineHeightPixels = pixels
-      style.lineHeight = pixels / fontSize
+      const parsed = parseDtcgDimension(raw.lineHeight, name)
+      const unit = parsed.unit.toLowerCase()
+      if (!parsed.explicitUnit || unit === '%' || unit === 'em') {
+        const ratio = unit === '%' ? roundTokenNumber(parsed.value / 100) : roundTokenNumber(parsed.value)
+        if (!Number.isFinite(ratio) || ratio <= 0) throw new Error(`样式「${name}」的行高无效`)
+        style.lineHeight = ratio
+      } else {
+        const pixels = dimensionToPx(raw.lineHeight, name, value => value > 0)
+        style.lineHeightPixels = pixels
+        style.lineHeight = pixels / fontSize
+      }
     }
   }
   if (raw.paragraphSpacing !== undefined)
-    style.paragraphSpacing = dimensionToPx(raw.paragraphSpacing, name, value => value >= 0)
+    style.paragraphSpacing = typographyDimensionToPx(raw.paragraphSpacing, fontSize, name, value => value >= 0)
   if (raw.paragraphIndent !== undefined)
-    style.paragraphIndent = dimensionToPx(raw.paragraphIndent, name)
+    style.paragraphIndent = typographyDimensionToPx(raw.paragraphIndent, fontSize, name)
   if (typeof raw.fontStyle === 'string' && /italic|oblique/i.test(raw.fontStyle)) style.italic = true
   return style
 }
@@ -1016,26 +1099,48 @@ function resolveAlias(system: DesignSystem, collectionId: string, body: string, 
 function dtcgColor(value: unknown): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return
   const record = value as Record<string, unknown>
-  if (typeof record.hex === 'string' && /^#[0-9a-f]{6,8}$/i.test(record.hex)) return record.hex
   const components = Array.isArray(record.components) ? record.components : undefined
-  if (!components || components.length !== 3) return
-  const channel = (item: unknown): number | undefined => {
-    if (typeof item === 'number' && Number.isFinite(item)) return item
-    if (item && typeof item === 'object' && typeof (item as { value?: unknown }).value === 'number')
-      return (item as { value: number }).value
-    return undefined
+  // Per W3C DTCG 2025.10 §4.2, colorSpace + components + alpha are authoritative;
+  // optional `hex` is only an sRGB fallback when structured components are absent.
+  if (components && components.length === 3) {
+    const channel = (item: unknown): number | undefined => {
+      if (typeof item === 'number' && Number.isFinite(item)) return item
+      if (item && typeof item === 'object' && typeof (item as { value?: unknown }).value === 'number')
+        return (item as { value: number }).value
+      return undefined
+    }
+    const rgb = components.map(channel)
+    if (rgb.some(item => item === undefined)) return
+    const channels = rgb as number[]
+    const alpha = typeof record.alpha === 'number' && Number.isFinite(record.alpha)
+      ? Math.max(0, Math.min(1, record.alpha))
+      : 1
+    const space = String(record.colorSpace || 'srgb').toLowerCase()
+    if (space === 'display-p3' || space === 'p3')
+      return `color(display-p3 ${channels.map(roundTokenNumber).join(' ')} / ${roundTokenNumber(alpha)})`
+    if (space === 'srgb' || space === 'rgb') {
+      if (alpha !== 1)
+        return `color(srgb ${channels.map(roundTokenNumber).join(' ')} / ${roundTokenNumber(alpha)})`
+      const hex = channels
+        .map(item => Math.round(Math.max(0, Math.min(1, item)) * 255).toString(16).padStart(2, '0'))
+        .join('')
+      return `#${hex}`
+    }
+    if ((colorSpaces as readonly string[]).includes(space))
+      return `color(${space} ${channels.map(roundTokenNumber).join(' ')} / ${roundTokenNumber(alpha)})`
+    return
   }
-  const rgb = components.map(channel)
-  if (rgb.some(item => item === undefined)) return
-  const channels = rgb as number[]
-  const alpha = typeof record.alpha === 'number' && Number.isFinite(record.alpha) ? Math.max(0, Math.min(1, record.alpha)) : 1
-  const space = String(record.colorSpace || 'srgb').toLowerCase()
-  if (space === 'display-p3' || space === 'p3')
-    return `color(display-p3 ${channels.map(item => Math.round(item * 1e6) / 1e6).join(' ')} / ${Math.round(alpha * 1e6) / 1e6})`
-  if (space !== 'srgb' && space !== 'rgb') return
-  const rounded = channels.map(item => Math.round(item * 1e6) / 1e6)
-  if (alpha !== 1)
-    return `color(srgb ${rounded.join(' ')} / ${Math.round(alpha * 1e6) / 1e6})`
-  const hex = channels.map(item => Math.round(Math.max(0, Math.min(1, item)) * 255).toString(16).padStart(2, '0')).join('')
-  return `#${hex}`
+  if (typeof record.hex === 'string' && /^#[0-9a-f]{6,8}$/i.test(record.hex)) {
+    const hex = record.hex.toLowerCase()
+    const hexAlpha = hex.length === 9 ? parseInt(hex.slice(7, 9), 16) / 255 : 1
+    const alpha = typeof record.alpha === 'number' && Number.isFinite(record.alpha)
+      ? Math.max(0, Math.min(1, record.alpha))
+      : hexAlpha
+    if (alpha !== 1) {
+      const channels = [1, 3, 5].map(i => roundTokenNumber(parseInt(hex.slice(i, i + 2), 16) / 255))
+      return `color(srgb ${channels.join(' ')} / ${roundTokenNumber(alpha)})`
+    }
+    return hex.slice(0, 7)
+  }
+  return
 }

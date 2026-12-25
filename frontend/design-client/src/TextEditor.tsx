@@ -1497,7 +1497,7 @@ export function CanvasTextEditor({
         const runStart = safeStart + run.start, runEnd = safeStart + run.end
         if (runStart >= runEnd) continue
         try {
-          fonts = styleTextRange(n, runStart, runEnd, richTextRunPatch(run), fonts ?? source) ?? fonts
+          fonts = styleTextRange(n, runStart, runEnd, richTextRunPatch(run, !!editor.state.doc.colorManagement), fonts ?? source) ?? fonts
         } catch {
           // A clipboard run boundary that falls inside a grapheme is skipped.
         }
