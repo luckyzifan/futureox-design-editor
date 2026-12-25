@@ -120,9 +120,9 @@ async function settle(check: () => boolean, rounds = 200) {
 test('#3399 app menu model mirrors the native top-level groups in both layouts', () => {
   const figma = buildAppMenuBarModel('figma')
   expect(figma.map(menu => appMenuLabel(menu.label, 'zh-CN'))).toEqual(
-    ['文件', '编辑', '视图', '对象', '文本', '排列', '矢量', '插件', '自动化', '帮助'])
+    ['文件', '编辑', '视图', '对象', '文本', '排列', '矢量', '插件', '小组件', '自动化', '帮助'])
   expect(figma.map(menu => appMenuLabel(menu.label, 'en'))).toEqual(
-    ['File', 'Edit', 'View', 'Object', 'Text', 'Arrange', 'Vector', 'Plugins', 'Automation', 'Help'])
+    ['File', 'Edit', 'View', 'Object', 'Text', 'Arrange', 'Vector', 'Plugins', 'Widgets', 'Automation', 'Help'])
   const sketch = buildAppMenuBarModel('sketch')
   expect(sketch.map(menu => appMenuLabel(menu.label, 'zh-CN'))).toEqual(
     ['文件', '编辑', '插入', '图层', '文本', '原型', '排列', '插件', '视图', '帮助'])
@@ -183,7 +183,7 @@ test('#3399 AppMenuBar opens an app-owned top menu in both layouts and dispatche
   await act(async () => {
     root.render(<AppMenuBar uiMode="figma" locale="en" onCommand={command => received.push(command)} />)
   })
-  expect(triggers()).toEqual(['File', 'Edit', 'View', 'Object', 'Text', 'Arrange', 'Vector', 'Plugins', 'Automation', 'Help'])
+  expect(triggers()).toEqual(['File', 'Edit', 'View', 'Object', 'Text', 'Arrange', 'Vector', 'Plugins', 'Widgets', 'Automation', 'Help'])
   await act(async () => trigger('File').click())
   dropdown = document.querySelector<HTMLElement>('.app-menu-dropdown')!
   expect(buttonsIn(dropdown).some(button => button.textContent === 'Place Image…')).toBe(true)
@@ -292,7 +292,7 @@ test('#3399/#3410 Linux App renders the app-owned top menu bar and sends the doc
   const bar = () => document.querySelector<HTMLElement>('[data-testid="app-menu-bar"]')!
   expect(bar()).not.toBeNull()
   expect([...bar().querySelectorAll('.app-menu-trigger')].map(button => button.textContent))
-    .toEqual(['文件', '编辑', '视图', '对象', '文本', '排列', '矢量', '插件', '自动化', '帮助'])
+    .toEqual(['文件', '编辑', '视图', '对象', '文本', '排列', '矢量', '插件', '小组件', '自动化', '帮助'])
   const trigger = (label: string) => buttonsIn(bar()).find(button => button.textContent === label)!
   await act(async () => trigger('文件').click())
   const dropdown = document.querySelector<HTMLElement>('.app-menu-dropdown')!

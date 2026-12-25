@@ -380,30 +380,8 @@ fn fig_key_code(key: &str) -> Option<u32> {
     })
 }
 
-/// Import synthesizes maintained Hover/Press end actions. Re-export must accept
-/// those exact defaults without rejecting the whole document.
-fn synthesized_end_actions(inter: &Interaction) -> bool {
-    let Some(end) = inter.end_actions.as_ref().filter(|end| !end.is_empty()) else {
-        return true;
-    };
-    if !matches!(inter.trigger.as_str(), "while-hovering" | "while-pressing") || end.len() != 1 {
-        return false;
-    }
-    let kind = end[0].kind.as_str();
-    if inter.actions.iter().any(|action| action.kind == "overlay") {
-        kind == "close-overlay"
-    } else if inter.actions.iter().any(|action| action.kind == "navigate") {
-        kind == "back"
-    } else if inter
-        .actions
-        .iter()
-        .any(|action| action.kind == "change-to")
-    {
-        kind == "change-to"
-    } else {
-        false
-    }
-}
+mod prototype_wire;
+use prototype_wire::{media_hit_time, synthesized_end_actions};
 
 fn parse_color_rgba(doc: &Document, raw: &str) -> Result<[f64; 4], Error> {
     use crate::color::{ColorSpace, parse};
@@ -5568,6 +5546,8 @@ impl<'a> FigExporter<'a> {
                 "mouse-up" => ("MOUSE_UP", false),
                 "drag" => ("DRAG", false),
                 "key" => ("ON_KEY_DOWN", false),
+                "on-media-hit" => ("ON_MEDIA_HIT", false),
+                "on-media-end" => ("ON_MEDIA_END", false),
                 trigger => {
                     return Err(Error::Unsupported(format!(
                         "FIG export cannot preserve {trigger} trigger"
@@ -5599,6 +5579,9 @@ impl<'a> FigExporter<'a> {
                     "transitionTimeout".into(),
                     json!(inter.delay_ms as f64 / 1000.0),
                 );
+            }
+            if let Some(hit_time) = media_hit_time(inter) {
+                event.insert("mediaHitTime".into(), json!(hit_time));
             }
             let mut actions = self.prototype_actions(&inter.actions)?;
             if actions.is_empty() {

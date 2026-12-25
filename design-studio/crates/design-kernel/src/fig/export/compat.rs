@@ -495,6 +495,16 @@ pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String
                         interaction.end_actions = None;
                     }
                 }
+                // Maintained interactions only encode Figma's synthesized
+                // inverse on release. Custom end actions have no native wire
+                // representation, so the compatibility copy omits them and
+                // keeps the native release behavior.
+                if interaction.end_actions.is_some()
+                    && !super::synthesized_end_actions(interaction)
+                {
+                    interaction.end_actions = None;
+                    discarded.insert("discarded-prototype-end-action".to_owned());
+                }
             }
             interactions.retain(|interaction| {
                 !interaction.actions.is_empty()

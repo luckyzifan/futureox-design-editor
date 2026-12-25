@@ -198,7 +198,7 @@ import { renderExecutionPolicy } from './kernel/client'
 const PluginPanel = lazy(() => import('./plugins/PluginPanel').then(m => ({ default: m.PluginPanel })))
 const WidgetCatalog = lazy(() => import('./plugins/WidgetCatalog').then(m => ({ default: m.WidgetCatalog })))
 const SpecificationDialog = lazy(() => import('./SpecificationDialog').then(m => ({ default: m.SpecificationDialog })))
-import { OPEN_PLUGINS_EVENT, parsePluginLaunchCommand, pluginLaunchGrant } from './plugins/open-plugins'
+import { OPEN_PLUGINS_EVENT, parsePluginLaunchCommand, pluginDevAction as normalizePluginDevAction, pluginLaunchGrant, type PluginDevAction } from './plugins/open-plugins'
 import { OPEN_PANEL_EVENT, type CommandPanelTarget } from './command-search-copy'
 import { CodeConnectHost } from './CodeConnectPanel'
 import { requestReopenClosedTab } from './WorkspaceTabs'
@@ -337,7 +337,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => { if (pluginPanelView === 'plugins') setPluginPanelMounted(true) }, [pluginPanelView])
   const [showAutomation, setShowAutomation] = useState(false)
   const [pluginLaunch, setPluginLaunch] = useState<{ grant?: string; pluginId?: string; command?: string; token: number } | null>(null)
-  const pluginLaunchToken = useRef(0)
+  const pluginLaunchToken = useRef(0), [pluginDevRequest, setPluginDevRequest] = useState<{ action: PluginDevAction; token: number } | null>(null)
   const [sketchMode, setSketchMode] = useState<'inspect' | 'edit' | null>(null)
   const [largeDocument, setLargeDocumentState] = useState<{ file?: File; initialResult?: DesktopResult<LargeDocumentStatus>; openingToken?: number } | null>(null)
   const largeDocumentRef = useRef<{ file?: File; initialResult?: DesktopResult<LargeDocumentStatus>; openingToken?: number } | null>(null)
@@ -1278,7 +1278,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setMenu(false)
     setShowCommands(false); setShowMove(false); setShowShapes(false); setShowRegions(false)
     setShowDrawing(false); setShowUtility(false)
-    setShowToolPanel(false); setShowPresentationMenu(false); setPluginPanelView(null); setPluginLaunch(null)
+    setShowToolPanel(false); setShowPresentationMenu(false); setPluginPanelView(null); setPluginLaunch(null); setPluginDevRequest(null)
     setShowSketchData(false); setSketchSymbol(null); setSketchReplacement(null); setSelectionReplacement(undefined)
     setSketchMode(null); setShowPrototype(false); setSketchInsertion(null)
     setShowAnimation(false); publishLiveAnimationSample(editor, null); setShowShapeBuilder(false); setShowColor(false); setShowFramePresets(null)
@@ -1295,13 +1295,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => {
     const open = (event: Event) => {
       if (showHome || largeDocument || source) return
-      const detail = (event as CustomEvent<{ grant?: string; view?: string }>).detail
+      const detail = (event as CustomEvent<{ grant?: string; view?: string; devAction?: string }>).detail
       const widgets = detail?.view === 'widgets'
       if (widgets && (interfacePreference.getSnapshot().uiMode !== 'figma' || !desktop?.plugins?.list)) return
-      const grant = widgets ? undefined : pluginLaunchGrant(detail?.grant)
+      const grant = widgets ? undefined : pluginLaunchGrant(detail?.grant), devAction = widgets ? undefined : normalizePluginDevAction(detail?.devAction)
       setMenu(false)
       setPluginPanelView(widgets ? 'widgets' : 'plugins')
-      if (grant) { pluginLaunchToken.current += 1; setPluginLaunch({ grant, token: pluginLaunchToken.current }) } else setPluginLaunch(null)
+      if (grant) { pluginLaunchToken.current += 1; setPluginLaunch({ grant, token: pluginLaunchToken.current }) } else setPluginLaunch(null); if (devAction) { pluginLaunchToken.current += 1; setPluginDevRequest({ action: devAction, token: pluginLaunchToken.current }) } else setPluginDevRequest(null)
     }
     window.addEventListener(OPEN_PLUGINS_EVENT, open)
     return () => window.removeEventListener(OPEN_PLUGINS_EVENT, open)
@@ -2347,7 +2347,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (launch && ready && !showHome && !source && !largeDocument && !switching && !desktopStatus.busy && !desktopStatus.transitioning && !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) { setMenu(false); pluginLaunchToken.current += 1; setPluginPanelView('plugins'); setPluginLaunch({ ...launch, token: pluginLaunchToken.current }) }
         return
       }
-      if (ready && !showHome && !source && !largeDocument && !switching && !desktopStatus.busy && !desktopStatus.transitioning && !editor.interactionActive && !modalOwnsKeyboard(document.activeElement) && handleSketchPluginCommand(name, { editor, desktop, uiMode, setMenu, setPluginPanelView, setPluginLaunch, pluginLaunchToken })) return
+      if (ready && !showHome && !source && !largeDocument && !switching && !desktopStatus.busy && !desktopStatus.transitioning && !editor.interactionActive && !modalOwnsKeyboard(document.activeElement) && handleSketchPluginCommand(name, { editor, desktop, uiMode, setMenu, setPluginPanelView, setPluginLaunch, pluginLaunchToken, setPluginDevAction: setPluginDevRequest })) return
       if (name === 'export-all-assets') {
         if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
             !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
@@ -4176,10 +4176,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           <WidgetCatalog desktop={desktop} onOpenPlugins={() => setPluginPanelView('plugins')} onRunWidget={grant => { setPluginLaunch(prev => ({ grant, token: (prev?.token ?? 0) + 1 })); setPluginPanelView('plugins') }} onClose={() => setPluginPanelView(null)} />
         </Suspense>
       </ErrorBoundary>}
-      {pluginPanelMounted && <ErrorBoundary variant="panel" label="插件面板" onClose={() => { setPluginPanelView(null); setPluginLaunch(null) }}>
+      {pluginPanelMounted && <ErrorBoundary variant="panel" label="插件面板" onClose={() => { setPluginPanelView(null); setPluginLaunch(null); setPluginDevRequest(null) }}>
         <Suspense fallback={null}>
-          <PluginPanel open={pluginPanelView === 'plugins'} editor={editor} desktop={desktop} launch={pluginLaunch}
-            returnFocus={fileMenuTrigger.current} onClose={() => { setPluginPanelView(null); setPluginLaunch(null) }} />
+          <PluginPanel open={pluginPanelView === 'plugins'} editor={editor} desktop={desktop} launch={pluginLaunch} devAction={pluginDevRequest}
+            returnFocus={fileMenuTrigger.current} onClose={() => { setPluginPanelView(null); setPluginLaunch(null); setPluginDevRequest(null) }} />
         </Suspense>
       </ErrorBoundary>}
       {specification && !showHome && specification.session === editor.sessionGeneration && specification.documentId === s.doc.id && <ErrorBoundary variant="panel" label={specificationText[locale].edit} onClose={() => setSpecification(null)}>

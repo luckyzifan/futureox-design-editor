@@ -619,6 +619,7 @@ const figmaMenus: AppMenu[] = [
 
 const mcpGroup = { 'zh-CN': 'MCP', en: 'MCP' }
 const developerGroup = { 'zh-CN': '开发者', en: 'Developer' }
+const developmentGroup = { 'zh-CN': '开发', en: 'Development' }
 
 const trailingMenus = (sketch = false): AppMenu[] => [
   {
@@ -639,8 +640,21 @@ const trailingMenus = (sketch = false): AppMenu[] => [
       cmd('figma-run-last-plugin', '运行上一个插件', 'Run Last Plugin', 'figma-run-last-plugin'),
       cmd('figma-show-plugins-folder', '显示插件文件夹', 'Show Plugins Folder', 'figma-show-plugins-folder'),
       cmd('figma-code-connect', 'Code Connect…', 'Code Connect…', 'figma-code-connect'),
+      sep,
+      cmd('figma-import-plugin', '从清单导入插件…', 'Import plugin from manifest…', 'figma-import-plugin', developmentGroup),
+      cmd('figma-hot-reload-plugin', '热重载插件', 'Hot reload plugin', 'figma-hot-reload-plugin', developmentGroup),
+      cmd('figma-toggle-plugin-console', '显示/隐藏控制台', 'Show/Hide console', 'figma-toggle-plugin-console', developmentGroup),
     ],
   },
+  ...(!sketch ? [{
+    id: 'widgets',
+    label: { 'zh-CN': '小组件', en: 'Widgets' },
+    items: [
+      cmd('widgets-import', '从清单导入小组件…', 'Import widget from manifest…', 'figma-import-widget'),
+      cmd('widgets-manage', '管理小组件…', 'Manage widgets…', 'figma-manage-widgets'),
+      cmd('widgets-select-all', '选择所有小组件', 'Select all widgets', 'figma-select-all-widgets'),
+    ],
+  }] : []),
   ...(!sketch ? [{
     id: 'automation',
     label: { 'zh-CN': '自动化', en: 'Automation' },

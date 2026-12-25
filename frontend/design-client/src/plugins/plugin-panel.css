@@ -162,3 +162,7 @@
   .plugin-catalog-actions { justify-content: stretch; flex-wrap: wrap; }
   .plugin-catalog-install, .plugin-catalog-page { flex: 1 1 auto; }
 }
+
+/* Plugin development console (#5857). Host-owned panel, bounded monospace log view. */
+.plugin-panel .plugin-console pre { margin: 6px 0 0; padding: 8px; max-height: 180px; overflow: auto; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); font-size: 11px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plugin-panel .plugin-console .dialog-row button { border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-panel); color: var(--workspace-text); padding: 4px 10px; min-height: 26px; font-size: 12px; cursor: pointer; }
