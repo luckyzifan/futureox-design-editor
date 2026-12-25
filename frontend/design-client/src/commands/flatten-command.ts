@@ -16,6 +16,7 @@ import { activateDocumentFonts, kernelTextLayout } from '../kernel/picking'
 import { node, paint, type DesignDocument, type DesignNode, type Point } from '../model'
 import { resourceLimits } from '../resource-budget'
 import { bakePaintsForTarget, bakeStrokesForTarget } from './paint-bake'
+import { sanitizeSizingForNonAutoLayout } from './node-replacement-refs'
 
 export type FlattenEditableResult =
   | { vector: DesignNode }
@@ -233,6 +234,10 @@ export function copyFlattenStyleMetadata(
   if (Object.keys(variableModes).length) target.variableModes = variableModes
   if (source.sketchFade !== undefined) target.sketchFade = cloneValue(source.sketchFade)
   if (fillDonor.sketchLayerStyleOverridden && target.styleRefs?.fills) target.sketchLayerStyleOverridden = true
+  if (source.sizing !== undefined) target.sizing = sanitizeSizingForNonAutoLayout(source.sizing)
+  if (source.constraints !== undefined) target.constraints = cloneValue(source.constraints)
+  if (source.fixedToViewport) target.fixedToViewport = true
+  if (source.stickyScroll) target.stickyScroll = true
   // Flatten keeps the flattened layer's own mask scope (#5834, matching
   // desktop Sketch); lower layers' mask flags are ignored, so only `source`
   // — the top-most named layer — may donate mask metadata.
@@ -241,6 +246,33 @@ export function copyFlattenStyleMetadata(
     if (source.maskType !== undefined) target.maskType = source.maskType
     if (source.maskChain !== undefined) target.maskChain = source.maskChain
   }
+}
+
+export function pickFlattenStyleDonor(
+  doc: DesignDocument,
+  sources: readonly string[],
+  named: DesignNode,
+  front: DesignNode,
+  channel: 'fill' | 'stroke',
+  preferred?: DesignNode,
+): DesignNode {
+  const hasVisible = channel === 'fill'
+    ? (n: DesignNode | undefined) => !!n?.fills.some(f => f.visible)
+    : (n: DesignNode | undefined) => !!n?.strokes.some(s => s.visible && s.paint.visible)
+  const hasAny = channel === 'fill'
+    ? (n: DesignNode | undefined) => !!n?.fills.length
+    : (n: DesignNode | undefined) => !!n?.strokes.length
+  const scan = (predicate: (n: DesignNode | undefined) => boolean): DesignNode | undefined => {
+    if (preferred && predicate(preferred)) return preferred
+    if (predicate(front)) return front
+    if (predicate(named)) return named
+    for (let i = sources.length - 1; i >= 0; i--) {
+      const candidate = doc.nodes[sources[i]]
+      if (predicate(candidate)) return candidate
+    }
+    return undefined
+  }
+  return scan(hasVisible) ?? scan(hasAny) ?? preferred ?? named
 }
 
 export function flattenOperandNode(
@@ -330,8 +362,8 @@ export function flattenEditableNetworks(
   const vector = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
   vector.name = named.name
   vector.network = network
-  const fillDonor = front.fills.length ? front : named
-  const strokeDonor = front.strokes.length ? front : named
+  const fillDonor = pickFlattenStyleDonor(doc, sources, named, front, 'fill')
+  const strokeDonor = pickFlattenStyleDonor(doc, sources, named, front, 'stroke')
   vector.fills = bakePaintsForTarget(doc, parent, parents, fillDonor, fillDonor.fills, vector)
   vector.strokes = bakeStrokesForTarget(doc, parent, parents, strokeDonor, strokeDonor.strokes, vector)
   // Bake ancestor group opacity above the flattened layer, anchored at top-most `front`.

@@ -6,9 +6,12 @@ import {
   fillLayerName,
   node,
   outlineLayerName,
+  paint as createPaint,
   uid,
   type DesignDocument,
   type DesignNode,
+  type Matrix,
+  type Network,
   type Point,
   type Stroke,
 } from '../model'
@@ -18,6 +21,8 @@ import { strokeHasInk } from '../stroke-ink'
 import { interfacePreference } from '../interface-preference'
 import { clearPrimitiveVectorProperties } from '../vector-geometry-bindings'
 import { contourVector, flattenMixedOperands } from './flatten-command'
+import { remapReplacedNodeReferences, sanitizeSizingForNonAutoLayout } from './node-replacement-refs'
+import { rebasePaintGeometry } from './paint-bake'
 
 type GeometryRunner = (payload: unknown) => Promise<Point[][][]>
 
@@ -49,6 +54,91 @@ interface OutlineStyle { source: DesignNode; paint: DesignNode['strokes'][number
 
 function structuralSource(source: DesignNode): boolean {
   return ['frame', 'section', 'group'].includes(source.kind) || (!!source.booleanOperation && source.children.length > 0)
+}
+
+function strokedTextPayload(
+  doc: DesignDocument,
+  source: DesignNode,
+  plans: readonly TextOutlinePlan[],
+  parents: ParentMap,
+): DesignNode | null {
+  if (!plans.length) return null
+  const sourceWorld = worldMatrix(doc, source.id, parents)
+  let localNetwork: Network
+  let localOffset: Matrix
+  let width: number
+  let height: number
+  if (plans.length === 1) {
+    const plan = plans[0]
+    localNetwork = cloneValue(plan.network)
+    localOffset = multiply(inverse(source.transform), plan.transform)
+    width = plan.width
+    height = plan.height
+  } else {
+    const vertices: Network['vertices'] = []
+    const edges: Network['edges'] = []
+    const allPoints: Point[] = []
+    plans.forEach((plan, idx) => {
+      const dx = plan.transform[4]
+      const dy = plan.transform[5]
+      const prefix = `s${idx}:`
+      for (const v of plan.network.vertices) {
+        const pt = { x: v.x + dx, y: v.y + dy }
+        vertices.push({ id: prefix + v.id, ...pt })
+        allPoints.push(pt)
+      }
+      for (const e of plan.network.edges) {
+        const c1 = e.c1 ? { x: e.c1.x + dx, y: e.c1.y + dy } : undefined
+        const c2 = e.c2 ? { x: e.c2.x + dx, y: e.c2.y + dy } : undefined
+        if (c1) allPoints.push(c1)
+        if (c2) allPoints.push(c2)
+        edges.push({
+          ...e,
+          id: prefix + e.id,
+          from: prefix + e.from,
+          to: prefix + e.to,
+          ...(c1 ? { c1 } : {}),
+          ...(c2 ? { c2 } : {}),
+        })
+      }
+    })
+    if (!allPoints.length) return null
+    const box = bounds(allPoints)
+    localNetwork = {
+      fillRule: 'nonzero',
+      vertices: vertices.map(v => ({ ...v, x: v.x - box.x, y: v.y - box.y })),
+      edges: edges.map(e => ({
+        ...e,
+        ...(e.c1 ? { c1: { x: e.c1.x - box.x, y: e.c1.y - box.y } } : {}),
+        ...(e.c2 ? { c2: { x: e.c2.x - box.x, y: e.c2.y - box.y } } : {}),
+      })),
+    }
+    localOffset = [1, 0, 0, 1, box.x, box.y]
+    width = Math.max(0.01, box.width)
+    height = Math.max(0.01, box.height)
+  }
+  const payload = cloneValue(source)
+  payload.kind = 'vector'
+  payload.width = width
+  payload.height = height
+  payload.network = localNetwork
+  payload.transform = multiply(sourceWorld, localOffset)
+  payload.text = ''
+  payload.radii = [0, 0, 0, 0]
+  payload.smoothing = 0
+  payload.children = []
+  delete payload.textStyle
+  delete payload.textRuns
+  delete payload.textPath
+  delete payload.board
+  delete payload.booleanOperation
+  delete payload.arc
+  delete payload.cornerRadius
+  delete payload.vectorGeometry
+  delete payload.vectorBrush
+  delete payload.pathOffset
+  delete payload.dynamicStroke
+  return payload
 }
 
 async function resolvedBooleanPayload(
@@ -85,6 +175,7 @@ function buildGeometryOutlinePlan(
   results: Point[][][],
   styles: readonly OutlineStyle[],
   payloadIds: readonly string[],
+  strokedTextPlans: ReadonlyMap<string, TextOutlinePlan[]> = new Map(),
 ): OutlineBuildPlan | null {
   const { locale, uiMode } = interfacePreference.getSnapshot()
   const parts = new Map<string, DesignNode[]>()
@@ -94,6 +185,28 @@ function buildGeometryOutlinePlan(
     const source = doc.nodes[id]
     if (!source || structuralSource(source)) continue
     if (!source.fills.some(fill => fill.visible)) continue
+    const glyphPlans = source.kind === 'text' ? strokedTextPlans.get(id) : undefined
+    if (glyphPlans?.length) {
+      for (const [spanIdx, glyph] of glyphPlans.entries()) {
+        const fill = node('vector', 0, 0, glyph.width, glyph.height)
+        fill.name = glyphPlans.length > 1
+          ? `${fillLayerName(source.name, locale)} ${spanIdx + 1}`
+          : fillLayerName(source.name, locale)
+        fill.network = cloneValue(glyph.network)
+        const localOffset = glyphPlans.length === 1
+          ? multiply(inverse(source.transform), glyph.transform)
+          : glyph.transform
+        fill.transform = glyphPlans.length === 1
+          ? cloneValue(glyph.transform)
+          : multiply(source.transform, glyph.transform)
+        fill.fills = glyph.fillColor !== undefined
+          ? [createPaint(glyph.fillColor)]
+          : source.fills.map(item => rebasePaintGeometry(cloneValue(item), source, fill, localOffset))
+        fill.strokes = []
+        parts.get(id)?.push(fill)
+      }
+      continue
+    }
     const fill = cloneValue(source)
     fill.id = uid()
     fill.name = fillLayerName(source.name, locale)
@@ -127,7 +240,7 @@ function buildGeometryOutlinePlan(
       x: point.x - box.x,
       y: point.y - box.y,
     }))))
-    outline.fills = [cloneValue(paint)]
+    outline.fills = [rebasePaintGeometry(cloneValue(paint), source, outline, [1, 0, 0, 1, box.x, box.y])]
     outline.strokes = []
     outline.transform = multiply(source.transform, outline.transform)
     if (structuralSource(source)) {
@@ -174,7 +287,7 @@ function buildGeometryOutlinePlan(
       group.clip = false
       group.radii = cloneValue(source.radii)
       group.smoothing = source.smoothing
-      if (!primitive) {
+      if (!primitive && source.kind !== 'text') {
         const paths = kernelSvgPaths(source)
         if (!paths) throw new Error('几何内核尚未就绪')
         group.network = source.network ? cloneValue(source.network) : pathNetwork(paths.fill)
@@ -192,7 +305,7 @@ function buildGeometryOutlinePlan(
       if (source.maskChain != null) group.maskChain = source.maskChain
       if (source.sketchFade != null) group.sketchFade = cloneValue(source.sketchFade)
       group.variableModes = cloneValue(source.variableModes)
-      group.sizing = cloneValue(source.sizing)
+      if (source.sizing) group.sizing = sanitizeSizingForNonAutoLayout(source.sizing)
       group.constraints = cloneValue(source.constraints)
       group.fills = []
       group.strokes = []
@@ -222,7 +335,7 @@ function buildGeometryOutlinePlan(
         // Single-result outlines still carry the source mask chain and fade (#5832).
         if (source.maskChain != null) child.maskChain = source.maskChain
         if (source.sketchFade != null) child.sketchFade = cloneValue(source.sketchFade)
-        child.sizing = cloneValue(source.sizing)
+        if (source.sizing) child.sizing = sanitizeSizingForNonAutoLayout(source.sizing)
         child.constraints = cloneValue(source.constraints)
       }
       additions.push(...children)
@@ -236,6 +349,13 @@ function buildGeometryOutlinePlan(
 
 export function applyOutlinePlan(draft: DesignDocument, plan: OutlineBuildPlan): void {
   applyTextOutlines(draft, plan.textPlans)
+  if (
+    plan.additions.some(addition => addition.fills.some(fill => fill.transform != null)) &&
+    draft.schemaVersion < 4
+  ) {
+    draft.schemaVersion = 4
+  }
+  for (const addition of plan.additions) draft.nodes[addition.id] = addition
   const nodeParents = allParents(draft)
   const removeTree = (id: string) => {
     for (const child of [...(draft.nodes[id]?.children ?? [])]) removeTree(child)
@@ -251,6 +371,12 @@ export function applyOutlinePlan(draft: DesignDocument, plan: OutlineBuildPlan):
     if (mutation.kind === 'replace') {
       const at = list.indexOf(mutation.sourceId)
       if (at >= 0) list.splice(at, 1, ...mutation.roots.map(root => root.id))
+      if (mutation.roots.length === 1) {
+        remapReplacedNodeReferences(draft, mutation.sourceId, mutation.roots[0].id, {
+          remapAnimations: false,
+          sourceNode: source,
+        })
+      }
       removeTree(mutation.sourceId)
     } else {
       source.strokes = []
@@ -269,7 +395,6 @@ export function applyOutlinePlan(draft: DesignDocument, plan: OutlineBuildPlan):
       list.splice(at < 0 ? list.length : at + 1, 0, ...mutation.outlines.map(outline => outline.id))
     }
   }
-  for (const addition of plan.additions) draft.nodes[addition.id] = addition
 }
 
 export async function runOutlineCommand(host: OutlineHost): Promise<void> {
@@ -290,13 +415,27 @@ export async function runOutlineCommand(host: OutlineHost): Promise<void> {
     for (let index = children.length - 1; index >= 0; index--) stack.push(children[index])
   }
   const ids = [...allIds].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0))
-  const textPlans = planTextOutlines(doc, ids.map(id => doc.nodes[id]))
-  const nonTextIds = ids.filter(id => doc.nodes[id].kind !== 'text')
+  const allTextPlans = planTextOutlines(doc, ids.map(id => doc.nodes[id]))
+  const textPlans = new Map<string, TextOutlinePlan[]>()
+  const strokedTextPlans = new Map<string, TextOutlinePlan[]>()
   const styles: OutlineStyle[] = []
   const payloadIds: string[] = []
   const brushOutlines = new Map<string, Stroke>()
-  for (const id of nonTextIds) {
+  for (const id of ids) {
     const source = doc.nodes[id]
+    if (source.kind === 'text') {
+      const glyphPlans = allTextPlans.get(id)
+      if (!glyphPlans?.length) continue
+      const inked = source.strokes.filter(stroke => strokeHasInk(source, stroke))
+      if (inked.length) {
+        strokedTextPlans.set(id, glyphPlans)
+        for (const stroke of inked) styles.push({ source, paint: stroke.paint })
+        payloadIds.push(id)
+      } else {
+        textPlans.set(id, glyphPlans)
+      }
+      continue
+    }
     if (source.kind === 'slice' || source.kind === 'group' || source.kind === 'frame' || source.kind === 'section') {
       if (source.component || source.componentSet || source.instance || source.instanceOrigin) continue
     }
@@ -339,7 +478,12 @@ export async function runOutlineCommand(host: OutlineHost): Promise<void> {
       for (const id of payloadIds) {
         const source = doc.nodes[id]
         const brush = brushOutlines.get(id)
-        if (source.booleanOperation && source.children.length) {
+        const glyphPlans = strokedTextPlans.get(id)
+        if (glyphPlans) {
+          const textPayload = strokedTextPayload(doc, source, glyphPlans, parents)
+          if (!textPayload) continue
+          payloadNodes.push(textPayload)
+        } else if (source.booleanOperation && source.children.length) {
           const resolved = await resolvedBooleanPayload(doc, source, parents, host.runGeometry)
           if (!resolved) continue
           payloadNodes.push({ ...resolved, ...(brush ? { strokes: [brush, ...source.strokes] } : {}) })
@@ -373,7 +517,7 @@ export async function runOutlineCommand(host: OutlineHost): Promise<void> {
         : []
       if (!current()) return
       if (host.doc() !== before) throw new Error('文档已发生变化，请重新执行几何操作')
-      plan = buildGeometryOutlinePlan(doc, ids, parents, results, activeStyles, activeIds)
+      plan = buildGeometryOutlinePlan(doc, ids, parents, results, activeStyles, activeIds, strokedTextPlans)
     }
     if (plan) plan.textPlans = textPlans
     else if (textPlans.size) plan = { mutations: [], additions: [], textPlans, selection: [] }

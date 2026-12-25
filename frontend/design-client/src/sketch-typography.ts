@@ -206,10 +206,15 @@ export function editSketchTypography(node: DesignNode, doc: DesignDocument,
       command === 'text-ligature-none' ? tags.map(tag => '-' + tag) : [])
   } else if (command.startsWith('text-feature-')) {
     const tag = command.slice('text-feature-'.length)
-    const defaultOn = OPENTYPE_GROUPS.some(group => group.items.some(item => item.tag === tag && item.defaultOn))
+    const allSpecs = OPENTYPE_GROUPS.flatMap(group => group.items)
+    const spec = allSpecs.find(item => item.tag === tag)
+    const defaultOn = !!spec?.defaultOn
     const enabled = rangeFeatureEnabled(node, range, tag, defaultOn)
     const nextValue = enabled ? (defaultOn ? ['-' + tag] : (isWholeRange(node, range) ? [] : ['-' + tag])) : [tag]
-    setFeatures(doc, node, range, [tag], nextValue)
+    const clearTags = !enabled && spec?.exclusiveGroup
+      ? allSpecs.filter(item => item.exclusiveGroup === spec.exclusiveGroup).map(item => item.tag)
+      : [tag]
+    setFeatures(doc, node, range, clearTags, nextValue)
   } else if (command.startsWith('text-baseline-')) {
     applyBaselineCommand(doc, node, command as SketchTypographyCommand, range)
   }

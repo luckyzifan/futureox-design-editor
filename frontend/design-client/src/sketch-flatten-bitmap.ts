@@ -444,7 +444,7 @@ export async function sketchConvertToOutlines(editor: Editor): Promise<void> {
   const { doc } = editor.state
   const ids = editor.topSelection()
   const layers = ids.map(id => doc.nodes[id]).filter(Boolean)
-  if (layers.some(layer => layer.kind !== 'text' && layer.strokes.some(stroke => strokeHasInk(layer, stroke)))) {
+  if (layers.some(layer => layer.strokes.some(stroke => strokeHasInk(layer, stroke)))) {
     await editor.geometry('outline')
     return
   }

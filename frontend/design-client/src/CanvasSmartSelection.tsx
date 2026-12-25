@@ -178,7 +178,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
     e.stopPropagation();e.preventDefault()
     if(!editor.begin(axis?'调整智能选区间距':'重排智能选区')){action.block(ActionReason.locked);return}
     e.currentTarget.setPointerCapture(e.pointerId)
-    const next=id?(e.shiftKey&&model.x.length*model.y.length===Math.max(model.x.length,model.y.length)?marked.includes(id)?marked.filter(k=>k!==id):[...marked,id]:marked.includes(id)?marked:[id]):marked
+    const next=id?(e.shiftKey?marked.includes(id)?marked.filter(k=>k!==id):[...marked,id]:marked.includes(id)?marked:[id]):marked
     setMarked(next)
     active.current={action,pointer:e.pointerId,session,page,doc:editor.state.doc,model,view:{...view},start:point(e),axis,gapIndex,marked:next,moved:false}
   }

@@ -8,7 +8,7 @@ import { emptySystem, effectiveVariableModesForNode, isMotionVariable, isSketchL
 import { allParents } from './geometry'
 import { COMPONENT_PROPERTY_BINDING_PREFIX } from './component-property-variables'
 import { uid, type DesignDocument, type DesignNode } from './model'
-import { isPrototypeEasing, type Interaction, type PrototypeAction } from './prototype'
+import { isPrototypeEasing, normalizedOverrideInteractions, type Interaction, type PrototypeAction } from './prototype'
 import { utf8ByteLength } from './shared/encoding'
 import { VARIANT_BINDING_PREFIX, variantBindingAxis } from './variant-binding-paths'
 
@@ -34,32 +34,60 @@ function fillScopesForNodeKind(nodeKind?: DesignNode['kind']): readonly string[]
   if (nodeKind === 'text') return ['ALL_FILLS', 'TEXT_FILL']
   return ['ALL_FILLS', 'SHAPE_FILL']
 }
-const FILL_COLOR_RE = /^fills\.(?:[0-9]|1[0-5])\.color$/
-const FILL_STOP_COLOR_RE = /^fills\.(?:[0-9]|1[0-5])\.stops\.(?:[0-9]|[1-5][0-9]|6[0-3])\.color$/
-const STROKE_COLOR_RE = /^strokes\.(?:[0-9]|1[0-5])\.paint\.color$/
-const STROKE_STOP_COLOR_RE = /^strokes\.(?:[0-9]|1[0-5])\.paint\.stops\.(?:[0-9]|[1-5][0-9]|6[0-3])\.color$/
-const STROKE_OPACITY_RE = /^strokes\.(?:[0-9]|1[0-5])\.paint\.opacity$/
-const EFFECT_COLOR_RE = /^effects\.(?:[0-9]|1[0-5])\.color$/
-const EFFECT_GLASS_TINT_RE = /^effects\.(?:[0-9]|1[0-5])\.glass\.tintColor$/
-const EFFECT_FLOAT_RE = /^effects\.(?:[0-9]|1[0-5])\.(?:radius|x|y|spread|amount|opacity)$/
-const EFFECT_GLASS_FLOAT_RE = /^effects\.(?:[0-9]|1[0-5])\.glass\.(?:depth|splay|refraction|dispersion|lightAngle|lightIntensity)$/
-const EFFECT_NOISE_FLOAT_RE = /^effects\.(?:[0-9]|1[0-5])\.noise\.(?:density|noiseSize)$/
-const EFFECT_TEXTURE_FLOAT_RE = /^effects\.(?:[0-9]|1[0-5])\.texture\.noiseSize$/
-function numericEffectPath(path: string) {
-  return EFFECT_FLOAT_RE.test(path) || EFFECT_GLASS_FLOAT_RE.test(path) ||
-    EFFECT_NOISE_FLOAT_RE.test(path) || EFFECT_TEXTURE_FLOAT_RE.test(path)
+const CANONICAL_INDEX_RE = /^(?:0|[1-9]\d*)$/
+function inIndexLimit(raw: string, limit: number): boolean {
+  return CANONICAL_INDEX_RE.test(raw) && Number(raw) < limit
 }
-const LAYOUT_GRID_COLOR_RE = /^layoutGrids\.(?:[0-9]|[12][0-9]|3[01])\.color$/
-const LAYOUT_GRID_FLOAT_RE = /^layoutGrids\.(?:[0-9]|[12][0-9]|3[01])\.(?:count|sectionSize|gutterSize|offset)$/
+function indexedPathMatches(path: string, regex: RegExp, limit: number): boolean {
+  const match = regex.exec(path)
+  return !!match && inIndexLimit(match[1], limit)
+}
+function stopPathMatches(path: string, regex: RegExp, layerLimit: number): boolean {
+  const match = regex.exec(path)
+  return !!match && inIndexLimit(match[1], layerLimit) && inIndexLimit(match[2], resourceLimits().maxGradientStops)
+}
+const FILL_COLOR_RE = /^fills\.(\d+)\.color$/
+const FILL_OPACITY_RE = /^fills\.(\d+)\.opacity$/
+const FILL_STOP_COLOR_RE = /^fills\.(\d+)\.stops\.(\d+)\.color$/
+const STROKE_COLOR_RE = /^strokes\.(\d+)\.paint\.color$/
+const STROKE_STOP_COLOR_RE = /^strokes\.(\d+)\.paint\.stops\.(\d+)\.color$/
+const STROKE_OPACITY_RE = /^strokes\.(\d+)\.paint\.opacity$/
+const STROKE_WIDTH_RE = /^strokes\.(\d+)\.width$/
+const EFFECT_COLOR_RE = /^effects\.(\d+)\.color$/
+const EFFECT_GLASS_TINT_RE = /^effects\.(\d+)\.glass\.tintColor$/
+const EFFECT_FLOAT_RE = /^effects\.(\d+)\.(?:radius|x|y|spread|amount|opacity)$/
+const EFFECT_GLASS_FLOAT_RE = /^effects\.(\d+)\.glass\.(?:depth|splay|refraction|dispersion|lightAngle|lightIntensity)$/
+const EFFECT_NOISE_FLOAT_RE = /^effects\.(\d+)\.noise\.(?:density|noiseSize)$/
+const EFFECT_TEXTURE_FLOAT_RE = /^effects\.(\d+)\.texture\.noiseSize$/
+const LAYOUT_GRID_COLOR_RE = /^layoutGrids\.(\d+)\.color$/
+const LAYOUT_GRID_FLOAT_RE = /^layoutGrids\.(\d+)\.(?:count|sectionSize|gutterSize|offset)$/
 const TEXT_RUN_COLOR_RE = /^textRuns\.(?:[0-9]|[1-5][0-9]|6[0-3])\.color$/
 const COMPONENT_OVERRIDE_RE = /^componentOverrides\.[^\u0000-\u001f\u007f.]{1,128}$/
+const isFillColorPath = (path: string) => indexedPathMatches(path, FILL_COLOR_RE, resourceLimits().maxFillsPerLayer)
+const isFillOpacityPath = (path: string) => indexedPathMatches(path, FILL_OPACITY_RE, resourceLimits().maxFillsPerLayer)
+const isFillStopColorPath = (path: string) => stopPathMatches(path, FILL_STOP_COLOR_RE, resourceLimits().maxFillsPerLayer)
+const isStrokeColorPath = (path: string) => indexedPathMatches(path, STROKE_COLOR_RE, resourceLimits().maxStrokesPerLayer)
+const isStrokeStopColorPath = (path: string) => stopPathMatches(path, STROKE_STOP_COLOR_RE, resourceLimits().maxStrokesPerLayer)
+const isStrokeOpacityPath = (path: string) => indexedPathMatches(path, STROKE_OPACITY_RE, resourceLimits().maxStrokesPerLayer)
+const isStrokeWidthPath = (path: string) => indexedPathMatches(path, STROKE_WIDTH_RE, resourceLimits().maxStrokesPerLayer)
+const isEffectColorPath = (path: string) => indexedPathMatches(path, EFFECT_COLOR_RE, resourceLimits().maxEffectsPerLayer)
+const isEffectGlassTintPath = (path: string) => indexedPathMatches(path, EFFECT_GLASS_TINT_RE, resourceLimits().maxEffectsPerLayer)
+const isLayoutGridColorPath = (path: string) => indexedPathMatches(path, LAYOUT_GRID_COLOR_RE, Math.max(32, resourceLimits().maxLayoutGrids))
+const isLayoutGridFloatPath = (path: string) => indexedPathMatches(path, LAYOUT_GRID_FLOAT_RE, Math.max(32, resourceLimits().maxLayoutGrids))
+function numericEffectPath(path: string) {
+  const limit = resourceLimits().maxEffectsPerLayer
+  return indexedPathMatches(path, EFFECT_FLOAT_RE, limit) ||
+    indexedPathMatches(path, EFFECT_GLASS_FLOAT_RE, limit) ||
+    indexedPathMatches(path, EFFECT_NOISE_FLOAT_RE, limit) ||
+    indexedPathMatches(path, EFFECT_TEXTURE_FLOAT_RE, limit)
+}
 export function bindingScopeNames(path: string, nodeKind?: DesignNode['kind']): readonly string[] | undefined {
-  if (FILL_COLOR_RE.test(path) || FILL_STOP_COLOR_RE.test(path) || TEXT_RUN_COLOR_RE.test(path)) return fillScopesForNodeKind(nodeKind)
-  if (STROKE_COLOR_RE.test(path) || STROKE_STOP_COLOR_RE.test(path)) return ['STROKE_COLOR']
-  if (EFFECT_COLOR_RE.test(path) || EFFECT_GLASS_TINT_RE.test(path) || LAYOUT_GRID_COLOR_RE.test(path)) return ['EFFECT_COLOR']
-  if (numericEffectPath(path) || LAYOUT_GRID_FLOAT_RE.test(path)) return ['EFFECT_FLOAT']
-  if (/^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path)) return ['STROKE_FLOAT']
-  if (/^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || STROKE_OPACITY_RE.test(path)) return ['COLOR_OPACITY']
+  if (isFillColorPath(path) || isFillStopColorPath(path) || TEXT_RUN_COLOR_RE.test(path)) return fillScopesForNodeKind(nodeKind)
+  if (isStrokeColorPath(path) || isStrokeStopColorPath(path)) return ['STROKE_COLOR']
+  if (isEffectColorPath(path) || isEffectGlassTintPath(path) || isLayoutGridColorPath(path)) return ['EFFECT_COLOR']
+  if (numericEffectPath(path) || isLayoutGridFloatPath(path)) return ['EFFECT_FLOAT']
+  if (isStrokeWidthPath(path) || /^strokeWeights\.[0-3]$/.test(path)) return ['STROKE_FLOAT']
+  if (isFillOpacityPath(path) || isStrokeOpacityPath(path)) return ['COLOR_OPACITY']
   if (path === 'width' || path === 'height' || path.startsWith('sizing.')) return ['WIDTH_HEIGHT']
   if (path === 'opacity') return ['OPACITY']
   if (path === 'text' || COMPONENT_OVERRIDE_RE.test(path)) return ['TEXT_CONTENT']
@@ -80,7 +108,7 @@ export function bindingAccepts(path: string, kind: string) {
   if (path === 'textStyle.fontId') return kind === 'string'
   if (COMPONENT_OVERRIDE_RE.test(path)) return kind === 'string' || kind === 'boolean' || kind === 'number'
   if (path === 'visible') return kind === 'boolean'
-  if (FILL_COLOR_RE.test(path) || FILL_STOP_COLOR_RE.test(path) || TEXT_RUN_COLOR_RE.test(path) || STROKE_COLOR_RE.test(path) || STROKE_STOP_COLOR_RE.test(path) || EFFECT_COLOR_RE.test(path) || EFFECT_GLASS_TINT_RE.test(path) || LAYOUT_GRID_COLOR_RE.test(path)) return kind === 'color'
+  if (isFillColorPath(path) || isFillStopColorPath(path) || TEXT_RUN_COLOR_RE.test(path) || isStrokeColorPath(path) || isStrokeStopColorPath(path) || isEffectColorPath(path) || isEffectGlassTintPath(path) || isLayoutGridColorPath(path)) return kind === 'color'
   if (bindingScopeNames(path) || /^(width|height|opacity|fontSize|cornerRadius|layout\.|textStyle\.|sizing\.|fills\.|strokes\.|effects\.|radii\.|strokeWeights\.|layoutGrids\.)/.test(path)) return kind === 'number'
   return false
 }
@@ -106,7 +134,7 @@ export function variableVisibleForBinding(variable: { kind: string; scopes?: str
   if (variable.kind === 'boolean') return true
   const needed = bindingScopeNames(path, nodeKind)
   if (!needed) return false
-  if (/^fills\.(?:[0-9]|1[0-5])\.color$/.test(path)) {
+  if (isFillColorPath(path)) {
     // Without a concrete layer only a truly universal fill scope is safe.
     if (nodeKind === undefined) return variable.scopes.includes('ALL_FILLS')
     const layerScope = fillScopeForKind(nodeKind)
@@ -147,13 +175,47 @@ function refs(n: DesignNode, locale: 'zh-CN' | 'en' = 'zh-CN') {
         ...Object.entries(n.instance?.overrides || {}).map(([key, value]) => ({ label: `实例「${n.name}」覆盖 ${key}`, value })),
       ] as { label: string; value: { bindings?: Record<string, string>; variableModes?: Record<string, string> } }[]
 }
+const prototypeActionLabels = {
+  en: (owner: string, ei: number, ai: number) => `${owner} interaction ${ei + 1} / action ${ai + 1}`,
+  'zh-CN': (owner: string, ei: number, ai: number) => `${owner}交互 ${ei + 1} / 动作 ${ai + 1}`,
+} as const
+const prototypeConditionLabels = {
+  en: (owner: string, ei: number) => `${owner} interaction ${ei + 1} condition`,
+  'zh-CN': (owner: string, ei: number) => `${owner}交互 ${ei + 1} 条件`,
+} as const
+const prototypeOwnerLabels = {
+  en: {
+    node: (name: string) => `Prototype “${name}”`,
+    override: (name: string, key: string) => `Instance “${name}” override ${key}`,
+  },
+  'zh-CN': {
+    node: (name: string) => `原型「${name}」`,
+    override: (name: string, key: string) => `实例「${name}」覆盖 ${key} `,
+  },
+} as const
+function prototypeInteractionGroups(doc: DesignDocument, locale: 'zh-CN' | 'en' = 'zh-CN') {
+  const groups: Array<{ owner: string; events: Interaction[] }> = []
+  for (const [id, events] of Object.entries(doc.prototype?.interactions || {})) {
+    groups.push({ owner: prototypeOwnerLabels[locale].node(doc.nodes[id]?.name || id), events })
+  }
+  for (const n of Object.values(doc.nodes)) {
+    if (!n.instance?.overrides) continue
+    for (const [key, fields] of Object.entries(n.instance.overrides)) {
+      const events = normalizedOverrideInteractions(fields)
+      if (!events?.length) continue
+      groups.push({ owner: prototypeOwnerLabels[locale].override(n.name || n.id, key), events })
+    }
+  }
+  return groups
+}
 function actions(doc: DesignDocument, locale: 'zh-CN' | 'en' = 'zh-CN') {
-  return Object.entries(doc.prototype?.interactions || {}).flatMap(([id, events]) =>
-    events.flatMap((event, ei) => allActions(event.actions).map((action, ai) => ({
+  return prototypeInteractionGroups(doc, locale).flatMap(({ owner, events }) =>
+    events.flatMap((event, ei) => [
+      ...allActions(event.actions),
+      ...allActions(event.endActions || []),
+    ].map((action, ai) => ({
       action,
-      label: locale === 'en'
-        ? `Prototype “${doc.nodes[id]?.name || id}” interaction ${ei + 1} / action ${ai + 1}`
-        : `原型「${doc.nodes[id]?.name || id}」交互 ${ei + 1} / 动作 ${ai + 1}`,
+      label: prototypeActionLabels[locale](owner, ei, ai),
     }))),
   )
 }
@@ -186,12 +248,10 @@ export function variableReferences(doc: DesignDocument, id: string, locale: 'zh-
   for (const [styleId, style] of Object.entries(doc.designSystem?.styles || {}))
     for (const [path, target] of Object.entries(style.bindings || {}))
       if (target === id) result.push(`${styleRefPrefix}「${style.name || styleId}」· ${path}`)
-  for (const [nodeId, events] of Object.entries(doc.prototype?.interactions || {}))
+  for (const { owner, events } of prototypeInteractionGroups(doc, locale))
     events.forEach((event, ei) => {
       if (event.condition?.variable === id)
-        result.push(locale === 'en'
-          ? `Prototype “${doc.nodes[nodeId]?.name || nodeId}” interaction ${ei + 1} condition`
-          : `原型「${doc.nodes[nodeId]?.name || nodeId}」交互 ${ei + 1} 条件`)
+        result.push(prototypeConditionLabels[locale](owner, ei))
     })
   for (const { action: a, label } of actions(doc, locale)) {
     const fields = [a.targetVariable, a.targetVariableData?.id, a.transitionDurationVar, a.transitionEasingVar,
@@ -348,6 +408,14 @@ export function renameVariableMode(doc: DesignDocument, id: string, mode: string
   if (c.defaultMode === mode) c.defaultMode = next
   if (s.activeModes[id] === mode) s.activeModes[id] = next
   for (const v of Object.values(s.variables)) if (v.collection === id) { v.values[next] = v.values[mode]; delete v.values[mode] }
+  if (c.overrides) {
+    for (const modes of Object.values(c.overrides)) {
+      if (modes && typeof modes === 'object' && Object.hasOwn(modes, mode)) {
+        modes[next] = modes[mode]
+        delete modes[mode]
+      }
+    }
+  }
   remapVariableModeReferences(doc, id, mode, next)
   syncSketchSwatchTables(doc)
 }
@@ -411,8 +479,6 @@ function prunePrototypeActions(
   removeAction: (action: PrototypeAction) => boolean,
   removeEvent: (event: Interaction) => boolean = () => false,
 ) {
-  const prototype = doc.prototype
-  if (!prototype) return
   const prune = (items: PrototypeAction[]): PrototypeAction[] => items.flatMap(action => {
     if (action.kind === 'if') {
       if (removeAction(action)) return []
@@ -423,19 +489,34 @@ function prunePrototypeActions(
     }
     return removeAction(action) ? [] : [action]
   })
-  for (const [ownerId, events] of Object.entries(prototype.interactions)) {
-    const retained = events.flatMap(event => {
-      if (removeEvent(event)) return []
-      const actions = prune(event.actions)
-      const endActions = event.endActions ? prune(event.endActions) : undefined
-      if (!actions.length && !endActions?.length) return []
-      const next: Interaction = { ...event, actions }
-      if (endActions?.length) next.endActions = endActions
-      else delete next.endActions
-      return [next]
-    })
-    if (retained.length) prototype.interactions[ownerId] = retained
-    else delete prototype.interactions[ownerId]
+  const retainEvents = (events: Interaction[]): Interaction[] => events.flatMap(event => {
+    if (removeEvent(event)) return []
+    const actions = prune(event.actions)
+    const endActions = event.endActions ? prune(event.endActions) : undefined
+    if (!actions.length && !endActions?.length) return []
+    const next: Interaction = { ...event, actions }
+    if (endActions?.length) next.endActions = endActions
+    else delete next.endActions
+    return [next]
+  })
+  const prototype = doc.prototype
+  if (prototype) {
+    for (const [ownerId, events] of Object.entries(prototype.interactions)) {
+      const retained = retainEvents(events)
+      if (retained.length) prototype.interactions[ownerId] = retained
+      else delete prototype.interactions[ownerId]
+    }
+  }
+  for (const n of Object.values(doc.nodes)) {
+    if (!n.instance?.overrides) continue
+    for (const fields of Object.values(n.instance.overrides)) {
+      const events = normalizedOverrideInteractions(fields)
+      if (!events?.length) continue
+      const retained = retainEvents(events)
+      if (retained.length !== events.length || retained.some((event, i) => event !== events[i])) {
+        fields.prototypeInteractions = retained
+      }
+    }
   }
 }
 function actionUsesVariable(action: PrototypeAction, id: string) {
@@ -1006,12 +1087,12 @@ export function bindingKindsForProperty(path: string): VariableKind[] {
     if (variantBindingAxis(path) === undefined) throw new Error(`Unsupported variable binding path: ${path}`)
     return ['string', 'number', 'boolean']
   }
-  if (FILL_COLOR_RE.test(path) || FILL_STOP_COLOR_RE.test(path) || TEXT_RUN_COLOR_RE.test(path) || STROKE_COLOR_RE.test(path) || STROKE_STOP_COLOR_RE.test(path) || EFFECT_COLOR_RE.test(path) || EFFECT_GLASS_TINT_RE.test(path) || LAYOUT_GRID_COLOR_RE.test(path)) return ['color']
+  if (isFillColorPath(path) || isFillStopColorPath(path) || TEXT_RUN_COLOR_RE.test(path) || isStrokeColorPath(path) || isStrokeStopColorPath(path) || isEffectColorPath(path) || isEffectGlassTintPath(path) || isLayoutGridColorPath(path)) return ['color']
   if (path === 'text') return ['string', 'number']
   if (path === 'textStyle.fontId') return ['string']
   if (COMPONENT_OVERRIDE_RE.test(path)) return ['string', 'boolean', 'number']
   if (path === 'visible') return ['boolean']
-  if (NUMBER_BINDING_PATHS.some(candidate => candidate === path) || /^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || STROKE_OPACITY_RE.test(path) || numericEffectPath(path) || LAYOUT_GRID_FLOAT_RE.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path) || /^radii\.[0-3]$/.test(path) || /^layout\.padding\.[0-3]$/.test(path)) return ['number']
+  if (NUMBER_BINDING_PATHS.some(candidate => candidate === path) || isFillOpacityPath(path) || isStrokeOpacityPath(path) || numericEffectPath(path) || isLayoutGridFloatPath(path) || isStrokeWidthPath(path) || /^strokeWeights\.[0-3]$/.test(path) || /^radii\.[0-3]$/.test(path) || /^layout\.padding\.[0-3]$/.test(path)) return ['number']
   throw new Error(`Unsupported variable binding path: ${path}`)
 }
 export function validVariableDescription(value: string) {

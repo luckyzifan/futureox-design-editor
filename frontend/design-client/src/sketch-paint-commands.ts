@@ -1,6 +1,8 @@
 import type { Editor } from './engine'
 import { cloneValue } from './draft'
+import { interfacePreference } from './interface-preference'
 import { stroke, uid, type DesignDocument, type DesignNode, type Paint, type Stroke } from './model'
+import { linkedLayerStyle } from './sketch-layer-style'
 import { isPlainSketchGroupTintHost, SKETCH_INSTANCE_TINT_ID } from './sketch-tint-fills'
 
 function uniformTextRunColor(node: DesignNode): string | undefined | 'mixed' {
@@ -36,7 +38,7 @@ export function selectedPaintSwap(editor: Editor) {
 }
 
 type DroppedTarget = { kind: 'dropped' }
-type PaintTarget = { kind: 'fills' | 'strokes'; index: number }
+type PaintTarget = { kind: 'fills' | 'strokes'; index: number; dropOpacity?: boolean }
 type BindingTarget = DroppedTarget | PaintTarget
 
 /** Move an indexed paint binding with its row while changing fill/border shape. */
@@ -44,10 +46,10 @@ function remapBindingPath(path: string, target: BindingTarget): string | undefin
   if (target.kind === 'dropped') return undefined
   const match = /^(fills|strokes)\.(\d+)(\..*)?$/.exec(path)
   if (!match) return path
-  const [, field, rawIndex, rest = ''] = match
-  const index = Number(rawIndex)
+  const [, field, , rest = ''] = match
   if (field === 'fills') {
     if (target.kind === 'fills') return `fills.${target.index}${rest}`
+    if (target.dropOpacity && rest === '.opacity') return undefined
     return `strokes.${target.index}.paint${rest}`
   }
   // Stroke-width metadata belongs to the border row, not to a moved paint.
@@ -82,6 +84,7 @@ function remapNodeBindings(
   fillTargets: Map<number, BindingTarget>,
   strokePaintTargets: Map<number, BindingTarget>,
   strokeGeometryTargets: Map<number, BindingTarget>,
+  hasStrokes: boolean,
   doc?: DesignDocument,
 ) {
   if (node.bindings) {
@@ -94,7 +97,9 @@ function remapNodeBindings(
       }
       const match = /^(fills|strokes)\.(\d+)(\..*)?$/.exec(path)
       if (!match) {
-        if (!path.startsWith('textRuns.')) next[path] = variableId
+        if (!/^textRuns\.\d+\.color$/.test(path) && (hasStrokes || !path.startsWith('strokeWeights.'))) {
+          next[path] = variableId
+        }
         continue
       }
       const index = Number(match[2])
@@ -134,14 +139,18 @@ function remapNodeBindings(
   }
 }
 
+function isGradientPaint(paint: Paint): boolean {
+  return ['linear', 'radial', 'angular', 'diamond'].includes(paint.kind)
+}
+
 /** Sketch converts a translucent gradient fill to a fully opaque gradient border. */
-function paintForBorder(paint: Paint, id: string): Paint {
-  const gradient = ['linear', 'radial', 'angular', 'diamond'].includes(paint.kind)
+function paintForBorder(paint: Paint, id: string, forceOpaqueGradient = false): Paint {
+  const gradient = isGradientPaint(paint)
   return {
     ...cloneValue(paint),
     id,
     visible: true,
-    opacity: gradient && paint.opacity !== 1 ? 1 : paint.opacity,
+    opacity: gradient && (paint.opacity !== 1 || forceOpaqueGradient) ? 1 : paint.opacity,
   }
 }
 
@@ -202,35 +211,53 @@ function swapNodePaints(node: DesignNode, doc?: DesignDocument) {
     const sourceFill = enabledFillIndexes[strokeCursor++]
     if (sourceFill === undefined) continue
     const targetIndex = nextStrokes.length
-    fillTargets.set(sourceFill, { kind: 'strokes', index: targetIndex })
+    const sourcePaint = oldFills[sourceFill]
+    const dropOpacity = isGradientPaint(sourcePaint) &&
+      (sourcePaint.opacity !== 1 || node.bindings?.[`fills.${sourceFill}.opacity`] !== undefined)
+    fillTargets.set(sourceFill, { kind: 'strokes', index: targetIndex, ...(dropOpacity ? { dropOpacity: true } : {}) })
     strokeGeometryTargets.set(index, { kind: 'strokes', index: targetIndex })
     if (!strokePaintTargets.has(index)) strokePaintTargets.set(index, { kind: 'fills', index: strokeToFill.get(index) ?? 0 })
     nextStrokes.push({
       ...cloneValue(border),
       visible: true,
-      paint: paintForBorder(oldFills[sourceFill], border.paint.id),
+      paint: paintForBorder(sourcePaint, border.paint.id, dropOpacity),
     })
   }
   for (const sourceFill of pendingFillSources) {
     const base = stroke()
-    fillTargets.set(sourceFill, { kind: 'strokes', index: nextStrokes.length })
+    const sourcePaint = oldFills[sourceFill]
+    const dropOpacity = isGradientPaint(sourcePaint) &&
+      (sourcePaint.opacity !== 1 || node.bindings?.[`fills.${sourceFill}.opacity`] !== undefined)
+    fillTargets.set(sourceFill, { kind: 'strokes', index: nextStrokes.length, ...(dropOpacity ? { dropOpacity: true } : {}) })
     nextStrokes.push({
       ...base,
-      paint: paintForBorder(oldFills[sourceFill], base.paint.id),
+      paint: paintForBorder(sourcePaint, base.paint.id, dropOpacity),
     })
   }
 
-  remapNodeBindings(node, fillTargets, strokePaintTargets, strokeGeometryTargets, doc)
+  const hasStrokes = nextStrokes.length > 0
+  remapNodeBindings(node, fillTargets, strokePaintTargets, strokeGeometryTargets, hasStrokes, doc)
   node.fills = nextFills
   node.strokes = nextStrokes
-  const hadStyle = !!node.styleRefs?.fills || !!node.styleRefs?.strokes
-  if (hadStyle) {
+  if (!hasStrokes) delete node.strokeWeights
+  const uiMode = interfacePreference.getSnapshot().uiMode
+  const linked = doc ? linkedLayerStyle(doc, node) : undefined
+  const preserveSketchSharedStyle =
+    !!linked &&
+    !node.instance &&
+    !node.instanceOrigin &&
+    (uiMode === 'sketch' || !!linked.style.strokes?.length || !!linked.style.effects?.length || !!linked.style.sketchCorners)
+  if (preserveSketchSharedStyle) {
+    if (node.styleRefs?.strokes) delete node.styleRefs.strokes
+    node.sketchLayerStyleOverridden = true
+    if (doc && doc.schemaVersion < 26) doc.schemaVersion = 26
+  } else if (node.styleRefs?.fills || node.styleRefs?.strokes) {
     if (node.styleRefs) {
       delete node.styleRefs.fills
       delete node.styleRefs.strokes
       if (!Object.keys(node.styleRefs).length) delete node.styleRefs
     }
-    node.sketchLayerStyleOverridden = true
+    delete node.sketchLayerStyleOverridden
   }
   if (node.textRuns) {
     for (const run of node.textRuns) delete run.color

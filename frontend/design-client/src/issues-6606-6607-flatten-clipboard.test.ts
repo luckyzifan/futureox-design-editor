@@ -207,6 +207,7 @@ describe('#6606 flatten, boolean binding hygiene, rotated curve bbox, and Sketch
   })
 
   test('stroke-only boolean union promotes stroke paint color binding and pure paint styleRef to fills with zero dangling stroke refs', () => {
+    interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
     const doc = blank('stroke-only-boolean-binding')
     doc.schemaVersion = 6
     doc.designSystem = emptySystem()
@@ -227,11 +228,11 @@ describe('#6606 flatten, boolean binding hygiene, rotated curve bbox, and Sketch
     const a = node('rectangle', 0, 0, 60, 60)
     a.fills = []
     a.strokes = [stroke('#e11d48', 4)]
+    a.bindings = { 'strokes.0.paint.color': 'borderColor' }
+    a.styleRefs = { strokes: 'paintStyle' }
     const b = node('rectangle', 30, 20, 60, 60)
     b.fills = []
     b.strokes = [stroke('#e11d48', 4)]
-    b.bindings = { 'strokes.0.paint.color': 'borderColor' }
-    b.styleRefs = { strokes: 'paintStyle' }
     attachNodes(doc, [a, b])
 
     const editor = makeEditor(doc)
@@ -257,6 +258,7 @@ describe('#6606 flatten, boolean binding hygiene, rotated curve bbox, and Sketch
   })
 
   test('stroke-only boolean union with Sketch border-carrying style drops dangling styleRefs.strokes and preserves live color binding', () => {
+    interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
     const doc = blank('stroke-only-boolean-sketch-border-style')
     doc.schemaVersion = 12
     doc.designSystem = emptySystem()
@@ -279,10 +281,10 @@ describe('#6606 flatten, boolean binding hygiene, rotated curve bbox, and Sketch
     const a = node('rectangle', 0, 0, 60, 60)
     a.fills = []
     a.strokes = [stroke('#0284c7', 4)]
+    a.styleRefs = { strokes: 'borderStyle' }
     const b = node('rectangle', 25, 25, 60, 60)
     b.fills = []
     b.strokes = [stroke('#0284c7', 4)]
-    b.styleRefs = { strokes: 'borderStyle' }
     attachNodes(doc, [a, b])
 
     const editor = makeEditor(doc)

@@ -158,7 +158,7 @@ export function prepareBooleanCreate(doc: DesignDocument, ids: readonly string[]
     const operand = doc.nodes[id]
     return operand.kind === 'line' || readSketchNodeBinding(doc, operand, 'sketchOpenPath') === 'true'
   })
-  const promotedStroke = strokeOnlyOperands && !!inheritedStroke && !hasOpenStrokeOperand
+  const promotedStroke = uiMode === 'sketch' && strokeOnlyOperands && !!inheritedStroke && !hasOpenStrokeOperand
   if (promotedStroke && inheritedStroke) {
     // Sketch/Combined Shape: combining border-only shapes promotes the border
     // paint to the result's fill instead of leaving the combined shape hollow.
