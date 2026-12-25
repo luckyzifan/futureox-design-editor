@@ -2,6 +2,8 @@ import {defaultSizing,LAYOUT_GAP_LIMIT,type AutoLayout,type Bounds,type DesignDo
 import {apply,boxPoints,bounds,inverse,worldMatrix} from './geometry'
 import {sketchReservesSpace} from './sketch-container-sizing'
 import {layoutGridProjectionJson} from './grid-overlay'
+import {clampGridChildrenToTrackCount} from './layout-properties'
+export {clampGridChildrenToTrackCount}
 export type LayoutBand={x:number;y:number;width:number;height:number}
 export type LayoutHandle={key:string;point:Point;axis:'x'|'y';padding?:number;property?:'gap'|'lineGap';sign:number;value:number;band:LayoutBand;pair?:readonly [string,string]}
 export type GridCellRect={col:number;row:number;x:number;y:number;width:number;height:number;occupied:boolean}
@@ -358,8 +360,10 @@ export function resizeGridTrack(
     const totalPx=Math.max(32,s0+s1)
     const min0=minTrackPx(t0),min1=minTrackPx(t1)
     const max0=Math.min(maxTrackPx(t0),totalPx-min1)
-    const next0Px=Math.max(min0,Math.min(Math.max(min0,max0),s0+deltaPx))
-    const next1Px=Math.max(min1,totalPx-next0Px)
+    const hi0=Math.max(min0,max0)
+    const lo0=Math.min(hi0,Math.max(min0,totalPx-maxTrackPx(t1)))
+    const next0Px=Math.max(lo0,Math.min(hi0,s0+deltaPx))
+    const next1Px=Math.max(min1,Math.min(maxTrackPx(t1),totalPx-next0Px))
     const totalFr=t0.value+t1.value
     const fr0=Math.max(0.01,Math.round(totalFr*(next0Px/(next0Px+next1Px))*100)/100)
     const fr1=Math.max(0.01,Math.round((totalFr-fr0)*100)/100)
@@ -369,7 +373,9 @@ export function resizeGridTrack(
     const totalPx=Math.max(32,s0+s1)
     const min0=minTrackPx(current[index]),min1=minTrackPx(current[index+1])
     const max0=Math.min(maxTrackPx(current[index]),totalPx-min1)
-    const next0=Math.max(min0,Math.min(Math.max(min0,max0),snap(s0+deltaPx)))
+    const hi0=Math.max(min0,max0)
+    const lo0=Math.min(hi0,Math.max(min0,totalPx-maxTrackPx(current[index+1])))
+    const next0=Math.max(lo0,Math.min(hi0,snap(s0+deltaPx)))
     const next1=Math.max(min1,Math.min(maxTrackPx(current[index+1]),Math.round(totalPx-next0)))
     current[index]={...current[index],mode:'fixed',value:next0}
     current[index+1]={...current[index+1],mode:'fixed',value:next1}
@@ -382,7 +388,14 @@ export function resizeGridTrack(
   else next.gridRows=current
   return next
 }
-export function mutateGridTrackCount(layout:AutoLayout,axis:'col'|'row',delta:1|-1,currentRows:number):AutoLayout{
+export function mutateGridTrackCount(
+  layout:AutoLayout,
+  axis:'col'|'row',
+  delta:1|-1,
+  currentRows:number,
+  doc?:DesignDocument,
+  gridId?:string,
+):AutoLayout{
   const next={...layout}
   if(axis==='col'){
     const cols=Math.max(1,Math.min(64,layout.columns+delta))
@@ -392,6 +405,9 @@ export function mutateGridTrackCount(layout:AutoLayout,axis:'col'|'row',delta:1|
       while(copy.length<cols)copy.push({mode:'flex',value:1})
       next.gridColumns=copy
     }
+    if(delta<0&&doc&&gridId){
+      clampGridChildrenToTrackCount(doc,gridId,{clampCols:true,clampRows:false,colCount:cols})
+    }
   }else{
     const rows=Math.max(1,Math.min(64,currentRows+delta))
     const defaultRow=():GridTrack=>layout.fillRows?{mode:'flex',value:1}:{mode:'hug'}
@@ -399,6 +415,9 @@ export function mutateGridTrackCount(layout:AutoLayout,axis:'col'|'row',delta:1|
     const copy:GridTrack[]=base.slice(0,rows)
     while(copy.length<rows)copy.push(defaultRow())
     next.gridRows=copy
+    if(delta<0&&doc&&gridId){
+      clampGridChildrenToTrackCount(doc,gridId,{clampCols:false,clampRows:true,rowCount:rows})
+    }
   }
   return next
 }
@@ -615,6 +634,79 @@ export function layoutHandles(doc:DesignDocument,id:string):LayoutHandle[]{
     Object.defineProperty(handle,'pair',{value:[aId,bId] as const,enumerable:false})
     seenPairs.add(pairKey(aId,bId))
     handles.push(handle)
+  }
+  // Wrapped Auto Layout with deep negative gap or lineGap can reverse child or
+  // line coordinates across rows, so group by flow order matching layout.rs (#7149).
+  if(l.mode!=='grid'&&l.wrap&&(l.gap<0||l.lineGap<0)){
+    const horizontal=l.mode==='horizontal'
+    const mainAxis:'x'|'y'=horizontal?'x':'y',crossAxis:'x'|'y'=horizontal?'y':'x'
+    const mainLength:'width'|'height'=horizontal?'width':'height',crossLength:'width'|'height'=horizontal?'height':'width'
+    const reverses=l.stackingOrder==='first-on-top'||(l.stackingOrder===undefined&&l.reverseFlow===true)
+    const ordered=reverses?[...children].reverse():children
+    const autoSpaced=['space-between','space-around','space-evenly'].includes(l.justify)
+    const effectiveGap=autoSpaced?0:l.gap
+    const padStart=horizontal?left:t,padEnd=horizontal?r:b
+    const capacity=Math.max(0,(horizontal?n.width:n.height)-padStart-padEnd)
+    const lines:typeof ordered[]=[]
+    let lineCursor=0,lineMin=0,lineMax=0
+    for(const item of ordered){
+      const natural=item.bounds[mainLength]
+      const row=lines.at(-1)
+      const nextStart=lineCursor+effectiveGap
+      const nextMin=Math.min(lineMin,nextStart)
+      const nextMax=Math.max(lineMax,nextStart+natural)
+      if(row&&row.length>0&&nextMax-nextMin>capacity+1e-6){
+        lines.push([item])
+        lineCursor=natural;lineMin=0;lineMax=natural
+      }else if(!row){
+        lines.push([item])
+        lineCursor=natural;lineMin=0;lineMax=natural
+      }else{
+        row.push(item)
+        lineCursor=nextStart+natural;lineMin=nextMin;lineMax=nextMax
+      }
+    }
+    let gapIndex=0
+    if(!autoSpaced){
+      for(const row of lines){
+        for(let i=0;i+1<row.length;i++){
+          addGapHandle(mainAxis,mainLength,crossAxis,crossLength,row[i].bounds,row[i+1].bounds,row[i].id,row[i+1].id,`${mainAxis}-${gapIndex++}`,'gap')
+        }
+      }
+    }
+    let lineGapIndex=0
+    for(let rowIndex=0;rowIndex+1<lines.length;rowIndex++){
+      const rowA=lines[rowIndex],rowB=lines[rowIndex+1]
+      let emittedForPair=false
+      for(const itemA of rowA){
+        const a=itemA.bounds
+        let bestB:typeof itemA|undefined
+        for(const itemB of rowB){
+          const b=itemB.bounds
+          if(Math.min(a[mainAxis]+a[mainLength],b[mainAxis]+b[mainLength])>Math.max(a[mainAxis],b[mainAxis])+.01){
+            bestB=itemB;break
+          }
+        }
+        if(!bestB||seenPairs.has(pairKey(itemA.id,bestB.id)))continue
+        addGapHandle(crossAxis,crossLength,mainAxis,mainLength,a,bestB.bounds,itemA.id,bestB.id,`${crossAxis}-${lineGapIndex++}`,'lineGap')
+        emittedForPair=true
+      }
+      if(!emittedForPair&&rowA.length>0&&rowB.length>0){
+        let bestA=rowA[0],bestB=rowB[0],bestDist=Infinity
+        for(const itemA of rowA){
+          const ca=itemA.bounds[mainAxis]+itemA.bounds[mainLength]/2
+          for(const itemB of rowB){
+            const cb=itemB.bounds[mainAxis]+itemB.bounds[mainLength]/2
+            const dist=Math.abs(ca-cb)
+            if(dist<bestDist){bestDist=dist;bestA=itemA;bestB=itemB}
+          }
+        }
+        if(!seenPairs.has(pairKey(bestA.id,bestB.id))){
+          addGapHandle(crossAxis,crossLength,mainAxis,mainLength,bestA.bounds,bestB.bounds,bestA.id,bestB.id,`${crossAxis}-${lineGapIndex++}`,'lineGap')
+        }
+      }
+    }
+    return handles
   }
   // Adjacent geometric neighbours cover wrapped rows and grid gutters too.
   for(const axis of ['x','y'] as const){

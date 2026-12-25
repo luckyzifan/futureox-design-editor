@@ -4,7 +4,7 @@ import type { SceneEntry } from './geometry'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
 import type { Bounds, DesignDocument } from './model'
 import { effectivePrototypeInteractions, normalizeSafePrototypeUrl } from './prototype'
-import { collectTextLinkHotspots, prototypeHotspotStyle } from './prototype-player-helpers'
+import { collectTextLinkHotspots, prototypeHotspotStyle, prototypeTextLinkTarget } from './prototype-player-helpers'
 
 export type PrototypeVisualLayer = {
   key: string
@@ -147,7 +147,7 @@ export function PrototypeTextLinkHotspots({
   pointerEvents?: CSSProperties['pointerEvents']
   stickyNodeId?: string
   stickyPinned?: boolean
-  clipForEntry?: (entry: SceneEntry) => string | undefined
+  clipForEntry?: (entry: SceneEntry, localSize?: { width: number; height: number }) => string | undefined
   onOpenLink: (url: string) => void
 }) {
   const links = collectTextLinkHotspots(
@@ -159,14 +159,15 @@ export function PrototypeTextLinkHotspots({
     id => effectivePrototypeInteractions(doc, id).length > 0,
     normalizeSafePrototypeUrl,
   )
-  return <>{links.map(link => {
+  return <>{links.map((link, index) => {
     const entry = entryTable.get(link.id)
     const node = doc.nodes[link.id]
     if (!entry || !node) return null
-    const clipPath = clipForEntry?.(entry)
+    const target = prototypeTextLinkTarget(node, entry, link)
+    const clipPath = clipForEntry?.(target.entry, target.localSize)
     return <button
       type="button"
-      key={`${keyPrefix}-${link.id}`}
+      key={`${keyPrefix}-${link.key ?? `${link.id}-${index}`}`}
       data-sticky-node={stickyNodeId}
       data-sticky-pinned={stickyPinned === undefined ? undefined : (stickyPinned ? 'true' : 'false')}
       aria-label={`${link.name || fallbackLabel}: ${link.url}`}
@@ -175,7 +176,7 @@ export function PrototypeTextLinkHotspots({
       data-testid="prototype-text-link-hotspot"
       data-link-url={link.url}
       disabled={disabled}
-      style={{ ...prototypeHotspotStyle(node, entry, frame, zoom, { dx, dy, pointerEvents, clipPath }), cursor: 'pointer' }}
+      style={{ ...prototypeHotspotStyle(target.node, target.entry, frame, zoom, { dx, dy, pointerEvents, clipPath }), cursor: 'pointer' }}
       onClick={event => {
         event.stopPropagation()
         onOpenLink(link.url)

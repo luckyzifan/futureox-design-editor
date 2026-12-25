@@ -9,6 +9,8 @@ import { allActions } from './prototype-logic'
 import type { Interaction } from './prototype'
 import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { remapPrototypeClipIds } from './prototype-clip-remap'
+import { clearNonLayoutSizing } from './layout-sizing'
+import { unbindNodeBindings } from './node-binding-unbind'
 
 
 function remapCopiedPrototypeTargets(events: Interaction[], ids: Map<string, string>) {
@@ -331,6 +333,16 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       wrapper.name = `${original.name} · 运动位置`.slice(0, 200)
       wrapper.fills = []; wrapper.strokes = []; wrapper.effects = []; wrapper.blend = 'pass-through'
       wrapper.children = [copied]
+      const copiedNode = target.nodes[copied]
+      if (original.sizing) {
+        const parentFlows = !!parentNode?.layout && parentNode.layout.mode !== 'none'
+        const inherited = cloneValue(original.sizing)
+        if (inherited.width === 'hug') inherited.width = 'fixed'
+        if (inherited.height === 'hug') inherited.height = 'fixed'
+        wrapper.sizing = parentFlows ? inherited : (clearNonLayoutSizing(inherited) ?? inherited)
+        const cleanedChild = clearNonLayoutSizing(copiedNode?.sizing)
+        if (copiedNode && cleanedChild) copiedNode.sizing = cleanedChild
+      }
       const sourceParentWorld = worldMatrix(source, sourceParent, parents)
       wrapper.transform = unchanged && sameParentSpace ? identity() : multiply(inverse(targetWorld(parent)), multiply(transform, sourceParentWorld))
       target.nodes[wrapper.id] = wrapper; root = wrapper.id
@@ -361,7 +373,10 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       }
       if (parentNode?.componentSet) {
         const right = copy.transform[4] + copy.width
-        if (Number.isFinite(right)) parentNode.width = Math.max(parentNode.width, right + 24)
+        if (Number.isFinite(right) && right + 24 > parentNode.width) {
+          parentNode.width = right + 24
+          unbindNodeBindings(parentNode, ['width'])
+        }
       }
     }
   }

@@ -6,7 +6,7 @@ import { overlayMotionFrames } from './prototype-overlay-motion'
 import { shouldUseTransparentOverlay } from './prototype-preview-layout'
 import { rasterUri } from './raster-assets'
 import { effectivePrototypeInteractions, normalizeSafePrototypeUrl, prototypeEase, prototypeFrameView, type Interaction, type PrototypeEasing, type PrototypeMediaRuntime, type SketchOverlayMotion, type SpringParams } from './prototype'
-import { collectTextLinkHotspots, isAxisAlignedHotspotMatrix, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle } from './prototype-player-helpers'
+import { collectTextLinkHotspots, isAxisAlignedHotspotMatrix, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, prototypeTextLinkTarget } from './prototype-player-helpers'
 import { reducedMotionRequested, startTransitionClock } from './prototype-motion'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { useProfessionalDialogText } from './professional-dialog-messages'
@@ -420,24 +420,25 @@ export function Overlay({
             nestedRanges={view.ranges}
           />
         ))}
-      {collectTextLinkHotspots(viewDoc, viewEntries, children, new Set(), new Set(), id => effectivePrototypeInteractions(viewDoc, id).length > 0, normalizeSafePrototypeUrl).map(link => {
+      {collectTextLinkHotspots(viewDoc, viewEntries, children, new Set(), new Set(), id => effectivePrototypeInteractions(viewDoc, id).length > 0, normalizeSafePrototypeUrl).map((link, index) => {
         const entry = overlayEntryTable.get(link.id)
         if (!entry) return null
         const node = viewDoc.nodes[link.id]
-        const clipPath = isAxisAlignedHotspotMatrix(entry.matrix)
-          ? nestedPrototypeClip(view, overlayEntryTable, entry, zoom)
-          : nestedPrototypeLocalClip(view.ranges, viewDoc, overlayEntryTable, entry)
+        const target = prototypeTextLinkTarget(node, entry, link)
+        const clipPath = isAxisAlignedHotspotMatrix(target.entry.matrix)
+          ? nestedPrototypeClip(view, overlayEntryTable, target.entry, zoom)
+          : nestedPrototypeLocalClip(view.ranges, viewDoc, overlayEntryTable, target.entry, target.localSize)
         return (
           <button
             type="button"
-            key={`overlay-text-link-${link.id}`}
+            key={`overlay-text-link-${link.key ?? `${link.id}-${index}`}`}
             className="prototype-hotspot prototype-text-link-hotspot"
             data-testid="prototype-text-link-hotspot"
             data-link-url={link.url}
             aria-label={`${link.name || tr('文字链接')}: ${link.url}`}
             title={link.url}
             disabled={blocked(link.id)}
-            style={{ ...prototypeHotspotStyle(node, entry, box, zoom, { clipPath }), zIndex: 2, cursor: 'pointer' }}
+            style={{ ...prototypeHotspotStyle(target.node, target.entry, box, zoom, { clipPath }), zIndex: 2, cursor: 'pointer' }}
             onClick={event => {
               event.stopPropagation()
               onOpenLink?.(link.url)

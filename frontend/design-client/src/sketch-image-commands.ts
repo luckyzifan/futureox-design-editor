@@ -7,7 +7,8 @@ import { allParents, multiply, worldMatrix } from './geometry'
 import { imageUvTransform } from './image-crop'
 import { interfacePreference } from './interface-preference'
 import { desktopBridge, type DesktopResult } from './desktop'
-import { uid, type DesignDocument, type DesignNode, type Matrix, type Paint, type Stroke } from './model'
+import { uid, type DesignDocument, type DesignNode, type Matrix, type Paint, type Sizing, type Stroke } from './model'
+import { isEffectivelyLocked } from './layer-lock'
 import {
   dataUriByteLength,
   decodeEmbeddedRasterRgba,
@@ -138,20 +139,39 @@ export function canReduceFileSize(editor: Editor): boolean {
   return Object.values(doc.designSystem?.rasterAssets ?? {}).some(uri => isEmbeddedRasterUri(uri))
 }
 
+function detachOrOverrideFillStyle(draft: DesignDocument, layer: DesignNode) {
+  const styleId = layer.styleRefs?.fills
+  if (!styleId) return
+  const linked = draft.designSystem?.styles[styleId]
+  if (interfacePreference.getSnapshot().uiMode === 'sketch' && linked?.kind === 'paint') {
+    layer.sketchLayerStyleOverridden = true
+    if (draft.schemaVersion < 26) draft.schemaVersion = 26
+    return
+  }
+  if (layer.styleRefs) {
+    delete layer.styleRefs.fills
+    if (!Object.keys(layer.styleRefs).length) delete layer.styleRefs
+  }
+  delete layer.sketchLayerStyleOverridden
+}
+
 /** Replace the image fill source of a single image layer while preserving transform, corners, borders, shadows, and constraints. */
 export function replaceImageLayerSource(editor: Editor, nodeId: string, imageUri: string): boolean {
   if (!isEmbeddedRasterUri(imageUri) || editor.state.busy || editor.interactionActive || editor.readOnly) return false
-  const target = editor.state.doc.nodes[nodeId]
-  if (!target || target.locked || target.instance || target.instanceOrigin || !primaryImageFill(target)) return false
+  const doc = editor.state.doc
+  const target = doc.nodes[nodeId]
+  if (!target || target.instance || target.instanceOrigin || !primaryImageFill(target)) return false
+  if (isEffectivelyLocked(doc, nodeId, editor.parentMap(doc))) return false
   const res = editor.change('替换图像', draft => {
     const n = draft.nodes[nodeId]
-    if (!n || n.locked) return
+    if (!n || isEffectivelyLocked(draft, nodeId)) return
     const idx = primaryImageFillIndex(n)
     if (idx < 0) return
     const next = { ...n.fills[idx], image: imageUri }
     delete next.video
     delete next.transform
     n.fills[idx] = next
+    detachOrOverrideFillStyle(draft, n)
   })
   return res.status === 'committed'
 }
@@ -333,16 +353,23 @@ export async function trimImageTransparency(editor: Editor): Promise<TrimTranspa
         delete nextFill.transform
       }
       layer.fills[plan.fillIndex] = nextFill
+      detachOrOverrideFillStyle(draft, layer)
       layer.transform = multiply(layer.transform, [1, 0, 0, 1, plan.rect.x, plan.rect.y])
       layer.width = plan.rect.width
       layer.height = plan.rect.height
       if (layer.sizing) {
-        const width = layer.sizing.width === 'fill' || (layer.kind !== 'text' && layer.sizing.width === 'hug')
-          ? 'fixed' : layer.sizing.width
-        const height = layer.sizing.height === 'fill' || (layer.kind !== 'text' && layer.sizing.height === 'hug')
-          ? 'fixed' : layer.sizing.height
-        if (width !== layer.sizing.width || height !== layer.sizing.height) {
-          layer.sizing = { ...layer.sizing, width, height }
+        const fixAxis = (mode: Sizing['width']): Sizing['width'] =>
+          mode === 'fill' || mode === 'relative' || (layer.kind !== 'text' && mode === 'hug')
+            ? 'fixed' : mode
+        const width = fixAxis(layer.sizing.width)
+        const height = fixAxis(layer.sizing.height)
+        const clearWRatio = width !== 'relative' && layer.sizing.widthRatio !== undefined
+        const clearHRatio = height !== 'relative' && layer.sizing.heightRatio !== undefined
+        if (width !== layer.sizing.width || height !== layer.sizing.height || clearWRatio || clearHRatio) {
+          const nextSizing: Sizing = { ...layer.sizing, width, height }
+          if (width !== 'relative') delete nextSizing.widthRatio
+          if (height !== 'relative') delete nextSizing.heightRatio
+          layer.sizing = nextSizing
         }
       }
       if ((plan.rect.x !== 0 || plan.rect.y !== 0) && layer.children.length > 0) {
@@ -586,20 +613,22 @@ export async function analyzeImageSizeReduction(
     if (id) entry.nodeIds.add(id)
     if (name) entry.layerNames.add(name)
   }
-  const styleUserMap = new Map<string, Array<{ node: DesignNode; sx: number; sy: number; field: 'fills' | 'strokes' }>>()
+  const styleUserMap = new Map<string, Array<{ node: DesignNode; sx: number; sy: number; field: 'fills' | 'strokes'; derived: boolean; ownerId?: string }>>()
   const addStyleUser = (
     styleId: string,
     field: 'fills' | 'strokes',
     node: DesignNode,
     sx: number,
     sy: number,
+    derived = false,
+    ownerId?: string,
   ) => {
     let users = styleUserMap.get(styleId)
     if (!users) {
       users = []
       styleUserMap.set(styleId, users)
     }
-    users.push({ node, sx, sy, field })
+    users.push({ node, sx, sy, field, derived, ownerId })
   }
 
   const scaleById = new Map<string, { sx: number; sy: number }>()
@@ -613,6 +642,10 @@ export async function analyzeImageSizeReduction(
   }
 
   for (const n of Object.values(doc.nodes)) {
+    // Generated instance children derive from their master component (or owner
+    // instance overrides); never count them as independent storage copies or
+    // node-scope blockers (#7147).
+    if (n.instanceOrigin) continue
     const scale = scaleById.get(n.id) ?? { sx: 1, sy: 1 }
     const fillGeometry = nodeGeometry(n, scale.sx, scale.sy)
     for (const fill of n.fills) record(n.id, n.name, fillGeometry, fill)
@@ -622,7 +655,7 @@ export async function analyzeImageSizeReduction(
     }
     for (const [field, styleId] of Object.entries(n.styleRefs ?? {})) {
       if ((field === 'fills' || field === 'strokes') && typeof styleId === 'string' && styleId) {
-        addStyleUser(styleId, field, n, scale.sx, scale.sy)
+        addStyleUser(styleId, field, n, scale.sx, scale.sy, false)
       }
     }
     for (const [key, fields] of Object.entries(n.instance?.overrides ?? {})) {
@@ -635,7 +668,7 @@ export async function analyzeImageSizeReduction(
       const targetFillGeometry = nodeGeometry(target, targetScale.sx, targetScale.sy)
       const fills = (fields as { fills?: unknown }).fills
       if (Array.isArray(fills)) {
-        for (const fill of fills) record(target.id, target.name, targetFillGeometry, fill as Paint)
+        for (const fill of fills) record(n.id, target.name, targetFillGeometry, fill as Paint)
       }
       const strokes = (fields as { strokes?: unknown }).strokes
       if (Array.isArray(strokes)) {
@@ -643,7 +676,7 @@ export async function analyzeImageSizeReduction(
           const candidate = stroke as Partial<Stroke> | null
           if (!candidate?.paint) continue
           record(
-            target.id,
+            n.id,
             target.name,
             strokeGeometry(target, targetScale.sx, targetScale.sy, candidate),
             candidate.paint,
@@ -654,9 +687,34 @@ export async function analyzeImageSizeReduction(
       if (styleRefs && typeof styleRefs === 'object' && !Array.isArray(styleRefs)) {
         for (const [field, styleId] of Object.entries(styleRefs as Record<string, unknown>)) {
           if ((field === 'fills' || field === 'strokes') && typeof styleId === 'string' && styleId) {
-            addStyleUser(styleId, field, target, targetScale.sx, targetScale.sy)
+            addStyleUser(styleId, field, target, targetScale.sx, targetScale.sy, false, n.id)
           }
         }
+      }
+    }
+  }
+
+  // Factor scaled instance-derived display extents into already-tracked authored
+  // assets without adding storage copies or nodeIds, so scaled instances are
+  // never over-downsampled while master selection reduction still works (#7147).
+  for (const n of Object.values(doc.nodes)) {
+    if (!n.instanceOrigin) continue
+    const scale = scaleById.get(n.id) ?? { sx: 1, sy: 1 }
+    const fillGeometry = nodeGeometry(n, scale.sx, scale.sy)
+    for (const fill of n.fills) {
+      if (fill.kind === 'image' && fill.image && !fill.video && usageByUri.has(fill.image)) {
+        record(undefined, undefined, fillGeometry, fill, false)
+      }
+    }
+    for (const stroke of n.strokes) {
+      const p = stroke?.paint
+      if (p?.kind === 'image' && p.image && !p.video && usageByUri.has(p.image)) {
+        record(undefined, undefined, strokeGeometry(n, scale.sx, scale.sy, stroke), p, false)
+      }
+    }
+    for (const [field, styleId] of Object.entries(n.styleRefs ?? {})) {
+      if ((field === 'fills' || field === 'strokes') && typeof styleId === 'string' && styleId) {
+        addStyleUser(styleId, field, n, scale.sx, scale.sy, true)
       }
     }
   }
@@ -674,7 +732,13 @@ export async function analyzeImageSizeReduction(
         const geometry = user.field === 'strokes'
           ? strokeGeometry(user.node, user.sx, user.sy, user.node.strokes[0] ?? { width: 1, align: 'center' })
           : nodeGeometry(user.node, user.sx, user.sy)
-        record(user.node.id, user.node.name, geometry, paint, false)
+        record(
+          user.derived ? undefined : (user.ownerId ?? user.node.id),
+          user.derived ? undefined : user.node.name,
+          geometry,
+          paint,
+          false,
+        )
       }
     }
     for (const stroke of style.strokes ?? []) {
@@ -684,8 +748,8 @@ export async function analyzeImageSizeReduction(
       addStorageCopy(paint.image, ensureUsage(paint.image))
       for (const user of users) {
         record(
-          user.node.id,
-          user.node.name,
+          user.derived ? undefined : (user.ownerId ?? user.node.id),
+          user.derived ? undefined : user.node.name,
           strokeGeometry(user.node, user.sx, user.sy, stroke),
           paint,
           false,
@@ -874,6 +938,7 @@ export function applyImageSizeReduction(
       }
     }
     for (const n of Object.values(draft.nodes)) {
+      if (n.instanceOrigin) continue
       if (scoped && !scoped.has(n.id)) continue
       for (const fill of n.fills) replacePaint(fill)
       for (const stroke of n.strokes) replacePaint(stroke.paint)
@@ -1062,6 +1127,7 @@ export async function runHostBackgroundRemoval(
         const layer = draft.nodes[item.nodeId]
         if (!layer || !layer.fills[item.fillIndex]) continue
         layer.fills[item.fillIndex] = { ...layer.fills[item.fillIndex], image: item.image }
+        detachOrOverrideFillStyle(draft, layer)
       }
     })
     return res.status === 'committed'

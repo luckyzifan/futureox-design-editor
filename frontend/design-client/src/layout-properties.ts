@@ -1,4 +1,6 @@
-import { defaultLayout, defaultSizing, type AutoLayout, type DesignNode, type Sizing } from './model'
+import { defaultLayout, defaultSizing, type AutoLayout, type DesignDocument, type DesignNode, type Sizing } from './model'
+import { peekChangedNodes } from './document-patch'
+import { projectedNode } from './immutable-document'
 
 export function safeAlignment<T extends string>(value: T) {
   return value === 'unsafe-center' ? 'center' : value === 'unsafe-end' ? 'end' : value
@@ -61,4 +63,89 @@ export function setAbsolutePositioning(node: DesignNode, absolute: boolean) {
   if (width !== 'relative') delete next.widthRatio
   if (height !== 'relative') delete next.heightRatio
   node.sizing = next
+}
+
+/** Clamp explicit grid child placements (`columnStart`, `columnSpan`, and when
+ * rows are constrained, `rowStart`, `rowSpan`) so reducing grid tracks never
+ * strands children in removed out-of-bounds tracks (#7149). */
+export function clampGridChildrenToTrackCount(
+  doc: DesignDocument,
+  gridId: string,
+  options?: { clampCols?: boolean; clampRows?: boolean; colCount?: number; rowCount?: number },
+): boolean {
+  const grid = doc.nodes[gridId]
+  const layout = grid?.layout
+  if (!grid || !layout || layout.mode !== 'grid') return false
+  const clampCols = options?.clampCols !== false
+  const cols = Math.max(1, Math.min(64, Math.round(options?.colCount ?? layout.columns)))
+  const explicitRows = options?.rowCount ?? (layout.gridRows?.length ? layout.gridRows.length : undefined)
+  const clampRows = options?.clampRows === true && explicitRows !== undefined && explicitRows >= 1
+  const rows = clampRows ? Math.max(1, Math.min(64, Math.round(explicitRows))) : undefined
+  let changed = false
+  for (const childId of grid.children) {
+    const child = doc.nodes[childId]
+    const s = child?.sizing
+    if (!child || !s || s.absolute) continue
+    let nextColStart = s.columnStart
+    let nextColSpan = s.columnSpan
+    if (clampCols) {
+      if (nextColStart !== undefined) {
+        nextColStart = Math.max(1, Math.min(cols, nextColStart))
+        nextColSpan = Math.max(1, Math.min(nextColSpan, cols - nextColStart + 1))
+      } else if (nextColSpan > cols) {
+        nextColSpan = cols
+      }
+    }
+    let nextRowStart = s.rowStart
+    let nextRowSpan = s.rowSpan
+    if (rows !== undefined) {
+      if (nextRowStart !== undefined) {
+        nextRowStart = Math.max(1, Math.min(rows, nextRowStart))
+        nextRowSpan = Math.max(1, Math.min(nextRowSpan, rows - nextRowStart + 1))
+      } else if (nextRowSpan > rows) {
+        nextRowSpan = rows
+      }
+    }
+    if (
+      nextColStart !== s.columnStart ||
+      nextColSpan !== s.columnSpan ||
+      nextRowStart !== s.rowStart ||
+      nextRowSpan !== s.rowSpan
+    ) {
+      child.sizing = {
+        ...s,
+        ...(nextColStart !== undefined ? { columnStart: nextColStart } : {}),
+        columnSpan: nextColSpan,
+        ...(nextRowStart !== undefined ? { rowStart: nextRowStart } : {}),
+        rowSpan: nextRowSpan,
+      }
+      changed = true
+    }
+  }
+  return changed
+}
+
+/** Clamp grid children whenever an edit shrinks a grid's column or explicit row count (#7149). */
+export function reconcileShrunkGridChildren(
+  before: DesignDocument,
+  authored: DesignDocument,
+  draft: DesignDocument,
+): void {
+  const changed = peekChangedNodes(before, authored)
+  for (const id of Object.keys(changed)) {
+    const next = changed[id]
+    if (!next || next.layout?.mode !== 'grid') continue
+    const prev = projectedNode(before, id)
+    if (!prev || prev.layout?.mode !== 'grid') continue
+    const colsShrank = next.layout.columns < prev.layout.columns
+    const nextRows = next.layout.gridRows
+    const prevRows = prev.layout.gridRows
+    const rowsShrank =
+      !!nextRows?.length &&
+      nextRows !== prevRows &&
+      (!prevRows?.length || nextRows.length < prevRows.length)
+    if (colsShrank || rowsShrank) {
+      clampGridChildrenToTrackCount(draft, id, { clampCols: colsShrank, clampRows: rowsShrank })
+    }
+  }
 }

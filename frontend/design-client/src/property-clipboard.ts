@@ -16,6 +16,7 @@ import {
   type DesignDocument,
   type DesignNode,
   type Effect,
+  type Matrix,
   type Network,
   type Paint,
   type Sizing,
@@ -27,7 +28,9 @@ import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
 import { importDesignDependencies, remapDesignDependencies } from './design-system'
 import { clearWholeTextRunColor, importFonts } from './text'
-import { allParents } from './geometry'
+import { allParents, multiply } from './geometry'
+import { tryInverse } from './commands/affine'
+import { transformRepeatPivot, translateRepeatPivot } from './repeat-transforms'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { isRasterReference } from './raster-assets'
 import { hasExtendedPrototypeTriggers, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
@@ -373,6 +376,237 @@ function sanitizeSelectiveMeta(raw: unknown): SelectiveClipboardMeta | undefined
   return Object.keys(out).length ? out : undefined
 }
 
+function collectPatternSourceIdsFromPaints(paints: unknown, out: Set<string>) {
+  if (!Array.isArray(paints)) return
+  for (const item of paints) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const p = item as Paint
+    if (p.kind === 'pattern' && typeof p.sourceNodeId === 'string' && p.sourceNodeId) out.add(p.sourceNodeId)
+  }
+}
+
+function collectPatternSourceIdsFromStrokes(strokes: unknown, out: Set<string>) {
+  if (!Array.isArray(strokes)) return
+  for (const item of strokes) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const paintItem = (item as Stroke).paint
+    if (paintItem?.kind === 'pattern' && typeof paintItem.sourceNodeId === 'string' && paintItem.sourceNodeId) {
+      out.add(paintItem.sourceNodeId)
+    }
+  }
+}
+
+function collectPatternSourceIdsForNode(
+  doc: DesignDocument,
+  targetNode: DesignNode,
+  out: Set<string>,
+  channels: { fills: boolean; strokes: boolean },
+) {
+  if (channels.fills) {
+    collectPatternSourceIdsFromPaints(targetNode.fills, out)
+    const fillStyleId = targetNode.styleRefs?.fills
+    const fillStyle = fillStyleId ? doc.designSystem?.styles[fillStyleId] : undefined
+    if (fillStyle?.kind === 'paint') collectPatternSourceIdsFromPaints(fillStyle.value, out)
+  }
+  if (channels.strokes) {
+    collectPatternSourceIdsFromStrokes(targetNode.strokes, out)
+    const strokeStyleId = targetNode.styleRefs?.strokes
+    const strokeStyle = strokeStyleId ? doc.designSystem?.styles[strokeStyleId] : undefined
+    if (strokeStyle?.kind === 'paint') {
+      collectPatternSourceIdsFromPaints(strokeStyle.value, out)
+      collectPatternSourceIdsFromStrokes(strokeStyle.strokes, out)
+    }
+  }
+}
+
+function collectReachablePatternSubtree(
+  source: DesignDocument,
+  seedSourceIds: Iterable<string>,
+): { allIds: Set<string>; rootIds: string[]; missing: string[] } {
+  const allIds = new Set<string>()
+  const missing: string[] = []
+  const queue: string[] = []
+  for (const id of seedSourceIds) queue.push(id)
+  while (queue.length) {
+    const id = queue.pop()
+    if (!id || allIds.has(id)) continue
+    const candidate = source.nodes[id]
+    if (!candidate) {
+      missing.push(id)
+      continue
+    }
+    allIds.add(id)
+    for (const childId of candidate.children) {
+      if (!allIds.has(childId)) queue.push(childId)
+    }
+    const nested = new Set<string>()
+    collectPatternSourceIdsForNode(source, candidate, nested, { fills: true, strokes: true })
+    for (const nestedId of nested) {
+      if (!allIds.has(nestedId)) queue.push(nestedId)
+    }
+  }
+  const parents = allIds.size ? allParents(source) : new Map<string, string>()
+  const rootIds: string[] = []
+  for (const id of allIds) {
+    const parentId = parents.get(id)
+    if (!parentId || !allIds.has(parentId)) rootIds.push(id)
+  }
+  return { allIds, rootIds, missing }
+}
+
+function stripPatternSourceComponentFields(n: DesignNode) {
+  delete n.component
+  delete n.componentSet
+  delete n.componentSetProperties
+  delete n.componentKey
+  delete n.instance
+  delete n.instanceOrigin
+}
+
+function remapPatternSourceIdsInPaints(paints: unknown, idMap: ReadonlyMap<string, string>) {
+  if (!Array.isArray(paints) || !idMap.size) return
+  for (const item of paints) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const p = item as Paint
+    if (p.kind === 'pattern' && typeof p.sourceNodeId === 'string') {
+      const mapped = idMap.get(p.sourceNodeId)
+      if (mapped) p.sourceNodeId = mapped
+    }
+  }
+}
+
+function remapPatternSourceIdsInStrokes(strokes: unknown, idMap: ReadonlyMap<string, string>) {
+  if (!Array.isArray(strokes) || !idMap.size) return
+  for (const item of strokes) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const p = (item as Stroke).paint
+    if (p?.kind === 'pattern' && typeof p.sourceNodeId === 'string') {
+      const mapped = idMap.get(p.sourceNodeId)
+      if (mapped) p.sourceNodeId = mapped
+    }
+  }
+}
+
+function assertPatternSourcesValid(
+  target: DesignDocument,
+  sourceNode: DesignNode,
+  blockedTargets: ReadonlySet<string>,
+  channels: { fills: boolean; strokes: boolean },
+) {
+  const referenced = new Set<string>()
+  collectPatternSourceIdsForNode(target, sourceNode, referenced, channels)
+  for (const sid of referenced) {
+    if (!target.nodes[sid]) throw Error('图案填充引用的源图层不存在，无法粘贴')
+    if (blockedTargets.has(sid)) throw Error('图案填充不能引用目标图层自身')
+  }
+}
+
+function resolvePatternSourcesForPaste(
+  target: DesignDocument,
+  sourceDoc: DesignDocument,
+  sourceNode: DesignNode,
+  targetIds: readonly string[],
+  options: { fills: boolean; strokes: boolean; managed: boolean },
+) {
+  const referenced = new Set<string>()
+  collectPatternSourceIdsForNode(target, sourceNode, referenced, options)
+  if (!referenced.size) return
+  const targetParents = allParents(target)
+  const blockedTargets = new Set<string>()
+  for (const id of targetIds) {
+    blockedTargets.add(id)
+    for (let at = targetParents.get(id); at && target.nodes[at]; at = targetParents.get(at)) blockedTargets.add(at)
+    const stack = [...(target.nodes[id]?.children ?? [])]
+    while (stack.length) {
+      const cid = stack.pop()
+      if (!cid || blockedTargets.has(cid)) continue
+      blockedTargets.add(cid)
+      const child = target.nodes[cid]
+      if (child) stack.push(...child.children)
+    }
+  }
+  const sameDocument = sourceDoc.id === target.id
+  const needImport: string[] = []
+  for (const sid of referenced) {
+    if (sameDocument && target.nodes[sid] && !blockedTargets.has(sid)) continue
+    if (!sourceDoc.nodes[sid]) {
+      throw Error(
+        sameDocument && blockedTargets.has(sid)
+          ? '图案填充不能引用目标图层自身'
+          : '图案填充引用的源图层不存在，无法粘贴',
+      )
+    }
+    needImport.push(sid)
+  }
+  if (!needImport.length) {
+    assertPatternSourcesValid(target, sourceNode, blockedTargets, options)
+    return
+  }
+  const { allIds, rootIds, missing } = collectReachablePatternSubtree(sourceDoc, needImport)
+  if (missing.some(id => !(sameDocument && target.nodes[id] && !blockedTargets.has(id)))) {
+    throw Error('图案填充引用的源图层不存在，无法粘贴')
+  }
+  const reserved = new Set<string>([...Object.keys(target.nodes), ...target.pages.map(p => p.id)])
+  const idMap = new Map<string, string>()
+  for (const oldId of allIds) {
+    let fresh = uid()
+    while (reserved.has(fresh)) fresh = uid()
+    reserved.add(fresh)
+    idMap.set(oldId, fresh)
+  }
+  const clonedNodes: DesignNode[] = []
+  for (const oldId of allIds) {
+    const orig = sourceDoc.nodes[oldId]
+    const nextId = idMap.get(oldId)
+    if (!orig || !nextId) continue
+    const copy = cloneValue(orig)
+    stripPatternSourceComponentFields(copy)
+    if (!options.managed) sanitizeNodeForUnmanaged(copy, false)
+    copy.id = nextId
+    copy.children = copy.children.flatMap(cid => {
+      const mapped = idMap.get(cid)
+      return mapped ? [mapped] : []
+    })
+    remapPatternSourceIdsInPaints(copy.fills, idMap)
+    remapPatternSourceIdsInStrokes(copy.strokes, idMap)
+    clonedNodes.push(copy)
+  }
+  const deps = importDesignDependencies(target, sourceDoc, clonedNodes, idMap)
+  if (!options.managed) sanitizeDesignSystemForUnmanaged(target.designSystem, false)
+  importFonts(target, sourceDoc, clonedNodes)
+  copyReferencedRasterAssets(target, sourceDoc, clonedNodes, [], [])
+  for (const copy of clonedNodes) {
+    remapDesignDependencies(copy, deps)
+    target.nodes[copy.id] = copy
+    promoteSchemaForNode(target, copy, ['fills', 'strokes', 'effects'])
+  }
+  let patternPage = target.pages.find(page => page.name === '图案源')
+  if (!patternPage) {
+    patternPage = { id: uid(), name: '图案源', children: [], background: '#eeeff3' }
+    target.pages.push(patternPage)
+  }
+  for (const oldRoot of rootIds) {
+    const mappedRoot = idMap.get(oldRoot)
+    if (mappedRoot && !patternPage.children.includes(mappedRoot)) patternPage.children.push(mappedRoot)
+  }
+  if (options.fills) {
+    remapPatternSourceIdsInPaints(sourceNode.fills, idMap)
+    const fillStyleId = sourceNode.styleRefs?.fills
+    const fillStyle = fillStyleId ? target.designSystem?.styles[fillStyleId] : undefined
+    if (fillStyle?.kind === 'paint') remapPatternSourceIdsInPaints(fillStyle.value, idMap)
+  }
+  if (options.strokes) {
+    remapPatternSourceIdsInStrokes(sourceNode.strokes, idMap)
+    const strokeStyleId = sourceNode.styleRefs?.strokes
+    const strokeStyle = strokeStyleId ? target.designSystem?.styles[strokeStyleId] : undefined
+    if (strokeStyle?.kind === 'paint') {
+      remapPatternSourceIdsInPaints(strokeStyle.value, idMap)
+      remapPatternSourceIdsInStrokes(strokeStyle.strokes, idMap)
+    }
+  }
+  assertPatternSourcesValid(target, sourceNode, blockedTargets, options)
+}
+
 /** A style-only carrier never places source text, children, prototypes or other
  * document content on the system clipboard. Dependencies are reachable only. */
 export function copyProperties(source: DesignDocument, id: string, kind: PropertyKind = 'all'): string {
@@ -420,12 +654,29 @@ export function copyProperties(source: DesignDocument, id: string, kind: Propert
   document.schemaVersion = source.schemaVersion
   document.colorManagement = cloneValue(source.colorManagement)
   document.rasterProfile = source.rasterProfile
-  const deps = importDesignDependencies(document, source, [carrier])
-  importFonts(document, source, [carrier])
-  copyReferencedRasterAssets(document, source, [carrier], [], [])
-  remapDesignDependencies(carrier, deps)
+  const patternSeedIds = new Set<string>()
+  collectPatternSourceIdsForNode(source, carrier, patternSeedIds, {
+    fills: allowed.includes('fills'),
+    strokes: allowed.includes('strokes'),
+  })
+  const patternBundle = collectReachablePatternSubtree(source, patternSeedIds)
+  const patternClones: DesignNode[] = []
+  for (const srcId of patternBundle.allIds) {
+    const srcNode = source.nodes[srcId]
+    if (!srcNode || srcId === carrier.id) continue
+    const cloned = cloneValue(srcNode)
+    stripPatternSourceComponentFields(cloned)
+    cloned.children = cloned.children.filter(cid => patternBundle.allIds.has(cid))
+    patternClones.push(cloned)
+  }
+  const allCarrierNodes = [carrier, ...patternClones]
+  const deps = importDesignDependencies(document, source, allCarrierNodes)
+  importFonts(document, source, allCarrierNodes)
+  copyReferencedRasterAssets(document, source, allCarrierNodes, [], [])
+  for (const item of allCarrierNodes) remapDesignDependencies(item, deps)
   document.nodes[carrier.id] = carrier
-  document.pages[0].children = [carrier.id]
+  for (const cloned of patternClones) document.nodes[cloned.id] = cloned
+  document.pages[0].children = [carrier.id, ...patternBundle.rootIds.filter(rid => rid !== carrier.id && !!document.nodes[rid])]
   validateDocument(document)
   const selective = kind === 'all' ? captureSelectiveMeta(source, original) : undefined
   return PROPERTY_PREFIX + JSON.stringify({
@@ -446,11 +697,24 @@ export function readProperties(source: string): PropertyClipboardPacket {
   validateDocument(packet.document)
   const doc = packet.document as DesignDocument
   const roots = doc.pages[0]?.children
-  if (doc.pages.length !== 1 || roots.length !== 1 || Object.keys(doc.nodes).length !== 1)
+  if (doc.pages.length !== 1 || !roots?.length)
     throw Error('属性剪贴板只能包含一个样式来源')
   const n = doc.nodes[roots[0]]
-  if (n.children.length || n.instance || n.instanceOrigin || n.component)
+  if (!n || n.children.length || n.instance || n.instanceOrigin || n.component)
     throw Error('属性剪贴板不能包含组件结构')
+  const patternSeeds = new Set<string>()
+  collectPatternSourceIdsForNode(doc, n, patternSeeds, { fills: true, strokes: true })
+  const reachable = collectReachablePatternSubtree(doc, patternSeeds)
+  const allowedIds = new Set<string>([n.id, ...reachable.allIds])
+  const docNodeIds = Object.keys(doc.nodes)
+  if (docNodeIds.length !== allowedIds.size || docNodeIds.some(nodeId => !allowedIds.has(nodeId)))
+    throw Error('属性剪贴板只能包含一个样式来源')
+  for (const extraId of reachable.allIds) {
+    if (extraId === n.id) continue
+    const extra = doc.nodes[extraId]
+    if (!extra || extra.instance || extra.instanceOrigin || extra.component || extra.componentSet)
+      throw Error('属性剪贴板不能包含组件结构')
+  }
   const selective = sanitizeSelectiveMeta(packet.selective)
   const styleIncludesCorners = selective?.styleIncludesCorners ?? sourceStyleIncludesCorners(doc, n)
   return { kind: packet.kind, document: doc, node: n, selective, styleIncludesCorners }
@@ -816,6 +1080,11 @@ export function pasteProperties(
   importFonts(target, packet.document, [source])
   copyReferencedRasterAssets(target, packet.document, [source], [], [])
   remapDesignDependencies(source, deps)
+  resolvePatternSourcesForPaste(target, packet.document, source, ids, {
+    fills: allowed.includes('fills'),
+    strokes: allowed.includes('strokes'),
+    managed,
+  })
   const sourceIsPrimitive = ['polygon', 'star'].includes(source.kind)
   const sourceIsBox = ['rectangle', 'frame', 'section'].includes(source.kind)
   const copyCorners = options.includeCorners !== false && packet.kind === 'all' && (sourceIsPrimitive || sourceIsBox)
@@ -986,7 +1255,10 @@ export function pasteSelectiveProperties(
     for (const id of ids) {
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
+      const dx = pos.x - n.transform[4]
+      const dy = pos.y - n.transform[5]
       n.transform = [n.transform[0], n.transform[1], n.transform[2], n.transform[3], pos.x, pos.y]
+      if (n.repeat) n.repeat = translateRepeatPivot(n.repeat, dx, dy)
     }
     return
   }
@@ -1002,6 +1274,13 @@ export function pasteSelectiveProperties(
       const sy = n.height > 0 && Number.isFinite(n.height) ? size.height / n.height : 1
       if (n.network) n.network = scaleNetworkGeometry(n.network, sx, sy)
       if (n.vectorGeometry) n.vectorGeometry = scaleVectorGeometry(n.vectorGeometry, sx, sy)
+      if (n.repeat && (sx !== 1 || sy !== 1)) {
+        const inv = tryInverse(n.transform)
+        if (inv) {
+          const scaleInParent = multiply(n.transform, multiply([sx, 0, 0, sy, 0, 0] as Matrix, inv))
+          n.repeat = transformRepeatPivot(n.repeat, scaleInParent)
+        }
+      }
       n.width = size.width
       n.height = size.height
       const wasHugTextWidth = n.kind === 'text' && n.sizing?.width === 'hug'
@@ -1042,7 +1321,7 @@ export function pasteSelectiveProperties(
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
       let touched = false
-      if (layoutInfo.layout && container(n)) {
+      if (layoutInfo.layout && n.kind === 'frame' && !n.graphic) {
         n.layout = cloneValue(layoutInfo.layout)
         promoteSchemaForLayout(target, n.layout)
         if (n.bindings) {
@@ -1081,7 +1360,7 @@ export function pasteSelectiveProperties(
         n.constraints = cloneValue(layoutInfo.constraints)
         touched = true
       }
-      if (layoutInfo.smartLayout && container(n)) {
+      if (layoutInfo.smartLayout && n.kind !== 'section' && !n.graphic && container(n)) {
         setSketchNodeBinding(target, n, 'sketchInferredGroupLayout', layoutInfo.smartLayout)
         touched = true
       }
@@ -1154,6 +1433,13 @@ export function pasteSelectiveProperties(
   if (!managed) sanitizeDesignSystemForUnmanaged(target.designSystem, false)
   if (isFills || isBorders) copyReferencedRasterAssets(target, packet.document, [source], [], [])
   remapDesignDependencies(source, deps)
+  if (isFills || isBorders) {
+    resolvePatternSourcesForPaste(target, packet.document, source, ids, {
+      fills: isFills,
+      strokes: isBorders,
+      managed,
+    })
+  }
 
   if (isFills) {
     // Sketch containers store Tint as a reserved `sketch-instance-tint` paint
