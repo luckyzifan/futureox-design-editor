@@ -2393,6 +2393,22 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         return null
       }
+      if (op === 'sketchVerticalGlyphForm' || op === 'sketchSetVerticalGlyphForm') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        const node = stagedView().document.nodes[id]
+        if (!node || node.kind !== 'text') throw new PluginApiError('invalid_value', 'Vertical glyph form requires a text layer')
+        if (node.textPath) throw new PluginApiError('unsupported_api', 'Vertical glyph form is unavailable for path text')
+        const current = node.textStyle?.writingMode === 'vertical' ? 1 : 0
+        if (op === 'sketchVerticalGlyphForm') return current
+        requireDesignWrite()
+        const value = body.value
+        if (value !== 0 && value !== 1) throw new PluginApiError('invalid_value', 'Vertical glyph form must be 0 or 1')
+        if (current !== value) batch([{ method: 'node.update', params: { ids: [id], patch: {
+          textStyle: { ...(node.textStyle ?? defaultTextStyle()), writingMode: value === 1 ? 'vertical' : 'horizontal' },
+        } } }])
+        return null
+      }
       const sketchTextBaseline = handleSketchTextBaselineHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, ensureRoom, queueTextResult })
       if (sketchTextBaseline.handled) return sketchTextBaseline.value
       const sketchModelArchive = handleSketchModelArchiveHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document })

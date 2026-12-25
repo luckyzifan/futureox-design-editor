@@ -1772,6 +1772,14 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       textBehaviour: function () { return host('sketchTextBehaviour', { id: node.id }) },
       setTextBehaviour: function (value) { host('sketchSetTextBehaviour', { id: node.id, value: value }) },
+      attributeForKey: function (key) {
+        if (key !== 'NSVerticalGlyphForm') throw new Error('unsupported_api: Only NSVerticalGlyphForm is supported by attributeForKey')
+        return host('sketchVerticalGlyphForm', { id: node.id })
+      },
+      addAttribute_value: function (key, value) {
+        if (key !== 'NSVerticalGlyphForm') throw new Error('unsupported_api: Only NSVerticalGlyphForm is supported by addAttribute_value')
+        host('sketchSetVerticalGlyphForm', { id: node.id, value: value })
+      },
       insertLayer_atIndex: function (child, index) {
         if (!child || child.__transient) return
         const target = child._figmaNode || child
