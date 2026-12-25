@@ -115,26 +115,65 @@ function resolveVariantPath(doc: DesignDocument, variantId: string, steps: reado
 }
 
 function variantPlan(doc: DesignDocument, selection: readonly string[], parents: ReadonlyMap<string, string>) {
-  if (selection.length !== 1) return undefined
-  const id = selection[0], node = doc.nodes[id]
-  if (!node || !isSelectableVariantTarget(doc, id, parents)) return undefined
-  if (node.componentSet) {
-    const targets = variantComponents(doc, node, parents)
-    return targets.length >= 2 ? { setIds: [node.id], targets } : undefined
+  if (!selection.length) return undefined
+  if (selection.length === 1) {
+    const id = selection[0], node = doc.nodes[id]
+    if (!node || !isSelectableVariantTarget(doc, id, parents)) return undefined
+    if (node.componentSet) {
+      const targets = variantComponents(doc, node, parents)
+      return targets.length >= 2 ? { setIds: [node.id], targets } : undefined
+    }
+    const variantId = enclosingVariant(doc, id, parents)
+    if (!variantId) return undefined
+    const set = variantOwner(doc, variantId, parents)
+    if (!set?.componentSet || !isSelectableVariantTarget(doc, set.id, parents)) return undefined
+    const members = variantComponents(doc, set, parents)
+    if (members.length < 2) return undefined
+    if (id === variantId) return { setIds: [set.id], targets: members }
+    const path = relativeVariantPath(doc, variantId, id, parents)
+    if (!path?.length) return undefined
+    const targets = members.map(memberId => resolveVariantPath(doc, memberId, path))
+      .filter((target): target is string => !!target && isSelectableVariantTarget(doc, target, parents))
+    if (!targets.includes(id)) targets.unshift(id)
+    return targets.length >= 2 ? { setIds: [set.id], targets } : undefined
   }
-  const variantId = enclosingVariant(doc, id, parents)
-  if (!variantId) return undefined
-  const set = variantOwner(doc, variantId, parents)
-  if (!set?.componentSet || !isSelectableVariantTarget(doc, set.id, parents)) return undefined
+  if (!selection.every(id => isSelectableVariantTarget(doc, id, parents))) return undefined
+  let sharedSetId: string | undefined
+  let allVariants = true
+  let allNested = true
+  let sharedPathKey: string | undefined
+  let sharedPath: VariantPathStep[] | undefined
+  for (const id of selection) {
+    const variantId = enclosingVariant(doc, id, parents)
+    if (!variantId) return undefined
+    const set = variantOwner(doc, variantId, parents)
+    if (!set?.componentSet || !isSelectableVariantTarget(doc, set.id, parents)) return undefined
+    if (sharedSetId === undefined) sharedSetId = set.id
+    else if (sharedSetId !== set.id) return undefined
+    if (id === variantId) {
+      allNested = false
+    } else {
+      allVariants = false
+      const path = relativeVariantPath(doc, variantId, id, parents)
+      if (!path?.length) return undefined
+      const key = JSON.stringify(path)
+      if (sharedPathKey === undefined) { sharedPathKey = key; sharedPath = path }
+      else if (sharedPathKey !== key) return undefined
+    }
+  }
+  if (!sharedSetId) return undefined
+  const set = doc.nodes[sharedSetId]
+  if (!set?.componentSet) return undefined
   const members = variantComponents(doc, set, parents)
   if (members.length < 2) return undefined
-  if (id === variantId) return { setIds: [set.id], targets: members }
-  const path = relativeVariantPath(doc, variantId, id, parents)
-  if (!path?.length) return undefined
-  const targets = members.map(memberId => resolveVariantPath(doc, memberId, path))
-    .filter((target): target is string => !!target && isSelectableVariantTarget(doc, target, parents))
-  if (!targets.includes(id)) targets.unshift(id)
-  return targets.length >= 2 ? { setIds: [set.id], targets } : undefined
+  if (allVariants) return { setIds: [set.id], targets: members }
+  if (allNested && sharedPath) {
+    const targets = members.map(memberId => resolveVariantPath(doc, memberId, sharedPath))
+      .filter((target): target is string => !!target && isSelectableVariantTarget(doc, target, parents))
+    if (!selection.every(id => targets.includes(id))) return undefined
+    return targets.length >= 2 ? { setIds: [set.id], targets } : undefined
+  }
+  return undefined
 }
 
 function insideComponentSet(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>) {
@@ -178,15 +217,18 @@ export function multiEditVariantsStatus(editor: Editor): MultiEditVariantsStatus
     }
     sessions.delete(editor)
   }
+  // Evaluate component-set variant expansion before generic multi-frame mode so
+  // selecting a subset (e.g. 2 of 3 variants or nested children) expands via Q
+  // instead of being misclassified as active multi-frame and collapsing to 1 (#7085).
+  const variants = variantPlan(doc, selection, parents)
+  if (variants) return {
+    kind: 'variants', available: true, active: sameIds(selection, variants.targets), disabled,
+    setIds: variants.setIds, targets: variants.targets, origin: [...selection],
+  }
   if (selection.length > 1 && isMultiFrameSelection(doc, selection, parents) &&
       selection.every(id => isSelectableVariantTarget(doc, id, parents))) return {
     kind: 'frames', available: true, active: true, disabled,
     setIds: [], targets: [...selection], origin: [...selection],
-  }
-  const variants = variantPlan(doc, selection, parents)
-  if (variants) return {
-    kind: 'variants', available: true, active: false, disabled,
-    setIds: variants.setIds, targets: variants.targets, origin: [...selection],
   }
   const frames = framePlan(doc, page, selection, parents)
   if (frames) return {
@@ -203,6 +245,10 @@ export function toggleMultiEditVariants(editor: Editor): boolean {
   const stored = sessions.get(editor)
   if (status.active) {
     sessions.delete(editor)
+    if (stored) {
+      const restored = stored.origin.filter(id => !!editor.state.doc.nodes[id])
+      if (restored.length) { editor.select(restored); return true }
+    }
     const anchor = status.origin.find(id => !!editor.state.doc.nodes[id])
       ?? status.targets.find(id => !!editor.state.doc.nodes[id])
     editor.select(anchor ? [anchor] : [])

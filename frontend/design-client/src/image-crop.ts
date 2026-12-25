@@ -151,9 +151,11 @@ export function panImageTransform(
   return finiteMatrix(transformFromImagePixels(pixels, width, height), transform)
 }
 
-/** Rotate the image a quarter turn in the fixed frame. Fill and explicit
- * Crop keep cover semantics; Fit keeps the entire rotated image contained.
- * One uniform scale preserves image aspect ratio in either mode. */
+/** Rotate the image a quarter turn in the fixed frame. Default centered Fill
+ * and Fit keep exact cover/contain normalization across 4 turns; user-zoomed
+ * or panned Crop placements rotate rigidly around the frame center so zoom and
+ * pan framing stay intact, expanding/clamping minimally only when needed to
+ * keep covering the frame. */
 export function rotateImageTransform(
   transform: Matrix,
   width: number,
@@ -164,18 +166,49 @@ export function rotateImageTransform(
   if (!(width > 0) || !(height > 0)) return transform
   const pixels = imagePixelMatrix(transform, width, height)
   const cx = width / 2, cy = height / 2
+  const beforeCorners = [0, 1].flatMap(u => [0, 1].map(v => mapPixel(pixels, u, v)))
+  const beforeLeft = Math.min(...beforeCorners.map(point => point.x))
+  const beforeRight = Math.max(...beforeCorners.map(point => point.x))
+  const beforeTop = Math.min(...beforeCorners.map(point => point.y))
+  const beforeBottom = Math.max(...beforeCorners.map(point => point.y))
+  const beforeSpanX = beforeRight - beforeLeft, beforeSpanY = beforeBottom - beforeTop
+  if (!(beforeSpanX > 1e-8) || !(beforeSpanY > 1e-8)) return transform
+  const beforeCenterX = (beforeLeft + beforeRight) / 2, beforeCenterY = (beforeTop + beforeBottom) / 2
+  const beforeFitRatio = fit === 'contain'
+    ? Math.min(width / beforeSpanX, height / beforeSpanY)
+    : Math.max(width / beforeSpanX, height / beforeSpanY)
+  const isDefaultFit =
+    Math.abs(beforeCenterX - cx) <= 1e-4 &&
+    Math.abs(beforeCenterY - cy) <= 1e-4 &&
+    Math.abs(beforeFitRatio - 1) <= 1e-4
+
   const turn = (point: Point) => clockwise
     ? { x: cx - (point.y - cy), y: cy + (point.x - cx) }
     : { x: cx + (point.y - cy), y: cy - (point.x - cx) }
-  const corners = [0, 1].flatMap(u => [0, 1].map(v => turn(mapPixel(pixels, u, v))))
+  const corners = beforeCorners.map(turn)
   const left = Math.min(...corners.map(point => point.x)), right = Math.max(...corners.map(point => point.x))
   const top = Math.min(...corners.map(point => point.y)), bottom = Math.max(...corners.map(point => point.y))
   const spanX = right - left, spanY = bottom - top
   if (!(spanX > 1e-8) || !(spanY > 1e-8)) return transform
-  // Fit must use the smaller factor; Fill/Crop use the larger one.
-  const scale = fit === 'contain' ? Math.min(width / spanX, height / spanY) : Math.max(width / spanX, height / spanY)
-  const centerX = (left + right) / 2, centerY = (top + bottom) / 2
-  const place = (point: Point) => ({ x: cx + (point.x - centerX) * scale, y: cy + (point.y - centerY) * scale })
+
+  let place: (point: Point) => Point
+  if (fit === 'contain' || isDefaultFit) {
+    // Fit must use the smaller factor; default centered Fill uses the larger one.
+    const scale = fit === 'contain' ? Math.min(width / spanX, height / spanY) : Math.max(width / spanX, height / spanY)
+    const centerX = (left + right) / 2, centerY = (top + bottom) / 2
+    place = (point: Point) => ({ x: cx + (point.x - centerX) * scale, y: cy + (point.y - centerY) * scale })
+  } else {
+    // Preserve explicit crop zoom and pan around frame center; boost scale or
+    // nudge edges minimally only if the turned box no longer covers the frame.
+    const scale = Math.max(1, width / spanX, height / spanY)
+    const sLeft = cx + (left - cx) * scale
+    const sRight = cx + (right - cx) * scale
+    const sTop = cy + (top - cy) * scale
+    const sBottom = cy + (bottom - cy) * scale
+    const dx = sLeft > 0 ? -sLeft : sRight < width ? width - sRight : 0
+    const dy = sTop > 0 ? -sTop : sBottom < height ? height - sBottom : 0
+    place = (point: Point) => ({ x: cx + (point.x - cx) * scale + dx, y: cy + (point.y - cy) * scale + dy })
+  }
   const origin = place(turn(mapPixel(pixels, 0, 0)))
   const alongU = place(turn(mapPixel(pixels, 1, 0)))
   const alongV = place(turn(mapPixel(pixels, 0, 1)))
@@ -329,6 +362,166 @@ function tiffExifOrientation(bytes: Uint8Array, start: number, end: number): num
   return orientation
 }
 
+/** Parse ISO-BMFF (HEIC/HEIF/AVIF) dimensions from `meta` (`pitm` + `iprp`/`ipco`/`ipma`)
+ * so primary image `ispe`/`irot` properties win over trailing thumbnail or auxiliary
+ * `ispe` boxes. Falls back to the largest-area valid `ispe` box for minimal streams
+ * that omit full item-property tables. */
+function parseIsoBmffImageSize(
+  b: Uint8Array,
+  complete: boolean,
+): { done: true; size?: { width: number; height: number } } | { done: false } {
+  const u16be = (at: number) => ((b[at] << 8) | b[at + 1]) >>> 0
+  const u32be = (at: number) => ((b[at] * 0x1000000) + ((b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3])) >>> 0
+  const valid = (width: number, height: number) => width > 0 && height > 0 ? { width, height } : undefined
+  const orient = (size: { width: number; height: number } | undefined, turns: number) =>
+    size ? (turns % 2 === 1 ? valid(size.height, size.width) : valid(size.width, size.height)) : undefined
+  const fourcc = (at: number) => String.fromCharCode(b[at], b[at + 1], b[at + 2], b[at + 3])
+  const readBox = (at: number, limit: number): { type: string; payload: number; end: number; truncated: boolean } | null => {
+    if (at + 8 > limit) return null
+    const rawSize = u32be(at)
+    const type = fourcc(at + 4)
+    let size: number
+    let header = 8
+    if (rawSize === 0) {
+      size = limit - at
+    } else if (rawSize === 1) {
+      if (at + 16 > limit) return null
+      const hi = u32be(at + 8)
+      const lo = u32be(at + 12)
+      size = hi * 0x100000000 + lo
+      header = 16
+    } else {
+      size = rawSize
+    }
+    if (!Number.isFinite(size) || size < header) return null
+    const end = at + size
+    return { type, payload: at + header, end, truncated: end > limit }
+  }
+  const looksLikeChildBox = (at: number, limit: number): boolean => {
+    const child = readBox(at, limit)
+    if (!child || child.end > limit) return false
+    for (let i = 0; i < 4; i++) {
+      const code = child.type.charCodeAt(i)
+      if (code < 0x20 || code > 0x7e) return false
+    }
+    return true
+  }
+  const parseMeta = (metaPayload: number, metaEnd: number): { width: number; height: number } | undefined => {
+    const start = metaPayload + 4 <= metaEnd && looksLikeChildBox(metaPayload + 4, metaEnd)
+      ? metaPayload + 4
+      : looksLikeChildBox(metaPayload, metaEnd)
+        ? metaPayload
+        : metaEnd
+    let primaryItemId: number | undefined
+    const props = new Map<number, { kind: 'ispe'; width: number; height: number } | { kind: 'irot'; turns: number }>()
+    const associations = new Map<number, number[]>()
+    let largestIspe: { width: number; height: number } | undefined
+    let fallbackTurns = 0
+    for (let at = start; at + 8 <= metaEnd;) {
+      const child = readBox(at, metaEnd)
+      if (!child || child.truncated) break
+      if (child.type === 'pitm' && child.payload + 6 <= child.end) {
+        const version = b[child.payload]
+        if (version === 0) primaryItemId = u16be(child.payload + 4)
+        else if (child.payload + 8 <= child.end) primaryItemId = u32be(child.payload + 4)
+      } else if (child.type === 'iprp') {
+        for (let p = child.payload; p + 8 <= child.end;) {
+          const sub = readBox(p, child.end)
+          if (!sub || sub.truncated) break
+          if (sub.type === 'ipco') {
+            let propIndex = 0
+            for (let q = sub.payload; q + 8 <= sub.end;) {
+              const prop = readBox(q, sub.end)
+              if (!prop || prop.truncated) break
+              propIndex += 1
+              if (prop.type === 'ispe' && prop.payload + 12 <= prop.end) {
+                const size = valid(u32be(prop.payload + 4), u32be(prop.payload + 8))
+                if (size) {
+                  props.set(propIndex, { kind: 'ispe', ...size })
+                  if (!largestIspe || size.width * size.height > largestIspe.width * largestIspe.height) largestIspe = size
+                }
+              } else if (prop.type === 'irot' && prop.payload + 1 <= prop.end) {
+                const turns = b[prop.payload] & 0x03
+                props.set(propIndex, { kind: 'irot', turns })
+                fallbackTurns = turns
+              }
+              q = prop.end
+            }
+          } else if (sub.type === 'ipma' && sub.payload + 8 <= sub.end) {
+            const version = b[sub.payload]
+            const flags = (b[sub.payload + 1] << 16) | (b[sub.payload + 2] << 8) | b[sub.payload + 3]
+            const entryCount = u32be(sub.payload + 4)
+            let cursor = sub.payload + 8
+            for (let e = 0; e < entryCount && cursor < sub.end; e++) {
+              const idLen = version < 1 ? 2 : 4
+              if (cursor + idLen + 1 > sub.end) break
+              const itemId = version < 1 ? u16be(cursor) : u32be(cursor)
+              cursor += idLen
+              const assocCount = b[cursor++]
+              let list = associations.get(itemId)
+              if (!list) { list = []; associations.set(itemId, list) }
+              const wide = (flags & 1) !== 0
+              for (let a = 0; a < assocCount; a++) {
+                if (cursor + (wide ? 2 : 1) > sub.end) break
+                const index = wide ? (u16be(cursor) & 0x7fff) : (b[cursor] & 0x7f)
+                cursor += wide ? 2 : 1
+                if (index > 0) list.push(index)
+              }
+            }
+          }
+          p = sub.end
+        }
+      }
+      at = child.end
+    }
+    if (primaryItemId !== undefined) {
+      const linked = associations.get(primaryItemId)
+      if (linked?.length) {
+        let primarySize: { width: number; height: number } | undefined
+        let primaryTurns = 0
+        for (const index of linked) {
+          const entry = props.get(index)
+          if (!entry) continue
+          if (entry.kind === 'ispe') primarySize = { width: entry.width, height: entry.height }
+          else if (entry.kind === 'irot') primaryTurns = entry.turns
+        }
+        if (primarySize) return orient(primarySize, primaryTurns)
+      }
+    }
+    return orient(largestIspe, fallbackTurns)
+  }
+
+  let sawMeta = false
+  for (let at = 0; at + 8 <= b.length;) {
+    const box = readBox(at, b.length)
+    if (!box) break
+    if (box.type === 'meta') {
+      sawMeta = true
+      if (box.truncated) return complete ? { done: true } : { done: false }
+      const resolved = parseMeta(box.payload, box.end)
+      if (resolved) return { done: true, size: resolved }
+    }
+    if (box.truncated) break
+    at = box.end
+  }
+  if (!complete) return { done: false }
+  if (sawMeta) return { done: true }
+  // Minimal/flat ISO-BMFF fallback (e.g. `ftyp` + top-level `ispe`/`irot` boxes
+  // without a full `meta` container): select the largest-area valid `ispe` box
+  // rather than blindly letting a trailing thumbnail overwrite the main image.
+  let best: { width: number; height: number } | undefined
+  let quarterTurns = 0
+  for (let i = 4; i + 4 <= b.length; i++) {
+    if (b[i] === 0x69 && b[i + 1] === 0x73 && b[i + 2] === 0x70 && b[i + 3] === 0x65 && i + 16 <= b.length) {
+      const size = valid(u32be(i + 8), u32be(i + 12))
+      if (size && (!best || size.width * size.height > best.width * best.height)) best = size
+    } else if (b[i] === 0x69 && b[i + 1] === 0x72 && b[i + 2] === 0x6f && b[i + 3] === 0x74 && i + 5 <= b.length) {
+      if (b[i + 4] <= 3) quarterTurns = b[i + 4]
+    }
+  }
+  return { done: true, size: orient(best, quarterTurns) }
+}
+
 /** Best-effort synchronous size read from a data-URL image header (PNG, GIF,
  * JPEG, WebP, TIFF, HEIC). Decodes base64 incrementally so large EXIF/ICC
  * headers before the SOF marker are scanned rather than truncated. */
@@ -436,22 +629,7 @@ export function dataUrlImageSize(data: string): { width: number; height: number 
       return done(orientation !== undefined && orientation >= 5 ? valid(height, width) : valid(width, height))
     }
     if (b.length >= 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
-      // ISO BMFF (HEIC/HEIF): locate the `ispe` image spatial extents box and
-      // an `irot` quarter-turn property when present.
-      let spatial: { width: number; height: number } | undefined
-      let quarterTurns = 0
-      for (let i = 4; i + 4 <= b.length; i++) {
-        if (b[i] === 0x69 && b[i + 1] === 0x73 && b[i + 2] === 0x70 && b[i + 3] === 0x65 && i + 16 <= b.length) {
-          const size = valid(u32be(i + 8), u32be(i + 12))
-          if (size) spatial = size
-        } else if (b[i] === 0x69 && b[i + 1] === 0x72 && b[i + 2] === 0x6f && b[i + 3] === 0x74 && i + 5 <= b.length) {
-          if (b[i + 4] <= 3) quarterTurns = b[i + 4]
-        }
-      }
-      if (spatial) {
-        return done(quarterTurns % 2 === 1 ? valid(spatial.height, spatial.width) : valid(spatial.width, spatial.height))
-      }
-      return done()
+      return parseIsoBmffImageSize(b, complete)
     }
     if (b.length >= 32 || complete) return { done: true }
     return { done: false }

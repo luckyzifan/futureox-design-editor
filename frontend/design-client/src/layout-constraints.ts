@@ -37,8 +37,15 @@ function writeSketchPins(node: DesignNode, horizontal: ConstraintAnchor, vertica
   syncSketchUnpinnedAxes(node)
 }
 
+/** Effective Sketch pin anchor on one axis when `node.constraints` is absent:
+ * matches the Rust kernel default and canvas constraint guides (`start`). */
+export function effectiveSketchAxisPin(constraints: Constraints | undefined, axis: 'horizontal' | 'vertical'): ConstraintAnchor {
+  return constraints?.[axis] ?? 'start'
+}
+
 export function isSketchEdgePinned(anchor: ConstraintAnchor | undefined, edge: 'start' | 'end'): boolean {
-  return anchor === edge || anchor === 'stretch'
+  const effective = anchor ?? 'start'
+  return effective === edge || effective === 'stretch'
 }
 
 export function setSketchEdgePin(node: DesignNode, axis: 'horizontal' | 'vertical', edge: 'start' | 'end', pinned: boolean) {
@@ -47,19 +54,28 @@ export function setSketchEdgePin(node: DesignNode, axis: 'horizontal' | 'vertica
   const anchor: ConstraintAnchor = pinned
     ? (oppositePinned ? 'stretch' : edge)
     : (oppositePinned ? opposite : 'scale')
-  writeSketchPins(node, axis === 'horizontal' ? anchor : node.constraints?.horizontal ?? 'scale',
-    axis === 'vertical' ? anchor : node.constraints?.vertical ?? 'scale')
+  writeSketchPins(
+    node,
+    axis === 'horizontal' ? anchor : effectiveSketchAxisPin(node.constraints, 'horizontal'),
+    axis === 'vertical' ? anchor : effectiveSketchAxisPin(node.constraints, 'vertical'),
+  )
 }
 
 export function setSketchAxisPin(node: DesignNode, axis: 'horizontal' | 'vertical', anchor: ConstraintAnchor) {
-  writeSketchPins(node, axis === 'horizontal' ? anchor : node.constraints?.horizontal ?? 'scale',
-    axis === 'vertical' ? anchor : node.constraints?.vertical ?? 'scale')
+  writeSketchPins(
+    node,
+    axis === 'horizontal' ? anchor : effectiveSketchAxisPin(node.constraints, 'horizontal'),
+    axis === 'vertical' ? anchor : effectiveSketchAxisPin(node.constraints, 'vertical'),
+  )
 }
 
 export function editSketchPin(node: DesignNode, axis: 'horizontal' | 'vertical', edge: 'start' | 'end', alternate: boolean) {
-  const anchor = nextSketchPin(node.constraints?.[axis], edge, alternate)
-  writeSketchPins(node, axis === 'horizontal' ? anchor : node.constraints?.horizontal ?? 'scale',
-    axis === 'vertical' ? anchor : node.constraints?.vertical ?? 'scale')
+  const anchor = nextSketchPin(effectiveSketchAxisPin(node.constraints, axis), edge, alternate)
+  writeSketchPins(
+    node,
+    axis === 'horizontal' ? anchor : effectiveSketchAxisPin(node.constraints, 'horizontal'),
+    axis === 'vertical' ? anchor : effectiveSketchAxisPin(node.constraints, 'vertical'),
+  )
 }
 
 export function setSketchPinPreset(node: DesignNode, preset: 'all' | 'none' | 'default') {

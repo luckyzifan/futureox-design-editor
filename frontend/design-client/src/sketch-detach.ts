@@ -7,12 +7,13 @@ import { interfacePreference } from './interface-preference'
 import type { ComponentInstance, DesignDocument, DesignNode } from './model'
 import { isEffectivelyLocked } from './layer-lock'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { variantMembers } from './sketch-variants'
 
 export type SketchDetachMode = 'instance' | 'contents'
 
 function selectedRoots(editor: Editor, ids: readonly string[]) {
   const {doc,busy} = editor.state
-  if (busy || editor.interactionActive || !ids.length) return
+  if (busy || editor.interactionActive || editor.readOnly || !ids.length) return
   const parents = editor.parentMap()
   const roots = new Set<string>()
   for (const id of ids) {
@@ -55,27 +56,82 @@ function copyLayout(doc: DesignDocument, before: DesignDocument, layer: DesignNo
 
 /** A detached variant source is an ordinary frame outside its variant set:
  * Sketch variant sets only contain component sources and nested sections. */
-function detachVariantSource(doc: DesignDocument, id: string) {
+function detachVariantSource(doc: DesignDocument, id: string): string | undefined {
   const parents = allParents(doc)
   let set: DesignNode | undefined
   for (let at = parents.get(id); at && doc.nodes[at]; at = parents.get(at)) {
     if (doc.nodes[at].componentSet) { set = doc.nodes[at]; break }
   }
-  if (!set) return
+  if (!set) return undefined
   const node = doc.nodes[id]
-  if (!node) return
+  if (!node) return undefined
   const immediateParent = doc.nodes[parents.get(id) ?? '']
-  if (!immediateParent) return
+  if (!immediateParent) return undefined
   const world = worldMatrix(doc, id, parents)
   immediateParent.children = immediateParent.children.filter(child => child !== id)
   const setParentId = parents.get(set.id)
   const setParent = setParentId ? doc.nodes[setParentId] : undefined
   const list = setParent?.children ?? doc.pages.find(page => page.children.includes(set.id))?.children
-  if (!list) return
+  if (!list) return undefined
   const parentMatrix = setParent ? worldMatrix(doc, setParent.id, parents) : [1, 0, 0, 1, 0, 0] as DesignNode['transform']
   node.transform = multiply(inverse(parentMatrix), world)
   const at = list.indexOf(set.id)
   list.splice(at < 0 ? list.length : at + 1, 0, id)
+  return set.id
+}
+
+function removeSketchNodeMetadata(doc: DesignDocument, id: string) {
+  const meta = doc.designSystem?.sketchContainers?.nodeMetadata as Record<string, unknown> | undefined
+  if (meta && Object.hasOwn(meta, id)) delete meta[id]
+}
+
+/** Prune empty nested sections inside a component set and dissolve the set if
+ * no component variants remain so detaching the last variant never leaves a
+ * zero-child zombie componentSet container (#7088). */
+function dissolveEmptyComponentSet(doc: DesignDocument, setId: string) {
+  const set = doc.nodes[setId]
+  if (!set?.componentSet) return
+  const hasVariant = variantMembers(doc, set).some(memberId => {
+    const member = doc.nodes[memberId]
+    return !!member?.component && !member.instanceOrigin
+  })
+  if (hasVariant) return
+  const pruneSections = (container: DesignNode) => {
+    const kept: string[] = []
+    for (const childId of container.children) {
+      const child = doc.nodes[childId]
+      if (!child) continue
+      if (child.kind === 'section' && !child.component && !child.componentSet && !child.instance) {
+        pruneSections(child)
+        if (!child.children.length) {
+          delete doc.nodes[childId]
+          removeSketchNodeMetadata(doc, childId)
+          continue
+        }
+      }
+      kept.push(childId)
+    }
+    container.children = kept
+  }
+  pruneSections(set)
+  const parents = allParents(doc)
+  const setParentId = parents.get(set.id)
+  const setParent = setParentId ? doc.nodes[setParentId] : undefined
+  const list = setParent?.children ?? doc.pages.find(page => page.children.includes(set.id))?.children
+  if (!list) return
+  const at = list.indexOf(set.id)
+  const parentMatrix = setParent ? worldMatrix(doc, setParent.id, parents) : [1, 0, 0, 1, 0, 0] as DesignNode['transform']
+  const lifted: string[] = []
+  for (const childId of set.children) {
+    const child = doc.nodes[childId]
+    if (!child) continue
+    child.transform = multiply(inverse(parentMatrix), worldMatrix(doc, childId, parents))
+    lifted.push(childId)
+  }
+  if (at >= 0) list.splice(at, 1, ...lifted)
+  else list.push(...lifted)
+  delete doc.nodes[set.id]
+  removeSketchNodeMetadata(doc, set.id)
 }
 
 /** A resolved nested instance already knows its effective symbol and
@@ -179,10 +235,13 @@ export function detachSketchSymbols(editor: Editor, mode: SketchDetachMode, ids 
     if (sources.size) {
       for (const n of Object.values(doc.nodes))
         if (n.instanceOrigin && n.instance && sources.has(n.instance.componentId)) delete n.instance
+      const touchedSets = new Set<string>()
       for (const id of sources) {
         clearSymbol(doc,doc.nodes[id])
-        detachVariantSource(doc,id)
+        const setId = detachVariantSource(doc,id)
+        if (setId) touchedSets.add(setId)
       }
+      for (const setId of touchedSets) dissolveEmptyComponentSet(doc, setId)
       detachMissing(before, doc)
     }
   },roots)
@@ -202,7 +261,7 @@ export function detachSketchSymbols(editor: Editor, mode: SketchDetachMode, ids 
         : '这些组件来源将转换为画框，其所有实例将被分离。'),
     remove() {
       const now = editor.state
-      if (editor.sessionGeneration !== session || now.version !== version || now.doc !== before ||
+      if (editor.readOnly || editor.sessionGeneration !== session || now.version !== version || now.doc !== before ||
           now.page !== page || now.selection.length !== selection.length ||
           now.selection.some((id,i)=>id!==selection[i]) || !selectedRoots(editor,roots) ||
           interfacePreference.getSnapshot().uiMode !== 'sketch') {
@@ -263,6 +322,7 @@ export function sketchDeleteImpact(doc: DesignDocument, roots: readonly string[]
  * no dependent instance keeps the direct delete path. */
 export function deleteSketchSelection(editor: Editor) {
   if (interfacePreference.getSnapshot().uiMode !== 'sketch') { editor.remove(); return }
+  if (editor.readOnly) return
   const roots = editor.topSelection()
   if (!roots.length) return
   const before = editor.state.doc
@@ -297,7 +357,7 @@ export function deleteSketchSelection(editor: Editor) {
     confirm: en ? 'Delete' : '删除',
     remove() {
       const now = editor.state
-      if (editor.sessionGeneration !== session || now.version !== version || now.doc !== before ||
+      if (editor.readOnly || editor.sessionGeneration !== session || now.version !== version || now.doc !== before ||
           now.page !== page || now.selection.length !== selection.length ||
           now.selection.some((id, index) => id !== selection[index]) ||
           interfacePreference.getSnapshot().uiMode !== 'sketch') {
@@ -319,6 +379,7 @@ export function deleteSketchSelection(editor: Editor) {
  * would silently detach them, so keep the page (and every dependency) until
  * the user confirms. */
 export function deleteSketchPages(editor: Editor, pageIds: readonly string[], remove: () => void) {
+  if (editor.readOnly) return
   const ids = [...new Set(pageIds)]
   const before = editor.state.doc
   const roots = ids.flatMap(id => before.pages.find(page => page.id === id)?.children ?? [])
@@ -360,7 +421,7 @@ export function deleteSketchPages(editor: Editor, pageIds: readonly string[], re
     confirm: en ? 'Delete' : '删除',
     remove() {
       const now = editor.state
-      if (editor.sessionGeneration !== session || now.version !== version || now.doc !== before ||
+      if (editor.readOnly || editor.sessionGeneration !== session || now.version !== version || now.doc !== before ||
           now.page !== page || now.selection.length !== selection.length ||
           now.selection.some((id, index) => id !== selection[index]) ||
           interfacePreference.getSnapshot().uiMode !== 'sketch') {

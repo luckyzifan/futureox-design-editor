@@ -36,8 +36,14 @@ export type CodeConnectRole = 'component' | 'instance'
 export type CodeConnectTarget = {
   nodeId: string
   componentId: string
+  componentSetId?: string
   name: string
   role: CodeConnectRole
+}
+
+export type ResolvedCodeConnectMapping = {
+  mapping: CodeConnectMapping
+  inheritedFrom?: 'component' | 'componentSet'
 }
 
 export type CodeConnectMapping = {
@@ -91,30 +97,99 @@ function identityFor(node: DesignNode | undefined): { componentId: string; role:
   return null
 }
 
-function targetFor(document: DesignDocument, node: DesignNode, identity = identityFor(node)): CodeConnectTarget | null {
+function owningComponentSetId(document: DesignDocument, componentId: string, parents: ParentMap): string | undefined {
+  const node = document.nodes[componentId]
+  if (!node) return undefined
+  if (node.componentSet === true) return node.id
+  let at = parents.get(componentId)
+  const visited = new Set<string>()
+  while (at && !visited.has(at)) {
+    visited.add(at)
+    const parent = document.nodes[at]
+    if (!parent) break
+    if (parent.componentSet === true) return parent.id
+    if (parent.kind !== 'section' || parent.component || parent.instance) break
+    at = parents.get(at)
+  }
+  return undefined
+}
+
+function targetFor(
+  document: DesignDocument,
+  node: DesignNode,
+  parents: ParentMap,
+  identity = identityFor(node),
+): CodeConnectTarget | null {
   if (!identity) return null
   const name = typeof node.name === 'string' && node.name.trim() ? node.name : node.id
-  return { nodeId: node.id, componentId: identity.componentId, name, role: identity.role }
+  const componentSetId = owningComponentSetId(document, identity.componentId, parents)
+  return {
+    nodeId: node.id,
+    componentId: identity.componentId,
+    ...(componentSetId ? { componentSetId } : {}),
+    name,
+    role: identity.role,
+  }
 }
 
 /** Resolve one node to a local component/instance mapping target. Plain layers
  * and descendants of instances/components resolve through their nearest owner. */
 export function codeConnectTargetForNode(document: DesignDocument, nodeId: string, parents?: ParentMap): CodeConnectTarget | null {
   const direct = document.nodes[nodeId]
-  const directTarget = direct ? targetFor(document, direct) : null
-  if (directTarget) return directTarget
   if (!direct) return null
   const tree = parents ?? allParents(document)
+  const directTarget = targetFor(document, direct, tree)
+  if (directTarget) return directTarget
   let at = tree.get(nodeId)
   const visited = new Set<string>()
   while (at && !visited.has(at)) {
     visited.add(at)
     const ancestor = document.nodes[at]
-    const target = ancestor ? targetFor(document, ancestor) : null
+    const target = ancestor ? targetFor(document, ancestor, tree) : null
     if (target) return target
     at = tree.get(at)
   }
   return null
+}
+
+/** Resolve effective Code Connect mappings for a node, falling back from the
+ * node itself to its main component (for instances) and then to its owning
+ * parent Component Set (for variants and variant instances). */
+export function resolveCodeConnectMappingsForNode(
+  document: DesignDocument,
+  nodeId: string,
+  mappings: readonly CodeConnectMapping[] = listCodeConnectMappings(document.id),
+  parents?: ParentMap,
+): ResolvedCodeConnectMapping[] {
+  const tree = parents ?? allParents(document)
+  const target = codeConnectTargetForNode(document, nodeId, tree)
+  if (!target) return []
+  const valid = mappings.filter(mapping => codeConnectMappingReferenceStatus(document, mapping).valid)
+  const direct: ResolvedCodeConnectMapping[] = []
+  const byComponent: ResolvedCodeConnectMapping[] = []
+  const bySet: ResolvedCodeConnectMapping[] = []
+  for (const mapping of valid) {
+    if (mapping.nodeId === target.nodeId) {
+      direct.push({ mapping })
+    } else if (target.role === 'instance' && mapping.nodeId === target.componentId) {
+      byComponent.push({ mapping, inheritedFrom: 'component' })
+    } else if (
+      target.componentSetId &&
+      target.componentSetId !== target.nodeId &&
+      target.componentSetId !== target.componentId &&
+      mapping.nodeId === target.componentSetId
+    ) {
+      bySet.push({ mapping, inheritedFrom: 'componentSet' })
+    }
+  }
+  const seenLabels = new Set<string>()
+  const resolved: ResolvedCodeConnectMapping[] = []
+  for (const entry of [...direct, ...byComponent, ...bySet]) {
+    if (seenLabels.has(entry.mapping.label)) continue
+    seenLabels.add(entry.mapping.label)
+    resolved.push(entry)
+  }
+  return resolved
 }
 
 /** Selection context for Dev Mode: the selected component/instance, or the
@@ -139,6 +214,7 @@ export function collectCodeConnectTargets(
 ): { targets: CodeConnectTarget[]; total: number; truncated: boolean } {
   const cap = Math.max(0, Math.min(CODE_CONNECT_LIMITS.maxTargets, Math.floor(Number.isFinite(limit) ? limit : CODE_CONNECT_LIMITS.maxTargets)))
   const targets: CodeConnectTarget[] = []
+  const tree = allParents(document)
   let total = 0
   for (const id of Object.keys(document.nodes)) {
     const node = document.nodes[id]
@@ -147,7 +223,7 @@ export function collectCodeConnectTargets(
     if (!identity) continue
     total += 1
     if (targets.length >= cap) continue
-    const target = targetFor(document, node, identity)
+    const target = targetFor(document, node, tree, identity)
     if (target) targets.push(target)
   }
   return { targets, total, truncated: total > targets.length }
