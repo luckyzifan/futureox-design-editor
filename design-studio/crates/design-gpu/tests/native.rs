@@ -2704,3 +2704,194 @@ async fn stacked_glass_preserves_prefix_across_two_concealed_solid_leaves() {
         assert_eq!(mismatches, 0, "stacked glass, visible={visible}");
     }
 }
+
+/// Regression test for #6853: deeply nested scenes (up to the maximum valid
+/// depth 64) mixing clips, passthrough groups, opacity layers, masks, and
+/// effects must render cleanly on a 2 MiB thread stack without SIGABRT, and
+/// depth > 64 / cycles must reliably hit the structured `nesting exceeds 64`
+/// error in both coherent (`draw_list`) and scalar (`draw_scalar`) modes.
+#[test]
+#[cfg_attr(
+    not(feature = "hardware-tests"),
+    ignore = "run with --features hardware-tests on a GPU host"
+)]
+fn deeply_nested_draw_list_and_draw_scalar_survive_2mib_stack_and_enforce_depth_64_guard() {
+    // Compile the depth-64 scenes and CPU references on a 16 MiB setup thread,
+    // then run `NativeGpu::render` (`Compositor::draw_list` and `draw_scalar`)
+    // strictly inside a 2 MiB thread stack (matching default worker stacks).
+    let (cases,) = std::thread::Builder::new()
+        .name("gpu-6853-setup".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            // Build a 64-deep tree: f0 (depth 0) -> f1 (depth 1) -> ... -> f63 (depth 63) -> leaf (depth 64).
+            // Mix non-passthrough clipped frames, passthrough clipped groups, translucent
+            // isolated groups, a masked group, and a shadowed frame so every compositor
+            // continuation state is exercised across deep nesting.
+            let mut nodes = serde_json::Map::new();
+            for level in 0..64usize {
+                let id = format!("f{level}");
+                let child = if level == 63 {
+                    "leaf".to_string()
+                } else {
+                    format!("f{}", level + 1)
+                };
+                let node = if level == 20 {
+                    // Masked group exercising MaskTarget + MaskContent continuations.
+                    let mask_id = "mask_20";
+                    nodes.insert(
+                        mask_id.into(),
+                        json!({
+                            "id": mask_id,
+                            "kind": "rectangle",
+                            "transform": [1, 0, 0, 1, 2, 2],
+                            "width": 44,
+                            "height": 44,
+                            "mask": true,
+                            "fills": [{"kind": "solid", "color": "#000000"}]
+                        }),
+                    );
+                    json!({
+                        "id": id,
+                        "kind": "group",
+                        "width": 48,
+                        "height": 48,
+                        "blend": "normal",
+                        "children": [mask_id, child]
+                    })
+                } else if level == 40 {
+                    // Effect frame exercising effects + under_shadows.
+                    json!({
+                        "id": id,
+                        "kind": "frame",
+                        "width": 48,
+                        "height": 48,
+                        "clip": true,
+                        "fills": [],
+                        "effects": [{"kind": "shadow", "color": "#112233", "radius": 1.0, "x": 1.0, "y": 1.0, "opacity": 0.5}],
+                        "children": [child]
+                    })
+                } else if level % 3 == 0 {
+                    // Isolated non-passthrough layer with fractional opacity.
+                    json!({
+                        "id": id,
+                        "kind": "group",
+                        "width": 48,
+                        "height": 48,
+                        "blend": "normal",
+                        "opacity": 0.996,
+                        "children": [child]
+                    })
+                } else if level % 3 == 1 {
+                    // Passthrough clipped frame (cannot be flattened).
+                    json!({
+                        "id": id,
+                        "kind": "frame",
+                        "width": 48,
+                        "height": 48,
+                        "blend": "pass-through",
+                        "clip": true,
+                        "fills": [],
+                        "children": [child]
+                    })
+                } else {
+                    // Opaque clipped frame with a fill (exercises in-place / general path).
+                    json!({
+                        "id": id,
+                        "kind": "frame",
+                        "width": 48,
+                        "height": 48,
+                        "clip": true,
+                        "fills": [{"kind": "solid", "color": "#eef2f8"}],
+                        "children": [child]
+                    })
+                };
+                nodes.insert(id, node);
+            }
+            nodes.insert(
+                "leaf".into(),
+                json!({
+                    "id": "leaf",
+                    "kind": "rectangle",
+                    "transform": [1, 0, 0, 1, 8, 8],
+                    "width": 28,
+                    "height": 28,
+                    "opacity": 0.9,
+                    "fills": [{"kind": "solid", "color": "#2b5fd9"}]
+                }),
+            );
+            let document = doc(Value::Object(nodes), json!(["f0"]));
+            let mut engine = Engine::new();
+            engine.load_document(&document).unwrap();
+
+            let coherent_opts: RenderOptions = serde_json::from_value(json!({
+                "pageId": "p", "width": 48, "height": 48, "transparent": true,
+                "rasterProfile": "figma", "view": {"x": 0, "y": 0, "zoom": 1}
+            }))
+            .unwrap();
+            let mut scalar_opts = coherent_opts.clone();
+            scalar_opts.raster_profile = Default::default();
+
+            let mut out = Vec::new();
+            for (label, opts) in [
+                ("coherent draw_list", &coherent_opts),
+                ("scalar draw_scalar", &scalar_opts),
+            ] {
+                let scene = engine.compile_gpu(opts).unwrap();
+                let cpu = engine.render(opts).unwrap();
+                out.push((label, scene, cpu));
+            }
+            (out,)
+        })
+        .expect("spawn setup thread")
+        .join()
+        .expect("setup thread panicked");
+
+    let handle = std::thread::Builder::new()
+        .name("gpu-2mib-stack-6853".into())
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build current_thread runtime");
+            rt.block_on(async {
+                let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+                for (label, mut scene, cpu) in cases {
+                    let rendered = gpu
+                        .render(&scene)
+                        .unwrap_or_else(|e| panic!("{label} depth 64 failed: {e}"));
+                    assert!(rendered.draw_calls > 0, "{label}: expected draw calls");
+                    assert_eq!(rendered.rgba, cpu, "{label}: depth 64 GPU/CPU pixel mismatch");
+
+                    // Depth 65 must cleanly hit the depth > 64 guard without SIGABRT.
+                    let mut extra = scene.nodes["f0"].clone();
+                    extra.id = "f_extra".into();
+                    extra.children = vec!["f0".into()];
+                    scene.nodes.insert("f_extra".into(), extra);
+                    scene.roots = vec!["f_extra".into()];
+                    let err = gpu
+                        .render(&scene)
+                        .expect_err(&format!("{label}: depth 65 must return Err"));
+                    assert!(
+                        err.contains("Native GPU scene nesting exceeds 64"),
+                        "{label}: unexpected depth-65 error: {err}"
+                    );
+
+                    // Direct cycle must also cleanly return the structured nesting error.
+                    scene.roots = vec!["f0".into()];
+                    let root = scene.nodes.get_mut("f0").unwrap();
+                    root.children = vec!["f0".into()];
+                    root.mask = true;
+                    let err = gpu
+                        .render(&scene)
+                        .expect_err(&format!("{label}: cycle must return Err"));
+                    assert!(
+                        err.contains("Native GPU scene nesting exceeds 64"),
+                        "{label}: unexpected cycle error: {err}"
+                    );
+                }
+            });
+        })
+        .expect("spawn 2 MiB test thread");
+    handle.join().expect("2 MiB test thread panicked");
+}
