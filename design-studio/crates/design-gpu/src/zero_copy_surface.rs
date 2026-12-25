@@ -13,7 +13,9 @@
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const DIRECT_SURFACE_ENV: &str = "DESIGN_GPU_DIRECT_SURFACE";
 pub const MSL_TILE_BLEND_ENV: &str = "DESIGN_GPU_MSL_TILE_BLEND";
@@ -30,8 +32,8 @@ pub enum DirectSurfacePurpose {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DirectSurfacePolicy {
-    pub direct_surface_opt_in: bool,
-    pub msl_tile_blend_opt_in: bool,
+    direct_surface_opt_in: bool,
+    msl_tile_blend_opt_in: bool,
 }
 
 impl DirectSurfacePolicy {
@@ -42,7 +44,7 @@ impl DirectSurfacePolicy {
         )
     }
 
-    pub fn from_env_values(direct_surface: Option<&str>, msl_tile_blend: Option<&str>) -> Self {
+    fn from_env_values(direct_surface: Option<&str>, msl_tile_blend: Option<&str>) -> Self {
         Self {
             direct_surface_opt_in: direct_surface == Some("1"),
             msl_tile_blend_opt_in: msl_tile_blend == Some("1"),
@@ -133,17 +135,28 @@ impl PipelineBinaryDiskCache {
 
     pub fn load(&self, key_hex: &str) -> Result<Option<Vec<u8>>, PipelineCacheError> {
         let path = self.entry_path(key_hex)?;
-        let meta = match fs::metadata(&path) {
+        let meta = match fs::symlink_metadata(&path) {
             Ok(m) => m,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(PipelineCacheError::IoFailed),
         };
-        if meta.len() as usize > self.max_blob_bytes {
+        if !meta.is_file() {
+            return Err(PipelineCacheError::IoFailed);
+        }
+        let limit = self.max_blob_bytes as u64;
+        if meta.len() > limit {
             return Err(PipelineCacheError::BlobTooLarge);
         }
-        fs::read(&path)
-            .map(Some)
-            .map_err(|_| PipelineCacheError::IoFailed)
+        // Bound the read itself, even if another process replaces the file
+        // between metadata and open. Never return a partial or oversized PSO.
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        fs::File::open(path)
+            .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+            .map_err(|_| PipelineCacheError::IoFailed)?;
+        if bytes.is_empty() || bytes.len() > self.max_blob_bytes {
+            return Err(PipelineCacheError::BlobTooLarge);
+        }
+        Ok(Some(bytes))
     }
 
     pub fn store(&self, key_hex: &str, blob: &[u8]) -> Result<(), PipelineCacheError> {
@@ -151,22 +164,49 @@ impl PipelineBinaryDiskCache {
             return Err(PipelineCacheError::BlobTooLarge);
         }
         let target = self.entry_path(key_hex)?;
-        fs::create_dir_all(&self.dir).map_err(|_| PipelineCacheError::IoFailed)?;
-        if !target.exists() {
-            let count = fs::read_dir(&self.dir)
-                .map_err(|_| PipelineCacheError::IoFailed)?
-                .filter_map(Result::ok)
-                .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("pso"))
-                .count();
-            if count >= self.max_entries {
-                return Err(PipelineCacheError::EntryBudgetExceeded);
+        let failed = |_| PipelineCacheError::IoFailed;
+        fs::create_dir_all(&self.dir).map_err(failed)?;
+        if !fs::symlink_metadata(&self.dir).map_err(failed)?.is_dir() {
+            return Err(PipelineCacheError::IoFailed);
+        }
+
+        // The count and rename form one admission decision across all host
+        // processes sharing the directory. A busy cache is a miss, never a
+        // reason to block the display thread. Readers remain lock-free.
+        let lock = fs::File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(self.dir.join(".pipeline-cache.lock"))
+            .map_err(failed)?;
+        lock.try_lock().map_err(|_| PipelineCacheError::IoFailed)?;
+        if !target.try_exists().map_err(failed)? {
+            let mut count = 0;
+            for entry in fs::read_dir(&self.dir).map_err(failed)? {
+                if entry
+                    .map_err(failed)?
+                    .path()
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    == Some("pso")
+                {
+                    count += 1;
+                    if count >= self.max_entries {
+                        return Err(PipelineCacheError::EntryBudgetExceeded);
+                    }
+                }
             }
         }
+
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let nonce = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let tmp = self
             .dir
-            .join(format!(".{key_hex}.{}.tmp", std::process::id()));
-        fs::write(&tmp, blob).map_err(|_| PipelineCacheError::IoFailed)?;
-        fs::rename(&tmp, &target).map_err(|_| {
+            .join(format!(".{key_hex}.{}.{nonce}.tmp", std::process::id()));
+        let mut file = fs::File::create_new(&tmp).map_err(failed)?;
+        let write = file.write_all(blob);
+        drop(file);
+        write.and_then(|()| fs::rename(&tmp, &target)).map_err(|_| {
             let _ = fs::remove_file(&tmp);
             PipelineCacheError::IoFailed
         })
@@ -236,6 +276,32 @@ mod tests {
             PipelineCacheError::EntryBudgetExceeded
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pipeline_cache_serializes_admission_and_rejects_oversized_reads() {
+        let dir =
+            std::env::temp_dir().join(format!("futureox-pso-lock-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cache = PipelineBinaryDiskCache::with_bounds(&dir, 1, 64);
+        let key = PipelineBinaryDiskCache::compute_key("adapter", "backend", b"program");
+        cache.store(&key, &[1; 64]).unwrap();
+        let lock = fs::File::options()
+            .write(true)
+            .open(dir.join(".pipeline-cache.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        assert_eq!(
+            cache.store(&key, &[2; 64]),
+            Err(PipelineCacheError::IoFailed)
+        );
+        assert_eq!(cache.load(&key).unwrap().unwrap(), vec![1; 64]);
+        drop(lock);
+        cache.store(&key, &[3; 64]).unwrap();
+        assert_eq!(cache.load(&key).unwrap().unwrap(), vec![3; 64]);
+        fs::write(cache.entry_path(&key).unwrap(), [4; 65]).unwrap();
+        assert_eq!(cache.load(&key), Err(PipelineCacheError::BlobTooLarge));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
