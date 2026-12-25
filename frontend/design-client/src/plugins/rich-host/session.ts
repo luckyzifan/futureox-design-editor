@@ -36,7 +36,7 @@ import { sketchGroupFitPatches, sketchOrdinaryGroupExtension } from './sketch-or
 import { prepareSelectionScaleBake, SelectionScaleError } from '../../selection-scale'
 import type { CommittedEditReceipt, Editor } from '../../engine'
 import { hasSchema38Features, hasSchema43Features, TEXT_BASELINE_OFFSET_SCHEMA } from '../../schema-features'
-import { kernelLayout } from '../../kernel/picking'
+import { activateDocumentFonts, kernelLayout, kernelTextLayout } from '../../kernel/picking'
 import { defaultTextStyle, stroke, uid, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type LayoutGrid, type Matrix, type Paint, type Stroke, type TextStyle } from '../../model'
 import { applyLineHeightStyle, clampSize, figmaLineHeight, letterSpacingOf, lineHeightOf, parseFigmaTextCase, solveConstrainedAxis, toFigmaGridTracks, toFigmaStrokeCap, toFigmaTextCase, type StrokeStylePrefs } from './figma-session-values'
 
@@ -2352,6 +2352,37 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         previewDraftOps(compile([...commands, ...added], currentPageId()))
         commands.push(...added)
         markCommandsDirty()
+        return null
+      }
+      if (op === 'sketchAdjustTextFrameToFit') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        const document = stagedView().document
+        const node = document.nodes[id]
+        if (!node || node.kind !== 'text') throw new PluginApiError('invalid_value', 'adjustFrameToFit requires a text layer')
+        if (node.textPath || node.textStyle?.writingMode === 'vertical')
+          throw new PluginApiError('unsupported_api', 'adjustFrameToFit is limited to horizontal non-path text')
+        if (node.sizing?.height === 'fill' || node.sizing?.height === 'relative')
+          throw new PluginApiError('unsupported_api', 'adjustFrameToFit cannot override a parent-controlled height')
+        const parents = allParents(document)
+        for (let cursor: string | undefined = id; cursor; cursor = parents.get(cursor)) {
+          const ancestor = document.nodes[cursor]
+          if (ancestor?.locked) throw new PluginApiError('locked_node', 'Text layer or ancestor is locked')
+          if (ancestor?.instanceOrigin || (cursor !== id && ancestor?.instance))
+            throw new PluginApiError('unsupported_api', 'adjustFrameToFit cannot mutate layers inside a Symbol instance')
+        }
+        activateDocumentFonts(document)
+        const measured = kernelTextLayout(node)
+        const clamp = (v: number, min = 0.01, max = 1e7) => Math.min(max, Math.max(min, v))
+        const width = node.sizing?.width === 'hug' ? clamp(measured.width, node.sizing.minWidth, node.sizing.maxWidth) : node.width
+        const height = clamp(measured.height, node.sizing?.minHeight, node.sizing?.maxHeight)
+        if (!Number.isFinite(width) || !Number.isFinite(height))
+          throw new PluginApiError('invalid_value', 'Text layout did not return finite geometry')
+        const patch: Record<string, number> = {}
+        if (Math.abs(width - node.width) > 1e-7) patch.width = width
+        if (Math.abs(height - node.height) > 1e-7) patch.height = height
+        if (Object.keys(patch).length) batch([{ method: 'node.update', params: { ids: [id], patch } }])
         return null
       }
       const sketchTextBaseline = handleSketchTextBaselineHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, ensureRoom, queueTextResult })
