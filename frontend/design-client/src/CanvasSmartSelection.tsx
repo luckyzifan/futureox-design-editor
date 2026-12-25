@@ -148,9 +148,9 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   const showTidy = tidyOffer && !active.current
   const point=(e:{clientX:number;clientY:number},camera=view)=>{const b=host.current!.getBoundingClientRect();return screenToWorld(camera,{x:e.clientX-b.left,y:e.clientY-b.top})}
   const begin=(e:React.PointerEvent,axis?:'x'|'y',id?:string,gapIndex?:number)=>{
-    if(!model)return
-    e.stopPropagation();const action=utilityAction(editor,CanvasAction.smartSelection);if(e.button!==0||editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
-    e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId)
+    if(!model||e.button!==0)return
+    const action=utilityAction(editor,CanvasAction.smartSelection);if(editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
+    e.stopPropagation();e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId)
     const next=id?(e.shiftKey&&model.x.length*model.y.length===Math.max(model.x.length,model.y.length)?marked.includes(id)?marked.filter(k=>k!==id):[...marked,id]:marked.includes(id)?marked:[id]):marked
     setMarked(next);editor.begin(axis?'调整智能选区间距':'重排智能选区')
     active.current={action,pointer:e.pointerId,session,page,doc:editor.state.doc,model,view:{...view},start:point(e),axis,gapIndex,marked:next,moved:false}

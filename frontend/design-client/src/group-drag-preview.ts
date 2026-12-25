@@ -379,6 +379,7 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
   let timer: ReturnType<typeof setTimeout> | undefined
   const layer: GroupDragLayer = {
     group: true,
+    ids: options.ids,
     get holding() { return holding },
     get waiting() { return waiting },
     reconceal(next) { if (!destroyed) concealCanvasFeedback(next, options.ids, hidden) },
@@ -402,6 +403,12 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
       }
     },
     holdForCommit() { holding = true },
+    reclaim() {
+      clearTimeout(timer)
+      timer = undefined
+      waiting = undefined
+      holding = false
+    },
     waitFor(next) {
       holding = true
       waiting = next

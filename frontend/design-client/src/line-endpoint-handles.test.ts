@@ -68,6 +68,25 @@ test('#3103 Shift on a zero-length authored line keeps a finite free pointer', (
   expect(patch.transform!.every(Number.isFinite)).toBe(true)
 })
 
+test('#5884 Shift preserves an arbitrary 30-degree authored angle for both endpoints', () => {
+  const line = horizontalLine()
+  line.width = 200
+  line.height = 100
+  line.network = {
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 200, y: 100 }],
+    edges: [{ id: 'e', from: 'a', to: 'b' }],
+    fillRule: 'nonzero',
+  }
+  const dragEnd = lineEndpointDragPatch(line, line.transform, 'end', { x: 500, y: 300 }, true)!
+  const end = apply(dragEnd.transform!, dragEnd.network!.vertices[1])
+  expect(Math.atan2(end.y - 220, end.x - 200)).toBeCloseTo(Math.atan2(100, 200), 8)
+  expect(Math.hypot(end.x - 200, end.y - 220)).toBeGreaterThan(200)
+
+  const dragStart = lineEndpointDragPatch(line, line.transform, 'start', { x: 100, y: 250 }, true)!
+  const start = apply(dragStart.transform!, dragStart.network!.vertices[0])
+  expect(Math.atan2(start.y - 320, start.x - 400)).toBeCloseTo(Math.atan2(-100, -200), 8)
+})
+
 test('#3103 a rotated line maps the world drag through the node matrix exactly', () => {
   const line = horizontalLine()
   // Quarter turn: local (x, y) -> world (200 - y, 220 + x).

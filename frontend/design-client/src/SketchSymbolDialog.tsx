@@ -9,7 +9,8 @@ import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { commitPendingEdits } from './pending-edits'
 import { realPages } from './fig-document'
 import { sketchComponentEntries } from './sketch-variants'
-import { componentsPage, createSketchSymbol, sketchSourceInPlace, sketchSymbolSelection } from './sketch-symbol'
+import { componentsPage, createSketchSymbol, rememberSketchSymbolDestination, sketchSourceInPlace, sketchSymbolDestination, sketchSymbolSelection } from './sketch-symbol'
+import { applySketchSmartLayoutDirection, smartLayoutDirections, type SketchSmartLayoutDirection } from './SketchSmartLayoutEditor'
 import './frame-presets.css'
 
 export type SketchSymbolTarget = { ids: string[]; documentId: string; page: string; generation: number }
@@ -23,8 +24,24 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
   const dialog = useRef<HTMLElement>(null), input = useRef<HTMLInputElement>(null)
   const [name, setName] = useState(target.ids.length === 1 ? editor.authoredDocument.nodes[target.ids[0]].name : (en ? 'Component' : '组件'))
   const doc = editor.authoredDocument
-  const inPlace = sketchSourceInPlace(doc, target.ids)
-  const [group, setGroup] = useState(''), [destination, setDestination] = useState('')
+  const inPlace = target.ids.length === 1
+    ? sketchSourceInPlace(doc, target.ids)
+    : target.ids.every(id => sketchSourceInPlace(doc, [id]))
+  const [group, setGroup] = useState('')
+  const [smartLayout, setSmartLayout] = useState<SketchSmartLayoutDirection>('none')
+  const multiple = target.ids.length > 1
+  const rememberedDestination = (() => {
+    const stored = sketchSymbolDestination(target.documentId)
+    if (stored === undefined) return ''
+    if (stored === '' || stored === target.page) return stored
+    if (stored === componentsPage(doc)?.id) return ''
+    return realPages(doc).some(page => page.id === stored) ? stored : ''
+  })()
+  const [destination, setDestination] = useState(rememberedDestination)
+  const chooseDestination = (value: string) => {
+    setDestination(value)
+    rememberSketchSymbolDestination(target.documentId, value)
+  }
   const [error, setError] = useState('')
   const groups = [...new Set(sketchComponentEntries(doc).map(({ name }) => name.split('/').slice(0, -1).join('/')).filter(Boolean))]
   useModalOwnership(dialog, input)
@@ -48,16 +65,37 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
         <form onSubmit={event => {
           event.preventDefault()
           const label = name.trim()
-          if (!label) return
+          if (!multiple && !label) return
           if (!ownsSelection() || !commitPendingEdits(editor) || !ownsSelection()) {
             setError(en ? 'The selection changed. Reopen Create Component.' : '选区已变化，请重新打开创建组件。')
             return
           }
           const selected: string[] = []
+          const names = target.ids.map(id => editor.authoredDocument.nodes[id]?.name.trim() || (en ? 'Component' : '组件'))
+          rememberSketchSymbolDestination(target.documentId, destination)
           const result = editor.change('创建组件', doc => {
             const path = group.trim().replace(/\/+$/, '')
-            selected.push(createSketchSymbol(doc, target.ids, target.page, path ? path + '/' + label : label,
-              destination, en ? 'Components' : '组件'))
+            const applyLayout = (created: string) => {
+              if (smartLayout === 'none') return
+              const createdNode = doc.nodes[created]
+              const source = createdNode?.instance ? doc.nodes[createdNode.instance.componentId] : createdNode
+              if (source) applySketchSmartLayoutDirection(doc, source, smartLayout)
+            }
+            if (multiple) {
+              target.ids.forEach((id, index) => {
+                if (!doc.nodes[id]) return
+                const componentName = path ? path + '/' + names[index] : names[index]
+                const created = createSketchSymbol(doc, [id], target.page, componentName,
+                  destination, en ? 'Components' : '组件')
+                selected.push(created)
+                applyLayout(created)
+              })
+            } else {
+              const created = createSketchSymbol(doc, target.ids, target.page, path ? path + '/' + label : label,
+                destination, en ? 'Components' : '组件')
+              selected.push(created)
+              applyLayout(created)
+            }
           }, selected)
           if (result.status !== 'committed') {
             setError(result.status === 'rejected' ? result.message : (en ? 'Complete the current edit first.' : '请先完成当前编辑。'))
@@ -65,15 +103,24 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
           }
           onClose()
         }}>
-          <div className="dialog-field">
+          {!multiple && <div className="dialog-field">
             <span>{en ? 'Component name' : '组件名称'}</span>
             <input ref={input} aria-label={en ? 'Component name' : '组件名称'} value={name}
               onFocus={event => event.currentTarget.select()} onChange={event => { setName(event.target.value); setError('') }} />
-          </div>
+          </div>}
           <label className="dialog-field">
             <span>{en ? 'Group' : '分组'}</span>
             <AppSuggestionInput aria-label={en ? 'Group' : '分组'} suggestions={groups} placeholder={en ? 'No Group' : '无分组'} value={group}
               onChange={event => setGroup(event.target.value)} />
+          </label>
+          <label className="dialog-field">
+            <span>{en ? 'Smart Layout' : '智能布局'}</span>
+            <AppSelect
+              ariaLabel={en ? 'Smart Layout' : '智能布局'}
+              value={smartLayout}
+              options={smartLayoutDirections.map(option => ({ value: option.id, label: en ? option.en : option.zh }))}
+              onChange={next => setSmartLayout(next as SketchSmartLayoutDirection)}
+            />
           </label>
           {!inPlace && <label className="dialog-field">
             <span>{en ? 'Page' : '页面'}</span>
@@ -87,13 +134,13 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
                   value: page.id, label: page.name, group: en ? 'Pages' : '页面',
                 })),
               ]}
-              onChange={setDestination}
+              onChange={chooseDestination}
             />
           </label>}
           {error && <p role="alert">{error}</p>}
           <div className="sketch-dialog-actions">
             <button type="button" className="dialog-btn" onClick={onClose}>{en ? 'Cancel' : '取消'}</button>
-            <button type="submit" className="dialog-btn primary" disabled={!name.trim()}>{en ? 'Create' : '创建'}</button>
+            <button type="submit" className="dialog-btn primary" disabled={!multiple && !name.trim()}>{en ? 'Create' : '创建'}</button>
           </div>
         </form>
       </section>

@@ -10,7 +10,9 @@ import {
 } from './model'
 import { commonValue } from './selection-properties'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
-import { nextConstraint, syncSketchUnpinnedAxes } from './layout-constraints'
+import { canAutoPinChild, editSketchPin, nextConstraint, syncSketchUnpinnedAxes } from './layout-constraints'
+import { setSketchReservesSpace, sketchReservesSpace } from './sketch-container-sizing'
+import { dispatchEditorCommand } from './editor-commands'
 import {
   applyLayoutMode, applyLayoutWrap, applyNodeSizing, notifySizingFixed, sketchRelativeRatio,
   type SizingAxis, type SizingNotice,
@@ -64,7 +66,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
   const relativePossible = sketch && nodes.every(node => {
     if (node.sizing?.absolute) return false
     const parent = parentOf(node)
-    return !!parent && parent.kind !== 'section' && !parent.graphic && !parent.instance && !parent.instanceOrigin &&
+    return !!parent && !parent.graphic && !parent.instance && !parent.instanceOrigin &&
       (parent.kind === 'frame' || parent.layout?.mode === 'horizontal' || parent.layout?.mode === 'vertical')
   })
   const setMode = (axis: SizingAxis, mode: string) => {
@@ -144,6 +146,14 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
   const allFrames = nodes.every(node => node.kind === 'frame')
   const ignoreLayout = commonValue(nodes.map(node => !!node.sizing?.absolute))
   const showIgnoreLayout = nodes.some(flowChild)
+  const preserveSpaceItem = (node: DesignNode) => {
+    const parent = parentOf(node)
+    return sketch && !!parent?.layout && parent.layout.mode !== 'none' && parent.layout.mode !== 'grid'
+  }
+  const preserveSpaceNodes = nodes.filter(preserveSpaceItem)
+  const preserveSpaceCommon = commonValue(preserveSpaceNodes.map(node => sketchReservesSpace(doc, node)))
+  const preserveSpaceDisabled = busy || preserveSpaceNodes.some(node =>
+    !!node.sizing?.absolute || !!node.instanceOrigin || node.locked)
   const horizontalPadding = commonValue(nodes.flatMap(node => {
     const padding = node.layout?.padding ?? [0, 0, 0, 0]
     const units = readUnits(node.id)
@@ -206,6 +216,12 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
   const showConstraintBox = !sketch && constraintsAvailable && !!commonParent && commonParent.kind === 'frame' && !commonParent.graphic
   const horizontalAnchor = commonValue(nodes.map(node => node.constraints?.horizontal ?? 'start'))
   const verticalAnchor = commonValue(nodes.map(node => node.constraints?.vertical ?? 'start'))
+  const sketchHorizontalAnchor = sketch ? commonValue(nodes.map(node => node.constraints?.horizontal)) : undefined
+  const sketchVerticalAnchor = sketch ? commonValue(nodes.map(node => node.constraints?.vertical)) : undefined
+  const sketchAutoPinAvailable = nodes.some(node => {
+    const parent = parentOf(node)
+    return !!parent && canAutoPinChild(parent, node)
+  })
   const hAnchorNames = { start: '左侧', center: '居中', end: '右侧', stretch: '左右拉伸', scale: '比例缩放' } as const
   const vAnchorNames = { start: '顶部', center: '居中', end: '底部', stretch: '上下拉伸', scale: '比例缩放' } as const
   const hAnchorText = horizontalAnchor ? tr(hAnchorNames[horizontalAnchor]) : tr('混合')
@@ -353,12 +369,44 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
         }} />
       <span>{tr('忽略自动布局')}</span>
     </label>}
+    {preserveSpaceNodes.length > 0 && <label className="check-row sketch-stack-switch">
+      <input type="checkbox" role="switch" aria-label={tr('隐藏时保留空间')}
+        ref={element => { if (element) element.indeterminate = preserveSpaceCommon === undefined }}
+        aria-checked={preserveSpaceCommon === undefined ? 'mixed' : !!preserveSpaceCommon}
+        checked={preserveSpaceCommon === true} disabled={preserveSpaceDisabled}
+        onChange={event => {
+          const enabled = event.currentTarget.checked
+          commit('隐藏时保留空间', (target, draft) => {
+            const parent = draft.nodes[parents.get(target.id) ?? '']
+            if (!parent?.layout || parent.layout.mode === 'none' || parent.layout.mode === 'grid') return
+            setSketchReservesSpace(draft, target, enabled)
+          })
+        }} />
+      <span>{tr('隐藏时保留空间')}</span>
+    </label>}
     {constraintsAvailable && (sketch ? <>
       <h4>{tr('父画板尺寸约束')}</h4>
-      {(['horizontal', 'vertical'] as const).map((axis, index) => <label className="labeled-select" key={axis}>
-        {tr(index ? '垂直约束' : '水平约束')}
-        {constraintSelect(axis, index)}
-      </label>)}
+      <div className="constraint-box sketch-constraint-box" role="group" aria-label={tr('父画板尺寸约束')}>
+        {([
+          ['top', 'vertical', 'start', '顶部'],
+          ['left', 'horizontal', 'start', '左侧'],
+          ['right', 'horizontal', 'end', '右侧'],
+          ['bottom', 'vertical', 'end', '底部'],
+        ] as const).map(([edge, axis, anchor, label]) => {
+          const current = axis === 'horizontal' ? sketchHorizontalAnchor : sketchVerticalAnchor
+          return <button key={edge} type="button" className={`constraint-edge edge-${edge}`} aria-label={tr(label)}
+            title={tr('按住 Option 修改此轴的固定')}
+            aria-pressed={current === anchor || current === 'stretch'}
+            disabled={busy}
+            onClick={event => {
+              const alternate = event.altKey
+              commit('修改约束', target => editSketchPin(target, axis, anchor, alternate))
+            }} />
+        })}
+        <button type="button" className="constraint-edge edge-center" aria-label={tr('自动固定选区')}
+          title={tr('自动固定选区')} disabled={busy || !sketchAutoPinAvailable}
+          onClick={() => void dispatchEditorCommand(editor, 'auto-pin-selection')}><span aria-hidden="true">A</span></button>
+      </div>
     </> : <details className="figma-constraints-disclosure" open>
       <summary className="figma-constraints-summary">
         <span>{tr('父画板尺寸约束')}</span>

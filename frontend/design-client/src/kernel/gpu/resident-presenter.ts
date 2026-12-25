@@ -1,6 +1,6 @@
 import { PresenterTexturePool, type PresenterTextureKey } from './presenter-texture-pool'
 import type { Rect } from './types'
-import { MAX_NAVIGATION_GAPS, NAVIGATION_BACKING_BYTES } from '../navigation-backing'
+import { MAX_NAVIGATION_GAPS, NATIVE_PAN_BACKING_MARGINS, NAVIGATION_BACKING_BYTES } from '../navigation-backing'
 import { PresenterPayloadLedger, type PayloadToken } from './presenter-payload-ledger'
 import { deviceDiagnosticFields, registerDeviceDiagnosticOwner, recordDeviceLifecycle, recordDeviceCallback, deviceLostReason, deviceLifecyclePhase } from './device-lifecycle-diagnostics'
 import { TerminalQualityGate, type TerminalQuality } from './terminal-quality'
@@ -219,19 +219,34 @@ export class ResidentPresenter {
   private bitmapVisible?: PayloadToken
   private bitmapReserved?: PayloadToken
   private bitmapPending?: { token:number; payload:PayloadToken; frame:ResidentFrame; sent:boolean; onReleased?: () => void; publish?: () => void }
-  // The transferred front image is immutable. Only the next same-scale pan
-  // may use the vacated canvas while its predecessor awaits browser ACK.
+  // The transferred front image is immutable. Only the next bounded camera
+  // sample (same-scale pan or active zoom sample) may use the vacated canvas
+  // while its predecessor awaits browser ACK. Edits, interaction, terminal
+  // quality, linear and affine previews never enter this speculative path.
   private bitmapFront?: ResidentPresenter['bitmapPending']
   private readonly doubleBuffer = import.meta.env?.VITE_DESIGN_DOUBLE_BUFFER_PRESENT !== '0'
   private canPipeline(frame: ResidentFrame) {
     const pending = this.bitmapPending
     if (!this.doubleBuffer || this.bitmapFront || !pending?.sent || pending.onReleased) return false
     const prior = pending.frame
-    return prior !== frame && prior.panGesture && frame.panGesture &&
-      !prior.interaction && !frame.interaction && !prior.linearBlend && !frame.linearBlend &&
-      !prior.terminalQuality && !frame.terminalQuality && !prior.affinePreview && !frame.affinePreview &&
-      prior.width === frame.width && prior.height === frame.height && prior.dpr === frame.dpr &&
+    if (prior === frame || prior.interaction || frame.interaction ||
+        prior.linearBlend || frame.linearBlend ||
+        prior.terminalQuality || frame.terminalQuality ||
+        prior.affinePreview || frame.affinePreview ||
+        prior.allowEmpty || frame.allowEmpty ||
+        prior.width !== frame.width || prior.height !== frame.height || prior.dpr !== frame.dpr ||
+        prior.presentationId !== frame.presentationId) return false
+    const finite = (camera: CanvasCamera) =>
+      [camera.x, camera.y, camera.zoom].every(Number.isFinite) && camera.zoom > 0
+    if (!finite(prior.view) || !finite(frame.view)) return false
+    const pan = prior.panGesture === true && frame.panGesture === true &&
+      prior.zoomSample !== true && frame.zoomSample !== true &&
       prior.view.zoom === frame.view.zoom
+    // Continuous wheel/pinch samples are bounded by the same single pending
+    // mailbox; they may change zoom between frames but never size or DPR.
+    const zoomSample = prior.zoomSample === true && frame.zoomSample === true &&
+      prior.panGesture !== true && frame.panGesture !== true
+    return pan || zoomSample
   }
   private clearBitmapPresentation() {
     const pending = this.bitmapPending
@@ -1112,18 +1127,19 @@ export class ResidentPresenter {
       }
     }
     try {
-      const backing = this.nativePanBacking(frame)
-      if (backing) {
+      let backed = false
+      for (const backing of this.nativePanBackings(frame)) {
         try {
           this.drawAvailable(backing.frame, false, frame, backing.plan)
-          return
+          backed = true
+          break
         } catch (error) {
-          if (!isDisplayBudgetError(error)) throw error
+          if (!isDisplayBudgetError(error) || this.payload.snapshot().closed) throw error
           if (this.bitmapReserved) this.payload.cancel(this.bitmapReserved)
           this.bitmapReserved = undefined
         }
       }
-      this.drawAvailable(frame)
+      if (!backed) this.drawAvailable(frame)
     } catch (error) {
       // The accepted image and the handoff retain their normal budget.
       // Retry speculative composition after ACK if the extra slot won't fit.
@@ -1133,8 +1149,10 @@ export class ResidentPresenter {
   }
   /** An immutable pan image can include pixels already owned by whole
    * native tiles outside the viewport. Every surviving fragment must address
-   * the same texel lattice, and the existing display ledger admits the image. */
-  private nativePanBacking(frame: ResidentFrame) {
+   * the same texel lattice, and the existing display ledger admits the image.
+   * Candidates yield widest-first; the caller retries a smaller bounded margin
+   * when tile coverage, texture limits or the display budget reject one. */
+  private *nativePanBackings(frame: ResidentFrame) {
     if (import.meta.env.VITE_DESIGN_NATIVE_PAN_BACKING === '0' || !this.atomic || !frame.panGesture ||
       !(Number.isFinite(frame.dpr) && frame.dpr >= 1 && frame.dpr <= 4) || frame.interaction || frame.allowEmpty || frame.linearBlend ||
       (frame.overlay?.pixelGrid && frame.view.zoom >= 4) || frame.overlay?.measurements?.length ||
@@ -1143,7 +1161,7 @@ export class ResidentPresenter {
     if (!Number.isFinite(density) || density <= 0) return
     const active = frame.items.filter(item => item.active)
     if (!active.length || active.some(item => item.affine || item.blend || !this.textures.has(item.tile.gpuTile))) return
-    for (const [x, y] of [[112, 48], [80, 32], [48, 24]]) {
+    for (const [x, y] of NATIVE_PAN_BACKING_MARGINS) {
       const view = { x: frame.view.x + x, y: frame.view.y + y, zoom: frame.view.zoom }
       const width = frame.width + 2 * x, height = frame.height + 2 * y
       const w = width * frame.dpr, h = height * frame.dpr
@@ -1172,7 +1190,7 @@ export class ResidentPresenter {
         boxes.push(raster)
       }
       if (eligible && witness && physicalPixelCoverage(boxes, w, h))
-        return { frame: { ...frame, items: active, view, width, height, panBacking: true as const, terminalQuality: undefined }, plan: rows }
+        yield { frame: { ...frame, items: active, view, width, height, panBacking: true as const, terminalQuality: undefined }, plan: rows }
     }
   }
   private drawAvailable(frame:ResidentFrame, captureOnly = false, requestFrame = frame, panPlan?: ReturnType<typeof compositeDrawPlan>) {
@@ -1752,7 +1770,17 @@ export class ResidentPresenter {
       row.raster.uv[0] === 0 && row.raster.uv[1] === 0 && row.raster.uv[2] === 1 && row.raster.uv[3] === 1 &&
       (immutable || this.composedViewports.has(row.entry.texture)) && row.entry.texture.width === w && row.entry.texture.height === h
       ? row.entry.texture : undefined
-    const borrow = retainedViewport && immutable?.texture===retainedViewport ? immutable : undefined
+    // An exact full-viewport composed SDR capture is immutable unless a later
+    // interaction frame writes over it. Borrow it directly as the presented
+    // backing instead of copying the same pixels into a fresh backbuffer; tile
+    // release transfers its single ledger token to the backing until retired.
+    const retainedEntry = retainedViewport && row ? this.textures.get(row.item.tile.gpuTile) : undefined
+    const composedBorrow = retainedEntry && !this.traceAlpha && retainedEntry.samples === 1 &&
+      retainedEntry.texture.format === this.format && (this.format === 'rgba8unorm' || this.format === 'bgra8unorm') &&
+      this.composedViewports.has(retainedEntry.texture) ? retainedEntry : undefined
+    const borrow = retainedViewport
+      ? (immutable?.texture === retainedViewport ? immutable : composedBorrow?.texture === retainedViewport ? composedBorrow : undefined)
+      : undefined
     const drawSamples = retainedViewport ? 0 : samples
     const drawCount = rows.length * drawSamples
     if (drawCount + (linear ? 1 : 0) > 4096) throw Error('Too many visible display tiles')

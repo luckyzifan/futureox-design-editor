@@ -33,6 +33,9 @@ impl Sampler {
             gradient_coordinates: self.gradient_coordinates.clone(),
             color_ramp: self.color_ramp.clone(),
             mesh_sampler: self.mesh_sampler.clone(),
+            shader: self.shader.clone(),
+            shader_inverse: self.shader_inverse,
+            shader_size: self.shader_size,
             adjust: self.adjust,
             rotated_windows: self.rotated_windows.clone(),
         })

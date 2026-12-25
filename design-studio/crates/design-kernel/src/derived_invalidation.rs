@@ -12,6 +12,7 @@ pub(crate) enum PaintChange {
 fn same_stroke_geometry(old: &Stroke, next: &Stroke) -> bool {
     let Stroke {
         side_weights,
+        stroke_side,
         start_marker,
         end_marker,
         id,
@@ -30,6 +31,7 @@ fn same_stroke_geometry(old: &Stroke, next: &Stroke) -> bool {
         width_profile,
     } = old;
     *side_weights == next.side_weights
+        && *stroke_side == next.stroke_side
         && *start_marker == next.start_marker
         && *end_marker == next.end_marker
         && *id == next.id
@@ -125,9 +127,11 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         instance,
         instance_origin,
         dev_status,
+        code_layer,
         sketch_data,
     } = old;
-    *sketch_data == next.sketch_data
+    *code_layer == next.code_layer
+        && *sketch_data == next.sketch_data
         && *spatial == next.spatial
         && *repeat == next.repeat
         && *repeat_origin == next.repeat_origin

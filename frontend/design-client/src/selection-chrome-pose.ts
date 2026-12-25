@@ -2,6 +2,19 @@ import type { Bounds, Matrix, Point } from './model'
 import { apply, bounds, boxPoints } from './geometry'
 import { sharedRotationFrame } from './selection-outline'
 
+/** Own-paint rotation snapshots the presented pixels of the selection's source
+ * document. A lagging CPU frame from before the previous gesture would put the
+ * lifted paint behind the live pose and chrome. */
+export function rotationPresentationMatchesSource(
+  frame: { document: object; interactionDocument?: object; epoch: number; pageId: string; preview?: boolean } | null | undefined,
+  source: object,
+  session: number,
+  page: string,
+): boolean {
+  if (!frame || frame.preview || frame.epoch !== session || frame.pageId !== page) return false
+  return (frame.interactionDocument ?? frame.document) === source
+}
+
 /** Own-paint rotation draws the moving outline. The document outline is still
  * the pre-gesture quad while preview is deferred, so it must not also paint. */
 export function rotationDocumentChromeSuppressed(input: {

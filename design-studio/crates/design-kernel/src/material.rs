@@ -442,6 +442,13 @@ impl GlassMaterial {
         self.center = [center[0] as f32, center[1] as f32];
         self
     }
+    pub fn uniforms_checked(self) -> Result<[f32; 13], String> {
+        let uniforms = self.uniforms();
+        if uniforms.iter().any(|value| !value.is_finite()) {
+            return Err("Invalid glass uniforms".into());
+        }
+        Ok(uniforms)
+    }
     pub fn uniforms(self) -> [f32; 13] {
         let center = if self.center.iter().all(|v| v.is_finite()) {
             self.center

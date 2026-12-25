@@ -291,9 +291,17 @@ imported-library provenance or vendor IDs. The backend only offers kinds backed
 by this grant. A stale revision, unsupported kind or results beyond the
 inventory or response size limit return errors, not partial lists.
 
+When offered, `get_screenshot` returns a bounded Futureox CPU PNG of one exact
+`layerID` (with `targetDocumentID` defaulting to the granted document), or the
+active page when `layerID` is omitted. It uses a pure JavaScript PNG CRC check
+and does not require Node 22.2+ `zlib.crc32`. It never captures the application
+window, GPU canvas, selection overlays, or displayed viewport chrome.
+
 When the grant exposes local review operations, `get_comments` returns local
 review threads (or one thread with all messages when given an annotation ID),
-and `save_comment` replies to a local thread or creates a new
+with optional `pageID`, `frameID`, `sectionID` and `resolved` filters matching
+the frame or section subtree; `unread` has no local state and returns an
+explicit `unsupported_filter`. `save_comment` replies to a local thread or creates a new
 automation-authored one. `edit_comment` edits one message text and
 `delete_comment` deletes one message or a whole thread; all writes require
 current document, session and revision guards and never publish remotely. When

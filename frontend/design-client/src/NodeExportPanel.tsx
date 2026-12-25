@@ -148,8 +148,8 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   const exportPresets = useExportPresets()
   const [jpegQuality, setJpegQuality] = useState(100)
   const [jpegMatteColor, setJpegMatteColor] = useState(DEFAULT_JPEG_MATTE)
-  const [webpLossless, setWebpLossless] = useState(true)
-  const [webpQuality, setWebpQuality] = useState(90)
+  const [figmaWebpLossless, setFigmaWebpLossless] = useState(true)
+  const [figmaWebpQuality, setFigmaWebpQuality] = useState(90)
   const [revealToken, setRevealToken] = useState<string | null>(null)
   const [openOptionsId, setOpenOptionsId] = useState<string | null>(null)
   const [showLivePreview, setShowLivePreview] = useState(false)
@@ -160,7 +160,16 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   const hasNativeSave = Boolean(desktop?.saveExportFile)
   const hasNativeFolder = Boolean(desktop?.saveExportFolder)
   const hasJpegSetting = !!node.exportSettings?.some(s => s.format === 'jpeg' || s.format === 'jpg')
-  const hasWebpSetting = !!node.exportSettings?.some(s => s.format === 'webp')
+  const webpNode = editor.state.doc.nodes[node.id] ?? node
+  const webpSettingIndices = (webpNode.exportSettings ?? []).flatMap((setting, index) => setting.format === 'webp' ? [index] : [])
+  const hasWebpSetting = webpSettingIndices.length > 0
+  const sketchWebpOptions = !figmaMode
+    ? webpSettingIndices.map(index => readLayerExportOptions(editor.state.doc, webpNode, index))
+    : []
+  const webpLossless = figmaMode
+    ? figmaWebpLossless
+    : sketchWebpOptions.length === 0 || sketchWebpOptions.every(option => option.webpLossless)
+  const webpQuality = figmaMode ? figmaWebpQuality : (sketchWebpOptions[0]?.webpQuality ?? 90)
   const sliceGroupParent = node.kind === 'slice' ? sliceParentContainerId(editor.state.doc, node.id) : undefined
   const sliceGroupOnly = node.kind === 'slice' ? readSliceExportGroupContentsOnly(editor.state.doc, node) : false
   const sliceBgColor = node.kind === 'slice' ? readSliceBackgroundColor(editor.state.doc, node) : undefined
@@ -174,6 +183,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   const selectedSampling = pngSampling ?? (savedProfile && savedProfile !== 'analytic' ? 'document' : 'figma')
   const selected=encoding==='srgb'||encoding==='display-p3'?encoding:(explicit?'':'srgb')
   const owner=useRef(new ExportOwner()),urls=useRef<string[]>([]),mounted=useRef(true)
+  const jpegQualityScrub = useRef<{ settingId: string; pointerId: number; session: number; base: number; element: HTMLInputElement; editor: Editor } | null>(null)
   const hasSettings = !!node.exportSettings?.length
   const vectorCheck=useMemo<{issues:string[];error:string|null}>(()=>{
     if(!hasSettings)return {issues:[],error:null}
@@ -279,8 +289,8 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           const rasterOpts = {
             jpegQuality: effectiveJpegQuality,
             jpegMatteColor,
-            webpLossless,
-            webpQuality,
+            webpLossless: figmaMode ? figmaWebpLossless : row.webpLossless,
+            webpQuality: figmaMode ? figmaWebpQuality : row.webpQuality,
             saveForWeb: row.saveForWeb,
             interlacePng: row.interlacePng,
             progressiveJpeg: row.progressiveJpeg,
@@ -325,10 +335,60 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       controller?.abort()
       if (!mounted.current) revokeLive()
     }
-  }, [showLivePreview, hasSettings, node, editor.state.doc, editor.state.page, selected, figmaMode, jpegQuality, jpegMatteColor, webpLossless, webpQuality])
+  }, [showLivePreview, hasSettings, node, editor.state.doc, editor.state.page, selected, figmaMode, jpegQuality, jpegMatteColor, figmaWebpLossless, figmaWebpQuality])
   const exportLocked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())
   const update=(fn:(settings:ExportSetting[], target:DesignNode, doc:import('./model').DesignDocument)=>void)=>
     editor.updateProperties([node.id],(n,doc)=>{n.exportSettings??=[];fn(n.exportSettings,n,doc)},'修改图层导出设置')
+  const finishJpegQualityScrub = (cancel: boolean, restore = true) => {
+    const active = jpegQualityScrub.current
+    if (!active) return
+    jpegQualityScrub.current = null
+    if (active.element.hasPointerCapture?.(active.pointerId)) active.element.releasePointerCapture(active.pointerId)
+    if (active.editor.sessionGeneration !== active.session) return
+    if (!active.editor.interactionActive) {
+      if (cancel && restore) active.element.value = String(active.base)
+      return
+    }
+    if (cancel) {
+      active.editor.cancel()
+      if (restore) active.element.value = String(active.base)
+    } else active.editor.commit()
+  }
+  const finishJpegQualityScrubRef = useRef(finishJpegQualityScrub)
+  finishJpegQualityScrubRef.current = finishJpegQualityScrub
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || !jpegQualityScrub.current) return
+      event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation?.()
+      finishJpegQualityScrubRef.current(true)
+    }
+    const onBlur = () => { if (jpegQualityScrub.current) finishJpegQualityScrubRef.current(true) }
+    const onPointerUp = (event: PointerEvent) => {
+      if (jpegQualityScrub.current?.pointerId === event.pointerId) finishJpegQualityScrubRef.current(false)
+    }
+    const onPointerCancel = (event: PointerEvent) => {
+      if (jpegQualityScrub.current?.pointerId === event.pointerId) finishJpegQualityScrubRef.current(true)
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerCancel)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerCancel)
+      finishJpegQualityScrubRef.current(true, false)
+    }
+  }, [])
+  const patchSketchWebp = (patch: { webpLossless?: boolean; webpQuality?: number }) => {
+    if (!commitPendingEdits(editor)) return
+    update((settings, target, doc) => {
+      settings.forEach((setting, index) => {
+        if (setting.format === 'webp') setLayerExportOptions(doc, target, index, patch)
+      })
+    })
+  }
   const indexed = (zh: string, enLabel: string, index: number) => en ? `${enLabel} ${index + 1}` : `${zh} ${index + 1}`
   const present = (value: string) => {
     const shown = presentExportError(value, (zh, enText) => en ? enText : zh)
@@ -416,8 +476,8 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         const rasterOpts = {
           jpegQuality: effectiveJpegQuality,
           jpegMatteColor,
-          webpLossless,
-          webpQuality,
+          webpLossless: figmaMode ? figmaWebpLossless : rowOpts.webpLossless,
+          webpQuality: figmaMode ? figmaWebpQuality : rowOpts.webpQuality,
           saveForWeb: rowOpts.saveForWeb,
           interlacePng: rowOpts.interlacePng,
           progressiveJpeg: rowOpts.progressiveJpeg,
@@ -983,7 +1043,47 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
               step={1}
               value={rowOptions.jpegQuality}
               disabled={busy || exportLocked}
+              onPointerDown={event => {
+                if (event.button !== 0 || !event.isPrimary || busy || exportLocked || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) {
+                  event.preventDefault()
+                  return
+                }
+                editor.begin('修改图层导出设置')
+                if (!editor.interactionActive) {
+                  event.preventDefault()
+                  return
+                }
+                jpegQualityScrub.current = {
+                  settingId: setting.id,
+                  pointerId: event.pointerId,
+                  session: editor.sessionGeneration,
+                  base: rowOptions.jpegQuality,
+                  element: event.currentTarget,
+                  editor,
+                }
+                event.currentTarget.setPointerCapture?.(event.pointerId)
+              }}
+              onPointerUp={event => {
+                if (jpegQualityScrub.current?.pointerId === event.pointerId && jpegQualityScrub.current.settingId === setting.id)
+                  finishJpegQualityScrub(false)
+              }}
+              onPointerCancel={event => {
+                if (jpegQualityScrub.current?.pointerId === event.pointerId && jpegQualityScrub.current.settingId === setting.id)
+                  finishJpegQualityScrub(true)
+              }}
+              onLostPointerCapture={event => {
+                if (jpegQualityScrub.current?.pointerId === event.pointerId && jpegQualityScrub.current.settingId === setting.id)
+                  finishJpegQualityScrub(true)
+              }}
+              onKeyDown={event => {
+                if (event.key === 'Escape' && jpegQualityScrub.current) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  finishJpegQualityScrub(true)
+                }
+              }}
               onChange={e => {
+                if (editor.interactionActive && jpegQualityScrub.current?.session !== editor.sessionGeneration) return
                 const quality = Number(e.currentTarget.value)
                 update((settings, target, doc) => {
                   const idx = settings.findIndex(item => item.id === setting.id)
@@ -1079,8 +1179,12 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             type="checkbox"
             aria-label={en ? 'Lossless WebP' : 'WebP 无损编码'}
             checked={webpLossless}
-            disabled={busy}
-            onChange={event => setWebpLossless(event.currentTarget.checked)}
+            disabled={busy || (!figmaMode && exportLocked)}
+            onChange={event => {
+              const next = event.currentTarget.checked
+              if (figmaMode) setFigmaWebpLossless(next)
+              else patchSketchWebp({ webpLossless: next })
+            }}
           />
           {en ? 'Lossless WebP' : 'WebP 无损编码'}
         </label>
@@ -1094,9 +1198,13 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
               max={99}
               step={1}
               value={webpQuality}
-              disabled={busy}
+              disabled={busy || (!figmaMode && exportLocked)}
               style={{ flex: 1 }}
-              onChange={event => setWebpQuality(Math.max(1, Math.min(99, Number(event.target.value) || 90)))}
+              onChange={event => {
+                const next = Math.max(1, Math.min(99, Number(event.target.value) || 90))
+                if (figmaMode) setFigmaWebpQuality(next)
+                else patchSketchWebp({ webpQuality: next })
+              }}
             />
             <span style={{ minWidth: 32, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{webpQuality}%</span>
           </label>

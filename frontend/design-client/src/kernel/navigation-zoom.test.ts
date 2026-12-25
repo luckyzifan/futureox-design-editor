@@ -96,15 +96,17 @@ test('reversal to the original scale retains the activity window and final lates
   expect(owner.sample.view).toEqual(camera(.1, 3.25, -4.5))
 })
 
-test('sees inward reversal below the last exact scale before the next preview sample', () => {
+test('sees inward reversal below the last exact scale and publishes it before the dense guard', () => {
   const owner = new NavigationZoom(camera(32))
   owner.update(camera(1), 0)
   expect(owner.isZoomingIn(camera(1))).toBe(false)
 
   const returning = camera(5.6)
   expect(owner.isZoomingIn(returning)).toBe(true)
-  owner.update(returning, 36)
-  expect(owner.sample.view).toEqual(camera(1))
+  const reversed = owner.update(returning, 36)
+  expect(reversed.active).toBe(true)
+  expect(reversed.view).toEqual(returning)
+  expect(owner.sample).toBe(reversed)
   expect(owner.isZoomingIn(returning)).toBe(true)
 
   owner.frame(195)
@@ -773,4 +775,113 @@ test('adaptive zoom-out keeps 2x octave sampling instead of over-sampling at 20%
   // Once zoom-out exceeds the 2x preview ratio, sample immediately past the dense guard.
   nav.update(camera(1.5), 50)
   expect(nav.frame(50).view).toEqual(camera(1.5))
+})
+
+
+test.each([120, 144])('dense %i Hz reversal crossing the sampled camera publishes immediately without extra samples', hz => {
+  const step = 1000 / hz
+  const owner = new NavigationZoom(camera(1))
+
+  // First input publishes immediately at t=0 (zoom=2, inward).
+  const first = owner.update(camera(2), 0)
+  expect(first).toMatchObject({ active: true, view: camera(2) })
+
+  // Forward updates inside the 160 ms preview cadence must not add samples.
+  for (let index = 1; index * step < NAVIGATION_ZOOM_SAMPLE_MS - 1e-9; index++) {
+    const at = index * step
+    expect(owner.update(camera(2 + index * 0.01), at)).toBe(first)
+    if (index % 2 === 0) expect(owner.frame(at)).toBe(first)
+  }
+  const forward = owner.update(camera(4), NAVIGATION_ZOOM_SAMPLE_MS)
+  expect(forward).toMatchObject({ active: true, view: camera(4) })
+  expect(forward.sequence).toBe(first.sequence + 1)
+
+  // Reverse one display frame later, well inside the 48 ms dense guard.
+  // The target crossed below the last sampled zoom, so this is a genuine
+  // reversal and must not wait for the guard or the 160 ms cadence.
+  const reversalAt = NAVIGATION_ZOOM_SAMPLE_MS + step
+  const reversed = owner.update(camera(3.5), reversalAt)
+  expect(reversed).toMatchObject({ active: true, view: camera(3.5) })
+  expect(reversed.sequence).toBe(forward.sequence + 1)
+  expect(owner.sample).toBe(reversed)
+
+  // Continued outward input remains paced: no extra forward/reversal samples
+  // inside the dense guard, and display-frequency pacing does not add one.
+  for (let index = 1; index <= 4; index++) {
+    const at = reversalAt + index * step
+    expect(owner.update(camera(3.5 - index * 0.02), at)).toBe(reversed)
+    if (index % 2 === 0) expect(owner.frame(at, hz)).toBe(reversed)
+  }
+  expect(owner.sample).toBe(reversed)
+  const lastInput = reversalAt + 4 * step
+  const cadenceSample = owner.frame(lastInput + 160)
+  expect(cadenceSample).toMatchObject({ active: true, view: camera(3.42) })
+  expect(cadenceSample.sequence).toBe(reversed.sequence + 1)
+  const settled = owner.frame(lastInput + 160 + step)
+  expect(settled).toMatchObject({ active: false, view: camera(3.42) })
+})
+
+test('repeated crossing reversals publish once each and same-direction input adds no sample', () => {
+  const owner = new NavigationZoom(camera(1))
+  const start = owner.update(camera(10), 0)
+  expect(start.view).toEqual(camera(10))
+
+  const out = owner.update(camera(9), 10)
+  expect(out).toMatchObject({ active: true, view: camera(9) })
+  expect(out.sequence).toBe(start.sequence + 1)
+
+  const backIn = owner.update(camera(9.5), 20)
+  expect(backIn).toMatchObject({ active: true, view: camera(9.5) })
+  expect(backIn.sequence).toBe(out.sequence + 1)
+
+  // Same-direction input inside the dense guard stays on the sample.
+  expect(owner.update(camera(9.6), 30)).toBe(backIn)
+  expect(owner.frame(30, 120)).toBe(backIn)
+
+  const outAgain = owner.update(camera(9.4), 40)
+  expect(outAgain).toMatchObject({ active: true, view: camera(9.4) })
+  expect(outAgain.sequence).toBe(backIn.sequence + 1)
+})
+
+test('pan after zoom-out keeps the sampled zoom direction so an inward reversal stays immediate', () => {
+  const owner = new NavigationZoom(camera(8), { includeTranslation: true })
+  const outward = owner.update(camera(1), 0)
+  expect(outward).toMatchObject({ active: true, view: camera(1) })
+
+  const panned = camera(1, 10, 0)
+  owner.update(panned, 20)
+  expect(owner.isPanningAfterZoomOut(panned)).toBe(true)
+  const panSample = owner.frame(160)
+  expect(panSample).toMatchObject({ active: true, view: panned })
+  expect(panSample.sequence).toBe(outward.sequence + 1)
+
+  // A pan sample must not erase the outward zoom direction: reversing inward
+  // within 48 ms of that sample publishes immediately.
+  const inward = camera(2, 10, 0)
+  const reversed = owner.update(inward, 168)
+  expect(reversed).toMatchObject({ active: true, view: inward })
+  expect(reversed.sequence).toBe(panSample.sequence + 1)
+})
+
+test('reversal sampling does not defeat display-frequency pacing at 120 and 144 Hz', () => {
+  for (const hz of [120, 144]) {
+    const step = 1000 / hz
+    const owner = new NavigationZoom(camera(0.5))
+    const first = owner.update(camera(1), 0)
+    // Forward display-paced sample after the display interval (>=33.34 ms at 120 Hz).
+    const forwardAt = 4000 / hz
+    expect(owner.update(camera(1.2), forwardAt - step)).toBe(first)
+    expect(owner.frame(forwardAt - step, hz)).toBe(first)
+    const forward = owner.frame(forwardAt, hz)
+    expect(forward).toMatchObject({ active: true, view: camera(1.2) })
+    expect(forward.sequence).toBe(first.sequence + 1)
+
+    // One display frame later the target reverses across that sampled zoom.
+    // The reversal publishes immediately despite the display pacing interval.
+    const reversalAt = forwardAt + step
+    const reversed = owner.update(camera(1.1), reversalAt)
+    expect(reversed).toMatchObject({ active: true, view: camera(1.1) })
+    expect(reversed.sequence).toBe(forward.sequence + 1)
+    expect(owner.frame(reversalAt, hz)).toBe(reversed)
+  }
 })

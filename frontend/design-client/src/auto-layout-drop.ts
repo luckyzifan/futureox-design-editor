@@ -1,6 +1,7 @@
 import { allParents, apply, bounds, boxPoints, inverse, worldMatrix } from './geometry'
 import { stackOrder } from './layer-order'
 import { wrappedInsertion } from './layout-order'
+import { sketchReservesSpace } from './sketch-container-sizing'
 import type { DesignDocument, DesignNode, Point } from './model'
 
 export type AutoLayoutDropPreview = {
@@ -50,7 +51,7 @@ export function autoLayoutDropPreview(
   const flow = parent.children.filter(child => {
     if (child === id) return false
     const node = doc.nodes[child]
-    return !!node && node.visible && !node.sizing?.absolute && node.kind !== 'slice'
+    return !!node && (node.visible || sketchReservesSpace(doc, node)) && !node.sizing?.absolute && node.kind !== 'slice'
   })
   if (reverse) flow.reverse()
   const world = worldMatrix(doc, parentId, parents)
@@ -75,7 +76,7 @@ export function autoLayoutDropPreview(
   const visualIndex = beforeId ? flow.indexOf(beforeId) : flow.length
   const visualOrder = [...flow]
   visualOrder.splice(visualIndex, 0, id)
-  const inFlow = parents.get(id) === parentId && dragged.visible && !dragged.sizing?.absolute && dragged.kind !== 'slice'
+  const inFlow = parents.get(id) === parentId && (dragged.visible || sketchReservesSpace(doc, dragged)) && !dragged.sizing?.absolute && dragged.kind !== 'slice'
   const matchesOrder = inFlow && parent.children.length === order.length && order.every((child, index) => parent.children[index] === child)
   const draggedBox = nodeBox(dragged)
   const boxOf = (childId: string) => nodeBox(doc.nodes[childId])

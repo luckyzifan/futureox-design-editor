@@ -20,7 +20,7 @@ import {
   sandboxedCodePreview,
 } from './html-handoff-utils'
 import { writeClipboardPlainText } from './clipboard-plain-text'
-import { uid, type DesignDocument, type DesignNode, type Effect, type ExportSetting, type LocalReview, type Paint, type Stroke } from './model'
+import { uid, type DesignDocument, type DesignNode, type Effect, type ExportSetting, type LocalReview, type Paint, type SpatialEffects, type Stroke } from './model'
 import { AppSelect } from './AppSelect'
 import {
   DEFAULT_ANNOTATION_CATEGORIES,
@@ -39,6 +39,12 @@ import { DevCodeConnectEntry } from './CodeConnectPanel'
 import { DEV_COLOR_FORMAT_OPTIONS, formatDevColor, readDevColorFormat, writeDevColorFormat, type DevColorFormat } from './dev-color-formats'
 import { DevComponentSources, DevSharedStyles } from './dev-sources'
 import { resolveDocumentFontFamily } from './font-family-resolution'
+import { ANIMATION_PROPERTY_CHANNELS, semanticTrackKeyframes, type AnimationPropertyChannel, type AnimationTrack, type Easing } from './animation'
+import { exportAnimationCss, exportAnimationLottieJson, exportAnimationSvgSmil } from './animation-export'
+import { isMotionVariable, variableValue } from './design-system'
+import type { PrototypeAction } from './prototype'
+import { InteractiveCodePreview } from './InteractiveCodePreview'
+import { codePreviewSourceFromDesignCode, type CodePreviewSource } from './code-preview-source'
 
 const DEV_INSPECTOR_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({ maximumFractionDigits: 3 })
 
@@ -158,6 +164,29 @@ export function formatDevTokenPath(path: string, en: boolean): string {
   if (effectRadius) {
     const idx = Number(effectRadius[1]) + 1
     return en ? `Effect ${idx} blur` : `效果 ${idx} 模糊`
+  }
+  const effectField = /^effects\.(\d+)\.([\w.]+)$/.exec(path)
+  if (effectField) {
+    const idx = Number(effectField[1]) + 1
+    const labels: Record<string, readonly [zh: string, en: string]> = {
+      spread: ['扩展', 'spread'],
+      x: ['偏移 X', 'X'],
+      y: ['偏移 Y', 'Y'],
+      amount: ['强度', 'amount'],
+      opacity: ['不透明度', 'opacity'],
+      'glass.depth': ['玻璃深度', 'glass depth'],
+      'glass.splay': ['玻璃光线扩散', 'glass splay'],
+      'glass.refraction': ['玻璃折射', 'glass refraction'],
+      'glass.dispersion': ['玻璃色散', 'glass dispersion'],
+      'glass.lightAngle': ['玻璃光线角度', 'glass light angle'],
+      'glass.lightIntensity': ['玻璃照明强度', 'glass light intensity'],
+      'glass.tintColor': ['玻璃染色', 'glass tint'],
+      'noise.density': ['噪点密度', 'noise density'],
+      'noise.noiseSize': ['噪点尺寸', 'noise size'],
+      'texture.noiseSize': ['纹理尺寸', 'texture size'],
+    }
+    const label = labels[effectField[2]]
+    if (label) return en ? `Effect ${idx} ${label[1]}` : `效果 ${idx} ${label[0]}`
   }
   const radiiMatch = /^radii\.(\d+)$/.exec(path)
   if (radiiMatch) {
@@ -283,6 +312,7 @@ function summarizeDevEffect(
   en: boolean,
   scaleStyle: number,
   formatLength: (px: number) => string,
+  formatNumber: (n: number) => string,
   colorFormat: DevColorFormat = 'hex',
   documentSpace = 'srgb',
 ): [string, string] | null {
@@ -308,9 +338,100 @@ function summarizeDevEffect(
     return [labels[fx.kind][en ? 1 : 0], radius]
   }
   if (fx.kind === 'glass') {
-    return [en ? 'Glass' : '液态玻璃', formatLength((fx.radius ?? 0) * scaleStyle)]
+    const parts = [`${en ? 'Frost' : '磨砂'} ${formatLength((fx.radius ?? 0) * scaleStyle)}`]
+    const glass = fx.glass
+    if (glass) {
+      parts.push(`${en ? 'Depth' : '深度'} ${formatLength(glass.depth * scaleStyle)}`)
+      parts.push(`${en ? 'Refraction' : '折射'} ${formatNumber(glass.refraction * 100)}%`)
+      parts.push(`${en ? 'Dispersion' : '色散'} ${formatNumber(glass.dispersion * 100)}%`)
+      parts.push(`${en ? 'Splay' : '光线扩散'} ${formatNumber((glass.splay ?? 0) * 100)}%`)
+      parts.push(`${en ? 'Light angle' : '光线角度'} ${formatNumber(glass.lightAngle)}°`)
+      parts.push(`${en ? 'Light intensity' : '照明强度'} ${formatNumber(glass.lightIntensity * 100)}%`)
+      if (glass.bevelSize !== undefined && glass.bevelSize !== 1) parts.push(`${en ? 'Bevel' : '倒角宽度'} ${formatLength(glass.bevelSize * scaleStyle)}`)
+      if (glass.material) {
+        const materials: Record<string, readonly [string, string]> = {
+          clear: ['清透', 'Clear'],
+          tinted: ['染色', 'Tinted'],
+          custom: ['自定义', 'Custom'],
+        }
+        parts.push(`${en ? 'Material' : '材质'} ${materials[glass.material]?.[en ? 1 : 0] ?? glass.material}`)
+      }
+      const tint = glass.tintColor ?? (glass.material === 'tinted' ? fx.color : undefined)
+      if (tint) parts.push(`${en ? 'Tint' : '染色'} ${formatDevColor(tint, 1, colorFormat, documentSpace)}`)
+    }
+    if (fx.amount) parts.push(`${en ? 'Amount' : '强度'} ${formatNumber(fx.amount)}`)
+    return [en ? 'Glass' : '液态玻璃', parts.join(' · ')]
+  }
+  if (fx.kind === 'noise') {
+    const noise = fx.noise ?? { mode: 'monotone' as const, density: fx.amount || 0.5, noiseSize: [4, 4] as [number, number], seed: 1 }
+    const modes: Record<string, readonly [string, string]> = {
+      monotone: ['单色', 'Mono'],
+      duotone: ['双色', 'Duo'],
+      multitone: ['多色', 'Multi'],
+    }
+    const parts = [
+      `${en ? 'Mode' : '模式'} ${modes[noise.mode]?.[en ? 1 : 0] ?? noise.mode}`,
+      `${en ? 'Density' : '密度'} ${formatNumber(noise.density)}`,
+      `${en ? 'Noise size' : '噪点尺寸'} ${formatLength(noise.noiseSize[0] * scaleStyle)} × ${formatLength(noise.noiseSize[1] * scaleStyle)}`,
+      `${en ? 'Seed' : '种子'} ${noise.seed ?? 1}`,
+      `${en ? 'Opacity' : '不透明度'} ${formatNumber(fx.opacity * 100)}%`,
+      `${en ? 'Noise color' : '噪点颜色'} ${formatDevColor(fx.color, fx.opacity, colorFormat, documentSpace)}`,
+    ]
+    if (noise.secondaryColor) {
+      parts.push(`${en ? 'Secondary color' : '辅色'} ${formatDevColor(noise.secondaryColor, 1, colorFormat, documentSpace)}`)
+    }
+    return [en ? 'Noise' : '噪声', parts.join(' · ')]
+  }
+  if (fx.kind === 'texture') {
+    const texture = fx.texture
+    const parts = [
+      `${en ? 'Radius' : '半径'} ${formatLength((fx.radius ?? 0) * scaleStyle)}`,
+      `${en ? 'Opacity' : '不透明度'} ${formatNumber(fx.opacity * 100)}%`,
+    ]
+    if (texture) {
+      parts.push(`${en ? 'Texture size' : '纹理尺寸'} ${formatLength(texture.noiseSize[0] * scaleStyle)} × ${formatLength(texture.noiseSize[1] * scaleStyle)}`)
+      parts.push(`${en ? 'Clip to shape' : '裁剪到形状'} ${texture.clipToShape ? (en ? 'Yes' : '是') : (en ? 'No' : '否')}`)
+      const style = texture.noise ?? 'figma'
+      parts.push(`${en ? 'Style' : '样式'} ${style === 'figma' ? (en ? 'Grain' : '颗粒') : style === 'gabor' ? 'Gabor' : style === 'perlin' ? 'Perlin' : style}`)
+    }
+    return [en ? 'Texture' : '纹理', parts.join(' · ')]
   }
   return null
+}
+
+function summarizeDevSpatial(
+  spatial: SpatialEffects,
+  en: boolean,
+  formatLength: (px: number) => string,
+  formatNumber: (n: number) => string,
+): [string, string][] {
+  const rows: [string, string][] = []
+  const pose = spatial.pose
+  if (pose) {
+    if (!pose.visible) rows.push([en ? '3D transform' : '3D 变换', en ? 'Hidden' : '已隐藏'])
+    rows.push(
+      [en ? 'Rotation X' : 'X 旋转', `${formatNumber(pose.rotateX)}°`],
+      [en ? 'Rotation Y' : 'Y 旋转', `${formatNumber(pose.rotateY)}°`],
+      [en ? 'Rotation Z' : 'Z 旋转', `${formatNumber(pose.rotateZ)}°`],
+      [en ? 'Depth' : '深度', formatLength(pose.depth)],
+      [en ? 'Origin' : '原点', `${formatNumber(pose.origin[0] * 100)}% / ${formatNumber(pose.origin[1] * 100)}%`],
+      [en ? 'Backface' : '背面', pose.backfaceVisible ? (en ? 'Visible' : '显示') : (en ? 'Hidden' : '隐藏')],
+    )
+    if (pose.extrusion && pose.extrusion.depth > 0) {
+      rows.push([en ? 'Extrusion depth' : '挤出深度', formatLength(pose.extrusion.depth)])
+      if (pose.extrusion.color) rows.push([en ? 'Side color' : '侧面颜色', pose.extrusion.color])
+      rows.push([en ? 'Lighting' : '光照', `${formatNumber((pose.extrusion.lighting ?? 0.5) * 100)}%`])
+    }
+  }
+  const perspective = spatial.perspective
+  if (perspective) {
+    const distance = formatLength(perspective.distance)
+    rows.push([en ? 'Perspective' : '透视', perspective.visible ? distance : `${distance} · ${en ? 'Hidden' : '已隐藏'}`])
+    const origin: [number, number] = perspective.origin ?? [0.5, 0.5]
+    rows.push([en ? 'Vanishing point' : '灭点', `${formatNumber(origin[0] * 100)}% / ${formatNumber(origin[1] * 100)}%`])
+  }
+  if (spatial.preserve3d) rows.push([en ? 'Preserve 3D' : '保留 3D', en ? 'Enabled' : '已启用'])
+  return rows
 }
 
 function devValueColor(value: string): string | undefined {
@@ -546,13 +667,189 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
   </section>
 }
 
+const DEV_MOTION_CHANNEL_LABELS: Record<AnimationPropertyChannel, readonly [string, string]> = {
+  position: ['位置', 'Position'],
+  size: ['尺寸', 'Size'],
+  rotation: ['旋转', 'Rotation'],
+  opacity: ['不透明度', 'Opacity'],
+  radii: ['圆角', 'Corner radius'],
+  fills: ['填充', 'Fills'],
+  strokes: ['描边', 'Strokes'],
+  effects: ['效果', 'Effects'],
+}
+
+function devEasingText(easing: Easing, format: (value: number) => string): string {
+  if (easing.kind === 'named') return easing.name
+  if (easing.kind === 'cubic') {
+    return `cubic-bezier(${format(easing.x1)}, ${format(easing.y1)}, ${format(easing.x2)}, ${format(easing.y2)})`
+  }
+  if (easing.kind === 'spring') {
+    return `spring(mass ${format(easing.mass)}, stiffness ${format(easing.stiffness)}, damping ${format(easing.damping)})`
+  }
+  return easing.kind
+}
+
+function prototypeMotionVariableIds(document: DesignDocument, selection: readonly string[]): Set<string> {
+  const found = new Set<string>()
+  const visit = (actions: readonly PrototypeAction[] | undefined) => {
+    for (const action of actions ?? []) {
+      if (action.transitionDurationVar) found.add(action.transitionDurationVar)
+      if (action.transitionEasingVar) found.add(action.transitionEasingVar)
+      visit(action.thenActions)
+      visit(action.elseActions)
+    }
+  }
+  const interactions = document.prototype?.interactions
+  if (!interactions) return found
+  for (const id of selection) {
+    for (const interaction of interactions[id] ?? []) {
+      visit(interaction.actions)
+      visit(interaction.endActions)
+    }
+  }
+  return found
+}
+
+function DevMotionSection({ document, page, selection, en, locale, onCopy }: {
+  document: DesignDocument; page: string; selection: string[]; en: boolean; locale: string
+  onCopy: (text: string, label: string) => Promise<void>
+}) {
+  const format = (value: number) => getNumberFormat(locale, DEV_INSPECTOR_NUMBER_OPTIONS).format(value)
+  const formatMs = (value: number) => `${Number.isInteger(value) ? value : format(value)} ms`
+  const layers = selection.map(id => document.nodes[id]).filter((layer): layer is DesignNode => Boolean(layer))
+  const entries = layers.flatMap(layer => (document.animations ?? []).flatMap(clip => {
+    const track = clip.tracks.find(candidate => candidate.nodeId === layer.id)
+    const motion = clip.motion?.pathTrims?.some(item => item.nodeId === layer.id) ||
+      clip.motion?.textAnimations?.some(item => item.nodeId === layer.id)
+    return track || motion ? [{ layer, clip, track }] : []
+  }))
+  if (!entries.length) return null
+  const system = document.designSystem
+  const boundIds = prototypeMotionVariableIds(document, selection)
+  const pageModes = document.pages.find(item => item.id === page)?.variableModes ?? {}
+  const mod = { ...(system?.activeModes ?? {}), ...pageModes }
+  const motionVariables = system
+    ? Object.entries(system.variables).filter(([, variable]) => isMotionVariable(variable.kind))
+    : []
+  const resolveVariable = (id: string) => {
+    if (!system) return ''
+    try {
+      const value = variableValue(system, id, mod)
+      const variable = system.variables[id]
+      if (variable?.kind === 'timing' && typeof value === 'number') return formatMs(value)
+      return String(value)
+    } catch {
+      return en ? 'Unavailable' : '不可用'
+    }
+  }
+  const repeatLabels: Record<string, readonly [string, string]> = {
+    once: ['播放一次', 'Once'],
+    loop: ['循环', 'Loop'],
+    alternate: ['往返', 'Alternate'],
+  }
+  const renderKeyframes = (track: AnimationTrack) => {
+    const keyframes = semanticTrackKeyframes(track)
+    const shown = keyframes.slice(0, 32)
+    return <div className="dev-motion-keyframes" data-testid="dev-motion-keyframes">
+      {shown.map((keyframe, index) => {
+        const easing = devEasingText(keyframe.easing, format)
+        return <div key={`${keyframe.timeMs}:${index}`} className="dev-motion-keyframe" data-testid="dev-motion-keyframe"
+          data-time-ms={keyframe.timeMs} data-easing={easing}>
+          <span>{formatMs(keyframe.timeMs)}</span>
+          <span>{easing}</span>
+        </div>
+      })}
+      {keyframes.length > shown.length && <div className="muted">+{keyframes.length - shown.length} {en ? 'more keyframes' : '个关键帧'}</div>}
+      {track.properties && ANIMATION_PROPERTY_CHANNELS.flatMap(channel => {
+        const keys = track.properties?.[channel]
+        if (!keys?.length) return []
+        const limited = keys.slice(0, 16)
+        return [<div key={`channel:${channel}`} className="dev-motion-channel" data-testid="dev-motion-property-channel"
+          data-channel={channel}>
+          <strong>{DEV_MOTION_CHANNEL_LABELS[channel][en ? 1 : 0]}</strong>
+          {limited.map((key, index) => {
+            const easing = devEasingText(key.easing, format)
+            return <div key={`${key.timeMs}:${index}`} className="dev-motion-keyframe" data-testid="dev-motion-keyframe"
+              data-channel={channel} data-time-ms={key.timeMs} data-easing={easing}>
+              <span>{formatMs(key.timeMs)}</span>
+              <span>{easing}</span>
+            </div>
+          })}
+          {keys.length > limited.length && <div className="muted">+{keys.length - limited.length} {en ? 'more' : '项'}</div>}
+        </div>]
+      })}
+    </div>
+  }
+  return <section aria-label={en ? 'Motion' : '动效'} data-testid="dev-motion" className="dev-motion">
+    <h3>{en ? 'Motion' : '动效'}</h3>
+    {motionVariables.length > 0 && <div className="dev-motion-variables" data-testid="dev-motion-variables">
+      <h4>{en ? 'Motion variables' : '动效变量'}</h4>
+      <dl>
+        {motionVariables.map(([id, variable]) => {
+          const bound = boundIds.has(id)
+          return <div key={id} className="dev-property-row" data-testid="dev-motion-variable"
+            data-variable-id={id} data-variable-kind={variable.kind} data-bound={bound || undefined}>
+            <dt>{variable.name}</dt>
+            <dd>{resolveVariable(id)}{bound ? (en ? ' · Bound' : ' · 已绑定') : ''}</dd>
+          </div>
+        })}
+      </dl>
+    </div>}
+    {entries.map(({ layer, clip, track }) => {
+      const keyframes = track ? semanticTrackKeyframes(track) : []
+      const easings = [...new Set(keyframes.map(keyframe => devEasingText(keyframe.easing, format)))]
+      const clipId = `${layer.id}:${clip.id}`
+      return <div key={clipId} className="dev-motion-clip" data-testid="dev-motion-clip"
+        data-clip-id={clip.id} data-layer-id={layer.id}>
+        <h4>{clip.name || clip.id}</h4>
+        <dl>
+          <div className="dev-property-row" data-testid="dev-motion-row" data-property="clip">
+            <dt>{en ? 'Clip' : '所属 Clip'}</dt><dd>{clip.name || clip.id}</dd>
+          </div>
+          <div className="dev-property-row" data-testid="dev-motion-row" data-property="duration">
+            <dt>{en ? 'Duration' : '时长'}</dt><dd>{formatMs(clip.durationMs)}</dd>
+          </div>
+          {clip.delayMs > 0 && <div className="dev-property-row" data-testid="dev-motion-row" data-property="delay">
+            <dt>{en ? 'Delay' : '延迟'}</dt><dd>{formatMs(clip.delayMs)}</dd>
+          </div>}
+          <div className="dev-property-row" data-testid="dev-motion-row" data-property="repeat">
+            <dt>{en ? 'Repeat' : '重复'}</dt><dd>{repeatLabels[clip.repeat]?.[en ? 1 : 0] ?? clip.repeat}</dd>
+          </div>
+          {easings.length > 0 && <div className="dev-property-row" data-testid="dev-motion-row" data-property="easing">
+            <dt>{en ? 'Easing' : '缓动'}</dt><dd>{easings.join(' / ')}</dd>
+          </div>}
+          {track && <div className="dev-property-row" data-testid="dev-motion-row" data-property="keyframes">
+            <dt>{en ? 'Keyframes' : '关键帧'}</dt><dd>{keyframes.length}</dd>
+          </div>}
+        </dl>
+        {track && <div data-testid="dev-motion-track" data-node-id={layer.id}>{renderKeyframes(track)}</div>}
+        <div className="dev-motion-actions">
+          <button type="button" data-testid="dev-motion-copy-css"
+            onClick={() => void onCopy(exportAnimationCss(document, clip).css, 'CSS @keyframes')}>
+            {en ? 'Copy CSS @keyframes' : '复制 CSS @keyframes'}
+          </button>
+          <button type="button" data-testid="dev-motion-copy-lottie"
+            onClick={() => void onCopy(exportAnimationLottieJson(document, clip).json, 'Lottie JSON')}>
+            {en ? 'Copy Lottie JSON' : '复制 Lottie JSON'}
+          </button>
+          <button type="button" data-testid="dev-motion-copy-smil"
+            onClick={() => void onCopy(exportAnimationSvgSmil(document, clip).svg, 'Animated SVG')}>
+            {en ? 'Copy Animated SVG' : '复制 Animated SVG'}
+          </button>
+        </div>
+      </div>
+    })}
+  </section>
+}
+
 /** Bounded selection-scoped code preview shown in Figma Dev Mode. The
  * workspace clipboard is a host capability: design-app:// windows deny the
  * browser clipboard API, so the desktop bridge is tried first and the web
  * fallback is kept for tabs. */
-export function DevInspector({ editor, document, page, selection, locale, syntax = 'css', onSyntaxChange }: {
+export function DevInspector({ editor, document, page, selection, locale, syntax = 'css', onSyntaxChange, onCompareChanges }: {
   editor: Editor; document: DesignDocument; page: string; selection: string[]; locale: string
   syntax?: DevSyntax; onSyntaxChange?: (syntax: DevSyntax) => void
+  onCompareChanges?: () => void
 }) {
   const { uiMode } = useInterfacePreferences()
   const [code, setCode] = useState('')
@@ -562,6 +859,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const [unitScale, setUnitScale] = useState<number>(1)
   const [customGeneratedLabel, setCustomGeneratedLabel] = useState<string | null>(null)
   const [previewDoc, setPreviewDoc] = useState<string | null>(null)
+  const [interactiveSource, setInteractiveSource] = useState<CodePreviewSource | null>(null)
   const [message, setMessage] = useState('')
   const [colorFormat, setColorFormat] = useState<DevColorFormat>(() => readDevColorFormat())
   const [copyNotice, setCopyNotice] = useState('')
@@ -981,6 +1279,14 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         >
           {allCompleted ? (en ? 'Mark ready' : '恢复待开发') : (en ? 'Mark completed' : '标为已完成')}
         </button>
+        <button
+          type="button"
+          data-testid="dev-compare-changes"
+          title={en ? 'Compare changes against saved local versions' : '与本地已保存版本对比更改'}
+          onClick={() => onCompareChanges?.()}
+        >
+          {en ? 'Compare changes' : '对比更改'}
+        </button>
       </div>
     </section>}
     {layers.map(layer => <section key={layer.id} aria-label={layer.name}>
@@ -1043,10 +1349,14 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
             {
               key: 'effects', label: en ? 'Effects' : '效果',
               rows: layer.effects.flatMap(fx => {
-                const summary = summarizeDevEffect(fx, en, units.style, formatLength, colorFormat, documentSpace)
+                const summary = summarizeDevEffect(fx, en, units.style, formatLength, formatNumber, colorFormat, documentSpace)
                 return summary ? [summary] : []
               }),
             },
+            ...(layer.spatial ? [{
+              key: 'spatial', label: en ? '3D Transform' : '3D 变换',
+              rows: summarizeDevSpatial(layer.spatial, en, formatLength, formatNumber),
+            }] : []),
             {
               key: 'tokens', label: en ? 'Variables & Styles' : '变量与样式',
               rows: devTokenRows(document, layer).flatMap(token => [
@@ -1090,6 +1400,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       </dl>
       <DevComponentSources editor={editor} document={document} node={layer} parents={parents} en={en} onCopy={copyPlain} />
       <DevSharedStyles document={document} node={layer} en={en} onCopy={copyPlain} />
+      <DevMotionSection document={document} page={page} selection={[layer.id]} en={en} locale={locale} onCopy={copyPlain} />
     </section>)}
     <DevAnnotationsSection key="dev-annotations" editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} unitsFor={unitsFor} />
     <section aria-label={en ? 'Code' : '代码'}>
@@ -1210,6 +1521,26 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         >
           {previewDoc ? (en ? 'Hide preview' : '收起预览') : (en ? 'Preview HTML' : '预览 HTML')}
         </button>
+        <button
+          type="button"
+          data-testid="dev-interactive-preview"
+          aria-label="Point and edit"
+          onClick={() => {
+            if (interactiveSource) {
+              setInteractiveSource(null)
+              return
+            }
+            try {
+              const result = exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes })
+              setInteractiveSource(codePreviewSourceFromDesignCode(result))
+              setMessage('')
+            } catch (error) {
+              setMessage(error instanceof Error ? error.message : String(error))
+            }
+          }}
+        >
+          {interactiveSource ? (en ? 'Hide Point and edit' : '收起点选即改') : (en ? 'Point and edit' : '点选即改')}
+        </button>
       </div>
       <p className="muted" style={{ fontSize: 11, margin: '4px 0' }}>
         {en ? APPROXIMATE_HTML_NOTICE_EN : APPROXIMATE_HTML_NOTICE_ZH}
@@ -1220,6 +1551,16 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
           sandbox=""
           srcDoc={previewDoc}
           style={{ width: '100%', height: 200, border: '1px solid var(--workspace-border)', borderRadius: 6, background: '#fff', marginBottom: 6 }}
+        />
+      )}
+      {interactiveSource && (
+        <InteractiveCodePreview
+          editor={editor}
+          initialSource={interactiveSource}
+          initialName={document.name}
+          locale={locale as 'zh-CN' | 'en'}
+          embedded
+          onClose={() => setInteractiveSource(null)}
         />
       )}
       {code && <>

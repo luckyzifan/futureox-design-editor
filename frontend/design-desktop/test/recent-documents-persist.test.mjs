@@ -55,6 +55,6 @@ test('macOS keeps recent documents in memory/system only and never persists the 
     await assert.rejects(readFile(file, 'utf8'), { code: 'ENOENT' })
     assert.deepEqual(store.list(), [a])
     const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
-    assert.match(main, /filePath: process\.platform === 'darwin' \? undefined : path\.join\(app\.getPath\('userData'\), 'recent-documents-v1\.json'\)/)
+    assert.match(main, /filePath: process\.platform === 'darwin' \? undefined : path\.join\(sharedProfileRoot, 'recent-documents-v1\.json'\)/)
   } finally { await rm(root, { recursive: true, force: true }) }
 })

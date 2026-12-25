@@ -10,6 +10,7 @@ import { requestLayerFind } from './layer-find-session'
 import { fileMenuText } from './file-menu-messages'
 import { commitPendingEdits } from './pending-edits'
 import { formatShortcutCombo, shortcutLabels, type ShortcutContext } from './shortcut-profiles'
+import { multiEditVariantsStatus } from './multi-edit-variants'
 
 type MenuActionCommand = EditorCommand | 'find-and-replace'
 
@@ -56,6 +57,8 @@ const FIGMA_MENU_SECTIONS: SectionDef[] = [
       { command: 'frame-selection', label: { en: 'Frame selection', 'zh-CN': '将选区转为画框' }, shortcut: 'frame-selection' },
       { command: 'auto-layout', label: { en: 'Add auto layout', 'zh-CN': '添加自动布局' }, shortcut: 'auto-layout' },
       { command: 'create-component', label: { en: 'Create component', 'zh-CN': '创建组件' }, shortcut: 'create-component' },
+      { command: 'toggle-multi-edit-variants', label: { en: 'Multi-edit variants', 'zh-CN': '同步编辑变体' }, shortcut: 'toggle-multi-edit-variants', toggle: true },
+      { command: 'check-designs', label: { en: 'Check designs', 'zh-CN': '检查设计' } },
       { command: 'mask-selection', label: { en: 'Use as mask', 'zh-CN': '用作蒙版' }, shortcut: 'mask-selection' },
       { command: 'toggle-lock', label: { en: 'Lock / Unlock', 'zh-CN': '锁定 / 解锁' }, shortcut: 'toggle-lock' },
       { command: 'toggle-visibility', label: { en: 'Show / Hide', 'zh-CN': '显示 / 隐藏' }, shortcut: 'toggle-visibility' },
@@ -131,6 +134,11 @@ export function FigmaMainMenuSections({
   const autoLayoutActive = menu.has('remove-auto-layout')
   const disableFor = (command: MenuActionCommand): boolean => {
     if (command === 'find-and-replace') return blocked
+    if (command === 'check-designs') return blocked || !page?.children.length
+    if (command === 'toggle-multi-edit-variants') {
+      const status = multiEditVariantsStatus(editor)
+      return blocked || !status.available || status.disabled
+    }
     if (command === 'select-all') return blocked || !page?.children.length
     if (command === 'undo') return blocked || !editor.canUndo
     if (command === 'redo') return blocked || !editor.canRedo
@@ -168,6 +176,7 @@ export function FigmaMainMenuSections({
     return item ? !!item.disabled : true
   }
   const checkedFor = (command: MenuActionCommand): boolean | undefined => {
+    if (command === 'toggle-multi-edit-variants') return multiEditVariantsStatus(editor).active
     if (command === 'toggle-pixel-grid') return !!state.pixelGrid
     if (command === 'toggle-layout-grids') return state.showAuthoredLayout !== false
     if (command === 'toggle-rulers') return !!state.rulers

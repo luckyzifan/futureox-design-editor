@@ -40,10 +40,18 @@ import {
   variableIndex, variableKinds, variableReferences, variableVisibleForBinding, type Variable, type VariableKind,
 } from './variable-editing'
 import { downloadVariableModeTokens, exportVariableModeTokens, importVariableModeTokens } from './variable-tokens'
-import { downloadLibraryTokens, exportLibraryTokens, libraryTokenExportErrorMessage } from './library-token-export'
+import {
+  downloadLibraryTokens,
+  downloadLibraryTokensCss,
+  exportDocumentTokens,
+  exportDocumentTokensCss,
+  exportLibraryTokens,
+  libraryTokenExportErrorMessage,
+} from './library-token-export'
 import { clearBindingOverride } from './components'
 import { AppSelect, type AppSelectOption } from './AppSelect'
 import { syncSketchSwatchTables } from './sketch-swatch'
+import { requestOpenAssetInView } from './sketch-text-style'
 import './VariablesPanel.css'
 
 type Change = (label: string, edit: (doc: DesignDocument) => void) => boolean
@@ -291,6 +299,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   }
 }) {
   const { locale, tr } = useProfessionalDialogText()
+  const en = locale === 'en'
   const { doc, selection } = useEditorPanelSlice(
     editor,
     panel => ({ doc: panel.doc, selection: panel.selection, page: panel.page, canUndo: editor.canUndo, canRedo: editor.canRedo }),
@@ -543,6 +552,27 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       setError(libraryTokenExportErrorMessage(reason, locale))
     }
   }
+  const documentExportScope = () => {
+    const libraryIds = Object.keys(system.libraries ?? {}).sort((a, b) => b.length - a.length || a.localeCompare(b))
+    const libraryId = libraryIds.find(id => collectionId.startsWith(`${id}/`))
+    return libraryId ? { libraryId } : {}
+  }
+  const exportDocumentBundle = () => {
+    try {
+      downloadLibraryTokens(exportDocumentTokens(editor.state.doc, documentExportScope()))
+      setError('')
+    } catch (reason) {
+      setError(libraryTokenExportErrorMessage(reason, locale))
+    }
+  }
+  const exportDocumentCss = () => {
+    try {
+      downloadLibraryTokensCss(exportDocumentTokensCss(editor.state.doc, documentExportScope()))
+      setError('')
+    } catch (reason) {
+      setError(libraryTokenExportErrorMessage(reason, locale))
+    }
+  }
   const details = detailsId && (system.variables[detailsId]?.collection === collectionId || effectiveMap?.has(detailsId))
     ? system.variables[detailsId]
     : undefined
@@ -747,6 +777,22 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               onClick={exportLibrary}
             >
               {tr('导出库令牌')}
+            </button>
+            <button
+              type="button"
+              data-testid="export-document-tokens"
+              title={tr('导出当前文档或本地库全部集合的多模式变量与文字/图层样式令牌')}
+              onClick={exportDocumentBundle}
+            >
+              {tr('导出全部令牌')}
+            </button>
+            <button
+              type="button"
+              data-testid="export-document-token-css"
+              title={tr('导出当前文档或本地库全部集合的多模式 CSS 变量')}
+              onClick={exportDocumentCss}
+            >
+              {tr('导出 CSS 令牌')}
             </button>
             <label className="variables-import" aria-disabled={readOnly || undefined}>
               <span className="variables-import-trigger">{tr('导入模式')}</span>
@@ -1108,6 +1154,19 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
           >
             {variablePanelLabels[locale].copyVariableName}
           </button>
+          {targetVar.kind === 'color' && (
+            <button
+              type="button"
+              role="menuitem"
+              style={itemStyle}
+              onClick={() => {
+                setContextMenu(null)
+                requestOpenAssetInView('color', contextMenu.id)
+              }}
+            >
+              {en ? 'Show in Assets View' : '在资源视图中显示'}
+            </button>
+          )}
           {isInherited && isOverridden && (
             <button
               type="button"

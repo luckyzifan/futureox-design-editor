@@ -52,12 +52,14 @@ struct ExportSchemaFeatures {
     cut_corners: bool,
     handle_mirroring: bool,
     futureox_effect_kind: bool,
+    effect_material_bindings: bool,
     futureox_stroke_cap: bool,
     sketch_semantics: bool,
     frame_overlay: bool,
     target_aspect_ratio: bool,
     draw_features: bool,
     grid_track_flex: bool,
+    shader_code_layer: bool,
 }
 
 fn cached_export_schema(features: ExportSchemaFeatures) -> Arc<(Vec<TypeDef>, Vec<u8>)> {
@@ -109,12 +111,14 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         cut_corners,
         handle_mirroring,
         futureox_effect_kind,
+        effect_material_bindings,
         futureox_stroke_cap,
         sketch_semantics,
         frame_overlay,
         target_aspect_ratio,
         draw_features,
         grid_track_flex,
+        shader_code_layer,
     } = features;
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         (
@@ -1913,6 +1917,12 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .find(|t| t.0 == "ComponentPropNodeField")
             .expect("ComponentPropNodeField schema");
         pfields.push(("SLOT_CONTENT_ID", "", false));
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
+        fields.push(("isSlot", "bool", false));
+        fields.push(("isSlotContent", "bool", false));
     }
     if borders_take_space {
         let (_, _, fields) = raw
@@ -2122,6 +2132,40 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .find(|t| t.0 == "Effect")
             .expect("Effect schema");
         fields.push(("futureoxEffectKind", "string", false));
+    }
+    if effect_material_bindings {
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "Effect")
+            .expect("Effect schema");
+        fields.extend([
+            ("amountVar", "VariableData", false),
+            ("opacityVar", "VariableData", false),
+            ("refractionRadiusVar", "VariableData", false),
+            ("reflectionDistanceVar", "VariableData", false),
+            ("refractionIntensityVar", "VariableData", false),
+            ("chromaticAberrationVar", "VariableData", false),
+            ("specularAngleVar", "VariableData", false),
+            ("specularIntensityVar", "VariableData", false),
+            ("tintColorVar", "VariableData", false),
+            ("densityVar", "VariableData", false),
+            ("noiseSizeVar", "VariableData", false),
+        ]);
+    }
+    if shader_code_layer {
+        for name in ["Paint", "Effect"] {
+            let (_, _, fields) = raw
+                .iter_mut()
+                .find(|t| t.0 == name)
+                .expect("Paint/Effect schema");
+            fields.push(("shaderCode", "string", false));
+            fields.push(("shaderData", "string", false));
+        }
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
+        fields.push(("codeLayer", "string", false));
     }
     if futureox_stroke_cap {
         // Figma's StrokeCap enum has no Square/Bar endpoint marker values.
@@ -2427,6 +2471,8 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("ComponentPropRef", "defID") => 2,
                         ("ComponentPropNodeField", "SLOT_CONTENT_ID") => 4,
                         ("ComponentPropRef", "componentPropNodeField") => 4,
+                        ("NodeChange", "isSlot") => 463,
+                        ("NodeChange", "isSlotContent") => 495,
                         ("Paint", "imageScaleMode") => 10,
                         ("Paint", "rotation") => 11,
                         ("Paint", "scale") => 12,
@@ -2440,6 +2486,11 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("Paint", "patternSpacing") => 37,
                         ("Paint", "opacityVar") => 38,
                         ("Paint", "interpolationColorSpace") => 41,
+                        ("Paint", "shaderCode") => 42,
+                        ("Paint", "shaderData") => 43,
+                        ("Effect", "shaderCode") => 50,
+                        ("Effect", "shaderData") => 51,
+                        ("NodeChange", "codeLayer") => 712,
                         ("Message", "blobs") => 6,
                         ("NodeChange", "devStatus") => 711,
                         ("VariableDataType", "EASING") => 22,
@@ -2649,6 +2700,8 @@ pub fn encode_snapshot(
                             == Some("SLOT_CONTENT_ID")
                     })
                 })
+            || n.get("isSlot").is_some()
+            || n.get("isSlotContent").is_some()
         {
             features.slots = true;
         }
@@ -2705,8 +2758,45 @@ pub fn encode_snapshot(
         {
             features.futureox_effect_kind = true;
         }
+        if n.get("effects")
+            .and_then(Value::as_array)
+            .is_some_and(|effects| {
+                effects.iter().any(|e| {
+                    [
+                        "amountVar",
+                        "opacityVar",
+                        "refractionRadiusVar",
+                        "reflectionDistanceVar",
+                        "refractionIntensityVar",
+                        "chromaticAberrationVar",
+                        "specularAngleVar",
+                        "specularIntensityVar",
+                        "tintColorVar",
+                        "densityVar",
+                        "noiseSizeVar",
+                    ]
+                    .iter()
+                    .any(|key| e.get(*key).is_some())
+                })
+            })
+        {
+            features.effect_material_bindings = true;
+        }
         if n.get("futureoxStrokeCap").is_some() {
             features.futureox_stroke_cap = true;
+        }
+        let shader_paint = |paint: &Value| {
+            paint.get("shaderCode").is_some() || paint.get("shaderData").is_some()
+        };
+        if n.get("codeLayer").is_some()
+            || ["fillPaints", "strokePaints"]
+                .iter()
+                .any(|key| n.get(*key).and_then(Value::as_array).is_some_and(|paints| paints.iter().any(shader_paint)))
+            || n.get("effects")
+                .and_then(Value::as_array)
+                .is_some_and(|effects| effects.iter().any(shader_paint))
+        {
+            features.shader_code_layer = true;
         }
         for key in ["gridColumnsSizing", "gridRowsSizing"] {
             if n.get(key)

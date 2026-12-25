@@ -148,6 +148,14 @@ export function applySketchMenuState(menu, state = {}) {
       : ({ en: 'Edit in Library', 'zh-CN': '在组件库中编辑' })[locale]
     if (editSource.label !== label) editSource.label = label
   }
+  const sharedStyleOpen = items.get('sketch-shared-style-open-assets')
+  if (sharedStyleOpen) {
+    matched++
+    const label = state.sketchSharedStyleState?.library
+      ? ({ en: 'Open in Library', 'zh-CN': '在组件库中打开' })[locale]
+      : ({ en: 'Open in Assets View', 'zh-CN': '在资源视图中打开' })[locale]
+    if (sharedStyleOpen.label !== label) sharedStyleOpen.label = label
+  }
   const autoLink = items.get('sketch-auto-link-right')
   if (autoLink) {
     matched++
@@ -399,6 +407,42 @@ export function buildSketchMenus({
   shortcutOverrides = {},
   sendCommand,
 }) {
+  const english = interfaceLocale === 'en'
+  const fallbackDataSources = [
+    { id: 'builtin-names', name: english ? 'Names' : '姓名', kind: 'text' },
+    { id: 'builtin-roles', name: english ? 'Roles' : '职位', kind: 'text' },
+    { id: 'builtin-cities', name: english ? 'Cities' : '城市', kind: 'text' },
+    { id: 'builtin-avatars', name: english ? 'Local Avatars' : '本地头像', kind: 'images' },
+    { id: 'builtin-tile-patterns', name: english ? 'Tile Patterns' : '平铺图案', kind: 'images' },
+    { id: 'builtin-team-json', name: english ? 'Team Member Cards (JSON)' : '团队成员卡片 (JSON)', kind: 'json' },
+  ]
+  const dataSources = Array.isArray(sketchView.dataSources) && sketchView.dataSources.length
+    ? sketchView.dataSources : fallbackDataSources
+  const insertDataItems = dataSources.map(source => ({
+    id: `sketch-insert-data:${source.id}`,
+    label: source.name,
+    click: () => sendCommand(`sketch-insert-data:${source.id}`),
+  }))
+  const populateDataItems = dataSources.map(source => ({
+    id: `sketch-populate-data:${source.id}`,
+    label: source.name,
+    click: () => sendCommand(`sketch-populate-data:${source.id}`),
+  }))
+  const featureOptions = Array.isArray(sketchView.textFeatures) ? sketchView.textFeatures : []
+  const openTypeItems = featureOptions.length ? featureOptions.map(feature => ({
+    id: `text-feature-${feature.tag}`,
+    label: english ? feature.en : feature.zh,
+    type: 'checkbox',
+    checked: !!feature.checked,
+    click: item => {
+      if (item) item.checked = !item.checked
+      sendCommand(`text-feature-${feature.tag}`)
+    },
+  })) : [
+    { label: 'Standard Ligatures', click: () => sendCommand('text-feature-liga') },
+    { label: 'Discretionary Ligatures', click: () => sendCommand('text-feature-dlig') },
+    { label: 'Tabular Numbers', click: () => sendCommand('text-feature-tnum') },
+  ]
   const prototypeItems = family => Object.entries(sketchPrototypeMenu)
     .filter(([, [group]]) => group === family)
     .map(([id, [, zh, en]]) => ({ id, label: interfaceLocale === 'en' ? en : zh, click: () => sendCommand(id) }))
@@ -426,7 +470,10 @@ export function buildSketchMenus({
       { label: 'Hotspot', click: () => sendCommand('set-tool-hotspot') },
       { label: 'Slice', accelerator: 'E', registerAccelerator: false, click: () => sendCommand('set-tool-slice') },
       { label: 'Image…', click: () => sendCommand('place-image') },
+      { label: 'Data', submenu: insertDataItems },
       { type: 'separator' },
+      { label: 'Text Style…', click: () => sendCommand('sketch-insert-text-style') },
+      { label: 'Layer Style…', click: () => sendCommand('sketch-insert-layer-style') },
       { label: 'Frame Template…', click: () => sendCommand('sketch-insert-frame-template') },
       { label: 'Graphic Template…', click: () => sendCommand('sketch-insert-graphic-template') },
     ],
@@ -461,6 +508,7 @@ export function buildSketchMenus({
       ] },
       { label: 'Create Component', accelerator: crossPlatformAccelerator('CmdOrCtrl+Y', 'CmdOrCtrl+Alt+K', platform), registerAccelerator: false, click: () => sendCommand('create-component') },
       { label: 'Replace Component…', accelerator: crossPlatformAccelerator('Alt+Command+R', 'CmdOrCtrl+Alt+R', platform), registerAccelerator: false, click: () => sendCommand('sketch-replace-with-component') },
+      { label: 'Replace Graphic Template…', accelerator: crossPlatformAccelerator('Alt+Command+R', 'CmdOrCtrl+Alt+R', platform), registerAccelerator: false, click: () => sendCommand('sketch-replace-graphic-template') },
       { label: 'Component', submenu: [
         { id: 'sketch-send-components', label: 'Send to “Components” Page', click: () => sendCommand('sketch-send-components') },
         { id: 'sketch-show-in-assets', label: 'Show in Assets View', click: () => sendCommand('sketch-show-in-assets') },
@@ -500,6 +548,7 @@ export function buildSketchMenus({
       ] },
       { label: 'Shared Style', submenu: [
         { label: 'Create Style', click: () => sendCommand('sketch-style-create') },
+        { label: 'Rename Style', click: () => sendCommand('sketch-style-rename') },
         { label: 'Detach from Style', click: () => sendCommand('sketch-style-detach') },
         { label: 'Update Style', click: () => sendCommand('sketch-style-update') },
         { label: 'Reset Overrides', accelerator: crossPlatformAccelerator('Control+Alt+S', 'CmdOrCtrl+Alt+Shift+R', platform), registerAccelerator: false, click: () => sendCommand('sketch-style-reset') },
@@ -514,7 +563,7 @@ export function buildSketchMenus({
           click: item => { if (item) item.checked = sketchSharedStyleState?.includeAlignment !== false; sendCommand('sketch-style-include-alignment') } },
         { type: 'separator' },
         { label: 'Select Layers Using Style', click: () => sendCommand('sketch-style-select-layers') },
-        { label: 'Open in Assets View', click: () => sendCommand('sketch-style-open-assets') },
+        { id: 'sketch-shared-style-open-assets', label: sketchSharedStyleState?.library ? 'Open in Library' : 'Open in Assets View', click: () => sendCommand('sketch-style-open-assets') },
       ] },
       { label: 'Corners', submenu: [
         { label: 'Auto', click: () => sendCommand('sketch-corners-auto') },
@@ -538,7 +587,10 @@ export function buildSketchMenus({
         { label: 'Replace Image with Fill', click: () => sendCommand('sketch-image-replace-with-fill') },
       ] },
       { label: 'Data', submenu: [
+        ...populateDataItems,
+        { type: 'separator' },
         { label: 'Refresh Data', accelerator: crossPlatformAccelerator('Control+Shift+D', 'CmdOrCtrl+Alt+Shift+D', platform), registerAccelerator: false, click: () => sendCommand('sketch-refresh-data') },
+        { label: 'Disconnect from Data Source', click: () => sendCommand('sketch-detach-data') },
         { label: 'Data Source…', click: () => sendCommand('sketch-data-populate') },
       ] },
       { type: 'separator' },
@@ -592,6 +644,7 @@ export function buildSketchMenus({
       { type: 'separator' },
       { label: 'Mask', submenu: [
         { label: 'Use as Mask', accelerator: crossPlatformAccelerator('Control+Command+M', 'CmdOrCtrl+Alt+M', platform), registerAccelerator: false, click: () => sendCommand('mask-selection') },
+        { label: 'Mask Image', click: () => sendCommand('mask-image') },
         { label: 'Ignore Underlying Mask', click: () => sendCommand('ignore-underlying-mask') },
         { label: 'Mask Mode', submenu: [
           { label: 'Outline Mask', click: () => sendCommand('sketch-mask-outline') },
@@ -677,11 +730,7 @@ export function buildSketchMenus({
         { label: 'Align Middle', click: () => sendCommand('text-align-middle') },
         { label: 'Align Bottom', click: () => sendCommand('text-align-bottom') },
       ] },
-      { label: 'OpenType Features', submenu: [
-        { label: 'Standard Ligatures', click: () => sendCommand('text-feature-liga') },
-        { label: 'Discretionary Ligatures', click: () => sendCommand('text-feature-dlig') },
-        { label: 'Tabular Numbers', click: () => sendCommand('text-feature-tnum') },
-      ] },
+      { label: 'OpenType Features', submenu: openTypeItems },
       { label: 'Reverse Writing Direction', click: () => sendCommand('toggle-text-direction') },
       { type: 'separator' },
       { label: 'Convert to Outlines', click: () => sendCommand('outline-stroke') },
@@ -781,7 +830,6 @@ export function buildSketchMenus({
         { label: 'Center', click: () => sendCommand('sketch-smart-h-center') },
         { label: 'Right to Left', click: () => sendCommand('sketch-smart-rtl') },
         { type: 'separator' },
-        { label: 'Choose Smart Layout…', click: () => sendCommand('sketch-choose-smart-layout') },
         { id: 'sketch-toggle-smart-layout-pause', label: 'Pause Smart Layout', type: 'checkbox', checked: sketchSmartLayoutPause === true,
           enabled: sketchSmartLayoutPause !== null, click: item => {
             // The renderer owns document switching, pending edits and the accepted state.
@@ -1042,10 +1090,25 @@ export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, 
       { label: 'Show Plugins Folder', click: () => sendCommand('figma-show-plugins-folder') },
       { label: 'Code Connect…', click: () => sendCommand('figma-code-connect') },
       ...localPluginItems,
+      { type: 'separator' },
+      { label: 'Development', submenu: [
+        { label: 'Import plugin from manifest…', click: () => sendCommand('figma-import-plugin') },
+        { label: 'Hot reload plugin', click: () => sendCommand('figma-hot-reload-plugin') },
+        { label: 'Show/Hide console', click: () => sendCommand('figma-toggle-plugin-console') },
+      ] },
     ],
   }
+  const widgetsMenu = figmaMenu ? {
+    label: 'Widgets',
+    submenu: [
+      { label: 'Import widget from manifest…', click: () => sendCommand('figma-import-widget') },
+      { label: 'Manage widgets…', click: () => sendCommand('figma-manage-widgets') },
+      { label: 'Select all widgets', click: () => sendCommand('figma-select-all-widgets') },
+    ],
+  } : null
   return [
     pluginsMenu,
+    ...(widgetsMenu ? [widgetsMenu] : []),
     ...(!figmaMenu ? [viewMenu] : []),
     ...(sketchMenu ? [] : [automationMenu]),
     ...(platform === 'darwin' ? [{

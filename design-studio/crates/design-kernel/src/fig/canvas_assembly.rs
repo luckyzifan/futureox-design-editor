@@ -390,7 +390,7 @@ pub fn document_from_canvas(
     images: BTreeMap<String, Vec<u8>>,
     kiwi_blobs: Vec<Vec<u8>>,
 ) -> Result<Document, Error> {
-    document_from_canvas_generated(tree, images, kiwi_blobs, None)
+    document_from_canvas_generated(tree, images, kiwi_blobs, None, Vec::new())
 }
 
 /// `generator` is the optional `meta.json` author marker. Futureox writes
@@ -401,6 +401,7 @@ pub fn document_from_canvas_generated(
     images: BTreeMap<String, Vec<u8>>,
     kiwi_blobs: Vec<Vec<u8>>,
     generator: Option<&str>,
+    retained_animations: Vec<crate::animation::Clip>,
 ) -> Result<Document, Error> {
     let mut doc = Document {
         reviews: Vec::new(),
@@ -1394,6 +1395,31 @@ pub fn document_from_canvas_generated(
     // before validation. Positive singular layers stay invalid.
     singular::admit(&mut nodes, &doc.pages, &records);
     doc.nodes = nodes.into();
+    if !retained_animations.is_empty() {
+        let pages: std::collections::HashSet<String> =
+            doc.pages.iter().map(|page| page.id.clone()).collect();
+        let filtered: Vec<crate::animation::Clip> = retained_animations
+            .into_iter()
+            .filter(|clip| {
+                pages.contains(&clip.page_id)
+                    && clip
+                        .tracks
+                        .iter()
+                        .all(|track| doc.nodes.contains_key(&track.node_id))
+                    && clip.motion.as_ref().is_none_or(|motion| {
+                        motion
+                            .path_trims
+                            .iter()
+                            .all(|track| doc.nodes.contains_key(&track.node_id))
+                            && motion
+                                .text_animations
+                                .iter()
+                                .all(|track| doc.nodes.contains_key(&track.node_id))
+                    })
+            })
+            .collect();
+        doc.animations = filtered;
+    }
     let prototype = crate::fig_prototype::install_fig_prototype(&mut doc, &records);
     document_notes.extend(prototype.notes);
     let prototype_floor = prototype.schema_floor;
@@ -1726,8 +1752,14 @@ pub fn document_from_canvas_generated(
         .max(prototype_floor);
     document::raise_schema(&doc, &mut version);
     doc.schema_version = version;
-    doc.validate()
-        .map_err(|e| Error::Unsupported(format!("imported document: {e}")))?;
+    let mut validation = doc.validate().err();
+    if validation.is_some() && !doc.animations.is_empty() {
+        doc.animations.clear();
+        validation = doc.validate().err();
+    }
+    if let Some(error) = validation {
+        return Err(Error::Unsupported(format!("imported document: {error}")));
+    }
     Ok(doc)
 }
 
@@ -1813,8 +1845,36 @@ pub(crate) fn import_fig_native_files(files: BTreeMap<String, Vec<u8>>) -> Resul
 fn finish_fig_import(
     (tree, images, kiwi_blobs, name, generator, retention): super::FigArchive,
 ) -> Result<Document, Error> {
-    let mut doc = document_from_canvas_generated(&tree, images, kiwi_blobs, generator.as_deref())?;
+    let retained_animations = retention.animations.clone();
+    let mut doc = document_from_canvas_generated(
+        &tree,
+        images,
+        kiwi_blobs,
+        generator.as_deref(),
+        retained_animations,
+    )?;
     super::retention::apply_fig_retention(&mut doc, retention);
+    let mut version = doc.schema_version;
+    if doc.nodes.values().any(|node| node.path_offset != 0.) {
+        version = version.max(10);
+    }
+    if doc.nodes.values().any(|node| node.layout.as_ref().is_some_and(|layout| layout.reverse_flow)) {
+        version = version.max(22);
+    }
+    if doc.nodes.values().any(|node| node.sizing.as_ref().is_some_and(|sizing| sizing.has_relative_sizing())) {
+        version = version.max(29);
+    }
+    if doc.nodes.values().any(|node| node.layout.as_ref().is_some_and(|layout| layout.stacking_order.is_some())) {
+        version = version.max(31);
+    }
+    if doc.nodes.values().any(|node| node.sticky_scroll.is_some()) {
+        version = version.max(39);
+    }
+    if doc.requires_schema43() {
+        version = version.max(43);
+    }
+    doc.schema_version = version;
+    doc.validate().map_err(Error::Unsupported)?;
     if doc.name == "Document"
         && let Some(name) = name
     {

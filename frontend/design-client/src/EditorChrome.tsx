@@ -59,7 +59,7 @@ function figmaF6Regions(toolbar: HTMLDivElement): F6Region[] {
 
 /** F6 moves through visible workspace regions; Shift+F6 reverses the cycle.
  * Text fields, open menus, modal dialogs and active gestures retain input ownership. */
-export function DesignToolbar({ children, disabled = false, className = '', context }: { children: ReactNode; disabled?: boolean; className?: string; context?: string }) {
+export function DesignToolbar({ children, disabled = false, className = '', context, dataToolbarLabels }: { children: ReactNode; disabled?: boolean; className?: string; context?: string; dataToolbarLabels?: boolean }) {
   const { locale } = useInterfacePreferences(), text = canvasText[locale]
   const host = useRef<HTMLDivElement>(null), tooltip = useRef<HTMLDivElement>(null), blocked = useRef(disabled)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), candidate = useRef<HTMLButtonElement | null>(null)
@@ -310,6 +310,7 @@ export function DesignToolbar({ children, disabled = false, className = '', cont
   }, [locale, hint])
   return <div ref={host} className={`toolbar floating-toolbar ${className}${context ? ` sketch-context-${context}` : ''}`} role="toolbar" aria-label={text.designTools}
     data-sketch-context={context}
+    data-toolbar-labels={dataToolbarLabels ? 'true' : undefined}
     onPointerOver={event => {
       const button = (event.target as Element).closest<HTMLButtonElement>('button[data-tooltip]')
       if (button) show(button, false)
@@ -408,7 +409,7 @@ function menuStyle(position: { left: number; top: number } | null, host: HTMLEle
 
 /** A menu owns keyboard input while open. Portaling avoids the canvas clip;
  * only Escape/Tab restore the trigger, so outside inputs retain normal focus. */
-export function ToolPopover({ label, children, open, onOpenChange, icon, primary, disabled = false, className }: {
+export function ToolPopover({ label, children, open, onOpenChange, icon, primary, disabled = false, className, showLabel = false }: {
   label: string
   children: ReactNode
   open: boolean
@@ -416,6 +417,7 @@ export function ToolPopover({ label, children, open, onOpenChange, icon, primary
   icon: ReactNode
   disabled?: boolean
   className?: string
+  showLabel?: boolean
   primary?: { label: string; title?: string; active: boolean; onClick: () => void }
 }) {
   const host = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null)
@@ -486,7 +488,7 @@ export function ToolPopover({ label, children, open, onOpenChange, icon, primary
   }}>
     {primary && <button type="button" aria-label={primary.label} data-tooltip={primary.title || primary.label} aria-pressed={primary.active} className={primary.active ? 'active' : ''} onClick={() => { dismiss(); primary.onClick() }}>{icon}</button>}
     <button ref={trigger} type="button" className={[primary ? 'tool-picker-arrow' : undefined, className].filter(Boolean).join(' ') || undefined} data-tooltip={label} aria-label={label}
-      disabled={disabled} aria-haspopup="menu" aria-controls={open ? id : undefined} aria-expanded={open} onClick={() => change.current(!open)}>{primary ? <ChevronDown size={12} /> : icon}</button>
+      disabled={disabled} aria-haspopup="menu" aria-controls={open ? id : undefined} aria-expanded={open} onClick={() => change.current(!open)}>{primary ? <ChevronDown size={12} /> : icon}{!primary && showLabel && <span className="tool-popover-label">{label}</span>}</button>
     {open && createPortal(<div ref={menu} id={id} className="tool-popover-content" data-ui-mode={uiMode} role="menu" aria-label={label} tabIndex={-1}
       style={menuStyle(position, host.current)}
       onPointerDown={event => event.stopPropagation()} onPointerMove={event => {

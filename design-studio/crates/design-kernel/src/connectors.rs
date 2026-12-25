@@ -77,6 +77,18 @@ fn exit_horizontal(e: &Endpoint, transforms: &BTreeMap<String, Transform>) -> bo
     nx.abs() >= ny.abs()
 }
 
+const CONNECTOR_COORDINATE_LIMIT: f64 = 1e7;
+
+fn clamp_connector_point(point: Point) -> Result<Point, String> {
+    if !point.finite() {
+        return Err("Invalid connector point".into());
+    }
+    Ok(Point::new(
+        point.x.clamp(-CONNECTOR_COORDINATE_LIMIT, CONNECTOR_COORDINATE_LIMIT),
+        point.y.clamp(-CONNECTOR_COORDINATE_LIMIT, CONNECTOR_COORDINATE_LIMIT),
+    ))
+}
+
 pub fn resolve(doc: &mut Document) -> Result<(), String> {
     if !doc.nodes.values().any(|n| n.connector.is_some()) {
         return Ok(());
@@ -127,6 +139,16 @@ pub fn resolve(doc: &mut Document) -> Result<(), String> {
         .filter(|n| n.connector.is_some())
         .map(|n| n.id.clone())
         .collect();
+    struct ResolvedConnector {
+        id: String,
+        from: Point,
+        to: Point,
+        transform: Transform,
+        width: f64,
+        height: f64,
+        network: Network,
+    }
+    let mut resolved = Vec::with_capacity(ids.len());
     for id in ids {
         let c = doc.nodes[&id].connector.as_ref().unwrap().clone();
         let endpoint = |e: &Endpoint| -> Point {
@@ -137,8 +159,8 @@ pub fn resolve(doc: &mut Document) -> Result<(), String> {
                 e.point
             }
         };
-        let a = endpoint(&c.from);
-        let b = endpoint(&c.to);
+        let a = clamp_connector_point(endpoint(&c.from))?;
+        let b = clamp_connector_point(endpoint(&c.to))?;
         let mut points = vec![a];
         if c.style == "elbow" {
             let horizontal = |e: &Endpoint| exit_horizontal(e, &transforms);
@@ -158,49 +180,70 @@ pub fn resolve(doc: &mut Document) -> Result<(), String> {
         points.push(b);
         points.dedup_by(|a, b| (*a - *b).length() < 1e-9);
         if points.len() < 2 {
-            points.push(Point::new(a.x + 0.01, a.y))
+            let dx = if a.x <= CONNECTOR_COORDINATE_LIMIT - 0.01 {
+                0.01
+            } else {
+                -0.01
+            };
+            points.push(Point::new(a.x + dx, a.y))
         }
         let parent = parent_world.get(&id).copied().unwrap_or_default();
         let local = parent.inverse()?;
         let mut points: Vec<_> = points.into_iter().map(|p| local.point(p)).collect();
+        for p in &mut points {
+            *p = clamp_connector_point(*p)?;
+        }
         let x = points.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
         let y = points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
-        let width = (points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max) - x).max(0.01);
-        let height = (points.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max) - y).max(0.01);
+        let width = (points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max) - x)
+            .clamp(0.01, CONNECTOR_COORDINATE_LIMIT);
+        let height = (points.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max) - y)
+            .clamp(0.01, CONNECTOR_COORDINATE_LIMIT);
         for p in &mut points {
-            p.x -= x;
-            p.y -= y
+            p.x = (p.x - x).clamp(0., width);
+            p.y = (p.y - y).clamp(0., height);
         }
-        let n = doc.nodes.get_mut(&id).unwrap();
-        n.transform = Transform([1., 0., 0., 1., x, y]);
-        n.width = width;
-        n.height = height;
-        n.network = Some((Network {
-            vertices: points
-                .iter()
-                .enumerate()
-                .map(|(i, p)| Vertex {
-                    id: format!("v{i}"),
-                    x: p.x,
-                    y: p.y,
-                })
-                .collect(),
-            edges: (0..points.len() - 1)
-                .map(|i| Edge {
-                    id: format!("e{i}"),
-                    from: format!("v{i}"),
-                    to: format!("v{}", i + 1),
-                    c1: None,
-                    c2: None,
-                })
-                .collect(),
-            fill_rule: "nonzero".into(),
-            filled_faces: None,
-            curve_modes: None,
-        }).into());
+        resolved.push(ResolvedConnector {
+            id,
+            from: a,
+            to: b,
+            transform: Transform([1., 0., 0., 1., x, y]),
+            width,
+            height,
+            network: Network {
+                vertices: points
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| Vertex {
+                        id: format!("v{i}"),
+                        x: p.x,
+                        y: p.y,
+                    })
+                    .collect(),
+                edges: (0..points.len() - 1)
+                    .map(|i| Edge {
+                        id: format!("e{i}"),
+                        from: format!("v{i}"),
+                        to: format!("v{}", i + 1),
+                        c1: None,
+                        c2: None,
+                    })
+                    .collect(),
+                fill_rule: "nonzero".into(),
+                filled_faces: None,
+                curve_modes: None,
+            },
+        });
+    }
+    for update in resolved {
+        let n = doc.nodes.get_mut(&update.id).unwrap();
+        n.transform = update.transform;
+        n.width = update.width;
+        n.height = update.height;
+        n.network = Some(update.network.into());
         let binding = n.connector.as_mut().unwrap();
-        binding.from.point = a;
-        binding.to.point = b;
+        binding.from.point = update.from;
+        binding.to.point = update.to;
     }
     Ok(())
 }
@@ -666,6 +709,52 @@ mod tests {
             (verts[0].x - verts[1].x).abs() < 1e-6 && (verts[1].y - verts[0].y).abs() > 1.0,
             "90-deg rotated anchor (1, 0.5) must exit vertically: {verts:?}"
         );
+    }
+
+    #[test]
+    fn resolve_clamps_extreme_anchor_writeback_and_geometry_to_admitted_range() {
+        use serde_json::json;
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 10,
+            "id": "d",
+            "name": "extreme-anchor",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["target", "link"]}],
+            "nodes": {
+                "target": {
+                    "id": "target",
+                    "kind": "rectangle",
+                    "width": 100.0,
+                    "height": 100.0,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 1e7, 0.0]
+                },
+                "link": {
+                    "id": "link",
+                    "kind": "vector",
+                    "width": 1.0,
+                    "height": 1.0,
+                    "connector": {
+                        "from": {"point": {"x": 0.0, "y": 0.0}},
+                        "to": {"point": {"x": 1e7, "y": 50.0}, "nodeId": "target", "anchor": {"x": 1.0, "y": 0.5}},
+                        "style": "straight"
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        validate(&doc).unwrap();
+        resolve(&mut doc).unwrap();
+        validate(&doc).unwrap();
+        let link = &doc.nodes["link"];
+        let binding = link.connector.as_ref().unwrap();
+        assert_eq!(binding.to.point, Point::new(1e7, 50.0));
+        assert!(link.transform.0.iter().all(|v| v.is_finite() && v.abs() <= 1e7));
+        assert!(link.width.is_finite() && link.width > 0. && link.width <= 1e7);
+        assert!(link.height.is_finite() && link.height > 0. && link.height <= 1e7);
+        let network = link.network.as_ref().unwrap();
+        assert!(network.vertices.iter().all(|v| v.x >= 0. && v.x <= 1e7 && v.y >= 0. && v.y <= 1e7));
+        // Re-resolving the clamped result is idempotent and stays admitted.
+        resolve(&mut doc).unwrap();
+        validate(&doc).unwrap();
     }
 
     #[test]

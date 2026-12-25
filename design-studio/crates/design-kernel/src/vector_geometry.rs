@@ -12,6 +12,67 @@ pub const MAX_COMMANDS: usize = 131_072;
 /// Per-vertex corner smoothing is authored by the Sketch selected-point
 /// inspector; older documents keep the contour-wide `smoothing` value only.
 pub const VERTEX_CORNER_SMOOTHING_SCHEMA: u32 = 41;
+const MAX_COORDINATE: f64 = 1e7;
+
+fn bounded_coordinate(value: f64, factor: f64) -> f64 {
+    let scaled = value * factor;
+    if scaled.is_finite() && scaled.abs() <= MAX_COORDINATE {
+        scaled
+    } else if value.is_finite() && factor.is_finite() && factor > 0. {
+        scaled.clamp(-MAX_COORDINATE, MAX_COORDINATE)
+    } else {
+        scaled
+    }
+}
+
+pub(crate) fn scale_extent_coordinate(value: f64, old: f64, new: f64) -> f64 {
+    let scaled = value * (new / old);
+    if scaled.is_finite() && scaled.abs() <= MAX_COORDINATE {
+        return scaled;
+    }
+    let normalized = (value / old) * new;
+    if normalized.is_finite() {
+        normalized.clamp(-MAX_COORDINATE, MAX_COORDINATE)
+    } else if normalized.is_nan() {
+        value
+    } else if normalized.is_sign_positive() {
+        MAX_COORDINATE
+    } else {
+        -MAX_COORDINATE
+    }
+}
+
+fn bounded_scale_factor(value: f64, factor: f64) -> f64 {
+    let scaled = value * factor;
+    if scaled.is_finite() && scaled > 0. {
+        scaled
+    } else if value.is_finite() && factor.is_finite() && factor > 0. {
+        if scaled == 0. || scaled.is_nan() {
+            f64::MIN_POSITIVE
+        } else {
+            f64::MAX
+        }
+    } else {
+        scaled
+    }
+}
+
+fn scale_extent_factor(value: f64, old: f64, new: f64) -> f64 {
+    let scaled = value * (new / old);
+    if scaled.is_finite() && scaled > 0. {
+        return scaled;
+    }
+    let normalized = (value / old) * new;
+    if normalized.is_finite() && normalized > 0. {
+        normalized
+    } else if normalized.is_nan() {
+        value
+    } else if normalized == 0. {
+        f64::MIN_POSITIVE
+    } else {
+        f64::MAX
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -308,6 +369,55 @@ impl VectorGeometry {
         Ok((fill, stroke))
     }
     pub fn scale(&mut self, sx: f64, sy: f64) {
+        if !sx.is_finite() || !sy.is_finite() || sx <= 0. || sy <= 0. {
+            return;
+        }
+        if let Some(source) = &mut self.corner_source {
+            let source = std::sync::Arc::make_mut(source);
+            source.scale[0] = bounded_scale_factor(source.scale[0], sx);
+            source.scale[1] = bounded_scale_factor(source.scale[1], sy);
+        }
+        for curve in self.fill.iter_mut().chain(self.stroke.iter_mut().flatten()) {
+            let values: &mut [f64] = match curve {
+                Curve::Move(p) | Curve::Line(p) => p,
+                Curve::Quad(p) => p,
+                Curve::Cubic(p) => p,
+                Curve::Close => continue,
+            };
+            for pair in values.chunks_exact_mut(2) {
+                pair[0] = bounded_coordinate(pair[0], sx);
+                pair[1] = bounded_coordinate(pair[1], sy);
+            }
+        }
+    }
+
+    pub(crate) fn scale_extents(
+        &mut self,
+        old_width: f64,
+        old_height: f64,
+        width: f64,
+        height: f64,
+    ) {
+        if let Some(source) = &mut self.corner_source {
+            let source = std::sync::Arc::make_mut(source);
+            source.scale[0] = scale_extent_factor(source.scale[0], old_width, width);
+            source.scale[1] = scale_extent_factor(source.scale[1], old_height, height);
+        }
+        for curve in self.fill.iter_mut().chain(self.stroke.iter_mut().flatten()) {
+            let values: &mut [f64] = match curve {
+                Curve::Move(p) | Curve::Line(p) => p,
+                Curve::Quad(p) => p,
+                Curve::Cubic(p) => p,
+                Curve::Close => continue,
+            };
+            for pair in values.chunks_exact_mut(2) {
+                pair[0] = scale_extent_coordinate(pair[0], old_width, width);
+                pair[1] = scale_extent_coordinate(pair[1], old_height, height);
+            }
+        }
+    }
+
+    pub(crate) fn scale_unchecked(&mut self, sx: f64, sy: f64) {
         if let Some(source) = &mut self.corner_source {
             let source = std::sync::Arc::make_mut(source);
             source.scale[0] *= sx;

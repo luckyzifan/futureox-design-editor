@@ -193,12 +193,14 @@ compiler:
   forwards `FUTUREOX_DX12_COMPILER` to `design-render` only when it is set in
   the trusted host environment.
 
-  Static DXC is an opt-in build feature. On Windows, setting
-  `FUTUREOX_DX12_STATIC_DXC=1` while running `scripts/build.mjs` adds
-  `futureox-design-gpu/static-dxc` to the cargo features (it downloads and
-  links DXC at build time; leave it unset for ordinary builds). The feature
-  list is recorded in `build-manifest.json`, so `--if-stale` rebuilds when the
-  opt-in changes. Then launch with the runtime selector:
+  Static DXC is an opt-in build feature for Windows x86_64 MSVC builds only
+  (`x86_64-pc-windows-msvc`). Setting `FUTUREOX_DX12_STATIC_DXC=1` while
+  running `scripts/build.mjs` adds `futureox-design-gpu/static-dxc` to the
+  cargo features on that target (it downloads and links DXC at build time;
+  leave it unset for ordinary builds). Other targets and non-`1` values ignore
+  the switch and keep FXC. The feature list is recorded in
+  `build-manifest.json`, so `--if-stale` rebuilds when the opt-in changes. Then
+  launch with the runtime selector:
 
   ```powershell
   $env:FUTUREOX_DX12_STATIC_DXC = '1'

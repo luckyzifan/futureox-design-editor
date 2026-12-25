@@ -222,8 +222,6 @@ fn issue_4404_relaxed_copy_downgrades_imported_fig_features_with_notes() {
     let (bytes, discarded) =
         fig::export_fig_relaxed(&doc, None).expect("compatibility copy must succeed");
     for expected in [
-        "discarded-text-path",
-        "discarded-vector-brush",
         "discarded-repeat",
         "discarded-connector",
         "discarded-whiteboard",
@@ -234,6 +232,10 @@ fn issue_4404_relaxed_copy_downgrades_imported_fig_features_with_notes() {
             "missing {expected}: {discarded:?}"
         );
     }
+    assert!(
+        !discarded.contains("discarded-text-path") && !discarded.contains("discarded-vector-brush"),
+        "native write-back accepts authored path text and vector brushes: {discarded:?}"
+    );
     assert_eq!(
         serde_json::to_value(&doc).unwrap(),
         before,
@@ -262,7 +264,10 @@ fn issue_4404_relaxed_copy_downgrades_imported_fig_features_with_notes() {
         )),
         Some(("top-left", 0., Some(true))),
     );
-    assert!(reopened_by_name("Path label").text_path.is_none());
+    let path_label = reopened_by_name("Path label").text_path.as_ref().expect("path text preserved");
+    assert_eq!(path_label.normal, 0.);
+    let brush = reopened_by_name("Brush").vector_brush.as_ref().expect("vector brush preserved");
+    assert_eq!(brush.mode, "scatter");
     assert!(reopened_by_name("Repeated").repeat.is_none());
     assert!(
         reopened
@@ -274,7 +279,7 @@ fn issue_4404_relaxed_copy_downgrades_imported_fig_features_with_notes() {
 }
 
 #[test]
-fn issue_4404_relaxed_copy_downgrades_populated_slots_and_easing() {
+fn issue_4404_relaxed_copy_preserves_populated_slots_and_downgrades_easing() {
     let mut doc: Document = serde_json::from_value(json!({
         "schemaVersion": 39, "id": "d", "name": "slots", "nodes": {},
         "pages": [{"id": "page", "name": "page", "background": "#ffffff", "children": ["main", "i"]}],
@@ -287,11 +292,18 @@ fn issue_4404_relaxed_copy_downgrades_populated_slots_and_easing() {
     main["component"]["slots"] = json!({"body": {"name": "Body", "targetKey": "host"}});
     let host: Value = json!({"id": "host", "kind": "frame", "name": "Host", "width": 40, "height": 40, "children": []});
     let label: Value = json!({"id": "label", "kind": "text", "name": "Label", "width": 30, "height": 20, "text": "Hi"});
+    let content: Value = json!({"id": "content", "kind": "rectangle", "name": "Slot Content", "width": 20, "height": 20});
+    let slot_host: Value = json!({
+        "id": "slot-host-instance", "kind": "frame", "name": "Slot Host",
+        "width": 40, "height": 40, "children": ["content"],
+        "instanceOrigin": {"owner": "i", "key": "host", "source": "host"}
+    });
     let instance: Value = json!({"id": "i", "kind": "frame", "name": "I", "width": 100, "height": 100,
-        "instance": {"componentId": "main"}});
-    doc.nodes =
-        serde_json::from_value(json!({"main": main, "host": host, "label": label, "i": instance}))
-            .unwrap();
+        "children": ["slot-host-instance"], "instance": {"componentId": "main"}});
+    doc.nodes = serde_json::from_value(json!({
+        "main": main, "host": host, "label": label,
+        "content": content, "slot-host-instance": slot_host, "i": instance
+    })).unwrap();
     let encoded = serde_json::to_value(&doc).unwrap();
     let mut doc: Document = serde_json::from_value(encoded).unwrap();
     doc.schema_version = 39;
@@ -303,14 +315,14 @@ fn issue_4404_relaxed_copy_downgrades_populated_slots_and_easing() {
         .as_mut()
         .unwrap()
         .slot_contents
-        .insert("body".into(), vec!["host".into()]);
+        .insert("body".into(), vec!["content".into()]);
     if let Some(proto) = doc.prototype.as_mut() {
         proto.interactions.get_mut("main").unwrap()[0].actions[0].easing_curve =
             Some("bounce".into());
     }
     let (bytes, discarded) = fig::export_fig_relaxed(&doc, None).expect("slots/easing downgrade");
     assert!(
-        discarded.contains("discarded-slot-content"),
+        !discarded.contains("discarded-slot-content"),
         "{discarded:?}"
     );
     assert!(
@@ -324,7 +336,10 @@ fn issue_4404_relaxed_copy_downgrades_populated_slots_and_easing() {
         .values()
         .find(|node| node.name == "I")
         .unwrap();
-    assert!(inst.instance.as_ref().unwrap().slot_contents.is_empty());
+    let slots = &inst.instance.as_ref().unwrap().slot_contents;
+    assert_eq!(slots.len(), 1);
+    assert_eq!(slots.values().next().unwrap().len(), 1);
+    assert!(reopened.nodes.values().any(|node| node.name == "Slot Content"));
 }
 
 #[test]

@@ -19,21 +19,44 @@ pub(crate) fn resize(n: &mut Node, width: f64, height: f64) {
     {
         return;
     }
+    let old_width = n.width;
+    let old_height = n.height;
+    let positive_extents = [old_width, old_height, width, height]
+        .iter()
+        .all(|value| value.is_finite() && *value > 0.);
     if let Some(geometry) = &mut n.vector_geometry {
-        std::sync::Arc::make_mut(geometry).scale(width / n.width, height / n.height);
+        let geometry = std::sync::Arc::make_mut(geometry);
+        if positive_extents {
+            geometry.scale_extents(old_width, old_height, width, height);
+        } else {
+            geometry.scale_unchecked(width / old_width, height / old_height);
+        }
     }
     if let Some(g) = &mut n.network {
         let g = std::sync::Arc::make_mut(g);
-        let sx = width / n.width;
-        let sy = height / n.height;
-        for p in &mut g.vertices {
-            p.x *= sx;
-            p.y *= sy;
-        }
-        for e in &mut g.edges {
-            for p in [&mut e.c1, &mut e.c2].into_iter().flatten() {
+        if positive_extents {
+            for p in &mut g.vertices {
+                p.x = crate::vector_geometry::scale_extent_coordinate(p.x, old_width, width);
+                p.y = crate::vector_geometry::scale_extent_coordinate(p.y, old_height, height);
+            }
+            for e in &mut g.edges {
+                for p in [&mut e.c1, &mut e.c2].into_iter().flatten() {
+                    p.x = crate::vector_geometry::scale_extent_coordinate(p.x, old_width, width);
+                    p.y = crate::vector_geometry::scale_extent_coordinate(p.y, old_height, height);
+                }
+            }
+        } else {
+            let sx = width / old_width;
+            let sy = height / old_height;
+            for p in &mut g.vertices {
                 p.x *= sx;
                 p.y *= sy;
+            }
+            for e in &mut g.edges {
+                for p in [&mut e.c1, &mut e.c2].into_iter().flatten() {
+                    p.x *= sx;
+                    p.y *= sy;
+                }
             }
         }
     }

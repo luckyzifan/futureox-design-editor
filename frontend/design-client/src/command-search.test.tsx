@@ -649,3 +649,25 @@ test('indexed command lookups keep first duplicate tool presentation and shortcu
   expect(commandTitleForShortcuts('undo', 'en')).toBe(undo.label)
   expect(undo.combo).toBe('Mod+Z')
 })
+
+test('Sketch Command Bar supports ⌘↓ filter, ⌥⌃⌘↑ all rows, ⌘P preserve size and ⇧⌘H hide nested', async () => {
+  const editor = editorWith([node('rectangle', 0, 0, 40, 40)])
+  const input = await openSearch()
+  await act(async () => {
+    closeCommandSearch()
+    root.render(<CommandSearch editor={editor} />)
+    requestCommandSearch(canvas, 'components')
+  })
+  const field = document.querySelector<HTMLInputElement>('[role="combobox"]')!
+  expect(field).not.toBeNull()
+  await act(async () => { press(field, 'ArrowDown', { metaKey: true }) })
+  expect(document.querySelector('.command-search-filter-menu')).not.toBeNull()
+  await act(async () => { press(field, 'ArrowUp', { metaKey: true, ctrlKey: true, altKey: true }) })
+  expect(document.querySelector('.command-search-filter-menu')).toBeNull()
+  const beforeSize = interfacePreference.getSnapshot().sketchPreserveInstanceSize
+  await act(async () => { press(field, 'p', { metaKey: true }) })
+  expect(interfacePreference.getSnapshot().sketchPreserveInstanceSize).toBe(!beforeSize)
+  const beforeNested = interfacePreference.getSnapshot().sketchCommandBarHideNested
+  await act(async () => { press(field, 'h', { metaKey: true, shiftKey: true }) })
+  expect(interfacePreference.getSnapshot().sketchCommandBarHideNested).toBe(!beforeNested)
+})

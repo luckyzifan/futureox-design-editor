@@ -438,6 +438,8 @@ fn fade_interval(
     });
     let mut scope = crate::facet::sample_node(&sketch_fade::interval_id(id), "group");
     scope.blend = "pass-through".into();
+    // Uniform layer opacity multiplies the completed faded interval once.
+    scope.opacity = content.opacity;
     let box_size = (gradient.transform, gradient.width, gradient.height);
     scope.children.push(insert(doc, gradient, limit)?);
     if let Some(group) = shared {
@@ -461,8 +463,7 @@ fn fade_interval(
     let scope_id = insert(doc, scope, limit)?;
     let paint = doc.nodes.get_mut(id).expect("mask paint");
     paint.sketch_fade = None;
-    // The file retains the inactive uniform opacity. Native progressive
-    // mode replaces it, even when exporting just the mask's own paint.
+    // The completed interval carries the authored uniform opacity once.
     paint.opacity = 1.;
     Ok(scope_id)
 }
@@ -680,9 +681,9 @@ pub(crate) fn resolve(d: &mut Document, fonts: &crate::font::Fonts) -> Result<()
         group.width = content.width;
         group.height = content.height;
         group.visible = content.visible;
-        // An enabled opacity ramp replaces the inactive uniform value,
-        // including on an alpha mask. Preserve the latter in the archive.
-        group.opacity = 1.;
+        // Uniform opacity applies on top of the progressive ramp. Preserve
+        // the authored value on the wrapper, not on the inner content.
+        group.opacity = content.opacity;
         // A backdrop effect (on the node or any Sketch descendant) must read the
         // actual preceding siblings. The passthrough mask interpolates the result
         // with the original target (#5149).

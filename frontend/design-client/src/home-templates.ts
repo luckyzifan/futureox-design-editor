@@ -1,6 +1,15 @@
 import { blankForLocale, node, validateDocument, type DesignDocument } from './model'
 import { currentNewDocumentColorProfile, type SketchNewDocumentColorProfile } from './interface-preference'
 
+export {
+  designTemplateEntry,
+  designTemplateLibrary,
+  designTemplateSummaries,
+  designTemplates,
+  documentFromDesignTemplate,
+  finishedHomeTemplates,
+} from './design-templates'
+
 /** Blank starter frames at publicly documented device and icon sizes.
  * These are not copies of Sketch or Figma template artwork. */
 export const homeTemplates = [

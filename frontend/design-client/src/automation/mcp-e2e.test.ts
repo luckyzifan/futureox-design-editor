@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { Editor } from '../engine'
-import { blank, node, paint } from '../model'
+import { blank, node, paint, MAX_TEXT_CODE_UNITS } from '../model'
 import { createClip } from '../animation'
 import { emptySystem } from '../design-system'
 import { figmaFixture } from '../figma-fixtures'
@@ -427,6 +427,23 @@ describe('MCP JSON-RPC -> shared operation API -> real Editor/WASM', () => {
     }
   }, 30000)
 
+  it('publishes dynamic offsets for legal long-text suffix edits through real MCP (#6337)', async () => {
+    if (MAX_TEXT_CODE_UNITS < 100002) return
+    const document = blank('Long text suffix'), title = node('text', 20, 20, 300, 80)
+    title.text = 'a'.repeat(100001) + 'Z'
+    document.schemaVersion = 15; document.nodes[title.id] = title; document.pages[0].children.push(title.id)
+    const f = await fixture(document), before = structuredClone(f.editor.state.doc)
+    const range = { nodeId: title.id, start: 100001, end: 100002 }
+    const replacement = await f.mutate('text.replaceRange', { ...range, text: 'Q', expectedText: 'Z' })
+    expect(replacement.isError, JSON.stringify(replacement)).toBe(false)
+    expect(f.editor.state.doc.nodes[title.id].text.endsWith('Q')).toBe(true)
+    const styled = await f.mutate('text.styleRange', { ...range, patch: { weight: 700 }, expectedText: 'Q' })
+    expect(styled.isError, JSON.stringify(styled)).toBe(false)
+    expect(f.editor.state.doc.nodes[title.id].textRuns).toContainEqual({ start: 100001, end: 100002, weight: 700 })
+    expect((await f.mutate('history.undo')).isError).toBe(false)
+    expect((await f.mutate('history.undo')).isError).toBe(false)
+    expect(f.editor.state.doc).toEqual(before)
+  }, 30000)
   it('exposes only read-only preflight under a read grant and rejects hidden mutation tools through JSON-RPC', async () => {
     const document = blank('Read scope'), rectangle = node('rectangle')
     document.nodes[rectangle.id] = rectangle; document.pages[0].children.push(rectangle.id)

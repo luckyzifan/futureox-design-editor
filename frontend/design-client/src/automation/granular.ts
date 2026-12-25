@@ -1,12 +1,13 @@
 /** Small authored edits. No renderer, kernel session, network or second history.
  * Nested objects are merged only at explicit schema-approved leaves. */
-import { blendModes, LAYOUT_GAP_LIMIT, type DesignDocument, type DesignNode, type TextRun } from '../model'
+import { blendModes, LAYOUT_GAP_LIMIT, MAX_TEXT_CODE_UNITS, type DesignDocument, type DesignNode, type TextRun } from '../model'
 import { allParents } from '../geometry'
 import { gridLayoutInputs, gridSizingInputs } from './node-input-descriptors'
 import { equalValue } from '../document-patch'
 import { replaceTextRange, styleTextRange } from '../text'
 import { sourceFonts, storeRemappedSourceFonts } from '../font-matching'
 import { AutomationError, type AutomationExtension } from './types'
+import { hasControlCharacters } from '../shared/text'
 
 type Obj = Record<string, unknown>
 const number = (minimum = -1e7, maximum = 1e7) => ({ type: 'number', minimum, maximum })
@@ -109,6 +110,8 @@ function unbound(doc: DesignDocument, n: DesignNode, paths: string[]) {
 /** Caller schemas are checked by the shared registry before this trusted helper. */
 function patchNode(doc: DesignDocument, n: DesignNode, patch: Obj, expected?: Obj, parents = allParents(doc)) {
   unlocked(doc, n, Object.keys(patch).length === 1 && patch.locked === false, parents)
+  if (Object.hasOwn(patch, 'name') && (typeof patch.name !== 'string' || hasControlCharacters(patch.name)))
+    err('invalid_params', 'Layer names must not contain control characters')
   expectLeaves(n as unknown as Obj, expected)
   unbound(doc, n, leafEntries(patch).map(([path]) => path))
   if ('points' in patch && !['polygon', 'star'].includes(n.kind)) err('invalid_kind', 'points requires a polygon or star')
@@ -154,7 +157,7 @@ export const granularExtensions: AutomationExtension[] = [
       return { ids: p.ids, target: p.target, paintId: p.paintId }
     }),
   op('text.styleRange', 'Style a half-open UTF-16 range [start,end) using the editor rich-text helper. Both offsets must be complete grapheme boundaries. Preserves characters and styles outside the range. expectedText, when provided, must match exactly the selected substring. Supported run attributes only; no paragraph formatting.',
-    { nodeId: id, start: { type: 'integer', minimum: 0, maximum: 100000 }, end: { type: 'integer', minimum: 1, maximum: 100000 }, patch: rangePatch,
+    { nodeId: id, start: { type: 'integer', minimum: 0, maximum: MAX_TEXT_CODE_UNITS }, end: { type: 'integer', minimum: 1, maximum: MAX_TEXT_CODE_UNITS }, patch: rangePatch,
       expectedText: { type: 'string', maxLength: 100000 } }, ['nodeId', 'start', 'end', 'patch'], (doc, p) => {
       const n = requiredNode(doc, p.nodeId); unlocked(doc, n)
       if (n.kind !== 'text') err('invalid_kind', 'Range styling requires a text node')
@@ -167,8 +170,8 @@ export const granularExtensions: AutomationExtension[] = [
       catch (error) { err('invalid_text_range', error instanceof Error ? error.message : String(error)) }
       return { id: n.id, start, end }
     }),
-  op('text.replaceRange', 'Replace the exact half-open UTF-16 range [start,end), including empty-range insertion or empty-text deletion. expectedText is required and must match the selected substring. Both old endpoints and new edit edges must be complete grapheme boundaries; cross-edge grapheme joins are rejected. Inserted text inherits the run at start (right-biased at a boundary), or the immediately preceding run only at end-of-text; gaps inherit layer defaults. Preserves outside characters and rich styles. Identical replacement is a no-op. Maximum resulting text length: 100000 UTF-16 units.',
-    { nodeId: id, start: { type: 'integer', minimum: 0, maximum: 100000 }, end: { type: 'integer', minimum: 0, maximum: 100000 },
+  op('text.replaceRange', 'Replace the exact half-open UTF-16 range [start,end), including empty-range insertion or empty-text deletion. expectedText is required and must match the selected substring. Both old endpoints and new edit edges must be complete grapheme boundaries; cross-edge grapheme joins are rejected. Inserted text inherits the run at start (right-biased at a boundary), or the immediately preceding run only at end-of-text; gaps inherit layer defaults. Preserves outside characters and rich styles. Identical replacement is a no-op. Resulting text length is subject to the current document text budget; each input string is limited to 100000 UTF-16 units.',
+    { nodeId: id, start: { type: 'integer', minimum: 0, maximum: MAX_TEXT_CODE_UNITS }, end: { type: 'integer', minimum: 0, maximum: MAX_TEXT_CODE_UNITS },
       text: { type: 'string', maxLength: 100000 }, expectedText: { type: 'string', maxLength: 100000 } }, ['nodeId', 'start', 'end', 'text', 'expectedText'], (doc, p) => {
       const n = requiredNode(doc, p.nodeId); unlocked(doc, n)
       if (n.kind !== 'text') err('invalid_kind', 'Range replacement requires a text node')

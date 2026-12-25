@@ -24,7 +24,7 @@ const idProperties = {
 
 export const sketchCommentsReadTool = {
   name: readName,
-  description: 'Read local Futureox review threads as bounded comment/annotation records. Without an annotation ID it lists threads with their first message; with one it returns that thread and every message. Local document reviews only; there is no workspace sync, unread state, reactions, mentions or remote publishing.',
+  description: 'Read local Futureox review threads as bounded comment/annotation records. Without an annotation ID it lists threads with their first message; with one it returns that thread and every message. Filter by pageID, frameID (frame or descendant layer), sectionID (section or descendant layer), resolved state or thread ID. Local document reviews only; there is no workspace sync, read/unread state, reactions, mentions or remote publishing, and unread returns unsupported_filter instead of being ignored.',
   inputSchema: {
     type: 'object', additionalProperties: false,
     properties: {
@@ -32,7 +32,10 @@ export const sketchCommentsReadTool = {
       ...idProperties,
       threadID: { type: 'string', minLength: 1, maxLength: 512, description: 'Alias of annotationID; supply at most one.' },
       pageID: { type: 'string', minLength: 1, maxLength: 512 },
+      frameID: { type: 'string', minLength: 1, maxLength: 512, description: 'Local frame (or graphic frame) ID; includes reviews pinned to it or its descendants.' },
+      sectionID: { type: 'string', minLength: 1, maxLength: 512, description: 'Local section or Variant Set ID; includes reviews pinned to it or its descendants.' },
       resolved: { type: 'boolean' },
+      unread: { type: 'boolean', description: 'Unsupported locally: local reviews do not store read/unread state and return unsupported_filter.' },
       offset: { type: 'integer', minimum: 0, maximum: 1000000 },
       limit: { type: 'integer', minimum: 1, maximum: 100 },
     },
@@ -204,7 +207,13 @@ export async function callSketchCommentTool(name, operation, args, context, term
     const guard = commonGuards(name, args, operation.target, false)
     if (guard.error) return guard.error
     if (args.pageID !== undefined && !validId(args.pageID)) return failure(name, 'invalid_params', 'pageID must be a bounded identifier.')
+    if (args.frameID !== undefined && !validId(args.frameID)) return failure(name, 'invalid_params', 'frameID must be a bounded identifier.')
+    if (args.sectionID !== undefined && !validId(args.sectionID)) return failure(name, 'invalid_params', 'sectionID must be a bounded identifier.')
     if (args.resolved !== undefined && typeof args.resolved !== 'boolean') return failure(name, 'invalid_params', 'resolved must be a boolean.')
+    if (args.unread !== undefined) {
+      if (typeof args.unread !== 'boolean') return failure(name, 'invalid_params', 'unread must be a boolean.')
+      return failure(name, 'unsupported_filter', 'Local reviews do not store read/unread state. Filter by pageID, frameID, sectionID, resolved or annotationID instead.')
+    }
     if (args.offset !== undefined && (!Number.isSafeInteger(args.offset) || args.offset < 0 || args.offset > 1000000)) return failure(name, 'invalid_params', 'offset must be a bounded nonnegative safe integer.')
     if (args.limit !== undefined && (!Number.isSafeInteger(args.limit) || args.limit < 1 || args.limit > limits.page)) return failure(name, 'invalid_params', 'limit must be an integer from 1 to 100.')
     const chosen = threadId(args)
@@ -227,23 +236,89 @@ export async function callSketchCommentTool(name, operation, args, context, term
       return { reply }
     }
     const offset = args.offset ?? 0, limit = args.limit ?? 50
-    const scan = id !== undefined || args.resolved !== undefined || args.pageID !== undefined
+    const scan = id !== undefined || args.resolved !== undefined || args.pageID !== undefined ||
+      args.frameID !== undefined || args.sectionID !== undefined
     let reviews = [], revision, total, nextOffset
     if (scan) {
       let at = 0
       while (true) {
-        if (at >= limits.scan) return failure(name, 'comment_limit', 'The local review scan exceeds the bounded limit; narrow the page or resolve filter.')
+        if (at >= limits.scan) return failure(name, 'comment_limit', 'The local review scan exceeds the bounded limit; narrow the page, frame, section or resolve filter.')
         const listed = await fetchPage(guard.request, at, limits.page)
         if (listed.error) return listed.error
+        if (revision !== undefined && listed.reply.revision !== revision) {
+          return failure(name, 'revision_mismatch', 'The document changed during the local review scan; retry from a fresh overview.')
+        }
         revision = listed.reply.revision
         reviews.push(...listed.reply.result.items)
         if (listed.reply.result.nextOffset === null || listed.reply.result.items.length === 0) break
         at = listed.reply.result.nextOffset
       }
+      let hierarchy
+      if (args.frameID !== undefined || args.sectionID !== undefined) {
+        const loadDocument = async () => {
+          if (!names.has('design_document_get')) return {}
+          const reply = await operation.callTool('design_document_get', { params: { includeNodes: true },
+            documentId: operation.target.documentId, session: operation.target.session, expectedRevision: revision }, context)
+          context?.signal?.throwIfAborted()
+          terminalSignal?.throwIfAborted()
+          if (reply?.ok !== true) {
+            const code = typeof reply?.error?.code === 'string' ? reply.error.code : ''
+            if (['stale_revision', 'revision_conflict', 'stale_notification_revision'].includes(code)) {
+              return { error: failure(name, 'revision_mismatch', 'The document changed; read the current overview before retrying.') }
+            }
+            if (['session_mismatch', 'stale_session', 'session_closed'].includes(code)) {
+              return { error: failure(name, 'session_mismatch', 'The authorized editor session changed.') }
+            }
+            return {}
+          }
+          if (reply.documentId !== operation.target.documentId || reply.session !== operation.target.session || reply.revision !== revision) return {}
+          const doc = reply.result
+          if (!isRecord(doc) || doc.id !== operation.target.documentId || !Array.isArray(doc.pages) ||
+              !isRecord(doc.nodes) || !counter(doc.nodeCount)) return {}
+          const parent = new Map(), seen = new Set(), pending = []
+          for (const page of doc.pages) {
+            if (!isRecord(page) || !validId(page.id) || !Array.isArray(page.children) || !page.children.every(validId)) return {}
+            for (let i = page.children.length - 1; i >= 0; i--) pending.push([page.children[i], page.id])
+          }
+          while (pending.length) {
+            const [childId, parentId] = pending.pop()
+            if (seen.has(childId) || !Object.hasOwn(doc.nodes, childId)) return {}
+            const child = doc.nodes[childId]
+            if (!isRecord(child) || child.id !== childId || !Array.isArray(child.children) || !child.children.every(validId)) return {}
+            seen.add(childId)
+            parent.set(childId, parentId)
+            for (let i = child.children.length - 1; i >= 0; i--) pending.push([child.children[i], childId])
+          }
+          if (seen.size !== doc.nodeCount || Object.keys(doc.nodes).length !== doc.nodeCount) return {}
+          return { document: { parent, nodes: doc.nodes } }
+        }
+        const loaded = await loadDocument()
+        if (loaded.error) return loaded.error
+        hierarchy = loaded.document
+        for (const filter of [args.frameID, args.sectionID]) {
+          if (filter !== undefined && hierarchy && !Object.hasOwn(hierarchy.nodes, filter)) {
+            return failure(name, 'not_found', 'The requested local frame or section is not present in the granted document.')
+          }
+        }
+      }
+      const inSubtree = (review, ancestorId) => {
+        if (review.nodeId === undefined) return false
+        if (review.nodeId === ancestorId) return true
+        if (!hierarchy) return false
+        let cursor = review.nodeId
+        for (let depth = 0; cursor !== undefined; depth++) {
+          if (depth > limits.scan) return false
+          if (cursor === ancestorId) return true
+          cursor = hierarchy.parent.get(cursor)
+        }
+        return false
+      }
       reviews = reviews.filter(review =>
         (id === undefined || review.id === id) &&
         (args.resolved === undefined || review.resolved === args.resolved) &&
-        (args.pageID === undefined || review.pageId === args.pageID))
+        (args.pageID === undefined || review.pageId === args.pageID) &&
+        (args.frameID === undefined || inSubtree(review, args.frameID)) &&
+        (args.sectionID === undefined || inSubtree(review, args.sectionID)))
       total = reviews.length
     } else {
       const listed = await fetchPage(guard.request, offset, limit)

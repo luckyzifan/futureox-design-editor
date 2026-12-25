@@ -3,10 +3,14 @@ import type { DesignDocument, DesignNode, Effect, Paint, RulerGuide, Stroke, Tex
 import { defaultTextStyle } from './model'
 import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, parseFigFontStyle } from './import-fig-text'
 import { figLayoutGrids } from './import-fig-properties'
-import { isFigCodeLayerRecord, isFigShaderPaint } from './import-fig-nodes'
+import { isFigCodeLayerRecord, isFigFrameCodeLayerRecord, isFigShaderEffectRecord, isFigShaderPaint } from './import-fig-nodes'
+import { figCodeLayerFromRecord } from './code-layer'
+import { figShaderFromRecord } from './import-fig-shader'
 import type { UnsupportedFeatureDiagnostic } from './import-svg'
 import { validVariableCode, validVariableDescription, type Variable } from './variable-editing'
 import { validVariantAxisName, validVariantMap, validVariantValue } from './variant-names'
+import { applyFigVariableCollectionRetention } from './import-fig-variable-retention'
+import { syncSketchSwatchTables } from './sketch-swatch'
 
 type FigRecord = Record<string, any>
 type Warnings = { add(message: string): unknown }
@@ -142,19 +146,24 @@ export function detectFigUnsupportedFeatures(records: Map<string, FigRecord>): U
   let shaderFills = 0
   for (const record of records.values()) {
     if (!record || record.type === 'DOCUMENT' || record.type === 'CANVAS' || record.internalOnly === true) continue
-    if (isFigCodeLayerRecord(record)) codeLayers += 1
+    if (isFigCodeLayerRecord(record) && (!isFigFrameCodeLayerRecord(record) || !figCodeLayerFromRecord(record))) codeLayers += 1
     for (const field of ['fillPaints', 'strokePaints', 'backgroundPaints'] as const) {
       const paints = record[field]
       if (!Array.isArray(paints)) continue
       for (const paint of paints) {
-        if (isFigShaderPaint(paint)) shaderFills += 1
+        if (isFigShaderPaint(paint) && !figShaderFromRecord(paint)) shaderFills += 1
+      }
+    }
+    if (Array.isArray(record.effects)) {
+      for (const effect of record.effects) {
+        if (isFigShaderEffectRecord(effect) && !figShaderFromRecord(effect)) shaderFills += 1
       }
     }
     if (Array.isArray(record.strokeData?.strokes)) {
       for (const strokeEntry of record.strokeData.strokes) {
         if (!Array.isArray(strokeEntry?.strokePaint)) continue
         for (const paint of strokeEntry.strokePaint) {
-          if (isFigShaderPaint(paint)) shaderFills += 1
+          if (isFigShaderPaint(paint) && !figShaderFromRecord(paint)) shaderFills += 1
         }
       }
     }
@@ -191,16 +200,19 @@ export function applyFigDocumentSemantics(
       if (mapped !== undefined) internalPageIds.add(mapped)
     }
     if (record.type === 'DOCUMENT' || record.type === 'CANVAS' || record.internalOnly === true) continue
-    if (isFigCodeLayerRecord(record)) codeLayers += 1
+    if (isFigCodeLayerRecord(record) && (!isFigFrameCodeLayerRecord(record) || !figCodeLayerFromRecord(record))) codeLayers += 1
     for (const field of ['fillPaints', 'strokePaints', 'backgroundPaints'] as const) {
       const paints = record[field]
       if (!Array.isArray(paints)) continue
-      for (const paint of paints) if (isFigShaderPaint(paint)) shaderFills += 1
+      for (const paint of paints) if (isFigShaderPaint(paint) && !figShaderFromRecord(paint)) shaderFills += 1
+    }
+    if (Array.isArray(record.effects)) {
+      for (const effect of record.effects) if (isFigShaderEffectRecord(effect) && !figShaderFromRecord(effect)) shaderFills += 1
     }
     if (Array.isArray(record.strokeData?.strokes)) {
       for (const strokeEntry of record.strokeData.strokes) {
         if (!Array.isArray(strokeEntry?.strokePaint)) continue
-        for (const paint of strokeEntry.strokePaint) if (isFigShaderPaint(paint)) shaderFills += 1
+        for (const paint of strokeEntry.strokePaint) if (isFigShaderPaint(paint) && !figShaderFromRecord(paint)) shaderFills += 1
       }
     }
   }
@@ -569,8 +581,31 @@ export function figBindingAccepts(path: string, kind: string) {
   if (path === 'text') return kind === 'string' || kind === 'number'
   if (path === 'textStyle.fontId') return kind === 'string'
   if (path === 'visible') return kind === 'boolean'
-  if (path.endsWith('color')) return kind === 'color'
+  if (path.endsWith('color') || path.endsWith('tintColor')) return kind === 'color'
   return kind === 'number'
+}
+
+function figEffectBindingFields(type: unknown) {
+  const fields: [string, string, string, 'color' | 'number'][] = [
+    ['colorVar', 'color', 'color', 'color'],
+    ['radiusVar', 'radius', 'radius', 'number'],
+    ['spreadVar', 'spread', 'spread', 'number'],
+    ['xVar', 'offsetX', 'x', 'number'],
+    ['yVar', 'offsetY', 'y', 'number'],
+    ['amountVar', 'amount', 'amount', 'number'],
+    ['opacityVar', 'opacity', 'opacity', 'number'],
+    ['refractionRadiusVar', 'depth', 'glass.depth', 'number'],
+    ['reflectionDistanceVar', 'splay', 'glass.splay', 'number'],
+    ['refractionIntensityVar', 'refraction', 'glass.refraction', 'number'],
+    ['chromaticAberrationVar', 'dispersion', 'glass.dispersion', 'number'],
+    ['specularAngleVar', 'lightAngle', 'glass.lightAngle', 'number'],
+    ['specularIntensityVar', 'lightIntensity', 'glass.lightIntensity', 'number'],
+    ['tintColorVar', 'tintColor', 'glass.tintColor', 'color'],
+    ['densityVar', 'density', 'noise.density', 'number'],
+  ]
+  if (type === 'NOISE') fields.push(['noiseSizeVar', 'noiseSize', 'noise.noiseSize', 'number'])
+  else if (type === 'GRAIN') fields.push(['noiseSizeVar', 'noiseSize', 'texture.noiseSize', 'number'])
+  return fields
 }
 
 /** Axis-to-VariableData pairs from a FIG `RESOLVE_VARIANT` consumption entry. */
@@ -723,7 +758,7 @@ function parseFigVersionTuple(record: FigRecord): readonly [number, number] {
 
 export type FigPaintSlots = Map<string, { fills?: Array<number | undefined>; strokes?: Array<number | undefined> }>
 
-export function importFigVariableNodes(doc: DesignDocument, records: Map<string, FigRecord>, ids?: Map<string, string>, paintSlots?: FigPaintSlots) {
+export function importFigVariableNodes(doc: DesignDocument, records: Map<string, FigRecord>, ids?: Map<string, string>, paintSlots?: FigPaintSlots, meta?: Record<string, unknown>) {
   const systemDoc = system(doc)
   let hasVariableData = Object.keys(systemDoc.variables).length > 0
   if (!hasVariableData) {
@@ -999,16 +1034,10 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
           if (!['DROP_SHADOW', 'INNER_SHADOW', 'FOREGROUND_BLUR', 'LAYER_BLUR', 'BACKGROUND_BLUR', 'GLASS', 'GRAIN', 'NOISE'].includes(eff?.type)) continue
           if (effOut >= node.effects.length || effOut >= 16) break
           const ei = effOut++
-          const cData = eff.colorVar || eff.boundVariables?.color
-          const cTarget = aliasTarget(cData?.value || cData, keyToId, known)
-          if (cTarget && systemDoc.variables[cTarget]?.kind === 'color') {
-            const path = `effects.${ei}.color`
-            if (!node.bindings?.[path]) node.bindings = { ...node.bindings, [path]: cTarget }
-          }
-          for (const [figK, bvK, field] of [['radiusVar', 'radius', 'radius'], ['spreadVar', 'spread', 'spread'], ['xVar', 'offsetX', 'x'], ['yVar', 'offsetY', 'y']] as const) {
+          for (const [figK, bvK, field, expected] of figEffectBindingFields(eff.type)) {
             const vData = eff[figK] || eff.boundVariables?.[bvK]
             const vTarget = aliasTarget(vData?.value || vData, keyToId, known)
-            if (vTarget && systemDoc.variables[vTarget]?.kind === 'number') {
+            if (vTarget && systemDoc.variables[vTarget]?.kind === expected) {
               const path = `effects.${ei}.${field}`
               if (!node.bindings?.[path]) node.bindings = { ...node.bindings, [path]: vTarget }
             }
@@ -1080,13 +1109,10 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
       } else if (style.kind === 'effect' && Array.isArray(styleRec.effects) && Array.isArray(style.value)) {
         for (let i = 0; i < Math.min(styleRec.effects.length, style.value.length, 16); i++) {
           const eff = styleRec.effects[i] as FigRecord
-          const cData = eff?.colorVar || eff?.boundVariables?.color
-          const cTarget = aliasTarget(cData?.value || cData, keyToId, known)
-          if (cTarget && systemDoc.variables[cTarget]?.kind === 'color') bindStyle(`effects.${i}.color`, cTarget)
-          for (const [figK, bvK, field] of [['radiusVar', 'radius', 'radius'], ['spreadVar', 'spread', 'spread'], ['xVar', 'offsetX', 'x'], ['yVar', 'offsetY', 'y']] as const) {
+          for (const [figK, bvK, field, expected] of figEffectBindingFields(eff?.type)) {
             const vData = eff?.[figK] || eff?.boundVariables?.[bvK]
             const vTarget = aliasTarget(vData?.value || vData, keyToId, known)
-            if (vTarget && systemDoc.variables[vTarget]?.kind === 'number') bindStyle(`effects.${i}.${field}`, vTarget)
+            if (vTarget && systemDoc.variables[vTarget]?.kind === expected) bindStyle(`effects.${i}.${field}`, vTarget)
           }
         }
       } else if (style.kind === 'text') {
@@ -1173,6 +1199,10 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
   }
   if (unresolvedModes) pushFigNote(doc, 'FIG variable modes that do not name a local collection mode are retained as figVariableModes')
   normalizeFigOpacityBindings(doc)
+  applyFigVariableCollectionRetention(doc, records, meta)
+  // Bridge imported local color variables into native Sketch swatches so the
+  // Assets view, .sketch export and layer swatchID bindings retain them.
+  syncSketchSwatchTables(doc)
 }
 
 function opacityBindingPath(path: string) {

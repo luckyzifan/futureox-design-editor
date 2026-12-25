@@ -224,6 +224,9 @@ function waitForAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
 
 export type PluginHooks = {
   onNotify?: (message: string) => void
+  /** One bounded guest console line from console.log/info/debug/warn/error. */
+  onLog?: (message: string) => void
+  onLogClear?: () => void
   onUi?: (ui: PluginUiState) => void
   onPostMessage?: (message: unknown) => void
   onError?: (error: unknown) => void

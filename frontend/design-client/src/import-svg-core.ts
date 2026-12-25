@@ -4,6 +4,7 @@ import { graphemeBoundarySet } from './intl-text'
 import { localizedRuntimeError } from './runtime-error-i18n'
 import { documentCapacity } from './document-capacity'
 import { resourceLimits } from './resource-budget'
+import { validTextLinkUrl } from './safe-url'
 import {
   blank,
   GRADIENT_SPREAD_SCHEMA,
@@ -210,7 +211,9 @@ function normalizeSvgAnchorLink(raw: string): string | undefined {
   const lower = value.toLowerCase()
   if (lower.startsWith('https://') || lower.startsWith('http://') || lower.startsWith('mailto:')) {
     const colon = value.indexOf(':')
-    return value.slice(0, colon).toLowerCase() + value.slice(colon)
+    const normalized = value.slice(0, colon).toLowerCase() + value.slice(colon)
+    if (!validTextLinkUrl(normalized)) throw new Error(SVG_ANCHOR_LINK_UNSAFE)
+    return normalized
   }
   if (value.startsWith('#')) return undefined
   const delimiter = value.search(/[/?#]/)
@@ -458,7 +461,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       'stroke-linecap','stroke-linejoin','stroke-miterlimit','stroke-dasharray','stroke-dashoffset',
       'font-size','font-family','font-weight','font-style','letter-spacing','text-anchor','text-decoration',
       'dominant-baseline','marker','marker-start','marker-mid','marker-end','paint-order',
-      'clip-path','mask','filter','stop-color','stop-opacity','vector-effect','overflow',
+      'clip-path','mask','filter','stop-color','stop-opacity','flood-color','flood-opacity','vector-effect','overflow',
       'visibility','color','opacity','display',
     ])
     while (pending.length) {
@@ -664,7 +667,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       })
       .join(' ')
   }
-  const resolveSvgFilterEffects = (filterValue: string): Effect[] => {
+  const resolveSvgFilterEffects = (filterValue: string, fallbackColor?: string): Effect[] => {
     const match = filterValue.trim().match(/^url\(#([^\s)]+)\)$/)
     const filterEl = match ? xml.getElementById(match[1]) : null
     if (!filterEl || filterEl.localName !== 'filter') {
@@ -672,6 +675,16 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     }
     const unsupportedFilterError = () =>
       new Error('SVG 滤镜包含暂不支持的复合原语；请在 Illustrator 中执行「对象 → 扩展外观」或导出为 PNG')
+    const filterPres = svgPresentation(filterEl, inheritedAncestorPresentation(filterEl).style, classStyles)
+    const floodPaint = (primitive: Element) => {
+      const pres = svgPresentation(primitive, filterPres.style, classStyles)
+      const rawFlood = pres.style['flood-color'] || '#000000'
+      const rawColor = svgPaintValue(rawFlood, pres.style.color || !fallbackColor ? pres.style : { ...pres.style, color: fallbackColor })
+      return {
+        color: colorWithAlpha(rawColor),
+        opacity: svgFraction(pres.style['flood-opacity'] || '1', 'flood-opacity'),
+      }
+    }
     const parseStdDev = (el: Element, fallback?: string): number | null => {
       const rawText = el.getAttribute('stdDeviation') ?? fallback ?? ''
       const raw = rawText.trim().split(/[\s,]+/).filter(Boolean)
@@ -686,8 +699,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       const dx = Number(p.getAttribute('dx') ?? '2')
       const dy = Number(p.getAttribute('dy') ?? '2')
       const radius = parseStdDev(p, '2')
-      const parsedFlood = colorWithAlpha(p.getAttribute('flood-color') || '#000000')
-      const floodOpacity = svgFraction(p.getAttribute('flood-opacity') || '1', 'flood-opacity')
+      const { color: parsedFlood, opacity: floodOpacity } = floodPaint(p)
       const effectiveOpacity = parsedFlood.alpha * floodOpacity
       if (radius !== null && Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(floodOpacity) && floodOpacity >= 0 && floodOpacity <= 1) {
         return { id: uid(), kind: 'shadow', visible: true, x: dx, y: dy, radius, spread: 0, color: parsedFlood.color, opacity: effectiveOpacity, amount: 0 }
@@ -806,13 +818,12 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         effects.push(parseDropShadowPrimitive(p))
         sawShadow = true
       } else if (pTag === 'feFlood') {
-        const floodOpacity = svgFraction(p.getAttribute('flood-opacity') || '1', 'flood-opacity')
+        const { color: parsedFlood, opacity: floodOpacity } = floodPaint(p)
         if (!Number.isFinite(floodOpacity) || floodOpacity < 0 || floodOpacity > 1) throw unsupportedFilterError()
         const res = p.getAttribute('result') || ''
         if (floodOpacity === 0 && (res === 'BackgroundImageFix' || !cur)) {
           continue
         }
-        const parsedFlood = colorWithAlpha(p.getAttribute('flood-color') || '#000000')
         cur ??= newDraft()
         cur.color = parsedFlood.color
         cur.opacity = parsedFlood.alpha * floodOpacity
@@ -1370,12 +1381,26 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     const ixHi = Math.ceil((uMaxX - px) / pw) + 1
     const iyLo = Math.floor((uMinY - py) / ph) - 1
     const iyHi = Math.ceil((uMaxY - py) / ph) + 1
+    const ixCount = ixHi - ixLo + 1
+    const iyCount = iyHi - iyLo + 1
+    // Bound candidate traversal before looping: tiny tiles can otherwise skip
+    // every push forever without reaching the emitted-tile budget. Keep an
+    // allowance for the one-tile margin on each side of the target box.
+    const MAX_PATTERN_CANDIDATES = MAX_PATTERN_TILES * 4
+    if (![ixLo, ixHi, iyLo, iyHi, ixCount, iyCount].every(Number.isFinite) ||
+        !(ixCount > 0) || !(iyCount > 0) ||
+        ixCount * iyCount > MAX_PATTERN_CANDIDATES) {
+      warnings.add('SVG pattern 平铺数量超出上限，已跳过该图案填充')
+      return null
+    }
     const tiles: Array<[number, number]> = []
-    for (let iy = iyLo; iy <= iyHi; iy++) {
+    for (let jy = 0; jy < iyCount; jy++) {
+      const iy = iyLo + jy
       const ty0 = py + iy * ph
       const ty1 = ty0 + ph
       if (ty1 <= uMinY + 1e-6 || ty0 >= uMaxY - 1e-6) continue
-      for (let ix = ixLo; ix <= ixHi; ix++) {
+      for (let jx = 0; jx < ixCount; jx++) {
+        const ix = ixLo + jx
         const tx0 = px + ix * pw
         const tx1 = tx0 + pw
         if (tx1 <= uMinX + 1e-6 || tx0 >= uMaxX - 1e-6) continue
@@ -1643,7 +1668,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     const transformValue = isSvgNone(inline.transform) ? '' : el.getAttribute('transform') || ''
     if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) throw new Error('SVG opacity 必须为 0–1')
     const filterValue = (inline.filter || fromStylesheet.filter || el.getAttribute('filter') || '').trim()
-    const filterEffects = filterValue && !isSvgNone(filterValue) ? resolveSvgFilterEffects(filterValue) : []
+    const filterEffects = filterValue && !isSvgNone(filterValue) ? resolveSvgFilterEffects(filterValue, style.color) : []
     if (tag === 'svg') {
       const nx = length(el, 'x', 0, elFontSize)
       const ny = length(el, 'y', 0, elFontSize)
@@ -1779,7 +1804,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             childMatrix[4] === 0 &&
             childMatrix[5] === 0
           const symFilterVal = (symPres.inline.filter || symPres.fromStylesheet.filter || target.getAttribute('filter') || '').trim()
-          const symFilterEffects = symFilterVal && !isSvgNone(symFilterVal) ? resolveSvgFilterEffects(symFilterVal) : []
+          const symFilterEffects = symFilterVal && !isSvgNone(symFilterVal) ? resolveSvgFilterEffects(symFilterVal, symPres.style.color) : []
           const symBlend = resolveBlend(symPres.mixBlendMode)
           const symContainer = symPres.opacity < 1 || symPres.display === 'none' || symFilterEffects.length > 0 || symBlend !== 'normal'
           let contentParent = g.children
@@ -1878,9 +1903,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       box.y = length(el, 'y', 0, elFontSize)
       n.width = length(el, 'width', 0, elFontSize)
       n.height = length(el, 'height', 0, elFontSize)
+      if (n.width <= 0 || n.height <= 0) return
       if (tag === 'rect') {
-        // Zero geometry is legal SVG and has no rendered output.
-        if (n.width === 0 || n.height === 0) return
         const hasRx = el.hasAttribute('rx')
         const hasRy = el.hasAttribute('ry')
         const rawRx = hasRx ? Math.max(0, length(el, 'rx', 0, elFontSize)) : undefined
@@ -1938,9 +1962,9 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       // SVG 2 resolves an unspecified/auto ellipse radius from the other; an
       // explicit zero instead disables rendering. Keep invalid-length checks.
       const rx = xRadius ?? yRadius ?? 0, ry = yRadius ?? xRadius ?? 0
-      if (rx === 0 || ry === 0) return
       n.width = rx * 2
       n.height = ry * 2
+      if (n.width <= 0 || n.height <= 0) return
       box.x = length(el, 'cx', 0, elFontSize) - rx
       box.y = length(el, 'cy', 0, elFontSize) - ry
     } else if (tag === 'text') {
@@ -1974,11 +1998,13 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             ...(hasRuns ? { runs: runFonts } : {}),
           }
         }
+        const TRANSPARENT_TEXT_FILL = 'color(srgb 0 0 0 / 0)'
         const resolveSolidColor = (s: Record<string, string>): string | undefined => {
           const raw = s.fill
-          if (isSvgNone(raw)) return undefined
+          if (isSvgNone(raw)) return TRANSPARENT_TEXT_FILL
           const paintVal = resolveContextPaintValue(raw || '#000000', s)
-          if (isSvgNone(paintVal) || paintVal.startsWith('url(')) return undefined
+          if (isSvgNone(paintVal)) return TRANSPARENT_TEXT_FILL
+          if (paintVal.startsWith('url(')) return undefined
           const fillOp = svgFraction(s['fill-opacity'] || '1', 'fill-opacity')
           const parsed = colorWithAlpha(paintVal)
           return svgStopOpacity(parsed.color, parsed.alpha * fillOp)
@@ -2010,6 +2036,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           anchor: 'start' | 'center' | 'end'
           segments: TextSegment[]
           baseStyle: Record<string, string>
+          paintStyle: Record<string, string>
           baseFontSize: number
           textPath?: TextPathBinding
         }
@@ -2028,6 +2055,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
               anchor: parseSvgTextAnchor(chunkStyle['text-anchor']),
               segments: [],
               baseStyle: chunkStyle,
+              paintStyle: style,
               baseFontSize: chunkFontSize,
             }
             chunks.push(currentChunk)
@@ -2198,6 +2226,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
                   anchor: parseSvgTextAnchor(childPres.style['text-anchor']),
                   segments: [],
                   baseStyle: childPres.style,
+                  paintStyle: childPres.style,
                   baseFontSize: childFontSize,
                   textPath: binding,
                 }
@@ -2287,7 +2316,19 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             styleSourceFont = primary.fontFamily
             warnings.add(`字体 ${primary.fontFamily} 需要在导入后匹配；当前使用内置字体`)
           }
-          const baseColor = primary.solidColor
+          // Layer paint follows the containing <text>/<textPath>, not whichever
+          // <tspan> happened to provide the first character. Per-span fills are
+          // emitted as run colors below; unrepresentable per-span strokes fail
+          // closed instead of leaking onto unrelated text.
+          let textPaintStyle = segs.length > 1 ? chunk.paintStyle : primary.style
+          let baseColor = resolveSolidColor(textPaintStyle)
+          if (segs.length > 1 && baseColor === TRANSPARENT_TEXT_FILL) {
+            const visible = segs.find(s => s.solidColor !== undefined && s.solidColor !== TRANSPARENT_TEXT_FILL)
+            if (visible) {
+              textPaintStyle = visible.style
+              baseColor = resolveSolidColor(textPaintStyle)
+            }
+          }
           const needsRuns = fullText.length > 0 && segs.some(s =>
             s.italic || s.underline || s.strikethrough || s.link !== undefined ||
             s.weight !== primary.weight ||
@@ -2362,14 +2403,41 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             }
           }
           if (applyOwnPaint) {
-            const paintStyle = primary.style
-            const fillVal = resolveContextPaintValue(paintStyle.fill || '#000000', paintStyle)
-            if (!isSvgNone(fillVal)) {
-              target.fills = [makePaint(fillVal, target, localBox, svgFraction(paintStyle['fill-opacity'] || '1', 'fill-opacity'))]
+            let strokeStyle = primary.style
+            if (segs.length > 1) {
+              const strokeKey = (seg: TextSegment) => {
+                const rawStroke = seg.style.stroke ? resolveContextPaintValue(seg.style.stroke, seg.style) : ''
+                if (!rawStroke || isSvgNone(rawStroke)) return 'none'
+                const rawWidth = svgLength(seg.style['stroke-width'] || '1', 'stroke-width', {
+                  percentBase: viewportDiagonal,
+                  emBase: seg.fontSize,
+                  remBase: rootFontSize,
+                })
+                if (rawWidth < 0) throw new Error('SVG stroke-width 不能为负数')
+                return JSON.stringify([
+                  rawStroke.startsWith('url(') ? rawStroke : colorWithAlpha(rawStroke),
+                  rawWidth,
+                  seg.style['stroke-opacity'] || '1',
+                  seg.style['stroke-linecap'] || 'butt',
+                  seg.style['stroke-linejoin'] || 'miter',
+                  seg.style['stroke-miterlimit'] || '4',
+                  seg.style['stroke-dasharray'] || '',
+                  seg.style['stroke-dashoffset'] || '0',
+                ])
+              }
+              const firstStroke = strokeKey(segs[0])
+              if (segs.some(seg => strokeKey(seg) !== firstStroke)) {
+                throw new Error('SVG <text> 内不同 <tspan> 的描边样式不一致，暂不能无损导入；请将文字转换为轮廓')
+              }
+              strokeStyle = segs[0].style
             }
-            const strokeVal = paintStyle.stroke ? resolveContextPaintValue(paintStyle.stroke, paintStyle) : ''
+            const fillVal = resolveContextPaintValue(textPaintStyle.fill || '#000000', textPaintStyle)
+            if (!isSvgNone(fillVal)) {
+              target.fills = [makePaint(fillVal, target, localBox, svgFraction(textPaintStyle['fill-opacity'] || '1', 'fill-opacity'))]
+            }
+            const strokeVal = strokeStyle.stroke ? resolveContextPaintValue(strokeStyle.stroke, strokeStyle) : ''
             if (strokeVal && !isSvgNone(strokeVal)) {
-              const rawWidth = svgLength(paintStyle['stroke-width'] || '1', 'stroke-width', {
+              const rawWidth = svgLength(strokeStyle['stroke-width'] || '1', 'stroke-width', {
                 percentBase: viewportDiagonal,
                 emBase: primary.fontSize,
                 remBase: rootFontSize,
@@ -2377,19 +2445,19 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
               if (rawWidth < 0) throw new Error('SVG stroke-width 不能为负数')
               const strokeScale = textUniformScale ?? 1
               const s = stroke('#000000', rawWidth / strokeScale)
-              s.paint = makePaint(strokeVal, target, localBox, svgFraction(paintStyle['stroke-opacity'] || '1', 'stroke-opacity'))
-              s.cap = (paintStyle['stroke-linecap'] || 'butt').trim().toLowerCase() as typeof s.cap
-              s.join = (paintStyle['stroke-linejoin'] || 'miter').trim().toLowerCase() as typeof s.join
-              const rawDash = svgStrokeDasharray(paintStyle['stroke-dasharray'] || '', viewportDiagonal)
+              s.paint = makePaint(strokeVal, target, localBox, svgFraction(strokeStyle['stroke-opacity'] || '1', 'stroke-opacity'))
+              s.cap = (strokeStyle['stroke-linecap'] || 'butt').trim().toLowerCase() as typeof s.cap
+              s.join = (strokeStyle['stroke-linejoin'] || 'miter').trim().toLowerCase() as typeof s.join
+              const rawDash = svgStrokeDasharray(strokeStyle['stroke-dasharray'] || '', viewportDiagonal)
               s.dash = strokeScale !== 1 ? scaleDashString(rawDash, 1 / strokeScale) : rawDash
               s.dashOffset =
-                svgLength(paintStyle['stroke-dashoffset'] || '0', 'stroke-dashoffset', {
+                svgLength(strokeStyle['stroke-dashoffset'] || '0', 'stroke-dashoffset', {
                   percentBase: viewportDiagonal,
                   emBase: primary.fontSize,
                   remBase: rootFontSize,
                 }) / strokeScale
-              if (paintStyle['stroke-miterlimit']) {
-                const limit = svgNumber(paintStyle['stroke-miterlimit'], 'stroke-miterlimit')
+              if (strokeStyle['stroke-miterlimit']) {
+                const limit = svgNumber(strokeStyle['stroke-miterlimit'], 'stroke-miterlimit')
                 if (limit < 1 || limit > 1000) throw Error('SVG stroke-miterlimit 超出可编辑范围')
                 if (limit !== 4) s.miterLimit = limit
               }
@@ -2432,6 +2500,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             anchor: parseSvgTextAnchor(style['text-anchor']),
             segments: [],
             baseStyle: style,
+            paintStyle: style,
             baseFontSize: elFontSize,
           }
           const singleBox = populateTextNode(n, singleChunk, true)

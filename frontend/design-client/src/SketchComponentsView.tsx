@@ -27,8 +27,7 @@ import { applySketchLayerStyle, captureLayerStyle } from './sketch-layer-style'
 import { captureTextStyle } from './sketch-text-style'
 import { clearWholeTextRunColor } from './text'
 import { importSketchLibraryFile } from './sketch-library-operations'
-import { assetLink } from './sketch-library-links'
-import { allSketchLibraries, sketchLibraryDisabled, sketchLibraryName } from './sketch-library-external'
+import { allSketchLibraries, sketchAssetOwner, sketchLibraryDisabledForDocument } from './sketch-library-external'
 import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
 import { translateProfessional } from './professional-dialog-messages'
 
@@ -53,31 +52,7 @@ const noopSubscribe = () => () => {}
 export type SketchComponentsSourceFilter = 'all' | 'document' | string
 
 function libraryOwnerForItem(doc: DesignDocument, category: SketchComponentCategory, id: string): { id: string; name: string } | null {
-  const libraries = doc.designSystem?.libraries ?? {}
-  const installedStyles = doc.designSystem?.sketchContainers?.sketchInstalledStyles as Record<string, string> | undefined
-  for (const [libId, library] of Object.entries(libraries)) {
-    if (category === 'symbols' || category === 'frames' || category === 'graphics') {
-      if (library.componentIds.includes(id) || Object.values(library.nodeMap).includes(id)) {
-        return { id: libId, name: library.name || libId }
-      }
-    } else if (category === 'text' || category === 'layer') {
-      if (id.startsWith(`${libId}/`) || installedStyles?.[id] === libId) {
-        return { id: libId, name: library.name || libId }
-      }
-    } else if (category === 'color') {
-      if (id.startsWith(`${libId}/`)) {
-        return { id: libId, name: library.name || libId }
-      }
-    }
-  }
-  const link = assetLink(doc, category, id)
-  if (link?.library) return { id: link.library, name: sketchLibraryName(doc, link.library) }
-  const slash = id.indexOf('/')
-  if (slash > 0) {
-    const prefix = id.slice(0, slash)
-    if (/^[0-9a-f-]{36}$/i.test(prefix)) return { id: prefix, name: sketchLibraryName(doc, prefix) }
-  }
-  return null
+  return sketchAssetOwner(doc, category, id) ?? null
 }
 
 function itemsFor(doc: DesignDocument, category: SketchComponentCategory, sourceFilter: SketchComponentsSourceFilter = 'all', parents: ParentMap = allParents(doc)): Item[] {
@@ -94,7 +69,7 @@ function itemsFor(doc: DesignDocument, category: SketchComponentCategory, source
   }
   const matchesSource = (id: string) => {
     const owner = componentOwners ? componentOwners.get(id) ?? libraryOwnerForItem(doc, category, id) : libraryOwnerForItem(doc, category, id)
-    if (owner && sketchLibraryDisabled(owner.id)) return { ok: false, owner }
+    if (owner && sketchLibraryDisabledForDocument(doc, owner.id)) return { ok: false, owner }
     if (sourceFilter === 'all') return { ok: true, owner }
     if (sourceFilter === 'document') return { ok: !owner, owner }
     return { ok: owner?.id.toLowerCase() === sourceFilter.toLowerCase(), owner }
@@ -163,7 +138,7 @@ function symbolCount(doc: DesignDocument) {
   return count
 }
 
-export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, viewMode: controlledViewMode, onViewMode, searchField, onInsert, onReturnToCanvas, onManageLibraries, commandRef, initialAssetId }: {
+export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, viewMode: controlledViewMode, onViewMode, searchField, onInsert, onInsertMany, onReturnToCanvas, onManageLibraries, commandRef, initialAssetId }: {
   commandRef?: AssetCommandRef
   document: DesignDocument
   editor?: Editor
@@ -173,6 +148,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   onViewMode?: (mode: SketchComponentsViewMode) => void
   searchField: RefObject<HTMLInputElement | null>
   onInsert: (id: string) => void
+  onInsertMany?: (ids: string[]) => void
   initialAssetId?: string
   onReturnToCanvas?: () => void
   onManageLibraries?: () => void
@@ -226,7 +202,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
 
   const libraryRevision = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
   const libraries = useMemo(() => allSketchLibraries(document)
-    .filter(library => !sketchLibraryDisabled(library.id))
+    .filter(library => !sketchLibraryDisabledForDocument(document, library.id))
     .map(library => ({ id: library.id, name: library.name })), [document, libraryRevision])
   const effectiveSource = sourceFilter === 'all' || sourceFilter === 'document' || libraries.some(lib => lib.id.toLowerCase() === sourceFilter.toLowerCase())
     ? sourceFilter : 'all'
@@ -596,7 +572,17 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
       }
       title={category === 'layer' && en ? 'Layer styles' : category === 'symbols' && en ? 'Components' : tr(active[1])} needle={needle}
       empty={tr(needle ? '暂无匹配的组件' : '此类别暂无本地资源')} icon={<Icon size={17}/>}
-      returnToCanvas={returnToCanvas} insert={insert} actions={item=>
+      returnToCanvas={returnToCanvas} insert={insert}
+      insertMany={items => {
+        if (category === 'symbols') {
+          const ids = items.map(item => item.id)
+          if (onInsertMany) onInsertMany(ids)
+          else for (const id of ids) onInsert(id)
+          return
+        }
+        for (const item of items) insert(item)
+      }}
+      actions={item=>
         <span className="sketch-component-actions">
           {category === 'symbols' && <button type="button" aria-label={(en ? 'Copy HTML ' : '复制 HTML ') + item.name}
             onClick={() => void (async () => {

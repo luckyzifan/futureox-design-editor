@@ -738,3 +738,95 @@ fn a_perspective_shadow_text_and_offset_keep_their_gates() {
         "{error}"
     );
 }
+
+fn tiny_spatial_document(preserve3d: bool, x: f64, y: f64, pose: Option<Value>) -> Value {
+    let mut parent_spatial = json!({
+        "perspective": {"distance": 500, "visible": true}
+    });
+    if preserve3d {
+        parent_spatial["preserve3d"] = json!(true);
+    }
+    let mut child = json!({
+        "id": "child", "kind": "rectangle",
+        "width": 1e-170, "height": 1e-170,
+        "transform": [1, 0, 0, 1, x, y],
+        "fills": [{"kind": "solid", "color": "#2563eb", "opacity": 1, "visible": true}]
+    });
+    if let Some(pose) = pose {
+        child["spatial"] = json!({"pose": pose});
+    }
+    json!({
+        "schemaVersion": 42,
+        "id": "tiny-spatial", "name": "Tiny spatial",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["parent"]}],
+        "nodes": {
+            "parent": {
+                "id": "parent", "kind": "frame", "width": 300, "height": 200,
+                "children": ["child"], "spatial": parent_spatial
+            },
+            "child": child
+        }
+    })
+}
+
+#[test]
+fn tiny_shared_3d_face_has_finite_depth_and_valid_export() {
+    for (x, y) in [(0., 0.), (100., 100.)] {
+        let mut document: crate::scene::Document =
+            serde_json::from_value(tiny_spatial_document(true, x, y, None)).unwrap();
+        document.validate().unwrap();
+        let patches = super::projections_deferred_text(&document).unwrap();
+        let patch = &patches["child"];
+        assert!(
+            patch
+                .transform
+                .0
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= 1e7)
+                && patch.transform.inverse().is_ok(),
+            "{x}, {y}: {:?}",
+            patch.transform.0
+        );
+        let outlines = super::export_view(&mut document, &[], false, None).unwrap();
+        assert!(outlines.is_object());
+        document.validate().unwrap();
+    }
+}
+
+#[test]
+fn tiny_perspective_pose_does_not_bypass_finite_plane_or_backface() {
+    let pose = |rotate_y: f64, backface: bool| {
+        json!({
+            "rotateX": 0, "rotateY": rotate_y, "rotateZ": 0, "depth": 0,
+            "origin": [0.5, 0.5], "visible": true, "backfaceVisible": backface
+        })
+    };
+    for (x, y) in [(0., 0.), (100., 100.)] {
+        for (rotate_y, backface) in [(0., true), (180., false)] {
+            let mut document: crate::scene::Document = serde_json::from_value(
+                tiny_spatial_document(false, x, y, Some(pose(rotate_y, backface))),
+            )
+            .unwrap();
+            document.validate().unwrap();
+            let patches = super::projections_deferred_text(&document).unwrap();
+            for patch in patches.values() {
+                assert!(
+                    patch
+                        .transform
+                        .0
+                        .iter()
+                        .all(|v| v.is_finite() && v.abs() <= 1e7)
+                        && patch.transform.inverse().is_ok(),
+                    "{x}, {y}, {rotate_y}: {:?}",
+                    patch.transform.0
+                );
+            }
+            if !backface || x != 0. {
+                assert!(!patches["child"].visible, "{x}, {y}, {rotate_y}");
+            }
+            let outlines = super::export_view(&mut document, &[], false, None).unwrap();
+            assert!(outlines.is_object());
+            document.validate().unwrap();
+        }
+    }
+}

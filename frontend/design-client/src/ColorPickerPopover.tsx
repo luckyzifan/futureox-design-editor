@@ -2,11 +2,12 @@ import { rasterUri } from './raster-assets'
 import { effectiveVariableModesForNode, variableValue } from './design-system'
 import { applySharedStyleInDraft } from './shared-style-apply'
 import { blendModeLabel, usePropertyText } from './property-interface-messages'
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Trash2 } from 'lucide-react'
 import { AngleDial } from './AngleDial'
 import { ColorEditSession, type ColorDraft } from './color-edit-session'
+import type { Editor } from './engine'
 import { PendingEditContext } from './pending-edit-context'
 import { subscribePendingEdits } from './pending-edits'
 import { cancelCanvasColorPicker, hasCanvasColorPicker, requestCanvasColor, requestScreenColor, sampledColorValue, supportsScreenEyeDropper } from './canvas-color-picker'
@@ -19,7 +20,7 @@ import { defaultMeshGradient, meshCssPreviewBackground } from './mesh-gradient'
 import { validColor } from './color'
 import {
   collectFileColors, colorWithNotation, colorWithRgbChannel, commitPaintReadout, paintReadout, contrastBoundary, documentPickerColor, downgradeColorForDocument, effectiveContrastBackgroundRgb, fixContrastColor, formatCssColor, formatHex, formatPickerColor,
-  gamutMark, hsbToRgb, hueCss, inferChannelDepth, nearestStopIndex, notationReadout, pageBackgroundRgb, parseColorInput, parseCssColorEntry, parsePickerColor, pickerCss,
+  gamutMark, hsbToRgb, hueCss, inferChannelDepth, notationReadout, pageBackgroundRgb, parseColorInput, parseCssColorEntry, parsePickerColor, pickerCss,
   measureContrast, pickerOpacityPercent, reencodeParsed, rgbToHsb, swatchPaint, withPickerOpacity, type ChannelDepth, type ColorNotation, type ContrastCategory, type ContrastLevel, type ContrastStandard, type PickerSpace,
 } from './color-field'
 import { paperDocument, useSketchAppearance } from './sketch-appearance'
@@ -31,10 +32,10 @@ import { VariablePicker } from './VariablePicker'
 import { AppSelect } from './AppSelect'
 import { useBodyOverlayPresence } from './workspace-body-state'
 import { useSketchStyleOptions } from './StylePropertyRow'
-import { rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
-import { applyGradientStops, flipGradientStops } from './gradient-paint-editing'
+import { gradientStopColor, rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
+import { applyGradientInterpolation, applyGradientStops, flipGradientStops, gradientCssInterpolation, gradientInterpolationMode, type GradientInterpolationMode } from './gradient-paint-editing'
 import { GradientPresetStrip } from './GradientPresetStrip'
-import { applyGradientPreset } from './gradient-presets'
+import { applyGradientPreset, rememberGradientInterpolation } from './gradient-presets'
 import { gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { desktopBridge } from './desktop'
 import { bodyPortalScale, menuPlacementScale } from './menu-placement-scale'
@@ -42,9 +43,39 @@ import { createSketchSwatch, syncSketchSwatchTables } from './sketch-swatch'
 import { bitmapEditSnapshot, subscribeBitmapEdit } from './bitmap-pixel-edit'
 import { useFloatingPanelOffset } from './floating-panel-position'
 import { releaseFocusToCanvas } from './modal-keyboard'
+import { requestOpenAssetInView } from './sketch-text-style'
+import { ActionContextMenu } from './ActionContextMenu'
+import { assetLink, editLibrary } from './sketch-library-links'
+import { rememberColorVariableForNode, rememberLastColorVariable } from './last-color-variable'
+import { colorCopyValueFormats, formatColorCopyValue, readLastColorCopyFormat, rememberColorCopyFormat, writeClipboardText, type ColorCopyValueFormat } from './color-copy-value'
 
 function libraryVariableReadOnly(variableId: string | undefined) {
   return !!variableId && variableId.includes('/')
+}
+
+type FloatingColorPanelEntry = { owner: symbol; session: ColorEditSession; element: ReactNode }
+type FloatingColorPanelHostValue = { set: (entry: FloatingColorPanelEntry | null, owner: symbol) => void }
+export const FloatingColorPanelHostContext = createContext<FloatingColorPanelHostValue | null>(null)
+
+/** Panels over Popovers: the Sketch color panel mounts above the inspector so
+ * moving the selection does not unmount an active preview. Closing the panel
+ * or unmounting the host settles the editor lease. */
+export function FloatingColorPanelHost({ editor, children }: { editor: Editor; children: ReactNode }) {
+  const [entry, setEntry] = useState<FloatingColorPanelEntry | null>(null)
+  const set = useCallback((next: FloatingColorPanelEntry | null, owner: symbol) => {
+    setEntry(current => next ? next : current?.owner === owner ? null : current)
+  }, [])
+  const value = useMemo(() => ({ set }), [set])
+  useEffect(() => () => {
+    setEntry(current => {
+      current?.session.cancel()
+      return null
+    })
+  }, [])
+  return <FloatingColorPanelHostContext.Provider value={value}>
+    {children}
+    {entry && <PendingEditContext.Provider value={editor}>{entry.element}</PendingEditContext.Provider>}
+  </FloatingColorPanelHostContext.Provider>
 }
 
 type KindChoice = Paint['kind'] | 'none'
@@ -62,18 +93,19 @@ export const gradientKindText: Record<EditableGradient, string> = {
 /** Gradient swatch CSS aligned to the kernel angle convention (`0° = +X` left-to-right,
  * angular starting at 3 o'clock `+X`). CSS linear/conic start 90° counter-clockwise (`-Y`),
  * so add `+90deg` to match the canvas rendering. */
-export function gradientPreview(source: { kind?: string; angle?: number; transform?: Matrix; stops?: readonly { offset: number; color: string }[] }) {
+export function gradientPreview(source: { kind?: string; angle?: number; transform?: Matrix; stops?: readonly { offset: number; color: string }[]; colorInterpolation?: Paint['colorInterpolation'] }) {
   const authored = source.stops ?? []
   const stops = authored.every((stop, index) => index === 0 || authored[index - 1].offset <= stop.offset)
     ? authored : [...authored].sort((a, b) => a.offset - b.offset)
   const list = stops.length ? stops.map(stop => `${stop.color} ${Math.round(stop.offset * 1000) / 10}%`).join(',') : '#d9d9d9,#ffffff'
-  if (source.kind === 'radial' || source.kind === 'diamond') return `radial-gradient(circle,${list})`
+  const interpolation = gradientCssInterpolation(source.colorInterpolation)
+  if (source.kind === 'radial' || source.kind === 'diamond') return `radial-gradient(circle${interpolation},${list})`
   const baseAngle = source.kind === 'linear' && source.transform && Math.hypot(source.transform[0], source.transform[1]) > 1e-6
     ? Math.round((Math.atan2(source.transform[1], source.transform[0]) * 180 / Math.PI) * 100) / 100
     : (source.angle ?? 0)
   const cssAngle = Math.round(((baseAngle + 90) % 360 + 360) % 360 * 100) / 100
-  if (source.kind === 'angular') return `conic-gradient(from ${cssAngle}deg,${list})`
-  return `linear-gradient(${cssAngle}deg,${list})`
+  if (source.kind === 'angular') return `conic-gradient(from ${cssAngle}deg${interpolation},${list})`
+  return `linear-gradient(${cssAngle}deg${interpolation},${list})`
 }
 
 /** Right edge sits one gap left of the inspector. Without a real right-hand inspector, keep the trigger anchor.
@@ -149,6 +181,9 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const { tr } = usePropertyText(), { uiMode } = useInterfacePreferences()
   const editor = useContext(PendingEditContext), trigger = useRef<HTMLButtonElement>(null)
   const [initialTab, setInitialTab] = useState<'custom' | 'libraries'>('custom')
+  const floatingHost = useContext(FloatingColorPanelHostContext)
+  const hostOwner = useRef<symbol | null>(null)
+  if (!hostOwner.current) hostOwner.current = Symbol('floating-color-panel')
   const [session, setSession] = useState<ColorEditSession | null>(null), [error, setError] = useState('')
   const [errorAnchor, setErrorAnchor] = useState<{ left: number; top: number; maxWidth: number } | null>(null)
   const [boundDraft, setBoundDraftState] = useState<ColorDraft | null>(null)
@@ -159,7 +194,13 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
     boundDraftRef.current = resolved
     setBoundDraftState(resolved)
   }
-  useEffect(() => () => { session?.dispose() }, [session])
+  const closeSession = () => {
+    setSession(null)
+    if (floatingHost && hostOwner.current) floatingHost.set(null, hostOwner.current)
+  }
+  useEffect(() => () => {
+    if (!floatingHost) session?.dispose()
+  }, [session, floatingHost])
   const clearError = () => { setError(''); setErrorAnchor(null) }
   const showError = (message: string) => {
     if (!message) { clearError(); return }
@@ -225,6 +266,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const boundVariableReadOnly = libraryVariableReadOnly(boundVariableId)
   const bindBoundVariable = (variableId: string) => {
     if (!editor) return
+    if (uiMode === 'sketch') rememberColorVariableForNode(editor.state.doc, target.nodeId, variableId)
     const nodeId = target.nodeId
     editor.change('切换颜色变量', document => {
       if (!document.nodes[nodeId]) return
@@ -256,6 +298,13 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   }
   const managed = !!editor?.state.doc.colorManagement
   const boundValid = !!boundDraft && validColor(boundDraft.color, managed) && /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(boundDraft.opacity.trim()) && Number(boundDraft.opacity) >= 0 && Number(boundDraft.opacity) <= 100
+  const sessionPanel = session ? <ColorPickerPopover session={session} trigger={trigger} focusOpacity={opacity} kind={kind} onKind={onKind}
+      initialTab={initialTab}
+      onVideo={onVideo} fillTarget={target} blend={blend} onBlend={onBlend} onClose={closeSession} /> : null
+  useLayoutEffect(() => {
+    if (!floatingHost || !session || !sessionPanel || !hostOwner.current) return
+    floatingHost.set({ owner: hostOwner.current, session, element: sessionPanel }, hostOwner.current)
+  }, [floatingHost, session, kind, initialTab])
   return <>
   <span className="color-input" data-property-preview-trigger>
     <button ref={trigger} type="button" className={opacity ? 'paint-opacity-trigger' : 'color-swatch-trigger'}
@@ -272,9 +321,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
       {buttonText ?? (opacity ? `${value}%` : <span className="sr-only">{label}</span>)}
     </button>
     {!opacity && <GamutBadge color={value} />}
-    {session && <ColorPickerPopover session={session} trigger={trigger} focusOpacity={opacity} kind={kind} onKind={onKind}
-      initialTab={initialTab}
-      onVideo={onVideo} fillTarget={target} blend={blend} onBlend={onBlend} onClose={() => setSession(null)} />}
+    {!floatingHost && sessionPanel}
     {!session && boundDraft && editor && boundVariableId && <MacColorDialog
       trigger={trigger} focusOpacity={opacity} preview={false} initialTab={initialTab}
       color={boundDraft.color} opacity={boundDraft.opacity} valid={boundValid} error={error} kind={kind}
@@ -428,7 +475,7 @@ export function paintSummarySwatch(paintValue: Paint | undefined, color: string,
   const stops = paintValue?.stops?.length
     ? paintValue.stops
     : [{ offset: 0, color }, { offset: 1, color: '#ffffff' }]
-  return gradientPreview({ kind, angle: paintValue?.angle, transform: paintValue?.transform, stops })
+  return gradientPreview({ kind, angle: paintValue?.angle, transform: paintValue?.transform, stops, colorInterpolation: paintValue?.colorInterpolation })
 }
 
 export function paintSummaryLabel(kind: Paint['kind'] | undefined, isVideo: boolean | undefined, hex: string, tr: (source: string) => string): string {
@@ -452,6 +499,7 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
   const { tr } = usePropertyText()
   const editor = useContext(PendingEditContext)
   const swatch = useRef<HTMLButtonElement>(null), alpha = useRef<HTMLButtonElement>(null)
+  const [initialTab, setInitialTab] = useState<'custom' | 'libraries'>('custom')
   const [open, setOpen] = useState<null | { focusOpacity: boolean }>(() => (openSignal ? { focusOpacity: false } : null))
   const [draft, setDraftState] = useState<ColorDraft>({ color, opacity: String(opacity * 100) })
   const draftRef = useRef<ColorDraft>(draft)
@@ -488,12 +536,12 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
   return <>
     <button ref={swatch} type="button" className="color-swatch-trigger" aria-label={label} aria-haspopup="dialog" aria-expanded={!!open && !open.focusOpacity}
       data-paint-kind={isVideo ? 'video' : (kind ?? 'solid')}
-      style={{ background: summarySwatch }} onClick={() => { if (open && !open.focusOpacity) setOpen(null); else show(false) }}><span className="sr-only">{label}</span></button>
+      style={{ background: summarySwatch }} onClick={event => { setInitialTab(event.altKey ? 'libraries' : 'custom'); if (open && !open.focusOpacity) setOpen(null); else show(false) }}><span className="sr-only">{label}</span></button>
     {isSolid && <GamutBadge color={color} />}
     <span className="paint-hex" title={isSolid ? color : summaryText}>{summaryText}</span>
     <button ref={alpha} type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog" aria-expanded={!!open?.focusOpacity}
       onClick={() => { if (open?.focusOpacity) setOpen(null); else show(true) }}>{Math.round(opacity * 100)}%</button>
-    {open && <MacColorDialog trigger={open.focusOpacity ? alpha : swatch} focusOpacity={open.focusOpacity} preview={false}
+    {open && <MacColorDialog trigger={open.focusOpacity ? alpha : swatch} focusOpacity={open.focusOpacity} preview={false} initialTab={initialTab}
       color={draft.color} opacity={draft.opacity} valid={valid} error={error} kind={kind} isVideo={isVideo}
       imageControls={typeof imageControls === 'function' ? imageControls(() => setOpen(null)) : imageControls}
       leading={leading} blend={blend} onBlend={onBlend}
@@ -584,6 +632,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   const bindingKind = fillTarget ? session.editor.state.doc.nodes[fillTarget.nodeId]?.kind : undefined
   const bindVariable = (variableId: string) => {
     if (!fillTarget || !session.active || !session.canCommit) return
+    if (uiMode === 'sketch') rememberColorVariableForNode(session.editor.state.doc, fillTarget.nodeId, variableId)
     const editor = session.editor
     const { nodeId } = fillTarget
     const authored = editor.authoredDocument, selection = editor.state.selection
@@ -627,6 +676,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     if (sketchMode) {
       editor.change('新建颜色变量', document => {
         const id = createSketchSwatch(document, name, nextColor)
+        rememberLastColorVariable(id, nextColor)
         if (fillTarget && bindingPath) {
           const node = document.nodes[fillTarget.nodeId]
           if (node) {
@@ -854,7 +904,7 @@ export function InlineColorDialog({ trigger, color, opacity, opacityMixed = fals
   const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
   const opacityValid = opacityMixed && draft.opacity.trim() === '' ? true : opacityOk(draft.opacity)
   const valid = validColor(draft.color, managed) && opacityValid
-  return <MacColorDialog trigger={trigger} focusOpacity={false} preview={false}
+  return <MacColorDialog trigger={trigger} focusOpacity={false} preview={false} initialTab={initialTab}
     portalContainer={portalContainer}
     color={draft.color} opacity={draft.opacity} opacityPlaceholder={opacityMixed ? tr('混合') : undefined}
     valid={valid} error={error}
@@ -921,11 +971,13 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   onCreateStyle?: (name: string) => void
   leading?: ReactNode
   liveGradient?: boolean
-  onGestureStart?: () => void
+  onGestureStart?: () => void | boolean
   onGestureEnd?: (action: 'commit' | 'cancel', pointerId?: number) => void
 }) {
   const { tr, locale } = usePropertyText()
+  const enDialog = locale === 'en'
   const { uiMode } = useInterfacePreferences()
+  const en = locale === 'en'
   const { paper } = useSketchAppearance()
   useBodyOverlayPresence('colorPopoverOpen')
   const liveSolidFill = preview && kind === 'solid'
@@ -973,8 +1025,11 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   const [variableQuery, setVariableQuery] = useState('')
   const [variableView, setVariableView] = useState<'list' | 'grid'>('list')
   const [activeVariable, setActiveVariable] = useState(0)
+  const [variableMenu, setVariableMenu] = useState<{ x: number; y: number; id: string; name: string } | null>(null)
+  const [colorContextMenu, setColorContextMenu] = useState<{ x: number; y: number } | null>(null)
   const [copyStatus, setCopyStatus] = useState('')
   const variableSearchRef = useRef<HTMLInputElement>(null)
+  const variableListRef = useRef<HTMLDivElement>(null)
   const panelDrag = useFloatingPanelOffset('futureox.sketch.floating.color-panel')
   const [styleName, setStyleName] = useState<string | null>(null)
   const [renamingVariable, setRenamingVariable] = useState<string | null>(null)
@@ -1030,7 +1085,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     lastValidOpacity.current = Number(opacityValue)
   }
   const [position, setPosition] = useState<{ left: number; top: number; maxHeight?: number }>({ left: 8, top: 8 })
-  const composing = useRef(false), drag = useRef<{ pointerId: number; color: string; opacity: string } | null>(null)
+  const composing = useRef(false), drag = useRef<{ pointerId: number; color: string; opacity: string } | null>(null), activeGesture = useRef<number | null>(null)
   const draft = { color: colorValue, opacity: opacityValue }
   const documentSpace = editor?.state.doc.colorManagement?.documentSpace
   const managedDocument = !!editor?.state.doc.colorManagement
@@ -1192,22 +1247,82 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     document.addEventListener('pointerdown', outside, true)
     return () => document.removeEventListener('pointerdown', outside, true)
   }, [editor, preview, liveGradient, managedDocument, draft.color, uiMode])
-  const cancelDrag = () => {
-    const previous = drag.current; drag.current = null
-    if (previous) update({ color: previous.color, opacity: previous.opacity })
+  const onGestureStartRef = useRef(onGestureStart)
+  onGestureStartRef.current = onGestureStart
+  const onGestureEndRef = useRef(onGestureEnd)
+  onGestureEndRef.current = onGestureEnd
+  const updateRef = useRef(update)
+  updateRef.current = update
+  const cancelGesture = (pointerId?: number, restore = true) => {
+    const active = activeGesture.current
+    if (pointerId !== undefined && active !== null && active !== pointerId) return
+    activeGesture.current = null
+    const previous = drag.current
+    const ownsDrag = previous !== null && (pointerId === undefined || previous.pointerId === pointerId)
+    if (ownsDrag && previous) {
+      drag.current = null
+      if (restore) updateRef.current({ color: previous.color, opacity: previous.opacity })
+    }
+    if (ownsDrag || active !== null) onGestureEndRef.current?.('cancel', pointerId ?? active ?? undefined)
   }
+  const cancelGestureRef = useRef(cancelGesture)
+  cancelGestureRef.current = cancelGesture
+  useEffect(() => {
+    const release = (event: PointerEvent) => {
+      if (activeGesture.current === event.pointerId) activeGesture.current = null
+    }
+    const blur = () => { if (activeGesture.current !== null || drag.current) cancelGestureRef.current() }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      if (activeGesture.current === null && !drag.current) return
+      event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation?.()
+      cancelGestureRef.current()
+    }
+    const pointerUp = (event: PointerEvent) => {
+      const previous = drag.current
+      if (!previous || previous.pointerId !== event.pointerId) return
+      drag.current = null
+      onGestureEndRef.current?.('commit', event.pointerId)
+    }
+    const pointerCancel = (event: PointerEvent) => {
+      if (drag.current?.pointerId !== event.pointerId) return
+      cancelGestureRef.current(event.pointerId)
+    }
+    window.addEventListener('pointerup', release, true)
+    window.addEventListener('pointercancel', release, true)
+    window.addEventListener('pointerup', pointerUp)
+    window.addEventListener('pointercancel', pointerCancel)
+    window.addEventListener('blur', blur)
+    window.addEventListener('keydown', escape, true)
+    return () => {
+      window.removeEventListener('pointerup', release, true)
+      window.removeEventListener('pointercancel', release, true)
+      window.removeEventListener('pointerup', pointerUp)
+      window.removeEventListener('pointercancel', pointerCancel)
+      window.removeEventListener('blur', blur)
+      window.removeEventListener('keydown', escape, true)
+      cancelGestureRef.current(undefined, false)
+    }
+  }, [])
   const rangeEvents = {
     onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
+      if (event.button !== 0 || !event.isPrimary || drag.current) return false
       drag.current = { pointerId: event.pointerId, color: draft.color, opacity: draft.opacity }
       event.currentTarget.setPointerCapture?.(event.pointerId)
+      return true
     },
     onPointerUp: (event: React.PointerEvent<HTMLElement>) => {
       if (drag.current?.pointerId !== event.pointerId) return
       drag.current = null
       if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
     },
-    onPointerCancel: cancelDrag,
-    onLostPointerCapture: cancelDrag,
+    onPointerCancel: (event: React.PointerEvent<HTMLElement>) => {
+      cancelGesture(event.pointerId)
+    },
+    onLostPointerCapture: (event: React.PointerEvent<HTMLElement>) => {
+      if (drag.current?.pointerId !== event.pointerId) return
+      cancelGesture(event.pointerId)
+    },
   }
   const pickArea = (event: React.PointerEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -1241,7 +1356,10 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
       try {
         const resolved = variableValue(system, id, modes, new Set(), variable.collection)
         if (typeof resolved !== 'string' || !validColor(resolved, !!editor?.state.doc.colorManagement)) return []
-        return [{ id, name: variable.name, color: resolved, collectionName: system.collections[variable.collection]?.name || variable.collection }]
+        const baseCollection = system.collections[variable.collection]?.name || variable.collection
+        const libraryId = id.includes('/') ? id.slice(0, id.indexOf('/')) : undefined
+        const libraryName = libraryId ? system.libraries[libraryId]?.name : undefined
+        return [{ id, name: variable.name, color: resolved, collectionName: libraryName ? `${libraryName} / ${baseCollection}` : baseCollection }]
       } catch { return [] }
     })
   }, [system, targetNodeId, editor, authoredDocument])
@@ -1254,6 +1372,27 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     onPreviewSwatch?.(null)
     if (onBindVariable) onBindVariable(variable.id)
     else update({ color: variable.color })
+  }
+  const variableKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (!filteredVariables.length) return
+    const options = [...(variableListRef.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])]
+    const optionFocused = options.includes(document.activeElement as HTMLElement)
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+      const previous = event.key === 'ArrowUp' || event.key === 'ArrowLeft'
+      if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && variableView !== 'grid') return
+      event.preventDefault(); event.stopPropagation()
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? filteredVariables.length - 1
+        : (activeVariable + (previous ? -1 : 1) + filteredVariables.length) % filteredVariables.length
+      setActiveVariable(next)
+      if (optionFocused) options[next]?.focus({ preventScroll: true })
+      return
+    }
+    if (event.key === 'Enter' && filteredVariables[activeVariable] &&
+        ((event.target as Element | null)?.tagName === 'INPUT' || optionFocused)) {
+      event.preventDefault(); event.stopPropagation()
+      applyVariable(filteredVariables[activeVariable])
+    }
   }
   const copyCurrentColor = () => {
     const text = parsed ? formatCssColor(draft.color, draft.opacity, documentSpace) : draft.color
@@ -1320,12 +1459,33 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   const isMedia = kind === 'image' || kind === 'pattern' || !!isVideo
   const platform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? 'mac' : 'other'
   const chooseNotation = (next: ColorNotation) => { setCssDraft(null); setHexDraft(null); setNotation(next); setMenu(false) }
+  const copyDraftColor = (format: ColorCopyValueFormat) => {
+    rememberColorCopyFormat(format)
+    const text = formatColorCopyValue(draft.color, Number(draft.opacity) / 100, format, documentSpace)
+    void writeClipboardText(text).then(
+      () => setCopyStatus(tr('已复制颜色')),
+      reason => { if ((reason as Error)?.name !== 'AbortError') setCopyStatus(tr('无法复制颜色')) },
+    )
+  }
   return createPortal(<div ref={panel} role="dialog" aria-label={tr('填充颜色和不透明度')} aria-modal="false" tabIndex={-1}
     className="property-color-popover" data-ui-mode={uiMode} data-property-preview={preview ? '' : undefined}
+    onContextMenu={event => {
+      if (!parsed || isMedia) return
+      const target = event.target as Element | null
+      if (target?.closest('input,textarea,select,[contenteditable="true"]')) return
+      event.preventDefault(); event.stopPropagation()
+      setColorContextMenu({ x: event.clientX, y: event.clientY })
+    }}
     data-panel-offset-x={panelDrag.offset.x || undefined} data-panel-offset-y={panelDrag.offset.y || undefined}
     data-picker-space={editable ? parsed?.space : undefined} data-channel-depth={editable ? String(depth) : undefined} style={{ left: position.left + panelDrag.offset.x, top: position.top + panelDrag.offset.y, ...(position.maxHeight !== undefined ? { maxHeight: position.maxHeight } : {}), outline: 'none' }}
     onKeyDown={event => {
       if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+      if (event.key === 'Escape' && (activeGesture.current !== null || drag.current)) {
+        event.preventDefault()
+        event.stopPropagation()
+        cancelGestureRef.current()
+        return
+      }
       if (['Backspace', 'Delete', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
         // The picker owns these keys over the canvas layer shortcuts. Text
         // inputs keep native editing because default prevention is untouched.
@@ -1401,7 +1561,11 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
         // Picker gestures own the keyboard so ⌘Z is a document undo rather than
         // native undo of the Hex field left focused before the drag.
         if (target.closest('[data-color-area], input[type="range"]')) panel.current?.focus({ preventScroll: true })
-        onGestureStart?.()
+        if (onGestureStartRef.current?.() === false) {
+          event.stopPropagation()
+          return
+        }
+        activeGesture.current = event.pointerId
       }
     }}
     onPointerUp={event => { if (event.isPrimary) onGestureEnd?.('commit', event.pointerId) }}
@@ -1424,34 +1588,35 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
       <button type="submit" disabled={!validStyleName}>{createColorLabel}</button>
     </form>}
     {tab === 'libraries' && uiMode === 'sketch' ? <div className="property-color-libraries property-color-variables" data-testid="color-variables-panel" onMouseLeave={() => onPreviewSwatch?.(null)}
-      onKeyDown={event => {
-        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          if (!filteredVariables.length) return
-          event.preventDefault(); event.stopPropagation()
-          setActiveVariable(index => (index + (event.key === 'ArrowDown' ? 1 : -1) + filteredVariables.length) % filteredVariables.length)
-        } else if (event.key === 'Enter' && event.target instanceof HTMLInputElement && filteredVariables[activeVariable]) {
-          event.preventDefault(); event.stopPropagation()
-          applyVariable(filteredVariables[activeVariable])
-        }
-      }}>
+      onKeyDown={variableKeyDown}>
       <div className="property-color-variable-toolbar">
         <input ref={variableSearchRef} type="search" aria-label={tr('搜索颜色变量')} placeholder={tr('搜索颜色变量')}
+          onKeyDown={variableKeyDown}
           value={variableQuery} onChange={event => { setVariableQuery(event.target.value); setActiveVariable(0) }} />
         <button type="button" aria-pressed={variableView === 'list'} aria-label={tr('列表视图')} title={tr('列表视图')}
           onClick={() => setVariableView('list')}>☰</button>
         <button type="button" aria-pressed={variableView === 'grid'} aria-label={tr('网格视图')} title={tr('网格视图')}
           onClick={() => setVariableView('grid')}>▦</button>
       </div>
-      {filteredVariables.length ? <div className={`property-color-variable-list is-${variableView}`} role="listbox" aria-label={tr('颜色变量')}>
+      {filteredVariables.length ? <div ref={variableListRef} className={`property-color-variable-list is-${variableView}`} role="listbox" aria-label={tr('颜色变量')}>
         {filteredVariables.map((variable, index) => <button type="button" key={variable.id} role="option"
           aria-selected={index === activeVariable}
           aria-label={`${tr('颜色变量')} ${variable.name}`}
           title={`${variable.collectionName} / ${variable.name} · ${variable.color}`}
           data-variable-id={variable.id}
+          data-variable-source={variable.collectionName}
           data-active={index === activeVariable ? 'true' : 'false'}
           onMouseEnter={() => setActiveVariable(index)}
           onFocus={() => setActiveVariable(index)}
+          onKeyDown={event => {
+            if (event.key !== 'Enter' && event.key !== ' ') return
+            event.preventDefault(); event.stopPropagation()
+            applyVariable(variable)
+          }}
+          onContextMenu={event => {
+            event.preventDefault(); event.stopPropagation()
+            setVariableMenu({ x: event.clientX, y: event.clientY, id: variable.id, name: variable.name })
+          }}
           onClick={() => applyVariable(variable)}>
           <span className="property-color-variable-dot" style={{ background: swatchPaint(variable.color, documentSpace) ?? variable.color }} aria-hidden="true" />
           <span className="property-color-variable-copy">
@@ -1460,9 +1625,23 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
           </span>
         </button>)}
       </div> : <p className="muted">{tr('此文件还没有颜色变量')}</p>}
-      <button type="button" className="property-color-copy" aria-label={tr('复制颜色')} title={tr('复制颜色')}
+      <button type="button" className="property-color-copy" data-testid="color-copy-button" aria-label={tr('复制颜色')} title={tr('复制颜色')}
         onClick={copyCurrentColor}>{tr('复制颜色')}</button>
       {copyStatus && <p className="muted" role="status">{copyStatus}</p>}
+      {variableMenu && (() => {
+        const doc = editor?.authoredDocument
+        const link = doc && variableMenu ? assetLink(doc, 'color', variableMenu.id) : undefined
+        return <ActionContextMenu className="property-color-variable-menu" point={{ x: variableMenu.x, y: variableMenu.y }}
+          label={variableMenu.name} onClose={() => setVariableMenu(null)}>
+          <button type="button" role="menuitem" data-menu-command="open-variable-in-library"
+            disabled={!link || !editor} onClick={() => {
+              if (link && editor) editLibrary(editor, link)
+              setVariableMenu(null)
+            }}>
+            {enDialog ? 'Open in Library' : '在组件库中打开'}
+          </button>
+        </ActionContextMenu>
+      })()}
     </div> : tab === 'libraries' ? <div className="property-color-libraries" onMouseLeave={() => onPreviewSwatch?.(null)}>
       <p>{tr('颜色样式')}</p>
       {fileColors.styles.length ? <div className="property-color-swatches">{fileColors.styles.map(style => <button type="button" key={style.id}
@@ -1613,8 +1792,8 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
       </div>}
       {!isMedia && editable && parsed && <div className="property-color-area" data-color-area role="application" aria-label={tr('饱和度与亮度')}
         style={{ backgroundColor: hueCss(parsed.space, hue), backgroundImage: 'linear-gradient(to top,#000,transparent),linear-gradient(to right,#fff,transparent)' }}
-        onPointerDown={event => { rangeEvents.onPointerDown(event); pickArea(event) }}
-        onPointerMove={event => { if (drag.current) pickArea(event) }}
+        onPointerDown={event => { if (rangeEvents.onPointerDown(event)) pickArea(event) }}
+        onPointerMove={event => { if (event.isPrimary && drag.current?.pointerId === event.pointerId) pickArea(event) }}
         {...{ onPointerUp: rangeEvents.onPointerUp, onPointerCancel: rangeEvents.onPointerCancel, onLostPointerCapture: rangeEvents.onLostPointerCapture }}>
         {boundary && <svg className="property-color-contrast-line" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points={boundary} /></svg>}
         {hsb && <i style={{ left: `clamp(8px, ${hsb.s * 100}%, calc(100% - 8px))`, top: `clamp(8px, ${(1 - hsb.b) * 100}%, calc(100% - 8px))`, background: pickerCss(parsed) }} />}
@@ -1780,7 +1959,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
         onChange={next => setDisplayMode(next)}
       /></label>}
       {!isMedia && ((!editable && displayMode === 'hex') || (editable && notation === 'HEX' && !eightBitSrgb)) && <p className="muted">{tr('宽色域 / HDR 保留原始值，不转换为 8 位 HEX。')}</p>}
-      {!isMedia && boundVariable && (onUpdateVariable || onDetachVariable || onRenameVariable) && (
+      {!isMedia && boundVariable && boundVariableId && (onUpdateVariable || onDetachVariable || onRenameVariable) && (
         <div className="property-color-variable-bar" data-testid="color-variable-quick-bar">
           {renamingVariable !== null ? (
             <form onKeyDown={e => { if (e.key === 'Enter' || e.key === 'Escape') e.stopPropagation() }}
@@ -1800,6 +1979,14 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
               {onRenameVariable && <button type="button" disabled={variableReadOnly}
                 title={variableReadOnly ? readOnlyVariableLabel : undefined}
                 onClick={() => setRenamingVariable(boundVariable.name)}>{tr('重命名')}</button>}
+              {uiMode === 'sketch' && !variableReadOnly && (
+                <button type="button" data-testid="color-variable-open-assets"
+                  aria-label={en ? 'Show in Assets View' : '在资源视图中显示'}
+                  title={en ? 'Show in Assets View' : '在资源视图中显示'}
+                  onClick={() => { if (requestOpenAssetInView('color', boundVariableId)) onCancel() }}>
+                  {en ? 'Show in Assets View' : '在资源视图中显示'}
+                </button>
+              )}
               {onDetachVariable && <button type="button" onClick={onDetachVariable}>{tr('解绑')}</button>}
             </>
           )}
@@ -1851,6 +2038,16 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
         </div>
       )}
     </>}
+    {colorContextMenu && <ActionContextMenu className="property-color-context-menu" point={colorContextMenu}
+      label={tr('拷贝颜色值')} onClose={() => setColorContextMenu(null)}>
+      <button type="button" role="menuitem" data-menu-command="copy-value" onClick={() => {
+        setColorContextMenu(null); copyDraftColor(readLastColorCopyFormat())
+      }}>{tr('拷贝颜色值')} ({readLastColorCopyFormat().toUpperCase()})</button>
+      {colorCopyValueFormats.map(option => <button type="button" role="menuitem" key={option.value}
+        data-menu-command={`copy-value-${option.value}`} onClick={() => { setColorContextMenu(null); copyDraftColor(option.value) }}>
+        {option.label}
+      </button>)}
+    </ActionContextMenu>}
     {error && <p role="alert">{tr(error)}</p>}
     {!liveColor && <div className="property-color-actions">
       <button type="button" onClick={() => onCancel()}>{tr('取消')}</button>
@@ -2235,9 +2432,11 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     onCreateStyle={onCreateStyle}
     onBindVariable={onBindVariableAt ? (variableId) => onBindVariableAt(variableId, selected) : onBindVariable}
     onGestureStart={() => {
-      if (!editor || editor.interactionActive) return
+      if (!editor) return
+      if (editor.interactionActive || editor.state.busy) return false
       editor.begin('调整渐变')
-      if (editor.interactionActive) gestureOwner.current = editor.sessionGeneration
+      if (!editor.interactionActive) return false
+      gestureOwner.current = editor.sessionGeneration
     }}
     onGestureEnd={finishGesture}
     onUpdate={patch => {
@@ -2355,35 +2554,38 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     onVideo={onVideo ? () => { onClose(); onVideo() } : undefined}
     leading={<>
       <GradientPresetStrip doc={editor?.state.doc} paint={source} onApply={preset => write(applyGradientPreset(paintRef.current, preset))} />
+      {sketch && <label className="popover-gradient-interpolation">
+        <span>{en ? 'Interpolation' : '插值方法'}</span>
+        <AppSelect<GradientInterpolationMode>
+          ariaLabel={en ? 'Gradient interpolation' : '渐变插值'}
+          value={gradientInterpolationMode(source)}
+          triggerTestId="gradient-interpolation-select"
+          menuTestId="gradient-interpolation-menu"
+          options={[
+            { value: 'classic', label: en ? 'Classic' : '经典' },
+            { value: 'oklab', label: en ? 'Perceptual' : '感知' },
+            { value: 'oklch', label: en ? 'Vibrant' : '鲜艳' },
+          ]}
+          onChange={mode => {
+            rememberGradientInterpolation(mode)
+            write(applyGradientInterpolation(paintRef.current, mode, sketch))
+          }}
+        />
+      </label>}
       <div className="popover-gradient-tools">
       <div ref={bar} className="gradient-preview gradient-stop-bar" data-testid="popover-gradient-stops" role="listbox" aria-label={tr('色标')}
-        style={{ background: `linear-gradient(90deg,${[...source.stops].sort((a, b) => a.offset - b.offset).map(item => `${item.color} ${item.offset * 100}%`).join(',')})` }}
+        style={{ background: `linear-gradient(90deg${gradientCssInterpolation(source.colorInterpolation)},${[...source.stops].sort((a, b) => a.offset - b.offset).map(item => `${item.color} ${item.offset * 100}%`).join(',')})` }}
         onPointerDown={event => {
           if (!event.isPrimary || event.button !== 0) return
-          if ((event.target as Element).closest('button') || source.stops.length >= MAX_GRADIENT_STOPS) return
+          const current = paintRef.current
+          if ((event.target as Element).closest('button') || current.stops.length >= MAX_GRADIENT_STOPS) return
           const offset = offsetAt(event.clientX)
-          const ordered = [...source.stops].sort((a, b) => a.offset - b.offset)
-          const hi = ordered.findIndex(s => s.offset >= offset)
-          const right = hi >= 0 ? ordered[hi] : ordered[ordered.length - 1]
-          const left = hi > 0 ? ordered[hi - 1] : ordered[0]
-          const parseHex = (hex: string) => {
-            const m = /^#([0-9a-f]{6})$/i.exec(hex.trim())
-            return m ? [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)] : null
-          }
-          let sampled = source.stops[nearestStopIndex(source.stops, offset)]?.color ?? source.color
-          const ca = left ? parseHex(left.color) : null
-          const cb = right ? parseHex(right.color) : null
-          if (ca && cb && left && right) {
-            const span = right.offset - left.offset
-            const t = span > 1e-6 ? Math.max(0, Math.min(1, (offset - left.offset) / span)) : 0.5
-            const ch = (i: number) => Math.round(ca[i] + (cb[i] - ca[i]) * t).toString(16).padStart(2, '0')
-            sampled = `#${ch(0)}${ch(1)}${ch(2)}`
-          }
-          const stops = [...source.stops, { offset, color: sampled }]
+          const sampled = gradientStopColor(current.stops, offset, current.colorInterpolation, documentSpace)
+          const stops = [...current.stops, { offset, color: sampled }]
           const placed = sortedStops(stops, stops.length - 1)
           setStopAt(placed.index)
           setDraft({})
-          write(applyGradientStops(source, placed.ordered, sketch))
+          write(applyGradientStops(current, placed.ordered, sketch))
         }}>
         {source.stops.map((item, index) => <button type="button" key={index} className="gradient-stop-thumb" aria-pressed={index === selected}
           aria-label={`${tr('选择色标')} ${index + 1}`} style={{ left: `${item.offset * 100}%`, background: item.color }}
@@ -2413,7 +2615,8 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
             if (stopDrag.current?.pointer === event.pointerId) finishGesture('cancel')
           }}
           onLostPointerCapture={event => {
-            if (!event.currentTarget.hasPointerCapture?.(event.pointerId)) commitStop(index, event.pointerId)
+            if (event.currentTarget.hasPointerCapture?.(event.pointerId)) return
+            if (stopDrag.current?.pointer === event.pointerId) finishGesture('cancel', event.pointerId)
           }}
           onDoubleClick={() => placeStop(index, '=')}
           onContextMenu={event => {
@@ -2601,7 +2804,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   />
 }
 
-const kindLabel = { solid: '纯色', linear: '线性渐变', radial: '径向渐变', angular: '角度渐变', diamond: '菱形渐变', mesh: '网格渐变', image: '图片', pattern: '图案' } as const
+const kindLabel = { solid: '纯色', linear: '线性渐变', radial: '径向渐变', angular: '角度渐变', diamond: '菱形渐变', mesh: '网格渐变', image: '图片', pattern: '图案', shader: '着色器' } as const
 
 function typeIcon(id: string) {
   const common = { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.2 }

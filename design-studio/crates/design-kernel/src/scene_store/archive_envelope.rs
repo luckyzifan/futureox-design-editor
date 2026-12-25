@@ -3,7 +3,12 @@
 use super::*;
 pub(super) const MAGIC: &[u8; 8] = b"FXMAP001";
 pub(super) const FOOTER: u64 = 176;
-pub(super) const CONTRACT:&[u8]=b"futureox-source-index/1;rkyv=0.8;little-endian;unaligned;relative-pointers=64;policy=2;support=world-support-bits-v1";
+// The envelope hash pins the rkyv pointer width too, so an archive written by
+// a 64-bit build is never validated as a 32-bit i686 archive or vice versa.
+#[cfg(target_pointer_width = "64")]
+pub(super) const CONTRACT: &[u8] = b"futureox-source-index/1;rkyv=0.8;little-endian;unaligned;relative-pointers=64;policy=2;support=world-support-bits-v1";
+#[cfg(target_pointer_width = "32")]
+pub(super) const CONTRACT: &[u8] = b"futureox-source-index/1;rkyv=0.8;little-endian;unaligned;relative-pointers=32;policy=2;support=world-support-bits-v1";
 #[cfg_attr(not(feature = "mapped-source-snapshot"), allow(dead_code))]
 #[derive(Clone)]
 pub(super) struct Envelope {

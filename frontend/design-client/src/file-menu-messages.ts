@@ -21,6 +21,7 @@ const phrases = {
   collapseUi: ['收起界面', 'Collapse interface'],
   expandUi: ['展开界面', 'Expand interface'],
   localHome: ['本机首页', 'Local home'],
+  newFromTemplate: ['从模板新建…', 'New from Template…'],
   projectFolder: ['本机项目目录', 'Local project folder'],
   openLocalDesign: ['打开本机设计文件', 'Open local design file'],
   recover: ['恢复未保存的设计', 'Recover unsaved design'],

@@ -33,8 +33,18 @@ export function fittedCornerRadii(width: number, height: number, radii: readonly
   }) as [number, number, number, number]
 }
 
-export function rectangleCornerTarget(node: Pick<DesignNode, 'kind' | 'network' | 'vectorGeometry'>): boolean {
+export function rectangleCornerTarget(node: Pick<DesignNode, 'kind' | 'network' | 'vectorGeometry' | 'booleanOperation'>): boolean {
+  if (node.booleanOperation) return true
   return (node.kind === 'rectangle' || node.kind === 'frame' || node.kind === 'section') && !node.network && !node.vectorGeometry
+}
+
+/** Boolean/combined shapes expose one result-wide outer-contour radius. */
+export function uniformCornerTarget(node: Pick<DesignNode, 'booleanOperation'>): boolean {
+  return !!node.booleanOperation
+}
+
+export function cornerDisplayRadii(node: Pick<DesignNode, 'radii' | 'booleanOperation'>): readonly number[] {
+  return node.booleanOperation ? [node.radii[0] ?? 0, node.radii[0] ?? 0, node.radii[0] ?? 0, node.radii[0] ?? 0] : node.radii
 }
 
 export function cornerHandlePoint(width: number, height: number, radii: readonly number[], index: CornerIndex, minInset: number): Point {
@@ -786,7 +796,76 @@ function formatStopColor(space: string, rgb: readonly number[], alpha: number, i
   return `color(${space} ${channels}${includeAlpha ? ` / ${formatUnit(alpha)}` : ''})`
 }
 
-export function gradientStopColor(stops: readonly { offset: number; color: string }[], offset: number): string {
+function linearStopColor(value: StopColorValue, documentSpace?: string): [number, number, number] | null {
+  const space = value.hex ? (documentSpace === 'display-p3' ? 'display-p3' : 'srgb') : value.space
+  return convertStopColor(value.rgb, space, 'srgb-linear')
+}
+
+function linearSrgbToOklab([r, g, b]: readonly [number, number, number]): [number, number, number] {
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+  return [
+    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+  ]
+}
+
+function oklabToLinearSrgb([light, a, b]: readonly [number, number, number]): [number, number, number] {
+  const l = light + 0.3963377774 * a + 0.2158037573 * b
+  const m = light - 0.1055613458 * a - 0.0638541728 * b
+  const s = light - 0.0894841775 * a - 1.2914855480 * b
+  const lc = l * l * l, mc = m * m * m, sc = s * s * s
+  return [
+    +4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc,
+    -1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc,
+    -0.0041960863 * lc - 0.7034186147 * mc + 1.7076147010 * sc,
+  ]
+}
+
+/** Straight Oklab/Oklch ramp sampling matching design-kernel gradient_color.rs:
+ * alpha interpolates separately, and Oklch uses the shortest hue arc while a
+ * near-neutral endpoint borrows the chromatic endpoint's hue. */
+function perceptualStopColor(
+  start: StopColorValue, end: StopColorValue, t: number, polar: boolean, documentSpace?: string,
+): { rgb: [number, number, number]; alpha: number } | null {
+  const startLinear = linearStopColor(start, documentSpace)
+  const endLinear = linearStopColor(end, documentSpace)
+  if (!startLinear || !endLinear) return null
+  const coordinates = (linear: [number, number, number]): [number, number, number] => {
+    const [light, a, b] = linearSrgbToOklab(linear)
+    return polar ? [light, Math.hypot(a, b), Math.atan2(b, a)] : [light, a, b]
+  }
+  const a = coordinates(startLinear)
+  const b = coordinates(endLinear)
+  if (polar) {
+    if (a[1] < 0.000004) a[2] = b[2]
+    if (b[1] < 0.000004) b[2] = a[2]
+    if (b[2] - a[2] > Math.PI) b[2] -= Math.PI * 2
+    else if (b[2] - a[2] < -Math.PI) b[2] += Math.PI * 2
+  }
+  const mixed: [number, number, number] = [
+    a[0] + (b[0] - a[0]) * t,
+    a[1] + (b[1] - a[1]) * t,
+    a[2] + (b[2] - a[2]) * t,
+  ]
+  const lab: [number, number, number] = polar
+    ? [mixed[0], mixed[1] * Math.cos(mixed[2]), mixed[1] * Math.sin(mixed[2])]
+    : mixed
+  const rgb = oklabToLinearSrgb(lab)
+  if (rgb.some(channel => !Number.isFinite(channel))) return null
+  return { rgb, alpha: start.alpha + (end.alpha - start.alpha) * t }
+}
+
+function printableHex(rgb: readonly number[]): string {
+  return '#' + rgb.map(channel => Math.round(Math.max(0, Math.min(1, channel)) * 255).toString(16).padStart(2, '0')).join('')
+}
+
+export function gradientStopColor(
+  stops: readonly { offset: number; color: string }[], offset: number,
+  interpolation?: Paint['colorInterpolation'], documentSpace?: string,
+): string {
   const ordered = [...stops].sort((a, b) => a.offset - b.offset)
   const next = ordered.findIndex(stop => stop.offset >= offset)
   const right = next < 0 ? ordered[ordered.length - 1] : ordered[next]
@@ -797,9 +876,31 @@ export function gradientStopColor(stops: readonly { offset: number; color: strin
   const start = parseStopColor(left.color)
   const end = parseStopColor(right.color)
   if (!start || !end) return t < 0.5 ? left.color : right.color
-  // Preserve the historical byte-rounded hex interpolation for hex pairs.
   const startHex = start.hex
   const endHex = end.hex
+  if (interpolation === 'oklab' || interpolation === 'oklch') {
+    const sampled = perceptualStopColor(start, end, t, interpolation === 'oklch', documentSpace)
+    if (sampled) {
+      if (startHex && endHex) {
+        const target = documentSpace === 'display-p3' ? 'display-p3' : 'srgb'
+        const converted = convertStopColor(sampled.rgb, 'srgb-linear', target)
+        if (converted) return printableHex(converted)
+      } else {
+        const target = start.space === end.space
+          ? start.space
+          : startHex && !endHex
+            ? end.space
+            : start.space
+        const converted = convertStopColor(sampled.rgb, 'srgb-linear', target)
+        if (converted) {
+          const channels = converted.map(channel => Math.max(0, Math.min(1, channel)))
+          const includeAlpha = start.hasAlpha || end.hasAlpha || Math.abs(sampled.alpha - 1) > 1e-9
+          return formatStopColor(target, channels, sampled.alpha, includeAlpha)
+        }
+      }
+    }
+  }
+  // Preserve the historical byte-rounded hex interpolation for hex pairs.
   if (startHex && endHex) {
     const mixed = startHex.map((channel, index) =>
       Math.max(0, Math.min(255, Math.round(channel + (endHex[index] - channel) * t))))
@@ -818,9 +919,12 @@ export function gradientStopColor(stops: readonly { offset: number; color: strin
   return formatStopColor(targetSpace, mixed, alpha, start.hasAlpha || end.hasAlpha || Math.abs(alpha - 1) > 1e-9)
 }
 
-export function insertGradientStop(stops: Paint['stops'], offset: number): Paint['stops'] | null {
+export function insertGradientStop(
+  stops: Paint['stops'], offset: number,
+  interpolation?: Paint['colorInterpolation'], documentSpace?: string,
+): Paint['stops'] | null {
   if (!Number.isFinite(offset) || stops.length >= MAX_GRADIENT_STOPS) return null
   const clamped = Math.max(0, Math.min(1, offset))
   if (stops.some(stop => Math.abs(stop.offset - clamped) <= 0.01)) return null
-  return [...stops, { offset: clamped, color: gradientStopColor(stops, clamped) }].sort((a, b) => a.offset - b.offset)
+  return [...stops, { offset: clamped, color: gradientStopColor(stops, clamped, interpolation, documentSpace) }].sort((a, b) => a.offset - b.offset)
 }

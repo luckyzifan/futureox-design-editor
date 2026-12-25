@@ -161,7 +161,8 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
       commentSelection: panel.commentSelection,
     })),
     [text, setText] = useState(''),
-    [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'resolved'>('open'),
+    [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'resolved'>(() =>
+      (sketch ? sketchResolved : figmaResolved) ? 'all' : 'open'),
     [kindFilter, setKindFilter] = useState<'all' | 'comment' | 'annotation'>('all'),
     [pageScope, setPageScope] = useState<'current' | 'all'>('current'),
     [searchQuery, setSearchQuery] = useState(''),
@@ -172,6 +173,12 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
   const resolved = sketch ? sketchResolved : figmaResolved
   const reviewKindAllowed = (r: LocalReview) =>
     sketch ? r.kind === 'comment' && sketchComments : (r.kind === 'comment' ? figmaComments : figmaAnnotations)
+  const reviewAvailable = (r: LocalReview) => {
+    if (!reviewKindAllowed(r)) return false
+    if (r.resolved && !resolved) return false
+    if (sketch && r.kind !== 'comment' && r.resolved) return false
+    return true
+  }
   const reviewVisible = (r: LocalReview, showResolved = resolved) => {
     if (pageScope === 'current' && r.pageId !== s.page) return false
     if (!reviewKindAllowed(r)) return false
@@ -182,7 +189,13 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
     return !r.resolved || showResolved
   }
   const selectedReview = s.doc.reviews?.find((r) => r.id === s.commentSelection)
-  const current = selectedReview && reviewVisible(selectedReview) ? selectedReview : undefined
+  // A pin explicitly selected on the canvas must stay inspectable even when
+  // the list's status/search/page filters hide its row.
+  const current = selectedReview && reviewAvailable(selectedReview) ? selectedReview : undefined
+  useEffect(() => {
+    if (resolved && statusFilter === 'open') setStatusFilter('all')
+    else if (!resolved && statusFilter !== 'open') setStatusFilter('open')
+  }, [resolved, statusFilter])
   const draft = sketch && s.commentDraft?.kind === 'annotation' ? undefined : s.commentDraft
   function setResolved(on: boolean) {
     interfacePreference.set(sketch ? { sketchResolved: on } : { figmaResolved: on })

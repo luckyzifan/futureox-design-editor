@@ -8,6 +8,8 @@ export type SketchCommandSpec = {
   name: string
   script: string
   handler: string
+  setUp?: string
+  tearDown?: string
   defaultRunHandler?: boolean
   actions?: Record<string, string>
   supplierActions?: Record<string, string>

@@ -2,6 +2,8 @@ import React, { lazy, memo, Suspense, useEffect, useMemo, useState } from 'react
 import { screenToWorld, type CanvasCamera } from './canvas-camera'
 import { SPACING_RED } from './canvas-measurements'
 import { hitPrototypeHead, jumpToNode, prototypeArrowPoints, type prototypeLinks } from './canvas-navigation'
+import { sketchNavigationIndex, sketchPrimaryInteraction } from './sketch-prototype-actions'
+import { isSketchAutoLink, nextSketchFrame } from './sketch-auto-link'
 import type { SmartGuideSegment, SmartSnapResult, SnapDistanceLine } from './canvas-smart-guides'
 import type { Drag, Pen } from './canvas-types'
 import type { ResizeDimensionMatch } from './canvas-view'
@@ -40,6 +42,7 @@ import type { selectionHandles } from './selection-handles'
 import { insertSketchSegmentMidpoint } from './sketch-path-commands'
 import { TextPathHandlesSvg } from './TextPathOverlay'
 import { splitEdge } from './vector'
+import type { VectorOverlayEntry } from './vector-multi-edit'
 import { pointNetworkPatch } from './vector-point-corners'
 
 const InteractiveCropSvg = lazy(() =>
@@ -74,6 +77,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
   vectorNode,
   vectorVertices,
   vectorDegrees,
+  vectorNodes,
   displayedSnapshotPresent,
   dragRef,
   pencilActive,
@@ -91,6 +95,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
   onEditSketchAnchors,
   onStartHandleOrVertex,
   onStartEdgeBend,
+  onStartEdgeInsert,
   activeCropNode,
   cropFill,
   cropImageTransform,
@@ -130,6 +135,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
   vectorNode: (DesignNode & { network: Network }) | null
   vectorVertices: ReturnType<typeof vertexIndex> | undefined
   vectorDegrees: ReadonlyMap<string, number> | undefined
+  vectorNodes?: readonly VectorOverlayEntry[]
   displayedSnapshotPresent: boolean
   dragRef: React.MutableRefObject<Drag | null>
   pencilActive: boolean
@@ -154,6 +160,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
     control?: 'c1' | 'c2',
   ) => void
   onStartEdgeBend?: (e: React.PointerEvent, nodeId: string, edgeId: string) => void
+  onStartEdgeInsert?: (e: React.PointerEvent, nodeId: string, edgeId: string) => void
   activeCropNode: DesignNode | null | undefined
   cropFill: Paint | null | undefined
   cropImageTransform: Matrix | null | undefined
@@ -184,9 +191,26 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
   onSetHoveredLinkId: React.Dispatch<React.SetStateAction<string | null>>
   world: (event: { clientX: number; clientY: number }) => Point
 }) {
-  const { sketchMeasureColor, sketchPrototypeColor } = useInterfacePreferences()
+  const { sketchMeasureColor, sketchPrototypeColor, sketchHighlights } = useInterfacePreferences()
   const sketchMeasureInk = uiMode === 'sketch' ? sketchMeasureColor : ALIGNMENT_GUIDE
   const prototypeLinkInk = uiMode === 'sketch' ? sketchPrototypeColor : selectionColor
+  const sketchHeadLink = (() => {
+    if (uiMode !== 'sketch' || state.tool !== 'select' || state.sketchWire) return undefined
+    const usable = (id: string | null | undefined) => {
+      const node = id ? state.doc.nodes[id] : undefined
+      if (!id || !node || node.locked || node.kind === 'section' || node.kind === 'slice') return undefined
+      return id
+    }
+    const activeId = usable(sketchHighlights ? state.hover : undefined) ??
+      (state.selection.length === 1 ? usable(state.selection[0]) : undefined)
+    if (!activeId) return undefined
+    const existing = sketchPrimaryInteraction(state.doc.prototype?.interactions[activeId], activeId)
+    const action = existing?.actions[sketchNavigationIndex(existing)]
+    const targetId = isSketchAutoLink(action, activeId) ? nextSketchFrame(state.doc, activeId) : action?.target
+    const target = targetId ? state.doc.nodes[targetId] : undefined
+    if (!targetId || !target || target.visible === false || target.locked) return undefined
+    return { sourceId: activeId, targetId }
+  })()
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
   const [hoveredControl, setHoveredControl] = useState<string | null>(null)
   const selectedVertices = state.editingVertices?.length
@@ -207,12 +231,11 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
   const oy = rebaseLarge ? Math.floor(-displayView.y / zoom) : 0
   const rebasedViewX = displayView.x + ox * zoom
   const rebasedViewY = displayView.y + oy * zoom
-  const rebasedVectorMatrix: Matrix | null = vectorNode?.network
-    ? (() => {
-        const m = worldMatrix(state.doc, vectorNode.id)
-        return ox || oy ? [m[0], m[1], m[2], m[3], m[4] - ox, m[5] - oy] : m
-      })()
-    : null
+  const overlays: readonly VectorOverlayEntry[] = vectorNodes?.length
+    ? vectorNodes
+    : vectorNode?.network
+      ? [{ node: vectorNode, vertices: vectorVertices, degrees: vectorDegrees }]
+      : []
   return (
     <g
       data-canvas-camera-pan={panMarker}
@@ -221,16 +244,26 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
       transform={`translate(${rebasedViewX} ${rebasedViewY}) scale(${zoom})`}
       visibility={exactOverlayMatches || !!ownedDrag ? 'visible' : 'hidden'}
     >
-      {!hidePanChrome && vectorNode?.network && rebasedVectorMatrix && (
-        <g transform={matrixString(rebasedVectorMatrix)} pointerEvents={state.tool === 'pen' ? 'none' : undefined}>
-          {vectorNode.network.edges.map((edge) => {
-            const edgePath = edgeD(vectorNode.network!, edge, false, true, vectorVertices)
-            const edgeHovered = hoveredEdgeId === edge.id && !dragRef.current
+      {!hidePanChrome && overlays.map((entry) => {
+        const node = entry.node
+        const network = node.network
+        const matrix = worldMatrix(state.doc, node.id)
+        if (!matrix.every(Number.isFinite)) return null
+        const displayMatrix: Matrix = ox || oy
+          ? [matrix[0], matrix[1], matrix[2], matrix[3], matrix[4] - ox, matrix[5] - oy]
+          : matrix
+        const vertices = entry.vertices ?? vectorVertices
+        return (
+        <g key={node.id} transform={matrixString(displayMatrix)} pointerEvents={state.tool === 'pen' ? 'none' : undefined}>
+          {network.edges.map((edge) => {
+            const edgeKey = `${node.id}:${edge.id}`
+            const edgePath = edgeD(network, edge, false, true, vertices)
+            const edgeHovered = hoveredEdgeId === edgeKey && !dragRef.current
             const fromV = edgeHovered
-              ? (vectorVertices?.get(edge.from) ?? vectorNode.network!.vertices.find((v) => v.id === edge.from))
+              ? (vertices?.get(edge.from) ?? network.vertices.find((v) => v.id === edge.from))
               : undefined
             const toV = edgeHovered
-              ? (vectorVertices?.get(edge.to) ?? vectorNode.network!.vertices.find((v) => v.id === edge.to))
+              ? (vertices?.get(edge.to) ?? network.vertices.find((v) => v.id === edge.to))
               : undefined
             const midpoint = fromV && toV
               ? (edge.c1 || edge.c2
@@ -266,15 +299,16 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
               )}
               <path
                 data-testid="vector-edge-hit"
+                data-node-id={node.id}
                 data-edge-id={edge.id}
                 d={edgePath}
                 fill="none"
                 stroke="transparent"
                 strokeWidth={12 / zoom}
                 style={{ cursor: 'pointer' }}
-                onPointerEnter={() => setHoveredEdgeId(edge.id)}
-                onPointerLeave={() => setHoveredEdgeId((current) => (current === edge.id ? null : current))}
-                onContextMenu={onVectorContextMenu ? (e) => onVectorContextMenu(e, { nodeId: vectorNode.id, edgeId: edge.id }) : undefined}
+                onPointerEnter={() => setHoveredEdgeId(edgeKey)}
+                onPointerLeave={() => setHoveredEdgeId((current) => (current === edgeKey ? null : current))}
+                onContextMenu={onVectorContextMenu ? (e) => onVectorContextMenu(e, { nodeId: node.id, edgeId: edge.id }) : undefined}
                 onPointerDown={(e) => {
                   e.stopPropagation()
                   if (
@@ -290,7 +324,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
                     if (
                       exactOverlayMatches &&
                       !spaceHeldRef.current &&
-                      insertSketchSegmentMidpoint(editor, state.doc.nodes[vectorNode.id], edge.id)
+                      insertSketchSegmentMidpoint(editor, state.doc.nodes[node.id], edge.id)
                     ) {
                       e.preventDefault()
                       hostRef.current?.focus({ preventScroll: true })
@@ -299,7 +333,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
                   }
                   if (e.altKey)
                     editor.update(
-                      [vectorNode.id],
+                      [node.id],
                       (n) => {
                         const network = n.network ?? editablePointNetwork(n, uiMode === 'sketch')
                         splitEdge(network, edge.id)
@@ -307,8 +341,10 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
                       },
                       '分割路径段',
                     )
-                  else if (uiMode === 'figma' && (e.metaKey || e.ctrlKey) && !e.shiftKey)
-                    onStartEdgeBend?.(e, vectorNode.id, edge.id)
+                  else if ((e.metaKey || e.ctrlKey) && !e.shiftKey)
+                    onStartEdgeBend?.(e, node.id, edge.id)
+                  else if (!e.shiftKey && !spaceHeldRef.current)
+                    onStartEdgeInsert?.(e, node.id, edge.id)
                 }}
                 onDoubleClick={(e) => {
                   e.stopPropagation()
@@ -317,11 +353,11 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
                     e.button !== 0 ||
                     dragRef.current ||
                     pencilActive ||
-                    !editor.topSelection().includes(vectorNode.id)
+                    !editor.topSelection().includes(node.id)
                   )
                     return
                   editor.update(
-                    [vectorNode.id],
+                    [node.id],
                     (n) => {
                       const network = n.network ?? editablePointNetwork(n, uiMode === 'sketch')
                       splitEdge(network, edge.id)
@@ -337,29 +373,36 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
                   return null
                 const p = edge[control]
                 if (!p) return null
-                const v = vectorVertices?.get(anchorId)
-                  ?? vectorNode.network!.vertices.find((vertex) => vertex.id === anchorId)
+                const v = vertices?.get(anchorId)
+                  ?? network.vertices.find((vertex) => vertex.id === anchorId)
                 if (!v) return null
-                const controlKey = `${edge.id}:${control}`
+                const controlKey = `${edgeKey}:${control}`
                 const controlHovered = hoveredControl === controlKey
+                const controlSelected = !!state.editingHandle &&
+                  state.editingHandle.nodeId === node.id && state.editingHandle.edgeId === edge.id &&
+                  state.editingHandle.control === control
                 return (
                     <g key={control}>
-                      <line x1={v.x} y1={v.y} x2={p.x} y2={p.y} stroke={controlHovered ? selectionColor : '#99ceff'} strokeWidth={(controlHovered ? 1.5 : 1) / zoom} />
+                      <line x1={v.x} y1={v.y} x2={p.x} y2={p.y} stroke={controlSelected ? selectionColor : controlHovered ? selectionColor : '#99ceff'} strokeWidth={((controlSelected || controlHovered) ? 1.5 : 1) / zoom} />
                       <circle
                         data-testid="vector-control"
+                        data-node-id={node.id}
+                        data-edge-id={edge.id}
+                        data-control={control}
+                        data-selected={controlSelected ? 'true' : undefined}
                         data-hovered={controlHovered ? 'true' : undefined}
                         cx={p.x}
                         cy={p.y}
-                        r={(controlHovered ? 4.75 : 3.5) / zoom}
-                        fill={controlHovered ? '#e6f4ff' : 'white'}
+                        r={((controlSelected || controlHovered) ? 4.75 : 3.5) / zoom}
+                        fill={controlSelected ? selectionColor : controlHovered ? '#e6f4ff' : 'white'}
                         stroke={uiMode === 'sketch' ? selectionColor : '#0d99ff'}
-                        strokeWidth={(controlHovered ? 1.5 : 1) / zoom}
+                        strokeWidth={((controlSelected || controlHovered) ? 1.5 : 1) / zoom}
                         style={{ cursor: 'move' }}
                         onPointerEnter={() => setHoveredControl(controlKey)}
                         onPointerLeave={() => setHoveredControl((current) => (current === controlKey ? null : current))}
                         onPointerDown={(e) => {
                           e.stopPropagation()
-                          onStartHandleOrVertex(e, 'handle', vectorNode.id, undefined, edge.id, control)
+                          onStartHandleOrVertex(e, 'handle', node.id, undefined, edge.id, control)
                         }}
                       />
                     </g>
@@ -368,9 +411,9 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
             </React.Fragment>
             )
           })}
-          {vectorNode.network.vertices.map((v) => {
-            const mode = explicitCurveMode(vectorNode.network!, v.id)
-            const degree = vectorDegrees?.get(v.id) ?? 0
+          {network.vertices.map((v) => {
+            const mode = explicitCurveMode(network, v.id)
+            const degree = entry.degrees?.get(v.id) ?? vectorDegrees?.get(v.id) ?? 0
             const accent = selectionColor
             const isSelected = selectedVertexSet.has(v.id)
             const isHovered = vectorAnchorHover === v.id
@@ -393,7 +436,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
                 )}
                 <rect
                   data-testid="vector-anchor"
-                  data-node-id={vectorNode.id}
+                  data-node-id={node.id}
                   data-vertex-id={v.id}
                   data-vertex-degree={degree}
                   data-curve-mode={mode}
@@ -409,10 +452,10 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
                   style={{ cursor: 'move' }}
                   onPointerEnter={() => onSetVectorAnchorHover(v.id)}
                   onPointerLeave={() => onSetVectorAnchorHover((current) => (current === v.id ? null : current))}
-                  onContextMenu={onVectorContextMenu ? (e) => onVectorContextMenu(e, { nodeId: vectorNode.id, vertexId: v.id }) : undefined}
+                  onContextMenu={onVectorContextMenu ? (e) => onVectorContextMenu(e, { nodeId: node.id, vertexId: v.id }) : undefined}
                   onPointerDown={(e) => {
                     e.stopPropagation()
-                    onStartHandleOrVertex(e, 'vertex', vectorNode.id, v.id)
+                    onStartHandleOrVertex(e, 'vertex', node.id, v.id)
                   }}
                   onDoubleClick={(e) => {
                     e.stopPropagation()
@@ -421,16 +464,16 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
                       e.button !== 0 ||
                       dragRef.current ||
                       pencilActive ||
-                      !editor.topSelection().includes(vectorNode.id)
+                      !editor.topSelection().includes(node.id)
                     )
                       return
                     if (uiMode === 'sketch') {
                       if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey)
-                        onEditSketchAnchors([v.id], undefined, vectorNode.id)
+                        onEditSketchAnchors([v.id], undefined, node.id)
                       return
                     }
                     editor.update(
-                      [vectorNode.id],
+                      [node.id],
                       (n) => {
                         const network = n.network ?? editablePointNetwork(n)
                         toggleAnchorSmoothing(network, v.id)
@@ -446,7 +489,8 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
             )
           })}
         </g>
-      )}
+        )
+      })}
       {activeCropNode && cropFill?.image && cropImageTransform && (
         <Suspense fallback={null}>
           <InteractiveCropSvg
@@ -768,12 +812,15 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
               />
             )}
             <path d={pathD} fill="none" stroke={prototypeLinkInk} strokeWidth={(activeLink ? 3 : 2) / zoom} pointerEvents="none" />
-            <polygon
-              data-testid="prototype-link-arrow"
-              points={prototypeArrowPoints(link.to, link.c2, zoom).map((point) => `${point.x},${point.y}`).join(' ')}
-              fill={prototypeLinkInk}
-              pointerEvents="none"
-            />
+            {!(uiMode === 'sketch' && !link.offPage && sketchHeadLink?.sourceId === link.sourceId &&
+                sketchHeadLink.targetId === link.targetId) && (
+              <polygon
+                data-testid="prototype-link-arrow"
+                points={prototypeArrowPoints(link.to, link.c2, zoom).map((point) => `${point.x},${point.y}`).join(' ')}
+                fill={prototypeLinkInk}
+                pointerEvents="none"
+              />
+            )}
             {link.label && (
               <text x={link.to.x + 8 / zoom} y={link.to.y - 8 / zoom} fontSize={11 / zoom} fill={prototypeLinkInk} pointerEvents="none">
                 {link.label}

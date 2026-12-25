@@ -1,6 +1,7 @@
 use base64::Engine as _;
 use futureox_design_kernel::{
     Engine, RenderOptions, View,
+    color::ColorSettings,
     export_formats::{TranscodeExtraOptions, transcode_with_full_options},
     fig::{export_fig, import_fig_native},
     paint::{extract_tiff_page_data_uri, inspect_tiff_data_uri},
@@ -88,6 +89,20 @@ fn build_multipage_rgb_tiff(pages: &[(u32, u32, [u8; 3])]) -> Vec<u8> {
         let pixels: Vec<u8> = std::iter::repeat_n(rgb, (w * h) as usize).flatten().collect();
         encoder
             .write_image::<tiff::encoder::colortype::RGB8>(w, h, &pixels)
+            .unwrap();
+    }
+    buf
+}
+
+fn build_multipage_rgba32f_tiff(pages: &[(u32, u32, [f32; 4])]) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut encoder = tiff::encoder::TiffEncoder::new(std::io::Cursor::new(&mut buf)).unwrap();
+    for &(w, h, rgba) in pages {
+        let pixels: Vec<f32> = std::iter::repeat_n(rgba, (w * h) as usize)
+            .flatten()
+            .collect();
+        encoder
+            .write_image::<tiff::encoder::colortype::RGBA32Float>(w, h, &pixels)
             .unwrap();
     }
     buf
@@ -247,6 +262,126 @@ fn issue_3150_multipage_tiff_inspect_and_extract_pages() {
     };
     assert_eq!(decode_px(&p0.data), [0xdd, 0x22, 0x33, 255]);
     assert_eq!(decode_px(&p1.data), [0x22, 0x55, 0xbb, 255]);
+}
+
+#[test]
+fn issue_5983_wide_tiff_pages_follow_admission_dimension_limit() {
+    let tiff_bytes = build_multipage_rgb_tiff(&[
+        (9000, 100, [0xdd, 0x22, 0x33]),
+        (100, 9000, [0x22, 0x55, 0xbb]),
+    ]);
+    let uri = format!(
+        "data:image/tiff;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&tiff_bytes)
+    );
+    let pages = inspect_tiff_data_uri(&uri).unwrap();
+    assert_eq!((pages[0].width, pages[0].height), (9000, 100));
+    assert_eq!((pages[1].width, pages[1].height), (100, 9000));
+    let horizontal = extract_tiff_page_data_uri(&uri, 0, None).unwrap();
+    let vertical = extract_tiff_page_data_uri(&uri, 1, None).unwrap();
+    assert_eq!((horizontal.width, horizontal.height), (9000, 100));
+    assert_eq!((vertical.width, vertical.height), (100, 9000));
+    assert!(horizontal.data.starts_with("data:image/png;base64,"));
+    assert!(vertical.data.starts_with("data:image/png;base64,"));
+    for (page, (expected_w, expected_h), expected) in [
+        (horizontal, (9000, 100), [0xdd, 0x22, 0x33, 255]),
+        (vertical, (100, 9000), [0x22, 0x55, 0xbb, 255]),
+    ] {
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(page.data.strip_prefix("data:image/png;base64,").unwrap())
+            .unwrap();
+        let decoded = image::load_from_memory_with_format(&raw, image::ImageFormat::Png).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (expected_w, expected_h));
+        assert_eq!(decoded.to_rgba8().get_pixel(0, 0).0, expected);
+    }
+}
+
+#[test]
+fn issue_5983_float32_tiff_page_preserves_hdr_precision() {
+    let source = [2.0f32, 0.25, 0.5, 1.0];
+    let tiff_bytes = build_multipage_rgba32f_tiff(&[(2, 1, source), (1, 1, [0.5, 0.5, 0.5, 1.0])]);
+    let uri = format!(
+        "data:image/tiff;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&tiff_bytes)
+    );
+    let settings = ColorSettings::default();
+    assert!(
+        extract_tiff_page_data_uri(&uri, 0, None)
+            .unwrap_err()
+            .contains("color-managed")
+    );
+    let extracted = extract_tiff_page_data_uri(&uri, 0, Some(settings)).unwrap();
+    assert_eq!((extracted.width, extracted.height), (2, 1));
+    assert!(extracted.data.starts_with("data:image/png;base64,"));
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(extracted.data.strip_prefix("data:image/png;base64,").unwrap())
+        .unwrap();
+    assert!(raw.windows(4).any(|window| window == b"foXf"));
+
+    let single = futureox_design_kernel::raster_import::extract_tiff_single_page_bytes(&tiff_bytes, 0)
+        .unwrap()
+        .0;
+    let original_uri = format!(
+        "data:image/tiff;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&single)
+    );
+    let document = |image_uri: &str| {
+        json!({
+            "schemaVersion": 38,
+            "id": "00000000-0000-4000-8000-000000000030",
+            "name": "HDR TIFF",
+            "colorManagement": settings,
+            "pages": [{
+                "id": "p",
+                "name": "Page",
+                "background": "#ffffff",
+                "children": ["image"]
+            }],
+            "nodes": {
+                "image": {
+                    "id": "image",
+                    "kind": "rectangle",
+                    "width": 2.0,
+                    "height": 1.0,
+                    "fills": [{
+                        "id": "f",
+                        "kind": "image",
+                        "image": image_uri,
+                        "color": "#ffffff",
+                        "fit": "stretch"
+                    }]
+                }
+            }
+        })
+        .to_string()
+    };
+    let mut png_engine = Engine::new();
+    png_engine
+        .load_document(&document(&extracted.data))
+        .unwrap();
+    let png_surface = png_engine.image_data(&extracted.data).unwrap();
+    let mut tiff_engine = Engine::new();
+    tiff_engine.load_document(&document(&original_uri)).unwrap();
+    let tiff_surface = tiff_engine.image_data(&original_uri).unwrap();
+    assert_eq!(png_surface.pixels.len(), 2);
+    assert_eq!(
+        png_surface
+            .pixels
+            .iter()
+            .map(|pixel| pixel.0.map(f32::to_bits))
+            .collect::<Vec<_>>(),
+        tiff_surface
+            .pixels
+            .iter()
+            .map(|pixel| pixel.0.map(f32::to_bits))
+            .collect::<Vec<_>>(),
+        "extracted HDR PNG must match direct float32 TIFF decoding"
+    );
+    assert!(
+        png_surface.pixels[0].0[0] > 1.0,
+        "HDR sample must not clamp to 16-bit/1.0: {:?}",
+        png_surface.pixels[0]
+    );
 }
 
 #[test]

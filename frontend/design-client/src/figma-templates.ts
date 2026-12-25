@@ -1,6 +1,8 @@
 import type { Editor } from './engine'
-import { currentNewDocumentColorProfile, type InterfaceLocale, type SketchNewDocumentColorProfile } from './interface-preference'
+import { currentNewDocumentColorProfile, interfacePreference, type InterfaceLocale, type SketchNewDocumentColorProfile } from './interface-preference'
+import { installBuiltinSketchLibrariesIntoDocument } from './sketch-builtin-libraries'
 import { blankForLocale, node, paint, stroke, uid, validateDocument, type DesignDocument, type DesignNode } from './model'
+import { documentFromDesignTemplate } from './design-templates'
 import { documentFromHomeTemplate } from './home-templates'
 import { importClipboardDependencies, remapReferences } from './components'
 import { remapDesignDependencies } from './design-system'
@@ -305,7 +307,11 @@ export function documentFromTemplate(id: string, locale: InterfaceLocale = 'zh-C
     const library = documentFromLibraryTemplate(id, locale, colorProfile)
     if (library) return library
   }
-  return documentFromHomeTemplate(id, locale, colorProfile)
+  const design = documentFromDesignTemplate(id, locale, colorProfile)
+  const result = design ?? documentFromHomeTemplate(id, locale, colorProfile)
+  return interfacePreference.getSnapshot().uiMode === 'sketch'
+    ? installBuiltinSketchLibrariesIntoDocument(result)
+    : result
 }
 
 export function figmaTemplateSummaries(locale: InterfaceLocale = 'zh-CN'): FigmaTemplateSummary[] {

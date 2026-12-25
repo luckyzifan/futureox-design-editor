@@ -4,7 +4,7 @@ import vm from 'node:vm'
 import { unzipSync } from 'fflate'
 import { expect,test,vi } from 'vitest'
 import { Editor } from './engine'
-import { installTestGlobals } from './test-dom'
+import { createTestDom, installTestGlobals, type TestDom } from './test-dom'
 import { encodeDocumentBinary } from './kernel/binfmt'
 import { import_sketch_json,VectorEngine,transcode_export_png } from './generated/design-kernel/design_kernel'
 import { parseDocumentJson } from './document-compact-json'
@@ -53,6 +53,7 @@ test.skipIf(lfsPointer)('#6120 installed RecursiveExport preserves the real 117 
  commands:[{script:'script.js',name:'RecursiveExport',handlers:{run:'onRun'},identifier:'run'}]},new Map([['script.js',mod.ADAPTED_SKETCH_RECURSIVE_EXPORT_SCRIPT]]))
  const msgs:Array<Record<string,unknown>>=[]
  const run=await openPlugin(editor,bundle,{command:'run',onPostMessage:v=>{if(v&&typeof v==='object')msgs.push(v as Record<string,unknown>)}})
+ let ui: TestDom | undefined
  try{
   await run.deliver({type:'ready'});const plan=msgs.filter(m=>m.type==='plan').at(-1)!
   console.log('PLAN',JSON.stringify(plan))
@@ -60,13 +61,18 @@ test.skipIf(lfsPointer)('#6120 installed RecursiveExport preserves the real 117 
   await vi.waitFor(()=>expect(msgs.find(m=>m.type==='export-complete')).toBeTruthy(),{timeout:60_000})
   const completed=msgs.filter(m=>m.type==='export-complete').at(-1)
   const script=/<script>([\s\S]*?)<\/script>/.exec(run.ui?.html??'')![1]
-  const sandbox:Record<string,unknown>={Uint8Array,Uint32Array,DataView,TextEncoder,atob:(s:string)=>Buffer.from(s,'base64').toString('binary'),parent:{postMessage(){}},window:{},document:{getElementById:()=>({addEventListener(){},classList:{add(){},remove(){}},appendChild(){}}),querySelectorAll:()=>[]}}
-  vm.runInNewContext(script,sandbox)
+  ui=createTestDom(run.ui?.html??'',{runScripts:'outside-only'})
+  const sandbox=ui.window as unknown as Record<string,unknown>
+  Object.assign(sandbox,{Uint8Array,Uint32Array,DataView,TextEncoder,atob:(s:string)=>Buffer.from(s,'base64').toString('binary'),postMessage(){}})
+  vm.runInContext(script,ui.getInternalVMContext())
+  const scope=ui.window.document.getElementById('scope-select')!
+  scope.click();expect(scope.getAttribute('aria-expanded')).toBe('true')
+  scope.click();expect(scope.getAttribute('aria-expanded')).toBe('false')
   let archive: Uint8Array | undefined
   sandbox.triggerZipDownload=(files: Array<{path:string;bytes:Uint8Array}>)=>{
     archive=(sandbox.buildZip as (input:typeof files)=>Uint8Array)(files)
   }
-  const onmessage=(sandbox.window as {onmessage:(event:unknown)=>void}).onmessage
+  const onmessage=(sandbox as {onmessage:(event:unknown)=>void}).onmessage
   for(const msg of msgs.filter(m=>m.type==='export-start'||m.type==='export-item-part'||m.type==='export-item'||m.type==='export-complete'))onmessage({data:{pluginMessage:msg}})
   expect(archive).toBeDefined()
   const zip=unzipSync(archive!)
@@ -99,5 +105,5 @@ test.skipIf(lfsPointer)('#6120 installed RecursiveExport preserves the real 117 
   expect(Object.keys(unzipSync(archive!))).toEqual(['next.png'])
   expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
   expect((completed?.skipped as number)).toBe(0)
- }finally{run.close();editor.dispose();workers.forEach(w=>w.terminate());vi.unstubAllGlobals()}
+ }finally{ui?.window.close();run.close();editor.dispose();workers.forEach(w=>w.terminate());vi.unstubAllGlobals()}
 },120_000)

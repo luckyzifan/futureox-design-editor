@@ -22,6 +22,8 @@ import {
   readSketchExportSize,
   removeSketchExportFormatIndex,
   setSketchExportSize,
+  setSketchExportTrim,
+  sketchTrimsExport,
   subtreeNeedsExplicitColorEncoding,
   type SketchExportPresetId,
 } from './export-metadata'
@@ -102,6 +104,9 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
   const blockedMixed = anySettings && missingSettings
   const blockedEncoding = explicit && !selectedEncoding
   const exportDisabled = busy || editor.state.busy || editor.interactionActive || blockedEmpty || blockedMixed || unsupported || blockedEncoding
+  const trimStates = currentNodes.map(node => sketchTrimsExport(doc, node))
+  const trimChecked = trimStates.length > 0 && trimStates.every(Boolean)
+  const trimMixed = trimStates.some(Boolean) && !trimChecked
 
   const applyFormat = (index: number, nextFormat: ExportSetting['format']) => {
     if (!canEdit || !commitPendingEdits(editor)) return
@@ -309,6 +314,24 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
       })}
     </div>}
     {rows.length === 0 && <p className="muted multi-export-empty">{en ? 'No export presets' : '暂无导出预设'}</p>}
+    {sketch && anySettings && <label className="check-row sketch-export-trim multi-export-trim">
+      <input
+        type="checkbox"
+        aria-label={en ? 'Trim transparent pixels' : '修剪透明像素'}
+        aria-checked={trimMixed ? 'mixed' : trimChecked}
+        ref={input => { if (input) input.indeterminate = trimMixed }}
+        checked={trimChecked}
+        disabled={busy || !canEdit}
+        onChange={event => {
+          const trim = event.currentTarget.checked
+          if (!canEdit || !commitPendingEdits(editor)) return
+          editor.updateProperties(editableIds, (target, document) => {
+            setSketchExportTrim(document, target, trim)
+          }, '修剪透明像素')
+        }}
+      />
+      {en ? 'Trim transparent pixels' : '修剪透明像素'}
+    </label>}
     {managed && <label className="labeled-select multi-export-encoding">{tr('输出编码')}
       <AppSelect
         ariaLabel={en ? 'Output encoding for selection' : '所选图层导出输出编码'}

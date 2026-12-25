@@ -77,6 +77,7 @@ fn main() {
             spread_method: None,
             source_node_id: None,
             mesh: None,
+            shader: None,
         });
     }
     let doc = if std::env::var("NEST").is_ok() {

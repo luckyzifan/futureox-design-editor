@@ -1047,7 +1047,7 @@ fn strokes_from_paints(
             {
                 if let Some(paint) = importer.paint(paint, &mut notes) {
                     strokes.push(Stroke {
-                        side_weights: None,
+                        side_weights: None, stroke_side: None,
                         start_marker: Marker::None,
                         end_marker: entry_cap.1,
                         id: String::new(),
@@ -1077,7 +1077,7 @@ fn strokes_from_paints(
         {
             if let Some(paint) = importer.paint(paint, &mut notes) {
                 strokes.push(Stroke {
-                    side_weights: None,
+                    side_weights: None, stroke_side: None,
                     start_marker: Marker::None,
                     end_marker: cap.1,
                     id: String::new(),
@@ -1821,23 +1821,12 @@ fn apply_effects(
                     (vars.kind_by_id.get(&target).map(String::as_str) == Some(want))
                         .then_some(target)
                 };
-                if let Some(cvar) = effect
-                    .get("colorVar")
-                    .or_else(|| effect.get("boundVariables").and_then(|b| b.get("color")))
-                    && let Some(target) = target_for(cvar, "color")
+                for (fig_key, bv_key, out_field, expected) in
+                    super::document::effect_binding_fields(kind)
                 {
-                    bindings.insert(format!("effects.{index}.color"), target);
-                }
-                for (fig_key, bv_key, out_field) in [
-                    ("radiusVar", "radius", "radius"),
-                    ("spreadVar", "spread", "spread"),
-                    ("xVar", "offsetX", "x"),
-                    ("yVar", "offsetY", "y"),
-                ] {
-                    if let Some(v) = effect
-                        .get(fig_key)
-                        .or_else(|| effect.get("boundVariables").and_then(|b| b.get(bv_key)))
-                        && let Some(target) = target_for(v, "number")
+                    if let Some(v) = effect.get(fig_key).or_else(|| {
+                        effect.get("boundVariables").and_then(|b| b.get(bv_key))
+                    }) && let Some(target) = target_for(v, expected)
                     {
                         bindings.insert(format!("effects.{index}.{out_field}"), target);
                     }

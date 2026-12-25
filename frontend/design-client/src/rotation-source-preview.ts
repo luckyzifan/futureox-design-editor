@@ -1,7 +1,7 @@
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import type { ColorSpace } from './color'
 import { isIdentityImageAdjust } from './model'
-import { apply, bounds, boxPoints } from './commands/affine'
+import { apply, bounds, boxPoints, multiply } from './commands/affine'
 import { intersects, unionBounds, type SceneEntry } from './geometry'
 import { color_fully_opaque, rotation_source_preview_allowed } from './generated/design-kernel/design_kernel'
 import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
@@ -905,18 +905,23 @@ export function mountRotationSource(host: HTMLElement, options: {
   let holding = false
   let waiting: import('./model').DesignDocument | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  let baseDelta: Matrix | undefined
+  let lastDelta: Matrix | undefined
   const layer: GestureFollowLayer = {
+    ids: options.ids, rotatable: true, rotationSource: true,
     get holding() { return holding },
     get waiting() { return waiting },
     reconceal(next) { if (!destroyed) concealCanvasFeedback(next, options.ids, hidden) },
     place(worldDelta, screen, degrees) {
       if (destroyed) return
-      const warp = screenWarp(view, worldDelta)
+      const effective = baseDelta ? multiply(worldDelta, baseDelta) : worldDelta
+      const warp = screenWarp(view, effective)
       if (!warp) return
+      lastDelta = effective
       source.style.transform = `matrix(${elementMatrix(warp, rect).join(',')})`
       if (polygon) {
         const camera = followCamera(view)
-        const rotatedWorld = options.corners.map(corner => apply(worldDelta, corner))
+        const rotatedWorld = options.corners.map(corner => apply(effective, corner))
         polygon.setAttribute('points', rotatedWorld.map(corner => {
           const at = apply(camera, corner)
           return `${at.x},${at.y}`
@@ -957,7 +962,14 @@ export function mountRotationSource(host: HTMLElement, options: {
     },
     holdForCommit() {
       holding = true
+      baseDelta = lastDelta
       if (ownedHint) ownedHint.style.display = 'none'
+    },
+    reclaim() {
+      clearTimeout(timer)
+      timer = undefined
+      waiting = undefined
+      holding = false
     },
     waitFor(next) {
       holding = true
@@ -1610,22 +1622,27 @@ export function mountRotationComposite(host: HTMLElement, options: {
   let holding = false
   let waiting: DesignDocument | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  let baseDelta: Matrix | undefined
+  let lastDelta: Matrix | undefined
   const layer: RotationCompositeLayer = {
     composite: true,
     spriteCount: placed.length,
+    ids: options.ids, rotatable: true,
     get holding() { return holding },
     get waiting() { return waiting },
     reconceal(next) { if (!destroyed) concealCanvasFeedback(next, options.ids, hidden) },
     place(worldDelta, screen, degrees) {
       if (destroyed) return
-      const warp = screenWarp(view, worldDelta)
+      const effective = baseDelta ? multiply(worldDelta, baseDelta) : worldDelta
+      const warp = screenWarp(view, effective)
       if (!warp) return
+      lastDelta = effective
       for (const sprite of placed) {
         sprite.element.style.transform = `matrix(${elementMatrix(warp, sprite.origin).join(',')})`
       }
       const camera = followCamera(view)
       if (polygon) {
-        const rotatedWorld = options.corners.map(corner => apply(worldDelta, corner))
+        const rotatedWorld = options.corners.map(corner => apply(effective, corner))
         polygon.setAttribute('points', rotatedWorld.map(corner => {
           const at = apply(camera, corner)
           return `${at.x},${at.y}`
@@ -1654,7 +1671,7 @@ export function mountRotationComposite(host: HTMLElement, options: {
       }
       for (const member of memberPolygons) {
         member.element.setAttribute('points', member.corners.map(corner => {
-          const at = apply(camera, apply(worldDelta, corner))
+          const at = apply(camera, apply(effective, corner))
           return `${at.x},${at.y}`
         }).join(' '))
       }
@@ -1672,7 +1689,14 @@ export function mountRotationComposite(host: HTMLElement, options: {
     },
     holdForCommit() {
       holding = true
+      baseDelta = lastDelta
       if (ownedHint) ownedHint.style.display = 'none'
+    },
+    reclaim() {
+      clearTimeout(timer)
+      timer = undefined
+      waiting = undefined
+      holding = false
     },
     waitFor(next) {
       holding = true

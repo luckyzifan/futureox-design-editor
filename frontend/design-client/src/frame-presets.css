@@ -7,10 +7,40 @@
 .frame-preset-subbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--workspace-muted); }
 .frame-preset-subbar label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--workspace-text); }
 .frame-preset-panel p { margin: 0; font-size: 12px; line-height: 1.45; color: var(--workspace-muted); }
+.sketch-asset-picker-panel { width: min(620px, 100%); }
+.sketch-asset-picker-body { display: flex; align-items: flex-start; gap: 10px; min-height: 0; }
+.sketch-asset-picker-body .sketch-asset-picker-list { flex: 1 1 auto; min-width: 0; margin: 0; }
 .sketch-asset-picker-list { display: grid; gap: 2px; max-height: 240px; overflow: auto; padding: 4px; border: 1px solid var(--workspace-border, #e6e6e6); border-radius: 8px; background: var(--workspace-panel, #fff); }
-.sketch-asset-picker-list button { text-align: left; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; }
+.sketch-asset-picker-list button { width: 100%; text-align: left; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; }
 .sketch-asset-picker-list button[aria-selected="true"] { background: var(--workspace-selected, #eceeff); color: var(--workspace-text); }
 .sketch-asset-picker-list button:hover { background: var(--workspace-hover, #f1f1f3); }
+.sketch-asset-picker-option { display: flex; align-items: center; gap: 8px; }
+.sketch-asset-picker-preview { display: grid; width: 28px; height: 28px; flex: none; place-items: center; overflow: hidden; border-radius: 6px; background: var(--workspace-field, #f6f1ea); box-shadow: inset 0 0 0 1px var(--workspace-border, #e6dfd4); }
+.sketch-asset-picker-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sketch-asset-picker-source { flex: none; color: var(--workspace-muted, #746c64); font-size: 10.5px; }
+.sketch-asset-picker-preview .asset-source,
+.sketch-asset-picker-large-frame .asset-source { display: grid; width: 86%; height: 86%; place-items: center; overflow: hidden; color: var(--workspace-muted, #746c64); }
+.sketch-asset-picker-preview .asset-source img,
+.sketch-asset-picker-large-frame .asset-source img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
+.sketch-asset-picker-preview .asset-color-chip { width: 17px; height: 17px; border-radius: 50%; box-shadow: inset 0 0 0 1px #0002; }
+.sketch-asset-picker-large { display: flex; width: 168px; flex: 0 0 168px; min-width: 0; flex-direction: column; gap: 5px; padding: 8px; box-sizing: border-box; border: 1px solid var(--workspace-border, #e6dfd4); border-radius: 8px; background: var(--workspace-field, #f6f1ea); }
+.sketch-asset-picker-large-frame {
+  display: grid; width: 100%; aspect-ratio: 1; place-items: center; overflow: hidden; border-radius: 7px;
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(45deg, #d9d9de 25%, transparent 25%),
+    linear-gradient(-45deg, #d9d9de 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #d9d9de 75%),
+    linear-gradient(-45deg, transparent 75%, #d9d9de 75%);
+  background-size: 14px 14px; background-position: 0 0, 0 7px, 7px -7px, -7px 0;
+  box-shadow: inset 0 0 0 1px var(--workspace-border, #e6dfd4);
+}
+.sketch-asset-picker-large-frame .asset-color-chip { width: 54px; height: 54px; border-radius: 50%; box-shadow: inset 0 0 0 1px #0002; }
+.sketch-asset-picker-large strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.sketch-asset-picker-large small { color: var(--workspace-muted, #746c64); font-size: 10.5px; }
+.sketch-asset-picker-large p { margin: 0; max-height: 4.2em; overflow: hidden; color: var(--workspace-muted, #746c64); font-size: 10.5px; line-height: 1.4; }
+.search-match { padding: 0; border-radius: 2px; background: transparent; color: inherit; box-shadow: inset 0 -2px 0 #f5b800; }
+@media (max-width: 520px) { .sketch-asset-picker-body { flex-direction: column; } .sketch-asset-picker-large { width: 100%; flex-basis: auto; } }
 .frame-preset-list { max-height: 260px; overflow: auto; border: 1px solid var(--workspace-border, #e6e6e6); border-radius: 8px; padding: 4px; background: var(--workspace-panel, #ffffff); }
 .frame-preset-list button { width: 100%; padding: 7px 10px; text-align: left; background: transparent; border: 0; border-radius: 6px; color: inherit; font-size: 12px; cursor: pointer; }
 .frame-preset-list button span:last-child { color: var(--workspace-muted); font-variant-numeric: tabular-nums; font-size: 11px; }

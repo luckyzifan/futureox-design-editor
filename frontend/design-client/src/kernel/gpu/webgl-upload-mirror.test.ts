@@ -140,6 +140,16 @@ test('a long program pads whole rows and a context loss forgets the uploaded wor
   expect(uploads(calls, 'texImage2D')).toHaveLength(1)
 })
 
+test('an asynchronously lost WebGL context is observed before the next operation', async () => {
+  const { driver } = fixture()
+  let lost = false
+  driver.gl.isContextLost = () => lost
+  driver.gl.finish = () => {}
+  lost = true
+  await expect(driver.checkpoint()).rejects.toThrow('GPU 设备已丢失')
+  expect(driver.lost).toBe(true)
+})
+
 test('context limits are read once per context', () => {
   const { driver, calls } = fixture()
   expect(driver.textureSizeLimit()).toBe(16384)

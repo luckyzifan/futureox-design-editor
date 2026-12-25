@@ -256,23 +256,191 @@ test.each(['0', undefined, '1'])('same-zoom pan overlap is bounded and gated by 
   } finally { vi.unstubAllEnvs() }
 })
 
-test('double buffer never speculates on an edit or a zoom, and reattachment revokes both slots', async () => {
+test.each([true, false])('active zoom samples overlap within one pending mailbox and wait for completion and ACK (early ACK=%s)', async early => {
   vi.stubEnv('VITE_DESIGN_DOUBLE_BUFFER_PRESENT', '1')
   try {
     const f = fixture()
-    const pan = (x: number) => ({ ...f.frame(x), panGesture: true })
-    f.presenter.draw(pan(0))
+    const zoomFrame = (z: number): ResidentFrame => ({
+      ...f.frame(0), view: { x: 0, y: 0, zoom: z }, zoomSample: true,
+    })
+    const firstFrame = zoomFrame(1), secondFrame = zoomFrame(1.25), thirdFrame = zoomFrame(1.5)
+    f.presenter.draw(firstFrame)
+    const first = f.queue.epoch
+    f.presenter.draw(secondFrame)
+    expect(f.queue.epoch).toBe(first)
+    f.queue.completeThrough(first)
+    await flush()
+    const front = f.reports.at(-1) as any
+    expect(front.presented.view.zoom).toBe(1)
+    const second = f.queue.epoch
+    expect(second).toBeGreaterThan(first)
+    expect((f.presenter as any).bitmapFront?.frame.view.zoom).toBe(1)
+    expect((f.presenter as any).bitmapPending?.frame.view.zoom).toBe(1.25)
+    // The single pending slot cannot grow a third image while front waits.
+    f.presenter.draw(thirdFrame)
+    expect(f.queue.epoch).toBe(second)
+    expect((f.presenter as any).bitmapPending?.frame).toBe(secondFrame)
+    // Restore the latest camera to the pending frame so both fences observe it.
+    f.presenter.draw(secondFrame)
+    expect(f.queue.epoch).toBe(second)
+    const acknowledge = () => { front.bitmap.close(); f.presenter.acceptPresentation(front.presented.presentationToken) }
+    const complete = () => f.queue.completeThrough(second)
+    if (early) acknowledge(); else complete()
+    await flush()
+    expect(f.reports.filter(r => r.bitmap)).toHaveLength(1)
+    if (early) complete(); else acknowledge()
+    await flush()
+    const images = f.reports.filter(r => r.bitmap)
+    expect(images).toHaveLength(2)
+    const next = images.at(-1) as any
+    expect(next.presented.view.zoom).toBe(1.25)
+    expect(next.presented.presentationToken).not.toBe(front.presented.presentationToken)
+    next.bitmap.close()
+    f.presenter.acceptPresentation(next.presented.presentationToken)
+    f.queue.completeThrough(f.queue.epoch)
+    await flush()
+    expect(f.presenter.residentBytes).toBe(3 * 16 * 16 * 4)
+    f.presenter.dispose()
+  } finally { vi.unstubAllEnvs() }
+})
+
+test.each([false, true])('a pipelined zoom frame superseded before browser ACK is discarded without blocking the latest camera (early ACK=%s)', async early => {
+  vi.stubEnv('VITE_DESIGN_DOUBLE_BUFFER_PRESENT', '1')
+  try {
+    const f = fixture()
+    const zoom = (z: number) => f.presenter.draw({ ...f.frame(0), view: { x: 0, y: 0, zoom: z }, zoomSample: true })
+    zoom(1)
+    const first = f.queue.epoch
+    zoom(1.25)
+    f.queue.completeThrough(first)
+    await flush()
+    const front = f.reports.at(-1) as any
+    const second = f.queue.epoch
+    expect(second).toBeGreaterThan(first)
+    zoom(1.5)
+    expect(f.queue.epoch).toBe(second)
+    const acknowledge = () => { front.bitmap.close(); f.presenter.acceptPresentation(front.presented.presentationToken) }
+    if (early) {
+      acknowledge()
+      // Browser ACK alone cannot publish a frame whose GPU work is unfinished.
+      expect(f.queue.epoch).toBe(second)
+      expect(f.reports.filter(r => r.bitmap)).toHaveLength(1)
+      f.queue.completeThrough(second)
+      await flush()
+    } else {
+      f.queue.completeThrough(second)
+      await flush()
+      expect(f.reports.filter(r => r.bitmap)).toHaveLength(1)
+      acknowledge()
+    }
+    const third = f.queue.epoch
+    expect(third).toBeGreaterThan(second)
+    expect(f.reports.filter(r => r.bitmap)).toHaveLength(1)
+    expect((f.presenter as any).bitmapPending?.frame.view.zoom).toBe(1.5)
+    f.queue.completeThrough(third)
+    await flush()
+    const images = f.reports.filter(r => r.bitmap)
+    expect(images).toHaveLength(2)
+    const last = images.at(-1) as any
+    expect(last.presented.view.zoom).toBe(1.5)
+    last.bitmap.close()
+    f.presenter.acceptPresentation(last.presented.presentationToken)
+    await flush()
+    expect((f.presenter as any).bitmapPending).toBeUndefined()
+    expect((f.presenter as any).bitmapFront).toBeUndefined()
+    expect(f.presenter.residentBytes).toBe(3 * 16 * 16 * 4)
+    f.presenter.dispose()
+  } finally { vi.unstubAllEnvs() }
+})
+
+test('zoom double buffer negative control keeps one image in flight', async () => {
+  vi.stubEnv('VITE_DESIGN_DOUBLE_BUFFER_PRESENT', '0')
+  try {
+    const f = fixture()
+    const zoom = (z: number) => f.presenter.draw({ ...f.frame(0), view: { x: 0, y: 0, zoom: z }, zoomSample: true })
+    zoom(1)
+    const first = f.queue.epoch
+    zoom(1.5)
+    f.queue.completeThrough(first)
+    await flush()
+    const front = f.reports.at(-1) as any
+    expect(f.queue.epoch).toBe(first)
+    expect(front.presented.view.zoom).toBe(1)
+    front.bitmap.close()
+    f.presenter.acceptPresentation(front.presented.presentationToken)
+    expect(f.queue.epoch).toBeGreaterThan(first)
+    f.queue.completeThrough(f.queue.epoch)
+    await flush()
+    const next = f.reports.at(-1) as any
+    expect(next.presented.view.zoom).toBe(1.5)
+    next.bitmap.close()
+    f.presenter.acceptPresentation(next.presented.presentationToken)
+    f.presenter.dispose()
+  } finally { vi.unstubAllEnvs() }
+})
+
+test('double buffer never speculates on edits, interaction, terminal quality, linear/affine previews, sizing or presentation changes', async () => {
+  vi.stubEnv('VITE_DESIGN_DOUBLE_BUFFER_PRESENT', '1')
+  try {
+    const f = fixture()
+    const zoom = (z: number, extra: Partial<ResidentFrame> = {}): ResidentFrame => ({
+      ...f.frame(0), view: { x: 0, y: 0, zoom: z }, zoomSample: true, ...extra,
+    })
+    f.presenter.draw(zoom(1))
     const first = f.queue.epoch
     f.queue.completeThrough(first)
     await flush()
     const front = f.reports.at(-1) as any
-    f.presenter.draw({ ...pan(1), interaction:true })
-    f.presenter.draw({ ...pan(2), view:{x:2,y:0,zoom:2} })
-    expect(f.queue.epoch).toBe(first)
-    f.presenter.draw(pan(3))
+    const baseline = f.queue.epoch
+    const rejected: ResidentFrame[] = [
+      zoom(2, { interaction: true, input: { sequence: 1, at: 1 } }),
+      zoom(2, { terminalQuality: { qualitySequence: 1, qualityRevision: 1, pageToken: 1 } }),
+      zoom(2, { linearBlend: true }),
+      zoom(2, { affinePreview: true }),
+      zoom(2, { allowEmpty: true }),
+      zoom(2, { width: 32 }),
+      zoom(2, { height: 32 }),
+      zoom(2, { dpr: 2 }),
+      zoom(2, { presentationId: 'edited' }),
+      { ...zoom(2), zoomSample: undefined },
+      { ...zoom(2), panGesture: true },
+    ]
+    for (const frame of rejected) {
+      f.presenter.draw(frame)
+      expect(f.queue.epoch).toBe(baseline)
+      expect((f.presenter as any).latest).toBe(frame)
+    }
+    // The rejected latest still waits for the browser ACK, never for a stale
+    // speculative frame that was allowed to overwrite the pending slot.
+    front.bitmap.close()
+    f.presenter.acceptPresentation(front.presented.presentationToken)
+    expect(f.queue.epoch).toBeGreaterThan(baseline)
+    f.queue.completeThrough(f.queue.epoch)
+    await flush()
+    const next = f.reports.at(-1) as any
+    expect(next.presented.view.zoom).toBe(2)
+    next.bitmap.close()
+    f.presenter.acceptPresentation(next.presented.presentationToken)
+    f.presenter.dispose()
+  } finally { vi.unstubAllEnvs() }
+})
+
+test('reattachment revokes both pipelined zoom slots', async () => {
+  vi.stubEnv('VITE_DESIGN_DOUBLE_BUFFER_PRESENT', '1')
+  try {
+    const f = fixture()
+    const zoom = (z: number) => f.presenter.draw({ ...f.frame(0), view: { x: 0, y: 0, zoom: z }, zoomSample: true })
+    zoom(1)
+    const first = f.queue.epoch
+    f.queue.completeThrough(first)
+    await flush()
+    const front = f.reports.at(-1) as any
+    zoom(2)
     const second = f.queue.epoch
     expect(second).toBeGreaterThan(first)
-    f.presenter.attachCanvas(new OffscreenCanvas(16,16), true)
+    expect((f.presenter as any).bitmapFront).toBeDefined()
+    expect((f.presenter as any).bitmapPending).toBeDefined()
+    f.presenter.attachCanvas(new OffscreenCanvas(16, 16), true)
     front.bitmap.close()
     expect(f.presenter.acceptPresentation(front.presented.presentationToken)).toBeUndefined()
     f.queue.completeThrough(second)

@@ -3,10 +3,12 @@ import { prepareDuplication } from './commands/duplication-command'
 import { assertStructuralParent, indexSelection, SelectionCommandError } from './commands/selection-command'
 import { duplicateGraph } from './duplicate-graph'
 import { createEditorPreviewChannel, sketchTargetIsCurrent } from './editor-preview-channel'
-import { apply, boxPoints, worldMatrix } from './geometry'
+import { allParents, apply, boxPoints, unionBounds, worldMatrix } from './geometry'
 import type { Editor } from './engine'
 import type { DesignDocument, Matrix } from './model'
 import { interactivePath } from './selection-hierarchy'
+import { frameCropPatches } from './selection-properties'
+import { SKETCH_SECTION_PADDING } from './sketch-sections'
 
 import { resourceLimits } from './resource-budget'
 export const MAX_GRID_CELLS = resourceLimits().maxGridCells
@@ -98,6 +100,36 @@ export function adjustMakeGridPreview(editor: Editor, next: MakeGridOptions): bo
   return true
 }
 
+/** Make Grid can grow the freeform Section that owns its cells (and nested
+ * freeform Sections around it). Sections with Stack layout own their bounds
+ * and are not resized. Trailing section padding is preserved from the
+ * pre-grid content bounds, matching Section tiling elsewhere. */
+function expandGridSections(draft: DesignDocument, before: DesignDocument, parentId: string) {
+  const parents = allParents(before)
+  let outer = draft.nodes[parentId]
+  if (outer?.kind !== 'section' || (outer.layout && outer.layout.mode !== 'none')) return
+  while (outer?.kind === 'section' && (!outer.layout || outer.layout.mode === 'none')) {
+    const oldSection = before.nodes[outer.id]
+    const oldChildren = oldSection?.children.map(id => before.nodes[id]).filter((child): child is NonNullable<typeof child> => !!child)
+    const oldContent = oldChildren?.length ? unionBounds(oldChildren.map(child => selectionParentBounds(before, child.id))) : undefined
+    const children = outer.children.map(id => draft.nodes[id]).filter((child): child is NonNullable<typeof child> => !!child)
+    if (!children.length) break
+    const content = unionBounds(children.map(child => selectionParentBounds(draft, child.id)))
+    const trailingX = oldSection && oldContent
+      ? Math.max(0, oldSection.width - (oldContent.x + oldContent.width)) : SKETCH_SECTION_PADDING
+    const trailingY = oldSection && oldContent
+      ? Math.max(0, oldSection.height - (oldContent.y + oldContent.height)) : SKETCH_SECTION_PADDING
+    const width = Math.max(outer.width, content.x + content.width + trailingX)
+    const height = Math.max(outer.height, content.y + content.height + trailingY)
+    if (Math.abs(width - outer.width) > 1e-6 || Math.abs(height - outer.height) > 1e-6) {
+      const patches = frameCropPatches(draft, outer.id, { width, height })
+      for (const [id, patch] of Object.entries(patches)) Object.assign(draft.nodes[id], patch)
+    }
+    const parent = draft.nodes[parents.get(outer.id) ?? '']
+    outer = parent
+  }
+}
+
 export function applySketchGrid(editor: Editor, target: MakeGridTarget, options: MakeGridOptions) {
   if (!makeGridTargetIsCurrent(editor, target) || !validMakeGridOptions(target, options)) return
   const { cells, template, originX, originY, cellWidth, cellHeight } = target.source
@@ -118,6 +150,7 @@ export function applySketchGrid(editor: Editor, target: MakeGridTarget, options:
         selection.push(id)
       }
     }
+    expandGridSections(draft, target.document, target.source.parentId)
   }, selection)
 }
 

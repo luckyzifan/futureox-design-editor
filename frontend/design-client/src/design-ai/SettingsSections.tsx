@@ -24,6 +24,7 @@ import {
   Eye,
   FilePlus2,
   Gauge,
+  LayoutTemplate,
   Pin,
   Plug,
   RefreshCw,
@@ -78,6 +79,18 @@ import {
   type ProviderQuotaLimit,
 } from './local-ai-store'
 import { useAgentText } from './agent-english'
+import { requestAgentTemplate } from './design-agent-dock'
+import {
+  WorkflowTemplateError,
+  applyWorkflowTemplate,
+  captureWorkflowTemplate,
+  deleteWorkflowTemplate,
+  listDocumentLibraries,
+  listWorkflowTemplates,
+  subscribeWorkflowTemplates,
+  workflowTemplateErrorMessage,
+  type WorkflowTemplate,
+} from './workflow-templates'
 
 export type ProviderLite = {
   id: string
@@ -1550,6 +1563,192 @@ export function SkillsSection({
 }
 
 // ============================================================================
+// 4b. Reusable Workflow Template Library (#5868)
+// ============================================================================
+
+export function TemplatesSection({
+  editor,
+  skills,
+  onNotify,
+}: {
+  editor?: Editor
+  skills: SkillView[]
+  onNotify: (tone: 'status' | 'error', text: string) => void
+}) {
+  const { locale } = useAgentText()
+  const en = locale === 'en'
+  const [templates, setTemplates] = useState<WorkflowTemplate[]>(() => listWorkflowTemplates())
+  const [name, setName] = useState('')
+  const [description, setDescription] = useState('')
+  const [promptBlueprint, setPromptBlueprint] = useState('')
+  const [skillName, setSkillName] = useState('')
+  const [libraryIds, setLibraryIds] = useState<string[]>([])
+  const [includeSkeleton, setIncludeSkeleton] = useState(true)
+
+  useEffect(() => {
+    setTemplates(listWorkflowTemplates())
+    return subscribeWorkflowTemplates(() => setTemplates(listWorkflowTemplates()))
+  }, [])
+
+  const libraries = useMemo(
+    () => editor ? listDocumentLibraries(editor.state.doc) : [],
+    [editor, templates],
+  )
+
+  const saveTemplate = () => {
+    if (!editor) {
+      onNotify('error', en ? 'Open a document to save a workflow template.' : '请在打开设计文档后保存工作流模板。')
+      return
+    }
+    try {
+      const saved = captureWorkflowTemplate(editor, {
+        name,
+        description,
+        promptBlueprint,
+        skillName,
+        libraryIds,
+        includeSkeleton,
+      })
+      setName('')
+      setDescription('')
+      setPromptBlueprint('')
+      setSkillName('')
+      setLibraryIds([])
+      setTemplates(listWorkflowTemplates())
+      onNotify('status', en ? `Saved workflow template “${saved.name}” locally.` : `已保存本地工作流模板「${saved.name}」。`)
+    } catch (failure) {
+      const message = failure instanceof WorkflowTemplateError
+        ? workflowTemplateErrorMessage(failure.code, locale)
+        : failure instanceof Error ? failure.message : (en ? 'Could not save template.' : '保存模板失败。')
+      onNotify('error', message)
+    }
+  }
+
+  const applyTemplate = (template: WorkflowTemplate) => {
+    if (!editor) {
+      onNotify('error', en ? 'Open a document to apply a workflow template.' : '请在打开设计文档后套用工作流模板。')
+      return
+    }
+    const outcome = applyWorkflowTemplate(editor, template)
+    if (!outcome.ok) {
+      onNotify('error', workflowTemplateErrorMessage(outcome.error ?? 'APPLY_FAILED', locale))
+      return
+    }
+    requestAgentTemplate(outcome.promptBlueprint, outcome.skillName || undefined)
+    const inserted = outcome.insertedRootIds.length
+    const missing = outcome.missingLibraries
+    const detail = [
+      inserted > 0
+        ? (en ? `inserted ${inserted} starting layer${inserted === 1 ? '' : 's'}` : `已插入 ${inserted} 个起始画板/图层`)
+        : (en ? 'prompt and Make Kit applied' : '已套用提示词与 Make Kit'),
+      missing.length
+        ? (en ? `missing libraries: ${missing.join(', ')}` : `当前文档缺少设计库：${missing.join('、')}`)
+        : '',
+    ].filter(Boolean).join(' · ')
+    onNotify('status', en ? `Applied template “${template.name}” — ${detail}.` : `已套用模板「${template.name}」— ${detail}。`)
+  }
+
+  const removeTemplate = (template: WorkflowTemplate) => {
+    deleteWorkflowTemplate(template.id)
+    setTemplates(listWorkflowTemplates())
+    onNotify('status', en ? `Deleted template “${template.name}”.` : `已删除模板「${template.name}」。`)
+  }
+
+  const toggleLibrary = (id: string) => {
+    setLibraryIds(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id])
+  }
+
+  return (
+    <div className="nomi-sec-stack" aria-label={en ? 'Workflow templates' : '工作流模板库'}>
+      <div className="nomi-sec-header">
+        <div>
+          <h3>{en ? 'Workflow Templates' : '工作流模板库（Templates）'}</h3>
+          <p className="nomi-sec-desc">
+            {en
+              ? 'Save a successful local design workflow as a reusable template: prompt blueprint, bound Make Kit/design skill, design libraries, and a starting canvas skeleton. Apply any template with one click; everything stays on this computer.'
+              : '把一次成功的本地设计流程保存为可复用模板：提示词蓝图 + 绑定的 Make Kit/设计技能 + 设计库 + 起始画布骨架；一键套用，全部保存在本机。'}
+          </p>
+        </div>
+      </div>
+
+      <div className="settings-card nomi-card">
+        <div className="nomi-card-title"><LayoutTemplate size={14} /> <span>{en ? 'Save current workflow as template' : '保存当前流程为模板'}</span></div>
+        <div className="agent-settings-grid">
+          <label>{en ? 'Template name' : '模板名称'}<input aria-label={en ? 'Template name' : '模板名称'} maxLength={120} placeholder={en ? 'e.g. Product launch landing page' : '如：产品发布落地页'} value={name} onChange={e => setName(e.target.value)} /></label>
+          <label>{en ? 'Description (optional)' : '说明（可选）'}<input aria-label={en ? 'Template description' : '模板说明'} maxLength={500} value={description} onChange={e => setDescription(e.target.value)} /></label>
+          <label className="is-wide">
+            {en ? 'Prompt blueprint' : '提示词蓝图'}
+            <textarea aria-label={en ? 'Prompt blueprint' : '提示词蓝图'} maxLength={4000} style={{ minHeight: 84 }} placeholder={en ? 'Describe the repeatable workflow…' : '写下可复用的完整提示词与步骤…'} value={promptBlueprint} onChange={e => setPromptBlueprint(e.target.value)} />
+          </label>
+          <label>
+            {en ? 'Bound Make Kit / design skill' : '绑定 Make Kit / 设计技能'}
+            <input aria-label={en ? 'Bound Make Kit or design skill' : '绑定 Make Kit 或设计技能'} list="nomi-settings-template-skill-options" placeholder={en ? 'Optional skill name' : '可选技能名称'} value={skillName} onChange={e => setSkillName(e.target.value)} />
+            <datalist id="nomi-settings-template-skill-options">
+              {skills.map(skill => <option key={skill.name} value={skill.name}>{skill.title}</option>)}
+            </datalist>
+          </label>
+          <label>
+            {en ? 'Starting canvas skeleton' : '起始画布骨架'}
+            <span className="nomi-inline-check">
+              <input type="checkbox" aria-label={en ? 'Include starting canvas skeleton' : '包含起始画布骨架'} checked={includeSkeleton} onChange={e => setIncludeSkeleton(e.target.checked)} />
+              <span>{en ? 'Capture current selection or page' : '捕获当前选区或当前页面'}</span>
+            </span>
+          </label>
+        </div>
+        {libraries.length > 0 && (
+          <div className="nomi-template-libraries" aria-label={en ? 'Bound design libraries' : '绑定设计库'}>
+            <span className="nomi-muted-small">{en ? 'Bound design libraries:' : '绑定设计库：'}</span>
+            {libraries.map(library => (
+              <label key={library.id} className="nomi-inline-check">
+                <input type="checkbox" aria-label={library.name} checked={libraryIds.includes(library.id)} onChange={() => toggleLibrary(library.id)} />
+                <span>{library.name}</span>
+              </label>
+            ))}
+          </div>
+        )}
+        <div className="design-ai-actions">
+          <button type="button" className="primary nomi-btn-primary" data-testid="settings-save-template" disabled={!editor || !name.trim() || !promptBlueprint.trim()} onClick={saveTemplate}>
+            {en ? 'Save as template' : '保存为工作流模板'}
+          </button>
+        </div>
+      </div>
+
+      <div className="settings-card nomi-card">
+        <div className="nomi-card-title"><span>{en ? `Saved templates (${templates.length})` : `已保存模板 (${templates.length})`}</span></div>
+        {templates.length === 0 ? (
+          <p className="nomi-empty-note">{en ? 'No workflow templates yet. Save one above to reuse it with one click.' : '尚无工作流模板，请在上方保存，即可一键套用。'}</p>
+        ) : (
+          <ul className="nomi-template-list" aria-label={en ? 'Saved workflow templates' : '已保存工作流模板'}>
+            {templates.map(template => (
+              <li key={template.id} data-template-id={template.id}>
+                <div className="nomi-template-item-body">
+                  <strong>{template.name}</strong>
+                  {template.description && <span className="nomi-muted-small">{template.description}</span>}
+                  <span className="nomi-muted-small nomi-template-meta">{(en ? 'Prompt: ' : '提示词：') + template.promptBlueprint.slice(0, 100)}</span>
+                  <span className="nomi-template-badges">
+                    {template.makeKit.skillName && <span className="nomi-sys-badge">Skill · {template.makeKit.skillName}</span>}
+                    {template.makeKit.libraries.map(library => <span key={library.id} className="nomi-sys-badge">Library · {library.name}</span>)}
+                    {template.skeleton && <span className="nomi-sys-badge">{en ? `Skeleton · ${template.skeleton.roots.length} root` : `骨架 · ${template.skeleton.roots.length} 顶层`}</span>}
+                  </span>
+                </div>
+                <span className="agent-saved-actions">
+                  <button type="button" className="agent-connection-action" data-apply-template={template.id} aria-label={en ? `Apply template ${template.name}` : `套用模板 ${template.name}`} onClick={() => applyTemplate(template)}>
+                    <Wand2 size={12} /> {en ? 'Apply' : '一键套用'}
+                  </button>
+                  <button type="button" className="agent-connection-action danger" data-delete-template={template.id} aria-label={en ? `Delete template ${template.name}` : `删除模板 ${template.name}`} onClick={() => removeTemplate(template)}>
+                    <Trash2 size={12} /> {en ? 'Delete' : '删除'}
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ============================================================================
 // 5. Local Design Memory Section (Nomi MemoryPanel)
 // ============================================================================
 
@@ -2026,3 +2225,6 @@ export function KnowledgeSection({
     </div>
   )
 }
+
+// Local Make Kits settings panel (canvas library + Markdown specs + local codebase).
+export { MakeKitsSection } from './MakeKitsSection'

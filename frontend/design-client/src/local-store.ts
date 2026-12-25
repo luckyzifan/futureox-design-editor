@@ -18,6 +18,7 @@ export type LocalEntry = {
   name: string
   revision: number
   updatedAt: number
+  createdAt?: number
   deleted: boolean
 }
 /** Per-document revision snapshots, newest last. Saves append, restores mark "恢复自 rN". */
@@ -237,8 +238,10 @@ export async function localSave(
         throw new Error(`此设计已达到 ${LOCAL_MILESTONE_RETENTION} 个命名版本上限，请先编辑或清除较早的命名版本`)
       }
     }
+    const priorCatalog = (await request(tx.objectStore('catalog').get(document.id))) as LocalEntry | undefined
     const revision = expectedRevision + 1,
-      updatedAt = Date.now()
+      updatedAt = Date.now(),
+      createdAt = typeof priorCatalog?.createdAt === 'number' ? priorCatalog.createdAt : updatedAt
     const stored: LocalStoredRecord = { format: BINARY_DOCUMENT_FORMAT, bytes, revision, updatedAt }
     tx.objectStore('documents').put(stored, document.id)
     tx.objectStore('catalog').put(
@@ -247,6 +250,7 @@ export async function localSave(
         name: document.name,
         revision,
         updatedAt,
+        createdAt,
         deleted: false,
       },
       document.id,

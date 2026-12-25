@@ -1,8 +1,16 @@
 #![forbid(unsafe_code)]
-// Win32 has a narrower address space. Only the i686 MSVC build has a
-// matching x86 desktop ABI and C runtime configuration.
-#[cfg(all(windows, target_pointer_width = "32", not(all(target_arch = "x86", target_env = "msvc"))))]
-compile_error!("Use i686-pc-windows-msvc for 32-bit Windows builds");
+// Native 32-bit builds are supported only for the explicit
+// i686-pc-windows-msvc target (Win32 x86 MSVC has the matching ABI, CRT, C
+// feature detection and 32-bit rkyv pointer width). WASM stays 32-bit; other
+// native 32-bit targets fail before compiling unsupported combinations.
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    target_pointer_width = "32",
+    not(all(windows, target_arch = "x86", target_env = "msvc"))
+))]
+compile_error!(
+    "Futureox Design native 32-bit builds support only i686-pc-windows-msvc; build x86_64 or aarch64 otherwise"
+);
 pub mod repeat;
 #[cfg(any(target_arch = "wasm32", test))]
 mod viewport_rectangles;
@@ -38,6 +46,8 @@ pub mod dirty_region;
 pub use futureox_design_raster::drag_profile;
 pub mod editing;
 pub mod effects;
+pub mod shader;
+pub mod shader_eval;
 pub mod shape_builder;
 pub mod spatial_blur;
 mod wide_image_gaussian;
@@ -110,6 +120,7 @@ pub use futureox_design_color::scanline_parallel;
 mod derived_invalidation;
 mod display_cull;
 mod geometry_support;
+mod glass_shadow;
 pub mod glass_capture;
 pub mod gpu;
 pub mod gradient_blur;

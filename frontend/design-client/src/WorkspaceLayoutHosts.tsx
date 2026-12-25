@@ -89,7 +89,16 @@ export function PropertiesWorkspace({ panelRef, label, resize, children, agent, 
         : (!sketch || layered) && titles && onTab && <PropertyTabs label={label} tab={tab} onTab={onTab} titles={titles} />}
       {!sketch && zoom}
     </div>}
-    {sketch && layered ? <PropertyTabContent tab={tab}>{sketchPrototype ? prototype : children}</PropertyTabContent>
+    {sketch && layered ? (tab === 'prototype'
+      ? <>
+        <PropertyTabContent tab="prototype">{prototype}</PropertyTabContent>
+        <div className="sketch-floating-design-inspector" data-testid="sketch-floating-design-inspector">
+          <div className="sketch-design-content" id="sketch-design-properties" role="region" aria-label={titles?.design}>
+            {children}
+          </div>
+        </div>
+      </>
+      : <PropertyTabContent tab="design">{children}</PropertyTabContent>)
       : <div className="properties-content"
       id={sketch ? (documentView ? undefined : 'design-properties') : (inspect ? undefined : `${tab}-properties`)}
       role={sketch ? (documentView ? undefined : 'region') : (inspect ? undefined : 'tabpanel')}

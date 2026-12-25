@@ -492,3 +492,37 @@
 .sketch-spring-editor { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
 .prototype-player [data-testid="prototype-scroll"],
 .prototype-overlay { scrollbar-width: thin; scrollbar-color: #8a8a9455 transparent; }
+
+/* #6065 Panels over Popovers: the Sketch prototype inspector floats beside the
+   design inspector instead of occupying and replacing the design tab content. */
+.editor-shell[data-ui-mode="sketch"] .properties-content:has(> .sketch-prototype-popup) {
+  position: absolute;
+  right: calc(100% + 12px);
+  top: 12px;
+  z-index: 24;
+  width: min(247px, calc(100vw - 24px));
+  max-height: calc(100vh - 88px);
+  padding: 0;
+  border: 0;
+  overflow: auto;
+  background: transparent;
+  box-shadow: none;
+}
+.sketch-scroll-viewport-handles { position: absolute; inset: 0; z-index: 15; pointer-events: none; }
+.sketch-scroll-viewport-handles > svg { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
+.sketch-scroll-viewport-handle {
+  position: absolute; width: 16px; height: 16px; padding: 0; margin: 0; box-sizing: border-box;
+  border: 1.5px solid #595bff; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 3px #0003; pointer-events: auto; touch-action: none;
+}
+.sketch-scroll-viewport-handle::after {
+  content: ''; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  background: #595bff; border-radius: 1px;
+}
+.sketch-scroll-viewport-handle-width::after { width: 6px; height: 1.5px; }
+.sketch-scroll-viewport-handle-height::after { width: 1.5px; height: 6px; }
+.sketch-scroll-viewport-handle-corner::after {
+  width: 5px; height: 5px; background: transparent; border-left: 1.5px solid #595bff;
+  border-bottom: 1.5px solid #595bff; border-radius: 0;
+}
+.sketch-scroll-viewport-handle:focus-visible { outline: 2px solid var(--workspace-accent, #0d99ff); outline-offset: 1px; }

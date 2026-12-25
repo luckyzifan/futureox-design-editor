@@ -33,10 +33,11 @@ export function assertUnlocked(doc: DesignDocument, id: string, parents: ParentM
   for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at))
     if (doc.nodes[at].locked) reject('locked_node', 'Selection or an affected ancestor/child is locked')
 }
-export function assertStructuralParent(doc: DesignDocument, id: string, parents: ParentMap) {
+export function assertStructuralParent(doc: DesignDocument, id: string, parents: ParentMap, allowInstanceRoot = false) {
   for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at)) {
     const n = doc.nodes[at]
-    if (n.instance || n.instanceOrigin) reject('instance_structure', 'Detach the instance before changing its internal structure')
+    if (n.instanceOrigin || (n.instance && !(allowInstanceRoot && at === id)))
+      reject('instance_structure', 'Detach the instance before changing its internal structure')
   }
 }
 /** Complete validation precedes any plan application; UI never silently filters

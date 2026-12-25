@@ -312,7 +312,8 @@ test('#3466 Sketch File > Export Design Copy uses the embedded app-owned Linux s
   const exportCopy = file.find(item => item.label === '导出设计副本 (.fd)…')
   const duplicate = file.find(item => item.label === '复制文档')
   assert.equal(duplicate.accelerator, 'CmdOrCtrl+Shift+S')
-  assert.equal(exportCopy.accelerator, undefined)
+  assert.equal(exportCopy.accelerator, 'Alt+Shift+CmdOrCtrl+S')
+  assert.equal(exportCopy.registerAccelerator, false)
   exportCopy.click()
   assert.equal(sent, 'saveAs')
   const rows = linuxCommandMenu(menuInput('sketch'))[0]
@@ -321,7 +322,7 @@ test('#3466 Sketch File > Export Design Copy uses the embedded app-owned Linux s
       .map(row => ({ command: row.command, label: row.label, shortcut: row.shortcut })),
     [
       { command: 'duplicate-document', label: '复制文档', shortcut: 'Ctrl+Shift+S' },
-      { command: 'saveAs', label: '导出设计副本 (.fd)…', shortcut: '' },
+      { command: 'saveAs', label: '导出设计副本 (.fd)…', shortcut: 'Alt+Shift+Ctrl+S' },
     ],
   )
 

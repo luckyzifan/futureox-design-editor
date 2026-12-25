@@ -2927,6 +2927,14 @@ footer button {
   color: inherit; font-size: 14px; line-height: 1;
 }
 .editor-shell > footer .footer-notice-dismiss:hover { background: var(--workspace-hover); }
+.editor-shell > footer .footer-notice-action { pointer-events: auto; color: var(--workspace-accent); white-space: nowrap; }
+.editor-shell > footer .footer-notice-countdown {
+  display: block; position: absolute; left: 8px; right: 8px; bottom: 1px; height: 2px;
+  overflow: hidden; border-radius: 1px; pointer-events: none;
+}
+.editor-shell > footer .footer-notice-countdown i {
+  display: block; height: 100%; background: var(--workspace-accent, #0d99ff); border-radius: inherit;
+}
 .editor-shell > footer[data-dismiss="true"] { pointer-events: auto; }
 .editor-shell > footer[data-dismiss="true"]:hover { animation-play-state: paused; }
 .editor-shell > footer[hidden] { display: none !important; }
@@ -3691,6 +3699,8 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .paint-color-row { flex-wrap: nowrap; }
 .paint-color-row .paint-hex { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .paint-color-row[data-gradient] .color-swatch-trigger { width: 16px; height: 16px; flex: none; }
+.popover-gradient-interpolation { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--workspace-muted, #666); }
+.popover-gradient-interpolation .app-select { flex: 1; min-width: 0; }
 .popover-gradient-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .popover-gradient-tools .gradient-stop-bar { flex: 1 1 110px; height: 18px; margin: 0; }
 .popover-gradient-tools > button { flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: #f3f3f3; }
@@ -3744,13 +3754,17 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .properties-content .ellipse-arc-fields .number-field input { font-size: 11px; padding-inline: 1px; }
 .properties-content .ellipse-arc-fields .number-field > .number-unit { margin-right: 2px; }
 .multi-appearance-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 5px; margin: 8px 0; }
-/* #4390: the default narrow inspector must show a full 6-digit hex value and
-   the opacity field without squeezing the readout into an ellipsis. */
-.multi-fill-row { display: grid; grid-template-columns: 16px minmax(56px, 1fr) minmax(0, 48px) auto auto; gap: 3px; align-items: center; min-height: 28px; margin-top: 4px; }
+/* #4390/#6193: the default narrow inspector must show a full 6-digit hex value
+   and a full 3-digit opacity (100%) plus its unit without clipping the readout.
+   At the measured 182px row width, 16px swatch + 56px opacity + 2×22px buttons
+   + 4×2px gaps leave 58px for the hex field; the compact field inner spacing
+   leaves ~31px for the value input (the 100% string needs ~23px). */
+.multi-fill-row { display: grid; grid-template-columns: 16px minmax(56px, 1fr) minmax(0, 56px) auto auto; gap: 2px; align-items: center; min-height: 28px; margin-top: 4px; }
 .multi-fill-row .paint-swatch, .multi-fill-row .color-swatch-trigger { width: 16px; height: 16px; border-radius: 4px; border: 1px solid #00000022; padding: 0; box-sizing: border-box; }
 .multi-fill-row .multi-fill-hex, .multi-fill-row .multi-color-hex, .multi-fill-row .paint-gradient-name, .multi-color-row .multi-color-hex { min-width: 0; width: 100%; box-sizing: border-box; font-size: 11px; padding-inline: 3px; }
 .multi-fill-row > button { width: 22px; height: 24px; padding: 0; }
-.multi-fill-row .number-field { position: relative; height: 28px; padding-left: 2px; min-width: 0; }
+.multi-fill-row .number-field { position: relative; height: 28px; padding-inline: 2px; gap: 2px; min-width: 0; }
+.multi-fill-row .number-field > .number-unit { margin-right: 1px; }
 .multi-color-row { display: grid; grid-template-columns: 16px minmax(56px, 1fr); gap: 4px; align-items: center; min-height: 28px; margin-top: 4px; }
 .multi-color-row .color-swatch-trigger { width: 16px; height: 16px; border-radius: 4px; border: 1px solid #00000022; padding: 0; box-sizing: border-box; }
 .multi-export-actions { align-items: center; }
@@ -6063,6 +6077,7 @@ html[data-reduced-motion="true"] :is(
 .menu-select-menu > button.is-active { background: var(--workspace-hover, #f5f5f5); }
 .menu-select-menu > button[aria-selected="true"] { color: var(--workspace-accent, #0d99ff); font-weight: 600; }
 .menu-select-menu > button:disabled { opacity: 0.45; cursor: default; }
+.menu-select-group { padding: 5px 9px 2px; color: var(--workspace-muted, #6e6e73); font-size: 10px; font-weight: 600; letter-spacing: .02em; pointer-events: none; }
 
 /* The embedded prototype inspector inherits the legacy `.design-tools button`
    chrome, so the trigger restores the field shape of the select it replaces. */
@@ -6321,3 +6336,9 @@ html[data-reduced-motion="true"] :is(
   outline: 2px solid var(--workspace-accent, #0d99ff);
   outline-offset: 1px;
 }
+
+.sketch-libraries-manager[data-drag-active] { outline: 2px dashed var(--workspace-accent, #0d99ff); outline-offset: 4px; }
+.sketch-library-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 6px 0; }
+.sketch-library-unlink-banner { display: flex; gap: 8px; align-items: center; }
+.sketch-library-update-group .sketch-library-update-notice { height: 28px; white-space: nowrap; }
+.sketch-multi-style { display: grid; gap: 6px; }

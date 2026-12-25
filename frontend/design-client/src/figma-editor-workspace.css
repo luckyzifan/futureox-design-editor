@@ -633,6 +633,42 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
   line-height: 1;
   white-space: nowrap;
 }
+.editor-shell[data-ui-mode="figma"] .properties-content .panel-tabs .property-context-actions > button.multi-edit-variants-toggle.show-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: auto;
+  min-width: 0;
+  padding: 0 6px;
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.editor-shell[data-ui-mode="figma"] .properties-content .panel-tabs .property-context-actions > button.multi-edit-variants-toggle[aria-pressed="true"] {
+  color: var(--workspace-accent);
+  background: var(--workspace-selected);
+}
+.canvas-multi-edit-variants {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--workspace-border, rgba(0, 0, 0, 0.12));
+  border-radius: 6px;
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1f2329);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+  font: 500 11px/16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.canvas-multi-edit-variants[aria-pressed="true"] {
+  border-color: var(--workspace-accent, #0d99ff);
+  color: var(--workspace-accent, #0d99ff);
+  background: var(--workspace-selected, #e5f4ff);
+}
 .sketch-page-properties { display: contents; }
 .editor-shell[data-ui-mode="figma"] .inspector-scroll > section {
   margin: 0;

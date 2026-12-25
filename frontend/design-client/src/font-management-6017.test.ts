@@ -10,6 +10,7 @@ import {
   missingEditableSourceFontUsage,
   removeEmbeddedFont,
   replaceFontReferences,
+  unembedFont,
   unmatchedEditableSourceFontUsage,
 } from './font-management'
 import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
@@ -153,4 +154,52 @@ test('#6017 removeEmbeddedFont syncs shared-style fidelity, fallbacks, and overr
       .toMatchObject({ fontId: 'replacement', underline: true })
     expect((fields.textRuns as Array<{ variations?: unknown }>)[0].variations).toBeUndefined()
   } finally { componentEditor.dispose() }
+})
+
+
+test('#5879 unembedFont removes only bytes and keeps a local source reference', () => {
+  const { doc, layer } = textLayer()
+  doc.fonts = { embedded }
+  layer.textStyle = { ...defaultTextStyle(), fontId: 'embedded' }
+  layer.textRuns = [{ start: 0, end: 4, fontId: 'embedded' }]
+  doc.designSystem = emptySystem()
+  const editor = new Editor(doc)
+  try {
+    expect(unembedFont(editor, 'embedded').status).toBe('committed')
+    const after = editor.authoredDocument
+    expect(after.fonts).toBeUndefined()
+    expect(after.nodes[layer.id].textStyle?.fontId).toBe('default')
+    expect(after.nodes[layer.id].textRuns?.[0].fontId).toBe('default')
+    expect(after.designSystem?.fontSources?.[layer.id]).toMatchObject({
+      style: 'EmbeddedSans-Regular',
+      runs: { '0': 'EmbeddedSans-Regular' },
+    })
+    const references = after.designSystem?.sketchContainers?.nonEmbeddedFontReferences as Array<Record<string, unknown>>
+    expect(references).toContainEqual(expect.objectContaining({
+      _class: 'fontReference',
+      fontFamilyName: 'Embedded Sans',
+      postscriptNames: ['EmbeddedSans-Regular'],
+    }))
+    const cold = decodeDocumentBinary(encodeDocumentBinary(after)) as DesignDocument
+    expect(cold.fonts).toBeUndefined()
+    expect(cold.nodes[layer.id].textStyle?.fontId).toBe('default')
+    expect(cold.designSystem?.fontSources?.[layer.id]?.style).toBe('EmbeddedSans-Regular')
+    editor.undo()
+    expect(editor.state.doc.fonts?.embedded).toBeDefined()
+    expect(editor.state.doc.nodes[layer.id].textStyle?.fontId).toBe('embedded')
+  } finally { editor.dispose() }
+})
+
+test('#5879 audit lists installed unembedded source faces for opt-in embedding', () => {
+  const { doc, layer } = textLayer()
+  doc.designSystem = emptySystem()
+  doc.designSystem.fontSources = { [layer.id]: { style: 'InstalledSource-Regular' } }
+  const localFace = { family: 'InstalledSource', style: 'Regular', postscript: 'InstalledSource-Regular', weight: 400 }
+  const audit = auditDocumentFonts(doc, [localFace])
+  expect(audit.entries.find(entry => entry.status === 'installed')).toMatchObject({
+    family: 'InstalledSource-Regular',
+    sourceName: 'InstalledSource-Regular',
+    embedded: false,
+    layerCount: 1,
+  })
 })

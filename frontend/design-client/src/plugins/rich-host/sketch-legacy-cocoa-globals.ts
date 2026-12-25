@@ -35,6 +35,7 @@ export const SKETCH_LEGACY_COCOA_GLOBALS_SOURCE = String.raw`const __threadDicti
       stringForKey: function (key) { const v = __defaultValue(keyOf(key)); return v == null ? null : String(v) },
       integerForKey: function (key) { const v = Number(__defaultValue(keyOf(key))); return Number.isFinite(v) ? Math.trunc(v) : 0 },
       doubleForKey: function (key) { const v = Number(__defaultValue(keyOf(key))); return Number.isFinite(v) ? v : 0 },
+      floatForKey: function (key) { const v = Math.fround(Number(__defaultValue(keyOf(key)))); return Number.isFinite(v) ? v : 0 },
       arrayForKey: function (key) { const v = __defaultValue(keyOf(key)); return Array.isArray(v) ? v : null },
       setObject_forKey: function (value, key) { __defaults[keyOf(key)] = value; return undefined },
       setBool_forKey: function (value, key) { __defaults[keyOf(key)] = Boolean(value); return undefined },

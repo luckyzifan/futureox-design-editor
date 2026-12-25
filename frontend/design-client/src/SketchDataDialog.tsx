@@ -12,6 +12,8 @@ import {
   mountLocalDataFiles,
   mountLocalImageFiles,
   populateSketchData,
+  populateSketchDataOverride,
+  insertSketchData,
   refreshSketchData,
   registerLocalSketchDatasets,
   removeSketchDataset,
@@ -24,9 +26,12 @@ import './frame-presets.css'
 export function SketchDataDialog({
   editor,
   onClose,
+  overrideChildId,
 }: {
   editor: Editor
   onClose: () => void
+  /** When set, apply the chosen dataset to one component override row. */
+  overrideChildId?: string
 }) {
   const { locale } = useInterfacePreferences()
   const tx = (zh: string, en: string) => (locale === 'en' ? en : zh)
@@ -107,11 +112,35 @@ export function SketchDataDialog({
 
   const handlePopulate = () => {
     if (!activeDataset) return
-    if (!s.selection.length) {
-      setError(tx('请先选择需要填充的图层', 'Select layers to populate first'))
-      return
-    }
     try {
+      if (overrideChildId) {
+        const res = populateSketchDataOverride(editor, overrideChildId, {
+          datasetId: activeDataset.id,
+          order,
+          field: field || undefined,
+          locale,
+        })
+        setError('')
+        setStatus(tx(`已用「${res.dataset.name}」填充覆盖数据`, `Populated override from "${res.dataset.name}"`))
+        onClose()
+        return
+      }
+      if (!s.selection.length) {
+        const res = insertSketchData(editor, {
+          datasetId: activeDataset.id,
+          order,
+          field: field || undefined,
+          locale,
+        })
+        setError('')
+        setStatus(
+          tx(
+            `已从「${res.dataset.name}」插入数据图层`,
+            `Inserted data layer from "${res.dataset.name}"`,
+          ),
+        )
+        return
+      }
       const res = populateSketchData(editor, {
         datasetId: activeDataset.id,
         order,
@@ -351,10 +380,15 @@ export function SketchDataDialog({
             <button
               type="button"
               className="dialog-btn primary"
-              disabled={s.selection.length === 0 || !activeDataset}
+              data-testid="sketch-data-apply"
+              disabled={!activeDataset}
               onClick={handlePopulate}
             >
-              {tx('应用填充', 'Populate Selection')}
+              {overrideChildId
+                ? tx('填充覆盖数据', 'Populate Override')
+                : s.selection.length
+                  ? tx('应用填充', 'Populate Selection')
+                  : tx('插入数据图层', 'Insert Data Layer')}
             </button>
           </div>
         </div>

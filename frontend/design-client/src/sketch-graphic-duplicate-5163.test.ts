@@ -155,12 +155,12 @@ test('#5163 custom graphic names still use the Sketch backup suffix while ordina
   editor.select([shape.id])
   editor.duplicate()
   expect(editor.state.doc.nodes[editor.state.selection[0]]).toMatchObject({
-    name: '矩形 3备份', transform: [1, 0, 0, 1, 100, 120],
+    name: '矩形 4', transform: [1, 0, 0, 1, 100, 120],
   })
   editor.select([nestedGraphic.id])
   editor.duplicate()
   expect(editor.state.doc.nodes[editor.state.selection[0]]).toMatchObject({
-    name: '图形 7备份', transform: [1, 0, 0, 1, 30, 40],
+    name: '图形 8', transform: [1, 0, 0, 1, 30, 40],
   })
 
   // Figma's top-level graphic placement and naming are unchanged.

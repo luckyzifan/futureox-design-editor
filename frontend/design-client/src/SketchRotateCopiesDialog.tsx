@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
+import { menuOverlayOwnsEscape } from './modal-keyboard'
 import {
   applySketchRotateCopies,
   bindRotateCopiesDialog,
@@ -110,7 +111,7 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return
-      if (document.querySelector('[aria-modal="true"]')) return
+      if (document.querySelector('[aria-modal="true"]') || menuOverlayOwnsEscape()) return
       event.preventDefault()
       event.stopPropagation()
       onClose()

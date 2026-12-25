@@ -4,7 +4,7 @@
  */
 import {blank,uid,validateDocument,type DesignDocument,type DesignNode,type Point} from './model'
 import {cloneValue} from './draft'
-import {allParents,worldMatrix,bounds,boxPoints,apply,unionBounds,multiply,translate,inverse} from './geometry'
+import {allParents,worldMatrix,bounds,boxPoints,apply,clampConnectorPoint,unionBounds,multiply,translate,inverse} from './geometry'
 import * as Components from './components'
 import {remapDesignDependencies} from './design-system'
 import {copySketchNodeMetadata,copySketchOrdinaryGroupBinding} from './sketch-node-bindings'
@@ -131,7 +131,8 @@ export function remapCopiedConnector(
       if (includedIds.has(ep.nodeId)) {
         ep.nodeId = nodeIdMap?.get(ep.nodeId) ?? ep.nodeId
         if (ep.point && (dx !== 0 || dy !== 0)) {
-          ep.point = { x: ep.point.x + dx, y: ep.point.y + dy }
+          const point = clampConnectorPoint({ x: ep.point.x + dx, y: ep.point.y + dy })
+          if (point) ep.point = point
         }
       } else {
         const target = sourceDoc.nodes[ep.nodeId]
@@ -147,12 +148,14 @@ export function remapCopiedConnector(
             y: target.height * 0.5,
           })
         }
-        ep.point = { x: resolved.x + dx, y: resolved.y + dy }
+        const point = clampConnectorPoint({ x: resolved.x + dx, y: resolved.y + dy })
+        if (point) ep.point = point
         delete ep.nodeId
         delete ep.anchor
       }
     } else if (ep.point && (dx !== 0 || dy !== 0)) {
-      ep.point = { x: ep.point.x + dx, y: ep.point.y + dy }
+      const point = clampConnectorPoint({ x: ep.point.x + dx, y: ep.point.y + dy })
+      if (point) ep.point = point
     }
   }
 }

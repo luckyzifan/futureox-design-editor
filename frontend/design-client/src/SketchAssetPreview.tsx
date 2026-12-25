@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { allParents } from './geometry'
+import { useInterfacePreferences } from './interface-preference'
 import type { DesignDocument, DesignNode } from './model'
 import { styleSpecimen } from './sketch-shared-style'
 import { colorFields, type Asset } from './sketch-assets'
+import { variableValue } from './design-system'
+import { sketchAssetVariants } from './sketch-variants'
 import type { SketchComponentCategory } from './SketchComponentsView'
 
 export function assetPage(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string> = allParents(doc)) {
@@ -261,6 +264,139 @@ function StylePreview({ doc, id, fallback, backdrop }: { doc: DesignDocument; id
   return <NodePreview {...sample} previewKey={key} fallback={fallback} backdrop={backdrop} />
 }
 
+function VariantPreview({
+  doc,
+  item,
+  icon,
+  parents,
+  backdrop,
+  variantId,
+  english,
+  onVariantHover,
+}: {
+  doc: DesignDocument
+  item: Asset
+  icon: ReactNode
+  parents?: ReadonlyMap<string, string>
+  backdrop?: 'checker' | 'light' | 'dark'
+  variantId?: string
+  english: boolean
+  onVariantHover?: (variantId: string | undefined) => void
+}) {
+  const parentMap = useMemo(() => parents ?? allParents(doc), [parents, doc])
+  const variants = useMemo(() => sketchAssetVariants(doc, item.id, parentMap), [doc, item.id, parentMap])
+  const [hovered, setHovered] = useState<string>()
+  const host = useRef<HTMLSpanElement>(null)
+  const hoverNotify = useRef(onVariantHover)
+  hoverNotify.current = onVariantHover
+  const memberKey = variants && variants.members.length > 1 ? variants.members.join('\u0000') : ''
+  useEffect(() => {
+    const root = host.current
+    const container = root?.parentElement
+    if (!root || !container || !memberKey) return
+    const members = memberKey.split('\u0000')
+    const move = (event: MouseEvent | PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null
+      const candidates = [root.getBoundingClientRect(), container.getBoundingClientRect(), target?.getBoundingClientRect()]
+      const rect = candidates.find((box): box is DOMRect => !!box && box.width > 0 && box.height > 0)
+      if (!rect) return
+      const ratio = Math.max(0, Math.min(0.999999, (event.clientX - rect.left) / rect.width))
+      const next = members[Math.min(members.length - 1, Math.floor(ratio * members.length))]
+      setHovered(previous => (previous === next ? previous : next))
+      hoverNotify.current?.(next)
+    }
+    const leave = (event: MouseEvent | PointerEvent) => {
+      const related = event.relatedTarget as Node | null
+      if (related && container.contains(related)) return
+      setHovered(undefined)
+      hoverNotify.current?.(undefined)
+    }
+    for (const node of [container, root]) {
+      node.addEventListener('pointermove', move)
+      node.addEventListener('mousemove', move)
+      node.addEventListener('pointerover', move)
+      node.addEventListener('mouseover', move)
+      node.addEventListener('pointerenter', move as EventListener)
+      node.addEventListener('mouseenter', move as EventListener)
+      node.addEventListener('pointerleave', leave)
+      node.addEventListener('mouseleave', leave)
+      node.addEventListener('pointerout', leave)
+      node.addEventListener('mouseout', leave)
+    }
+    return () => {
+      for (const node of [container, root]) {
+        node.removeEventListener('pointermove', move)
+        node.removeEventListener('mousemove', move)
+        node.removeEventListener('pointerover', move)
+        node.removeEventListener('mouseover', move)
+        node.removeEventListener('pointerenter', move as EventListener)
+        node.removeEventListener('mouseenter', move as EventListener)
+        node.removeEventListener('pointerleave', leave)
+        node.removeEventListener('mouseleave', leave)
+        node.removeEventListener('pointerout', leave)
+        node.removeEventListener('mouseout', leave)
+      }
+    }
+  }, [memberKey])
+  if (!variants || variants.members.length < 2) {
+    return <NodePreview id={item.id} doc={doc} fallback={icon} parents={parentMap} backdrop={backdrop} />
+  }
+  const members = variants.members
+  const override = variantId && members.includes(variantId) ? variantId : undefined
+  const base = override ?? (members.includes(item.id) ? item.id : variants.defaultId)
+  const active = hovered && members.includes(hovered) ? hovered : base
+  const activeIndex = Math.max(0, members.indexOf(active))
+  const preview = (event: { clientX: number; currentTarget: HTMLSpanElement }) => {
+    if (members.length < 2) return
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (!(rect.width > 0)) return
+    const ratio = Math.max(0, Math.min(0.999999, (event.clientX - rect.left) / rect.width))
+    const next = members[Math.min(members.length - 1, Math.floor(ratio * members.length))]
+    setHovered(previous => (previous === next ? previous : next))
+    hoverNotify.current?.(next)
+  }
+  const leaveReact = () => {
+    setHovered(undefined)
+    hoverNotify.current?.(undefined)
+  }
+  return (
+    <span
+      ref={host}
+      className="asset-variant-preview"
+      data-testid="asset-variant-preview"
+      data-variant-id={active}
+      data-variant-index={activeIndex}
+      data-variant-count={members.length}
+      onPointerMove={preview}
+      onMouseMove={preview}
+      onPointerEnter={preview}
+      onMouseEnter={preview}
+      onPointerLeave={leaveReact}
+      onMouseLeave={leaveReact}
+      onPointerOut={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) leaveReact()
+      }}
+      onMouseOut={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) leaveReact()
+      }}
+    >
+      <NodePreview key={active} id={active} doc={doc} fallback={icon} parents={parentMap} backdrop={backdrop} />
+      <span
+        className="asset-variant-badge"
+        data-testid="asset-variant-badge"
+        data-variant-count={members.length}
+        title={english ? 'Component with variants' : '包含变体的组件'}
+        aria-label={english ? 'Component with variants' : '包含变体的组件'}
+      >
+        <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
+          <path d="M2 1.5h5.5L10 4v6.5H4.5L2 8V1.5Z" fill="none" stroke="currentColor" strokeWidth="1.2" />
+          <path d="M4 4h4.5L10 5.5" fill="none" stroke="currentColor" strokeWidth="1.2" />
+        </svg>
+      </span>
+    </span>
+  )
+}
+
 export function SketchAssetPreview({
   doc,
   item,
@@ -268,6 +404,8 @@ export function SketchAssetPreview({
   icon,
   parents,
   backdrop = 'checker',
+  variantId,
+  onVariantHover,
 }: {
   doc: DesignDocument
   item: Asset
@@ -275,16 +413,31 @@ export function SketchAssetPreview({
   icon: ReactNode
   parents?: ReadonlyMap<string, string>
   backdrop?: 'checker' | 'light' | 'dark'
+  variantId?: string
+  onVariantHover?: (variantId: string | undefined) => void
 }) {
-  if (item.color) {
-    const fields = colorFields(item.color, doc.colorManagement?.documentSpace)
+  const { locale } = useInterfacePreferences()
+  const english = locale === 'en'
+  let resolvedColor = item.color
+  if (!resolvedColor && category === 'color' && doc.designSystem) {
+    try {
+      const value = variableValue(doc.designSystem, item.id)
+      if (typeof value === 'string') resolvedColor = value
+    } catch (error) {
+      void error
+    }
+  }
+  if (resolvedColor) {
+    const fields = colorFields(resolvedColor, doc.colorManagement?.documentSpace)
     const color =
       fields?.space === 'display-p3'
         ? 'color(display-p3 ' + fields.channels.join(' ') + ' / ' + fields.alpha + ')'
-        : item.color
+        : resolvedColor
     return <span className="asset-color-chip" data-preview-backdrop={backdrop} style={{ backgroundColor: color }} />
   }
-  if (category === 'symbols' || category === 'frames' || category === 'graphics')
+  if (category === 'symbols')
+    return <VariantPreview doc={doc} item={item} icon={icon} parents={parents} backdrop={backdrop} variantId={variantId} english={english} onVariantHover={onVariantHover} />
+  if (category === 'frames' || category === 'graphics')
     return <NodePreview id={item.id} doc={doc} fallback={icon} parents={parents} backdrop={backdrop} />
   return doc.designSystem?.styles[item.id] ? <StylePreview doc={doc} id={item.id} fallback={icon} backdrop={backdrop} /> : <span className="asset-source" data-preview-backdrop={backdrop}>{icon}</span>
 }

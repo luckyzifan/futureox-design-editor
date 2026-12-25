@@ -60,8 +60,15 @@ for(const format of ['zip','folder'])for(const reopen of [false,true])it('offici
    expect(page.layers.find((x:{name:string})=>x.name===label)).toMatchObject({_class:'artboard'})
   expect(nativeGroup.layers).toHaveLength(1)
   expect(nativeGroup.layers[0]).toMatchObject({frame:{x:50,y:50,width:100,height:100}})
-  expect(nativeGroup.layers[0].style.fills.some((fill:{fillType:number})=>fill.fillType===4)).toBe(true)
-  expect(Object.keys(entries).some(k=>k.startsWith('images/'))).toBe(true)
+  // The native writer now emits a true bitmap rather than an image fill on a shape.
+  const bitmap=nativeGroup.layers[0]
+  expect(bitmap).toMatchObject({_class:'bitmap',image:{_class:'MSJSONFileReference',_ref_class:'MSImageData'}})
+  const ref=bitmap.image._ref as string
+  expect(ref).toMatch(/^images\//)
+  expect(entries[ref]).toBeDefined()
+  const embedded=image.fills.find(p=>p.kind==='image')?.image
+  expect(embedded).toMatch(/^data:image\/png;base64,/)
+  expect(sha(entries[ref])).toBe(sha(new Uint8Array(Buffer.from(embedded!.split(',')[1],'base64'))))
   const restored=parseDocumentJson(import_sketch_json(binary)).document
   const afterPixels=rendered(restored)
   expect(sha(afterPixels)).toBe(sha(p))
