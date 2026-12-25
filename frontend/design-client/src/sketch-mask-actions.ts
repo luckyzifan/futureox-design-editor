@@ -9,9 +9,44 @@ import { base64ToBytes } from './shared/encoding'
 import { decodePngBytes, isOpaqueRgba } from './png-rgba'
 import { isImageLayer, primaryImageFill } from './sketch-image-commands'
 
+function webpBytesAreOpaque(bytes: Uint8Array): boolean {
+  if (bytes.length < 24 ||
+      bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46 ||
+      bytes[8] !== 0x57 || bytes[9] !== 0x45 || bytes[10] !== 0x42 || bytes[11] !== 0x50) {
+    return false
+  }
+  const chunk = String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15])
+  if (chunk === 'VP8 ') {
+    return bytes.length >= 30 && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a
+  }
+  if (chunk === 'VP8L') {
+    return bytes.length >= 25 && bytes[20] === 0x2f && (bytes[24] & 0x10) === 0
+  }
+  if (chunk === 'VP8X') {
+    if (bytes.length < 30) return false
+    const flags = bytes[20]
+    if ((flags & 0x10) !== 0 || (flags & 0x02) !== 0) return false
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    let offset = 12
+    while (offset + 8 <= bytes.length) {
+      const id = String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3])
+      const size = view.getUint32(offset + 4, true)
+      const dataStart = offset + 8
+      if (dataStart + size > bytes.length) return false
+      if (id === 'ALPH') return false
+      if (id === 'VP8L' && size >= 5 && bytes[dataStart] === 0x2f && (bytes[dataStart + 4] & 0x10) !== 0) {
+        return false
+      }
+      offset = dataStart + size + (size & 1)
+    }
+    return true
+  }
+  return false
+}
+
 /** Clip a selected opaque image with a newly created shape mask layer.
- * Pure raster metadata check only (PNG exact alpha, JPEG always opaque);
- * unknown formats remain eligible rather than blocking a local crop action. */
+ * Pure raster metadata check (JPEG always opaque, PNG exact alpha, WebP header
+ * alpha flag); unverified or potentially transparent formats fail closed. */
 export function imageLayerIsOpaque(doc: Pick<DesignDocument, 'designSystem'>, layer: DesignNode | undefined): boolean {
   if (!layer || layer.kind === 'slice' || layer.opacity < 1 || !isImageLayer(layer)) return false
   const fill = primaryImageFill(layer)
@@ -21,10 +56,13 @@ export function imageLayerIsOpaque(doc: Pick<DesignDocument, 'designSystem'>, la
   if (image.startsWith('data:image/jpeg;base64,') || image.startsWith('data:image/jpg;base64,')) return true
   if (image.startsWith('data:image/png;base64,')) {
     const decoded = decodePngBytes(base64ToBytes(image.slice('data:image/png;base64,'.length)))
-    if (!decoded) return true
+    if (!decoded) return false
     return isOpaqueRgba(decoded.rgba)
   }
-  return true
+  if (image.startsWith('data:image/webp;base64,')) {
+    return webpBytesAreOpaque(base64ToBytes(image.slice('data:image/webp;base64,'.length)))
+  }
+  return false
 }
 
 /** Sketch masks with a shape above an opaque image use the shape as the mask
@@ -138,6 +176,8 @@ export function applyMaskImage(editor: Editor): boolean {
   group.transform = cloneValue(layer.transform)
   if (layer.sizing) group.sizing = cloneValue(layer.sizing)
   if (layer.constraints) group.constraints = cloneValue(layer.constraints)
+  if (layer.maskChain === 'break') group.maskChain = 'break'
+  if (layer.repeat) group.repeat = cloneValue(layer.repeat)
   const fixedUnpinnedAxes = layer.bindings?.sketchFixedUnpinnedAxes
   if (fixedUnpinnedAxes !== undefined) group.bindings = { sketchFixedUnpinnedAxes: fixedUnpinnedAxes }
   group.children = [mask.id, layer.id]
@@ -159,6 +199,7 @@ export function applyMaskImage(editor: Editor): boolean {
     image.transform = [1, 0, 0, 1, 0, 0]
     delete image.constraints
     delete image.sizing
+    delete image.repeat
     if (image.bindings && Object.hasOwn(image.bindings, 'sketchFixedUnpinnedAxes')) {
       delete image.bindings.sketchFixedUnpinnedAxes
       if (!Object.keys(image.bindings).length) delete image.bindings
@@ -167,6 +208,7 @@ export function applyMaskImage(editor: Editor): boolean {
     delete image.maskType
     delete image.maskChain
     if (draft.schemaVersion < 4) draft.schemaVersion = 4
+    if (group.repeat && draft.schemaVersion < 15) draft.schemaVersion = 15
   }, [group.id])
   return result.status === 'committed'
 }

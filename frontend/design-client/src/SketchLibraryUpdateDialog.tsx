@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { DesignDocument } from './model'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
-import type { LibraryPackage } from './design-system'
+import { variableValue, type LibraryPackage } from './design-system'
 import { SketchAssetPreview } from './SketchAssetPreview'
 import {
   buildSketchLibraryUpdatePackage,
@@ -23,7 +23,20 @@ function ChangePreview({ doc, change, side }: { doc?: DesignDocument; change: Sk
   } else if (change.kind === 'style') {
     if (doc.designSystem?.styles[change.id]) item = { id: change.id, name: change.name }
   } else if (change.kind === 'variable') {
-    if (doc.designSystem?.variables[change.id]) item = { id: change.id, name: change.name, color: change.color }
+    const system = doc.designSystem
+    const variable = system?.variables[change.id]
+    if (system && variable) {
+      if (variable.kind !== 'color') {
+        try {
+          return <code>{String(variableValue(system, change.id))}</code>
+        } catch (error) {
+          void error
+          return <span className="muted">—</span>
+        }
+      }
+      const sideColor = side === 'before' ? change.beforeColor : change.afterColor
+      item = { id: change.id, name: change.name, ...(sideColor ? { color: sideColor } : {}) }
+    }
   }
   if (!item) return <span className="muted">—</span>
   return (
@@ -92,7 +105,8 @@ export function SketchLibraryUpdateDialog({
     change.kind === 'component' ? (en ? 'Component' : '组件')
       : change.kind === 'template' ? (en ? 'Template' : '模板')
         : change.kind === 'style' ? (change.category === 'text' ? (en ? 'Text Style' : '文字样式') : (en ? 'Layer Style' : '图层样式'))
-          : (en ? 'Color Variable' : '颜色变量')
+          : change.variableKind && change.variableKind !== 'color' ? (en ? 'Variable' : '变量')
+            : (en ? 'Color Variable' : '颜色变量')
   return createPortal(
     <div className="modal-backdrop sketch-library-backdrop" onPointerDown={event => {
       event.stopPropagation()

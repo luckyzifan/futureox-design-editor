@@ -292,8 +292,11 @@ function MultiLibraryPreview({ editor, base, selection, scope, close }: LibraryS
               setExcluded(copy)
             }} />
             <span><strong>{pageName} / {nodeName}</strong>
-              <small>{row.kind === 'layer' ? label('图层样式', 'Layer Style') + ' · ' : row.kind === 'text'
-                ? label('文字样式', 'Text Style') + ' · ' : row.kind === 'color' ? label('颜色变量', 'Color Variable') + ' · ' : ''}{row.label}</small></span>
+              <small>{row.kind === 'layer' ? label('图层样式', 'Layer Style') + ' · ' : row.kind === 'effect'
+                ? label('效果样式', 'Effect Style') + ' · ' : row.kind === 'text'
+                  ? label('文字样式', 'Text Style') + ' · ' : row.kind === 'color'
+                    ? label('颜色变量', 'Color Variable') + ' · ' : row.kind === 'variable'
+                      ? label('变量', 'Variable') + ' · ' : ''}{row.label}</small></span>
             {row.problem && <small role="status">{messages[row.problem][en ? 1 : 0]}</small>}
           </label>
         })}</div>

@@ -610,7 +610,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
       const itemNode = editor.state.doc.nodes[id]
       const parentNode = editor.state.doc.nodes[parents.get(id) ?? '']
       return !!itemNode && !itemNode.instanceOrigin && itemNode.kind !== 'slice' &&
-        ['horizontal', 'vertical'].includes(parentNode?.layout?.mode ?? '')
+        ['horizontal', 'vertical', 'grid'].includes(parentNode?.layout?.mode ?? '')
     })
     if (isStackItem) available.set('sketch-ignore-stack', {
       command: 'sketch-ignore-stack', group: 'layout',

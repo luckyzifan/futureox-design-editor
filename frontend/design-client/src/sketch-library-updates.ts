@@ -1,9 +1,11 @@
 import { cloneValue } from './draft'
-import { installLibrary, publishLibrary, variableValue, type LibraryPackage } from './design-system'
+import { installLibrary, publishLibrary, variableValue, type DesignSystem, type LibraryPackage } from './design-system'
 import { equalValue } from './document-patch'
 import type { Editor } from './engine'
 import type { InterfaceLocale } from './interface-preference'
 import type { DesignDocument, DesignNode } from './model'
+import { copyReferencedRasterAssets } from './raster-assets'
+import { deleteSharedStyleFade, readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
 import { registerLibrarySource } from './sketch-library-links'
 import { markSketchDocumentLibraryEnabled } from './sketch-library-operations'
 import {
@@ -11,6 +13,7 @@ import {
   sketchLibraryPackage,
   sketchLibraryRecord,
 } from './sketch-library-registry'
+import { importFonts } from './text'
 import type { SketchComponentCategory } from './SketchComponentsView'
 
 export type SketchLibraryChangeStatus = 'changed' | 'added' | 'removed'
@@ -24,7 +27,10 @@ export type SketchLibraryChange = {
   beforeNodeId?: string
   afterNodeId?: string
   styleId?: string
+  variableKind?: DesignSystem['variables'][string]['kind']
   color?: string
+  beforeColor?: string
+  afterColor?: string
 }
 
 type NodeGraph = Record<string, DesignNode>
@@ -55,7 +61,8 @@ function nodeRoots(doc: DesignDocument): DesignNode[] {
 }
 
 function nodeStableKey(node: DesignNode) {
-  return node.component || node.componentSet ? node.componentKey || node.id : node.id
+  const key = node.component || node.componentSet ? node.componentKey : undefined
+  return key && key !== '$root' ? key : node.id
 }
 
 function categoryForRoot(node: DesignNode): SketchComponentCategory {
@@ -65,7 +72,7 @@ function categoryForRoot(node: DesignNode): SketchComponentCategory {
 
 function collectStyleIds(doc: DesignDocument) {
   return Object.entries(doc.designSystem?.styles ?? {}).filter(([, style]) =>
-    style.kind === 'paint' || style.kind === 'text' || style.kind === 'effect')
+    style.kind === 'paint' || style.kind === 'text' || style.kind === 'effect' || style.kind === 'grid')
 }
 
 function resolveColor(doc: DesignDocument, id: string): string | undefined {
@@ -148,27 +155,32 @@ export function sketchLibraryChanges(previous: DesignDocument | undefined, next:
     })
   }
 
-  const oldVariables = new Map(Object.entries(previous?.designSystem?.variables ?? {}).filter(([, variable]) => variable.kind === 'color'))
-  const newVariables = new Map(Object.entries(next.designSystem?.variables ?? {}).filter(([, variable]) => variable.kind === 'color'))
+  const oldVariables = new Map(Object.entries(previous?.designSystem?.variables ?? {}))
+  const newVariables = new Map(Object.entries(next.designSystem?.variables ?? {}))
   if (previous) {
     for (const [id, oldVariable] of oldVariables) {
       const newVariable = newVariables.get(id)
       if (newVariable && equalValue(oldVariable, newVariable)) continue
-      const color = resolveColor(previous, id) ?? resolveColor(next, id)
+      const beforeColor = oldVariable.kind === 'color' ? resolveColor(previous, id) : undefined
+      const afterColor = newVariable?.kind === 'color' ? resolveColor(next, id) : undefined
+      const color = afterColor ?? beforeColor
       changes.push({
         key: `variable:${id}`,
         kind: 'variable',
         id,
-        name: oldVariable.name,
+        name: newVariable?.name ?? oldVariable.name,
         status: newVariable ? 'changed' : 'removed',
         category: 'color',
+        variableKind: (newVariable ?? oldVariable).kind,
         ...(color ? { color } : {}),
+        ...(beforeColor ? { beforeColor } : {}),
+        ...(afterColor ? { afterColor } : {}),
       })
     }
   }
   for (const [id, newVariable] of newVariables) {
     if (oldVariables.has(id)) continue
-    const color = resolveColor(next, id)
+    const afterColor = newVariable.kind === 'color' ? resolveColor(next, id) : undefined
     changes.push({
       key: `variable:${id}`,
       kind: 'variable',
@@ -176,7 +188,8 @@ export function sketchLibraryChanges(previous: DesignDocument | undefined, next:
       name: newVariable.name,
       status: 'added',
       category: 'color',
-      ...(color ? { color } : {}),
+      variableKind: newVariable.kind,
+      ...(afterColor ? { color: afterColor, afterColor } : {}),
     })
   }
   return changes.sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key))
@@ -191,11 +204,109 @@ function removeNodeGraph(doc: DesignDocument, rootId: string) {
   }
 }
 
+function copyNodeMetadataEntries(
+  target: DesignDocument,
+  source: DesignDocument,
+  ids: Iterable<string>,
+) {
+  const sourceSystem = source.designSystem
+  if (!sourceSystem) return
+  const targetSystem = (target.designSystem ??= {
+    collections: {}, variables: {}, activeModes: {}, styles: {}, libraries: {},
+  })
+  const sourceContainers = sourceSystem.sketchContainers
+  if (sourceContainers) {
+    for (const tableKey of ['nodeMetadata', 'textSourceLayouts'] as const) {
+      const sourceTable = sourceContainers[tableKey] as Record<string, unknown> | undefined
+      if (!sourceTable) continue
+      let targetTable: Record<string, unknown> | undefined
+      for (const id of ids) {
+        if (!Object.hasOwn(sourceTable, id)) continue
+        const containers = (targetSystem.sketchContainers ??= {})
+        targetTable ??= (containers[tableKey] ??= {}) as Record<string, unknown>
+        targetTable[id] = cloneValue(sourceTable[id])
+      }
+    }
+  }
+  const sourceFontSources = sourceSystem.fontSources
+  if (sourceFontSources) {
+    for (const id of ids) {
+      if (!Object.hasOwn(sourceFontSources, id)) continue
+      const targetFontSources = (targetSystem.fontSources ??= {})
+      targetFontSources[id] = cloneValue(sourceFontSources[id])
+    }
+  }
+}
+
+function restoreStyleSidecars(target: DesignDocument, previous: DesignDocument | undefined, styleId: string) {
+  if (!previous) return
+  const oldStyle = previous.designSystem?.styles[styleId]
+  if (!oldStyle) {
+    deleteSharedStyleFade(target, styleId)
+    const fidelity = target.designSystem?.sketchContainers?.sharedStyleFidelity as Record<string, unknown> | undefined
+    if (fidelity && Object.hasOwn(fidelity, styleId)) delete fidelity[styleId]
+    return
+  }
+  copyReferencedRasterAssets(target, previous, [], [styleId], [])
+  const oldFade = readSharedStyleFade(previous, styleId)
+  if (oldFade) writeSharedStyleFade(target, styleId, oldFade)
+  else deleteSharedStyleFade(target, styleId)
+  const sourceFidelity = previous.designSystem?.sketchContainers?.sharedStyleFidelity as Record<string, unknown> | undefined
+  if (sourceFidelity && Object.hasOwn(sourceFidelity, styleId)) {
+    const targetSystem = (target.designSystem ??= {
+      collections: {}, variables: {}, activeModes: {}, styles: {}, libraries: {},
+    })
+    const containers = (targetSystem.sketchContainers ??= {})
+    const targetFidelity = (containers.sharedStyleFidelity ??= {}) as Record<string, unknown>
+    targetFidelity[styleId] = cloneValue(sourceFidelity[styleId])
+  }
+  if (oldStyle.kind === 'text' && previous.fonts) {
+    const textValue = oldStyle.value as { fontId?: unknown; fallbacks?: unknown } | undefined
+    const fontIds: string[] = []
+    if (typeof textValue?.fontId === 'string') fontIds.push(textValue.fontId)
+    if (Array.isArray(textValue?.fallbacks)) {
+      for (const fallback of textValue.fallbacks) {
+        if (typeof fallback === 'string') fontIds.push(fallback)
+      }
+    }
+    for (const fontId of fontIds) {
+      if (Object.hasOwn(previous.fonts, fontId)) {
+        const fonts = (target.fonts ??= {})
+        fonts[fontId] = cloneValue(previous.fonts[fontId])
+      }
+    }
+  }
+  if (previous.schemaVersion > target.schemaVersion) {
+    target.schemaVersion = previous.schemaVersion
+  }
+}
+
 function restoreNodeGraph(doc: DesignDocument, previous: DesignDocument, rootId: string) {
   if (!previous.nodes[rootId]) return
   if (doc.nodes[rootId]) removeNodeGraph(doc, rootId)
-  const graph = nodeGraph(previous, rootId)
-  for (const [id, node] of Object.entries(graph)) doc.nodes[id] = cloneValue(node)
+  const restored: NodeGraph = {}
+  const pending = [rootId]
+  while (pending.length) {
+    const id = pending.pop()
+    if (!id || restored[id] || !previous.nodes[id]) continue
+    const previousNode = previous.nodes[id]
+    restored[id] = previousNode
+    for (const childId of previousNode.children) pending.push(childId)
+    const depId = previousNode.instance?.componentId
+    if (depId && !doc.nodes[depId] && previous.nodes[depId]) pending.push(depId)
+  }
+  const restoredNodes: DesignNode[] = []
+  for (const [id, restoredNode] of Object.entries(restored)) {
+    const copy = cloneValue(restoredNode)
+    doc.nodes[id] = copy
+    restoredNodes.push(copy)
+  }
+  copyReferencedRasterAssets(doc, previous, restoredNodes, [], [])
+  importFonts(doc, previous, restoredNodes)
+  copyNodeMetadataEntries(doc, previous, Object.keys(restored))
+  if (previous.schemaVersion > doc.schemaVersion) {
+    doc.schemaVersion = previous.schemaVersion
+  }
 }
 
 /** Build a release containing only the checked resource changes. Unchecked
@@ -221,6 +332,7 @@ export async function buildSketchLibraryUpdatePackage(
       const oldStyle = previous?.designSystem?.styles[change.id]
       if (oldStyle) merged.designSystem.styles[change.id] = cloneValue(oldStyle)
       else delete merged.designSystem.styles[change.id]
+      restoreStyleSidecars(merged, previous, change.id)
     } else {
       const oldVariable = previous?.designSystem?.variables[change.id]
       if (oldVariable) {

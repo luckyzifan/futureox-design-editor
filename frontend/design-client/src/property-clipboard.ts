@@ -3,6 +3,7 @@ import {
   container,
   defaultLayout,
   defaultSizing,
+  defaultTextStyle,
   LAYOUT_GAP_LIMIT,
   node,
   paint,
@@ -113,6 +114,7 @@ const appearance = [
 const cornerFields = new Set(['radii', 'cornerStyle', 'cornerStyles', 'autoCorners', 'smoothing', 'cornerRadius'])
 const typography = ['fontSize', 'textStyle'] as const
 const NODE_TARGETED_ACTIONS = new Set(['navigate', 'swap-with', 'overlay', 'swap-overlay', 'scroll-to', 'change-to', 'set-visibility'])
+const ANIMATION_BRIDGE_ACTIONS = new Set(['play-animation', 'pause-animation', 'stop-animation'])
 
 function fields(kind: PropertyKind, text: boolean): string[] {
   return kind === 'all'
@@ -692,22 +694,65 @@ function validAgainstDestination(doc: DesignDocument, action: PrototypeAction): 
   }
 }
 
+function sanitizeActionVariableRefs(doc: DesignDocument, copy: PrototypeAction) {
+  const variables = doc.designSystem?.variables
+  if (copy.transitionDurationVar !== undefined) {
+    const durationVar = variables && Object.hasOwn(variables, copy.transitionDurationVar)
+      ? variables[copy.transitionDurationVar]
+      : undefined
+    if (!durationVar || (durationVar.kind !== 'number' && durationVar.kind !== 'timing')) {
+      delete copy.transitionDurationVar
+    }
+  }
+  if (copy.transitionEasingVar !== undefined) {
+    if (!variables || !Object.hasOwn(variables, copy.transitionEasingVar)) {
+      delete copy.transitionEasingVar
+    }
+  }
+  if (copy.kind !== 'set-variable' && copy.targetVariable !== undefined) {
+    const targetVar = variables && Object.hasOwn(variables, copy.targetVariable)
+      ? variables[copy.targetVariable]
+      : undefined
+    if (!targetVar) {
+      delete copy.targetVariable
+      delete copy.targetVariableModeId
+    } else if (copy.targetVariableModeId !== undefined) {
+      const collection = doc.designSystem?.collections[targetVar.collection]
+      if (!collection || !collection.modes.includes(copy.targetVariableModeId)) {
+        delete copy.targetVariableModeId
+      }
+    }
+  }
+}
+
 function filterValidActions(doc: DesignDocument, actions: PrototypeAction[]): PrototypeAction[] {
   const valid: PrototypeAction[] = []
   if (!Array.isArray(actions)) return valid
   for (const action of actions) {
     if (!validPrototypeActionShape(action)) continue
     const copy = cloneValue(action)
+    sanitizeActionVariableRefs(doc, copy)
     if (copy.kind === 'if') {
       copy.thenActions = copy.thenActions ? filterValidActions(doc, copy.thenActions) : []
       if (copy.elseActions) copy.elseActions = filterValidActions(doc, copy.elseActions)
       if ((copy.thenActions.length || copy.elseActions?.length) && validAgainstDestination(doc, copy)) valid.push(copy)
       continue
     }
-    if (NODE_TARGETED_ACTIONS.has(copy.kind)) {
-      if (copy.target && Object.hasOwn(doc.nodes, copy.target)) {
+    if (ANIMATION_BRIDGE_ACTIONS.has(copy.kind)) {
+      if (!copy.target && typeof copy.clipId === 'string' && copy.clipId.length > 0 && copy.clipId.length <= 128 &&
+          doc.animations?.some(clip => clip.id === copy.clipId)) {
         valid.push(copy)
       }
+      continue
+    }
+    if (NODE_TARGETED_ACTIONS.has(copy.kind)) {
+      if (copy.target && Object.hasOwn(doc.nodes, copy.target)) {
+        if (copy.kind === 'change-to' && !doc.nodes[copy.target]?.component) continue
+        valid.push(copy)
+      }
+      continue
+    }
+    if (copy.kind === 'media' && copy.target !== undefined && !Object.hasOwn(doc.nodes, copy.target)) {
       continue
     }
     if (copy.kind === 'set-variable') {
@@ -887,7 +932,12 @@ export function pasteProperties(
 
 /** Append an embedded raster image URI or document-local `fd-raster:` reference
  * as a new image fill on every target node. */
-export function pasteImageAsFill(target: DesignDocument, ids: string[], imageUri: string) {
+export function pasteImageAsFill(
+  target: DesignDocument,
+  ids: string[],
+  imageUri: string,
+  template?: Partial<Paint>,
+) {
   if (!isRasterReference(imageUri) && !isEmbeddedRasterUri(imageUri)) throw Error('剪贴板图片格式不支持')
   for (const id of ids) {
     const n = target.nodes[id]
@@ -896,9 +946,22 @@ export function pasteImageAsFill(target: DesignDocument, ids: string[], imageUri
     if (n.fills.length >= MAX_STACK_ITEMS) {
       throw Error(`填充数量已达上限（${MAX_STACK_ITEMS}），无法继续追加`)
     }
-    const nextFill: Paint = { ...paint('#ffffff', 'image'), image: imageUri, fit: 'cover' }
+    const base = paint('#ffffff', 'image')
+    const nextFill: Paint = {
+      ...base,
+      image: imageUri,
+      fit: template?.fit ?? 'cover',
+      opacity: template?.opacity ?? base.opacity,
+      blend: template?.blend ?? base.blend,
+      ...(template?.transform ? { transform: cloneValue(template.transform) } : {}),
+      ...(template?.adjust ? { adjust: cloneValue(template.adjust) } : {}),
+      ...(template?.tile ? { tile: cloneValue(template.tile) } : {}),
+    }
     n.fills = [...n.fills, nextFill]
     markSketchLayerStyleOverridden(target, n, 'fills')
+    if (nextFill.adjust && target.schemaVersion < 13) target.schemaVersion = 13
+    if (nextFill.tile && target.schemaVersion < 14) target.schemaVersion = 14
+    promoteSchemaForNode(target, n, ['fills'])
   }
 }
 
@@ -941,6 +1004,17 @@ export function pasteSelectiveProperties(
       if (n.vectorGeometry) n.vectorGeometry = scaleVectorGeometry(n.vectorGeometry, sx, sy)
       n.width = size.width
       n.height = size.height
+      const wasHugTextWidth = n.kind === 'text' && n.sizing?.width === 'hug'
+      if (n.sizing && (n.sizing.width !== 'fixed' || n.sizing.height !== 'fixed' ||
+          n.sizing.widthRatio !== undefined || n.sizing.heightRatio !== undefined)) {
+        const nextSizing: Sizing = { ...defaultSizing(), ...n.sizing, width: 'fixed', height: 'fixed' }
+        delete nextSizing.widthRatio
+        delete nextSizing.heightRatio
+        n.sizing = nextSizing
+      }
+      if (wasHugTextWidth) {
+        n.textStyle = { ...defaultTextStyle(), ...n.textStyle, wrap: true }
+      }
       if (n.bindings) {
         delete n.bindings.width
         delete n.bindings.height
@@ -1055,10 +1129,10 @@ export function pasteSelectiveProperties(
   }
 
   if (mode === 'image-as-fill') {
-    const imageFill = source.fills.find(f => f.kind === 'image' && !!f.image)
+    const imageFill = source.fills.filter(f => f.visible !== false && f.kind === 'image' && !!f.image).at(-1)
     if (!imageFill?.image) throw Error('剪贴板中没有可用的图像')
     copyReferencedRasterAssets(target, packet.document, [source], [], [])
-    pasteImageAsFill(target, ids, imageFill.image)
+    pasteImageAsFill(target, ids, imageFill.image, imageFill)
     return
   }
 

@@ -24,7 +24,7 @@ import { currentPowerSnapshot } from './kernel/power-source'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { recoverInteractionPreview } from './kernel/interaction-preview-recovery'
 import { avoidSelectionSizePillText, selectionSizeLabel, selectionSizePillLayout, pillTextQuery } from './selection-size-label'
-import { sketchStackArrowPlan } from './sketch-stack-commands'
+import { applySketchStackArrowPlan, sketchStackArrowPlan } from './sketch-stack-commands'
 import { sameStackDrop, type StackDropIndicator } from './stack-drag-preview'
 import { dragFade } from './sketch-fade-geometry'
 import { MakeGridCanvasPreview, OffsetPathOriginalPreview, RotateCopiesCanvasPreview, VectorEditBar, VectorPathHover, type VectorHoverProbe } from './VectorEditOverlay'
@@ -3159,11 +3159,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         } else if (editor.topSelection(true).length) {
           const stackMove = sketchStackArrowPlan(editor, e.key, e.shiftKey)
           if (stackMove) {
-            if (stackMove.size) {
+            if (stackMove.size || stackMove.placements?.size) {
               const label = mode === 'sketch' ? '调整层叠顺序' : '调整自动布局顺序'
-              nudge.step(e, label, () => editor.change(label, draft => {
-                for (const [id, children] of stackMove) draft.nodes[id].children = children
-              }))
+              nudge.step(e, label, () => editor.change(label, draft => applySketchStackArrowPlan(draft, stackMove)))
             }
             return
           }
