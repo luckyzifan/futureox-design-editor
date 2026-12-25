@@ -71,7 +71,8 @@ test('#5592/#5601 wrapping fill-height flipped vector keeps geometry and vertica
     expect(wrapperH.height).toBeCloseTo(16 + H + 16, 9)
     expect(horizontal.nodes[rect3.id]).toMatchObject({ width: W, transform: [1, 0, 0, 1, 16, 16] })
     expect(horizontal.nodes[rect3.id].height).toBeCloseTo(H, 9)
-    expect(horizontal.nodes[rect4.id]).toMatchObject({ width: W, sizing: { width: 'fixed', height: 'fill', minHeight: 0.01 } })
+    // A new Hug wrapper must not inherit stale Fill sizing from its outer parent (#6975).
+    expect(horizontal.nodes[rect4.id]).toMatchObject({ width: W, sizing: { width: 'fixed', height: 'fixed', minHeight: 0.01 } })
     expect(horizontal.nodes[rect4.id].height).toBeCloseTo(H, 9)
     expect(horizontal.nodes[rect4.id].transform[0]).toBe(-1)
     expect(horizontal.nodes[rect4.id].transform.slice(1, 4)).toEqual([0, 0, 1])
@@ -92,7 +93,7 @@ test('#5592/#5601 wrapping fill-height flipped vector keeps geometry and vertica
     expect(vertical.nodes[rect3.id].width).toBeCloseTo(W, 9)
     expect(vertical.nodes[rect3.id].height).toBeCloseTo(H, 9)
     const rect4V = vertical.nodes[rect4.id]
-    expect(rect4V).toMatchObject({ width: W, sizing: { width: 'fixed', height: 'fill' } })
+    expect(rect4V).toMatchObject({ width: W, sizing: { width: 'fixed', height: 'fixed' } })
     expect(rect4V.height).toBeCloseTo(H, 9)
     expect(left(rect4V)).toBeCloseTo(16, 9)
     expect(top(rect4V)).toBeCloseTo(16 + H + 12, 9)
