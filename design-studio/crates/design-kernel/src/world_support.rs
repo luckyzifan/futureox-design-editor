@@ -14,6 +14,7 @@ mod root_index;
 pub(crate) use root_index::RootIndex;
 
 const LIMIT: usize = 64 * 1024 * 1024;
+pub(crate) const DEFAULT_SPATIAL_BUDGET: usize = LIMIT;
 #[derive(Clone, Copy, Debug)]
 enum Bounds {
     Unknown,
@@ -600,6 +601,12 @@ impl WorldSupport {
             child_indices: std::collections::HashMap::default(),
             root_index_retired: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+    pub(crate) fn reusable_for_spatial_queries(&self) -> bool {
+        self.has_certificates()
+            && !self
+                .root_index_retired
+                .load(std::sync::atomic::Ordering::Acquire)
     }
     pub(crate) fn has_certificates(&self) -> bool {
         !self.entries.is_empty()
