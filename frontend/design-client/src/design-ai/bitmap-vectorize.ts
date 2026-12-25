@@ -261,9 +261,12 @@ export function vectorizeBitmap(image: VectorizeImage, options: VectorizeOptions
     pathCount: groups.find(group => group.color === hex(bucket.r, bucket.g, bucket.b))?.contours.length ?? 0,
   }))
   const pathCount = groups.reduce((sum, group) => sum + group.contours.length, 0)
-  const svg = groups.map(group => group.contours.map(points =>
-    `<path fill="${group.color}" fill-rule="evenodd" d="M${points.map(point => `${round(point.x)},${round(point.y)}`).join('L')}Z"/>`,
-  ).join('')).join('')
+  // All loops of one color must share a compound path: even-odd fill
+  // cancels interior holes within that path, not across separate elements.
+  const svg = groups.map(group => {
+    const d = group.contours.map(points => `M${points.map(point => `${round(point.x)},${round(point.y)}`).join('L')}Z`).join(' ')
+    return `<path fill="${group.color}" fill-rule="evenodd" d="${d}"/>`
+  }).join('')
   return {
     width,
     height,
