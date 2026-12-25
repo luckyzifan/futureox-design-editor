@@ -117,15 +117,30 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
   const [settingsRevision, setSettingsRevision] = useState(0)
   const [expanded, setExpanded] = useState(false)
   const glass = fx.glass || { depth: 0, refraction: 0, dispersion: 0, lightAngle: 0, lightIntensity: 0 }
-  const [specularEnabled, setSpecularEnabled] = useState(glass.lightIntensity !== 0)
+  // Keep the Specular % field mounted when the user explicitly types 0 into it
+  // (#4803), while syncing the switch back off whenever undo or an external
+  // document update resets lightIntensity to 0 (#6592).
+  const [keepZeroSpecular, setKeepZeroSpecular] = useState(false)
+  const localZeroSpecularEdit = useRef(false)
+  const specularEnabled = glass.lightIntensity !== 0 || keepZeroSpecular
   useEffect(() => {
-    setSpecularEnabled(glass.lightIntensity !== 0)
+    setKeepZeroSpecular(false)
+    localZeroSpecularEdit.current = false
   }, [fx.id])
   useEffect(() => {
-    if (glass.lightIntensity !== 0) setSpecularEnabled(true)
+    if (glass.lightIntensity !== 0) {
+      localZeroSpecularEdit.current = false
+      setKeepZeroSpecular(false)
+    } else if (localZeroSpecularEdit.current) {
+      localZeroSpecularEdit.current = false
+    } else {
+      setKeepZeroSpecular(false)
+    }
   }, [glass.lightIntensity])
   const close = useCallback((restoreFocus = false) => {
     setExpanded(false)
+    setKeepZeroSpecular(false)
+    localZeroSpecularEdit.current = false
     setSettingsRevision(value => value + 1)
     if (restoreFocus) button.current?.focus()
   }, [])
@@ -167,14 +182,15 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
     const outside = (event: PointerEvent) => {
       const target = event.target
       if (!(target instanceof Element)) return
-      // Nested color pickers are portaled to body outside this popover's DOM
-      // subtree; they belong to the same popover chain and must not dismiss it.
-      if (trigger.contains(target) || panel.contains(target) || target.closest('.property-color-popover')) return
+      // Nested color pickers and context menus are portaled to body outside
+      // this popover's DOM subtree; they belong to the same popover chain and
+      // must not dismiss it.
+      if (trigger.contains(target) || panel.contains(target) || target.closest('.property-color-popover, .editable-context-menu, .canvas-context-menu')) return
       close()
     }
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
-      if (document.querySelector('[aria-modal="true"]') || document.querySelector('.property-color-popover')) return
+      if (document.querySelector('[aria-modal="true"]') || document.querySelector('.property-color-popover, .editable-context-menu, .canvas-context-menu')) return
       event.preventDefault()
       event.stopPropagation()
       close(panel.contains(document.activeElement))
@@ -366,14 +382,25 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
             <input type="checkbox" role="switch" className="sketch-style-check" checked={specularEnabled}
               onChange={event => {
                 const enabled = event.currentTarget.checked
-                setSpecularEnabled(enabled)
+                localZeroSpecularEdit.current = false
+                setKeepZeroSpecular(false)
                 changeGlass('lightIntensity', enabled ? (glass.lightIntensity > 0 ? glass.lightIntensity : 0.5) : 0)
               }}/>
             {tr('镜面高光')}
           </label>
           {specularEnabled && bindable('glass.lightIntensity', <UnitNumberField label={locale === 'en' ? 'Specular %' : '高光强度 %'} historyLabel="高光强度 %" diagnosticFamily={2}
             unit="percent" unitScale={1} value={glass.lightIntensity * 100} min={0} max={100}
-            onChange={value => changeGlass('lightIntensity', value / 100)} />)}
+            onChange={value => {
+              const next = value / 100
+              if (next === 0) {
+                localZeroSpecularEdit.current = glass.lightIntensity !== 0
+                setKeepZeroSpecular(true)
+              } else {
+                localZeroSpecularEdit.current = false
+                setKeepZeroSpecular(false)
+              }
+              changeGlass('lightIntensity', next)
+            }} />)}
         </>}
       </div>
       </>}

@@ -151,15 +151,15 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
     const outside = (event: PointerEvent) => {
       const target = event.target
       if (!(target instanceof Element) || panel.contains(target) || trigger.contains(target)) return
-      // ColorInput mounts its dialog under document.body. Treat that popover as
-      // part of this settings panel instead of closing both on the first click.
-      if (target.closest('.property-color-popover')) return
+      // ColorInput and context menus mount under document.body. Treat those
+      // overlays as part of this settings panel instead of closing it on click.
+      if (target.closest('.property-color-popover, .editable-context-menu, .canvas-context-menu')) return
       if (hasCanvasColorPicker(editor) && target.closest('[data-testid="canvas"]')) return
       if (commitPendingEdits(editor)) setActive(null)
     }
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
-      if (document.querySelector('[aria-modal="true"]')) return
+      if (document.querySelector('[aria-modal="true"], .property-color-popover, .editable-context-menu, .canvas-context-menu')) return
       event.preventDefault()
       event.stopPropagation()
       close(true)

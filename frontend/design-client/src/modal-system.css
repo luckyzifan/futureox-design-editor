@@ -348,7 +348,7 @@ body:has(:is(
   .sketch-grid-backdrop,
   .command-search-backdrop,
   .bitmap-edit-overlay
-)) .editor-shell [popover]:popover-open {
+)) :is(.editor-shell [popover]:popover-open, .property-color-popover[popover]:popover-open) {
   visibility: hidden !important;
   pointer-events: none !important;
 }

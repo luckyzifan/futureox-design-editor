@@ -100,16 +100,16 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
     const outside = (event: PointerEvent) => {
       const target = event.target
       if (!(target instanceof Node) || panel.contains(target) || button.contains(target)) return
-      // ColorInput portals its picker to document.body; selecting inside it must
-      // keep this settings popover open instead of closing both on pointerdown.
-      if ((target as Element | null)?.closest?.('.property-color-popover')) return
+      // ColorInput and context menus portal to document.body; selecting inside
+      // them must keep this settings popover open instead of dismissing it.
+      if ((target as Element | null)?.closest?.('.property-color-popover, .editable-context-menu, .canvas-context-menu')) return
       close()
     }
     // The manual popover may open while focus stays on its trigger; Escape
     // must work even when the click that opened it left focus outside.
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
-      if (document.querySelector('.property-color-popover')) return
+      if (document.querySelector('.property-color-popover, .editable-context-menu, .canvas-context-menu')) return
       event.preventDefault(); event.stopPropagation(); close(true)
     }
     position()

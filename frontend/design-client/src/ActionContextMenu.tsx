@@ -4,6 +4,17 @@ import { clampContextMenu } from './canvas-menu-model'
 import { useInterfacePreferences } from './interface-preference'
 import { useBodyOverlayPresence } from './workspace-body-state'
 
+function hasOpenPopoverHost(returnFocus?: HTMLElement | null): boolean {
+  if (returnFocus?.closest?.('[popover]')) return true
+  if (typeof document === 'undefined') return false
+  try {
+    return !!document.querySelector('[popover]:popover-open')
+  } catch (error) {
+    void error
+    return false
+  }
+}
+
 export function ActionContextMenu({ point, label, className, returnFocus, onClose, children }: {
   point: { x: number; y: number }
   label: string
@@ -13,7 +24,8 @@ export function ActionContextMenu({ point, label, className, returnFocus, onClos
   children: ReactNode
 }) {
   const { uiMode } = useInterfacePreferences()
-  useBodyOverlayPresence('canvasContextMenuOpen')
+  const topLayer = hasOpenPopoverHost(returnFocus)
+  useBodyOverlayPresence('canvasContextMenuOpen', !topLayer)
   const root = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   const restore = useRef(false)
@@ -29,13 +41,24 @@ export function ActionContextMenu({ point, label, className, returnFocus, onClos
 
   useLayoutEffect(() => {
     const menu = root.current
+    if (!topLayer || !menu) return
+    try { menu.showPopover?.() } catch (error) { void error }
+    return () => {
+      try {
+        if (typeof menu.matches === 'function' && menu.matches(':popover-open')) menu.hidePopover?.()
+      } catch (error) { void error }
+    }
+  }, [topLayer])
+
+  useLayoutEffect(() => {
+    const menu = root.current
     if (!menu) return
     setPosition(clampContextMenu(point, menu.getBoundingClientRect(), {
       width: window.innerWidth, height: window.innerHeight,
     }))
     const first = menu.querySelector<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? menu
     first.focus({ preventScroll: true })
-  }, [point.x, point.y])
+  }, [point.x, point.y, topLayer])
 
   useEffect(() => {
     const outside = (event: Event) => {
@@ -53,7 +76,7 @@ export function ActionContextMenu({ point, label, className, returnFocus, onClos
     }
   }, [returnFocus])
 
-  return createPortal(<div ref={root} role="menu" tabIndex={-1} aria-label={label}
+  return createPortal(<div ref={root} popover={topLayer ? 'manual' : undefined} role="menu" tabIndex={-1} aria-label={label}
     data-ui-mode={uiMode}
     className={['canvas-context-menu', className].filter(Boolean).join(' ')}
     style={{ left: position.x, top: position.y }}

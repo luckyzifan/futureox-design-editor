@@ -1,4 +1,5 @@
 import type { DesignDocument, DesignNode } from './model'
+import { variableValue } from './design-system'
 
 export type OklabColor = Readonly<{ l: number; a: number; b: number }>
 
@@ -106,65 +107,76 @@ const TAILWIND_CORE_SWATCHES: readonly PaletteSwatch[] = (
   return lab ? [{ hex, lab, source: 'tailwind' as const, name }] : []
 })
 
-function collectNodeColors(node: DesignNode, out: Map<string, PaletteSwatch>): void {
+function collectNodeColors(node: DesignNode, seenHex: Set<string>, out: PaletteSwatch[]): void {
+  const pushDocument = (raw: string) => {
+    if (out.length >= 512) return
+    const norm = normalizeHex6(raw)
+    if (!norm || seenHex.has(norm)) return
+    const lab = hexToOklab(norm)
+    if (lab) {
+      seenHex.add(norm)
+      out.push({ hex: norm, lab, source: 'document' })
+    }
+  }
   for (const fill of node.fills) {
     if (!fill.visible) continue
-    const norm = normalizeHex6(fill.color)
-    if (norm && !out.has(norm)) {
-      const lab = hexToOklab(norm)
-      if (lab) out.set(norm, { hex: norm, lab, source: 'document' })
-    }
-    for (const stop of fill.stops) {
-      const sNorm = normalizeHex6(stop.color)
-      if (sNorm && !out.has(sNorm)) {
-        const lab = hexToOklab(sNorm)
-        if (lab) out.set(sNorm, { hex: sNorm, lab, source: 'document' })
-      }
-    }
+    pushDocument(fill.color)
+    for (const stop of fill.stops) pushDocument(stop.color)
   }
   for (const stroke of node.strokes) {
     if (!stroke.visible || !stroke.paint.visible) continue
-    const norm = normalizeHex6(stroke.paint.color)
-    if (norm && !out.has(norm)) {
-      const lab = hexToOklab(norm)
-      if (lab) out.set(norm, { hex: norm, lab, source: 'document' })
-    }
+    pushDocument(stroke.paint.color)
   }
 }
 
 /**
  * Extract and memoize a document's color palette (color variables/tokens first,
- * then unique visible solid/gradient/stroke swatches) in OKLab space.
+ * including resolved alias tokens, then unique visible solid/gradient/stroke
+ * swatches) in OKLab space.
  * Bounded to 512 unique entries so snapping stays O(1) microsecond-fast on huge documents.
  */
 export function buildDocumentColorPalette(doc: DesignDocument): readonly PaletteSwatch[] {
   const cached = documentPaletteCache.get(doc)
   if (cached) return cached
 
-  const byHex = new Map<string, PaletteSwatch>()
+  const entries: PaletteSwatch[] = []
+  const seenHex = new Set<string>()
+  const seenTokens = new Set<string>()
   const ds = doc.designSystem
   if (ds?.variables) {
-    for (const variable of Object.values(ds.variables)) {
+    for (const [id, variable] of Object.entries(ds.variables)) {
+      if (entries.length >= 512) break
       if (variable.kind !== 'color') continue
-      const col = ds.collections[variable.collection]
-      const modeId = ds.activeModes[variable.collection] ?? col?.defaultMode ?? col?.modes[0]
-      const raw = modeId ? variable.values[modeId] : Object.values(variable.values)[0]
+      let raw: string | number | boolean | undefined
+      try {
+        raw = variableValue(ds, id, ds.activeModes, new Set(), variable.collection)
+      } catch (error) {
+        void error
+        const col = ds.collections[variable.collection]
+        const modeId = ds.activeModes[variable.collection] ?? col?.defaultMode ?? col?.modes[0]
+        const direct = modeId ? variable.values[modeId] : Object.values(variable.values)[0]
+        raw = typeof direct === 'string' ? direct : undefined
+      }
       if (typeof raw !== 'string') continue
       const norm = normalizeHex6(raw)
       if (!norm) continue
+      const tokenKey = `${norm}\0${variable.name}`
+      if (seenTokens.has(tokenKey)) continue
       const lab = hexToOklab(norm)
-      if (lab && !byHex.has(norm)) {
-        byHex.set(norm, { hex: norm, lab, source: 'token', name: variable.name })
+      if (lab) {
+        seenTokens.add(tokenKey)
+        seenHex.add(norm)
+        entries.push({ hex: norm, lab, source: 'token', name: variable.name })
       }
     }
   }
 
   for (const node of Object.values(doc.nodes)) {
-    if (byHex.size >= 512) break
-    collectNodeColors(node, byHex)
+    if (entries.length >= 512) break
+    collectNodeColors(node, seenHex, entries)
   }
 
-  const palette = Object.freeze([...byHex.values()])
+  const palette = Object.freeze(entries)
   documentPaletteCache.set(doc, palette)
   return palette
 }

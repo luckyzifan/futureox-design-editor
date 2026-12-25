@@ -737,6 +737,32 @@ function hexChannels(color: string): [number, number, number] | null {
   return [parseInt(value.slice(0, 2), 16), parseInt(value.slice(2, 4), 16), parseInt(value.slice(4, 6), 16)]
 }
 
+function extendedHexStop(color: string): StopColorValue | null {
+  const match = /^#([\da-f]{3}|[\da-f]{4}|[\da-f]{8})$/i.exec(color.trim())
+  if (!match) return null
+  const raw = match[1]
+  if (raw.length === 3) {
+    const channels: [number, number, number] = [
+      parseInt(raw[0] + raw[0], 16),
+      parseInt(raw[1] + raw[1], 16),
+      parseInt(raw[2] + raw[2], 16),
+    ]
+    return { space: 'srgb', rgb: channels.map(v => v / 255) as [number, number, number], alpha: 1, hasAlpha: false, hex: channels }
+  }
+  if (raw.length === 4) {
+    const r = parseInt(raw[0] + raw[0], 16) / 255
+    const g = parseInt(raw[1] + raw[1], 16) / 255
+    const b = parseInt(raw[2] + raw[2], 16) / 255
+    const alpha = parseInt(raw[3] + raw[3], 16) / 255
+    return { space: 'srgb', rgb: [r, g, b], alpha, hasAlpha: true }
+  }
+  const r = parseInt(raw.slice(0, 2), 16) / 255
+  const g = parseInt(raw.slice(2, 4), 16) / 255
+  const b = parseInt(raw.slice(4, 6), 16) / 255
+  const alpha = parseInt(raw.slice(6, 8), 16) / 255
+  return { space: 'srgb', rgb: [r, g, b], alpha, hasAlpha: true }
+}
+
 const STOP_UNIT = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`
 const STOP_COLOR = new RegExp(
   `^color\\(\\s*([a-z0-9-]+)\\s+(${STOP_UNIT})\\s+(${STOP_UNIT})\\s+(${STOP_UNIT})(?:\\s*\\/\\s*(${STOP_UNIT}))?\\s*\\)$`,
@@ -753,6 +779,8 @@ function parseStopColor(value: string): StopColorValue | null {
   const text = value.trim()
   const hex = hexChannels(text)
   if (hex) return { space: 'srgb', rgb: hex.map(v => v / 255) as [number, number, number], alpha: 1, hasAlpha: false, hex }
+  const extendedHex = extendedHexStop(text)
+  if (extendedHex) return extendedHex
   const match = STOP_COLOR.exec(text)
   if (!match) return null
   const rgb = [Number(match[2]), Number(match[3]), Number(match[4])] as [number, number, number]

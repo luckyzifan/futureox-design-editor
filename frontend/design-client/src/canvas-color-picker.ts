@@ -13,6 +13,7 @@ import { interfacePreference } from './interface-preference'
 import { recentColorsStore } from './recent-colors'
 import { isEffectivelyLocked } from './layer-lock'
 import { applySampledVariableToNode, sampleColorVariableAt, type SampledVariable } from './eyedropper-variables'
+import { isSketchInstanceTintPaint } from './sketch-tint-fills'
 import { resourceLimits } from './resource-budget'
 import { screenToWorld } from './canvas-camera'
 import { applySharedStyleInDraft } from './shared-style-apply'
@@ -103,6 +104,7 @@ export function sampleColorLabel(color: string, model: SampleColorModel): string
 let nextRequestId = 0
 type Request = {
   id: number
+  selectionTarget?: boolean
   selectionApplied?: boolean
   session: number; page: string; version: number
   lease?: PropertyPreviewLease
@@ -241,7 +243,8 @@ export function applySampledColorToNode(
     }
   }
   // Paint order runs bottom to top; the visible colour is the last fill.
-  const at = n.fills.map((p, index) => p.visible ? index : -1).filter(index => index >= 0).at(-1) ?? -1
+  // Skip Sketch's container tint placeholder so eyedropper edits real fills.
+  const at = n.fills.map((p, index) => p.visible && !isSketchInstanceTintPaint(p) ? index : -1).filter(index => index >= 0).at(-1) ?? -1
   if (at < 0) n.fills.push(paint(sampledColor))
   else {
     const matchingStop = !!stopContext && stopContext.channel === 'fill'
@@ -322,7 +325,7 @@ function bindFigmaColorReference(editor: Editor, ids: readonly string[], referen
             if (!Object.keys(node.styleRefs).length) delete node.styleRefs
           }
         } else {
-          let index = node.fills.map((paint, at) => paint.visible ? at : -1).filter(at => at >= 0).at(-1) ?? -1
+          let index = node.fills.map((paint, at) => paint.visible && !isSketchInstanceTintPaint(paint) ? at : -1).filter(at => at >= 0).at(-1) ?? -1
           if (index < 0) {
             if (node.fills.length >= resourceLimits().maxFillsPerLayer) continue
             node.fills.push(paint('#000000'))
@@ -436,6 +439,7 @@ export async function pickSelectionColor(editor: Editor, signal?: AbortSignal, o
     ids=editor.topSelection(true),hasSelection=editor.state.selection.length>0,selection=editor.state.selection.join(',')
   const requestPromise = requestCanvasColor(editor, signal)
   const owner = pending.get(editor)
+  if (owner) owner.selectionTarget = true
   const requestId = owner?.id
   const result = await requestPromise
   const override = selectionTargetOverrides.get(editor)
@@ -996,7 +1000,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
             if (!alive) return
             const picked = sampledColorValue(res)
             if (requestOwner) {
-              if (!requestOwner.onPreview) selectionTargetOverrides.set(editor, { requestId: requestOwner.id, channel: screenChannel, stopContext: screenStopContext })
+              if (requestOwner.selectionTarget) selectionTargetOverrides.set(editor, { requestId: requestOwner.id, channel: screenChannel, stopContext: screenStopContext })
               acceptCanvasColorFor(editor, requestOwner, picked)
             } else if (!pending.has(editor) && session === editor.sessionGeneration && version === editor.state.version && page === editor.state.page && editor.state.tool === 'eyedropper') {
               const ids = samplePaintTargetIds(editor)
@@ -1015,33 +1019,39 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
         return
       }
       event.preventDefault(); event.stopImmediatePropagation()
-      if (interfacePreference.getSnapshot().uiMode === 'sketch' && event.shiftKey) {
+      const activeReq = pending.get(editor)
+      // A popup color picker (ColorPickerPopover / ColorEditSession /
+      // GradientPaintDialog / SketchVariableColorInput / ColorInput) owns its
+      // own target field and preview lease; never hijack Shift-click or drag
+      // previews onto the selected layer's fills.
+      const scopedCallbackRequest = !!activeReq && !activeReq.selectionTarget
+      if (!scopedCallbackRequest && interfacePreference.getSnapshot().uiMode === 'sketch' && event.shiftKey) {
         let variable: SampledVariable | undefined
-        try { variable = sampleColorVariableAt(editor, host.current, event.clientX, event.clientY) } catch { variable = undefined }
+        try { variable = sampleColorVariableAt(editor, host.current, event.clientX, event.clientY) } catch (error) { void error; variable = undefined }
         const paintTargets = variable ? samplePaintTargetIds(editor) : []
         if (variable && paintTargets.length) {
+          const sampled = variable
           event.preventDefault(); event.stopImmediatePropagation()
           const variableChannel = rememberedPaintChannel(editor)
           const variableStop = rememberedGradientStop(editor)
           const before = editor.state.doc
           editor.updateProperties(paintTargets, (node, document) => {
-            applySampledVariableToNode(node, variable!.id, variable!.color, variableChannel, variableStop, document)
+            applySampledVariableToNode(node, sampled.id, sampled.color, variableChannel, variableStop, document)
           }, '画布取色变量')
           if (editor.state.doc !== before) {
-            recentColorsStore.record(variable.color)
-            rememberLastColorVariable(variable.id, variable.color)
-            editor.notify(pickerText(`已应用颜色变量 ${variable.name}`, `Applied Color Variable ${variable.name}`), { key: 'eyedropperAppliedVariable', variableName: variable.name })
+            recentColorsStore.record(sampled.color)
+            rememberLastColorVariable(sampled.id, sampled.color)
+            editor.notify(pickerText(`已应用颜色变量 ${sampled.name}`, `Applied Color Variable ${sampled.name}`), { key: 'eyedropperAppliedVariable', variableName: sampled.name })
           }
           const requestOwner = currentRequest()
           if (requestOwner) {
             requestOwner.selectionApplied = true
-            requestOwner.finish(variable.color)
+            requestOwner.finish(sampled.color)
           } else if (editor.state.tool === 'eyedropper') editor.set({ tool: 'select' })
           return
         }
       }
-      const activeReq = pending.get(editor)
-      if (!activeReq?.onPreview && interfacePreference.getSnapshot().uiMode === 'figma' && event.shiftKey) {
+      if (!scopedCallbackRequest && interfacePreference.getSnapshot().uiMode === 'figma' && event.shiftKey) {
         const hitId = figmaHitNodeAtClient(editor, host.current, event.clientX, event.clientY)
         const reference = hitId ? figmaEyedropperReferenceForNode(editor, hitId) : null
         if (reference) {
@@ -1073,7 +1083,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
           return
         }
       }
-      if (activeReq?.onPreview) {
+      if (scopedCallbackRequest) {
         drag = {
           pointerId: event.pointerId,
           mode: 'callback',
@@ -1081,7 +1091,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
           lastColor: null,
           committedInitial: false,
           initialVersion: editor.state.version,
-          previewing: true,
+          previewing: !!activeReq.onPreview,
           released: false,
           ids: [],
           channel: 'fill',
