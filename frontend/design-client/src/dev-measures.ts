@@ -3,7 +3,9 @@
  * Stored in the document's inert compatibility envelope so local `.fd`, binary
  * saves, undo/redo and Futureox `.fig` meta round-trips preserve them without
  * changing artwork pixels or renderer semantics. */
-import type { DesignDocument, Point } from './model'
+import { clippedEntryBounds } from './canvas-measurement-space'
+import { apply, inverse } from './geometry'
+import type { DesignDocument, Matrix, Point } from './model'
 
 export const DEV_MEASURES_EXTENSION = 'design.futureox/dev-measures'
 export const DEV_MEASURE_LIMIT = 512
@@ -21,7 +23,12 @@ type Envelope = {
   extensions: Record<string, unknown>
 }
 
-type BoundsEntry = { bounds: { x: number; y: number; width: number; height: number } }
+type BoundsEntry = {
+  id?: string
+  bounds: { x: number; y: number; width: number; height: number }
+  ancestors?: readonly string[]
+  matrix?: Matrix
+}
 
 const finiteCoordinate = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1e7
@@ -121,10 +128,53 @@ export function removeDevMeasure(document: DesignDocument, id: string): boolean 
   return true
 }
 
+function clipBoundsForDevMeasure(
+  doc: DesignDocument | undefined,
+  entry: BoundsEntry,
+  byId: ReadonlyMap<string, BoundsEntry> | null,
+): BoundsEntry['bounds'] | null {
+  if (!doc || !entry.ancestors?.length || !byId) return entry.bounds
+  const clipped = clippedEntryBounds(doc, { bounds: entry.bounds, ancestors: entry.ancestors }, id => byId.get(id))
+  if (!clipped) return null
+  for (const ancestorId of entry.ancestors) {
+    const ancestor = doc.nodes[ancestorId]
+    if (!ancestor?.clip) continue
+    const ancestorEntry = byId.get(ancestorId)
+    const m = ancestorEntry?.matrix
+    if (!m) continue
+    const det = m[0] * m[3] - m[1] * m[2]
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-12 || ancestor.width <= 0 || ancestor.height <= 0) return null
+    if (Math.abs(m[1]) <= 1e-9 && Math.abs(m[2]) <= 1e-9) continue
+    const inv = inverse(m)
+    const corners = [
+      apply(inv, { x: clipped.x, y: clipped.y }),
+      apply(inv, { x: clipped.x + clipped.width, y: clipped.y }),
+      apply(inv, { x: clipped.x + clipped.width, y: clipped.y + clipped.height }),
+      apply(inv, { x: clipped.x, y: clipped.y + clipped.height }),
+    ]
+    if (
+      corners.some(pt => !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) ||
+      corners.every(pt => pt.x < -1e-6) ||
+      corners.every(pt => pt.x > ancestor.width + 1e-6) ||
+      corners.every(pt => pt.y < -1e-6) ||
+      corners.every(pt => pt.y > ancestor.height + 1e-6)
+    ) return null
+  }
+  return clipped
+}
 /** Snap a measurement endpoint to the nearest layer corner or edge in screen
- * pixels, keeping the authored point when no candidate is close enough. */
-export function snapDevMeasurePoint(point: Point, entries: Iterable<BoundsEntry>, tolerance: number): Point {
+ * pixels, keeping the authored point when no candidate is close enough.
+ * When `doc` is provided, layers clipped outside `clip: true` ancestors are
+ * excluded and partially clipped layers snap to their visible clipped box. */
+export function snapDevMeasurePoint(
+  point: Point,
+  entries: Iterable<BoundsEntry>,
+  tolerance: number,
+  doc?: DesignDocument,
+): Point {
   if (!(tolerance > 0) || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return point
+  const list = doc ? Array.from(entries) : null
+  const byId = list ? new Map<string, BoundsEntry>(list.flatMap(entry => entry.id ? [[entry.id, entry] as const] : [])) : null
   let best = point, bestDistance = tolerance
   const consider = (x: number, y: number) => {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return
@@ -134,7 +184,9 @@ export function snapDevMeasurePoint(point: Point, entries: Iterable<BoundsEntry>
       best = { x, y }
     }
   }
-  for (const { bounds } of entries) {
+  for (const entry of list ?? entries) {
+    const bounds = clipBoundsForDevMeasure(doc, entry, byId)
+    if (!bounds) continue
     const left = bounds.x, right = bounds.x + bounds.width
     const top = bounds.y, bottom = bounds.y + bounds.height
     consider(left, top); consider(right, top); consider(left, bottom); consider(right, bottom)

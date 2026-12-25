@@ -236,8 +236,24 @@ export function toggleHomePin(organization: HomeOrganization, id: string): HomeO
   return next
 }
 
+export type RestoreHomeFolderOptions = {
+  /** Direct child folders that were promoted when this folder was deleted. */
+  childFolderIds?: readonly string[]
+  /** Parent id that deleted children were promoted to (undefined for root). */
+  promotedParentId?: string
+  /** Whether this folder was pinned in `pinnedFolders` before deletion. */
+  pinned?: boolean
+  /** Original index in `pinnedFolders` before deletion. */
+  pinnedIndex?: number
+}
+
 /** Undo a folder deletion without clobbering newer folder moves or stars. */
-export function restoreHomeFolder(organization: HomeOrganization, folder: HomeFolder, removedMembership: Readonly<Record<string, string>>): HomeOrganization {
+export function restoreHomeFolder(
+  organization: HomeOrganization,
+  folder: HomeFolder,
+  removedMembership: Readonly<Record<string, string>>,
+  options?: RestoreHomeFolderOptions,
+): HomeOrganization {
   const clean = cleanId(folder.id)
   const name = cleanName(folder.name)
   if (!clean || !name || organization.folders.some(item => item.id === clean) || organization.folders.length >= MAX_FOLDERS) return organization
@@ -249,8 +265,39 @@ export function restoreHomeFolder(organization: HomeOrganization, folder: HomeFo
     if (Object.keys(membership).length >= MAX_MEMBERSHIPS) break
     membership[cleanFile] = clean
   }
-  const parentId = folder.parentId && organization.folders.some(item => item.id === folder.parentId) ? folder.parentId : undefined
-  return { ...organization, folders: [...organization.folders, { id: clean, name, ...(parentId ? { parentId } : {}) }], membership }
+  const parentId = folder.parentId && folder.parentId !== clean && organization.folders.some(item => item.id === folder.parentId) ? folder.parentId : undefined
+  const restored: HomeFolder = { id: clean, name, ...(parentId ? { parentId } : {}) }
+  const nextFolders = [...organization.folders, restored]
+  const childSet = options?.childFolderIds?.length ? new Set(options.childFolderIds.map(cleanId).filter(Boolean)) : null
+  if (childSet?.size) {
+    const parentById = new Map(nextFolders.map(item => [item.id, item.parentId]))
+    const expectedPromotedParent = options && 'promotedParentId' in options ? options.promotedParentId : parentId
+    const ancestorsOfRestored = new Set<string>([clean])
+    let cursor = parentId
+    while (cursor && !ancestorsOfRestored.has(cursor)) {
+      ancestorsOfRestored.add(cursor)
+      cursor = parentById.get(cursor)
+    }
+    for (let index = 0; index < nextFolders.length; index++) {
+      const candidate = nextFolders[index]
+      if (!childSet.has(candidate.id) || ancestorsOfRestored.has(candidate.id)) continue
+      if (candidate.parentId !== expectedPromotedParent) continue
+      nextFolders[index] = { ...candidate, parentId: clean }
+    }
+  }
+  const next: HomeOrganization = { ...organization, folders: nextFolders, membership }
+  if (options?.pinned) {
+    const currentPinned = organization.pinnedFolders ?? []
+    if (!currentPinned.includes(clean) && currentPinned.length < MAX_FOLDERS) {
+      const insertAt = typeof options.pinnedIndex === 'number' && Number.isInteger(options.pinnedIndex) && options.pinnedIndex >= 0
+        ? Math.min(options.pinnedIndex, currentPinned.length)
+        : currentPinned.length
+      const pinnedFolders = [...currentPinned]
+      pinnedFolders.splice(insertAt, 0, clean)
+      next.pinnedFolders = pinnedFolders
+    }
+  }
+  return next
 }
 
 export function moveHomeEntries(organization: HomeOrganization, ids: readonly string[], folderId: string | null): HomeOrganization {

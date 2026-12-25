@@ -163,12 +163,46 @@ export function PrototypeVideoLayer({
   useEffect(() => {
     const video = ref.current
     if (!video) return
+    const safeTrimStart = Number.isFinite(trimStart) && trimStart > 0 ? trimStart : 0
+    const safeTrimEnd = trimEnd !== undefined && Number.isFinite(trimEnd) ? Math.max(safeTrimStart, trimEnd) : undefined
+    const clampedTrimStart = () => Number.isFinite(video.duration) && video.duration > 0
+      ? Math.min(safeTrimStart, video.duration)
+      : safeTrimStart
+    const playSafely = () => {
+      void video.play()?.catch(error => { void error })
+    }
     const handleTimeUpdate = () => {
+      if (safeTrimEnd !== undefined && video.currentTime >= safeTrimEnd) {
+        if (effectiveLoop) {
+          const start = clampedTrimStart()
+          video.currentTime = start
+          playSafely()
+          syncRef.current?.(nodeId, { currentTime: start })
+        } else {
+          video.pause()
+          video.currentTime = safeTrimEnd
+          syncRef.current?.(nodeId, { currentTime: safeTrimEnd, playing: false, ended: true })
+        }
+        return
+      }
+      if (safeTrimStart > 0 && Number.isFinite(video.currentTime) && video.currentTime < safeTrimStart - 0.05) {
+        const start = clampedTrimStart()
+        video.currentTime = start
+        syncRef.current?.(nodeId, { currentTime: start })
+        return
+      }
       if (Number.isFinite(video.currentTime)) {
         syncRef.current?.(nodeId, { currentTime: video.currentTime })
       }
     }
     const handleEnded = () => {
+      if (effectiveLoop && safeTrimStart > 0) {
+        const start = clampedTrimStart()
+        video.currentTime = start
+        playSafely()
+        syncRef.current?.(nodeId, { currentTime: start })
+        return
+      }
       const endTime = Number.isFinite(video.duration) ? video.duration : video.currentTime
       syncRef.current?.(nodeId, { currentTime: Number.isFinite(endTime) ? endTime : 0, playing: false, ended: true })
     }
@@ -178,7 +212,7 @@ export function PrototypeVideoLayer({
       video.removeEventListener('timeupdate', handleTimeUpdate)
       video.removeEventListener('ended', handleEnded)
     }
-  }, [nodeId])
+  }, [nodeId, trimStart, trimEnd, effectiveLoop])
 
   useEffect(() => {
     const video = ref.current
@@ -197,26 +231,6 @@ export function PrototypeVideoLayer({
     video.addEventListener('loadedmetadata', seek)
     return () => video.removeEventListener('loadedmetadata', seek)
   }, [src, runtime?.seekSerial, trimStart, trimEnd])
-
-  useEffect(() => {
-    const video = ref.current
-    if (!video) return
-    if (trimStart <= 0 && trimEnd === undefined) return
-    const onTimeUpdate = () => {
-      if (trimEnd !== undefined && video.currentTime >= trimEnd) {
-        if (effectiveLoop) {
-          video.currentTime = trimStart
-          void video.play()?.catch(() => { /* Playback may require a user gesture. */ })
-        } else {
-          video.pause()
-          video.currentTime = trimEnd
-          syncRef.current?.(nodeId, { currentTime: trimEnd, playing: false, ended: true })
-        }
-      }
-    }
-    video.addEventListener('timeupdate', onTimeUpdate)
-    return () => video.removeEventListener('timeupdate', onTimeUpdate)
-  }, [trimStart, trimEnd, effectiveLoop])
 
   useEffect(() => {
     const video = ref.current

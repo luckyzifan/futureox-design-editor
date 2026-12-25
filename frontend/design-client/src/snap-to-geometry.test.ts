@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { allParents, apply, worldMatrix } from './geometry'
+import { allParents, apply, inverse, worldMatrix } from './geometry'
 import { blank, node, type CurveCommand, type DesignDocument, type DesignNode, type Point } from './model'
 import {
   geometrySnapCandidates,
@@ -23,7 +23,7 @@ function legacyCommandPoints(commands: readonly CurveCommand[] | undefined): Poi
   return points
 }
 
-/** Independent candidate traversal matching on-curve endpoints and vertex-first dedup (#4944). */
+/** Independent candidate traversal matching on-curve endpoints, vertex-first dedup (#4944), and clip:true ancestor filtering (#6572). */
 function legacyCandidates(
   doc: DesignDocument,
   pageId: string,
@@ -35,10 +35,16 @@ function legacyCandidates(
   if (!page) return []
   const out: { point: Point; kind: GeometrySnapKind }[] = []
   const seen = new Map<string, number>()
-  const push = (matrix: ReturnType<typeof worldMatrix>, point: Point, kind: GeometrySnapKind) => {
+  type Clip = { inv: ReturnType<typeof worldMatrix>; width: number; height: number }
+  const push = (matrix: ReturnType<typeof worldMatrix>, clips: readonly Clip[], point: Point, kind: GeometrySnapKind) => {
     if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
     const mapped = apply(matrix, point)
     if (!Number.isFinite(mapped.x) || !Number.isFinite(mapped.y)) return
+    for (const clip of clips) {
+      const local = apply(clip.inv, mapped)
+      if (!Number.isFinite(local.x) || !Number.isFinite(local.y)) return
+      if (local.x < -1e-6 || local.y < -1e-6 || local.x > clip.width + 1e-6 || local.y > clip.height + 1e-6) return
+    }
     const key = `${mapped.x.toFixed(6)},${mapped.y.toFixed(6)}`
     const existing = seen.get(key)
     if (existing !== undefined) {
@@ -49,9 +55,10 @@ function legacyCandidates(
     seen.set(key, out.length)
     out.push({ point: mapped, kind })
   }
-  const stack = [...page.children]
+  const stack: Array<{ id: string; clips: readonly Clip[] }> = page.children.map(id => ({ id, clips: [] }))
   while (stack.length) {
-    const id = stack.pop()!
+    const entry = stack.pop()!
+    const id = entry.id
     if (id === excludeId) continue
     const node = doc.nodes[id]
     if (!node || !node.visible) continue
@@ -62,17 +69,23 @@ function legacyCandidates(
       continue
     }
     for (const corner of [{ x: 0, y: 0 }, { x: node.width, y: 0 }, { x: node.width, y: node.height }, { x: 0, y: node.height }])
-      push(matrix, corner, 'corner')
-    push(matrix, { x: node.width / 2, y: node.height / 2 }, 'center')
-    if (node.network) for (const vertex of node.network.vertices) push(matrix, vertex, 'vertex')
+      push(matrix, entry.clips, corner, 'corner')
+    push(matrix, entry.clips, { x: node.width / 2, y: node.height / 2 }, 'center')
+    if (node.network) for (const vertex of node.network.vertices) push(matrix, entry.clips, vertex, 'vertex')
     if (node.vectorGeometry) {
-      for (const point of legacyCommandPoints(node.vectorGeometry.fill)) push(matrix, point, 'vertex')
-      for (const point of legacyCommandPoints(node.vectorGeometry.stroke)) push(matrix, point, 'vertex')
+      for (const point of legacyCommandPoints(node.vectorGeometry.fill)) push(matrix, entry.clips, point, 'vertex')
+      for (const point of legacyCommandPoints(node.vectorGeometry.stroke)) push(matrix, entry.clips, point, 'vertex')
       if (node.vectorGeometry.cornerSource?.network)
-        for (const vertex of node.vectorGeometry.cornerSource.network.vertices) push(matrix, vertex, 'vertex')
+        for (const vertex of node.vectorGeometry.cornerSource.network.vertices) push(matrix, entry.clips, vertex, 'vertex')
     }
     if (out.length >= limit) break
-    stack.push(...node.children)
+    let childClips = entry.clips
+    if (node.clip) {
+      const det = matrix[0] * matrix[3] - matrix[1] * matrix[2]
+      if (!Number.isFinite(det) || Math.abs(det) < 1e-12 || node.width <= 0 || node.height <= 0) continue
+      childClips = [...entry.clips, { inv: inverse(matrix), width: node.width, height: node.height }]
+    }
+    for (const child of node.children) stack.push({ id: child, clips: childClips })
   }
   return out
 }

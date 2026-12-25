@@ -512,12 +512,17 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
       }
     }
   }
-  // Figma keeps S = Slice in Design. Only the explicit FigJam/whiteboard
-  // context (a board tool armed or a board layer selected) remaps S to the
-  // sticky-note tool; Sketch's own S/Slice bindings are untouched.
-  if (profile === 'figma-like' && uiMode !== 'sketch' && layout.figjam === true) {
-    tools.delete('set-tool-slice')
-    tools.set('set-tool-sticky', 'S')
+  // Official Figma Design assigns S to Sticky note and moves Slice to
+  // Control+Shift+S on macOS (Ctrl+Alt+Shift+S on Windows/Linux, where
+  // Ctrl+Shift+S is Export design copy / Save As). FigJam omits Slice while
+  // keeping S = Sticky note; Sketch keeps E = Slice and S = Section.
+  if (profile === 'figma-like' && !figmaDev) {
+    if (layout.figjam === true) {
+      tools.delete('set-tool-slice')
+    } else {
+      tools.set('set-tool-slice', platform === 'mac' ? 'Ctrl+Shift+S' : 'Mod+Alt+Shift+S')
+    }
+    if (uiMode !== 'sketch') tools.set('set-tool-sticky', 'S')
   }
   if (uiMode === 'sketch') for (const command of sketchBooleanCommandIds) {
     const { letter } = sketchBooleanCommands[command]
@@ -830,7 +835,10 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
   else bindings.push({ command: 'export-selected', combo: 'Mod+E' })
   if (profile === 'figma-like' && platform === 'mac')
     bindings.push({ command: 'flatten', combo: 'Alt+Shift+F', physicalCode: 'KeyF' })
-  for (const [command, combo] of tools) if (combo) bindings.push({ command: command as EditorCommand, combo })
+  for (const [command, combo] of tools) if (combo) {
+    const physicalCode = command === 'set-tool-slice' && (combo.includes('Ctrl+') || combo.includes('Alt+')) ? 'KeyS' : undefined
+    bindings.push({ command: command as EditorCommand, combo, ...(physicalCode ? { physicalCode } : {}) })
+  }
   if (!(figmaMode && figmaDev)) bindings.push({ command: 'set-tool-frame', combo: 'A' })
   if (profile === 'sketch-like' && uiMode !== 'figma') bindings.push({ command: 'set-tool-hotspot', combo: 'W' })
   if (profile === 'sketch-like' && !uiMode) bindings.push({ command: 'open-sketch-components', combo: 'C' })

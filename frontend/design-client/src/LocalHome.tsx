@@ -161,7 +161,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const [folderDraft,setFolderDraft]=useState<string|null>(null)
  const [folderDraftParent,setFolderDraftParent]=useState<string|null>(null)
  const [folderRenaming,setFolderRenaming]=useState<{id:string;name:string}|null>(null)
- const [folderUndo,setFolderUndo]=useState<{folder:HomeFolder;membership:Record<string,string>}|null>(null)
+ const [folderUndo,setFolderUndo]=useState<{folder:HomeFolder;membership:Record<string,string>;childFolderIds:string[];promotedParentId?:string;pinned:boolean;pinnedIndex:number}|null>(null)
  const [confirmTrash,setConfirmTrash]=useState<{kind:'empty'}|{kind:'purge';id:string}|{kind:'purge-selected';ids:string[]}|{kind:'folder';id:string}|null>(null)
  const [templateName,setTemplateName]=useState(''),[templateVersion,setTemplateVersion]=useState(0)
  const folderCommit=useRef(false),folderRenameCommit=useRef(false)
@@ -194,7 +194,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   return sourceErrorKind(value) === 'window' ? sourceErrorSummary(value) : value
  }
  const shown = (value: string) => translateProfessional(knownStatus(value), locale)
- const showNotice=(value:string,undo:{folder:HomeFolder;membership:Record<string,string>}|null=null)=>{setFolderUndo(undo);setNoticeValue(value)}
+ const showNotice=(value:string,undo:{folder:HomeFolder;membership:Record<string,string>;childFolderIds:string[];promotedParentId?:string;pinned:boolean;pinnedIndex:number}|null=null)=>{setFolderUndo(undo);setNoticeValue(value)}
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;ticket.current++}},[])
  const scopeRef=useRef(workspaceId)
  useLayoutEffect(()=>{
@@ -595,13 +595,22 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   if(!folder)return
   const membership:Record<string,string>={}
   for(const [file,folderId] of Object.entries(organization.membership))if(folderId===id)membership[file]=folder.id
+  const childFolderIds=organization.folders.filter(item=>item.parentId===id).map(item=>item.id)
+  const promotedParentId=folder.parentId&&organization.folders.some(item=>item.id===folder.parentId)?folder.parentId:undefined
+  const pinnedIndex=(organization.pinnedFolders??[]).indexOf(id)
+  const pinned=pinnedIndex>=0
   commitOrganization(deleteHomeFolder(organization,id))
-  showNotice(`${text.homeFolderDeleted} · ${folder.name}`,{folder,membership})
+  showNotice(`${text.homeFolderDeleted} · ${folder.name}`,{folder,membership,childFolderIds,promotedParentId,pinned,pinnedIndex})
   if(folderId===id)setFolderId(null)
  }
  function undoFolderDelete(){
   if(!folderUndo)return
-  const next=restoreHomeFolder(organization,folderUndo.folder,folderUndo.membership)
+  const next=restoreHomeFolder(organization,folderUndo.folder,folderUndo.membership,{
+   childFolderIds:folderUndo.childFolderIds,
+   promotedParentId:folderUndo.promotedParentId,
+   pinned:folderUndo.pinned,
+   pinnedIndex:folderUndo.pinnedIndex,
+  })
   if(next!==organization)commitOrganization(next)
   showNotice(text.homeFolderRestored)
  }

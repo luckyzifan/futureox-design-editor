@@ -198,13 +198,14 @@ test('#3052 S stays sticky in a board/sticky context and remains Slice outside i
   expect(event.defaultPrevented).toBe(true)
   expect(editor.state.tool).toBe('sticky')
 
-  // With no board tool and no board selection, Figma Design keeps S = Slice.
+  // With no board tool and no board selection, official Figma Design keeps
+  // S = Sticky note and moves Slice to Ctrl+Shift+S on macOS (Ctrl+Alt+Shift+S on Win/Linux).
   await act(async () => { editor.select([]); await dispatchEditorCommand(editor, 'set-tool-default') })
   expect(editor.state.tool).toBe('select')
   await act(async () => host().focus())
   event = await pressKey(host(), 's')
   expect(event.defaultPrevented).toBe(true)
-  expect(editor.state.tool).toBe('slice')
+  expect(editor.state.tool).toBe('sticky')
 })
 
 test('#3052 sticky auto-grows its frame and text box when the text overflows', async () => {

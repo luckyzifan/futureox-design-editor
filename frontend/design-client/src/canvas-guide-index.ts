@@ -73,22 +73,34 @@ export function createCanvasGuideIndex(
   const targetEntries = d.sourceEntries || entries
   const targetDocument = d.sourceDocument || editor.state.doc
   const { parent, siblings, spacingTargets, excluded } = smartGuideTargets(
-    targetEntries, d.ids, d.originalIds, spacing, peerOnly,
+    targetEntries, d.ids, d.originalIds, spacing, peerOnly, targetDocument,
   )
   // Resize dimension matching only compares real peer bounds, never the
   // zero-width/height guide targets appended below.
   const dimensionTargets = peerOnly ? [...siblings] : undefined
+  const infiniteX: number[] = []
+  const infiniteY: number[] = []
   if (layoutGuides) {
     const frameIds = targetEntries
       .filter(entry => targetDocument.nodes[entry.id]?.kind === 'frame' && !excluded.has(entry.id))
       .map(entry => entry.id)
-    const pageId = editor.state.page
-    if (uiMode === 'sketch' && pageId && !excluded.has(pageId)) frameIds.push(pageId)
     siblings.push(...layoutGridSnapTargets(targetDocument, frameIds, excluded))
+    const pageId = editor.state.page
+    if (uiMode === 'sketch' && pageId && !excluded.has(pageId)) {
+      for (const line of layoutGridSnapTargets(targetDocument, [pageId], excluded)) {
+        if (line.width === 0) infiniteX.push(line.x)
+        else if (line.height === 0) infiniteY.push(line.y)
+      }
+    }
   }
   if (rulersVisible) {
     for (const guide of worldGuides(targetDocument, editor.state.page, targetEntries)) {
       if (excluded.has(guide.owner)) continue
+      if (guide.page) {
+        if (guide.guide.axis === 'x') infiniteX.push(guide.guide.position)
+        else infiniteY.push(guide.guide.position)
+        continue
+      }
       if (Math.abs(guide.to.x - guide.from.x) < 1e-9) {
         siblings.push({
           x: guide.from.x,
@@ -107,9 +119,10 @@ export function createCanvasGuideIndex(
       }
     }
   }
+  const infiniteGuides = infiniteX.length || infiniteY.length ? { x: infiniteX, y: infiniteY } : undefined
   return {
     ...key,
     dimensionTargets,
-    index: createSmartGuidesIndex(parent, siblings, spacingTargets),
+    index: createSmartGuidesIndex(parent, siblings, spacingTargets, infiniteGuides),
   }
 }

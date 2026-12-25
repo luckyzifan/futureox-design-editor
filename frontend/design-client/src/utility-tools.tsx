@@ -317,7 +317,7 @@ export function useUtilityTools(
     if (e.button !== 0 || !e.isPrimary || drag.current || !commitPendingEdits(editor)) { action.block(ActionReason.busy); return true }
     const pointerWorld = p
     if (tool === 'measure') {
-      p = snapDevMeasurePoint(p, scene(editor.state.doc, editor.state.page), 8 / Math.max(1e-6, zoom))
+      p = snapDevMeasurePoint(p, scene(editor.state.doc, editor.state.page), 8 / Math.max(1e-6, zoom), editor.state.doc)
     }
     if (tool === 'comments' || tool === 'annotate') {
       const targetNodeId = hit(p, true) || undefined
@@ -648,7 +648,7 @@ export function useUtilityTools(
     g.action.sample()
     p = { x: (e.clientX - g.origin.x) / g.scale, y: (e.clientY - g.origin.y) / g.scale }
     if (g.tool === 'measure') {
-      p = snapDevMeasurePoint(p, scene(editor.state.doc, editor.state.page), 8 / Math.max(1e-6, g.scale))
+      p = snapDevMeasurePoint(p, scene(editor.state.doc, editor.state.page), 8 / Math.max(1e-6, g.scale), editor.state.doc)
     }
     try {
       if (g.points.length >= 10000) throw new Error('手势超过10000个采样点，请分段操作')

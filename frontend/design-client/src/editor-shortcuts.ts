@@ -65,7 +65,8 @@ export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, contex
 }
 
 export function shortcutTargetOwnsKeyboard(target: EventTarget | null, keyEvent?: Parameters<typeof paintRowOwnsKeyboard>[1]): boolean {
-  const recorderShortcut = !!keyEvent && (keyEvent.metaKey || keyEvent.ctrlKey) && !!(target as Element | null)?.closest?.('input[readonly][data-prototype-key-recorder]')
+  const recorder = (target as Element | null)?.closest?.('input[readonly][data-prototype-key-recorder]')
+  const recorderShortcut = !!keyEvent && (keyEvent.metaKey || keyEvent.ctrlKey) && !!recorder?.hasAttribute?.('data-prototype-key-recorder')
   return (!recorderShortcut && editableOwnsKeyboard(target)) || modalOwnsKeyboard(target) || paintRowOwnsKeyboard(target, keyEvent)
 }
 

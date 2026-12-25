@@ -294,7 +294,7 @@ export function PaintEditor({
       const media = await readLocalVideoFill(file, maxImagePixels, request.signal)
       // A video poster frame must not inherit an image crop matrix or tiling
       // from the previous fill.
-      const { mesh: _mesh, tile: _tile, adjust: _adjust, transform: _transform, ...clean } = original
+      const { mesh: _mesh, tile: _tile, adjust: _adjust, transform: _transform, sourceNodeId: _sourceNodeId, shader: _shader, ...clean } = original
       if (current()) onChange({ ...clean, video: media.video, image: media.image, kind: 'image', visible: true })
     } catch (error) {
       if (current()) setVideoError(error instanceof Error ? error.message : String(error))
@@ -1104,7 +1104,7 @@ function PatternFillControls({
   const { locale } = usePropertyText()
   const en = locale === 'en'
   const pickSession = useSyncExternalStore(subscribePatternSourcePick, patternSourcePickSession)
-  const isPicking = !!pickSession && pickSession.paintId === p.id
+  const isPicking = !!pickSession && pickSession.paintId === p.id && pickSession.ownerNodeId === nodeId && (!editor || pickSession.editor === editor)
   useEffect(() => {
     if (!isPicking) return
     const onKey = (event: KeyboardEvent) => {
@@ -1117,6 +1117,12 @@ function PatternFillControls({
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [isPicking])
+  useEffect(() => () => {
+    const current = patternSourcePickSession()
+    if (current && current.paintId === p.id && current.ownerNodeId === nodeId && (!editor || current.editor === editor)) {
+      cancelPatternSourcePick()
+    }
+  }, [editor, nodeId, p.id])
   const tile: PatternTile = {
     ...defaultPatternTile(),
     ...(p.tile ?? {}),

@@ -94,7 +94,10 @@ test('#5435 native menu accelerators follow decoupled shortcut profiles', () => 
   assert.equal(find(sketchFigma, 'Create Component').accelerator, 'CmdOrCtrl+Alt+K')
   assert.equal(find(sketchFigma, 'Toggle Pixel Grid').accelerator, "Shift+'")
   assert.equal(find(sketchFigma, 'Add Stack Layout').accelerator, 'Shift+A')
+  assert.equal(find(sketchFigma, 'Slice').accelerator, 'Control+Shift+S')
   assert.equal(find(sketchFigma, 'Show or Hide Agents').accelerator, undefined)
+  const linuxSketchFigma = templateFor('linux', 'sketch', 'figma-like')
+  assert.equal(find(linuxSketchFigma, 'Slice').accelerator, 'CmdOrCtrl+Alt+Shift+S')
   // Figma layout + Sketch shortcuts: Mac Add Auto Layout uses the Sketch chord.
   const figmaSketch = templateFor('darwin', 'figma', 'sketch-like')
   assert.equal(find(figmaSketch, 'Add Auto Layout').accelerator, 'CmdOrCtrl+L')
