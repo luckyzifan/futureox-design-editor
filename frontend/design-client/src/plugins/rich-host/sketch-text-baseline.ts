@@ -263,6 +263,10 @@ export function handleSketchTextBaselineHostOp(
 export const SKETCH_TEXT_BASELINE_SHIM = String.raw`
   globalThis.NSBaselineOffsetAttributeName = 'NSBaselineOffset'
   globalThis.NSVerticalGlyphFormAttributeName = 'NSVerticalGlyphForm'
+  globalThis.NSParagraphStyleAttributeName = 'NSParagraphStyle'
+  globalThis.NSLineBreakByTruncatingHead = 3
+  globalThis.NSLineBreakByTruncatingTail = 4
+  globalThis.NSLineBreakByTruncatingMiddle = 5
   globalThis.NSMakeRange = function (location, length) {
     return { location: Number(location), length: Number(length) }
   }
