@@ -152,38 +152,47 @@ describe('layer selection follows displayed tree order', () => {
   test('a hidden or removed anchor cannot select an unrelated range', () => {
     expect(layerSelection(rows, ['top'], 'bottom', 'removed', { range: true })).toEqual(['bottom'])
   })
-  test('actual layer rows use Shift ranges, Command toggles and inline rename', () => {
-    const focusCanvas = vi.fn()
-    vi.stubGlobal('document', { querySelector: vi.fn(() => ({ focus: focusCanvas })) })
-    const frames: FrameRequestCallback[] = []
-    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback))
-    vi.stubGlobal('cancelAnimationFrame', () => {})
+  test('actual layer rows use Shift ranges, Command toggles and inline rename', async () => {
+    const { dom, frames } = installCanvasGestureDom()
+    interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+    const canvas = document.createElement('div'); canvas.dataset.testid = 'canvas'; canvas.tabIndex = 0
+    const mount = document.createElement('div'); document.body.append(canvas, mount)
+    const root = createRoot(mount)
+    const { editor, ids } = fixture()
+    const third = editor.add('rectangle', { x: 400, y: 20, width: 80, height: 80 })
+    const row = (id: string) => mount.querySelector<HTMLElement>(`[data-testid="layer-${id}"]`)
+    const frameFlush = async () => { await act(async () => { for (const [id, callback] of [...frames]) { frames.delete(id); callback(0) } }) }
+    const click = async (id: string, init: MouseEventInit = {}) => {
+      expect(row(id)).toBeTruthy()
+      await act(async () => row(id)?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...init })))
+    }
     try {
-    const { editor, ids } = fixture(), third = editor.add('rectangle', { x: 400, y: 20, width: 80, height: 80 })
-    const harness = componentHarness(), render = () => harness.render(() => Layers({ editor }))
-    const row = (id: string) => find(render(), (value) => value.props?.['data-testid'] === `layer-${id}`)
-    row(third).props.onClick({ shiftKey: false, metaKey: false, ctrlKey: false })
-    row(ids[0]).props.onClick({ shiftKey: true, metaKey: false, ctrlKey: false })
-    expect(editor.state.selection).toEqual([third, ids[1], ids[0]])
-    row(ids[1]).props.onClick({ shiftKey: false, metaKey: true, ctrlKey: false })
-    expect(editor.state.selection).toEqual([third, ids[0]])
-    const nameHit = { hasAttribute: () => false }
-    row(ids[1]).props.onDoubleClick({ stopPropagation() {}, clientX: 0, clientY: 0,
-      target: { closest: () => nameHit }, currentTarget: { contains: () => true } })
-    const rename = find(render(), (value) => value.props?.['aria-label'] === '重命名图层')
-    expect(rename.props.autoFocus).toBe(true)
-    rename.props.onCommit('已命名图层')
-    expect(editor.state.doc.nodes[ids[1]].name).toBe('已命名图层')
-    expect(editor.state.doc.nodes[ids[0]].name).not.toBe('已命名图层')
-    expect(find(render(), (value) => value.props?.['aria-label'] === '重命名图层')).toBeUndefined()
-    editor.undo(); expect(editor.state.doc.nodes[ids[1]].name).not.toBe('已命名图层')
-    expect(focusCanvas).toHaveBeenCalledTimes(3)
-    expect(frames).toHaveLength(1)
-    frames[0](0)
-    expect(focusCanvas).toHaveBeenCalledTimes(4)
-    editor.dispose()
-    } finally {vi.unstubAllGlobals()}
+      await act(async () => root.render(<Layers editor={editor} showPages={false} />))
+      await frameFlush()
+      await click(third); expect(document.activeElement).toBe(canvas)
+      await click(ids[0], { shiftKey: true }); expect(document.activeElement).toBe(canvas)
+      expect(editor.state.selection).toEqual([third, ids[1], ids[0]])
+      await click(ids[1], { metaKey: true }); expect(document.activeElement).toBe(canvas)
+      expect(editor.state.selection).toEqual([third, ids[0]])
+      const name = row(ids[1])?.querySelector('.layer-name:not(.layer-rename)')
+      expect(name).toBeTruthy()
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => name })
+      await act(async () => row(ids[1])?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })))
+      const rename = mount.querySelector<HTMLInputElement>('input[aria-label="重命名图层"]')
+      expect(rename).toBeTruthy(); expect(document.activeElement).toBe(rename)
+      if (!rename) throw new Error('rename input missing')
+      await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(rename, '已命名图层'); rename.dispatchEvent(new Event('input', { bubbles: true })) })
+      await act(async () => rename.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+      expect(editor.state.doc.nodes[ids[1]].name).toBe('已命名图层')
+      expect(editor.state.doc.nodes[ids[0]].name).not.toBe('已命名图层')
+      expect(mount.querySelector('input[aria-label="重命名图层"]')).toBeNull()
+      await frameFlush(); expect(document.activeElement).toBe(canvas)
+      await act(async () => editor.undo()); expect(editor.state.doc.nodes[ids[1]].name).not.toBe('已命名图层')
+    } finally {
+      await act(async () => root.unmount()); editor.dispose(); interfacePreference.reset(); dom.window.close(); vi.unstubAllGlobals(); vi.restoreAllMocks()
+    }
   })
+
 })
 
 describe('mixed selection properties', () => {
