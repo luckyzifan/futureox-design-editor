@@ -142,6 +142,12 @@ test('Sketch duplicate preferences preserve the default behavior and opt into na
   expect(editor.state.doc.nodes[defaultId].transform.slice(4)).toEqual(original.transform.slice(4))
   // #5383 numeric sibling names apply whenever renameDuplicates is enabled.
   expect(editor.state.doc.nodes[defaultId].name).toBe(`${original.name} 2`)
+  // Default duplication is stationary and keeps native graphic numbering on repeat.
+  editor.duplicate()
+  const repeatId = editor.state.selection[0]
+  expect(editor.state.doc.nodes[repeatId].transform.slice(4)).toEqual(original.transform.slice(4))
+  expect(editor.state.doc.nodes[repeatId].name).toBe(`${original.name} 3`)
+  expect(editor.state.doc.nodes[child.id].name).toBe(original.name)
 
   sketchLayerPreference.set({ duplicateOffset: true, renameDuplicates: false })
   editor.select([child.id])
