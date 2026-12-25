@@ -81,7 +81,7 @@ test('free connector endpoints follow moved ancestors through cached scans, undo
   }
 })
 
-test('free connector cache updates for added, removed, pasted and retargeted connectors', () => {
+test.each([false, true])('free connector cache updates for added, removed, pasted and retargeted connectors (paste in place: %s)', (inPlace) => {
   const frame = node('frame', 0, 0, 300, 200)
   frame.name = 'Frame'
   const targetA = node('rectangle', 500, 0, 40, 40)
@@ -103,16 +103,23 @@ test('free connector cache updates for added, removed, pasted and retargeted con
     // Copy and paste a free connector under the same frame.
     editor.select([addedId])
     editor.copy()
-    editor.paste()
+    const offset = inPlace ? 0 : 10
+    // Paste in place without an open target can use the page root. Explicitly
+    // open the same destination frame to exercise its cached descendants.
+    if (inPlace) editor.select([frameId])
+    editor.paste(inPlace)
     const pastedId = editor.state.selection[0]
     expect(pastedId).not.toBe(addedId)
+    expect(editor.state.doc.nodes[frameId].children).toContain(pastedId)
     expect(editor.state.doc.nodes[pastedId]?.connector).toBeDefined()
     expect(editor.state.doc.nodes[pastedId].connector!.from.nodeId).toBeUndefined()
+    expect(editor.state.doc.nodes[pastedId].connector!.from.point).toEqual({ x: 20 + offset, y: 25 + offset })
+    expect(editor.state.doc.nodes[pastedId].connector!.to.point).toEqual({ x: 60 + offset, y: 25 + offset })
     expect(editor.change('Move frame with pasted wire', d => { d.nodes[frameId].transform = [1, 0, 0, 1, 35, 25] }).status).toBe('committed')
     const pastedConnector = editor.state.doc.nodes[pastedId].connector!
     const original = editor.state.doc.nodes[addedId].connector!
-    expect(pastedConnector.from.point).toEqual(original.from.point)
-    expect(pastedConnector.to.point).toEqual(original.to.point)
+    expect(pastedConnector.from.point).toEqual({ x: original.from.point.x + offset, y: original.from.point.y + offset })
+    expect(pastedConnector.to.point).toEqual({ x: original.to.point.x + offset, y: original.to.point.y + offset })
     expect(original.from.point).toEqual({ x: 35, y: 35 })
 
     // Remove the original wire; its cached id must drop and undo must restore it.
@@ -121,12 +128,14 @@ test('free connector cache updates for added, removed, pasted and retargeted con
     editor.remove()
     expect(editor.state.doc.nodes[addedId]).toBeUndefined()
     expect(editor.change('Move frame without wire', d => { d.nodes[frameId].transform = [1, 0, 0, 1, 0, 0] }).status).toBe('committed')
-    expect(editor.state.doc.nodes[pastedId].connector!.from.point).toEqual({ x: 0, y: 10 })
+    expect(editor.state.doc.nodes[pastedId].connector!.from.point).toEqual({ x: offset, y: 10 + offset })
+    expect(editor.state.doc.nodes[pastedId].connector!.to.point).toEqual({ x: 40 + offset, y: 10 + offset })
     editor.undo()
     editor.undo()
     expect(editor.state.doc).toBe(beforeRemove)
     expect(editor.change('Move frame after undo remove', d => { d.nodes[frameId].transform = [1, 0, 0, 1, 3, 4] }).status).toBe('committed')
     expect(editor.state.doc.nodes[addedId].connector).toMatchObject({ from: { point: { x: 3, y: 14 } }, to: { point: { x: 43, y: 14 } } })
+    expect(editor.state.doc.nodes[pastedId].connector).toMatchObject({ from: { point: { x: 3 + offset, y: 14 + offset } }, to: { point: { x: 43 + offset, y: 14 + offset } } })
 
     // Make an anchored connector free by deleting one of its target nodes.
     const anchored = node('vector', 0, 0, 20, 10)
