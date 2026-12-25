@@ -573,10 +573,20 @@ describe('#2776 Inspector, Typography, Effects, Multi-Selection, Sidebar & Expor
         <PageList editor={editor} onRename={() => {}} defaultExpanded />
       </PendingEditContext.Provider>,
     )
-    const searchPagesBtn = mount.querySelector<HTMLButtonElement>('button[aria-label="Search pages"]')!
+    // Page search is Figma-only. Sketch uses its own layer search.
+    expect(mount.querySelector('.page-search input')).toBeNull()
+    expect(mount.querySelector<HTMLButtonElement>('.pages-search-toggle')?.hidden ?? true).toBe(true)
+    await act(async () => interfacePreference.set({ uiMode: 'figma', locale: 'en' }))
+    const searchPagesBtn = mount.querySelector<HTMLButtonElement>('.pages-search-toggle')
     expect(searchPagesBtn).not.toBeNull()
-    await act(async () => searchPagesBtn.click())
-    expect(mount.querySelector('.page-search input')).not.toBeNull()
+    expect(searchPagesBtn?.hidden).toBe(false)
+    await act(async () => searchPagesBtn?.click())
+    const searchPagesInput = mount.querySelector<HTMLInputElement>('.page-search input')
+    expect(searchPagesInput).not.toBeNull()
+    await act(async () => searchPagesInput?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(mount.querySelector('.page-search input')).toBeNull()
+    expect(document.activeElement).toBe(searchPagesBtn)
+    await act(async () => interfacePreference.set({ uiMode: 'sketch', locale: 'en' }))
 
     await renderNode(
       <PendingEditContext.Provider value={editor}>
