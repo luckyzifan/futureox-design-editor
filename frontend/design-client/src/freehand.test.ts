@@ -2,7 +2,7 @@
 import { beforeAll, test, expect } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { initializePicking, kernelHit, kernelStrokePaths } from './kernel/picking'
-import { PencilInput, freehandNode, fitFreehand, defaultPencil, defaultBrush } from './freehand'
+import { PencilInput, freehandNode, fitFreehand, defaultPencil, defaultBrush, defaultMarker, defaultTape, DARK_PENCIL_COLOR } from './freehand'
 import { blank, node, uid, validateDocument } from './model'
 import { Editor } from './engine'
 import { freehandFixture } from './freehand-fixtures'
@@ -427,4 +427,105 @@ test('a detached stroke outside the frame breaks an open mask chain and stays in
     expect(result.nodes[stroke.id].transform).toEqual(original)
     expect(stroke.maskChain).toBeUndefined()
   } finally { editor.dispose() }
+})
+
+test('#6571 Shift straight-line pullback retracts overshoot monotonically without triple foldback edges', () => {
+  const identity = (p: { clientX: number; clientY: number }) => ({ x: p.clientX, y: p.clientY })
+  const input = new PencilInput(1, true)
+  input.append([event(0, 0, 0.2), event(100, 0, 0.9), event(50, 0, 0.4), event(70, 0, 0.6)], identity, false, true)
+  expect(input.samples).toEqual([
+    { x: 0, y: 0, pressure: 0.2 },
+    { x: 50, y: 0, pressure: 0.4 },
+    { x: 70, y: 0, pressure: 0.6 },
+  ])
+  const fitted = fitFreehand(input.samples, 0.8)
+  expect(fitted.network.edges).toHaveLength(1)
+  expect(fitted.network.vertices).toHaveLength(2)
+  expect(fitted.network.vertices[0].x + fitted.origin.x).toBeCloseTo(0, 8)
+  expect(fitted.network.vertices[1].x + fitted.origin.x).toBeCloseTo(70, 8)
+
+  // Pullback without overshooting the final endpoint also stays strictly monotonic.
+  const innerPullback = new PencilInput(1, true)
+  innerPullback.append([event(0, 0, 0.2), event(60, 0, 0.8), event(50, 0, 0.4), event(70, 0, 0.6)], identity, false, true)
+  expect(innerPullback.samples.map(s => s.x)).toEqual([0, 50, 70])
+  expect(fitFreehand(innerPullback.samples, 0.8).network.edges).toHaveLength(1)
+
+  // Overshoot followed by direct pullback retains prior interior pressure peaks.
+  const directRetract = new PencilInput(1, true)
+  directRetract.append([event(0, 0, 0.2), event(35, 0, 0.9), event(100, 0, 0.8), event(70, 0, 0.5)], identity, false, true)
+  expect(directRetract.samples).toEqual([
+    { x: 0, y: 0, pressure: 0.2 },
+    { x: 35, y: 0, pressure: 0.9 },
+    { x: 70, y: 0, pressure: 0.5 },
+  ])
+  const retractedFit = fitFreehand(directRetract.samples, 0.2)
+  expect(retractedFit.network.edges).toHaveLength(1)
+  expect(Math.max(...retractedFit.widthProfile.map(p => p.left))).toBeCloseTo(1.8, 8)
+
+  // Pulling behind the origin retracts prior excursions before moving forward.
+  const behindOrigin = new PencilInput(1, true)
+  behindOrigin.append([event(0, 0, 0.2), event(40, 0, 0.8), event(-15, 0, 0.3), event(70, 0, 0.6)], identity, false, true)
+  expect(behindOrigin.samples.map(s => s.x)).toEqual([0, 70])
+  expect(fitFreehand(behindOrigin.samples, 0.8).network.edges).toHaveLength(1)
+
+  // Reverse-direction drag with pullback also stays single-edge.
+  const reverse = new PencilInput(1, false)
+  reverse.append([event(100, 0), event(0, 0), event(60, 0), event(30, 0)], identity, false, true)
+  expect(reverse.samples.map(s => s.x)).toEqual([100, 60, 30])
+  expect(fitFreehand(reverse.samples, 0.8).network.edges).toHaveLength(1)
+})
+
+test('#6571 short Marker and Washi Tape strokes with Shift pullback or collinear foldback stay open and unfilled', () => {
+  const identity = (p: { clientX: number; clientY: number }) => ({ x: p.clientX, y: p.clientY })
+  const input = new PencilInput(1, false)
+  input.append([event(0, 0), event(100, 0), event(15, 0), event(25, 0)], identity, false, true)
+  input.append([event(25, 0, 0)], identity, true, true)
+
+  const marker = freehandNode(uid(), input.samples, defaultMarker(), 1, 'marker', 'figma')
+  expect(marker.network?.edges).toHaveLength(1)
+  expect(marker.fills).toEqual([])
+
+  const tape = freehandNode(uid(), input.samples, defaultTape(), 1, 'washi-tape', 'figma')
+  expect(tape.network?.edges).toHaveLength(1)
+  expect(tape.fills).toEqual([])
+
+  // Even raw collinear 1D foldback samples passed directly to freehandNode must never auto-close or fill.
+  const rawFoldback = freehandNode(
+    uid(),
+    [
+      { x: 0, y: 0, pressure: 0.5 },
+      { x: 100, y: 0, pressure: 0.5 },
+      { x: 15, y: 0, pressure: 0.5 },
+      { x: 25, y: 0, pressure: 0.5 },
+    ],
+    defaultMarker(),
+    1,
+    'marker',
+    'figma',
+  )
+  expect(rawFoldback.network?.edges).toHaveLength(3)
+  expect(rawFoldback.fills).toEqual([])
+
+  // Short open zigzag within marker width*1.5 stays open rather than auto-closing into a filled loop.
+  const shortOpen = freehandNode(
+    uid(),
+    [
+      { x: 0, y: 0, pressure: 0.5 },
+      { x: 8, y: 6, pressure: 0.5 },
+      { x: 16, y: -6, pressure: 0.5 },
+      { x: 25, y: 0, pressure: 0.5 },
+    ],
+    defaultMarker(),
+    1,
+    'marker',
+    'figma',
+  )
+  expect(shortOpen.network?.edges).toHaveLength((shortOpen.network?.vertices.length ?? 0) - 1)
+  expect(shortOpen.fills).toEqual([])
+})
+
+test('#6571 defaultPencil provides high-contrast white default in dark mode while keeping light default', () => {
+  expect(defaultPencil().color).toBe('#000000')
+  expect(defaultPencil(true).color).toBe(DARK_PENCIL_COLOR)
+  expect(DARK_PENCIL_COLOR).toBe('#ffffff')
 })

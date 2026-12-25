@@ -33,7 +33,6 @@ import { useSketchAppearance, authoredPageDocument, paperDocument } from './sket
 import { nextUniqueSketchFrameName } from './sketch-container-commands'
 import { sketchLayoutShown } from './sketch-canvas-grids'
 import { COMPONENT_PURPLE, HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_CURSOR_SIZE_PX, KEYBOARD_CURSOR_STROKE_PX, KEYBOARD_MARQUEE_DASH_PX, KEYBOARD_MARQUEE_FILL, KEYBOARD_SELECTION_PINK, SELECTION_BLUE, selectionStroke, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
-import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import { componentChromeSelection } from './component-chrome'
 import { componentDragSnapshot, endComponentDrag, moveComponentDrag, subscribeComponentDrag } from './component-drag'
 import { SpatialCanvasControls, spatialPoseAfterDrag, beginSpatialZRotation, type SpatialHandle } from './spatial-canvas-controls'
@@ -53,7 +52,7 @@ import { canvasText } from './canvas-interface-messages'
 import { sketchSectionCoversViewport } from './sketch-sections'
 import { sketchRevealTopMargin, sketchStatusOffset } from './sketch-layout-metrics'
 import { sketchComponentAction } from './sketch-variants'
-import { frameTitleRenameLabel, frameTitleShown, visibleTitleEntries } from './page-frame-chrome'
+import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN, frameTitleRenameLabel, frameTitleShown, isDarkCanvasBackground, visibleTitleEntries } from './page-frame-chrome'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { editableInstancePath } from './sketch-instance-path'
 import { figmaDevMode, useFigmaDevMode } from './figma-dev-mode'
@@ -266,7 +265,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   useEffect(() => {
     if (state.frameCrop && uiMode !== 'sketch') editor.set({ frameCrop: null })
   }, [editor, state.frameCrop, uiMode])
-  useEffect(() => { editor.applyPencilLayout(uiMode) }, [editor, uiMode])
+  const pencilDark = isDarkCanvasBackground(paperDocument(state.doc, state.page, paper).pages.find(page => page.id === state.page)?.background ?? paper)
+  useEffect(() => { editor.applyPencilLayout(uiMode, pencilDark) }, [editor, uiMode, pencilDark])
   useEffect(() => {
     if (state.tool !== 'rectangle') clearSketchRoundedRectangleMode(editor)
     if (state.tool !== 'polygon') clearSketchTriangleMode(editor)

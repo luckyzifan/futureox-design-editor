@@ -259,21 +259,60 @@ function networkBounds(net: Network): [number, number, number, number] {
   return [x0, y0, x1, y1]
 }
 
+export function isClosedBrushNetwork(network: Network | undefined): boolean {
+  if (!network) return false
+  try {
+    validateClosedNetwork(network, true)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function hasClosedBrushChild(
+  doc: DesignDocument,
+  container: DesignNode,
+  selfId: string,
+  depth: number,
+  seen: Set<string>,
+): boolean {
+  if (depth > 16) return false
+  for (const cid of container.children) {
+    if (cid === selfId || seen.has(cid)) continue
+    seen.add(cid)
+    const child = doc.nodes[cid]
+    if (!child || !child.visible) continue
+    if (child.kind === 'group' || child.kind === 'frame') {
+      if (hasClosedBrushChild(doc, child, selfId, depth + 1, seen)) return true
+      continue
+    }
+    if (!child.fills.some(f => f.visible !== false && f.opacity > 0)) continue
+    if (child.kind === 'vector') {
+      if (!child.vectorBrush && isClosedBrushNetwork(child.network)) return true
+    } else if (
+      child.kind === 'rectangle' ||
+      child.kind === 'ellipse' ||
+      child.kind === 'polygon' ||
+      child.kind === 'star'
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
 export function isCompoundBrushCandidate(doc: DesignDocument, n: DesignNode, selfId: string): boolean {
   if (n.id === selfId || !n.visible) return false
   if (
     n.kind === 'vector' &&
-    (n.network?.fillRule === 'nonzero' || n.network?.fillRule === 'evenodd') &&
     !n.vectorBrush &&
-    n.fills.some(f => f.visible !== false)
+    n.fills.some(f => f.visible !== false) &&
+    isClosedBrushNetwork(n.network)
   ) {
     return true
   }
   if ((n.kind === 'group' || n.kind === 'frame') && n.children.length > 0) {
-    return n.children.some(cid => {
-      const child = doc.nodes[cid]
-      return !!child && child.visible && (child.kind === 'vector' || child.kind === 'rectangle' || child.kind === 'ellipse' || child.kind === 'polygon' || child.kind === 'star' || child.kind === 'group')
-    })
+    return hasClosedBrushChild(doc, n, selfId, 0, new Set([n.id]))
   }
   return false
 }
@@ -286,6 +325,7 @@ export function extractBrushSourcePayload(
   const root = doc.nodes[sourceNodeId]
   if (!root) throw new Error('源图形已不存在')
   if (root.kind === 'vector' && root.network) {
+    validateClosedNetwork(root.network, true)
     return { source: structuredClone(root.network) }
   }
   if (root.kind !== 'group' && root.kind !== 'frame') {
@@ -312,7 +352,7 @@ export function extractBrushSourcePayload(
     if (!localNet && n.kind === 'rectangle') {
       localNet = pathNetwork(`M0 0L${n.width} 0L${n.width} ${n.height}L0 ${n.height}Z`)
     }
-    if (!localNet || !localNet.edges.length) return
+    if (!isClosedBrushNetwork(localNet) || !localNet) return
     const mapped = transformNetwork(localNet, relMatrix, `l${layers.length}`)
     layers.push({
       source: mapped,

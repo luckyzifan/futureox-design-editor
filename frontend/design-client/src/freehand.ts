@@ -40,9 +40,11 @@ export function freehandToolActionLabel(tool?: FreehandTool): string {
     default: return '绘制铅笔路径'
   }
 }
-export const defaultPencil = (): PencilSettings => ({
+export const LIGHT_PENCIL_COLOR = '#000000'
+export const DARK_PENCIL_COLOR = '#ffffff'
+export const defaultPencil = (dark = false): PencilSettings => ({
   width: 1,
-  color: '#000000',
+  color: dark ? DARK_PENCIL_COLOR : LIGHT_PENCIL_COLOR,
   smoothing: 0.8,
   pressure: false,
 })
@@ -200,6 +202,40 @@ function closedWidthProfile(profile: WidthPoint[]): WidthPoint[] {
   return [...profile.slice(0, -1), { ...last, left: first.left, right: first.right }]
 }
 
+function shouldCloseFreehandLoop(network: Network, width: number, zoom: number): boolean {
+  const { vertices, edges } = network
+  if (edges.length < 3 || vertices.length < 4) return false
+  const first = vertices[0]
+  const last = vertices[vertices.length - 1]
+  const endDist = Math.hypot(first.x - last.x, first.y - last.y)
+  if (endDist > Math.max(width * 1.5, 4 / zoom)) return false
+  // A closed loop must travel substantially farther than its remaining endpoint
+  // gap and span real 2D extent; short open strokes and collinear foldbacks stay open.
+  let pathLength = 0
+  let maxDist = 0
+  let farthest = first
+  for (let i = 0; i < vertices.length; i++) {
+    const v = vertices[i]
+    if (i > 0) pathLength += Math.hypot(v.x - vertices[i - 1].x, v.y - vertices[i - 1].y)
+    const dist = Math.hypot(v.x - first.x, v.y - first.y)
+    if (dist > maxDist) {
+      maxDist = dist
+      farthest = v
+    }
+  }
+  if (!(maxDist > 0) || !(pathLength > endDist * 3)) return false
+  const ax = farthest.x - first.x
+  const ay = farthest.y - first.y
+  const perp = (p: Point) => Math.abs((p.x - first.x) * ay - (p.y - first.y) * ax) / maxDist
+  let maxPerp = 0
+  for (const v of vertices) maxPerp = Math.max(maxPerp, perp(v))
+  for (const e of edges) {
+    if (e.c1) maxPerp = Math.max(maxPerp, perp(e.c1))
+    if (e.c2) maxPerp = Math.max(maxPerp, perp(e.c2))
+  }
+  return maxPerp > maxDist * 0.01
+}
+
 function pencilEnds(
   tool: FreehandTool | undefined,
   settings: PencilSettings,
@@ -283,10 +319,9 @@ export function freehandNode(
   // fitted curve geometry itself.
   const first = fitted.network.vertices[0]
   const lastVertex = fitted.network.vertices[fitted.network.vertices.length - 1]
-  const closesLoop = !!first && !!lastVertex && fitted.network.edges.length >= 3 &&
-    Math.hypot(first.x - lastVertex.x, first.y - lastVertex.y) <= Math.max(width * 1.5, 4 / zoom)
+  const closesLoop = !!first && !!lastVertex && shouldCloseFreehandLoop(fitted.network, width, zoom)
   if (closesLoop) {
-    fitted.network.edges.push({ id: uid(), from: lastVertex!.id, to: first!.id })
+    fitted.network.edges.push({ id: uid(), from: lastVertex.id, to: first.id })
     if (tool === 'marker' || tool === 'washi-tape') n.fills = [paint(color)]
   }
   const widthProfile = closesLoop && pressure ? closedWidthProfile(fitted.widthProfile) : fitted.widthProfile
@@ -428,20 +463,39 @@ export class PencilInput {
       }
     }
     if (this.straightPrefix !== null && this.straightSamples.length) {
-      const first = this.straightSamples[0], last = this.straightSamples.at(-1)!
+      const first = this.straightSamples[0], last = this.straightSamples[this.straightSamples.length - 1]
       const dx = last.x - first.x, dy = last.y - first.y, length2 = dx * dx + dy * dy
-      const projected: FreehandSample[] = []
-      for (let index = 0; index < this.straightSamples.length; index++) {
+      if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(length2))
+        throw new Error('直线采样超出有效坐标范围')
+      const projected: { t: number; sample: FreehandSample }[] = []
+      const lastIndex = this.straightSamples.length - 1
+      for (let index = 0; index <= lastIndex; index++) {
         const sample = this.straightSamples[index]
-        const t = index === this.straightSamples.length - 1 ? 1 : length2 > 0
-          ? Math.max(0, Math.min(1, ((sample.x - first.x) * dx + (sample.y - first.y) * dy) / length2)) : 0
-        const next = { x: first.x + dx * t, y: first.y + dy * t, pressure: sample.pressure }
+        const rawT = index === 0 ? 0 : index === lastIndex ? (length2 > 0 ? 1 : 0) : length2 > 0
+          ? ((sample.x - first.x) * dx + (sample.y - first.y) * dy) / length2 : 0
+        if (!Number.isFinite(rawT)) throw new Error('直线采样超出有效坐标范围')
+        if (length2 > 0 && index > 0 && index < lastIndex && rawT > 1) continue
+        // Retract passed or overshot samples when pulling back along the Shift
+        // line so projected parameter t stays monotonically increasing 0 -> 1.
+        while (projected.length > 1 && projected[projected.length - 1].t > rawT) projected.pop()
+        if (length2 > 0 && index > 0 && index < lastIndex && rawT < 0) continue
+        const t = index === lastIndex && length2 > 0 ? 1 : Math.max(0, Math.min(1, rawT))
+        const next: FreehandSample = {
+          x: index === lastIndex ? last.x : first.x + dx * t,
+          y: index === lastIndex ? last.y : first.y + dy * t,
+          pressure: sample.pressure,
+          ...(sample.tiltX !== undefined ? { tiltX: sample.tiltX } : {}),
+          ...(sample.tiltY !== undefined ? { tiltY: sample.tiltY } : {}),
+        }
         if (!Number.isFinite(next.x) || !Number.isFinite(next.y)) throw new Error('直线采样超出有效坐标范围')
-        const previous = projected.at(-1)
-        if (previous && previous.x === next.x && previous.y === next.y) previous.pressure = Math.max(previous.pressure, next.pressure)
-        else projected.push(next)
+        const previous = projected[projected.length - 1]
+        if (previous && previous.sample.x === next.x && previous.sample.y === next.y) {
+          previous.sample.pressure = Math.max(previous.sample.pressure, next.pressure)
+        } else {
+          projected.push({ t, sample: next })
+        }
       }
-      this.samples = [...this.samples.slice(0, this.straightPrefix), ...projected]
+      this.samples = [...this.samples.slice(0, this.straightPrefix), ...projected.map(entry => entry.sample)]
     }
   }
 }

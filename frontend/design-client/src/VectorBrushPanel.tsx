@@ -13,15 +13,131 @@ import { pathNetwork } from './path-network'
 import { NumberField } from './fields'
 import { AppSelect } from './AppSelect'
 
+const MAX_EDITABLE_NETWORK_VERTICES = 10000
+const MAX_EDITABLE_NETWORK_EDGES = 20000
+
+const BRUSH_ERROR_MESSAGES: Record<string, Record<'zh-CN' | 'en', string>> = {
+  '矢量笔刷源图形必须为闭合轮廓': {
+    'zh-CN': '矢量笔刷源图形必须为闭合轮廓',
+    en: 'Vector brush source must be a closed path.',
+  },
+  'Vector brush source must consist of closed contours': {
+    'zh-CN': '矢量笔刷源图形必须为闭合轮廓',
+    en: 'Vector brush source must consist of closed contours.',
+  },
+  'Vector brush source must contain closed filled contours': {
+    'zh-CN': '矢量笔刷源图形必须包含闭合填充轮廓',
+    en: 'Vector brush source must contain closed filled contours.',
+  },
+  'Invalid vector brush network identifiers': {
+    'zh-CN': '矢量笔刷网络标识符无效',
+    en: 'Invalid vector brush network identifiers.',
+  },
+  'Invalid vector brush coordinates': {
+    'zh-CN': '矢量笔刷坐标无效',
+    en: 'Invalid vector brush coordinates.',
+  },
+  'Invalid vector brush parameters': {
+    'zh-CN': '矢量笔刷参数无效',
+    en: 'Invalid vector brush parameters.',
+  },
+  'Vector brush input budget exceeded': {
+    'zh-CN': '矢量笔刷源网络超出上限',
+    en: 'Vector brush input budget exceeded.',
+  },
+  'Vector brush output budget exceeded': {
+    'zh-CN': '矢量笔刷生成结果超出上限',
+    en: 'Vector brush output budget exceeded.',
+  },
+  'Vector brush arc-length work budget exceeded': {
+    'zh-CN': '矢量笔刷弧长计算超出预算',
+    en: 'Vector brush arc-length work budget exceeded.',
+  },
+  'Vector brush stretch output budget exceeded': {
+    'zh-CN': '矢量笔刷拉伸输出超出预算',
+    en: 'Vector brush stretch output budget exceeded.',
+  },
+  'Vector brush stretch precision budget exceeded': {
+    'zh-CN': '矢量笔刷拉伸精度计算超出预算',
+    en: 'Vector brush stretch precision budget exceeded.',
+  },
+  '编组内未找到闭合填充图形子图层': {
+    'zh-CN': '编组内未找到闭合填充图形子图层',
+    en: 'No closed filled vector layers were found in the group.',
+  },
+  '矢量笔刷网络超出范围': {
+    'zh-CN': '矢量笔刷网络超出范围',
+    en: 'Vector brush network is invalid or exceeds limits.',
+  },
+  '矢量笔刷顶点无效': {
+    'zh-CN': '矢量笔刷顶点无效',
+    en: 'Vector brush contains invalid vertices.',
+  },
+  '矢量笔刷边无效': {
+    'zh-CN': '矢量笔刷边无效',
+    en: 'Vector brush contains invalid edges.',
+  },
+  '矢量笔刷填充区域无效': {
+    'zh-CN': '矢量笔刷填充区域无效',
+    en: 'Vector brush contains invalid filled regions.',
+  },
+  '矢量网络超过限制': {
+    'zh-CN': '无法展开矢量笔刷：生成的轮廓超出可编辑矢量网络上限',
+    en: 'Cannot expand vector brush: generated outline exceeds editable vector network limits.',
+  },
+  '矢量内核尚未就绪': {
+    'zh-CN': '矢量内核尚未就绪',
+    en: 'Vector kernel is not ready yet.',
+  },
+  '源图形已不存在': {
+    'zh-CN': '源图形已不存在',
+    en: 'Selected source layer no longer exists.',
+  },
+  '请选择闭合矢量或包含多色子图层的编组/画板作为笔刷源': {
+    'zh-CN': '请选择闭合矢量或包含多色子图层的编组/画板作为笔刷源',
+    en: 'Choose a closed vector shape or a group/frame containing closed filled shapes.',
+  },
+}
+
+const EXPAND_EMPTY_MESSAGE: Record<'zh-CN' | 'en', string> = {
+  'zh-CN': '无法展开矢量笔刷：未生成可编辑轮廓',
+  en: 'Cannot expand vector brush: generated outline is empty.',
+}
+
+const FALLBACK_ERROR_MESSAGE: Record<'zh-CN' | 'en', string> = {
+  'zh-CN': '矢量笔刷操作失败',
+  en: 'Vector brush operation failed.',
+}
+
+const EXPAND_LIMIT_MESSAGE: Record<'zh-CN' | 'en', (vertices: number, edges: number) => string> = {
+  'zh-CN': (vertices, edges) =>
+    `无法展开矢量笔刷：轮廓包含 ${vertices} 个顶点、${edges} 条边，超出可编辑矢量上限（${MAX_EDITABLE_NETWORK_VERTICES} 顶点 / ${MAX_EDITABLE_NETWORK_EDGES} 边）`,
+  en: (vertices, edges) =>
+    `Cannot expand vector brush: outline has ${vertices} vertices and ${edges} edges, exceeding the editable vector limit (${MAX_EDITABLE_NETWORK_VERTICES} vertices / ${MAX_EDITABLE_NETWORK_EDGES} edges).`,
+}
+
 /** Shared by the Web and Electron inspector. Embedded source is a snapshot;
  * selecting a new source replaces that snapshot without losing the guide. */
 export function VectorBrushPanel({ editor, node }: { editor: Editor; node: DesignNode }) {
-  const { tr } = useProfessionalDialogText()
+  const { tr, locale } = useProfessionalDialogText()
   const [source, setSource] = useState('')
   const [sourceJson, setSourceJson] = useState('')
   const [open, setOpen] = useState(false)
+  const [errorState, setErrorState] = useState<{ nodeId: string; message: string } | null>(null)
   if (node.kind !== 'vector' || !node.network) return null
   const brush = node.vectorBrush
+  const error = errorState?.nodeId === node.id ? errorState.message : ''
+  const formatBrushError = (raw: string) => {
+    const cleaned = raw.replace(/^Error:\s*/, '').trim()
+    return BRUSH_ERROR_MESSAGES[cleaned]?.[locale] ?? (cleaned || FALLBACK_ERROR_MESSAGE[locale])
+  }
+  const reportFailure = (raw: string, beforeSerial?: number) => {
+    const text = formatBrushError(raw)
+    setErrorState({ nodeId: node.id, message: text })
+    if (beforeSerial === undefined || editor.state.messageSerial === beforeSerial || editor.state.message !== text) {
+      editor.notify(text)
+    }
+  }
   const update = (change: Partial<VectorBrush>) =>
     editor.updateProperties(
       [node.id],
@@ -30,11 +146,16 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
       },
       '修改矢量笔刷',
     )
-  const attempt = (action: () => void) => {
+  const attempt = (action: () => ReturnType<Editor['updateProperties']> | void) => {
+    const beforeSerial = editor.state.messageSerial
+    setErrorState(null)
     try {
-      action()
-    } catch (error) {
-      editor.notify(String(error))
+      const result = action()
+      if (result?.status === 'rejected') {
+        reportFailure(result.message || editor.state.message, beforeSerial)
+      }
+    } catch (err) {
+      reportFailure(err instanceof Error ? err.message : String(err))
     }
   }
   const doc = editor.state.doc
@@ -72,10 +193,10 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
         onClick={() =>
           attempt(() => {
             const payload = extractBrushSourcePayload(editor.state.doc, source, kernelSvgPaths)
-            editor.updateProperties(
+            return editor.updateProperties(
               [node.id],
               n => {
-                n.network!.fillRule = 'nonzero'
+                if (n.network) n.network.fillRule = 'nonzero'
                 if (brush) {
                   n.vectorBrush = {
                     ...brush,
@@ -155,17 +276,17 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
               )
             }
           />
-          <NumberField label={tr('笔刷宽度')} historyLabel="笔刷宽度" unit="length" value={brush.width} min={0.001} max={10000} onChange={width => update({ width })} />
+          <NumberField label={tr('笔刷宽度')} historyLabel="笔刷宽度" unit="length" value={brush.width} min={0.001} max={10000} onChange={width => attempt(() => update({ width }))} />
           {brush.mode === 'scatter' && (
             <>
-              <NumberField label={tr('散布间距')} historyLabel="散布间距" value={brush.spacing} min={0.001} max={1e7} onChange={spacing => update({ spacing })} />
-              <NumberField label={tr('随机种子')} historyLabel="随机种子" value={brush.seed} min={0} max={4294967295} onChange={seed => update({ seed: Math.round(seed) })} />
-              <NumberField label={tr('旋转角度')} historyLabel="旋转角度" unit="angle" value={(brush.rotation * 180) / Math.PI} min={-360} max={360} onChange={v => update({ rotation: (v * Math.PI) / 180 })} />
-              <NumberField label={tr('旋转随机范围')} historyLabel="旋转随机范围" unit="angle" value={(brush.rotationVariance * 180) / Math.PI} min={0} max={360} onChange={v => update({ rotationVariance: (v * Math.PI) / 180 })} />
-              <NumberField label={tr('缩放随机范围 %')} historyLabel="缩放随机范围 %" unit="percent" value={brush.scaleVariance * 100} min={0} max={99} onChange={v => update({ scaleVariance: v / 100 })} />
-              <NumberField label={tr('法线散布范围')} historyLabel="法线散布范围" value={brush.scatter} min={0} max={10000} onChange={scatter => update({ scatter })} />
+              <NumberField label={tr('散布间距')} historyLabel="散布间距" value={brush.spacing} min={0.001} max={1e7} onChange={spacing => attempt(() => update({ spacing }))} />
+              <NumberField label={tr('随机种子')} historyLabel="随机种子" value={brush.seed} min={0} max={4294967295} onChange={seed => attempt(() => update({ seed: Math.round(seed) }))} />
+              <NumberField label={tr('旋转角度')} historyLabel="旋转角度" unit="angle" value={(brush.rotation * 180) / Math.PI} min={-360} max={360} onChange={v => attempt(() => update({ rotation: (v * Math.PI) / 180 }))} />
+              <NumberField label={tr('旋转随机范围')} historyLabel="旋转随机范围" unit="angle" value={(brush.rotationVariance * 180) / Math.PI} min={0} max={360} onChange={v => attempt(() => update({ rotationVariance: (v * Math.PI) / 180 }))} />
+              <NumberField label={tr('缩放随机范围 %')} historyLabel="缩放随机范围 %" unit="percent" value={brush.scaleVariance * 100} min={0} max={99} onChange={v => attempt(() => update({ scaleVariance: v / 100 }))} />
+              <NumberField label={tr('法线散布范围')} historyLabel="法线散布范围" value={brush.scatter} min={0} max={10000} onChange={scatter => attempt(() => update({ scatter }))} />
               <label>
-                <input type="checkbox" checked={brush.followTangent} onChange={e => update({ followTangent: e.target.checked })} />
+                <input type="checkbox" checked={brush.followTangent} onChange={e => attempt(() => update({ followTangent: e.target.checked }))} />
                 {tr('跟随路径方向')}
               </label>
             </>
@@ -178,15 +299,17 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
             min={-360}
             max={360}
             onChange={v =>
-              editor.updateProperties(
-                [node.id],
-                n => {
-                  if (!n.vectorBrush) return
-                  const rad = (v * Math.PI) / 180
-                  if (Math.abs(rad) < 1e-9) delete n.vectorBrush.tiltAngle
-                  else n.vectorBrush.tiltAngle = rad
-                },
-                '修改笔刷倾角旋转',
+              attempt(() =>
+                editor.updateProperties(
+                  [node.id],
+                  n => {
+                    if (!n.vectorBrush) return
+                    const rad = (v * Math.PI) / 180
+                    if (Math.abs(rad) < 1e-9) delete n.vectorBrush.tiltAngle
+                    else n.vectorBrush.tiltAngle = rad
+                  },
+                  '修改笔刷倾角旋转',
+                ),
               )
             }
           />
@@ -198,15 +321,17 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
             min={-95}
             max={200}
             onChange={v =>
-              editor.updateProperties(
-                [node.id],
-                n => {
-                  if (!n.vectorBrush) return
-                  const sc = v / 100
-                  if (Math.abs(sc) < 1e-9) delete n.vectorBrush.tiltScale
-                  else n.vectorBrush.tiltScale = sc
-                },
-                '修改笔刷倾角粗细',
+              attempt(() =>
+                editor.updateProperties(
+                  [node.id],
+                  n => {
+                    if (!n.vectorBrush) return
+                    const sc = v / 100
+                    if (Math.abs(sc) < 1e-9) delete n.vectorBrush.tiltScale
+                    else n.vectorBrush.tiltScale = sc
+                  },
+                  '修改笔刷倾角粗细',
+                ),
               )
             }
           />
@@ -216,7 +341,7 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
             <textarea aria-label={tr('笔刷源网络 JSON')} value={sourceJson} onChange={e => setSourceJson(e.target.value)} />
             <button onClick={() => attempt(() => update({ source: JSON.parse(sourceJson) }))}>{tr('保存源编辑')}</button>
           </details>
-          <button onClick={() => editor.updateProperties([node.id], n => { delete n.vectorBrush }, '移除矢量笔刷')}>
+          <button onClick={() => attempt(() => editor.updateProperties([node.id], n => { delete n.vectorBrush }, '移除矢量笔刷'))}>
             {tr('移除笔刷，保留路径')}
           </button>
           <button
@@ -225,7 +350,11 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
                 const paths = kernelSvgPaths(node)
                 if (!paths) throw new Error('矢量内核尚未就绪')
                 const network = pathNetwork(paths.fill)
-                editor.updateProperties(
+                if (!network.edges.length) throw new Error(EXPAND_EMPTY_MESSAGE[locale])
+                if (network.vertices.length > MAX_EDITABLE_NETWORK_VERTICES || network.edges.length > MAX_EDITABLE_NETWORK_EDGES) {
+                  throw new Error(EXPAND_LIMIT_MESSAGE[locale](network.vertices.length, network.edges.length))
+                }
+                return editor.updateProperties(
                   [node.id],
                   n => {
                     n.network = network
@@ -249,6 +378,11 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
             )}
           </p>
         </>
+      )}
+      {error && (
+        <p className="vector-brush-error" role="alert" data-testid="vector-brush-error">
+          {error}
+        </p>
       )}
     </details>
   )
