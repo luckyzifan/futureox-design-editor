@@ -3893,8 +3893,8 @@ impl Compiler<'_> {
                 (Arc::new(outline), None)
             } else if n.clips_separate_stroke_to_fill() && !fill_empty && s.align != "center" {
                 let tol = (0.125 / scale.max(1e-6)).max(1e-6);
-                let lines = stroke_path.flatten(Transform::default(), tol.min(1.))?;
-                let mut outline = stroke::expand_clipped_to_fill(&lines, s, tol, 0.)?;
+                let mut outline =
+                    stroke::expand_path_clipped_to_fill(stroke_path, s, tol.min(1.), tol, 0.)?;
                 for c in &mut outline {
                     for p in &mut c.points {
                         *p = matrix.point(*p);
@@ -3903,24 +3903,13 @@ impl Compiler<'_> {
                 (Arc::new(outline), None)
             } else if has_open_subpath && s.align != "center" {
                 let tol = (0.125 / scale.max(1e-6)).max(1e-6);
-                let lines = stroke_path.flatten(Transform::default(), tol.min(1.))?;
-                let (closed_lines, open_lines): (Vec<_>, Vec<_>) =
-                    lines.into_iter().partition(|c| c.closed);
-                let mut closed_out = if closed_lines.is_empty() {
-                    Vec::new()
-                } else {
-                    stroke::expand(&closed_lines, s, tol, 0.)?
-                };
+                let (mut closed_out, mut open_out) =
+                    stroke::expand_path_split_open(stroke_path, s, tol.min(1.), tol, 0.)?;
                 for c in &mut closed_out {
                     for p in &mut c.points {
                         *p = matrix.point(*p);
                     }
                 }
-                let mut open_out = if open_lines.is_empty() {
-                    Vec::new()
-                } else {
-                    stroke::expand(&open_lines, s, tol, 0.)?
-                };
                 for c in &mut open_out {
                     for p in &mut c.points {
                         *p = matrix.point(*p);
@@ -3931,12 +3920,8 @@ impl Compiler<'_> {
                     (!open_out.is_empty()).then(|| Arc::new(open_out)),
                 )
             } else {
-                let lines = stroke_path.flatten(
-                    Transform::default(),
-                    (0.125 / scale.max(1e-6)).clamp(1e-6, 1.),
-                )?;
-                let mut outline =
-                    stroke::expand(&lines, s, (0.125 / scale.max(1e-6)).max(1e-6), 0.)?;
+                let tol = (0.125 / scale.max(1e-6)).max(1e-6);
+                let mut outline = stroke::expand_path(stroke_path, s, tol.min(1.), tol, 0.)?;
                 for c in &mut outline {
                     for p in &mut c.points {
                         *p = matrix.point(*p);

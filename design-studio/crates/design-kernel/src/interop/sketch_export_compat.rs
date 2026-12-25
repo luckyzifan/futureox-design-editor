@@ -620,6 +620,10 @@ pub enum SketchExportRefusal {
     ReadableEdit {
         field: &'static str,
     },
+    LayerNestingLimit {
+        layer: String,
+        max_depth: usize,
+    },
 }
 
 impl SketchExportRefusal {
@@ -668,6 +672,7 @@ impl SketchExportRefusal {
             Self::EditedImageAppearance { .. } => "edited-image-appearance",
             Self::PreserveAppearanceLimit { .. } => "preserve-appearance-limit",
             Self::ReadableEdit { .. } => "readable-edit",
+            Self::LayerNestingLimit { .. } => "layer-nesting-limit",
         }
     }
 
@@ -682,7 +687,8 @@ impl SketchExportRefusal {
             | Self::Connector { layer }
             | Self::ClippingComponentSet { layer }
             | Self::ComponentSetPlacement { layer }
-            | Self::AssignComponentSlots { layer } => Some(layer),
+            | Self::AssignComponentSlots { layer }
+            | Self::LayerNestingLimit { layer, .. } => Some(layer),
             _ => None,
         }
     }
@@ -785,6 +791,9 @@ impl std::fmt::Display for SketchExportRefusal {
             ),
             Self::ReadableEdit { field } => format!(
                 "Sketch layer edit cannot preserve {field}; keep the source draft"
+            ),
+            Self::LayerNestingLimit { layer, max_depth } => format!(
+                "Sketch export layer nesting exceeds the maximum depth of {max_depth} on layer `{layer}`"
             ),
         };
         write!(f, "{message} [sketch-refusal:{}]", self.code())
@@ -1047,39 +1056,42 @@ fn sketch_note_property(note: &str) -> &'static str {
 }
 
 fn collect_sketch_layer_affected(
-    layer: &Value,
+    root: &Value,
     page_id: &str,
     page_name: &str,
     out: &mut BTreeSet<SketchExportAffectedLayer>,
 ) {
-    if out.len() >= SKETCH_AFFECTED_LIMIT {
-        return;
-    }
-    let node_id = layer
-        .pointer("/userInfo/originalId")
-        .and_then(Value::as_str)
-        .or_else(|| layer.get("do_objectID").and_then(Value::as_str))
-        .unwrap_or("");
-    let node_name = layer.get("name").and_then(Value::as_str).unwrap_or("");
-    if let Some(entries) = layer
-        .pointer("/userInfo/com.futureox.design-kernel/lossy")
-        .and_then(Value::as_array)
-    {
-        for note in entries.iter().filter_map(Value::as_str) {
-            insert_sketch_affected(
-                out,
-                page_id,
-                page_name,
-                node_id,
-                node_name,
-                sketch_note_property(note),
-                note,
-            );
+    let mut stack = vec![root];
+    while let Some(layer) = stack.pop() {
+        if out.len() >= SKETCH_AFFECTED_LIMIT {
+            return;
         }
-    }
-    if let Some(children) = layer.get("layers").and_then(Value::as_array) {
-        for child in children {
-            collect_sketch_layer_affected(child, page_id, page_name, out);
+        let node_id = layer
+            .pointer("/userInfo/originalId")
+            .and_then(Value::as_str)
+            .or_else(|| layer.get("do_objectID").and_then(Value::as_str))
+            .unwrap_or("");
+        let node_name = layer.get("name").and_then(Value::as_str).unwrap_or("");
+        if let Some(entries) = layer
+            .pointer("/userInfo/com.futureox.design-kernel/lossy")
+            .and_then(Value::as_array)
+        {
+            for note in entries.iter().filter_map(Value::as_str) {
+                insert_sketch_affected(
+                    out,
+                    page_id,
+                    page_name,
+                    node_id,
+                    node_name,
+                    sketch_note_property(note),
+                    note,
+                );
+            }
+        }
+        if let Some(children) = layer.get("layers").and_then(Value::as_array) {
+            for child in children.iter().rev() {
+                stack.push(child);
+            }
         }
     }
 }

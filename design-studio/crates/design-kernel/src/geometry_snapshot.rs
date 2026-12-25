@@ -855,8 +855,8 @@ fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
                     Vec::new(),
                 )
             } else if n.clips_separate_stroke_to_fill() && !fill.is_empty() && s.align != "center" {
-                let local_lines = stroke_path.flatten(Transform::default(), stroke_tol.min(1.))?;
-                let mut outline = stroke::expand_clipped_to_fill(&local_lines, s, stroke_tol, 0.)?;
+                let mut outline =
+                    stroke::expand_path_clipped_to_fill(stroke_path, s, stroke_tol.min(1.), stroke_tol, 0.)?;
                 for c in &mut outline {
                     for p in &mut c.points {
                         *p = matrix.point(*p);
@@ -864,24 +864,13 @@ fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
                 }
                 (outline, Vec::new())
             } else if has_open_subpath && s.align != "center" {
-                let local_lines = stroke_path.flatten(Transform::default(), stroke_tol.min(1.))?;
-                let (closed_lines, open_lines): (Vec<_>, Vec<_>) =
-                    local_lines.into_iter().partition(|c| c.closed);
-                let mut closed_outline = if closed_lines.is_empty() {
-                    Vec::new()
-                } else {
-                    stroke::expand(&closed_lines, s, stroke_tol, 0.)?
-                };
+                let (mut closed_outline, mut open_outline) =
+                    stroke::expand_path_split_open(stroke_path, s, stroke_tol.min(1.), stroke_tol, 0.)?;
                 for c in &mut closed_outline {
                     for p in &mut c.points {
                         *p = matrix.point(*p);
                     }
                 }
-                let mut open_outline = if open_lines.is_empty() {
-                    Vec::new()
-                } else {
-                    stroke::expand(&open_lines, s, stroke_tol, 0.)?
-                };
                 for c in &mut open_outline {
                     for p in &mut c.points {
                         *p = matrix.point(*p);
