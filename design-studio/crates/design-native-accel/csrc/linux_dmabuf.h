@@ -35,6 +35,36 @@ int futureox_linux_dmabuf_read(
 
 void futureox_linux_dmabuf_destroy(void* slot_handle);
 
+// Phase 3B zero-copy Linux DMA-BUF surface descriptor & Vulkan external-memory
+// (`VK_KHR_external_memory_fd` / `VK_EXT_external_memory_dma_buf`) runtime probe.
+typedef struct FutureoxLinuxDmaBufDescriptor {
+    int fd;
+    uint32_t width;
+    uint32_t height;
+    uint32_t drm_fourcc;
+    uint32_t stride;
+    uint32_t offset;
+    uint32_t is_kernel_dmabuf;
+    uint64_t modifier;
+} FutureoxLinuxDmaBufDescriptor;
+
+// Populate a validated zero-copy DMA-BUF descriptor from an imported or created
+// Linux frame slot. Returns 0 on success, negative error code on invalid geometry.
+int futureox_linux_dmabuf_describe(
+    const void* slot_handle,
+    uint32_t width,
+    uint32_t height,
+    uint32_t drm_fourcc,
+    uint32_t stride,
+    uint64_t modifier,
+    FutureoxLinuxDmaBufDescriptor* out_desc
+);
+
+// Dynamically probe `libvulkan.so.1` via `dlopen` for `vkGetInstanceProcAddr`
+// availability so the host can confirm Vulkan DMA-BUF export readiness with zero
+// static libvulkan link dependency. Returns 1 if available, 0 otherwise.
+int futureox_linux_vulkan_dmabuf_probe(void);
+
 #ifdef __cplusplus
 }
 #endif

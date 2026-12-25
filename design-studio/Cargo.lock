@@ -726,6 +726,7 @@ dependencies = [
  "foldhash",
  "futureox-design-foundation",
  "futureox-design-kernel",
+ "futureox-design-native-accel",
  "mimalloc",
  "naga",
  "png",
