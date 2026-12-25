@@ -2,6 +2,8 @@
 import { emptySystem } from './design-system'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
+import { allParents } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference } from './interface-preference'
 import { defaultTextStyle, uid, type DesignDocument, type DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
@@ -147,7 +149,7 @@ function mutableSingleSelection(editor: Editor): DesignNode | undefined {
   const id = editor.state.selection[0]
   if (editor.topSelection()[0] !== id) return undefined
   const node = editor.state.doc.nodes[id]
-  if (!node || node.locked || node.instance) return undefined
+  if (!node || isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap()) || node.instance) return undefined
   return node
 }
 
@@ -198,9 +200,11 @@ export function updateSketchTextStyle(editor: Editor, styleId?: string): boolean
     if (draft.schemaVersion < 4) draft.schemaVersion = 4
     source.styleRefs = { ...source.styleRefs, textStyle: targetId }
     delete source.sketchTextStyleOverridden
+    const draftParents = allParents(draft)
     for (const candidate of Object.values(draft.nodes)) {
       if (candidate.kind !== 'text' || candidate.instanceOrigin || candidate.styleRefs?.textStyle !== targetId) continue
       if (candidate.id === source.id || candidate.sketchTextStyleOverridden) continue
+      if (isEffectivelyLocked(draft, candidate.id, draftParents)) continue
       inheritSketchTypography(candidate, previousValue, next.value as Typography)
     }
   })

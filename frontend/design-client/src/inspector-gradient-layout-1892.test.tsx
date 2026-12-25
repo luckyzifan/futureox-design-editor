@@ -220,7 +220,7 @@ test('multi-select fill stays one row and applies sampled colors to the selectio
   editor.dispose()
 })
 
-test.each(['figma', 'sketch'] as const)('%s gradient insertion and drag have independent history even on capture loss', async uiMode => {
+test.each(['figma', 'sketch'] as const)('%s gradient insertion and drag have independent history with stale capture notification and true capture loss', async uiMode => {
   interfacePreference.set({ uiMode, locale: 'zh-CN' })
   const doc = blank(), rect = node('rectangle', 0, 0, 96, 72)
   rect.fills = [{ ...paint('#ff0000'), kind: 'linear', stops: [0, .29, 1].map((offset, i) =>
@@ -231,7 +231,13 @@ test.each(['figma', 'sketch'] as const)('%s gradient insertion and drag have ind
   editor.select([rect.id])
   mount(editor)
   const offsets = () => editor.state.doc.nodes[rect.id].fills[0].stops.map(stop => stop.offset)
+  let capture: number | null = null
   const pointer = async (target: Element, type: string, clientX: number) => act(async () => {
+    Object.assign(target, {
+      setPointerCapture: (id: number) => { capture = id },
+      hasPointerCapture: (id: number) => capture === id,
+      releasePointerCapture: () => { capture = null },
+    })
     const event = new MouseEvent(type, { clientX, button: 0, bubbles: true, cancelable: true })
     Object.defineProperties(event, { isPrimary: { value: true }, pointerId: { value: 7 } })
     target.dispatchEvent(event)
@@ -246,9 +252,23 @@ test.each(['figma', 'sketch'] as const)('%s gradient insertion and drag have ind
     const thumb = bar.querySelectorAll('button')[1]
     await pointer(thumb, 'pointerdown', 29)
     await pointer(thumb, 'pointermove', 60)
+    expect(capture).toBe(7)
+    expect(offsets()).toEqual([0, .6, .82, 1])
+    // The pending owner still holds capture; this notification is stale.
     await pointer(thumb, 'lostpointercapture', 60)
     await pointer(thumb, 'pointerup', 60)
     expect(offsets()).toEqual([0, .6, .82, 1])
+    const committed = editor.authoredDocument
+    const version = editor.state.version
+    await pointer(thumb, 'pointerdown', 60)
+    await pointer(thumb, 'pointermove', 75)
+    expect(offsets()).toEqual([0, .75, .82, 1])
+    capture = null
+    await pointer(thumb, 'lostpointercapture', 75)
+    await pointer(thumb, 'pointerup', 75)
+    expect(editor.authoredDocument).toEqual(committed)
+    expect(editor.state.version).toBe(version)
+    expect(editor.interactionActive).toBe(false)
     await pointer(thumb, 'pointerdown', 60)
     await pointer(thumb, 'pointermove', 85)
     await pointer(thumb, 'pointercancel', 85)

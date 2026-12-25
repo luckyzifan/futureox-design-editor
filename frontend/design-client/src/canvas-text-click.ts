@@ -1,5 +1,5 @@
 import type { Editor } from './engine'
-import { allParents, inverse, worldMatrix } from './geometry'
+import { allParents, tryInverse, worldMatrix } from './geometry'
 import { kernelTextCaretOffset } from './kernel/picking'
 import type { Point } from './model'
 
@@ -18,10 +18,10 @@ export function trySwitchTextEdit(
   if (!node || node.kind !== 'text' || node.locked || node.instance || node.instanceOrigin) return null
   const parents = allParents(doc)
   for (let at = parents.get(id); at && doc.nodes[at]; at = parents.get(at)) {
-    if (doc.nodes[at].locked || doc.nodes[at].instanceOrigin) return null
+    if (doc.nodes[at].locked || doc.nodes[at].instance || doc.nodes[at].instanceOrigin) return null
   }
-  const matrix = worldMatrix(doc, id, parents), inv = inverse(matrix)
-  if (!inv.every(Number.isFinite)) return { id }
+  const matrix = worldMatrix(doc, id, parents), inv = tryInverse(matrix)
+  if (!inv) return { id }
   const local = {
     x: inv[0] * point.x + inv[2] * point.y + inv[4],
     y: inv[1] * point.x + inv[3] * point.y + inv[5],

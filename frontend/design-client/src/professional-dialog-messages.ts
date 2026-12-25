@@ -186,6 +186,9 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "钉选属性": "Pinned properties",
   "标注正文": "Annotation text",
   "添加标注…": "Add annotation…",
+  "当前为渐变填充，此处编辑首个色标颜色。": "Gradient fill: editing the first stop color here.",
+  "当前首个填充不支持扩展颜色编辑。": "The first fill does not support extended color editing.",
+  "解除绑定": "Unbind",
   "不支持的文件格式；支持 .fd、.sketch、.fig、.svg、.svgz、.pdf、.json 以及 PNG、JPEG、WebP、GIF、TIFF 图片": "Unsupported file format. Supported formats: .fd, .sketch, .fig, .svg, .svgz, .pdf, .json, and PNG, JPEG, WebP, GIF, TIFF images."
 })
 // One lookup for both catalogs, preserving the existing english-over-surface priority.
@@ -233,6 +236,7 @@ const dynamicPatterns: ReadonlyArray<{ pattern: RegExp; format: (groups: string[
   { pattern: /^图片加载失败:\s*([\s\S]*)$/, format: ([detail]) => `Failed to load image: ${translateProfessional(detail, 'en')}` },
   { pattern: /^已加载 (\d+) 张图片，单击或拖拽画布依次置入$/, format: ([count]) => `Loaded ${count} images. Click or drag on the canvas to place them in order.` },
   { pattern: /^已导入 (\d+) 个图层；已跳过 (\d+) 个不支持的文件$/, format: ([imported, skipped]) => `Imported ${imported} ${imported === '1' ? 'layer' : 'layers'}; skipped ${skipped} unsupported ${skipped === '1' ? 'file' : 'files'}.` },
+  { pattern: /^当前填充已绑定颜色变量「([\s\S]+)」，请先解除绑定后再编辑扩展颜色。$/, format: ([name]) => `This fill is bound to color variable “${name}”. Unbind it before editing the extended color.` },
   { pattern: /^已忽略其余 (\d+) 个未同时导入的文件（一次只能打开一个设计文件）$/, format: ([skipped]) => `Skipped ${skipped} additional ${skipped === '1' ? 'file' : 'files'} that could not be opened together with the design file.` },
 ]
 function translateKnownSegments(source: string): string | null {

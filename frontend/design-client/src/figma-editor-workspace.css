@@ -2351,6 +2351,9 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
 .figma-sizing-modes {
   margin-top: 5px;
 }
+.figma-sizing-modes > .figma-sizing-mode-field {
+  margin-top: 0;
+}
 .figma-sizing-mode-field {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);

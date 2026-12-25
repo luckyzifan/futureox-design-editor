@@ -11,6 +11,7 @@ import { UiModeSwitch } from './UiModeSwitch'
 import { formatLocalTimestamp, translateProfessional } from './professional-dialog-messages'
 import { shortcutPlatform } from './shortcut-profiles'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 import type { HomeEntry,HomeListCursor,HomeSource } from './local-home-source'
 import { specificationText } from './specifications'
 import { homeTemplates } from './home-templates'
@@ -836,7 +837,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
          onKeyDown={e=>{if(composing.current||e.nativeEvent.isComposing)return
           if(e.key==='Enter'&&!e.repeat){e.preventDefault();commitRename(entry.id,e.currentTarget.value)}
           if(e.key==='Escape'){e.preventDefault();e.stopPropagation();setRenaming(null)}}}
-         onBlur={e=>commitRename(entry.id,e.currentTarget.value)}/>
+         onBlur={e=>{const input=e.currentTarget;if(!deferBlurForEditableContextMenu(e,()=>commitRename(entry.id,input.value)))commitRename(entry.id,input.value)}}/>
        :<strong title={entry.name}>{entry.name}</strong>}
       <small>{meta}</small>
      </span></>
@@ -847,7 +848,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      ?{position:'absolute' as const,top:row*virtualRowHeight,left:0,width:'100%',height:virtualRowHeight-virtualGap}
      :{position:'absolute' as const,top:row*virtualRowHeight,left:`calc(${(column*100)/virtualColumnCount}% + ${(column*virtualGap)/virtualColumnCount}px)`,width:`calc(${100/virtualColumnCount}% - ${(virtualGap*(virtualColumnCount-1))/virtualColumnCount}px)`,height:virtualRowHeight-virtualGap}
     return <div className="local-home-entry" key={entry.id} style={virtualStyle} data-selected={visibleSelectedSet.has(entry.id)||undefined} data-starred={starred?'true':undefined} data-pinned={pinnedDocument?'true':undefined} data-menu-open={menuOpen?'true':undefined} onContextMenu={e=>{
-      if(disabled)return
+      if(disabled||(e.target as Element|null)?.closest?.('.local-home-rename'))return
       e.preventDefault()
       openEntryMenu(entry.id,'cursor',e.clientX,e.clientY,e.currentTarget.querySelector<HTMLButtonElement>('.local-home-entry-menu'))
     }}>
@@ -1009,12 +1010,12 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     </div>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}
    </div>}
    {section==='projects'&&<div className="local-home-folders" aria-label={text.homeProjects}>
-    <div className="local-home-folder-create">{folderDraft===null?<button type="button" disabled={disabled} title={folderId?text.homeNestedFolder:undefined} aria-label={folderId?`${text.homeNewFolder} · ${text.homeNestedFolder}`:undefined} onClick={()=>startNewFolder(folderId)}>{text.homeNewFolder}</button>:<input aria-label={text.homeFolderName} title={folderId?text.homeNestedFolder:undefined} value={folderDraft} autoFocus onChange={e=>setFolderDraft(e.target.value)} onKeyDown={e=>{if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;if(e.key==='Enter'&&!e.repeat){e.preventDefault();submitNewFolder(e.currentTarget.value)}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cancelNewFolder()}}} onBlur={e=>submitNewFolder(e.currentTarget.value)}/>}</div>
+    <div className="local-home-folder-create">{folderDraft===null?<button type="button" disabled={disabled} title={folderId?text.homeNestedFolder:undefined} aria-label={folderId?`${text.homeNewFolder} · ${text.homeNestedFolder}`:undefined} onClick={()=>startNewFolder(folderId)}>{text.homeNewFolder}</button>:<input aria-label={text.homeFolderName} title={folderId?text.homeNestedFolder:undefined} value={folderDraft} autoFocus onChange={e=>setFolderDraft(e.target.value)} onKeyDown={e=>{if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;if(e.key==='Enter'&&!e.repeat){e.preventDefault();submitNewFolder(e.currentTarget.value)}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cancelNewFolder()}}} onBlur={e=>{const input=e.currentTarget;if(!deferBlurForEditableContextMenu(e,()=>submitNewFolder(input.value)))submitNewFolder(input.value)}}/>}</div>
     {visibleFolders.map(folder=>{const renamingFolder=folderRenaming?.id===folder.id;const members=folderEntries[folder.id] ?? [];const pinned=(organization.pinnedFolders ?? []).includes(folder.id);const dropKey=`folder:${folder.id}`;const depth=folderId?0:folderDepth(folder.id);return <div className="local-home-folder" key={folder.id} data-folder-id={folder.id} data-folder-depth={depth} data-parent-folder-id={folderParentId(folder) ?? ''} style={depth?{paddingLeft:depth*18}:undefined} data-home-drop-target={dropKey} data-drop-active={dropTarget===dropKey?'true':undefined} onDragOver={e=>archiveDragOver(e,dropKey)} onDrop={e=>archiveDrop(e,dropKey)}>
      {renamingFolder?<input className="local-home-folder-rename" aria-label={`${text.homeFolderName} · ${folder.name}`} value={folderRenaming?.name ?? ''} autoFocus
        onChange={e=>setFolderRenaming({id:folder.id,name:e.target.value})}
        onKeyDown={e=>{if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;if(e.key==='Enter'&&!e.repeat){e.preventDefault();commitFolderRename(folder.id,e.currentTarget.value)}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cancelFolderRename()}}}
-       onBlur={e=>commitFolderRename(folder.id,e.currentTarget.value)}/>
+       onBlur={e=>{const input=e.currentTarget;if(!deferBlurForEditableContextMenu(e,()=>commitFolderRename(folder.id,input.value)))commitFolderRename(folder.id,input.value)}}/>
       :<button type="button" onClick={()=>openFolder(folder.id)}><Folder size={16}/><span className="local-home-folder-meta"><strong>{folder.name}</strong><small>{members.length} {members.length===1?text.homeFolderDesignUnitOne:text.homeFolderDesignUnitMany}</small></span><span className="local-home-folder-preview" data-testid="home-folder-preview" aria-hidden="true">{members.length?members.slice(0,3).map(member=>{const url=previewUrlFor(member);const format=homeFileFormat(member.name,member.format??homeMeta.formats[member.id]);return <span className="local-home-folder-thumb" key={member.id}>{url?<img src={url} alt=""/>:<FileMark kind={format} size={16}/>}</span>}):<span className="local-home-folder-thumb local-home-folder-thumb-empty"><Folder size={14}/></span>}</span></button>}
      <button type="button" aria-label={`${pinned?text.homeUnpinFolder:text.homePinFolder} · ${folder.name}`} aria-pressed={pinned} disabled={disabled||renamingFolder} onClick={()=>commitOrganization(toggleHomePin(organization,folder.id))}><Pin size={14}/></button>
      <button type="button" aria-label={`${text.homeRenameFolder} · ${folder.name}`} disabled={disabled||renamingFolder} onClick={()=>startFolderRename(folder)}>{text.homeRenameFolder}</button>

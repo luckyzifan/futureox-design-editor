@@ -30,11 +30,12 @@ type LazyDeflateState = {
   json?: string
   chunks?: readonly string[]
   inflating?: Promise<string>
+  readonly onError?: () => void
 }
 
 const lazyStates = new WeakMap<DocumentText, LazyDeflateState>()
 
-function validZlibEnvelope(bytes: Uint8Array): boolean {
+export function validZlibEnvelope(bytes: Uint8Array): boolean {
   return bytes.byteLength >= 8 &&
     (bytes[0] & 0x0f) === 8 &&
     (bytes[0] >> 4) <= 7 &&
@@ -110,6 +111,10 @@ function deflateTextReader(documentDeflate: Uint8Array<ArrayBuffer>) {
 }
 
 async function inflateDeflateAsync(bytes: Uint8Array<ArrayBuffer>): Promise<{ json: string; chunks: readonly string[] }> {
+  if (!validZlibEnvelope(bytes)) throw Error('Invalid document codec receipt')
+  if (typeof DecompressionStream !== 'function' || typeof TextDecoderStream !== 'function' || typeof ReadableStream !== 'function') {
+    return inflateDeflateSync(bytes)
+  }
   const reader = deflateTextReader(bytes)
   const chunks: string[] = []
   try {
@@ -127,20 +132,29 @@ async function inflateDeflateAsync(bytes: Uint8Array<ArrayBuffer>): Promise<{ js
   return { json, chunks }
 }
 
-function createDeflateDocumentText(documentDeflate: Uint8Array<ArrayBuffer>): DocumentText {
-  const state: LazyDeflateState = { documentDeflate }
+export function createDeflateDocumentText(documentDeflate: Uint8Array, onError?: () => void): DocumentText {
+  if (!validZlibEnvelope(documentDeflate)) throw Error('Invalid document codec receipt')
+  const owned: Uint8Array<ArrayBuffer> = documentDeflate.buffer instanceof ArrayBuffer
+    ? documentDeflate as Uint8Array<ArrayBuffer>
+    : new Uint8Array(documentDeflate)
+  const state: LazyDeflateState = { documentDeflate: owned, ...(onError ? { onError } : {}) }
   const ensureSync = () => {
     if (state.json === undefined) {
-      const decoded = inflateDeflateSync(state.documentDeflate)
-      state.json = decoded.json
-      state.chunks = decoded.chunks
+      try {
+        const decoded = inflateDeflateSync(state.documentDeflate)
+        state.json = decoded.json
+        state.chunks = decoded.chunks
+      } catch (error) {
+        state.onError?.()
+        throw error
+      }
     }
     return state
   }
   const text: DocumentText = Object.freeze({
-    get json() { return ensureSync().json! },
+    get json() { return ensureSync().json ?? '' },
     get chunks() { return ensureSync().chunks },
-    documentDeflate,
+    documentDeflate: owned,
   })
   lazyStates.set(text, state)
   return text
@@ -178,6 +192,9 @@ export async function materializeDocumentJson(text: DocumentText): Promise<strin
         state.chunks = decoded.chunks
       }
       return state.json
+    }, error => {
+      state.onError?.()
+      throw error
     }).finally(() => {
       state.inflating = undefined
     })
