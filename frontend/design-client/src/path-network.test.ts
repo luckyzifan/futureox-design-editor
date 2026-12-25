@@ -127,8 +127,8 @@ test('each subpath closes against its own move even after a close followed by mo
 })
 
 const malformed = [
-  // Preserve these existing svg-pathdata rejections; extraction is not a parser fix.
-  'M0 0A10 10 0 1 1 0 0', 'M0 0A-10 -20 45 1 0 5 6',
+  // Preserve these existing svg-pathdata rejections; arc normalization is
+  // deliberately limited to SVG 2 §9.5.1 endpoint/radius cases.
   'L1 2', 'H2', 'C1 2 3 4 5 6', 'Z', 'M', 'M0', 'M0 0 L',
   'M0 0L1', 'M0 0C1 2 3 4 5', 'M0 0Q1 2 3', 'M0 0S1 2 3',
   'M0 0A1 2 3 0 1 4', 'M0 0A1 2 3 2 1 4 5', 'M0 0A1 2 3 0 2 4 5',
