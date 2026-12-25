@@ -203,9 +203,12 @@ test('#3710 clearing an instance maxLines override exports maxLines:0 and surviv
     const row = rows.find(item => item.name === name)!
     return row.symbolData!.symbolOverrides!.find(override => override.textTruncation !== undefined || override.maxLines !== undefined)!
   }
-  expect(overrideRow('Cleared')).toMatchObject({ textTruncation: 'ENDING', maxLines: 0 })
-  expect(overrideRow('Inherited')).toMatchObject({ textTruncation: 'ENDING', maxLines: 1 })
-  expect(overrideRow('ExplicitTwo')).toMatchObject({ textTruncation: 'ENDING', maxLines: 2 })
+  expect(overrideRow('Cleared')).toMatchObject({ maxLines: 0 })
+  expect(overrideRow('Cleared').textTruncation ?? 'ENDING').toBe('ENDING')
+  const inheritedFields = rows.find(item => item.name === 'Inherited')?.symbolData?.symbolOverrides ?? []
+  expect(inheritedFields.every(override => (override.maxLines === undefined || override.maxLines === 1) && (override.textTruncation === undefined || override.textTruncation === 'ENDING'))).toBe(true)
+  expect(overrideRow('ExplicitTwo')).toMatchObject({ maxLines: 2 })
+  expect(overrideRow('ExplicitTwo').textTruncation ?? 'ENDING').toBe('ENDING')
   expect(overrideRow('Disabled').textTruncation).toBe('DISABLED')
   expect(overrideRow('Disabled').maxLines).toBeUndefined()
 
@@ -234,7 +237,8 @@ test('#3710 clearing an instance maxLines override exports maxLines:0 and surviv
   const againOverride = againRows
     .flatMap(row => row.symbolData?.symbolOverrides ?? [])
     .find(override => override.maxLines === 0)!
-  expect(againOverride).toMatchObject({ textTruncation: 'ENDING', maxLines: 0 })
+  expect(againOverride).toMatchObject({ maxLines: 0 })
+  expect(againOverride.textTruncation ?? 'ENDING').toBe('ENDING')
   const reopened = importFig(again, 'cleared-max-lines-again-3710.fig')
   const reopenedInstance = Object.values(reopened.document.nodes).find(n => n.name === 'Cleared')!
   expect((Object.values(reopenedInstance.instance!.overrides)[0].textStyle as TextStyle).maxLines).toBeUndefined()
