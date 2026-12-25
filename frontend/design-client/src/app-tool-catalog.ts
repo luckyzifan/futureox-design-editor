@@ -48,7 +48,8 @@ export const figmaDrawUtilityTools = ['shape-builder', 'bend', 'cut', 'vector-la
 export const figmaCommandTools = ['eyedropper', 'measure', 'comments', 'annotate'] as const
 export const figmaToolbarTools = new Set<Tool>([
   ...toolItems.filter(({ id }) => !figmaDrawPaintTools.has(id)).map(({ id }) => id),
-  ...utilityToolItems.map(({ id }) => id),
+  // A destructive eraser must be explicitly reactivated on entry to standard Design.
+  ...utilityToolItems.filter(({ id }) => id !== 'eraser').map(({ id }) => id),
   ...figmaCommandTools,
   ...(Object.keys(boardToolNames) as BoardTool[]),
 ])
