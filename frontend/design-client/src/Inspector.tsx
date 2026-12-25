@@ -1,6 +1,7 @@
 import { projectedNode } from './immutable-document'
 import { clearStyleStack, type StyleField } from './style-stack'
 import { StylePropertyRow, useSketchStyleOptions, useSketchStyleReorder } from './StylePropertyRow'
+import { useSketchInspectorSectionOpen } from './sketch-inspector-collapse'
 import { PaintRowShell } from './PaintRowShell'
 import { MenuSelect } from './MenuSelect'
 import { AppSelect } from './AppSelect'
@@ -118,7 +119,7 @@ import {
   RotationOriginButton,
 } from './inspector-live-controls'
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, RotateCcw, Palette, Crosshair, Component as ComponentGlyph, Contrast, Ellipsis, Database } from 'lucide-react'
+import { Plus, Minus, Trash2, ChevronUp, ChevronDown, ChevronRight, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, RotateCcw, Palette, Crosshair, Component as ComponentGlyph, Contrast, Ellipsis, Database } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
 import { ShaderControls } from './ShaderControls'
@@ -197,6 +198,8 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
   const spatialAllowed = allowSpatial && uiMode === 'figma'
   const removeStacks = useSketchStyleOptions(sketchStyles)
   const reorderSketchStyle = useSketchStyleReorder(editor)
+  const [sketchFillOpen, toggleSketchFillOpen] = useSketchInspectorSectionOpen('fill', true)
+  const [sketchStrokeOpen, toggleSketchStrokeOpen] = useSketchInspectorSectionOpen('stroke', true)
   const shortcutProfile = useShortcutProfile()
   const shortcutProfileMode = useShortcutProfileMode()
   const { locale, tr } = usePropertyText()
@@ -1930,17 +1933,23 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           })()}
         {n.kind!=='slice' && <>
         {!n.spatial?.preserve3d && !(sketchStyles && isPlainSketchGroupTintHost(n)) && <section data-property-section="fill">
-          <h3>{tr("填充")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="fills" />}{stackButton('fills', () => update(node => {
+          <h3 className={sketchStyles ? 'sketch-style-section-heading' : undefined}>{sketchStyles ? (
+            <button type="button" className="sketch-style-disclosure" aria-expanded={sketchFillOpen} onClick={toggleSketchFillOpen}>
+              {sketchFillOpen ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+              <span>{tr("填充")}</span>
+            </button>
+          ) : tr("填充")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="fills" />}{stackButton('fills', () => update(node => {
             if (node.fills.length < resourceLimits().maxFillsPerLayer) {
               node.fills.push(paint(sketchStyles && !node.fills.length &&
                 (node.kind === 'frame' || node.kind === 'section') ? '#ffffff' : undefined))
               clearWholeTextRunColor(node)
             }
           }, '添加填充'))}{cleanupDisabledButton('fills')}</span></h3>
+          {(!sketchStyles || sketchFillOpen) && <>
           {fillRows.map(({ paint: p, index: i }) => (
             <PaintRowShell key={p.id} {...paintRowProps('fills', i, p.id)}>
             <StylePropertyRow sketch={sketchStyles} figmaFlat={uiMode === 'figma'} label={`${tr('填充')}${i + 1}`}
-              drag={sketchStyles && !sketchPropertyLock && fillRows.length > 1 ? reorderSketchStyle(n, 'fills', p.id) : undefined}
+              drag={sketchStyles && !sketchPropertyLock ? reorderSketchStyle(n, 'fills', p.id) : undefined}
               dragLabel={locale === 'en' ? 'Drag to reorder fill' : '拖动排列填充'}
               blendTooltip={p.blend !== 'normal' ? blendModeLabel(p.blend, locale) : undefined}
               check={sketchStyles && visibilityCheckbox('fills', i)} actions={listControls('fills', i, true)}>
@@ -2012,13 +2021,19 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
               />
             </label>
           )}
+          </>}
         </section>}
         <section data-property-section="stroke">
-          <h3>{tr(uiMode === 'sketch' ? '边框' : '描边')}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
+          <h3 className={sketchStyles ? 'sketch-style-section-heading' : undefined}>{sketchStyles ? (
+            <button type="button" className="sketch-style-disclosure" aria-expanded={sketchStrokeOpen} onClick={toggleSketchStrokeOpen}>
+              {sketchStrokeOpen ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+              <span>{tr('边框')}</span>
+            </button>
+          ) : tr('描边')}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
             if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(uiMode === 'figma' ? figmaDefaultStroke() : sketchDefaultStroke())
           }, '添加描边'))}{cleanupDisabledButton('strokes')}</span></h3>
 
-          {n.strokes.map((st, i) => {
+          {(!sketchStyles || sketchStrokeOpen) && n.strokes.map((st, i) => {
             const rawWeightField = (
               <UnitNumberField unitDescription={styleDescription} historyLabel="粗细" diagnosticFamily={2} unit="length" unitScale={units.style}
                 label={tr("粗细")}
@@ -2224,7 +2239,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             return (
               <PaintRowShell key={st.id} {...paintRowProps('strokes', i, st.id)}>
               <StylePropertyRow sketch={sketchStyles} label={`${tr(uiMode === 'sketch' ? '边框' : '描边')}${i + 1}`}
-                drag={sketchStyles && !sketchPropertyLock && n.strokes.length > 1 ? reorderSketchStyle(n, 'strokes', st.id) : undefined}
+                drag={sketchStyles && !sketchPropertyLock ? reorderSketchStyle(n, 'strokes', st.id) : undefined}
                 dragLabel={locale === 'en' ? 'Drag to reorder border' : '拖动排列边框'}
                 blendTooltip={st.paint.blend !== 'normal' ? blendModeLabel(st.paint.blend, locale) : undefined}
                 check={sketchStyles && visibilityCheckbox('strokes', i)} actions={listControls('strokes', i, true)}>

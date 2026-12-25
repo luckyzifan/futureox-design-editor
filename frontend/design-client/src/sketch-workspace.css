@@ -1939,3 +1939,180 @@
 }
 .sketch-window-tools .sketch-toolbar-label, .sketch-window-tools .tool-popover-label { font-size: 11px; line-height: 1; white-space: nowrap; }
 .tool-popover > button:has(.tool-popover-label) { width: auto; padding-inline: 8px; gap: 5px; }
+
+/* #6715 I.2: Custom Sketch toolbar display modes, drag-to-reorder rows, and spacers. */
+.editor-shell[data-ui-mode="sketch"] .sketch-window-tools .sketch-custom-toolbar-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.editor-shell[data-ui-mode="sketch"] .sketch-window-tools .sketch-custom-toolbar-slot {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.editor-shell[data-ui-mode="sketch"] .sketch-window-tools .sketch-custom-toolbar-slot[hidden] {
+  display: none;
+}
+.sketch-window-tools .sketch-toolbar-space {
+  width: 16px;
+  height: 20px;
+  flex: 0 0 16px;
+}
+.sketch-window-tools .sketch-toolbar-flexible-space {
+  flex: 1 1 auto;
+  min-width: 12px;
+  height: 20px;
+}
+.editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools[data-toolbar-display-mode="text-only"] :is(.tool-group > button, .tool-popover > button),
+.sketch-window-tools[data-toolbar-display-mode="text-only"] :is(button, .tool-popover > button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-width: 0;
+  padding-inline: 10px;
+  gap: 0;
+  border-radius: 18px;
+}
+.sketch-customize-toolbar-display-modes,
+.sketch-customize-toolbar-spacers {
+  display: flex;
+  gap: 4px;
+  margin-top: 6px;
+}
+.sketch-customize-toolbar-display-modes button,
+.sketch-customize-toolbar-spacers button {
+  flex: 1 1 0;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+  font-size: 11px;
+  cursor: pointer;
+}
+.sketch-customize-toolbar-display-modes button[aria-checked="true"] {
+  background: var(--workspace-accent-fill, var(--workspace-accent));
+  border-color: var(--workspace-accent-fill, var(--workspace-accent));
+  color: white;
+}
+.sketch-customize-toolbar-order-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: grab;
+}
+.sketch-customize-toolbar-order-row.is-dragging {
+  opacity: 0.55;
+  background: var(--workspace-selected);
+}
+.sketch-customize-toolbar-grip {
+  color: var(--workspace-muted);
+  font-size: 11px;
+  user-select: none;
+}
+.sketch-customize-toolbar-check,
+.sketch-customize-toolbar-spacer-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.sketch-customize-toolbar-spacer-label {
+  color: var(--workspace-muted);
+  font-style: italic;
+}
+.sketch-customize-toolbar-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.sketch-customize-toolbar-row-actions button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--workspace-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.sketch-customize-toolbar-row-actions button:hover:not(:disabled) {
+  background: var(--workspace-hover);
+  color: var(--workspace-text);
+}
+
+/* #6715 I.3: Visual feedback when dragging a Sketch style row outside inspector bounds to delete. */
+.editor-shell[data-ui-mode="sketch"] .inspector .sketch-style-row[data-drag-delete-armed="true"] {
+  opacity: 0.48;
+  outline: 1px dashed var(--workspace-danger, #c32736);
+  outline-offset: -1px;
+  border-radius: 8px;
+}
+
+/* #6715 I.5: Sketch 2025.3+ Copenhagen floating rounded translucent sidebar & inspector panels. */
+.editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) {
+  --sketch-copenhagen-radius: 12px;
+  --sketch-copenhagen-inset: 8px;
+  --sketch-copenhagen-surface: rgb(255 255 255 / 84%);
+  --sketch-copenhagen-border: rgb(20 20 31 / 10%);
+  --sketch-copenhagen-shadow: 0 8px 28px rgb(20 20 31 / 10%), 0 1px 3px rgb(20 20 31 / 6%);
+  --sketch-copenhagen-backdrop: blur(20px) saturate(1.4);
+}
+:root[data-sketch-appearance="dark"] .editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) {
+  --sketch-copenhagen-surface: rgb(28 28 31 / 82%);
+  --sketch-copenhagen-border: rgb(255 255 255 / 12%);
+  --sketch-copenhagen-shadow: 0 10px 32px rgb(0 0 0 / 42%), 0 1px 2px rgb(0 0 0 / 28%);
+}
+@media (min-width: 901px) {
+  .editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) .adaptive-layers-shell {
+    padding: 0 0 var(--sketch-copenhagen-inset) var(--sketch-copenhagen-inset);
+    box-sizing: border-box;
+    background: transparent;
+  }
+  .editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) .adaptive-layers-shell > .layers-panel {
+    border-radius: var(--sketch-copenhagen-radius);
+    background: var(--sketch-copenhagen-surface);
+    backdrop-filter: var(--sketch-copenhagen-backdrop);
+    -webkit-backdrop-filter: var(--sketch-copenhagen-backdrop);
+    border: 1px solid var(--sketch-copenhagen-border);
+    box-shadow: var(--sketch-copenhagen-shadow);
+    box-sizing: border-box;
+  }
+  .editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) .layers-panel :is(.sketch-document-list, .sketch-documents-header, .layers-pages, .pages-heading, .sketch-layers-heading) {
+    background: transparent;
+  }
+  .editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) .properties-workspace {
+    padding: 0 var(--sketch-copenhagen-inset) var(--sketch-copenhagen-inset) 0;
+    box-sizing: border-box;
+    background: transparent;
+  }
+  .editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) .properties-workspace > :is(.properties-content:not(:has(> .sketch-prototype-popup)), .sketch-floating-design-inspector) {
+    border-radius: var(--sketch-copenhagen-radius);
+    background: var(--sketch-copenhagen-surface);
+    backdrop-filter: var(--sketch-copenhagen-backdrop);
+    -webkit-backdrop-filter: var(--sketch-copenhagen-backdrop);
+    border: 1px solid var(--sketch-copenhagen-border);
+    box-shadow: var(--sketch-copenhagen-shadow);
+    box-sizing: border-box;
+  }
+  .editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) .properties-workspace :is(.sketch-design-content, .inspector, .inspector-scroll > section) {
+    background: transparent;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .editor-shell[data-ui-mode="sketch"]:not([data-source-document="true"]) {
+    --sketch-copenhagen-surface: var(--workspace-panel);
+    --sketch-copenhagen-backdrop: none;
+  }
+}

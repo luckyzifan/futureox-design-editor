@@ -1,3 +1,5 @@
+import { withDocumentSpace } from './color'
+import { rewriteDocumentColorsForSpace } from './color-field'
 import { exportRasterBatch, filename, visualExportDocument } from './export'
 import { resourceLimits } from './resource-budget'
 import { bytesToDataUrl } from './shared/encoding'
@@ -46,6 +48,7 @@ export interface ExportablePdfFrame {
 
 export type FramePdfBlock = 'bounds' | 'title-bounds' | 'extended-srgb' | 'linear-hdr' | 'inspection' | 'raster-scale'
 export type FramePdfQuality = 'high' | 'medium' | 'low'
+export type FramePdfColorProfile = 'srgb' | 'display-p3'
 export const FRAME_PDF_SCALES: Readonly<Record<FramePdfQuality, number>> = { high: 2, medium: 1.5, low: 1 }
 export const FRAME_PDF_TITLE_BAND = 28
 const pdfBookLimits = resourceLimits()
@@ -276,6 +279,7 @@ export type FramePdfOptions = {
   renderAsBitmaps?: boolean
   includeComments?: boolean
   rasterScale?: number
+  colorProfile?: FramePdfColorProfile
   signal?: AbortSignal
 }
 
@@ -362,9 +366,16 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
   const colorManagement = spatial.colorManagement
   const p3Document = colorManagement?.documentSpace === 'display-p3' ||
     colorManagement?.compositingSpace === 'display-p3'
-  const colorOutput = p3Document
+  const sourceColorProfile: FramePdfColorProfile = p3Document ? 'display-p3' : 'srgb'
+  const resolvedColorProfile: FramePdfColorProfile =
+    options.colorProfile === 'display-p3' || options.colorProfile === 'srgb'
+      ? options.colorProfile
+      : sourceColorProfile
+  const colorOutput = resolvedColorProfile === 'display-p3'
     ? ({ space: 'display-p3', toneMap: 'none' } as const)
-    : undefined
+    : colorManagement
+      ? ({ space: 'srgb', toneMap: 'clip' } as const)
+      : undefined
 
   const omittedFills = new Set(
     ordered.flatMap(frame => {
@@ -435,7 +446,7 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
   }
 
   options.signal?.throwIfAborted?.()
-  const vectorSpatial = omittedFills.size
+  const baseVectorSpatial = omittedFills.size
     ? {
         ...spatial,
         nodes: Object.fromEntries(Object.entries(spatial.nodes).map(([id, node]) => [
@@ -444,10 +455,19 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
         ])),
       }
     : spatial
+  const vectorSpatial = resolvedColorProfile !== sourceColorProfile
+    ? (() => {
+        const cloned = structuredClone(baseVectorSpatial)
+        rewriteDocumentColorsForSpace(cloned, sourceColorProfile, resolvedColorProfile, 'convert')
+        cloned.colorManagement = withDocumentSpace(cloned.colorManagement, resolvedColorProfile)
+        if (cloned.schemaVersion < 3) cloned.schemaVersion = 3
+        return cloned
+      })()
+    : baseVectorSpatial
   const baseTitle = options.pageId
     ? (vectorSpatial.pages.find(page => page.id === options.pageId)?.name || vectorSpatial.name)
     : vectorSpatial.name
-  return { spatial: vectorSpatial, ordered, specs, baseTitle, pageCount: specs.length, vectorCount, rasterFallbackCount }
+  return { spatial: vectorSpatial, ordered, specs, baseTitle, pageCount: specs.length, vectorCount, rasterFallbackCount, colorProfile: resolvedColorProfile }
 }
 
 export async function exportFramesToPdfBook(inputDoc: DesignDocument, options: FramePdfOptions) {

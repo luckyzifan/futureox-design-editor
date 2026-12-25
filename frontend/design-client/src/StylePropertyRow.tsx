@@ -5,7 +5,7 @@ import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode, Effect } from './model'
 import { commitPendingEdits } from './pending-edits'
 import type { StyleField, StyleItem } from './style-stack'
-import { moveEffectRowInSlots, movePaintRow } from './paint-row-clipboard'
+import { moveEffectRowInSlots, movePaintRow, removeEffectRowById, removePaintRowById } from './paint-row-clipboard'
 
 export function useSketchStyleOptions(sketch: boolean) {
   const [option, setOption] = useState(false)
@@ -28,9 +28,24 @@ export function useSketchStyleOptions(sketch: boolean) {
 
 export type StyleDrag = {
   start: (event: DragEvent) => void
+  drag: (event: DragEvent) => void
   over: (event: DragEvent) => void
   drop: (event: DragEvent) => void
-  end: () => void
+  end: (event: DragEvent) => void
+}
+
+export function isDragOutsideBounds(
+  rect: Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>,
+  point: { x: number; y: number } | null,
+  margin = 8,
+): boolean {
+  if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return false
+  return (
+    point.x < rect.left - margin ||
+    point.x > rect.right + margin ||
+    point.y < rect.top - margin ||
+    point.y > rect.bottom + margin
+  )
 }
 
 const styleDragType = 'application/x-futureox-style-row'
@@ -43,8 +58,24 @@ const reorderGroupKey = (group?: ReorderGroup): string => {
 }
 
 export function useSketchStyleReorder(editor: Editor) {
-  const active = useRef<{ document: DesignDocument; session: number; nodeId: string; itemId: string;
-    field: StyleField; group: string } | null>(null)
+  const active = useRef<{
+    document: DesignDocument
+    session: number
+    nodeId: string
+    itemId: string
+    field: StyleField
+    group: string
+    beforeEdit?: () => void
+    inspector: HTMLElement | null
+    rowEl: HTMLElement | null
+    droppedInside: boolean
+    lastPoint: { x: number; y: number } | null
+    cleanup?: () => void
+  } | null>(null)
+  useEffect(() => () => {
+    active.current?.cleanup?.()
+    active.current = null
+  }, [])
   return (node: DesignNode, field: StyleField, itemId: string, group?: ReorderGroup, beforeEdit?: () => void): StyleDrag => {
     const groupKey = reorderGroupKey(group)
     const matches = () => {
@@ -54,17 +85,62 @@ export function useSketchStyleReorder(editor: Editor) {
         state.selection.length === 1 && state.selection[0] === node.id && !state.busy && !editor.interactionActive
         ? picked : null
     }
+    const updateArmedIndicator = (picked: NonNullable<typeof active.current>, point: { x: number; y: number } | null) => {
+      const rect = picked.inspector?.getBoundingClientRect()
+      const armed = !!rect && rect.width > 0 && rect.height > 0 && isDragOutsideBounds(rect, point)
+      if (picked.rowEl) {
+        if (armed) picked.rowEl.dataset.dragDeleteArmed = 'true'
+        else delete picked.rowEl.dataset.dragDeleteArmed
+      }
+    }
     return {
       start(event) {
-        if (!commitPendingEdits(editor) || editor.state.doc.nodes[node.id] !== node || editor.state.busy ||
+        if (editor.readOnly || !commitPendingEdits(editor) || editor.state.doc.nodes[node.id] !== node || editor.state.busy ||
             editor.interactionActive || editor.state.selection.length !== 1 || editor.state.selection[0] !== node.id ||
             isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())) {
           event.preventDefault()
           return
         }
-        active.current = { document: editor.state.doc, session: editor.sessionGeneration, nodeId: node.id, itemId, field, group: groupKey }
+        active.current?.cleanup?.()
+        const target = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+        const rowEl = target?.closest<HTMLElement>('.sketch-style-row') ?? null
+        const inspector = target?.closest<HTMLElement>('.inspector, .properties-workspace') ?? null
+        const onWindowDragOver = (dragOverEvent: globalThis.DragEvent) => {
+          const picked = active.current
+          if (!picked) return
+          if (dragOverEvent.clientX !== 0 || dragOverEvent.clientY !== 0) {
+            picked.lastPoint = { x: dragOverEvent.clientX, y: dragOverEvent.clientY }
+            updateArmedIndicator(picked, picked.lastPoint)
+          }
+        }
+        window.addEventListener('dragover', onWindowDragOver, true)
+        active.current = {
+          document: editor.state.doc,
+          session: editor.sessionGeneration,
+          nodeId: node.id,
+          itemId,
+          field,
+          group: groupKey,
+          beforeEdit,
+          inspector,
+          rowEl,
+          droppedInside: false,
+          lastPoint: null,
+          cleanup: () => {
+            window.removeEventListener('dragover', onWindowDragOver, true)
+            if (rowEl) delete rowEl.dataset.dragDeleteArmed
+          },
+        }
         event.dataTransfer.effectAllowed = 'move'
         event.dataTransfer.setData(styleDragType, 'move')
+      },
+      drag(event) {
+        const picked = active.current
+        if (!picked) return
+        if (event.clientX !== 0 || event.clientY !== 0) {
+          picked.lastPoint = { x: event.clientX, y: event.clientY }
+          updateArmedIndicator(picked, picked.lastPoint)
+        }
       },
       over(event) {
         if (!event.dataTransfer.types.includes(styleDragType) || !matches()) return
@@ -76,6 +152,8 @@ export function useSketchStyleReorder(editor: Editor) {
         if (!picked || event.dataTransfer.getData(styleDragType) !== 'move') return
         event.preventDefault()
         event.stopPropagation()
+        picked.droppedInside = true
+        picked.cleanup?.()
         active.current = null
         if (picked.itemId === itemId || !commitPendingEdits(editor) || editor.state.doc !== picked.document) return
         beforeEdit?.()
@@ -100,7 +178,38 @@ export function useSketchStyleReorder(editor: Editor) {
           moveEffectRowInSlots(draft, indexes, from, to)
         }, '排列样式')
       },
-      end() { active.current = null },
+      end(event) {
+        const picked = active.current
+        active.current = null
+        if (!picked) return
+        picked.cleanup?.()
+        if (picked.droppedInside) return
+        const releasePoint = (event.clientX !== 0 || event.clientY !== 0)
+          ? { x: event.clientX, y: event.clientY }
+          : picked.lastPoint
+        const rect = picked.inspector?.getBoundingClientRect()
+        if (!rect || rect.width <= 0 || rect.height <= 0 || !isDragOutsideBounds(rect, releasePoint)) return
+        if (
+          editor.readOnly ||
+          picked.session !== editor.sessionGeneration ||
+          editor.state.doc !== picked.document ||
+          editor.state.busy ||
+          editor.interactionActive ||
+          editor.state.selection.length !== 1 ||
+          editor.state.selection[0] !== picked.nodeId ||
+          isEffectivelyLocked(editor.state.doc, picked.nodeId, editor.parentMap()) ||
+          !commitPendingEdits(editor) ||
+          editor.state.doc !== picked.document
+        ) {
+          return
+        }
+        picked.beforeEdit?.()
+        if (editor.state.doc !== picked.document) return
+        editor.updateProperties([picked.nodeId], (draft, doc) => {
+          if (picked.field === 'effects') removeEffectRowById(draft, picked.itemId)
+          else removePaintRowById(draft, picked.field, picked.itemId, doc)
+        }, '拖出删除样式')
+      },
     }
   }
 }
@@ -138,7 +247,7 @@ export function StylePropertyRow({ sketch, figmaFlat, label, effect, check, acti
   return <div className="sketch-style-row" onDragOver={drag?.over} onDrop={drag?.drop}>
     <div className="sketch-style-header">
       {drag && <span draggable className="sketch-style-grip" title={dragLabel} aria-label={dragLabel}
-        role="img" onDragStart={drag.start} onDragEnd={drag.end}><GripVertical size={14} aria-hidden /></span>}
+        role="img" onDragStart={drag.start} onDrag={drag.drag} onDragEnd={drag.end}><GripVertical size={14} aria-hidden /></span>}
       {check}
       {extra ? <span>{label}</span> : <button type="button" className="sketch-style-disclosure" aria-expanded={open}
         aria-controls={details} onClick={() => setOpen(value => !value)}>
