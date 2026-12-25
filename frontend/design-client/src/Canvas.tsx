@@ -2915,7 +2915,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         setPen(null)
         penRef.current = null
         pendingEditsChanged(editor)
-        editor.set({ ...(creationToolStaysArmed(editor.state.tool, uiMode) ? {} : { tool: 'select' }), editingVertex: null, editingVertices: [] })
+        editor.set({ ...(creationToolStaysArmed(editor.state.tool, uiMode) && !(uiMode === 'sketch' && editor.state.tool === 'pencil' && cancelledPencilPointerId === undefined) ? {} : { tool: 'select' }), editingVertex: null, editingVertices: [] })
         const selectParentOnEscape = shortcutContext.uiMode === 'sketch' &&
           !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey &&
           !sketchCanvasEscapeClearsSelection(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap())
