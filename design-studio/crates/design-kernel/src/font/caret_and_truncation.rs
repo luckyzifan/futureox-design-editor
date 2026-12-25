@@ -7,7 +7,7 @@ impl Fonts {
     /// offset inside a grapheme snaps to that grapheme's start. A wrap
     /// boundary places the caret at the end of the earlier line.
     pub fn caret_at(&self, node: &Node, utf16_offset: usize) -> Result<Caret, String> {
-        validate_node(node)?;
+        validate_node_for_layout(node)?;
         if utf16_offset > node.text.encode_utf16().count() {
             return Err("Caret offset exceeds text length".into());
         }
@@ -121,7 +121,7 @@ impl Fonts {
     /// in y. Offsets inside a grapheme never surface: hits resolve to
     /// cluster boundaries.
     pub fn hit_caret(&self, node: &Node, x: f64, y: f64) -> Result<usize, String> {
-        validate_node(node)?;
+        validate_node_for_layout(node)?;
         if !x.is_finite() || !y.is_finite() {
             return Err("Invalid caret hit point".into());
         }

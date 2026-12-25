@@ -21,7 +21,7 @@ use unicode_segmentation::UnicodeSegmentation;
 mod builtin_fallback;
 mod fallback;
 mod list_decorations;
-pub(crate) use crate::text_model::validate_node_with_color;
+pub(crate) use crate::text_model::{validate_node_for_layout, validate_node_with_color};
 pub use crate::text_model::{
     FontResource, SKETCH_UI_DISPLAY_ID, SKETCH_UI_TEXT_ID, SketchSourceNames, TextCase,
     TextParagraph, TextRun, TextStyle, TextVariation, valid_run_variations, validate_node,
@@ -1185,13 +1185,12 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
         .collect();
     for (id, explicit_rich) in ids {
         let mut original = doc.nodes[&id].clone();
+        validate_node_with_color(&original, doc.color_management)?;
         if !original.bindings.contains_key("sketchUnderlineStyles")
             && let Some(raw) =
                 crate::interop::sketch_binding(doc, &original, "sketchUnderlineStyles")
         {
-            original
-                .bindings
-                .insert("sketchUnderlineStyles".into(), raw.to_owned());
+            original.bindings.insert("sketchUnderlineStyles".into(), raw.to_owned());
         }
         if let Some(crate::animation::MotionNodeSample::Text(sample)) =
             original.motion_sample.as_deref()
@@ -2347,7 +2346,7 @@ impl Fonts {
         width: Option<f64>,
         output: OutlineOutput,
     ) -> Result<TextLayout, String> {
-        validate_node(node)?;
+        validate_node_for_layout(node)?;
         let fallback;
         let style = match &node.text_style {
             Some(style) => style,
@@ -2433,7 +2432,7 @@ impl Fonts {
         node: &Node,
         width: Option<f64>,
     ) -> Result<Arc<TextLayout>, String> {
-        validate_node(node)?;
+        validate_node_for_layout(node)?;
         let fallback;
         let style = match &node.text_style {
             Some(style) => style,
@@ -2468,7 +2467,7 @@ impl Fonts {
         self.node_path_shared(node).map(|path| (*path).clone())
     }
     pub fn node_path_shared(&self, node: &Node) -> Result<Arc<Path>, String> {
-        validate_node(node)?;
+        validate_node_for_layout(node)?;
         let host_faces = self.host_outline_token(node);
         let overflow_unbroken = self.uses_fallback_font_metrics(node);
         thread_local! {
@@ -2528,7 +2527,7 @@ impl Fonts {
         &self,
         node: &Node,
     ) -> Result<Arc<Vec<CachedTextSpan>>, String> {
-        validate_node(node)?;
+        validate_node_for_layout(node)?;
         let host_faces = self.host_outline_token(node);
         let overflow_unbroken = self.uses_fallback_font_metrics(node);
         thread_local! {
