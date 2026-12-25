@@ -6,9 +6,10 @@ import { selectionLocalBounds } from './canvas-view'
 import { canReparentRoots } from './layer-drop'
 import { interactivePath } from './selection-hierarchy'
 import { activateDocumentFonts, prepareDocumentForEditing } from './kernel/picking'
-import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, hasClipboardSemantics } from './clipboard-semantics'
+import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, hasClipboardSemantics, type ClipboardSemantics } from './clipboard-semantics'
 import { importClipboardDependencies, importDefinitions, insertInstance, remapReferences, stripCopiedComponentKeys } from './components'
-import { clearNonLayoutSizing } from './layout-sizing'
+import { absoluteSizing, clearGridPlacement, clearNonLayoutSizing, relativeSizingForParent } from './layout-sizing'
+import type { Interaction, PrototypeAction } from './prototype'
 import { setNodeTransformWithRepeat, translateNodeWithRepeat } from './repeat-transforms'
 import { remapDesignDependencies } from './design-system'
 import { copyReferencedRasterAssets } from './raster-assets'
@@ -20,6 +21,74 @@ import { utf8ByteLength } from './shared/encoding'
 import { resourceLimits } from './resource-budget'
 
 const MAX_BYTES = resourceLimits().maxClipboardPacketBytes, MAX_TARGETS = resourceLimits().maxBatchPasteRoots
+const NODE_TARGET_ACTIONS = new Set(['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility', 'media'])
+
+function scopeSemanticsToComponentInstance(
+  semantics: ClipboardSemantics,
+  rootId: string,
+  includedIds: ReadonlySet<string>,
+  targetIndex: number,
+): ClipboardSemantics {
+  const pruneActions = (actions: PrototypeAction[]): PrototypeAction[] => actions.flatMap(action => {
+    if (NODE_TARGET_ACTIONS.has(action.kind) && action.target && includedIds.has(action.target) && action.target !== rootId) {
+      return []
+    }
+    const next: PrototypeAction = { ...action }
+    if (action.thenActions) next.thenActions = pruneActions(action.thenActions)
+    if (action.elseActions) next.elseActions = pruneActions(action.elseActions)
+    return [next]
+  })
+  const pruneEvents = (events: Interaction[]): Interaction[] => events.flatMap(event => {
+    const actions = pruneActions(event.actions)
+    const endActions = event.endActions ? pruneActions(event.endActions) : undefined
+    if (!actions.length && !endActions?.length) return []
+    const next: Interaction = { ...event, actions }
+    if (endActions?.length) next.endActions = endActions
+    else delete next.endActions
+    return [next]
+  })
+  const startNode = targetIndex === 0 && semantics.prototype?.startNode === rootId ? rootId : undefined
+  const flows = semantics.prototype?.flows?.filter(flow => flow.startNode === rootId)
+  const rawRootInteractions = semantics.prototype?.interactions[rootId]
+  const rootInteractions = rawRootInteractions ? pruneEvents(cloneValue(rawRootInteractions)) : []
+  const prototype = startNode || flows?.length || rootInteractions.length
+    ? {
+      ...(startNode ? { startNode } : {}),
+      ...(flows?.length ? { flows: cloneValue(flows) } : {}),
+      interactions: rootInteractions.length ? { [rootId]: rootInteractions } : {},
+    }
+    : undefined
+  const animations = semantics.animations.flatMap(clip => {
+    const tracks = clip.tracks.filter(track => track.nodeId === rootId)
+    const pathTrims = clip.motion?.pathTrims?.filter(track => track.nodeId === rootId) ?? []
+    const textAnimations = clip.motion?.textAnimations?.filter(track => track.nodeId === rootId) ?? []
+    if (!tracks.length && !pathTrims.length && !textAnimations.length) return []
+    const copied = cloneValue(clip)
+    copied.tracks = cloneValue(tracks)
+    if (copied.motion) {
+      if (pathTrims.length) copied.motion.pathTrims = cloneValue(pathTrims)
+      else delete copied.motion.pathTrims
+      if (textAnimations.length) copied.motion.textAnimations = cloneValue(textAnimations)
+      else delete copied.motion.textAnimations
+      const hasAudio = (copied.motion.audio?.length ?? 0) > 0
+      if (!hasAudio) {
+        delete copied.motion.audio
+        delete copied.motion.audioAssets
+      }
+      if (!pathTrims.length && !textAnimations.length && !hasAudio) delete copied.motion
+    }
+    return [copied]
+  })
+  return {
+    prototype,
+    overrideInteractions: [],
+    animations,
+    variables: new Set(semantics.variables),
+    collectionModes: new Map(semantics.collectionModes),
+    retainedTargets: new Set(semantics.retainedTargets),
+  }
+}
+
 export function planPasteOverSelection(before: DesignDocument, pageId: string, selection: readonly string[], serialized: string, profile: ShortcutProfile) {
   try { return buildPlan(before, pageId, selection, serialized, profile) }
   finally { activateDocumentFonts(before) }
@@ -63,11 +132,53 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
     for (const [targetIndex, target] of targets.entries()) {
       let output: string[]
       let connectorIds: Map<string, string> | undefined
-      if (roots.length === 1 && source.nodes[roots[0]].component && !hasClipboardSemantics(semantics)) {
-        const component = importDefinitions(d, source, roots[0])
+      if (roots.length === 1 && source.nodes[roots[0]].component) {
+        const rootId = roots[0]
+        const component = importDefinitions(d, source, rootId)
         const id = insertInstance(d, component, pageId, { x: 0, y: 0 })
-        d.nodes[id].transform = cloneValue(source.nodes[roots[0]].transform)
-        output = [id]
+        d.nodes[id].transform = cloneValue(source.nodes[rootId].transform)
+        if (hasClipboardSemantics(semantics)) {
+          const instanceSemantics = scopeSemanticsToComponentInstance(semantics, rootId, includedIds, targetIndex)
+          if (hasClipboardSemantics(instanceSemantics)) {
+            const rootIds = new Map([[rootId, id]])
+            const dependencies = importClipboardDependencies(
+              d,
+              source,
+              clipboardDependencyNodes([], instanceSemantics),
+              rootIds,
+            )
+            copyReferencedRasterAssets(d, source, [], [], instanceSemantics.animations)
+            const semanticRoots = applyClipboardSemantics(
+              d,
+              source,
+              [rootId],
+              dependencies.nodeIds,
+              dependencies.designSystem,
+              instanceSemantics,
+              pageId,
+              0,
+            )
+            const resolvedId = semanticRoots.get(rootId) ?? id
+            const instanceAnimated = instanceSemantics.animations.some(clip =>
+              clip.tracks.some(track => track.nodeId === rootId),
+            )
+            if (instanceAnimated && resolvedId === id) {
+              const n = d.nodes[id], wrapper = node('group', 0, 0, n.width, n.height)
+              wrapper.name = `${n.name} · 动画变换`.slice(0, 200); wrapper.children = [id]
+              wrapper.fills = []; wrapper.strokes = []; wrapper.effects = []; wrapper.blend = 'pass-through'
+              d.nodes[wrapper.id] = wrapper
+              const at = page.children.indexOf(id)
+              if (at >= 0) page.children[at] = wrapper.id
+              output = [wrapper.id]
+            } else {
+              output = [resolvedId]
+            }
+          } else {
+            output = [id]
+          }
+        } else {
+          output = [id]
+        }
       } else {
         const ids = new Map(copied.map(n => [n.id, uid()]))
         connectorIds = ids
@@ -144,11 +255,29 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
           const preservesFlowSizing = !!(n.sizing && !n.sizing.absolute &&
             (n.sizing.width === 'fill' || n.sizing.width === 'hug' || n.sizing.height === 'fill' || n.sizing.height === 'hug'))
           if (!preservesFlowSizing) {
-            n.sizing = { ...defaultSizing(), ...n.sizing, absolute: true, width: 'fixed', height: 'fixed' }
+            const next = absoluteSizing({ ...defaultSizing(), ...n.sizing })
+            delete next.widthRatio
+            delete next.heightRatio
+            clearGridPlacement(next)
+            n.sizing = next
+          } else if (n.sizing) {
+            const next = (n.sizing.width === 'relative' || n.sizing.height === 'relative')
+              ? relativeSizingForParent(d, n, parent, n.sizing)
+              : { ...defaultSizing(), ...n.sizing }
+            if (next.width !== 'relative') delete next.widthRatio
+            if (next.height !== 'relative') delete next.heightRatio
+            if (parent.layout.mode !== 'grid') clearGridPlacement(next)
+            n.sizing = next
           }
         } else if (n.sizing) {
-          const sizing = clearNonLayoutSizing(n.sizing)
-          if (sizing) n.sizing = sizing
+          if (parent?.kind === 'frame' && (n.sizing.width === 'relative' || n.sizing.height === 'relative')) {
+            const next = relativeSizingForParent(d, n, parent, n.sizing)
+            clearGridPlacement(next)
+            n.sizing = next
+          } else {
+            const sizing = clearNonLayoutSizing(n.sizing)
+            if (sizing) n.sizing = sizing
+          }
         }
       }
       if (connectorIds) {

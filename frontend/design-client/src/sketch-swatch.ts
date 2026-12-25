@@ -2,6 +2,10 @@ import { validColor } from './color'
 import { cloneValue } from './draft'
 import { emptySystem, variableValue, type DesignSystem } from './design-system'
 import { uid, type DesignDocument } from './model'
+import { normalizedOverrideInteractions, type Interaction, type PrototypeAction } from './prototype'
+import { allActions } from './prototype-logic'
+import { resourceLimits } from './resource-budget'
+import { utf8ByteLength } from './shared/encoding'
 
 export const SKETCH_COLORS_COLLECTION = 'SketchColors'
 export const SKETCH_LIGHT_MODE = 'Light'
@@ -159,6 +163,7 @@ export function syncSketchSwatchTables(doc: DesignDocument) {
       ...(value !== undefined ? { value } : {}),
     }
     if (variable.description) updated.userDescription = variable.description
+    else delete updated.userDescription
     ordered.push(updated)
   }
   for (const [id, variable] of local) {
@@ -185,6 +190,97 @@ export function syncSketchSwatchTables(doc: DesignDocument) {
   if (doc.schemaVersion < 4 && local.length) doc.schemaVersion = 4
 }
 
+const UNSAFE_MODE_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
+
+function validSketchModeName(mode: string): boolean {
+  return !!mode &&
+    utf8ByteLength(mode) <= 512 &&
+    !UNSAFE_MODE_NAMES.has(mode) &&
+    !/[\u0000-\u001f\u007f]/.test(mode)
+}
+
+function isColorAliasCell(value: unknown): value is { alias: string } {
+  return typeof value === 'object' && value !== null &&
+    typeof (value as { alias?: unknown }).alias === 'string' &&
+    Boolean((value as { alias: string }).alias)
+}
+
+function cloneVariableCell<T>(value: T): T {
+  return typeof value === 'object' && value !== null ? ({ ...value } as T) : value
+}
+
+function cleanupRemovedCollectionModes(
+  doc: DesignDocument,
+  collectionId: string,
+  removedModes: ReadonlySet<string>,
+  fallbackMode: string,
+) {
+  if (!removedModes.size) return
+  const system = doc.designSystem
+  const collection = system?.collections[collectionId]
+  if (collection?.overrides) {
+    for (const [varId, modeMap] of Object.entries(collection.overrides)) {
+      if (!modeMap || typeof modeMap !== 'object') continue
+      for (const removed of removedModes) {
+        if (Object.hasOwn(modeMap, removed)) delete modeMap[removed]
+      }
+      if (!Object.keys(modeMap).length) delete collection.overrides[varId]
+    }
+    if (!Object.keys(collection.overrides).length) delete collection.overrides
+  }
+  for (const page of doc.pages) {
+    if (page.variableModes && removedModes.has(page.variableModes[collectionId])) {
+      delete page.variableModes[collectionId]
+      if (!Object.keys(page.variableModes).length) delete page.variableModes
+    }
+  }
+  for (const node of Object.values(doc.nodes)) {
+    if (node.variableModes && removedModes.has(node.variableModes[collectionId])) {
+      delete node.variableModes[collectionId]
+      if (!Object.keys(node.variableModes).length) delete node.variableModes
+    }
+    if (node.instance?.overrides) {
+      for (const [key, fields] of Object.entries(node.instance.overrides)) {
+        const vm = fields.variableModes as Record<string, string> | undefined
+        if (vm && removedModes.has(vm[collectionId])) delete vm[collectionId]
+        if (vm && typeof vm === 'object' && !Array.isArray(vm) && !Object.keys(vm).length) {
+          delete fields.variableModes
+        }
+        if (!Object.keys(fields).length) delete node.instance.overrides[key]
+      }
+    }
+  }
+  if (!system) return
+  const remapAction = (action: PrototypeAction) => {
+    const targetId = action.targetVariable || action.targetVariableData?.id ||
+      (action.kind === 'set-variable' ? action.target : undefined)
+    const dataId = action.targetVariableData?.id || action.targetVariable ||
+      (action.kind === 'set-variable' ? action.target : undefined)
+    const targetHere = !!targetId && system.variables[targetId]?.collection === collectionId
+    const dataHere = !!dataId && system.variables[dataId]?.collection === collectionId
+    const setHere = action.targetVariableSetId === collectionId || action.targetVariableSetKey === collectionId
+    if (action.targetVariableModeId && removedModes.has(action.targetVariableModeId) && (targetHere || setHere)) {
+      action.targetVariableModeId = fallbackMode
+    }
+    if (action.targetVariableData?.modeId && removedModes.has(action.targetVariableData.modeId) &&
+        (dataHere || (targetHere && !action.targetVariableModeId) || (setHere && !dataId))) {
+      action.targetVariableData.modeId = fallbackMode
+    }
+  }
+  const remapEvents = (events: Interaction[] | undefined) => {
+    for (const event of events ?? []) {
+      for (const action of allActions(event.actions)) remapAction(action)
+      for (const action of allActions(event.endActions ?? [])) remapAction(action)
+    }
+  }
+  for (const events of Object.values(doc.prototype?.interactions ?? {})) remapEvents(events)
+  for (const node of Object.values(doc.nodes)) {
+    for (const fields of Object.values(node.instance?.overrides ?? {})) {
+      remapEvents(normalizedOverrideInteractions(fields))
+    }
+  }
+}
+
 /** Change a local color collection's modes while initializing every sketch
  * swatch for the new columns. Existing values survive matching modes. */
 export function setSketchColorModes(
@@ -194,8 +290,10 @@ export function setSketchColorModes(
   collectionId: string = SKETCH_COLORS_COLLECTION,
 ) {
   const cleaned = modes.map(mode => mode.trim()).filter(Boolean)
-  if (!cleaned.length || new Set(cleaned).size !== cleaned.length) throw new Error('颜色模式无效')
-  if (cleaned.some(mode => !/^[\w -]{1,64}$/.test(mode))) throw new Error('颜色模式无效')
+  if (!cleaned.length || cleaned.length > resourceLimits().maxVariableModes || new Set(cleaned).size !== cleaned.length) {
+    throw new Error('颜色模式无效')
+  }
+  if (cleaned.some(mode => !validSketchModeName(mode))) throw new Error('颜色模式无效')
   if (!collectionId || collectionId.includes('/')) throw new Error('颜色模式无效')
   const system = (doc.designSystem ??= emptySystem())
   const existing = system.collections[collectionId]
@@ -206,6 +304,7 @@ export function setSketchColorModes(
       : cleaned[0]
   const oldModes = existing?.modes ?? [DEFAULT_MODE]
   const oldDefault = existing?.defaultMode ?? DEFAULT_MODE
+  const removedModes = new Set(oldModes.filter(mode => !cleaned.includes(mode)))
   system.collections[collectionId] = {
     ...(existing ?? {}),
     name: existing?.name ?? 'Colors',
@@ -215,16 +314,19 @@ export function setSketchColorModes(
   if (!system.activeModes[collectionId] || !cleaned.includes(system.activeModes[collectionId])) {
     system.activeModes[collectionId] = chosenDefault
   }
+  const managed = !!doc.colorManagement
+  const validColorCell = (value: unknown): value is string | { alias: string } =>
+    (typeof value === 'string' && validColor(value, managed)) || isColorAliasCell(value)
   for (const variable of Object.values(system.variables)) {
     if (variable.collection !== collectionId) continue
     const previous = { ...variable.values }
     const sourceMode = oldModes.includes(oldDefault) ? oldDefault : oldModes[0]
     const colorFallback = (() => {
       const raw = previous[sourceMode]
-      if (typeof raw === 'string' && validColor(raw)) return raw
+      if (validColorCell(raw)) return raw
       for (const mode of oldModes) {
         const candidate = previous[mode]
-        if (typeof candidate === 'string' && validColor(candidate)) return candidate
+        if (validColorCell(candidate)) return candidate
       }
       return '#000000'
     })()
@@ -232,15 +334,16 @@ export function setSketchColorModes(
     const nextValues: typeof variable.values = {}
     for (const mode of cleaned) {
       if (Object.hasOwn(previous, mode)) {
-        nextValues[mode] = previous[mode]
+        nextValues[mode] = cloneVariableCell(previous[mode])
       } else if ((mode === SKETCH_LIGHT_MODE || mode === SKETCH_DARK_MODE) && Object.hasOwn(previous, DEFAULT_MODE)) {
-        nextValues[mode] = previous[DEFAULT_MODE]
+        nextValues[mode] = cloneVariableCell(previous[DEFAULT_MODE])
       } else if (fallback !== undefined) {
-        nextValues[mode] = fallback
+        nextValues[mode] = cloneVariableCell(fallback)
       }
     }
     variable.values = nextValues
   }
+  cleanupRemovedCollectionModes(doc, collectionId, removedModes, chosenDefault)
   syncSketchSwatchTables(doc)
   return system.collections[collectionId]
 }

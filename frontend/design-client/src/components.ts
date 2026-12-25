@@ -21,7 +21,7 @@ import { peekChangedNodes, equalValue } from './document-patch'
 import { isEffectivelyLocked } from './layer-lock'
 import { remapUnifiedComponentPropertyReferences } from './component-property-variables'
 import { localizedRuntimeError } from './runtime-error-i18n'
-import { SKIPPED_ROOT_PUSH_FIELDS, isExternalLibraryComponent, promotePushedPropertyDefault, remapDetachedSubtreeReferences } from './component-push-detach'
+import { SKIPPED_ROOT_PUSH_FIELDS, isExternalLibraryComponent, promotePushedPropertyDefault, remapDetachedSubtreeReferences, splitPushableRootBindings } from './component-push-detach'
 import { VARIANT_BINDING_PREFIX, eraseVariantAxisBinding, pruneVariantAxisBindings } from './variant-binding-paths'
 import {
   pruneDisappearedComponentProperties,
@@ -660,8 +660,7 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
       if (key === '$root' && (field === 'width' || field === 'height')) {
         const beforeRoot = old.instance?.overrides?.$root
         const afterRoot = next.instance?.overrides?.$root
-        if (beforeRoot && (Object.hasOwn(beforeRoot, 'width') || Object.hasOwn(beforeRoot, 'height')) &&
-            (!afterRoot || (!Object.hasOwn(afterRoot, 'width') && !Object.hasOwn(afterRoot, 'height'))))
+        if (beforeRoot && Object.hasOwn(beforeRoot, field) && (!afterRoot || !Object.hasOwn(afterRoot, field)))
           continue
       }
       if (field === 'variableModes' && old.instanceOrigin && !modeRenames &&
@@ -1710,13 +1709,18 @@ export function resetInstance(d: DesignDocument, id: string) {
 export function instanceHasChanges(d: DesignDocument, id: string): boolean {
   const n = d.nodes[id]
   if (!n?.instance) return false
-  if (Object.keys(n.instance.overrides || {}).length || Object.keys(n.instance.propertyValues || {}).length)
+  if (
+    Object.keys(n.instance.overrides || {}).length ||
+    Object.keys(n.instance.propertyValues || {}).length ||
+    Object.keys(n.instance.slotContents || {}).length
+  )
     return true
   if (!n.instanceOrigin) {
     const master = d.nodes[n.instance.componentId]
     const active = (bindings: DesignNode['bindings']) =>
       bindings && Object.keys(bindings).length ? bindings : undefined
     if (!same(active(n.bindings), active(master?.bindings))) return true
+    if (n.variableModes && Object.keys(n.variableModes).length) return true
   }
   const origin = n.instanceOrigin
   if (!origin) return false
@@ -1737,7 +1741,10 @@ export function instanceHasChanges(d: DesignDocument, id: string): boolean {
 function applyNodePatch(d: DesignDocument, targetId: string, patch: Record<string, unknown>) {
   const next = { ...d.nodes[targetId] } as Record<string, unknown>
   for (const [field, value] of Object.entries(patch)) {
-    if (value === null || value === undefined) delete next[field]
+    const emptyMap =
+      (field === 'bindings' || field === 'styleRefs' || field === 'variableModes') &&
+      typeof value === 'object' && value !== null && !Array.isArray(value) && !Object.keys(value).length
+    if (value === null || value === undefined || emptyMap) delete next[field]
     else next[field] = value
   }
   d.nodes[targetId] = next as unknown as DesignNode
@@ -1760,7 +1767,6 @@ function pushNestedInstanceChanges(d: DesignDocument, selected: DesignNode): boo
   const targets = templateMap(d, main.id)
   const allowed = new Set<string>(overrideFields)
   const patches = new Map<string, Record<string, unknown>>()
-  const nestedOverrideBindings = new Map<string, { outerKey: string; bindings: Record<string, string> }>()
   const swaps = new Map<string, string>()
   const remainingOuter = cloneValue(outerInstance)
   const addPatch = (targetId: string, field: string, value: unknown) => {
@@ -1835,13 +1841,14 @@ function pushNestedInstanceChanges(d: DesignDocument, selected: DesignNode): boo
         if (typeof value !== 'string' || !d.nodes[targetId].instance || !d.nodes[value]?.component) continue
         swaps.set(targetId, value)
       } else {
-        if (field === 'bindings' && value && typeof value === 'object' && !Array.isArray(value)) {
-          nestedOverrideBindings.set(targetId, { outerKey, bindings: cloneValue(value as Record<string, string>) })
-          continue
+        if (!allowed.has(field) || field === 'variableModes' || documentStoredOverrideFieldSet.has(field)) continue
+        if (field === 'bindings' && relKey === '$root' && value && typeof value === 'object' && !Array.isArray(value)) {
+          const split = splitPushableRootBindings(d.nodes[targetId].bindings, value as Record<string, string>)
+          addPatch(targetId, field, split.push)
+          if (split.keepOverride) continue
+        } else {
+          addPatch(targetId, field, value)
         }
-        if (!allowed.has(field) || field === 'variableModes' || field === 'bindings' ||
-            documentStoredOverrideFieldSet.has(field)) continue
-        addPatch(targetId, field, value)
       }
       if (remainingOuter.overrides[outerKey]) delete remainingOuter.overrides[outerKey][field]
     }
@@ -1851,16 +1858,8 @@ function pushNestedInstanceChanges(d: DesignDocument, selected: DesignNode): boo
   }
   if (!patches.size && !swaps.size) return false
   for (const [targetId, patch] of patches) {
-    const nestedBinding = nestedOverrideBindings.get(targetId)
-    reconcilePushedTextPatch(d.nodes[targetId], patch, nestedBinding?.bindings)
+    reconcilePushedTextPatch(d.nodes[targetId], patch)
     applyNodePatch(d, targetId, patch)
-    if (nestedBinding && remainingOuter.overrides[nestedBinding.outerKey] &&
-        sameInstanceField('bindings', d.nodes[targetId].bindings, remainingOuter.overrides[nestedBinding.outerKey].bindings)) {
-      delete remainingOuter.overrides[nestedBinding.outerKey].bindings
-      if (!Object.keys(remainingOuter.overrides[nestedBinding.outerKey]).length) {
-        delete remainingOuter.overrides[nestedBinding.outerKey]
-      }
-    }
   }
   for (const [targetId, replacement] of swaps) {
     if (d.nodes[targetId].instance?.componentId !== replacement) swapInstance(d, targetId, replacement)
@@ -1953,7 +1952,14 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
         // Prototype reactions are owned by the document prototype store (or
         // an instance-local FIG shadow), never by a main-component node field.
         if (!allowed.has(field) || documentStoredOverrideFieldSet.has(field)) continue
-        addPatch(targetId, field, value)
+        if (field === 'bindings' && (key === '$root' || targetId === main.id) &&
+            value && typeof value === 'object' && !Array.isArray(value)) {
+          const split = splitPushableRootBindings(d.nodes[targetId].bindings, value as Record<string, string>)
+          addPatch(targetId, field, split.push)
+          if (split.keepOverride) continue
+        } else {
+          addPatch(targetId, field, value)
+        }
       }
       delete remaining.overrides[key][field]
     }

@@ -1305,9 +1305,17 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       if (!parsed || !parsed.text) throw Error('剪贴板中没有可粘贴的文本')
       assertSize(parsed.text)
       const doc = blank('粘贴的富文本')
-      doc.schemaVersion = (parsed.runs.some(run => run.italic) ? 27 : parsed.runs.length ? Math.max(doc.schemaVersion, 4) : doc.schemaVersion) as DesignDocument['schemaVersion']
       const richColorMgmt = richTextColorManagement(parsed)
-      if (richColorMgmt) doc.colorManagement = richColorMgmt
+      doc.schemaVersion = (
+        parsed.runs.some(run => run.italic) ? 27
+          : parsed.runs.length ? Math.max(doc.schemaVersion, 4)
+            : richColorMgmt ? Math.max(doc.schemaVersion, 3)
+              : doc.schemaVersion
+      ) as DesignDocument['schemaVersion']
+      if (richColorMgmt) {
+        doc.colorManagement = richColorMgmt
+        doc.rasterProfile = 'figma'
+      }
       const n = node('text', 0, 0, 240, 32)
       n.text = parsed.text
       n.textStyle = { ...defaultTextStyle(), wrap: true }

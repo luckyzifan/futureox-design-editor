@@ -1,8 +1,9 @@
 import { pageOfNode } from './canvas-navigation'
+import { remapPasteReplacePrototypeTarget } from './clipboard-semantics'
 import { cloneValue } from './draft'
 import { editableNetwork } from './editable-network'
 import type { Editor } from './engine'
-import { bounds, inverse, multiply, worldMatrix } from './geometry'
+import { apply, bounds, inverse, multiply, worldMatrix } from './geometry'
 import { rotatedFrameViewport, sketchTrimsExport } from './export-metadata'
 import { interfacePreference } from './interface-preference'
 import { activateDocumentFonts, kernelTextLayout } from './kernel/picking'
@@ -150,6 +151,107 @@ function withoutSketchExportTrim(doc: DesignDocument, id: string): DesignDocumen
   return { ...doc, nodes, ...(designSystem ? { designSystem } : {}) }
 }
 
+const FLATTEN_MESSAGES = {
+  en: { bitmap: 'Bitmap', sketchLabel: 'Flatten Selection to Bitmap', figmaLabel: 'Rasterize Selection' },
+  'zh-CN': { bitmap: '位图', sketchLabel: '拼合选中图像', figmaLabel: '光栅化所选内容' },
+} as const
+
+function prepareSingleFlattenExportDoc(doc: DesignDocument, single: DesignNode): DesignDocument {
+  let next = sketchTrimsExport(doc, single) ? withoutSketchExportTrim(doc, single.id) : doc
+  if (single.blend && single.blend !== 'normal' && single.blend !== 'pass-through') {
+    const current = next.nodes[single.id]
+    if (current) {
+      next = {
+        ...next,
+        nodes: { ...next.nodes, [single.id]: { ...current, blend: 'normal' } },
+      }
+    }
+  }
+  return next
+}
+
+function adaptFlattenedKeyframe(
+  kf: NonNullable<DesignDocument['animations']>[number]['tracks'][number]['keyframes'][number],
+  single: DesignNode,
+  bitmap: DesignNode,
+) {
+  kf.value.kind = 'rectangle'
+  delete kf.value.arc
+  delete kf.value.cornerRadius
+  delete kf.value.network
+  delete kf.value.vectorGeometry
+  delete kf.value.layoutGap
+  kf.value.fills = cloneValue(bitmap.fills)
+  kf.value.strokes = []
+  kf.value.effects = []
+  kf.value.radii = [0, 0, 0, 0]
+  kf.value.smoothing = 0
+  if (single.width > 0 && bitmap.width !== single.width) {
+    kf.value.width = Math.max(0.01, kf.value.width * (bitmap.width / single.width))
+  }
+  if (single.height > 0 && bitmap.height !== single.height) {
+    kf.value.height = Math.max(0.01, kf.value.height * (bitmap.height / single.height))
+  }
+}
+
+function migrateSingleFlattenedNodeReferences(
+  draft: DesignDocument,
+  before: DesignDocument,
+  single: DesignNode,
+  bitmap: DesignNode,
+  worldPlacement: Matrix,
+  parents: ReadonlyMap<string, string>,
+) {
+  const oldId = single.id
+  const newId = bitmap.id
+  if (draft.prototype?.interactions[oldId]) {
+    draft.prototype.interactions[newId] = cloneValue(draft.prototype.interactions[oldId])
+    delete draft.prototype.interactions[oldId]
+  }
+  remapPasteReplacePrototypeTarget(draft, oldId, newId)
+  for (const clip of draft.animations ?? []) {
+    if (clip.tracks.some(track => track.nodeId === newId)) continue
+    for (const track of clip.tracks) {
+      if (track.nodeId !== oldId) continue
+      track.nodeId = newId
+      for (const kf of track.keyframes) adaptFlattenedKeyframe(kf, single, bitmap)
+      for (const kf of track.authoredKeyframes ?? []) adaptFlattenedKeyframe(kf, single, bitmap)
+      if (track.properties) {
+        delete track.properties.fills
+        delete track.properties.strokes
+        delete track.properties.effects
+        delete track.properties.radii
+        if (!Object.keys(track.properties).length) delete track.properties
+      }
+    }
+  }
+  for (const candidate of Object.values(draft.nodes)) {
+    if (candidate.id === oldId || candidate.id === newId) continue
+    if (candidate.connector) {
+      if (candidate.connector.from.nodeId === oldId) candidate.connector.from.nodeId = newId
+      if (candidate.connector.to.nodeId === oldId) candidate.connector.to.nodeId = newId
+    }
+    for (const fill of candidate.fills) {
+      if (fill.kind === 'pattern' && fill.sourceNodeId === oldId) fill.sourceNodeId = newId
+    }
+    for (const stroke of candidate.strokes) {
+      if (stroke.paint.kind === 'pattern' && stroke.paint.sourceNodeId === oldId) stroke.paint.sourceNodeId = newId
+    }
+  }
+  if (draft.reviews?.length) {
+    const singleWorld = worldMatrix(before, oldId, parents)
+    const invBitmapWorld = inverse(worldPlacement)
+    for (const review of draft.reviews) {
+      if (review.nodeId !== oldId) continue
+      review.nodeId = newId
+      const mapped = apply(invBitmapWorld, apply(singleWorld, review.position))
+      if (Number.isFinite(mapped.x) && Number.isFinite(mapped.y)) {
+        review.position = mapped
+      }
+    }
+  }
+}
+
 export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean> {
   if (!canFlattenSelectionToBitmap(editor)) return false
   const uiMode = interfacePreference.getSnapshot().uiMode
@@ -192,28 +294,38 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
   const colorOutput = before.colorManagement
     ? { space: before.colorManagement.documentSpace, toneMap: 'none' as const }
     : undefined
-  const rasterDoc = single && sketchTrimsExport(before, single)
-    ? withoutSketchExportTrim(before, single.id)
-    : before
+  const rasterDoc = single ? prepareSingleFlattenExportDoc(before, single) : before
   const asset = await exportImage(rasterDoc, page, 'png', scale, colorOutput, undefined, target)
   const image = await blobToPngDataUrl(asset.blob)
   if (!current()) return false
 
   const locale = interfacePreference.getSnapshot().locale
+  const messages = FLATTEN_MESSAGES[locale]
   const bitmap = node('rectangle', 0, 0, Math.max(1, box.width), Math.max(1, box.height))
-  bitmap.name = ordered.length === 1
-    ? before.nodes[ordered[0]].name
-    : locale === 'en' ? 'Bitmap' : '位图'
+  bitmap.name = single ? single.name : messages.bitmap
   bitmap.fills = [{ ...paint('#ffffff'), kind: 'image', image, fit: 'stretch' }]
   bitmap.strokes = []
+  if (single) {
+    if (single.sizing) {
+      const nextSizing = cloneValue(single.sizing)
+      if (nextSizing.width === 'hug') { nextSizing.width = 'fixed'; delete nextSizing.widthRatio }
+      if (nextSizing.height === 'hug') { nextSizing.height = 'fixed'; delete nextSizing.heightRatio }
+      bitmap.sizing = nextSizing
+    }
+    if (single.constraints) bitmap.constraints = cloneValue(single.constraints)
+    if (single.blend && single.blend !== 'pass-through') bitmap.blend = single.blend
+    if (single.exportSettings?.length) bitmap.exportSettings = cloneValue(single.exportSettings)
+  }
   const parentMatrix: Matrix = parentId === page
     ? [1, 0, 0, 1, 0, 0]
     : worldMatrix(before, parentId, parents)
   const worldPlacement: Matrix = axes ? axes.transform : [1, 0, 0, 1, box.x, box.y]
   bitmap.transform = multiply(inverse(parentMatrix), worldPlacement)
 
-  const result = editor.change('拼合选中图像', draft => {
-    const list = draft.nodes[parentId]?.children ?? draft.pages.find(item => item.id === page)!.children
+  const changeLabel = uiMode === 'sketch' ? messages.sketchLabel : messages.figmaLabel
+  const result = editor.change(changeLabel, draft => {
+    const list = draft.nodes[parentId]?.children ?? draft.pages.find(item => item.id === page)?.children
+    if (!list) return
     const slot = Math.min(...ordered.map(id => list.indexOf(id)).filter(index => index >= 0))
     const removedIds: string[] = []
     const collectSubtree = (id: string) => {
@@ -227,6 +339,9 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
     if (maskPlan.breakChain) draft.nodes[bitmap.id].maskChain = 'break'
     const safeSlot = Number.isFinite(slot) ? slot : list.length
     list.splice(safeSlot, 0, bitmap.id)
+    if (single) {
+      migrateSingleFlattenedNodeReferences(draft, before, single, draft.nodes[bitmap.id], worldPlacement, parents)
+    }
     for (const id of ordered) {
       const at = list.indexOf(id)
       if (at >= 0) list.splice(at, 1)

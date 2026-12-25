@@ -55,16 +55,21 @@ export function sketchRelativeRatio(
   return Number.isFinite(ratio) && ratio >= 0 && ratio <= 100 ? ratio : undefined
 }
 
-function relativeSizingForParent(doc: DesignDocument, node: DesignNode, parent: DesignNode | undefined, saved: Sizing): Sizing {
-  const next: Sizing = { ...saved, absolute: false }
+export function relativeSizingForParent(doc: DesignDocument, node: DesignNode, parent: DesignNode | undefined, saved: Sizing): Sizing {
+  const next: Sizing = { ...defaultSizing(), ...saved, absolute: false }
+  const hasLayout = !!parent?.layout && parent.layout.mode !== 'none'
   for (const axis of ['width', 'height'] as const) {
-    if (saved[axis] !== 'relative') continue
     const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
-    const base = parent ? relativeBase(doc, parent, node, axis) : 0
-    const ratio = base > 0 && Number.isFinite(base) ? node[axis] / base : NaN
-    if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 100) next[ratioKey] = ratio
-    else {
-      next[axis] = 'fixed'
+    if (saved[axis] === 'relative') {
+      const base = parent ? relativeBase(doc, parent, node, axis) : 0
+      const ratio = base > 0 && Number.isFinite(base) ? node[axis] / base : NaN
+      if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 100) next[ratioKey] = ratio
+      else {
+        next[axis] = 'fixed'
+        delete next[ratioKey]
+      }
+    } else {
+      if (!hasLayout && next[axis] === 'fill') next[axis] = 'fixed'
       delete next[ratioKey]
     }
   }

@@ -35,7 +35,7 @@ export function executeFitFrameContent(
       const trailing = typeof smart.trailing === 'number' && Number.isFinite(smart.trailing) ? smart.trailing : 0
       const start = axis === 0 ? content.x : content.y
       const end = axis === 0 ? content.x + content.width : content.y + content.height
-      let target = leading + (end - start) + trailing
+      let target = Math.max(start, leading) + (end - start) + trailing
       const minSize = typeof smart.minSize === 'number' && smart.minSize > 0 ? smart.minSize : 0
       const maxSize = typeof smart.maxSize === 'number' && smart.maxSize > 0 ? smart.maxSize : 0
       if (minSize > 0) target = Math.max(target, minSize)
@@ -58,8 +58,13 @@ export function executeFitFrameContent(
       ? (smart.axis === 0 && axes.includes('width') ? ['width'] : smart.axis === 1 && axes.includes('height') ? ['height'] : [])
       : [...axes]
     const hasBoundAxis = fitInstanceAxes.some(axis => Boolean(frame.bindings?.[axis]))
-    if (width === frame.width && height === frame.height && !dx && !dy &&
-        !rootOverride?.width && !rootOverride?.height && !hasBoundAxis) return
+    const overrideMatches = fitInstanceAxes.every(axis => {
+      const fitted = axis === 'width' ? width : height
+      const matchesMaster = Math.abs(fitted - source[axis]) <= 1e-6
+      const hasOverride = !!rootOverride && Object.hasOwn(rootOverride, axis)
+      return matchesMaster ? !hasOverride : hasOverride && rootOverride[axis] === fitted
+    })
+    if (width === frame.width && height === frame.height && !dx && !dy && overrideMatches && !hasBoundAxis) return
     editor.change('调整尺寸以适应内容', draft => {
       const target = draft.nodes[frame.id]
       target.width = width
@@ -70,11 +75,19 @@ export function executeFitFrameContent(
         target.transform = [target.transform[0], target.transform[1], target.transform[2], target.transform[3], origin.x, origin.y]
       }
       const instance = target.instance
-      const root = instance?.overrides.$root
-      if (instance && root) {
-        delete root.width
-        delete root.height
-        if (!Object.keys(root).length) delete instance.overrides.$root
+      if (instance) {
+        for (const axis of fitInstanceAxes) {
+          const fitted = axis === 'width' ? width : height
+          if (Math.abs(fitted - source[axis]) <= 1e-6) {
+            if (instance.overrides.$root) delete instance.overrides.$root[axis]
+          } else {
+            const root = (instance.overrides.$root ??= {})
+            root[axis] = fitted
+          }
+        }
+        if (instance.overrides.$root && !Object.keys(instance.overrides.$root).length) {
+          delete instance.overrides.$root
+        }
       }
     })
     return
