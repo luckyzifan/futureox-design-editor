@@ -97,8 +97,8 @@
   position: fixed;
   z-index: 60;
   margin: 0;
-  max-width: calc(100vw - 16px);
-  max-height: calc(100vh - 16px);
+  max-width: calc((100vw - 16px) / var(--workspace-ui-scale, 1));
+  max-height: calc((100vh - 16px) / var(--workspace-ui-scale, 1));
   border: 1px solid var(--workspace-border);
   border-radius: 11px;
   box-shadow: 0 18px 48px #17223847;

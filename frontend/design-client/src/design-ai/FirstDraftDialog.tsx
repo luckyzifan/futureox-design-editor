@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { AppSelect } from '../AppSelect'
 import type { Editor } from '../engine'
+import { useFigmaDevMode } from '../figma-dev-mode'
 import { useInterfacePreferences } from '../interface-preference'
 import { modalKeyDown, useModalOwnership } from '../modal-keyboard'
 import {
@@ -19,7 +20,8 @@ import {
 } from './first-draft-session'
 
 export function FirstDraftDialog({ editor, onClose }: { editor: Editor; onClose(): void }) {
-  const { locale } = useInterfacePreferences()
+  const { locale, uiMode } = useInterfacePreferences()
+  const figmaDev = useFigmaDevMode()
   const copy = firstDraftCopy(locale)
   const modal = useRef<HTMLElement>(null)
   const subjectInput = useRef<HTMLInputElement>(null)
@@ -36,11 +38,24 @@ export function FirstDraftDialog({ editor, onClose }: { editor: Editor; onClose(
   const selectedLibrary = libraries.some(option => option.id === libraryId)
     ? libraryId
     : (libraries[0]?.id ?? 'local-basic')
+  const editorStatus = useSyncExternalStore(
+    editor.subscribe,
+    () => `${editor.readOnly ? 1 : 0}|${editor.state.busy ? 1 : 0}|${editor.interactionActive ? 1 : 0}`,
+    () => '0|0|0',
+  )
+  void editorStatus
+  const readOnlyReason = uiMode === 'figma' && figmaDev
+    ? copy.devModeReadOnly
+    : editor.readOnly
+      ? copy.readOnly
+      : ''
   const busy = editor.state.busy || editor.interactionActive
   const submit = () => {
     if (!subject.trim()) { setError(copy.subjectRequired); return }
+    if (readOnlyReason) { setError(readOnlyReason); return }
+    if (busy) { setError(copy.createFailed); return }
     const id = createFirstDraft(editor, { subject, screen, theme, libraryId: selectedLibrary }, locale)
-    if (!id) { setError(copy.subjectRequired); return }
+    if (!id) { setError(editor.readOnly ? copy.readOnly : copy.createFailed); return }
     onClose()
   }
   return createPortal(
@@ -99,9 +114,10 @@ export function FirstDraftDialog({ editor, onClose }: { editor: Editor; onClose(
             />
           </label>
           {error && <p role="alert">{error}</p>}
+          {!error && readOnlyReason && <p role="alert">{readOnlyReason}</p>}
           <footer>
             <button type="button" onClick={onClose}>{copy.cancel}</button>
-            <button type="submit" className="primary" disabled={busy}>{copy.create}</button>
+            <button type="submit" className="primary" disabled={busy || Boolean(readOnlyReason)}>{copy.create}</button>
           </footer>
         </form>
       </section>
