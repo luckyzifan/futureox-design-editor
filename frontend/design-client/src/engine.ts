@@ -4974,17 +4974,14 @@ export class Editor {
       const parents = this.parentMap(base)
       const selected: string[] = []
       let reference = new Map<string, Matrix>()
-      const referenceSizes = new Map<string, { width: number; height: number }>()
+      let referenceSizes: Map<string, { width: number; height: number }> | undefined
       const label = omitInteractions ? '复制但不含交互' : behindSource ? '在原图层后面创建副本' : '创建副本'
       const result = this.change(label, draft => {
         if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
           throw new SelectionCommandError('superseded', 'Duplicate owner changed before commit')
         const created = applyDuplication(draft, plan, behindSource, omitInteractions)
         for (const id of created.roots) selected.push(id)
-        created.roots.forEach((id, index) => {
-          const src = plan.content.nodes[created.sourceRoots[index]]
-          if (src) referenceSizes.set(id, { width: src.width, height: src.height })
-        })
+        referenceSizes = created.referenceSizes
         if (interfacePreference.getSnapshot().uiMode === 'sketch') {
           const bySection = new Map<string, string[]>()
           const parents = allParents(draft)

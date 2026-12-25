@@ -1252,7 +1252,7 @@ export class DesignAutomationApi {
       revision: owner.revision, session: owner.session }
     const publication = this.publishContext(ctx, owner)
     if (publication.applied && committed && ctx.duplicationResult)
-      this.editor.rememberDuplication(committedResult, ctx.duplicationResult.roots, ctx.duplicationResult.reference, publication.pageId)
+      this.editor.rememberDuplication(committedResult, ctx.duplicationResult.roots, ctx.duplicationResult.reference, publication.pageId, ctx.duplicationResult.referenceSizes)
     return { committed, pageId: publication.pageId, selection: publication.selection }
   }
   private mutate(request: AutomationRequest, operations: { method: string; params?: Record<string, unknown> }[], label: string, fingerprintBytes: number | undefined, originalOperations: { method: string }[], observeCommit: (receipt: CommittedEditReceipt) => void, reserveReceipt: (bytes: number) => void): MutationExecution {
@@ -1293,7 +1293,7 @@ export class DesignAutomationApi {
     } else admit(candidate)
     const publication = this.publishContext(ctx, owner), after = owner.document
     if (publication.applied && committed && ctx.duplicationResult)
-      this.editor.rememberDuplication(committedResult, ctx.duplicationResult.roots, ctx.duplicationResult.reference, publication.pageId)
+      this.editor.rememberDuplication(committedResult, ctx.duplicationResult.roots, ctx.duplicationResult.reference, publication.pageId, ctx.duplicationResult.referenceSizes)
     const changedIds = [...new Set([...Object.keys(before.nodes), ...Object.keys(after.nodes)])].filter(id => !Object.is(before.nodes[id], after.nodes[id]) && !equalValue(before.nodes[id], after.nodes[id]))
     const previousIds = knownIds(before), currentIds = knownIds(after)
     const createdIds = [...currentIds].filter(id => !previousIds.has(id))

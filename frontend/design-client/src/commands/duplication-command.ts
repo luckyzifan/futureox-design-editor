@@ -357,7 +357,17 @@ function accommodateFigmaDuplicateSections(doc: DesignDocument, created: Duplica
   }
 }
 export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, behindSource = false, omitInteractions = false): Duplication {
+  // duplicateGraph owns the copied nodes and subsequent scaling mutates them.
+  // Read source dimensions once before the mutation, for every repeat entry.
+  const sourceSizes = new Map(plan.content.roots.map(id => {
+    const node = plan.content.nodes[id]
+    return [id, { width: node.width, height: node.height }] as const
+  }))
   const created = duplicateGraph(doc, plan.content, { transforms: plan.transforms, behindSource, numberFigmaCopies: plan.figmaDefault, omitInteractions, ownedNodes: true })
+  created.referenceSizes = new Map(created.roots.flatMap((id, index) => {
+    const size = sourceSizes.get(created.sourceRoots[index])
+    return size ? [[id, size] as const] : []
+  }))
   if (plan.sizeRatios?.size) {
     created.roots.forEach((id, index) => {
       const sourceId = created.sourceRoots[index]
