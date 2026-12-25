@@ -12,13 +12,14 @@ const isSketchMode = () => interfacePreference.getSnapshot().uiMode === 'sketch'
 type ProfileShortcut = { code: string; key: string; alt: boolean; display: string }
 /** Figma keeps Mod+Shift+P; Sketch macOS keeps Option+Shift+Command+P.
  * Sketch on Windows/Linux uses a chord outside its layout shortcuts (Mod+Shift+P
- * rounds to pixel; Mod+Alt+Shift+P opens layout settings). */
+ * rounds to pixel; Mod+Alt+Shift+P opens layout settings; Mod+Alt+Shift+F
+ * switches to the Figma layout). */
 export function renderProfileShortcut(): ProfileShortcut {
   const platform = shortcutPlatform()
   if (isSketchMode()) {
     return platform === 'mac'
       ? { code: 'KeyP', key: 'p', alt: true, display: '⌥⇧⌘P' }
-      : { code: 'KeyF', key: 'f', alt: true, display: 'Ctrl+Alt+Shift+F' }
+      : { code: 'KeyB', key: 'b', alt: true, display: 'Ctrl+Alt+Shift+B' }
   }
   return platform === 'mac'
     ? { code: 'KeyP', key: 'p', alt: false, display: '⇧⌘P' }

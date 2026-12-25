@@ -30,6 +30,7 @@ import { localizedToolLabel } from './tool-registry'
 import { RASTER_FILE_ACCEPT, rasterMimeFromName } from './image-import'
 import { pickedFilesToFiles } from './host-picked-files'
 import { finishImageCropEdit, requestPlaceImagePicker } from './image-editing'
+import { canEditBitmapSelection } from './bitmap-pixel-edit'
 import { canEnterOutlineEdit } from './figma-basic-ops'
 import { editableInstancePath } from './sketch-instance-path'
 import { commitPendingEdits } from './pending-edits'
@@ -359,6 +360,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const editLabel = label('编辑', 'Edit')
   const replaceLabel = node?.graphic ? label('替换图形模板…', 'Replace Graphic Template…') : label('替换画框模板…', 'Replace Frame Template…')
   const cropFrame = editableFrameCrop(editor)
+  const canEditBitmap = canEditBitmapSelection(editor)
   const canEdit = !!node && !s.busy && !editor.interactionActive && !lockedIds.length &&
     (!!cropFrame || (node.kind === 'text' ? node.visible : canEnterOutlineEdit(node, s.doc) || editableInstancePath(s.doc,node)))
   const edit = () => {
@@ -368,6 +370,12 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     else if (node.kind === 'text') onEditText(node.id)
     else if (s.tool === 'vector') tool('select')
     else { editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] }); focusCanvas() }
+  }
+  const editBitmap = () => {
+    setOpen(null)
+    if (!node || !commitPendingEdits(editor) || editor.state.selection[0] !== node.id) return
+    if (cropFrame === node.id) invoke('edit-frame-bounds')
+    else if (canEditBitmap) invoke('edit-bitmap')
   }
   // Secondary commands carry a collapse tier. The toolbar hides tier 3 first
   // and tier 4 last as its own width shrinks; see sketch-workspace.css. Every
@@ -431,7 +439,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     : sketchContext === 'text' && node
       ? contextAction('edit-text', label('编辑文本', 'Edit Text'), <Type size={18} />, () => onEditText(node.id))
     : sketchContext === 'bitmap'
-      ? contextAction('edit-bitmap', cropFrame ? editLabel : label('编辑位图', 'Edit Bitmap'), cropFrame ? <Crop size={17} /> : <SketchIcon name="edit" />, edit)
+      ? contextAction('edit-bitmap', cropFrame ? editLabel : label('编辑位图', 'Edit Bitmap'), cropFrame ? <Crop size={17} /> : <SketchIcon name="edit" />, editBitmap, false, !cropFrame && !canEditBitmap)
     : sketchContext === 'layer'
       ? contextAction('edit-layer', editLabel, cropFrame ? <Crop size={17} /> : <SketchIcon name="edit" />, edit)
     : sketchContext === 'component'

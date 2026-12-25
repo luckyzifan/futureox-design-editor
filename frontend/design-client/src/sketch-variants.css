@@ -73,6 +73,8 @@
 .sketch-edit-variants-grid input { min-width: 90px; width: 100%; }
 .sketch-edit-variants-grid th { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sketch-edit-variants-grid td[role=status] { white-space: nowrap; color: #ac440b; }
+:root[data-sketch-appearance="dark"] .sketch-edit-variants-grid td[role=status],
+:root[data-figma-appearance="dark"] .sketch-edit-variants-grid td[role=status] { color: #f6b26b; }
 .sketch-edit-variants-grid details { padding: 7px 9px; border-top: 1px solid var(--border, #ebebed); }
 .sketch-edit-variants-grid summary { cursor: pointer; font-weight: 500; }
 .sketch-variant-switch { display: flex; align-items: center; justify-content: space-between; margin: 6px 0; }
@@ -88,14 +90,15 @@
 .sketch-frame-template-list button {
   display: flex; align-items: center; justify-content: space-between;
   width: 100%; min-height: 26px; padding: 4px 7px; background: transparent; gap: 5px;
+  color: var(--workspace-text, inherit);
 }
-.sketch-frame-template-list button:hover { background: var(--sketch-hover, #f0f0f2); }
+.sketch-frame-template-list button:hover { background: var(--workspace-hover, var(--sketch-hover, #f0f0f2)); }
 .sketch-frame-template-list button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.sketch-frame-template-list button small { flex-shrink: 0; color: var(--sketch-secondary, #797981); }
+.sketch-frame-template-list button small { flex-shrink: 0; color: var(--workspace-muted, var(--sketch-secondary, #69696c)); }
 .sketch-frame-template-list button .sketch-template-preview {
   flex: 0 0 38px; width: 38px; height: 26px; display: flex; align-items: center; justify-content: center;
-  overflow: hidden; border-radius: 3px; border: 1px solid var(--sketch-border, #d9d9de);
-  background: #fff; padding: 1px;
+  overflow: hidden; border-radius: 3px; border: 1px solid var(--workspace-border, #d9d9de);
+  background: var(--workspace-field, #ffffff); padding: 1px;
 }
 .sketch-frame-template-list button .sketch-template-preview img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .sketch-frame-template-list button .sketch-template-name { flex: 1; min-width: 0; }
@@ -130,4 +133,12 @@
   fieldset select { margin-top: 6px; width: 100%; height: 28px; padding: 0 6px; }
   fieldset .app-select { margin-top: 6px; width: 100%; }
   fieldset .app-select > .app-select-trigger { width: 100%; height: 28px; min-height: 28px; padding: 0 6px; }
+}
+:root[data-sketch-appearance="dark"] .modal-backdrop .remote-modal.sketch-find-color .sketch-find-well input[aria-invalid],
+:root[data-figma-appearance="dark"] .modal-backdrop .remote-modal.sketch-find-color .sketch-find-well input[aria-invalid] {
+  border-color: #ff8a98;
+}
+:root[data-sketch-appearance="dark"] .modal-backdrop .remote-modal.sketch-find-color .sketch-find-percent-error,
+:root[data-figma-appearance="dark"] .modal-backdrop .remote-modal.sketch-find-color .sketch-find-percent-error {
+  color: #ff9aa8;
 }

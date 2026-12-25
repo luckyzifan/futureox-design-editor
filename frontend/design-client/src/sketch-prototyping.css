@@ -221,7 +221,7 @@
   flex: 1; height: 25px; border: 0; border-radius: 7px;
   display: grid; place-items: center; color: var(--workspace-muted); background: transparent;
 }
-.sketch-scroll-directions button[aria-checked=true] { color: white; background: var(--workspace-accent); }
+.sketch-scroll-directions button[aria-checked=true] { color: white; background: var(--workspace-accent-fill, var(--workspace-accent)); }
 .sketch-viewport-size {
   display: grid; grid-template-columns: 68px repeat(2, minmax(0, 1fr)); gap: 4px; align-items: center;
 }
@@ -233,7 +233,7 @@
   width: 22px; height: 22px; background: var(--workspace-panel, white); cursor: pointer; z-index: 1;
 }
 .sketch-wire-shortcut[data-active=true], .sketch-wire-shortcut:hover {
-  background: var(--workspace-accent); color: white;
+  background: var(--workspace-accent-fill, var(--workspace-accent)); color: white;
 }
 .prototype-native .prototype-player > header[hidden] { display: none; }
 
@@ -494,19 +494,33 @@
 .prototype-overlay { scrollbar-width: thin; scrollbar-color: #8a8a9455 transparent; }
 
 /* #6065 Panels over Popovers: the Sketch prototype inspector floats beside the
-   design inspector instead of occupying and replacing the design tab content. */
+   design inspector instead of occupying and replacing the design tab content.
+   Keep the wrapper overflow visible so dragging SketchPrototypePopup via
+   transform is never clipped, and restore card chrome on the popup itself (#6704). */
 .editor-shell[data-ui-mode="sketch"] .properties-content:has(> .sketch-prototype-popup) {
   position: absolute;
   right: calc(100% + 12px);
   top: 12px;
   z-index: 24;
   width: min(247px, calc(100vw - 24px));
-  max-height: calc(100vh - 88px);
   padding: 0;
   border: 0;
-  overflow: auto;
+  overflow: visible;
+  pointer-events: none;
   background: transparent;
   box-shadow: none;
+}
+.editor-shell[data-ui-mode="sketch"] .properties-content:has(> .sketch-prototype-popup) > .sketch-prototype-popup {
+  pointer-events: auto;
+  max-height: calc(100vh - 88px);
+  overflow: auto;
+  border: 1px solid var(--workspace-border);
+  border-radius: 14px;
+  background: var(--workspace-panel);
+  box-shadow: var(--workspace-shadow, 0 8px 28px rgba(15, 23, 42, 0.16));
+}
+:root[data-sketch-appearance="dark"] .editor-shell[data-ui-mode="sketch"] .properties-content:has(> .sketch-prototype-popup) > .sketch-prototype-popup {
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), 0 1px 4px rgba(0, 0, 0, 0.3);
 }
 .sketch-scroll-viewport-handles { position: absolute; inset: 0; z-index: 15; pointer-events: none; }
 .sketch-scroll-viewport-handles > svg { position: absolute; inset: 0; overflow: visible; pointer-events: none; }

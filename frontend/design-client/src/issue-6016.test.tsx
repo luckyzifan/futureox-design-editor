@@ -39,14 +39,14 @@ const keydown = (init: KeyboardEventInit) => window.dispatchEvent(new KeyboardEv
 describe('#6016 RenderProfilePanel', () => {
   test('Windows/Linux Sketch uses a non-conflicting shortcut and keeps the Figma chord', async () => {
     interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
-    expect(renderProfileShortcut()).toEqual({ code: 'KeyF', key: 'f', alt: true, display: 'Ctrl+Alt+Shift+F' })
+    expect(renderProfileShortcut()).toEqual({ code: 'KeyB', key: 'b', alt: true, display: 'Ctrl+Alt+Shift+B' })
     await act(async () => root.render(<RenderProfilePanel />))
     await act(async () => keydown({ key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true }))
     expect(mount.querySelector('.render-profile-panel')).toBeNull()
-    await act(async () => keydown({ key: 'F', code: 'KeyF', ctrlKey: true, altKey: true, shiftKey: true }))
+    await act(async () => keydown({ key: 'B', code: 'KeyB', ctrlKey: true, altKey: true, shiftKey: true }))
     const panel = mount.querySelector<HTMLElement>('.render-profile-panel')!
     expect(panel).not.toBeNull()
-    expect(panel.textContent).toContain('Ctrl+Alt+Shift+F')
+    expect(panel.textContent).toContain('Ctrl+Alt+Shift+B')
 
     // Close the open dialog before switching layouts.
     await act(async () => keydown({ key: 'Escape', code: 'Escape' }))

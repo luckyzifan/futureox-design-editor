@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { AppSelect } from './AppSelect'
 import type { Editor } from './engine'
 import { formatListMarker, TEXT_LIST_NUMBER_STYLES, type TextListNumberStyle } from './list-options'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
@@ -125,33 +126,28 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
           <div className="dialog-grid-2">
             <label className="dialog-field">
               <span>{tr('列表类型')}</span>
-              <select
-                ref={element => { firstControl.current = element }}
-                aria-label={tr('列表类型')}
-                data-testid="sketch-list-options-kind"
+              <AppSelect<SketchListOptionsValue['kind']>
+                triggerRef={element => { firstControl.current = element }}
+                ariaLabel={tr('列表类型')}
+                triggerTestId="sketch-list-options-kind"
                 value={kind}
-                onChange={event => {
-                  const next = event.target.value
-                  setKind(next === 'bullet' || next === 'ordered' ? next : 'none')
-                }}
-              >
-                <option value="none">{tr('无')}</option>
-                <option value="bullet">{tr('项目符号列表')}</option>
-                <option value="ordered">{tr('编号列表')}</option>
-              </select>
+                options={[
+                  { value: 'none', label: tr('无') },
+                  { value: 'bullet', label: tr('项目符号列表') },
+                  { value: 'ordered', label: tr('编号列表') },
+                ]}
+                onChange={next => setKind(next)}
+              />
             </label>
             <label className="dialog-field">
               <span>{tr('嵌套层级')}</span>
-              <select
-                aria-label={tr('嵌套层级')}
-                data-testid="sketch-list-options-level"
+              <AppSelect<string>
+                ariaLabel={tr('嵌套层级')}
+                triggerTestId="sketch-list-options-level"
                 value={level}
-                onChange={event => setLevel(event.target.value)}
-              >
-                {[0, 1, 2, 3, 4].map(depth => (
-                  <option key={depth} value={String(depth)}>{`${depth + 1}`}</option>
-                ))}
-              </select>
+                options={[0, 1, 2, 3, 4].map(depth => ({ value: String(depth), label: `${depth + 1}` }))}
+                onChange={next => setLevel(next)}
+              />
             </label>
             {kind === 'ordered' && (
               <>
@@ -160,34 +156,32 @@ export function SketchListOptionsDialog({ editor }: { editor: Editor }) {
                   <input
                     aria-label={tr('起始编号')}
                     data-testid="sketch-list-options-start"
-                    type="number"
-                    min={1}
-                    max={999999}
-                    step={1}
+                    type="text"
+                    inputMode="numeric"
                     value={start}
                     onChange={event => setStart(event.target.value)}
                   />
                 </label>
                 <label className="dialog-field">
                   <span>{tr('编号样式')}</span>
-                  <select
-                    aria-label={tr('编号样式')}
-                    data-testid="sketch-list-options-number-style"
+                  <AppSelect<TextListNumberStyle | ''>
+                    ariaLabel={tr('编号样式')}
+                    triggerTestId="sketch-list-options-number-style"
                     value={numberStyle}
-                    onChange={event => {
-                      const next = event.target.value
+                    options={[
+                      { value: '', label: tr('自动（按层级循环）') },
+                      { value: 'decimal', label: tr('数字 1, 2, 3') },
+                      { value: 'alpha-lower', label: tr('小写字母 a, b, c') },
+                      { value: 'alpha-upper', label: tr('大写字母 A, B, C') },
+                      { value: 'roman-lower', label: tr('小写罗马数字 i, ii, iii') },
+                      { value: 'roman-upper', label: tr('大写罗马数字 I, II, III') },
+                    ]}
+                    onChange={next => {
                       setNumberStyle((TEXT_LIST_NUMBER_STYLES as readonly string[]).includes(next)
                         ? next as TextListNumberStyle
                         : '')
                     }}
-                  >
-                    <option value="">{tr('自动（按层级循环）')}</option>
-                    <option value="decimal">{tr('数字 1, 2, 3')}</option>
-                    <option value="alpha-lower">{tr('小写字母 a, b, c')}</option>
-                    <option value="alpha-upper">{tr('大写字母 A, B, C')}</option>
-                    <option value="roman-lower">{tr('小写罗马数字 i, ii, iii')}</option>
-                    <option value="roman-upper">{tr('大写罗马数字 I, II, III')}</option>
-                  </select>
+                  />
                 </label>
               </>
             )}
