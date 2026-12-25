@@ -1,5 +1,6 @@
 import { cloneValue } from './draft'
-import { uid, type DesignNode, type Paint, type Stroke } from './model'
+import { uid, type DesignDocument, type DesignNode, type Paint, type Stroke } from './model'
+import { isValidPatternSourceInDoc } from './pattern-source-picker'
 import { resourceLimits } from './resource-budget'
 import { clearWholeTextRunColor } from './text'
 import { sanitizePaintValueForUnmanaged, sanitizeStrokeValueForUnmanaged } from './unmanaged-colors'
@@ -418,17 +419,33 @@ export function pruneInvalidIndexedBindings(node: DesignNode) {
   })
 }
 
+function sanitizePastedPattern(paint: Paint, ownerNodeId: string, doc?: DesignDocument) {
+  if (paint.kind !== 'pattern' || !paint.sourceNodeId) return
+  if (paint.sourceNodeId === ownerNodeId || (doc && !isValidPatternSourceInDoc(doc, ownerNodeId, paint.sourceNodeId))) {
+    delete paint.sourceNodeId
+  }
+}
+
 /** Append the copied paint/stroke as one authored change. Returns the new index. */
-export function appendCopiedPaintRow(node: DesignNode, field: PaintRowField, managed: ManagedContext = true): number | null {
+export function appendCopiedPaintRow(
+  node: DesignNode,
+  field: PaintRowField,
+  managed: ManagedContext = true,
+  doc?: DesignDocument,
+): number | null {
   if (!copied || copied.field !== field) return null
   if (field === 'fills') {
     if (node.fills.length >= MAX_PAINT_ROWS) return null
-    node.fills.push(freshPaint(copied.value as Paint, managed))
+    const next = freshPaint(copied.value as Paint, managed)
+    sanitizePastedPattern(next, node.id, doc)
+    node.fills.push(next)
     clearWholeTextRunColor(node)
     return node.fills.length - 1
   }
   if (node.strokes.length >= MAX_PAINT_ROWS) return null
-  node.strokes.push(freshStroke(copied.value as Stroke, managed))
+  const next = freshStroke(copied.value as Stroke, managed)
+  sanitizePastedPattern(next.paint, node.id, doc)
+  node.strokes.push(next)
   return node.strokes.length - 1
 }
 

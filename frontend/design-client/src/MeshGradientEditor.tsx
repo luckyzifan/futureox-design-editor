@@ -275,6 +275,9 @@ export function MeshGradientEditor({
     if (pointerId !== undefined && active.pointerId !== pointerId) return
     draggingRef.current = null
     active.cleanup()
+    if (padRef.current?.hasPointerCapture?.(active.pointerId)) {
+      padRef.current.releasePointerCapture(active.pointerId)
+    }
     clearTransientPreview()
     const finalDraft = commit && active.moved ? draftRef.current : null
     draftRef.current = null
@@ -296,6 +299,8 @@ export function MeshGradientEditor({
     }
     onChangeRef.current(finalDraft)
   }
+  const finishDragRef = useRef(finishDrag)
+  finishDragRef.current = finishDrag
 
   const moveVertexFromPointer = (index: number, clientX: number, clientY: number) => {
     const rect = padRef.current?.getBoundingClientRect()
@@ -432,6 +437,11 @@ export function MeshGradientEditor({
           onPointerCancel={event => {
             finishDrag(false, event.pointerId)
           }}
+          onLostPointerCapture={event => {
+            if (draggingRef.current?.pointerId === event.pointerId) {
+              finishDrag(false, event.pointerId)
+            }
+          }}
         >
           <div
             aria-hidden="true"
@@ -488,16 +498,26 @@ export function MeshGradientEditor({
                 aria-label={`${tr('网格顶点')} ${r},${c}`}
                 onClick={() => selectMeshIndex(index)}
                 onPointerDown={event => {
+                  if (event.button !== 0 || event.isPrimary === false) return
                   event.stopPropagation()
                   draggingRef.current?.cleanup()
                   clearTransientPreview()
                   selectMeshIndex(index)
                   draftRef.current = mesh
                   const pointerId = event.pointerId
-                  const onWinUp = (e: PointerEvent) => finishDrag(true, e.pointerId)
-                  const onWinCancel = (e: PointerEvent) => finishDrag(false, e.pointerId)
+                  const onWinUp = (e: PointerEvent) => finishDragRef.current(true, e.pointerId)
+                  const onWinCancel = (e: PointerEvent) => finishDragRef.current(false, e.pointerId)
+                  const onWinKeyDown = (e: KeyboardEvent) => {
+                    if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return
+                    e.preventDefault()
+                    e.stopPropagation()
+                    finishDragRef.current(false)
+                  }
+                  const onWinBlur = () => finishDragRef.current(false)
                   window.addEventListener('pointerup', onWinUp)
                   window.addEventListener('pointercancel', onWinCancel)
+                  window.addEventListener('keydown', onWinKeyDown, true)
+                  window.addEventListener('blur', onWinBlur)
                   const target = editor ? findMeshTarget(editor, mesh, { nodeId, channel, paintId }) : null
                   draggingRef.current = {
                     index,
@@ -506,6 +526,8 @@ export function MeshGradientEditor({
                     cleanup: () => {
                       window.removeEventListener('pointerup', onWinUp)
                       window.removeEventListener('pointercancel', onWinCancel)
+                      window.removeEventListener('keydown', onWinKeyDown, true)
+                      window.removeEventListener('blur', onWinBlur)
                     },
                     target,
                   }

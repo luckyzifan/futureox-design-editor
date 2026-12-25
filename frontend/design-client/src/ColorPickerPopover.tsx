@@ -49,6 +49,30 @@ import { assetLink, editLibrary } from './sketch-library-links'
 import { rememberColorVariableForNode, rememberLastColorVariable } from './last-color-variable'
 import { colorCopyValueFormats, formatColorCopyValue, readLastColorCopyFormat, rememberColorCopyFormat, writeClipboardText, type ColorCopyValueFormat } from './color-copy-value'
 import { useColorVariableBinding, type ColorVariableBindingTarget } from './color-variable-binding'
+import {
+  combineColorAlpha,
+  EDITABLE_GRADIENTS,
+  gradientKindText,
+  gradientPreview,
+  inspectorDockLeft,
+  isEditableGradient,
+  paintByIdInDraft,
+  placeColorPopover,
+  popoverBlends,
+  splitColorAlpha,
+  targetPaintInDraft,
+  type EditableGradient,
+} from './color-picker-helpers'
+export {
+  combineColorAlpha,
+  gradientKindText,
+  gradientPreview,
+  inspectorDockLeft,
+  isEditableGradient,
+  placeColorPopover,
+  splitColorAlpha,
+  type EditableGradient,
+}
 
 function libraryVariableReadOnly(variableId: string | undefined) {
   return !!variableId && variableId.includes('/')
@@ -81,93 +105,6 @@ export function FloatingColorPanelHost({ editor, children }: { editor: Editor; c
 
 type KindChoice = Paint['kind'] | 'none'
 type KindPatch = { color?: string; opacity?: number; keepOpen?: boolean }
-
-const EDITABLE_GRADIENTS = ['linear', 'radial', 'angular', 'diamond'] as const
-export type EditableGradient = (typeof EDITABLE_GRADIENTS)[number]
-export function isEditableGradient(kind: string | undefined): kind is EditableGradient {
-  return !!kind && (EDITABLE_GRADIENTS as readonly string[]).includes(kind)
-}
-export const gradientKindText: Record<EditableGradient, string> = {
-  linear: '线性渐变', radial: '径向渐变', angular: '角度渐变', diamond: '菱形渐变',
-}
-
-/** Gradient swatch CSS aligned to the kernel angle convention (`0° = +X` left-to-right,
- * angular starting at 3 o'clock `+X`). CSS linear/conic start 90° counter-clockwise (`-Y`),
- * so add `+90deg` to match the canvas rendering. */
-export function gradientPreview(source: { kind?: string; angle?: number; transform?: Matrix; stops?: readonly { offset: number; color: string }[]; colorInterpolation?: Paint['colorInterpolation'] }) {
-  const authored = source.stops ?? []
-  const stops = authored.every((stop, index) => index === 0 || authored[index - 1].offset <= stop.offset)
-    ? authored : [...authored].sort((a, b) => a.offset - b.offset)
-  const list = stops.length ? stops.map(stop => `${stop.color} ${Math.round(stop.offset * 1000) / 10}%`).join(',') : '#d9d9d9,#ffffff'
-  const interpolation = gradientCssInterpolation(source.colorInterpolation)
-  if (source.kind === 'radial' || source.kind === 'diamond') return `radial-gradient(circle${interpolation},${list})`
-  const baseAngle = source.kind === 'linear' && source.transform && Math.hypot(source.transform[0], source.transform[1]) > 1e-6
-    ? Math.round((Math.atan2(source.transform[1], source.transform[0]) * 180 / Math.PI) * 100) / 100
-    : (source.angle ?? 0)
-  const cssAngle = Math.round(((baseAngle + 90) % 360 + 360) % 360 * 100) / 100
-  if (source.kind === 'angular') return `conic-gradient(from ${cssAngle}deg${interpolation},${list})`
-  return `linear-gradient(${cssAngle}deg${interpolation},${list})`
-}
-
-/** Right edge sits one gap left of the inspector. Without a real right-hand inspector, keep the trigger anchor.
- * All coordinates and the optional `width` are visual viewport pixels; callers under the body-portal scale
- * pass the scaled panel width so the dock and clamp reserve its rendered size (#4725). */
-export function placeColorPopover(input: {
-  triggerLeft: number
-  triggerTop: number
-  panelHeight: number
-  viewportWidth: number
-  viewportHeight: number
-  inspectorLeft?: number
-  bottomClearance?: number
-  width?: number
-}) {
-  const gap = 8
-  const width = input.width ?? Math.min(252, Math.max(0, input.viewportWidth - 16))
-  const docked = input.inspectorLeft === undefined ? input.triggerLeft - width - gap : input.inspectorLeft - gap - width
-  const bottomLimit = Math.max(gap, input.viewportHeight - input.panelHeight - Math.max(gap, input.bottomClearance ?? gap))
-  return {
-    left: Math.max(gap, Math.min(docked, input.viewportWidth - width - gap)),
-    top: Math.max(gap, Math.min(input.triggerTop, bottomLimit)),
-  }
-}
-
-/** Ignore a full-bleed mock rect. A real inspector is a right-edge panel narrower than half the window. */
-export function inspectorDockLeft(triggerLeft: number, viewportWidth: number) {
-  const el = document.querySelector('.properties-workspace')
-  if (!(el instanceof Element)) return undefined
-  const box = el.getBoundingClientRect()
-  if (!(box.width >= 160) || box.width > viewportWidth * 0.5) return undefined
-  if (box.right < viewportWidth - 24) return undefined
-  if (triggerLeft < box.left - 2) return undefined
-  return box.left
-}
-
-const popoverBlends: readonly Blend[] = [
-  'normal', 'darken', 'multiply', 'linear-burn', 'color-burn', 'plus-darker',
-  'lighten', 'screen', 'linear-dodge', 'color-dodge', 'plus-lighter',
-  'overlay', 'soft-light', 'hard-light',
-  'difference', 'exclusion',
-  'hue', 'saturation', 'color', 'luminosity',
-]
-
-function targetPaintInDraft(draft: DesignDocument, target: PaintColorTarget): Paint | undefined {
-  const node = draft.nodes[target.nodeId]
-  if (!node) return undefined
-  return target.kind === 'solid-fill' ? node.fills[target.fillIndex] : node.strokes[target.strokeIndex]?.paint
-}
-
-function paintByIdInDraft(draft: DesignDocument, selection: readonly string[], paintId: string): { node: DesignDocument['nodes'][string]; paint: Paint; isFill: boolean } | undefined {
-  for (const id of selection) {
-    const node = draft.nodes[id]
-    if (!node) continue
-    const fill = node.fills.find(item => item.id === paintId)
-    if (fill) return { node, paint: fill, isFill: true }
-    const stroke = node.strokes.find(item => item.paint.id === paintId)
-    if (stroke) return { node, paint: stroke.paint, isFill: false }
-  }
-  return undefined
-}
 
 /** Transactional solid-paint entry point; ordinary controls must opt in with a
  * semantic target. A callback alone is never enough to claim document ownership. */
@@ -834,48 +771,6 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   />
 }
 
-/** Split a color string (including `color(<space> r g b / a)`) into an opaque base
- * color for editing and an opacity percentage string (`0`–`100`). */
-export function splitColorAlpha(value: string): { color: string; opacity: string } {
-  const trimmed = value.trim()
-  if (trimmed.startsWith('color(') && trimmed.endsWith(')')) {
-    const parts = trimmed.slice(6, -1).replaceAll('/', ' / ').trim().split(/\s+/)
-    if (parts.length === 6 && parts[4] === '/') {
-      const alpha = Number(parts[5])
-      if (Number.isFinite(alpha)) {
-        const pct = Math.round(Math.min(1, Math.max(0, alpha)) * 1000) / 10
-        return { color: `color(${parts[0]} ${parts[1]} ${parts[2]} ${parts[3]})`, opacity: String(pct) }
-      }
-    }
-  }
-  return { color: trimmed, opacity: '100' }
-}
-
-/** Combine an edited color string and opacity percentage (`0`–`100`) into a valid
- * CSS/kernel color string, encoding sub-100% alpha as `color(<space> r g b / a)`. */
-export function combineColorAlpha(color: string, opacityText: string): string {
-  const trimmed = color.trim()
-  const rawOpacity = Number(opacityText)
-  if (!Number.isFinite(rawOpacity)) return trimmed
-  const alpha = Math.min(1, Math.max(0, rawOpacity / 100))
-  const cleanAlpha = Number(alpha.toFixed(4))
-  if (trimmed.startsWith('color(') && trimmed.endsWith(')')) {
-    const parts = trimmed.slice(6, -1).replaceAll('/', ' / ').trim().split(/\s+/)
-    if (parts.length >= 4) {
-      const base = `${parts[0]} ${parts[1]} ${parts[2]} ${parts[3]}`
-      return cleanAlpha >= 1 ? `color(${base})` : `color(${base} / ${cleanAlpha})`
-    }
-  }
-  if (cleanAlpha >= 1) return trimmed
-  if (/^#[0-9a-f]{6}$/i.test(trimmed)) {
-    const r = Number((parseInt(trimmed.slice(1, 3), 16) / 255).toFixed(6))
-    const g = Number((parseInt(trimmed.slice(3, 5), 16) / 255).toFixed(6))
-    const b = Number((parseInt(trimmed.slice(5, 7), 16) / 255).toFixed(6))
-    return `color(srgb ${r} ${g} ${b} / ${cleanAlpha})`
-  }
-  return trimmed
-}
-
 /** Viewport-clamped color popover for legacy hex/color swatches (selection colors,
  * shadows, page background, gradient stops) so clicking a swatch inside the right inspector never
  * triggers an unpositioned native picker clipped by the right window edge. */
@@ -1137,6 +1032,15 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     // Keep what the user is typing; adopt externally changed colors.
     if (document.activeElement !== color.current) setHexDraft(null)
   }, [colorValue])
+  useEffect(() => {
+    if (!editor) return
+    return editor.subscribeEdits(event => {
+      if (event.kind === 'undo' || event.kind === 'redo') {
+        setHexDraft(null)
+        setCssDraft(null)
+      }
+    })
+  }, [editor])
   const [depth, setDepth] = useState<ChannelDepth>(() => { const parsed = parsePickerColor(colorValue); return parsed?.editable ? inferChannelDepth(parsed.rgb) : 8 })
   const [clipped, setClipped] = useState(false)
   const [heldHue, setHeldHue] = useState(() => { const parsed = parsePickerColor(colorValue); return parsed ? rgbToHsb(parsed.rgb[0] * 255, parsed.rgb[1] * 255, parsed.rgb[2] * 255).h : 0 })
@@ -1353,10 +1257,6 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   const cancelGestureRef = useRef(cancelGesture)
   cancelGestureRef.current = cancelGesture
   useEffect(() => {
-    const release = (event: PointerEvent) => {
-      if (activeGesture.current === event.pointerId) activeGesture.current = null
-      if (cancelledRange.current?.pointerId === event.pointerId) cancelledRange.current = null
-    }
     const blur = () => { if (activeGesture.current !== null || drag.current) cancelGestureRef.current(undefined, true, true) }
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
@@ -1366,25 +1266,23 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     }
     const pointerUp = (event: PointerEvent) => {
       if (cancelledRange.current?.pointerId === event.pointerId) cancelledRange.current = null
-      const previous = drag.current
-      if (!previous || previous.pointerId !== event.pointerId) return
-      drag.current = null
+      const ownsDrag = drag.current?.pointerId === event.pointerId
+      const ownsGesture = activeGesture.current === event.pointerId
+      if (!ownsDrag && !ownsGesture) return
+      if (ownsDrag) drag.current = null
+      if (ownsGesture) activeGesture.current = null
       onGestureEndRef.current?.('commit', event.pointerId)
     }
     const pointerCancel = (event: PointerEvent) => {
       if (cancelledRange.current?.pointerId === event.pointerId) cancelledRange.current = null
-      if (drag.current?.pointerId !== event.pointerId) return
+      if (drag.current?.pointerId !== event.pointerId && activeGesture.current !== event.pointerId) return
       cancelGestureRef.current(event.pointerId, true, false)
     }
-    window.addEventListener('pointerup', release, true)
-    window.addEventListener('pointercancel', release, true)
     window.addEventListener('pointerup', pointerUp)
     window.addEventListener('pointercancel', pointerCancel)
     window.addEventListener('blur', blur)
     window.addEventListener('keydown', escape, true)
     return () => {
-      window.removeEventListener('pointerup', release, true)
-      window.removeEventListener('pointercancel', release, true)
       window.removeEventListener('pointerup', pointerUp)
       window.removeEventListener('pointercancel', pointerCancel)
       window.removeEventListener('blur', blur)
@@ -1632,9 +1530,10 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
           setCssDraft(null)
           returnFocusToCanvas.current = !(trigger.current?.closest?.('[role="dialog"],[role="alertdialog"],[aria-modal="true"]') ||
             (typeof document !== 'undefined' && !!document.querySelector('[aria-modal="true"]')))
-          // Live color popovers are non-modal inspectors: Esc keeps what is
-          // already applied. An unusable draft falls back to the last valid color.
-          if (liveColor) { if (!onCommit()) onCancel() }
+          // Live solid color popovers commit the active preview lease on Esc.
+          // Live gradient popovers already write discrete changes immediately,
+          // so Esc closes without committing unsubmitted stop text drafts.
+          if (liveSolidFill) { if (!onCommit()) onCancel() }
           else onCancel()
           return
         }
@@ -1674,8 +1573,16 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
         activeGesture.current = event.pointerId
       }
     }}
-    onPointerUp={event => { if (event.isPrimary) onGestureEnd?.('commit', event.pointerId) }}
-    onPointerCancel={event => { if (event.isPrimary) onGestureEnd?.('cancel', event.pointerId) }}>
+    onPointerUp={event => {
+      if (!event.isPrimary) return
+      if (activeGesture.current === event.pointerId) activeGesture.current = null
+      onGestureEnd?.('commit', event.pointerId)
+    }}
+    onPointerCancel={event => {
+      if (!event.isPrimary) return
+      if (activeGesture.current === event.pointerId) activeGesture.current = null
+      onGestureEnd?.('cancel', event.pointerId)
+    }}>
     <button type="button" className="property-color-close" aria-label={tr(liveColor ? '关闭颜色编辑' : '取消颜色编辑')}
       onClick={() => { if (liveColor) onCommit(); else onCancel() }}>×</button>
     <div className="property-color-tabs" role="tablist" aria-label={tr('颜色来源')} {...panelDrag.dragHandleProps}>
@@ -2319,12 +2226,25 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   }
   const [stopHexDraft, setStopHexDraftState] = useState<{ index: number; value: string } | null>(null)
   const stopHexDraftRef = useRef<{ index: number; value: string } | null>(null)
+  const suppressStopHexBlurRef = useRef(false)
   const setStopHexDraft = (next: { index: number; value: string } | null) => {
     stopHexDraftRef.current = next
     setStopHexDraftState(next)
   }
   useEffect(() => { setAngleDraft(null); setStopOffsetDraft(null); setStopOpacityDraft(null); setStopHexDraft(null) }, [stopsLength, source.id])
   const [draft, setDraft] = useState<{ color?: string; opacity?: string }>({})
+  useEffect(() => {
+    if (!editor) return
+    return editor.subscribeEdits(event => {
+      if (event.kind === 'undo' || event.kind === 'redo') {
+        setAngleDraft(null)
+        setStopOffsetDraft(null)
+        setStopOpacityDraft(null)
+        setStopHexDraft(null)
+        setDraft({})
+      }
+    })
+  }, [editor])
   const stopDrag = useRef<{ index: number; pointer: number; origin: number; moved: boolean } | null>(null)
   const [stopMenu, setStopMenu] = useState<{ index: number; stop: Paint['stops'][number]; x: number; y: number } | null>(null)
   const menu = useRef<HTMLDivElement>(null)
@@ -2431,9 +2351,13 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     setDraft({})
     write({ ...paintRef.current, stops: next, color: next[0]?.color ?? paintRef.current.color })
   }
+  const flushStaleGesture = () => {
+    if (gestureOwner.current !== null && !stopDrag.current) finishGesture('commit')
+  }
   const commitAngleDraft = () => {
     const current = angleDraftRef.current
     if (current === null) return
+    flushStaleGesture()
     setAngleDraft(null)
     const cleaned = current.trim().replace(/[°º˚]$/, '').trim()
     if (!cleaned) return
@@ -2444,6 +2368,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   const commitStopOffsetDraft = (expectedIndex?: number) => {
     const current = stopOffsetDraftRef.current
     if (!current || (expectedIndex !== undefined && current.index !== expectedIndex)) return
+    flushStaleGesture()
     setStopOffsetDraft(null)
     const cleaned = current.value.trim().replace(/%$/, '').trim()
     if (!cleaned) return
@@ -2461,6 +2386,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   const commitStopOpacityDraft = (expectedIndex?: number) => {
     const current = stopOpacityDraftRef.current
     if (!current || (expectedIndex !== undefined && current.index !== expectedIndex)) return
+    flushStaleGesture()
     const cleaned = current.value.trim().replace(/%$/, '').trim()
     if (!cleaned) { setStopOpacityDraft(null); return }
     const parsed = Number(cleaned)
@@ -2475,12 +2401,20 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     const stops = stopsRef.current.map((entry, at) => at === index ? { ...entry, color: nextColor } : entry)
     updateStops(stops, index)
   }
-  const commitStopHexDraft = (expectedIndex?: number) => {
+  const commitStopHexDraft = (expectedIndex?: number, rawValue?: string) => {
     const current = stopHexDraftRef.current
-    if (!current || (expectedIndex !== undefined && current.index !== expectedIndex)) return
+    const targetIndex = expectedIndex ?? current?.index
+    if (targetIndex === undefined) return
+    if (expectedIndex !== undefined && current && current.index !== expectedIndex) return
+    const raw = rawValue !== undefined ? rawValue : current?.value
+    if (raw === undefined) return
+    const sourceStop = stopsRef.current[targetIndex]
+    const matchesCurrent = sourceStop ? raw.trim().toUpperCase() === gradientStopHex(sourceStop.color).toUpperCase() : false
+    if (!current && matchesCurrent) return
+    flushStaleGesture()
     setStopHexDraft(null)
-    const cleaned = current.value.trim()
-    if (cleaned) setStopHex(current.index, cleaned)
+    const cleaned = raw.trim()
+    if (cleaned) setStopHex(targetIndex, cleaned)
   }
   const distribute = (index: number) => {
     const { ordered, index: at } = sortedStops(stopsRef.current, index)
@@ -2650,7 +2584,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     }}
     onComposition={() => {}}
     onCommit={() => { commitAngleDraft(); commitStopHexDraft(); commitStopOpacityDraft(); commitStopOffsetDraft(); onClose(); return true }}
-    onCancel={onClose}
+    onCancel={() => { setAngleDraft(null); setStopOffsetDraft(null); setStopOpacityDraft(null); setStopHexDraft(null); setDraft({}); onClose() }}
     onUndo={editor ? () => { setAngleDraft(null); setStopOffsetDraft(null); setStopOpacityDraft(null); setStopHexDraft(null); setDraft({}); editor.undo() } : undefined}
     onSample={() => {
       if (!editor) return
@@ -2738,6 +2672,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
           if (!event.isPrimary || event.button !== 0) return
           const current = paintRef.current
           if ((event.target as Element).closest('button') || current.stops.length >= MAX_GRADIENT_STOPS) return
+          flushStaleGesture()
           const offset = offsetAt(event.clientX)
           const sampled = gradientStopColor(current.stops, offset, current.colorInterpolation, documentSpace)
           const stops = [...current.stops, { offset, color: sampled }]
@@ -2765,12 +2700,10 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
           } }}
           onPointerUp={event => {
             if (!event.isPrimary) return
-            event.stopPropagation()
             commitStop(index, event.pointerId, event.clientX)
             if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
           }}
           onPointerCancel={event => {
-            event.stopPropagation()
             if (stopDrag.current?.pointer === event.pointerId) finishGesture('cancel')
           }}
           onLostPointerCapture={event => {
@@ -2927,20 +2860,34 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
           {rowVar && <span className="popover-gradient-stop-variable" title={`${rowVar.name} · ${item.color}`}>{rowVar.name}</span>}
           <input type="text" className="popover-gradient-stop-hex" aria-label={`${tr('色标 HEX')} ${index + 1}`} title={tr('色标 HEX')}
             spellCheck={false} value={stopHexDraft?.index === index ? stopHexDraft.value : gradientStopHex(item.color)}
-            onChange={event => setStopHexDraft({ index, value: event.target.value })}
-            onBlur={() => commitStopHexDraft(index)}
+            onFocus={() => { suppressStopHexBlurRef.current = false }}
+            onChange={event => { suppressStopHexBlurRef.current = false; setStopHexDraft({ index, value: event.target.value }) }}
+            onCompositionEnd={event => { suppressStopHexBlurRef.current = false; setStopHexDraft({ index, value: event.currentTarget.value }) }}
+            onBlur={event => {
+              if (suppressStopHexBlurRef.current) {
+                suppressStopHexBlurRef.current = false
+                return
+              }
+              commitStopHexDraft(index, event.currentTarget.value)
+            }}
             onKeyDown={event => {
               if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
               if (event.key === 'Enter') {
                 event.preventDefault()
                 event.stopPropagation()
-                commitStopHexDraft(index)
-                event.currentTarget.blur()
+                suppressStopHexBlurRef.current = true
+                commitStopHexDraft(index, event.currentTarget.value)
+                const dialog = event.currentTarget.closest<HTMLElement>('.property-color-popover')
+                if (dialog) dialog.focus({ preventScroll: true })
+                else event.currentTarget.blur()
               } else if (event.key === 'Escape' && stopHexDraftRef.current?.index === index) {
                 event.preventDefault()
                 event.stopPropagation()
+                suppressStopHexBlurRef.current = true
                 setStopHexDraft(null)
-                event.currentTarget.blur()
+                const dialog = event.currentTarget.closest<HTMLElement>('.property-color-popover')
+                if (dialog) dialog.focus({ preventScroll: true })
+                else event.currentTarget.blur()
               }
             }} />
         </span>

@@ -66,8 +66,15 @@ function ancestors(doc: DesignDocument, id: string): Set<string> {
   return result
 }
 
-/** True when following pattern source references from `startId` reaches `targetId`. */
-function patternReferencesNode(doc: DesignDocument, startId: string, targetId: string): boolean {
+/** True when rendering `startId` (including its full descendant subtree and any
+ * transitive pattern source references) reaches `ownerNodeId` or any of its
+ * ancestors, which would create a direct or indirect pattern cycle. */
+function patternCreatesCycle(
+  doc: DesignDocument,
+  startId: string,
+  ownerNodeId: string,
+  ownerAncestors: ReadonlySet<string>,
+): boolean {
   const seen = new Set<string>()
   const stack = [startId]
   while (stack.length) {
@@ -77,14 +84,18 @@ function patternReferencesNode(doc: DesignDocument, startId: string, targetId: s
     const node = doc.nodes[id]
     if (!node) continue
     for (const source of patternReferences(node)) {
-      if (source === targetId) return true
+      if (source === ownerNodeId || ownerAncestors.has(source)) return true
       if (!seen.has(source)) stack.push(source)
+    }
+    for (const childId of node.children ?? []) {
+      if (childId === ownerNodeId || ownerAncestors.has(childId)) return true
+      if (!seen.has(childId)) stack.push(childId)
     }
   }
   return false
 }
 
-function pageForNode(doc: DesignDocument, nodeId: string | undefined, fallbackPageId: string): string | undefined {
+function pageForNode(doc: DesignDocument, nodeId: string | undefined, fallbackPageId?: string): string | undefined {
   const contains = (rootIds: readonly string[], target: string) => {
     const stack = [...rootIds]
     const seen = new Set<string>()
@@ -101,24 +112,25 @@ function pageForNode(doc: DesignDocument, nodeId: string | undefined, fallbackPa
   if (nodeId) {
     for (const page of doc.pages) if (contains(page.children, nodeId)) return page.id
   }
-  return doc.pages.some(page => page.id === fallbackPageId) ? fallbackPageId : doc.pages[0]?.id
+  return fallbackPageId && doc.pages.some(page => page.id === fallbackPageId) ? fallbackPageId : doc.pages[0]?.id
 }
 
 export type PatternSourceCandidate = { node: DesignNode; visible: boolean }
 
 /** Pattern fill sources offered by the inspector. The target itself, its
- * descendants/ancestors, pattern reverse-dependency cycles, zero-size nodes,
- * instance descendants and cross-page layers are excluded. Visible layers on
- * the owner's page stay first in tree order. */
+ * descendants/ancestors, direct and indirect (subtree/ancestor) pattern cycles,
+ * zero-size nodes, instance descendants and cross-page layers are excluded.
+ * Visible layers on the owner's page stay first in tree order. */
 export function patternSourceCandidates(editor: Editor, ownerNodeId: string | undefined): PatternSourceCandidate[] {
   const { doc, page: statePage } = editor.state
   const pageId = pageForNode(doc, ownerNodeId, statePage)
   const page = doc.pages.find(item => item.id === pageId)
   if (!page) return []
+  const ownerAncestors = ownerNodeId ? ancestors(doc, ownerNodeId) : new Set<string>()
   const excluded = new Set<string>()
   if (ownerNodeId) {
     for (const id of descendants(doc, ownerNodeId)) excluded.add(id)
-    for (const id of ancestors(doc, ownerNodeId)) excluded.add(id)
+    for (const id of ownerAncestors) excluded.add(id)
   }
   const visible: PatternSourceCandidate[] = []
   const hidden: PatternSourceCandidate[] = []
@@ -132,7 +144,7 @@ export function patternSourceCandidates(editor: Editor, ownerNodeId: string | un
       const isVisible = inheritedVisible && node.visible !== false
       if (id !== ownerNodeId && !excluded.has(id) && !node.instanceOrigin &&
           node.width > 0 && node.height > 0 &&
-          !(ownerNodeId && patternReferencesNode(doc, id, ownerNodeId))) {
+          !(ownerNodeId && patternCreatesCycle(doc, id, ownerNodeId, ownerAncestors))) {
         (isVisible ? visible : hidden).push({ node, visible: isVisible })
       }
       walk(node.children ?? [], isVisible)
@@ -140,6 +152,20 @@ export function patternSourceCandidates(editor: Editor, ownerNodeId: string | un
   }
   walk(page.children, true)
   return [...visible, ...hidden]
+}
+
+export function isValidPatternSourceInDoc(doc: DesignDocument, ownerNodeId: string | undefined, sourceNodeId: string): boolean {
+  const source = doc.nodes[sourceNodeId]
+  if (!source || source.instanceOrigin || !(source.width > 0) || !(source.height > 0)) return false
+  if (!ownerNodeId) return true
+  if (sourceNodeId === ownerNodeId) return false
+  const ownerPage = pageForNode(doc, ownerNodeId)
+  const sourcePage = pageForNode(doc, sourceNodeId)
+  if (ownerPage && sourcePage && ownerPage !== sourcePage) return false
+  const ownerAncestors = ancestors(doc, ownerNodeId)
+  if (ownerAncestors.has(sourceNodeId)) return false
+  if (descendants(doc, ownerNodeId).has(sourceNodeId)) return false
+  return !patternCreatesCycle(doc, sourceNodeId, ownerNodeId, ownerAncestors)
 }
 
 export function isValidPatternSource(editor: Editor, ownerNodeId: string | undefined, sourceNodeId: string): boolean {

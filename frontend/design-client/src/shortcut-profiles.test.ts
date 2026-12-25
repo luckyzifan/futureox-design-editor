@@ -159,7 +159,10 @@ describe('bounded keyboard presets', () => {
       .toEqual(context.profile === 'figma-like' ? ['Shift+I'] : [])
     const find = bindings.filter(binding => binding.command === 'open-layer-find').map(binding => binding.combo)
     expect(find).toEqual(context.profile === 'figma-like' && context.desktop ? ['Mod+F'] : [])
-    expect(bindings.some(binding => binding.command === 'set-tool-slice' && binding.combo === (context.profile === 'figma-like' ? 'S' : 'E'))).toBe(true)
+    const expectedSlice = context.profile === 'figma-like'
+      ? (context.platform === 'mac' ? 'Ctrl+Shift+S' : 'Mod+Alt+Shift+S')
+      : 'E'
+    expect(bindings.some(binding => binding.command === 'set-tool-slice' && binding.combo === expectedSlice)).toBe(true)
   })
   test.each(contexts)('$profile $platform desktop=$desktop dispatches real tool, duplicate, undo, group and visibility state', async context => {
     const { editor, a, b } = fixture(), before = editor.state.doc
@@ -510,7 +513,9 @@ describe('bounded keyboard presets', () => {
     expect(resolveShortcut(key('k', { metaKey: true }), sketch)?.command).toBe('open-command-search')
     expect(resolveShortcut(key('s', { shiftKey: true }), sketch)?.command).toBe('auto-layout')
     expect(resolveShortcut(key('s', { metaKey: true }), sketch)).toBeNull()
-    expect(resolveShortcut(key('s'), figma)?.command).toBe('set-tool-slice')
+    expect(resolveShortcut(key('s'), figma)?.command).toBe('set-tool-sticky')
+    expect(resolveShortcut(key('s', { ctrlKey: true, shiftKey: true, code: 'KeyS' }), figma)?.command).toBe('set-tool-slice')
+    expect(shortcutLabel('set-tool-slice', figma)).toBe('⌃⇧S')
     expect(resolveShortcut(key('k', { metaKey: true }), figma)?.command).toBe('open-command-search')
     expect(formatShortcutCombo('Mod++', 'mac')).toBe('⌘+')
     expect(formatShortcutCombo('Mod+Alt++', 'mac')).toBe('⌥⌘+')
@@ -553,8 +558,10 @@ describe('bounded keyboard presets', () => {
     expect(commandSearchSnapshot()).toBe(0)
     expect(editor.state.doc).toBe(before)
     editor.cancel()
-    await dispatchEditorShortcut(editor, key('s'), figma)
+    await dispatchEditorShortcut(editor, key('s', { ctrlKey: true, shiftKey: true, code: 'KeyS' }), figma)
     expect(editor.state.tool).toBe('slice')
+    await dispatchEditorShortcut(editor, key('s'), figma)
+    expect(editor.state.tool).toBe('sticky')
     expect(editor.state.doc).toBe(before)
     expect(commandSearchSnapshot()).toBe(0)
   })
@@ -938,24 +945,29 @@ test('#4752 Sketch drops Figma-only common chords and command-bar recording acce
   expect(recordSketchCommandBar(key('r', { code: 'KeyR', metaKey: true, altKey: true }))).toBeUndefined()
 })
 
-test('#3052 FigJam context remaps S to Sticky note while Figma Design and Sketch keep their S', async () => {
+test('#3052 #6762 Figma Design maps S to Sticky note and Ctrl+Shift+S to Slice while Sketch keeps S=Section and E=Slice', async () => {
   const figma: ShortcutContext = { profile: 'figma-like', platform: 'mac', uiMode: 'figma', desktop: true }
   const figjam: ShortcutContext = { ...figma, figjam: true }
-  expect(resolveShortcut(key('s'), figma)?.command).toBe('set-tool-slice')
+  expect(resolveShortcut(key('s'), figma)?.command).toBe('set-tool-sticky')
+  expect(resolveShortcut(key('s', { ctrlKey: true, shiftKey: true, code: 'KeyS' }), figma)?.command).toBe('set-tool-slice')
+  expect(shortcutLabel('set-tool-slice', figma)).toBe('⌃⇧S')
+  expect(toolShortcutLabel('slice', figma)).toBe('⌃⇧S')
   expect(resolveShortcut(key('s'), figjam)?.command).toBe('set-tool-sticky')
   expect(shortcutLabel('set-tool-sticky', figjam)).toBe('S')
   expect(shortcutLabel('set-tool-slice', figjam)).toBeUndefined()
   expect(toolShortcutLabel('sticky', figjam)).toBe('S')
   const sketch: ShortcutContext = { profile: 'sketch-like', platform: 'mac', uiMode: 'sketch', desktop: true }
   expect(resolveShortcut(key('s'), sketch)?.command).toBe('set-tool-section')
+  expect(resolveShortcut(key('e'), sketch)?.command).toBe('set-tool-slice')
   expect(resolveShortcut(key('s'), { ...sketch, figjam: true })?.command).toBe('set-tool-section')
 
-  // Editor-backed contexts derive the FigJam mapping without a caller flag:
-  // a plain design selection stays Slice; an armed sticky tool is FigJam.
+  // Editor-backed contexts: Ctrl+Shift+S arms Slice in Figma Design; plain S
+  // arms Sticky note in both Design and FigJam without hijacking Slice.
   const { editor } = fixture()
-  await dispatchEditorShortcut(editor, key('s'), figma)
+  await dispatchEditorShortcut(editor, key('s', { ctrlKey: true, shiftKey: true, code: 'KeyS' }), figma)
   expect(editor.state.tool).toBe('slice')
-  editor.set({ tool: 'sticky' })
+  await dispatchEditorShortcut(editor, key('v'), figma)
+  expect(editor.state.tool).toBe('select')
   await dispatchEditorShortcut(editor, key('s'), figma)
   expect(editor.state.tool).toBe('sticky')
 })

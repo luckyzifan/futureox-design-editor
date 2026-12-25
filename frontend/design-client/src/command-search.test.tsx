@@ -178,7 +178,7 @@ test('entries reuse menu admission, names, aliases and profile shortcuts without
       expect(entry?.reason).not.toBe(commandSearchText[locale].unavailable)
     }
     const slice = entries.find(entry => entry.id === 'set-tool-slice')!
-    expect(slice.shortcut).toBe(context.profile === 'figma-like' ? 'S' : 'E')
+    expect(slice.shortcut).toBe(context.profile === 'figma-like' ? '⌃⇧S' : 'E')
     expect(slice.aliases.join(' ')).toMatch(locale === 'en' ? /切片/ : /Slice/)
   }
   interfacePreference.set({ locale: 'zh-CN' })
@@ -328,7 +328,7 @@ test('pending-draft admission blocks the shared command and alignment still uses
   expect(editor.state.doc).toEqual(before)
 })
 
-test('sketch chords open search from the shortcut channel; figma S still selects slice', async () => {
+test('sketch chords open search from the shortcut channel; figma Ctrl+Shift+S selects slice and S selects sticky', async () => {
   const shape = node('rectangle', 10, 20, 30, 40)
   const editor = editorWith([shape])
   const before = editor.state.doc
@@ -346,8 +346,10 @@ test('sketch chords open search from the shortcut channel; figma S still selects
   window.removeEventListener('keydown', listener)
   closeCommandSearch()
   await act(async () => {})
-  await dispatchEditorShortcut(editor, { key: 's', code: 'KeyS', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false, defaultPrevented: false, target: canvas, preventDefault() {} }, figma)
+  await dispatchEditorShortcut(editor, { key: 's', code: 'KeyS', ctrlKey: true, metaKey: false, altKey: false, shiftKey: true, repeat: false, isComposing: false, defaultPrevented: false, target: canvas, preventDefault() {} }, figma)
   expect(editor.state.tool).toBe('slice')
+  await dispatchEditorShortcut(editor, { key: 's', code: 'KeyS', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, repeat: false, isComposing: false, defaultPrevented: false, target: canvas, preventDefault() {} }, figma)
+  expect(editor.state.tool).toBe('sticky')
   expect(editor.state.doc).toBe(before)
   expect(commandSearchSnapshot()).toBe(0)
 })

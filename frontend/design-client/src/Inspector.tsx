@@ -937,7 +937,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
       else movePaintRow(node, field as PaintRowField, from, to)
     }, `调整${fieldName(field)}顺序`),
     onCopy: () => { const item = n[field][index]; if (field !== 'effects' && item) copyPaintRow(field, item as Paint | Stroke) },
-    onPaste: () => { if (field !== 'effects') rowEdit((node, doc) => { appendCopiedPaintRow(node, field as PaintRowField, !!doc.colorManagement) }, `粘贴${fieldName(field)}`) },
+    onPaste: () => { if (field !== 'effects') rowEdit((node, doc) => { appendCopiedPaintRow(node, field as PaintRowField, !!doc.colorManagement, doc) }, `粘贴${fieldName(field)}`) },
     onDuplicate: () => { rowEdit(node => { if (field === 'effects') duplicateEffectRow(node, index); else duplicatePaintRow(node, field as PaintRowField, index) }, `复制${fieldName(field)}`) },
     onDelete: () => rowEdit(node => {
       if (field === 'effects') removeEffectRowById(node, id)
@@ -981,44 +981,58 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
       : i < n[field].length - 1
     const upTarget = editableIndices ? editableIndices[editablePos - 1] : i - 1
     const downTarget = editableIndices ? editableIndices[editablePos + 1] : i + 1
+    const itemId = n[field][i]?.id
     const showReorder = sketchStyles || (editableIndices ? editableIndices.length > 1 : n[field].length > 1)
+    const moveRow = (direction: -1 | 1) => {
+      if (!commitPendingEdits(editor) || !editor.settleOwnedPropertyPreview('edit')) return
+      update(target => {
+        const list = target[field]
+        const current = itemId ? list.findIndex(item => item.id === itemId) : i
+        if (current < 0 || current >= list.length) return
+        let destination: number
+        if (field === 'fills' && !isSketchInstanceTintPaint(target.fills[current])) {
+          const slots = editableFillRows(target.fills).map(row => row.index)
+          const pos = slots.indexOf(current)
+          const nextPos = pos + direction
+          if (pos < 0 || nextPos < 0 || nextPos >= slots.length) return
+          destination = slots[nextPos]
+        } else {
+          destination = current + direction
+          if (destination < 0 || destination >= list.length) return
+        }
+        if (field === 'effects') moveEffectRow(target, current, destination)
+        else movePaintRow(target, field, current, destination)
+      }, `调整${fieldName(field)}顺序`)
+    }
     return (
     <div className="mini-actions" onClickCapture={field === 'effects' ? () => onEditBlur?.(null) : undefined}>
       {sketchStyles && !inRow && visibilityCheckbox(field, i)}
       {showReorder && <><button
+        type="button"
         title={tr("上移")}
         disabled={!canMoveUp}
-        onClick={() =>
-          update((n) => {
-            if (!canMoveUp) return
-            if (field === 'effects') moveEffectRow(n, i, upTarget)
-            else movePaintRow(n, field, i, upTarget)
-          })
-        }
+        onClick={() => { if (canMoveUp) moveRow(-1) }}
       >
         <ChevronUp size={14} />
       </button>
       <button
+        type="button"
         title={tr("下移")}
         disabled={!canMoveDown}
-        onClick={() =>
-          update((n) => {
-            if (!canMoveDown) return
-            if (field === 'effects') moveEffectRow(n, i, downTarget)
-            else movePaintRow(n, field, i, downTarget)
-          })
-        }
+        onClick={() => { if (canMoveDown) moveRow(1) }}
       >
         <ChevronDown size={14} />
       </button>
       </>}
       {!sketchStyles && <button
+        type="button"
         title={tr("切换可见性")}
         onClick={() =>
-          update((n) => {
-            if (n[field][i]) {
-              n[field][i].visible = !n[field][i].visible
-              if (field === 'fills') clearWholeTextRunColor(n)
+          update((target) => {
+            const idx = itemId ? target[field].findIndex(item => item.id === itemId) : i
+            if (idx >= 0 && target[field][idx]) {
+              target[field][idx].visible = !target[field][idx].visible
+              if (field === 'fills') clearWholeTextRunColor(target)
             }
           })
         }
@@ -1938,17 +1952,20 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                 maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                 value={p}
                 target={p.kind === 'solid' ? { kind: 'solid-fill', nodeId: n.id, fillId: p.id, fillIndex: i } : undefined}
-                onChange={(p) => {
-                  const previous = n.fills[i]
-                  if (p.kind === 'solid' && p.color !== previous?.color &&
-                      applyActiveTextRangeStyle(editor, n.id, { color: p.color }, '修改填充')) return
-                  update((n, document) => {
-                    if (n.fills[i]) {
-                      const previousStops = n.fills[i].stops
-                      if (p.video && document.schemaVersion < 34) document.schemaVersion = 34
-                      n.fills[i] = { ...p, id: n.fills[i].id }
-                      clearWholeTextRunColor(n)
-                      reconcilePaintRowBindings(n, 'fills', i, previousStops, document)
+                onChange={(nextPaint) => {
+                  const paintId = p.id
+                  const previous = (paintId ? n.fills.find(item => item.id === paintId) : undefined) ?? n.fills[i]
+                  if (nextPaint.kind === 'solid' && nextPaint.color !== previous?.color &&
+                      applyActiveTextRangeStyle(editor, n.id, { color: nextPaint.color }, '修改填充')) return
+                  update((target, document) => {
+                    const slot = paintId ? target.fills.findIndex(item => item.id === paintId) : i
+                    const idx = slot >= 0 ? slot : i
+                    if (target.fills[idx]) {
+                      const previousStops = target.fills[idx].stops
+                      if (nextPaint.video && document.schemaVersion < 34) document.schemaVersion = 34
+                      target.fills[idx] = { ...nextPaint, id: target.fills[idx].id }
+                      clearWholeTextRunColor(target)
+                      reconcilePaintRowBindings(target, 'fills', idx, previousStops, document)
                     }
                   }, '修改填充')
                 }}
@@ -2165,15 +2182,18 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                       maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                       value={st.paint}
                       target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
-                      onChange={(p) =>
-                        update((n, document) => {
-                          if (n.strokes[i]) {
-                            const previousStops = n.strokes[i].paint.stops
-                            n.strokes[i].paint = p
-                            reconcilePaintRowBindings(n, 'strokes', i, previousStops, document)
+                      onChange={(nextPaint) => {
+                        const strokeId = st.id
+                        update((target, document) => {
+                          const slot = strokeId ? target.strokes.findIndex(item => item.id === strokeId) : i
+                          const idx = slot >= 0 ? slot : i
+                          if (target.strokes[idx]) {
+                            const previousStops = target.strokes[idx].paint.stops
+                            target.strokes[idx].paint = nextPaint
+                            reconcilePaintRowBindings(target, 'strokes', idx, previousStops, document)
                           }
                         })
-                      }
+                      }}
                     />
                     <div className="figma-paint-row-actions">{listControls('strokes', i, true)}</div>
                   </div>
@@ -2217,15 +2237,18 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                   maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                   value={st.paint}
                   target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
-                  onChange={(p) =>
-                    update((n, document) => {
-                      if (n.strokes[i]) {
-                        const previousStops = n.strokes[i].paint.stops
-                        n.strokes[i].paint = p
-                        reconcilePaintRowBindings(n, 'strokes', i, previousStops, document)
+                  onChange={(nextPaint) => {
+                    const strokeId = st.id
+                    update((target, document) => {
+                      const slot = strokeId ? target.strokes.findIndex(item => item.id === strokeId) : i
+                      const idx = slot >= 0 ? slot : i
+                      if (target.strokes[idx]) {
+                        const previousStops = target.strokes[idx].paint.stops
+                        target.strokes[idx].paint = nextPaint
+                        reconcilePaintRowBindings(target, 'strokes', idx, previousStops, document)
                       }
                     })
-                  }
+                  }}
                 />
                 <SketchBorderControls key={n.id} nodes={[n]} index={i} update={update} scale={() => units.style}
                   widthField={weightField} positionField={alignSelect} description={styleDescription} />
@@ -2697,7 +2720,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
               {field !== 'effects' && <button type="button" role="menuitem" data-menu-command="paste-row"
                 disabled={!hasCopiedPaintRow(field as PaintRowField)} onClick={() => {
                   setRowContext(null)
-                  rowEdit((node, doc) => { appendCopiedPaintRow(node, field as PaintRowField, !!doc.colorManagement) }, `粘贴${fieldName(field)}`)
+                  rowEdit((node, doc) => { appendCopiedPaintRow(node, field as PaintRowField, !!doc.colorManagement, doc) }, `粘贴${fieldName(field)}`)
                 }}>
                 {en ? 'Paste' : uiMode === 'sketch' ? '粘贴' : '粘贴'}
               </button>}

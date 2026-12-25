@@ -1,7 +1,8 @@
 import * as designKernel from './generated/design-kernel/design_kernel'
 import { smart_guides_snap, SmartGuidesIndex } from './generated/design-kernel/design_kernel'
 import { kernelModuleReady } from './kernel/module'
-import { movingSubtreeIds, worldMatrix, type SceneEntry } from './geometry'
+import { apply, inverse, movingSubtreeIds, worldMatrix, type SceneEntry } from './geometry'
+import { clippedEntryBounds } from './canvas-measurement-space'
 import {
   layoutColumns,
   sketchGridDefaults,
@@ -9,7 +10,7 @@ import {
   sketchGridMap,
   type SketchLayoutGrid,
 } from './sketch-canvas-grids'
-import type { Bounds, DesignDocument } from './model'
+import type { Bounds, DesignDocument, Matrix } from './model'
 import { layoutGridGuideLines } from './grid-overlay'
 
 export type SmartGuideSegment = {
@@ -178,20 +179,72 @@ export function placedSmartGuides(
   }
 }
 
+export type InfiniteGuideLines = {
+  readonly x?: readonly number[]
+  readonly y?: readonly number[]
+}
+
 const NO_SNAP: SmartSnapResult = { dx: 0, dy: 0, guides: [null, null] }
+
+function entryClippedOutByRotatedAncestor(
+  bounds: Bounds,
+  ancestorMatrix: Matrix,
+  width: number,
+  height: number,
+): boolean {
+  const det = ancestorMatrix[0] * ancestorMatrix[3] - ancestorMatrix[1] * ancestorMatrix[2]
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12 || width <= 0 || height <= 0) return true
+  if (Math.abs(ancestorMatrix[1]) <= 1e-9 && Math.abs(ancestorMatrix[2]) <= 1e-9) return false
+  const inv = inverse(ancestorMatrix)
+  const corners = [
+    apply(inv, { x: bounds.x, y: bounds.y }),
+    apply(inv, { x: bounds.x + bounds.width, y: bounds.y }),
+    apply(inv, { x: bounds.x + bounds.width, y: bounds.y + bounds.height }),
+    apply(inv, { x: bounds.x, y: bounds.y + bounds.height }),
+  ]
+  if (corners.some(pt => !Number.isFinite(pt.x) || !Number.isFinite(pt.y))) return true
+  return (
+    corners.every(pt => pt.x < -1e-6) ||
+    corners.every(pt => pt.x > width + 1e-6) ||
+    corners.every(pt => pt.y < -1e-6) ||
+    corners.every(pt => pt.y > height + 1e-6)
+  )
+}
+
+function visibleTargetBounds(
+  doc: DesignDocument | undefined,
+  entry: Pick<SceneEntry, 'id' | 'bounds'> & { ancestors?: readonly string[]; matrix?: Matrix },
+  byId: ReadonlyMap<string, Pick<SceneEntry, 'id' | 'bounds'> & { matrix?: Matrix }> | null,
+): Bounds | null {
+  if (!doc || !entry.ancestors?.length || !byId) return entry.bounds
+  const clipped = clippedEntryBounds(doc, { bounds: entry.bounds, ancestors: entry.ancestors }, id => byId.get(id))
+  if (!clipped) return null
+  for (const ancestorId of entry.ancestors) {
+    const ancestor = doc.nodes[ancestorId]
+    if (!ancestor?.clip) continue
+    const ancestorEntry = byId.get(ancestorId)
+    if (ancestorEntry?.matrix && entryClippedOutByRotatedAncestor(clipped, ancestorEntry.matrix, ancestor.width, ancestor.height)) {
+      return null
+    }
+  }
+  return clipped
+}
 
 /** Collect alignment and equal-spacing targets in the scene's paint order.
  * The immediate parent is already on every row, including the page for a
  * root. Reading the lazy ancestor arrays here would materialize whole paths
  * for stationary layers just to ask whether two layers are siblings.
  * When `peerOnly` is true (Sketch), external layers snap to same-parent peers
- * and their immediate container, not descendants inside sibling groups. */
+ * and their immediate container, not descendants inside sibling groups.
+ * When `doc` is provided, descendants clipped completely outside a `clip: true`
+ * ancestor are excluded and partially clipped targets use their visible box. */
 export function smartGuideTargets(
-  entries: readonly Pick<SceneEntry, 'id' | 'parent' | 'depth' | 'bounds'>[],
+  entries: readonly (Pick<SceneEntry, 'id' | 'parent' | 'depth' | 'bounds'> & { ancestors?: readonly string[]; matrix?: Matrix })[],
   ids: readonly string[],
   originalIds: readonly string[] | undefined,
   spacing: boolean,
   peerOnly = false,
+  doc?: DesignDocument,
 ) {
   const moving = new Set(ids)
   const excluded = movingSubtreeIds(entries, moving)
@@ -208,6 +261,7 @@ export function smartGuideTargets(
   const sources = spacing && first ? sourceSet : undefined
   const spacingTargets: Bounds[] | undefined = sources ? [] : undefined
   const filterPeers = peerOnly && !!first && sharedSourceParent
+  const byId = doc ? new Map(entries.map(entry => [entry.id, entry])) : null
   const siblings: Bounds[] = []
   let parent: Bounds | undefined
   let matched = 0
@@ -217,10 +271,34 @@ export function smartGuideTargets(
     if (sameParent && sources?.has(entry.id)) matched++
     if (moving.has(entry.id)) excluded.add(entry.id)
     if (excluded.has(entry.id)) continue
-    if (!filterPeers || sameParent) siblings.push(entry.bounds)
-    if (sameParent) spacingTargets?.push(entry.bounds)
+    const targetBounds = visibleTargetBounds(doc, entry, byId)
+    if (!targetBounds) continue
+    if (!filterPeers || sameParent) siblings.push(targetBounds)
+    if (sameParent) spacingTargets?.push(targetBounds)
   }
   return { parent, siblings, spacingTargets: matched === sources?.size ? spacingTargets : undefined, excluded }
+}
+
+/** True when any visible frame on `pageId` already has an explicit Sketch
+ * layout grid, matching `SketchCanvasGuides` hiding the default 12-column page
+ * grid whenever frame-scoped layout grids take over. */
+export function pageHasVisibleSketchLayoutFrame(doc: DesignDocument, pageId: string): boolean {
+  const sketchGrids = sketchGridMap(doc)
+  if (!sketchGrids) return false
+  const page = doc.pages.find(item => item.id === pageId)
+  if (!page) return false
+  const visited = new Set<string>()
+  const stack = [...page.children]
+  while (stack.length) {
+    const id = stack.pop()
+    if (id === undefined || visited.has(id)) continue
+    visited.add(id)
+    const node = doc.nodes[id]
+    if (!node || !node.visible) continue
+    if (node.kind === 'frame' && sketchGridFor(sketchGrids, id).layout) return true
+    for (const child of node.children ?? []) stack.push(child)
+  }
+  return false
 }
 
 function sketchLayoutGuideLines(
@@ -289,7 +367,7 @@ export function layoutGridSnapTargets(
     if (excluded?.has(id)) continue
     const pageTarget = doc.pages.some(page => page.id === id)
     const layout = sketchGridFor(sketchGrids, id).layout ??
-      (pageTarget ? sketchGridDefaults().layout : undefined)
+      (pageTarget && !pageHasVisibleSketchLayoutFrame(doc, id) ? sketchGridDefaults().layout : undefined)
     if (layout) {
       targets.push(...sketchLayoutGuideLines(layout, id, doc))
       continue
@@ -342,8 +420,56 @@ export function smartGuidesSnapWorld(
   return result
 }
 
+function mergeInfiniteGuides(
+  result: SmartSnapResult,
+  moving: Bounds,
+  threshold: number,
+  infiniteGuides: InfiniteGuideLines | undefined,
+): SmartSnapResult {
+  if (!infiniteGuides || !Number.isFinite(threshold) || threshold <= 0) return result
+  const mergeAxis = (slot: 0 | 1, positions: readonly number[] | undefined) => {
+    if (!positions?.length) return
+    const isX = slot === 0
+    const anchors = isX
+      ? [moving.x, moving.x + moving.width / 2, moving.x + moving.width]
+      : [moving.y, moving.y + moving.height / 2, moving.y + moving.height]
+    let bestDelta = Infinity
+    let bestPos = Number.NaN
+    for (const pos of positions) {
+      if (!Number.isFinite(pos)) continue
+      for (const anchor of anchors) {
+        const delta = pos - anchor
+        const distance = Math.abs(delta)
+        if (distance < threshold && distance < Math.abs(bestDelta) - 1e-9) {
+          bestDelta = delta
+          bestPos = pos
+        }
+      }
+    }
+    if (!Number.isFinite(bestPos)) return
+    const existing = result.guides[slot]
+    const existingDistance = existing ? Math.abs(isX ? result.dx : result.dy) : Infinity
+    if (existing && Math.abs(bestDelta) >= existingDistance - 1e-9) return
+    const start = isX ? moving.y : moving.x
+    const end = start + (isX ? moving.height : moving.width)
+    if (isX) result.dx = bestDelta
+    else result.dy = bestDelta
+    result.guides[slot] = { axis: isX ? 'x' : 'y', position: bestPos, start, end }
+    if (result.targetSpans) result.targetSpans[slot] = null
+    if (result.gaps) result.gaps[slot] = null
+  }
+  mergeAxis(0, infiniteGuides.x)
+  mergeAxis(1, infiniteGuides.y)
+  return result
+}
+
 /** One owned native index per immutable gesture target set. */
-export function createSmartGuidesIndex(parent: Bounds | undefined, siblings: Bounds[], spacingTargets?: Bounds[]) {
+export function createSmartGuidesIndex(
+  parent: Bounds | undefined,
+  siblings: Bounds[],
+  spacingTargets?: Bounds[],
+  infiniteGuides?: InfiniteGuideLines,
+) {
   if (!kernelModuleReady()) return
   const index = new SmartGuidesIndex(parent ? flatRects([parent]) : null, flatRects(siblings), spacingTargets ? flatRects(spacingTargets) : null)
   const indexWithBinary = index as SmartGuidesIndex & { snap_f64?: (moving: Float64Array, threshold: number) => Float64Array }
@@ -356,7 +482,7 @@ export function createSmartGuidesIndex(parent: Bounds | undefined, siblings: Bou
         : parseSmartSnap(index.snap(movingFlat, threshold))
       if (result.guides[0] && Math.abs(result.dx) >= threshold) { result.guides[0] = null; result.dx = 0 }
       if (result.guides[1] && Math.abs(result.dy) >= threshold) { result.guides[1] = null; result.dy = 0 }
-      return result
+      return mergeInfiniteGuides(result, moving, threshold, infiniteGuides)
     },
   }
 }

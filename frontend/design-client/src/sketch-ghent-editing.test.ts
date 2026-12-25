@@ -34,7 +34,8 @@ test('Sketch assigns S to Section, Control-S to wrapping, and leaves Cmd-K, Figm
   expect(resolveShortcut(key('s'), sketch)?.command).toBe('set-tool-section')
   expect(resolveShortcut(key('s', '⌃'), sketch)?.command).toBe('section-selection')
   expect(resolveShortcut(key('k', '⌘'), sketch)?.command).toBe('open-command-search')
-  expect(resolveShortcut(key('s'), figma)?.command).toBe('set-tool-slice')
+  expect(resolveShortcut(key('s'), figma)?.command).toBe('set-tool-sticky')
+  expect(resolveShortcut(key('s', '⌃⇧'), figma)?.command).toBe('set-tool-slice')
   expect(resolveShortcut(key('s', '⌃'), { ...sketch, platform: 'windows' })).toBeNull()
 })
 
