@@ -15,6 +15,20 @@ function swapStartEnd(value: string): string {
   return value === 'start' ? 'end' : value === 'end' ? 'start' : value
 }
 
+/** Padding bindings follow their reflected edge, not the old array index. */
+function mirrorLayoutPadding(node: DesignNode, layout: NonNullable<DesignNode['layout']>, axis: FlipAxis): void {
+  const [top, right, bottom, left] = layout.padding
+  layout.padding = axis === 'horizontal' ? [top, left, bottom, right] : [bottom, right, top, left]
+  const [first, second] = axis === 'horizontal' ? ['layout.padding.1', 'layout.padding.3'] : ['layout.padding.0', 'layout.padding.2']
+  const bindings = node.bindings
+  if (!bindings || (bindings[first] === undefined && bindings[second] === undefined)) return
+  const a = bindings[first], b = bindings[second]
+  if (b === undefined) delete bindings[first]
+  else bindings[first] = b
+  if (a === undefined) delete bindings[second]
+  else bindings[second] = a
+}
+
 type GridSlot = { id: string; row: number; col: number; rowSpan: number; colSpan: number }
 
 function gridReversesFlow(layout: NonNullable<DesignNode['layout']>): boolean {
@@ -132,8 +146,7 @@ function mirrorGridLayout(node: DesignNode, axis: FlipAxis, doc?: DesignDocument
   const columns = Math.max(1, Math.min(64, layout.columns))
   const placements = doc ? gridPlacements(node, doc) : undefined
   const rows = placements?.rows ?? Math.max(1, layout.gridRows?.length ?? 0)
-  const [top, right, bottom, left] = layout.padding
-  layout.padding = axis === 'horizontal' ? [top, left, bottom, right] : [bottom, right, top, left]
+  mirrorLayoutPadding(node, layout, axis)
   if (axis === 'horizontal') {
     if (layout.gridColumns && layout.gridColumns.length > 1) layout.gridColumns = [...layout.gridColumns].reverse()
     layout.justify = swapStartEnd(layout.justify) as typeof layout.justify
@@ -225,8 +238,7 @@ export function mirrorAutoLayoutNode(node: DesignNode, axis: FlipAxis, doc?: Des
     if (layout.stackingOrder) layout.stackingOrder = layout.stackingOrder === 'first-on-top' ? 'last-on-top' : 'first-on-top'
     else layout.reverseFlow = !layout.reverseFlow
   }
-  const [top, right, bottom, left] = layout.padding
-  layout.padding = axis === 'horizontal' ? [top, left, bottom, right] : [bottom, right, top, left]
+  mirrorLayoutPadding(node, layout, axis)
   if (affectsMain) layout.justify = swapStartEnd(layout.justify) as typeof layout.justify
   if (affectsCross) {
     layout.align = swapStartEnd(layout.align) as typeof layout.align
