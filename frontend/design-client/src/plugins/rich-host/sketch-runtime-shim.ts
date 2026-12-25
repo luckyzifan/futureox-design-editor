@@ -1770,6 +1770,8 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
           return range
         } } } }
       },
+      textBehaviour: function () { return host('sketchTextBehaviour', { id: node.id }) },
+      setTextBehaviour: function (value) { host('sketchSetTextBehaviour', { id: node.id, value: value }) },
       insertLayer_atIndex: function (child, index) {
         if (!child || child.__transient) return
         const target = child._figmaNode || child
