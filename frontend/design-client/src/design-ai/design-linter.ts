@@ -209,6 +209,7 @@ export function parseCssColor(raw: string | undefined): Rgba | null {
 
 function compositeOver(fg: Rgba, bg: Rgba): Rgba {
   const a = Math.max(0, Math.min(1, fg.a))
+  if (a === 1) return { ...fg, a }
   return {
     r: fg.r * a + bg.r * (1 - a),
     g: fg.g * a + bg.g * (1 - a),
@@ -299,7 +300,7 @@ function topVisibleSolidFill(
       : (p.opacity ?? 1)
     const alpha = Math.max(0, Math.min(1, base.a * fillOpacity * nodeOpacity))
     if (alpha <= 0.01) continue
-    return { r: base.r, g: base.g, b: base.b, a: alpha }
+    return { r: base.r, g: base.g, b: base.b, a: alpha, ...(alpha === 1 && base.y !== undefined ? { y: base.y } : {}) }
   }
   return null
 }
