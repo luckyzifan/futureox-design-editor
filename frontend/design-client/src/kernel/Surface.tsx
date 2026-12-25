@@ -282,8 +282,8 @@ export function ReferenceSurface(
     frame.request.options.rasterProfile === rasterProfile &&
     frame.request.options.animation?.clipId === animation?.clipId
   const retainedCandidates = retainedFrames.current.map(frame =>
-    frameContractMatches(frame, displayed?.request.document, historyRestored) && !frame!.request.preview
-      ? { view: frame!.view, width: frame!.width, height: frame!.height } : null)
+    frame && frameContractMatches(frame, displayed?.request.document, historyRestored) && !frame.request.preview
+      ? { view: frame.view, width: frame.width, height: frame.height } : null)
   // A displayed complete preview belongs in the coverage choice too: after a
   // same-document camera jump the older exact frame is excluded from retention
   // but can still overlap as a thin strip whose coverage would otherwise hide

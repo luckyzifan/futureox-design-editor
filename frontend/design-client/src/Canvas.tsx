@@ -39,7 +39,7 @@ import { SpatialCanvasControls, spatialPoseAfterDrag, type SpatialHandle } from 
 import { perspectiveDragSpatial, perspectiveGestureState, spatialSelectionState } from './spatial-canvas-interaction'
 import { publishLiveGeometry as publishGeometry, publishLiveRotation } from './canvas-transform-gestures'
 import { kernelSpatialDocument } from './kernel/picking'
-import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
+import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationPresentationMatchesSource, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
 import { cpuGestureChromeHoldsLiveDocument, type CpuGestureChromeHold } from './cpu-gesture-chrome'
 import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame, sketchSelectionParentOutlineVisible } from './selection-outline'
 import { normalizedPivotPoint, selectionPivotWorld, selectionRotationCenterWorld, selectionRotationFrame } from './selection-pivot'
@@ -83,8 +83,8 @@ import { sketchFrameAdjustsContent, sketchFrameContentPatches } from './sketch-f
 import { fillFlowAxis } from './layout-sizing'
 import { selectionGesturePatches } from './selection-transform'
 import { cancelToolActivation } from './tool-activation'
-import { selectionHandles, selectionRotation, smallSelectionInterior } from './selection-handles'
-import { selectionRotateHandleAtPoint, sketchStrokeBodyMove } from './canvas-selection-boundary'
+import { selectionHandles, selectionRotateHandleAtPoint, selectionRotation, smallSelectionInterior } from './selection-handles'
+import { sketchStrokeBodyMove } from './canvas-selection-boundary'
 import { LINE_ENDPOINT_CURSOR, lineEndpointDragPatch, lineEndpointHit, lineEndpointVertices } from './line-endpoint-handles'
 import { figmaRotationDegrees, formatFigmaAngle, panelRotationAfterDrag, panelRotationDragSample } from './rotation-field'
 import { scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
@@ -149,14 +149,7 @@ import { cropImageNode, flipImageTransform, imageFrameSize, imageNaturalSize, ma
 import { cancelImageCropEdit, cancelImageCropSession, clearPlaceImageQueue, commitImageCropEdit, finishImageCropEdit, imageCropEditOwned, imageCropSnapshot, isPlaceQueueCurrent, placeImageSnapshot, previewImageCrop, requestImageCrop, subscribeImageCrop, subscribePlaceImage } from './image-editing'
 import { BitmapEditOverlay } from './BitmapEditOverlay'
 import { embeddedRasterUri } from './raster-assets'
-import {
-  bitmapEditSnapshot,
-  closeBitmapEdit,
-  isBitmapLayer,
-  primaryImageFill,
-  requestBitmapEdit,
-  subscribeBitmapEdit,
-} from './bitmap-pixel-edit'
+import { bitmapEditSnapshot, closeBitmapEdit, isBitmapLayer, primaryImageFill, requestBitmapEdit, subscribeBitmapEdit } from './bitmap-pixel-edit'
 import { PencilInput, freehandNode, freehandToolActionLabel, isFreehandColor, type PencilSettings, type FreehandTool } from './freehand'
 import { FreehandPreview, type FreehandPreviewHandle } from './FreehandPreview'
 import { brushPreviewSettings } from './draw-brush-style'
@@ -187,7 +180,7 @@ import { PEN_HIT_PX, constrainToAngles, penHandleMove, penHitsNetwork, penPointe
 import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedGroupHoverHit, selectedChildDragIntent, selectedOwnedDragIntent, selectedHitBehind, selectionPointerDown, frameTitleHit, frameTitleTargetId } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback } from './canvas-move-feedback'
-import { clampRotationHintPosition, formatRotationHint, mountGestureFollow, gestureHoldSuperseded, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
+import { clampRotationHintPosition, formatRotationHint, gestureFollowCoversIds, mountGestureFollow, gestureHoldSuperseded, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
 import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview } from './group-drag-preview'
 import { collectRotationGestureObstacles, isRotationCompositeLayer, mountRotationComposite, mountRotationSource, prepareRotationGesturePlan, rotationCompositePlan, rotationSourceCandidateBox } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
@@ -3637,9 +3630,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (e.button === 0 && e.ctrlKey && !rotationShortcut.current && /Mac|iPhone|iPad/.test(navigator.platform)) return
     const rightClickPan = e.button === 2 && uiMode === 'figma' && interfacePreference.getSnapshot().figmaRightClickDragToPan
     const navigation = e.button === 1 || rightClickPan || space.current || editor.state.tool === 'hand'
-    if (!kind && !navigation && state.tool === 'select' && e.button === 0 && !space.current && displayViewRef.current.zoom > 16 && (target === host.current || target === stage.current) &&
-        !(uiMode === 'sketch' && deepSelectChord(e, shortcutPlatform()))) {
-      const rotateHandle = selectionRotateHandleAtPoint(transformHandles, screenToWorld(displayViewRef.current, screenPoint(e)), canRotateSelection, state.tool)
+    if (!kind && !navigation && e.button === 0 && !space.current && state.tool === 'select' && (target === host.current || target === stage.current) && !(uiMode === 'sketch' && deepSelectChord(e, shortcutPlatform()))) {
+      const rotateHandle = selectionRotateHandleAtPoint(selectionHandles(selectionChromeCorners, displayViewRef.current.zoom), screenToWorld(displayViewRef.current, screenPoint(e)), canRotateSelection, state.tool)
       if (rotateHandle !== null) { kind = 'rotate'; handle = rotateHandle }
     }
     if ((!navigation && (editor.state.busy || !geometryReady)) || (e.button !== 0 && e.button !== 1 && !rightClickPan)) {
@@ -4391,15 +4383,17 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       dropGestureFollow()
       return
     }
-    if (gestureFollow.current?.holding) dropGestureFollow()
-    if (isRotationCompositeLayer(gestureFollow.current)) {
-      gestureFollow.current.place(matrix, screen, degrees)
-      return
+    const source = d.sourceDocument || state.doc, held = gestureFollow.current
+    const presentedRotationSource = rotationPresentationMatchesSource(presentedSignal.getSnapshot().frame, source, editor.sessionGeneration, state.page)
+    if (held?.rotatable && !held.rotationSource && gestureFollowCoversIds(held, d.ids)) { held.reclaim?.(); held.place(matrix, screen, degrees); return }
+    if (held?.holding) {
+      if (held.rotationSource && gestureFollowCoversIds(held, d.ids)) held.reclaim?.()
+      else { if (!presentedRotationSource && gestureFollowCoversIds(held, d.ids)) return; dropGestureFollow() }
     }
+    if (!presentedRotationSource && !(gestureFollow.current?.rotationSource && gestureFollowCoversIds(gestureFollow.current, d.ids))) { d.rotationSourceRejected = true; d.rotationCompositePlan = null; return }
     const trySource = !d.rotationSourceRejected && d.ids.length === 1
     if (trySource) {
       const id = d.ids[0]
-      const source = d.sourceDocument || state.doc
       const node = source.nodes[id]
       const world = d.matrices[id]
       const documentSpace = source.colorManagement?.documentSpace ?? 'srgb'
