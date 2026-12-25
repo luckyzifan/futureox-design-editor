@@ -21,8 +21,24 @@ import { rectangularGradientBorder } from './stroke-profile'
 import { figReceipt } from './fig-document'
 import { immutableDocument } from './immutable-document'
 import { resourceLimits } from './resource-budget'
+import {
+  readSliceIncludedLayerIds,
+  readSliceLayerMode,
+  resolveSliceIncludedNodeIds,
+  setSliceIncludedLayerIds,
+  setSliceLayerMode,
+  type SketchSliceLayerMode,
+} from './slice-export-layers'
 
 export { defaultLayerExportSetting } from './model'
+export {
+  readSliceIncludedLayerIds,
+  readSliceLayerMode,
+  resolveSliceIncludedNodeIds,
+  setSliceIncludedLayerIds,
+  setSliceLayerMode,
+  type SketchSliceLayerMode,
+} from './slice-export-layers'
 export type SketchExportSize = { unit: 'x' | 'w' | 'h'; value: number }
 export type FitTrimmed = { axis: 'width' | 'height'; remainingPixels: number }
 
@@ -37,6 +53,7 @@ export type ExportTarget = (
       includePageBackground?: boolean
       exportGroupContentsOnly?: boolean
       groupNodeId?: string
+      includedLayerIds?: string[]
       backgroundColor?: string
     }
 ) & { fitTrimmed?: FitTrimmed; transparentBackground?: boolean }
@@ -621,13 +638,17 @@ export function sliceExportTarget(doc: DesignDocument, id: string): Extract<Expo
   }
   ux = ux || 0; uy = uy || 0; vx = vx || 0; vy = vy || 0; ox = ox || 0; oy = oy || 0
   const trim = sketchTrimsExport(doc, n) ? { trimTransparentPixels: true } : {}
-  const groupNodeId = readSliceExportGroupContentsOnly(doc, n) ? sliceParentContainerId(doc, id) : undefined
+  const layerMode = readSliceLayerMode(doc, n)
+  const groupNodeId = layerMode === 1 ? sliceParentContainerId(doc, id) : undefined
   const groupOnly = groupNodeId ? { exportGroupContentsOnly: true, groupNodeId } : {}
+  const includedOnly = layerMode === 2
+    ? { includedLayerIds: resolveSliceIncludedNodeIds(doc, pageIdForNode(doc, id), readSliceIncludedLayerIds(doc, n)) }
+    : {}
   const sliceBg = readSliceBackgroundColor(doc, n)
   const bg = sliceBg ? { backgroundColor: sliceBg } : {}
   if (uy === 0 && vx === 0 && ux > 0 && vy > 0)
-    return { kind: 'slice', ...trim, ...groupOnly, ...bg, bounds: { x: ox, y: oy, width, height } }
-  return { kind: 'slice', ...trim, ...groupOnly, ...bg, bounds: { x: 0, y: 0, width, height }, transform: [ux, uy, vx, vy, ox, oy] }
+    return { kind: 'slice', ...trim, ...groupOnly, ...includedOnly, ...bg, bounds: { x: ox, y: oy, width, height } }
+  return { kind: 'slice', ...trim, ...groupOnly, ...includedOnly, ...bg, bounds: { x: 0, y: 0, width, height }, transform: [ux, uy, vx, vy, ox, oy] }
 }
 
 /** Build the slice target from the dialog's editable region fields. Canvas
@@ -641,6 +662,7 @@ export function sliceRegionTarget(
     selectedSliceId?: string
     hasGroup?: boolean
     groupOnly?: boolean
+    includedLayerIds?: readonly string[]
     backgroundColor?: string
     format?: string
     figmaMode?: boolean
@@ -650,6 +672,12 @@ export function sliceRegionTarget(
   const groupNodeId = options.selectedSliceId && options.groupOnly && options.hasGroup
     ? sliceParentContainerId(doc, options.selectedSliceId)
     : undefined
+  const slicePageId = sliceNode ? pageIdForNode(doc, sliceNode.id) : undefined
+  const includedLayerIds = !groupNodeId && options.includedLayerIds !== undefined
+    ? resolveSliceIncludedNodeIds(doc, slicePageId, options.includedLayerIds)
+    : !groupNodeId && sliceNode && readSliceLayerMode(doc, sliceNode) === 2
+      ? resolveSliceIncludedNodeIds(doc, slicePageId, readSliceIncludedLayerIds(doc, sliceNode))
+      : undefined
   const trim = sliceNode && sketchTrimsExport(doc, sliceNode) ? { trimTransparentPixels: true as const } : {}
   const includePageBackground = sliceNode && figmaSliceIncludesPageBackground(doc, sliceNode, options.figmaMode)
     ? { includePageBackground: true as const }
@@ -661,6 +689,7 @@ export function sliceRegionTarget(
     ...includePageBackground,
     ...(options.transform ? { transform: [...options.transform] } : {}),
     ...(groupNodeId ? { exportGroupContentsOnly: true, groupNodeId } : {}),
+    ...(includedLayerIds !== undefined ? { includedLayerIds } : {}),
     ...(options.backgroundColor ? { backgroundColor: options.backgroundColor } : {}),
   }
 }
@@ -967,6 +996,9 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   const sliceGroup = target.kind === 'slice' && target.exportGroupContentsOnly && target.groupNodeId
     ? target.groupNodeId
     : undefined
+  const sliceIncluded = target.kind === 'slice' && target.includedLayerIds !== undefined
+    ? new Set(target.includedLayerIds)
+    : undefined
   const inSlice = (bounds: Bounds) => !slice || intersectBounds(bounds, slice) !== null
   if (sketchSiblingClip(doc, target) === 'complex') issues.add('蒙版')
   const page = scopePageRoots ? doc.pages.find(page => page.id === pageId) : undefined
@@ -1066,6 +1098,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
     for (const entry of scene(doc, pageId)) {
       if (selected && !selected.has(entry.id) && !entry.ancestors.some(id => selected.has(id))) continue
       if (sliceGroup && entry.id !== sliceGroup && !entry.ancestors.includes(sliceGroup)) continue
+      if (sliceIncluded && !sliceIncluded.has(entry.id) && !entry.ancestors.some(id => sliceIncluded.has(id))) continue
       // A slice only owns the pixels inside its bounds; unrelated page layers
       // must not force it to fall back to a raster PDF.
       if (slice && !inSlice(entry.bounds)) continue
@@ -1245,11 +1278,13 @@ export function selectionHasUnboundedColor(
         ? bounds(boxPoints(slice.bounds).map(point => apply(sliceTransform, point)))
         : slice.bounds
       const groupId = slice.exportGroupContentsOnly && slice.groupNodeId ? slice.groupNodeId : undefined
+      const includedSet = slice.includedLayerIds !== undefined ? new Set(slice.includedLayerIds) : undefined
       pageEntries ??= scene(doc, pageId)
       for (const entry of pageEntries) {
         const candidate = doc.nodes[entry.id]
         if (!candidate || candidate.kind === 'slice') continue
         if (groupId && entry.id !== groupId && !entry.ancestors.includes(groupId)) continue
+        if (includedSet && !includedSet.has(entry.id) && !entry.ancestors.some(a => includedSet.has(a))) continue
         const base = entry.hitBounds || entry.bounds
         const scale = Math.max(Math.hypot(entry.matrix[0], entry.matrix[1]), Math.hypot(entry.matrix[2], entry.matrix[3]))
         const effectPad = candidate.effects.reduce((sum, fx) =>

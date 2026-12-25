@@ -106,6 +106,9 @@ function repeatExport(doc: DesignDocument, target: ExportTarget): {doc: DesignDo
   if (target.kind === 'selection') {
     const selected = new Set(target.nodeIds)
     target = {...target,nodeIds:Object.keys(expanded.nodes).filter(id=>selected.has(repeatSourceId(expanded,id)))}
+  } else if (target.kind === 'slice' && target.includedLayerIds !== undefined) {
+    const included = new Set(target.includedLayerIds)
+    target = { ...target, includedLayerIds: Object.keys(expanded.nodes).filter(id => included.has(repeatSourceId(expanded, id))) }
   }
   let stripped = repeatExportDocs.get(expanded)
   if (!stripped) {
@@ -223,14 +226,17 @@ function sliceVectorSnapshot(
   slice: Bounds,
   repeatedVisual: boolean,
   groupNodeId?: string,
+  includedLayerIds?: readonly string[],
 ) {
   const page = doc.pages.find((candidate) => candidate.id === pageId)
   if (!page) throw new Error('导出页面不存在')
   const entries = scene(doc, pageId)
+  const includedSet = includedLayerIds !== undefined ? new Set(includedLayerIds) : undefined
   const inside = entries.filter((entry) => {
     const node = doc.nodes[entry.id]
     if (!node || node.kind === 'slice') return false
     if (groupNodeId && entry.id !== groupNodeId && !entry.ancestors.includes(groupNodeId)) return false
+    if (includedSet && !includedSet.has(entry.id) && !entry.ancestors.some((id) => includedSet.has(id))) return false
     const margin = effectMargin(doc, node, entry.matrix) + strokeMargin(node, entry.matrix)
     const ink = margin > 0 ? grow(entry.hitBounds || entry.bounds, margin) : (entry.hitBounds || entry.bounds)
     return intersectBounds(ink, slice) !== null
@@ -312,8 +318,12 @@ function exportSpatialScope(doc: DesignDocument, pageId: string, target: ExportT
     ? pointBounds(boxPoints(target.bounds).map(point => apply(target.transform!, point)))
     : target.bounds
   const groupId = target.exportGroupContentsOnly && target.groupNodeId ? target.groupNodeId : undefined
+  const includedSet = target.includedLayerIds !== undefined ? new Set(target.includedLayerIds) : undefined
   return entries
-    .filter(entry => (!groupId || entry.id === groupId || entry.ancestors.includes(groupId)) && intersectBounds(entry.bounds, bounds))
+    .filter(entry =>
+      (!groupId || entry.id === groupId || entry.ancestors.includes(groupId)) &&
+      (!includedSet || includedSet.has(entry.id) || entry.ancestors.some(a => includedSet.has(a))) &&
+      intersectBounds(entry.bounds, bounds))
     .map(entry => entry.id)
 }
 function exportAxes(doc: DesignDocument, pageId: string, target: ExportTarget) {
@@ -944,15 +954,21 @@ export function layerExportTarget(doc: DesignDocument, pageId: string, layer: De
   if (options.contentsOnly && !options.useAbsoluteBounds) return baseTarget
   const layout = resolveExportLayout(doc, pageId)
   const laidOut = layout.nodes[layer.id]
-  const target = { kind: 'selection' as const, nodeIds: [layer.id] }
-  const resolved = options.useAbsoluteBounds && laidOut
-    ? { ...target, bounds: pointBounds(boxPoints({ x: 0, y: 0, width: laidOut.width, height: laidOut.height })
-      .map(point => apply(worldMatrix(layout, layer.id), point))) }
-    : target
+  const baseSelectionTarget: Extract<ExportTarget, { kind: 'selection' }> =
+    baseTarget.kind === 'selection' ? baseTarget : { kind: 'selection', nodeIds: [layer.id] }
+  const resolved: Extract<ExportTarget, { kind: 'selection' }> = options.useAbsoluteBounds && laidOut
+    ? {
+        kind: 'selection',
+        nodeIds: [layer.id],
+        bounds: pointBounds(boxPoints({ x: 0, y: 0, width: laidOut.width, height: laidOut.height })
+          .map(point => apply(worldMatrix(layout, layer.id), point))),
+      }
+    : baseSelectionTarget
   if (options.contentsOnly) return resolved
   const axes = !options.useAbsoluteBounds ? exportAxes(layout, pageId, resolved) : undefined
   const measuredDoc = axes?.transform ? projectExportAxes(layout, pageId, axes.transform) : layout
-  const bounds = rasterExportBounds(measuredDoc, pageId, resolved, setting.format)
+  const formatForBounds = figmaMode && setting.format === 'pdf' ? 'pdf-vector' : setting.format
+  const bounds = rasterExportBounds(measuredDoc, pageId, resolved, formatForBounds)
   return axes?.transform
     ? { kind: 'slice', bounds, transform: axes.transform }
     : { kind: 'slice', bounds }
@@ -1214,7 +1230,7 @@ function svgSourceFromAuthored(
   let b = targetBoundsWithCache(doc, pageId, target, sessionScenes)
   if (target.kind === 'slice') {
     const groupNodeId = target.exportGroupContentsOnly && target.groupNodeId ? target.groupNodeId : undefined
-    doc = sliceVectorSnapshot(doc, pageId, target.bounds, hasRepeats(authored), groupNodeId)
+    doc = sliceVectorSnapshot(doc, pageId, target.bounds, hasRepeats(authored), groupNodeId, target.includedLayerIds)
   }
   const clip = sketchSiblingClip(doc, target)
   if (clip === 'complex') throw new Error('SVG 暂不能保留此图层的 Sketch 蒙版，请导出 PNG')
@@ -1274,14 +1290,35 @@ function svgSourceFromAuthored(
   } else if (target.kind === 'slice') {
     if (target.exportGroupContentsOnly && target.groupNodeId) {
       const groupEntry = scene(doc, pageId).find(entry => entry.id === target.groupNodeId)
-      const page = doc.pages.find(p => p.id === pageId)!
-      doc = {
-        ...doc,
-        pages: [{ ...page, children: groupEntry ? [groupEntry.id] : [] }],
-        nodes: { ...doc.nodes },
+      const page = doc.pages.find(p => p.id === pageId)
+      if (page) {
+        doc = {
+          ...doc,
+          pages: [{ ...page, children: groupEntry ? [groupEntry.id] : [] }],
+          nodes: { ...doc.nodes },
+        }
+        if (groupEntry) doc.nodes[groupEntry.id] = { ...doc.nodes[groupEntry.id], transform: [...groupEntry.matrix] }
+        closeVectorExportSnapshot(doc, hasRepeats(authored), pageId)
       }
-      if (groupEntry) doc.nodes[groupEntry.id] = { ...doc.nodes[groupEntry.id], transform: [...groupEntry.matrix] }
-      closeVectorExportSnapshot(doc, hasRepeats(authored), pageId)
+    } else if (target.includedLayerIds !== undefined) {
+      const includedSet = new Set(target.includedLayerIds)
+      const page = doc.pages.find(p => p.id === pageId)
+      if (page) {
+        if (includedSet.size === 0) {
+          doc = { ...doc, pages: [{ ...page, children: [] }], nodes: { ...doc.nodes } }
+        } else if (shouldClipSketchAncestors(doc, { kind: 'selection', nodeIds: target.includedLayerIds })) {
+          doc = isolateSelectionWithAncestorClips(doc, pageId, includedSet).doc
+        } else {
+          const roots = scene(doc, pageId).filter(entry => includedSet.has(entry.id) && !entry.ancestors.some(id => includedSet.has(id)))
+          doc = {
+            ...doc,
+            pages: [{ ...page, children: roots.map(entry => entry.id) }],
+            nodes: { ...doc.nodes },
+          }
+          for (const entry of roots) doc.nodes[entry.id] = { ...doc.nodes[entry.id], transform: [...entry.matrix] }
+        }
+        closeVectorExportSnapshot(doc, hasRepeats(authored), pageId)
+      }
     }
     if (!target.transparentBackground) {
       const pageBackground = target.includePageBackground
@@ -1366,10 +1403,38 @@ export function compatibleSketchSvg(doc:DesignDocument,pageId:string,target:Expo
   return {name:svgExportFileName(targetName(authored,target)),blob:new Blob([new Uint8Array(svgFileBytes(source,compression))],{type:'image/svg+xml'})}
 }
 
-export function svgSource(doc: DesignDocument, pageId: string, target: ExportTarget = {kind:'page'}, scale = 1, precision?: number, textMode: 'outlines' | 'editable' = 'outlines', fontMode: 'references' | 'embed' = 'references', fontEmbeddingAllowed = false, fontByteLimit = 4 * 1024 * 1024, embeddedFonts?: DesignDocument['fonts']) {
+export function svgSource(
+  doc: DesignDocument,
+  pageId: string,
+  target: ExportTarget = { kind: 'page' },
+  scale = 1,
+  precision?: number,
+  textMode: 'outlines' | 'editable' = 'outlines',
+  fontMode: 'references' | 'embed' = 'references',
+  fontEmbeddingAllowed = false,
+  fontByteLimit = 4 * 1024 * 1024,
+  embeddedFonts?: DesignDocument['fonts'],
+  includeIds = false,
+  simplifyStroke = true,
+) {
   if (fontMode === 'embed' && (textMode !== 'editable' || !fontEmbeddingAllowed)) throw new Error('Explicit editable font redistribution permission is required')
   const authored = resolveExportLayout(doc, pageId)
-  return svgSourceFromAuthored(authored, pageId, target, scale, precision, textMode, fontMode, fontEmbeddingAllowed, fontByteLimit, embeddedFonts)
+  return svgSourceFromAuthored(
+    authored,
+    pageId,
+    target,
+    scale,
+    precision,
+    textMode,
+    fontMode,
+    fontEmbeddingAllowed,
+    fontByteLimit,
+    embeddedFonts,
+    undefined,
+    false,
+    includeIds,
+    simplifyStroke,
+  )
 }
 
 export type RasterExportAsset = {
@@ -1510,8 +1575,9 @@ function targetCacheKey(pageId: string, target: ExportTarget): string {
     const t = target.transform ? target.transform.join(',') : ''
     const pbg = target.includePageBackground && !target.transparentBackground ? ':pbg=1' : ''
     const g = target.exportGroupContentsOnly && target.groupNodeId ? `:grp=${target.groupNodeId}` : ''
+    const inc = target.includedLayerIds !== undefined ? `:inc=${target.includedLayerIds.join(',')}` : ''
     const bg = target.backgroundColor ? `:bg=${target.backgroundColor}` : ''
-    return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}${pbg}${g}${bg}${transparent}`
+    return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}${pbg}${g}${inc}${bg}${transparent}`
   }
   const region = target.bounds ? `:${target.bounds.x},${target.bounds.y},${target.bounds.width},${target.bounds.height}` : ''
   const axesMode = target.localAxes ? ':axes=1' : ''
@@ -1538,6 +1604,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       exportDoc: DesignDocument
       renderInput: DesignDocument
       resolvedTarget: ExportTarget
+      sliceNodeIds: string[] | undefined
       materialView: ReturnType<typeof kernelSpatialRasterDocument> | undefined
       spatialProfile: 'figma' | undefined
       rawBounds: Bounds
@@ -1657,12 +1724,46 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       const sliceBackdrop = resolvedTarget.kind === 'slice' && resolvedTarget.backgroundColor && !resolvedTarget.transparentBackground
         ? withExportBackdrop(renderInput, pageId, rawBounds, resolvedTarget.backgroundColor)
         : undefined
+      let finalRenderInput = sliceBackdrop ? sliceBackdrop.doc : renderInput
+      let finalResolvedTarget = resolvedTarget
+      let resolvedSliceNodeIds: string[] | undefined
+      if (resolvedTarget.kind === 'slice' && resolvedTarget.exportGroupContentsOnly && resolvedTarget.groupNodeId) {
+        resolvedSliceNodeIds = sliceBackdrop
+          ? [sliceBackdrop.backdropId, resolvedTarget.groupNodeId]
+          : [resolvedTarget.groupNodeId]
+        finalResolvedTarget = sliceBackdrop
+          ? { ...resolvedTarget, groupNodeId: `${sliceBackdrop.backdropId}\0${resolvedTarget.groupNodeId}` }
+          : resolvedTarget
+      } else if (resolvedTarget.kind === 'slice' && resolvedTarget.includedLayerIds !== undefined) {
+        const includedSet = new Set(resolvedTarget.includedLayerIds)
+        const visibleRoots = includedSet.size > 0
+          ? scene(finalRenderInput, pageId)
+              .filter(entry => includedSet.has(entry.id) && !entry.ancestors.some(id => includedSet.has(id)))
+              .map(entry => entry.id)
+          : []
+        if (visibleRoots.length > 0) {
+          resolvedSliceNodeIds = sliceBackdrop ? [sliceBackdrop.backdropId, ...visibleRoots] : visibleRoots
+        } else if (sliceBackdrop) {
+          resolvedSliceNodeIds = [sliceBackdrop.backdropId]
+        } else {
+          const targetPage = finalRenderInput.pages.find(p => p.id === pageId)
+          if (targetPage) {
+            const emptySliceDoc: DesignDocument = {
+              ...finalRenderInput,
+              pages: [{ ...targetPage, children: [] }],
+              nodes: { ...finalRenderInput.nodes },
+            }
+            closeVectorExportSnapshot(emptySliceDoc, hasRepeats(authored), pageId)
+            finalRenderInput = emptySliceDoc
+          }
+          resolvedSliceNodeIds = undefined
+        }
+      }
       resolved = {
         exportDoc,
-        renderInput: sliceBackdrop ? sliceBackdrop.doc : renderInput,
-        resolvedTarget: sliceBackdrop && resolvedTarget.kind === 'slice' && resolvedTarget.exportGroupContentsOnly && resolvedTarget.groupNodeId
-          ? { ...resolvedTarget, groupNodeId: `${sliceBackdrop.backdropId}\0${resolvedTarget.groupNodeId}` }
-          : resolvedTarget,
+        renderInput: finalRenderInput,
+        resolvedTarget: finalResolvedTarget,
+        sliceNodeIds: resolvedSliceNodeIds,
         materialView,
         spatialProfile,
         rawBounds,
@@ -1670,10 +1771,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       }
       if (cacheKey) rasterTargetCache.set(cacheKey, resolved)
     }
-    const { exportDoc, renderInput, resolvedTarget, materialView, spatialProfile, rawBounds, explicitSelectionBounds } = resolved
-    const sliceNodeIds = resolvedTarget.kind === 'slice' && resolvedTarget.exportGroupContentsOnly && resolvedTarget.groupNodeId
-      ? resolvedTarget.groupNodeId.split('\0').filter(Boolean)
-      : undefined
+    const { exportDoc, renderInput, resolvedTarget, sliceNodeIds, materialView, spatialProfile, rawBounds, explicitSelectionBounds } = resolved
     const scaleBoxes = scales.map((scale) => {
       if (!Number.isFinite(scale) || scale < 0.001 || scale > 128)
         throw new Error('导出倍率必须在 0.001–128 之间')
@@ -1796,7 +1894,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     // their own origin, exactly like the SVG path.
     if (target.kind === 'slice') {
       const groupNodeId = target.exportGroupContentsOnly && target.groupNodeId ? target.groupNodeId : undefined
-      doc = sliceVectorSnapshot(doc, pageId, target.bounds, repeatedVisual, groupNodeId)
+      doc = sliceVectorSnapshot(doc, pageId, target.bounds, repeatedVisual, groupNodeId, target.includedLayerIds)
     }
     doc = omitExportFrameFills(doc, pageId, target)
     const issueTarget = target.kind === 'slice' && target.transform
@@ -1828,7 +1926,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       ? new Set(target.nodeIds)
       : target.kind === 'slice' && target.exportGroupContentsOnly && target.groupNodeId
         ? new Set([target.groupNodeId])
-        : undefined
+        : target.kind === 'slice' && target.includedLayerIds !== undefined
+          ? new Set(target.includedLayerIds)
+          : undefined
     const page = doc.pages.find((p) => p.id === pageId)!
     const roots = selected
       ? scene(doc, pageId).filter(e => selected.has(e.id) && !e.ancestors.some(id => selected.has(id)))

@@ -27,7 +27,15 @@ function matchesFontBytes(data: string, bytes: Uint8Array) {
 /** The only provider is a fixed bundled same-origin asset, never a font URL from a document. */
 export type BundledFontProvider = (signal: AbortSignal) => Promise<Uint8Array>
 export const bundledSvgFont: BundledFontProvider = signal => readKernelAsset('/fonts/NotoSansSC.ttf', SVG_ARTIFACT_LIMITS.fontBytes, signal)
-export async function createSvgArtifact(document: DesignDocument, pageId: string, target: ExportTarget, input: SvgExportOptions, signal: AbortSignal, loadDefault: BundledFontProvider = bundledSvgFont) {
+export async function createSvgArtifact(
+  document: DesignDocument,
+  pageId: string,
+  target: ExportTarget,
+  input: SvgExportOptions,
+  signal: AbortSignal,
+  loadDefault: BundledFontProvider = bundledSvgFont,
+  extra?: { includeIds?: boolean; simplifyStroke?: boolean },
+) {
   const options = validateSvgOptions(input)
   signal.throwIfAborted()
   let doc = kernelLayout(document, immutableDocument(document) ? document : undefined)
@@ -75,7 +83,7 @@ export async function createSvgArtifact(document: DesignDocument, pageId: string
   if (estimatedFontWorkingBytes > SVG_ARTIFACT_LIMITS.estimatedTransientBytes) throw new Error('SVG artifact font working-memory budget exceeded')
   signal.throwIfAborted()
   let result: ReturnType<typeof svgSource>
-  try { result=svgSource(doc,pageId,target,options.scale,options.precision,options.textMode,options.fontMode,options.fontEmbeddingAllowed,SVG_ARTIFACT_LIMITS.fontBytes,embeddedFonts) }
+  try { result=svgSource(doc,pageId,target,options.scale,options.precision,options.textMode,options.fontMode,options.fontEmbeddingAllowed,SVG_ARTIFACT_LIMITS.fontBytes,embeddedFonts,extra?.includeIds,extra?.simplifyStroke) }
   finally { if (doc !== document) kernelLayout(document) }
   if (result.issues.length) throw new Error(`SVG cannot preserve effects: ${result.issues.join(', ')}`)
   const sourceBytes=utf8ByteLength(result.source)
