@@ -1425,12 +1425,23 @@ fn is_sketch_layout_receipt_key(key: &str) -> bool {
     crate::interop::SKETCH_LAYOUT_RECEIPT_KEYS.contains(&key)
 }
 
+fn is_non_variable_binding_key(key: &str) -> bool {
+    is_sketch_layout_receipt_key(key) || key == crate::sketch_keys::TEXT_PATH_SOURCE
+}
+
+fn validate_non_variable_binding(key: &str, value: &str) -> Result<(), String> {
+    if key == crate::sketch_keys::TEXT_PATH_SOURCE && (value.is_empty() || value.len() > 256) {
+        return Err("Invalid text path source binding".into());
+    }
+    Ok(())
+}
+
 fn sketch_layout_receipt_only(node: &crate::scene::Node) -> bool {
     !node.bindings.is_empty()
         && node
             .bindings
             .keys()
-            .all(|key| is_sketch_layout_receipt_key(key))
+            .all(|key| is_non_variable_binding_key(key))
         && node.style_refs.is_empty()
         && node.variable_modes.is_empty()
 }
@@ -1449,6 +1460,11 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             })
         {
             return Err("Bindings require a design system".into());
+        }
+        for n in doc.nodes.values() {
+            for (path, value) in &n.bindings {
+                validate_non_variable_binding(path, value)?;
+            }
         }
         return Ok(());
     };
@@ -1687,7 +1703,8 @@ pub(crate) fn validate_modes(
 fn validate_node(s: &DesignSystem, n: &Node) -> Result<(), String> {
     validate_modes(s, &n.variable_modes)?;
     for (path, id) in &n.bindings {
-        if is_sketch_layout_receipt_key(path) {
+        if is_non_variable_binding_key(path) {
+            validate_non_variable_binding(path, id)?;
             continue;
         }
         let v = s.variables.get(id).ok_or("Missing bound variable")?;
@@ -2265,6 +2282,9 @@ pub(crate) fn override_binding_mask(
         let stale: Vec<String> = out
             .iter()
             .filter(|path| {
+                if is_non_variable_binding_key(path) {
+                    return false;
+                }
                 let Some(var_id) = bindings.get(*path) else {
                     return false;
                 };
@@ -2343,6 +2363,9 @@ pub(crate) fn resolve_node_with_cache(
         return Ok(());
     }
     if system.is_none() && sketch_layout_receipt_only(n) {
+        for (path, value) in &n.bindings {
+            validate_non_variable_binding(path, value)?;
+        }
         return Ok(());
     }
     let s = system.ok_or("Bindings require a design system")?;
@@ -2652,7 +2675,7 @@ pub(crate) fn resolve_node_with_cache(
         let bindings = std::mem::take(&mut n.bindings);
         let applied = (|| -> Result<(), String> {
             for (field, id) in bindings.iter().filter(|(field, _)| {
-                !is_sketch_layout_receipt_key(field)
+                !is_non_variable_binding_key(field)
                     && !field.starts_with("strokeWeights.")
                     && component_variant_path(field).is_none()
             }) {

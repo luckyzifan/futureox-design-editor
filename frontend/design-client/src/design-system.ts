@@ -21,6 +21,7 @@ import { effectiveComponentProperties, remapReferences } from './components'
 import { prototypeInteractionsReference } from './prototype-logic'
 import { interfacePreference } from './interface-preference'
 import { findComponentPage } from './component-pages'
+import { TEXT_PATH_SOURCE_BINDING } from './text-path-link'
 import { migrateVariantAxisBindings, type VariantAxisMigration } from './variant-binding-paths'
 export type VariableValue = string | number | boolean | { alias: string }
 export type VariableCodeSyntax = { WEB?: string; ANDROID?: string; iOS?: string }
@@ -130,8 +131,9 @@ export type DesignDependencyMap = {
   variables: Map<string, string>
   styles: Map<string, string>
 }
-/** Sketch layout metadata stored in `bindings` is not a design-system variable.
- * Mirrors the kernel's `is_sketch_layout_receipt_key` allowlist. */
+/** Sketch layout and text-path link metadata stored in `bindings` are not
+ * design-system variables. Mirrors the kernel's `is_non_variable_binding_key`
+ * allowlist. */
 export const sketchLayoutReceiptBindings: ReadonlySet<string> = new Set([
   'sketchSmartLayout',
   'sketchLegacyConstraints',
@@ -139,6 +141,7 @@ export const sketchLayoutReceiptBindings: ReadonlySet<string> = new Set([
   'sketchStack',
   'sketchModernLayout',
   'sketchSourceTransform',
+  TEXT_PATH_SOURCE_BINDING,
 ])
 export function isSketchLayoutReceiptBinding(path: string) {
   return sketchLayoutReceiptBindings.has(path)
@@ -2188,7 +2191,7 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
     ], collectionKeyMap),
     variables: mapped([
       ...Object.keys(incomingSystem?.variables || {}),
-      ...references.flatMap((n) => Object.values(n.bindings || {})),
+      ...references.flatMap((n) => boundVariableIds(n.bindings)),
     ], variableKeyMap),
     styles: mapped([
       ...Object.keys(incomingSystem?.styles || {}),

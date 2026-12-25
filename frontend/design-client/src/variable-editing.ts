@@ -4,7 +4,7 @@ import { allActions, expressionVariables } from './prototype-logic'
 import { validColor } from './color'
 import { syncSketchSwatchTables } from './sketch-swatch'
 import { cloneValue } from './draft'
-import { emptySystem, effectiveVariableModesForNode, isMotionVariable, MOTION_VARIABLE_SCHEMA, variableValue, type DesignSystem, type VariableValue } from './design-system'
+import { emptySystem, effectiveVariableModesForNode, isMotionVariable, isSketchLayoutReceiptBinding, MOTION_VARIABLE_SCHEMA, variableValue, type DesignSystem, type VariableValue } from './design-system'
 import { allParents } from './geometry'
 import { COMPONENT_PROPERTY_BINDING_PREFIX } from './component-property-variables'
 import { uid, type DesignDocument, type DesignNode } from './model'
@@ -182,7 +182,7 @@ export function variableReferences(doc: DesignDocument, id: string, locale: 'zh-
   }
   for (const n of Object.values(doc.nodes)) for (const { label, value } of refs(n, locale))
     for (const [path, target] of Object.entries(value.bindings || {}))
-      if (target === id) result.push(`${label} · ${path}`)
+      if (!isSketchLayoutReceiptBinding(path) && target === id) result.push(`${label} · ${path}`)
   for (const [styleId, style] of Object.entries(doc.designSystem?.styles || {}))
     for (const [path, target] of Object.entries(style.bindings || {}))
       if (target === id) result.push(`${styleRefPrefix}「${style.name || styleId}」· ${path}`)
@@ -746,11 +746,11 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
   // Pre-resolve every referenced node/override binding before mutating so a
   // broken alias fails closed atomically.
   for (const node of Object.values(doc.nodes)) {
-    if (node.bindings && Object.values(node.bindings).includes(id)) resolveForNode(node.id)
+    if (node.bindings && Object.entries(node.bindings).some(([path, target]) => !isSketchLayoutReceiptBinding(path) && target === id)) resolveForNode(node.id)
     if (node.instance?.overrides) {
       for (const [key, fields] of Object.entries(node.instance.overrides)) {
         const bindings = fields.bindings as Record<string, string> | undefined
-        if (bindings && typeof bindings === 'object' && !Array.isArray(bindings) && Object.values(bindings).includes(id)) {
+        if (bindings && typeof bindings === 'object' && !Array.isArray(bindings) && Object.entries(bindings).some(([path, target]) => !isSketchLayoutReceiptBinding(path) && target === id)) {
           const target = key === '$root' ? node : descendantByOrigin.get(`${node.id}\0${key}`)
           resolveForNode(target?.id ?? node.id)
         }
@@ -779,7 +779,7 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
     const remaining: Record<string, string> = {}
     const owned = new Set<string>()
     for (const [k, target] of Object.entries(node.bindings)) {
-      if (target === id) owned.add(k)
+      if (!isSketchLayoutReceiptBinding(k) && target === id) owned.add(k)
       else remaining[k] = target
     }
     sourceRemainingBindings.set(node.id, remaining)
@@ -800,7 +800,7 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
     for (const [key, fields] of Object.entries(node.instance.overrides)) {
       const bindings = fields.bindings as Record<string, string> | undefined
       if (!bindings || typeof bindings !== 'object' || Array.isArray(bindings)) continue
-      const matchedPaths = Object.entries(bindings).filter(([, target]) => target === id).map(([path]) => path)
+      const matchedPaths = Object.entries(bindings).filter(([path, target]) => !isSketchLayoutReceiptBinding(path) && target === id).map(([path]) => path)
       if (!matchedPaths.length) continue
       const targetNode = key === '$root' ? node : descendantByOrigin.get(`${node.id}\0${key}`)
       const sourceNode = key === '$root'
@@ -822,7 +822,7 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
   // placement-only `componentOverrides.*` or unrecorded instance bindings).
   for (const node of Object.values(doc.nodes)) {
     if (!node.bindings) continue
-    const matchedPaths = Object.entries(node.bindings).filter(([, target]) => target === id).map(([path]) => path)
+    const matchedPaths = Object.entries(node.bindings).filter(([path, target]) => !isSketchLayoutReceiptBinding(path) && target === id).map(([path]) => path)
     if (!matchedPaths.length) continue
     const resolvedVal = resolveForNode(node.id)
     const owner = node.instanceOrigin

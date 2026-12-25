@@ -1692,3 +1692,193 @@ fn glass_noise_texture_variable_bindings_validate_scope_and_resolve() {
         "Depth"
     );
 }
+
+#[test]
+fn text_path_source_binding_coexists_with_variables_and_shared_styles_and_unknown_keys_fail_closed()
+{
+    let key = crate::sketch_keys::TEXT_PATH_SOURCE;
+    let source_shape = json!({
+        "id": "shape-1", "kind": "ellipse", "width": 120., "height": 120.,
+        "fills": [{"kind": "solid", "color": "#cccccc"}]
+    });
+    let text_path_node = |extra_bindings: serde_json::Map<String, Value>,
+                          style_refs: serde_json::Value| {
+        let mut bindings = serde_json::Map::new();
+        bindings.insert(key.into(), json!("shape-1"));
+        bindings.extend(extra_bindings);
+        json!({
+            "id": "path-text", "kind": "text", "width": 120., "height": 120.,
+            "text": "Curved label",
+            "fills": [{"kind": "solid", "color": "#111111"}],
+            "bindings": bindings,
+            "styleRefs": style_refs
+        })
+    };
+
+    // Without a design system: text-path source binding alone validates and resolves.
+    let mut plain_doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 42, "id": "d", "name": "Plain text path",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["shape-1", "path-text"]}],
+        "nodes": {
+            "shape-1": source_shape.clone(),
+            "path-text": text_path_node(serde_json::Map::new(), json!({}))
+        }
+    }))
+    .unwrap();
+    validate(&plain_doc).unwrap();
+    resolve(&mut plain_doc).unwrap();
+    assert_eq!(plain_doc.nodes["path-text"].bindings[key], "shape-1");
+
+    // Adding variables & shared styles afterward (Direction B) and attaching
+    // text-path in a document that already has variables/styles (Direction A)
+    // must both validate and resolve cleanly.
+    let mut variable_bindings = serde_json::Map::new();
+    variable_bindings.insert("fills.0.color".into(), json!("brand-color"));
+    let mut with_system: Document = serde_json::from_value(json!({
+        "schemaVersion": 42, "id": "d", "name": "Text path with design system",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["shape-1", "path-text"]}],
+        "nodes": {
+            "shape-1": source_shape.clone(),
+            "path-text": text_path_node(variable_bindings, json!({"textStyle": "heading"}))
+        },
+        "designSystem": {
+            "collections": {"c": {"name": "Tokens", "modes": ["Light", "Dark"], "defaultMode": "Light"}},
+            "activeModes": {"c": "Dark"},
+            "variables": {
+                "brand-color": {
+                    "name": "Brand", "collection": "c", "kind": "color",
+                    "values": {"Light": "#112233", "Dark": "#44aa88"}
+                }
+            },
+            "styles": {
+                "heading": {
+                    "name": "Heading", "kind": "text",
+                    "value": {"fontId": "default", "weight": 700., "fontSize": 24.}
+                }
+            }
+        }
+    }))
+    .unwrap();
+    validate(&with_system).unwrap();
+    resolve(&mut with_system).unwrap();
+    validate(&with_system).unwrap();
+    let resolved_text = &with_system.nodes["path-text"];
+    assert_eq!(resolved_text.bindings[key], "shape-1");
+    assert_eq!(resolved_text.fills[0].color, "#44aa88");
+    assert_eq!(resolved_text.font_size, 24.);
+
+    // Shared style only (no variables) also coexists with text-path source binding.
+    let mut style_only = with_system.clone();
+    style_only.nodes.get_mut("path-text").unwrap().bindings.remove("fills.0.color");
+    style_only.design_system.as_mut().unwrap().variables.clear();
+    style_only.design_system.as_mut().unwrap().collections.clear();
+    style_only.design_system.as_mut().unwrap().active_modes.clear();
+    validate(&style_only).unwrap();
+    resolve(&mut style_only).unwrap();
+    assert_eq!(style_only.nodes["path-text"].bindings[key], "shape-1");
+
+    // Empty or oversized text-path source binding values fail closed.
+    let mut empty_plain = plain_doc.clone();
+    empty_plain
+        .nodes
+        .get_mut("path-text")
+        .unwrap()
+        .bindings
+        .insert(key.into(), String::new());
+    assert_eq!(
+        validate(&empty_plain).unwrap_err(),
+        "Invalid text path source binding"
+    );
+    let mut oversized = with_system.clone();
+    oversized
+        .nodes
+        .get_mut("path-text")
+        .unwrap()
+        .bindings
+        .insert(key.into(), "x".repeat(257));
+    assert_eq!(
+        validate(&oversized).unwrap_err(),
+        "Invalid text path source binding"
+    );
+
+    // Unknown or forged binding keys still fail closed both with and without a design system.
+    let mut forged_with_system = with_system.clone();
+    forged_with_system
+        .nodes
+        .get_mut("path-text")
+        .unwrap()
+        .bindings
+        .insert("forgedMetadataKey".into(), "shape-1".into());
+    assert_eq!(
+        validate(&forged_with_system).unwrap_err(),
+        "Missing bound variable"
+    );
+    let mut forged_plain = plain_doc;
+    forged_plain
+        .nodes
+        .get_mut("path-text")
+        .unwrap()
+        .bindings
+        .insert("forgedMetadataKey".into(), "shape-1".into());
+    assert_eq!(
+        validate(&forged_plain).unwrap_err(),
+        "Bindings require a design system"
+    );
+
+    // Full Engine::load_document + apply_document_patch bidirectional flow (#6885).
+    let mut dir_a = crate::renderer::Engine::new();
+    let doc_a_before = json!({
+        "schemaVersion": 42, "id": "d-a", "name": "Direction A",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["shape-1", "path-text"]}],
+        "nodes": {
+            "shape-1": source_shape.clone(),
+            "path-text": {
+                "id": "path-text", "kind": "text", "width": 120., "height": 40.,
+                "text": "Curved label", "fills": [{"kind": "solid", "color": "#111111"}]
+            }
+        },
+        "designSystem": {
+            "collections": {"c": {"name": "Tokens", "modes": ["Default"], "defaultMode": "Default"}},
+            "activeModes": {"c": "Default"},
+            "variables": {"v": {"name": "Ink", "collection": "c", "kind": "color", "values": {"Default": "#112233"}}},
+            "styles": {}
+        }
+    });
+    dir_a.load_document(&doc_a_before.to_string()).unwrap();
+    let mut doc_a_after = doc_a_before.clone();
+    doc_a_after["nodes"]["path-text"]["bindings"] = json!({ (key): "shape-1", "fills.0.color": "v" });
+    let patch_a = crate::editing::DocumentPatch::between(
+        &serde_json::from_value(doc_a_before).unwrap(),
+        &serde_json::from_value(doc_a_after).unwrap(),
+    )
+    .unwrap();
+    dir_a.apply_document_patch(&patch_a).unwrap();
+
+    let mut dir_b = crate::renderer::Engine::new();
+    let doc_b_before = json!({
+        "schemaVersion": 42, "id": "d-b", "name": "Direction B",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["shape-1", "path-text"]}],
+        "nodes": {
+            "shape-1": source_shape,
+            "path-text": {
+                "id": "path-text", "kind": "text", "width": 120., "height": 40.,
+                "text": "Curved label", "fills": [{"kind": "solid", "color": "#111111"}],
+                "bindings": { (key): "shape-1" }
+            }
+        }
+    });
+    dir_b.load_document(&doc_b_before.to_string()).unwrap();
+    let mut doc_b_after = doc_b_before.clone();
+    doc_b_after["designSystem"] = json!({
+        "collections": {"c": {"name": "Tokens", "modes": ["Default"], "defaultMode": "Default"}},
+        "activeModes": {"c": "Default"},
+        "variables": {},
+        "styles": {"s": {"name": "Fill", "kind": "paint", "value": [{"kind": "solid", "color": "#3366ff"}]}}
+    });
+    let patch_b = crate::editing::DocumentPatch::between(
+        &serde_json::from_value(doc_b_before).unwrap(),
+        &serde_json::from_value(doc_b_after).unwrap(),
+    )
+    .unwrap();
+    dir_b.apply_document_patch(&patch_b).unwrap();
+}
