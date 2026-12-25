@@ -1,10 +1,10 @@
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import { intersectBounds, intersects, unionBounds } from './geometry'
-import { apply } from './commands/affine'
+import { apply, multiply } from './commands/affine'
 import { retainedCaptureGeometry } from './retained-board-capture'
 import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import {
-  followCamera, visibleFollowBox,
+  followCamera, gestureFollowCoversIds, gestureFollowMatchesView, visibleFollowBox,
   type FollowCamera, type GestureFollowLayer,
 } from './gesture-follow'
 import { SELECTION_BLUE, SELECTION_UNION_STROKE_PX } from './selection-blue'
@@ -233,10 +233,38 @@ export function uniformCropColor(context: Pick<CanvasRenderingContext2D, 'getIma
   return color
 }
 
-export type GroupDragLayer = GestureFollowLayer & { readonly group: true }
+export type GroupDragLayer = GestureFollowLayer & {
+  readonly group: true
+  readonly plan: GroupDragPreviewPlan
+  canPlace(translation: Matrix, margin?: number): boolean
+}
 
 export function isGroupDragLayer(layer: GestureFollowLayer): layer is GroupDragLayer {
   return (layer as GroupDragLayer).group === true
+}
+
+/** Reuse a held group-drag snapshot when the next translation covers the same
+ * selection and camera safely; retire any incompatible held preview. */
+export function reclaimGroupDragLayer(
+  existing: GestureFollowLayer | null,
+  ids: readonly string[],
+  view: FollowCamera,
+  matrix: Matrix,
+  margin: number,
+  drop: () => void,
+): 'reclaimed' | 'none' | 'blocked' {
+  if (!existing) return 'none'
+  if (!isGroupDragLayer(existing)) {
+    if (existing.holding) { drop(); return 'none' }
+    return 'blocked'
+  }
+  if (!existing.holding) return 'none'
+  if (gestureFollowCoversIds(existing, ids) && gestureFollowMatchesView(existing, view) && existing.canPlace(matrix, margin)) {
+    existing.reclaim?.()
+    return 'reclaimed'
+  }
+  drop()
+  return 'blocked'
 }
 
 function snapshotPresentation(host: HTMLElement): { canvas: HTMLCanvasElement; width: number; height: number; pixelRatio: number } | null {
@@ -373,26 +401,40 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
     root.append(svg)
   }
   host.append(root)
+  const capturedView: FollowCamera = { x: options.view.x, y: options.view.y, zoom: options.view.zoom }
   let destroyed = false
   let holding = false
   let waiting: DesignDocument | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  let baseDelta: Matrix | undefined
+  let lastDelta: Matrix | undefined
+  const effectiveDelta = (delta: Matrix) => baseDelta ? multiply(delta, baseDelta) : delta
   const layer: GroupDragLayer = {
     group: true,
+    plan: options.plan,
     ids: options.ids,
+    drawsSelection: Boolean(polygon),
+    view: capturedView,
     get holding() { return holding },
     get waiting() { return waiting },
-    reconceal(next) { if (!destroyed) concealCanvasFeedback(next, options.ids, hidden) },
+    reconceal(next) { if (!destroyed && !holding) concealCanvasFeedback(next, options.ids, hidden) },
+    canPlace(worldDelta, margin = 0) {
+      const effective = effectiveDelta(worldDelta)
+      return !destroyed && !!groupDragDeviceOffset(effective, capturedView.zoom, pixelRatio) &&
+        groupDragFits(options.plan, effective, margin)
+    },
     place(worldDelta, _screen) {
       if (destroyed) return
       const started = import.meta.env.DEV ? performance.now() : 0
-      const offset = groupDragDeviceOffset(worldDelta, options.view.zoom, pixelRatio)
+      const effective = effectiveDelta(worldDelta)
+      const offset = groupDragDeviceOffset(effective, capturedView.zoom, pixelRatio)
       if (!offset) return
+      lastDelta = effective
       for (const sprite of placed) sprite.style.transform = `translate(${offset.x}px, ${offset.y}px)`
       if (polygon) {
-        const camera = followCamera(options.view)
+        const camera = followCamera(capturedView)
         polygon.setAttribute('points', options.corners.map(corner => {
-          const at = apply(camera, apply(worldDelta, corner))
+          const at = apply(camera, apply(effective, corner))
           return `${at.x},${at.y}`
         }).join(' '))
       }
@@ -402,16 +444,25 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
         root.dataset.placeSamples = JSON.stringify(samples.slice(-120))
       }
     },
-    holdForCommit() { holding = true },
+    holdForCommit() {
+      holding = true
+      baseDelta = lastDelta
+      if (polygon) polygon.style.display = 'none'
+      restoreCanvasFeedbackVisibility(hidden)
+    },
     reclaim() {
       clearTimeout(timer)
       timer = undefined
       waiting = undefined
       holding = false
+      if (polygon) polygon.style.display = ''
+      if (!destroyed) concealCanvasFeedback(host, options.ids, hidden)
     },
     waitFor(next) {
       holding = true
       waiting = next
+      if (polygon) polygon.style.display = 'none'
+      restoreCanvasFeedbackVisibility(hidden)
       clearTimeout(timer)
       timer = setTimeout(() => layer.destroy(), 4000)
     },

@@ -80,6 +80,7 @@ export class PageTranslation {
   private active = false
   private phaseRevoked = false
   private clippedInputClosed = false
+  private handoffCommitted = false
   private releaseCamera?: BoardViewport
   private boardCommit?: { document: DesignDocument; camera: BoardViewport }
   private fractional = false
@@ -294,6 +295,14 @@ if (this.clippedInputClosed) return null
       : null
   }
   readonly control: GpuMoveControl = {
+    applyHistoryDocument: () => {
+      // A history command supersedes any active or revoked retained preview.
+      // Retire stale sprites immediately so they never cover the restored frame.
+      if (this.phaseRevoked || this.active || this.handoffSnap || this.boardCommit) {
+        this.clear()
+        this.changed()
+      }
+    },
     releaseInput: (gesture) => {
       if (this.srgbBoard?.clipped || (this.phaseRevoked && this.canShowHandoff)) this.clippedInputClosed = true
       if (gesture === 'move' && this.active && !this.phaseRevoked) {
@@ -390,6 +399,14 @@ if (this.clippedInputClosed) return null
       const camera = clipped?.camera ?? this.releaseCamera
       this.releaseCamera = undefined
       if (clipped) this.clippedInputClosed = true
+      if (this.phaseRevoked && this.plan) {
+        if (document !== this.plan.document) this.handoffCommitted = true
+        else if (this.clippedInputClosed && this.canShowHandoff) {
+          this.clear()
+          this.changed()
+          return
+        }
+      }
       if (!this.active || this.phaseRevoked) return
       const offset = this.delta(document)
       if (offset && (!this.clippedPoseCovered(offset) || !this.reusableOffset(offset))) {
@@ -423,12 +440,24 @@ if (this.clippedInputClosed) return null
     // clipped pose must not become the source of that new gesture.
     if (this.clippedInputClosed && props?.active && this.props?.active === false) this.clear()
     if (props?.active && this.props?.active === false) this.boardCommit = undefined
+    if (this.phaseRevoked && (this.handoffCommitted || this.clippedInputClosed) &&
+        props?.active === false && this.plan && source === this.plan.document && settled === source) {
+      // Immediate Undo after a fractional drag restores the authored scene back
+      // to the settled source (either identical reference or zero-delta clone).
+      // Retire the revoked handoff snap so it never permanently covers x=0.
+      const delta = this.poseDelta(props.document)
+      if (props.document === source || (!!delta && Math.abs(delta.x) < 1e-7 && Math.abs(delta.y) < 1e-7))
+        this.clear()
+    }
     if (this.phaseRevoked) {
       // React refreshes during imperative input still refer to the old
       // authored document. Do not rebind its invalid pixel fast path.
       const sameCapture = !this.canShowHandoff || !!camera && sameBoardViewport(this.srgbBoard!.camera, camera)
       if (allowed && sameCapture && this.plan && props?.epoch === this.epoch && source === this.plan.document &&
-          props?.selection.length === this.plan.ids.length && props.selection.every(id => selectionIds(this.plan!).has(id))) return false
+          props?.selection.length === this.plan.ids.length && props.selection.every(id => selectionIds(this.plan!).has(id))) {
+        this.props = props
+        return false
+      }
       this.clear()
     }
     // Pointer down temporarily replaces the viewport plan before the first
@@ -646,6 +675,7 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
     this.active = false
     this.phaseRevoked = false
     this.clippedInputClosed = false
+    this.handoffCommitted = false
     this.releaseCamera = undefined
     this.boardCommit = undefined
     this.pendingPose = undefined
@@ -658,6 +688,9 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
   private shownOffset(live?: DesignDocument) {
     if (!this.phaseRevoked || !this.canShowHandoff) return
     const liveDelta = live ? this.poseDelta(live) : undefined
+    if (live && liveDelta && (this.clippedInputClosed || this.handoffCommitted) &&
+        this.props?.active === false && Math.abs(liveDelta.x) < 1e-7 && Math.abs(liveDelta.y) < 1e-7)
+      return
     const candidate = liveDelta && (live !== this.plan?.document || liveDelta.x !== 0 || liveDelta.y !== 0)
       ? liveDelta : this.handoffSnap
     if (!candidate || !this.clippedPoseCovered(candidate) || !this.poseIntersectsViewport(candidate)

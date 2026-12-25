@@ -1,4 +1,5 @@
 import { effectiveVariableModesForNode, variableValue } from './design-system'
+import type { UiMode } from './interface-preference'
 import type { DesignDocument, DesignNode } from './model'
 
 export const LAST_COLOR_VARIABLE_KEY = 'forma.sketch-last-color-variable.v1'
@@ -49,8 +50,8 @@ export function rememberColorVariableForNode(doc: DesignDocument, nodeId: string
 
 /** New Sketch text layers inherit the last used local Color Variable. Stale
  * or library variables fail closed instead of creating a broken binding. */
-export function applyRememberedColorVariableToNewText(doc: DesignDocument, node: DesignNode): boolean {
-  if (node.kind !== 'text' || node.locked) return false
+export function applyRememberedColorVariableToNewText(doc: DesignDocument, node: DesignNode, uiMode?: UiMode): boolean {
+  if ((uiMode && uiMode !== 'sketch') || node.kind !== 'text' || node.locked) return false
   const stored = readRecord()
   const id = stored?.id
   const variable = id ? doc.designSystem?.variables[id] : undefined

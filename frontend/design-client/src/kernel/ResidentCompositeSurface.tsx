@@ -916,8 +916,10 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       if (canvas.current === el) canvas.current = null
     }
   }, [props.client, props.livePanCamera])
-  useLayoutEffect(() => props.subscribeHistoryChanges?.(() => {
-    const hadInteraction = !!acceptedCamera.current?.actual.interaction ||
+  useLayoutEffect(() => props.subscribeHistoryChanges?.((document) => {
+    const hadTranslationHandoff = !!pageTranslation.current?.handingOff || !!pageTranslation.current?.control.isActive()
+    if (hadTranslationHandoff) pageTranslation.current?.control.applyHistoryDocument?.(document ?? latest.current.sourceDocument)
+    const hadInteraction = hadTranslationHandoff || !!acceptedCamera.current?.actual.interaction ||
       canvas.current?.dataset.interactionActive === 'true'
     if (atomicCanvas.current) {
       presentation.current.retirePendingBitmaps()
