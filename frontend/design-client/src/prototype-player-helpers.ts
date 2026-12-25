@@ -1,6 +1,8 @@
 import type { CSSProperties } from 'react'
 import { apply, boxPoints, inverse, scene, type SceneEntry } from './geometry'
 import type { Bounds, DesignDocument, DesignNode, Point } from './model'
+import { nestedPrototypeClip, type nestedPrototypeView } from './prototype-nested-scroll'
+import type { PrototypeState } from './prototype'
 import { computeStickyScreenTop, type StickySplit } from './prototype-sticky'
 
 export function nestedPrototypeLocalClip(
@@ -231,4 +233,165 @@ export function sampleAnimationClipTimeMs(
         ? clip.durationMs - (elapsed % clip.durationMs)
         : elapsed % clip.durationMs
   return clip.delayMs + phase
+}
+
+export function nestedHotspotClip(
+  nested: ReturnType<typeof nestedPrototypeView>,
+  nestedEntries: ReadonlyMap<string, SceneEntry> | undefined,
+  doc: DesignDocument,
+  entry: SceneEntry,
+  zoom: number,
+): string | undefined {
+  if (!nestedEntries) return undefined
+  return isAxisAlignedHotspotMatrix(entry.matrix)
+    ? nestedPrototypeClip(nested, nestedEntries, entry, zoom)
+    : nestedPrototypeLocalClip(nested.ranges, doc, nestedEntries, entry)
+}
+
+function eventsWatchGamepad(events: unknown): boolean {
+  if (!Array.isArray(events)) return false
+  return events.some(event => !!event && typeof event === 'object' &&
+    (event as { trigger?: unknown; key?: unknown }).trigger === 'key' &&
+    typeof (event as { key?: unknown }).key === 'string' &&
+    (event as { key: string }).key.startsWith('Gamepad:'))
+}
+
+/** Check direct, master component, and instance-override key triggers for Gamepad bindings. */
+export function hasGamepadKeyInteraction(doc: DesignDocument): boolean {
+  if (Object.values(doc.prototype?.interactions ?? {}).some(eventsWatchGamepad)) return true
+  for (const node of Object.values(doc.nodes)) {
+    const overrides = node.instance?.overrides
+    if (!overrides) continue
+    for (const fields of Object.values(overrides)) {
+      if (fields && typeof fields === 'object' && eventsWatchGamepad((fields as { prototypeInteractions?: unknown }).prototypeInteractions)) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/** Collect visible node IDs eligible for keyboard/gamepad triggers. A Sketch
+ * Allow-All overlay (`interaction === 2`) does not block overlays or the base
+ * screen underneath it. */
+export function collectActiveKeyScope(
+  doc: DesignDocument,
+  visibleOverlays: ReadonlyArray<{ id: string; interaction?: number }>,
+  descendants: ReadonlySet<string>,
+): Set<string> {
+  const activeScope = new Set<string>()
+  const walk = (id: string) => {
+    const node = doc.nodes[id]
+    if (!node || node.visible === false) return
+    activeScope.add(id)
+    node.children.forEach(walk)
+  }
+  let blockedBelow = false
+  for (let i = visibleOverlays.length - 1; i >= 0; i--) {
+    const overlay = visibleOverlays[i]
+    if (doc.nodes[overlay.id]) walk(overlay.id)
+    if (overlay.interaction !== 2) {
+      blockedBelow = true
+      break
+    }
+  }
+  if (!blockedBelow) {
+    for (const id of descendants) activeScope.add(id)
+  }
+  return activeScope
+}
+
+export type PrototypeStepResolution = {
+  targetId: string
+  history: string[]
+  forwardHistory?: string[]
+  historyTransitions?: PrototypeState['historyTransitions']
+}
+
+function lastValidIndex(doc: DesignDocument, list: readonly string[] | undefined, current: string): number {
+  if (!list?.length) return -1
+  for (let i = list.length - 1; i >= 0; i--) {
+    const id = list[i]
+    if (id && id !== current && doc.nodes[id]) return i
+  }
+  return -1
+}
+
+/** Resolve `←` / `→` (and Previous/Next Frame buttons) in Figma Present/Inline
+ * against visited history first so skipping an intermediate branch and stepping
+ * back returns to the actual previous visited screen instead of an unvisited
+ * spatial sibling (#6726). */
+export function resolvePrototypeStep(
+  doc: DesignDocument,
+  base: PrototypeState,
+  steppableFrames: ReadonlyArray<{ id: string }>,
+  currentFrameIndex: number,
+  delta: -1 | 1,
+  sketch: boolean,
+): PrototypeStepResolution | undefined {
+  if (!sketch) {
+    if (delta === -1) {
+      const backIdx = lastValidIndex(doc, base.history, base.current)
+      if (backIdx >= 0) {
+        const targetId = base.history[backIdx]
+        return {
+          targetId,
+          history: base.history.slice(0, backIdx),
+          forwardHistory: [...(base.forwardHistory ?? []), base.current].slice(-256),
+          historyTransitions: base.historyTransitions ? base.historyTransitions.slice(0, backIdx) : undefined,
+        }
+      }
+      if (steppableFrames.length > 1 && currentFrameIndex > 0) {
+        const target = steppableFrames[currentFrameIndex - 1]
+        if (target && target.id !== base.current) {
+          return {
+            targetId: target.id,
+            history: [],
+            forwardHistory: [...(base.forwardHistory ?? []), base.current].slice(-256),
+            historyTransitions: undefined,
+          }
+        }
+      }
+      return undefined
+    }
+    const forwardIdx = lastValidIndex(doc, base.forwardHistory, base.current)
+    if (forwardIdx >= 0) {
+      const targetId = base.forwardHistory?.[forwardIdx]
+      if (targetId) {
+        const nextHistory = [...base.history, base.current].slice(-256)
+        return {
+          targetId,
+          history: nextHistory,
+          forwardHistory: base.forwardHistory?.slice(0, forwardIdx),
+          historyTransitions: base.historyTransitions
+            ? [...base.historyTransitions, { duration: 0 }].slice(-nextHistory.length)
+            : undefined,
+        }
+      }
+    }
+  }
+  if (steppableFrames.length <= 1) return undefined
+  const nextIndex = currentFrameIndex < 0 ? 0 : Math.max(0, Math.min(steppableFrames.length - 1, currentFrameIndex + delta))
+  const target = steppableFrames[nextIndex]
+  if (!target || target.id === base.current) return undefined
+  const nextHistory = [...base.history, base.current].slice(-256)
+  return {
+    targetId: target.id,
+    history: nextHistory,
+    forwardHistory: undefined,
+    historyTransitions: base.historyTransitions
+      ? [...base.historyTransitions, { duration: 0 }].slice(-nextHistory.length)
+      : undefined,
+  }
+}
+
+export function canStepPrototype(
+  doc: DesignDocument,
+  state: PrototypeState,
+  steppableFrames: ReadonlyArray<{ id: string }>,
+  currentFrameIndex: number,
+  delta: -1 | 1,
+  sketch: boolean,
+): boolean {
+  return !!resolvePrototypeStep(doc, state, steppableFrames, currentFrameIndex, delta, sketch)
 }

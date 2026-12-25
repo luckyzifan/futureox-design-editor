@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
+import { translateProfessional } from './professional-dialog-messages'
 import { PrototypeOpenLinkEditor } from './PrototypeOpenLinkEditor'
 import { PrototypeLogicBuilder } from './PrototypeLogicBuilder'
 import { validatePrototype } from './automation/interactions'
@@ -796,11 +797,12 @@ export function CanvasPrototypeInteractionPopover({
       </label>
       {action.kind === 'open-link' && <div className="prototype-interaction-url">
         <PrototypeOpenLinkEditor
+          editor={editor}
           url={action.url}
           openInNewTab={action.openInNewTab}
           urlLabel={en ? 'URL' : '链接'}
           newTabLabel={en ? 'Open in new tab' : '在新标签页打开'}
-          tr={tr => tr}
+          tr={source => translateProfessional(source, en ? 'en' : 'zh-CN')}
           onCommit={nextUrl => {
             const result = updateInteraction(en ? 'Change prototype link URL' : '修改原型链接', (_, targetAction) => {
               targetAction.url = nextUrl

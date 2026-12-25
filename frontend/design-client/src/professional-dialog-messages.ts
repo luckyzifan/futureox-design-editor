@@ -189,7 +189,11 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "当前为渐变填充，此处编辑首个色标颜色。": "Gradient fill: editing the first stop color here.",
   "当前首个填充不支持扩展颜色编辑。": "The first fill does not support extended color editing.",
   "解除绑定": "Unbind",
+  "无效的外部原型链接或目标": "Invalid external prototype URL or target",
   "不支持的文件格式；支持 .fd、.sketch、.fig、.svg、.svgz、.pdf、.json 以及 PNG、JPEG、WebP、GIF、TIFF 图片": "Unsupported file format. Supported formats: .fd, .sketch, .fig, .svg, .svgz, .pdf, .json, and PNG, JPEG, WebP, GIF, TIFF images."
+})
+const chineseError: Readonly<Record<string, string>> = Object.freeze({
+  'Invalid external prototype URL or target': '无效的外部原型链接或目标',
 })
 // One lookup for both catalogs, preserving the existing english-over-surface priority.
 const catalogLookup = new Map<string, string>([
@@ -264,7 +268,15 @@ function hasHan(source: string): boolean {
 
 /** Display translation. Unknown diagnostics, authored names and unmatched history summaries stay verbatim. */
 export function translateProfessional(source: string, locale: InterfaceLocale = 'zh-CN', uiMode?: UiMode): string {
-  if (locale !== 'en' || typeof source !== 'string' || source.length === 0) return source
+  if (typeof source !== 'string' || source.length === 0) return source
+  if (locale !== 'en') {
+    if (Object.hasOwn(chineseError, source)) return chineseError[source]
+    if (source.startsWith('Error: ')) {
+      const inner = source.slice(7)
+      if (Object.hasOwn(chineseError, inner)) return `Error: ${chineseError[inner]}`
+    }
+    return source
+  }
   if (source.startsWith('撤销：') || source.startsWith('重做：')) {
     const prefix = source.startsWith('撤销：') ? 'Undo' : 'Redo'
     const inner = source.slice(3)

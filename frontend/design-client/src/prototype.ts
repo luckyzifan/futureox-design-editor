@@ -413,6 +413,10 @@ export type PrototypeState = {
   eventCount?: number
   current: string
   history: string[]
+  /** Visited screens popped by player Back-step (`←` / Previous Frame) so
+   * Forward-step (`→` / Next Frame) retraces the visited path instead of an
+   * unvisited branch; cleared on new navigation or Restart (#6726). */
+  forwardHistory?: string[]
   historyTransitions?: {style?: PrototypeTransitionStyle; duration: number; easing?: PrototypeEasing; springParams?: SpringParams}[]
   overlays: string[]
   values: Record<string, string | number | boolean>
@@ -1631,8 +1635,19 @@ export function stepPrototypeFrameState(
   doc: DesignDocument,
   base: PrototypeState,
   fresh: PrototypeState,
+  options?: {
+    history?: string[]
+    forwardHistory?: string[]
+    historyTransitions?: PrototypeState['historyTransitions']
+  },
 ): PrototypeState {
-  const history = [...base.history, base.current].slice(-256)
+  const history = (options?.history ?? [...base.history, base.current]).slice(-256)
+  const forwardHistory = options?.forwardHistory?.length ? options.forwardHistory.slice(-256) : undefined
+  const historyTransitions = options && 'historyTransitions' in options
+    ? options.historyTransitions
+    : base.historyTransitions
+      ? [...base.historyTransitions, { duration: 0 }].slice(-history.length)
+      : undefined
   const next: PrototypeState = {
     ...fresh,
     values: structuredClone(base.values),
@@ -1647,9 +1662,8 @@ export function stepPrototypeFrameState(
     ...(base.animationRuntime ? { animationRuntime: structuredClone(base.animationRuntime) } : {}),
     ...(base.sectionHistory ? { sectionHistory: structuredClone(base.sectionHistory) } : {}),
     ...(base.maintainedInteractions ? { maintainedInteractions: structuredClone(base.maintainedInteractions) } : {}),
-    ...(base.historyTransitions ? {
-      historyTransitions: [...base.historyTransitions, { duration: 0 }].slice(-history.length),
-    } : {}),
+    ...(historyTransitions?.length ? { historyTransitions } : {}),
+    ...(forwardHistory ? { forwardHistory } : {}),
     history,
     navigation: { serial: (base.navigation?.serial ?? 0) + 1, preserveScroll: false },
   }
@@ -1873,6 +1887,7 @@ export function prototypeEvent(
         if (!planned && !style && a.transitionShouldSmartAnimate !== false && next.transitionMs > 0)
           next.transitionFallback = 'opacity'
         next.current = target
+        delete next.forwardHistory
         if (next.overlays.length) unwindMaintainedInteractions(doc, next, next.overlays)
         next.overlays = []; next.overlayPositions = []
         next.scrollTarget = undefined

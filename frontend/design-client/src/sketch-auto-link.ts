@@ -3,6 +3,7 @@ import type { Bounds, DesignDocument } from './model'
 import type { Interaction, PrototypeAction } from './prototype'
 import { outerPrototypeFrame } from './prototype-flows'
 import { interfacePreference, type SketchFrameOrder } from './interface-preference'
+import { sketchOverlay } from './sketch-overlay'
 
 /** A relative link uses its source as the anchor in the existing typed action.
  * Keep the historical FD marker. Direction is an app preference, never
@@ -41,9 +42,9 @@ export function nextSketchFrame(doc: DesignDocument, source: string, order = act
   const visit = (ids: string[]) => {
     for (const id of ids) {
       const node = doc.nodes[id]
-      if (!node.visible || node.instanceOrigin) continue
+      if (!node || !node.visible || node.instanceOrigin || node.componentSet) continue
       if (node.kind === 'section') visit(node.children)
-      if (node.kind === 'frame') frames.push({ id, ...rectangle(id), row: 0 })
+      if (node.kind === 'frame' && !sketchOverlay(doc, node)) frames.push({ id, ...rectangle(id), row: 0 })
     }
   }
   visit(page.children)

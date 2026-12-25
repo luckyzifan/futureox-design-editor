@@ -4,6 +4,7 @@ import { internalPageIds } from './fig-document'
 import { allParents } from './geometry'
 import type { ComponentProperty, DesignDocument, DesignNode } from './model'
 import { allActions, expressionVariables } from './prototype-logic'
+import { sketchBackdropSwatchId, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { sketchFrameTargets } from './sketch-prototype-actions'
 
 function subset<T>(source: Record<string, T> | undefined, ids: Set<string>) {
@@ -34,6 +35,33 @@ function scanRasterReferences(fields: { fills?: unknown; strokes?: unknown }, re
       }
     }
   }
+}
+
+function scanPaintSourceNodes(fields: { fills?: unknown; strokes?: unknown }, include: (id?: string) => void) {
+  if (Array.isArray(fields.fills)) {
+    for (const paint of fields.fills) {
+      if (paint && typeof paint === 'object' && typeof (paint as { sourceNodeId?: unknown }).sourceNodeId === 'string') {
+        include((paint as { sourceNodeId: string }).sourceNodeId)
+      }
+    }
+  }
+  if (Array.isArray(fields.strokes)) {
+    for (const stroke of fields.strokes) {
+      if (stroke && typeof stroke === 'object' && 'paint' in stroke) {
+        scanPaintSourceNodes({ fills: [(stroke as { paint?: unknown }).paint] }, include)
+      }
+    }
+  }
+}
+
+function forEachTrackPaintFields(
+  track: NonNullable<DesignDocument['animations']>[number]['tracks'][number],
+  visit: (fields: { fills?: unknown; strokes?: unknown }) => void,
+) {
+  for (const keyframe of track.keyframes) visit(keyframe.value)
+  for (const keyframe of track.authoredKeyframes ?? []) visit(keyframe.value)
+  for (const keyframe of track.properties?.fills ?? []) visit({ fills: keyframe.value })
+  for (const keyframe of track.properties?.strokes ?? []) visit({ strokes: keyframe.value })
 }
 
 function uniqueAnimations(doc: DesignDocument, nodes: Set<string>) {
@@ -107,6 +135,39 @@ export function sketchPreviewSnapshot(doc: DesignDocument, start: string): Desig
   proto?.flows?.forEach(flow => include(flow.startNode))
 
   const expanded = new Set<string>()
+  const animationsByNode = new Map<string, NonNullable<DesignDocument['animations']>[number]['tracks']>()
+  for (const clip of doc.animations ?? []) {
+    for (const track of clip.tracks) {
+      const list = animationsByNode.get(track.nodeId)
+      if (list) list.push(track)
+      else animationsByNode.set(track.nodeId, [track])
+    }
+  }
+  const scanInteractions = (events: unknown) => {
+    if (!Array.isArray(events)) return
+    for (const raw of events) {
+      if (!raw || typeof raw !== 'object') continue
+      const event = raw as { condition?: { variable?: unknown }; actions?: unknown; endActions?: unknown }
+      if (typeof event.condition?.variable === 'string' && event.condition.variable) variables.add(event.condition.variable)
+      const list = [
+        ...(Array.isArray(event.actions) ? event.actions : []),
+        ...(Array.isArray(event.endActions) ? event.endActions : []),
+      ]
+      for (const a of allActions(list)) {
+        if (a.kind === 'set-variable' && a.target) variables.add(a.target)
+        else include(a.target)
+        for (const key of [a.targetVariable, a.targetVariableData?.id, a.transitionDurationVar, a.transitionEasingVar])
+          if (key) variables.add(key)
+        for (const v of expressionVariables(a.expression)) variables.add(v.id)
+      }
+    }
+  }
+  const scanStylePaintSources = (refs: Record<string, string> | undefined) => {
+    for (const styleId of Object.values(refs ?? {})) {
+      const style = doc.designSystem?.styles[styleId]
+      if (style?.kind === 'paint') scanPaintSourceNodes({ fills: style.value, strokes: style.strokes }, include)
+    }
+  }
   const visitNode = (id: string, includeChildren: boolean) => {
     nodes.add(id)
     const n = doc.nodes[id]
@@ -118,33 +179,41 @@ export function sketchPreviewSnapshot(doc: DesignDocument, start: string): Desig
     swapProperties(n.component?.properties)
     swapProperties(n.componentSetProperties)
     include(n.connector?.from.nodeId); include(n.connector?.to.nodeId)
-    for (const event of proto?.interactions[id] ?? []) {
-      if (event.condition) variables.add(event.condition.variable)
-      for (const a of allActions([...event.actions, ...(event.endActions ?? [])])) {
-        if (a.kind === 'set-variable' && a.target) variables.add(a.target)
-        else include(a.target)
-        for (const key of [a.targetVariable, a.targetVariableData?.id, a.transitionDurationVar, a.transitionEasingVar])
-          if (key) variables.add(key)
-        for (const v of expressionVariables(a.expression)) variables.add(v.id)
+    scanPaintSourceNodes(n, include)
+    scanStylePaintSources(n.styleRefs)
+    for (const fields of Object.values(n.instance?.overrides ?? {})) {
+      if (!fields || typeof fields !== 'object') continue
+      const record = fields as Partial<DesignNode> & { prototypeInteractions?: unknown }
+      scanPaintSourceNodes(record, include)
+      scanStylePaintSources(record.styleRefs)
+      scanInteractions(record.prototypeInteractions)
+    }
+    for (const track of animationsByNode.get(id) ?? []) {
+      forEachTrackPaintFields(track, fields => scanPaintSourceNodes(fields, include))
+    }
+    scanInteractions(proto?.interactions[id])
+  }
+  const expand = () => {
+    let progressed = true
+    while (progressed) {
+      progressed = false
+      for (const id of pending) {
+        if (expanded.has(id)) continue
+        expanded.add(id)
+        progressed = true
+        visitNode(id, true)
+      }
+      // Ancestor sections retained for placement get their own properties and
+      // dependencies scanned without pulling in unrelated sibling layers.
+      for (const id of [...nodes]) {
+        if (expanded.has(id)) continue
+        expanded.add(id)
+        progressed = true
+        visitNode(id, false)
       }
     }
   }
-  const expand = () => {
-    for (const id of pending) {
-      if (expanded.has(id)) continue
-      expanded.add(id)
-      visitNode(id, true)
-    }
-  }
   expand()
-  // Ancestor sections retained for placement get their own properties and
-  // dependencies scanned without pulling in unrelated sibling layers.
-  for (const id of [...nodes]) {
-    if (expanded.has(id)) continue
-    expanded.add(id)
-    visitNode(id, false)
-  }
-  if (pending.size) expand()
 
   const selected = subset(doc.nodes, nodes)
   for (const [id, node] of Object.entries(selected)) {
@@ -156,13 +225,29 @@ export function sketchPreviewSnapshot(doc: DesignDocument, start: string): Desig
       scanRasterReferences(fields, rasterRefs)
       textFonts(fields)
     }
+    for (const swatch of [
+      sketchOverlay(doc, node)?.backdrop?.fill?.color?.swatchID,
+      sketchFlowOverlay(doc, node)?.backdrop?.fill?.color?.swatchID,
+    ]) {
+      const resolved = sketchBackdropSwatchId(doc, swatch)
+      if (resolved) variables.add(resolved)
+    }
+  }
+
+  const animations = uniqueAnimations(doc, nodes)
+  for (const clip of animations) {
+    for (const track of clip.tracks) {
+      forEachTrackPaintFields(track, fields => scanRasterReferences(fields, rasterRefs))
+    }
   }
 
   const snapshot: DesignDocument = {
     schemaVersion: doc.schemaVersion, id: doc.id, name: doc.name,
     colorManagement: doc.colorManagement, rasterProfile: doc.rasterProfile,
-    pages: doc.pages.map(({ id, name, background, children }) =>
-      ({ id, name, background, children: children.filter(child => nodes.has(child)) })),
+    pages: doc.pages.map(({ id, name, background, children, variableModes }) => ({
+      id, name, background, children: children.filter(child => nodes.has(child)),
+      ...(variableModes ? { variableModes: cloneValue(variableModes) } : {}),
+    })),
     nodes: selected,
     prototype: proto && { ...proto, interactions: subset(proto.interactions, nodes) },
   }
@@ -210,11 +295,15 @@ export function sketchPreviewSnapshot(doc: DesignDocument, start: string): Desig
     const rasterAssets = Object.fromEntries(
       [...rasterRefs]
         .filter(id => Object.hasOwn(system.rasterAssets ?? {}, id))
-        .map(id => [id, system.rasterAssets![id]]),
+        .map(id => [id, system.rasterAssets?.[id]]),
     )
     const meta = system.sketchContainers
+    const swatchWires = meta?.sketchSwatchVariables && typeof meta.sketchSwatchVariables === 'object' && !Array.isArray(meta.sketchSwatchVariables)
+      ? subset(meta.sketchSwatchVariables as Record<string, unknown>, variables)
+      : undefined
     snapshot.designSystem = {
-      ...(Object.keys(rasterAssets).length ? { rasterAssets } : {}),
+      ...(Object.keys(rasterAssets).length ? { rasterAssets: rasterAssets as NonNullable<DesignDocument['designSystem']>['rasterAssets'] } : {}),
+      ...(system.motionTextStyles ? { motionTextStyles: cloneValue(system.motionTextStyles) } : {}),
       collections: system.collections, activeModes: system.activeModes, variables: subset(system.variables, variables),
       styles: subset(system.styles, styles), libraries: {}, fontSources: subset(system.fontSources, nodes),
       sketchContainers: meta && {
@@ -224,10 +313,10 @@ export function sketchPreviewSnapshot(doc: DesignDocument, start: string): Desig
         textSourceLayouts: subset(meta.textSourceLayouts as Record<string, unknown>, nodes),
         sharedStyleFidelity: subset(meta.sharedStyleFidelity as Record<string, unknown>, styles),
         sharedStyleFades: subset(meta.sharedStyleFades as Record<string, unknown>, styles),
+        ...(swatchWires && Object.keys(swatchWires).length ? { sketchSwatchVariables: swatchWires } : {}),
       },
     }
   }
-  const animations = uniqueAnimations(doc, nodes)
   if (animations.length) snapshot.animations = animations
   if (doc.fonts) snapshot.fonts = subset(doc.fonts, fonts)
   return snapshot

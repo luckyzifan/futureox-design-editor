@@ -1,7 +1,42 @@
+import { pruneAnimations } from './animation'
 import { presentChrome } from './english-chrome'
 import { interfacePreference } from './interface-preference'
 import { defaultSizing, type DesignDocument, type DesignNode } from './model'
-import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { cleanupDeletedNodeMetadata, cleanupDeletedPatternSources } from './pattern-source-cleanup'
+import { prunePrototypeReferences } from './prototype'
+import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding, sketchOrdinaryGroupBinding } from './sketch-node-bindings'
+import { TEXT_PATH_SOURCE_BINDING } from './text-path-link'
+
+const HOTSPOT_STRIPPED_BINDING_KEYS = new Set([
+  'text',
+  'fontSize',
+  'cornerRadius',
+  TEXT_PATH_SOURCE_BINDING,
+  'sketchOverlay',
+  'sketchSourceBitmap',
+  'sketchModernLayout',
+  sketchOrdinaryGroupBinding,
+])
+
+const HOTSPOT_STRIPPED_BINDING_PREFIXES = [
+  'fills.',
+  'strokes.',
+  'strokeWeights.',
+  'effects.',
+  'textStyle.',
+  'textRuns.',
+  'radii.',
+  'layout.',
+  'layoutGrids.',
+  'componentOverrides.',
+  'componentVariants.',
+  'componentVariant.',
+] as const
+
+function isInvalidHotspotBinding(key: string): boolean {
+  return HOTSPOT_STRIPPED_BINDING_KEYS.has(key) ||
+    HOTSPOT_STRIPPED_BINDING_PREFIXES.some(prefix => key.startsWith(prefix))
+}
 
 export function isSketchHotspot(doc: DesignDocument, node: DesignNode | undefined) {
   if (!node) return false
@@ -27,12 +62,17 @@ export function subtreeHasComponentSource(doc: DesignDocument, node: DesignNode)
 /** Use the same paintless rectangle layer and metadata the Sketch importer produces.
  * Preserves existing prototype flows when converting an existing layer to a hotspot (#5152). */
 export function authorSketchHotspot(doc: DesignDocument, node: DesignNode) {
+  const beforeSnapshot: DesignDocument = {
+    ...doc,
+    nodes: { ...doc.nodes },
+    ...(doc.animations ? { animations: [...doc.animations] } : {}),
+  }
+  const removed = new Set<string>()
   if (node.children.length) {
     const removeQueue = [...node.children]
-    const removed = new Set<string>()
     while (removeQueue.length) {
-      const childId = removeQueue.pop()!
-      if (removed.has(childId)) continue
+      const childId = removeQueue.pop()
+      if (!childId || removed.has(childId)) continue
       removed.add(childId)
       const child = doc.nodes[childId]
       if (child?.children.length) removeQueue.push(...child.children)
@@ -63,11 +103,33 @@ export function authorSketchHotspot(doc: DesignDocument, node: DesignNode) {
   delete node.maskType
   delete node.styleRefs
   delete node.layout
+  delete node.layoutGrids
+  delete node.dynamicStroke
+  delete node.pathOffset
+  delete node.strokeWeights
+  delete node.arc
+  delete node.prototypeOverflow
   delete node.instance
   delete node.component
   delete node.componentSet
+  if (node.bindings) {
+    for (const key of Object.keys(node.bindings)) {
+      if (isInvalidHotspotBinding(key)) delete node.bindings[key]
+    }
+    if (!Object.keys(node.bindings).length) delete node.bindings
+  }
+  deleteSketchNodeBinding(doc, node, 'sketchOverlay')
+  deleteSketchNodeBinding(doc, node, 'sketchSourceBitmap')
+  deleteSketchNodeBinding(doc, node, 'sketchModernLayout')
+  deleteSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding)
   node.sizing = { ...defaultSizing(), absolute: true }
   setSketchNodeBinding(doc, node, 'sketchSourceHotspot', 'true')
+  pruneAnimations(doc)
+  if (removed.size) {
+    cleanupDeletedPatternSources(doc, removed)
+    cleanupDeletedNodeMetadata(doc, removed)
+  }
+  prunePrototypeReferences(beforeSnapshot, doc)
   const prototype = doc.prototype ??= { interactions: {} }
   const existing = prototype.interactions[node.id]
   if (!existing?.length) {

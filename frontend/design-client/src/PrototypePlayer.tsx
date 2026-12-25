@@ -35,7 +35,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react'
-import { nestedPrototypeView, nestedPrototypeScroll, nestedPrototypeClip } from './prototype-nested-scroll'
+import { nestedPrototypeView, nestedPrototypeScroll } from './prototype-nested-scroll'
 import { effectiveSketchOverlay, formatSketchBackdropCss, layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { previewDisplayMode, previewHideHints, writePreviewPreference } from './prototype-preview-preferences'
 import { Overlay } from './PrototypeOverlay'
@@ -72,10 +72,14 @@ import {
   type PrototypeGesture,
   type PrototypePointerEvent,
 } from './prototype-triggers'
-import { PlaybackClock, type AnimationSample } from './animation'
+import { applyConcurrentAnimations, usePrototypeAnimations } from './prototype-player-animations'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { computeStickyScreenTop, offsetStickyDocument, prototypeStickySplit } from './prototype-sticky'
+<<<<<<< HEAD
 import { isAxisAlignedHotspotMatrix, layoutFigmaOverlayOffset, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
+=======
+import { canStepPrototype, collectActiveKeyScope, collectTextLinkHotspots, hasGamepadKeyInteraction, layoutFigmaOverlayOffset, nestedHotspotClip, planNestedScrollTo, prototypeHotspotStyle, resolvePrototypeStep, stickyAnchorOffset } from './prototype-player-helpers'
+>>>>>>> origin/pr-6791
 import {
   DEVICE_FRAME_PRESETS,
   DEVICE_SHELL_COLORS,
@@ -377,11 +381,25 @@ export function PrototypePlayer({
   const transition = viewState.transition
   const animateBaseScreen = viewState.transitionTarget !== 'overlay'
   const lightweight = !!viewState.transitionFallback || (!!transition && framesNeedLightweightMotion(snapshot.current, transition.from, transition.to))
+<<<<<<< HEAD
   const smartTransitionActive = animateBaseScreen && !!transition && !lightweight
   useLayoutEffect(() => {
     if (dragScrubbingRef.current || dragClockActiveRef.current || dragPreviewState) return
     const isDirectional = isDirectionalTransitionStyle(viewState.transitionStyle)
     const crossfade = animateBaseScreen && (lightweight || viewState.transitionStyle === 'dissolve' || isDirectional)
+=======
+  const overlayChangeToDissolve = !animateBaseScreen && !!viewState.changeToTransition &&
+    (lightweight || viewState.transitionStyle === 'dissolve')
+  useLayoutEffect(() => {
+    if (dragScrubbingRef.current || dragClockActiveRef.current || dragPreviewState) return
+    const isDirectional = !!viewState.transitionStyle && (
+      viewState.transitionStyle.startsWith('slide-') ||
+      viewState.transitionStyle.startsWith('move-in-') ||
+      viewState.transitionStyle.startsWith('move-out-') ||
+      viewState.transitionStyle.startsWith('push-')
+    )
+    const crossfade = (animateBaseScreen && (lightweight || viewState.transitionStyle === 'dissolve' || isDirectional)) || overlayChangeToDissolve
+>>>>>>> origin/pr-6791
     if ((!transition && !crossfade) || !viewState.transitionMs || reducedMotionRequested()) { setProgress(1); return }
     setProgress(0)
     const stop = startTransitionClock(viewState.transitionMs, setProgress)
@@ -392,7 +410,7 @@ export function PrototypePlayer({
       stop()
       clearTimeout(finish)
     }
-  }, [animateBaseScreen, lightweight, transition, viewState.transitionMs, viewState.transitionSerial, viewState.transitionStyle, viewState.transitionFallback, dragPreviewState])
+  }, [animateBaseScreen, lightweight, overlayChangeToDissolve, transition, viewState.transitionMs, viewState.transitionSerial, viewState.transitionStyle, viewState.transitionFallback, dragPreviewState])
   useLayoutEffect(() => {
     if (!dragClockReleasePendingRef.current) return
     dragClockReleasePendingRef.current = false
@@ -559,64 +577,13 @@ export function PrototypePlayer({
     () => DEVICE_SHELL_COLORS.find((c) => c.id === deviceShellColor) ?? DEVICE_SHELL_COLORS[0],
     [deviceShellColor],
   )
-  const activeAnimationEntry = useMemo(() => {
-    const runtime = viewState.animationRuntime
-    if (!runtime) return undefined
-    const entriesList = Object.values(runtime).filter((item) => {
-      const clipDef = doc.animations?.find((c) => c.id === item.clipId)
-      return !!clipDef && clipDef.pageId === page.id && item.status !== 'stopped'
-    })
-    entriesList.sort((a, b) => b.serial - a.serial)
-    return entriesList[0]
-  }, [viewState.animationRuntime, doc.animations, page.id])
-  const activeAnimationClip = useMemo(
-    () => (activeAnimationEntry ? doc.animations?.find((c) => c.id === activeAnimationEntry.clipId) : undefined),
-    [activeAnimationEntry, doc.animations],
-  )
-  const animationClockRef = useRef(new PlaybackClock())
-  const activeAnimationRef = useRef<{ entry: typeof activeAnimationEntry; clip: typeof activeAnimationClip }>({ entry: undefined, clip: undefined })
-  activeAnimationRef.current = { entry: activeAnimationEntry, clip: activeAnimationClip }
-  const readAnimationInput = (): { animationTimeMs: Record<string, number> } | undefined => {
-    const { entry, clip } = activeAnimationRef.current
-    if (!entry || !clip || entry.status !== 'playing') return undefined
-    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
-    return { animationTimeMs: { [clip.id]: sampleAnimationClipTimeMs(clip, animationClockRef.current.value(now)) } }
-  }
-  const [animationSample, setAnimationSample] = useState<AnimationSample | null>(null)
-  useEffect(() => {
-    const clock = animationClockRef.current
-    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
-    if (!activeAnimationEntry || !activeAnimationClip) {
-      clock.pause(now)
-      setAnimationSample(null)
-      return
-    }
-    if (activeAnimationEntry.status === 'paused') {
-      clock.seek(activeAnimationEntry.timeMs, now)
-      clock.pause(now)
-      setAnimationSample({ clipId: activeAnimationClip.id, timeMs: activeAnimationEntry.timeMs })
-      return
-    }
-    clock.seek(activeAnimationEntry.timeMs, now)
-    clock.play(now)
-    setAnimationSample({ clipId: activeAnimationClip.id, timeMs: activeAnimationEntry.timeMs })
-    let raf = 0
-    const total = activeAnimationClip.delayMs + activeAnimationClip.durationMs
-    const rafFn = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : window.requestAnimationFrame?.bind(window)
-    const cancelRafFn = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : window.cancelAnimationFrame?.bind(window)
-    if (!rafFn) return
-    const tickAnim = (ts: number) => {
-      const t = clock.value(ts)
-      setAnimationSample({ clipId: activeAnimationClip.id, timeMs: sampleAnimationClipTimeMs(activeAnimationClip, t) })
-      if (activeAnimationClip.repeat === 'once' && t >= total) {
-        clock.pause(ts)
-        return
-      }
-      raf = rafFn(tickAnim)
-    }
-    raf = rafFn(tickAnim)
-    return () => cancelRafFn?.(raf)
-  }, [activeAnimationEntry?.clipId, activeAnimationEntry?.status, activeAnimationEntry?.serial, activeAnimationClip])
+  const {
+    activeAnimationEntry,
+    activeAnimationClipsAttr,
+    animationSamples,
+    primaryAnimationSample,
+    readAnimationInput,
+  } = usePrototypeAnimations(doc, page.id, viewState.animationRuntime)
   const devicePadW = device.id === 'none' ? 0 : device.bezelPx * 2 + 8
   const devicePadH = device.id === 'none' ? 0
     : device.bezelPx * 2 + (device.notch === 'browser' ? 22 : 0) + (device.hasChin ? 24 : 0) + 8
@@ -671,26 +638,33 @@ export function PrototypePlayer({
     let right = frame.x + frame.width
     let bottom = frame.y + frame.height
     if (scrollX || scrollY) {
+      const padding = n.layout && n.layout.mode !== 'none' ? n.layout.padding : undefined
+      const padRight = padding?.[1] ?? 0
+      const padBottom = padding?.[2] ?? 0
       const bounds = new Map(entries.map(e => [e.id, e.bounds]))
       for (const layer of entries) {
         if (!descendants.has(layer.id)) continue
+        const isRoot = layer.id === current
+        const start = layer.ancestors.indexOf(current) + 1
+        let isFixed = !isRoot && doc.nodes[layer.id]?.fixedToViewport === true
         let layerRight = layer.bounds.x + layer.bounds.width
         let layerBottom = layer.bounds.y + layer.bounds.height
-        const start = layer.ancestors.indexOf(current) + 1
         for (let i = start; i < layer.ancestors.length; i++) {
           const parent = layer.ancestors[i]
+          if (doc.nodes[parent]?.fixedToViewport === true) isFixed = true
           const clip = bounds.get(parent)
           if (clip && doc.nodes[parent].clip) {
             layerRight = Math.min(layerRight, clip.x + clip.width)
             layerBottom = Math.min(layerBottom, clip.y + clip.height)
           }
         }
-        right = Math.max(right, layerRight)
-        bottom = Math.max(bottom, layerBottom)
+        if (isFixed) continue
+        right = Math.max(right, layerRight + (isRoot ? 0 : padRight))
+        bottom = Math.max(bottom, layerBottom + (isRoot ? 0 : padBottom))
       }
     }
     return { right, bottom }
-  }, [entries, descendants, doc, current, frame.x, frame.y, frame.width, frame.height, scrollX, scrollY])
+  }, [entries, descendants, doc, current, n.layout, frame.x, frame.y, frame.width, frame.height, scrollX, scrollY])
   const contentRight = contentBounds.right
   const contentBottom = contentBounds.bottom
   const contentWidth = scrollX ? Math.max(width, Math.ceil((contentRight - frame.x) * zoom)) :
@@ -1168,19 +1142,7 @@ export function PrototypePlayer({
   const playKey = (key: string) => {
     const canonical = normalizePrototypeKey(key)
     if (!canonical) return false
-    const activeScope = new Set<string>()
-    const topOverlay = visibleOverlays.at(-1)?.id
-    if (topOverlay && doc.nodes[topOverlay]) {
-      const walkOverlay = (id: string) => {
-        const node = doc.nodes[id]
-        if (!node || node.visible === false) return
-        activeScope.add(id)
-        node.children.forEach(walkOverlay)
-      }
-      walkOverlay(topOverlay)
-    } else {
-      for (const id of descendants) activeScope.add(id)
-    }
+    const activeScope = collectActiveKeyScope(doc, visibleOverlays, descendants)
     const matches: Array<{ id: string; interaction: Interaction }> = []
     for (const id of activeScope)
       for (const interaction of effectivePrototypeInteractions(settled, id))
@@ -1196,9 +1158,7 @@ export function PrototypePlayer({
   }
   const playKeyRef = useRef(playKey)
   playKeyRef.current = playKey
-  const watchesGamepad = useMemo(() => Object.values(doc.prototype?.interactions || {}).some(events =>
-    events.some(event => event.trigger === 'key' && event.key?.startsWith('Gamepad:'))),
-    [doc.prototype?.interactions])
+  const watchesGamepad = useMemo(() => hasGamepadKeyInteraction(settled), [settled])
   useEffect(() => {
     if (!watchesGamepad || typeof navigator.getGamepads !== 'function') return
     let previous = new Set<string>()
@@ -1453,6 +1413,8 @@ export function PrototypePlayer({
     [source, page.id, current, sketch, sketchFrameOrder],
   )
   const currentFrameIndex = steppableFrames.findIndex(item => item.id === current)
+  const canStepPrev = canStepPrototype(source, viewState, steppableFrames, currentFrameIndex, -1, sketch)
+  const canStepNext = canStepPrototype(source, viewState, steppableFrames, currentFrameIndex, 1, sketch)
   const stageColor = PRESENTATION_BACKDROPS.find(item => item.id === stageBackdrop)?.color ?? ''
   const stageTone: 'dark' | 'light' = stageBackdrop === 'light' || stageBackdrop === 'white' ? 'light' : 'dark'
   // Layout in design units. A trigger may live in the scrolling content, a
@@ -1481,6 +1443,10 @@ export function PrototypePlayer({
     placed.push({ layer, ...layoutFigmaOverlayOffset(viewState.overlayPositions?.[layer.index], layer.box, { width, height }, scrollPosition, zoom, fixedIds, overlayAnchor) })
   }
   const renderedDoc = stickySplit?.main ?? fixedViews?.main ?? visibleDoc
+  const animatedRenderedDoc = useMemo(
+    () => applyConcurrentAnimations(renderedDoc, page.id, animationSamples, primaryAnimationSample?.clipId),
+    [renderedDoc, page.id, animationSamples, primaryAnimationSample?.clipId],
+  )
   // Keep the last complete preview picture mounted over the next screen until
   // its own surface presents a frame. Instant hotspot navigation used to
   // unmount the painted canvas immediately, exposing the blank page backdrop.
@@ -1488,22 +1454,22 @@ export function PrototypePlayer({
     (lightweight || directionalTransition || viewState.transitionStyle === 'dissolve')
   const activeVisualLayer = useMemo<PrototypeVisualLayer>(() => ({
     key: current,
-    document: renderedDoc,
+    document: animatedRenderedDoc,
     pageId: page.id,
     width: contentRenderWidth,
     height: contentRenderHeight,
     x: -frame.x * zoom - scrollPosition.left,
     y: -frame.y * zoom - scrollPosition.top,
     zoom,
-    animation: animationSample,
+    animation: primaryAnimationSample,
     left: (deviceFrameCrop ? deviceFrameLeft : 0) + scrollPosition.left,
     top: (deviceFrameCrop ? deviceFrameTop : 0) + scrollPosition.top,
     transform: slideOffset,
     transformOrigin: `${contentWidth / 2 - scrollPosition.left}px ${contentHeight / 2 - scrollPosition.top}px`,
     opacity: screenTransitionOpacity,
     radii: frameRadiiCss || undefined,
-  }), [current, renderedDoc, page.id, contentRenderWidth, contentRenderHeight, frame.x, frame.y, zoom,
-    scrollPosition.left, scrollPosition.top, animationSample, deviceFrameCrop, deviceFrameLeft, deviceFrameTop,
+  }), [current, animatedRenderedDoc, page.id, contentRenderWidth, contentRenderHeight, frame.x, frame.y, zoom,
+    scrollPosition.left, scrollPosition.top, primaryAnimationSample, deviceFrameCrop, deviceFrameLeft, deviceFrameTop,
     slideOffset, contentWidth, contentHeight, screenTransitionOpacity, frameRadiiCss])
   const { retainedVisualLayer, onActiveLayerPresented } = usePrototypeFrameLayers(activeVisualLayer)
   useEffect(() => () => {
@@ -1612,22 +1578,24 @@ export function PrototypePlayer({
     setScrollPosition({ left: 0, top: 0 })
   }
   const stepFrame = (delta: -1 | 1) => {
-    if (steppableFrames.length <= 1) return false
-    const nextIndex = currentFrameIndex < 0 ? 0 : Math.max(0, Math.min(steppableFrames.length - 1, currentFrameIndex + delta))
-    const target = steppableFrames[nextIndex]
-    if (!target || target.id === current) return false
+    const base = stateRef.current
+    const step = resolvePrototypeStep(snapshot.current, base, steppableFrames, currentFrameIndex, delta, sketch)
+    if (!step) return false
     // Arrow-key screen stepping is navigation, not a restart: variables,
     // modes and component states must survive the screen change.
-    const base = stateRef.current
     const next = presentation
-      ? presentationFrame(snapshot.current, startPage, target.id) ?? target.id
-      : target.id
+      ? presentationFrame(snapshot.current, startPage, step.targetId) ?? step.targetId
+      : step.targetId
     const fresh = initialPrototype(snapshot.current, next, startPage, sketch)
     cancelDragRevert()
     captureScrollSnapshot()
     setNestedOffsets({})
     setVideoAsset(null)
-    setState(stepPrototypeFrameState(snapshot.current, base, fresh))
+    setState(stepPrototypeFrameState(snapshot.current, base, fresh, {
+      history: step.history,
+      forwardHistory: step.forwardHistory,
+      historyTransitions: step.historyTransitions,
+    }))
     setError('')
     return true
   }
@@ -2277,22 +2245,34 @@ export function PrototypePlayer({
                       className="prototype-hotspot"
                       data-prototype-owner={e.id} data-visible={viewState.layerVisibility?.[e.id]}
                       style={prototypeHotspotStyle(doc.nodes[e.id], e, frame, zoom, {
-                        clipPath: nestedEntries
-                          ? (isAxisAlignedHotspotMatrix(e.matrix)
-                            ? nestedPrototypeClip(nested, nestedEntries, e, zoom)
-                            : nestedPrototypeLocalClip(nested.ranges, doc, nestedEntries, e))
-                          : undefined,
+                        clipPath: nestedHotspotClip(nested, nestedEntries, doc, e, zoom),
                       })}
                       disabled={blockedOwner(e.id) || (!!viewState.transitionFrom && progress < 1)}
                       {...hotspotEvents(e.id)}
                     />
                   )
                 })}
+<<<<<<< HEAD
               <PrototypeTextLinkHotspots doc={doc} entries={entries} entryTable={entryTable} descendants={descendants}
                 excludeFixedIds={fixedIds} excludeStickyIds={stickyIds} frame={frame} zoom={zoom}
                 disabled={blocked || (!!viewState.transitionFrom && progress < 1)} fallbackLabel={tr('文字链接')} keyPrefix="text-link"
                 clipForEntry={nestedEntries ? e => (isAxisAlignedHotspotMatrix(e.matrix) ? nestedPrototypeClip(nested, nestedEntries, e, zoom) : nestedPrototypeLocalClip(nested.ranges, doc, nestedEntries, e)) : undefined}
                 onOpenLink={url => setState(currentState => ({ ...currentState, pendingLink: { url, openInNewTab: true, serial: (currentState.pendingLink?.serial ?? 0) + 1 } }))} />
+=======
+              {collectTextLinkHotspots(doc, entries, descendants, fixedIds, stickyIds, id => effectivePrototypeInteractions(doc, id).length > 0, normalizeSafePrototypeUrl).map(link => {
+                const linkEntry = entryTable.get(link.id)
+                const linkNode = doc.nodes[link.id]
+                if (!linkEntry || !linkNode) return null
+                return (
+                  <button type="button" key={`text-link-${link.id}`} aria-label={`${link.name || tr('文字链接')}: ${link.url}`} title={link.url}
+                    className="prototype-hotspot prototype-text-link-hotspot" data-testid="prototype-text-link-hotspot" data-link-url={link.url}
+                    disabled={blocked || (!!viewState.transitionFrom && progress < 1)}
+                    style={{ ...prototypeHotspotStyle(linkNode, linkEntry, frame, zoom, { clipPath: nestedHotspotClip(nested, nestedEntries, doc, linkEntry, zoom) }), cursor: 'pointer' }}
+                    onClick={event => { event.stopPropagation(); setState(current => ({ ...current, pendingLink: { url: link.url, openInNewTab: true, serial: (current.pendingLink?.serial ?? 0) + 1 } })) }}
+                  />
+                )
+              })}
+>>>>>>> origin/pr-6791
             </div>
           </div>
           {stickySplit && <div data-testid="prototype-sticky-layer"
@@ -2438,7 +2418,14 @@ export function PrototypePlayer({
                   activeHoveredRef.current.delete(source); runPointer({ type: 'leave', id: source })
                 }}
               >
-                <Overlay sketch={sketch} motion={position?.motion} doc={doc} id={id} pageId={pageId}
+                <Overlay sketch={sketch} motion={position?.motion}
+                  dissolvePrevious={overlayChangeToDissolve && progress < 1 && viewState.changeToTransition?.root === id && beforeChangeDoc?.nodes[id]
+                    ? { document: beforeChangeDoc, opacity: viewState.transitionStyle === 'dissolve' ? 1 - slideProgress : 1 - progress }
+                    : undefined}
+                  dissolveOpacity={overlayChangeToDissolve && progress < 1 && viewState.changeToTransition?.root === id
+                    ? (viewState.transitionStyle === 'dissolve' ? slideProgress : progress)
+                    : undefined}
+                  doc={doc} id={id} pageId={pageId}
                   entries={layers} box={box} zoom={zoom}
                   mediaRuntime={viewState.mediaRuntime} onRuntimeSync={syncVideoRuntime}
                   inactive={blockers.some(layer => layer.index > index)} blocked={owner => blockedOwner(owner, index)}
@@ -2515,6 +2502,7 @@ export function PrototypePlayer({
         data-drag-scrub-progress={dragScrubActive ? progress.toFixed(3) : undefined}
         data-active-animation-clip={activeAnimationEntry?.clipId}
         data-active-animation-status={activeAnimationEntry?.status}
+        data-active-animation-clips={activeAnimationClipsAttr}
         data-transition-ms={viewState.transitionMs}
         data-transition-easing={viewState.transitionEasing || 'linear'}
         data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : viewState.transitionStyle === 'dissolve' ? 'dissolve' : directionalTransition ? (isPush ? 'push' : viewState.transitionStyle?.startsWith('move-') ? 'move' : 'slide') : 'none'}
@@ -2739,26 +2727,26 @@ export function PrototypePlayer({
             onLostPointerCapture={cancelInlineDragPointer}
           >
             <strong title={prototypeTitle(n.name, locale)}>{n.name || tr('交互原型预览')}</strong>
-            {steppableFrames.length > 1 && (
+            {(steppableFrames.length > 1 || canStepPrev || canStepNext) && (
               <div className="prototype-inline-pager">
                 <button
                   type="button"
                   className="prototype-icon-btn"
                   data-testid="prototype-prev-frame"
-                  disabled={currentFrameIndex <= 0}
+                  disabled={!canStepPrev}
                   aria-label={playerText.previousFrame[locale]}
                   onClick={() => stepFrame(-1)}
                 >
                   <ChevronLeft size={14} />
                 </button>
                 <span data-testid="prototype-frame-counter">
-                  {currentFrameIndex >= 0 ? currentFrameIndex + 1 : 1} / {steppableFrames.length}
+                  {currentFrameIndex >= 0 ? currentFrameIndex + 1 : 1} / {Math.max(1, steppableFrames.length)}
                 </span>
                 <button
                   type="button"
                   className="prototype-icon-btn"
                   data-testid="prototype-next-frame"
-                  disabled={currentFrameIndex < 0 || currentFrameIndex >= steppableFrames.length - 1}
+                  disabled={!canStepNext}
                   aria-label={playerText.nextFrame[locale]}
                   onClick={() => stepFrame(1)}
                 >
@@ -2912,7 +2900,7 @@ export function PrototypePlayer({
                 type="button"
                 className="prototype-icon-btn"
                 data-testid="prototype-prev-frame"
-                disabled={currentFrameIndex <= 0}
+                disabled={!canStepPrev}
                 aria-label={playerText.previousFrame[locale]}
                 title={`${playerText.previousFrame[locale]} (←)`}
                 onClick={() => stepFrame(-1)}
@@ -2926,7 +2914,7 @@ export function PrototypePlayer({
                 type="button"
                 className="prototype-icon-btn"
                 data-testid="prototype-next-frame"
-                disabled={currentFrameIndex < 0 || currentFrameIndex >= steppableFrames.length - 1}
+                disabled={!canStepNext}
                 aria-label={playerText.nextFrame[locale]}
                 title={`${playerText.nextFrame[locale]} (→)`}
                 onClick={() => stepFrame(1)}
