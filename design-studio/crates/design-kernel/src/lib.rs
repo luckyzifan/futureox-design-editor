@@ -636,6 +636,7 @@ pub fn patch_text_node_utf8(
         .source_doc
         .as_deref()
         .ok_or_else(|| "Load document before text patch".to_string())?;
+    let color_management = source.color_management;
     let mut node = source
         .nodes
         .get(node_id)
@@ -689,7 +690,7 @@ pub fn patch_text_node_utf8(
     }
     node.text.replace_range(start_byte..end_byte, inserted);
     node.derived_path = None;
-    crate::text_model::validate_node(&node)?;
+    crate::text_model::validate_node_with_color(&node, color_management)?;
     let mut patch = editing::DocumentPatch::default();
     patch.nodes.insert(node_id.to_owned(), Some(node));
     engine.apply_document_patch_with_damage(&patch)
