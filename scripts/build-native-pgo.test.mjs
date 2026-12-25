@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { buildNativePgo, checkPackets, compilerIdentity, mergeProfiles, pgoBuild, pgoFeatures, PGO_BINARIES } from './build-native-pgo.mjs'
+import { boltArgs, boltSupportedHost, buildNativePgo, checkPackets, compilerIdentity, mergeProfiles, parsePgoCliArgs, pgoBuild, pgoFeatures, PGO_BINARIES } from './build-native-pgo.mjs'
 
 const script = fileURLToPath(new URL('build-native-pgo.mjs', import.meta.url))
 const host = 'aarch64-apple-darwin'
@@ -56,6 +56,21 @@ test('release phases have a common feature graph, distinct artifacts and matchin
   assert.doesNotMatch(pgoBuild(host, 'use', dir, {}).flags, /crt-static/)
   for (const key of ['RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'LLVM_PROFILE_FILE', 'CARGO_BUILD_TARGET', 'CARGO_PROFILE_RELEASE_OPT_LEVEL'])
     assert.throws(() => pgoBuild(host, 'use', dir, { [key]: 'other' }), /Conflicting/)
+
+  // Linux BOLT post-link relocation flags and fail-closed host guard.
+  const linux = 'x86_64-unknown-linux-gnu'
+  assert.equal(boltSupportedHost(linux), true)
+  assert.equal(boltSupportedHost('aarch64-unknown-linux-gnu'), true)
+  assert.equal(boltSupportedHost(host), false)
+  assert.equal(boltSupportedHost(windows), false)
+  assert.throws(() => pgoBuild(host, 'use', dir, {}, { bolt: true }), /Linux ELF/)
+  const linuxBoltUse = pgoBuild(linux, 'use', dir, {}, { bolt: true })
+  assert.ok(linuxBoltUse.flags.split('\x1f').includes('-Clink-arg=-Wl,--emit-relocs'))
+  assert.equal(linuxBoltUse.flags.split('\x1f').includes('-Cstrip=symbols'), false)
+  assert.deepEqual(parsePgoCliArgs(['--dry-run', '--bolt']), { help: false, mode: '--dry-run', bolt: true })
+  assert.equal(parsePgoCliArgs(['--run', '--bolt', '--bolt']), null)
+  assert.ok(boltArgs('instrument', '/in', '/out', '/p.fdata').includes('--instrument'))
+  assert.ok(boltArgs('optimize', '/in', '/out', '/p.fdata').includes('-reorder-blocks=ext-tsp'))
 })
 
 test('incomplete profiles, empty raw files and rejected or incomplete preparation responses stop the build', t => {

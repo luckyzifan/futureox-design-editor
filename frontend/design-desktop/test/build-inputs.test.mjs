@@ -1,10 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { writeDesktopFixture } from './desktop-build-fixture.mjs'
-import { appleSiliconRowEncoder, FAST_RGBA8_FEATURE, assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, desktopElectronArch, desktopNativeFeatures, nativeBuildEnvironment, isCurrentDesktopBuild, renderExperiments, rendererSwitchEnvironment, staticDxcBuildRequested, targetDetails, UNIVERSAL_DARWIN_TARGET, validateDesktopTarget, BUILD_DIRECTORIES, BUILD_FILES, PROFILING_SIDECAR_MARKER } from '../scripts/build-inputs.mjs'
+import { appleSiliconRowEncoder, FAST_RGBA8_FEATURE, assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, desktopElectronArch, desktopNativeFeatures, nativeBuildEnvironment, isCurrentDesktopBuild, pgoReleaseDir, renderExperiments, rendererSwitchEnvironment, staticDxcBuildRequested, targetDetails, UNIVERSAL_DARWIN_TARGET, validateDesktopTarget, validatePgoReleaseDir, BUILD_DIRECTORIES, BUILD_FILES, PROFILING_SIDECAR_MARKER } from '../scripts/build-inputs.mjs'
 
 test('isolated desktop output is explicit and cannot erase an existing directory or symlink', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'forma-build-output-'))
@@ -457,6 +458,80 @@ test('build preflight validates the manifest target rather than rejecting a cros
     const wrongRustTarget = process.platform === 'linux' ? 'aarch64-apple-darwin' : 'aarch64-unknown-linux-gnu'
     await writeFile(receipt, JSON.stringify({ ...manifest, rustTarget: wrongRustTarget }))
     await assert.rejects(assertCurrentDesktopBuild(desktop, { expectedInputs: manifest.sources }), /target mismatch/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('pgoReleaseDir and validatePgoReleaseDir enforce fail-closed receipt verification', async () => {
+  assert.equal(pgoReleaseDir([], {}), null)
+  assert.equal(pgoReleaseDir([], { FUTUREOX_NATIVE_PGO_DIR: '  /tmp/pgo-out  ' }), path.resolve('/tmp/pgo-out'))
+  assert.equal(pgoReleaseDir(['--pgo-dir=/tmp/cli-pgo'], { FUTUREOX_NATIVE_PGO_DIR: '/tmp/env-pgo' }), path.resolve('/tmp/cli-pgo'))
+  assert.throws(() => pgoReleaseDir(['--pgo-dir=']), /nonempty/)
+  assert.throws(() => pgoReleaseDir(['--pgo-dir=/a', '--pgo-dir=/b']), /one/)
+
+  const root = await mkdtemp(path.join(os.tmpdir(), 'forma-pgo-stage-'))
+  try {
+    const sha = text => createHash('sha256').update(text).digest('hex')
+    await mkdir(path.join(root, 'sidecar'), { recursive: true })
+    await mkdir(path.join(root, 'bin'), { recursive: true })
+    const sidecarBytes = 'sidecar-pgo-binary'
+    const agentBytes = 'agent-pgo-binary'
+    const probeBytes = 'probe-pgo-binary'
+    const lutBytes = 'noise-lut-v1-bytes'
+    await writeFile(path.join(root, 'sidecar', 'futureox-design-desktop-backend'), sidecarBytes)
+    await writeFile(path.join(root, 'bin', 'futureox-design-agent'), agentBytes)
+    await writeFile(path.join(root, 'bin', 'design-display-probe'), probeBytes)
+    await writeFile(path.join(root, 'futureox-noise-luts.v1.bin'), lutBytes)
+
+    const validManifest = {
+      profile: 'release',
+      host: 'aarch64-apple-darwin',
+      features: ['futureox-design-desktop-backend/multi-call', FAST_RGBA8_FEATURE],
+      profileSha256: sha('profdata'),
+      resourceSha256: sha(lutBytes),
+      bolt: { enabled: false },
+      binaries: {
+        'futureox-design-desktop-backend': sha(sidecarBytes),
+        'futureox-design-agent': sha(agentBytes),
+        'design-display-probe': sha(probeBytes),
+      },
+    }
+    await writeFile(path.join(root, 'pgo.json'), JSON.stringify(validManifest))
+
+    const verified = await validatePgoReleaseDir(root, {
+      expectedHost: 'aarch64-apple-darwin',
+      expectedFeatures: [FAST_RGBA8_FEATURE, 'futureox-design-desktop-backend/multi-call'],
+      expectedPlatform: 'darwin',
+    })
+    assert.equal(verified.manifest.profileSha256, validManifest.profileSha256)
+    assert.equal(verified.sidecar, path.join(root, 'sidecar', 'futureox-design-desktop-backend'))
+
+    await assert.rejects(
+      validatePgoReleaseDir(root, {
+        expectedHost: 'x86_64-unknown-linux-gnu',
+        expectedFeatures: validManifest.features,
+        expectedPlatform: 'darwin',
+      }),
+      /host mismatch/,
+    )
+    await assert.rejects(
+      validatePgoReleaseDir(root, {
+        expectedHost: 'aarch64-apple-darwin',
+        expectedFeatures: ['futureox-design-desktop-backend/multi-call'],
+        expectedPlatform: 'darwin',
+      }),
+      /feature mismatch/,
+    )
+    await writeFile(path.join(root, 'sidecar', 'futureox-design-desktop-backend'), 'tampered')
+    await assert.rejects(
+      validatePgoReleaseDir(root, {
+        expectedHost: 'aarch64-apple-darwin',
+        expectedFeatures: validManifest.features,
+        expectedPlatform: 'darwin',
+      }),
+      /digest mismatch/,
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }

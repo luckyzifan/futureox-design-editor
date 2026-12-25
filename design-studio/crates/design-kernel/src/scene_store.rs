@@ -27,6 +27,7 @@ mod record_node;
 #[cfg(feature = "mapped-source-snapshot")]
 mod render_metadata;
 use node_json::Decoder;
+pub use node_json::{parse_json_slice, parse_json_str};
 
 const MAGIC: &[u8; 8] = b"FXSCENE4";
 const GEOMETRY_MAGIC: &[u8; 8] = b"FXSCENE3";
