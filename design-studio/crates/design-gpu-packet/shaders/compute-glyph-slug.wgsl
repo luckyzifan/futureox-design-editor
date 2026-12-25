@@ -16,9 +16,9 @@ struct ShadeUniform {
     height: u32,
     tiles_x: u32,
     tiles_y: u32,
+    prim_count: u32,
     max_per_tile: u32,
     bg_rgba_packed: u32,
-    _pad1: u32,
     _pad2: u32,
 }
 
@@ -45,7 +45,7 @@ struct QuadCurve {
 @group(0) @binding(4) var<storage, read> quad_curves: array<QuadCurve>;
 @group(0) @binding(5) var<storage, read> tile_counts: array<u32>;
 @group(0) @binding(6) var<storage, read> tile_entries: array<u32>;
-@group(0) @binding(7) var<storage, read_write> out_rgba: array<u32>;
+@group(0) @binding(7) var out_rgba: texture_storage_2d<rgba8unorm, write>;
 
 const MAX_SHARED_PRIMS: u32 = 64u;
 const SLUG_ROOT_MASK: u32 = 0x2e74u;
@@ -181,7 +181,11 @@ fn main(
 
     let px = wid.x * 16u + lid.x;
     let py = wid.y * 16u + lid.y;
-    if (px >= u_shade.width || py >= u_shade.height) {
+    // No partial image is produced, even for tiles that themselves fit.
+    // Read the overflow word after the workgroup barrier (storage reads
+    // cannot control whether a lane enters a barrier).
+    if (px >= u_shade.width || py >= u_shade.height ||
+        tile_counts[u_shade.tiles_x * u_shade.tiles_y] != 0u) {
         return;
     }
 
@@ -219,5 +223,6 @@ fn main(
     if (acc.w > 1e-6) {
         out_c = vec4<f32>(clamp(acc.xyz / acc.w, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(acc.w, 0.0, 1.0));
     }
-    out_rgba[py * u_shade.width + px] = pack_rgba8(out_c);
+    // Preserve the packed-byte path's rounding, including ties.
+    textureStore(out_rgba, vec2<u32>(px, py), unpack_rgba8(pack_rgba8(out_c)));
 }

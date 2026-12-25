@@ -17,6 +17,7 @@ use futureox_design_gpu_packet::shaders::{
 };
 use std::fmt;
 use std::sync::mpsc;
+#[cfg(all(test, feature = "hardware-tests"))]
 use std::time::Duration;
 
 pub const COMPUTE_INTERACTIVE_ENV: &str = "DESIGN_GPU_COMPUTE_INTERACTIVE";
@@ -35,7 +36,7 @@ pub enum RenderPurpose {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ComputeLanePolicy {
-    pub host_opt_in: bool,
+    host_opt_in: bool,
 }
 
 impl ComputeLanePolicy {
@@ -43,7 +44,7 @@ impl ComputeLanePolicy {
         Self::from_env_value(std::env::var(COMPUTE_INTERACTIVE_ENV).ok().as_deref())
     }
 
-    pub fn from_env_value(value: Option<&str>) -> Self {
+    fn from_env_value(value: Option<&str>) -> Self {
         Self {
             host_opt_in: value == Some("1"),
         }
@@ -62,7 +63,7 @@ pub enum ComputeLaneError {
     PolicyRejected,
     InvalidViewport,
     InvalidScene(&'static str),
-    TileBinOverflow { overflow_events: u32 },
+    TileBinOverflow,
     ReadbackFailed(&'static str),
 }
 
@@ -77,12 +78,7 @@ impl fmt::Display for ComputeLaneError {
             }
             Self::InvalidViewport => write!(f, "Invalid interactive compute viewport dimensions"),
             Self::InvalidScene(msg) => write!(f, "Invalid compute scene: {msg}"),
-            Self::TileBinOverflow { overflow_events } => {
-                write!(
-                    f,
-                    "16x16 GPU tile bin overflow ({overflow_events} excess entries); fall back to exact lane"
-                )
-            }
+            Self::TileBinOverflow => write!(f, "GPU tile bin overflow; use the exact compositor"),
             Self::ReadbackFailed(msg) => write!(f, "GPU compute readback failed: {msg}"),
         }
     }
@@ -141,8 +137,9 @@ pub struct ComputeCamera {
     pub background_rgba: [u8; 4],
 }
 
+#[cfg(all(test, feature = "hardware-tests"))]
 #[derive(Clone, Debug)]
-pub struct ComputeFrameOutput {
+struct ComputeFrameOutput {
     pub width: u32,
     pub height: u32,
     pub tiles_x: u32,
@@ -159,19 +156,14 @@ fn push_f32(out: &mut Vec<u8>, v: f32) {
 }
 
 fn pack_affine(m: [f32; 6]) -> [u8; 32] {
-    let mut out = Vec::with_capacity(32);
-    // row0 = (a, c, tx, 0.0), row1 = (b, d, ty, 0.0)
-    push_f32(&mut out, m[0]);
-    push_f32(&mut out, m[2]);
-    push_f32(&mut out, m[4]);
-    push_f32(&mut out, 0.0);
-    push_f32(&mut out, m[1]);
-    push_f32(&mut out, m[3]);
-    push_f32(&mut out, m[5]);
-    push_f32(&mut out, 0.0);
-    let mut arr = [0u8; 32];
-    arr.copy_from_slice(&out);
-    arr
+    let mut bytes = [0; 32];
+    for (dst, f) in bytes
+        .chunks_exact_mut(4)
+        .zip([m[0], m[2], m[4], 0.0, m[1], m[3], m[5], 0.0])
+    {
+        dst.copy_from_slice(&f.to_le_bytes());
+    }
+    bytes
 }
 
 fn non_empty_bytes(mut bytes: Vec<u8>, min_len: usize) -> Vec<u8> {
@@ -184,7 +176,9 @@ fn non_empty_bytes(mut bytes: Vec<u8>, min_len: usize) -> Vec<u8> {
 struct PersistentSceneBuffers {
     node_count: u32,
     prim_count: u32,
-    level_spans: Vec<(u32, u32)>,
+    levels: Vec<(u32, wgpu::BindGroup)>,
+    transforms_dirty: bool,
+    could_overflow: bool,
     level_nodes_buf: wgpu::Buffer,
     parent_indices_buf: wgpu::Buffer,
     local_transforms_buf: wgpu::Buffer,
@@ -198,6 +192,8 @@ struct PersistentSceneBuffers {
 /// Persistent GPU-driven interactive compute lane owning compiled WGSL compute
 /// pipelines and GPU-resident scene buffers.
 pub struct ComputeInteractiveLane {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
     policy: ComputeLanePolicy,
     propagate_pipeline: wgpu::ComputePipeline,
     propagate_bgl: wgpu::BindGroupLayout,
@@ -206,10 +202,36 @@ pub struct ComputeInteractiveLane {
     shade_pipeline: wgpu::ComputePipeline,
     shade_bgl: wgpu::BindGroupLayout,
     scene: Option<PersistentSceneBuffers>,
+    frame: Option<FrameBuffers>,
 }
 
 impl ComputeInteractiveLane {
-    pub fn new(device: &wgpu::Device, policy: ComputeLanePolicy) -> Self {
+    /// The trusted host provides a single device/queue pair. Disabled hosts
+    /// do not compile the experimental pipelines or allocate any scene data.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Self, ComputeLaneError> {
+        Self::with_policy(device, queue, ComputeLanePolicy::from_host_env())
+    }
+
+    fn with_policy(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        policy: ComputeLanePolicy,
+    ) -> Result<Self, ComputeLaneError> {
+        if !policy.allows(RenderPurpose::InteractiveDisplay) {
+            return Err(ComputeLaneError::PolicyRejected);
+        }
+        let limits = device.limits();
+        if limits.max_storage_buffers_per_shader_stage < 6
+            || limits.max_storage_textures_per_shader_stage == 0
+            || limits.max_compute_workgroup_size_x < 64
+            || limits.max_compute_workgroup_size_y < TILE_SIZE
+            || limits.max_compute_invocations_per_workgroup < TILE_SIZE * TILE_SIZE
+            || limits.max_compute_workgroup_storage_size < 512
+        {
+            return Err(ComputeLaneError::InvalidScene(
+                "insufficient compute limits",
+            ));
+        }
         let propagate_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("futureox-compute-transform-propagate"),
             source: wgpu::ShaderSource::Wgsl(COMPUTE_TRANSFORM_PROPAGATE_SHADER.into()),
@@ -271,7 +293,6 @@ impl ComputeInteractiveLane {
                 entry(2, ro),
                 entry(3, rw),
                 entry(4, rw),
-                entry(5, rw),
             ],
         });
         let binning_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -298,7 +319,16 @@ impl ComputeInteractiveLane {
                 entry(4, ro),
                 entry(5, ro),
                 entry(6, ro),
-                entry(7, rw),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
             ],
         });
         let shade_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -315,7 +345,9 @@ impl ComputeInteractiveLane {
             cache: None,
         });
 
-        Self {
+        Ok(Self {
+            device: device.clone(),
+            queue: queue.clone(),
             policy,
             propagate_pipeline,
             propagate_bgl,
@@ -324,7 +356,8 @@ impl ComputeInteractiveLane {
             shade_pipeline,
             shade_bgl,
             scene: None,
-        }
+            frame: None,
+        })
     }
 
     pub fn policy(&self) -> ComputeLanePolicy {
@@ -333,28 +366,18 @@ impl ComputeInteractiveLane {
 
     /// Upload scene topology, local transforms, local bounds, primitives, and
     /// Slug quadratic curves into persistent GPU storage buffers.
-    pub fn upload_scene(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        input: &ComputeSceneInput,
-    ) -> Result<(), ComputeLaneError> {
+    pub fn upload_scene(&mut self, input: &ComputeSceneInput) -> Result<(), ComputeLaneError> {
+        let device = &self.device;
+        let queue = &self.queue;
+        validate_scene(input, &device.limits())?;
         let node_count = u32::try_from(input.nodes.len())
             .map_err(|_| ComputeLaneError::InvalidScene("node count overflow"))?;
         let prim_count = u32::try_from(input.primitives.len())
             .map_err(|_| ComputeLaneError::InvalidScene("primitive count overflow"))?;
 
         let max_depth = input.nodes.iter().map(|n| n.depth).max().unwrap_or(0);
-        if max_depth > 256 {
-            return Err(ComputeLaneError::InvalidScene(
-                "hierarchy depth exceeds 256",
-            ));
-        }
         let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); max_depth as usize + 1];
         for (idx, node) in input.nodes.iter().enumerate() {
-            if node.parent != ROOT_PARENT && (node.parent as usize) >= input.nodes.len() {
-                return Err(ComputeLaneError::InvalidScene("parent index out of range"));
-            }
             buckets[node.depth as usize].push(idx as u32);
         }
         let mut level_nodes_bytes = Vec::with_capacity(input.nodes.len() * 4);
@@ -384,18 +407,10 @@ impl ComputeInteractiveLane {
         }
 
         let mut prim_bytes = Vec::with_capacity(input.primitives.len() * 48);
+        let mut visible_count = 0u32;
         for prim in &input.primitives {
-            if (prim.node_id as usize) >= input.nodes.len() {
-                return Err(ComputeLaneError::InvalidScene(
-                    "primitive node_id out of range",
-                ));
-            }
-            let end_curve = prim
-                .curve_offset
-                .checked_add(prim.curve_count)
-                .ok_or(ComputeLaneError::InvalidScene("curve range overflow"))?;
-            if (end_curve as usize) > input.quad_curves.len() {
-                return Err(ComputeLaneError::InvalidScene("curve range out of bounds"));
+            if prim.visible && prim.opacity > 0. && prim.color[3] > 0. {
+                visible_count += 1;
             }
             push_u32(&mut prim_bytes, prim.node_id);
             push_u32(&mut prim_bytes, prim.kind as u32);
@@ -450,10 +465,12 @@ impl ComputeInteractiveLane {
             mapped_at_creation: false,
         });
 
-        self.scene = Some(PersistentSceneBuffers {
+        let mut scene = PersistentSceneBuffers {
             node_count,
             prim_count,
-            level_spans,
+            levels: Vec::with_capacity(level_spans.len()),
+            transforms_dirty: true,
+            could_overflow: visible_count > MAX_PRIMS_PER_TILE,
             level_nodes_buf: create_storage(
                 "compute-level-nodes",
                 level_nodes_bytes,
@@ -478,7 +495,7 @@ impl ComputeInteractiveLane {
             world_bounds_buf,
             primitives_buf: create_storage(
                 "compute-primitives",
-                prim_bytes,
+                non_empty_bytes(prim_bytes, 48),
                 wgpu::BufferUsages::empty(),
             ),
             quad_curves_buf: create_storage(
@@ -486,151 +503,9 @@ impl ComputeInteractiveLane {
                 curve_bytes,
                 wgpu::BufferUsages::empty(),
             ),
-        });
-        Ok(())
-    }
-
-    /// Incremental O(K) GPU transform update for interactive drags/rotations:
-    /// overwrites only the moved node transform slots without re-uploading
-    /// unchanged siblings, bounds, primitives, or glyph curves.
-    pub fn update_transforms(
-        &self,
-        queue: &wgpu::Queue,
-        updates: &[(u32, [f32; 6])],
-    ) -> Result<(), ComputeLaneError> {
-        let scene = self
-            .scene
-            .as_ref()
-            .ok_or(ComputeLaneError::InvalidScene("no uploaded scene"))?;
-        for &(node_id, m) in updates {
-            if node_id >= scene.node_count {
-                return Err(ComputeLaneError::InvalidScene(
-                    "update node_id out of range",
-                ));
-            }
-            let packed = pack_affine(m);
-            queue.write_buffer(
-                &scene.local_transforms_buf,
-                u64::from(node_id) * 32,
-                &packed,
-            );
-        }
-        Ok(())
-    }
-
-    /// Execute the 3-pass interactive compute pipeline (transform propagation ->
-    /// 16x16 tile binning -> Slug/rect tile shading) and read back RGBA8 pixels.
-    pub fn dispatch_frame(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        purpose: RenderPurpose,
-        camera: ComputeCamera,
-        width: u32,
-        height: u32,
-    ) -> Result<ComputeFrameOutput, ComputeLaneError> {
-        if !self.policy.allows(purpose) {
-            return Err(ComputeLaneError::PolicyRejected);
-        }
-        if width == 0
-            || height == 0
-            || width > MAX_COMPUTE_VIEWPORT_DIM
-            || height > MAX_COMPUTE_VIEWPORT_DIM
-            || !camera.zoom.is_finite()
-            || camera.zoom <= 0.0
-            || !camera.x.is_finite()
-            || !camera.y.is_finite()
-        {
-            return Err(ComputeLaneError::InvalidViewport);
-        }
-        let scene = self
-            .scene
-            .as_ref()
-            .ok_or(ComputeLaneError::InvalidScene("no uploaded scene"))?;
-
-        let tiles_x = width.div_ceil(TILE_SIZE);
-        let tiles_y = height.div_ceil(TILE_SIZE);
-        let total_tiles = tiles_x
-            .checked_mul(tiles_y)
-            .ok_or(ComputeLaneError::InvalidViewport)?;
-        let pixel_count = width
-            .checked_mul(height)
-            .ok_or(ComputeLaneError::InvalidViewport)?;
-
-        let tile_counts_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("compute-tile-counts"),
-            size: u64::from(total_tiles.max(1)) * 4,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let tile_entries_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("compute-tile-entries"),
-            size: u64::from(total_tiles.max(1)) * u64::from(MAX_PRIMS_PER_TILE) * 4,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-        let tile_overflow_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("compute-tile-overflow"),
-            size: 16,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let out_rgba_bytes = u64::from(pixel_count) * 4;
-        let out_rgba_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("compute-out-rgba"),
-            size: out_rgba_bytes,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-
-        let mut bin_cam_bytes = Vec::with_capacity(48);
-        push_f32(&mut bin_cam_bytes, camera.x);
-        push_f32(&mut bin_cam_bytes, camera.y);
-        push_f32(&mut bin_cam_bytes, camera.zoom);
-        push_f32(&mut bin_cam_bytes, 0.0);
-        push_u32(&mut bin_cam_bytes, width);
-        push_u32(&mut bin_cam_bytes, height);
-        push_u32(&mut bin_cam_bytes, tiles_x);
-        push_u32(&mut bin_cam_bytes, tiles_y);
-        push_u32(&mut bin_cam_bytes, scene.prim_count);
-        push_u32(&mut bin_cam_bytes, MAX_PRIMS_PER_TILE);
-        push_u32(&mut bin_cam_bytes, 0);
-        push_u32(&mut bin_cam_bytes, 0);
-        let bin_cam_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("compute-bin-camera"),
-            size: bin_cam_bytes.len() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&bin_cam_buf, 0, &bin_cam_bytes);
-
-        let bg_packed = u32::from_le_bytes(camera.background_rgba);
-        let mut shade_u_bytes = Vec::with_capacity(48);
-        push_f32(&mut shade_u_bytes, camera.x);
-        push_f32(&mut shade_u_bytes, camera.y);
-        push_f32(&mut shade_u_bytes, camera.zoom);
-        push_f32(&mut shade_u_bytes, 0.0);
-        push_u32(&mut shade_u_bytes, width);
-        push_u32(&mut shade_u_bytes, height);
-        push_u32(&mut shade_u_bytes, tiles_x);
-        push_u32(&mut shade_u_bytes, tiles_y);
-        push_u32(&mut shade_u_bytes, MAX_PRIMS_PER_TILE);
-        push_u32(&mut shade_u_bytes, bg_packed);
-        push_u32(&mut shade_u_bytes, 0);
-        push_u32(&mut shade_u_bytes, 0);
-        let shade_u_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("compute-shade-uniform"),
-            size: shade_u_bytes.len() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&shade_u_buf, 0, &shade_u_bytes);
-
+        };
         // Pre-allocate per-level uniform buffers before encoding passes.
-        let mut level_bgs = Vec::with_capacity(scene.level_spans.len());
-        for &(offset, count) in &scene.level_spans {
+        for (offset, count) in level_spans {
             let mut u = Vec::with_capacity(16);
             push_u32(&mut u, offset);
             push_u32(&mut u, count);
@@ -677,176 +552,514 @@ impl ComputeInteractiveLane {
                     },
                 ],
             });
-            level_bgs.push((count, bg));
+            scene.levels.push((count, bg));
         }
 
-        let binning_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("compute-binning-bg"),
-            layout: &self.binning_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: bin_cam_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: scene.primitives_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: scene.world_bounds_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: tile_counts_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: tile_entries_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: tile_overflow_buf.as_entire_binding(),
-                },
-            ],
-        });
+        self.frame = None;
+        self.scene = Some(scene);
+        Ok(())
+    }
 
-        let shade_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("compute-shade-bg"),
-            layout: &self.shade_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: shade_u_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: scene.primitives_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: scene.world_transforms_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: scene.local_bounds_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: scene.quad_curves_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: tile_counts_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: tile_entries_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: out_rgba_buf.as_entire_binding(),
-                },
-            ],
-        });
+    /// Validate the whole update before queuing any writes. Camera-only
+    /// motion can reuse the propagated world transforms and bounds.
+    pub fn update_transforms(
+        &mut self,
+        updates: &[(u32, [f32; 6])],
+    ) -> Result<(), ComputeLaneError> {
+        let scene = self
+            .scene
+            .as_mut()
+            .ok_or(ComputeLaneError::InvalidScene("no uploaded scene"))?;
+        if updates
+            .iter()
+            .any(|(id, m)| *id >= scene.node_count || m.iter().any(|v| !v.is_finite()))
+        {
+            return Err(ComputeLaneError::InvalidScene("invalid transform update"));
+        }
+        for &(id, m) in updates {
+            self.queue.write_buffer(
+                &scene.local_transforms_buf,
+                u64::from(id) * 32,
+                &pack_affine(m),
+            );
+        }
+        scene.transforms_dirty |= !updates.is_empty();
+        Ok(())
+    }
 
-        let staging_overflow = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("compute-staging-overflow"),
-            size: 16,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let staging_rgba = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("compute-staging-rgba"),
-            size: out_rgba_bytes,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+    /// Submit one immutable camera snapshot. The lane owns one reusable
+    /// output slot. Keep the lease through submission of dependent draws
+    /// on this queue. Dropping an obsolete lease cancels its publication.
+    pub fn submit_frame(
+        &mut self,
+        purpose: RenderPurpose,
+        camera: ComputeCamera,
+        width: u32,
+        height: u32,
+    ) -> Result<SubmittedFrame<'_>, ComputeLaneError> {
+        if !self.policy.allows(purpose) {
+            return Err(ComputeLaneError::PolicyRejected);
+        }
+        let device = &self.device;
+        let queue = &self.queue;
+        let scene = self
+            .scene
+            .as_mut()
+            .ok_or(ComputeLaneError::InvalidScene("no uploaded scene"))?;
+        if !camera.zoom.is_finite()
+            || camera.zoom <= 0.
+            || !camera.x.is_finite()
+            || !camera.y.is_finite()
+        {
+            return Err(ComputeLaneError::InvalidViewport);
+        }
+        if self
+            .frame
+            .as_ref()
+            .is_none_or(|frame| (frame.width, frame.height) != (width, height))
+        {
+            self.frame = Some(FrameBuffers::new(
+                device,
+                scene,
+                &self.binning_bgl,
+                &self.shade_bgl,
+                width,
+                height,
+            )?);
+        }
+        let frame = self
+            .frame
+            .as_ref()
+            .ok_or(ComputeLaneError::InvalidViewport)?;
+        let mut bytes = [0u8; 48];
+        let words = [
+            camera.x.to_bits(),
+            camera.y.to_bits(),
+            camera.zoom.to_bits(),
+            0,
+            width,
+            height,
+            frame.tiles_x,
+            frame.tiles_y,
+            scene.prim_count,
+            MAX_PRIMS_PER_TILE,
+            u32::from_le_bytes(camera.background_rgba),
+            0,
+        ];
+        for (chunk, word) in bytes.chunks_exact_mut(4).zip(words) {
+            chunk.copy_from_slice(&word.to_le_bytes());
+        }
+        queue.write_buffer(&frame.uniform, 0, &bytes);
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("compute-interactive-frame"),
         });
-
-        // Pass 1: Level-ordered GPU hierarchy transform & AABB propagation.
-        for (count, bg) in &level_bgs {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pass-transform-propagate"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.propagate_pipeline);
-            pass.set_bind_group(0, bg, &[]);
-            pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+        // Tile entries are valid only below their current counter. Reset
+        // counts and the sticky overflow word, never the entire ID array.
+        encoder.clear_buffer(&frame.counts, 0, None);
+        if scene.transforms_dirty {
+            for (count, bg) in &scene.levels {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("pass-transform-propagate"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.propagate_pipeline);
+                pass.set_bind_group(0, bg, &[]);
+                pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+            }
         }
-
-        // Pass 2: 16x16 screen-space tile binning.
         if scene.prim_count > 0 {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("pass-tile-binning"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.binning_pipeline);
-            pass.set_bind_group(0, &binning_bg, &[]);
+            pass.set_bind_group(0, &frame.binning, &[]);
             pass.dispatch_workgroups(scene.prim_count.div_ceil(64), 1, 1);
         }
-
-        // Pass 3: 16x16 tile shading + analytical quadratic Bezier Slug glyph raster.
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("pass-tile-shade-slug"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.shade_pipeline);
-            pass.set_bind_group(0, &shade_bg, &[]);
-            pass.dispatch_workgroups(tiles_x, tiles_y, 1);
+            pass.set_bind_group(0, &frame.shade, &[]);
+            pass.dispatch_workgroups(frame.tiles_x, frame.tiles_y, 1);
         }
 
-        encoder.copy_buffer_to_buffer(&tile_overflow_buf, 0, &staging_overflow, 0, 16);
-        encoder.copy_buffer_to_buffer(&out_rgba_buf, 0, &staging_rgba, 0, out_rgba_bytes);
-        queue.submit(Some(encoder.finish()));
-
-        let overflow_bytes = read_mapped_buffer(device, &staging_overflow)?;
-        let overflow_events = u32::from_le_bytes([
-            overflow_bytes[0],
-            overflow_bytes[1],
-            overflow_bytes[2],
-            overflow_bytes[3],
-        ]);
-        if overflow_events > 0 {
-            return Err(ComputeLaneError::TileBinOverflow { overflow_events });
+        // Each visible primitive contributes at most once to each tile.
+        // Small scenes have a static proof and need no mapping or polling.
+        if let Some(status) = frame.status.as_ref() {
+            encoder.copy_buffer_to_buffer(&frame.counts, frame.counts.size() - 4, status, 0, 4);
         }
-        let rgba = read_mapped_buffer(device, &staging_rgba)?;
-        Ok(ComputeFrameOutput {
-            width,
-            height,
-            tiles_x,
-            tiles_y,
-            rgba,
+        queue.submit([encoder.finish()]);
+        scene.transforms_dirty = false;
+        let check = if let Some(status) = frame.status.as_ref() {
+            let (tx, rx) = mpsc::sync_channel(1);
+            status
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let _ = tx.try_send(result.is_ok());
+                });
+            FrameCheck::Mapping { status, rx }
+        } else {
+            FrameCheck::Admitted
+        };
+        Ok(SubmittedFrame {
+            device,
+            view: &frame.view,
+            check,
         })
     }
 }
 
-fn read_mapped_buffer(
-    device: &wgpu::Device,
-    buffer: &wgpu::Buffer,
-) -> Result<Vec<u8>, ComputeLaneError> {
-    let slice = buffer.slice(..);
-    let (tx, rx) = mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |res| {
-        let _ = tx.send(res);
-    });
-    let _ = device.poll(wgpu::PollType::Wait {
-        submission_index: None,
-        timeout: Some(Duration::from_secs(10)),
-    });
-    rx.recv()
-        .map_err(|_| ComputeLaneError::ReadbackFailed("channel dropped"))?
-        .map_err(|_| ComputeLaneError::ReadbackFailed("buffer map failed"))?;
-    let data = slice
-        .get_mapped_range()
-        .map_err(|_| ComputeLaneError::ReadbackFailed("mapped range unavailable"))?
-        .to_vec();
-    buffer.unmap();
-    Ok(data)
+/// One device-local RGBA8 surface. Only the first draw after resize or
+/// scene replacement needs new storage and bind groups.
+struct FrameBuffers {
+    width: u32,
+    height: u32,
+    tiles_x: u32,
+    tiles_y: u32,
+    uniform: wgpu::Buffer,
+    counts: wgpu::Buffer,
+    binning: wgpu::BindGroup,
+    shade: wgpu::BindGroup,
+    view: wgpu::TextureView,
+    status: Option<wgpu::Buffer>,
+}
+
+impl FrameBuffers {
+    fn new(
+        device: &wgpu::Device,
+        scene: &PersistentSceneBuffers,
+        bin_layout: &wgpu::BindGroupLayout,
+        shade_layout: &wgpu::BindGroupLayout,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, ComputeLaneError> {
+        use wgpu::BufferUsages as Usage;
+        let limits = device.limits();
+        let max_dim = limits
+            .max_texture_dimension_2d
+            .min(MAX_COMPUTE_VIEWPORT_DIM);
+        if width == 0 || height == 0 || width > max_dim || height > max_dim {
+            return Err(ComputeLaneError::InvalidViewport);
+        }
+        let tiles_x = width.div_ceil(TILE_SIZE);
+        let tiles_y = height.div_ceil(TILE_SIZE);
+        let tiles = u64::from(tiles_x) * u64::from(tiles_y);
+        let bytes = tiles * u64::from(MAX_PRIMS_PER_TILE) * 4;
+        if tiles_x.max(tiles_y) > limits.max_compute_workgroups_per_dimension
+            || bytes
+                > limits
+                    .max_storage_buffer_binding_size
+                    .min(limits.max_buffer_size)
+        {
+            return Err(ComputeLaneError::InvalidViewport);
+        }
+        let buffer = |label: &str, size: u64, usage: Usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let uniform = buffer("compute-camera", 48, Usage::UNIFORM | Usage::COPY_DST);
+        let counts = buffer(
+            "compute-counts-and-overflow",
+            (tiles + 1) * 4,
+            Usage::STORAGE | Usage::COPY_DST | Usage::COPY_SRC,
+        );
+        let entries = buffer("compute-tile-entries", bytes, Usage::STORAGE);
+        let status = scene.could_overflow.then(|| {
+            buffer(
+                "compute-overflow-status",
+                4,
+                Usage::MAP_READ | Usage::COPY_DST,
+            )
+        });
+        let output = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("compute-interactive-rgba"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = output.create_view(&Default::default());
+        fn binding(binding: u32, b: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+            wgpu::BindGroupEntry {
+                binding,
+                resource: b.as_entire_binding(),
+            }
+        }
+        let binning = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("compute-binning-bg"),
+            layout: bin_layout,
+            entries: &[
+                binding(0, &uniform),
+                binding(1, &scene.primitives_buf),
+                binding(2, &scene.world_bounds_buf),
+                binding(3, &counts),
+                binding(4, &entries),
+            ],
+        });
+        let shade = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("compute-shade-bg"),
+            layout: shade_layout,
+            entries: &[
+                binding(0, &uniform),
+                binding(1, &scene.primitives_buf),
+                binding(2, &scene.world_transforms_buf),
+                binding(3, &scene.local_bounds_buf),
+                binding(4, &scene.quad_curves_buf),
+                binding(5, &counts),
+                binding(6, &entries),
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+            ],
+        });
+        Ok(Self {
+            width,
+            height,
+            tiles_x,
+            tiles_y,
+            uniform,
+            counts,
+            binning,
+            shade,
+            view,
+            status,
+        })
+    }
+}
+
+enum FrameCheck<'a> {
+    Admitted,
+    Mapping {
+        status: &'a wgpu::Buffer,
+        rx: mpsc::Receiver<bool>,
+    },
+    Rejected(ComputeLaneError),
+}
+
+/// Borrowed output for the host's interactive compositor. Never clone and
+/// retain the surface for later submissions. It is a single reusable slot,
+/// not a snapshot. Submission order protects draws already on the same queue.
+#[must_use = "poll for tile admission before using an interactive frame"]
+pub struct SubmittedFrame<'a> {
+    device: &'a wgpu::Device,
+    view: &'a wgpu::TextureView,
+    check: FrameCheck<'a>,
+}
+
+impl SubmittedFrame<'_> {
+    /// Nonblocking. Pending results must leave the previous picture intact.
+    /// A ready view can be sampled by a subsequent submission on this queue.
+    /// Admission is neither GPU completion nor physical presentation.
+    pub fn try_view(&mut self) -> Result<Option<&wgpu::TextureView>, ComputeLaneError> {
+        if let FrameCheck::Mapping { status, rx } = &self.check {
+            self.device
+                .poll(wgpu::PollType::Poll)
+                .map_err(|_| ComputeLaneError::ReadbackFailed("status poll failed"))?;
+            let result = match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return Ok(None),
+                Ok(true) => {
+                    let word = status
+                        .slice(..)
+                        .get_mapped_range()
+                        .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+                        .map_err(|_| ComputeLaneError::ReadbackFailed("status word missing"));
+                    status.unmap();
+                    match word {
+                        Ok(0) => FrameCheck::Admitted,
+                        Ok(_) => FrameCheck::Rejected(ComputeLaneError::TileBinOverflow),
+                        Err(error) => FrameCheck::Rejected(error),
+                    }
+                }
+                _ => {
+                    FrameCheck::Rejected(ComputeLaneError::ReadbackFailed("status mapping failed"))
+                }
+            };
+            self.check = result;
+        }
+        match &self.check {
+            FrameCheck::Admitted => Ok(Some(self.view)),
+            FrameCheck::Rejected(error) => Err(error.clone()),
+            FrameCheck::Mapping { .. } => Ok(None),
+        }
+    }
+}
+
+impl Drop for SubmittedFrame<'_> {
+    fn drop(&mut self) {
+        if let FrameCheck::Mapping { status, .. } = &self.check {
+            // A newer input superseded this frame before publication.
+            status.unmap();
+        }
+    }
+}
+
+fn validate_scene(
+    input: &ComputeSceneInput,
+    limits: &wgpu::Limits,
+) -> Result<(), ComputeLaneError> {
+    let limit = limits
+        .max_storage_buffer_binding_size
+        .min(limits.max_buffer_size);
+    let max_items = u64::from(limits.max_compute_workgroups_per_dimension) * 64;
+    if input.nodes.len() as u64 > max_items.min(limit / 32)
+        || input.primitives.len() as u64 > max_items.min(limit / 48)
+        || input.quad_curves.len() as u64 > limit / 32
+    {
+        return Err(ComputeLaneError::InvalidScene(
+            "device storage or dispatch limit exceeded",
+        ));
+    }
+    for node in &input.nodes {
+        let valid_parent = if node.parent == ROOT_PARENT {
+            node.depth == 0
+        } else {
+            input
+                .nodes
+                .get(node.parent as usize)
+                .is_some_and(|parent| parent.depth.checked_add(1) == Some(node.depth))
+        };
+        if !valid_parent || node.depth > 256 {
+            return Err(ComputeLaneError::InvalidScene(
+                "invalid hierarchy level or parent",
+            ));
+        }
+        if node
+            .local_transform
+            .iter()
+            .chain(&node.local_bounds)
+            .any(|v| !v.is_finite())
+            || node.local_bounds[0] > node.local_bounds[2]
+            || node.local_bounds[1] > node.local_bounds[3]
+        {
+            return Err(ComputeLaneError::InvalidScene(
+                "invalid local transform or bounds",
+            ));
+        }
+    }
+    for p in &input.primitives {
+        if p.node_id as usize >= input.nodes.len()
+            || p.curve_offset
+                .checked_add(p.curve_count)
+                .is_none_or(|end| end as usize > input.quad_curves.len())
+        {
+            return Err(ComputeLaneError::InvalidScene("invalid primitive indices"));
+        }
+        if !p.corner_radius.is_finite()
+            || p.corner_radius < 0.
+            || p.color
+                .iter()
+                .chain([&p.opacity])
+                .any(|v| !(0.0..=1.0).contains(v))
+        {
+            return Err(ComputeLaneError::InvalidScene("invalid primitive paint"));
+        }
+    }
+    if input.quad_curves.iter().any(|q| {
+        q.p0.iter()
+            .chain(&q.p1)
+            .chain(&q.p2)
+            .any(|v| !v.is_finite())
+    }) {
+        return Err(ComputeLaneError::InvalidScene("invalid curve"));
+    }
+    Ok(())
+}
+
+// Blocking reads are confined to the opt-in hardware oracle. No presentation
+// caller allocates an RGBA staging buffer or waits in PollType::Wait.
+#[cfg(all(test, feature = "hardware-tests"))]
+impl ComputeInteractiveLane {
+    fn dispatch_frame(
+        &mut self,
+        purpose: RenderPurpose,
+        camera: ComputeCamera,
+        width: u32,
+        height: u32,
+    ) -> Result<ComputeFrameOutput, ComputeLaneError> {
+        let device = self.device.clone();
+        let queue = self.queue.clone();
+        let mut submitted = self.submit_frame(purpose, camera, width, height)?;
+        let wait = || {
+            device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(Duration::from_secs(10)),
+                })
+                .map_err(|_| ComputeLaneError::ReadbackFailed("hardware test timeout"))
+        };
+        wait()?;
+        let view = submitted
+            .try_view()?
+            .ok_or(ComputeLaneError::ReadbackFailed("status still pending"))?;
+        let row_bytes = width * 4;
+        let stride = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("compute-test-rgba"),
+            size: u64::from(stride) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            view.texture().as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(height),
+                },
+            },
+            view.texture().size(),
+        );
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = mpsc::sync_channel(1);
+        staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.try_send(result.is_ok());
+            });
+        wait()?;
+        if !matches!(rx.try_recv(), Ok(true)) {
+            return Err(ComputeLaneError::ReadbackFailed("hardware mapping failed"));
+        }
+        let mut rgba = Vec::with_capacity((row_bytes * height) as usize);
+        {
+            let bytes = staging
+                .slice(..)
+                .get_mapped_range()
+                .map_err(|_| ComputeLaneError::ReadbackFailed("mapped range unavailable"))?;
+            for line in bytes.chunks_exact(stride as usize) {
+                rgba.extend_from_slice(&line[..row_bytes as usize]);
+            }
+        }
+        staging.unmap();
+        Ok(ComputeFrameOutput {
+            width,
+            height,
+            tiles_x: width.div_ceil(TILE_SIZE),
+            tiles_y: height.div_ceil(TILE_SIZE),
+            rgba,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -930,8 +1143,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn gpu_compute_lane_executes_hierarchy_propagation_tile_binning_and_slug_on_hardware() {
+    #[cfg(feature = "hardware-tests")]
+    fn hardware_device() -> (wgpu::Device, wgpu::Queue) {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("test runtime");
@@ -942,18 +1155,31 @@ mod tests {
             compatible_surface: None,
             ..Default::default()
         }));
-        let Ok(adapter) = adapter else {
-            return;
-        };
-        let Ok((device, queue)) = rt.block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("compute-lane-test-device"),
-            ..Default::default()
-        })) else {
-            return;
-        };
+        let adapter = adapter.expect("GPU hardware required for --features hardware-tests");
+        assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+        let (device, queue) = rt
+            .block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("compute-lane-test-device"),
+                ..Default::default()
+            }))
+            .expect("GPU compute device");
+        (device, queue)
+    }
 
-        let mut lane =
-            ComputeInteractiveLane::new(&device, ComputeLanePolicy { host_opt_in: true });
+    #[cfg(feature = "hardware-tests")]
+    #[test]
+    fn gpu_compute_lane_executes_hierarchy_propagation_tile_binning_and_slug_on_hardware() {
+        let (device, queue) = hardware_device();
+        assert!(matches!(
+            ComputeInteractiveLane::with_policy(&device, &queue, ComputeLanePolicy::default()),
+            Err(ComputeLaneError::PolicyRejected)
+        ));
+        let mut lane = ComputeInteractiveLane::with_policy(
+            &device,
+            &queue,
+            ComputeLanePolicy { host_opt_in: true },
+        )
+        .unwrap();
 
         // Closed diamond/lens quadratic Bezier contour in local space [0..24, 0..24]:
         //   top (12, 2) -> right (22, 12) -> bottom (12, 22) -> left (2, 12) -> top (12, 2)
@@ -1029,7 +1255,7 @@ mod tests {
             ],
             quad_curves: curves,
         };
-        lane.upload_scene(&device, &queue, &scene).unwrap();
+        lane.upload_scene(&scene).unwrap();
 
         let camera = ComputeCamera {
             x: 0.0,
@@ -1040,20 +1266,13 @@ mod tests {
 
         // ExactExport must ALWAYS be rejected even when host opted in!
         assert_eq!(
-            lane.dispatch_frame(&device, &queue, RenderPurpose::ExactExport, camera, 64, 48)
+            lane.dispatch_frame(RenderPurpose::ExactExport, camera, 64, 48)
                 .unwrap_err(),
             ComputeLaneError::PolicyRejected
         );
 
         let frame = lane
-            .dispatch_frame(
-                &device,
-                &queue,
-                RenderPurpose::InteractiveDisplay,
-                camera,
-                64,
-                48,
-            )
+            .dispatch_frame(RenderPurpose::InteractiveDisplay, camera, 64, 48)
             .unwrap();
         assert_eq!(frame.tiles_x, 4);
         assert_eq!(frame.tiles_y, 3);
@@ -1077,17 +1296,10 @@ mod tests {
 
         // Incremental O(1) parent drag on GPU: move parent node 0 to (20, 24) without
         // re-uploading child node 1 or curves; Pass 1 must propagate child to [20..40, 24..44]!
-        lane.update_transforms(&queue, &[(0, [1.0, 0.0, 0.0, 1.0, 20.0, 24.0])])
+        lane.update_transforms(&[(0, [1.0, 0.0, 0.0, 1.0, 20.0, 24.0])])
             .unwrap();
         let moved = lane
-            .dispatch_frame(
-                &device,
-                &queue,
-                RenderPurpose::InteractiveDisplay,
-                camera,
-                64,
-                48,
-            )
+            .dispatch_frame(RenderPurpose::InteractiveDisplay, camera, 64, 48)
             .unwrap();
         let px2 = |x: u32, y: u32| -> [u8; 4] {
             let i = (y * moved.width + x) as usize * 4;
@@ -1112,6 +1324,205 @@ mod tests {
             px2(44, 20),
             [0, 102, 255, 255],
             "unchanged Slug glyph stays intact"
+        );
+        let purpose = RenderPurpose::InteractiveDisplay;
+        let initial_texture = lane.frame.as_ref().unwrap().view.texture().clone();
+        assert!(lane.frame.as_ref().unwrap().status.is_none());
+        assert!(!lane.scene.as_ref().unwrap().transforms_dirty);
+        assert_eq!(frame.height, 48);
+        // Only a camera uniform should change. A reused count buffer must
+        // behave exactly like a clean frame even after 64+ submissions.
+        for _ in 0..70 {
+            let mut submitted = lane.submit_frame(purpose, camera, 64, 48).unwrap();
+            assert!(matches!(&submitted.check, FrameCheck::Admitted));
+            assert_eq!(
+                submitted.try_view().unwrap().unwrap().texture(),
+                &initial_texture
+            );
+        }
+        let after = lane.dispatch_frame(purpose, camera, 64, 48).unwrap();
+        assert_eq!(after.rgba, moved.rgba);
+
+        // Invalid suffix cannot commit the first transform to the GPU.
+        assert!(
+            lane.update_transforms(&[
+                (0, [1., 0., 0., 1., 0., 0.]),
+                (10, [1., 0., 0., 1., 1., 1.])
+            ])
+            .is_err()
+        );
+        assert!(!lane.scene.as_ref().unwrap().transforms_dirty);
+        assert_eq!(
+            lane.dispatch_frame(purpose, camera, 64, 48).unwrap().rgba,
+            moved.rgba
+        );
+        for denied in [RenderPurpose::Readback, RenderPurpose::Hdr] {
+            assert!(matches!(
+                lane.submit_frame(denied, camera, 64, 48),
+                Err(ComputeLaneError::PolicyRejected)
+            ));
+        }
+        let moved_offscreen = ComputeCamera { x: 500., ..camera };
+        let cleared = lane
+            .dispatch_frame(purpose, moved_offscreen, 64, 48)
+            .unwrap();
+        assert_eq!(cleared.rgba, vec![255; 64 * 48 * 4]);
+        assert_eq!(
+            lane.frame.as_ref().unwrap().view.texture(),
+            &initial_texture
+        );
+
+        // Non-multiple dimensions exercise bounds, row padding and resize.
+        let shifted = ComputeCamera {
+            x: -1.,
+            y: 0.,
+            ..camera
+        };
+        let resized = lane.dispatch_frame(purpose, shifted, 67, 51).unwrap();
+        assert_eq!((resized.tiles_x, resized.tiles_y), (5, 4));
+        assert_ne!(
+            lane.frame.as_ref().unwrap().view.texture(),
+            &initial_texture
+        );
+        for row in 0..48 {
+            let start = row * 67 * 4 + 4;
+            assert_eq!(
+                &resized.rgba[start..start + 64 * 4],
+                &moved.rgba[row * 64 * 4..(row + 1) * 64 * 4]
+            );
+        }
+
+        // Overflow never yields a partial view. A cancelled lease must not
+        // poison the next frame or keep a mapped status buffer bound.
+        let mut dense = scene.clone();
+        dense.primitives = vec![scene.primitives[0]; 65];
+        lane.upload_scene(&dense).unwrap();
+        drop(lane.submit_frame(purpose, camera, 64, 48).unwrap());
+        assert_eq!(
+            lane.dispatch_frame(purpose, camera, 64, 48).unwrap_err(),
+            ComputeLaneError::TileBinOverflow
+        );
+        let away = ComputeCamera { x: 1000., ..camera };
+        let blank = lane.dispatch_frame(purpose, away, 64, 48).unwrap();
+        assert_eq!(blank.rgba, vec![255; 64 * 48 * 4]);
+        dense.primitives.pop();
+        lane.upload_scene(&dense).unwrap();
+        let full = lane.dispatch_frame(purpose, camera, 64, 48).unwrap();
+        assert_eq!(
+            &full.rgba[(14 * 64 + 14) * 4..(14 * 64 + 14) * 4 + 4],
+            &[255, 51, 0, 255]
+        );
+
+        lane.upload_scene(&ComputeSceneInput::default()).unwrap();
+        let empty = lane.dispatch_frame(purpose, camera, 17, 17).unwrap();
+        assert_eq!(empty.rgba, vec![255; 17 * 17 * 4]);
+    }
+
+    #[test]
+    fn reject_cycles_invalid_numbers_and_unaddressable_work_before_gpu_allocation() {
+        let root = ComputeNode {
+            parent: ROOT_PARENT,
+            depth: 0,
+            local_transform: [1., 0., 0., 1., 0., 0.],
+            local_bounds: [0., 0., 42., 42.],
+        };
+        let mut input = ComputeSceneInput {
+            nodes: vec![root],
+            ..Default::default()
+        };
+        let limits = wgpu::Limits::default();
+        assert_eq!(validate_scene(&input, &limits), Ok(()));
+        input.nodes[0].parent = 0;
+        assert!(validate_scene(&input, &limits).is_err());
+        input.nodes[0] = root;
+        input.nodes[0].local_bounds[0] = f32::NAN;
+        assert!(validate_scene(&input, &limits).is_err());
+        input.nodes[0] = root;
+        input.nodes[0].local_transform[1] = f32::INFINITY;
+        assert!(validate_scene(&input, &limits).is_err());
+        input.nodes[0] = root;
+        let tiny = wgpu::Limits {
+            max_storage_buffer_binding_size: 16,
+            ..limits
+        };
+        assert!(validate_scene(&input, &tiny).is_err());
+    }
+
+    /// Diagnostic microbenchmark only. Both paths wait for the GPU at
+    /// each sample so the reported time is not just a submission rate.
+    #[cfg(feature = "hardware-tests")]
+    #[test]
+    #[ignore = "explicit GPU timing probe, run separately from window measurements"]
+    fn resident_surface_cost_vs_test_readback() {
+        use std::time::Instant;
+        let (device, queue) = hardware_device();
+        let mut lane = ComputeInteractiveLane::with_policy(
+            &device,
+            &queue,
+            ComputeLanePolicy { host_opt_in: true },
+        )
+        .unwrap();
+        let scene = ComputeSceneInput {
+            nodes: vec![ComputeNode {
+                parent: ROOT_PARENT,
+                depth: 0,
+                local_transform: [1., 0., 0., 1., 24., 24.],
+                local_bounds: [0., 0., 1350., 1200.],
+            }],
+            primitives: vec![ComputePrimitive {
+                node_id: 0,
+                kind: ComputePrimitiveKind::RoundedRect,
+                curve_offset: 0,
+                curve_count: 0,
+                color: [0.75, 0.25, 0.5, 1.],
+                corner_radius: 20.,
+                opacity: 1.,
+                visible: true,
+            }],
+            quad_curves: vec![],
+        };
+        lane.upload_scene(&scene).unwrap();
+        let (width, height) = (1598, 1564);
+        let purpose = RenderPurpose::InteractiveDisplay;
+        let mut times = [Vec::new(), Vec::new()];
+        for step in 0..16 {
+            let camera = ComputeCamera {
+                x: step as f32,
+                y: 0.,
+                zoom: 1.,
+                background_rgba: [255; 4],
+            };
+            for case in [step % 2, 1 - step % 2] {
+                let start = Instant::now();
+                if case == 0 {
+                    let rgba = lane
+                        .dispatch_frame(purpose, camera, width, height)
+                        .unwrap()
+                        .rgba;
+                    assert_eq!(rgba.len(), (width * height * 4) as usize);
+                    std::hint::black_box(rgba);
+                } else {
+                    let mut lease = lane.submit_frame(purpose, camera, width, height).unwrap();
+                    assert!(lease.try_view().unwrap().is_some());
+                    device
+                        .poll(wgpu::PollType::Wait {
+                            submission_index: None,
+                            timeout: Some(Duration::from_secs(10)),
+                        })
+                        .unwrap();
+                }
+                if step >= 4 {
+                    times[case].push(start.elapsed().as_secs_f64() * 1000.0);
+                }
+            }
+        }
+        let medians = times.map(|mut samples| {
+            samples.sort_by(f64::total_cmp);
+            (samples[5] + samples[6]) * 0.5
+        });
+        eprintln!(
+            "interactive compute 1598x1564 12 pairs, GPU-complete median ms, test readback {:.3}, resident {:.3}",
+            medians[0], medians[1]
         );
     }
 }

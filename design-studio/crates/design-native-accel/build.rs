@@ -134,6 +134,7 @@ fn main() {
     }
     if target_os == "linux" || target_os == "android" {
         c_build.file("csrc/linux_dmabuf.c");
+        println!("cargo::rustc-link-lib=dylib=dl");
     }
 
     c_build.compile("futureox_native_accel");

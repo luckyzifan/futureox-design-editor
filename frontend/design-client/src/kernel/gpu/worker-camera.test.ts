@@ -5,7 +5,7 @@ import { CameraSeqlockMailbox, deferWorkerPan, directWorkerCanvas, newWorkerCame
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals() })
 
 const pan = { panGesture: true, width: 320, height: 240, dpr: 2, view: { x: 1, y: 0, zoom: 1 } }
-test.each([undefined, '0', '1'])('direct presentation stays strict opt-in until paired GPU validation clears (%s)', flag => {
+test.each([undefined, '0', '1'])('direct presentation requires the host switch and transferable canvas (%s)', flag => {
   vi.stubEnv('VITE_DESIGN_WORKER_OFFSCREEN_PRESENT', flag)
   const { presenter } = descriptorPresenter(() => {})
   expect(directWorkerCanvas({} as HTMLCanvasElement)).toBe(false)

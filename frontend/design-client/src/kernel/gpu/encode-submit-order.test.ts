@@ -33,7 +33,7 @@ function fixture(captureDisplay = true) {
     yieldEncoding(): Promise<void> | undefined
   }
   internal.frameCurrent = () => { events.push(current ? 'current' : 'obsolete'); return current }
-  return { driver, internal, events, cancel: () => { current = false } }
+  return { renderer, driver, internal, events, cancel: () => { current = false } }
 }
 
 test('live work submits only after the real task yield and the resumed freshness check', async () => {
@@ -218,4 +218,29 @@ test('pixel checkpoints exclude unpaced, managed, noncapture and non-display fra
     expect(f.internal.yieldEncoding()).toBeUndefined()
     expect(f.driver.submitPending).not.toHaveBeenCalled()
   }
+})
+
+
+test('high-rate interactive slices follow queue pressure without changing idle and exact timing', async () => {
+  vi.spyOn(performance, 'now').mockReturnValue(100)
+  const f = fixture(), suggest = vi.fn(() => 512)
+  f.internal.encodeYield.begin()
+  Object.assign(f.driver, { rasterPacing: true, drawCalls: 512, rasterCommandLimit: suggest })
+  f.internal.scene = { view: { zoom: 1 } }
+  f.renderer.setDisplayFrequencyHz(120)
+  expect(f.internal.yieldEncoding()).toBeUndefined()
+  f.internal.displayBackpressure = true
+  f.renderer.setDisplayFrequencyHz(60)
+  expect(f.internal.yieldEncoding()).toBeUndefined()
+  expect(suggest).not.toHaveBeenCalled()
+  f.renderer.setDisplayFrequencyHz(120)
+  f.driver.drawCalls = 511
+  expect(f.internal.yieldEncoding()).toBeUndefined()
+  f.driver.drawCalls = 512
+  const pending = f.internal.yieldEncoding()
+  expect(pending).toBeInstanceOf(Promise)
+  expect(suggest).toHaveBeenLastCalledWith(1000 / 120)
+  f.cancel()
+  await expect(pending).rejects.toThrow('PREVIEW_CANCELLED')
+  expect(f.driver.submitPending).not.toHaveBeenCalled()
 })

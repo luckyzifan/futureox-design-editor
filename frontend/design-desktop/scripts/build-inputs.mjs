@@ -289,6 +289,7 @@ function isExcludedBuildInput(name) {
 // neither Vite defaults nor a previously bundled experiment leak into a run.
 const renderSwitches = [
   'VITE_DESIGN_ADAPTIVE_PAN_TILES',
+  'VITE_DESIGN_CANVAS_CAMERA_FREE',
   'VITE_DESIGN_GPU_DRIVEN_BINS',
   'VITE_DESIGN_RECYCLE_PROGRAMS',
   'VITE_DESIGN_RESIDENT_VERTEX_BANKS',
@@ -305,7 +306,6 @@ const renderSwitches = [
 const promotedRenderSwitches = [
   'VITE_DESIGN_ADAPTIVE_TILE_BUDGET',
   'VITE_DESIGN_CAMERA_CADENCE',
-  'VITE_DESIGN_CANVAS_CAMERA_FREE',
   'VITE_DESIGN_DOUBLE_BUFFER_PRESENT',
   'VITE_DESIGN_GPU_ZOOM',
   'VITE_DESIGN_PRESENTER_TEXTURE_POOL',

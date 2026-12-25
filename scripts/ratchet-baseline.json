@@ -18,7 +18,7 @@
     "design-studio/crates/design-kernel/src/renderer.rs": 8431,
     "design-studio/crates/design-kernel/src/renderer/painter.rs": 4494,
     "design-studio/crates/design-kernel/src/scene.rs": 4183,
-    "design-studio/crates/design-kernel/src/wasm.rs": 3677,
+    "design-studio/crates/design-kernel/src/wasm.rs": 3676,
     "frontend/design-client/src/App.tsx": 4236,
     "frontend/design-client/src/Canvas.tsx": 7166,
     "frontend/design-client/src/engine.ts": 5192,

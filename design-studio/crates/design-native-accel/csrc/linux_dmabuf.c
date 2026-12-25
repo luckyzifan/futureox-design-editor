@@ -218,6 +218,11 @@ int futureox_linux_dmabuf_describe(
     }
     const uint64_t required_bytes = (uint64_t)stride * (uint64_t)height;
     const LinuxDmaBufHandle* slot = (const LinuxDmaBufHandle*)slot_handle;
+    // A sealed memfd is a CPU transport. It must never be advertised as an
+    // importable kernel DMA-BUF. Admit only packed RGBA/BGRA planes.
+    if (!slot->is_dmabuf || (drm_fourcc && drm_fourcc != 0x34324241u && drm_fourcc != 0x34325241u)) {
+        return -5;
+    }
     if (slot->owned_fd < 3 || required_bytes > (uint64_t)slot->capacity) {
         return -4;
     }

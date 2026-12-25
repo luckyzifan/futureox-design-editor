@@ -78,6 +78,14 @@ pub(crate) fn serialized_document_size(document: &Document) -> Result<usize, Edi
     count_json_bytes(document, crate::capacity::document_byte_limit())
         .map_err(|e| error("document_budget", e.to_string()))
 }
+fn shared_payload<T>(left: &Option<std::sync::Arc<T>>, right: &Option<std::sync::Arc<T>>) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
 /// Compile-time exhaustive check that two nodes differ ONLY in `transform`.
 /// Because `Node` is destructured without `..`, adding any field to `Node`
 /// forces updating this predicate so byte-delta accounting can never drift.
@@ -162,6 +170,56 @@ fn only_transform_changed(old: &Node, new: &Node) -> bool {
         code_layer,
         dev_status,
     } = old;
+    // Nested float PartialEq equates +0 and -0 even though they serialize
+    // to different lengths. Only fast-path records whose float bits we
+    // explicitly compare or whose immutable payload is pointer-identical.
+    // Uncommon effects, layout and overrides use the full wire counter.
+    if spatial.is_some()
+        || repeat.is_some()
+        || vector_brush.is_some()
+        || dynamic_stroke.is_some()
+        || !guides.is_empty()
+        || text_path.is_some()
+        || connector.is_some()
+        || board.is_some()
+        || layout_grid.is_some()
+        || !layout_grids.is_empty()
+        || !export_settings.is_empty()
+        || arc.is_some()
+        || target_aspect_ratio.is_some()
+        || sketch_fade.is_some()
+        || !strokes.is_empty()
+        || stroke_weights.is_some()
+        || !effects.is_empty()
+        || text_style.is_some()
+        || !text_runs.is_empty()
+        || layout.is_some()
+        || sizing.is_some()
+        || constraints.is_some()
+        || component.is_some()
+        || !component_set_properties.is_empty()
+        || instance.is_some()
+        || instance_origin.is_some()
+        || code_layer.is_some()
+        || !shared_payload(network, &new.network)
+        || !shared_payload(vector_geometry, &new.vector_geometry)
+        || !fills.iter().zip(&new.fills).all(|(a, b)| {
+            a.transform.is_none()
+                && a.adjust.is_none()
+                && a.tile.is_none()
+                && a.mesh.is_none()
+                && a.shader.is_none()
+                && a.video_settings.is_none()
+                && a.angle.to_bits() == b.angle.to_bits()
+                && a.opacity.to_bits() == b.opacity.to_bits()
+                && a.stops
+                    .iter()
+                    .zip(&b.stops)
+                    .all(|(l, r)| l.offset.to_bits() == r.offset.to_bits())
+        })
+    {
+        return false;
+    }
     id == &new.id
         && kind == &new.kind
         && name == &new.name
@@ -195,8 +253,6 @@ fn only_transform_changed(old: &Node, new: &Node) -> bool {
         && fills == &new.fills
         && strokes == &new.strokes
         && effects == &new.effects
-        && network == &new.network
-        && vector_geometry == &new.vector_geometry
         && stroke_weights == &new.stroke_weights
         && corner_style == &new.corner_style
         && corner_styles == &new.corner_styles
@@ -1276,6 +1332,28 @@ mod applied_document_size_tests {
         assert_eq!(
             editor.document_bytes,
             serde_json::to_vec(editor.document()).unwrap().len()
+        );
+    }
+
+    #[test]
+    fn signed_zero_in_a_nested_paint_cannot_reuse_the_transform_receipt() {
+        let old: Node = serde_json::from_value(json!({
+            "id":"shape","kind":"rectangle","width":4,"height":8,
+            "fills":[{"kind":"solid","color":"#abcdef","angle":0.0}]
+        }))
+        .unwrap();
+        let mut moved = old.clone();
+        moved.transform.0[4] = 128.;
+        let delta = exact_transform_size_delta(&old, &moved).unwrap().unwrap();
+        assert_eq!(
+            serialized_size(&old).unwrap().checked_add_signed(delta),
+            Some(serialized_size(&moved).unwrap())
+        );
+        moved.fills[0].angle = -0.0;
+        assert_eq!(exact_transform_size_delta(&old, &moved).unwrap(), None);
+        assert_ne!(
+            serialized_size(&old).unwrap().checked_add_signed(delta),
+            Some(serialized_size(&moved).unwrap())
         );
     }
 

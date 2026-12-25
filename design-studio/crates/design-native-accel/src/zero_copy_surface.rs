@@ -2,7 +2,7 @@
 //! and Apple Silicon MSL Tile-Memory (`[[color(0)]]`) programmable blending:
 //! - macOS/iOS: `IOSurfaceRef`-backed `MTLTexture` + TBDR MSL tile blend (`apple_metal_surface.m`)
 //! - Windows: D3D12 `D3D12_HEAP_FLAG_SHARED` RGBA8 texture + NT shared handle (`win_dxgi_shared.cpp`)
-//! - Linux: `DMA-BUF` / `memfd` surface descriptor + `VK_KHR_external_memory_fd` probe (`linux_dmabuf.c`)
+//! - Linux: kernel DMA-BUF descriptor + Vulkan loader presence probe (`linux_dmabuf.c`)
 
 use std::fmt;
 
@@ -80,6 +80,13 @@ mod apple {
         fn futureox_metal_iosurface_height(target: *const c_void) -> u32;
         fn futureox_metal_iosurface_bytes_per_row(target: *const c_void) -> usize;
         fn futureox_metal_iosurface_supports_tile_memory(target: *const c_void) -> i32;
+        fn futureox_metal_iosurface_submit_tile_blend(
+            target: *mut c_void,
+            dst_rgba: *const f32,
+            src_rgba: *const f32,
+            blend_mode: u32,
+        ) -> i32;
+        fn futureox_metal_iosurface_poll(target: *mut c_void) -> i32;
         fn futureox_metal_iosurface_render_tile_blend(
             target: *mut c_void,
             dst_rgba: *const f32,
@@ -139,8 +146,42 @@ mod apple {
             unsafe { futureox_metal_iosurface_supports_tile_memory(self.handle.as_ptr()) != 0 }
         }
 
-        /// Render a single-pass Apple Silicon MSL `[[color(0)]]` Tile-Memory
-        /// programmable blend directly into the IOSurface-backed MTLTexture.
+        /// Queue without waiting. Poll before publishing or reusing this slot.
+        pub fn submit_tile_blend(
+            &mut self,
+            dst_rgba: [f32; 4],
+            src_rgba: [f32; 4],
+            mode: TileBlendMode,
+        ) -> Result<(), ZeroCopySurfaceError> {
+            if !self.supports_tile_memory() {
+                return Err(ZeroCopySurfaceError::TileMemoryUnsupported);
+            }
+            // SAFETY: Both slices are copied before submission. The command
+            // buffer owns its referenced resources until Metal signals it.
+            let rc = unsafe {
+                futureox_metal_iosurface_submit_tile_blend(
+                    self.handle.as_ptr(),
+                    dst_rgba.as_ptr(),
+                    src_rgba.as_ptr(),
+                    mode as u32,
+                )
+            };
+            match rc {
+                0 => Ok(()),
+                code => Err(ZeroCopySurfaceError::RenderFailed(code)),
+            }
+        }
+
+        pub fn poll_tile_blend(&mut self) -> Result<bool, ZeroCopySurfaceError> {
+            // SAFETY: The exclusive borrow serializes access to the MTL command.
+            match unsafe { futureox_metal_iosurface_poll(self.handle.as_ptr()) } {
+                1 => Ok(true),
+                0 => Ok(false),
+                code => Err(ZeroCopySurfaceError::RenderFailed(code)),
+            }
+        }
+
+        /// Synchronous diagnostic path. Never call on the presentation thread.
         pub fn render_tile_blend(
             &mut self,
             dst_rgba: [f32; 4],
@@ -238,6 +279,11 @@ mod windows_d3d12 {
             if width == 0 || height == 0 || width > 16384 || height > 16384 {
                 return Err(ZeroCopySurfaceError::InvalidDimensions);
             }
+            if nt_name
+                .is_some_and(|name| name.is_empty() || name.len() > 260 || name.contains('\0'))
+            {
+                return Err(ZeroCopySurfaceError::AllocationFailed);
+            }
             let wide: Option<Vec<u16>> = nt_name.map(|s| s.encode_utf16().chain([0]).collect());
             let name_ptr = wide.as_ref().map_or(std::ptr::null(), Vec::as_ptr);
             let mut raw_desc = RawDesc::default();
@@ -258,8 +304,10 @@ mod windows_d3d12 {
             })
         }
 
-        pub fn descriptor(&self) -> WinD3D12SharedTextureDescriptor {
-            self.desc
+        /// Borrowed process-local handle. An external process must duplicate
+        /// the NT handle and retain its own reference until the release callback.
+        pub fn descriptor(&self) -> &WinD3D12SharedTextureDescriptor {
+            &self.desc
         }
     }
 
@@ -305,13 +353,14 @@ mod linux_vk {
         fn futureox_linux_vulkan_dmabuf_probe() -> i32;
     }
 
-    pub fn probe_vulkan_dmabuf_available() -> bool {
+    /// Loader presence alone cannot certify a device's DMA-BUF extensions.
+    pub fn vulkan_loader_available() -> bool {
         // SAFETY: Read-only dynamic dlopen/dlsym probe of libvulkan.so.1.
         unsafe { futureox_linux_vulkan_dmabuf_probe() != 0 }
     }
 
-    pub unsafe fn describe_slot_raw(
-        slot_handle: *const c_void,
+    pub(super) fn describe_slot(
+        slot: &crate::LinuxDmaBufSlot,
         width: u32,
         height: u32,
         drm_fourcc: u32,
@@ -319,10 +368,10 @@ mod linux_vk {
         modifier: u64,
     ) -> Result<LinuxDmaBufSurfaceDescriptor, ZeroCopySurfaceError> {
         let mut raw = RawLinuxDesc::default();
-        // SAFETY: Caller guarantees `slot_handle` is a valid live LinuxDmaBufHandle.
+        // SAFETY: The borrow keeps the C slot and its duplicated fd live.
         let rc = unsafe {
             futureox_linux_dmabuf_describe(
-                slot_handle,
+                slot.surface_slot(),
                 width,
                 height,
                 drm_fourcc,
@@ -331,6 +380,9 @@ mod linux_vk {
                 &mut raw,
             )
         };
+        if rc == -5 {
+            return Err(ZeroCopySurfaceError::UnsupportedPlatform);
+        }
         if rc != 0 {
             return Err(ZeroCopySurfaceError::InvalidDimensions);
         }
@@ -348,7 +400,33 @@ mod linux_vk {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub use linux_vk::probe_vulkan_dmabuf_available;
+pub use linux_vk::vulkan_loader_available;
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl crate::LinuxDmaBufSlot {
+    /// The plane FD is borrowed. The receiver must retain this slot or duplicate
+    /// the descriptor before the owning slot can be closed.
+    pub fn describe_gpu_plane(
+        &self,
+        width: u32,
+        height: u32,
+        drm_fourcc: u32,
+        stride: u32,
+        modifier: u64,
+    ) -> Result<LinuxDmaBufSurfaceDescriptor, ZeroCopySurfaceError> {
+        linux_vk::describe_slot(self, width, height, drm_fourcc, stride, modifier)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn sealed_memfd_cannot_be_passed_to_a_gpu_importer() {
+    let slot = crate::LinuxDmaBufSlot::create_sealed_memfd(4096).unwrap();
+    assert_eq!(
+        slot.describe_gpu_plane(16, 16, 0, 64, 0),
+        Err(ZeroCopySurfaceError::UnsupportedPlatform)
+    );
+}
 
 #[cfg(all(test, any(target_os = "macos", target_os = "ios")))]
 mod tests {
@@ -356,11 +434,44 @@ mod tests {
     use crate::AppleIoSurfaceSlot;
 
     #[test]
+    fn metal_pending_slot_rejects_reuse_readback_and_invalid_colors() {
+        use super::ZeroCopySurfaceError;
+        let mut slot = AppleMetalIoSurfaceTarget::create_rgba8(65, 37).unwrap();
+        if !slot.supports_tile_memory() {
+            return;
+        }
+        assert!(
+            slot.submit_tile_blend([f32::NAN; 4], [1.; 4], TileBlendMode::Normal)
+                .is_err()
+        );
+        for _ in 0..2 {
+            slot.submit_tile_blend([1.; 4], [1., 0., 0., 1.], TileBlendMode::Multiply)
+                .unwrap();
+            assert_eq!(
+                slot.submit_tile_blend([1.; 4], [1.; 4], TileBlendMode::Multiply),
+                Err(ZeroCopySurfaceError::RenderFailed(-6))
+            );
+            assert!(slot.readback_rgba8().is_err());
+            let start = std::time::Instant::now();
+            while !slot.poll_tile_blend().unwrap() {
+                assert!(start.elapsed() < std::time::Duration::from_secs(5));
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert!(
+                slot.readback_rgba8()
+                    .unwrap()
+                    .chunks_exact(4)
+                    .all(|p| p == [255, 0, 0, 255])
+            );
+        }
+    }
+
+    #[test]
     fn apple_metal_iosurface_zero_copy_and_msl_tile_memory_blend_match_exact_math() {
         let mut target =
             AppleMetalIoSurfaceTarget::create_rgba8(32, 24).expect("create Metal IOSurface target");
         let sid = target.surface_id();
-        assert_ne!(sid, 0, "IOSurface must expose a cross-process global ID");
+        assert_ne!(sid, 0, "IOSurface must have a valid identifier");
         assert_eq!(target.width(), 32);
         assert_eq!(target.height(), 24);
         assert_eq!(target.bytes_per_row() % 64, 0);
@@ -369,7 +480,7 @@ mod tests {
             return;
         }
 
-        // Cross-process lookup handle pointing to the exact same GPU IOSurface backing store!
+        // Independent same-process lookup for shared backing parity.
         let consumer =
             AppleIoSurfaceSlot::lookup_rgba8(sid).expect("cross-handle IOSurface lookup");
 

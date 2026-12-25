@@ -740,6 +740,12 @@ impl WorldSupport {
             root_index_retired: std::sync::atomic::AtomicBool::new(false),
         }
     }
+    pub(crate) fn reusable_for_spatial_queries(&self) -> bool {
+        self.has_certificates()
+            && !self
+                .root_index_retired
+                .load(std::sync::atomic::Ordering::Acquire)
+    }
     pub(crate) fn has_certificates(&self) -> bool {
         !self.entries.is_empty()
     }
