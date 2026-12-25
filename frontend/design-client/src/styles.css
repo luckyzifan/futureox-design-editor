@@ -5024,6 +5024,17 @@ html[data-reduced-motion=true] .animation-modal * {
   background: var(--workspace-field);
 }
 
+/* Spatial angles and percentages have a third inline unit; the ordinary
+   two-column blur field must not force it into a clipped second row. */
+.editor-shell[data-ui-mode=figma] .spatial-effect-fields > .number-field:has(> .number-unit) {
+  grid-template-columns: minmax(58px, .6fr) minmax(0, 1fr) auto;
+}
+.editor-shell[data-ui-mode=figma] .spatial-effect-fields > .number-field > .number-unit {
+  grid-column: 3;
+  grid-row: 1;
+  margin-right: 2px;
+}
+
 .sketch-blur-ramp { display: grid; grid-template-columns: 24px minmax(0, 1fr) 24px; align-items: center; gap: 8px; padding: 5px 0; }
 .sketch-blur-ramp > button { display: grid; min-height: 25px; place-items: center; border-radius: 5px; }
 .sketch-blur-stop-track { position: relative; height: 16px; border-radius: 4px; cursor: crosshair; background: repeating-conic-gradient(var(--workspace-field) 0 25%, var(--workspace-border) 0 50%) 0 / 10px 10px; }
