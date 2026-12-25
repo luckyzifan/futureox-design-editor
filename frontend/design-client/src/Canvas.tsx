@@ -6,6 +6,7 @@ import { createCanvasEdgeAutoScroll, edgeAutoScrollDelta, EDGE_SCROLL_DRAG_KINDS
 import { removePrototypeCanvasAction } from './prototype'
 import { canEditCanvasWidthStroke, remapMovePreviewPatchesForTarget, startCanvasWidthToolDrag } from './width-tool-hit'
 import { CanvasSelectionFloatingActions } from './CanvasSelectionFloatingActions'
+import { adjacentFrameButtonPositions } from './canvas-floating-action-layout'
 import { useLazyRef } from './use-lazy-ref'
 import { isLiveAnimationActive } from './live-animation-preview'
 import { blocksLockedSelectionPointer, isEffectivelyLocked, lockedFlowMove } from './layer-lock'
@@ -1746,10 +1747,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }
   const adjacentEdges = (id: string) => {
     const frame = state.doc.nodes[id], parents = editor.parentMap(state.doc)
-    const matrix = worldMatrix(state.doc, id, parents)
-    return ([-1, 1] as const).map(side => ({
-      side, ...worldToScreen(displayViewRef.current, apply(matrix, { x: side < 0 ? 0 : frame.width, y: frame.height / 2 })),
-    }))
+    return adjacentFrameButtonPositions(frame, worldMatrix(state.doc, id, parents), displayViewRef.current, size)
   }
   const frameHover = (world: Point, screen: Point) => {
     const { doc, page, hover, hoverSource } = editor.state
@@ -5910,8 +5908,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     matrix: id => currentScene.entry(id)?.matrix ?? null,
     cutMatrix,
   }
-  // Camera-free shell serves navigation tools; overlays outside cameraLeaf keep
-  // legacy per-frame renders.
+  // The camera-free shell serves navigation tools only. Anything that places
+  // itself from the camera in render scope — text and title editing, placing,
+  // comments, keyboard placement, crop, prototype badges, source reading, the
+  // startup preview, a rotation readout — keeps the legacy render on every
+  // camera frame. Floating action buttons and adjacent-frame controls follow
+  // the camera via cameraLeaf without re-rendering the shell.
   const cameraFreeActive = cameraFreeFlag && CAMERA_FREE_TOOLS.includes(state.tool) &&
     !openingSource && !nativeSource && !prepareSourceDisplay && !showStartup &&
     !textEdit && !frameTitleEdit && !state.commentDraft && !(!inspectorVisible && state.commentSelection) && !isPlaceQueueCurrent(editor, placeImageState) &&
@@ -6217,24 +6219,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         !selected[0].locked && !state.busy && !editor.interactionActive && !hidePanChrome && !activeGesture &&
         !textEdit && !frameTitleEdit && state.doc.nodes[selected[0].id] && cameraLeaf((_, display) => (
           <CanvasSelectionFloatingActions
-            editor={editor}
-            node={state.doc.nodes[selected[0].id]}
-            matrix={selected[0].matrix}
-            uiMode={uiMode}
-            locale={locale}
-            displayView={display}
-            size={size}
-            onRestoreFocus={focusCanvasHost}
+            editor={editor} node={state.doc.nodes[selected[0].id]} matrix={selected[0].matrix}
+            uiMode={uiMode} locale={locale} displayView={display} size={size} onRestoreFocus={focusCanvasHost}
           />
         ))}
-      {ownsFrameTitleEdit(frameTitleEdit) && (() => {
-        const entry = currentScene.entry(frameTitleEdit.id)
-        const label = frameTitleLabels.get(frameTitleEdit.id)
-        const anchor = worldToScreen(displayView, apply(entry?.matrix ?? worldMatrix(state.doc, frameTitleEdit.id), { x: 0, y: 0 }))
-        const inputWidth = Math.max(96, frameTitleEdit.draft.length * 8 + 24)
-        const rulerInset = state.rulers ? SKETCH_RULER_SIZE : 0
-        const minLeft = 8 + rulerInset
-        const minTop = (uiMode === 'sketch' ? sketchToolbarBottom(interfaceScale, sketchStatusOffset(host.current)) + 4 : 8) + rulerInset
+      {ownsFrameTitleEdit(frameTitleEdit) && cameraLeaf((_, display) => {
+        const entry = currentScene.entry(frameTitleEdit.id), label = frameTitleLabels.get(frameTitleEdit.id)
+        const anchor = worldToScreen(display, apply(entry?.matrix ?? worldMatrix(state.doc, frameTitleEdit.id), { x: 0, y: 0 }))
+        const inputWidth = Math.max(96, frameTitleEdit.draft.length * 8 + 24), rulerInset = state.rulers ? SKETCH_RULER_SIZE : 0
+        const minLeft = 8 + rulerInset, minTop = (uiMode === 'sketch' ? sketchToolbarBottom(interfaceScale, sketchStatusOffset(host.current)) + 4 : 8) + rulerInset
         const left = Math.max(minLeft, Math.min(anchor.x + (label?.offset.x ?? 0), Math.max(minLeft, size.width - inputWidth - 8)))
         const top = Math.max(minTop, Math.min(anchor.y + (label?.offset.y ?? -12) - 14, Math.max(minTop, size.height - 28)))
         return (
@@ -6247,22 +6240,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             aria-label={frameTitleRenameLabel(state.doc.nodes[frameTitleEdit.id], locale)}
             value={frameTitleEdit.draft}
             style={{
-              position: 'absolute',
-              left: 0,
-              top: 0,
-              transform: `translate3d(${left}px, ${top}px, 0)`,
-              zIndex: 30,
-              minWidth: 96,
-              width: inputWidth,
-              height: 20,
-              padding: '0 4px',
-              fontSize: 11,
-              lineHeight: '18px',
-              border: '1px solid var(--workspace-accent, #0d99ff)',
-              borderRadius: 3,
-              outline: 'none',
-              background: 'var(--workspace-panel, #ffffff)',
-              color: 'var(--workspace-text, #1f2329)',
+              position: 'absolute', left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)`, zIndex: 30,
+              minWidth: 96, width: inputWidth, height: 20, padding: '0 4px', fontSize: 11, lineHeight: '18px',
+              border: '1px solid var(--workspace-accent, #0d99ff)', borderRadius: 3, outline: 'none',
+              background: 'var(--workspace-panel, #ffffff)', color: 'var(--workspace-text, #1f2329)',
             }}
             onPointerDown={event => event.stopPropagation()}
             onDoubleClick={event => event.stopPropagation()}
@@ -6284,7 +6265,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             onBlur={event => { if (!deferBlurForEditableContextMenu(event, () => commitFrameTitleEdit(false))) commitFrameTitleEdit(false) }}
           />
         )
-      })()}
+      })}
       {activeCropNode && (
         <Suspense fallback={null}>
           <InteractiveCropBar
@@ -6419,7 +6400,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         </>
       })()}
       {cameraLeaf((camera, display) => <>
-      <CanvasAdjacentFrameButtons editor={editor} displayView={display} locale={locale}
+      <CanvasAdjacentFrameButtons editor={editor} displayView={display} size={size} locale={locale}
         enabled={frameHoverActive() && !hidePanChrome && !keyboardMark && exactOverlayMatches && !ownedDrag && !editor.interactionActive}
         onFocusCanvas={focusCanvasHost} />
       {!devInspect && <CanvasLayoutHandles editor={editor} view={display} size={size} visible={exactOverlayMatches && !hidePanChrome && !hideSelection && !editor.readOnly} uiMode={uiMode} stackDrop={stackDrop}/>}

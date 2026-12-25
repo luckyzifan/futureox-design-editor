@@ -13,6 +13,8 @@ import { useFigmaDevMode } from './figma-dev-mode'
 import { SKETCH_SELECTION } from './selection-blue'
 
 const gapHandleSize = 12
+const SMART_SELECTION_OVERLAY_BLOCK =
+  '[role="menu"],[role="menuitem"],[role="dialog"],[role="alertdialog"],[role="listbox"],.context-menu,.action-context-menu,.canvas-context-menu,.floating-toolbar,.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor,.canvas-multi-edit-variants,.canvas-back-to-parent,.canvas-text-link-pill,.sketch-add-variant,.frame-adjacent-button,.canvas-frame-title-input,.interactive-crop-bar,.vector-edit-bar,.pen-hint,button,input,select,textarea,[contenteditable="true"]'
 
 function gapBand(prev: Bounds, next: Bounds, axis: 'x' | 'y'): Bounds {
   const length = axis === 'x' ? 'width' : 'height'
@@ -84,10 +86,19 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
     return()=>{observer?.disconnect();window.removeEventListener('resize',refreshRect)}
   },[size.width,size.height])
   useEffect(()=>{
+    const clearHover=()=>{if(active.current)return;setHover(value=>value?false:value);setHoverAxis(axis=>axis?null:axis)}
     const move=(event:PointerEvent)=>{
       if(active.current||!visibleRef.current||editor.interactionActive||event.buttons!==0)return
       const hostEl=host.current,area=hoverBox.current
       if(!hostEl||!area){setHover(value=>value?false:value);return}
+      const target=event.target
+      if(typeof Element!=='undefined'&&target instanceof Element&&!hostEl.contains(target)){
+        const canvasEl=hostEl.closest('[data-testid="canvas"]')
+        const outsideCanvas=canvasEl
+          ? !canvasEl.contains(target)
+          : !!hostEl.parentElement&&!hostEl.parentElement.contains(target)&&target!==document.documentElement&&target!==document.body
+        if(outsideCanvas||target.closest(SMART_SELECTION_OVERLAY_BLOCK)){clearHover();return}
+      }
       let rect=hostRect.current
       if(!rect){
         const measured=hostEl.getBoundingClientRect()
@@ -99,7 +110,8 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
       setHover(value=>value===inside?value:inside)
     }
     window.addEventListener('pointermove',move)
-    return()=>window.removeEventListener('pointermove',move)
+    document.documentElement?.addEventListener('mouseleave',clearHover)
+    return()=>{window.removeEventListener('pointermove',move);document.documentElement?.removeEventListener('mouseleave',clearHover)}
   },[editor])
   const {doc,selection} = panel
   const selectionModel = useMemo(() => {
@@ -139,7 +151,17 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
       bottom: (areaBox.y + areaBox.height) * view.zoom + view.y + pad + extra,
     }
   } else hoverBox.current = null
-  if(panel.readOnly||editor.readOnly||devInspect||(!model&&!tidyOffer)||panel.tool!=='select')return null
+  const hasOverlay = !panel.readOnly && !editor.readOnly && !devInspect && (!!model || !!tidyOffer) && panel.tool === 'select'
+  useEffect(() => {
+    if (!hasOverlay) return
+    const canvasEl = host.current?.closest('[data-testid="canvas"]')
+    if (!canvasEl) return
+    const leave = () => { if (active.current) return; setHover(false); setHoverAxis(null) }
+    canvasEl.addEventListener('mouseleave', leave)
+    canvasEl.addEventListener('pointerleave', leave)
+    return () => { canvasEl.removeEventListener('mouseleave', leave); canvasEl.removeEventListener('pointerleave', leave) }
+  }, [hasOverlay])
+  if (!hasOverlay) return null
   if (uiMode === 'sketch' && model && !active.current && areaBox) {
     if (Math.max(areaBox.width, areaBox.height) * view.zoom < gapHandleSize) return null
   }

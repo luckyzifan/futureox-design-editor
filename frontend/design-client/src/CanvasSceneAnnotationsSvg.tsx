@@ -7,7 +7,7 @@ import type { Editor, EditorState } from './engine'
 import type { CanvasSceneSnapshots } from './canvas-scene-snapshots'
 import { apply, authoredContours, matrixString, type scene, worldMatrix } from './geometry'
 import { layoutGridRectangles } from './grid-overlay'
-import { crispOutlinePath, crispScreenOutlinePath } from './kernel/gpu/canvas-overlay'
+import { clipSegmentToViewport, clippedScreenEdgesPath, crispOutlinePath } from './kernel/gpu/canvas-overlay'
 import type { StrokeHandle } from './kernel/picking'
 import type { DesignDocument, DesignNode, Matrix, Point } from './model'
 import { useInterfacePreferences } from './interface-preference'
@@ -47,6 +47,37 @@ function viewportWorldBounds(
 function boundsInViewport(bounds: { x: number; y: number; width: number; height: number }, viewport: ViewportBounds | null) {
   return !viewport || (bounds.x + bounds.width >= viewport.minX && bounds.x <= viewport.maxX &&
     bounds.y + bounds.height >= viewport.minY && bounds.y <= viewport.maxY)
+}
+
+function clippedScreenContourPath(
+  rings: readonly (readonly Point[])[],
+  matrix: Matrix,
+  view: CanvasCamera,
+  width: number,
+  height: number,
+  pad = 32,
+): string {
+  if (!(view.zoom > 0) || !Number.isFinite(view.x) || !Number.isFinite(view.y)) return ''
+  const parts: string[] = []
+  const minX = -pad, maxX = width + pad, minY = -pad, maxY = height + pad
+  const checkBounds = width > 0 && height > 0
+  for (const ring of rings) {
+    if (ring.length < 2) continue
+    const screen = ring.map(point => {
+      const world = apply(matrix, point)
+      return { x: world.x * view.zoom + view.x, y: world.y * view.zoom + view.y }
+    })
+    const allInView = !checkBounds || screen.every(p => p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY)
+    if (allInView) {
+      parts.push(screen.map((p, index) => `${index ? 'L' : 'M'}${p.x} ${p.y}`).join(' ') + ' Z')
+      continue
+    }
+    for (let i = 0; i < screen.length; i++) {
+      const clipped = clipSegmentToViewport(screen[i], screen[(i + 1) % screen.length], width, height, pad)
+      if (clipped) parts.push(`M${clipped.a.x} ${clipped.a.y} L${clipped.b.x} ${clipped.b.y}`)
+    }
+  }
+  return parts.join(' ')
 }
 
 export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg({
@@ -706,42 +737,75 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
           if (!points) return null
           const color = node.mask ? MASK_OUTLINE_GREEN : componentChromeNode(node) ? COMPONENT_PURPLE
             : uiMode === 'sketch' ? SKETCH_SELECTION : HOVER_BLUE
-          const hoverContainerKind = !node.mask
-            ? node.kind === 'group'
-              ? 'group'
-              : node.layout?.mode && node.layout.mode !== 'none'
-                ? 'auto-layout'
-                : null
-            : null
-          const content = hoverContainerKind ? (
-            <polygon
-              data-testid="canvas-hover-outline"
-              data-chrome="hover"
-              data-hover-container={hoverContainerKind}
-              data-node-id={hover}
-              points={points.map(point => `${point.x * zoom + displayView.x},${point.y * zoom + displayView.y}`).join(' ')}
-              fill="none"
-              stroke={color}
-              strokeWidth={HOVER_STROKE_PX}
-              strokeDasharray={hoverContainerKind === 'group' ? '4 3' : '6 3'}
-              pointerEvents="none"
-            />
-          ) : (() => {
-            const d = crispScreenOutlinePath(points, displayView, size.width, size.height, HOVER_STROKE_PX)
-            if (!d) return null
-            return (
-              <path
-                data-testid="canvas-hover-outline"
-                data-chrome="hover"
-                data-node-id={hover}
-                d={d}
-                fill={color}
-                stroke="none"
-                shapeRendering="crispEdges"
-                pointerEvents="none"
-              />
+          let content: React.ReactNode = null
+          if (node.kind === 'text') {
+            const a = apply(e.matrix, { x: 0, y: node.height }), b = apply(e.matrix, { x: node.width, y: node.height })
+            const clipped = clipSegmentToViewport(
+              { x: a.x * zoom + displayView.x, y: a.y * zoom + displayView.y },
+              { x: b.x * zoom + displayView.x, y: b.y * zoom + displayView.y },
+              size.width,
+              size.height,
+              32,
             )
-          })()
+            if (clipped) {
+              content = (
+                <path
+                  data-testid="canvas-hover-outline"
+                  data-chrome="hover"
+                  data-node-id={hover}
+                  d={`M${clipped.a.x} ${clipped.a.y} L${clipped.b.x} ${clipped.b.y}`}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={2}
+                  pointerEvents="none"
+                />
+              )
+            }
+          } else if (hoverAuthored.length > 0) {
+            const d = clippedScreenContourPath(hoverAuthored, e.matrix, displayView, size.width, size.height)
+            if (d) {
+              content = (
+                <path
+                  data-testid="canvas-hover-outline"
+                  data-chrome="hover"
+                  data-node-id={hover}
+                  d={d}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={2}
+                  strokeLinejoin="round"
+                  fillRule="evenodd"
+                  pointerEvents="none"
+                />
+              )
+            }
+          } else {
+            const hoverContainerKind = !node.mask
+              ? node.kind === 'group'
+                ? 'group'
+                : node.layout?.mode && node.layout.mode !== 'none'
+                  ? 'auto-layout'
+                  : null
+              : null
+            const d = clippedScreenEdgesPath(points, displayView, size.width, size.height)
+            if (d) {
+              content = (
+                <path
+                  data-testid="canvas-hover-outline"
+                  data-chrome="hover"
+                  data-hover-container={hoverContainerKind ?? undefined}
+                  data-node-id={hover}
+                  d={d}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={HOVER_STROKE_PX}
+                  strokeDasharray={hoverContainerKind ? (hoverContainerKind === 'group' ? '4 3' : '6 3') : undefined}
+                  shapeRendering={hoverContainerKind ? undefined : 'crispEdges'}
+                  pointerEvents="none"
+                />
+              )
+            }
+          }
           if (!content) return null
           return (
             <g data-canvas-camera-pan={panMarker ? 'screen' : undefined}>

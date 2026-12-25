@@ -9,6 +9,7 @@ import {
   entryBoundsOutline,
   entryClipConstraints,
   entryOutline,
+  outlineContainedInArea,
   outlineIntersectsConstraints,
   type SelectionConstraint,
 } from './selection-region'
@@ -96,13 +97,13 @@ function marqueeContains(document: DesignDocument, entry: SceneEntry, area: Boun
     if (hasVisibleChild) return true
   }
   const outline = entryOutline(document, entry)
-  const inside = outline
-    ? outline.loops.every(loop => loop.points.every(point => insideBounds(point, area)))
-    : boundsInside(entry.bounds, area)
-  if (!inside) return false
   const clips = skipClip ? [] : entryClipConstraints(document, entry, parents, clipCache)
-  if (!clips.length) return true
-  return outlineIntersectsConstraints(outline ?? entryBoundsOutline(entry), clips)
+  if (!clips.length) {
+    return outline
+      ? outline.loops.every(loop => loop.points.every(point => insideBounds(point, area)))
+      : boundsInside(entry.bounds, area)
+  }
+  return outlineContainedInArea(outline ?? entryBoundsOutline(entry), area, clips)
 }
 
 /** Toggle matching layers inside the marquee. Null means the selection has no
@@ -122,10 +123,11 @@ function matchingMarqueeSelection(document: DesignDocument, page: string,
   // cross-frame match. Let the scoped marquee below handle that gesture.
   const originParents = new Set(origin.map(id => parents.get(id)).filter((id): id is string => !!id))
   const ignored = new Set(options.ignoreId ? interactivePath(document, page, options.ignoreId, false, parents) : [])
+  const entriesById = new Map(entries.map(entry => [entry.id, entry]))
   const sameScope = originParents.size === 1 && entries.some(entry => {
     if (!originParents.has(entry.parent) || ignored.has(entry.id) || entry.locked) return false
-    if (!(options.contained ? marqueeContains(document, entry, area, parents, clipCache, skipClip(entry))
-      : marqueeIntersects(document, entry, area, parents, clipCache, skipClip(entry)))) return false
+    if (!(options.contained ? marqueeContains(document, entry, area, parents, clipCache, skipClip(entry), entriesById)
+      : marqueeIntersects(document, entry, area, parents, clipCache, skipClip(entry), entriesById))) return false
     if (!interactivePath(document, page, entry.id, false, parents).length) return false
     // Same-name siblings still participate in the cross-frame matching rule.
     // A differently named sibling is an ordinary add/remove in this container.
@@ -133,7 +135,6 @@ function matchingMarqueeSelection(document: DesignDocument, page: string,
     return !key || !keys.has(key)
   })
   if (sameScope) return null
-  const entriesById = new Map(entries.map(entry => [entry.id, entry]))
   const ids: string[] = []
   const seen = new Set<string>()
   for (const entry of entries) {

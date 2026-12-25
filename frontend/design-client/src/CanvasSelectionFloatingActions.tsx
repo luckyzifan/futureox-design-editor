@@ -1,7 +1,13 @@
 import { variantActionLabels } from './variant-action-labels'
 import { memo } from 'react'
-import { apply } from './geometry'
-import { worldToScreen } from './canvas-camera'
+import {
+  figmaAddVariantPosition,
+  figmaMultiEditButtonPosition,
+  selectionScreenBox,
+  sketchAddVariantPosition,
+  sketchBackToParentPosition,
+  textLinkPillPosition,
+} from './canvas-floating-action-layout'
 import type { DesignNode, Matrix } from './model'
 import type { Editor, View } from './engine'
 import { desktopBridge } from './desktop'
@@ -43,17 +49,14 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
   const locked = isEffectivelyLocked(editor.state.doc, node.id, parents)
   const backTarget = uiMode === 'sketch'
     ? parentComponentId(editor.state.doc, node.id, parents) : undefined
+  const screenBox = selectionScreenBox(node, matrix, displayView)
   const multiEditButton = uiMode === 'figma' && !readOnly && !locked ? (() => {
-    const corner = worldToScreen(displayView, apply(matrix, { x: 0, y: 0 }))
-    const left = Math.max(8, Math.min(corner.x, Math.max(8, size.width - 148)))
-    const top = Math.max(60, Math.min(corner.y, Math.max(60, size.height - 32)))
+    const { left, top } = figmaMultiEditButtonPosition(screenBox, size)
     return <MultiEditVariantsButton editor={editor} locale={locale} className="canvas-multi-edit-variants"
       style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)`, zIndex: 25 }} />
   })() : null
   const backButton = backTarget ? (() => {
-    const corner = worldToScreen(displayView, apply(matrix, { x: 0, y: 0 }))
-    const left = Math.max(8, Math.min(corner.x, Math.max(8, size.width - 136)))
-    const top = Math.max(60, Math.min(corner.y - 26, Math.max(60, size.height - 32)))
+    const { left, top } = sketchBackToParentPosition(screenBox, size)
     const label = variantActionLabels[locale].parent
     return <button type="button" className="canvas-back-to-parent" data-testid="canvas-back-to-parent"
       style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)`, zIndex: 25 }}
@@ -63,12 +66,7 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
   if (node.kind === 'text' && node.textRuns?.some(r => r.link && normalizeSafePrototypeUrl(r.link))) {
     const safeUrl = node.textRuns.map(r => r.link && normalizeSafePrototypeUrl(r.link)).find((u): u is string => !!u)
     if (safeUrl) {
-      const anchor = worldToScreen(displayView, apply(matrix, { x: 0, y: node.height }))
-      const pillLeft = Math.max(8, Math.min(anchor.x, Math.max(8, size.width - 220)))
-      // The blue W × H size pill extends 26px below the selection edge
-      // (selectionSizePillLayout offsetY 21 + chip padding 5). Clear it with an
-      // 8px gap so the link pill never overlaps it (#5192).
-      const pillTop = Math.max(60, Math.min(anchor.y + 34, Math.max(60, size.height - 32)))
+      const { left: pillLeft, top: pillTop } = textLinkPillPosition(screenBox, size, uiMode)
       return <>{backButton}{multiEditButton}<button type="button" className="canvas-text-link-pill" data-testid="canvas-text-link-pill"
         title={safeUrl}
         style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${pillLeft}px, ${pillTop}px, 0)`, zIndex: 25 }}
@@ -90,11 +88,7 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
     if (readOnly || locked || !node.componentSet) return <>{backButton}{multiEditButton}</>
     const firstVariant = node.children.find(cid => !!editor.state.doc.nodes[cid]?.component)
     if (!firstVariant) return <>{backButton}{multiEditButton}</>
-    const corner = worldToScreen(displayView, apply(matrix, { x: node.width / 2, y: node.height }))
-    const left = Math.max(8, Math.min(corner.x - 12, Math.max(8, size.width - 32)))
-    // Clear the W × H size pill, which extends 26px below the selection edge
-    // (selectionSizePillLayout offsetY 21 + chip padding 5). 34px keeps an 8px gap.
-    const top = Math.max(60, Math.min(corner.y + 34, Math.max(60, size.height - 32)))
+    const { left, top } = figmaAddVariantPosition(screenBox, size)
     const label = ({ en: 'Add variant', 'zh-CN': '添加变体' })[locale]
     return <>{backButton}{multiEditButton}<button type="button" aria-label={label} title={label} className="sketch-add-variant figma-add-variant"
       data-testid="canvas-add-variant-btn" data-figma-add-variant={node.id}
@@ -110,9 +104,7 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
   if (!node.component && !node.componentSet) return backButton
   const action = sketchComponentAction(editor.state.doc, [node.id], editor.parentMap())
   if (!action.enabled || action.kind !== 'add') return backButton
-  const corner = worldToScreen(displayView, apply(matrix, { x: node.width, y: 0 }))
-  const variantLeft = Math.max(8, Math.min(corner.x + 10, Math.max(8, size.width - 32)))
-  const variantTop = Math.max(60, Math.min(corner.y, Math.max(60, size.height - 32)))
+  const { left: variantLeft, top: variantTop } = sketchAddVariantPosition(screenBox, size)
   const label = ({ en: 'Add Variant', 'zh-CN': '添加变体' })[locale]
   const platform = shortcutPlatform()
   const addVariantShortcut = shortcutLabel('create-component', {
