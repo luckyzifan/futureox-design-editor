@@ -1,7 +1,8 @@
 import { allParents } from '../../geometry'
+import { activateDocumentFonts, kernelTextLayout } from '../../kernel/picking'
 import { graphemeBoundaries } from '../../intl-text'
 import type { DesignDocument, DesignNode, TextRun } from '../../model'
-import { TEXT_BASELINE_OFFSET_LIMIT } from '../../model'
+import { defaultTextStyle, TEXT_BASELINE_OFFSET_LIMIT } from '../../model'
 import { PluginApiError } from './errors'
 import { applyPluginTextRangeStyle } from './text-segments'
 import { shortText } from './value-guards'
@@ -181,6 +182,28 @@ function mapInsertedSpaces(before: string, after: string, old: number[], next: n
     offsets.set(old[i + 1], next[j])
   }
   return j === next.length - 1 ? offsets : null
+/** Local implementation of Sketch text.adjustToFit / legacy adjustFrameToFit.
+ * The CPU text kernel measures the staged text, retaining a fixed-width box
+ * and the authored sizing mode, style, position and transform. */
+export function sketchTextFitDimensions(document: DesignDocument, id: string) {
+  const node = assertEditableText(document, id)
+  if (node.textPath || node.textStyle?.writingMode === 'vertical') {
+    throw new PluginApiError('unsupported_api', 'Text frame fit is not available for path or vertical text')
+  }
+  const flexibleWidth = node.textStyle?.wrap === false || node.sizing?.width === 'hug'
+  const probe = flexibleWidth && node.textStyle?.wrap !== false
+    ? { ...node, textStyle: { ...(node.textStyle ?? defaultTextStyle()), wrap: false } } : node
+  activateDocumentFonts(document)
+  const measured = kernelTextLayout(probe, true)
+  if (!Number.isFinite(measured.width) || !Number.isFinite(measured.height)) {
+    throw new PluginApiError('invalid_value', 'Text fit requires finite CPU text metrics')
+  }
+  const fit = (size: number, min?: number, max?: number) =>
+    Math.min(max ?? 1e7, Math.max(min ?? 0.01, Math.max(0.01, size)))
+  return {
+    width: flexibleWidth ? fit(measured.width, node.sizing?.minWidth, node.sizing?.maxWidth) : node.width,
+    height: fit(measured.height, node.sizing?.minHeight, node.sizing?.maxHeight),
+  }
 }
 
 export function handleSketchTextBaselineHostOp(
