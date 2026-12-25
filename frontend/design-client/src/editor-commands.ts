@@ -1785,7 +1785,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       }
       case 'rename-all':
         if (!allowSketchLayerRename(editor,editor.state.selection)) break
-        if (editor.state.selection.length) requestBatchRename(editor)
+        requestBatchRename(editor, editor.state.selection.length ? 'selection' : 'page')
         break
       case 'rename-with-last-format':
         if (!allowSketchLayerRename(editor,editor.state.selection) || lockedSelectionIds(editor).length) break

@@ -41,16 +41,16 @@ test('#5383 Sketch offset and rename preferences name and step every consecutive
   expect(await pressCmdD(editor)).toBe(true)
   const firstId = editor.state.selection[0]
   expect(editor.state.doc.nodes[firstId]).toMatchObject({
-    name: 'Rectangle备份', transform: [1, 0, 0, 1, origin[4] + 10, origin[5] + 10],
+    name: 'Rectangle 2', transform: [1, 0, 0, 1, origin[4] + 10, origin[5] + 10],
   })
   expect(editor.state.doc.nodes[frame.id].children).toEqual([rectangle.id, firstId])
 
   expect(await pressCmdD(editor)).toBe(true)
   const secondId = editor.state.selection[0]
   expect(editor.state.doc.nodes[secondId]).toMatchObject({
-    name: 'Rectangle备份 2', transform: [1, 0, 0, 1, origin[4] + 20, origin[5] + 20],
+    name: 'Rectangle 3', transform: [1, 0, 0, 1, origin[4] + 20, origin[5] + 20],
   })
-  expect(editor.state.doc.nodes[firstId].name).toBe('Rectangle备份')
+  expect(editor.state.doc.nodes[firstId].name).toBe('Rectangle 2')
   expect(editor.state.doc.nodes[rectangle.id]).toEqual(before.nodes[rectangle.id])
 
   // Each Cmd+D remains one history action and redo restores the renamed copy.
@@ -59,7 +59,7 @@ test('#5383 Sketch offset and rename preferences name and step every consecutive
   expect(editor.state.selection).toEqual([firstId])
   editor.redo()
   expect(editor.state.selection).toEqual([secondId])
-  expect(editor.state.doc.nodes[secondId].name).toBe('Rectangle备份 2')
+  expect(editor.state.doc.nodes[secondId].name).toBe('Rectangle 3')
 })
 
 test('#5383 the backup suffix still needs the rename preference and Figma layout ignores both Sketch preferences', () => {

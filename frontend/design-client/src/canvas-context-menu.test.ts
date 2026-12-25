@@ -418,7 +418,7 @@ test('ordinary Figma Duplicate steps 10px; Sketch top-level layers still step an
   interfacePreference.set({ uiMode: 'sketch' })
   editor.select([parent.id]); const parentBefore = worldMatrix(editor.state.doc, parent.id)
   editor.duplicate()
-  expect(editor.state.doc.nodes[editor.state.selection[0]].name).toBe('画板备份')
+  expect(editor.state.doc.nodes[editor.state.selection[0]].name).toBe('画板 2')
   const stepped = worldMatrix(editor.state.doc, editor.state.selection[0])
   expect(stepped[4] - parentBefore[4]).toBeCloseTo(10, 8)
   expect(stepped[5] - parentBefore[5]).toBeCloseTo(10, 8)

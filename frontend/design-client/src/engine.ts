@@ -2470,7 +2470,7 @@ export class Editor {
     return entries ? [...entries] : scene(this.state.doc, this.state.page)
   }
   selectionBounds() {
-    const top = this.topSelection()
+    const top = this.topSelection(true)
     if (!top.length) return { x: 0, y: 0, width: 0, height: 0 }
     const selected = this.publishedScene?.selectedFor?.(this.state.doc, this.state.page, this.sessionGeneration, top)
     if (selected) return unionBounds(selected.map(entry => entry.bounds))
@@ -5010,7 +5010,7 @@ export class Editor {
   }
   transformSelection(m: Matrix, label = '变换图层') {
     if (this.selectionSplitsLocked()) return
-    const doc = this.state.doc, ids = this.topSelection(), parents = this.parentMap(), pivotWorld = isPureRotation(m) ? selectionPivotWorld(this) : null
+    const doc = this.state.doc, ids = this.topSelection(true), parents = this.parentMap(), pivotWorld = isPureRotation(m) ? selectionPivotWorld(this) : null
     const keepFramesUpright = (m[0] * m[3] - m[1] * m[2]) < 0
     const worlds = new Map(ids.map(id => [id, worldMatrix(doc, id, parents)]))
     const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worlds.get(id)!) })), parents, { keepFramesUpright })

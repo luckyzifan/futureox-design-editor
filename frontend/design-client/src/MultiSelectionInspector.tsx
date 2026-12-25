@@ -270,17 +270,24 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
     const flow = parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute
     const horizontal = field === 'x' || field === 'width'
     const scale = horizontal ? units.parentX : units.parentY
+    const bounds = selectionParentBounds(doc, node.id)
+    const variables = {
+      w: selectionMetric(node, 'width', doc, units), h: selectionMetric(node, 'height', doc, units),
+      x: (bounds.x + positionOffset(node, 'x', doc, units)) * units.parentX,
+      y: (bounds.y + positionOffset(node, 'y', doc, units)) * units.parentY,
+    }
     if (field === 'width' || field === 'height') {
       if (suffix.anchor && flow) throw Error('层叠布局控制该图层的位置')
-      const parentSize = parent?.kind === 'frame' && !flow ? parent[field] * scale : undefined
-      return { value: sketchAnchorSize(suffix.expression, base, parentSize), anchor: suffix.anchor }
+      const parentSize = parent && (parent.kind === 'frame' || parent.kind === 'group') && !flow
+        ? Math.max(parent[field], parent.kind === 'group' ? selectionLocalBounds(doc, parent.id)[field] : 0) * scale : undefined
+      return { value: sketchAnchorSize(suffix.expression, base, parentSize, variables), anchor: suffix.anchor }
     }
     if (flow) throw Error('层叠布局控制该图层的位置')
     const edge = sketchFrameDistance(doc, node.id, map)
     if (!edge) throw Error('该图层没有可换算的画框坐标')
     const axis = horizontal ? 'width' : 'height'
     const value = sketchAnchorPosition(suffix.expression, suffix.anchor, base,
-      doc.nodes[edge.frameId][axis] * scale, selectionParentBounds(doc, node.id)[axis] * scale)
+      doc.nodes[edge.frameId][axis] * scale, bounds[axis] * scale, variables)
     return { value, anchor: suffix.anchor }
   }
   const metric = (field: SelectionMetric, input: number | string) => {
@@ -291,7 +298,13 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         ? panelRotationDegrees(node.transform, uiMode, node.id)
         : selectionMetric(node, field, editor.state.doc, resolved) + offset
       const anchored = typeof input === 'string' && resolved ? resolveAnchor(node, field, input, base, editor.state.doc, resolved) : undefined
-      const value = anchored?.value ?? (typeof input === 'string' ? propertyExpression(input, base, field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length') : input)
+      const bounds = selectionParentBounds(editor.state.doc, node.id)
+      const variables = resolved ? {
+        w: selectionMetric(node, 'width', editor.state.doc, resolved), h: selectionMetric(node, 'height', editor.state.doc, resolved),
+        x: (bounds.x + positionOffset(node, 'x', editor.state.doc, resolved)) * resolved.parentX,
+        y: (bounds.y + positionOffset(node, 'y', editor.state.doc, resolved)) * resolved.parentY,
+      } : undefined
+      const value = anchored?.value ?? (typeof input === 'string' ? propertyExpression(input, base, field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length', variables) : input)
       if (field === 'x' || field === 'y') setNodePosition(node, field, value - offset, editor.state.doc, resolved)
       else if (field === 'rotation') {
         const flipV = nodeFlipVertical(node.transform, node.id)

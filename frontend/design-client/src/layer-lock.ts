@@ -86,3 +86,12 @@ export function opensDirectLayerPicker(uiMode: UiMode, event: { shiftKey: boolea
   if (uiMode !== 'figma' || event.shiftKey || event.altKey) return false
   return platform === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
 }
+
+/** Flow-controlled children keep layout ownership even when locked layers are
+ * selected explicitly in the layer list; free layers remain transformable. */
+export function lockedFlowMove(doc: DesignDocument, ids: readonly string[], parents: ParentMap = allParents(doc)): boolean {
+  return ids.length > 0 && ids.every(id => {
+    const node = projectedNode(doc, id), parent = doc.nodes[parents.get(id) ?? '']
+    return !!node && isEffectivelyLocked(doc, id, parents) && !!parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute
+  })
+}
