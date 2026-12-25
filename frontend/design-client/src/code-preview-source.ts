@@ -509,21 +509,49 @@ function replaceRange(source: string, start: number, end: number, replacement: s
   return source.slice(0, start) + replacement + source.slice(end)
 }
 
-function setElementAttr(source: string, element: HtmlElement, name: string, value: string | null): string {
-  const lower = name.toLowerCase()
-  const attr = element.attrs.find((item) => item.name === lower)
-  if (attr) {
-    if (value === null) {
-      let start = attr.start
-      while (start > element.start && /\s/.test(source[start - 1])) start -= 1
-      return replaceRange(source, start, attr.end, '')
+function setElementAttrs(
+  source: string,
+  element: HtmlElement,
+  updates: readonly (readonly [string, string | null])[],
+): string {
+  const normalized = new Map<string, string | null>()
+  for (const [name, value] of updates) normalized.set(name.toLowerCase(), value)
+  if (!normalized.size) return source
+
+  const edits: { start: number; end: number; text: string }[] = []
+  const insertions: string[] = []
+
+  for (const [lower, value] of normalized) {
+    const existing = element.attrs.filter((item) => item.name === lower)
+    if (existing.length) {
+      existing.forEach((attr, index) => {
+        if (value === null || index > 0) {
+          let start = attr.start
+          while (start > element.start && /\s/.test(source[start - 1])) start -= 1
+          edits.push({ start, end: attr.end, text: '' })
+        } else {
+          edits.push({ start: attr.start, end: attr.end, text: `${lower}="${encodeAttr(value)}"` })
+        }
+      })
+    } else if (value !== null) {
+      insertions.push(` ${lower}="${encodeAttr(value)}"`)
     }
-    return replaceRange(source, attr.start, attr.end, `${lower}="${encodeAttr(value)}"`)
   }
-  if (value === null) return source
-  let insertAt = element.startTagEnd - 1
-  if (insertAt > element.start && source[insertAt - 1] === '/') insertAt -= 1
-  return source.slice(0, insertAt) + ` ${lower}="${encodeAttr(value)}"` + source.slice(insertAt)
+
+  if (insertions.length) {
+    let insertAt = source[element.startTagEnd - 1] === '>' ? element.startTagEnd - 1 : element.startTagEnd
+    if (insertAt > element.start && source[insertAt - 1] === '/') insertAt -= 1
+    edits.push({ start: insertAt, end: insertAt, text: insertions.join('') })
+  }
+
+  edits.sort((a, b) => b.start - a.start || b.end - a.end)
+  let next = source
+  for (const edit of edits) next = replaceRange(next, edit.start, edit.end, edit.text)
+  return next
+}
+
+function setElementAttr(source: string, element: HtmlElement, name: string, value: string | null): string {
+  return setElementAttrs(source, element, [[name, value]])
 }
 
 function updateStyleOnElement(
@@ -743,12 +771,13 @@ export function swapPreviewElementComponent(
   const originalNodeId = htmlAttr(element, 'data-node-id')
   const originalStyle = htmlAttr(element, 'style')
   const originalLabel = htmlAttr(element, 'aria-label')
-  let next = templateOuter
-  next = setElementAttr(next, templateRoot, 'id', originalId ?? null)
-  next = setElementAttr(next, templateRoot, 'data-node-id', originalNodeId ?? null)
-  next = setElementAttr(next, templateRoot, 'style', originalStyle ?? null)
-  next = setElementAttr(next, templateRoot, 'aria-label', originalLabel ?? name)
-  next = setElementAttr(next, templateRoot, 'data-component', name)
+  const next = setElementAttrs(templateOuter, templateRoot, [
+    ['id', originalId ?? null],
+    ['data-node-id', originalNodeId ?? null],
+    ['style', originalStyle ?? null],
+    ['aria-label', originalLabel ?? name],
+    ['data-component', name],
+  ])
   return { ...source, html: replaceRange(source.html, element.start, element.end, next) }
 }
 

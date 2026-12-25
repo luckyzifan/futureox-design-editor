@@ -411,9 +411,9 @@ function gridArrowMove(
       (s?.columnSpan ?? 1) > 1 || (s?.rowSpan ?? 1) > 1
   })
   const hasExtraGridRows = (layout.gridRows?.length ?? 0) > Math.ceil(order.length / cols)
-  const isSparseSingleRow = order.length < cols && dx !== 0 && !edge
+  const hasTrailingEmptyCells = order.length % cols !== 0
 
-  if (!hasExplicitOrSpanned && !hasExtraGridRows && !isSparseSingleRow) {
+  if (!hasExplicitOrSpanned && !hasExtraGridRows && !hasTrailingEmptyCells) {
     const towardEnd = key === 'ArrowRight' || key === 'ArrowDown'
     if (edge) {
       const moving = order.filter(child => selected.has(child))
@@ -488,13 +488,17 @@ function gridArrowMove(
       }
     }
     simulated = solveGridCells(doc, cols, nextOrder, placements)
-    if (!matchesTarget(simulated)) {
+    while (!matchesTarget(simulated)) {
+      let added = false
       for (const cell of simulated) {
         const target = finalById.get(cell.id)
         if (target && (cell.row !== target.row || cell.col !== target.col)) {
           placements.set(cell.id, { columnStart: target.col + 1, rowStart: target.row + 1 })
+          added = true
         }
       }
+      if (!added) break
+      simulated = solveGridCells(doc, cols, nextOrder, placements)
     }
   }
 
