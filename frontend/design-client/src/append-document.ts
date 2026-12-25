@@ -3,9 +3,9 @@ import { copySketchOrdinaryGroupBinding } from './sketch-node-bindings'
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
 import { defaultColorSettings } from './color'
-import { node, uid, type Bounds, type DesignDocument, type Page, type LocalReview } from './model'
+import { node, uid, type Bounds, type DesignDocument, type DesignNode, type Page, type LocalReview } from './model'
 import { scene, unionBounds } from './geometry'
-import { importClipboardDependencies, remapReferences, templateMap } from './components'
+import { importClipboardDependencies, remapReferences } from './components'
 import { emptySystem, remapDesignDependencies } from './design-system'
 import { captureClipboardSemantics, clipboardDependencyNodes, applyClipboardSemantics } from './clipboard-semantics'
 import { copyReferencedRasterAssets } from './raster-assets'
@@ -53,6 +53,28 @@ function planLocalCatalogs(target: DesignDocument, source: DesignDocument) {
       return typeof category === 'object' && category ? { ...category, id: categoryIds.get(category.id) ?? category.id } : category
     },
   }
+}
+
+function collectUnstampedTemplateIds(source: DesignDocument, nodes: readonly DesignNode[]): Set<string> {
+  const unstamped = new Set<string>()
+  const visited = new Set<string>()
+  for (const definition of nodes) {
+    if (!definition.component || definition.instanceOrigin) continue
+    if (!definition.componentKey) unstamped.add(definition.id)
+    const stack: Array<{ id: string; depth: number }> = definition.children.map(id => ({ id, depth: 1 }))
+    while (stack.length) {
+      const next = stack.pop()
+      if (!next || next.depth > 64 || visited.has(next.id)) continue
+      visited.add(next.id)
+      const child = source.nodes[next.id]
+      if (!child || child.instanceOrigin) continue
+      if (!child.componentKey) unstamped.add(child.id)
+      if (!child.instance) {
+        for (const grand of child.children) stack.push({ id: grand, depth: next.depth + 1 })
+      }
+    }
+  }
+  return unstamped
 }
 
 /** One atomic append. A static group per source page keeps authored coordinates,
@@ -118,18 +140,16 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
   }
   copyReferencedRasterAssets(target, source, nodes, [], semantics.animations)
   // An unstamped component template uses its source UUID as the semantic key.
-  // Keep that key when its actual target node ID changes.
-  const sourceKeys = new Set<string>()
-  for (const definition of nodes) if (definition.component) {
-    for (const [key, id] of templateMap(source, definition.id)) if (key === id) sourceKeys.add(id)
-  }
+  // Keep that key when its actual target node ID changes without overwriting
+  // an explicit componentKey already present on the template node.
+  const sourceKeys = collectUnstampedTemplateIds(source, nodes)
   for (const original of nodes) {
     const n = cloneValue(original)
     remapReferences(n, dependencies.nodeIds, source, 'source')
     remapDesignDependencies(n, dependencies.designSystem)
     if (n.instanceOrigin) n.instanceOrigin.owner = ids.get(original.instanceOrigin!.owner)!
     n.id = ids.get(original.id)!
-    if (sourceKeys.has(original.id)) n.componentKey = original.id
+    if (sourceKeys.has(original.id) && !n.componentKey) n.componentKey = original.id
     n.children = n.children.map(id => ids.get(id)!)
     copySketchOrdinaryGroupBinding(source, original, target, n)
     const sourcePageId = sourcePageOf.get(original.id)
@@ -165,7 +185,7 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
     page.children.push(local)
     importedRoots.add(local)
   }
-  applyClipboardSemantics(target, source, roots, dependencies.nodeIds, dependencies.designSystem, semantics, pageId, 0)
+  applyClipboardSemantics(target, source, roots, dependencies.nodeIds, dependencies.designSystem, semantics, pageId, 0, { templateKeyPolicy: 'source' })
   page.children = page.children.filter(id => !importedRoots.has(id))
   for (const sourcePage of sourcePages) {
     const { offset, width, height } = placements.get(sourcePage.id)!

@@ -155,6 +155,30 @@ function boundVariableIds(bindings: Record<string, string> | undefined) {
     .filter(([path]) => !isSketchLayoutReceiptBinding(path))
     .map(([, id]) => id)
 }
+function remapPaintStyleSources(
+  style: DesignSystem['styles'][string],
+  nodeIds: ReadonlyMap<string, string>,
+) {
+  if (style.kind !== 'paint') return
+  const remapPaint = (paint: unknown) => {
+    if (!paint || typeof paint !== 'object' || Array.isArray(paint)) return
+    const sourceNodeId = (paint as { sourceNodeId?: unknown }).sourceNodeId
+    if (typeof sourceNodeId === 'string') {
+      const mapped = nodeIds.get(sourceNodeId)
+      if (mapped) (paint as { sourceNodeId?: string }).sourceNodeId = mapped
+    }
+  }
+  if (Array.isArray(style.value)) {
+    for (const paint of style.value) remapPaint(paint)
+  } else {
+    remapPaint(style.value)
+  }
+  if (Array.isArray(style.strokes)) {
+    for (const stroke of style.strokes) {
+      if (stroke && typeof stroke === 'object') remapPaint((stroke as { paint?: unknown }).paint)
+    }
+  }
+}
 /** Copy only resources used by the pasted graph. Every alias mode is reachable,
  * even if that mode is inactive at copy time. Cross-document collisions always
  * get independent identities, including collections with a different mode. */
@@ -162,6 +186,7 @@ export function importDesignDependencies(
   target: DesignDocument,
   source: DesignDocument,
   nodes: DesignNode[],
+  nodeIds?: ReadonlyMap<string, string>,
 ): DesignDependencyMap {
   const references = nodes.flatMap(designReferences),
     variables = new Set(references.flatMap((n) => boundVariableIds(n.bindings))),
@@ -448,6 +473,7 @@ export function importDesignDependencies(
         cloned.bindings[path] = result.variables.get(varId) || varId
       }
     }
+    if (nodeIds) remapPaintStyleSources(cloned, nodeIds)
     system.styles[local] = cloned
     const sourceContainers = incoming.sketchContainers
     const targetContainers = (system.sketchContainers ??= {})

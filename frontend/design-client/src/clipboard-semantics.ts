@@ -9,7 +9,14 @@ import type { AnimationClip } from './animation'
 import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
 import { remapPrototypeClipIds } from './prototype-clip-remap'
 
-export type ClipboardSemantics = { prototype?: Prototype; animations: AnimationClip[]; variables: Set<string>; collectionModes: Map<string, string>; retainedTargets: Set<string> }
+export type ClipboardSemantics = {
+  prototype?: Prototype
+  overrideInteractions: { owner: string; path: string; events: Interaction[] }[]
+  animations: AnimationClip[]
+  variables: Set<string>
+  collectionModes: Map<string, string>
+  retainedTargets: Set<string>
+}
 /** Every action whose `target` is a node reference, not a variable id. */
 const nodeActions = new Set(['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility', 'media'])
 /** `set-variable` accepts three historical spellings of its variable id. */
@@ -17,6 +24,49 @@ const variableTarget = (action: { target?: string; targetVariable?: string; targ
   action.targetVariable || action.targetVariableData?.id || action.target
 const actionLists = (event: { actions: PrototypeAction[]; endActions?: PrototypeAction[] }) =>
   event.endActions?.length ? [event.actions, event.endActions] : [event.actions]
+
+/** Renderable native reaction records, never raw imported FIG action records. */
+export function normalizedClipboardOverrideInteractions(value: unknown): Interaction[] | undefined {
+  const validActions = (actions: unknown, depth = 0): boolean =>
+    depth <= 128 && Array.isArray(actions) && actions.every(action => {
+      if (!action || typeof action !== 'object') return false
+      const candidate = action as { kind?: unknown; thenActions?: unknown; elseActions?: unknown }
+      return typeof candidate.kind === 'string'
+        && (candidate.thenActions === undefined || validActions(candidate.thenActions, depth + 1))
+        && (candidate.elseActions === undefined || validActions(candidate.elseActions, depth + 1))
+    })
+  if (!Array.isArray(value) || !value.every(event => {
+    if (!event || typeof event !== 'object') return false
+    const candidate = event as { trigger?: unknown; actions?: unknown; endActions?: unknown }
+    return typeof candidate.trigger === 'string'
+      && validActions(candidate.actions)
+      && (candidate.endActions === undefined || validActions(candidate.endActions))
+  })) return undefined
+  return value as Interaction[]
+}
+
+function collectEventVariableDependencies(
+  events: Interaction[],
+  variables: Set<string>,
+  collectionModes: Map<string, string>,
+) {
+  for (const event of events) {
+    if (event.condition) variables.add(event.condition.variable)
+    for (const list of actionLists(event)) for (const action of allActions(list)) {
+      if (action.kind === 'set-variable') {
+        const id = variableTarget(action)
+        if (id) variables.add(id)
+        const collectionId = action.targetVariableSetId || action.targetVariableSetKey
+        const modeId = action.targetVariableModeId || action.targetVariableData?.modeId
+        if (!id && action.value === undefined && action.expression === undefined && collectionId && modeId)
+          collectionModes.set(collectionId, modeId)
+      }
+      for (const key of [action.targetVariable, action.targetVariableData?.id, action.transitionDurationVar, action.transitionEasingVar])
+        if (typeof key === 'string' && key) variables.add(key)
+      for (const ref of expressionVariables(action.expression)) variables.add(ref.id)
+    }
+  }
+}
 
 /** Mirrors the authored component dependency closure used by importDependencies,
  * without copying unrelated pages or resource dictionaries to the clipboard. */
@@ -60,33 +110,41 @@ export function captureClipboardSemantics(
   if (cut) for (const n of Object.values(source.nodes)) if (!selected.has(n.id) && instanceReferences(source,n).some(id => selected.has(id)))
     throw new Error('仍有选区外实例依赖所选主组件，剪切会断开组件关系；请一并选择实例或改用复制')
   const interactions: NonNullable<DesignDocument['prototype']>['interactions'] = {}
-  for (const [id, events] of Object.entries(source.prototype?.interactions || {})) {
-    if (selected.has(id)) {
-      for (const event of events) {
-        if (event.condition) variables.add(event.condition.variable)
-        for (const list of actionLists(event)) for (const action of allActions(list)) {
-          const target = action.target
-          if (nodeActions.has(action.kind) && target && !selected.has(target)) {
-            if (rejectExternalTargets) throw new Error('所选图层的原型指向选区外目标，请一并选择目标后再复制；原图层已保留')
-            retainedTargets.add(target)
-          }
-          if (action.kind === 'set-variable') {
-            const id = variableTarget(action)
-            if (id) variables.add(id)
-            const collectionId = action.targetVariableSetId || action.targetVariableSetKey
-            const modeId = action.targetVariableModeId || action.targetVariableData?.modeId
-            if (!id && action.value === undefined && action.expression === undefined && collectionId && modeId)
-              collectionModes.set(collectionId, modeId)
-          }
-          for (const key of [action.targetVariable, action.targetVariableData?.id, action.transitionDurationVar, action.transitionEasingVar])
-            if (typeof key === 'string' && key) variables.add(key)
-          for (const ref of expressionVariables(action.expression)) variables.add(ref.id)
+  const overrideInteractions: ClipboardSemantics['overrideInteractions'] = []
+  const captureEvents = (events: Interaction[]) => {
+    collectEventVariableDependencies(events, variables, collectionModes)
+    for (const event of events)
+      for (const list of actionLists(event)) for (const action of allActions(list)) {
+        const target = action.target
+        if (nodeActions.has(action.kind) && target && !selected.has(target)) {
+          if (rejectExternalTargets) throw new Error('所选图层的原型指向选区外目标，请一并选择目标后再复制；原图层已保留')
+          retainedTargets.add(target)
         }
       }
-      interactions[id] = cloneValue(events)
-    } else if (cut && events.some(event => actionLists(event).some(list =>
+  }
+  const checkIncoming = (events: Interaction[]) => {
+    if (cut && events.some(event => actionLists(event).some(list =>
       allActions(list).some(action => nodeActions.has(action.kind) && !!action.target && selected.has(action.target))))) {
       throw new Error('选区外的原型交互仍指向这些图层，剪切会破坏原型；请一并选择关联图层或改用复制')
+    }
+  }
+  for (const [id, events] of Object.entries(source.prototype?.interactions || {})) {
+    if (selected.has(id)) {
+      captureEvents(events)
+      interactions[id] = cloneValue(events)
+    } else checkIncoming(events)
+  }
+  for (const current of nodes) for (const [path, fields] of Object.entries(current.instance?.overrides ?? {})) {
+    const events = normalizedClipboardOverrideInteractions(fields.prototypeInteractions)
+    if (!events) continue
+    captureEvents(events)
+    overrideInteractions.push({ owner: current.id, path, events: cloneValue(events) })
+  }
+  if (cut) for (const current of Object.values(source.nodes)) {
+    if (selected.has(current.id)) continue
+    for (const fields of Object.values(current.instance?.overrides ?? {})) {
+      const events = normalizedClipboardOverrideInteractions(fields.prototypeInteractions)
+      if (events) checkIncoming(events)
     }
   }
   // An internal duplicate does not create or replace a document-wide start.
@@ -134,17 +192,19 @@ export function captureClipboardSemantics(
     const dependencies = componentDependencies(source, nodes)
     for (const id of dependencies) if (!selected.has(id) && (
       source.prototype?.startNode === id || source.prototype?.flows?.some(flow => flow.startNode === id) ||
-      source.prototype?.interactions[id]?.length || animated.has(id)
+      source.prototype?.interactions[id]?.length ||
+      Object.values(source.nodes[id]?.instance?.overrides ?? {}).some(fields => normalizedClipboardOverrideInteractions(fields.prototypeInteractions)?.length) ||
+      animated.has(id)
     )) throw new Error('依赖的主组件带有原型或动画，请将主组件一并选中以保真复制')
   }
-  return { prototype, animations, variables, collectionModes, retainedTargets }
+  return { prototype, overrideInteractions, animations, variables, collectionModes, retainedTargets }
 }
 
 /** An ordinary external copy cannot carry a link to a node that is not in the
  * copied graph. Figma copies the layer and drops that link; only Cut, which
  * would destroy the interaction, is rejected. */
 export function dropUnavailableClipboardTargets(semantics: ClipboardSemantics): ClipboardSemantics {
-  if (!semantics.prototype || !semantics.retainedTargets.size) return semantics
+  if (!semantics.retainedTargets.size) return semantics
   const prune = (actions: PrototypeAction[]): PrototypeAction[] => actions.flatMap(action => {
     if (nodeActions.has(action.kind) && action.target && semantics.retainedTargets.has(action.target)) return []
     const next: PrototypeAction = { ...action }
@@ -152,22 +212,32 @@ export function dropUnavailableClipboardTargets(semantics: ClipboardSemantics): 
     if (action.elseActions) next.elseActions = prune(action.elseActions)
     return [next]
   })
-  for (const [id, events] of Object.entries(semantics.prototype.interactions)) {
-    const kept = events.flatMap(event => {
-      const actions = prune(event.actions)
-      const endActions = event.endActions ? prune(event.endActions) : undefined
-      if (!actions.length && !endActions?.length) return []
-      const next = { ...event, actions }
-      if (endActions?.length) next.endActions = endActions
-      else delete next.endActions
-      return [next]
-    })
-    if (kept.length) semantics.prototype.interactions[id] = kept
-    else delete semantics.prototype.interactions[id]
+  const pruneEvents = (events: Interaction[]) => events.flatMap(event => {
+    const actions = prune(event.actions)
+    const endActions = event.endActions ? prune(event.endActions) : undefined
+    if (!actions.length && !endActions?.length) return []
+    const next = { ...event, actions }
+    if (endActions?.length) next.endActions = endActions
+    else delete next.endActions
+    return [next]
+  })
+  if (semantics.prototype) {
+    for (const [id, events] of Object.entries(semantics.prototype.interactions)) {
+      const kept = pruneEvents(events)
+      if (kept.length) semantics.prototype.interactions[id] = kept
+      else delete semantics.prototype.interactions[id]
+    }
+    if (!Object.keys(semantics.prototype.interactions).length && !semantics.prototype.startNode && !semantics.prototype.flows?.length)
+      semantics.prototype = undefined
   }
-  if (!Object.keys(semantics.prototype.interactions).length && !semantics.prototype.startNode && !semantics.prototype.flows?.length)
-    semantics.prototype = undefined
+  for (const override of semantics.overrideInteractions) override.events = pruneEvents(override.events)
   semantics.retainedTargets.clear()
+  semantics.variables.clear()
+  semantics.collectionModes.clear()
+  for (const events of Object.values(semantics.prototype?.interactions ?? {}))
+    collectEventVariableDependencies(events, semantics.variables, semantics.collectionModes)
+  for (const override of semantics.overrideInteractions)
+    collectEventVariableDependencies(override.events, semantics.variables, semantics.collectionModes)
   return semantics
 }
 
@@ -185,7 +255,7 @@ export function clipboardDependencyNodes(nodes: DesignNode[], semantics: Clipboa
 }
 
 export function hasClipboardSemantics(semantics: ClipboardSemantics) {
-  return !!semantics.prototype || semantics.animations.length > 0
+  return !!semantics.prototype || semantics.overrideInteractions.some(o => o.events.length) || semantics.animations.length > 0
 }
 
 /** Append behavior in the same Editor transaction as the pasted nodes. Keeping
@@ -194,7 +264,8 @@ export function hasClipboardSemantics(semantics: ClipboardSemantics) {
 export function applyClipboardSemantics(
   target: DesignDocument, source: DesignDocument, roots: string[], ids: Map<string, string>,
   design: DesignDependencyMap, semantics: ClipboardSemantics, pageId: string, offset: number | Point,
-  { internal = false, wrapAnimatedRoots = false }: { internal?: boolean; wrapAnimatedRoots?: boolean } = {},
+  { internal = false, wrapAnimatedRoots = false, templateKeyPolicy = 'clone' }:
+    { internal?: boolean; wrapAnimatedRoots?: boolean; templateKeyPolicy?: 'clone' | 'source' } = {},
 ) {
   for (const id of semantics.retainedTargets) {
     if (!internal) throw new Error('外部剪贴板不能引用未复制的原型目标')
@@ -203,6 +274,36 @@ export function applyClipboardSemantics(
   const rootIds = new Map(roots.map(id => [id, ids.get(id)!]))
   const delta = typeof offset === 'number' ? { x: offset, y: offset } : offset
   let importedInteractions: Record<string, Interaction[]> | undefined
+  const remapEvent = (event: Interaction): Interaction => {
+    if (event.condition) event.condition.variable = design.variables.get(event.condition.variable) || event.condition.variable
+    for (const list of actionLists(event)) for (const action of allActions(list)) {
+      if (nodeActions.has(action.kind) && action.target && !semantics.retainedTargets.has(action.target)) action.target = ids.get(action.target) || action.target
+      else if (action.kind === 'set-variable') {
+        if (action.target) action.target = design.variables.get(action.target) || action.target
+        if (action.targetVariableSetId) action.targetVariableSetId = design.collections.get(action.targetVariableSetId) || action.targetVariableSetId
+        if (action.targetVariableSetKey) action.targetVariableSetKey = design.collections.get(action.targetVariableSetKey) || action.targetVariableSetKey
+      }
+      if (action.targetVariable) action.targetVariable = design.variables.get(action.targetVariable) || action.targetVariable
+      if (action.targetVariableData?.id) action.targetVariableData.id = design.variables.get(action.targetVariableData.id) || action.targetVariableData.id
+      if (action.transitionDurationVar) action.transitionDurationVar = design.variables.get(action.transitionDurationVar) || action.transitionDurationVar
+      if (action.transitionEasingVar) action.transitionEasingVar = design.variables.get(action.transitionEasingVar) || action.transitionEasingVar
+      for (const ref of expressionVariables(action.expression)) ref.id = design.variables.get(ref.id) || ref.id
+    }
+    return event
+  }
+  const importedOverrides: Interaction[][] = []
+  for (const override of semantics.overrideInteractions) {
+    const mappedOwnerId = ids.get(override.owner)
+    const owner = mappedOwnerId ? target.nodes[mappedOwnerId] : undefined
+    const path = templateKeyPolicy === 'source'
+      ? override.path
+      : override.path.split('/').map(part => ids.get(part) || part).join('/')
+    const fields = owner?.instance?.overrides[path]
+    if (!fields) throw new Error('复制的实例原型覆写缺失')
+    const events = cloneValue(override.events).map(remapEvent)
+    fields.prototypeInteractions = events
+    importedOverrides.push(events)
+  }
   if (semantics.prototype) {
     const remapped = cloneValue(semantics.prototype)
     if (remapped.startNode) {
@@ -214,23 +315,7 @@ export function applyClipboardSemantics(
       ...(target.prototype?.flows ?? []),
       ...remapped.flows.map(flow => ({ ...flow, id: uid(), startNode: ids.get(flow.startNode)! })),
     ]
-    remapped.interactions = Object.fromEntries(Object.entries(remapped.interactions).map(([id, events]) => [ids.get(id)!, events.map(event => {
-      if (event.condition) event.condition.variable = design.variables.get(event.condition.variable) || event.condition.variable
-      for (const list of actionLists(event)) for (const action of allActions(list)) {
-        if (nodeActions.has(action.kind) && action.target && !semantics.retainedTargets.has(action.target)) action.target = ids.get(action.target) || action.target
-        else if (action.kind === 'set-variable') {
-          if (action.target) action.target = design.variables.get(action.target) || action.target
-          if (action.targetVariableSetId) action.targetVariableSetId = design.collections.get(action.targetVariableSetId) || action.targetVariableSetId
-          if (action.targetVariableSetKey) action.targetVariableSetKey = design.collections.get(action.targetVariableSetKey) || action.targetVariableSetKey
-        }
-        if (action.targetVariable) action.targetVariable = design.variables.get(action.targetVariable) || action.targetVariable
-        if (action.targetVariableData?.id) action.targetVariableData.id = design.variables.get(action.targetVariableData.id) || action.targetVariableData.id
-        if (action.transitionDurationVar) action.transitionDurationVar = design.variables.get(action.transitionDurationVar) || action.transitionDurationVar
-        if (action.transitionEasingVar) action.transitionEasingVar = design.variables.get(action.transitionEasingVar) || action.transitionEasingVar
-        for (const ref of expressionVariables(action.expression)) ref.id = design.variables.get(ref.id) || ref.id
-      }
-      return event
-    })]))
+    remapped.interactions = Object.fromEntries(Object.entries(remapped.interactions).map(([id, events]) => [ids.get(id)!, events.map(remapEvent)]))
     target.prototype = { ...target.prototype, ...remapped, interactions: { ...target.prototype?.interactions, ...remapped.interactions } }
     importedInteractions = remapped.interactions
   }
@@ -293,8 +378,9 @@ export function applyClipboardSemantics(
       clipIdMap.set(clip.id, imported.id)
     }
   }
-  if (importedInteractions && clipIdMap.size) {
-    for (const events of Object.values(importedInteractions)) remapPrototypeClipIds(events, clipIdMap)
+  if (clipIdMap.size) {
+    if (importedInteractions) for (const events of Object.values(importedInteractions)) remapPrototypeClipIds(events, clipIdMap)
+    for (const events of importedOverrides) remapPrototypeClipIds(events, clipIdMap)
   }
   if (hasMotion && target.schemaVersion < MOTION_TRACKS_SCHEMA) {
     target.schemaVersion = MOTION_TRACKS_SCHEMA
