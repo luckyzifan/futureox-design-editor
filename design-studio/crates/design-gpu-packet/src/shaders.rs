@@ -57,3 +57,11 @@ pub fn area_shader() -> String {
 
 /// Deterministic gradient-noise table shared with the Sketch gradient pass.
 pub const SKETCH_GRADIENT_NOISE: &str = include_str!("../shaders/sketch-gradient-noise.json");
+
+/// Opt-in GPU-driven interactive compute shaders (Phase 3A dual-lane):
+/// hierarchical transform propagation, 16x16 screen-space tile binning, and
+/// analytical quadratic Bezier (Slug) glyph/vector tile shading.
+pub const COMPUTE_TRANSFORM_PROPAGATE_SHADER: &str =
+    include_str!("../shaders/compute-transform-propagate.wgsl");
+pub const COMPUTE_TILE_BINNING_SHADER: &str = include_str!("../shaders/compute-tile-binning.wgsl");
+pub const COMPUTE_GLYPH_SLUG_SHADER: &str = include_str!("../shaders/compute-glyph-slug.wgsl");

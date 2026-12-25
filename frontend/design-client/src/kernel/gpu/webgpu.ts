@@ -188,8 +188,7 @@ export class WebGpuDriver implements Driver {
     this.queueWaitStats.submit(() => this.device.queue.submit([command]))
     this.submissionSequence = (this.submissionSequence || 0) + 1
     if (!gpuDiagnosticsEnabled()) return
-    // Routine submissions are sampled; every slow/rejected completion below
-    // still carries the frozen submission range and workload counters.
+    // Sample routine submissions. Slow and rejected completions retain the full range.
     if (this.submissionSequence % 32 !== 1) { this.submitTraceSkipped++; return }
     recordDeviceDiagnostic('gpu-submit', {
       ...captureDeviceDiagnosticRequest(), ...deviceDiagnosticFields(this),
@@ -446,9 +445,14 @@ export class WebGpuDriver implements Driver {
   get pendingDrawCalls() {
     return this.drawCalls - this.submittedDrawCalls + this.variableFilterPasses - this.submittedVariableFilterPasses
   }
+  rasterCommandLimit(frameMs: number) {
+    const pacing = this.rasterPacer
+    if (!pacing || pacing.device !== this.device || this.submissionSequence <= this.completedSubmissionSequence)
+      return RASTER_SLICE_COMMANDS
+    return pacing.pacer.recommendedSliceCommands(frameMs)
+  }
   get rasterUniformSliceReady() {
-    // A uniform-only command can fill the slice before the draw count does.
-    // Route it through the task yield when it fits in the existing queue window.
+    // Yield a full uniform arena even if draw calls are below the slice limit.
     return this.offset >= RASTER_SLICE_COMMANDS * 1024 &&
       this.submissionSequence - this.completedSubmissionSequence < 2
   }
@@ -3377,9 +3381,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   async yieldRasterQueue(sliceFull = true, checkCurrent?: () => void) {
     const device = this.device
     if (this.disposed || this.lost) throw Error('GPU 设备已丢失')
-    // A CPU time slice can yield to camera messages while the GPU already
-    // has raster work. Fill the bounded encoder before adding another short
-    // submission. An idle queue and a full slice still submit immediately.
+    // Submit idle/full work immediately. Partial encoders may wait while the GPU is busy.
     if (sliceFull || !this.rasterPacing || (this.submissionSequence || 0) <= (this.completedSubmissionSequence || 0))
       this.submitPending()
     if ((this.submissionSequence || 0) <= (this.completedSubmissionSequence || 0)) return
@@ -3389,16 +3391,14 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       const { pacer } = this.rasterPacer
       const epoch = this.resourceEpoch, encoder = this.encoder, sequence = this.submissionSequence
       const observe = () => this.waitForQueue('raster-yield', undefined, true).catch(error => {
-        // A low-water observer can reject after yield returned. Preserve it
-        // for finish's existing error boundary as well as the next slice.
+        // Retain late low-water failures for finish and the next slice.
         if (!this.disposed && this.device === device) this.errors.push(String(error))
         throw error
       })
       await pacer.yield(sequence, this.completedSubmissionSequence, observe, this.queueWaitStats.timingEnabled
         ? wait=>this.queueWaitStats.wait('raster-yield',wait,()=>this.lost) : undefined)
       if (this.disposed || this.lost || this.device !== device) throw Error('GPU 设备已丢失')
-      // The oldest wait may have drained the queue while we held a partial
-      // encoder. Refill one slot so it can run while the next slice encodes.
+      // Refill one slot if the wait drained the queue while a partial encoder was held.
       if (!sliceFull && this.rasterPacing && checkCurrent && this.resourceEpoch === epoch && this.encoder === encoder &&
           this.submissionSequence === sequence && sequence <= this.completedSubmissionSequence) {
         checkCurrent()

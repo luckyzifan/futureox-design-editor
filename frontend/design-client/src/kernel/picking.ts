@@ -37,7 +37,7 @@ import type { DesignNode, Point, DesignDocument, Bounds, Matrix, VectorGeometry 
 import { defaultLayout, defaultSizing, validNodeTransform, validateVariableModes, validateDocument } from '../model'
 import { connectorIntoSubtree, hasAutoCorners, hasSketchSmartLayout, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
 import { translationOnlyChanges } from './translation-preview'
-import { immutableDocument } from '../immutable-document'
+import { documentNodeValues, hasSharedRoster, immutableDocument, pagedDocument, projectedChanges, projectedIds, projectedNode, tableIdentity } from '../immutable-document'
 import { hydrateNodePatches, parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
 import { serializeLayoutDocument } from '../../../design-desktop/src/document-compact-json.mjs'
 import { poseOrigin } from './interaction-document-source'
@@ -63,22 +63,22 @@ function repeatDisjoint(doc: DesignDocument, ids: Iterable<string>): boolean {
   const pageIds = new Set(doc.pages.map(p => p.id))
   let visited = 0
   for (const id of ids) {
-    if (!doc.nodes[id]) return false
+    if (!projectedNode(doc, id)) return false
     let at: string | undefined = id
     let depth = 0
     while (at && depth < 128) {
       if (pageIds.has(at)) break
-      const n = doc.nodes[at]
+      const n = projectedNode(doc, at)
       if (!n || n.repeat !== undefined) return false
       at = snapshotParent(doc, at)
       depth++
     }
     if (depth >= 128) return false
-    const stack = [...(doc.nodes[id]?.children ?? [])]
+    const stack = [...(projectedNode(doc, id)?.children ?? [])]
     while (stack.length) {
       if (++visited > 512) return false
       const childId = stack.pop()!
-      const child = doc.nodes[childId]
+      const child = projectedNode(doc, childId)
       if (!child || child.repeat !== undefined) return false
       for (const grand of child.children) stack.push(grand)
     }
@@ -108,7 +108,7 @@ function spatialRootsMeet(doc: DesignDocument, selected: readonly string[], root
       if (targets.has(id)) return true
       if (seen.has(id)) continue
       seen.add(id)
-      for (const child of doc.nodes[id]?.children || []) pending.push(child)
+      for (const child of projectedNode(doc, id)?.children || []) pending.push(child)
     }
     return false
   }
@@ -151,18 +151,19 @@ function spatialDocumentHasText(doc: DesignDocument) {
   const cached = spatialTextDocuments.get(doc)
   if (cached !== undefined) return cached
   let found = false
-  const stack = Object.values(doc.nodes).filter(n => n.spatial).flatMap(n => n.children)
+  const allNodes = documentNodeValues(doc)
+  const stack = allNodes.filter(n => n.spatial).flatMap(n => n.children)
   const seen = new Set<string>()
   while (stack.length && !found) {
     const id = stack.pop()!
     if (seen.has(id)) continue
     seen.add(id)
-    const node = doc.nodes[id]
+    const node = projectedNode(doc, id)
     if (!node) continue
     if (node.kind === 'text') { found = true; break }
     for (const child of node.children) stack.push(child)
   }
-  if (!found) found = Object.values(doc.nodes).some(n => n.kind === 'text' && n.spatial !== undefined)
+  if (!found) found = allNodes.some(n => n.kind === 'text' && n.spatial !== undefined)
   spatialTextDocuments.set(doc, found)
   return found
 }
@@ -529,10 +530,10 @@ export function renewComponentResolution(document:DesignDocument){
       if(key==='nodes')continue
       if(!Object.hasOwn(document,key)||!equalValue(target[key],document[key]))return false
     }
-    if(target.nodes===document.nodes)return true
-    const ids=documentTransitionNodeIds(target,document) ?? documentTransitionNodeIds(document,target)
+    if(tableIdentity(target)===tableIdentity(document))return true
+    const ids=documentTransitionNodeIds(target,document) ?? documentTransitionNodeIds(document,target) ?? projectedChanges(target,document)
     if(ids){
-      for(const id of ids)if(!equalValue(document.nodes[id],target.nodes[id]))return false
+      for(const id of ids)if(!equalValue(projectedNode(document,id),projectedNode(target,id)))return false
       return true
     }
     // Check shared immediate transition predecessor (e.g. mutable layout result
@@ -542,8 +543,8 @@ export function renewComponentResolution(document:DesignDocument){
       const tIds=documentTransitionNodeIds(tTrans.before,target)
       const dIds=documentTransitionNodeIds(dTrans.before,document)
       if(tIds&&dIds){
-        for(const id of tIds)if(!equalValue(document.nodes[id],target.nodes[id]))return false
-        for(const id of dIds)if(!equalValue(document.nodes[id],target.nodes[id]))return false
+        for(const id of tIds)if(!equalValue(projectedNode(document,id),projectedNode(target,id)))return false
+        for(const id of dIds)if(!equalValue(projectedNode(document,id),projectedNode(target,id)))return false
         return true
       }
     }
@@ -1008,7 +1009,7 @@ function prepareAdmittedDocument(original: DesignDocument, captureValidatedJson?
   // Reject an invalid derived offset before adopting a persisted/imported scene.
   // Otherwise the first synchronous bounds/selection query can tear down React.
   documentStage(DocumentStage.derivedValidation, () => {
-    for(const n of Object.values(prepared.nodes))if(n.pathOffset||n.vectorBrush)kernelBounds(n)
+    for(const n of documentNodeValues(prepared))if(n.pathOffset||n.vectorBrush)kernelBounds(n)
     validateDocument(prepared)
     const layoutJson = layoutWire.get(prepared)
     const json = layoutJson ?? serializeDocumentJson(prepared)
@@ -1030,13 +1031,12 @@ export function activateDocumentFonts(input: DesignDocument) {
     geometryEpoch = {}
     loadedFonts = input.fonts
     // Font identity is part of outline geometry, including unchanged text nodes.
-    for (const n of Object.values(input.nodes)) invalidateGeometry(n)
+    for (const n of documentNodeValues(input)) invalidateGeometry(n)
   }
 }
 function documentHasComponents(document: DesignDocument): boolean {
   if (document.designSystem || document.prototype) return true
-  for (const key in document.nodes) {
-    const n = document.nodes[key]
+  for (const n of documentNodeValues(document)) {
     if (n.booleanOperation || n.component || n.componentSet || n.instance || n.instanceOrigin ||
         Object.keys(n.variableModes || {}).length > 0) return true
   }
@@ -1120,7 +1120,7 @@ function frameResizeNeedsNoChildLayout(previous: DesignDocument, next: DesignDoc
   const pageIds = new Set(previous.pages.map(page => page.id))
   let targetPageId: string | undefined
   for (const id of ids) {
-    const before = previous.nodes[id], after = changed[id]
+    const before = projectedNode(previous, id), after = changed[id]
     if (!before || !after || before.kind !== 'frame' || after.kind !== 'frame') return
     const nodeKeys = Object.keys(before)
     if (nodeKeys.length !== Object.keys(after).length) return
@@ -1155,7 +1155,7 @@ function frameResizeNeedsNoChildLayout(previous: DesignDocument, next: DesignDoc
     while (cursor && !seen.has(cursor)) {
       if (pageIds.has(cursor)) { ownerPage = cursor; break }
       seen.add(cursor)
-      const anc = next.nodes[cursor]
+      const anc = projectedNode(next, cursor)
       if (!anc || anc.graphic || anc.component || anc.componentSet || anc.componentKey != null ||
           anc.instance || anc.instanceOrigin || anc.booleanOperation || anc.connector || anc.repeat ||
           anc.textPath || anc.board || Object.keys(anc.bindings || {}).length ||
@@ -1170,7 +1170,7 @@ function frameResizeNeedsNoChildLayout(previous: DesignDocument, next: DesignDoc
     else if (targetPageId !== ownerPage) return
     const hasConstrainedChild = (idsToCheck: readonly string[]): boolean => {
       for (const childId of idsToCheck) {
-        const child = next.nodes[childId]
+        const child = projectedNode(next, childId)
         if (!child || child.constraints) return true
         if (child.sizing && (child.sizing.width === 'relative' || child.sizing.height === 'relative' ||
             child.sizing.widthRatio != null || child.sizing.heightRatio != null)) return true
@@ -1194,7 +1194,7 @@ export function pageLimitedEditIds(document: DesignDocument): readonly string[] 
 function normalizeIds(input: DesignDocument, ids: readonly string[]): DesignDocument {
   let document = input
   for (const id of ids) {
-    const n = document.nodes[id]
+    const n = projectedNode(document, id)
     if (!n) continue
     const patch: Partial<DesignNode> = {}
     if (n.component && (!n.component.variants || !n.component.properties))
@@ -1215,7 +1215,7 @@ function normalizeIds(input: DesignDocument, ids: readonly string[]): DesignDocu
 function plainTranslation(previous: DesignDocument, next: DesignDocument, ids: readonly string[]): boolean {
   if (!ids.length) return false
   for (const id of ids) {
-    const before = previous.nodes[id], after = next.nodes[id]
+    const before = projectedNode(previous, id), after = projectedNode(next, id)
     if (!before || !after) return false
     const fields = Object.keys(before)
     if (fields.length !== Object.keys(after).length || fields.some(key =>
@@ -1227,8 +1227,8 @@ function plainTranslation(previous: DesignDocument, next: DesignDocument, ids: r
 function retainPoseGeometry(previous: DesignDocument, document: DesignDocument, ids: readonly string[]) {
   if (!plainTranslation(previous, document, ids)) return
   for (const id of ids) {
-    const geometry = geometryCache.get(previous.nodes[id])
-    const next = document.nodes[id]
+    const geometry = geometryCache.get(projectedNode(previous, id))
+    const next = projectedNode(document, id)
     if (geometry && next) geometryCache.set(next, geometry)
   }
 }
@@ -1535,10 +1535,14 @@ function layoutIslandDependencyClosure(
   }
 }
 function largeLayoutDocument(document: DesignDocument): boolean {
-  let nodeCount = 0
-  for (const _id in document.nodes) {
-    nodeCount++
-    if (nodeCount >= 512) return true
+  if (pagedDocument(document)) {
+    if (projectedIds(document).length >= 512) return true
+  } else {
+    let nodeCount = 0
+    for (const _id in document.nodes) {
+      nodeCount++
+      if (nodeCount >= 512) return true
+    }
   }
   let resourceBytes = 0
   for (const uri of Object.values(document.designSystem?.rasterAssets ?? {})) resourceBytes += uri.length
@@ -1644,7 +1648,7 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
     containerCount(document.designSystem?.sketchContainers?.textSourceLayouts) > containerCount(designSystem?.sketchContainers?.textSourceLayouts) ||
     Object.keys(document.designSystem?.styles ?? {}).length > Object.keys(designSystem?.styles ?? {}).length
   const smaller = document.pages.some(item => item.id !== scope.pageId && item.children.length > 0) ||
-    page.children.some(id => !roots.has(id)) || included.size < Object.keys(document.nodes).length ||
+    page.children.some(id => !roots.has(id)) || included.size < projectedIds(document).length ||
     (large && (!needsComponents || resourcesReduced))
   if (!smaller) return
   const subset: DesignDocument = {
@@ -1725,16 +1729,16 @@ export function booleanPoseUnchanged(doc:DesignDocument,roots:ReadonlySet<string
 // A stroke edit can change the measured content size of a border-aware
 // stack. The general and non-component shortcuts must agree with pageEditScope.
 function changesStackMeasure(before: DesignDocument, after: DesignDocument, id: string) {
-  const old = before.nodes[id], next = after.nodes[id]
+  const old = projectedNode(before, id), next = projectedNode(after, id)
   if (old.strokes === next.strokes && old.strokeWeights === next.strokeWeights) return false
   const parent = snapshotParent(before, id)
-  const layout = parent ? after.nodes[parent]?.layout : undefined
+  const layout = parent ? projectedNode(after, parent)?.layout : undefined
   return (layout?.bordersAffectLayout && layout.mode !== 'none') ||
     (next.layout?.bordersAffectLayout && next.layout.mode !== 'none')
 }
 
 export function kernelLayout(input: DesignDocument, previous?: DesignDocument, residentDiff=false, pauseSmartLayout=false, activePage?: string, layoutOnly=false): DesignDocument {
-  const paused = pauseSmartLayout && Object.values(input.nodes).some(node => hasSketchSmartLayout(input, node))
+  const paused = pauseSmartLayout && documentNodeValues(input).some(node => hasSketchSmartLayout(input, node))
   // Cached receipts and layout islands use the live policy. A paused solve is stateless.
   // Moving a plain child or editing its ancestor's radius can change the
   // child's local paths. Pose-only and layout-size-only deltas cannot carry it.
@@ -1798,7 +1802,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
   }
   validateVariableModes(input)
   activateDocumentFonts(input)
-  const inputNodes = Object.values(input.nodes)
+  const inputNodes = documentNodeValues(input)
   const connectors=inputNodes.some(n=>!!n.connector || (n.board?.kind==='code-block'&&!!n.board.language))
   let document = input
   const normalizedIds: string[] = []
@@ -1829,15 +1833,15 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
   if (normalizedIds.length) rememberDocumentTransition(input, document, normalizedIds)
   // Resolution may have replaced incomplete legacy nodes; never classify the
   // stale input records after normalization.
-  const documentNodes = document === input ? inputNodes : Object.values(document.nodes)
+  const documentNodes = document === input ? inputNodes : documentNodeValues(document)
   if (previous) {
     const translated = translationOnlyChanges(previous, document)
     if (translated) {
       for (const id of translated) {
         // This JSON contains local geometry only. Hit/bounds caches also carry
         // placement or a composed matrix and must be recomputed for the move.
-        const geometry = geometryCache.get(previous.nodes[id])
-        if (geometry) geometryCache.set(document.nodes[id], geometry)
+        const geometry = geometryCache.get(projectedNode(previous, id))
+        if (geometry) geometryCache.set(projectedNode(document, id), geometry)
       }
       return document
     }
@@ -1848,24 +1852,28 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     if (!ready || !layoutEngine) throw new Error('动画内核尚未就绪')
     layoutEngine.validate_animations(serializeDocumentJson(document))
   }
+  const changedBetween = (a: DesignDocument, b: DesignDocument): string[] | undefined => {
+    if (hasSharedRoster(a, b)) return projectedChanges(a, b)
+    const aIds = projectedIds(a), bIds = projectedIds(b)
+    if (aIds.length !== bIds.length) return undefined
+    return bIds.filter(id => projectedNode(b, id) !== projectedNode(a, id))
+  }
   if (
     previous && !connectors &&
     previous.designSystem === document.designSystem &&
     previous.prototype === document.prototype &&
     previous.fonts === document.fonts &&
-    previous.pages === document.pages &&
-    Object.keys(previous.nodes).length === Object.keys(document.nodes).length
+    previous.pages === document.pages
   ) {
-    const changed = Object.keys(document.nodes).filter(
-      (id) => document.nodes[id] !== previous.nodes[id],
-    )
+    const changed = changedBetween(previous, document)
+    if (changed) {
     const parents = new Map<string, string>()
     for (const n of documentNodes)
       for (const id of n.children) parents.set(id, n.id)
     const independent = (id: string) => {
       let at: string | undefined = id
       while (at) {
-        const n = document.nodes[at]
+        const n = projectedNode(document, at)
         if (
           !n ||
           n.component ||
@@ -1905,12 +1913,13 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     if (
       changed.every(
         (id) =>
-          previous.nodes[id] &&
+          projectedNode(previous, id) &&
           independent(id) && !changesStackMeasure(previous, document, id) &&
-          keys.every((key) => previous.nodes[id][key] === document.nodes[id][key]),
+          keys.every((key) => projectedNode(previous, id)[key] === projectedNode(document, id)[key]),
       )
     )
       return document
+    }
   }
   const components = !layoutOnly && (
     autoCorners || paused || !!document.designSystem ||
@@ -1933,12 +1942,10 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     previous && !connectors &&
     !components &&
     previous.fonts === document.fonts &&
-    previous.pages === document.pages &&
-    Object.keys(previous.nodes).length === Object.keys(document.nodes).length
+    previous.pages === document.pages
   ) {
-    const changed = Object.keys(document.nodes).filter(
-      (id) => previous.nodes[id] !== document.nodes[id],
-    )
+    const changed = changedBetween(previous, document)
+    if (changed) {
     const layoutKeys = [
       'kind',
       'width',
@@ -1962,8 +1969,8 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     if (
       changed.every(
         (id) =>
-          previous.nodes[id] && !changesStackMeasure(previous, document, id) &&
-          layoutKeys.every((key) => previous.nodes[id][key] === document.nodes[id][key]),
+          projectedNode(previous, id) && !changesStackMeasure(previous, document, id) &&
+          layoutKeys.every((key) => projectedNode(previous, id)[key] === projectedNode(document, id)[key]),
       )
     )
       return document
@@ -1981,11 +1988,11 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     )
     const nodes: DesignDocument['nodes'] = {}
     const include = (id: string) => {
-      nodes[id] = document.nodes[id]
+      nodes[id] = projectedNode(document, id)
       nodes[id].children.forEach(include)
     }
     roots.forEach(include)
-    if (Object.keys(nodes).length < Object.keys(document.nodes).length) {
+    if (Object.keys(nodes).length < projectedIds(document).length) {
       const subset = {
         ...document,
         nodes,
@@ -1999,6 +2006,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       const next = { ...document, nodes: { ...document.nodes, ...resolved.nodes } }
       rememberDocumentTransition(document, next, Object.keys(resolved.nodes))
       return next
+    }
     }
   }
   if (!ready || !layoutEngine) throw new Error('布局内核尚未就绪')

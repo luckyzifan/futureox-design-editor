@@ -116,11 +116,12 @@ export function BlurEffectPanel({
     const outside = (event: PointerEvent) => {
       if (!(event.target instanceof Element) ||
           trigger.contains(event.target) || panel.contains(event.target) ||
-          event.target.closest('[data-testid="blur-edit-handles"]')) return
+          event.target.closest('[data-testid="blur-edit-handles"], .editable-context-menu, .canvas-context-menu')) return
       close()
     }
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
+      if (document.querySelector('.editable-context-menu, .canvas-context-menu')) return
       // Canvas handles its own Escape while a drag is active, including rollback.
       // When the settings popover owns focus, consume the key so the global
       // canvas handler cannot clear the selection and unmount the inspector.

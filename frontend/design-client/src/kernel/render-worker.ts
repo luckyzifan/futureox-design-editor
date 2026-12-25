@@ -114,6 +114,7 @@ import { fixedSketchMaskWindow } from './interaction-scene-bounds'
 import { withResidentPose } from './gpu/resident-pose-frame'
 import { TranslationPatchSession } from './gpu/translation-patch-session'
 import { DisplayCommandOrder } from './display-command-order'
+import { ResidentFrameReceiver } from './gpu/resident-frame-transport'
 import { boundedErrorCode, createBoundedFailureReporter } from '../bounded-error'
 let terminalDiagnostics = createRenderDiagnostics()
 const reportResidentCaptureFailure = createBoundedFailureReporter({ label: '[resident-interaction] rebuilding capture', record: error => { terminalDiagnostics.record('error', renderFailureFields(error)) } })
@@ -163,22 +164,20 @@ let displayCanvas: OffscreenCanvas | undefined
 let atomicDisplay = false
 let workerCamera: CameraSeqlockMailbox | undefined
 let displayFrame: import('./gpu/resident-presenter').ResidentFrame | undefined
-// Private version for coverage-relevant frame replacement. Overlay-only
-// updates do not change the gap proof used by an already prepared tile.
+// Overlay-only updates preserve the prepared coverage proof.
 let displayCoverageVersion = {}
 let displayFramePending = false
 let displayBurstActive = false
 let displayOrderSequence = 0, displayZoomDirection: 'in' | 'out' | undefined
 const displayOrder = new DisplayCommandOrder()
+const frameReceiver = new ResidentFrameReceiver()
 const displayTasks = new MessageChannel()
-// A parked raster driver can keep its presenter, visible bitmap and tiles.
-// Route the display handoff to that owner even while raster recovery clears gpu.
+// Route to the parked presenter even while raster recovery clears gpu.
 let displayAttachment: { driver: Driver; canvas: OffscreenCanvas } | undefined
 function scheduleDisplayFrame() {
   if (!displayFrame || displayFramePending) return
   displayFramePending = true
-  // Input already follows the window animation clock. Coalesce worker commands
-  // at a task boundary to avoid a second, independently throttled rAF.
+  // Coalesce at a task boundary without adding a second animation clock.
   if (!displayBurstActive) displayTasks.port2.postMessage(0)
 }
 displayTasks.port1.onmessage=()=>{
@@ -195,8 +194,7 @@ displayTasks.port1.onmessage=()=>{
 const navigationJournal = new NavigationJournal()
 let navigationCompileSequence = 0, navigationCaptureGeneration = 0
 let navigationTextureSet: number[] = [], navigationTextureSequence = 0
-// Numeric stages are documented in the diagnostic collector. The callback is
-// immediately after queue.submit, not GPU completion or physical scanout.
+// Observe queue.submit, not GPU completion or physical scanout.
 const reportDisplay = (presentation: Record<string, unknown>) => {
   if(terminalDiagnostics.enabled && presentation.gridVisible !== undefined)gridMeasurements.record({gridKind:5,gridVisible:Number(presentation.gridVisible),gridSpacingClass:Number(presentation.gridVisible)?2:1,gridRedrawReason:0,dpr:Number(presentation.dpr)})
   if (terminalDiagnostics.enabled) {
@@ -1890,8 +1888,7 @@ if(session.patch)session.patch.accept(next,renderTransforms)
         }
       }
     }catch(error){
-      // Preparation/compilation can fail before GPU.render. Retire the lease
-      // just like a raster failure so input never waits for an impossible ACK.
+      // Retire failed preparations too. No ACK can arrive.
       if(runningPose && poseSession?.slot === runningPose.slot && !poseSession.stopped)rebasePose(runningPose)
       if(import.meta.env.DEV)console.warn('DESIGN_POSE',boundedErrorCode(error))
     }finally{
@@ -2009,6 +2006,7 @@ self.onmessage = (e) => {
     return
   }
   if (request.command === 'display-attach') {
+    frameReceiver.clear()
     try {
       if (displayCanvas !== request.canvas) {
         disposeRecentClippedPhases()
@@ -2049,12 +2047,13 @@ self.onmessage = (e) => {
       terminalDiagnostics.record('stale-drop',{sequence:request.sequence,reasonCode:2})
       reportDisplay({displayCommandsDropped:displayOrder.dropped});return
     }
+    const decoded = frameReceiver.receive(request)
+    if (!decoded) { reportDisplay({ error: 'Invalid display tile sequence' }); return }
     displayOrderSequence=request.sequence
     const previous=displayFrame
-    displayFrame=request.frame; if (previous && displayFrame && !previous.interaction && !displayFrame.interaction && previous.view.zoom !== displayFrame.view.zoom) displayZoomDirection = displayFrame.view.zoom < previous.view.zoom ? 'out' : 'in'
+    displayFrame=decoded; if (previous && displayFrame && !previous.interaction && !displayFrame.interaction && previous.view.zoom !== displayFrame.view.zoom) displayZoomDirection = displayFrame.view.zoom < previous.view.zoom ? 'out' : 'in'
     if (heldCanvasViewport && (!displayFrame || !displayFrame.interaction)) releaseHeldCanvasViewport(false)
-    // The live camera moves before the settled tile plan changes. Yield
-    // substantially over-dense or under-dense CPU work at that earlier boundary.
+    // Cancel out-of-band raster work before the settled plan changes.
     if (previous && displayFrame && !displayFrame.interaction && displayFrame.view.zoom !== previous.view.zoom) {
       const density = displayFrame.view.zoom * displayFrame.dpr
       if (Number.isFinite(density) && density > 0) {
@@ -2221,6 +2220,7 @@ self.onmessage = (e) => {
     return
   }
   if (request.command === 'display-release') {
+    frameReceiver.clear()
     if (bitmapRelease && request.ids.includes(bitmapRelease.session.slot)) bitmapRelease = undefined
     if (affinePreviewQuiet.session && request.ids.includes(affinePreviewQuiet.session.slot)) affinePreviewQuiet.cancel()
     if (heldBitmapViewport && request.ids.includes(heldBitmapViewport.session.slot)) heldBitmapViewport = undefined

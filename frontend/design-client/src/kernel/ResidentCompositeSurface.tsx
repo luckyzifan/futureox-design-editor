@@ -1,3 +1,4 @@
+import { packResidentItems } from './gpu/resident-frame-transport'
 import { residentTileChanges } from './resident-tile-ownership'
 import { useLazyRef } from '../use-lazy-ref'
 import { CameraCadence, ZoomInputCadence } from './camera-cadence'
@@ -164,7 +165,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     // DOM only. A GPU submit still belongs to the committed frame, so the
     // present queue is not filled with samples the browser will coalesce.
     const commandJump = !!panOwner?.isCommandView?.(live) && !p.panGestureActive
-    const projected = projection.update(backing.actual, live, p.width, p.height, true, p.overview, false, commandJump, pageGapColor(p))
+    const projected = projection.update(backing.actual, live, p.width, p.height, true, p.overview, false, commandJump, pageGapColor(p), p.dpr)
     const nativePanCovers = !p.overlay?.commands.measurements?.length &&
       backing.source.gpuOverlayIdentity === p.overlay?.uiIdentity &&
       nativePanBackingCovers(backing.actual, live, p.width, p.height, p.dpr)
@@ -199,22 +200,28 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     cancelPanDelivery()
     p.onPresented?.(frame,source,device)
   }
-  const canProject = (p: typeof props, backing: typeof acceptedCamera.current) =>
-    atomicCanvas.current && p.allowPanPreview === true && !!backing &&
+  const sameBackingContract = (p: typeof props, backing: typeof acceptedCamera.current) =>
+    atomicCanvas.current && !!backing &&
     backing.client === p.client && backing.source.document === p.sourceDocument && backing.source.pageId === p.pageId &&
     backing.source.epoch === p.presentation?.epoch && backing.source.rasterProfile === p.rasterProfile &&
     (backing.actual.dpr === p.dpr || backing.actual.preview === true) && backing.source.displayCapability === p.presentation?.displayCapability &&
     !p.presentation?.managed && !p.presentation?.grid && !p.presentation?.checkerboard && !p.presentation?.pixelPreview &&
     backing.source.animation === p.presentation?.animation &&
-    !backing.actual.interaction && !p.interaction?.active && !backing.source.managed && !backing.source.grid && !backing.source.checkerboard && !backing.source.pixelPreview
+    !backing.source.managed && !backing.source.grid && !backing.source.checkerboard && !backing.source.pixelPreview
+  const canProject = (p: typeof props, backing: typeof acceptedCamera.current) =>
+    sameBackingContract(p, backing) && p.allowPanPreview === true &&
+    !backing?.actual.interaction && !p.interaction?.active
   const projectCamera=(newBacking=false)=>{
     const p=latest.current,backing=acceptedCamera.current
     const live = p.panGestureActive && p.livePanCamera?.effectiveView()
     const view = live && live.zoom === p.view.zoom ? live : p.view
+    const sameContract = sameBackingContract(p, backing)
     const allowed=canProject(p,backing)
-    // Starting an edit must not suddenly undo a projection of the still-visible
-    // backing. Freeze that projection until a worker receipt replaces its basis;
-    // never publish new camera/content authority across this boundary.
+    // Starting an edit on the same backing must not snap the still-visible
+    // canvas backward before the first interaction receipt arrives; however,
+    // clear svg.stage.style.transform immediately so selection chrome never
+    // double-scales, and always flush full reprojection/gaps when the page,
+    // document, epoch, dpr, or display mode contract changes (#6563).
     const projection = cameraProjection.current
     projection?.history.bind(currentHistoryScope.current)
     if (canvas.current && (p.livePanCamera || p.zoomInputActive)) {
@@ -223,10 +230,17 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       if (canvas.current.style.willChange !== willChange) canvas.current.style.willChange = willChange
     }
     if (p.overviewPresentation) p.overviewPresentation.current = undefined
-    if(!allowed&&!newBacking)return
+    if (!allowed && !newBacking) {
+      if (sameContract) {
+        if (p.interaction?.active) projection?.clearStageTransform()
+        return
+      }
+      projection?.update(backing?.actual, view, p.width, p.height, false, p.overview, false, false, pageGapColor(p), p.dpr)
+      return
+    }
     const commandJump = !!p.commandCamera && !p.panGestureActive
     const gapColor = pageGapColor(p)
-    const projected = projection?.update(backing?.actual,view,p.width,p.height,allowed,p.overview,false,commandJump,gapColor)
+    const projected = projection?.update(backing?.actual,view,p.width,p.height,allowed,p.overview,false,commandJump,gapColor,p.dpr)
     const shown = projected?.view ?? view
     if (p.overviewPresentation && allowed && projected?.active && p.overview && allowsReducedSampling(shown.zoom) &&
         projection?.history.canProject(backing!.actual, p, p.overview)) {
@@ -242,7 +256,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
             followed.zoom !== p.view.zoom && followed.zoom < backing.actual.view.zoom && !!p.overview &&
             projection.history.canProject(backing.actual, { view: followed, width: p.width, height: p.height }, p.overview)))) {
       const followedCommandJump = (!!panOwner?.isCommandView?.(followed) || !!p.commandCamera) && !p.panGestureActive
-      projection.update(backing.actual, followed, p.width, p.height, true, p.overview, false, followedCommandJump, gapColor)
+      projection.update(backing.actual, followed, p.width, p.height, true, p.overview, false, followedCommandJump, gapColor, p.dpr)
     }
     return { ...projected, allowed, view: shown }
   }
@@ -540,25 +554,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         backgroundLinear: moving?.backgroundLinear,
         pageBackground: moving && moving === interaction.current && moving.mode !== 'live-kernel' ? moving.pageBackground : undefined,
         input: moved&&moving ? {...moving.presentedInput,owner} : undefined,
-        items: items
-          .filter((item) => item.tile.gpuTile)
-          .map(({ tile, ...item }) => {
-            return {
-              ...item,
-              tile: {
-                key: tile.key,
-                serial: tile.serial,
-                gpuTile: tile.gpuTile!,
-                x: tile.x,
-                y: tile.y,
-                width: tile.width,
-                height: tile.height,
-                zoom: tile.zoom,
-                phaseX: tile.phaseX,
-                phaseY: tile.phaseY,
-              },
-            }
-          }),
+        items: packResidentItems(items),
       }
       // Pointer updates do not change a dependent snapshot until the next
       // sample completes. Do not fill the GPU queue with identical old pixels.
@@ -811,14 +807,24 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           if (!deferNavigationCapture && !(import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK !== '0' && current.panGestureActive))
             captureHistory?.capture(el, actual, current.overview, current.zoomInputActive)
           const pageInputOwner = usePageTranslation.current || (!!pageTranslation.current?.handingOff && !interaction.current?.ready)
-          flushSync(() => {
+          const commitPresented = () => {
             publishCameraFrame(projected?.active?{...actual,view:projected.view,width:current.width,height:current.height,dpr:current.dpr,preview:true}:actual,
               projected?.active&&source?{...source,view:projected.view,width:current.width,height:current.height,pixelRatio:current.dpr,preview:true}:source,deviceOwner)
             if(input?.sequence&&!pageInputOwner)
               interaction.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,true,actual.ids)
             if(input?.sequence&&pageInputOwner)
               pageTranslation.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,actual.ids)
-          })
+          }
+          // A pure pan ACK with an owned source only updates the existing
+          // rAF mailbox. Calling flushSync here also drains unrelated React
+          // work even though no React state is committed in this task.
+          if (current.panGestureActive && source && !actual.interaction && !input?.sequence &&
+              !current.interaction?.active && !current.terminalQuality && !current.commandCamera &&
+              (actual.preview || projected?.active) && import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK !== '0') {
+            commitPresented()
+          } else {
+            flushSync(commitPresented)
+          }
           if (deferNavigationCapture && captureHistory && captureHistory === cameraProjection.current?.history &&
               captureScope === currentHistoryScope.current && actualPresentation.current === actual)
             captureHistory.capture(el, actual, latest.current.overview, latest.current.zoomInputActive)

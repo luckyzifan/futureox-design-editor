@@ -375,6 +375,7 @@ export interface Driver {
   rasterPacing?: boolean
   readonly pendingDrawCalls?: number
   readonly rasterUniformSliceReady?: boolean
+  rasterCommandLimit?(frameMs: number): number
   readonly displayBudgetBytes?: number
   captureDisplay?: boolean
   retainedSampleCapture?(): boolean

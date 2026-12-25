@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { modalKeyDown, useModalEscape, useModalOwnership } from './modal-keyboard'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { renameSketchSharedStyle, subscribeSketchStyleRename, type SketchStyleRenameRequest } from './sketch-text-style'
 
@@ -13,14 +13,20 @@ export function SketchStyleRenameDialog({ editor }: { editor: Editor }) {
   const [error, setError] = useState('')
   const dialog = useRef<HTMLElement>(null)
   const input = useRef<HTMLInputElement>(null)
-  useModalOwnership(dialog, input)
+  const opener = useRef<HTMLElement | null>(null)
+  const close = () => { opener.current = null; setRequest(undefined); setError('') }
+  useModalOwnership(dialog, input, opener.current, Boolean(request))
+  useModalEscape(Boolean(request), close)
   useEffect(() => subscribeSketchStyleRename(next => {
+    const active = document.activeElement
+    if (!dialog.current?.contains(active)) {
+      opener.current = active instanceof HTMLElement && active !== document.body ? active : null
+    }
     setRequest(next)
     setName(next.currentName)
     setError('')
   }), [])
   if (!request) return null
-  const close = () => { setRequest(undefined); setError('') }
   const submit = () => {
     if (!renameSketchSharedStyle(editor, request.styleId, name)) {
       setError(en ? 'Could not rename this style.' : '无法重命名此样式。')
@@ -36,7 +42,7 @@ export function SketchStyleRenameDialog({ editor }: { editor: Editor }) {
         <h2>{en ? 'Rename Style' : '重命名样式'}</h2>
         <form onSubmit={event => { event.preventDefault(); submit() }}>
           <label htmlFor="sketch-style-rename-input">{en ? 'Style name' : '样式名称'}</label>
-          <input id="sketch-style-rename-input" ref={input} autoFocus
+          <input id="sketch-style-rename-input" ref={input}
             aria-label={en ? 'Style name' : '样式名称'} value={name} maxLength={512}
             onChange={event => { setName(event.currentTarget.value); setError('') }} />
           {error && <p role="alert">{error}</p>}
