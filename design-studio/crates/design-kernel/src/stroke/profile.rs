@@ -1282,6 +1282,7 @@ mod r5_marker_tests {
             start_marker: start,
             end_marker: end,
             side_weights: None,
+            stroke_side: None,
         };
         let line = Contour {
             points: vec![Point::new(0., 0.), Point::new(len, 0.)],

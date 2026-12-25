@@ -1788,7 +1788,7 @@ impl ParsedStyleCache {
 
 fn default_stroke_with_paint(paint: crate::scene::Paint) -> crate::scene::Stroke {
     crate::scene::Stroke {
-        side_weights: None,
+        side_weights: None, stroke_side: None,
         start_marker: crate::stroke::Marker::None,
         end_marker: crate::stroke::Marker::None,
         id: String::new(),

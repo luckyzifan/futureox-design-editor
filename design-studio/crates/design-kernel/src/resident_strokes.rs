@@ -341,6 +341,7 @@ impl ResidentStrokes {
         // Per-side borders bypass this uniform expansion cache.
         let Stroke {
             side_weights: _,
+            stroke_side: _,
             paint: _,
             id: _,
             visible: _,

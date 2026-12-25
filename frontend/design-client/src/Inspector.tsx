@@ -2095,6 +2095,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                           if (target.strokeWeights || target.strokes[0]?.sideWeights) {
                             delete target.strokeWeights
                             delete target.strokes[0]?.sideWeights
+                            delete target.strokes[0]?.strokeSide
                           } else {
                             const w = target.strokes[0]?.width ?? 1
                             target.strokeWeights = [w, w, w, w]

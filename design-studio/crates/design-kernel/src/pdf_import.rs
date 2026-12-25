@@ -2696,7 +2696,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 self.state.dash_phase.clamp(-1e7, 1e7)
             };
             node.strokes.push(Stroke {
-                side_weights: None,
+                side_weights: None, stroke_side: None,
                 start_marker: Default::default(),
                 end_marker: Default::default(),
                 id: String::new(),

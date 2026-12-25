@@ -146,7 +146,7 @@ const rHasSchema15 = (d: Any, nodes: Any[]) => {
 }
 const rHasBinding = (bindings: unknown) => !!bindings && typeof bindings === 'object' && Object.keys(bindings as Record<string, unknown>).some((k: Any) => k.startsWith('strokeWeights.'))
 const rPaintRequires38 = (p: unknown) => !!p && typeof p === 'object' && ((p as Any).kind === 'mesh' || (p as Any).mesh != null || (p as Any).colorInterpolation != null)
-const rStrokeHas38 = (s: { paint?: unknown; sideWeights?: unknown }) => s?.sideWeights !== undefined || rPaintRequires38(s?.paint)
+const rStrokeHas38 = (s: { paint?: unknown; sideWeights?: unknown; strokeSide?: unknown }) => s?.sideWeights !== undefined || s?.strokeSide !== undefined || rPaintRequires38(s?.paint)
 const rBrushHas38 = (b: unknown) => !!b && typeof b === 'object' && (
   (b as Any).sourceBounds != null || ((b as Any).layers?.length ?? 0) > 0 || ((b as Any).tiltSamples?.length ?? 0) > 0 || Boolean((b as Any).tiltAngle) || Boolean((b as Any).tiltScale))
 const rHasSchema38 = (d: Any, nodes: Any[]) => {
@@ -420,6 +420,7 @@ test('each gate still refuses the one feature it stands for', () => {
     [19, (_d, n) => { n.kind = 'text'; n.textStyle = { ...n.textStyle, verticalAlign: 'center' } }, '段落和文本垂直对齐需要设计文件版本 20'],
     [19, (d, n) => { d.prototype = { ...d.prototype, interactions: { [n.id]: [{ id: 'i', trigger: 'on-tap', actions: [{ id: 'a', kind: 'navigate', targetId: n.id, transitionStyle: { type: 'dissolve', duration: 0.3, easing: 'ease-in-out' } }] }] } } }, '段落和文本垂直对齐需要设计文件版本 20'],
     [37, (_d, n) => { n.strokeWeights = [1, 1, 1, 1] }, '独立四边描边需要设计文件版本 38'],
+    [37, (_d, n) => { n.strokes = [{ ...stroke(), strokeSide: 'top' }] }, '独立四边描边需要设计文件版本 38'],
     [37, (_d, n) => { n.instance = { componentId: 'x', overrides: { c: { cornerStyle: 'rounded' } } } }, '独立四边描边需要设计文件版本 38'],
     [37, (_d, n) => { n.kind = 'text'; n.text = 'ab'; n.textRuns = [{ start: 0, end: 1, variations: { wght: 400 } }] }, '文字区间的可变字体轴需要设计文件版本 38'],
     [41, (_d, n) => { n.fills = [{ ...paint('#000', 'linear'), spreadMethod: 'repeat' }] }, 'SVG 渐变扩展模式需要设计文件版本 42'],

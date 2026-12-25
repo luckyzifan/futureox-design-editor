@@ -1332,7 +1332,7 @@ impl FigImporter<'_> {
                     if let Some(paint) = self.paint_for_node(p, node_size, untranslated) {
                         stroke_slot_map.push(Some(node.strokes.len()));
                         node.strokes.push(Stroke {
-                            side_weights: None,
+                            side_weights: None, stroke_side: None,
                             start_marker: Default::default(),
                             end_marker: cap.1,
                             id: String::new(),
@@ -1437,7 +1437,7 @@ impl FigImporter<'_> {
                 if let Some(paint) = self.paint_for_node(p, node_size, untranslated) {
                     stroke_slot_map.push(Some(node.strokes.len()));
                     node.strokes.push(Stroke {
-                        side_weights: None,
+                        side_weights: None, stroke_side: None,
                         start_marker: Default::default(),
                         end_marker: cap.1,
                         id: String::new(),
@@ -2016,7 +2016,7 @@ impl FigImporter<'_> {
                         let mut p = blank_paint("solid");
                         p.color = "#000000".into();
                         node.strokes.push(Stroke {
-                            side_weights: None,
+                            side_weights: None, stroke_side: None,
                             start_marker: Marker::None,
                             end_marker: Marker::None,
                             id: String::new(),

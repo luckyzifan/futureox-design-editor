@@ -166,6 +166,7 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
         delete n.devStatus
         delete n.guides
         delete n.strokeWeights
+        for (const s of n.strokes) if (s.sideWeights === undefined) delete s.strokeSide
         delete n.layoutGrid
         delete n.layoutGrids
         delete n.prototypeOverflow

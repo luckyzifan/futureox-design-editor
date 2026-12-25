@@ -977,7 +977,7 @@ impl<'a> Importer<'a> {
             out.push((
                 part,
                 Stroke {
-                    side_weights,
+                    side_weights, stroke_side: None,
                     start_marker,
                     end_marker,
                     id: String::new(),

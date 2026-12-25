@@ -447,6 +447,7 @@ function clonePaintValue(paint: PaintValue): PaintValue {
 function cloneStrokeValue(stroke: StrokeValue): StrokeValue {
   const out = { ...stroke, paint: clonePaintValue(stroke.paint) }
   if (stroke.sideWeights) out.sideWeights = [...stroke.sideWeights] as typeof stroke.sideWeights
+  if (stroke.strokeSide) out.strokeSide = stroke.strokeSide
   if (stroke.widthProfile) out.widthProfile = stroke.widthProfile.map((point) => ({ ...point }))
   return out
 }
