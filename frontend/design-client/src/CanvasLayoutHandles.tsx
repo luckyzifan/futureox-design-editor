@@ -736,8 +736,9 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
               alt:input.alt, shift:input.shift, ctrl:true, gapMin:inputMin, paddingMode,
             })
             runUtilityAction(editor,CanvasAction.layoutHandle,ActionSource.properties,()=>editor.update([nodeId],{layout},'设置自动布局'))
-            setInput(null)
-          }}/>
+          }}
+          onSubmit={()=>setInput(null)}
+          onCancel={()=>setInput(null)}/>
         <button type="button" onClick={()=>setInput(null)}>{tr('完成')}</button>
       </div>
     })()}
