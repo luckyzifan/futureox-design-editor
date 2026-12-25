@@ -2,6 +2,7 @@ import React, { memo } from 'react'
 import { presentChrome } from './english-chrome'
 import { blurStopOffset, insertBlurStop } from './blur-settings'
 import type { canvasText } from './canvas-interface-messages'
+import { toggleSketchCornerMaxRadius } from './canvas-handle-double-click'
 import {
   canvasGradientEdit,
   cornerDisplayRadii,
@@ -18,7 +19,7 @@ import {
   insertGradientStop,
   readGradientCrossRadius,
   rectangleCornerTarget,
-  toggleSketchMaxRadius,
+  type CornerIndex,
 } from './canvas-material-handles'
 import { shapeParameters, type Drag, type GradientStopKeyboardTarget } from './canvas-types'
 import { concentricParentRadius } from './concentric-parent'
@@ -494,7 +495,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                       : (event) => {
                           event.stopPropagation()
                           const single = event.metaKey || event.ctrlKey
-                          editor.updateProperties([n.id], (node) => toggleSketchMaxRadius(node, single ? index : undefined), '最大圆角')
+                          toggleSketchCornerMaxRadius(editor, [n.id], single ? (index as CornerIndex) : undefined)
                         }
                   }
                   onPointerDown={(event) => beginMaterial(event, 'rectangleCorner', index, '调整圆角')}
@@ -836,7 +837,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                       : (event) => {
                           event.stopPropagation()
                           const single = event.metaKey || event.ctrlKey
-                          editor.updateProperties(cornerIds, (target) => toggleSketchMaxRadius(target, single ? index : undefined), '最大圆角')
+                          toggleSketchCornerMaxRadius(editor, cornerIds, single ? (index as CornerIndex) : undefined)
                         }
                   }
                   onPointerDown={(event) => {

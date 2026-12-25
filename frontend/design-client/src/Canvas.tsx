@@ -56,7 +56,7 @@ import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN, frameTitleRenameLabel, frameT
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { editableInstancePath } from './sketch-instance-path'
 import { figmaDevMode, useFigmaDevMode } from './figma-dev-mode'
-import { figmaDrawMode } from './figma-toolbelt'
+import { figmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
 import { recordCanvasGrid } from './kernel/grid-measurements'
 import { canvasActions, CanvasAction, ActionSource, ActionOutcome, ActionReason, modifierBits, type ActionReasonCode, type ActionOutcomeCode } from './canvas-action-diagnostics'
 import { actionGeometry, compareActionGeometry } from './canvas-action-geometry'
@@ -78,9 +78,9 @@ import { CanvasEditPreview, type RetainedMoveControl } from './CanvasEditPreview
 import { CanvasOverview } from './CanvasOverview'
 import { CanvasScrollbars } from './CanvasScrollbars'
 import { supportsEditPreview } from './edit-preview'
-import { editableFrameCrop, frameCropPatches, resizeGestureAxes } from './selection-properties'
+import { editableFrameCrop, frameCropPatches } from './selection-properties'
 import { sketchFrameAdjustsContent, sketchFrameContentPatches } from './sketch-frame-resize'
-import { fillFlowAxis } from './layout-sizing'
+import { handleCanvasHandleDoubleClick, preservesHandleTapOnStart, recordCanvasHandleTap } from './canvas-handle-double-click'
 import { selectionGesturePatches } from './selection-transform'
 import { cancelToolActivation } from './tool-activation'
 import { selectionHandles, selectionRotateHandleAtPoint, selectionRotation, smallSelectionInterior } from './selection-handles'
@@ -94,7 +94,7 @@ import { pixelGridPathData } from './pixel-grid'
 import { CanvasGuides, type GuideMeasureState } from './CanvasGuides'
 import { cancelComponentPlacement, takeComponentPlacement } from './component-placement'
 import { isSpecification } from './specifications'
-import { createSmartGuidesIndex, placedSmartGuides, type SmartGuideSegment, type SmartSnapResult, type SnapDistanceLine } from './canvas-smart-guides'
+import { placedSmartGuides, type SmartGuideSegment, type SmartSnapResult, type SnapDistanceLine } from './canvas-smart-guides'
 import { useCanvasColorPicker } from './canvas-color-picker'
 import { cancelPatternSourcePick, completePatternSourcePick, patternSourcePickSession } from './pattern-source-picker'
 import { captureContentPlane, previewContentCanvas } from './kernel/content-plane'
@@ -205,7 +205,7 @@ import { withPreviewNode } from './canvas-preview-document'
 import { presentChrome } from './english-chrome'
 import { CanvasOutlines, createOutlineScene, outlineHits } from './CanvasOutlines'
 import { hitOutlineTarget } from './canvas-outline-hits'
-import { createCanvasGuideIndex, canvasLayoutGuidesVisible } from './canvas-guide-index'
+import { canvasGuideIndexKey, canvasGuideIndexMatches, createCanvasGuideIndex, type CanvasGuideIndexCache } from './canvas-guide-index'
 import { resizeGestureArgs, resizeTransformCursor, scaleGestureFactor } from './canvas-gesture-resize'
 import { ShapeBuilderCanvasOverlay } from './ShapeBuilderCanvasOverlay'
 
@@ -247,8 +247,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const componentDrag = useSyncExternalStore(subscribeComponentDrag, componentDragSnapshot, componentDragSnapshot)
   const componentSelection = componentChromeSelection(uiMode, state.selection.map(id => state.doc.nodes[id]))
   const selectionColor = componentSelection ? COMPONENT_PURPLE : selectionStroke(uiMode)
-  const devMode = useFigmaDevMode(), devUnit = useDevUnit()
-  const devInspect = devMode && uiMode === 'figma'
+  const devMode = useFigmaDevMode(), drawMode = useFigmaDrawMode(), devUnit = useDevUnit()
+  const devInspect = devMode && uiMode === 'figma', figmaDraw = drawMode && uiMode === 'figma'
   const devInspectHover = useSyncExternalStore(editor.subscribe, () =>
     devInspect && editor.state.hoverSource === 'canvas' ? editor.state.hover : null)
   useEffect(() => {
@@ -886,9 +886,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     input.focus({ preventScroll: true })
     input.select()
   }, [frameTitleEdit?.id, frameTitleEdit?.session])
-  const guideIndex = useRef<{ drag: Drag; rulers: boolean | undefined; ids: readonly string[]; spacing: boolean; peerOnly: boolean; layoutGuides: boolean;
-    dimensionTargets?: readonly Bounds[];
-    index: ReturnType<typeof createSmartGuidesIndex> } | null>(null)
+  const guideIndex = useRef<CanvasGuideIndexCache | null>(null)
   const releaseGuideIndex = () => { guideIndex.current?.index?.free(); guideIndex.current = null }
   useEffect(() => releaseGuideIndex, [])
   useEffect(() => { if (!editor.interactionActive) releaseGuideIndex() }, [editor.interactionActive, editor.sessionGeneration, state.page])
@@ -1197,7 +1195,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const [cropNatural, setCropNatural] = useState<{ width: number; height: number } | null>(null)
   const cropDragging = useRef(false)
   const prototypeTab = usePrototypeTab()
-  const figmaPrototype = uiMode === 'figma' && prototypeTab === 'prototype'
+  const figmaPrototype = uiMode === 'figma' && prototypeTab === 'prototype' && !devInspect && !figmaDraw
   const [selectedLinkId, setSelectedLinkId] = useState<string | null>(null)
   const [hoveredLinkId, setHoveredLinkId] = useState<string | null>(null)
   useEffect(() => {
@@ -1501,7 +1499,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (selectedLinkId && !selectedPrototypeInteraction) setSelectedLinkId(null)
   }, [selectedLinkId, selectedPrototypeInteraction])
   useEffect(() => {
-    if (!selectedLinkId || !selectedPrototypeInteraction || !figmaPrototype) return
+    if (!selectedLinkId || !selectedPrototypeInteraction || !figmaPrototype || devInspect) return
     const onKey = (event: KeyboardEvent) => {
       if ((event.target as Element | null)?.closest?.('input,select,textarea,[contenteditable="true"],[role="combobox"],.app-select-menu')) return
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setSelectedLinkId(null); return }
@@ -3624,7 +3622,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // is held. Fall through to the ordinary press so the pointer picks and
     // moves the layer beneath in one gesture. Figma keeps the handle.
     if (kind === 'rotate' && uiMode === 'sketch' && deepSelectChord(e, shortcutPlatform())) kind = undefined
-    if (kind !== 'resize' && kind !== 'vertex') handleTap.current = null
+    if (!preservesHandleTapOnStart(kind)) handleTap.current = null
     const offeredResume = resume.take(e, !kind)
     if (textEdit) {
       const switched = e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey && trySwitchTextEdit(editor, textEdit, world(e), p => displayedHit(p, true)); if (switched && commitPendingEdits(editor)) { editor.select([switched.id]); setTextEdit(switched.id, switched.caret); e.preventDefault(); return }
@@ -4214,12 +4212,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (host.current?.style) host.current.style.cursor = cursor
   }
   function ensureGuideIndex(d: Drag) {
-    const spacing = d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale', peerOnly = uiMode === 'sketch'
-    const layoutGuides = canvasLayoutGuidesVisible(editor, uiMode)
-    if (!guideIndex.current || guideIndex.current.drag !== d ||
-        guideIndex.current.rulers !== editor.state.rulers || guideIndex.current.ids !== d.ids ||
-        guideIndex.current.spacing !== spacing || guideIndex.current.peerOnly !== peerOnly ||
-        guideIndex.current.layoutGuides !== layoutGuides) {
+    const key = canvasGuideIndexKey(editor, d, uiMode)
+    if (!canvasGuideIndexMatches(guideIndex.current, d, key)) {
       releaseGuideIndex()
       guideIndex.current = { drag: d, ...createCanvasGuideIndex(editor, entries, d, uiMode) }
     }
@@ -4718,7 +4712,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       clearMoveGuides()
       return
     }
-    if(d.kind==='pivot'){setOrigin(originFromWorld(snappedPivotPoint(p, d.view.zoom)),true);return}
+    if(d.kind==='pivot'){if(!d.sampledMovement)return;setOrigin(originFromWorld(snappedPivotPoint(p, d.view.zoom)),true);return}
     if (d.kind === 'parameter' && d.node) {
       if (!d.sampledMovement) return
       if (d.textPath && d.node.textPath) {
@@ -5714,22 +5708,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       restoreGpuOverlays()
     finishDragTrace(d, ['pan','zoom','pivot','marquee'].includes(d.kind) ? ActionOutcome.observed : d.kind === 'crop' ? ActionOutcome.unsupported : undefined, d.kind === 'crop' ? ActionReason.unobserved : ActionReason.none)
     const previousTap = handleTap.current
-    handleTap.current = null
-    const handle = d.kind === 'resize' && editor.state.tool === 'select' ? d.handle
-      : d.kind === 'vertex' && editor.state.tool === 'vector' ? d.vertex : undefined
-    // Figma also resets sizing from an edge double-click, so resize taps are
-    // remembered in both modes; vector anchor taps stay Sketch-only.
-    if ((uiMode === 'sketch' || d.kind === 'resize') && handle !== undefined && d.ids.length === 1 && d.originSelection.length === 1 && e.button === 0 &&
-        !e.shiftKey && !e.metaKey && !e.ctrlKey && !d.sampledMovement &&
-        release.x === d.screen.x && release.y === d.screen.y) {
-      const id = d.ids[0], revision = editor.state.version
-      // Pointer capture retargets click and dblclick to the canvas, so keep
-      // the completed handle and its owner from the pointer gesture.
-      const paired = previousTap?.id === id && previousTap.handle === handle && previousTap.alt === e.altKey &&
-        previousTap.session === d.session && previousTap.page === d.page && previousTap.revision === revision
-      handleTap.current = { id, handle, session: d.session, page: d.page, revision, screen: release, alt: e.altKey, paired }
-      if (resume.arm(handleTap.current)) setCursor(screenToWorld(d.view, release))
-    }
+    handleTap.current = recordCanvasHandleTap(previousTap, d, editor, uiMode, release, e)
+    if (handleTap.current && resume.arm(handleTap.current)) setCursor(screenToWorld(d.view, release))
     const previousTitleTap = titleTap.current
     titleTap.current = null
     if (d.frameTitleHitId && e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey &&
@@ -6326,38 +6306,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         const tap = handleTap.current
         handleTap.current = null
-        if (tap?.paired && tap.alt === e.altKey && (!e.altKey || (typeof tap.handle === 'number' && tap.handle >= 4)) && e.button === 0 &&
-            !e.shiftKey && !e.metaKey && !e.ctrlKey && host.current?.contains(e.target as Node)) {
-          const live = editor.state, point = screenPoint(e), child = live.doc.nodes[tap.id]
-          const matchesTap = () => !drag.current && !editor.interactionActive && !editor.state.busy &&
-            editor.sessionGeneration === tap.session && editor.state.page === tap.page && editor.state.version === tap.revision &&
-            editor.state.tool === (typeof tap.handle === 'number' ? 'select' : 'vector') &&
-            editor.state.selection.length === 1 && editor.topSelection()[0] === tap.id
-          const stack = child?.layout?.mode === 'horizontal' || child?.layout?.mode === 'vertical'
-          // Chromium rounds dblclick coordinates to CSS pixels after the
-          // pointer events have reported the fractional handle position.
-          if ((typeof tap.handle === 'string' || e.altKey || child?.kind === 'frame' || child?.kind === 'text' || child?.kind === 'section') && matchesTap() &&
-              Math.abs(tap.screen.x - point.x) < 1 && Math.abs(tap.screen.y - point.y) < 1) {
-            e.preventDefault()
-            if (typeof tap.handle === 'string') {
-              editSketchAnchors([tap.handle], undefined, tap.id)
-              return
-            }
-            const axes = resizeGestureAxes(tap.handle, false)
-            if (!e.altKey) {
-              // Figma hugs only auto layout containers and text. A free frame
-              // keeps its bounds and never opens the text editor from its edge.
-              if (uiMode === 'figma' && !stack && child?.kind !== 'text') return
-              void dispatchEditorCommand(editor, 'fit-frame-content', { fitAxes: axes })
-              return
-            }
-            const [axis] = axes, parent = live.doc.nodes[editor.parentMap().get(tap.id) ?? '']
-            if (!parent?.layout || !['horizontal', 'vertical'].includes(parent.layout.mode) ||
-                child.sizing?.absolute || child.sizing?.[axis] === 'fill') return
-            if (commitPendingEdits(editor) && matchesTap()) fillFlowAxis(editor, tap.id, parent.id, axis, uiMode === 'figma')
-            return
-          }
-        }
+        if (handleCanvasHandleDoubleClick({
+          tap, e, point: screenPoint(e), host: host.current, editor, uiMode,
+          dragActive: !!drag.current, pencilActive: !!pencil.current,
+          originVisible: origin.visible, setOrigin, editSketchAnchors,
+        })) return
         if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
           const hitId = displayedHit(world(e))
           if (hitId && requestImageCrop(editor, hitId)) {
@@ -6382,7 +6335,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         else if (followUp === 'edit-vector') editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] })
       }}
     >
-      {(uiMode === 'sketch' || uiMode === 'figma') && state.tool === 'select' && selected.length === 1 && state.selection.length === 1 &&
+      {!devInspect && (uiMode === 'sketch' || uiMode === 'figma') && state.tool === 'select' && selected.length === 1 && state.selection.length === 1 &&
         !selected[0].locked && !state.busy && !editor.interactionActive && !hidePanChrome && !activeGesture &&
         !textEdit && !frameTitleEdit && state.doc.nodes[selected[0].id] && (
           <CanvasSelectionFloatingActions
@@ -6591,9 +6544,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         enabled={frameHoverActive() && !hidePanChrome && !keyboardMark && exactOverlayMatches && !ownedDrag && !editor.interactionActive}
         onFocusCanvas={focusCanvasHost} />
       {cameraLeaf((camera, display) => <>
-      <CanvasLayoutHandles editor={editor} view={display} size={size} visible={exactOverlayMatches && !hidePanChrome && !hideSelection} uiMode={uiMode} stackDrop={stackDrop}/>
+      {!devInspect && <CanvasLayoutHandles editor={editor} view={display} size={size} visible={exactOverlayMatches && !hidePanChrome && !hideSelection} uiMode={uiMode} stackDrop={stackDrop}/>}
       <CanvasQuadTransform editor={editor} view={display} paused={renderPaused}/>
-      <CanvasSmartSelection editor={editor} view={display} size={size} entries={entries} visible={exactOverlayMatches && !hidePanChrome && !hideSelection}/>
+      {!devInspect && <CanvasSmartSelection editor={editor} view={display} size={size} entries={entries} visible={exactOverlayMatches && !hidePanChrome && !hideSelection}/>}
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="measurement-announcement">
         <span key={announceNonce}>{measureAnnounce}</span>
       </div>
@@ -7054,6 +7007,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           hotspots={hotspots}
           links={links}
           spaceHeld={spaceHeld}
+          devInspect={devInspect}
           figmaPrototype={figmaPrototype}
           sketchInteraction={sketchInteraction}
           selectedLinkId={selectedLinkId}
@@ -7086,7 +7040,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       {uiMode === 'figma' && !devMode && cameraLeaf((_, display) =>
         <FigmaVectorOperationToolbar editor={editor} view={display} locale={locale}
           focusCanvas={() => host.current?.focus({ preventScroll: true })} />)}
-      {selectedPrototypeInteraction && (
+      {selectedPrototypeInteraction && !devInspect && !figmaDraw && (
         <CanvasPrototypeInteractionPopover
           editor={editor}
           link={selectedPrototypeInteraction.link}

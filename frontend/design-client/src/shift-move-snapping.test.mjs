@@ -32,7 +32,7 @@ const helpers = boundary(view, 'const EXTREME_ZOOM_PIXEL_SNAP_THRESHOLD', 'expor
 // Snapping lives in the production gesture helper. The move branch reaches it
 // only after the layout-reorder gate, so both slices stay the code under test.
 const indexSource = read('./canvas-guide-index.ts')
-const indexHelper = indexSource.slice(indexSource.indexOf('export function createCanvasGuideIndex(')).replace('export ', '')
+const indexHelper = indexSource.slice(indexSource.indexOf('export type CanvasGuideIndexKey =')).replaceAll('export ', '')
 const gesture = boundary(canvas, 'function ensureGuideIndex(', 'function placeGestureFollow(')
 const moveGate = boundary(canvas, 'const remoteVisual = d.moveFromAnywhere', 'transform = visual.matrix')
 const script = stripTypeScriptTypes(`${helpers}
@@ -107,6 +107,8 @@ function drag({ delta = { x: 10, y: 2 }, shift = true, alt = false, ctrl = false
     p: { x: 30 + delta.x, y: 40 + delta.y },
     e: { shiftKey: shift, altKey: alt, ctrlKey: ctrl }, entries, zoom, guideIndex, uiMode: 'sketch',
     interfacePreference: { getSnapshot: () => ({ sketchGuides: true }) },
+    sketchLayoutShown: () => false,
+    worldGuides: () => [],
     editor: { state: { snap, snapPixels: pixels, doc: { nodes: { selected: { kind } } } },
       stackDropPreview: () => undefined, previewLayoutOrder: () => reorder, previewFreeMove: () => {} },
     dragThresholdPassed, screenPoint: () => ({ x: 30 + delta.x, y: 40 + delta.y }),

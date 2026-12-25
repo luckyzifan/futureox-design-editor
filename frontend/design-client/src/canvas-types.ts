@@ -20,14 +20,18 @@ import type { AutoLayoutDropPreview } from './auto-layout-drop'
 
 export type TextEditEntry = { id: string; session: number; page: string; token: number; caret?: number }
 export type GradientStopKeyboardTarget = { nodeId: string; paintId: string; index: number; channel?: 'fill' | 'stroke'; session: number; page: string; revision: number }
+export type CanvasHandleTapKind = 'resize' | 'vertex' | 'pivot' | 'rectangleCorner'
 export type CanvasHandleTap = {
+  kind: CanvasHandleTapKind
   id: string
   session: number
   page: string
   revision: number
+  tool: Tool
   handle: number | string
   screen: Point
   alt: boolean
+  mod?: boolean
   paired: boolean
 }
 export type CanvasTitleTap = {

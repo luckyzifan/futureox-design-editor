@@ -17,7 +17,7 @@ export function useSketchPenResume(editor: Editor, state: Omit<EditorState, 'vie
     current.editingVertex === tap.handle && (current.editingVertices?.length ?? 0) <= 1 &&
     editor.sessionGeneration === tap.session && current.page === tap.page && current.version === tap.revision
   const draft = useMemo<Pen | null>(() => {
-    if (uiMode !== 'sketch' || !tap || typeof tap.handle !== 'string' || !matches(state)) return null
+    if (uiMode !== 'sketch' || !tap || tap.kind !== 'vertex' || typeof tap.handle !== 'string' || !matches(state)) return null
     const path = sketchResumePath(state.doc.nodes[tap.id], tap.handle)
     return path ? { ...path, id: tap.id, session: tap.session, page: tap.page, resumeExisting: true } : null
   }, [uiMode, tap, state.tool, state.selection, state.editingVertex, state.editingVertices, state.version, state.doc, state.page, editor.sessionGeneration])
@@ -26,7 +26,7 @@ export function useSketchPenResume(editor: Editor, state: Omit<EditorState, 'vie
     draft,
     clear: () => setTap(null),
     arm: (next: CanvasHandleTap) => {
-      if (uiMode !== 'sketch' || typeof next.handle !== 'string' || next.alt || next.paired ||
+      if (uiMode !== 'sketch' || next.kind !== 'vertex' || typeof next.handle !== 'string' || next.alt || next.paired ||
           editor.state.editingVertex !== next.handle) return false
       setTap(next)
       return true

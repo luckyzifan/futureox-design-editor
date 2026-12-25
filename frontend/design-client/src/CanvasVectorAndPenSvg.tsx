@@ -22,13 +22,13 @@ import { apply, boxPoints, cubicAt, edgeD, inverse, matrixString, networkD, type
 import { cancelImageCropEdit, commitImageCropEdit, finishImageCropEdit, previewImageCrop } from './image-editing'
 import { ALIGNMENT_GUIDE, crispOutlinePath, crispSegmentPath } from './kernel/gpu/canvas-overlay'
 import type { Bounds, CurveMode, DesignNode, Matrix, Network, Paint, Point } from './model'
+import { toggleFigmaAnchorSmoothing } from './canvas-handle-double-click'
 import {
   anchorModeLabels,
   constrainToAngles,
   explicitCurveMode,
   PEN_BLUE,
   penCurvePath,
-  toggleAnchorSmoothing,
 } from './pen-geometry'
 import { commitPendingEdits } from './pending-edits'
 import {
@@ -118,6 +118,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
   hotspots,
   links,
   spaceHeld,
+  devInspect = false,
   figmaPrototype,
   sketchInteraction,
   selectedLinkId,
@@ -183,6 +184,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
   hotspots: readonly { id: string; matrix: Matrix }[]
   links: ReturnType<typeof prototypeLinks>
   spaceHeld: boolean
+  devInspect?: boolean
   figmaPrototype: boolean
   sketchInteraction: boolean
   selectedLinkId: string | null
@@ -472,15 +474,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
                         onEditSketchAnchors([v.id], undefined, node.id)
                       return
                     }
-                    editor.update(
-                      [node.id],
-                      (n) => {
-                        const network = n.network ?? editablePointNetwork(n)
-                        toggleAnchorSmoothing(network, v.id)
-                        if (!n.network) Object.assign(n, pointNetworkPatch(n, network))
-                      },
-                      '切换矢量锚点',
-                    )
+                    toggleFigmaAnchorSmoothing(editor, node.id, v.id)
                   }}
                 >
                   {mode && <title>{anchorModeLabels[mode][locale === 'en' ? 1 : 0]}</title>}
@@ -779,7 +773,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
         />
       ))}
       {links.map((link) => {
-        const interactiveLink = !spaceHeld && state.tool === 'select' && (figmaPrototype || sketchInteraction)
+        const interactiveLink = !devInspect && !spaceHeld && state.tool === 'select' && (figmaPrototype || sketchInteraction)
         const activeLink = selectedLinkId === link.id || hoveredLinkId === link.id
         const pathD = `M${link.from.x} ${link.from.y} C${link.c1.x} ${link.c1.y} ${link.c2.x} ${link.c2.y} ${link.to.x} ${link.to.y}`
         return (
