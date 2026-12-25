@@ -1,11 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import vm from 'node:vm'
-import { JSDOM } from 'jsdom'
 import { unzipSync } from 'fflate'
 import { expect,test,vi } from 'vitest'
 import { Editor } from './engine'
-import { installTestGlobals } from './test-dom'
+import { createTestDom, installTestGlobals, type TestDom } from './test-dom'
 import { encodeDocumentBinary } from './kernel/binfmt'
 import { import_sketch_json,VectorEngine,transcode_export_png } from './generated/design-kernel/design_kernel'
 import { parseDocumentJson } from './document-compact-json'
@@ -54,7 +53,7 @@ test.skipIf(lfsPointer)('#6120 installed RecursiveExport preserves the real 117 
  commands:[{script:'script.js',name:'RecursiveExport',handlers:{run:'onRun'},identifier:'run'}]},new Map([['script.js',mod.ADAPTED_SKETCH_RECURSIVE_EXPORT_SCRIPT]]))
  const msgs:Array<Record<string,unknown>>=[]
  const run=await openPlugin(editor,bundle,{command:'run',onPostMessage:v=>{if(v&&typeof v==='object')msgs.push(v as Record<string,unknown>)}})
- let ui: JSDOM | undefined
+ let ui: TestDom | undefined
  try{
   await run.deliver({type:'ready'});const plan=msgs.filter(m=>m.type==='plan').at(-1)!
   console.log('PLAN',JSON.stringify(plan))
@@ -62,7 +61,7 @@ test.skipIf(lfsPointer)('#6120 installed RecursiveExport preserves the real 117 
   await vi.waitFor(()=>expect(msgs.find(m=>m.type==='export-complete')).toBeTruthy(),{timeout:60_000})
   const completed=msgs.filter(m=>m.type==='export-complete').at(-1)
   const script=/<script>([\s\S]*?)<\/script>/.exec(run.ui?.html??'')![1]
-  ui=new JSDOM(run.ui?.html??'',{runScripts:'outside-only'})
+  ui=createTestDom(run.ui?.html??'',{runScripts:'outside-only'})
   const sandbox=ui.window as unknown as Record<string,unknown>
   Object.assign(sandbox,{Uint8Array,Uint32Array,DataView,TextEncoder,atob:(s:string)=>Buffer.from(s,'base64').toString('binary'),postMessage(){}})
   vm.runInContext(script,ui.getInternalVMContext())

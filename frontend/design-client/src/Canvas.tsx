@@ -127,7 +127,7 @@ import { fitBounds, fitSelectedBounds, isNativePinch, revealInView, screenToWorl
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
 import { PenPriority, TouchContacts, capturePointerIds, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
 import { desktopBridge } from './desktop'
-import { stretchPreparationInput, kernelLayout, kernelStrokeHandles, initializePicking, kernelBounds, kernelSnapPoint, kernelFillWorld, kernelTextLayout, kernelTextVerticalMeasurement, pickingGeometryEpoch, type StrokeHandle } from './kernel/picking'
+import { stretchPreparationInput, kernelLayout, kernelStrokeHandles, initializePicking, kernelBounds, kernelSnapPoint, kernelFillWorld, kernelHitWorld, kernelTextLayout, kernelTextVerticalMeasurement, pickingGeometryEpoch, type StrokeHandle } from './kernel/picking'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import React, { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor, EditorState, Tool, View } from './engine'
@@ -906,7 +906,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const supported = ['move', 'resize', 'scale', 'rotate'].includes(d.kind)
     d.actionRevision = editor.state.version; d.actionSelection = editor.state.selection.length
     d.actionBefore = supported ? actionGeometry(editor.state.doc, d.ids) : undefined
-    d.actionToken = actionTrace.begin(CanvasAction[d.kind], ActionSource.pointer, {
+    d.actionToken = actionTrace.begin(d.kind === 'insert' ? CanvasAction.create : CanvasAction[d.kind], ActionSource.pointer, {
       modifiers: modifierBits(event), targetCount: d.ids.length, selectionBefore: editor.state.selection.length,
       lockedCount: d.ids.filter(id => editor.state.doc.nodes[id]?.locked).length,
       geometrySupported: !!d.actionBefore, snapEnabled: editor.state.snapPixels || editor.state.snap,

@@ -24,7 +24,7 @@ for(const route of ['zip','directory'] as const)test.skipIf(!archive)('actual or
   const e=new Editor(d),before=encodeDocumentBinary(e.authoredDocument)
   if(command==='show_layers')e.select([]);else e.select([a.id])
   let run,err='',outcome=false,attempts=0,promptCount=0,changed=false
-  const options={command,fetch:async()=>{attempts++;throw Error('External network/telemetry blocked')},onPromptInput:async()=>{promptCount++;return {cancelled:true}}}
+  const options={command,fetch:async()=>{attempts++;throw Error('External network/telemetry blocked')},onPromptInput:async()=>{promptCount++;return {cancelled:true as const}}}
   try{
    run=await openPlugin(e,bundle,options)
    const selection=e.state.selection

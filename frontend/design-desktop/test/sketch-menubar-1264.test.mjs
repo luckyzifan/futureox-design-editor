@@ -480,7 +480,7 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
       'Trim Transparency', 'Reduce Image Size…', 'Replace Image with Fill',
     ])
     assert.deepEqual(layerMenu.find(item => item.label === 'Shared Style').submenu.filter(item => item.label).map(item => item.label), [
-      'Create Style', 'Detach from Style', 'Update Style', 'Reset Overrides', 'Unlink from Library', 'Unlink and Update Style',
+      'Create Style', 'Rename Style', 'Detach from Style', 'Update Style', 'Reset Overrides', 'Unlink from Library', 'Unlink and Update Style',
       'Include Corners', 'Include Color', 'Include Alignment', 'Select Layers Using Style', 'Open in Assets View',
     ])
     assert.deepEqual(layerMenu.find(item => item.label === 'Corners').submenu.filter(item => item.label).map(item => item.label), [

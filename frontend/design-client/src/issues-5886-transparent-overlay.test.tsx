@@ -6,7 +6,7 @@ import { defaultColorSettings } from './color'
 import { blank, node } from './model'
 import { TransparentOverlay } from './TransparentOverlay'
 
-const render = vi.hoisted(() => vi.fn(async () => ({ bytes: new Uint8Array([137, 80, 78, 71]) })))
+const render = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => ({ bytes: new Uint8Array([137, 80, 78, 71]) })))
 vi.mock('./kernel/client', () => ({
   KernelClient: class {
     render = render

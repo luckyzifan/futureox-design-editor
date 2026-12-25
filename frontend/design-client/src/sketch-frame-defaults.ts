@@ -1,6 +1,6 @@
 import { canvasDropFrame } from './canvas-drop'
-import { allParents } from './geometry'
-import { paint, type DesignDocument, type DesignNode, type ParentMap } from './model'
+import { allParents, type ParentMap } from './geometry'
+import { paint, type DesignDocument, type DesignNode } from './model'
 
 /** Sketch alternates two soft blue tints for nested Frames so deeper nesting
  * stays visually distinct from its parent. Top-level frames stay white. */

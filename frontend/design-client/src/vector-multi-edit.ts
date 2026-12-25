@@ -60,7 +60,7 @@ export function collectVectorEditTargets(
       result.push(id)
       return
     }
-    if (node.kind === 'group' || node.kind === 'graphic') node.children.forEach(visit)
+    if (node.kind === 'group' || node.graphic) node.children.forEach(visit)
   }
   selection.forEach(visit)
   return result

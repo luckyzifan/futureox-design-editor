@@ -9,6 +9,7 @@ import { parseDocumentJson } from './document-compact-json'
 import { validateDocument } from './model'
 import { import_sketch_json } from './generated/design-kernel/design_kernel'
 import { encodeDocumentBinary } from './kernel/binfmt'
+import { installTestGlobals } from './test-dom'
 const id='0D8C0734-DFAC-4C2B-AC1A-D719D21C6CA5'
 const parent='2C1B4AB4-2395-451A-9113-CBED71BA6CFA'
 const fixture=new URL('../../../testing/fixtures/user-regression-20261109/117.sketch',import.meta.url)
@@ -19,7 +20,7 @@ for (const mode of ['figma','sketch'] as const) test.skipIf(lfsPointer)('#6279 s
  expect(createHash('sha256').update(raw).digest('hex')).toBe('d494693eadf269e7fa29e4cc56e893f5890c02f4d96f4561065c851818a85d70')
  const e=new Editor(validateDocument(parseDocumentJson(import_sketch_json(raw)).document))
  let clipboard:Record<string,unknown>={},writes=0
- vi.stubGlobal('window',{coreDesktop:{version:1,clipboard:{write:async(v:Record<string,unknown>)=>{writes++;clipboard=v;return {status:'ok'}},read:async()=>({status:'ok',...clipboard})}}})
+ installTestGlobals({window:{coreDesktop:{version:1,clipboard:{write:async(v:Record<string,unknown>)=>{writes++;clipboard=v;return {status:'ok'}},read:async()=>({status:'ok',...clipboard})}}}})
  try{
    expect(allParents(e.authoredDocument).get(id)).toBe(parent)
    const before=encodeDocumentBinary(e.authoredDocument), n=e.authoredDocument.nodes[id], m=worldMatrix(e.authoredDocument,id),mid=apply(m,{x:n.width/2,y:n.height/2})

@@ -182,6 +182,8 @@ function mapInsertedSpaces(before: string, after: string, old: number[], next: n
     offsets.set(old[i + 1], next[j])
   }
   return j === next.length - 1 ? offsets : null
+}
+
 /** Local implementation of Sketch text.adjustToFit / legacy adjustFrameToFit.
  * The CPU text kernel measures the staged text, retaining a fixed-width box
  * and the authored sizing mode, style, position and transform. */

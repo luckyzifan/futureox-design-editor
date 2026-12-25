@@ -11,9 +11,7 @@ import { createSketchDateFormat } from './sketch-date-format'
 import { createSnapshotParentFinder } from './document-tree'
 import { figmaPluginCompatExtensions, figmaComponentPropertyReferencesView } from './figma-plugin-compat'
 import { createPluginLayoutTracker } from './plugin-draft-layout'
-import { sketchTextFragments } from './sketch-text-fragments'
-import { readSketchLegacyTextStyles } from './sketch-legacy-text-styles'
-import { parseSketchSharedStyleWrite, readSketchBoundStyle, readSketchSharedStyles, sketchSharedStyleExtension } from './sketch-shared-styles'
+import { sketchSharedStyleExtension } from './sketch-shared-styles'
 import { readSketchSwatches, sketchSwatchWrite } from './sketch-swatches'
 import { buildPluginPromptRequest, type PluginPromptRequest, type PluginPromptResult, type PluginPromptJob, type PluginSystemFontFace, type PluginSystemFonts, type PluginFontJob, type PluginExportJob, type PluginUiState, type PluginCodegenSection, type PluginCodegenOutput, type PluginCodegenTarget, type PluginPaletteFileOutcome } from './session-jobs'
 export type { PluginPromptFormField, PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget, PluginPaletteFileOpenRequest, PluginPaletteFileSaveRequest, PluginPaletteFileRequest, PluginPaletteFileOpenResult, PluginPaletteFileSaveResult, PluginPaletteFileResult, PluginPaletteFileOutcome } from './session-jobs'
@@ -97,10 +95,11 @@ import { handleSketchSessionOp } from './sketch-session-ops'
 import { pluginStyleName } from './plugin-style-name'
 import { handleSketchFillHostOp } from './sketch-fills'
 import { handleSketchPathHostOp } from './sketch-path-compat'
+import { handleSketchTextExportHostOp } from './sketch-text-export-ops'
 import { handleSketchNativeGeometryHostOp, sketchNativeGeometryExtension } from './sketch-native-geometry'
 import { readNodeSummaryBatch } from './node-summary-batch'
 import { runSketchCreateSymbolFromLayers, sketchSymbolCreateExtension } from './sketch-symbol-creator'
-import { handleSketchTextBaselineHostOp, sketchTextFitDimensions } from './sketch-text-baseline'
+import { handleSketchTextBaselineHostOp } from './sketch-text-baseline'
 import { handleSketchModelArchiveHostOp } from './sketch-model-archive'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
@@ -2347,22 +2346,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         queueInstanceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchInstanceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
       })
       if (sketchOverride.handled) return sketchOverride.value
-      if (op === 'readSketchTextSharedStyle' || op === 'readSketchSharedStyle' || op === 'readSketchLegacyTextStyles' || op === 'readSketchSharedStyles') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        const doc = stagedView().document
-        if (op === 'readSketchSharedStyles') return readSketchSharedStyles(doc)
-        if (op === 'readSketchLegacyTextStyles') return readSketchLegacyTextStyles(doc)
-        return readSketchBoundStyle(doc, shortText(body.id, 'id', 80))
-      }
-      if (op === 'writeSketchSharedStyleId') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        requireDesignWrite()
-        const doc = stagedView(false).document
-        const target = parseSketchSharedStyleWrite(doc, body.id, body.styleId)
-        if ((doc.nodes[target.id]?.styleRefs?.[target.field] ?? null) !== target.styleId)
-          batch([{ method: 'plugin.sketch.sharedStyle', params: { id: target.id, styleId: target.styleId } }])
-        return null
-      }
       if (op === 'readSketchSwatches' || op === 'updateSketchSwatch') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const doc = stagedView(false).document
@@ -2378,47 +2361,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         return null
       }
-      if (op === 'sketchAdjustTextFrameToFit') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        requireDesignWrite()
-        const id = shortText(body.id, 'id', 80)
-        const document = stagedView().document
-        const node = document.nodes[id]
-        if (!node || node.kind !== 'text') throw new PluginApiError('invalid_value', 'adjustFrameToFit requires a text layer')
-        if (node.textPath || node.textStyle?.writingMode === 'vertical')
-          throw new PluginApiError('unsupported_api', 'adjustFrameToFit is limited to horizontal non-path text')
-        if (node.sizing?.height === 'fill' || node.sizing?.height === 'relative')
-          throw new PluginApiError('unsupported_api', 'adjustFrameToFit cannot override a parent-controlled height')
-        const parents = allParents(document)
-        for (let cursor: string | undefined = id; cursor; cursor = parents.get(cursor)) {
-          const ancestor = document.nodes[cursor]
-          if (ancestor?.locked) throw new PluginApiError('locked_node', 'Text layer or ancestor is locked')
-          if (ancestor?.instanceOrigin || (cursor !== id && ancestor?.instance))
-            throw new PluginApiError('unsupported_api', 'adjustFrameToFit cannot mutate layers inside a Symbol instance')
-        }
-        activateDocumentFonts(document)
-        const measured = kernelTextLayout(node)
-        const clamp = (v: number, min = 0.01, max = 1e7) => Math.min(max, Math.max(min, v))
-        const width = node.sizing?.width === 'hug' ? clamp(measured.width, node.sizing.minWidth, node.sizing.maxWidth) : node.width
-        const height = clamp(measured.height, node.sizing?.minHeight, node.sizing?.maxHeight)
-        if (!Number.isFinite(width) || !Number.isFinite(height))
-          throw new PluginApiError('invalid_value', 'Text layout did not return finite geometry')
-        const patch: Record<string, number> = {}
-        if (Math.abs(width - node.width) > 1e-7) patch.width = width
-        if (Math.abs(height - node.height) > 1e-7) patch.height = height
-        if (Object.keys(patch).length) batch([{ method: 'node.update', params: { ids: [id], patch } }])
-        return null
-      if (op === 'sketchActiveTextRange') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        const id = shortText(body.id, 'id', 80)
-        if (editor.state.selection.length !== 1 || editor.state.selection[0] !== id || editor.state.doc.nodes[id]?.kind !== 'text') return null
-        const session = activeTextEditSession(editor, id)
-        if (!session) return null
-        const [start, end] = session.selection()
-        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > 100_000)
-          throw new PluginApiError('invalid_value', 'Active text range is invalid')
-        return { location: start, length: end - start }
-      }
+      const sketchTextExport = handleSketchTextExportHostOp(op, body, {
+        sketchCompatibility: options.sketchCompatibility === true,
+        editor,
+        stagedDocument: (includeWorking = true) => stagedView(includeWorking).document,
+        requireDesignWrite,
+        shortText,
+        batch,
+        write: (id, key, value) => write(id, key, value),
+        findNodesLimit: hostLimits.findNodes,
+      })
+      if (sketchTextExport.handled) return sketchTextExport.value
       const sketchTextBaseline = handleSketchTextBaselineHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, ensureRoom, queueTextResult })
       if (sketchTextBaseline.handled) return sketchTextBaseline.value
       const sketchModelArchive = handleSketchModelArchiveHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document })
@@ -2433,11 +2386,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         batch,
       })
       if (sketchNativeGeometry.handled) return sketchNativeGeometry.value
-      if (op === 'readSketchTextFragments') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        const id = shortText(body.id, 'id', 80)
-        return sketchTextFragments(stagedView().document, id)
-      }
       if (op === 'readSketchTextSpacing' || op === 'writeSketchTextSpacing') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const id = shortText(body.id, 'id', 80)
@@ -2455,41 +2403,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         commands.push(command)
         markCommandsDirty()
         workingPreview.set(id, workingFromNode(id, preview.document.nodes[id]))
-        return null
-      }
-      if (op === 'readSketchExportableLayers') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        const id = shortText(body.id, 'id', 80)
-        const doc = stagedView().document
-        const page = doc.pages.find(p => p.id === id)
-        if (!page) return []
-        const checkBudget = (count: number) => {
-          if (count > hostLimits.findNodes) throw new PluginApiError('plugin_limit', 'Sketch exportable layer search exceeds the plugin node limit')
-        }
-        checkBudget(page.children.length)
-        const stack = [...page.children].reverse()
-        const ids: string[] = []
-        let discovered = stack.length
-        while (stack.length) {
-          const key = stack.pop()!
-          if (!Object.hasOwn(doc.nodes, key)) continue
-          const layer = doc.nodes[key]
-          if (layer.kind === 'slice' || layer.exportSettings?.length) ids.push(key)
-          discovered += layer.children.length
-          checkBudget(discovered)
-          for (let i = layer.children.length - 1; i >= 0; i--) stack.push(layer.children[i])
-        }
-        return ids
-      }
-      if (op === 'fitSketchText') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        requireDesignWrite()
-        const id = shortText(body.id, 'id', 80)
-        const document = stagedView().document
-        const size = sketchTextFitDimensions(document, id)
-        const node = document.nodes[id]
-        if (size.width !== node.width) write(id, 'width', size.width)
-        if (size.height !== node.height) write(id, 'height', size.height)
         return null
       }
       if (op === 'fitSketchGroup') {

@@ -28,6 +28,7 @@ import { readSketchNodeBinding } from './sketch-node-bindings'
 import { canUseSketchFade, defaultSketchFade, SketchFadeSection } from './SketchFadeSection'
 import { SketchAppearancePreviewToggle } from './SketchSwatchActions'
 import { filterEffectRows, reconcilePaintRowBindings, removeEffectRow, removePaintRow } from './paint-row-clipboard'
+import { clearStyleStack } from './style-stack'
 import { StylePropertyRow, useSketchStyleReorder } from './StylePropertyRow'
 import { resourceLimits } from './resource-budget'
 import { clearWholeTextRunColor } from './text'
@@ -892,10 +893,6 @@ export function SketchStyleSections({
                 dragLabel={en ? `Drag to reorder ${kindLabel.toLowerCase()}` : `拖动排列${kindLabel}`}
                 blendTooltip={fx.blend && fx.blend !== 'normal' ? blendModeLabel(fx.blend, locale) : undefined}
                 effect
-                drag={noiseAndTexture.length > 1
-                  ? reorder(n, 'effects', fx.id, ['noise', 'texture'] as const, () => onEditBlur?.(null))
-                  : undefined}
-                dragLabel={en ? `Drag to reorder ${fx.kind}` : `拖动排列${fx.kind === 'noise' ? '噪声' : '纹理'}`}
                 check={effectCheck(fx, kindLabel, ordinal + 1)}
                 actions={effectRowActions(index, true, kindLabel, ordinal + 1, ntGroupIds)}
               >

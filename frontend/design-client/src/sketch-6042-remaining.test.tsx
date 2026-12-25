@@ -305,7 +305,7 @@ test('#6042 Assets View list rows, Alt-click recursive groups, Collapse All, Ins
   doc.designSystem.styles.item = { name: 'Group/Child/Item', kind: 'paint', value: [paint('#112233')] }
   const editor = makeEditor(doc)
   const insert = vi.fn()
-  const write = vi.fn(async () => ({ status: 'ok' as const }))
+  const write = vi.fn(async (_payload?: { text?: string }) => ({ status: 'ok' as const }))
   Object.defineProperty(window, 'coreDesktop', { configurable: true, value: { version: 1, clipboard: { write } } })
   const items: Asset[] = [{ id: 'item', name: 'Group/Child/Item' }]
   await act(async () => root.render(<SketchAssetBrowser editor={editor} doc={doc} items={items} category="layer" id="assets" title="Layer styles" icon={null} needle="" empty="none" en actions={() => null} insert={insert} returnToCanvas={() => {}} viewMode="list" />))
@@ -333,7 +333,7 @@ test('#6042 Assets View list rows, Alt-click recursive groups, Collapse All, Ins
   expect(menuItems.some(item => item.textContent?.includes('Copy CSS'))).toBe(true)
   await act(async () => menuItems.find(item => item.textContent?.includes('Copy CSS'))!.click())
   await vi.waitFor(() => expect(write).toHaveBeenCalled())
-  expect(write.mock.calls[0][0].text).toContain('#112233')
+  expect(write.mock.calls[0]?.[0]?.text).toContain('#112233')
   await openMenu()
   await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent?.includes('Insert'))!.click())
   expect(insert).toHaveBeenCalledWith(items[0])

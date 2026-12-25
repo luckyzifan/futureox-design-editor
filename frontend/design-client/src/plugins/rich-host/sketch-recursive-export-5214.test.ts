@@ -1,6 +1,6 @@
 import vm from 'node:vm'
-import { JSDOM } from 'jsdom'
 import { decodePngRgba } from '../../animation-export'
+import { createTestDom } from '../../test-dom'
 import { unzipSync } from 'fflate'
 import { describe, expect, it, vi } from 'vitest'
 import { Editor } from '../../engine'
@@ -158,7 +158,7 @@ describe('#5214 Sketch RecursiveExport restricted JS adaptation and layer.export
         expect(Array.from(png.rgba.slice((32 * 64 + 32) * 4, (32 * 64 + 32) * 4 + 4))).toEqual([13, 153, 255, 255])
 
         // Verify the embedded UI's pure-JS buildZip produces a real valid ZIP archive.
-        const ui = new JSDOM(run.ui?.html ?? '', { runScripts: 'outside-only' })
+        const ui = createTestDom(run.ui?.html ?? '', { runScripts: 'outside-only' })
         try {
           const sandbox = ui.window as unknown as Record<string, unknown>
           Object.assign(sandbox, { Uint8Array, Uint32Array, DataView, TextEncoder, atob: (s: string) => Buffer.from(s, 'base64').toString('binary'), postMessage() {} })

@@ -14,7 +14,8 @@ import { bindImportWarnings } from './import-warnings-bus'
 import { beginImportDiagnostic, ImportStage, ImportFailure, type ImportDiagnostic } from './import-diagnostics'
 import { translateProfessional } from './professional-dialog-messages'
 import { FramePresetPanel } from './FramePresetPanel'
-import { SketchInsertionDialog, type SketchInsertionAnchor } from './SketchInsertionDialog'
+import type { SketchInsertionAnchor } from './SketchInsertionDialog'
+const SketchInsertionDialog = lazy(() => import('./SketchInsertionDialog').then(m => ({ default: m.SketchInsertionDialog })))
 import { SketchDetachDialog } from './SketchDetachDialog'
 import { SketchImageAppearanceDialog, type SketchImageAppearancePrompt } from './SketchImageAppearanceDialog'
 import { ExportRefusalChoiceDialog, type ExportRefusalChoicePrompt } from './ExportRefusalChoiceDialog'
@@ -116,7 +117,9 @@ import { SketchFindColor } from './SketchFindColor'
 import { bindFindColor, requestFindColor } from './sketch-find-color'
 import { LibraryPreview, type LibrarySession } from './SketchLibraryReplacement'
 import { type ReplaceSelection } from './sketch-replace-selection'
-import { SketchReplacementDialog, SketchSelectionReplacementDialog, sketchReplacementTarget, type SketchReplacementTarget } from './SketchReplacementDialog'
+import { sketchReplacementTarget, type SketchReplacementTarget } from './sketch-replacement-target'
+const SketchReplacementDialog = lazy(() => import('./SketchReplacementDialog').then(m => ({ default: m.SketchReplacementDialog })))
+const SketchSelectionReplacementDialog = lazy(() => import('./SketchReplacementDialog').then(m => ({ default: m.SketchSelectionReplacementDialog })))
 import { resetSketchLayerStyle } from './sketch-layer-style'
 import { SketchImageDialogs } from './SketchImageDialogs'
 import { resetSketchTextStyle, subscribeOpenAssetInView } from './sketch-text-style'; import { SketchStyleRenameDialog } from './SketchStyleRenameDialog'; import { SketchLibraryUnlinkBanner } from './SketchLibraryUnlinkBanner'; import { insertSketchComponents } from './sketch-insert-components'
@@ -254,7 +257,9 @@ import { openAppImportDialog, type AppImportDialogMode } from './app-import-dial
 import { AppDesignToolbar } from './AppDesignToolbar'
 import { FigmaMainMenuSections, FigmaFileHistoryItems, figmaFileSectionLabel } from './FigmaMainMenuSections'
 import { figmaDrawPaintTools, loadAgentDock, loadCheckDesigns, loadExportPanel, loadVariablesWorkspace, toolItems, utilityToolItems } from './app-tool-catalog'
-import { useSketchWorkspaceActions, type SketchTemplateTarget } from './useSketchWorkspaceActions'; import { NewFromTemplateDialog } from './NewFromTemplateDialog'; import { SketchTemplateReplacementDialog } from './SketchTemplateReplacementDialog'; import { installBuiltinSketchLibrariesIntoDocument } from './sketch-builtin-libraries'
+import { useSketchWorkspaceActions, type SketchTemplateTarget } from './useSketchWorkspaceActions'; import { installBuiltinSketchLibrariesIntoDocument } from './sketch-builtin-libraries'
+const NewFromTemplateDialog = lazy(() => import('./NewFromTemplateDialog').then(m => ({ default: m.NewFromTemplateDialog })))
+const SketchTemplateReplacementDialog = lazy(() => import('./SketchTemplateReplacementDialog').then(m => ({ default: m.SketchTemplateReplacementDialog })))
 import { ExportOwner } from './export-ownership'
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
   const workspaceCanvas = useRef<HTMLDivElement>(null)
@@ -2622,9 +2627,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       pluginLaunchToken.current += 1; setMenu(false); setPluginPanelView('plugins')
       setPluginLaunch({ grant, ...(command ? { command } : {}), token: pluginLaunchToken.current })
     })
-    const closeContext = () => ({
+    const closeContext = (bridge: NonNullable<typeof desktop>) => ({
       ready, startupError, switching, desktopBusy: desktopStatus.busy, desktopTransitioning: desktopStatus.transitioning,
-      editor, desktop, desktopSession,
+      editor, desktop: bridge, desktopSession,
       multipleWorkspaceTabs: !!desktopSession?.supportsWorkspace && desktopSession.tabsSnapshot().length > 1,
       documentChooser,
       isModalActive: () => modalOwnsKeyboard(document.activeElement),
@@ -2638,9 +2643,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       const tabScoped = intent === 'tab' &&
         ((!!desktopSession?.supportsWorkspace && desktopSession.tabsSnapshot().length > 1) || !!documentChooser.current)
       if (!tabScoped) fileImports.invalidate()
-      closeFlow.handle({ requestId, ...(intent ? { intent } : {}) }, closeContext())
+      closeFlow.handle({ requestId, ...(intent ? { intent } : {}) }, closeContext(desktop))
     })
-    if ((ready || startupError) && closeFlow.hasPendingStartupClose()) closeFlow.resumePending(closeContext())
+    if (desktop && (ready || startupError) && closeFlow.hasPendingStartupClose()) closeFlow.resumePending(closeContext(desktop))
     const offDeepLink = desktop?.onDeepLink?.((link) => {
       if (largeDocument || source) return
       deepLinkQueue.current = deepLinkQueue.current.then(async () => {
@@ -3925,13 +3930,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </ErrorBoundary>)}
       {showWorkspaceLibrary && desktopSession && <WorkspaceLibrary session={desktopSession} onClose={() => setShowWorkspaceLibrary(false)} />}
       {showFramePresets && <FramePresetPanel editor={editor} intent={showFramePresets} onClose={() => setShowFramePresets(null)} />}
-      {showNewFromTemplate && <NewFromTemplateDialog onClose={() => setShowNewFromTemplate(false)} onChoose={id => openWebDesign(() => createNewDocument(documentFromTemplate(id, interfacePreference.getSnapshot().locale)))} />}
-      {uiMode === 'sketch' && sketchTemplateTarget && sketchTemplateTarget.generation === editor.sessionGeneration && sketchTemplateTarget.page === s.page && sketchTemplateTarget.documentId === s.doc.id && <SketchTemplateReplacementDialog editor={editor} targetId={sketchTemplateTarget.targetId} onClose={() => setSketchTemplateTarget(null)} />}
-      {uiMode === 'sketch' && selectionReplacement && <SketchSelectionReplacementDialog editor={editor} target={selectionReplacement}
-        onClose={() => setSelectionReplacement(undefined)} />}
-      {uiMode === 'sketch' && sketchReplacement && <SketchReplacementDialog editor={editor} target={sketchReplacement} onClose={() => setSketchReplacement(null)} />}
+      {showNewFromTemplate && <Suspense fallback={null}><NewFromTemplateDialog onClose={() => setShowNewFromTemplate(false)} onChoose={id => openWebDesign(() => createNewDocument(documentFromTemplate(id, interfacePreference.getSnapshot().locale)))} /></Suspense>}
+      {uiMode === 'sketch' && sketchTemplateTarget && sketchTemplateTarget.generation === editor.sessionGeneration && sketchTemplateTarget.page === s.page && sketchTemplateTarget.documentId === s.doc.id && <Suspense fallback={null}><SketchTemplateReplacementDialog editor={editor} targetId={sketchTemplateTarget.targetId} onClose={() => setSketchTemplateTarget(null)} /></Suspense>}
+      {uiMode === 'sketch' && selectionReplacement && <Suspense fallback={null}><SketchSelectionReplacementDialog editor={editor} target={selectionReplacement}
+        onClose={() => setSelectionReplacement(undefined)} /></Suspense>}
+      {uiMode === 'sketch' && sketchReplacement && <Suspense fallback={null}><SketchReplacementDialog editor={editor} target={sketchReplacement} onClose={() => setSketchReplacement(null)} /></Suspense>}
       {uiMode === 'sketch' && <><SketchStyleRenameDialog editor={editor} /><SketchLibraryUnlinkBanner editor={editor} /></>}
-      {uiMode === 'sketch' && !showHome && sketchInsertion && sketchInsertion.generation === editor.sessionGeneration && sketchInsertion.documentId === s.doc.id && <SketchInsertionDialog editor={editor} anchor={sketchInsertion} onClose={() => setSketchInsertion(null)} />}
+      {uiMode === 'sketch' && !showHome && sketchInsertion && sketchInsertion.generation === editor.sessionGeneration && sketchInsertion.documentId === s.doc.id && <Suspense fallback={null}><SketchInsertionDialog editor={editor} anchor={sketchInsertion} onClose={() => setSketchInsertion(null)} /></Suspense>}
       {uiMode === 'sketch' && sketchSymbol && <SketchSymbolDialog editor={editor} target={sketchSymbol} onClose={() => setSketchSymbol(null)} />}
       {uiMode === 'sketch' && !showHome && showSketchData && <Suspense fallback={null}><SketchDataDialog key={editor.sessionGeneration} editor={editor} onClose={() => setShowSketchData(false)} /></Suspense>}
       {showHistory && !source && (

@@ -97,12 +97,12 @@ test('#6035 a locked layer selected in the layer list also resizes and rotates o
     expect(element).not.toBeNull()
     return element
   }
-  const at = (element: SVGElement, type: string, x: number, y: number) => {
+  const at = (element: Element, type: string, x: number, y: number) => {
     const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })
     Object.defineProperties(event, { pointerId: { value: 7 }, isPrimary: { value: true }, pointerType: { value: 'mouse' } })
     element.dispatchEvent(event)
   }
-  const resize = handleFor('resize-2')
+  const resize = handleFor('resize-2')!
   const cx = Number(resize.getAttribute('cx')), cy = Number(resize.getAttribute('cy'))
   await act(async () => {
     at(resize, 'pointerdown', cx, cy)
@@ -111,7 +111,7 @@ test('#6035 a locked layer selected in the layer list also resizes and rotates o
   })
   expect(editor.state.doc.nodes[rect.id].width).toBeGreaterThan(120)
   expect(editor.state.doc.nodes[rect.id].height).toBeGreaterThan(95)
-  const rotate = handleFor('rotate-corner-2')
+  const rotate = handleFor('rotate-corner-2')!
   const ax = Number(rotate.getAttribute('data-anchor-x')), ay = Number(rotate.getAttribute('data-anchor-y'))
   await act(async () => {
     at(rotate, 'pointerdown', ax, ay)

@@ -545,6 +545,7 @@ export function handleSketchNativeGeometryHostOp(
     ctx.syncQueued()
     const doc = ctx.stagedDocument()
     return { handled: true, value: sketchFrameAdjustsContent(doc, getResizeFrame(doc, body.id)) }
+  }
   if (action === 'shouldConstrainProportions' || action === 'setShouldConstrainProportions') {
     ctx.syncQueued()
     const node = getNode(ctx.stagedDocument(), body.id)

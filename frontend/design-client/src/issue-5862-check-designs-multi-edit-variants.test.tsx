@@ -33,11 +33,11 @@ function makeEditor(doc = blank('Issue 5862')) {
   return editor
 }
 
-function key(value: string, overrides: Partial<ShortcutKey> = {}): ShortcutKey & { preventDefault: () => void } {
+function key(value: string, overrides: Partial<ShortcutKey> = {}): ShortcutKey & { target: EventTarget | null; preventDefault: () => void } {
   return {
     key: value, code: `Key${value.toUpperCase()}`, ctrlKey: false, metaKey: false, altKey: false,
     shiftKey: false, repeat: false, isComposing: false, defaultPrevented: false,
-    preventDefault: vi.fn(), ...overrides,
+    target: null, preventDefault: vi.fn(), ...overrides,
   }
 }
 

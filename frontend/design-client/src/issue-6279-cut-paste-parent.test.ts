@@ -9,7 +9,7 @@ import { Editor } from './engine'
 import { allParents } from './geometry'
 import { import_sketch_json } from './generated/design-kernel/design_kernel'
 import { interfacePreference } from './interface-preference'
-import { blank, node } from './model'
+import { blank, node, validateDocument } from './model'
 
 const editors: Editor[] = []
 afterEach(() => {
@@ -59,7 +59,7 @@ function clipboardWindow(pendingWrite = false) {
 test('#6279 real 117 cut immediately removes 矢量 2 and paste restores 组合 51 with copy-paste placement', async () => {
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
   const raw = readFileSync(new URL('../../../testing/fixtures/user-regression-20261109/117.sketch', import.meta.url))
-  const doc = parseDocumentJson(import_sketch_json(raw)).document
+  const doc = validateDocument(parseDocumentJson(import_sketch_json(raw)).document)
   const layers = Object.values(doc.nodes)
   const group = layers.find(layer => layer.name === '组合 51')
   expect(group).toBeTruthy()

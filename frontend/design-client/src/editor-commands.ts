@@ -1,4 +1,5 @@
 import { requestSettingsSection } from './settings-section'
+import { executeFitFrameContent } from './editor-fit-frame-content'
 import { copySketchLayerIds } from './sketch-plugin-actions'
 import { utf8ByteLength } from './shared/encoding'
 import { applyCanvasBoldItalicToggle } from './font-style-toggle'
@@ -1921,109 +1922,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       }
       case 'fit-frame-content': {
-        const ids = editor.topSelection()
-        const frame = ids.length === 1 ? before.nodes[ids[0]] : undefined
-        const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
-        if (!frame || !canFitFrameContents(before, frame, sketch) || lockedSelectionIds(editor).length) break
-        const axes = options.fitAxes ?? ['width', 'height']
-        if (frame.instance) {
-          const source = before.nodes[frame.instance.componentId]
-          const children = frame.children.map(id => before.nodes[id]).filter((child): child is DesignNode => !!child?.visible)
-          if (!source || !children.length) break
-          const content = unionBounds(children.map(child => selectionParentBounds(before, child.id)))
-          let smart: { axis?: number; anchor?: number; minSize?: number; maxSize?: number; leading?: number; trailing?: number } | undefined
-          const rawSmart = readSketchNodeBinding(before, source, 'sketchSmartLayout')
-          if (rawSmart) { try { smart = JSON.parse(rawSmart) } catch { smart = undefined } }
-          let width = frame.width, height = frame.height
-          if (smart && (smart.axis === 0 || smart.axis === 1)) {
-            const axis = smart.axis
-            const leading = typeof smart.leading === 'number' && Number.isFinite(smart.leading) ? smart.leading : 0
-            const trailing = typeof smart.trailing === 'number' && Number.isFinite(smart.trailing) ? smart.trailing : 0
-            const start = axis === 0 ? content.x : content.y
-            const end = axis === 0 ? content.x + content.width : content.y + content.height
-            let target = leading + (end - start) + trailing
-            const minSize = typeof smart.minSize === 'number' && smart.minSize > 0 ? smart.minSize : 0
-            const maxSize = typeof smart.maxSize === 'number' && smart.maxSize > 0 ? smart.maxSize : 0
-            if (minSize > 0) target = Math.max(target, minSize)
-            if (maxSize > 0) target = Math.min(target, maxSize)
-            target = Math.max(0.01, target)
-            if (axis === 0 && axes.includes('width')) width = target
-            else if (axis === 1 && axes.includes('height')) height = target
-          } else {
-            const padding = (frame.layout && frame.layout.mode !== 'none' ? frame.layout : source.layout)?.padding ?? [0, 0, 0, 0]
-            if (axes.includes('width')) width = Math.max(0.01, content.width + padding[1] + padding[3])
-            if (axes.includes('height')) height = Math.max(0.01, content.height + padding[0] + padding[2])
-          }
-          let dx = 0, dy = 0
-          if (smart?.axis === 0 && smart.anchor === 1) dx = (frame.width - width) / 2
-          else if (smart?.axis === 0 && smart.anchor === 2) dx = frame.width - width
-          if (smart?.axis === 1 && smart.anchor === 1) dy = (frame.height - height) / 2
-          else if (smart?.axis === 1 && smart.anchor === 2) dy = frame.height - height
-          const rootOverride = frame.instance.overrides.$root
-          if (width === frame.width && height === frame.height && !dx && !dy &&
-              !rootOverride?.width && !rootOverride?.height) break
-          editor.change('调整尺寸以适应内容', draft => {
-            const target = draft.nodes[frame.id]
-            target.width = width
-            target.height = height
-            if (dx || dy) target.transform = [target.transform[0], target.transform[1], target.transform[2], target.transform[3], target.transform[4] + dx, target.transform[5] + dy]
-            const instance = target.instance
-            const root = instance?.overrides.$root
-            if (instance && root) {
-              delete root.width
-              delete root.height
-              if (!Object.keys(root).length) delete instance.overrides.$root
-            }
-          })
-          break
-        }
-        const sizing = { ...defaultSizing(), ...frame.sizing }
-        if (frame.kind === 'text') {
-          for (const axis of axes) {
-            sizing[axis] = 'hug'
-            if (axis === 'width') delete sizing.widthRatio
-            else delete sizing.heightRatio
-          }
-          if (sizing.width === 'hug') {
-            sizing.height = 'hug'
-            delete sizing.heightRatio
-          }
-          editor.updateProperties(ids, node => {
-            node.sizing = sizing
-            applyWholeTextStyle(node, { wrap: sizing.width !== 'hug' })
-          }, '调整尺寸以适应内容')
-          break
-        }
-        const stack = frame.layout?.mode === 'horizontal' || frame.layout?.mode === 'vertical'
-        for (const axis of axes) {
-          sizing[axis] = stack ? 'hug' : 'fixed'
-          if (axis === 'width') delete sizing.widthRatio
-          else delete sizing.heightRatio
-        }
-        if (stack) {
-          if (axes.every(axis => frame.sizing?.[axis] === 'hug')) break
-          editor.change('调整尺寸以适应内容', draft => { draft.nodes[frame.id].sizing = sizing })
-          break
-        }
-        const children = frame.children.filter(id => before.nodes[id].visible)
-        const box = unionBounds(children.map(id => selectionParentBounds(before, id)))
-        if (frame.kind === 'section') {
-          box.x -= SKETCH_SECTION_PADDING
-          box.y -= SKETCH_SECTION_PADDING
-          box.width += SKETCH_SECTION_PADDING * 2
-          box.height += SKETCH_SECTION_PADDING * 2
-        }
-        if (axes.some(axis => !(box[axis] > 0))) break
-        const fitWidth = axes.includes('width'), fitHeight = axes.includes('height')
-        const origin = apply(frame.transform, { x: fitWidth ? box.x : 0, y: fitHeight ? box.y : 0 })
-        const patches = frameCropPatches(before, frame.id, {
-          transform: [...frame.transform.slice(0, 4), origin.x, origin.y] as DesignNode['transform'],
-          width: fitWidth ? box.width : frame.width, height: fitHeight ? box.height : frame.height,
-          sizing,
-        })
-        editor.change('调整尺寸以适应内容', draft => {
-          for (const [id, patch] of Object.entries(patches)) Object.assign(draft.nodes[id], patch)
-        })
+        executeFitFrameContent(editor, before, lockedSelectionIds, options.fitAxes)
         break
       }
       case 'frame-selection':

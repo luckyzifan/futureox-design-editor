@@ -1,6 +1,7 @@
 import type { DesignDocument } from './model'
 import type { PrototypeScrollOffset } from './prototype-history-scroll'
-import { endPrototypeMaintainedTrigger, kernelLayout, prototypeDocument, prototypeEase, type PrototypeState } from './prototype'
+import { kernelLayout } from './kernel/picking'
+import { endPrototypeMaintainedTrigger, prototypeDocument, prototypeEase, type PrototypeState } from './prototype'
 import { startTransitionClock } from './prototype-motion'
 
 export type PrototypeDragScrub = {

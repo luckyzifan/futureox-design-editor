@@ -11,11 +11,13 @@ const fonts = readFileSync(new URL('./font-management.ts', import.meta.url), 'ut
 const libraryOperations = readFileSync(new URL('./sketch-library-operations.ts', import.meta.url), 'utf8')
 const libraryWorkspace = readFileSync(new URL('./SketchLibraryWorkspace.tsx', import.meta.url), 'utf8')
 const sketchDetach = readFileSync(new URL('./sketch-detach.ts', import.meta.url), 'utf8')
+const persistence = readFileSync(new URL('./persistence.ts', import.meta.url), 'utf8')
 // Explicit producer allowlist. These checks are wiring contracts, not twenty
 // independently mounted workflows or twenty claimed Electron GUI operations.
 const geometry = readFileSync(new URL('./editor-geometry-actions.ts', import.meta.url), 'utf8')
 const sources: Record<OperationStatus['key'], string> = {
  flattenSameParent: geometry, flattenUnsupported: geometry, flattenNoShapes: geometry,
+ noCommentsToExport: persistence,
  flattenNoOutline: geometry, geometrySelection: geometry, geometrySameParent: geometry, flattenLimit: geometry,
  confirmChanged: desktopSession,
  librarySaved: desktopSession,

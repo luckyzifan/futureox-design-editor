@@ -716,7 +716,7 @@ fn disjoint_sketch_open_strokes(doc: &Document, fonts: &Fonts, node: &Node, chil
     for child in children.iter().filter_map(|id| doc.nodes.get(id)).filter(|n| n.visible) {
         if child.kind != "vector" || !child.children.is_empty() || child.boolean_operation.is_some()
             || child.fills.iter().any(|p| p.visible && p.opacity > 0.) || child.strokes != node.strokes
-            || crate::interop::sketch_binding(doc, child, "sketchOpenPath") != Some("true") {
+            || crate::interop::sketch_binding(doc, child, crate::interop::SKETCH_OPEN_PATH_KEY) != Some("true") {
             return false;
         }
         let [a, b, c, d, _, _] = child.transform.0;
@@ -939,7 +939,7 @@ fn container_operand(
             let (mut fill, stroke) = operand_local_paths(child, fonts)?.into_pair();
             if fill.commands.is_empty()
                 && child.kind != "line"
-                && crate::interop::sketch_binding(doc, child, "sketchOpenPath") == Some("true")
+                && crate::interop::sketch_binding(doc, child, crate::interop::SKETCH_OPEN_PATH_KEY) == Some("true")
             {
                 append_open_fill_contours(&mut fill, &stroke);
             }
@@ -990,7 +990,7 @@ pub(crate) fn group_backdrop_silhouette(
                 let (mut fill, stroke) = operand_local_paths(child, fonts)?.into_pair();
                 if fill.commands.is_empty()
                     && child.kind != "line"
-                    && crate::interop::sketch_binding(doc, child, "sketchOpenPath") == Some("true")
+                    && crate::interop::sketch_binding(doc, child, crate::interop::SKETCH_OPEN_PATH_KEY) == Some("true")
                 {
                     append_open_fill_contours(&mut fill, &stroke);
                 }
@@ -1105,7 +1105,7 @@ fn resolve_with_cache(
                                     .and_then(|geometry| geometry.paths()).map(|paths| paths.0);
                                 match path {
                                     Ok(path) => path,
-                                    Err(_) if crate::interop::sketch_binding(doc, n, "sketchOpenPath") == Some("true")
+                                    Err(_) if crate::interop::sketch_binding(doc, n, crate::interop::SKETCH_OPEN_PATH_KEY) == Some("true")
                                         && network.vertices.first().zip(network.vertices.last())
                                             .is_some_and(|(first, last)| first.point() == last.point()) =>
                                     {
@@ -1134,7 +1134,7 @@ fn resolve_with_cache(
                             // A repeated endpoint may already have supplied an explicit
                             // fill above. Appending its stroke again cancels even-odd fill.
                             if needs_implicit_open_fill && fill.commands.is_empty() && n.kind != "line"
-                                && crate::interop::sketch_binding(doc, n, "sketchOpenPath") == Some("true")
+                                && crate::interop::sketch_binding(doc, n, crate::interop::SKETCH_OPEN_PATH_KEY) == Some("true")
                             {
                                 append_open_fill_contours(&mut fill, &local_paths()?.1);
                             }
@@ -1142,7 +1142,7 @@ fn resolve_with_cache(
                         } else {
                             let (mut fill, stroke) = local_paths()?;
                             let sketch_open = (op == Operation::Union || disjoint_exclude) && n.kind != "line"
-                                && crate::interop::sketch_binding(doc, n, "sketchOpenPath") == Some("true");
+                                && crate::interop::sketch_binding(doc, n, crate::interop::SKETCH_OPEN_PATH_KEY) == Some("true");
                             // Network::paths already closes a chain whose last authored
                             // anchor equals its first. Re-appending that same chain to
                             // the resolved network as an open stroke also adds a second

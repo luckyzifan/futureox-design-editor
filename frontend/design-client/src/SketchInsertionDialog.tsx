@@ -2,6 +2,7 @@ import { SketchSelect } from './SketchSelect'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { assetDescription, directory } from './sketch-assets'
 import { SketchAssetPicker } from './SketchAssetPicker'
+import type { SketchComponentCategory } from './sketch-component-categories'
 import { SketchAssetPreview } from './SketchAssetPreview'
 import { placeSketchTemplate, sketchTemplates } from './sketch-templates'
 import { sketchAssetVariants, sketchComponentEntries } from './sketch-variants'
@@ -35,7 +36,6 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
   const libraryRevision = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
   const en = locale === 'en'
   const symbol = anchor.kind === 'symbol'
-  const layerStyle = anchor.kind === 'layer'
   const frameTemplate = anchor.kind === 'frame-template'
   const graphicTemplate = anchor.kind === 'graphic-template'
   const layerStyle = anchor.kind === 'layer' || anchor.kind === 'layer-style' || anchor.kind === 'paint'
@@ -54,7 +54,7 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
           .flatMap(([id, style]) => layerStyle
             ? (style.kind === 'paint' || style.kind === 'effect' ? [{ id, name: style.name }] : [])
             : (style.kind === 'text' ? [{ id, name: style.name }] : []))
-  const category = symbol ? 'symbols' : frameTemplate ? 'frames' : graphicTemplate ? 'graphics' : layerStyle ? 'layer' : 'text'
+  const category: SketchComponentCategory = symbol ? 'symbols' : frameTemplate ? 'frames' : graphicTemplate ? 'graphics' : layerStyle ? 'layer' : 'text'
   const ownerFor = (id: string) => {
     const owner = sketchAssetOwner(doc, category, id)
     if (owner) return owner

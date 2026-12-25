@@ -17,7 +17,7 @@ test('default prototype scroll clock calls browser frame APIs without a foreign 
     checkReceiver(this);canceled=frame
   }})
   const element={scrollLeft:0,scrollTop:0,scrollWidth:600,scrollHeight:600,clientWidth:100,clientHeight:100,
-    scrollTo(p:ScrollToOptions){this.scrollLeft=p.left??0;this.scrollTop=p.top??0}}
+    scrollTo(p?:ScrollToOptions|number,y?:number){if(typeof p==='number'){this.scrollLeft=p;this.scrollTop=y??0}else{this.scrollLeft=p?.left??0;this.scrollTop=p?.top??0}}}
   try{
     const start=performance.now()
     const stop=animatePrototypeScroll(element,{left:100,top:400},300,'linear')

@@ -48,6 +48,6 @@ test('main applies the host-owned flag before any window is created', () => {
   const main = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../src/main.mjs'), 'utf8')
   assert.match(main, /selectRendererMaxOldSpaceMb\(process\.env\.CORE_RENDERER_MAX_OLD_SPACE_MB/)
   assert.match(main, /app\.commandLine\.appendSwitch\('js-flags'/)
-  assert.match(main, /details\.reason !== 'oom'/)
+  assert.match(main, /details\?\.reason === 'oom'/)
   assert.ok(main.indexOf("appendSwitch('js-flags'") < main.indexOf('function createWindow'))
 })

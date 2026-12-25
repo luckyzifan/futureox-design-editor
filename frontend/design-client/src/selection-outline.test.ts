@@ -138,7 +138,7 @@ test('Sketch parent outline skips plain groups and keeps explicit containers', (
   expect(sketchSelectionParentOutlineVisible(doc, { ...group, clip: true })).toBe(true)
   expect(sketchSelectionParentOutlineVisible(doc, { ...group, mask: true })).toBe(true)
   expect(sketchSelectionParentOutlineVisible(doc, { ...group, layout: { ...defaultLayout(), mode: 'horizontal' } })).toBe(true)
-  expect(sketchSelectionParentOutlineVisible(doc, { ...group, component: { id: 'c', name: 'C' } as NonNullable<typeof group.component> })).toBe(true)
+  expect(sketchSelectionParentOutlineVisible(doc, { ...group, component: { variants: {}, properties: {} } })).toBe(true)
   const smart = node('group', 0, 0, 200, 100)
   smart.bindings = { sketchSmartLayout: 'true' }
   doc.nodes[smart.id] = smart

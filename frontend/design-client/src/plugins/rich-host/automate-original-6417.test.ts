@@ -25,7 +25,7 @@ for(const route of ['zip','directory'] as const)test.skipIf(!archive)('original 
   try{
    run=await openPlugin(ed,bundle,{command:item.command,fetch:async()=>{throw Error('Network blocked')},onPromptInput:async()=>({cancelled:true})});run.close()
    const doc=ed.authoredDocument
-   if(typeof item.initial==='number'){expect(doc.nodes[a.id].textStyle?.letterSpacing).toBeCloseTo(item.expected as number,7);expect(doc.nodes[a.id].text).toBe(a.text)}
+   if(typeof item.initial==='number'){expect(doc.nodes[a.id].textStyle?.letterSpacing).toBeCloseTo(Number(item.expected),7);expect(doc.nodes[a.id].text).toBe(a.text)}
    else{expect(sketchFrameAdjustsContent(doc,doc.nodes[f.id])).toBe(item.expected);expect(doc.nodes[child.id]).toEqual(child)}
    expect(doc.nodes[b.id]).toEqual(b)
    const fd=encodeDocumentBinary(doc);expect(encodeDocumentBinary(validateDocument(decodeDocumentBinary(fd)))).toEqual(fd)

@@ -1,10 +1,10 @@
 import { replaceSketchSelection, sketchReplacementCandidates, type ReplaceSelection } from './sketch-replace-selection'
-import { useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
-import { interactivePath } from './selection-hierarchy'
 import { applySketchLayerStyle } from './sketch-layer-style'
+import { sketchReplacementTarget, type SketchReplacementTarget } from './sketch-replacement-target'
+export { sketchReplacementTarget, type SketchReplacementTarget }
 import { sketchAssetVariants, sketchComponentEntries } from './sketch-variants'
 import { assetDescription, directory } from './sketch-assets'
 import { SketchAssetPicker, type SketchAssetPickerGuidance } from './SketchAssetPicker'
@@ -13,30 +13,6 @@ import { allSketchLibraries, sketchAssetOwner, sketchLibraryDisabledForDocument 
 import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
 import { requestSettingsSection } from './settings-section'
 import { useState, useSyncExternalStore } from 'react'
-
-export type SketchReplacementTarget = {
-  id: string
-  kind: 'symbol' | 'text' | 'paint'
-  source: string
-  page: string
-  generation: number
-}
-
-export function sketchReplacementTarget(editor: Editor): SketchReplacementTarget | undefined {
-  const { doc, page, selection } = editor.state
-  if (selection.length !== 1) return
-  const id = selection[0], node = doc.nodes[id]
-  if (!node || !interactivePath(doc, page, id, false, editor.parentMap()).length) return
-  const selectionOwner = { id, page, generation: editor.sessionGeneration }
-  if (node.instance) return { ...selectionOwner, kind: 'symbol', source: node.instance.componentId }
-  if (node.instanceOrigin || node.kind === 'frame') return
-  const text = node.styleRefs?.textStyle
-  if (node.kind === 'text' && text && doc.designSystem?.styles[text]?.kind === 'text')
-    return { ...selectionOwner, kind: 'text', source: text }
-  const paint = node.styleRefs?.fills
-  if (paint && doc.designSystem?.styles[paint]?.kind === 'paint')
-    return { ...selectionOwner, kind: 'paint', source: paint }
-}
 
 const headings = {
   symbol: ['替换组件', 'Replace Component'],

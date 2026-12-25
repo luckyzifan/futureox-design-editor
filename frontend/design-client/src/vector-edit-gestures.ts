@@ -168,7 +168,7 @@ export function previewVectorVertexDrag(
     const anchor = node.network.vertices.find(vertex => vertex.id === anchorId)
     let handle = local
     if (modifiers.shiftKey && anchor) {
-      const sourceHandle = sourceEdge?.[drag.control]
+      const sourceHandle = drag.control ? sourceEdge?.[drag.control] : undefined
       if (sourceHandle) {
         const anchorWorld = apply(matrix, anchor)
         const handleWorld = apply(matrix, sourceHandle)

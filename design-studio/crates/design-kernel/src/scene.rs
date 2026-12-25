@@ -1231,52 +1231,7 @@ impl Effect {
         {
             return Err("Invalid gradient blur parameters".into());
         }
-        if self.kind == "glass"
-            && (!self.radius.is_finite()
-                || !(0. ..=1000.).contains(&self.radius)
-                || !self.amount.is_finite()
-                || !(0. ..=1000.).contains(&self.amount)
-                || !self.opacity.is_finite()
-                || !(0. ..=1.).contains(&self.opacity))
-        {
-            return Err("Invalid glass parameters".into());
-        }
-        if let Some(g) = &self.glass
-            && (self.kind != "glass"
-                || self.texture.is_some()
-                || g.bevel_size
-                    .is_some_and(|b| !b.is_finite() || !(0.001..=1000.).contains(&b))
-                || !g.depth.is_finite()
-                || !(0. ..=1000.).contains(&g.depth)
-                || g.splay.is_some_and(|v| !(0. ..=1.).contains(&v))
-                || g.material
-                    .as_deref()
-                    .is_some_and(|m| !matches!(m, "clear" | "tinted" | "custom"))
-                || g.tint_color.as_deref().is_some_and(|tint| {
-                    crate::color::parse(tint, crate::color::ColorSpace::Srgb).is_err()
-                })
-                || !g.light_angle.is_finite()
-                || g.light_angle.abs() > 1e7
-                || [g.refraction, g.dispersion, g.light_intensity]
-                    .iter()
-                    .any(|v| !v.is_finite() || !(0. ..=1.).contains(v)))
-        {
-            return Err("Invalid glass parameters".into());
-        }
-        if let Some(t) = &self.texture
-            && (self.kind != "texture"
-                || self.glass.is_some()
-                || self.noise.is_some()
-                || t.noise_size
-                    .iter()
-                    .any(|v| !v.is_finite() || !(0.001..=10000.).contains(v))
-                || t.noise
-                    .as_deref()
-                    .is_some_and(|n| !matches!(n, "figma" | "gabor" | "perlin")))
-        {
-            return Err("Invalid texture parameters".into());
-        }
-        if (self.kind == "shader") != self.shader.is_some() || self.shader.as_deref().is_some_and(|s| s.validate().is_err()) || (self.kind == "shader" && (self.glass.is_some() || self.texture.is_some() || self.noise.is_some() || self.gradient_blur.is_some())) { return Err("Invalid shader effect parameters".into()); }
+        self.validate_material_fields()?;
         if let Some(np) = &self.noise
             && (self.kind != "noise"
                 || self.glass.is_some()

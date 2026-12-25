@@ -436,8 +436,6 @@ function tailwindGradientClass(paint: Paint, width: number, height: number): str
   const stops = stopObjects
     .map(stop => `${stop.color}_${round(stop.offset * 100, 1)}%`)
     .join(',')
-  const interpolation = paint.colorInterpolation === 'oklab' || paint.colorInterpolation === 'oklch'
-    ? `_in_${paint.colorInterpolation}` : ''
   if (paint.kind === 'linear') {
     if (paint.transform) {
       const transformed = cssLinearGradient(width, height, paint.angle, paint.transform, stopObjects, paint.colorInterpolation)

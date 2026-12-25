@@ -1,13 +1,12 @@
 import {readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
-import {JSDOM,VirtualConsole} from 'jsdom'
 import {unzipSync,strFromU8} from 'fflate'
 import {SourceTextModule} from 'node:vm'
 import {expect,test,vi} from 'vitest'
 import {Editor} from '../../engine'
 import {blank} from '../../model'
 import {encodeDocumentBinary} from '../../kernel/binfmt'
-import {installDom} from '../../test-dom'
+import {installDom,createTestDom,VirtualConsole,type TestDom} from '../../test-dom'
 import {pluginBundleFromZip,pluginBundleFromFiles,openPlugin} from './index'
 const archive=process.env.FUTUREOX_GLYPH_ARCHIVE
 for(const route of ['zip','folder'])test.skipIf(!archive||typeof SourceTextModule!=='function')('original Glyph Palette offline UI drives actual Sketch host via '+route,async()=>{
@@ -19,12 +18,12 @@ for(const route of ['zip','folder'])test.skipIf(!archive||typeof SourceTextModul
  const bundle=await (route==='zip'?pluginBundleFromZip(original):pluginBundleFromFiles(files))
  const pendingHost: any[]=[],pendingUI:any[]=[]
  const run=await openPlugin(editor,bundle,{command:'openPlugin',onPostMessage:m=>pendingUI.push(m)})
- let dom:JSDOM|undefined
+ let dom:TestDom|undefined
  try{
   const html=run.ui?.html??''
   expect(html.includes('data-futureox-glyph-offline="1"')).toBe(true)
   const panelId=JSON.parse(/var panelId=("sketch-panel-\d+")/.exec(html)![1])
-  dom=new JSDOM(html,{url:'https://plugin.local/',runScripts:'outside-only',pretendToBeVisual:true,virtualConsole:new VirtualConsole()})
+  dom=createTestDom(html,{url:'https://plugin.local/',runScripts:'outside-only',pretendToBeVisual:true,virtualConsole:new VirtualConsole()})
   const w=dom.window as any
   const blocked:string[]=[]
   w.fetch=(url:any)=>{blocked.push(String(url));return Promise.reject(new Error('network disallowed'))}

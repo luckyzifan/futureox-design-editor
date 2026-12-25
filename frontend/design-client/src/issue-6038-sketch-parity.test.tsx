@@ -56,7 +56,7 @@ function typeValue(field: HTMLInputElement, value: string) {
 
 test('#6038 stack spacing and wrap spacing read Auto under distributed alignment', () => {
   interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
-  let layout = { ...defaultLayout(), mode: 'horizontal' as const, gap: 12, lineGap: 18, justify: 'space-between' as const, wrap: true, alignContent: 'space-evenly' as const }
+  let layout: import('./model').AutoLayout = { ...defaultLayout(), mode: 'horizontal', gap: 12, lineGap: 18, justify: 'space-between', wrap: true, sketchWrapAlignment: 'space-evenly' }
   function Harness() {
     return <SketchStackControls layout={layout} units={{ x: 1, y: 1 }} suggestions={null}
       update={patch => { layout = { ...layout, ...patch } }} setOrder={() => {}} remove={() => {}} />
@@ -70,9 +70,9 @@ test('#6038 stack spacing and wrap spacing read Auto under distributed alignment
 
 test('#6038 linked padding shows horizontal placeholder and unpairs on vertical edit', () => {
   interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
-  let current = { ...defaultLayout(), mode: 'horizontal' as const, padding: [10, 20, 10, 20] as [number, number, number, number] }
+  let current: import('./model').AutoLayout = { ...defaultLayout(), mode: 'horizontal', padding: [10, 20, 10, 20] }
   function Harness() {
-    const [layout, setLayout] = useState(current)
+    const [layout, setLayout] = useState<import('./model').AutoLayout>(current)
     current = layout
     return <SketchStackControls layout={layout} units={{ x: 1, y: 1 }} suggestions={null}
       update={patch => setLayout(previous => ({ ...previous, ...patch }))} setOrder={() => {}} remove={() => {}} />
@@ -87,7 +87,7 @@ test('#6038 linked padding shows horizontal placeholder and unpairs on vertical 
 
 test('#6038 canvas padding handles follow individual, linked and unpaired modes', () => {
   const base = { ...defaultLayout(), mode: 'horizontal' as const, padding: [10, 20, 30, 40] as [number, number, number, number] }
-  const top: LayoutHandle = { key: 'padding-top', padding: 0, axis: 'y', value: 10, sign: -1, point: { x: 0, y: 0 } }
+  const top: LayoutHandle = { key: 'padding-top', padding: 0, axis: 'y', value: 10, sign: -1, point: { x: 0, y: 0 }, band: { x: 0, y: 0, width: 100, height: 10 } }
   const opts = { alt: false, shift: false, ctrl: true, gapMin: 0 }
   expect(adjustLayoutHandle(base, top, 5, { ...opts, paddingMode: 'individual' }).padding).toEqual([5, 20, 30, 40])
   expect(adjustLayoutHandle(base, top, 5, { ...opts, paddingMode: 'paired' }).padding).toEqual([5, 5, 5, 5])

@@ -298,7 +298,7 @@ function VariantPreview({
     const move = (event: MouseEvent | PointerEvent) => {
       const target = event.target instanceof Element ? event.target : null
       const candidates = [root.getBoundingClientRect(), container.getBoundingClientRect(), target?.getBoundingClientRect()]
-      const rect = candidates.find(box => box.width > 0 && box.height > 0)
+      const rect = candidates.find((box): box is DOMRect => !!box && box.width > 0 && box.height > 0)
       if (!rect) return
       const ratio = Math.max(0, Math.min(0.999999, (event.clientX - rect.left) / rect.width))
       const next = members[Math.min(members.length - 1, Math.floor(ratio * members.length))]

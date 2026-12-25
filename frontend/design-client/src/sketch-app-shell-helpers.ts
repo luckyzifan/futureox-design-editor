@@ -22,7 +22,7 @@ type PluginChromeContext = {
   largeDocument: unknown
   source?: unknown
   setMenu: (open: boolean) => void
-  setPluginPanelView: (view: 'plugins' | null) => void
+  setPluginPanelView: (view: 'plugins' | 'widgets' | null) => void
   setPluginLaunch: (value: Launch | null) => void
   pluginLaunchToken: { current: number }
 }

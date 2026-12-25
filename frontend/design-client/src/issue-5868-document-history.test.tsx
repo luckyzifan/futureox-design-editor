@@ -39,6 +39,7 @@ test('#5868 DocumentHistoryDialog surfaces AI checkpoints with favorite and roll
     turnId: 'row-history',
     prompt: '历史抽屉中的 AI 迭代',
     changes: [],
+    before: JSON.parse(JSON.stringify(doc)),
     snapshot: JSON.parse(JSON.stringify(doc)),
   })
   const onRollbackAiCheckpoint = vi.fn(() => ({ ok: true }))

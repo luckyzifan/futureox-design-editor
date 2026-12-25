@@ -3087,7 +3087,7 @@ test('startup enables declared plugins in the menu without exposing filesystem p
     assert.equal(encoded.includes('secret'), false)
     assert.equal(encoded.includes('FigJam only'), true)
     const menu = state.menu.find(item => item.label === '插件')
-    assert.deepEqual(menu.submenu.map(item => item.label ?? item.type), ['打开插件宿主…', '运行上一个插件', '显示插件文件夹', 'Code Connect…', 'separator', 'FigJam only', 'Save'])
+    assert.deepEqual(menu.submenu.map(item => item.label ?? item.type), ['打开插件宿主…', '运行上一个插件', '显示插件文件夹', 'Code Connect…', 'separator', 'FigJam only', 'Save', 'separator', '开发'])
     const saveItem = menu.submenu.find(item => item.label === 'Save')
     assert.equal(saveItem.preserveLabel, undefined)
     state.sent = []

@@ -16,6 +16,7 @@ test('desktop package staging includes the preparation worker and its frame deco
    await mkdir(path.join(root,directory),{recursive:true})
   await cp(new URL('../../../scripts/fastscan.mjs',import.meta.url),path.join(temporary,'scripts/fastscan.mjs'))
   await cp(new URL('../scripts/build-inputs.mjs',import.meta.url),path.join(root,'scripts/build-inputs.mjs'))
+  await cp(new URL('../scripts/build-native-reuse.mjs',import.meta.url),path.join(root,'scripts/build-native-reuse.mjs'))
   // build-inputs hashes through the shared repo-root scanner; the synthetic
   // checkout needs it too (self-contained, Node builtins only).
   await mkdir(path.join(temporary,'scripts'),{recursive:true})

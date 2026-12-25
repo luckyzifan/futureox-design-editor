@@ -48,7 +48,7 @@ vi.mock('./kernel/use-navigation-zoom', () => ({
   }),
 }))
 vi.mock('./kernel/presentation', async original => ({
-  ...(await original<typeof import('./presentation')>()),
+  ...(await original<typeof import('./kernel/presentation')>()),
   useDevicePixelRatio: () => 1,
   useDisplayCapability: () => undefined,
 }))

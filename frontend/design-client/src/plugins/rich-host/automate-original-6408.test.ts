@@ -23,7 +23,7 @@ for(const route of ['zip','directory'] as const)test.skipIf(!archive)('actual or
   const e=new Editor(d),before=encodeDocumentBinary(e.authoredDocument)
   if(command==='unlock_all_layers'||command==='select_all_hidden_layers'||command==='select_layers_by_type_group')e.select([]);else if(command==='select_parent_groups')e.select([a.id,z.id]);else e.select([g.id])
   let run,err='',outcome=false,attempts=0,promptCount=0,changed=false
-  const options={command,fetch:async()=>{attempts++;throw Error('External network/telemetry blocked')},onPromptInput:async()=>{promptCount++;return {cancelled:true}}}
+  const options={command,fetch:async()=>{attempts++;throw Error('External network/telemetry blocked')},onPromptInput:async()=>{promptCount++;return {cancelled:true as const}}}
   try{
    run=await openPlugin(e,bundle,options)
    const selection=e.state.selection

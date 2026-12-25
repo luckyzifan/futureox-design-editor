@@ -153,6 +153,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'startExportDrag',
       'revealExport',
       'revealPickedFile',
+      'speechToText',
       'readRecovery',
       'reclaimMemory',
       'acceptRecovery',

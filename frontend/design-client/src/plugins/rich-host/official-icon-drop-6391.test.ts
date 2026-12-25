@@ -1,13 +1,12 @@
 import {readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
-import {JSDOM} from 'jsdom'
 import {zipSync,unzipSync,strFromU8} from 'fflate'
 import {expect,test,vi} from 'vitest'
 import {Editor} from '../../engine'
 import {blank,node,paint} from '../../model'
 import {allParents} from '../../geometry'
 import {encodeDocumentBinary} from '../../kernel/binfmt'
-import {installDom} from '../../test-dom'
+import {createTestDom,installDom,type TestDom} from '../../test-dom'
 import {openPlugin,pluginBundleFromZip,pluginBundleFromFiles} from './index'
 const archivePath=process.env.FUTUREOX_FIGMA_AUTHOR_ARCHIVE
 for(const route of ['zip','directory'] as const)test.skipIf(!archivePath)('actual official Icon Drag and Drop all eight icons in both parenting modes '+route,async()=>{
@@ -19,13 +18,13 @@ for(const route of ['zip','directory'] as const)test.skipIf(!archivePath)('actua
  const {compilePluginTypeScript}=await import(new URL('../../../../design-desktop/src/plugin-source.mjs',import.meta.url).href)
  const b=route==='zip'?await pluginBundleFromZip(zipSync(entries),compilePluginTypeScript):await pluginBundleFromFiles(Object.entries(entries).map(([name,bytes])=>({name,webkitRelativePath:name,size:bytes.length,text:async()=>strFromU8(bytes),arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength) as ArrayBuffer})),compilePluginTypeScript)
  const d=blank(),frame=node('frame',100,100,400,400);frame.fills=[paint('#ffffff')];d.nodes[frame.id]=frame;d.pages[0].children=[frame.id]
- const e=new Editor(d),before=encodeDocumentBinary(e.authoredDocument);let run;let ui:JSDOM|undefined
+ const e=new Editor(d),before=encodeDocumentBinary(e.authoredDocument);let run;let ui:TestDom|undefined
  try{
   run=await openPlugin(e,b,{fetch:async()=>{throw Error('External CSS/network not requested')}})
-  ui=new JSDOM(run.ui!.html,{runScripts:'outside-only'});const messages:Array<any>=[]
+  ui=createTestDom(run.ui!.html,{runScripts:'outside-only'});const messages:Array<any>=[]
   Object.defineProperty(ui.window,'parent',{value:{postMessage:(v:any)=>messages.push(v)},configurable:true})
   for(const script of ui.window.document.querySelectorAll('script'))if(!script.src)ui.window.eval(script.textContent??'')
-  const icons=Array.from(ui.window.document.querySelectorAll<HTMLElement>('.icon'));expect(icons).toHaveLength(8)
+  const icons=Array.from(ui.window.document.querySelectorAll('.icon')) as HTMLElement[];expect(icons).toHaveLength(8)
   for(const strategy of ['page','immediate'] as const){
    const radio=ui.window.document.querySelector<HTMLInputElement>(`input[value="${strategy}"]`)!;radio.checked=true
    for(const [i,icon] of icons.entries()){

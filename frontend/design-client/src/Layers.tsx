@@ -261,7 +261,7 @@ function sketchSmartLayoutGlyph(
 
 const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, glyph, iconKind, iconSize = 13, iconColor, iconFill, sketchGlyph, sketchAspect, title }: {
   layer: DesignNode; glyph: LayerGlyphKey; iconKind: string; iconSize?: number; iconColor?: string; iconFill?: 'currentColor' | 'none'
-  sketchGlyph?: 'overlay' | 'start' | NonNullable<ReturnType<typeof sketchLayerGlyph>>; sketchAspect?: number; title?: string
+  sketchGlyph?: Parameters<typeof SketchIcon>[0]['name']; sketchAspect?: number; title?: string
 }) {
   const Icon = LAYER_GLYPHS[glyph]
   const fallback = sketchGlyph

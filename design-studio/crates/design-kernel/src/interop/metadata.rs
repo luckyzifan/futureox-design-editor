@@ -5,6 +5,8 @@ use crate::math::Transform;
 use crate::scene::{Document, Node, Paint};
 use serde_json::{Map, Value};
 
+pub(crate) const SKETCH_OPEN_PATH_KEY: &str = "sketchOpenPath";
+
 pub(crate) fn sketch_binding<'a>(doc: &'a Document, node: &'a Node, key: &str) -> Option<&'a str> {
     node.bindings.get(key).map(String::as_str).or_else(|| {
         doc.design_system

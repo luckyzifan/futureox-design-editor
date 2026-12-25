@@ -18,7 +18,7 @@ import {
 import * as exportApi from './export'
 import { buildMultiSelectionExportFiles } from './multi-selection-export'
 
-const transcodeMock = vi.hoisted(() => vi.fn(async () => ({
+const transcodeMock = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => ({
   blob: new Blob(['encoded'], { type: 'image/webp' }),
   usedLosslessFallback: false,
 })))

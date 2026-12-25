@@ -8,6 +8,7 @@ import { movePreviewPoseLimit } from './kernel/render-flag-policy'
 import { transferNavigationInput } from './kernel/navigation-input'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { compiledKernelModule } from './kernel/module'
+import { executeBakePathOffset } from './engine-path-offset'
 import type { CanvasSceneBorrow } from './canvas-scene-snapshots'
 import { PreviewLayout } from './kernel/preview-layout'
 import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './kernel/translation-preview'
@@ -5151,70 +5152,19 @@ export class Editor {
 
   /** Save the same round offset geometry the kernel paints in a live preview. */
   bakePathOffset(id: string, offset: number, createNewLayer: boolean): boolean {
-    const { doc, page, selection } = this.state
-    if (this.disposed || this.state.busy || this.interactionActive ||
-        selection.length !== 1 || selection[0] !== id) return false
-    if (!Number.isFinite(offset) || Math.abs(offset) > 10000) {
-      this.notify('路径偏移距离无效')
-      return false
-    }
-    const source = doc.nodes[id], parents = this.parentMap(doc)
-    const parent = parents.get(id)
-    if (!source || !parent || !interactivePath(doc, page, id, false, parents).length ||
-        source.instanceOrigin || source.instance || source.component || source.componentSet ||
-        !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(source.kind)) {
-      this.notify('请选择可偏移的矢量图层')
-      return false
-    }
-    const en = interfacePreference.getSnapshot().locale === 'en'
-    const label = en ? 'Bake path offset' : '烘焙路径偏移'
-    try {
-      if (!offset) {
-        const result = this.change(label, draft => { delete draft.nodes[id].pathOffset }, [id])
-        if (result.status !== 'committed' && result.status !== 'unchanged') return false
-        this.set({ tool: 'select' })
-        return true
-      }
-      if (source.repeat || source.strokeWeights || source.strokes.some(stroke => stroke.sideWeights) ||
-          createNewLayer && (source.mask || source.maskChain)) return false
-      const { bounds: box, geometry } = kernelPrepareVectorOffset(source, offset, 'round')
-      const baked = cloneValue(source)
-      baked.kind = 'vector'
-      // A horizontal or vertical line offsets to a zero-extent axis; the
-      // document validator requires strictly positive frame extents.
-      baked.width = Math.max(box.width, 1e-6)
-      baked.height = Math.max(box.height, 1e-6)
-      baked.transform = multiply(source.transform, translate(box.x, box.y))
-      baked.vectorGeometry = withEditableCornerSource(geometry) // #5833 keep the contour point-editable
-      baked.radii = [0, 0, 0, 0]
-      baked.smoothing = 0
-      delete baked.arc
-      delete baked.cornerRadius
-      delete baked.cornerStyle
-      delete baked.cornerStyles
-      delete baked.autoCorners
-      delete baked.network
-      delete baked.pathOffset
-      if (createNewLayer) {
-        baked.id = uid()
-        baked.name = copyName(source.name, en ? ' / Offset' : ' / 偏移')
-      }
-      const result = this.change(label, draft => {
-        draft.nodes[baked.id] = baked
-        if (createNewLayer) {
-          delete draft.nodes[id].pathOffset
-          const children = draft.nodes[parent]?.children ?? draft.pages.find(item => item.id === parent)?.children
-          if (!children || !children.includes(id)) throw new Error('原图层已移动')
-          children.splice(children.indexOf(id) + 1, 0, baked.id)
-        }
-      }, [baked.id])
-      if (result.status !== 'committed') return false
-      this.set({ tool: 'select' })
-      return true
-    } catch (error) {
-      this.notify(error instanceof Error ? error.message : String(error))
-      return false
-    }
+    const outcome = executeBakePathOffset({
+      disposed: this.disposed,
+      busy: this.state.busy,
+      interactionActive: this.interactionActive,
+      doc: this.state.doc,
+      page: this.state.page,
+      selection: this.state.selection,
+      parentMap: doc => this.parentMap(doc),
+      change: (label, fn, selection) => this.change(label, fn, selection),
+      setSelectTool: () => this.set({ tool: 'select' }),
+    }, id, offset, createNewLayer)
+    if (!outcome.ok && outcome.notice) this.notify(outcome.notice)
+    return outcome.ok
   }
 
   private runGeometry(payload: unknown): Promise<Point[][][]> {

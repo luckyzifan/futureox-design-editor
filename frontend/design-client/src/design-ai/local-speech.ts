@@ -215,7 +215,7 @@ export function createLocalSpeechController(options: LocalSpeechControllerOption
         const result = results[index]
         if (!result) continue
         const alternative = result[0] ?? result
-        const transcript = typeof alternative?.transcript === 'string' ? alternative.transcript : ''
+        const transcript = alternative && 'transcript' in alternative && typeof alternative.transcript === 'string' ? alternative.transcript : ''
         if (!transcript) continue
         if (result.isFinal) finalParts.push(transcript)
         else interimParts.push(transcript)

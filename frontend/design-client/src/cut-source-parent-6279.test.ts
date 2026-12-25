@@ -4,6 +4,7 @@ import { dispatchEditorCommand } from './editor-commands'
 import { allParents } from './geometry'
 import { blank, node } from './model'
 import { interfacePreference } from './interface-preference'
+import { installTestGlobals } from './test-dom'
 const editors:Editor[]=[]
 afterEach(()=>{editors.splice(0).forEach(e=>e.dispose());interfacePreference.reset();vi.unstubAllGlobals()})
 function fixture(){
@@ -14,7 +15,7 @@ function fixture(){
  const second=blank('second').pages[0];d.pages.push(second)
  const e=new Editor(d);editors.push(e);e.select([child.id])
  let value:Record<string,unknown>={},fail=false
- vi.stubGlobal('window',{coreDesktop:{version:1,clipboard:{write:async(v:Record<string,unknown>)=>{if(fail)return {status:'error',message:'failed'};value=v;return {status:'ok'}},read:async()=>({status:'ok',...value})}}})
+ installTestGlobals({window:{coreDesktop:{version:1,clipboard:{write:async(v:Record<string,unknown>)=>{if(fail)return {status:'error',message:'failed'};value=v;return {status:'ok'}},read:async()=>({status:'ok',...value})}}}})
  return {e,parent,target,child,sibling,second,setFailure:()=>{fail=true},getPacket:()=>String(value.forma)}
 }
 async function cut(f:ReturnType<typeof fixture>){await dispatchEditorCommand(f.e,'cut');expect(f.e.authoredDocument.nodes[f.child.id]).toBeUndefined()}

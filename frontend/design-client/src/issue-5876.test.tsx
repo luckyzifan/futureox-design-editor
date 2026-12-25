@@ -213,9 +213,10 @@ test('#5876 multi-selection and shared styles expose interpolation and preserve 
   expect([...sharedMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(option => option.dataset.value))
     .toEqual(['classic', 'oklab', 'oklch'])
   await act(async () => sharedMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="oklab"]')!.click())
-  expect(editor.authoredDocument.designSystem!.styles[styleId].value[0]).toMatchObject({ colorInterpolation: 'oklab' })
+  const stylePaints = editor.authoredDocument.designSystem!.styles[styleId].value as Paint[]
+  expect(stylePaints[0]).toMatchObject({ colorInterpolation: 'oklab' })
   expect(editor.authoredDocument.nodes[linked.id].fills[0].colorInterpolation).toBe('oklab')
-  expect(editor.authoredDocument.designSystem!.styles[styleId].value[0].stops).toEqual(sharedPaint.stops)
+  expect(stylePaints[0].stops).toEqual(sharedPaint.stops)
 })
 
 test('#5876 gradient preview and preset CSS carry perceptual interpolation, including angular conic gradients', () => {

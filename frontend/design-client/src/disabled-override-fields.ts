@@ -1,4 +1,4 @@
-import type { DesignDocument } from './model'
+import type { DesignDocument, DesignNode } from './model'
 import { allParents, type ParentMap } from './geometry'
 import { instanceDescendantSource } from './components'
 import { sketchSourceDisabledFields } from './sketch-source-overrides'
@@ -32,7 +32,7 @@ export function disabledOverrideFields(
   }
   // Nested instance components along the materialized node's ancestry.
   for (let at: string | undefined = id; at && doc.nodes[at]; at = tree.get(at)) {
-    const current = doc.nodes[at]
+    const current: DesignNode = doc.nodes[at]
     const componentId = current.instance?.componentId
     if (componentId && doc.nodes[componentId]?.component) components.add(componentId)
   }

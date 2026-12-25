@@ -9,6 +9,7 @@ import {allParents,apply,worldMatrix} from './geometry'
 import {encodeDocumentBinary} from './kernel/binfmt'
 import {parseDocumentJson} from './document-compact-json'
 import {import_sketch_json} from './generated/design-kernel/design_kernel'
+import {installTestGlobals} from './test-dom'
 const editors:Editor[]=[]
 afterEach(()=>{editors.splice(0).forEach(e=>e.dispose());interfacePreference.reset();vi.unstubAllGlobals()})
 function setup(mode:'figma'|'sketch'){
@@ -17,7 +18,7 @@ function setup(mode:'figma'|'sketch'){
  source.name='Cut source';parent.children=[source.id,sibling.id];d.pages[0].children=[parent.id];for(const n of [parent,source,sibling])d.nodes[n.id]=n
  const e=new Editor(d);editors.push(e);e.select([source.id])
  let release!:(ok:boolean)=>void,entered=false,clipboard:Record<string,unknown>={}
- vi.stubGlobal('window',{coreDesktop:{version:1,clipboard:{write:async(v:Record<string,unknown>)=>{entered=true;const ok=await new Promise<boolean>(resolve=>release=resolve);if(!ok)return {status:'error',message:'failed'};clipboard=v;return {status:'ok'}},read:async()=>({status:'ok',...clipboard})}}})
+ installTestGlobals({window:{coreDesktop:{version:1,clipboard:{write:async(v:Record<string,unknown>)=>{entered=true;const ok=await new Promise<boolean>(resolve=>release=resolve);if(!ok)return {status:'error',message:'failed'};clipboard=v;return {status:'ok'}},read:async()=>({status:'ok',...clipboard})}}}})
  return {e,source,sibling,parent,release:(ok:boolean)=>release(ok),entered:()=>entered,before:encodeDocumentBinary(e.authoredDocument)}
 }
 for(const mode of ['figma','sketch'] as const){
@@ -55,7 +56,7 @@ for(const mode of ['figma','sketch'] as const) test.skipIf(lfsPointer)('real 117
  const before=encodeDocumentBinary(e.authoredDocument),n=e.authoredDocument.nodes[id],m=worldMatrix(e.authoredDocument,id),mid=apply(m,{x:n.width/2,y:n.height/2})
  e.set({view:{zoom:2,x:400-mid.x*2,y:300-mid.y*2}});e.select([id]);expect(allParents(e.authoredDocument).get(id)).toBe(parent)
  let resolve!:(value:boolean)=>void,entered=false,clipboard:Record<string,unknown>={}
- vi.stubGlobal('window',{coreDesktop:{version:1,clipboard:{write:async(v:Record<string,unknown>)=>{entered=true;const ok=await new Promise<boolean>(r=>resolve=r);if(!ok)return {status:'error',message:'failed'};clipboard=v;return {status:'ok'}},read:async()=>({status:'ok',...clipboard})}}})
+ installTestGlobals({window:{coreDesktop:{version:1,clipboard:{write:async(v:Record<string,unknown>)=>{entered=true;const ok=await new Promise<boolean>(r=>resolve=r);if(!ok)return {status:'error',message:'failed'};clipboard=v;return {status:'ok'}},read:async()=>({status:'ok',...clipboard})}}}})
  const cut=dispatchEditorCommand(e,'cut');await vi.waitFor(()=>expect(entered).toBe(true),{timeout:30000})
  const paste=dispatchEditorCommand(e,'paste');await new Promise(r=>setTimeout(r,30))
  expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before)

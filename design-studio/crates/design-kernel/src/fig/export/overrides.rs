@@ -592,66 +592,6 @@ impl<'a> FigExporter<'a> {
         Ok(out)
     }
 
-    pub(super) fn encode_override_styles(
-        &self,
-        target: &Node,
-        refs: &BTreeMap<String, String>,
-        path: &str,
-        out: &mut Map<String, Value>,
-    ) -> Result<(), Error> {
-        for (field, id_key, link_key) in [
-            ("fills", "styleIdForFill", "inheritFillStyleID"),
-            ("strokes", "styleIdForStrokeFill", "inheritStrokeStyleID"),
-            ("effects", "styleIdForEffect", "inheritEffectStyleID"),
-            ("textStyle", "styleIdForText", "inheritTextStyleID"),
-        ] {
-            let Some(id) = refs.get(field) else {
-                if target.style_refs.contains_key(field) {
-                    // A removed style reference detaches the template style.
-                    // `styleIdFor*` is a StyleId record; `inherit*` is a bare GUID.
-                    out.insert(id_key.into(), json!({ "guid": guid_json((0, 0)) }));
-                    out.insert(link_key.into(), guid_json((0, 0)));
-                    if field == "strokes" {
-                        out.insert("inheritFillStyleIDForStroke".into(), guid_json((0, 0)));
-                    }
-                }
-                continue;
-            };
-            let Some(parts) = self.style_parts.get(id) else {
-                return Err(Error::Unsupported(format!(
-                    "FIG cannot preserve component override {path}.{field} style"
-                )));
-            };
-            let gid = match field {
-                "fills" => parts.fill,
-                "strokes" => parts.stroke.or(parts.fill),
-                "effects" => parts.effect,
-                "textStyle" => parts.text,
-                _ => None,
-            }
-            .ok_or_else(|| {
-                Error::Unsupported(format!(
-                    "FIG cannot preserve component override {path}.{field} style"
-                ))
-            })?;
-            out.insert(id_key.into(), json!({ "guid": guid_json(gid) }));
-            out.insert(link_key.into(), guid_json(gid));
-            if field == "strokes" {
-                out.insert("inheritFillStyleIDForStroke".into(), guid_json(gid));
-            }
-            if field == "fills" && !refs.contains_key("effects") {
-                if let Some(effect) = parts.effect {
-                    out.insert("inheritEffectStyleID".into(), guid_json(effect));
-                    out.insert(
-                        "styleIdForEffect".into(),
-                        json!({ "guid": guid_json(effect) }),
-                    );
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn encode_override_property_values(
         &self,
         target: &Node,

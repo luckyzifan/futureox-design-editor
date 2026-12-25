@@ -186,7 +186,7 @@ export function alignSelection(editor: Editor, axis: 'x' | 'y', mode: 'start' | 
     const stack = sketchStackItem(editor)
     if (stack) {
       const crossAxis = stack.parent.layout?.mode === 'horizontal' ? 'y' : 'x'
-      if (axis === crossAxis && mode !== 'distribute') {
+      if (axis === crossAxis) {
         editor.updateProperties([stack.child.id], target => {
           target.sizing = { ...defaultSizing(), ...target.sizing, alignSelf: mode }
         }, '修改层叠对齐')

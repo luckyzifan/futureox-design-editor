@@ -67,7 +67,7 @@ test('#5873 duplicate preserves sketchModernLayout preserve-space binding', () =
   try {
     editor.select([child.id])
     const result = editor.duplicate()
-    expect(result.status).toBe('committed')
+    expect(result?.status).toBe('committed')
     const copy = editor.state.selection[0]
     expect(copy).not.toBe(child.id)
     expect(sketchReservesSpace(editor.state.doc, editor.state.doc.nodes[copy])).toBe(true)

@@ -334,7 +334,6 @@ function SketchSymbolOverridesSection({
     }
     return { fieldIndex, catalogFor }
   }, [doc, editor, source.id, libraryRevision])
-  const [dataOverrideChild, setDataOverrideChild] = useState<string | null>(null)
   const inventory = overrideState.fieldIndex.inventory
   const hasAnyOverride = instanceHasChanges(doc, instance.id)
   if (inventory && inventory.rows.length > 0 && inventory.rows.every(row => !row.enabled) && !hasAnyOverride) {
@@ -364,15 +363,6 @@ function SketchSymbolOverridesSection({
     if (focusedIds && !focusedIds.has(child.id)) return false
     return !disabledKeys.has(relativeInstanceLayerKey(instance, child))
   })
-  const dataOverrideButton = (child: DesignNode) => <button
-    type="button"
-    className="text-button sketch-override-data"
-    data-testid={`sketch-override-data-${child.id}`}
-    aria-label={en ? `Data override ${child.name}` : `填充覆盖数据 ${child.name}`}
-    title={en ? 'Populate this override from a data source' : '从数据源填充此覆盖项'}
-    disabled={locked}
-    onClick={() => { if (!locked) setDataOverrideChild(child.id) }}
-  ><Database size={12} aria-hidden="true" />{en ? 'Data' : '数据'}</button>
   const styles = Object.entries(doc.designSystem?.styles ?? {})
   const layerStyles = styles.filter(([, s]) => s.kind === 'paint')
   const textStyles = styles.filter(([, s]) => s.kind === 'text')
@@ -519,6 +509,16 @@ function SketchOverridesList({
   layerStyleBindingPaths: (path: string) => boolean
 }) {
   const [resetPreview, setResetPreview] = useState<string>()
+  const [dataOverrideChild, setDataOverrideChild] = useState<string | null>(null)
+  const dataOverrideButton = (child: DesignNode) => <button
+    type="button"
+    className="text-button sketch-override-data"
+    data-testid={`sketch-override-data-${child.id}`}
+    aria-label={en ? `Data override ${child.name}` : `填充覆盖数据 ${child.name}`}
+    title={en ? 'Populate this override from a data source' : '从数据源填充此覆盖项'}
+    disabled={locked}
+    onClick={() => { if (!locked) setDataOverrideChild(child.id) }}
+  ><Database size={12} aria-hidden="true" />{en ? 'Data' : '数据'}</button>
   const groupOrder: OverrideGroup[] = ['components', 'text', 'textAttributes', 'layerStyles', 'images', 'colors']
   const titles: Record<OverrideGroup, [string, string]> = {
     components: ['组件与热区', 'Components & Hotspots'],
@@ -1208,7 +1208,7 @@ export function ComponentPanel({
     .map(item => ({
       ...item,
       triggerLabel: item.label,
-      label: 'labelNode' in item && item.labelNode ? item.labelNode : item.label,
+      label: ('labelNode' in item && item.labelNode ? item.labelNode : item.label) as ReactNode,
     }))
   return (
     <section className="component-panel">
