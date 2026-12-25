@@ -23,6 +23,12 @@ type NestedSticky = {
   maxY: number
   descendantIds: Set<string>
 }
+type NestedFixed = {
+  id: string
+  parentMatrix: Matrix
+  box: { x: number; y: number; width: number; height: number }
+  ancestors: string[]
+}
 
 function isStickyNode(doc: DesignDocument, node: DesignNode) {
   return node.stickyScroll === true ||
@@ -98,6 +104,51 @@ function collectNestedStickies(doc: DesignDocument, root: DesignNode): NestedSti
   return stickies
 }
 
+/** Non-direct `fixedToViewport` descendants inside non-fixed groups/containers
+ * of a scrollable frame/overlay must counter-shift against the scroll offset
+ * and honor viewport pinning just like direct fixed children. */
+function collectNestedFixed(doc: DesignDocument, root: DesignNode): NestedFixed[] {
+  const fixed: NestedFixed[] = []
+  const localBounds = (node: DesignNode, matrix: Matrix) =>
+    bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(matrix, point)))
+  const visit = (id: string, parentMatrix: Matrix, ancestors: string[]) => {
+    const node = doc.nodes[id]
+    if (!node || node.visible === false) return
+    const matrix = multiply(parentMatrix, node.transform)
+    if (node.fixedToViewport === true) {
+      fixed.push({ id, parentMatrix, box: localBounds(node, matrix), ancestors })
+      return
+    }
+    if (node.kind === 'frame' && node.prototypeOverflow && node.prototypeOverflow !== 'none') return
+    const nextAncestors = [...ancestors, id]
+    for (const childId of node.children) visit(childId, matrix, nextAncestors)
+  }
+  for (const childId of root.children) {
+    const child = doc.nodes[childId]
+    if (!child || child.visible === false || child.fixedToViewport === true) continue
+    if (child.kind === 'frame' && child.prototypeOverflow && child.prototypeOverflow !== 'none') continue
+    const matrix = child.transform
+    for (const grandChildId of child.children) visit(grandChildId, matrix, [childId])
+  }
+  return fixed
+}
+
+function freezeProjectedLayout(node: DesignNode): DesignNode {
+  const next = { ...node }
+  delete next.layout
+  if (next.kind !== 'text' && next.sizing) {
+    const { width, height } = next.sizing
+    if (width === 'hug' || height === 'hug') {
+      next.sizing = {
+        ...next.sizing,
+        width: width === 'hug' ? 'fixed' : width,
+        height: height === 'hug' ? 'fixed' : height,
+      }
+    }
+  }
+  return next
+}
+
 /** A preview-only projection of the kernel's solved layout. Scroll affects
  * both the displayed document and its hit regions, never the authored file.
  * `viewport` overrides the root frame's presentation viewport (Sketch Custom
@@ -165,35 +216,51 @@ export function nestedPrototypeView(
           const inv = inverse(sticky.parentMatrix)
           localDx = inv[0] * dx + inv[2] * dy
           localDy = inv[1] * dx + inv[3] * dy
-        } catch {
+        } catch (error) {
+          void error
           localDx = 0
           localDy = 0
         }
         return localDx || localDy ? [{ id: sticky.id, localDx, localDy }] : []
       })
-      if (!frame.clip || shifted.size || offset.x || offset.y || stickyDeltas.length) {
+      const nestedFixed = collectNestedFixed(doc, frame)
+      const freezeAncestors = new Set<string>()
+      const nestedFixedDeltas = nestedFixed.flatMap(item => {
+        const layer = doc.nodes[item.id]
+        if (!layer) return []
+        const { dx: pinDx, dy: pinDy } = pinFixedChild(layer, item.box, frame.width, frame.height, viewWidth, viewHeight)
+        const dx = offset.x + pinDx
+        const dy = offset.y + pinDy
+        if (!dx && !dy) return []
+        let localDx = dx
+        let localDy = dy
+        try {
+          const inv = inverse(item.parentMatrix)
+          localDx = inv[0] * dx + inv[2] * dy
+          localDy = inv[1] * dx + inv[3] * dy
+        } catch (error) {
+          void error
+          localDx = 0
+          localDy = 0
+        }
+        if (!localDx && !localDy) return []
+        for (const ancId of item.ancestors) freezeAncestors.add(ancId)
+        return [{ id: item.id, localDx, localDy }]
+      })
+      if (!frame.clip || shifted.size || offset.x || offset.y || stickyDeltas.length || nestedFixedDeltas.length) {
         if (nodes === doc.nodes) nodes = { ...nodes }
         if (!frame.clip || offset.x || offset.y) {
-          const nextFrame = { ...frame, clip: true }
+          const nextFrame = offset.x || offset.y ? freezeProjectedLayout({ ...frame, clip: true }) : { ...frame, clip: true }
           nodes[id] = nextFrame
-          if (offset.x || offset.y) {
-            // Keep solved child positions including fixed items during playback.
-            // Normalize non-text Hug sizing to Fixed so the projected document stays valid.
-            delete nextFrame.layout
-            if (nextFrame.kind !== 'text' && nextFrame.sizing) {
-              const { width, height } = nextFrame.sizing
-              if (width === 'hug' || height === 'hug') {
-                nextFrame.sizing = {
-                  ...nextFrame.sizing,
-                  width: width === 'hug' ? 'fixed' : width,
-                  height: height === 'hug' ? 'fixed' : height,
-                }
-              }
-            }
-          }
         }
         for (const [child, node] of shifted) nodes[child] = node
-        for (const delta of stickyDeltas) {
+        for (const ancId of freezeAncestors) {
+          const anc = nodes[ancId]
+          if (anc && (anc.layout || (anc.kind !== 'text' && (anc.sizing?.width === 'hug' || anc.sizing?.height === 'hug')))) {
+            nodes[ancId] = freezeProjectedLayout(anc)
+          }
+        }
+        for (const delta of [...stickyDeltas, ...nestedFixedDeltas]) {
           const layer = nodes[delta.id]
           if (!layer) continue
           const transform = layer.transform.slice() as Matrix

@@ -5,6 +5,7 @@ import { interfacePreference } from './interface-preference'
 import { ensureKernelLayoutEngine, prepareDocumentJsonForEditing } from './kernel/picking'
 import { pageOfNode } from './canvas-navigation'
 import type { DesignDocument } from './model'
+import { translateProfessional } from './professional-dialog-messages'
 import { PrototypePlayer } from './PrototypePlayer'
 import type { PrototypeWindowState, PrototypeWindowBridge } from './prototype-window-contract'
 import { useSketchAppearance } from './sketch-appearance'
@@ -75,10 +76,14 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
     }
   }, [host])
   const current = useRef<string | undefined>(undefined)
+  const mountedRef = useRef(true)
+  const retrySyncRef = useRef<() => void>(() => {})
   const [playback, setPlayback] = useState<Playback>()
   const [error, setError] = useState('')
+  const [actionError, setActionError] = useState('')
   useEffect(() => {
     let mounted = true, waiting = false, dirty = true
+    mountedRef.current = true
     let previous: Playback | undefined
     async function sync() {
       dirty = true
@@ -124,6 +129,7 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
               generation: (previous?.generation ?? 0) + (restart ? 1 : 0) }
             setPlayback(previous)
             setError('')
+            setActionError('')
           } catch (failure) {
             if (mounted) setError(String(failure))
           }
@@ -131,13 +137,39 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
       } catch (failure) { if (mounted) setError(String(failure)) }
       finally { waiting = false }
     }
+    retrySyncRef.current = () => { void sync() }
     const stop = host.onChange(() => void sync())
     void sync()
-    return () => { mounted = false; stop() }
+    return () => { mounted = false; mountedRef.current = false; stop() }
   }, [host])
-  if (error) return <p role="alert">{error}</p>
+  const runHostAction = (action: Promise<unknown>) => {
+    void action.then(
+      () => { if (mountedRef.current) setActionError('') },
+      failure => { if (mountedRef.current) setActionError(String(failure)) },
+    )
+  }
+  const activeLocale = playback?.locale ?? interfacePreference.getSnapshot().locale
+  if (error) return (
+    <div role="alert" data-testid="prototype-window-fatal-error">
+      <p>{error}</p>
+      <button type="button" data-testid="prototype-window-retry" onClick={() => retrySyncRef.current()}>
+        {translateProfessional('重试', activeLocale)}
+      </button>
+      <button type="button" data-testid="prototype-window-close" onClick={() => void host.close()}>
+        {translateProfessional('关闭', activeLocale)}
+      </button>
+    </div>
+  )
   if (!playback) return <progress aria-label="Loading" />
   return <>
+    {actionError && (
+      <div role="alert" data-testid="prototype-window-action-error" className="prototype-window-action-error">
+        <span>{actionError}</span>
+        <button type="button" data-testid="prototype-window-dismiss-error" onClick={() => setActionError('')}>
+          {translateProfessional('关闭', activeLocale)}
+        </button>
+      </div>
+    )}
     <PrototypePlayer key={playback.generation} sketch document={playback.doc} pageId={playback.page} startNode={playback.initial}
     nativePreview={{
       follow: playback.follow, floating: playback.floating,
@@ -147,19 +179,19 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
         const suffix = playback.locale === 'en' ? 'Preview' : '预览'
         document.title = frameName ? `${frameName} — ${suffix}` : suffix
       },
-      onFollow: enabled => void host.follow(enabled).catch(error => setError(String(error))),
-      onFloating: enabled => void host.floating(enabled).catch(error => setError(String(error))),
+      onFollow: enabled => runHostAction(host.follow(enabled)),
+      onFloating: enabled => runHostAction(host.floating(enabled)),
       page: playback.page,
       onFlag: (id, enabled) => {
         const page = pageOfNode(playback.doc, id)
         if (!page) return
-        void host.flag(id, page, playback.revision, enabled).catch(error => setError(String(error)))
+        runHostAction(host.flag(id, page, playback.revision, enabled))
       },
-      onReveal: id => void host.reveal(id, playback.revision).catch(error => setError(String(error))),
+      onReveal: id => runHostAction(host.reveal(id, playback.revision)),
     }}
     onOpenExternalLink={({ url }) => {
       if (host.openExternalLink) {
-        void host.openExternalLink(url).catch(failure => setError(String(failure)))
+        runHostAction(host.openExternalLink(url))
       }
     }}
     onClose={() => void host.close()} />

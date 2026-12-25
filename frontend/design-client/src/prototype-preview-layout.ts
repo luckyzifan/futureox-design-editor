@@ -1,6 +1,7 @@
 import { isSketchFrameFillIncludedInExport } from './export-metadata'
 import { allParents, scene } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
+import { effectivePrototypeInteractions, type Interaction, type PrototypeAction } from './prototype'
 import type { DeviceFramePreset } from './prototype-device'
 import { outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { sketchOverlay } from './sketch-overlay'
@@ -299,7 +300,7 @@ export function orderedSteppablePreviewFrames(
     if (!list) { list = new Set(); navEdges.set(from, list) }
     list.add(to)
   }
-  const visitActions = (sourceFrame: string, actions: ReadonlyArray<any> | undefined) => {
+  const visitActions = (sourceFrame: string, actions: ReadonlyArray<PrototypeAction> | undefined) => {
     if (!actions) return
     for (const action of actions) {
       if (!action) continue
@@ -308,7 +309,7 @@ export function orderedSteppablePreviewFrames(
         visitActions(sourceFrame, action.elseActions)
         continue
       }
-      if (action.kind === 'navigate') {
+      if (action.kind === 'navigate' || action.kind === 'swap-with') {
         const dest = resolveTargetFrame(action.target)
         if (dest && allIds.has(dest)) {
           navigatedTargets.add(dest)
@@ -320,16 +321,75 @@ export function orderedSteppablePreviewFrames(
       }
     }
   }
-
-  const interactions = doc.prototype?.interactions ?? {}
-  for (const [sourceId, list] of Object.entries(interactions)) {
-    const sourceFrame = outerPrototypeFrame(doc, sourceId, parents)
-    if (!sourceFrame || !allIds.has(sourceFrame)) continue
-    for (const event of list) {
+  const visitEvents = (sourceFrame: string, events: ReadonlyArray<Interaction> | undefined) => {
+    if (!events) return
+    for (const event of events) {
       visitActions(sourceFrame, event.actions)
       visitActions(sourceFrame, event.endActions)
     }
   }
+  const readOverrideInteractions = (fields: unknown): Interaction[] | undefined => {
+    if (!fields || typeof fields !== 'object' || !Object.hasOwn(fields, 'prototypeInteractions')) return undefined
+    const raw = (fields as { prototypeInteractions?: unknown }).prototypeInteractions
+    return Array.isArray(raw) ? raw as Interaction[] : undefined
+  }
+  const visitUnmaterializedTemplate = (
+    sourceFrame: string,
+    templateId: string,
+    overrides: Record<string, Record<string, unknown>>,
+    coveredKeys: ReadonlySet<string>,
+    seenTemplates: Set<string>,
+  ) => {
+    const template = doc.nodes[templateId]
+    if (!template || seenTemplates.has(templateId)) return
+    seenTemplates.add(templateId)
+    for (const childId of template.children) {
+      const child = doc.nodes[childId]
+      if (!child) continue
+      const key = child.componentKey ?? child.id
+      if (!coveredKeys.has(key) && !coveredKeys.has(child.id)) {
+        const overrideEvents = readOverrideInteractions(overrides[key] ?? overrides[child.id])
+        if (overrideEvents) visitEvents(sourceFrame, overrideEvents)
+        else visitEvents(sourceFrame, doc.prototype?.interactions[child.id])
+      }
+      if (child.instance?.componentId) {
+        visitUnmaterializedTemplate(sourceFrame, child.instance.componentId, child.instance.overrides ?? {}, new Set(), seenTemplates)
+      }
+      visitUnmaterializedTemplate(sourceFrame, child.id, overrides, coveredKeys, seenTemplates)
+    }
+  }
+  const visitedNodes = new Set<string>()
+  const walkFrameSubtree = (sourceFrame: string, nodeId: string) => {
+    if (visitedNodes.has(nodeId)) return
+    visitedNodes.add(nodeId)
+    const currentNode = doc.nodes[nodeId]
+    if (!currentNode) return
+    visitEvents(sourceFrame, effectivePrototypeInteractions(doc, nodeId))
+    const materializedKeys = new Set<string>()
+    for (const childId of currentNode.children) {
+      const child = doc.nodes[childId]
+      if (child?.instanceOrigin?.owner === nodeId) {
+        materializedKeys.add(child.instanceOrigin.key)
+        materializedKeys.add(child.instanceOrigin.source)
+      }
+      walkFrameSubtree(sourceFrame, childId)
+    }
+    if (currentNode.instance) {
+      const overrides = currentNode.instance.overrides ?? {}
+      for (const [key, fields] of Object.entries(overrides)) {
+        if (key === '$root' || materializedKeys.has(key)) continue
+        const overrideEvents = readOverrideInteractions(fields)
+        if (overrideEvents) {
+          visitEvents(sourceFrame, overrideEvents)
+          materializedKeys.add(key)
+        }
+      }
+      if (currentNode.children.length === 0 && currentNode.instance.componentId) {
+        visitUnmaterializedTemplate(sourceFrame, currentNode.instance.componentId, overrides, materializedKeys, new Set())
+      }
+    }
+  }
+  for (const item of all) walkFrameSubtree(item.id, item.id)
 
   const flows = prototypeFlowsOnPage(doc, pageId).filter(flow => allIds.has(flow.startNode))
   const flowStarts = new Set(flows.map(flow => flow.startNode))

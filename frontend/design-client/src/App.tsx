@@ -1,4 +1,5 @@
 import { createExportActions } from './app-export-actions'
+import { followInlinePrototypeFrame } from './prototype-player-runtime'
 import { HostFileInput } from './HostFileInput'
 import { serializeDocumentJson } from './document-compact-json'
 import { webPath } from './web-path'
@@ -1077,7 +1078,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     if (activeCanvasOpening !== undefined) settleOpening(activeCanvasOpening, status)
   }, [desktopSession, editor, activeCanvasOpening, settleOpening])
-  useEffect(() => { setShowPrototype(false) }, [s.doc.id, s.page, showHome])
+  const followPrototypePageRef = useRef<string | null>(null)
+  useEffect(() => { followPrototypePageRef.current = null; setShowPrototype(false) }, [s.doc.id, showHome])
+  useEffect(() => { if (followPrototypePageRef.current === s.page) followPrototypePageRef.current = null; else setShowPrototype(false) }, [s.page])
   useEffect(() => { setLibraryGap(null) }, [locale, uiMode, s.doc.id, editor.sessionGeneration, showHome, showWorkspaceLibrary, showCatalog, showTools])
   const libraryGapBlock = libraryGap && libraryGap.documentId === s.doc.id && libraryGap.session === editor.sessionGeneration &&
     libraryGap.onHome === showHome && !showWorkspaceLibrary && !showCatalog && !showTools ? sketchOpenBlock(libraryGap.error) : null
@@ -3903,16 +3906,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         panelProps={{ inline: showPrototype.kind === 'inline', inlineCanvas: previewCanvas,
           presentation: showPrototype.kind !== 'inline', document: s.doc, pageId: s.page,
           startNode: resolveInitialFigmaStartNode(s.doc, s.page, s.selection, showPrototype.startNode, showPrototype.kind === 'inline'),
-          onFollowFrame: showPrototype.kind === 'inline' ? (id: string) => {
-            const doc = editor.state.doc, node = doc.nodes[id]
-            if (!node) return
-            const parents = allParents(doc)
-            let page = id
-            while (parents.has(page)) page = parents.get(page)!
-            if (page !== editor.state.page && doc.pages.some(item => item.id === page) && !editor.switchPage(page)) return
-            editor.select([id])
-            editor.requestReveal([id])
-          } : undefined,
+          onFollowFrame: showPrototype.kind === 'inline' ? (id: string) => followInlinePrototypeFrame(editor, id, followPrototypePageRef) : undefined,
           onTogglePresent: () => setShowPrototype(prev => prev ? { ...prev, kind: prev.kind === 'inline' ? 'present' : 'inline' } : false),
           onClose: () => setShowPrototype(false) }} />
       </ErrorBoundary>}

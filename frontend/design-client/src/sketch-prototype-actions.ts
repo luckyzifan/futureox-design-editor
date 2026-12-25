@@ -186,6 +186,7 @@ export function wrapSketchOverlayTarget(doc: DesignDocument, id: string) {
 }
 /** Only authored, editable layers can begin a Sketch wire. */
 export function sketchWireSources(editor: Editor) {
+  if (editor.readOnly) return []
   const { doc, page, selection } = editor.state, parents = editor.parentMap()
   if (!selection.every(id => interactivePath(doc, page, id, false, parents).length &&
       !doc.nodes[id].instanceOrigin && !['section', 'slice'].includes(doc.nodes[id].kind))) return []

@@ -1,10 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import { isSafePrototypeUrl, normalizeSafePrototypeUrl } from './prototype'
 
 /** Draft-first URL editor: intermediate empty or incomplete text stays local
- * and never reaches the atomic prototype validator. Blur/Enter commits only a
- * safe external URL; a rejected commit keeps the draft and reports the error. */
-export function PrototypeOpenLinkEditor({ url, openInNewTab, urlLabel, newTabLabel, tr, onCommit, onOpenInNewTabChange }: {
+ * and never reaches the atomic prototype validator. Blur/Enter/pending-edit
+ * boundaries commit only a safe external URL; a rejected commit keeps the
+ * draft and reports the error. */
+export function PrototypeOpenLinkEditor({ editor, url, openInNewTab, urlLabel, newTabLabel, tr, onCommit, onOpenInNewTabChange }: {
+  editor?: object
   url: string | undefined
   openInNewTab: boolean | undefined
   urlLabel: string
@@ -16,27 +19,56 @@ export function PrototypeOpenLinkEditor({ url, openInNewTab, urlLabel, newTabLab
 }) {
   const [draft, setDraft] = useState(url ?? '')
   const [error, setError] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+  const draftRef = useRef(draft)
+  const urlRef = useRef(url ?? '')
+  const skipBlurCommitRef = useRef(false)
+  draftRef.current = draft
+  urlRef.current = url ?? ''
   useEffect(() => {
-    setDraft(url ?? '')
+    const next = url ?? ''
+    urlRef.current = next
+    draftRef.current = next
+    setDraft(next)
     setError('')
-  }, [url])
-  const commit = () => {
-    const normalized = normalizeSafePrototypeUrl(draft)
+    if (editor) pendingEditsChanged(editor)
+  }, [editor, url])
+  const commit = (): boolean => {
+    const normalized = normalizeSafePrototypeUrl(draftRef.current)
     if (!normalized || !isSafePrototypeUrl(normalized)) {
       setError('Invalid external prototype URL or target')
-      return
+      return false
+    }
+    if (normalized === urlRef.current) {
+      draftRef.current = normalized
+      setDraft(normalized)
+      setError('')
+      if (editor) pendingEditsChanged(editor)
+      return true
     }
     const failure = onCommit(normalized)
     if (failure) {
       setError(failure)
-      return
+      return false
     }
+    urlRef.current = normalized
+    draftRef.current = normalized
     setDraft(normalized)
     setError('')
+    if (editor) pendingEditsChanged(editor)
+    return true
   }
+  const commitRef = useRef(commit)
+  commitRef.current = commit
+  useEffect(() => editor ? registerPendingEdit(editor, {
+    dirty: () => draftRef.current !== urlRef.current,
+    ownsTarget: target => target === inputRef.current,
+    commit: () => commitRef.current(),
+  }) : undefined, [editor])
   return (
     <div className="prototype-open-link-editor">
       <input
+        ref={inputRef}
         type="url"
         data-testid="prototype-open-link-url"
         aria-label={urlLabel}
@@ -44,18 +76,35 @@ export function PrototypeOpenLinkEditor({ url, openInNewTab, urlLabel, newTabLab
         value={draft}
         aria-invalid={error ? true : undefined}
         onChange={(ev) => {
-          setDraft(ev.target.value)
+          const next = ev.target.value
+          draftRef.current = next
+          setDraft(next)
           if (error) setError('')
+          if (editor) pendingEditsChanged(editor)
         }}
-        onBlur={commit}
+        onBlur={() => {
+          if (skipBlurCommitRef.current) {
+            skipBlurCommitRef.current = false
+            return
+          }
+          if (draftRef.current === urlRef.current && urlRef.current !== '') return
+          commit()
+        }}
         onKeyDown={(ev) => {
+          if (ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229) return
           if (ev.key === 'Enter') {
             ev.preventDefault()
+            ev.stopPropagation()
             commit()
           } else if (ev.key === 'Escape') {
             ev.preventDefault()
-            setDraft(url ?? '')
+            ev.stopPropagation()
+            skipBlurCommitRef.current = true
+            draftRef.current = urlRef.current
+            setDraft(urlRef.current)
             setError('')
+            if (editor) pendingEditsChanged(editor)
+            ev.currentTarget.blur()
           }
         }}
       />

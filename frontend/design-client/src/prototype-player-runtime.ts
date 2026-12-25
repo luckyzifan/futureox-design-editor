@@ -1,6 +1,6 @@
 import { nestedPrototypeScroll, nestedPrototypeView } from './prototype-nested-scroll'
 import { sketchVisibility } from './sketch-visibility'
-import type { SceneEntry } from './geometry'
+import { allParents, type SceneEntry } from './geometry'
 import type { Bounds, DesignDocument, Point } from './model'
 import { unwindMaintainedInteractions, type PrototypeState } from './prototype'
 
@@ -219,4 +219,33 @@ export function installPrototypePointerPan(options: {
     window.removeEventListener('pointerup', up)
     window.removeEventListener('pointercancel', up)
   }
+}
+
+/** Reveal the current inline preview screen in the canvas, marking any
+ * cross-page jump so the editor's page-switch effect does not unmount the
+ * active mini-preview (#6711). */
+export function followInlinePrototypeFrame(
+  editor: {
+    state: { doc: DesignDocument; page: string }
+    switchPage: (page: string) => boolean
+    select: (ids: string[]) => void
+    requestReveal: (ids: string[]) => void
+  },
+  id: string,
+  followPageRef: { current: string | null },
+) {
+  const doc = editor.state.doc
+  if (!doc.nodes[id]) return
+  const parents = allParents(doc)
+  let page = id
+  while (parents.has(page)) page = parents.get(page) ?? page
+  if (page !== editor.state.page && doc.pages.some(item => item.id === page)) {
+    followPageRef.current = page
+    if (!editor.switchPage(page)) {
+      followPageRef.current = null
+      return
+    }
+  }
+  editor.select([id])
+  editor.requestReveal([id])
 }

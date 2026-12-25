@@ -5,7 +5,7 @@ import { computeEffectiveLayerOpacity, computeVideoLocalClipPath, PrototypeVideo
 import { overlayMotionFrames } from './prototype-overlay-motion'
 import { shouldUseTransparentOverlay } from './prototype-preview-layout'
 import { rasterUri } from './raster-assets'
-import { effectivePrototypeInteractions, normalizeSafePrototypeUrl, type Interaction, type PrototypeMediaRuntime, type SketchOverlayMotion } from './prototype'
+import { effectivePrototypeInteractions, normalizeSafePrototypeUrl, prototypeFrameView, type Interaction, type PrototypeMediaRuntime, type SketchOverlayMotion } from './prototype'
 import { collectTextLinkHotspots } from './prototype-player-helpers'
 import { reducedMotionRequested } from './prototype-motion'
 import { useProfessionalDialogText } from './professional-dialog-messages'
@@ -18,6 +18,8 @@ import { isAxisAlignedHotspotMatrix, nestedPrototypeLocalClip, prototypeHotspotS
 export function Overlay({
   sketch,
   motion,
+  dissolvePrevious,
+  dissolveOpacity,
   doc,
   id,
   pageId,
@@ -34,6 +36,8 @@ export function Overlay({
 }: {
   sketch: boolean
   motion?: SketchOverlayMotion
+  dissolvePrevious?: { document: DesignDocument; opacity: number }
+  dissolveOpacity?: number
   doc: DesignDocument
   id: string
   pageId: string
@@ -227,6 +231,15 @@ export function Overlay({
     afterDelayTimersRef.current.clear()
     afterDelayFiredRef.current.clear()
   }, [])
+  const previousIsolatedDoc = useMemo(() => {
+    if (!dissolvePrevious || !dissolvePrevious.document.nodes[id]) return undefined
+    try {
+      return prototypeFrameView(dissolvePrevious.document, id).document
+    } catch (error) {
+      void error
+      return undefined
+    }
+  }, [dissolvePrevious?.document, id])
   return (
     <div
       className="prototype-overlay"
@@ -248,6 +261,26 @@ export function Overlay({
       }}
     >
       <div style={{ position: 'relative', width: contentWidth, height: contentHeight }}>
+      {dissolvePrevious && previousIsolatedDoc && (
+        <div
+          data-testid="prototype-overlay-previous-layer"
+          aria-hidden="true"
+          style={{ position: 'absolute', inset: 0, pointerEvents: 'none', opacity: dissolvePrevious.opacity }}
+        >
+          {transparent ? <TransparentOverlay doc={dissolvePrevious.document} id={id} pageId={pageId} box={box} zoom={zoom} /> :
+          <KernelSurface
+            document={previousIsolatedDoc}
+            pageId={pageId}
+            width={Math.ceil(contentWidth)}
+            height={Math.ceil(contentHeight)}
+            view={{ x: -box.x * zoom, y: -box.y * zoom, zoom }}
+            grid={false}
+            suppressLoadingPlaceholder
+            gpuFallbackOnBusy
+          />}
+        </div>
+      )}
+      <div style={dissolveOpacity !== undefined ? { opacity: dissolveOpacity } : undefined}>
       {transparent ? <TransparentOverlay doc={viewDoc} id={id} pageId={pageId} box={box} zoom={zoom} /> :
       <KernelSurface
         document={{ ...viewDoc, nodes }}
@@ -259,6 +292,7 @@ export function Overlay({
         suppressLoadingPlaceholder
         gpuFallbackOnBusy
       />}
+      </div>
       {viewEntries
         .filter((e) => {
           if (!children.has(e.id)) return false
