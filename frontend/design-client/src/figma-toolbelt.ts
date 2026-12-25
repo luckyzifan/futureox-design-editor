@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { setPrototypeTab } from './prototype-chrome'
 
 /** Figma Design / Draw is editor chrome, not a document property.
  * Session-local so a saved preference cannot open Draw for every file. */
@@ -16,6 +17,7 @@ export function figmaDrawMode() {
 export function setFigmaDrawMode(next: boolean) {
   if (draw === next) return
   draw = next
+  if (next) setPrototypeTab('design')
   emit()
 }
 

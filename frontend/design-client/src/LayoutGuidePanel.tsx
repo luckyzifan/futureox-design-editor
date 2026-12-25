@@ -7,6 +7,7 @@ import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-styl
 import { MenuSelect } from './MenuSelect'
 import type { Editor } from './engine'
 import { NumberField } from './fields'
+import { isEffectivelyLocked } from './layer-lock'
 import { defaultLayoutGrid, MAX_LAYOUT_GRIDS, type DesignNode, type LayoutGrid } from './model'
 import { getNumberFormat } from './intl-text'
 import { commitPendingEdits } from './pending-edits'
@@ -108,8 +109,9 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
   const firstSignature = targetFrames.length > 1 ? JSON.stringify(firstGrids) : ''
   const mixed = targetFrames.length > 1 && targetFrames.some(item => JSON.stringify(frameGrids(item)) !== firstSignature)
   const grids = mixed ? [] : firstGrids
-  const allLocked = targetFrames.every(item => item.locked)
-  const units = propertyUnits(editor.state.doc, frame.id, editor.parentMap())
+  const parents = editor.parentMap()
+  const allLocked = targetFrames.every(item => isEffectivelyLocked(editor.state.doc, item.id, parents))
+  const units = propertyUnits(editor.state.doc, frame.id, parents)
   const [active, setActive] = useState<{ index: number; trigger: HTMLButtonElement } | null>(null)
   const popover = useRef<HTMLDivElement>(null)
   const popoverId = useId()

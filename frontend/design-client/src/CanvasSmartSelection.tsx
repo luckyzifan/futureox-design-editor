@@ -9,6 +9,7 @@ import type {CanvasCamera,CanvasSize} from './canvas-camera'
 import {screenToWorld} from './canvas-camera'
 import {smartSelection,smartSelectionForLayer,smartSpacing,smartReorder,type SmartSelection} from './smart-selection'
 import { canTidySelection, tidySelection } from './alignment-availability'
+import { useFigmaDevMode } from './figma-dev-mode'
 import { SKETCH_SELECTION } from './selection-blue'
 
 const gapHandleSize = 12
@@ -30,6 +31,7 @@ function gapBand(prev: Bounds, next: Bounds, axis: 'x' | 'y'): Bounds {
 
 function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Editor;view:CanvasCamera;size:CanvasSize;entries?:readonly SceneEntry[];visible:boolean}){
   const { uiMode, locale } = useInterfacePreferences()
+  const devInspect = useFigmaDevMode() && uiMode === 'figma'
   const panel = useEditorPanelSlice(
     editor,
     state => ({
@@ -49,7 +51,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   visibleRef.current=visible
   const selectionKey=panel.selection.join('\n'),page=panel.page,session=editor.sessionGeneration
   const cancel=()=>{const a=active.current;active.current=null;setLabel(null);if(a?.session===editor.sessionGeneration&&a.page===editor.state.page)editor.cancel();a?.action.cancel()}
-  useEffect(()=>{cancel();setMarked([]);setHover(false);setHoverAxis(null)},[session,page,selectionKey,panel.tool])
+  useEffect(()=>{cancel();setMarked([]);setHover(false);setHoverAxis(null)},[session,page,selectionKey,panel.tool,devInspect])
   // Undo/redo can keep the same selection id while moving the layer back out
   // from under a stationary pointer. Clear the inferred hover handles with
   // the history change instead of leaving stale dots outside the new box.
@@ -126,7 +128,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
     }
     return editor.selectionBounds()
   }, [model, tidyOffer, entries, editor, doc, page, selection])
-  if (areaBox && Number.isFinite(areaBox.width) && Number.isFinite(areaBox.height)) {
+  if (!devInspect && areaBox && Number.isFinite(areaBox.width) && Number.isFinite(areaBox.height)) {
     const pad = 16
     const extra = tidyOffer ? 40 : 0
     hoverBox.current = {
@@ -136,7 +138,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
       bottom: (areaBox.y + areaBox.height) * view.zoom + view.y + pad + extra,
     }
   } else hoverBox.current = null
-  if((!model&&!tidyOffer)||panel.tool!=='select')return null
+  if(devInspect||(!model&&!tidyOffer)||panel.tool!=='select')return null
   if (uiMode === 'sketch' && model && !active.current && areaBox) {
     if (Math.max(areaBox.width, areaBox.height) * view.zoom < gapHandleSize) return null
   }

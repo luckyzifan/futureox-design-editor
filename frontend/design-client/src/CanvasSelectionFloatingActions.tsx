@@ -11,6 +11,8 @@ import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { sketchComponentAction } from './sketch-variants'
 import { parentComponentId } from './component-navigation'
+import { useFigmaDevMode } from './figma-dev-mode'
+import { isEffectivelyLocked } from './layer-lock'
 import { MultiEditVariantsButton } from './MultiEditVariantsButton'
 
 export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloatingActions({
@@ -34,9 +36,13 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
 }) {
   const shortcutProfile = useShortcutProfile()
   const shortcutProfileMode = useShortcutProfileMode()
+  const devMode = useFigmaDevMode()
+  if (uiMode === 'figma' && devMode) return null
+  const parents = editor.parentMap(editor.state.doc)
+  const locked = isEffectivelyLocked(editor.state.doc, node.id, parents)
   const backTarget = uiMode === 'sketch'
-    ? parentComponentId(editor.state.doc, node.id, editor.parentMap(editor.state.doc)) : undefined
-  const multiEditButton = uiMode === 'figma' ? (() => {
+    ? parentComponentId(editor.state.doc, node.id, parents) : undefined
+  const multiEditButton = uiMode === 'figma' && !locked ? (() => {
     const corner = worldToScreen(displayView, apply(matrix, { x: 0, y: 0 }))
     const left = Math.max(8, Math.min(corner.x, Math.max(8, size.width - 148)))
     const top = Math.max(60, Math.min(corner.y, Math.max(60, size.height - 32)))
@@ -80,7 +86,7 @@ export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloat
     }
   }
   if (uiMode === 'figma') {
-    if (!node.componentSet) return <>{backButton}{multiEditButton}</>
+    if (locked || !node.componentSet) return <>{backButton}{multiEditButton}</>
     const firstVariant = node.children.find(cid => !!editor.state.doc.nodes[cid]?.component)
     if (!firstVariant) return <>{backButton}{multiEditButton}</>
     const corner = worldToScreen(displayView, apply(matrix, { x: node.width / 2, y: node.height }))

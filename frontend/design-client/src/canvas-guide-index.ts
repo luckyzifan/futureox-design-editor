@@ -10,10 +10,54 @@ import {
   smartGuideTargets,
 } from './canvas-smart-guides'
 
+export type CanvasGuideIndexKey = {
+  rulers: boolean
+  ids: readonly string[]
+  spacing: boolean
+  peerOnly: boolean
+  layoutGuides: boolean
+}
+
+export type CanvasGuideIndexCache = CanvasGuideIndexKey & {
+  drag: Drag
+  dimensionTargets?: ReturnType<typeof createCanvasGuideIndex>['dimensionTargets']
+  index: ReturnType<typeof createSmartGuidesIndex>
+}
+
 // The Sketch canvas only draws its default page layout after it is revealed.
 // Use the same visibility decision for snapping (including undefined settings).
 export function canvasLayoutGuidesVisible(editor: Editor, mode: 'figma' | 'sketch') {
   return mode === 'sketch' ? sketchLayoutShown(editor) : editor.state.showAuthoredLayout !== false
+}
+
+/** Single source of truth for smart-guide index cache validation and construction. */
+export function canvasGuideIndexKey(
+  editor: Editor,
+  d: Drag,
+  uiMode: 'figma' | 'sketch',
+): CanvasGuideIndexKey {
+  return {
+    rulers: !!editor.state.rulers &&
+      (uiMode !== 'sketch' || interfacePreference.getSnapshot().sketchGuides !== false),
+    ids: d.ids,
+    spacing: d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale',
+    peerOnly: uiMode === 'sketch',
+    layoutGuides: canvasLayoutGuidesVisible(editor, uiMode),
+  }
+}
+
+export function canvasGuideIndexMatches(
+  cached: ({ drag: Drag } & CanvasGuideIndexKey) | null | undefined,
+  d: Drag,
+  key: CanvasGuideIndexKey,
+): boolean {
+  return !!cached &&
+    cached.drag === d &&
+    cached.rulers === key.rulers &&
+    cached.ids === key.ids &&
+    cached.spacing === key.spacing &&
+    cached.peerOnly === key.peerOnly &&
+    cached.layoutGuides === key.layoutGuides
 }
 
 /** Build one owned kernel smart-guide index for a gesture's target set,
@@ -24,9 +68,8 @@ export function createCanvasGuideIndex(
   d: Drag,
   uiMode: 'figma' | 'sketch',
 ) {
-  const spacing = d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale'
-  const peerOnly = uiMode === 'sketch'
-  const layoutGuides = canvasLayoutGuidesVisible(editor, uiMode)
+  const key = canvasGuideIndexKey(editor, d, uiMode)
+  const { spacing, peerOnly, layoutGuides, rulers: rulersVisible } = key
   const targetEntries = d.sourceEntries || entries
   const targetDocument = d.sourceDocument || editor.state.doc
   const { parent, siblings, spacingTargets, excluded } = smartGuideTargets(
@@ -43,8 +86,6 @@ export function createCanvasGuideIndex(
     if (uiMode === 'sketch' && pageId && !excluded.has(pageId)) frameIds.push(pageId)
     siblings.push(...layoutGridSnapTargets(targetDocument, frameIds, excluded))
   }
-  const rulersVisible = !!editor.state.rulers &&
-    (uiMode !== 'sketch' || interfacePreference.getSnapshot().sketchGuides !== false)
   if (rulersVisible) {
     for (const guide of worldGuides(targetDocument, editor.state.page, targetEntries)) {
       if (excluded.has(guide.owner)) continue
@@ -67,11 +108,7 @@ export function createCanvasGuideIndex(
     }
   }
   return {
-    rulers: rulersVisible,
-    ids: d.ids,
-    spacing,
-    peerOnly,
-    layoutGuides,
+    ...key,
     dimensionTargets,
     index: createSmartGuidesIndex(parent, siblings, spacingTargets),
   }
