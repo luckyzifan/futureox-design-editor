@@ -807,3 +807,37 @@ test('#6061 mixed rich text shows Mixed for font family, style, spacing, line he
   expect(find(tree, (el: any) => el?.props?.['data-testid'] === 'text-align-mixed')).toBeTruthy()
   h.unmount()
 })
+
+test('#5879 baseline controls are visible, range-aware, and variable axes are not hidden in collapsed details', async () => {
+  await loadFontFixture()
+  const f = fixture(), h = harness()
+  let tree = panel(f, h)
+  const insideClosedDetails = (root: any, predicate: (value: any) => boolean, closed = false): boolean => {
+    if (!root || typeof root !== 'object') return false
+    const nextClosed = closed || (root.type === 'details' && !root.props?.open)
+    if (nextClosed && predicate(root)) return true
+    for (const child of [root.props?.children].flat(Infinity)) {
+      if (insideClosedDetails(child, predicate, nextClosed)) return true
+    }
+    return false
+  }
+  const slider = (value: any) => value?.props?.['data-testid'] === 'fvar-axis-slider-wght'
+  expect(find(tree, slider)).toBeTruthy()
+  expect(insideClosedDetails(tree, slider)).toBe(false)
+  const baselineField = () => find(panel(f, h), (el: any) => el?.props?.label === '基线偏移')
+  const offsetField = baselineField()
+  expect(offsetField).toBeTruthy()
+  offsetField.props.onChange(4)
+  expect(f.editor.state.doc.nodes[f.text.id].textRuns?.[0]?.baselineOffset).toBe(4)
+  tree = panel(f, h)
+  expect(baselineField().props.value).toBe(4)
+  find(tree, byLabel('上标')).props.onClick()
+  expect(f.editor.state.doc.nodes[f.text.id].textRuns?.[0]?.baselineOffset).toBeGreaterThan(0)
+  tree = panel(f, h)
+  find(tree, byLabel('下标')).props.onClick()
+  expect(f.editor.state.doc.nodes[f.text.id].textRuns?.[0]?.baselineOffset).toBeLessThan(0)
+  tree = panel(f, h)
+  find(tree, byLabel('使用默认基线')).props.onClick()
+  expect(f.editor.state.doc.nodes[f.text.id].textRuns?.[0]?.baselineOffset).toBeUndefined()
+  h.unmount()
+})

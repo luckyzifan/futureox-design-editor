@@ -559,7 +559,9 @@ export type DocumentFontAuditEntry = {
   fontId: string | null
   family: string
   postscript?: string
-  status: 'embedded' | 'builtin' | 'missing'
+  status: 'embedded' | 'builtin' | 'installed' | 'missing'
+  /** Installed local source-face name for an unembedded reference. */
+  sourceName?: string
   embedded: boolean
   unused: boolean
   layerCount: number
@@ -711,6 +713,74 @@ export function auditDocumentFonts(doc: DesignDocument, localFonts: readonly Fon
     })
   }
 
+  // Installed local faces referenced by source names but not embedded yet.
+  // They remain local references until the user explicitly embeds bytes.
+  const installedRows = localFonts.length
+    ? unmatchedEditableSourceFontUsage(doc).filter(row =>
+        row.digestReferences === 0 && !!resolveListedFace(row.name, localFonts))
+    : []
+  if (installedRows.length) {
+    const installedNameSet = new Set(installedRows.map(row => row.name))
+    const installedLayers = new Map<string, Set<string>>()
+    const installedWeights = new Map<string, Set<number>>()
+    const installedStyles = new Map<string, number>()
+    const noteInstalled = (name: string, layerId: string, weight?: number) => {
+      const layers = installedLayers.get(name) ?? new Set<string>()
+      layers.add(layerId)
+      installedLayers.set(name, layers)
+      if (typeof weight === 'number' && Number.isFinite(weight)) {
+        const weights = installedWeights.get(name) ?? new Set<number>()
+        weights.add(Math.round(weight))
+        installedWeights.set(name, weights)
+      }
+    }
+    for (const layer of Object.values(doc.nodes)) {
+      if (layer.kind !== 'text') continue
+      const src = sourceFonts(doc, layer)
+      const baseId = layer.textStyle?.fontId ?? 'default'
+      const baseWeight = layer.textStyle?.weight ?? 400
+      if (typeof src.style === 'string' && baseId === 'default' && installedNameSet.has(src.style)) {
+        noteInstalled(src.style, layer.id, baseWeight)
+      }
+      for (const [index, name] of Object.entries(src.runs ?? {})) {
+        const run = layer.textRuns?.[Number(index)]
+        if (run && typeof name === 'string' && (run.fontId ?? baseId) === 'default' && installedNameSet.has(name)) {
+          noteInstalled(name, layer.id, run.weight ?? baseWeight)
+        }
+      }
+    }
+    for (const styleId of Object.keys(doc.designSystem?.styles ?? {})) {
+      const style = doc.designSystem?.styles?.[styleId]
+      if (!style || style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
+      const { name } = sharedTextStyleFontSource(doc, styleId)
+      if (!name || !installedNameSet.has(name)) continue
+      installedStyles.set(name, (installedStyles.get(name) ?? 0) + 1)
+      const weight = (style.value as { weight?: unknown }).weight
+      if (typeof weight === 'number' && Number.isFinite(weight)) {
+        const weights = installedWeights.get(name) ?? new Set<number>()
+        weights.add(Math.round(weight))
+        installedWeights.set(name, weights)
+      }
+    }
+    for (const row of installedRows) {
+      const face = resolveListedFace(row.name, localFonts)
+      entries.push({
+        key: `installed:${row.name}`,
+        fontId: null,
+        family: row.name,
+        postscript: face?.postscript ?? row.name,
+        sourceName: row.name,
+        status: 'installed',
+        embedded: false,
+        unused: false,
+        layerCount: installedLayers.get(row.name)?.size ?? 0,
+        styleCount: installedStyles.get(row.name) ?? 0,
+        weights: [...(installedWeights.get(row.name) ?? [])].sort((a, b) => a - b),
+        byteSize: 0,
+      })
+    }
+  }
+
   const missingNames = missingEditableSourceFontUsage(doc, localFonts).map(row => row.name)
   const missingNameSet = new Set(missingNames)
   const missingLayerCounts = new Map<string, Set<string>>()
@@ -801,6 +871,226 @@ export function pruneUnusedEmbeddedFonts(editor: Editor): EmbeddedFontPruneResul
       result.status === 'rejected'
         ? result.message
         : `已清理 ${targets.size} 个未使用的嵌入字体（释放 ${formatFontByteSize(freedBytes)}）`,
+  }
+}
+
+function ensureDesignSystem(doc: DesignDocument) {
+  return doc.designSystem ??= { collections: {}, variables: {}, activeModes: {}, styles: {}, libraries: {} }
+}
+
+function addInstalledFontReference(doc: DesignDocument, family: string, primary: string) {
+  const system = ensureDesignSystem(doc)
+  const containers = system.sketchContainers ??= {}
+  const current = Array.isArray(containers.nonEmbeddedFontReferences)
+    ? containers.nonEmbeddedFontReferences as unknown[]
+    : []
+  const familyKey = family.toLowerCase()
+  const names = [primary || family].filter(Boolean)
+  const present = current.some(entry => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false
+    const record = entry as { fontFamilyName?: unknown; postscriptNames?: unknown }
+    if (typeof record.fontFamilyName === 'string' && record.fontFamilyName.toLowerCase() === familyKey) return true
+    return Array.isArray(record.postscriptNames) && record.postscriptNames.some(name =>
+      typeof name === 'string' && names.some(candidate => candidate.toLowerCase() === name.toLowerCase()))
+  })
+  if (present) return
+  current.push({ _class: 'fontReference', fontFamilyName: family, postscriptNames: names })
+  containers.nonEmbeddedFontReferences = current
+}
+
+function clearResolvedSourceNames(source: {
+  style?: string
+  runs?: Record<string, string>
+  resolved?: string[]
+  digest?: string
+  runDigests?: Record<string, string>
+}, reverted: ReadonlySet<string>) {
+  const activeNames = new Set<string>()
+  if (source.style) activeNames.add(source.style)
+  for (const name of Object.values(source.runs ?? {})) if (name) activeNames.add(name)
+  if (source.resolved) {
+    const resolved = source.resolved.filter(name => activeNames.has(name) && !reverted.has(name))
+    if (resolved.length) source.resolved = resolved
+    else delete source.resolved
+  }
+  if (source.runDigests) {
+    const digests = Object.fromEntries(Object.entries(source.runDigests).filter(([index]) => source.runs?.[index]))
+    if (Object.keys(digests).length) source.runDigests = digests
+    else delete source.runDigests
+  }
+}
+
+/** Remove only the embedded bytes of a document font. Text keeps a local
+ * installed-font reference (source metadata + Sketch fontReference) instead
+ * of resetting to the default typeface. */
+export function unembedFont(editor: Editor, fontId: string): EmbeddedFontPruneResult {
+  if (!commitPendingEdits(editor)) {
+    return { status: 'blocked', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: editor.state.message }
+  }
+  const existing = editor.state.doc.fonts?.[fontId]
+  if (!existing) {
+    return { status: 'unchanged', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: '嵌入字体不存在' }
+  }
+  const freedBytes = base64DecodedByteLength(existing.data)
+  const primary = (existing.postscript?.trim() || existing.family?.trim() || fontId).slice(0, 512)
+  const family = (existing.family?.trim() || primary).slice(0, 512)
+  let reassignedLayers = 0
+  const result = editor.change('取消嵌入字体', doc => {
+    if (!doc.fonts?.[fontId]) return
+    const system = ensureDesignSystem(doc)
+    const records = system.fontSources ??= {}
+    addInstalledFontReference(doc, family, primary)
+    for (const layer of Object.values(doc.nodes)) {
+      let touched = false
+      const baseChanged = layer.textStyle?.fontId === fontId
+      const nextSource = {
+        ...(() => {
+          const source = sourceFonts(doc, layer)
+          return {
+            ...(source.style ? { style: source.style } : {}),
+            ...(source.runs ? { runs: { ...source.runs } } : {}),
+            ...(source.resolved ? { resolved: [...source.resolved] } : {}),
+            ...(source.digest ? { digest: source.digest } : {}),
+            ...(source.runDigests ? { runDigests: { ...source.runDigests } } : {}),
+          }
+        })(),
+      } as { style?: string; runs?: Record<string, string>; resolved?: string[]; digest?: string; runDigests?: Record<string, string> }
+      const reverted = new Set<string>()
+      if (baseChanged && layer.textStyle) {
+        layer.textStyle.fontId = 'default'
+        if (!nextSource.style) nextSource.style = primary
+        reverted.add(nextSource.style ?? primary)
+        touched = true
+      }
+      if (layer.textStyle?.fallbacks?.includes(fontId)) {
+        layer.textStyle.fallbacks = [...new Set(layer.textStyle.fallbacks.map(id => id === fontId ? 'default' : id))]
+        touched = true
+      }
+      for (const [index, run] of (layer.textRuns ?? []).entries()) {
+        if (run.fontId !== fontId) continue
+        run.fontId = 'default'
+        nextSource.runs ??= {}
+        nextSource.runs[String(index)] ||= primary
+        reverted.add(nextSource.runs[String(index)])
+        touched = true
+      }
+      if (touched) {
+        clearResolvedSourceNames(nextSource, reverted)
+        if (nextSource.style || nextSource.runs || nextSource.resolved || nextSource.digest) {
+          records[layer.id] = nextSource
+        } else {
+          delete records[layer.id]
+        }
+        const metadata = system.sketchContainers?.nodeMetadata as
+          | Record<string, { bindings?: Record<string, unknown> }>
+          | undefined
+        const metadataEntry = metadata?.[layer.id]
+        if (metadataEntry?.bindings && Object.hasOwn(metadataEntry.bindings, 'sketchSourceFonts')) {
+          delete metadataEntry.bindings.sketchSourceFonts
+        }
+        reassignedLayers += 1
+      }
+      if (layer.instance?.overrides) {
+        for (const override of Object.values(layer.instance.overrides)) {
+          const ts = override.textStyle as { fontId?: string; fallbacks?: string[] } | undefined
+          if (ts?.fontId === fontId) ts.fontId = 'default'
+          if (Array.isArray(ts?.fallbacks) && ts.fallbacks.includes(fontId)) {
+            ts.fallbacks = [...new Set(ts.fallbacks.map(id => id === fontId ? 'default' : id))]
+          }
+          const runs = Array.isArray(override.textRuns) ? (override.textRuns as Array<{ fontId?: string }>) : undefined
+          if (runs) for (const run of runs) if (run?.fontId === fontId) run.fontId = 'default'
+        }
+      }
+    }
+    for (const [styleId, style] of Object.entries(system.styles)) {
+      if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
+      const value = style.value as { fontId?: string; fallbacks?: string[] }
+      const fidelity = (system.sketchContainers?.sharedStyleFidelity as
+        Record<string, { model?: { value?: unknown } }> | undefined)?.[styleId]?.model?.value
+      const fidelityValue = fidelity && typeof fidelity === 'object' && !Array.isArray(fidelity)
+        ? fidelity as { fontId?: string; fallbacks?: string[] }
+        : undefined
+      let styleChanged = false
+      if (value.fontId === fontId) { value.fontId = 'default'; styleChanged = true }
+      if (fidelityValue?.fontId === fontId) { fidelityValue.fontId = 'default'; styleChanged = true }
+      if (Array.isArray(value.fallbacks) && value.fallbacks.includes(fontId)) {
+        value.fallbacks = [...new Set(value.fallbacks.map(id => id === fontId ? 'default' : id))]
+        styleChanged = true
+      }
+      if (Array.isArray(fidelityValue?.fallbacks) && fidelityValue.fallbacks.includes(fontId)) {
+        fidelityValue.fallbacks = [...new Set(fidelityValue.fallbacks.map(id => id === fontId ? 'default' : id))]
+        styleChanged = true
+      }
+      if (!styleChanged) continue
+      const previous = records[styleId] ?? sharedTextStyleFontSource(doc, styleId).source
+      const nextSource = {
+        ...(previous.style ? { style: previous.style } : {}),
+        ...(previous.runs ? { runs: { ...previous.runs } } : {}),
+        ...(previous.resolved ? { resolved: [...previous.resolved] } : {}),
+        ...(previous.digest ? { digest: previous.digest } : {}),
+        ...(previous.runDigests ? { runDigests: { ...previous.runDigests } } : {}),
+      } as { style?: string; runs?: Record<string, string>; resolved?: string[]; digest?: string; runDigests?: Record<string, string> }
+      if (!nextSource.style) nextSource.style = primary
+      clearResolvedSourceNames(nextSource, new Set([nextSource.style ?? primary, primary]))
+      records[styleId] = nextSource
+    }
+    const sourceLayouts = system.sketchContainers?.textSourceLayouts as
+      | Record<string, { instances?: Record<string, { fontId?: string }> }>
+      | undefined
+    if (sourceLayouts) {
+      for (const entry of Object.values(sourceLayouts)) {
+        if (!entry?.instances) continue
+        for (const inst of Object.values(entry.instances)) if (inst?.fontId === fontId) inst.fontId = 'default'
+      }
+    }
+    if (doc.fonts) {
+      const next = { ...doc.fonts }
+      delete next[fontId]
+      doc.fonts = Object.keys(next).length ? next : undefined
+    }
+  })
+  return {
+    status: result.status === 'committed' ? 'committed' : result.status === 'rejected' ? 'rejected' : 'unchanged',
+    removedCount: result.status === 'committed' ? 1 : 0,
+    freedBytes: result.status === 'committed' ? freedBytes : 0,
+    reassignedLayers: result.status === 'committed' ? reassignedLayers : 0,
+    message:
+      result.status === 'rejected'
+        ? result.message
+        : `已取消嵌入字体「${existing.family}」（释放 ${formatFontByteSize(freedBytes)}，保留本机字体引用）`,
+  }
+}
+
+/** Embed bytes for a locally installed source font and bind the matching text
+ * references to the new document resource in one undo step. */
+export function embedSourceFont(
+  editor: Editor,
+  sourceName: string,
+  fontId: string,
+  resource: FontResource,
+): EmbeddedFontPruneResult {
+  if (!commitPendingEdits(editor)) {
+    return { status: 'blocked', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: editor.state.message }
+  }
+  if (!sourceName || !fontId || fontId === 'default') {
+    return { status: 'blocked', removedCount: 0, freedBytes: 0, reassignedLayers: 0, message: '字体标识无效' }
+  }
+  let changed = 0
+  const result = editor.change('嵌入字体', doc => {
+    const edit = matchSourceFontsInDocument(doc, new Map([[sourceName, { id: fontId, resource }]]))
+    changed = edit.changed
+    if (!changed) throw Error('未找到使用该字体的文本引用')
+  })
+  const freedBytes = base64DecodedByteLength(resource.data)
+  return {
+    status: result.status === 'committed' ? 'committed' : result.status === 'rejected' ? 'rejected' : 'unchanged',
+    removedCount: result.status === 'committed' ? 1 : 0,
+    freedBytes: 0,
+    reassignedLayers: result.status === 'committed' ? changed : 0,
+    message:
+      result.status === 'rejected'
+        ? result.message
+        : `已嵌入字体「${sourceName}」（${formatFontByteSize(freedBytes)}）`,
   }
 }
 

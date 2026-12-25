@@ -10,15 +10,18 @@ import {
   auditDocumentFonts,
   base64DecodedByteLength,
   documentFontChoices,
+  embedSourceFont,
   formatFontByteSize,
   missingEditableSourceFontUsage,
   pruneUnusedEmbeddedFonts,
   removeEmbeddedFont,
   replaceFontReferences,
   searchFontChoices,
+  unembedFont,
   unmatchedEditableSourceFontUsage,
+  type DocumentFontAuditEntry,
 } from './font-management'
-import { abeezeeAbsentFaceDiagnosis } from './font-catalog'
+import { abeezeeAbsentFaceDiagnosis, resolveListedFace } from './font-catalog'
 import { bundledImportFonts, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-fonts'
 import { suggestDocumentFont, substituteMissingFonts, suggestionNote, type FontDecision } from './font-substitution'
@@ -70,6 +73,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
   const setDetach = onDetachSharedStyleChange || setLocalDetach
   const [message, setMessage] = useState<PropertyStatus>('')
   const [missingOverrides, setMissingOverrides] = useState<Record<string, string>>({})
+  const [embeddingSource, setEmbeddingSource] = useState<string | null>(null)
   const [missingQuery, setMissingQuery] = useState('')
   const filtered = useMemo(() => searchFontChoices(choices, query), [choices, query])
   const confirming = useRef(false)
@@ -276,6 +280,50 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
       confirming.current = false
     }
   }
+  const embedInstalledFont = async (entry: DocumentFontAuditEntry) => {
+    const name = entry.sourceName ?? entry.family
+    const localFont = resolveListedFace(name, localFonts)
+    if (!localFont) {
+      setMessage({ zh: '未找到本机字体文件', en: 'The local font file was not found.' })
+      return
+    }
+    if (!commitPendingEdits(editor)) return
+    const sourceDoc = editor.state.doc, session = editor.sessionGeneration
+    setEmbeddingSource(name)
+    try {
+      const resolved = await resolveFontStyleResource({
+        key: localFont.id,
+        label: localFontLabel(localFont),
+        weight: localFont.weight ?? 400,
+        italic: !!localFont.italic,
+        source: 'local',
+        localFont,
+        postscript: localFont.postscript ?? entry.postscript,
+        variable: localFont.variable,
+      }, undefined, sourceDoc.fonts)
+      if (editor.sessionGeneration !== session || editor.state.doc !== sourceDoc) return
+      if (!resolved.resource) {
+        setMessage({ zh: '本机字体没有可嵌入的字形文件', en: 'The local font has no embeddable font file.' })
+        return
+      }
+      const bytes = base64DecodedByteLength(resolved.resource.data)
+      if (!documentFontBudgetAllows(sourceDoc.fonts, { bytes }, 0, 1)) {
+        setMessage({ zh: '嵌入字体超出文档容量', en: 'The embedded font exceeds the document capacity.' })
+        return
+      }
+      if (!commitPendingEdits(editor)) return
+      const res = embedSourceFont(editor, name, resolved.fontId, resolved.resource)
+      setMessage(
+        res.status === 'committed'
+          ? { zh: res.message, en: `Embedded "${entry.family}" (${formatFontByteSize(bytes)}).` }
+          : res.message,
+      )
+    } catch (error) {
+      if (editor.sessionGeneration === session) setMessage(fontAccessStatus(error))
+    } finally {
+      setEmbeddingSource(current => current === name ? null : current)
+    }
+  }
   const textIds = useMemo(() => selected.filter(id => doc.nodes[id]?.kind === 'text'), [doc.nodes, selected])
   const available = (id: string) => choices.some(font => font.id === id)
   const targetId = available(target) ? target : 'default', sourceId = available(source) ? source : 'default'
@@ -406,9 +454,11 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
                 ? (locale === 'en' ? 'Missing' : '缺失')
                 : entry.status === 'builtin'
                   ? (locale === 'en' ? 'Built-in' : '内置')
-                  : entry.unused
-                    ? (locale === 'en' ? 'Embedded · Unused' : '已嵌入 · 未引用')
-                    : (locale === 'en' ? 'Embedded' : '已嵌入')
+                  : entry.status === 'installed'
+                    ? tr('本机已安装 · 未嵌入')
+                    : entry.unused
+                      ? (locale === 'en' ? 'Embedded · Unused' : '已嵌入 · 未引用')
+                      : (locale === 'en' ? 'Embedded' : '已嵌入')
             return (
               <div
                 key={entry.key}
@@ -427,14 +477,37 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
                     : `${entry.layerCount} 个图层${weightText ? ` · 字重 ${weightText}` : ''}${entry.embedded ? ` · ${formatFontByteSize(entry.byteSize)}` : ''}`}
                 </small>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                  {entry.embedded && entry.fontId && (
+                  {((entry.embedded && entry.fontId) || entry.status === 'installed') && (
                     <>
                       <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
                         <input
                           type="checkbox"
-                          checked
+                          data-testid="font-embed-toggle"
+                          checked={entry.embedded}
+                          disabled={embeddingSource === (entry.sourceName ?? entry.family)}
                           aria-label={locale === 'en' ? `Embed ${entry.family}` : `嵌入 ${entry.family}`}
                           onChange={() => {
+                            if (entry.embedded && entry.fontId) {
+                              const res = unembedFont(editor, entry.fontId)
+                              setMessage(
+                                res.status === 'committed'
+                                  ? {
+                                      zh: res.message,
+                                      en: `Unembedded font "${entry.family}" (${formatFontByteSize(res.freedBytes)} freed; local reference kept).`,
+                                    }
+                                  : res.message,
+                              )
+                            } else if (entry.status === 'installed') {
+                              void embedInstalledFont(entry)
+                            }
+                          }}
+                        />
+                        {locale === 'en' ? 'Embed in file' : '嵌入文档'}
+                      </label>
+                      {entry.embedded && entry.fontId && (
+                        <button
+                          type="button"
+                          onClick={() => {
                             const res = removeEmbeddedFont(editor, entry.fontId!, 'default')
                             setMessage(
                               res.status === 'committed'
@@ -445,25 +518,10 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
                                 : res.message,
                             )
                           }}
-                        />
-                        {locale === 'en' ? 'Embed in file' : '嵌入文档'}
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const res = removeEmbeddedFont(editor, entry.fontId!, 'default')
-                          setMessage(
-                            res.status === 'committed'
-                              ? {
-                                  zh: res.message,
-                                  en: `Removed embedded font "${entry.family}" (${formatFontByteSize(res.freedBytes)} freed).`,
-                                }
-                              : res.message,
-                          )
-                        }}
-                      >
-                        {locale === 'en' ? 'Remove binary' : '移除嵌入'}
-                      </button>
+                        >
+                          {locale === 'en' ? 'Remove binary' : '移除嵌入'}
+                        </button>
+                      )}
                     </>
                   )}
                   {entry.fontId && entry.layerCount > 0 && entry.fontId !== targetId && (

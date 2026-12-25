@@ -159,12 +159,18 @@ export function applyTextStyleToRange(
   node: DesignNode,
   start: number,
   end: number,
-  patch: Partial<TextStyle> & Partial<Pick<TextRun, 'color' | 'fontSize' | 'underline' | 'strikethrough'>>,
+  patch: Partial<TextStyle> & Partial<Pick<TextRun, 'color' | 'fontSize' | 'underline' | 'strikethrough' | 'baselineOffset'>>,
   source?: FontSourceRecord,
 ) {
   if (node.kind !== 'text') return undefined
   if (node.text.length === 0 || (start <= 0 && end >= node.text.length)) {
-    applyWholeTextStyle(node, patch as Partial<TextStyle>)
+    const runOnly = ['color', 'fontSize', 'underline', 'strikethrough', 'baselineOffset'] as const
+    const stylePatch: Record<string, unknown> = { ...(patch as Record<string, unknown>) }
+    for (const key of runOnly) delete stylePatch[key]
+    if (Object.keys(stylePatch).length) applyWholeTextStyle(node, stylePatch as Partial<TextStyle>)
+    if (Object.hasOwn(patch, 'baselineOffset') && node.text.length > 0) {
+      return applyTextBaselineOffsetToRange(node, 0, node.text.length, patch.baselineOffset, source)
+    }
     return undefined
   }
   const from = Math.max(0, Math.min(node.text.length, start))
@@ -172,7 +178,7 @@ export function applyTextStyleToRange(
   if (from >= to) return undefined
   const directKeys = [
     'fontId', 'weight', 'italic', 'textCase', 'letterSpacing', 'features', 'variations',
-    'color', 'fontSize', 'underline', 'strikethrough',
+    'color', 'fontSize', 'underline', 'strikethrough', 'baselineOffset',
   ] as const
   const runPatch: Partial<TextRun> = {}
   for (const key of directKeys) {
@@ -224,6 +230,38 @@ export function applyTextStyleToRange(
       if (run.paragraph) {
         const pixels = patch.lineHeightPixels ?? patch.lineHeight * (run.fontSize ?? node.fontSize)
         run.paragraph.minimumLineHeight = run.paragraph.maximumLineHeight = Math.min(10000, Math.max(0, pixels))
+      }
+    }
+  }
+  return fonts
+}
+
+
+/** Apply a run-only NSBaselineOffset to a live rich-text range. Zero clears the
+ * authored offset; unrelated run properties and font sources are preserved. */
+export function applyTextBaselineOffsetToRange(
+  node: DesignNode,
+  start: number,
+  end: number,
+  offset: number | undefined,
+  source?: FontSourceRecord,
+) {
+  if (node.kind !== 'text' || !node.text.length) return undefined
+  const from = Math.max(0, Math.min(node.text.length, start))
+  const to = Math.max(0, Math.min(node.text.length, end))
+  if (from >= to) return undefined
+  const value = typeof offset === 'number' && Number.isFinite(offset) && offset !== 0
+    ? Math.max(-4096, Math.min(4096, Math.round(offset * 1000) / 1000))
+    : undefined
+  if (from === 0 && to === node.text.length && value === undefined) {
+    for (const run of node.textRuns || []) if (Object.hasOwn(run, 'baselineOffset')) delete run.baselineOffset
+    return undefined
+  }
+  const fonts = styleTextRange(node, from, to, { baselineOffset: value }, source)
+  if (value === undefined) {
+    for (const run of node.textRuns || []) {
+      if (run.start >= from && run.end <= to && Object.hasOwn(run, 'baselineOffset') && run.baselineOffset === undefined) {
+        delete run.baselineOffset
       }
     }
   }

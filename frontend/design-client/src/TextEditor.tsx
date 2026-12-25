@@ -29,7 +29,7 @@ import { matchesTypefaceShortcut, openTypefaceSelect } from './typeface-shortcut
 import { resolveShortcut, shortcutPlatform } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
 import { commitFigmaTextCommand, commitListIndent, exitListOnEmptyParagraph, figmaTextCommandRepeats, isFigmaTextCommand, levelAt, listKindAt, paragraphBase, paragraphSpans, setTextAlignment, textSelectionIsList } from './figma-text-shortcuts'
-import { bindInlineTypography, editSketchTypography, isSketchTypographyCommand, isTextAlignment, type TypographyCommand } from './sketch-typography'
+import { bindInlineTypography, editSketchTypography, isSketchTypographyCommand, isTextAlignment, TEXT_SCRIPT_BASELINE_RATIO, type TypographyCommand } from './sketch-typography'
 import { requestSketchListOptionsDialog } from './sketch-list-options'
 import { findTableCellContext, stepTableCellTextId } from './board-tools'
 import { growStickyNoteToText } from './sticky-note-sizing'
@@ -39,6 +39,27 @@ import { applyWholeTextStyle, baselineTextStylePatch, updateTextLayerTitle } fro
 import { clearLiveTextGeometry, setLiveTextGeometry } from './live-text-geometry'
 import { richTextRunPatch, type ParsedRichText } from './rich-text-paste'
 import { notifyActiveTextEditChanged, registerActiveTextEdit, type ActiveTextEditSession } from './active-text-edit'
+import { parseEmbeddedFontVariations } from './font-fvar'
+
+
+const RICH_TEXT_EXTRA_COPY = {
+  en: {
+    letterSpacingAria: 'Selected text letter spacing',
+    letterSpacingTitle: 'Letter spacing',
+    baselineAria: 'Selected text baseline offset',
+    baselineTitle: 'Baseline offset',
+    superscript: 'Superscript',
+    subscript: 'Subscript',
+  },
+  'zh-CN': {
+    letterSpacingAria: '选中文字字距',
+    letterSpacingTitle: '字间距',
+    baselineAria: '选中文字基线偏移',
+    baselineTitle: '基线偏移',
+    superscript: '上标',
+    subscript: '下标',
+  },
+} as const
 
 const INSPECTOR_EDIT_TARGETS = '.properties-workspace, .properties-content, .inspector, .inspector-scroll, .text-style-panel, [data-property-section]'
 const TEXT_EDITOR_POPOVER_TARGETS = '.property-color-popover, .figma-font-popover, .figma-shared-style-popover'
@@ -308,6 +329,7 @@ export function CanvasTextEditor({
 }) {
   const { tr } = useProfessionalDialogText()
   const { locale } = useInterfacePreferences()
+  const extraCopy = RICH_TEXT_EXTRA_COPY[locale]
   const diagnostic = useMemo(() => createInputDiagnostics(editor, InputFamily.richText, ActionSource.keyboard), [editor])
   useEffect(() => () => diagnostic.dispose(), [diagnostic])
   const [draft, setDraft] = useState(() => structuredClone(node)),
@@ -1264,6 +1286,9 @@ export function CanvasTextEditor({
     runStrikethrough = !!(pendingAtCaret?.strikethrough ?? activeRun?.strikethrough),
     styleUnitScale = editor.state.doc.nodes[node.id] ? propertyUnits(editor.state.doc, node.id).style : 1,
     runFontSize = (pendingAtCaret?.fontSize ?? activeRun?.fontSize ?? draft.fontSize) * styleUnitScale,
+    runLetterSpacing = pendingAtCaret?.letterSpacing ?? activeRun?.letterSpacing ?? draft.textStyle?.letterSpacing ?? 0,
+    runBaselineOffset = pendingAtCaret?.baselineOffset ?? activeRun?.baselineOffset ?? 0,
+    runVariations = pendingAtCaret?.variations ?? (activeRun?.variations !== undefined ? activeRun.variations : draft.textStyle?.variations) ?? [],
     rawRunColor = pendingAtCaret?.color ?? activeRun?.color ?? fill,
     runColorHex = /^#[0-9a-f]{6}$/i.test(rawRunColor) ? rawRunColor : '#222222',
     runLink = pendingAtCaret?.link ?? linkedRunAtCaret?.link ?? activeRun?.link ?? '',
@@ -1278,6 +1303,10 @@ export function CanvasTextEditor({
   const underlineMixed = hasRange && mixedSelectionValues(rangeValues(run => !!run?.underline))
   const strikeMixed = hasRange && mixedSelectionValues(rangeValues(run => !!run?.strikethrough))
   const alignMixed = hasRange && mixedSelectionValues(rangeValues(run => run?.paragraph?.align ?? draft.textStyle?.align ?? 'start'))
+  const letterSpacingMixed = hasRange && mixedSelectionValues(rangeValues(run => run?.letterSpacing ?? draft.textStyle?.letterSpacing ?? 0))
+  const baselineOffsetMixed = hasRange && mixedSelectionValues(rangeValues(run => run?.baselineOffset ?? 0))
+  const inlineFontAxes = (parseEmbeddedFontVariations(effectiveRunFontMeta)?.axes ?? [])
+    .filter(axis => !axis.hidden && axis.tag !== 'wght')
   const [fontSizeDraft, setFontSizeDraft] = useState<string | null>(null)
   const fontSizeDraftRef = useRef<string | null>(null)
   const setFontSizeInputDraft = (value: string | null) => {
@@ -1285,6 +1314,8 @@ export function CanvasTextEditor({
     setFontSizeDraft(value)
   }
   const [fontWeightDraft, setFontWeightDraft] = useState<string | null>(null)
+  const [letterSpacingDraft, setLetterSpacingDraft] = useState<string | null>(null)
+  const [baselineOffsetDraft, setBaselineOffsetDraft] = useState<string | null>(null)
   const [linkDraft, setLinkDraft] = useState<string | null>(null)
   useEffect(() => {
     if (!linkPromptOpen || !linkInput.current) return
@@ -1330,6 +1361,8 @@ export function CanvasTextEditor({
   textContextOpen.current = !!textContextMenu
   const fontSizeInput = useRef<HTMLInputElement>(null)
   const fontWeightInput = useRef<HTMLInputElement>(null)
+  const letterSpacingInput = useRef<HTMLInputElement>(null)
+  const baselineOffsetInput = useRef<HTMLInputElement>(null)
   const linkInput = useRef<HTMLInputElement>(null)
   const replaceSelectionText = (range: [number, number], inserted: string, plain = false) => {
     const [start, end] = range
@@ -1427,8 +1460,10 @@ export function CanvasTextEditor({
     const activeEl = globalThis.document?.activeElement
     if (activeEl !== fontSizeInput.current) setFontSizeInputDraft(null)
     if (activeEl !== fontWeightInput.current) setFontWeightDraft(null)
+    if (activeEl !== letterSpacingInput.current) setLetterSpacingDraft(null)
+    if (activeEl !== baselineOffsetInput.current) setBaselineOffsetDraft(null)
     if (activeEl !== linkInput.current) setLinkInputDraft(null)
-  }, [selection[0], selection[1], runFontSize, runWeight, runLink])
+  }, [selection[0], selection[1], runFontSize, runWeight, runLetterSpacing, runBaselineOffset, runLink])
   // Matrix maps document coordinates into canvas CSS pixels. Only the anchor
   // uses it: controls remain outside the transformed text surface.
   const selectionPoint = point(selection[0])
@@ -1665,6 +1700,115 @@ export function CanvasTextEditor({
             }
           }}
         />
+        <input
+          ref={letterSpacingInput}
+          data-testid="rich-text-letter-spacing"
+          aria-label={extraCopy.letterSpacingAria}
+          title={extraCopy.letterSpacingTitle}
+          type="number"
+          min={-1000}
+          max={1000}
+          step={0.1}
+          placeholder={letterSpacingMixed && letterSpacingDraft === null ? tr('混合') : undefined}
+          value={letterSpacingDraft ?? (letterSpacingMixed ? '' : String(Number(runLetterSpacing.toFixed(2))))}
+          onChange={(e) => {
+            const raw = e.target.value
+            setLetterSpacingDraft(raw)
+            const parsed = Number(raw)
+            if (raw.trim() !== '' && Number.isFinite(parsed)) {
+              patchStyle({ letterSpacing: Math.max(-1000, Math.min(1000, parsed)) }, selection, undefined, false)
+            }
+          }}
+          onBlur={() => setLetterSpacingDraft(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              setLetterSpacingDraft(null)
+              select(...selection)
+            }
+          }}
+        />
+        <input
+          ref={baselineOffsetInput}
+          data-testid="rich-text-baseline-offset"
+          aria-label={extraCopy.baselineAria}
+          title={extraCopy.baselineTitle}
+          type="number"
+          min={-4096}
+          max={4096}
+          step={1}
+          placeholder={baselineOffsetMixed && baselineOffsetDraft === null ? tr('混合') : undefined}
+          value={baselineOffsetDraft ?? (baselineOffsetMixed ? '' : String(Number(runBaselineOffset.toFixed(2))))}
+          onChange={(e) => {
+            const raw = e.target.value
+            setBaselineOffsetDraft(raw)
+            const parsed = Number(raw)
+            if (raw.trim() !== '' && Number.isFinite(parsed)) {
+              const value = Math.max(-4096, Math.min(4096, parsed))
+              patchStyle({ baselineOffset: value === 0 ? undefined : value }, selection, undefined, false)
+            }
+          }}
+          onBlur={() => setBaselineOffsetDraft(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              setBaselineOffsetDraft(null)
+              select(...selection)
+            }
+          }}
+        />
+        <button type="button" data-testid="rich-text-superscript"
+          title={extraCopy.superscript}
+          aria-label={extraCopy.superscript}
+          aria-pressed={!baselineOffsetMixed && runBaselineOffset > 0}
+          onClick={() => {
+            const field = input.current
+            if (!field) return
+            if (field.selectionStart < field.selectionEnd) applyTypography('text-baseline-superscript', field)
+            else {
+              const value = Math.max(1, Math.round((activeRun?.fontSize ?? draft.fontSize) * TEXT_SCRIPT_BASELINE_RATIO * 1000) / 1000)
+              patchStyle({ baselineOffset: value }, selection, undefined, false)
+            }
+          }}>x²</button>
+        <button type="button" data-testid="rich-text-subscript"
+          title={extraCopy.subscript}
+          aria-label={extraCopy.subscript}
+          aria-pressed={!baselineOffsetMixed && runBaselineOffset < 0}
+          onClick={() => {
+            const field = input.current
+            if (!field) return
+            if (field.selectionStart < field.selectionEnd) applyTypography('text-baseline-subscript', field)
+            else {
+              const value = -Math.max(1, Math.round((activeRun?.fontSize ?? draft.fontSize) * TEXT_SCRIPT_BASELINE_RATIO * 1000) / 1000)
+              patchStyle({ baselineOffset: value }, selection, undefined, false)
+            }
+          }}>x₂</button>
+        {inlineFontAxes.map(axis => {
+          const currentValue = runVariations.find(v => v.tag === axis.tag)?.value ?? axis.default
+          return (
+            <label key={axis.tag} className="fvar-axis-row rich-text-axis">
+              <span>{axis.name} ({axis.tag}): {Math.round(currentValue * 100) / 100}</span>
+              <input
+                type="range"
+                data-testid={`fvar-axis-slider-${axis.tag}`}
+                aria-label={`${axis.name} (${axis.tag})`}
+                min={axis.min}
+                max={axis.max}
+                step={axis.max - axis.min <= 10 ? 0.1 : 1}
+                value={Math.max(axis.min, Math.min(axis.max, currentValue))}
+                onChange={(e) => {
+                  const value = Number(e.currentTarget.value)
+                  if (!Number.isFinite(value)) return
+                  const current = pendingAtCaret?.variations ?? (activeRun?.variations !== undefined ? activeRun.variations : draft.textStyle?.variations) ?? []
+                  const next = current.some(v => v.tag === axis.tag)
+                    ? current.map(v => v.tag === axis.tag ? { tag: axis.tag, value } : v)
+                    : [...current, { tag: axis.tag, value }]
+                  patchStyle({ variations: next.slice(0, 16) }, selection, undefined, false)
+                }}
+              />
+            </label>
+          )
+        })}
         <input
           ref={linkInput}
           aria-label={tr('文字链接')}

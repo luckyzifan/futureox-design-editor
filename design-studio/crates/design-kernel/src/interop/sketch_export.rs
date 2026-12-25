@@ -4355,9 +4355,8 @@ pub(super) fn export_prepared_layer(
                             .unwrap_or(1);
                         attrs.insert("underlineStyle".into(), json!(code));
                     }
-                    if strikethrough {
-                        attrs.insert("strikethroughStyle".into(), json!(1));
-                    }
+                    if strikethrough { attrs.insert("strikethroughStyle".into(), json!(1)); }
+                    if let Some(offset) = run.and_then(|r| r.baseline_offset).filter(|value| value.is_finite() && value.abs() <= 4096.) { attrs.insert("NSBaselineOffset".into(), json!(offset)); }
                     if let Some(v) = vertical_alignment {
                         attrs.insert("textStyleVerticalAlignmentKey".into(), json!(v));
                     }

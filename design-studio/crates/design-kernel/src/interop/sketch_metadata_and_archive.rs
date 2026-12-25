@@ -2362,6 +2362,7 @@ pub(super) fn import_sketch_parts(
     {
         version = version.max(38);
     }
+    if doc.requires_schema43() { version = version.max(43); }
     doc.schema_version = version;
     if promote_extended_srgb_color_management(&mut doc) {
         doc.schema_version = doc.schema_version.max(3);

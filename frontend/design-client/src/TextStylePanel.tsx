@@ -31,17 +31,18 @@ import { FONT_IMPORT_ACCEPT, MAX_DOCUMENT_FONT_RESOURCES, installAndApplyImporte
 import { pickedFilesToFiles } from './host-picked-files'
 import { desktopBridge } from './desktop'
 import { FontFaceOptions } from './FontFaceOptions'
-import { defaultTextStyle, defaultSizing, type DesignNode, type TextStyle, type TextParagraph } from './model'
+import { defaultTextStyle, defaultSizing, type DesignDocument, type DesignNode, type TextRun, type TextStyle, type TextParagraph } from './model'
 import type { Editor } from './engine'
 import { MixedNumberField } from './MixedNumberField'
 import { NumberField } from './fields'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { MenuSelect } from './MenuSelect'
 import type { ReactNode } from 'react'
-import { applyWholeTextStyle, applyTextStyleToRange, styleTextRange, wholeTextCase, wholeTextRunValues } from './text'
+import { applyWholeTextStyle, applyTextBaselineOffsetToRange, applyTextStyleToRange, styleTextRange, wholeTextCase, wholeTextRunValues } from './text'
 import { sourceFonts, sourceNameResolved, storeRemappedSourceFonts, unmatchedSourceFontRequests } from './font-matching'
 import { beginSharedStyleEdit, beginTextRunsEdit, detachEditedTextRuns, detachEditedTextStyle } from './inspector-style-edit'
 import { parseEmbeddedFontVariations } from './font-fvar'
+import { editSketchTypography, type SketchTypographyCommand } from './sketch-typography'
 import { validOpenTypeFeature } from './opentype-features'
 
 /** Comma-separated draft -> string[]; empty items drop at save time only. */
@@ -152,9 +153,10 @@ export function TextStylePanel({
 }) {
   const { uiMode, figmaPropertyLabels, letterSpacingUnits } = useInterfacePreferences()
   const activeTextRange = useActiveTextEditRange(editor, node.kind === 'text' ? node.id : undefined)
-  const applyStyle = (target: DesignNode, patch: Partial<TextStyle>) => {
+  const applyStyle = (target: DesignNode, patch: Partial<TextStyle>, draft?: DesignDocument) => {
     if (activeTextRange && target.kind === 'text') {
-      applyTextStyleToRange(target, activeTextRange[0], activeTextRange[1], patch)
+      const fonts = applyTextStyleToRange(target, activeTextRange[0], activeTextRange[1], patch, draft ? sourceFonts(draft, target) : undefined)
+      if (draft && fonts) storeRemappedSourceFonts(draft, target.id, fonts)
     } else {
       applyWholeTextStyle(target, patch)
     }
@@ -212,6 +214,7 @@ export function TextStylePanel({
   useLayoutEffect(() => { imports.invalidate(); setDetachFontStyle(false) }, [imports, editor, fontTargetsKey])
   const file = useRef<HTMLInputElement>(null)
   const variationAxesRef = useRef<HTMLDivElement>(null)
+  const variationRowsRef = useRef<HTMLDivElement>(null)
   const pickingFonts = useRef(false)
   const variationAxisGesture = useRef<{ pointer: number; session: number } | null>(null)
   const style = { ...defaultTextStyle(), ...node.textStyle }
@@ -251,9 +254,9 @@ export function TextStylePanel({
   const update = (patch: Partial<TextStyle>) =>
     editor.updateProperties(
       ids,
-      (n) => {
+      (n, draft) => {
         const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
-        applyStyle(n, patch)
+        applyStyle(n, patch, draft)
         if (patch.wrap !== undefined) {
           n.sizing = {
             ...defaultSizing(),
@@ -271,21 +274,63 @@ export function TextStylePanel({
       },
       '修改文字排版',
     )
+  const runValuesForActiveRange = <T,>(pick: (run: TextRun | undefined) => T): T[] => {
+    if (!activeTextRange || activeTextRange[0] >= activeTextRange[1]) return wholeTextRunValues(node, pick)
+    const cuts = new Set<number>([activeTextRange[0], activeTextRange[1]])
+    for (const run of node.textRuns ?? []) {
+      if (run.end <= activeTextRange[0] || run.start >= activeTextRange[1]) continue
+      cuts.add(Math.max(activeTextRange[0], run.start))
+      cuts.add(Math.min(activeTextRange[1], run.end))
+    }
+    const points = [...cuts].sort((a, b) => a - b)
+    const values = new Set<T>()
+    for (let index = 0; index + 1 < points.length; index++) {
+      const from = points[index], to = points[index + 1]
+      if (from >= to) continue
+      values.add(pick(node.textRuns?.find(run => run.start <= from && from < run.end)))
+    }
+    return [...values]
+  }
+  const applyBaselineCommand = (command: SketchTypographyCommand) => {
+    editor.updateProperties(ids, (n, draft) => {
+      const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
+      const range = activeTextRange && n.id === node.id ? activeTextRange : 'all'
+      editSketchTypography(n, draft, command, range)
+      if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
+    }, '修改文字排版')
+  }
+  const updateBaselineOffset = (offset: number) => {
+    editor.updateProperties(ids, (n, draft) => {
+      const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
+      const range = activeTextRange && n.id === node.id ? activeTextRange : null
+      if (range) {
+        const fonts = applyTextStyleToRange(n, range[0], range[1], { baselineOffset: offset }, sourceFonts(draft, n))
+        if (fonts) storeRemappedSourceFonts(draft, n.id, fonts)
+      } else {
+        const fonts = applyTextBaselineOffsetToRange(n, 0, n.text.length, offset, sourceFonts(draft, n))
+        if (fonts) storeRemappedSourceFonts(draft, n.id, fonts)
+      }
+      if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
+    }, '修改文字排版')
+  }
   const updateLetterSpacingPercent = (pct: number) =>
     editor.updateProperties(
       ids,
-      (n) => {
+      (n, draft) => {
         const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
-        applyStyle(n, { letterSpacing: Math.round(((pct / 100) * n.fontSize) * 1000) / 1000 })
+        const range = activeTextRange && n.id === node.id ? activeTextRange : null
+        const run = range ? n.textRuns?.find(candidate => candidate.start <= range[0] && range[0] < Math.max(candidate.end, candidate.start + 1)) : undefined
+        const fontSize = run?.fontSize ?? n.fontSize
+        applyStyle(n, { letterSpacing: Math.round(((pct / 100) * fontSize) * 1000) / 1000 }, draft)
         if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
       },
       '修改文字排版',
     )
   const updateLineHeight = (mode: LineHeightMode, value?: number) => {
-    editor.updateProperties(ids, n => {
+    editor.updateProperties(ids, (n, draft) => {
       const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
       if (mode === 'auto') {
-        applyStyle(n, { lineHeightAuto: true, ...(uiMode === 'figma' ? { lineBoxBaseline: 'figma-font-metrics' as const } : {}) })
+        applyStyle(n, { lineHeightAuto: true, ...(uiMode === 'figma' ? { lineBoxBaseline: 'figma-font-metrics' as const } : {}) }, draft)
       } else {
         const previous = n.textStyle ?? defaultTextStyle()
         const pixels = previous.lineHeightPixels ?? previous.lineHeight * n.fontSize
@@ -295,22 +340,22 @@ export function TextStylePanel({
         applyStyle(n, {
           lineHeight: Math.max(.1, Math.min(10, multiplier)), lineHeightPixels,
           lineHeightAuto: false, ...(uiMode === 'figma' ? { lineBoxBaseline: 'figma-pixel-leading' as const } : {}),
-        })
+        }, draft)
       }
       if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
     }, '修改文字排版')
   }
   const updateVariationAxis = (tag: string, value: number) => {
-    editor.updateProperties(ids, n => {
+    editor.updateProperties(ids, (n, draft) => {
       const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
       if (tag === 'wght') {
-        applyStyle(n, { weight: Math.max(1, Math.min(1000, value)) })
+        applyStyle(n, { weight: Math.max(1, Math.min(1000, value)) }, draft)
       } else {
         const existing = n.textStyle?.variations ?? []
         const next = existing.some(axis => axis.tag === tag)
           ? existing.map(axis => axis.tag === tag ? { tag, value } : axis)
           : [...existing, { tag, value }]
-        applyStyle(n, { variations: next.slice(0, 16) })
+        applyStyle(n, { variations: next.slice(0, 16) }, draft)
       }
       if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
     }, '修改文字排版')
@@ -390,7 +435,7 @@ export function TextStylePanel({
   useEffect(() => registerPendingEdit(editor, {
     dirty: () => pending.current.dirty(),
     commit: () => pending.current.commit(true),
-    ownsTarget: (target) => !!variationAxesRef.current?.contains(target),
+    ownsTarget: (target) => !!variationAxesRef.current?.contains(target) || !!variationRowsRef.current?.contains(target),
   }), [editor])
   useEffect(() => { pendingEditsChanged(editor) }, [editor, featuresDraft, fallbacksDraft, draftRows])
   const selectFont = async (id: string) => {
@@ -500,8 +545,8 @@ export function TextStylePanel({
   </>
   const parsedFvar = parseEmbeddedFontVariations(doc.fonts?.[style.fontId])
   const defaultNoto = style.fontId === 'default' || isBundledCjkTypeface(style.fontId)
-  const fvarTable = parsedFvar.axes.length > 0 || !defaultNoto
-    ? parsedFvar
+  const fvarTable = (parsedFvar?.axes.length ?? 0) > 0 || !defaultNoto
+    ? (parsedFvar ?? { axes: [], instances: [] })
     : { axes: [{ tag: 'wght', name: 'Weight', min: 100, default: 400, max: 900, hidden: false }], instances: [] }
   // The weight field reads the effective value across the runs (#4729): a
   // uniform override shows that value, mixed runs fall back to the Mixed
@@ -530,16 +575,34 @@ export function TextStylePanel({
       {rawWeightField}
     </PropertyVariableSlot>
   ) : rawWeightField
-  const letterSpacingDisplay = letterSpacingUnit === 'percent'
-    ? Math.round(((style.letterSpacing / Math.max(1, node.fontSize)) * 100) * 100) / 100
-    : style.letterSpacing
-  const letterSpacingValues = wholeTextRunValues(node, run => {
+  const letterSpacingRawValues = runValuesForActiveRange(run => run?.letterSpacing ?? style.letterSpacing)
+  const letterSpacingRaw = letterSpacingRawValues.length === 1 ? letterSpacingRawValues[0] : style.letterSpacing
+  const letterSpacingValues = runValuesForActiveRange(run => {
     const letterSpacing = run?.letterSpacing ?? style.letterSpacing
     if (letterSpacingUnit !== 'percent') return letterSpacing * units.style
     const fontSize = run?.fontSize ?? node.fontSize
     return Math.round(((letterSpacing / Math.max(1, fontSize)) * 100) * 100) / 100
   })
+  const letterSpacingDisplay = letterSpacingUnit === 'percent'
+    ? letterSpacingValues.length === 1 ? letterSpacingValues[0] : Math.round(((letterSpacingRaw / Math.max(1, node.fontSize)) * 100) * 100) / 100
+    : letterSpacingRaw
   const letterSpacingMixed = letterSpacingValues.length > 1
+  const baselineOffsetLabel = tr('基线偏移')
+  const baselineOffsetValues = runValuesForActiveRange(run => run?.baselineOffset ?? 0)
+  const baselineOffsetMixed = baselineOffsetValues.length > 1
+  const uniformBaselineOffset = baselineOffsetValues.length === 1 ? baselineOffsetValues[0] : 0
+  const baselineOffsetField = baselineOffsetMixed ? (
+    <MixedNumberField unitDescription={styleDescription} historyLabel="基线偏移" diagnosticFamily={2} unit="length"
+      label={baselineOffsetLabel} caption={uiMode === 'figma' ? '↕' : undefined}
+      value={undefined} bases={baselineOffsetValues.map(value => value * units.style)}
+      min={-4096 * units.style} max={4096 * units.style}
+      onChange={(offset) => updateBaselineOffset(offset / units.style)} />
+  ) : (
+    <UnitNumberField unitDescription={styleDescription} historyLabel="基线偏移" diagnosticFamily={2} unit="length" unitScale={units.style}
+      hideUnitSuffix label={baselineOffsetLabel} caption={uiMode === 'figma' ? '↕' : undefined} testId="text-baseline-offset"
+      value={uniformBaselineOffset} min={-4096} max={4096}
+      onChange={updateBaselineOffset} />
+  )
   const letterSpacingPercentLabel = locale === 'en' ? 'Letter spacing (%)' : '字间距（%）'
   const rawLetterSpacingField = (
     <div className="letter-spacing-field-group">
@@ -595,7 +658,7 @@ export function TextStylePanel({
           hideUnitSuffix
           label={tr("字间距")}
           caption={uiMode === 'figma' ? '|A|' : undefined}
-          value={style.letterSpacing}
+          value={letterSpacingRaw}
           min={-1000}
           max={1000}
           onChange={(letterSpacing) => update({ letterSpacing })}
@@ -793,6 +856,108 @@ export function TextStylePanel({
           ) : lineHeightCell
         })()}
         {letterSpacingField}
+      </div>
+      <div ref={variationAxesRef} data-variation-axes-group="" className="fvar-axis-controls" data-testid="fvar-axis-controls">{tr("变体轴")}
+            {fvarTable.axes.length > 0 && (
+              <div className="fvar-axis-sliders" data-testid="fvar-axis-sliders">
+                {fvarTable.instances.length > 0 && (
+                  <label className="labeled-select">
+                    <span>{locale === 'en' ? 'Named instance' : '命名实例'}</span>
+                    <MenuSelect
+                      testId="fvar-instance-select"
+                      label={locale === 'en' ? 'Variable font instance' : '可变字体实例'}
+                      value=""
+                      options={[
+                        { value: '', label: locale === 'en' ? 'Select instance…' : '选择命名实例…' },
+                        ...fvarTable.instances.map((inst, idx) => ({ value: String(idx), label: inst.name })),
+                      ]}
+                      onChange={value => {
+                        const inst = fvarTable.instances[Number(value)]
+                        if (!inst) return
+                        const patch: Partial<TextStyle> = {}
+                        const nextVars: { tag: string; value: number }[] = []
+                        for (const [tag, val] of Object.entries(inst.coordinates)) {
+                          if (tag === 'wght') patch.weight = Math.max(1, Math.min(1000, val))
+                          else if (variationTagValid(tag)) nextVars.push({ tag, value: val })
+                        }
+                        patch.variations = nextVars.length ? nextVars : undefined
+                        update(patch)
+                      }}
+                    />
+                  </label>
+                )}
+                {fvarTable.axes.filter((axis) => !axis.hidden).map((axis) => {
+                  const currentValue = axis.tag === 'wght'
+                    ? style.weight
+                    : (style.variations?.find((v) => v.tag === axis.tag)?.value ?? axis.default)
+                  return (
+                    <label key={axis.tag} className="fvar-axis-row">
+                      <span>{axis.name} ({axis.tag}): {Math.round(currentValue * 100) / 100}</span>
+                      <input
+                        type="range"
+                        data-testid={`fvar-axis-slider-${axis.tag}`}
+                        aria-label={`${axis.name} (${axis.tag})`}
+                        min={axis.min}
+                        max={axis.max}
+                        step={axis.max - axis.min <= 10 ? 0.1 : 1}
+                        value={Math.max(axis.min, Math.min(axis.max, currentValue))}
+                        onPointerDown={(event) => {
+                          if (event.button !== 0 || !event.isPrimary || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) {
+                            event.preventDefault()
+                            return
+                          }
+                          event.stopPropagation()
+                          variationAxisGesture.current = { pointer: event.pointerId, session: editor.sessionGeneration }
+                          editor.begin(axis.tag === 'wght' ? '调整字重' : '调整变体轴')
+                          event.currentTarget.setPointerCapture?.(event.pointerId)
+                        }}
+                        onChange={(e) => {
+                          const val = Number(e.currentTarget.value)
+                          if (!Number.isFinite(val)) return
+                          const gesture = variationAxisGesture.current
+                          if (gesture && editor.sessionGeneration !== gesture.session) return
+                          updateVariationAxis(axis.tag, val)
+                        }}
+                        onPointerUp={(event) => {
+                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(false)
+                        }}
+                        onPointerCancel={(event) => {
+                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(true)
+                        }}
+                        onLostPointerCapture={(event) => {
+                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(true)
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Escape' && variationAxisGesture.current) {
+                            event.preventDefault()
+                            event.stopPropagation()
+                            endVariationAxisGesture(true)
+                          }
+                        }}
+                      />
+                    </label>
+                  )
+                })}
+              </div>
+            )}
+      </div>
+      <div className="field-grid figma-type-metrics" data-testid="text-baseline-row">
+        {baselineOffsetField}
+        <div className="text-baseline-controls" data-testid="text-baseline-controls" role="group"
+          aria-label={tr('基线')} style={{ display: 'inline-flex', gap: 2 }}>
+          <button type="button" title={tr('上标')} aria-label={tr('上标')}
+            aria-pressed={!baselineOffsetMixed && uniformBaselineOffset > 0}
+            onClick={() => applyBaselineCommand('text-baseline-superscript')}>x²</button>
+          <button type="button" title={tr('下标')} aria-label={tr('下标')}
+            aria-pressed={!baselineOffsetMixed && uniformBaselineOffset < 0}
+            onClick={() => applyBaselineCommand('text-baseline-subscript')}>x₂</button>
+          <button type="button" title={tr('提高基线')} aria-label={tr('提高基线')}
+            onClick={() => applyBaselineCommand('text-baseline-raise')}>↑</button>
+          <button type="button" title={tr('降低基线')} aria-label={tr('降低基线')}
+            onClick={() => applyBaselineCommand('text-baseline-lower')}>↓</button>
+          <button type="button" title={tr('使用默认基线')} aria-label={tr('使用默认基线')}
+            onClick={() => applyBaselineCommand('text-baseline-default')}>↺</button>
+        </div>
       </div>
       <div className="figma-type-align-row">
         <div className="sketch-text-alignment figma-text-alignment" role="group" aria-label={locale === 'en' ? 'Horizontal align' : '水平对齐'}>
@@ -1201,89 +1366,7 @@ export function TextStylePanel({
             />
           </label>
           {hint(featuresHint)}
-          <div ref={variationAxesRef} data-variation-axes-group="">{tr("变体轴")}
-            {fvarTable.axes.length > 0 && (
-              <div className="fvar-axis-sliders" data-testid="fvar-axis-sliders">
-                {fvarTable.instances.length > 0 && (
-                  <label className="labeled-select">
-                    <span>{locale === 'en' ? 'Named instance' : '命名实例'}</span>
-                    <MenuSelect
-                      testId="fvar-instance-select"
-                      label={locale === 'en' ? 'Variable font instance' : '可变字体实例'}
-                      value=""
-                      options={[
-                        { value: '', label: locale === 'en' ? 'Select instance…' : '选择命名实例…' },
-                        ...fvarTable.instances.map((inst, idx) => ({ value: String(idx), label: inst.name })),
-                      ]}
-                      onChange={value => {
-                        const inst = fvarTable.instances[Number(value)]
-                        if (!inst) return
-                        const patch: Partial<TextStyle> = {}
-                        const nextVars: { tag: string; value: number }[] = []
-                        for (const [tag, val] of Object.entries(inst.coordinates)) {
-                          if (tag === 'wght') patch.weight = Math.max(1, Math.min(1000, val))
-                          else if (variationTagValid(tag)) nextVars.push({ tag, value: val })
-                        }
-                        patch.variations = nextVars.length ? nextVars : undefined
-                        update(patch)
-                      }}
-                    />
-                  </label>
-                )}
-                {fvarTable.axes.filter((axis) => !axis.hidden).map((axis) => {
-                  const currentValue = axis.tag === 'wght'
-                    ? style.weight
-                    : (style.variations?.find((v) => v.tag === axis.tag)?.value ?? axis.default)
-                  return (
-                    <label key={axis.tag} className="fvar-axis-row">
-                      <span>{axis.name} ({axis.tag}): {Math.round(currentValue * 100) / 100}</span>
-                      <input
-                        type="range"
-                        data-testid={`fvar-axis-slider-${axis.tag}`}
-                        aria-label={`${axis.name} (${axis.tag})`}
-                        min={axis.min}
-                        max={axis.max}
-                        step={axis.max - axis.min <= 10 ? 0.1 : 1}
-                        value={Math.max(axis.min, Math.min(axis.max, currentValue))}
-                        onPointerDown={(event) => {
-                          if (event.button !== 0 || !event.isPrimary || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) {
-                            event.preventDefault()
-                            return
-                          }
-                          event.stopPropagation()
-                          variationAxisGesture.current = { pointer: event.pointerId, session: editor.sessionGeneration }
-                          editor.begin(axis.tag === 'wght' ? '调整字重' : '调整变体轴')
-                          event.currentTarget.setPointerCapture?.(event.pointerId)
-                        }}
-                        onChange={(e) => {
-                          const val = Number(e.currentTarget.value)
-                          if (!Number.isFinite(val)) return
-                          const gesture = variationAxisGesture.current
-                          if (gesture && editor.sessionGeneration !== gesture.session) return
-                          updateVariationAxis(axis.tag, val)
-                        }}
-                        onPointerUp={(event) => {
-                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(false)
-                        }}
-                        onPointerCancel={(event) => {
-                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(true)
-                        }}
-                        onLostPointerCapture={(event) => {
-                          if (variationAxisGesture.current?.pointer === event.pointerId) endVariationAxisGesture(true)
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Escape' && variationAxisGesture.current) {
-                            event.preventDefault()
-                            event.stopPropagation()
-                            endVariationAxisGesture(true)
-                          }
-                        }}
-                      />
-                    </label>
-                  )
-                })}
-              </div>
-            )}
+          <div ref={variationRowsRef} data-variation-rows-group="">{tr("变体轴")}
             {variationRows.map((row, i) => (
               <div className="feature-row" key={i}>
                 <input

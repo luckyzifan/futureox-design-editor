@@ -2623,7 +2623,7 @@ impl<'a> Importer<'a> {
                                 .map(|weight| (weight as f32).clamp(1., 1000.)),
                             letter_spacing: run_spacing,
                             line_height: None,
-                            baseline_offset: None,
+                            baseline_offset: text_features::sketch_baseline_offset(a),
                         });
                         run_extras.push((
                             underline_extra,

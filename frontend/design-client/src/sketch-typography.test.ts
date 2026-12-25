@@ -68,3 +68,29 @@ it('handles collapsed carets, preserves tracking on kern-none, toggles ranged fe
   expect(validated.nodes[text.id].textRuns?.[0].features).toEqual(['+liga', 'cv01=2'])
   expect(validated.nodes[text.id].textRuns?.[1].features).toEqual([])
 })
+
+it('writes real baseline offsets for super/subscript and increments raise/lower (#5879)', () => {
+  const doc = blank('Baseline')
+  doc.schemaVersion = 42
+  const text = { ...node('text'), text: 'x2', fontSize: 20, textStyle: defaultTextStyle() }
+  doc.nodes[text.id] = text
+  doc.pages[0].children = [text.id]
+  editSketchTypography(text, doc, 'text-baseline-superscript', [1, 2])
+  const raised = text.textRuns?.find(run => run.start === 1 && run.end === 2)!
+  expect(raised.baselineOffset).toBeGreaterThan(0)
+  expect(raised.features ?? []).not.toContain('sups')
+  expect(doc.schemaVersion).toBe(43)
+  editSketchTypography(text, doc, 'text-baseline-raise', [1, 2])
+  const firstRaise = text.textRuns!.find(run => run.start === 1 && run.end === 2)!.baselineOffset!
+  expect(firstRaise).toBeGreaterThan(raised.baselineOffset!)
+  editSketchTypography(text, doc, 'text-baseline-raise', [1, 2])
+  const secondRaise = text.textRuns!.find(run => run.start === 1 && run.end === 2)!.baselineOffset!
+  expect(secondRaise).toBeGreaterThan(firstRaise)
+  editSketchTypography(text, doc, 'text-baseline-lower', [1, 2])
+  expect(text.textRuns!.find(run => run.start === 1 && run.end === 2)!.baselineOffset).toBe(firstRaise)
+  editSketchTypography(text, doc, 'text-baseline-default', [1, 2])
+  expect(text.textRuns?.find(run => run.start === 1 && run.end === 2)?.baselineOffset).toBeUndefined()
+  editSketchTypography(text, doc, 'text-baseline-subscript', 'all')
+  expect(text.textRuns?.length).toBeGreaterThan(0)
+  expect(text.textRuns!.every(run => (run.baselineOffset ?? 0) < 0)).toBe(true)
+})
