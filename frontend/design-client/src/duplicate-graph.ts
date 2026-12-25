@@ -4,8 +4,42 @@ import { allParents, apply, clampConnectorPoint, inverse, multiply, worldMatrix,
 import { defaultNodeNames, identity, node, uid, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
 import { allActions } from './prototype-logic'
+import type { Interaction } from './prototype'
 import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { remapPrototypeClipIds } from './prototype-clip-remap'
+
+
+function remapCopiedPrototypeTargets(events: Interaction[], ids: Map<string, string>) {
+  for (const event of events)
+    for (const action of [...allActions(event.actions), ...allActions(event.endActions || [])])
+      if (action.target && ['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility', 'media'].includes(action.kind))
+        action.target = ids.get(action.target) || action.target
+}
+
+/** Imported raw FIG override records must remain opaque; only normalized
+ * editor-owned reactions are remapped. Omit explicitly clears either form. */
+function copiedOverrideInteractions(copy: DesignNode, ids: Map<string, string>, omit: boolean): Interaction[][] {
+  const retained: Interaction[][] = []
+  if (!copy.instance) return retained
+  for (const fields of Object.values(copy.instance.overrides)) {
+    const events = fields.prototypeInteractions
+    if (!Array.isArray(events)) continue
+    if (omit) {
+      fields.prototypeInteractions = []
+      continue
+    }
+    const validActions = (actions: unknown, depth = 0): boolean =>
+      depth <= 128 && Array.isArray(actions) && actions.every(action => action && typeof action.kind === 'string'
+        && (action.thenActions === undefined || validActions(action.thenActions, depth + 1))
+        && (action.elseActions === undefined || validActions(action.elseActions, depth + 1)))
+    if (!events.every(event => event && typeof event.trigger === 'string' && validActions(event.actions)
+      && (event.endActions === undefined || validActions(event.endActions)))) continue
+    const normalized = events as Interaction[]
+    remapCopiedPrototypeTargets(normalized, ids)
+    retained.push(normalized)
+  }
+  return retained
+}
 
 function owningComponentSet(doc: DesignDocument, parentId: string | undefined, parents: ParentMap) {
   let at = parentId
@@ -180,12 +214,15 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
   for (const clip of source.animations ?? []) for (const track of clip.tracks)
     if (rootSet.has(track.nodeId)) animated.add(track.nodeId)
   let copiedConnector = false
+  const copiedOverrideEvents: Interaction[][] = []
   const ownedNodes = options.ownedNodes === true
   for (const [id, value] of Object.entries(content.nodes)) {
     const inheritedBindings = ownedNodes
       ? sketchInheritedCopyBindings.map(key => readSketchNodeBinding(source, value, key)) : undefined
     const copy = ownedNodes ? value : cloneValue(value)
     remapReferences(copy, ids, source)
+    if (copy.instance) for (const events of copiedOverrideInteractions(copy, ids, options.omitInteractions === true))
+      copiedOverrideEvents.push(events)
     if(copy.connector){
       copiedConnector = true
       for(const endpoint of [copy.connector.from,copy.connector.to])if(endpoint.nodeId){
@@ -347,12 +384,9 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       const copiedId = ids.get(id)
       if (!copiedId) continue
       copiedBehaviorIds.push(copiedId)
-      target.prototype.interactions[copiedId] = cloneValue(events).map(event => {
-        for (const action of [...allActions(event.actions), ...allActions(event.endActions || [])])
-          if (action.target && ['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility', 'media'].includes(action.kind))
-            action.target = ids.get(action.target) || action.target
-        return event
-      })
+      const copiedEvents = cloneValue(events)
+      remapCopiedPrototypeTargets(copiedEvents, ids)
+      target.prototype.interactions[copiedId] = copiedEvents
     }
   }
   const clipIdMap = new Map<string, string>()
@@ -411,8 +445,10 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       target.schemaVersion = MOTION_TRACKS_SCHEMA
     }
   }
-  if (clipIdMap.size && target.prototype) {
-    for (const id of copiedBehaviorIds) remapPrototypeClipIds(target.prototype.interactions[id] ?? [], clipIdMap)
+  if (clipIdMap.size) {
+    if (target.prototype) for (const id of copiedBehaviorIds)
+      remapPrototypeClipIds(target.prototype.interactions[id] ?? [], clipIdMap)
+    for (const events of copiedOverrideEvents) remapPrototypeClipIds(events, clipIdMap)
   }
   return { roots, ids, sourceRoots: [...content.roots], reference }
 }
