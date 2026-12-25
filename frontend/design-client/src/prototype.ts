@@ -2343,17 +2343,21 @@ export function prototypeEvent(
           ;(next.instanceStates ??= {})[resolved.stateKey] = targetVariant
           const afterDoc = prototypeDocument(doc, next)
           if (a.transitionResetVideoPosition === true) {
-            const beforeInstanceRoot = liveOwnerId ?? resolved.ownerId
+            // The target variant is a definition, not the live playback
+            // owner. Reset the affected instance's old/new materialized
+            // children only; never fall back to the outer owner of a nest.
+            const fallbackOwner = resolved.originKey ? undefined : resolved.ownerId
+            const beforeInstanceRoot = liveOwnerId ?? fallbackOwner
             let laidOutAfterDoc = afterDoc
             try {
               laidOutAfterDoc = kernelLayout(afterDoc)
             } catch (err) {
               void err
             }
-            const afterInstanceRoot = prototypeOwnerNodeId(laidOutAfterDoc, resolved.stateKey) ?? resolved.ownerId
+            const afterInstanceRoot = prototypeOwnerNodeId(laidOutAfterDoc, resolved.stateKey) ?? fallbackOwner
             resetPrototypeVideoNodes(next, [
-              { doc: beforeDoc, roots: [targetVariant, beforeInstanceRoot] },
-              { doc: laidOutAfterDoc, roots: [afterInstanceRoot] },
+              { doc: beforeDoc, roots: beforeInstanceRoot ? [beforeInstanceRoot] : [] },
+              { doc: laidOutAfterDoc, roots: afterInstanceRoot ? [afterInstanceRoot] : [] },
             ])
           }
           if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length && resolved.previousVariantId !== targetVariant) {

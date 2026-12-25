@@ -600,6 +600,25 @@ describe('#6518 interactive component change-to, Section visibility memory/Back,
     expect(switched.mediaRuntime?.[masterVidA.id]).toBeUndefined()
     expect(switched.mediaRuntime?.[masterVidB.id]).toBeUndefined()
 
+    // An already playing master or another instance of the same component
+    // must not be reset by this instance's change-to action.
+    const peerDoc = structuredClone(doc)
+    const peer = node('frame', 180, 20, 120, 100); peer.instance = { componentId: vA.id, overrides: {}, propertyValues: {} }
+    peerDoc.nodes[peer.id] = peer
+    peerDoc.nodes[screen.id].children.push(peer.id)
+    const peerLayout = kernelLayout(peerDoc)
+    const peerVideoId = peerLayout.nodes[peer.id].children[0]
+    const ownerVideoId = peerLayout.nodes[inst.id].children[0]
+    const unrelated = { playing: true, currentTime: 7, muted: false, serial: 11, seekSerial: 4 }
+    const peerState = { ...initialPrototype(peerLayout, screen.id), mediaRuntime: {
+      [peerVideoId]: unrelated, [masterVidB.id]: unrelated,
+      [ownerVideoId]: { playing: true, currentTime: 3, muted: true, serial: 1, seekSerial: 0 },
+    } }
+    const peerSwitched = prototypeEvent(peerLayout, peerState, inst.id, 'click')
+    expect(peerSwitched.mediaRuntime?.[ownerVideoId]).toMatchObject({currentTime: 0, seekSerial: 1})
+    expect(peerSwitched.mediaRuntime?.[peerVideoId]).toEqual(unrelated)
+    expect(peerSwitched.mediaRuntime?.[masterVidB.id]).toEqual(unrelated)
+
     // Distinct componentKey videos across variants: switching back to vB resets newly materialized vB video too.
     const distinctDoc = structuredClone(doc)
     distinctDoc.nodes[masterVidA.id].componentKey = 'clip-a'
