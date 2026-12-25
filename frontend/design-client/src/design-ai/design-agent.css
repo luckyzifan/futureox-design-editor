@@ -1958,3 +1958,150 @@
 .design-ai-image-actions [role="alert"] { color: var(--cd-color-danger, #b8382f); }
 .design-agent-target [data-agent-unpin] { margin-left: 8px; }
 .nomi-lightbox-close { position: absolute; top: 12px; right: 12px; width: 28px; height: 28px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.35); background: rgba(0, 0, 0, 0.45); color: #fff; font-size: 16px; line-height: 1; cursor: pointer; }
+
+/* #5868: Per-turn AI version checkpoints, workflow templates and local voice input */
+.nomi-checkpoint-card {
+  border: 1px solid var(--cd-color-border);
+  border-radius: 9px;
+  background: var(--cd-color-surface);
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+}
+.nomi-checkpoint-card.is-compact { padding: 6px 7px; }
+.nomi-checkpoint-card.is-favorite { border-color: color-mix(in srgb, #f59e0b 45%, var(--cd-color-border)); }
+.nomi-checkpoint-main { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.nomi-checkpoint-thumb {
+  flex: none;
+  border-radius: 6px;
+  border: 1px solid var(--cd-color-border);
+  background: var(--cd-color-surface);
+}
+.nomi-checkpoint-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }
+.nomi-checkpoint-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.nomi-checkpoint-title {
+  font-weight: 600;
+  color: var(--cd-color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.nomi-checkpoint-counts { display: inline-flex; gap: 4px; font-family: var(--cd-font-mono); font-size: 10px; flex: none; }
+.nomi-checkpoint-counts .is-add { color: #21734b; }
+.nomi-checkpoint-counts .is-mod { color: #9a5b13; }
+.nomi-checkpoint-counts .is-del { color: #b8382f; }
+.nomi-checkpoint-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  color: var(--cd-color-text-subtle);
+  font-size: 10px;
+}
+.nomi-checkpoint-meta code { font-family: var(--cd-font-mono); font-size: 10px; }
+.nomi-checkpoint-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.nomi-checkpoint-actions .nomi-mini-btn { display: inline-flex; align-items: center; gap: 3px; }
+.nomi-checkpoint-actions .nomi-mini-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.nomi-checkpoint-diff { border-top: 1px dashed var(--cd-color-border); padding-top: 6px; }
+.nomi-checkpoint-diff-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.nomi-checkpoint-status { margin: 0; color: #21734b; font-size: 10px; }
+.nomi-checkpoint-error { margin: 0; color: #b8382f; font-size: 10px; }
+.nomi-checkpoint-history {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--cd-color-border);
+}
+.nomi-checkpoint-history-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--cd-color-text); }
+.nomi-checkpoint-history-head .nomi-mini-btn { display: inline-flex; align-items: center; gap: 3px; }
+.nomi-checkpoint-list { display: flex; flex-direction: column; gap: 5px; max-height: 280px; overflow-y: auto; }
+
+.nomi-voice-btn.is-listening {
+  color: #b8382f;
+  border-color: color-mix(in srgb, #b8382f 45%, var(--cd-color-border));
+  animation: nomi-voice-pulse 1.2s ease-in-out infinite;
+}
+.nomi-voice-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.nomi-voice-status {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--cd-color-text-subtle);
+}
+.nomi-voice-status.is-error { color: #b8382f; }
+@keyframes nomi-voice-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+.nomi-template-libraries { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 4px; }
+.nomi-template-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.nomi-template-list > li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--cd-color-border);
+  border-radius: 8px;
+  padding: 7px 8px;
+  background: var(--cd-color-surface);
+}
+.nomi-template-item-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+.nomi-template-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.nomi-template-badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+.nomi-template-item-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.nomi-template-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 10060;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+.nomi-template-dialog {
+  width: min(620px, 100%);
+  max-height: min(86vh, 760px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--cd-color-border);
+  background: var(--cd-color-bg, #ffffff);
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.28);
+  color: var(--cd-color-text);
+  outline: none;
+}
+.nomi-template-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--cd-color-border);
+  font-size: 13px;
+}
+.nomi-template-dialog-head strong { display: inline-flex; align-items: center; gap: 6px; }
+.nomi-template-dialog-body {
+  padding: 10px 12px 12px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

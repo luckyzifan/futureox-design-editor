@@ -276,6 +276,16 @@ export interface VideoEncodeBridge {
   decodeAudio?(request: { format: 'aac' | 'mpa' | 'mp3' | 'wav'; bytes: Uint8Array }): Promise<
     { status: 'ok'; bytes: Uint8Array } | { status: 'error'; code: string; message: string }>
 }
+/** Host-owned local speech-to-text permission policy. Default-off: a missing
+ * bridge or disabled policy keeps the composer dictation button unavailable.
+ * Engine names only describe the host/browser local recognizer; no cloud
+ * fallback is ever attempted from the renderer. */
+export type LocalSpeechToTextStatus = {
+  enabled: boolean
+  available: boolean
+  engine?: string
+  reason?: string
+}
 export type PrivacyAction = 'mask' | 'warn' | 'block'
 export type PrivacyConfigView = {
   enabled: boolean
@@ -584,6 +594,10 @@ export interface DesktopBridge {
     update(body: { id: string; title?: string; content?: string; enabled?: boolean }): Promise<DesktopResult<{ doc: DesignKnowledgeDocView; stats?: DesignKnowledgeStats }>>
     remove(body: { id: string }): Promise<DesktopResult<{ stats?: DesignKnowledgeStats }>>
     search(body: { query: string; limit?: number }): Promise<DesktopResult<{ hits: DesignKnowledgeHit[] }>>
+  }
+  /** Trusted host permission policy + local recognizer admission for dictation. */
+  readonly speechToText?: {
+    status(): Promise<DesktopResult<LocalSpeechToTextStatus>>
   }
   readonly designAi?: import('./design-ai/types').DesignAiBridge
   readonly codeConnect?: {

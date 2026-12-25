@@ -14,6 +14,7 @@ import {
   Brain,
   Cpu,
   Image as ImageIcon,
+  LayoutTemplate,
   Plug,
   Shield,
   Sparkles,
@@ -37,6 +38,7 @@ import {
   MemorySection,
   RoutingPrivacySection,
   SkillsSection,
+  TemplatesSection,
   UsageSection,
   type ExternalMcpServerView,
   type SkillView,
@@ -54,6 +56,7 @@ export type AgentSettingsSectionId =
   | 'usage'
   | 'mcp'
   | 'skills'
+  | 'templates'
   | 'images'
   | 'image'
   | 'memory'
@@ -407,6 +410,7 @@ export function AgentSettings({
       items: [
         { id: 'mcp', label: en ? 'MCP Servers' : 'MCP 服务器', icon: Plug, badge: mcpServers.length ? `${mcpServers.filter(s => s.connected).length}/${mcpServers.length}` : undefined },
         { id: 'skills', label: en ? 'Design Skills' : '设计技能', icon: Sparkles, badge: skills.length ? String(skills.filter(s => s.enabled).length) : undefined },
+        { id: 'templates', label: en ? 'Workflow Templates' : '工作流模板', icon: LayoutTemplate },
         { id: 'images', label: en ? 'Image AI' : '图像生成', icon: ImageIcon },
       ],
     },
@@ -733,6 +737,10 @@ export function AgentSettings({
 
         {section === 'skills' && (
           <SkillsSection skills={skills} onRefresh={() => refresh(false)} onNotify={notify} />
+        )}
+
+        {section === 'templates' && (
+          <TemplatesSection editor={editor} skills={skills} onNotify={notify} />
         )}
 
         {section === 'images' && (

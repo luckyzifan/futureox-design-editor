@@ -1,4 +1,5 @@
 import { loadStoredSessions, saveStoredSessions, MAX_STORED_SESSIONS } from './agent-session-storage'
+import type { EditDraft, LocalWritePrompt, QueuedMessage, Row, SavedSession, SystemCardData } from './agent-panel-types'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useEditorPanelSlice } from '../editor-selectors'
 import { createPortal } from 'react-dom'
@@ -48,7 +49,7 @@ import { assistantStatus, cancelTurn, requestTurn, snapshotContext, type AgentTu
 import { selectionAiLocalBlockedMessage, selectionAiModelSettingsLabel } from './selection-ai-actions'
 import { compareUserFile, sketchRoundTripGaps, type DesignGap } from './format-gap'
 import type { AgentTargetDetail } from './target-event'
-import { subscribeAgentSettings, takePendingAgentSettings } from './design-agent-dock'
+import { subscribeAgentSettings, takePendingAgentSettings, takePendingAgentTemplate } from './design-agent-dock'
 import {
   DesignMcpBridge,
   DesignToolGate,
@@ -103,6 +104,10 @@ import { peekImageAssistantRequest, subscribeImageAssistant } from './image-assi
 import { assistantWindowHost } from '../assistant-window'
 import { assistantWindowMessages, assistantWindowPlan, assistantWindowTransient } from './assistant-window-projection'
 import { ContextCompactionBar, DesignChangesPanel, TaskPlanCard } from './DesignChangesPanel'
+import { AiCheckpointCardForRow, useAiCheckpointRecorder } from './AiCheckpointViews'
+import { SpeechInputButton } from './SpeechInputButton'
+import { WorkflowTemplatesMenu } from './WorkflowTemplatesMenu'
+import { appendSpeechTranscript } from './local-speech'
 import { truncateLlmMessagesBeforeUser, truncateLlmMessagesThroughRow } from './conversation-history'
 import { ContextUsageRing } from './ContextUsageRing'
 import { AgentSettings, type AgentSettingsSectionId } from './AgentSettings'
@@ -125,6 +130,7 @@ import {
   revertDesignChanges,
   type DesignChangeItem,
 } from './design-changes'
+import { attachCheckpointToRows } from './ai-checkpoints'
 import { modalKeyDown, useModalOwnership } from '../modal-keyboard'
 import { extractDesignSystemFromCanvas } from './design-system-extract'
 import {
@@ -141,67 +147,7 @@ import {
 import './design-agent.css'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
 
-type SystemCardData = {
-  title: string
-  subtitle?: string
-  metrics?: Array<{ label: string; value: string }>
-  items?: Array<{ label: string; badge?: string; detail?: string }>
-}
-
 type FailurePrompt = { message: string; pageId: string; selection?: readonly string[]; images?: ToolExecutionImage[]; skillNote?: string }
-
-type Row = {
-  id: string
-  role: 'user' | 'agent' | 'plan' | 'tool' | 'system' | 'compaction'
-  text: string
-  reasoning?: string
-  tools?: AgentToolRecord[]
-  images?: ToolExecutionImage[]
-  systemCard?: SystemCardData
-  compaction?: ContextCompactionInfo
-  status?: string
-  provider?: string
-  model?: string
-  fallbackFrom?: string
-  redactedCount?: number
-  usage?: StreamUsage
-  streaming?: boolean
-}
-
-type QueuedMessage = {
-  id: string
-  text: string
-  pageId: string
-  images?: ToolExecutionImage[]
-  selection: string[]
-  skillNote?: string
-}
-
-export type SavedSession = {
-  id: string
-  title: string
-  rows: Row[]
-  llmMessages: LlmMessage[]
-  usage: StreamUsage
-  updatedAt: number
-  /** Conversations are scoped to the file they were started in. */
-  documentId: string
-  /** True once this conversation received untrusted external MCP tool output. */
-  sessionTainted?: boolean
-}
-
-type EditDraft = {
-  rowIndex: number
-  rows: Row[]
-  llmMessages: LlmMessage[]
-  inputBefore: string
-}
-
-type LocalWritePrompt = {
-  summary: string[]
-  pageName: string
-  resolve: (allowed: boolean) => void
-}
 
 function rowsFrom(turn: AgentTurn, previous: Row[]): Row[] {
   const next = [...previous]
@@ -296,6 +242,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [copiedRowId, setCopiedRowId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState<AgentSettingsSectionId | null>(null)
   const [imageAssistantOpen, setImageAssistantOpen] = useState(false)
+  const { record: recordCheckpoint } = useAiCheckpointRecorder(editor, snapshot.doc.id)
 
   const [initialSessionId] = useState(() => `page-${crypto.randomUUID()}`)
   const session = useRef(initialSessionId)
@@ -412,6 +359,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const consume = () => {
       const section = takePendingAgentSettings()
       if (section === 'image') setImageAssistantOpen(true); else if (section) setSettingsOpen(section)
+      const template = takePendingAgentTemplate()
+      if (template) {
+        setInput(template.prompt)
+        if (template.skillName) setActiveSkillNote(template.skillName)
+      }
     }
     consume()
     return subscribeAgentSettings(consume)
@@ -906,6 +858,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       setBusy(true)
       setError('')
       setFailurePrompt(null)
+      const juryBefore = captureCanvasSnapshot(editor)
+      const juryChanges: DesignChangeItem[] = []
 
       try {
         const juryResult = await runDesignJuryCritique({
@@ -936,6 +890,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             },
             onChanges: newChanges => {
               if (ticket === generation.current && newChanges.length > 0) {
+                juryChanges.push(...newChanges)
                 setDesignChanges(prev => [...newChanges, ...prev].slice(0, 120))
               }
             },
@@ -980,6 +935,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         llmMessages.current = sanitizeLlmMessages(juryResult.messages)
         if (juryResult.sessionAutoApproved !== undefined) sessionAutoApprovedRef.current = juryResult.sessionAutoApproved
         if (juryResult.sessionTainted || hasExternalMcpTaint(llmMessages.current)) sessionTaintedRef.current = true
+        if (juryChanges.length > 0) recordCheckpoint({ sessionId, turnId: `jury-${crypto.randomUUID()}`, prompt: parsed.args ? `/jury ${parsed.args}` : '/jury', toolName: 'design-jury', before: juryBefore, changes: juryChanges })
         const nextUsage: StreamUsage = {
           inputTokens: sessionUsage.inputTokens + juryResult.usage.inputTokens,
           outputTokens: sessionUsage.outputTokens + juryResult.usage.outputTokens,
@@ -1183,7 +1139,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
 
     return false
-  }, [activeProvider, autoCompactTokens, activeModel, availability?.tone, captureCanvasAttachment, desktop, editor, endpoint, freshConversation, getBridge, locale, page?.id, page?.name, permissionMode, providers, pushSystemCard, sessionUsage.inputTokens, sessionUsage.outputTokens, sessionUsage.totalTokens, sketchMode, snapshot.doc, snapshot.selection, useKnowledgeBase])
+  }, [activeProvider, autoCompactTokens, activeModel, availability?.tone, captureCanvasAttachment, recordCheckpoint, desktop, editor, endpoint, freshConversation, getBridge, locale, page?.id, page?.name, permissionMode, providers, pushSystemCard, sessionUsage.inputTokens, sessionUsage.outputTokens, sessionUsage.totalTokens, sketchMode, snapshot.doc, snapshot.selection, useKnowledgeBase])
 
   const stopGeneration = useCallback(() => {
     const streaming = abortRef.current
@@ -1350,6 +1306,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       ])
 
       const bridge = getBridge()
+      const checkpointBefore = captureCanvasSnapshot(editor)
+      const checkpointChanges: DesignChangeItem[] = []
       const updateAgentRow = (updater: (row: Row) => Row) => {
         if (ticket !== generation.current) return
         setRows(current => current.map(row => (row.id === agentRowId ? updater(row) : row)))
@@ -1416,6 +1374,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             },
             onChanges: newChanges => {
               if (ticket === generation.current && newChanges.length > 0) {
+                checkpointChanges.push(...newChanges)
                 setDesignChanges(prev => [...newChanges, ...prev].slice(0, 120))
                 setTurnChangeIds(prev => [...newChanges.map(change => change.id), ...prev].slice(0, 120))
               }
@@ -1462,6 +1421,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingImages.length ? { images: pendingImages } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
         }
 
+        const turnCheckpoint = checkpointChanges.length > 0
+          ? recordCheckpoint({ sessionId, turnId: agentRowId, prompt: text, toolName: checkpointChanges[0]?.toolName, before: checkpointBefore, changes: checkpointChanges })
+          : null
         setRows(current => {
           const updated = current.map(row =>
             row.id === agentRowId
@@ -1474,6 +1436,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                   redactedCount: result.redactedCount || row.redactedCount,
                   usage: result.usage.totalTokens > 0 ? result.usage : row.usage,
                   streaming: false,
+                  ...(turnCheckpoint ? { checkpointId: turnCheckpoint.id } : {}),
                 }
               : row,
           )
@@ -1507,6 +1470,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
     const localController = new AbortController()
     localAbortRef.current = localController
+    let localCheckpointId: string | undefined
     try {
       const turn = await requestTurn(desktop, endpoint, {
         session_id: sessionId,
@@ -1576,12 +1540,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         if (diff.length > 0) {
           setDesignChanges(prev => [...diff, ...prev].slice(0, 120))
           setTurnChangeIds(diff.map(change => change.id))
+          localCheckpointId = recordCheckpoint({ sessionId, turnId: `turn-${crypto.randomUUID()}`, prompt: text, toolName: 'local-rules', before: beforeSnap, changes: diff }).id
         }
       }
       if (ticket !== generation.current || localController.signal.aborted) return
       setActor(assistantStatus(turn.assistant, null))
       setRows(current => {
-        const updated = rowsFrom(turn, baseRows ?? current)
+        const updated = attachCheckpointToRows(rowsFrom(turn, baseRows ?? current), localCheckpointId)
         persistCurrentSession(updated, sessionUsage)
         return updated
       })
@@ -1600,7 +1565,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       if (localAbortRef.current === localController) localAbortRef.current = null
       if (ticket === generation.current) setBusy(false)
     }
-  }, [activeModel, activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, autoCompactTokens, busy, canUseStreamingMcp, desktop, editor, endpoint, executeSlashCommand, getBridge, locale, page?.name, permissionMode, persistCurrentSession, requestLocalWriteConfirmation, sessionUsage, target, uiMode, useKnowledgeBase])
+  }, [activeModel, activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, autoCompactTokens, busy, canUseStreamingMcp, recordCheckpoint, desktop, editor, endpoint, executeSlashCommand, getBridge, locale, page?.name, permissionMode, persistCurrentSession, requestLocalWriteConfirmation, sessionUsage, target, uiMode, useKnowledgeBase])
 
   const contextSelection = useMemo(
     () => snapshot.selection.filter(id => !excludedSelection.includes(id)),
@@ -2313,6 +2278,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                     onUndo={() => editor.undo()}
                     onZoomImage={setLightboxSrc}
                   />
+                  {row.checkpointId && (
+                    <AiCheckpointCardForRow checkpointId={row.checkpointId} editor={editor} onSelectNode={selectCanvasNode} />
+                  )}
                   {!row.streaming && !busy && row.text && (
                     <div className="nomi-row-actions is-left">
                       <button type="button" className="nomi-row-act-btn" title={tr('复制 Markdown')} aria-label={tr('复制回复')} onClick={() => copyRowText(row)}>
@@ -2377,6 +2345,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       {showChanges && (
         <DesignChangesPanel
           changes={designChanges}
+          editor={editor}
           onSelectNode={selectCanvasNode}
           onRevertItem={handleRevertChange}
           onRevertTurn={handleRevertTurn}
@@ -2704,6 +2673,22 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
           <div className="nomi-composer-bar">
             <div className="nomi-composer-left">
+              <WorkflowTemplatesMenu
+                editor={editor}
+                desktop={desktop}
+                locale={locale}
+                prompt={input}
+                activeSkillName={activeSkillNote}
+                onApplied={template => {
+                  setInput(template.promptBlueprint)
+                  if (template.makeKit.skillName) setActiveSkillNote(template.makeKit.skillName)
+                }}
+              />
+              <SpeechInputButton
+                desktop={desktop}
+                locale={locale}
+                onTranscript={text => setInput(current => appendSpeechTranscript(current, text))}
+              />
               <button
                 type="button"
                 className="nomi-pill-btn"

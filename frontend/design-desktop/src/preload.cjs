@@ -350,6 +350,9 @@ contextBridge.exposeInMainWorld(
       remove: value => invoke('design-skills-remove', value),
       toggle: value => invoke('design-skills-toggle', value),
     }),
+    speechToText: Object.freeze({
+      status: () => invoke('design-speech-status'),
+    }),
     designMemory: Object.freeze({
       list: () => invoke('design-memory-list'),
       setEnabled: value => invoke('design-memory-set-enabled', value),

@@ -105,7 +105,7 @@ import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { NativeAutomationDialog } from './AutomationPanelLauncher'
 import { DesignAgentLauncher } from './design-ai/DesignAgentLauncher'
 import { getAgentDock, openAgentDock, subscribeAgentDock } from './design-ai/design-agent-dock'
-import { listenForAgentTargets } from './design-ai/agent-target-listener'
+import { listenForAgentTargets } from './design-ai/agent-target-listener'; import { rollbackAiCheckpointDocument } from './design-ai/ai-checkpoints'
 import { PropertiesWorkspace, workspaceLayoutHosts } from './WorkspaceLayoutHosts'
 import { editorBottomChrome } from './figma-toolbar-layout'
 import { UiModeSwitch } from './UiModeSwitch'
@@ -245,7 +245,6 @@ import { guidesLockedPreference } from './guides-preferences'
 import { refreshSketchData } from './sketch-data'
 import { exportDocument, exportDocumentAsync, readDesignFile } from './persistence'
 import { createImportedCopy } from './import-identity'
-
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { openAppImportDialog, type AppImportDialogMode } from './app-import-dialog'
 import { AppDesignToolbar } from './AppDesignToolbar'
@@ -3979,6 +3978,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             return () => editor.state.version === version && editor.sessionGeneration === generation &&
               !hasPendingEdits(editor) && !editor.interactionActive && !editor.state.busy && !switchGate.current
           }}
+          onRollbackAiCheckpoint={checkpoint => rollbackAiCheckpointDocument(editor, checkpoint, !hasPendingEdits(editor) && !editor.interactionActive && !editor.state.busy && !switchGate.current, () => setShowHistory(false))}
           onLocalAdopt={async (record) => {
             if (desktopSession) return false
             const opened = await switchDocument(record.document, { ...record, updatedAt: Date.now() }, false)

@@ -12,6 +12,8 @@ import { renderHistoryPixelDiff, type PixelDiffSummary } from './history-pixel-d
 import { KernelSurface } from './kernel/Surface'
 import { useInterfacePreferences } from './interface-preference'
 import { resourceLimits } from './resource-budget'
+import { AiCheckpointHistoryList } from './design-ai/AiCheckpointViews'
+import type { AiCheckpoint } from './design-ai/ai-checkpoints'
 
 const DIFF_PAGE_SIZE = 200
 
@@ -40,6 +42,7 @@ export function DocumentHistoryDialog({
   onLocalAdopt,
   onOpenCopy,
   beforeLocalRestore,
+  onRollbackAiCheckpoint,
   onClose,
 }: {
   session?: DesktopSession | null
@@ -52,6 +55,7 @@ export function DocumentHistoryDialog({
   initialCompare?: boolean
   readOnly?: boolean
   beforeLocalRestore?: () => (() => boolean)
+  onRollbackAiCheckpoint?: (checkpoint: AiCheckpoint) => boolean | { ok: boolean; error?: string } | Promise<boolean | { ok: boolean; error?: string }>
   onLocalAdopt: (record: { document: DesignDocument; revision: number }) => Promise<boolean> | boolean
   onOpenCopy?: (record: { document: DesignDocument; revision: number; updatedAt: number }) => Promise<boolean> | boolean
   onClose: () => void
@@ -385,6 +389,12 @@ export function DocumentHistoryDialog({
               : ` ${tr('浏览器本地保留最近 50 个已保存版本。')}`}
           </p>
           {readOnly && <p className="dialog-status-note" role="status" data-history-readonly="true">{tx('当前文件为只读或已锁定，版本历史仅支持查看与预览。', 'This file is read-only or locked; version history is limited to viewing and preview.')}</p>}
+          <AiCheckpointHistoryList
+            documentId={documentId}
+            allowRestore={!readOnly && Boolean(onRollbackAiCheckpoint)}
+            showEmpty={false}
+            onRestore={onRollbackAiCheckpoint}
+          />
           {error && <p role="alert">{tr(error)}</p>}
           {notice && <p className="dialog-status-note" role="status">{notice}</p>}
           {creatingMilestone && canCreateMilestone && !readOnly && (
