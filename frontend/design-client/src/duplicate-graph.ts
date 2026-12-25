@@ -1,6 +1,7 @@
 import { cloneValue } from './draft'
 import { repeatAfterLocalTransform, transformRepeatPivot, translateRepeatPivot } from './repeat-transforms'
 import { adoptDuplicatedVariant, insertInstance, remapReferences, stripCopiedComponentKeys } from './components'
+import { clonePageDevMeasures } from './dev-measures'
 import { allParents, apply, clampConnectorPoint, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
 import { defaultNodeNames, identity, node, uid, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
@@ -464,6 +465,60 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     if (target.prototype) for (const id of copiedBehaviorIds)
       remapPrototypeClipIds(target.prototype.interactions[id] ?? [], clipIdMap)
     for (const events of copiedOverrideEvents) remapPrototypeClipIds(events, clipIdMap)
+  }
+  if (options.page && options.sourcePageId) {
+    clonePageDevMeasures(source, target, options.sourcePageId, options.page)
+  }
+  if (source.reviews?.length) {
+    const sourceReviews = [...source.reviews]
+    const existingReviews = target.reviews ?? []
+    const usedReviewIds = new Set<string>()
+    for (const review of existingReviews) {
+      usedReviewIds.add(review.id)
+      for (const message of review.messages) usedReviewIds.add(message.id)
+    }
+    const freshReviewId = () => {
+      let id = uid()
+      while (usedReviewIds.has(id)) id = uid()
+      usedReviewIds.add(id)
+      return id
+    }
+    let annotationParents: ParentMap | undefined
+    const pageForCopiedNode = (nodeId: string, fallbackPageId: string) => {
+      if (options.page && targetPagesById.has(options.page)) return options.page
+      annotationParents ??= allParents(target)
+      let cur: string | undefined = annotationParents.get(nodeId)
+      while (cur && target.nodes[cur]) cur = annotationParents.get(cur)
+      if (cur && targetPagesById.has(cur)) return cur
+      return targetPagesById.has(fallbackPageId) ? fallbackPageId : target.pages[0]?.id
+    }
+    let clonedAnnotations = false
+    for (const review of sourceReviews) {
+      if (review.kind !== 'annotation') continue
+      if (target.reviews && target.reviews.length >= 2000) break
+      let nextNodeId: string | undefined
+      let nextPageId: string | undefined
+      if (review.nodeId) {
+        const mapped = ids.get(review.nodeId)
+        if (!mapped || !target.nodes[mapped]) continue
+        nextNodeId = mapped
+        nextPageId = pageForCopiedNode(mapped, review.pageId)
+      } else if (options.page && options.sourcePageId && review.pageId === options.sourcePageId) {
+        nextPageId = options.page
+      } else {
+        continue
+      }
+      if (!nextPageId || !targetPagesById.has(nextPageId)) continue
+      const copy = cloneValue(review)
+      copy.id = freshReviewId()
+      copy.pageId = nextPageId
+      if (nextNodeId) copy.nodeId = nextNodeId
+      else delete copy.nodeId
+      copy.messages = copy.messages.map(message => ({ ...message, id: freshReviewId() }))
+      ;(target.reviews ??= []).push(copy)
+      clonedAnnotations = true
+    }
+    if (clonedAnnotations && target.schemaVersion < 10) target.schemaVersion = 10
   }
   return { roots, ids, sourceRoots: [...content.roots], reference }
 }

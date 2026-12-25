@@ -1,7 +1,14 @@
 import { resourceLimits } from './resource-budget'
 import { colorSpaceName, colorSpaces, defaultColorSettings, validColor } from './color'
 import { convertEncoded } from './color-field'
-import { collectionInheritanceChain, listEffectiveVariablesForCollection, type DesignSystem, type VariableCodeSyntax, type VariableValue } from './design-system'
+import {
+  collectionInheritanceChain,
+  listEffectiveVariablesForCollection,
+  validateCollectionInheritance,
+  type DesignSystem,
+  type VariableCodeSyntax,
+  type VariableValue,
+} from './design-system'
 import { defaultTextStyle, effect, paint, stroke, uid, type DesignDocument, type Effect, type Stroke } from './model'
 import { cloneValue } from './draft'
 import { validVariableCode, validVariableDescription } from './variable-editing'
@@ -208,6 +215,7 @@ export function importVariableModeTokens(
     styles: cloneValue(system.styles),
     sketchContainers: cloneValue(system.sketchContainers),
     modes: [...collection.modes],
+    overrides: cloneValue(collection.overrides),
     colorManagement: cloneValue(doc.colorManagement),
     schemaVersion: doc.schemaVersion,
     rasterProfile: doc.rasterProfile,
@@ -218,6 +226,8 @@ export function importVariableModeTokens(
     if (snapshot.sketchContainers === undefined) delete system.sketchContainers
     else system.sketchContainers = snapshot.sketchContainers
     collection.modes = snapshot.modes
+    if (snapshot.overrides === undefined) delete collection.overrides
+    else collection.overrides = snapshot.overrides
     if (snapshot.colorManagement === undefined) delete doc.colorManagement
     else doc.colorManagement = snapshot.colorManagement
     doc.schemaVersion = snapshot.schemaVersion
@@ -247,16 +257,34 @@ export function importVariableModeTokens(
     }
     const reserved = new Set(Object.keys(system.variables))
     const index = variableNameIndex(system)
+    const ancestorChain = collection.extendsCollectionId
+      ? collectionInheritanceChain(system, collectionId).slice(1)
+      : []
+    const ancestorSet = new Set(ancestorChain)
+    const findInheritedByName = (name: string): string | undefined => {
+      for (const ancestorId of ancestorChain) {
+        const hit = findByName(system, ancestorId, name, index)
+        if (hit) return hit
+      }
+      return undefined
+    }
     const planned = tokens.map(token => {
-      const existing = token.variableId && system.variables[token.variableId]?.collection === collectionId
+      const existingLocal = token.variableId && system.variables[token.variableId]?.collection === collectionId
         ? token.variableId : findByName(system, collectionId, token.name, index)
-      if (existing) return { token, id: existing, created: false }
+      if (existingLocal) return { token, id: existingLocal, created: false, inherited: false }
+      if (ancestorChain.length) {
+        const existingInherited = token.variableId && system.variables[token.variableId] &&
+          ancestorSet.has(system.variables[token.variableId].collection)
+          ? token.variableId
+          : findInheritedByName(token.name)
+        if (existingInherited) return { token, id: existingInherited, created: false, inherited: true }
+      }
       let id = token.variableId && !reserved.has(token.variableId) ? token.variableId : ''
       if (!id) {
         do { id = uid() } while (reserved.has(id))
       }
       reserved.add(id)
-      return { token, id, created: true }
+      return { token, id, created: true, inherited: false }
     })
     for (const item of planned) {
       if (!item.created) continue
@@ -267,8 +295,34 @@ export function importVariableModeTokens(
       }
       addToNameIndex(index, item.id, system.variables[item.id])
     }
+    let updatedOverrides = false
     for (const item of planned) {
       const variable = system.variables[item.id]
+      if (item.inherited) {
+        if (variable.kind !== item.token.kind)
+          throw new Error(`变量「${item.token.name}」的类型与模式文件不一致`)
+        const nextValue = tokenValue(doc, system, collectionId, item.token, options, index)
+        const parentValue = inheritedParentValue(system, ancestorChain, item.id, variable, mode)
+        if (sameVariableValue(nextValue, parentValue)) {
+          if (collection.overrides?.[item.id] && Object.hasOwn(collection.overrides[item.id], mode)) {
+            delete collection.overrides[item.id][mode]
+            if (!Object.keys(collection.overrides[item.id]).length) delete collection.overrides[item.id]
+            if (!Object.keys(collection.overrides).length) delete collection.overrides
+            updatedOverrides = true
+          }
+        } else {
+          if (typeof nextValue === 'object' && nextValue.alias === item.id) {
+            throw new Error(`别名「${item.token.name}」不能引用自身`)
+          }
+          collection.overrides ??= {}
+          collection.overrides[item.id] = {
+            ...(collection.overrides[item.id] ?? {}),
+            [mode]: typeof nextValue === 'object' ? { alias: nextValue.alias } : nextValue,
+          }
+          updatedOverrides = true
+        }
+        continue
+      }
       if (variable.kind !== item.token.kind || variable.collection !== collectionId)
         throw new Error(`变量「${item.token.name}」的类型与模式文件不一致`)
       variable.values[mode] = tokenValue(doc, system, collectionId, item.token, options, index)
@@ -295,6 +349,7 @@ export function importVariableModeTokens(
         variable.scopes = scopes.slice(0, 16) as typeof variable.scopes
       else if (scopes === undefined) delete variable.scopes
     }
+    if (updatedOverrides) validateCollectionInheritance(system)
     applyImportedStyles(doc, system, plannedStyles)
   } catch (error) {
     restore()
@@ -733,9 +788,55 @@ function convertDisplayP3ToSrgb(color: string) {
   return `color(srgb ${rgb.map(value => Math.round(value * 1e6) / 1e6).join(' ')} / ${Math.round(alpha * 1e6) / 1e6})`
 }
 
+function inheritedParentValue(
+  system: DesignSystem,
+  ancestorChain: readonly string[],
+  variableId: string,
+  variable: DesignSystem['variables'][string],
+  mode: string,
+): VariableValue | undefined {
+  for (const cid of ancestorChain) {
+    const col = system.collections[cid]
+    if (!col) continue
+    const lookupMode = col.modes.includes(mode) ? mode : col.defaultMode
+    const ov = col.overrides?.[variableId]?.[lookupMode]
+    if (ov !== undefined) return ov
+    if (variable.collection === cid) return variable.values[lookupMode]
+  }
+  return undefined
+}
+
+function sameVariableValue(a: VariableValue | undefined, b: VariableValue | undefined): boolean {
+  if (a === b) return true
+  if (typeof a === 'object' && a !== null && typeof b === 'object' && b !== null) {
+    return a.alias === b.alias
+  }
+  return Object.is(a, b)
+}
+
+function normalizeAlphaHexColor(raw: string): string | undefined {
+  const trimmed = raw.trim()
+  if (/^#[0-9a-f]{8}$/i.test(trimmed)) {
+    const r = parseInt(trimmed.slice(1, 3), 16)
+    const g = parseInt(trimmed.slice(3, 5), 16)
+    const b = parseInt(trimmed.slice(5, 7), 16)
+    const a = parseInt(trimmed.slice(7, 9), 16)
+    if (a === 255) return `#${trimmed.slice(1, 7).toLowerCase()}`
+    return `color(srgb ${roundTokenNumber(r / 255)} ${roundTokenNumber(g / 255)} ${roundTokenNumber(b / 255)} / ${roundTokenNumber(a / 255)})`
+  }
+  if (/^#[0-9a-f]{4}$/i.test(trimmed)) {
+    const expand = (ch: string) => parseInt(ch + ch, 16)
+    const r = expand(trimmed[1]), g = expand(trimmed[2]), b = expand(trimmed[3]), a = expand(trimmed[4])
+    if (a === 255) return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`.toLowerCase()
+    return `color(srgb ${roundTokenNumber(r / 255)} ${roundTokenNumber(g / 255)} ${roundTokenNumber(b / 255)} / ${roundTokenNumber(a / 255)})`
+  }
+  return undefined
+}
+
 function resolveColorString(doc: DesignDocument, name: string, raw: unknown, options: ImportVariableModeOptions): string {
   const decoded = dtcgColor(raw)
-  const color = decoded ?? (typeof raw === 'string' ? raw.trim() : undefined)
+  const trimmedRaw = typeof raw === 'string' ? raw.trim() : undefined
+  const color = decoded ?? (trimmedRaw ? (normalizeAlphaHexColor(trimmedRaw) ?? trimmedRaw) : undefined)
   if (!color) throw new Error(`变量「${name}」的值无效`)
   const space = colorSpaceOf(color)
   if (space === 'display-p3' || space === 'p3') {
@@ -797,7 +898,10 @@ function extractColorAlpha(raw: unknown): number {
   if (isRecord(raw) && typeof raw.hex === 'string' && /^#[0-9a-f]{8}$/i.test(raw.hex))
     return parseInt(raw.hex.slice(7, 9), 16) / 255
   if (typeof raw === 'string') {
-    const match = /^color\([^)]*\/\s*([0-9.]+)\s*\)$/i.exec(raw.trim())
+    const trimmed = raw.trim()
+    if (/^#[0-9a-f]{8}$/i.test(trimmed)) return parseInt(trimmed.slice(7, 9), 16) / 255
+    if (/^#[0-9a-f]{4}$/i.test(trimmed)) return parseInt(trimmed[4] + trimmed[4], 16) / 255
+    const match = /^color\([^)]*\/\s*([0-9.]+)\s*\)$/i.exec(trimmed)
     if (match) return Math.max(0, Math.min(1, Number(match[1])))
   }
   return 1
@@ -812,8 +916,8 @@ function opaqueColorInput(raw: unknown): unknown {
   }
   if (typeof raw === 'string') {
     const trimmed = raw.trim()
-    const hex = /^#[0-9a-f]{6}[0-9a-f]{2}$/i.exec(trimmed)
-    if (hex) return trimmed.slice(0, 7)
+    if (/^#[0-9a-f]{8}$/i.test(trimmed)) return trimmed.slice(0, 7)
+    if (/^#[0-9a-f]{4}$/i.test(trimmed)) return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`
     const css = /^(color\([^)]*?)\s*\/\s*[0-9.]+\s*\)$/i.exec(trimmed)
     if (css) return `${css[1]})`
   }
@@ -1084,6 +1188,13 @@ function collectionIdByName(system: DesignSystem, name: string, index: VariableN
 function resolveAlias(system: DesignSystem, collectionId: string, body: string, index?: VariableNameIndex) {
   const direct = findByName(system, collectionId, body, index) || findDotted(system, collectionId, body, index)
   if (direct) return direct
+  const ownCollection = system.collections[collectionId]
+  if (ownCollection?.extendsCollectionId) {
+    for (const ancestorId of collectionInheritanceChain(system, collectionId).slice(1)) {
+      const inherited = findByName(system, ancestorId, body, index) || findDotted(system, ancestorId, body, index)
+      if (inherited) return inherited
+    }
+  }
   const dot = body.indexOf('.')
   if (dot <= 0) return
   const collectionName = body.slice(0, dot)

@@ -121,6 +121,13 @@ export function rebasePaintGeometry(paint: Paint, source: Size, target: Size, ta
     return { ...paint, transform: inverseUv }
   }
 
+  if (paint.kind === 'image') {
+    const isIdentity = Math.abs(inverseUv[0] - 1) <= 1e-9 && Math.abs(inverseUv[1]) <= 1e-9 &&
+      Math.abs(inverseUv[2]) <= 1e-9 && Math.abs(inverseUv[3] - 1) <= 1e-9 &&
+      Math.abs(inverseUv[4]) <= 1e-9 && Math.abs(inverseUv[5]) <= 1e-9
+    return isIdentity ? paint : { ...paint, transform: inverseUv }
+  }
+
   return { ...paint, transform: inverseUv }
 }
 

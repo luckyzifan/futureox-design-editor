@@ -142,11 +142,12 @@ describe('#5940 Lottie export fidelity', () => {
     const textLayer = result.lottie.layers.find((layer) => layer.nm === 'Title')!
     expect(textLayer.ty).toBe(5)
     expect(textLayer.ao).toBe(0)
-    expect(textLayer.ks.a).toEqual({ a: 0, k: [80, 16, 0] })
+    // #7047: Lottie text local Y=0 is the first-line baseline (ascent 0.75 * 24 = 18 inside 32px box -> anchorY = 16 - 18 = -2).
+    expect(textLayer.ks.a).toEqual({ a: 0, k: [80, -2, 0] })
     expect(textLayer.ks.p.a).toBe(0)
     if (textLayer.ks.p.a === 0) expect(textLayer.ks.p.k).toEqual([120, 206, 0])
     const centeredLayer = result.lottie.layers.find((layer) => layer.nm === 'CenteredTitle')!
-    expect(centeredLayer.ks.a).toEqual({ a: 0, k: [0, 16, 0] })
+    expect(centeredLayer.ks.a).toEqual({ a: 0, k: [0, -2, 0] })
   })
 })
 

@@ -10,7 +10,9 @@ import type { Editor } from './engine'
 import { node, type DesignDocument, type DesignNode } from './model'
 import { allParents } from './geometry'
 import { applySelectionWrap, configureSelectionWrapper, prepareSelectionWrap } from './commands/selection-command'
-import { authorSketchHotspot, isSketchHotspot, subtreeHasComponentSource } from './sketch-hotspot'
+import { presentChrome } from './english-chrome'
+import { interfacePreference } from './interface-preference'
+import { authorSketchHotspot, isSketchHotspot, subtreeHasComponentSource, subtreeHasLockedChild } from './sketch-hotspot'
 
 /** Native Sketch Prototype menu edits. All three go through the same
  * document transaction as the inspector, so undo, save and reopen keep them. */
@@ -61,7 +63,7 @@ export function setPrototypeStart(editor: Editor) {
 const hotspotSource = (doc: DesignDocument, node: DesignNode | undefined): node is DesignNode =>
   !!node && !['frame', 'section', 'slice'].includes(node.kind) && !node.locked &&
   !node.instanceOrigin && !node.component && !node.componentSet &&
-  !subtreeHasComponentSource(doc, node) && !isSketchHotspot(doc, node)
+  !subtreeHasComponentSource(doc, node) && !subtreeHasLockedChild(doc, node) && !isSketchHotspot(doc, node)
 
 export function hotspotCandidates(editor: Editor): DesignNode[] {
   const { doc } = editor.state
@@ -82,12 +84,13 @@ export function canConvertToHotspot(editor: Editor) {
 export function convertSelectionToHotspot(editor: Editor) {
   const ids = hotspotCandidates(editor).map(node => node.id)
   if (!ids.length) return false
-  const result = editor.change('转换为热区', draft => {
+  const label = presentChrome('转换为热区', interfacePreference.getSnapshot().locale)
+  const result = editor.change(label, draft => {
     for (const id of ids) {
       const node = draft.nodes[id]
       if (!node || node.locked || ['frame', 'section', 'slice'].includes(node.kind) ||
           node.instanceOrigin || node.component || node.componentSet ||
-          subtreeHasComponentSource(draft, node) || isSketchHotspot(draft, node)) continue
+          subtreeHasComponentSource(draft, node) || subtreeHasLockedChild(draft, node) || isSketchHotspot(draft, node)) continue
       authorSketchHotspot(draft, node)
     }
   })

@@ -2,7 +2,7 @@ import type { InterfaceLocale } from './interface-preference'
 import { localizedToolCommands, unavailableReason } from './tool-registry'
 /** Ephemeral UI metadata only. Never serialize into a document or history label. */
 export type OperationStatus =
-  | { key: 'flattenSameParent' | 'flattenUnsupported' | 'flattenNoShapes' | 'flattenNoOutline' | 'geometrySelection' | 'geometrySameParent' }
+  | { key: 'flattenSameParent' | 'flattenUnsupported' | 'flattenNoShapes' | 'flattenNoOutline' | 'geometrySelection' | 'geometrySameParent' | 'geometryReadOnly' | 'geometryLocked' | 'geometryRepeatUnsupported' | 'geometryMaskUnsupported' }
   | { key: 'flattenLimit'; limit: number }
   | { key: 'confirmChanged' | 'librarySaved' | 'revisionRestoredWithChanges' | 'revisionRestoredCanvasKept' | 'localCopySavedWithChanges' | 'readChanged' | 'openHandleUnavailable' | 'copyRecovered' | 'closePendingCalculation' | 'closeChanged' | 'fileOperationBusy' | 'saveDuringDrag' | 'diskFileChanged' | 'noDiskVersion' | 'restoreDuringDrag' | 'diskRestored' | 'switchDuringDrag' }
   | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'repeatInstanceProtected' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' | 'devModeReadOnly' | 'devModeCannotImportImages' | 'eyedropperLockedTarget' | 'eyedropperUnsupportedTarget' | 'saveBlockedObserver' | 'saveBlockedReadonlyFile' | 'detachTabWindowUnavailable' | 'detachTabWindowSaveBlocked' | 'detachTabWindowClosePending' | 'mergeWindowsUnavailable' | 'mergeWindowsBusy' | 'mergeWindowsCancelled' | 'mergeWindowsTabsIncomplete' | 'imageReduceReadOnly' | 'imageReduceNoImages' | 'imageReduceSelectLayers' | 'textPathRequiresContinuousPath' | 'bitmapEditLayerRequired' | 'sketchFitRequiresLayout' }
@@ -36,6 +36,10 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'flattenNoOutline': return 'Flattening produced no outline.'
     case 'geometrySelection': return 'Select a shape or vector layer.'
     case 'geometrySameParent': return 'Select layers in the same container for this operation.'
+    case 'geometryReadOnly': return 'Read-only document cannot be modified.'
+    case 'geometryLocked': return 'Locked layers cannot be modified by geometry operations.'
+    case 'geometryRepeatUnsupported': return 'Bake repeated layers before running boolean or divide operations.'
+    case 'geometryMaskUnsupported': return 'Convert masked layers to independent vectors first.'
     case 'flattenLimit': return `Flatten up to ${status.limit} shapes at a time.`
     case 'confirmChanged': return 'The design changed during confirmation. The current canvas was kept. Try again.'
     case 'librarySaved': return 'Saved to the local library'

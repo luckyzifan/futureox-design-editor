@@ -5435,7 +5435,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             document.nodes[n.id].transform=multiply(inverse(worldMatrix(document,parent)),n.transform)
             if (uiMode === 'sketch' && n.kind === 'frame' && !n.graphic && document.nodes[parent]?.kind === 'frame') applySketchNestedFrameFill(document, n.id, parent)
             const parentLayout = document.nodes[parent].layout
-            if (n.kind === 'slice' && parentLayout && parentLayout.mode !== 'none') {
+            if ((n.kind === 'slice' || d.creationTool === 'hotspot') && parentLayout && parentLayout.mode !== 'none') {
               document.nodes[n.id].sizing = { ...defaultSizing(), ...document.nodes[n.id].sizing, absolute: true }
             }
           }

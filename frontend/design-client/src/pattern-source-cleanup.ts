@@ -1,4 +1,5 @@
 import type { DesignDocument, Paint, Stroke } from './model'
+import { pruneDevMeasures } from './dev-measures'
 import { projectedNode } from './immutable-document'
 
 function degradePatternPaint(paint: unknown, removed: ReadonlySet<string>): boolean {
@@ -93,6 +94,7 @@ export function cleanupDeletedDocumentReferences(
   authored: DesignDocument,
   draft: DesignDocument,
 ) {
+  pruneDevMeasures(draft)
   const removed = new Set<string>()
   for (const id of Object.keys(before.nodes)) if (!projectedNode(authored, id)) removed.add(id)
   if (!removed.size) return

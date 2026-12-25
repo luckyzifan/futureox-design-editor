@@ -1217,6 +1217,7 @@ const phrases: Record<string, string> = {
   "网格渐变": "Mesh gradient",
   "切片": "Slice",
   "热区": "Hotspot",
+  "转换为热区": "Convert to Hotspot",
   "画框": "Frame",
   "制作网格": "Make grid",
   "转换容器类型": "Convert container type",

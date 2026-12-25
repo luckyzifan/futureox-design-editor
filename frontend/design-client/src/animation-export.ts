@@ -16,7 +16,7 @@ import {
   type Pose,
   type PropertyKeyframe,
 } from './animation'
-import { apply, multiply } from './commands/affine'
+import { apply, inverse, multiply } from './commands/affine'
 import { allParents, boxPoints, regularShapePoints } from './geometry'
 import type { CurveCommand, DesignDocument, Matrix, Network, Paint, VectorGeometry } from './model'
 import { crc32 } from './shared/checksums'
@@ -441,24 +441,24 @@ function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
   }
   const visibleFills = pose.fills.filter((f) => f.visible)
   if (visibleFills.length) {
-    const first = visibleFills[0]
-    if (first.kind === 'solid') {
-      const color = cssRgbaColor(first.color, first.opacity)
-      if (pose.kind === 'text') decls.push(`color: ${color ?? first.color}`)
-      else decls.push(`background-color: ${color ?? first.color}`)
+    const top = visibleFills[visibleFills.length - 1]
+    if (top.kind === 'solid') {
+      const color = cssRgbaColor(top.color, top.opacity)
+      if (pose.kind === 'text') decls.push(`color: ${color ?? top.color}`)
+      else decls.push(`background-color: ${color ?? top.color}`)
     } else {
-      warnings.add(`Non-solid fill (${first.kind}) is omitted from CSS @keyframes; export video or PNG for full fill fidelity.`)
+      warnings.add(`Non-solid fill (${top.kind}) is omitted from CSS @keyframes; export video or PNG for full fill fidelity.`)
     }
     if (visibleFills.length > 1) {
-      warnings.add('Multiple stacked fills are simplified to the first solid fill in CSS @keyframes.')
+      warnings.add('Multiple stacked fills are simplified to the top-most visible fill in CSS @keyframes.')
     }
   }
   const visibleStrokes = pose.strokes.filter((s) => s.visible && s.paint.visible)
   if (visibleStrokes.length) {
-    const first = visibleStrokes[0]
-    if (first.paint.kind === 'solid') {
-      const color = cssRgbaColor(first.paint.color, first.paint.opacity) ?? first.paint.color
-      decls.push(`border: ${fmt(first.width)}px solid ${color}`)
+    const top = visibleStrokes[visibleStrokes.length - 1]
+    if (top.paint.kind === 'solid') {
+      const color = cssRgbaColor(top.paint.color, top.paint.opacity) ?? top.paint.color
+      decls.push(`border: ${fmt(top.width)}px solid ${color}`)
     } else {
       warnings.add('Non-solid strokes are omitted from CSS @keyframes border declarations.')
     }
@@ -966,8 +966,51 @@ function buildLottieGradientFill(
   const halfH = height * 0.5
   const dx = Math.cos(rad) * halfW
   const dy = Math.sin(rad) * halfH
-  const startPt = isRadial ? [0, 0] : [round3(-dx), round3(-dy)]
-  const endPt = isRadial ? [round3(Math.max(halfW, halfH)), 0] : [round3(dx), round3(dy)]
+  let startPt: [number, number] = isRadial ? [0, 0] : [round3(-dx), round3(-dy)]
+  let endPt: [number, number] = isRadial ? [round3(Math.max(halfW, halfH)), 0] : [round3(dx), round3(dy)]
+  if (paint.transform) {
+    const toLottie = (uv: { x: number; y: number }): [number, number] => [
+      (uv.x - 0.5) * width,
+      (uv.y - 0.5) * height,
+    ]
+    const centerUv = apply(paint.transform, { x: 0.5, y: 0.5 })
+    const centerPt = toLottie(centerUv)
+    if (isRadial) {
+      const edge1Pt = toLottie(apply(paint.transform, { x: 1, y: 0.5 }))
+      const edge2Pt = toLottie(apply(paint.transform, { x: 0.5, y: 1 }))
+      const r1 = Math.hypot(edge1Pt[0] - centerPt[0], edge1Pt[1] - centerPt[1])
+      const r2 = Math.hypot(edge2Pt[0] - centerPt[0], edge2Pt[1] - centerPt[1])
+      const majorEdge = r1 >= r2 ? edge1Pt : edge2Pt
+      if (Math.max(r1, r2) > 1e-4 && Math.abs(r1 - r2) > 1e-2 * Math.max(r1, r2)) {
+        warnings.add(`Elliptical radial gradient on "${context}" is approximated by a circular radial gradient in Lottie JSON.`)
+      }
+      startPt = [round3(centerPt[0]), round3(centerPt[1])]
+      endPt = [round3(majorEdge[0]), round3(majorEdge[1])]
+    } else {
+      let linearResolved = false
+      const [a, b, c, d] = paint.transform
+      const det = a * d - b * c
+      if (Number.isFinite(det) && Math.abs(det) >= 1e-12) {
+        const inv = inverse(paint.transform)
+        const gx = inv[0] / Math.max(1e-6, width)
+        const gy = inv[2] / Math.max(1e-6, height)
+        const g2 = gx * gx + gy * gy
+        if (Number.isFinite(g2) && g2 > 1e-18) {
+          const spanX = gx / g2
+          const spanY = gy / g2
+          startPt = [round3(centerPt[0] - 0.5 * spanX), round3(centerPt[1] - 0.5 * spanY)]
+          endPt = [round3(centerPt[0] + 0.5 * spanX), round3(centerPt[1] + 0.5 * spanY)]
+          linearResolved = true
+        }
+      }
+      if (!linearResolved) {
+        const sPt = toLottie(apply(paint.transform, { x: 0, y: 0.5 }))
+        const ePt = toLottie(apply(paint.transform, { x: 1, y: 0.5 }))
+        startPt = [round3(sPt[0]), round3(sPt[1])]
+        endPt = [round3(ePt[0]), round3(ePt[1])]
+      }
+    }
+  }
 
   return {
     ty: 'gf',
@@ -1116,6 +1159,108 @@ export function exportAnimationLottieJson(
       }
     }
     const validMotionPath = track.motionPath && validateMotionPath(track.motionPath) ? track.motionPath : undefined
+    const animatedAncestors: AnimationTrack[] = []
+    {
+      let anc = parents.get(track.nodeId)
+      let depth = 0
+      while (anc && doc.nodes[anc] && depth < 64) {
+        const ancTrack = trackByNode.get(anc)
+        if (ancTrack) animatedAncestors.push(ancTrack)
+        anc = parents.get(anc)
+        depth++
+      }
+    }
+    const ancestorTrackTimes = () => {
+      const times = new Set<number>()
+      for (const ancTrack of animatedAncestors) {
+        for (const key of semanticTrackKeyframes(ancTrack)) times.add(clampTime(key.timeMs))
+        if (ancTrack.properties) {
+          for (const ch of ['position', 'size', 'rotation'] as const) {
+            for (const key of ancTrack.properties[ch] ?? []) times.add(clampTime(key.timeMs))
+          }
+        }
+      }
+      return times
+    }
+    const easingAtStopTime = (
+      stops: ReadonlyArray<{ timeMs: number; easing: Easing }>,
+      timeMs: number,
+    ): Easing => {
+      let active: Easing = { kind: 'linear' }
+      for (const stop of stops) {
+        if (stop.timeMs <= timeMs + 1e-6) active = stop.easing
+        else break
+      }
+      return active
+    }
+    const sameEasing = (a: Easing, b: Easing): boolean => JSON.stringify(a) === JSON.stringify(b)
+    const mergeAncestorStops = (
+      ownStops: Array<{ timeMs: number; value: number[]; easing: Easing }>,
+      channel: 'position' | 'size' | 'rotation',
+      sampleValue: (timeMs: number) => number[],
+    ): Array<{ timeMs: number; value: number[]; easing: Easing }> => {
+      if (!animatedAncestors.length) {
+        return ownStops.map((stop) => ({ ...stop, value: sampleValue(stop.timeMs) }))
+      }
+      const timeSet = ancestorTrackTimes()
+      for (const stop of ownStops) timeSet.add(clampTime(stop.timeMs))
+      const sortedTimes = [...timeSet].sort((a, b) => a - b)
+      const ancChannelStops = animatedAncestors.map((ancTrack) => ({
+        track: ancTrack,
+        stops: trackChannelStops(
+          ancTrack,
+          channel,
+          (p) => (channel === 'rotation' ? [decomposeTransform2d(p.transform).rotationDeg] : [0]),
+          () => [0],
+        ),
+        hasCurvedPath: Boolean(ancTrack.motionPath && validateMotionPath(ancTrack.motionPath) && motionPathHasCurvature(ancTrack.motionPath)),
+      }))
+      const out: Array<{ timeMs: number; value: number[]; easing: Easing }> = []
+      for (let i = 0; i < sortedTimes.length; i++) {
+        const t0 = sortedTimes[i]
+        if (i === sortedTimes.length - 1) {
+          out.push({ timeMs: t0, value: sampleValue(t0), easing: { kind: 'linear' } })
+          break
+        }
+        const t1 = sortedTimes[i + 1]
+        const span = t1 - t0
+        const selfEasing = easingAtStopTime(ownStops, t0)
+        const activeEasings: Easing[] = []
+        const selfMoved = sampleTrackPose(track, t0).transform.some((v, idx) => Math.abs(v - sampleTrackPose(track, t1).transform[idx]) > 1e-4) ||
+          Math.abs(sampleTrackPose(track, t0).width - sampleTrackPose(track, t1).width) > 1e-4 ||
+          Math.abs(sampleTrackPose(track, t0).height - sampleTrackPose(track, t1).height) > 1e-4
+        if (selfMoved) activeEasings.push(selfEasing)
+        let needsDense = false
+        for (const anc of ancChannelStops) {
+          const p0 = sampleTrackPose(anc.track, t0)
+          const p1 = sampleTrackPose(anc.track, t1)
+          const ancMoved = p0.transform.some((v, idx) => Math.abs(v - p1.transform[idx]) > 1e-4)
+          if (!ancMoved) continue
+          const ancEasing = easingAtStopTime(anc.stops, t0)
+          activeEasings.push(ancEasing)
+          if (anc.hasCurvedPath || ancEasing.kind === 'spring' ||
+              Math.abs(decomposeTransform2d(p0.transform).rotationDeg - decomposeTransform2d(p1.transform).rotationDeg) > 1e-3) {
+            needsDense = true
+          }
+        }
+        if (!needsDense && activeEasings.length > 1 && activeEasings.some((e) => !sameEasing(e, activeEasings[0]))) {
+          needsDense = true
+        }
+        if (needsDense && span > 0) {
+          const frameSpan = (span / 1000) * fps
+          const substeps = frameSpan >= 1
+            ? Math.min(240, Math.max(8, Math.ceil(frameSpan)))
+            : Math.max(1, Math.ceil(frameSpan * 8))
+          for (let step = 0; step < substeps; step++) {
+            const tm = step === 0 ? t0 : t0 + (span * step) / substeps
+            out.push({ timeMs: tm, value: sampleValue(tm), easing: { kind: 'linear' } })
+          }
+        } else {
+          out.push({ timeMs: t0, value: sampleValue(t0), easing: activeEasings[0] ?? selfEasing })
+        }
+      }
+      return out
+    }
     const rawPosStops = trackChannelStops(
       track,
       'position',
@@ -1126,13 +1271,13 @@ export function exportAnimationLottieJson(
       const { center } = sampledWorld(timeMs)
       return [center.x + offsetX, center.y + offsetY, 0]
     }
-    let posStops = rawPosStops.map((stop) => ({ ...stop, value: positionValueAt(stop.timeMs) }))
+    let posStops = mergeAncestorStops(rawPosStops, 'position', positionValueAt)
     if (validMotionPath && motionPathHasCurvature(validMotionPath)) {
       warnings.add(`Curved motionPath on "${name}" is baked into dense linear position keyframes in Lottie JSON.`)
-      posStops = densifyMotionPathStops(rawPosStops, fps, positionValueAt)
+      posStops = densifyMotionPathStops(posStops, fps, positionValueAt)
     }
 
-    const scaleStops = trackChannelStops(
+    const rawScaleStops = trackChannelStops(
       track,
       'size',
       (p) => {
@@ -1150,28 +1295,34 @@ export function exportAnimationLottieJson(
               100,
             ]
           : [v.width, v.height, 100],
-    ).map((stop) => {
-      const { pose, decomposed } = sampledWorld(stop.timeMs)
-      return {
-        ...stop,
-        value: [
-          (pose.width / Math.max(0.01, initial.width)) * decomposed.sx * 100,
-          (pose.height / Math.max(0.01, initial.height)) * decomposed.sy * 100,
-          100,
-        ],
-      }
+    )
+    const scaleStops = mergeAncestorStops(rawScaleStops, 'size', (timeMs) => {
+      const { pose, decomposed } = sampledWorld(timeMs)
+      return [
+        (pose.width / Math.max(0.01, initial.width)) * decomposed.sx * 100,
+        (pose.height / Math.max(0.01, initial.height)) * decomposed.sy * 100,
+        100,
+      ]
     })
 
-    const rotStops = trackChannelStops(
+    const rawRotStops = trackChannelStops(
       track,
       'rotation',
       (p) => decomposeTransform2d(p.transform).rotationDeg,
       (v) => [v],
-    ).map((stop) => ({ ...stop, value: [sampledWorld(stop.timeMs).decomposed.rotationDeg] }))
+    )
+    const rotStops = mergeAncestorStops(rawRotStops, 'rotation', (timeMs) => [sampledWorld(timeMs).decomposed.rotationDeg])
     if (track.rotationTurns !== 0 && rotStops.length >= 2) {
-      rotStops[rotStops.length - 1] = {
-        ...rotStops[rotStops.length - 1],
-        value: [rotStops[rotStops.length - 1].value[0] + track.rotationTurns * 360],
+      const firstTime = rotStops[0].timeMs
+      const totalSpan = rotStops[rotStops.length - 1].timeMs - firstTime
+      for (let i = 0; i < rotStops.length; i++) {
+        const progress = totalSpan > 0
+          ? (rotStops[i].timeMs - firstTime) / totalSpan
+          : i / (rotStops.length - 1)
+        rotStops[i] = {
+          ...rotStops[i],
+          value: [round4(rotStops[i].value[0] + progress * track.rotationTurns * 360)],
+        }
       }
     }
 
@@ -1202,14 +1353,33 @@ export function exportAnimationLottieJson(
       if (!fontFamilies.has(fName)) {
         fontFamilies.set(fName, { fName, fFamily: fontFamily, fStyle, ascent: 75 })
       }
-      const solidFill = initial.fills.find((f) => f.visible && f.kind === 'solid')
+      const solidFill = [...initial.fills].reverse().find((f) => f.visible && f.kind === 'solid')
       const rgba = lottieColorRgba(solidFill?.color ?? '#000000', [0, 0, 0, 1], warnings, `${name} text fill`)
+      const textFillAlphaAt = (timeMs: number) => {
+        const p = sampleTrackPose(track, timeMs)
+        const f = [...p.fills].reverse().find((item) => item.visible && item.kind === 'solid')
+        if (!f) return 1
+        const c = lottieColorRgba(f.color, [0, 0, 0, 1], warnings, `${name} text fill`)
+        return Math.min(1, Math.max(0, c[3] * (Number.isFinite(f.opacity) ? f.opacity : 1)))
+      }
+      const textOpacityStops = opacityStops.map((stop) => ({
+        ...stop,
+        value: [round4(stop.value[0] * textFillAlphaAt(stop.timeMs))],
+      }))
       const lh = style?.lineHeightPixels ?? fontSize * (style?.lineHeight || 1.2)
       const align = style?.align
       const anchorX = align === 'center' ? 0 : align === 'end' ? -initial.width * 0.5 : initial.width * 0.5
+      const lineCount = Math.max(1, (node?.text ?? '').split(/\r?\n/).length)
+      const textBlockHeight = lineCount * lh
+      const verticalPad = style?.verticalAlign === 'center'
+        ? Math.max(0, (initial.height - textBlockHeight) * 0.5)
+        : style?.verticalAlign === 'bottom'
+          ? Math.max(0, initial.height - textBlockHeight)
+          : 0
+      const baselineOffset = verticalPad + fontSize * 0.75
       const textAnchor: [number, number, number] = [
         round3(anchorX),
-        round3(initial.height * 0.5),
+        round3(initial.height * 0.5 - baselineOffset),
         0,
       ]
       layers.push({
@@ -1218,7 +1388,11 @@ export function exportAnimationLottieJson(
         ty: 5,
         nm: name,
         sr: 1,
-        ks: { ...ks, a: { a: 0 as const, k: textAnchor } },
+        ks: {
+          ...ks,
+          o: buildLottieProperty(textOpacityStops, fps, warnings, clip.delayMs),
+          a: { a: 0 as const, k: textAnchor },
+        },
         ao: autoOrient,
         t: {
           d: {
@@ -1339,7 +1513,7 @@ export function exportAnimationLottieJson(
 
     const visibleFills = initial.fills.filter((f) => f.visible)
     if (visibleFills.length) {
-      const f = visibleFills[0]
+      const f = visibleFills[visibleFills.length - 1]
       if (f.kind === 'solid') {
         const rgba = lottieColorRgba(f.color, [0.5, 0.5, 0.5, 1], warnings, `${name} fill`)
         shapeItems.push({
@@ -1359,7 +1533,7 @@ export function exportAnimationLottieJson(
 
     const visibleStrokes = initial.strokes.filter((s) => s.visible && s.paint.visible)
     if (visibleStrokes.length) {
-      const st = visibleStrokes[0]
+      const st = visibleStrokes[visibleStrokes.length - 1]
       if (st.paint.kind === 'solid') {
         const rgba = lottieColorRgba(st.paint.color, [0, 0, 0, 1], warnings, `${name} stroke`)
         shapeItems.push({
@@ -1764,16 +1938,16 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     )
 
     const solidFill = (p: Pose) => {
-      const f = p.fills.find((item) => item.visible && item.kind === 'solid')
+      const f = [...p.fills].reverse().find((item) => item.visible && item.kind === 'solid')
       if (!f) return { color: 'none', opacity: 1 }
       const op = Number.isFinite(f.opacity) ? Math.min(1, Math.max(0, f.opacity)) : 1
       return { color: f.color, opacity: op }
     }
     const solidStroke = (p: Pose) => {
-      const s = p.strokes.find((item) => item.visible && item.paint.visible && item.paint.kind === 'solid')
+      const s = [...p.strokes].reverse().find((item) => item.visible && item.paint.visible && item.paint.kind === 'solid')
       if (!s) return null
       const op = Number.isFinite(s.paint.opacity) ? Math.min(1, Math.max(0, s.paint.opacity)) : 1
-      return { color: s.paint.color, width: s.width, opacity: op }
+      return { color: s.paint.color, width: s.width, opacity: op, stroke: s }
     }
     const initialFill = solidFill(initial)
     const initialStroke = solidStroke(initial)
@@ -1884,9 +2058,26 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
       initialStroke && (initialStroke.opacity < 0.9999 || strokeOpacityAnimates)
         ? ` stroke-opacity="${fmt(initialStroke.opacity)}"`
         : ''
-    const strokeAttrs = initialStroke
-      ? ` stroke="${xmlEscape(initialStroke.color)}" stroke-width="${fmt(initialStroke.width)}"${strokeOpacityAttr}`
-      : ''
+    const strokeAttrs = (() => {
+      if (!initialStroke) return ''
+      const info = initialStroke.stroke
+      const parts = [
+        ` stroke="${xmlEscape(initialStroke.color)}"`,
+        ` stroke-width="${fmt(initialStroke.width)}"`,
+      ]
+      if (strokeOpacityAttr) parts.push(strokeOpacityAttr)
+      if (info.cap) parts.push(` stroke-linecap="${xmlEscape(info.cap)}"`)
+      if (info.join) parts.push(` stroke-linejoin="${xmlEscape(info.join)}"`)
+      if (info.miterLimit !== undefined && info.join === 'miter' && Math.abs(info.miterLimit - 4) > 1e-4) {
+        parts.push(` stroke-miterlimit="${fmt(info.miterLimit)}"`)
+      }
+      const dash = info.dash?.trim()
+      if (dash) parts.push(` stroke-dasharray="${xmlEscape(dash)}"`)
+      if (info.dashOffset !== undefined && Number.isFinite(info.dashOffset) && Math.abs(info.dashOffset) > 1e-6) {
+        parts.push(` stroke-dashoffset="${fmt(info.dashOffset)}"`)
+      }
+      return parts.join('')
+    })()
     const baseOpacity = fmt(initial.opacity)
     const shapeAnims = anims.length ? `${anims.join('\n')}\n` : ''
     const idAttr = `id="${xmlEscape(safeIdent(name, `layer-${idx + 1}`))}"`
