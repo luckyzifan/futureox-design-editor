@@ -47,8 +47,8 @@ test.each(['move', 'scale', 'rotate', 'resize'] as const)('batched %s matches sc
   }
 })
 
-test('changing layout parents resolves current matrices, while duplicated moves replace captured columns', () => {
-  const { doc, parents, drag, ids, matrices } = fixture(8, 'rotate')
+test('preview parent shifts stay pinned to t=0 captured columns, while duplicated moves replace captured columns', () => {
+  const { doc, parents, drag, ids, matrices, parentMatrices } = fixture(8, 'rotate')
   const m: Matrix = [0, 1, -1, 0, -0, 5]
   selectionGesturePatches(drag, m, doc, parents, modifiers)
   const initial = drag.transformBatch, parent = doc.pages[0].children[0]
@@ -56,7 +56,10 @@ test('changing layout parents resolves current matrices, while duplicated moves 
   current.nodes[parent].transform[4] += 137
   const next = selectionGesturePatches(drag, m, current, parents, modifiers)
   const id = ids[0]
-  expect(next[id].transform).toStrictEqual(multiply(inverse(worldMatrix(current, parent, parents)), multiply(m, matrices[id])))
+  // Patches apply onto the t=0 transaction base in editor.preview, so a
+  // shifted t-1 preview parent must not introduce a 1-frame lag (#6752).
+  expect(drag.transformBatch).toBe(initial)
+  expect(next[id].transform).toStrictEqual(multiply(inverse(parentMatrices[id]), multiply(m, matrices[id])))
   const copy = fixture(8, 'move')
   copy.drag.transformBatch = initial
   const moved = selectionGesturePatches(copy.drag, m, copy.doc, copy.parents, modifiers)
@@ -65,7 +68,7 @@ test('changing layout parents resolves current matrices, while duplicated moves 
 })
 
 test.each(['rotate', 'resize', 'scale'] as const)(
-  'small %s gestures reuse captured parent columns only while document and parents stay identical',
+  'small %s gestures stay pinned to t=0 captured parent columns across preview document updates (#6752)',
   kind => {
     const { doc, parents, drag, ids, matrices, parentMatrices } = fixture(1, kind)
     const id = ids[0]
@@ -86,12 +89,16 @@ test.each(['rotate', 'resize', 'scale'] as const)(
     const changedDoc = structuredClone(doc)
     changedDoc.nodes[parentId].transform[4] += 25
     expect(selectionGesturePatches(drag, transform, changedDoc, parents, modifiers)[id])
-      .toStrictEqual(expectedFor(changedDoc, worldMatrix(changedDoc, parentId, parents)))
+      .toStrictEqual(expectedFor(doc, capturedParent))
 
     const changedParents = new Map(parents)
-    const parentWorld = worldMatrix(doc, parentId, changedParents)
     expect(selectionGesturePatches(drag, transform, doc, changedParents, modifiers)[id])
-      .toStrictEqual(expectedFor(doc, parentWorld))
+      .toStrictEqual(expectedFor(doc, capturedParent))
+
+    // Without captured parentMatrices, fall back to sourceDocument (t=0), never t-1 changedDoc.
+    delete parentMatrices[id]
+    expect(selectionGesturePatches(drag, transform, changedDoc, changedParents, modifiers)[id])
+      .toStrictEqual(expectedFor(doc, worldMatrix(doc, parentId, parents)))
   },
 )
 

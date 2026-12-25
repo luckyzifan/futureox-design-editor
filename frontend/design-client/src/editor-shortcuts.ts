@@ -28,6 +28,7 @@ import { figmaDrawMode, setFigmaDrawMode } from './figma-toolbelt'
 import { cancelToolActivation } from './tool-activation'
 import { selectionHasOpenVectorPath } from './vector-multi-edit'
 import { cancelComponentPlacement } from './component-placement'
+import { unbindNodeBindings } from './node-binding-unbind'
 export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
   const state = editor.state
   const contextual: ShortcutContext = {
@@ -90,7 +91,7 @@ function fullRangeHasFlag(textLength: number, runs: readonly { start: number; en
   return false
 }
 export function applyCanvasTextFormatShortcut(editor: Editor, command: CanvasRichTextToggle): boolean {
-  if (editor.state.busy || editor.interactionActive) return false
+  if (editor.readOnly || (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode()) || editor.state.busy || editor.interactionActive) return false
   const ids = selectedEditableTextIds(editor)
   if (!ids.length) return false
   const { doc, version } = editor.state
@@ -123,6 +124,10 @@ const opacityDigits = new WeakMap<Editor, {
 const OPACITY_DIGIT_INTERVAL_MS = 500
 
 export function applyOpacityDigit(editor: Editor, digit: number) {
+  if (editor.readOnly || (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode())) {
+    opacityDigits.delete(editor)
+    return false
+  }
   if (editor.state.tool !== 'select' || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
   const ids = editor.topSelection()
   if (!ids.length) return false
@@ -134,7 +139,10 @@ export function applyOpacityDigit(editor: Editor, digit: number) {
   // Only amend when the first digit actually pushed its own opacity undo entry.
   // Otherwise typing `0` `0` on a 100% layer would overwrite the prior unrelated edit (#4983).
   const amend = Boolean(pair && previous.committed)
-  editor.update(ids, { opacity: percent / 100 }, '设置图层不透明度', undefined, amend)
+  editor.update(ids, node => {
+    node.opacity = percent / 100
+    unbindNodeBindings(node, ['opacity'])
+  }, '设置图层不透明度', undefined, amend)
   const committed = editor.state.version !== version
   if (pair) opacityDigits.delete(editor)
   else opacityDigits.set(editor, { digit, selection: editor.state.selection, version: editor.state.version, session, page, time: now, committed })

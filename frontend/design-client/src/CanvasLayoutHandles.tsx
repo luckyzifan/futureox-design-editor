@@ -17,6 +17,7 @@ import { SketchScrollViewportHandles } from './SketchScrollViewportHandles'
 import { sketchScrollViewportSize } from './sketch-prototype-viewport'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { useSketchPaddingState } from './sketch-padding-mode'
+import { layoutHandleBindingPaths, unbindBindingsPatch } from './node-binding-unbind'
 
 function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTargetCell=null,stackDrop=null}:{editor:Editor;view:CanvasCamera;size:CanvasSize;visible:boolean;uiMode?:UiMode;dropTargetCell?:{columnStart:number;rowStart:number}|null;stackDrop?:import('./stack-drag-preview').StackDropIndicator|null}){
   const {tr}=useProfessionalDialogText()
@@ -35,7 +36,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   )
   const accent=uiMode==='sketch'?SKETCH_SELECTION:'#f24eaa'
   const host=useRef<HTMLDivElement>(null),inputPopover=useRef<HTMLDivElement>(null),[input,setInput]=useState<{handle:LayoutHandle;alt:boolean;shift:boolean}|null>(null),[feedback,setFeedback]=useState<string|null>(null),[hoverKey,setHoverKey]=useState<string|null>(null),[hoverDividerKey,setHoverDividerKey]=useState<string|null>(null),[gridReadout,setGridReadout]=useState<{text:string;point:Point}|null>(null),[hoverEmptyCell,setHoverEmptyCell]=useState<{col:number;row:number}|null>(null)
-  const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;id:string;handle:LayoutHandle;layout:AutoLayout;inverse:Matrix;view:CanvasCamera;start:Point;moved:boolean}|null>(null)
+  const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;id:string;handle:LayoutHandle;layout:AutoLayout;bindings?:Record<string,string>;inverse:Matrix;view:CanvasCamera;start:Point;moved:boolean}|null>(null)
   const activeGridDrag=useRef<{pointer:number;session:number;page:string;id:string;divider:GridTrackDivider;layout:AutoLayout;sizes:number[];inverse:Matrix;view:CanvasCamera;start:Point}|null>(null)
   const activeGridSpanDrag=useRef<{pointer:number;session:number;page:string;id:string;axis:'col'|'row';inverseParent:Matrix;parentOverlay:GridOverlay;view:CanvasCamera;startIndex:number;maxSpan:number;originalSizing:Sizing|undefined;moved:boolean}|null>(null)
   const suppressSpanClickRef=useRef(-Infinity)
@@ -146,11 +147,16 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   }
   const startGridSpanDrag = (e: React.PointerEvent, axis: 'col' | 'row') => {
     if (!selectedGridChild || !childGridGeometry?.parentOverlay || !id || !n || !visible || n.locked || e.button !== 0 || editor.interactionActive || editor.state.busy) return
+    let inverseParent: Matrix
+    try {
+      inverseParent = inverse(childGridGeometry.parentMatrix)
+    } catch {
+      return
+    }
     e.stopPropagation()
     e.preventDefault()
     ;(e.currentTarget as Element & { setPointerCapture?: (id: number) => void }).setPointerCapture?.(e.pointerId)
     const overlay = childGridGeometry.parentOverlay
-    const inverseParent = inverse(childGridGeometry.parentMatrix)
     const originParent = apply(inverseParent, apply(childGridGeometry.childMatrix, { x: 0, y: 0 }))
     const count = axis === 'col' ? overlay.columns : overlay.rows
     const explicitStart = axis === 'col' ? n.sizing?.columnStart : n.sizing?.rowStart
@@ -358,16 +364,37 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   const start=(e:React.PointerEvent,h:LayoutHandle)=>{
     if(e.button!==0)return
     const action=utilityAction(editor,CanvasAction.layoutHandle);if(!visible||n.locked||editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
+    let inv: Matrix
+    let startPoint: Point
+    try {
+      inv = inverse(matrix)
+      startPoint = apply(inv, point(e))
+      if (!Number.isFinite(startPoint.x) || !Number.isFinite(startPoint.y)) {
+        action.block(ActionReason.validation)
+        return
+      }
+    } catch {
+      action.block(ActionReason.validation)
+      return
+    }
     e.stopPropagation();e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);setInput(null);editor.begin(h.padding===undefined?'调整自动布局间距':'调整内边距')
-    const inv=inverse(matrix);active.current={action,pointer:e.pointerId,session:editor.sessionGeneration,page:editor.state.page,id:nodeId,handle:h,layout:structuredClone(nodeLayout),inverse:inv,view:{...view},start:apply(inv,point(e)),moved:false}
+    active.current={action,pointer:e.pointerId,session:editor.sessionGeneration,page:editor.state.page,id:nodeId,handle:h,layout:structuredClone(nodeLayout),bindings:n.bindings,inverse:inv,view:{...view},start:startPoint,moved:false}
   }
   const startGridDivider = (e: React.PointerEvent, divider: GridTrackDivider) => {
     if (!layoutGeometry.grid || e.button !== 0 || editor.interactionActive || editor.state.busy) return
+    let inv: Matrix
+    let startPoint: Point
+    try {
+      inv = inverse(matrix)
+      startPoint = apply(inv, point(e))
+      if (!Number.isFinite(startPoint.x) || !Number.isFinite(startPoint.y)) return
+    } catch {
+      return
+    }
     e.stopPropagation()
     e.preventDefault()
     e.currentTarget.setPointerCapture(e.pointerId)
     editor.begin('调整网格轨道')
-    const inv = inverse(matrix)
     const sizes = divider.axis === 'col' ? [...layoutGeometry.grid.colSizes] : [...layoutGeometry.grid.rowSizes]
     const tracks = divider.axis === 'col' ? nodeLayout.gridColumns : nodeLayout.gridRows
     const nextIdx = divider.index + 1
@@ -388,7 +415,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
       sizes,
       inverse: inv,
       view: { ...view },
-      start: apply(inv, point(e)),
+      start: startPoint,
     }
   }
   const resetGridDividerPair = (divider: GridTrackDivider) => {
@@ -446,7 +473,9 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     const local=apply(a.inverse,point(e,a.view)),delta=local[a.handle.axis]-a.start[a.handle.axis]
     a.moved ||= Math.abs(delta)*a.view.zoom>2;if(!a.moved)return
     const gapMin = a.handle.property ? layoutGapMinimum(a.layout.mode, a.handle.property, uiMode) : 0
-    const layout=adjustLayoutHandle(a.layout,a.handle,delta,{alt:e.altKey,shift:e.shiftKey,ctrl:e.ctrlKey,gapMin,paddingMode});editor.preview({[a.id]:{layout}})
+    const layout=adjustLayoutHandle(a.layout,a.handle,delta,{alt:e.altKey,shift:e.shiftKey,ctrl:e.ctrlKey,gapMin,paddingMode})
+    const unbound=unbindBindingsPatch({bindings:a.bindings},layoutHandleBindingPaths(a.handle,{alt:e.altKey,shift:e.shiftKey,paddingMode}))
+    editor.preview({[a.id]:{layout,...unbound}})
     setFeedback(String(a.handle.padding===undefined?layout[a.handle.property!]:layout.padding[a.handle.padding]))
   }
   const end=(e:React.PointerEvent)=>{
@@ -738,7 +767,8 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
             const layout = adjustLayoutHandle(nodeLayout, {...input.handle,value}, 0, {
               alt:input.alt, shift:input.shift, ctrl:true, gapMin:inputMin, paddingMode,
             })
-            runUtilityAction(editor,CanvasAction.layoutHandle,ActionSource.properties,()=>editor.update([nodeId],{layout},'设置自动布局'))
+            const unbound = unbindBindingsPatch(n, layoutHandleBindingPaths(input.handle, { alt: input.alt, shift: input.shift, paddingMode }))
+            runUtilityAction(editor,CanvasAction.layoutHandle,ActionSource.properties,()=>editor.update([nodeId],{layout,...unbound},'设置自动布局'))
           }}
           onSubmit={()=>setInput(null)}
           onCancel={()=>setInput(null)}/>

@@ -9,6 +9,7 @@ import type { Editor } from './engine'
 import { interactivePath } from './selection-hierarchy'
 import type { SketchAnchor } from './sketch-numeric-anchor'
 import { readSketchNodeBinding } from './sketch-node-bindings'
+import { unbindBindingsPatch, unbindNodeBindings } from './node-binding-unbind'
 export { figmaPositionOffset } from './sketch-frame-distance'
 
 export function commonValue<T>(values: T[]): T | undefined {
@@ -109,6 +110,7 @@ export function resizeNodeDimension(node: DesignNode, axis: 'width' | 'height', 
         node.sizing = nextSizing
       }
       if (node.kind === 'text') node.textStyle = { ...defaultTextStyle(), ...node.textStyle, wrap: node.sizing?.width !== 'hug' }
+      unbindNodeBindings(node, [axis])
     }
     return
   }
@@ -137,6 +139,7 @@ export function resizeNodeDimension(node: DesignNode, axis: 'width' | 'height', 
     }
   }
   Object.assign(node, resizedNode(node, next, node.constrainProportions ? ['width', 'height'] : [axis]))
+  if (Object.hasOwn(node, 'bindings') && node.bindings === undefined) delete node.bindings
   // Explicit values must not acquire oldSize*(newSize/oldSize) rounding;
   // otherwise equal batch edits can incorrectly display as mixed values.
   if (node.kind !== 'group' && !node.network && !node.vectorGeometry) {
@@ -261,7 +264,9 @@ export function frameCropPatches(doc: DesignDocument, id: string, patch: Partial
  * derive their bounds from children, so their transform owns the resize.
  * Text changes its fixed layout box; only the Scale tool stretches glyphs. */
 export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: readonly ('width' | 'height')[], exactPixelFit = false, flipAxis?: 'x' | 'y'): Partial<DesignNode> {
-  if (source.kind === 'group') return { transform }
+  const axes = editedAxes ?? ['width', 'height'] as const
+  const unbound = unbindBindingsPatch(source, axes)
+  if (source.kind === 'group') return { transform, ...unbound }
   const sourceLinear = source.transform
   if (exactPixelFit) {
     // Pixel fitting must land on the requested integer edges; keep the
@@ -280,7 +285,7 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
       sameOrigin ? sourceLinear[4] : transform[4], sameOrigin ? sourceLinear[5] : transform[5],
     ]
     const sizing = { ...defaultSizing(), ...source.sizing }
-    for (const axis of editedAxes ?? ['width', 'height'] as const) {
+    for (const axis of axes) {
       sizing[axis] = 'fixed'
       if (axis === 'width') delete sizing.widthRatio
       else delete sizing.heightRatio
@@ -298,6 +303,7 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
       } } : {}),
       ...((source.sizing || source.kind === 'text') && !unchangedSizing ? { sizing } : {}),
       ...(source.kind === 'text' ? { textStyle: { ...defaultTextStyle(), ...source.textStyle, wrap: sizing.width !== 'hug' } } : {}),
+      ...unbound,
     }
   }
   const lengthSquared = (x: number, y: number) => x * x + y * y
@@ -313,7 +319,6 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
   const sourceXLength = Math.sqrt(xAxis), sourceYLength = Math.sqrt(yAxis)
   let scaleX: number, scaleY: number
   let normalizedTransform: Matrix
-  const axes = editedAxes ?? ['width', 'height'] as const
   const sizing = { ...defaultSizing(), ...source.sizing }
   for (const axis of axes) {
     sizing[axis] = 'fixed'
@@ -410,5 +415,6 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
     } } : {}),
     ...((source.sizing || source.kind === 'text') && !unchangedSizing ? { sizing } : {}),
     ...(source.kind === 'text' ? { textStyle: { ...defaultTextStyle(), ...source.textStyle, wrap: sizing.width !== 'hug' } } : {}),
+    ...unbound,
   }
 }

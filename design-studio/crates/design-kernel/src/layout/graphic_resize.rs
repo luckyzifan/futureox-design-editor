@@ -78,7 +78,23 @@ pub(super) fn resize_graphic_member(
     let center = node
         .transform
         .point(crate::math::Point::new(old_width * 0.5, old_height * 0.5));
-    let (mut width, mut height) = (old_width * sx, old_height * sy);
+    // Project parent scale onto the child's local basis so quarter-turned
+    // (90°/270°) and arbitrarily rotated children scale along their visual
+    // axes instead of swapping width and height (#6752).
+    let [a, b, c, d, _, _] = node.transform.0;
+    let len_x = a.hypot(b);
+    let len_y = c.hypot(d);
+    let local_sx = if len_x > 1e-12 {
+        (sx * a).hypot(sy * b) / len_x
+    } else {
+        sx.abs()
+    };
+    let local_sy = if len_y > 1e-12 {
+        (sx * c).hypot(sy * d) / len_y
+    } else {
+        sy.abs()
+    };
+    let (mut width, mut height) = (old_width * local_sx, old_height * local_sy);
     if node.kind == "text" {
         // Graphic resizing moves the measured text box by its center.
         // Hug axes are still sized by text layout, including wrapping.
@@ -171,23 +187,23 @@ pub(super) fn resize_graphic_member(
         }
         if let Some(layout) = node.layout.as_mut() {
             layout.padding = [
-                scaled(layout.padding[0], sy, 0., 1e5),
-                scaled(layout.padding[1], sx, 0., 1e5),
-                scaled(layout.padding[2], sy, 0., 1e5),
-                scaled(layout.padding[3], sx, 0., 1e5),
+                scaled(layout.padding[0], local_sy, 0., 1e5),
+                scaled(layout.padding[1], local_sx, 0., 1e5),
+                scaled(layout.padding[2], local_sy, 0., 1e5),
+                scaled(layout.padding[3], local_sx, 0., 1e5),
             ];
             let primary = if layout.mode == Flow::Vertical {
-                sy
+                local_sy
             } else {
-                sx
+                local_sx
             };
             layout.gap = scaled(layout.gap, primary, -1e5, 1e5);
             layout.line_gap = scaled(
                 layout.line_gap,
                 if layout.mode == Flow::Vertical {
-                    sx
+                    local_sx
                 } else {
-                    sy
+                    local_sy
                 },
                 -1e5,
                 1e5,
@@ -255,5 +271,48 @@ mod issue_6175_tests {
         assert_eq!(style.paragraph_spacing, 10000.);
         assert_eq!(style.paragraph_indent, -10000.);
         assert_eq!(style.line_height_pixels, Some(40960.));
+    }
+
+    #[test]
+    fn issue_6752_graphic_nonuniform_resize_respects_quarter_turn_axes() {
+        for (label, transform) in [
+            ("90deg", [0., 1., -1., 0., 80., 40.]),
+            ("270deg", [0., -1., 1., 0., 20., 60.]),
+        ] {
+            let mut doc: Document = serde_json::from_value(json!({
+                "schemaVersion": 42,
+                "id": "doc",
+                "name": "Graphic rotated child",
+                "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["g"]}],
+                "nodes": {
+                    "g": {
+                        "id": "g", "kind": "frame", "graphic": true,
+                        "width": 200., "height": 100., "children": ["r"]
+                    },
+                    "r": {
+                        "id": "r", "kind": "rectangle",
+                        "width": 20., "height": 60.,
+                        "transform": transform,
+                        "constraints": {"referenceWidth": 100., "referenceHeight": 100.}
+                    }
+                }
+            }))
+            .unwrap();
+            doc.validate().unwrap();
+            super::super::resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+            let r = &doc.nodes["r"];
+            // Local width (20) lies along parent Y (sy=1) -> visual height stays 20.
+            // Local height (60) lies along parent X (sx=2) -> visual width doubles to 120.
+            assert!(
+                (r.width - 20.).abs() < 1e-6,
+                "{label}: local width (visual height) should stay 20, got {}",
+                r.width
+            );
+            assert!(
+                (r.height - 120.).abs() < 1e-6,
+                "{label}: local height (visual width) should double to 120, got {}",
+                r.height
+            );
+        }
     }
 }

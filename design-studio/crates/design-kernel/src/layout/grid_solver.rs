@@ -154,6 +154,16 @@ pub(super) fn grid_with_tracks(
     id: &str,
     l: &Layout,
 ) -> Result<(Vec<f64>, Vec<f64>), String> {
+    let flow_ids: Vec<String> = doc.nodes[id]
+        .children
+        .iter()
+        .filter(|cid| {
+            let n = &doc.nodes[*cid];
+            n.visible && !is_out_of_flow_child(n)
+        })
+        .cloned()
+        .collect();
+    super::group_bounds::refit_flow_groups(doc, &flow_ids);
     grid_node_tracks(&mut doc.nodes, id, l)
 }
 pub(super) fn grid_node_tracks(

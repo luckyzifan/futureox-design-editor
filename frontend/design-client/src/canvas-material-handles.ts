@@ -55,7 +55,8 @@ export function cornerHandlePoint(width: number, height: number, radii: readonly
     { x: width, y: height, ix: -1, iy: -1 },
     { x: 0, y: height, ix: 1, iy: -1 },
   ][index]
-  const inset = Math.max(fitted, Math.max(0, minInset) / Math.SQRT2)
+  const limit = maxCornerRadius(width, height)
+  const inset = Math.min(limit, Math.max(fitted, Math.max(0, minInset) / Math.SQRT2))
   return {
     x: Math.max(0, Math.min(width, corner.x + corner.ix * inset)),
     y: Math.max(0, Math.min(height, corner.y + corner.iy * inset)),

@@ -64,7 +64,12 @@ export function SketchScrollViewportHandles({ editor, view, size, visible, uiMod
     if (panel.doc.nodes[parent]?.locked) return null
   }
   const matrix = worldMatrix(panel.doc, frame.id, parents)
-  const inverseMatrix = inverse(matrix)
+  let inverseMatrix: Matrix
+  try {
+    inverseMatrix = inverse(matrix)
+  } catch {
+    return null
+  }
   const shown = draft ?? scrollSize
   const screen = (point: Point) => worldToScreen(view, apply(matrix, point))
   const available = () => !editor.interactionActive && !editor.propertyPreviewActive && !editor.state.busy &&

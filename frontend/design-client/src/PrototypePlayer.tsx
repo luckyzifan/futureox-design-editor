@@ -75,11 +75,7 @@ import {
 import { applyConcurrentAnimations, usePrototypeAnimations } from './prototype-player-animations'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { computeStickyScreenTop, offsetStickyDocument, prototypeStickySplit } from './prototype-sticky'
-<<<<<<< HEAD
-import { isAxisAlignedHotspotMatrix, layoutFigmaOverlayOffset, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
-=======
-import { canStepPrototype, collectActiveKeyScope, collectTextLinkHotspots, hasGamepadKeyInteraction, layoutFigmaOverlayOffset, nestedHotspotClip, planNestedScrollTo, prototypeHotspotStyle, resolvePrototypeStep, stickyAnchorOffset } from './prototype-player-helpers'
->>>>>>> origin/pr-6791
+import { canStepPrototype, collectActiveKeyScope, hasGamepadKeyInteraction, isAxisAlignedHotspotMatrix, layoutFigmaOverlayOffset, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, resolvePrototypeStep, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
 import {
   DEVICE_FRAME_PRESETS,
   DEVICE_SHELL_COLORS,
@@ -381,25 +377,13 @@ export function PrototypePlayer({
   const transition = viewState.transition
   const animateBaseScreen = viewState.transitionTarget !== 'overlay'
   const lightweight = !!viewState.transitionFallback || (!!transition && framesNeedLightweightMotion(snapshot.current, transition.from, transition.to))
-<<<<<<< HEAD
   const smartTransitionActive = animateBaseScreen && !!transition && !lightweight
-  useLayoutEffect(() => {
-    if (dragScrubbingRef.current || dragClockActiveRef.current || dragPreviewState) return
-    const isDirectional = isDirectionalTransitionStyle(viewState.transitionStyle)
-    const crossfade = animateBaseScreen && (lightweight || viewState.transitionStyle === 'dissolve' || isDirectional)
-=======
   const overlayChangeToDissolve = !animateBaseScreen && !!viewState.changeToTransition &&
     (lightweight || viewState.transitionStyle === 'dissolve')
   useLayoutEffect(() => {
     if (dragScrubbingRef.current || dragClockActiveRef.current || dragPreviewState) return
-    const isDirectional = !!viewState.transitionStyle && (
-      viewState.transitionStyle.startsWith('slide-') ||
-      viewState.transitionStyle.startsWith('move-in-') ||
-      viewState.transitionStyle.startsWith('move-out-') ||
-      viewState.transitionStyle.startsWith('push-')
-    )
+    const isDirectional = isDirectionalTransitionStyle(viewState.transitionStyle)
     const crossfade = (animateBaseScreen && (lightweight || viewState.transitionStyle === 'dissolve' || isDirectional)) || overlayChangeToDissolve
->>>>>>> origin/pr-6791
     if ((!transition && !crossfade) || !viewState.transitionMs || reducedMotionRequested()) { setProgress(1); return }
     setProgress(0)
     const stop = startTransitionClock(viewState.transitionMs, setProgress)
@@ -2252,27 +2236,11 @@ export function PrototypePlayer({
                     />
                   )
                 })}
-<<<<<<< HEAD
               <PrototypeTextLinkHotspots doc={doc} entries={entries} entryTable={entryTable} descendants={descendants}
                 excludeFixedIds={fixedIds} excludeStickyIds={stickyIds} frame={frame} zoom={zoom}
                 disabled={blocked || (!!viewState.transitionFrom && progress < 1)} fallbackLabel={tr('文字链接')} keyPrefix="text-link"
                 clipForEntry={nestedEntries ? e => (isAxisAlignedHotspotMatrix(e.matrix) ? nestedPrototypeClip(nested, nestedEntries, e, zoom) : nestedPrototypeLocalClip(nested.ranges, doc, nestedEntries, e)) : undefined}
                 onOpenLink={url => setState(currentState => ({ ...currentState, pendingLink: { url, openInNewTab: true, serial: (currentState.pendingLink?.serial ?? 0) + 1 } }))} />
-=======
-              {collectTextLinkHotspots(doc, entries, descendants, fixedIds, stickyIds, id => effectivePrototypeInteractions(doc, id).length > 0, normalizeSafePrototypeUrl).map(link => {
-                const linkEntry = entryTable.get(link.id)
-                const linkNode = doc.nodes[link.id]
-                if (!linkEntry || !linkNode) return null
-                return (
-                  <button type="button" key={`text-link-${link.id}`} aria-label={`${link.name || tr('文字链接')}: ${link.url}`} title={link.url}
-                    className="prototype-hotspot prototype-text-link-hotspot" data-testid="prototype-text-link-hotspot" data-link-url={link.url}
-                    disabled={blocked || (!!viewState.transitionFrom && progress < 1)}
-                    style={{ ...prototypeHotspotStyle(linkNode, linkEntry, frame, zoom, { clipPath: nestedHotspotClip(nested, nestedEntries, doc, linkEntry, zoom) }), cursor: 'pointer' }}
-                    onClick={event => { event.stopPropagation(); setState(current => ({ ...current, pendingLink: { url: link.url, openInNewTab: true, serial: (current.pendingLink?.serial ?? 0) + 1 } })) }}
-                  />
-                )
-              })}
->>>>>>> origin/pr-6791
             </div>
           </div>
           {stickySplit && <div data-testid="prototype-sticky-layer"

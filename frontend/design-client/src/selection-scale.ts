@@ -1,4 +1,4 @@
-import type { Bounds, CurveCommand, DesignDocument, DesignNode, GradientBlur, Matrix, Paint, Point } from './model'
+import { defaultSizing, type Bounds, type CurveCommand, type DesignDocument, type DesignNode, type GradientBlur, type Matrix, type Paint, type Point } from './model'
 import { allParents, apply, around, inverse, multiply, scene, unionBounds, worldMatrix, type ParentMap } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
 import { numericExpression } from './numeric-expression'
@@ -203,7 +203,13 @@ export function applyScaleNodePatch(node: DesignNode, patch: Partial<DesignNode>
   Object.assign(node, patch)
   if (Object.hasOwn(patch, 'bindings') && patch.bindings === undefined) delete node.bindings
 }
-function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAncestorScaled = false): Partial<DesignNode> {
+function bakedStyle(
+  n: DesignNode,
+  factor: number,
+  parentScaled = false,
+  frameAncestorScaled = false,
+  parentLayout?: DesignNode['layout'],
+): Partial<DesignNode> {
   const patch: Partial<DesignNode> = { width: n.width * factor, height: n.height * factor }
   if (n.pathOffset !== undefined) patch.pathOffset = clamp(n.pathOffset * factor, -10000, 10000)
   if (n.textPath) patch.textPath = {
@@ -265,6 +271,7 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
       ...(layout.gridRows ? { gridRows: scaleTracks(layout.gridRows) } : {}),
     }
   }
+  const inFlowLayout = !parentScaled && !!parentLayout && parentLayout.mode !== 'none' && !n.sizing?.absolute
   if (n.sizing) {
     const sizing = n.sizing
     // 0.01 is the default "no minimum" sentinel; do not scale it into an authored floor (#4943).
@@ -279,21 +286,37 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
       maxWidth: max(sizing.maxWidth, minWidth),
       maxHeight: max(sizing.maxHeight, minHeight),
     }
-    // When scaling a layer whose parent did not scale, relative ratios
-    // scale by `factor` up to the schema cap (100 = 10000%) (#4943).
     if (!parentScaled) {
-      if (sizing.width === 'relative' && sizing.widthRatio !== undefined) {
-        const nextRatio = sizing.widthRatio * factor
-        if (Number.isFinite(nextRatio) && nextRatio >= 0 && nextRatio <= 100) nextSizing.widthRatio = nextRatio
-        else { nextSizing.width = 'fixed'; delete nextSizing.widthRatio }
-      }
-      if (sizing.height === 'relative' && sizing.heightRatio !== undefined) {
-        const nextRatio = sizing.heightRatio * factor
-        if (Number.isFinite(nextRatio) && nextRatio >= 0 && nextRatio <= 100) nextSizing.heightRatio = nextRatio
-        else { nextSizing.height = 'fixed'; delete nextSizing.heightRatio }
+      // Scaling an auto-layout Fill child (or a Sketch Stack / Auto Layout flow
+      // Relative child) without scaling its parent must detach those parent-owned
+      // axes to fixed so layout does not snap the outer box back to 1x while
+      // radii, strokes, text and children double to 2x (#6752).
+      if (nextSizing.width === 'fill') nextSizing.width = 'fixed'
+      if (nextSizing.height === 'fill') nextSizing.height = 'fixed'
+      if (inFlowLayout) {
+        if (nextSizing.width === 'relative') { nextSizing.width = 'fixed'; delete nextSizing.widthRatio }
+        if (nextSizing.height === 'relative') { nextSizing.height = 'fixed'; delete nextSizing.heightRatio }
+        if (nextSizing.alignSelf === 'stretch' || (!nextSizing.alignSelf && parentLayout.align === 'stretch')) {
+          nextSizing.alignSelf = 'start'
+        }
+      } else {
+        // Free-frame Sketch relative children keep relative sizing scaled by
+        // `factor` up to the schema cap (100 = 10000%) (#4685, #4943).
+        if (sizing.width === 'relative' && sizing.widthRatio !== undefined) {
+          const nextRatio = sizing.widthRatio * factor
+          if (Number.isFinite(nextRatio) && nextRatio >= 0 && nextRatio <= 100) nextSizing.widthRatio = nextRatio
+          else { nextSizing.width = 'fixed'; delete nextSizing.widthRatio }
+        }
+        if (sizing.height === 'relative' && sizing.heightRatio !== undefined) {
+          const nextRatio = sizing.heightRatio * factor
+          if (Number.isFinite(nextRatio) && nextRatio >= 0 && nextRatio <= 100) nextSizing.heightRatio = nextRatio
+          else { nextSizing.height = 'fixed'; delete nextSizing.heightRatio }
+        }
       }
     }
     patch.sizing = nextSizing
+  } else if (inFlowLayout && parentLayout.align === 'stretch') {
+    patch.sizing = { ...defaultSizing(), alignSelf: 'start' }
   }
   if (n.constraints) {
     const scaleReference = n.constraints.frameScoped ? frameAncestorScaled : parentScaled
@@ -454,6 +477,7 @@ function scaledInstanceSubtree(
   factor: number,
   parentScaled = false,
   frameAncestorScaled = false,
+  parentLayout?: DesignNode['layout'],
 ): DesignNode['instance'] | undefined {
   const source = n.instance
   if (!source) return undefined
@@ -507,7 +531,7 @@ function scaledInstanceSubtree(
   if (!source.overrides.$root || !Object.hasOwn(source.overrides.$root, 'width')) rootBase.width = n.width
   if (!source.overrides.$root || !Object.hasOwn(source.overrides.$root, 'height')) rootBase.height = n.height
   const root: Record<string, unknown> = { ...(source.overrides.$root ?? {}) }
-  for (const [field, value] of Object.entries(bakedStyle(rootBase, factor, parentScaled, frameAncestorScaled)))
+  for (const [field, value] of Object.entries(bakedStyle(rootBase, factor, parentScaled, frameAncestorScaled, parentLayout)))
     if (INSTANCE_SCALE_FIELDS.has(field) && value !== undefined) root[field] = value
   if (root.bindings && typeof root.bindings === 'object' && !Array.isArray(root.bindings)) {
     const pruned = pruneScaledBindings(rootBase, root.bindings as Record<string, string>, factor)
@@ -531,7 +555,7 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
   if (!Number.isFinite(factor) || factor <= 0 || factor < .01 || factor > 1e4) throw Error('缩放倍率应在 0.01 到 10000 之间')
   if (![anchorWorld.x, anchorWorld.y].every(Number.isFinite)) throw Error('缩放锚点无效')
   const parents = allParents(doc), patches: Record<string, Partial<DesignNode>> = {}
-  const visit = (id: string, translate: number, root: boolean, shift?: Point, frameAncestorScaled = false) => {
+  const visit = (id: string, translate: number, root: boolean, shift?: Point, frameAncestorScaled = false, parentLayout?: DesignNode['layout']) => {
     const n = doc.nodes[id]
     if (!n || patches[id] || n.instanceOrigin) return
     // Locked descendants still follow their scaled parent: the matrix planner
@@ -539,13 +563,13 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
     const parentScaled = !root
     const t = n.transform
     patches[id] = {
-      ...bakedStyle(n, factor, parentScaled, frameAncestorScaled),
+      ...bakedStyle(n, factor, parentScaled, frameAncestorScaled, parentLayout),
       transform: [t[0], t[1], t[2], t[3], t[4] * translate + (shift?.x ?? 0), t[5] * translate + (shift?.y ?? 0)],
     }
     // Instances render derived children; scale their authored overrides so
     // labels and icons follow the instance box as well.
     if (n.instance) {
-      const instance = scaledInstanceSubtree(doc, n, factor, parentScaled, frameAncestorScaled)
+      const instance = scaledInstanceSubtree(doc, n, factor, parentScaled, frameAncestorScaled, parentLayout)
       if (instance) patches[id] = { ...patches[id], instance }
       const rootOverrides = n.instance.overrides.$root ?? {}
       const rootSpatial = instance?.overrides.$root?.spatial
@@ -567,9 +591,11 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
       if (!ancestor) break
       if (instanceScaleBlocked(ancestor, at !== id)) throw Error('Layers nested inside component instances cannot be scaled')
     }
+    const parentId = parents.get(id)
+    const parentLayout = parentId ? doc.nodes[parentId]?.layout : undefined
     const local = apply(inverse(worldMatrix(doc, id, parents)), anchorWorld)
     const t = doc.nodes[id].transform, k = 1 - factor
-    visit(id, 1, true, { x: k * (t[0] * local.x + t[2] * local.y), y: k * (t[1] * local.x + t[3] * local.y) })
+    visit(id, 1, true, { x: k * (t[0] * local.x + t[2] * local.y), y: k * (t[1] * local.x + t[3] * local.y) }, false, parentLayout)
   }
   return patches
 }

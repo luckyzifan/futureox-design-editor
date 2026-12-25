@@ -4,6 +4,7 @@ import type { Editor } from './engine'
 import { container, type DesignDocument } from './model'
 import { allParents, worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
+import { figmaDevMode } from './figma-dev-mode'
 import { propertyUnits } from './property-units'
 import { excludeSelectionAncestors, interactivePath, marqueeScope, structuralPath } from './selection-hierarchy'
 import { editableFrameCrop, frameCropPatches, resizeNodeDimension, selectionMetric } from './selection-properties'
@@ -41,7 +42,7 @@ export function canResizeKeepingContents(editor: Editor, command: DimensionNudge
  * values against one immutable snapshot before publishing a single history step.
  * This is per-layer sizing, not Scale-tool stretching or a multi-box transform. */
 export function nudgeSelectionDimensions(editor: Editor, command: DimensionNudgeCommand, ownedGesture = false, preserveFrameContents = false): void {
-  if (editor.state.busy || (editor.interactionActive && !(ownedGesture && keyboardNudgeActive(editor))) || !['select', 'scale'].includes(editor.state.tool)) return
+  if (editor.readOnly || (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode()) || editor.state.busy || (editor.interactionActive && !(ownedGesture && keyboardNudgeActive(editor))) || !['select', 'scale'].includes(editor.state.tool)) return
   const { doc: document, page, selection } = editor.state
   const single = selection.length === 1 ? document.nodes[selection[0]] : undefined
   const adjustFrameKeepContents = single?.kind === 'frame' && !single.graphic && !sketchFrameAdjustsContent(document, single)

@@ -157,7 +157,8 @@ import { createShapeSeed, resolveShapeCreation, creationPointCount, creationTool
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
-import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCenterPoint, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientHandleTransform, gradientOffsetAtLocal, gradientSupportsCrossAxis, lockVectorAngle, dragBlurEffectParameter, maxCornerRadius as maxRectCornerRadius, rectangleCornerTarget, setGradientAngle, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
+import { glassLightAngle, gradientAngleFromLocal, gradientCenterPoint, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientHandleTransform, gradientOffsetAtLocal, gradientSupportsCrossAxis, lockVectorAngle, dragBlurEffectParameter, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
+import { rectangleCornerDragPatches, unbindBindingsPatch } from './node-binding-unbind'
 import { endGradientCanvasEdit, gradientCanvasEdit, handleGradientCanvasKey, selectGradientCanvasStop, subscribeGradientCanvasEdit, tryDeleteActiveGradientStop } from './gradient-canvas-edit'
 import { applyRememberedColorVariableToNewText } from './last-color-variable'
 import { tryDeleteActiveMaterialStop } from './canvas-material-stop-delete'
@@ -1000,7 +1001,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // can miss the paint; the snapshot has to move in this event.
     const pageRootFollow = !!active && active.followPlan !== null && active.ids.length === 1 &&
       editor.parentMap().get(active.ids[0]) === editor.state.page &&
-      TRANSFORM_DRAGS.has(active.kind)
+      active.kind !== 'resize' && TRANSFORM_DRAGS.has(active.kind)
     const leafPixels = !!active && active.kind === 'move' && active.ids.length === 1 && !!active.leafFollow
     if (active && !active.duplicating && (pageRootFollow || leafPixels)) {
       try {
@@ -4455,7 +4456,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       placeRotationSource(d, matrix, screen, degrees)
       return
     }
-    if (d.duplicating || !host.current) { dropGestureFollow(); return }
+    if (d.duplicating || !host.current || d.kind === 'resize') { dropGestureFollow(); return }
     if (gestureFollow.current?.holding) {
       if (d.kind === 'move' && isGroupDragLayer(gestureFollow.current) &&
           gestureFollowCoversIds(gestureFollow.current, d.ids) && gestureFollowMatchesView(gestureFollow.current, d.view)) return
@@ -4679,7 +4680,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const local = apply(inverseMatrix, p), origin = apply(inverseMatrix, d.start)
         const limit = regularShapeCornerRadiusLimit(d.node.width, d.node.height, d.node.points,
           d.node.kind === 'star' ? 'star' : 'polygon', d.node.innerRadius, d.node.smoothing)
-        editor.preview({ [d.node.id]: { cornerRadius: cornerRadiusAfterDrag(d.node.cornerRadius ?? 0, local.y - origin.y, limit) } }); return
+        editor.preview({ [d.node.id]: { cornerRadius: cornerRadiusAfterDrag(d.node.cornerRadius ?? 0, local.y - origin.y, limit), ...unbindBindingsPatch(d.node, ['cornerRadius']) } }); return
       }
       if (d.node.sketchFade && (d.parameter === 'fade-from' || d.parameter === 'fade-to' ||
           d.parameter === 'fade-stop' || d.parameter === 'fade-aspect')) {
@@ -4691,34 +4692,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       if (d.parameter === 'rectangleCorner' && d.handle !== undefined) {
-        const local = apply(inverse(d.matrices[d.node.id]), p)
-        const from = apply(inverse(d.matrices[d.node.id]), d.start)
-        const primaryRadii = d.node.booleanOperation ? cornerRadiiAfterDrag(d.node.width, d.node.height, d.node.radii, d.handle as CornerIndex, local, true, from)
-          : uiMode === 'sketch' ? sketchRadiiAfterDrag(d.node, d.handle as CornerIndex, local, from, e.metaKey || e.ctrlKey, e.altKey)
-          : cornerRadiiAfterDrag(d.node.width, d.node.height, d.node.radii, d.handle as CornerIndex, local, !e.altKey, from)
-        const patches: Record<string, Partial<DesignNode>> = { [d.node.id]: { radii: primaryRadii, ...(uiMode !== 'sketch' && d.node.autoCorners ? { autoCorners: undefined } : {}) } }
-        if (d.ids.length > 1) {
-          const handleIndex = d.handle as CornerIndex
-          const delta = primaryRadii[handleIndex] - (d.node.radii[handleIndex] ?? 0)
-          const uniform = uiMode === 'sketch' ? !(e.metaKey || e.ctrlKey) : !e.altKey
-          for (const peerId of d.ids) {
-            if (peerId === d.node.id) continue
-            const peer = d.sourceDocument?.nodes[peerId] ?? editor.authoredDocument.nodes[peerId]
-            if (!peer || peer.locked || !rectangleCornerTarget(peer) || (uiMode === 'sketch' && peer.autoCorners)) continue
-            const limit = maxRectCornerRadius(peer.width, peer.height), detach = uiMode !== 'sketch' && peer.autoCorners ? { autoCorners: undefined } : {}
-            if (uniform || peer.booleanOperation || d.node.booleanOperation) {
-              const nextVal = Math.max(0, Math.min(limit, primaryRadii[handleIndex]))
-              patches[peerId] = { radii: [nextVal, nextVal, nextVal, nextVal], ...detach }
-            } else {
-              const nextRadii: [number, number, number, number] = [
-                peer.radii[0] ?? 0, peer.radii[1] ?? 0, peer.radii[2] ?? 0, peer.radii[3] ?? 0,
-              ]
-              nextRadii[handleIndex] = Math.max(0, Math.min(limit, nextRadii[handleIndex] + delta))
-              patches[peerId] = { radii: nextRadii, ...detach }
-            }
-          }
-        }
-        editor.preview(patches); return
+        editor.preview(rectangleCornerDragPatches(d, p, uiMode, e, editor)); return
       }
       if (d.parameter === 'glassLight' && d.handle !== undefined) {
         const origin = apply(d.matrices[d.node.id], { x: d.node.width / 2, y: d.node.height / 2 })
@@ -5054,10 +5028,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (d.kind === 'rotate') publishLiveRotation(editor, d, transform, uiMode)
     if (presented?.computeBackend === 'cpu' && ['move', 'rotate', 'scale', 'resize'].includes(d.kind))
       cpuGestureChrome.current = { session: d.session, page: d.page, selection: [...editor.state.selection] }
-    if (!cropFrame && ['move', 'rotate', 'scale', 'resize'].includes(d.kind))
+    if (!cropFrame && ['move', 'rotate', 'scale'].includes(d.kind))
       placeGestureFollow(d, transform, pointerScreen, d.rotationDegrees)
-    const parents = d.kind === 'move' && d.sourceParents || editor.parentMap()
-    const basePatches = selectionGesturePatches(d, transform, editor.state.doc, parents, e)
+    const parents = d.sourceParents || editor.parentMap()
+    const basePatches = selectionGesturePatches(d, transform, d.sourceDocument || editor.state.doc, parents, e)
     const contentFrameNode = !cropFrame && d.kind === 'resize' && d.ids.length === 1 && d.sourceDocument
       ? d.sourceDocument.nodes[d.ids[0]] : undefined
     const contentFrame = uiMode === 'sketch' && d.sourceDocument && contentFrameNode?.kind === 'frame' &&
