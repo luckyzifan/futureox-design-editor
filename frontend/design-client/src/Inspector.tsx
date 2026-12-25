@@ -844,7 +844,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
   const sizingParent = s.doc.nodes[parents.get(n.id) ?? '']
   const figmaSizingFlow = !!sizingParent?.layout && sizingParent.layout.mode !== 'none'
   const showFigmaSizingMode = uiMode === 'figma' && !sizingParent?.graphic && (n.kind !== 'text' || figmaSizingFlow)
-  const figmaDimension = (axis: 'width' | 'height') => <div className="figma-size-composite" data-size-axis={axis}>
+  const figmaDimension = (axis: 'width' | 'height') => <div className="figma-size-composite" data-size-axis={axis} data-bound={n.bindings?.[axis] ? 'true' : undefined}>
     <PropertyVariableSlot editor={editor} nodeId={n.id} path={axis === 'width' ? 'width' : 'height'} kinds={['number']}
       applyLabel={axis === 'width' ? '应用宽度变量' : '应用高度变量'}
       boundPrefix={axis === 'width' ? { zh: '宽度变量', en: 'Width variable' } : { zh: '高度变量', en: 'Height variable' }}

@@ -83,7 +83,7 @@ import {
 import { canActivatePage, canDeletePage, firstRealPageId, pageCountWithoutDividers, pageDivider, realPages, userPages } from './fig-document'
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
-import { prepareSelectionScaleBake } from './selection-scale'
+import { applyScaleNodePatch, prepareSelectionScaleBake } from './selection-scale'
 import { autoLayoutInsertionParent, canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, liftGeneratedCopyRoots, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { copySketchNodeMetadata, readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
@@ -1929,7 +1929,7 @@ export class Editor {
       }
     }
     const nodes = { ...base.nodes }
-    for (const [id, patch] of Object.entries(patches)) nodes[id] = { ...nodes[id], ...patch }
+    for (const [id, patch] of Object.entries(patches)) { const next = { ...nodes[id], ...patch }; if (Object.hasOwn(patch, 'bindings') && patch.bindings === undefined) delete next.bindings; nodes[id] = next }
     try {
       const visible = measureCpuStage(CpuStage.previewPrepare, () => {
         const candidate = { ...base, nodes }
@@ -5022,7 +5022,7 @@ export class Editor {
       this.change('等比缩放图层', doc => {
         for (const [id, patch] of Object.entries(patches)) {
           const node = doc.nodes[id]
-          if (node) Object.assign(node, patch)
+          if (node) applyScaleNodePatch(node, patch)
         }
       })
       return this.state.doc !== before

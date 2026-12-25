@@ -2905,10 +2905,15 @@ footer button {
 .menu-scroll-hint[data-direction="bottom"]::after { bottom: -10px; transform: rotate(45deg); }
 .menu-scroll-hint[data-visible]::after { opacity: .9; }
 .figma-size-composite { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px; align-items: center; min-width: 0; }
+.figma-size-composite[data-bound="true"],
+.figma-size-composite:has(> .property-variable-slot[data-bound="true"]) { grid-template-columns: minmax(0, 1fr); gap: 4px; align-items: stretch; }
 .figma-size-composite > .property-variable-slot,
 .figma-size-composite .property-variable-field { min-width: 0; }
 .figma-size-composite .menu-select-trigger { width: auto; min-width: 0; max-width: 50px; height: 27px; padding: 0 4px; gap: 1px; font-size: 10px; }
+.figma-size-composite[data-bound="true"] .menu-select-trigger,
+.figma-size-composite:has(> .property-variable-slot[data-bound="true"]) .menu-select-trigger { width: 100%; max-width: none; }
 .figma-size-composite .menu-select-trigger .menu-select-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.geometry-dimensions:has(.figma-size-composite[data-bound="true"], .property-variable-slot[data-bound="true"]) { align-items: start; }
 .layout-flow .layout-flow-wrap[aria-pressed="true"] { background: var(--workspace-panel); color: var(--workspace-accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--workspace-accent) 40%, var(--workspace-border)); }
 .editor-shell[data-ui-mode="figma"] .figma-legacy-wrap-check { display: none; }
 .editor-shell .view-menu-body :is(button, label) { display: flex; align-items: center; gap: 6px; }
@@ -3328,11 +3333,14 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .property-variable-slot[data-bound="true"]:not([data-preserve-field="true"]) > .property-variable-picker-host {
   grid-column: 1 / -1;
 }
+.property-variable-slot[data-bound="true"]:not([data-preserve-field="true"]) > .property-variable-bound {
+  grid-column: 1 / -1;
+}
 .property-variable-slot[data-bound="true"]:not([data-preserve-field="true"]) > button:not(.variable-capsule) {
   justify-self: end;
   flex-shrink: 0;
 }
-.property-variable-bound { display: flex; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
+.property-variable-bound { display: flex; align-items: center; gap: 3px; min-width: 0; max-width: 100%; overflow: hidden; }
 .variable-capsule { display: flex; flex: 1 1 auto; gap: 4px; align-items: center; max-width: 100%; min-width: 0; padding: 2px 5px; font-size: 11px; }
 .variable-capsule b, .variable-capsule span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .variable-capsule span { flex: 0 0 auto; color: var(--workspace-muted); }

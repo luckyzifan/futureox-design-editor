@@ -11,7 +11,8 @@ import { DraftInput } from './DraftInput'
 import { ColorSwatchPicker } from './ColorInput'
 import { PendingEditContext } from './pending-edit-context'
 import { gamutMark, paintReadout } from './color-field'
-import type { InterfaceLocale } from './interface-preference'
+import { useInterfacePreferences, type InterfaceLocale } from './interface-preference'
+import { useFigmaDevMode } from './figma-dev-mode'
 import { bindingHeading, collectionModeLabel, copyModeOption, deleteModeLabel, deleteVariableLabel, exportModeLabel, layerModeLabel, modeCapacity, modePageStatus, removalMore, removalReferences, removalTitle, renameModeLabel, translateProfessional, useProfessionalDialogText, variableCountStatus, variableDetailsLabel, variablePageStatus, variableQualifiedLabel } from './professional-dialog-messages'
 import { commitPendingEdits, registerPendingEdit } from './pending-edits'
 import { variableModeLimit } from './variable-limits'
@@ -55,7 +56,9 @@ import { requestOpenAssetInView } from './sketch-text-style'
 import './VariablesPanel.css'
 
 type Change = (label: string, edit: (doc: DesignDocument) => void) => boolean
-type Removal = { kind: 'variable' | 'collection' | 'mode'; id: string; mode?: string }
+type Removal =
+  | { kind: 'variable' | 'collection' | 'mode'; id: string; mode?: string }
+  | { kind: 'variables'; ids: string[] }
 type ContextMenuState =
   | { kind: 'mode'; mode: string; x: number; y: number }
   | { kind: 'variable'; id: string; x: number; y: number }
@@ -299,12 +302,14 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   }
 }) {
   const { locale, tr } = useProfessionalDialogText()
+  const { uiMode } = useInterfacePreferences()
+  const figmaDev = useFigmaDevMode() && uiMode === 'figma'
   const en = locale === 'en'
   const { doc, selection } = useEditorPanelSlice(
     editor,
     panel => ({ doc: panel.doc, selection: panel.selection, page: panel.page, canUndo: editor.canUndo, canRedo: editor.canRedo }),
   )
-  const readOnly = editor.readOnly
+  const readOnly = editor.readOnly || figmaDev
   const system = doc.designSystem || EMPTY
   const figma = !!onReturnToCanvas
   const index = useMemo(() => variableIndex(system, figma), [system, figma])
@@ -455,9 +460,12 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   duplicateRef.current = duplicate
   const selectedRowCountRef = useRef(selectedRows.size)
   selectedRowCountRef.current = selectedRows.size
+  const readOnlyRef = useRef(readOnly)
+  readOnlyRef.current = readOnly
   useEffect(() => {
     if (!onReturnToCanvas) return
     const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (readOnlyRef.current) return
       if (event.defaultPrevented || event.key !== 'Enter' || !event.shiftKey || event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.keyCode === 229) return
       if (!selectedRowCountRef.current) return
       const target = event.target instanceof Element ? event.target : null
@@ -534,7 +542,10 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       setModePage(Math.floor(collection.modes.length / MODE_PAGE_SIZE))
     }
   }
-  const requestRemoval = (value: Removal) => navigate(() => setRemoval(value))
+  const requestRemoval = (value: Removal) => {
+    if (readOnly) return
+    navigate(() => setRemoval(value))
+  }
   const exportMode = (mode: string) => {
     try {
       downloadVariableModeTokens(exportVariableModeTokens(editor.state.doc, collectionId, mode))
@@ -576,7 +587,13 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const details = detailsId && (system.variables[detailsId]?.collection === collectionId || effectiveMap?.has(detailsId))
     ? system.variables[detailsId]
     : undefined
-  const removalExists = removal && (removal.kind === 'variable' ? !!system.variables[removal.id] : !!system.collections[removal.id] && (removal.kind !== 'mode' || system.collections[removal.id].modes.includes(removal.mode!)))
+  const removalExists = removal && (
+    removal.kind === 'variables'
+      ? removal.ids.some(id => !!system.variables[id])
+      : removal.kind === 'variable'
+        ? !!system.variables[removal.id]
+        : !!system.collections[removal.id] && (removal.kind !== 'mode' || (removal.mode !== undefined && system.collections[removal.id].modes.includes(removal.mode)))
+  )
   useEffect(() => {
     if (!removal || !removalExists) return
     removalRef.current?.scrollIntoView?.({ block: 'nearest' })
@@ -584,15 +601,31 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   }, [removal, removalExists])
   const references = useMemo(() => {
     if (!removal || !removalExists) return []
+    if (removal.kind === 'variables') {
+      return removal.ids.flatMap(id => {
+        const target = system.variables[id]
+        if (!target) return []
+        return variableReferences(doc, id, locale).map(ref => `${target.name}: ${ref}`)
+      })
+    }
     if (removal.kind === 'variable') return variableReferences(doc, removal.id, locale)
-    if (removal.kind === 'mode') return modeReferences(doc, removal.id, removal.mode!, locale)
+    if (removal.kind === 'mode') return removal.mode !== undefined ? modeReferences(doc, removal.id, removal.mode, locale) : []
     const base = collectionReferences(doc, removal.id, locale)
     const extending = Object.values(system.collections)
       .filter(c => c.extendsCollectionId === removal.id)
       .map(c => locale === 'en' ? `Extended collection “${c.name}”` : `扩展集合「${c.name}」`)
     return [...base, ...extending]
-  }, [doc, removal, removalExists, locale, system.collections])
-  const removalName = removal && removalExists ? removal.kind === 'variable' ? system.variables[removal.id].name : removal.kind === 'mode' ? removal.mode : system.collections[removal.id].name : ''
+  }, [doc, removal, removalExists, locale, system.collections, system.variables])
+  const removalName = useMemo(() => {
+    if (!removal || !removalExists) return ''
+    if (removal.kind === 'variables') {
+      const names = removal.ids.map(id => system.variables[id]?.name).filter((value): value is string => !!value)
+      return names.length <= 3 ? names.join(', ') : `${names.slice(0, 3).join(', ')}… (${names.length})`
+    }
+    if (removal.kind === 'variable') return system.variables[removal.id]?.name ?? ''
+    if (removal.kind === 'mode') return removal.mode ?? ''
+    return system.collections[removal.id]?.name ?? ''
+  }, [removal, removalExists, system.variables, system.collections])
   const n = doc.nodes[selection[0]]
   const bindingKind = selection.length && selection.every(id => doc.nodes[id]?.kind === n?.kind) ? n?.kind : undefined
   const selectedBindings = selection.map(id => doc.nodes[id]?.bindings?.[property] || '')
@@ -614,7 +647,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     if (onReturnToCanvas && !event.metaKey && !event.ctrlKey) event.stopPropagation()
     if (event.key === 'Enter' && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey &&
         !event.nativeEvent.isComposing && !(event.target as Element).closest('input,textarea,select,[contenteditable=true]') &&
-        selectedRows.size) {
+        selectedRows.size && !readOnly) {
       event.preventDefault()
       event.stopPropagation()
       if (!event.repeat) duplicate()
@@ -622,13 +655,14 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     }
     if ((event.key === 'Delete' || event.key === 'Backspace') && !event.metaKey && !event.ctrlKey && !event.altKey &&
         !event.nativeEvent.isComposing && !(event.target as Element).closest('input,textarea,select,[contenteditable=true]') &&
-        selectedRows.size) {
+        selectedRows.size && !readOnly) {
       event.preventDefault()
       event.stopPropagation()
       const idsToDelete = [...selectedRows].filter(vid => !effectiveMap?.get(vid)?.inherited)
-      if (idsToDelete.length) {
-        run('批量删除变量', d => { for (const vid of idsToDelete) forceDeleteVariable(d, vid) })
-        setRows({ collection: collectionId, ids: [], anchor: '' })
+      if (idsToDelete.length === 1) {
+        requestRemoval({ kind: 'variable', id: idsToDelete[0] })
+      } else if (idsToDelete.length > 1) {
+        requestRemoval({ kind: 'variables', ids: idsToDelete })
       }
       return
     }
@@ -699,30 +733,40 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       <button ref={removalCancelRef} type="button" onClick={() => setRemoval(null)}>{tr('取消删除')}</button>
       <button type="button" disabled={readOnly || references.length > 0} onClick={() => {
         if (run('删除变量资源', d => {
-          if (removal.kind === 'variable') {
+          if (removal.kind === 'variables') {
+            for (const vid of removal.ids) if (d.designSystem?.variables[vid]) deleteVariable(d, vid)
+          } else if (removal.kind === 'variable') {
             deleteVariable(d, removal.id)
           } else if (removal.kind === 'collection') {
             deleteVariableCollection(d, removal.id)
-          } else {
-            deleteVariableMode(d, removal.id, removal.mode!)
+          } else if (removal.mode !== undefined) {
+            deleteVariableMode(d, removal.id, removal.mode)
             const col = d.designSystem?.collections[removal.id]
             if (col?.overrides) {
               for (const [vid, modeMap] of Object.entries(col.overrides)) {
-                delete modeMap[removal.mode!]
+                delete modeMap[removal.mode]
                 if (!Object.keys(modeMap).length) delete col.overrides[vid]
               }
               if (!Object.keys(col.overrides).length) delete col.overrides
             }
           }
-        })) setRemoval(null)
+        })) {
+          setRemoval(null)
+          if (removal.kind === 'variables') setRows({ collection: collectionId, ids: [], anchor: '' })
+        }
       }}>{tr('确认删除')}</button>
       {references.length > 0 && (removal.kind !== 'mode' || (collection && collection.modes.length > 1)) && (
         <button type="button" data-testid="variables-force-delete" disabled={readOnly} onClick={() => {
           if (run('解除引用并删除变量资源', d => {
-            if (removal.kind === 'variable') forceDeleteVariable(d, removal.id)
+            if (removal.kind === 'variables') {
+              for (const vid of removal.ids) if (d.designSystem?.variables[vid]) forceDeleteVariable(d, vid)
+            } else if (removal.kind === 'variable') forceDeleteVariable(d, removal.id)
             else if (removal.kind === 'collection') forceDeleteVariableCollection(d, removal.id)
             else if (removal.mode) forceDeleteVariableMode(d, removal.id, removal.mode)
-          })) setRemoval(null)
+          })) {
+            setRemoval(null)
+            if (removal.kind === 'variables') setRows({ collection: collectionId, ids: [], anchor: '' })
+          }
         }}>{{ en: 'Unbind & delete', 'zh-CN': '解除引用并删除' }[locale]}</button>
       )}
     </section>}
@@ -1007,7 +1051,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
           ...bindingOptions.map(([id, v]) => ({ value: id, label: `${system.collections[v.collection]?.name} / ${v.name}` })),
         ]}
         onChange={next => {
-          if (!commitPendingEdits(editor)) return
+          if (readOnly || !commitPendingEdits(editor)) return
           const before = editor.state.doc
           editor.updateProperties(selection, (n, draft) => {
             n.bindings = { ...n.bindings }
@@ -1192,8 +1236,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                 ? [...selectedRows].filter(vid => !effectiveMap?.get(vid)?.inherited)
                 : []
               if (idsToDelete.length > 1) {
-                run('批量删除变量', d => { for (const vid of idsToDelete) forceDeleteVariable(d, vid) })
-                setRows({ collection: collectionId, ids: [], anchor: '' })
+                requestRemoval({ kind: 'variables', ids: idsToDelete })
               } else {
                 requestRemoval({ kind: 'variable', id: contextMenu.id })
               }

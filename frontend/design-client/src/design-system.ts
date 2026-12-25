@@ -491,7 +491,7 @@ export function remapDesignDependencies(n: DesignNode, ids: DesignDependencyMap)
         references.styleRefs[field] = ids.styles.get(id) || id
   }
 }
-const ALLOWED_COLLECTION_KEYS = new Set(['name', 'modes', 'defaultMode', 'extendsCollectionId', 'overrides'])
+const ALLOWED_COLLECTION_KEYS = new Set(['name', 'modes', 'defaultMode', 'hiddenFromPublishing', 'extendsCollectionId', 'overrides'])
 const UNSAFE_COLLECTION_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
 
 function validCollectionName(value: string): boolean {
@@ -576,6 +576,9 @@ export function validateCollectionInheritance(system: DesignSystem): void {
       if (!ALLOWED_COLLECTION_KEYS.has(key)) {
         throw new Error(`变量集合包含未知字段: ${key}`)
       }
+    }
+    if (col.hiddenFromPublishing !== undefined && typeof col.hiddenFromPublishing !== 'boolean') {
+      throw new Error('变量集合 hiddenFromPublishing 必须为布尔值')
     }
     if (col.extendsCollectionId !== undefined) {
       collectionInheritanceChain(system, id)
