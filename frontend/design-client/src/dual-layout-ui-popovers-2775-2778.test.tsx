@@ -464,7 +464,14 @@ describe('#2776 Inspector, Typography, Effects, Multi-Selection, Sidebar & Expor
     expect(afterIds[1]).toBe(sh2.id)
     expect(afterIds[2]).toBe(sh1.id)
 
-    expect(shadowsSection.querySelector('select[aria-label="效果混合模式"]')).not.toBeNull()
+    const sketchShadowBlend = shadowsSection.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="效果混合模式"]')
+    expect(sketchShadowBlend).not.toBeNull()
+    expect(shadowsSection.querySelector('select[aria-label="效果混合模式"]')).toBeNull()
+    await act(async () => sketchShadowBlend?.click())
+    const multiply = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="效果混合模式"] [role="option"][data-value="multiply"]')
+    expect(multiply).not.toBeNull()
+    await act(async () => multiply?.click())
+    expect(editor.state.doc.nodes[rect.id].effects.find(fx => fx.id === sh2.id)?.blend).toBe('multiply')
     expect(shadowsSection.querySelector('input[role="switch"]')).not.toBeNull()
 
     await act(async () => editor!.select([grp.id]))
