@@ -1,3 +1,4 @@
+import { clearSketchStyleBindings, clearSketchStyleCornerBindings } from './sketch-style-variable-bindings'
 import type { DesignSystem } from './design-system'
 import { applySharedCorners, captureSharedCorners } from './sketch-shared-corners'
 import { sketchLayerPreference } from './sketch-layer-preference'
@@ -35,6 +36,8 @@ export function captureLayerStyle(node: DesignNode, name: string, includeCorners
 }
 
 export function copyLayerStyle(node: DesignNode, style: LayerStyle, fade?: SketchFade, doc?: DesignDocument) {
+  clearSketchStyleCornerBindings(node, style.sketchCorners)
+  clearSketchStyleBindings(node, ['fills', 'strokes', 'effects'])
   applySharedCorners(node, style.sketchCorners)
   node.fills = cloneValue(style.value as Paint[])
   node.strokes = cloneValue(style.strokes ?? [])
@@ -102,6 +105,8 @@ function editLayerStyle(editor: Editor, styleId: string | undefined, label: stri
 }
 
 function restoreLayerStyle(node: DesignNode, style: LayerStyle, fade?: SketchFade, doc?: DesignDocument) {
+  clearSketchStyleCornerBindings(node, style.sketchCorners)
+  clearSketchStyleBindings(node, ['fills', ...(!node.styleRefs?.strokes ? ['strokes'] : []), ...(!node.styleRefs?.effects ? ['effects'] : [])])
   applySharedCorners(node, style.sketchCorners)
   node.fills = cloneValue(style.value as Paint[])
   if (!node.styleRefs?.strokes) node.strokes = cloneValue(style.strokes ?? [])

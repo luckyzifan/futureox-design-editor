@@ -1,3 +1,4 @@
+import { clearSketchStyleBindings, clearSketchStyleCornerBindings } from './sketch-style-variable-bindings'
 import { cloneValue } from './draft'
 import { validColor } from './color'
 import type { Editor } from './engine'
@@ -126,17 +127,24 @@ export function editAssetStyles(
         inheritSketchTypography(n, system.styles[ref.textStyle].value as Typography, styles[ref.textStyle].value as Typography)
       if (kind === 'paint' && selected.has(ref.fills) && !n.sketchLayerStyleOverridden) {
         const style = styles[ref.fills]
+        clearSketchStyleCornerBindings(n, style.sketchCorners)
+        clearSketchStyleBindings(n, ['fills'])
         applySharedCorners(n, style.sketchCorners)
         n.fills = cloneValue(style.value as Paint[])
-        if (!ref.strokes && (style.strokes?.length || system.styles[ref.fills].strokes?.length))
+        if (!ref.strokes && (style.strokes?.length || system.styles[ref.fills].strokes?.length)) {
+          clearSketchStyleBindings(n, ['strokes'])
           n.strokes = cloneValue(style.strokes ?? [])
-        if (!ref.effects && (style.effects?.length || system.styles[ref.fills].effects?.length))
+        }
+        if (!ref.effects && (style.effects?.length || system.styles[ref.fills].effects?.length)) {
+          clearSketchStyleBindings(n, ['effects'])
           n.effects = cloneValue(style.effects ?? [])
+        }
         const nextFade = readSharedStyleFade(draft, ref.fills)
         const prevFade = readSharedStyleFade(snapshot, ref.fills)
         if (nextFade || prevFade) applySharedFade(n, nextFade, draft)
       }
       if (kind === 'effect' && selected.has(ref.effects)) {
+        clearSketchStyleBindings(n, ['effects'])
         n.effects = cloneValue(styles[ref.effects].value as Effect[])
       }
     }
