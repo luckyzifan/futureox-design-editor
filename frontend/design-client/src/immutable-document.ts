@@ -148,6 +148,11 @@ export function projectedNode(doc: DesignDocument, id: string): Row {
 export function hasProjectedNode(doc: DesignDocument, id: string) {
   return tables.get(doc)?.roster.ranks.has(id) ?? Object.hasOwn(doc.nodes,id)
 }
+/** O(1) node count without materializing a paged table's plain view. */
+export function projectedNodeCount(doc: DesignDocument): number {
+  const table = tables.get(doc)
+  return table ? table.roster.keys.length : documentNodeCount(doc.nodes)
+}
 /** Exact keyed read without materializing a paged table's plain view. A key
  * outside the roster keeps the old inherited-property lookup semantics. */
 export function lookupDocumentNode(doc: DesignDocument, id: string): DesignNode | undefined {
@@ -276,10 +281,81 @@ function plainRows(table: Table): Rows {
   for(let rank=0;rank<keys.length;rank++) rows[keys[rank]]=atRank(table,rank)
   Object.setPrototypeOf(rows,Object.prototype)
   immutable.add(Object.freeze(rows))
+  rememberDocumentNodeCount(rows,keys.length)
   poseTableKeys.set(rows,keys)
   indexed.set(rows,table)
   table.plain=rows
   return rows
+}
+
+function publishOverlayTable(base: DesignDocument | ProjectionRoot, table: Table): DesignDocument {
+  const root = Object.create(null)
+  for (const key of Object.keys(base) as (keyof DesignDocument)[]) {
+    if (key === 'nodes') Object.defineProperty(root, key, { enumerable: true, get: () => plainRows(table) })
+    else root[key] = base[key]
+  }
+  Object.setPrototypeOf(root, Object.prototype)
+  tables.set(root, table)
+  return root as DesignDocument
+}
+
+/** Transient read-only overlay over a paged document without materializing
+ * `base.nodes` (O(K) page copies instead of O(N) `plainRows`). Falls back to a
+ * prototype chain when `base` is unpaged or a patch introduces a new key. */
+export function projectedOverlayDocument(
+  base: DesignDocument,
+  patches: Record<string, Partial<DesignNode>>,
+): DesignDocument {
+  const table = tables.get(base)
+  if (table) {
+    const rows: [string, Row][] = []
+    let allPresent = true
+    for (const [id, patch] of Object.entries(patches)) {
+      const rank = table.roster.ranks.get(id)
+      if (rank === undefined) { allPresent = false; break }
+      rows.push([id, { ...atRank(table, rank), ...patch }])
+    }
+    if (allPresent) {
+      return publishOverlayTable(base, rows.length ? replaceRows(table, rows) : table)
+    }
+  }
+  const nodes = Object.create(base.nodes) as DesignDocument['nodes']
+  for (const [id, patch] of Object.entries(patches)) {
+    Object.defineProperty(nodes, id, { value: { ...base.nodes[id], ...patch }, enumerable: true })
+  }
+  return { ...base, nodes }
+}
+
+/** Update existing node rows without forcing `base.nodes` materialization when
+ * `base` is paged. Preserves immutable publication when possible. */
+export function patchProjectedRows(
+  base: DesignDocument,
+  updates: readonly (readonly [string, Row])[],
+  rootOverride?: object,
+): DesignDocument {
+  const table = tables.get(base)
+  if (table && updates.every(([id]) => table.roster.ranks.has(id))) {
+    if (immutableDocument(base)) {
+      const published = publishImmutableRows(base, rootOverride ?? base, updates)
+      if (published) return published
+    }
+    const nextTable = updates.length ? replaceRows(table, updates) : table
+    return publishOverlayTable((rootOverride ?? base) as DesignDocument, nextTable)
+  }
+  const nodes = { ...base.nodes }
+  for (const [id, row] of updates) nodes[id] = row
+  return { ...((rootOverride ?? base) as DesignDocument), nodes }
+}
+
+/** Construct a subset document from `base` without triggering `base.nodes`. */
+export function createProjectedSubsetDocument(
+  base: DesignDocument,
+  overrides: Partial<DesignDocument> & { nodes: DesignDocument['nodes'] },
+): DesignDocument {
+  if (!tables.has(base)) return { ...base, ...overrides }
+  const root = Object.assign(Object.create(null), projectionRoot(base), overrides)
+  Object.setPrototypeOf(root, Object.prototype)
+  return root as DesignDocument
 }
 
 function publishTable(base: DesignDocument | ProjectionRoot,table:Table) {

@@ -30,15 +30,16 @@ export function frameTitleShown(entry: SceneEntry, node: DesignNode, selected: R
 
 /** Skip title shaping only outside both the SVG margin and the presenter's
  * conservative label extent. Keep active owners for retained drag overlays. */
-export function visibleTitleEntries(entries: SceneEntry[], nodes: Record<string, DesignNode>,
+export function visibleTitleEntries(entries: SceneEntry[], nodes: Record<string, DesignNode> | ((id: string) => DesignNode),
   selected: ReadonlySet<string>, hover: string | null | undefined, editing: string | undefined,
   view: { x: number; y: number; zoom: number }, size: { width: number; height: number }, overscan: number) {
   if (entries.length <= 64 || !(size.width > 0 && size.height > 0 && view.zoom > 0)) return entries
+  const lookup = typeof nodes === 'function' ? nodes : (id: string) => nodes[id]
   return entries.filter(entry => {
     if (selected.has(entry.id) || hover === entry.id || editing === entry.id ||
         selected.size && entry.ancestors.some(id => selected.has(id))) return true
     const [a,b,c,d,tx,ty] = entry.matrix
-    const pad = overscan + (nodes[entry.id].name.length + 2) * FRAME_TITLE_SIZE * Math.max(1, Math.hypot(a,b,c,d)) * 2
+    const pad = overscan + (lookup(entry.id).name.length + 2) * FRAME_TITLE_SIZE * Math.max(1, Math.hypot(a,b,c,d)) * 2
     const x = tx * view.zoom + view.x, y = ty * view.zoom + view.y
     if (!(x + pad < 0 || x - pad > size.width || y + pad < 0 || y - pad > size.height)) return true
     const r = entry.bounds, margin = overscan + 256

@@ -11,8 +11,52 @@
 //! - Rigid root-artboard translations update only the TLAS cluster offset in O(1)
 //!   via `TwoLevelLbvh::translate_cluster` without rebuilding any child BLAS.
 
+use crate::math::{Rect, Transform};
 use crate::renderer::Engine;
 use futureox_design_model::scene_hot_soa::TwoLevelLbvh;
+
+pub(crate) enum RootSelection {
+    All(usize),
+    Visible(Vec<usize>),
+}
+
+impl RootSelection {
+    pub(crate) fn into_mask_and_iter(self, total: usize) -> (Vec<bool>, RootIndexIter, usize) {
+        match self {
+            Self::All(len) => (vec![true; len], RootIndexIter::All(0..len), 0),
+            Self::Visible(indices) => {
+                let mut mask = vec![false; total];
+                for &idx in &indices {
+                    if let Some(slot) = mask.get_mut(idx) {
+                        *slot = true;
+                    }
+                }
+                let culled = total.saturating_sub(indices.len());
+                (
+                    mask,
+                    RootIndexIter::Visible(indices.into_iter()),
+                    culled,
+                )
+            }
+        }
+    }
+}
+
+pub(crate) enum RootIndexIter {
+    All(std::ops::Range<usize>),
+    Visible(std::vec::IntoIter<usize>),
+}
+
+impl Iterator for RootIndexIter {
+    type Item = usize;
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::All(range) => range.next(),
+            Self::Visible(iter) => iter.next(),
+        }
+    }
+}
 
 pub(crate) struct EngineSpatialIndex {
     revision: u64,
@@ -54,6 +98,95 @@ impl EngineSpatialIndex {
             .into_iter()
             .filter_map(|nid| interner.resolve(nid).map(str::to_owned))
             .collect()
+    }
+
+    /// Conservative TLAS root index filter matching `page.children` order.
+    /// Safe for uniform axis-aligned cameras with `zoom >= 1.0` and bounded
+    /// translation where `WorldSupport`'s zoom=1.0 fixed-pixel halos upper-bound
+    /// world-space padding. Any cluster without a certified finite envelope is
+    /// unconditionally retained.
+    pub(crate) fn visible_root_indices(
+        &self,
+        roots: &[String],
+        camera: Transform,
+        guard: Rect,
+    ) -> Option<Vec<usize>> {
+        let m = camera.0;
+        if roots.len() <= 8
+            || m[1] != 0.0
+            || m[2] != 0.0
+            || m[0] != m[3]
+            || !(1.0..=crate::renderer::MAX_CANVAS_SAMPLE_SCALE).contains(&m[0])
+            || !m[4].is_finite()
+            || !m[5].is_finite()
+            || m[4].abs() > 1e6
+            || m[5].abs() > 1e6
+        {
+            return None;
+        }
+        let clusters = self.tlas.clusters();
+        if clusters.len() != roots.len() {
+            return None;
+        }
+        let zoom = m[0];
+        let pad = (64.0 / zoom).max(2.0);
+        let qx0 = ((f64::from(guard.x) - m[4]) / zoom) - pad;
+        let qy0 = ((f64::from(guard.y) - m[5]) / zoom) - pad;
+        let qx1 = ((f64::from(guard.right()) - m[4]) / zoom) + pad;
+        let qy1 = ((f64::from(guard.bottom()) - m[5]) / zoom) + pad;
+        if !qx0.is_finite() || !qy0.is_finite() || !qx1.is_finite() || !qy1.is_finite() {
+            return None;
+        }
+        let mut visible = Vec::with_capacity(roots.len().min(64));
+        for (index, cluster) in clusters.iter().enumerate() {
+            if self.tlas.interner.resolve(cluster.root_id) != Some(roots[index].as_str()) {
+                return None;
+            }
+            match cluster.local_envelope {
+                Some([lx0, ly0, lx1, ly1]) => {
+                    let [tx, ty] = cluster.translation;
+                    if (lx1 + tx) >= qx0
+                        && (lx0 + tx) <= qx1
+                        && (ly1 + ty) >= qy0
+                        && (ly0 + ty) <= qy1
+                    {
+                        visible.push(index);
+                    }
+                }
+                None => visible.push(index),
+            }
+        }
+        Some(visible)
+    }
+}
+
+impl Engine {
+    pub(super) fn select_render_roots(
+        &self,
+        world_support: Option<&crate::world_support::WorldSupport>,
+        page_id: &str,
+        roots: &[String],
+        flatten: bool,
+        camera: Transform,
+        guard: Rect,
+    ) -> Result<(Vec<bool>, RootIndexIter, usize), String> {
+        let selection = if flatten || roots.len() <= 8 {
+            RootSelection::All(roots.len())
+        } else if let Some(ws) = world_support
+            && let Some(indices) = ws.visible_root_indices(roots, camera, guard)?
+        {
+            RootSelection::Visible(indices)
+        } else if let Some(index) = self.spatial_index.as_ref()
+            && index.revision == self.geo_revision
+            && index.page_id == page_id
+            && index.quantized == self.fonts.glyph_origin_quantization()
+            && let Some(indices) = index.visible_root_indices(roots, camera, guard)
+        {
+            RootSelection::Visible(indices)
+        } else {
+            RootSelection::All(roots.len())
+        };
+        Ok(selection.into_mask_and_iter(roots.len()))
     }
 }
 
@@ -325,5 +458,117 @@ mod tests {
                 .is_err()
         );
         assert!(engine.query_visible_nodes("other", [0.; 4]).is_err());
+    }
+
+    #[test]
+    fn render_bvh_root_culling_matches_exact_unculling_across_zooms_and_rigid_drag() {
+        let mut nodes = serde_json::Map::new();
+        let mut page_children = Vec::new();
+        for board in 0..24 {
+            let board_id = format!("art-{board}");
+            let child_id = format!("box-{board}");
+            nodes.insert(
+                child_id.clone(),
+                json!({
+                    "id": child_id,
+                    "kind": "rectangle",
+                    "name": child_id,
+                    "width": 60.0,
+                    "height": 40.0,
+                    "transform": [1, 0, 0, 1, 20.0, 20.0],
+                    "fills": [{"kind": "solid", "color": if board % 2 == 0 { "#3366cc" } else { "#cc5533" }}],
+                    "effects": if board == 0 {
+                        json!([{"kind": "shadow", "radius": 8.0, "x": 4.0, "y": 6.0, "color": "#000000", "opacity": 0.5}])
+                    } else { json!([]) }
+                }),
+            );
+            page_children.push(json!(board_id));
+            nodes.insert(
+                board_id.clone(),
+                json!({
+                    "id": board_id,
+                    "kind": "frame",
+                    "name": board_id,
+                    "width": 120.0,
+                    "height": 100.0,
+                    "transform": [1, 0, 0, 1, (board as f64) * 400.0, 0.0],
+                    "children": [child_id],
+                    "fills": [{"kind": "solid", "color": "#f4f6f8"}]
+                }),
+            );
+        }
+        let doc_json = json!({
+            "schemaVersion": 38,
+            "id": "bvh-render-parity",
+            "name": "BVH Render Parity",
+            "pages": [{"id": "p1", "name": "P1", "background": "#ffffff", "children": page_children}],
+            "nodes": nodes
+        })
+        .to_string();
+
+        let mut engine = Engine::new();
+        engine.load_document(&doc_json).unwrap();
+        let mut oracle = Engine::new();
+        oracle.load_document(&doc_json).unwrap();
+
+        for (zoom, vx) in [(0.5, 0.0), (1.0, 0.0), (2.0, -40.0)] {
+            let opts = crate::renderer::RenderOptions {
+                page_id: "p1".into(),
+                width: 256,
+                height: 256,
+                view: crate::renderer::View { x: vx, y: 0.0, zoom },
+                transparent: false,
+                grid: false,
+                checkerboard: false,
+                pixel_preview: None,
+                interactive_effects: false,
+                raster_profile: crate::fidelity::RasterProfile::Analytic,
+                animation: None,
+            };
+            // Oracle renders with retired root_index (linear root loop).
+            oracle.render(&opts).unwrap();
+            if let Some(ws) = oracle.world_support.as_ref() {
+                ws.index.retire_root_index();
+            }
+            oracle.spatial_index = None;
+            let expected = oracle.render(&opts).unwrap();
+            let actual = engine.render(&opts).unwrap();
+            assert_eq!(actual, expected, "BVH culled render must be byte-exact at zoom={zoom}");
+            assert!(
+                engine.stats.culled >= 16,
+                "expected >= 16 offscreen artboards culled at zoom={zoom}, got {}",
+                engine.stats.culled
+            );
+        }
+
+        // Warm EngineSpatialIndex, perform a rigid root drag (which retires WorldSupport root_index),
+        // and confirm EngineSpatialIndex keeps culling and remains byte-exact.
+        let _ = engine.query_visible_nodes("p1", [0.0, 0.0, 200.0, 200.0]).unwrap();
+        let moved = Transform([1.0, 0.0, 0.0, 1.0, 60.0, 40.0]);
+        assert!(engine.apply_interaction_transforms(&[("art-0".into(), moved)].into()).unwrap());
+        assert!(oracle.apply_interaction_transforms(&[("art-0".into(), moved)].into()).unwrap());
+        oracle.spatial_index = None;
+        let opts = crate::renderer::RenderOptions {
+            page_id: "p1".into(),
+            width: 256,
+            height: 256,
+            view: crate::renderer::View { x: 0.0, y: 0.0, zoom: 1.0 },
+            transparent: false,
+            grid: false,
+            checkerboard: false,
+            pixel_preview: None,
+            interactive_effects: false,
+            raster_profile: crate::fidelity::RasterProfile::Analytic,
+            animation: None,
+        };
+        assert_eq!(
+            engine.render(&opts).unwrap(),
+            oracle.render(&opts).unwrap(),
+            "post-rigid-drag EngineSpatialIndex render must be byte-exact"
+        );
+        assert!(
+            engine.stats.culled >= 16,
+            "EngineSpatialIndex must continue culling offscreen artboards after rigid root drag"
+        );
     }
 }

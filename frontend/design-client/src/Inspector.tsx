@@ -1,3 +1,4 @@
+import { projectedNode } from './immutable-document'
 import { clearStyleStack, type StyleField } from './style-stack'
 import { StylePropertyRow, useSketchStyleOptions, useSketchStyleReorder } from './StylePropertyRow'
 import { PaintRowShell } from './PaintRowShell'
@@ -231,7 +232,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     snapPixels: panel.snapPixels,
   }))
   const ids = s.selection
-  const n = s.doc.nodes[ids[0]]
+  const n = projectedNode(s.doc, ids[0])
   const activeNodeId = ids.length === 1 ? ids[0] : undefined
   const editTargets = (targets: string[], fn: Parameters<Editor['updateProperties']>[1], label: string) =>
     editor.updateProperties(targets, (node, doc) => {
@@ -318,8 +319,8 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     if (ids.length <= 1) return []
     const top = new Set(editor.topSelection(true))
     const scoped = ids.filter((id) => top.has(id))
-    return (scoped.length ? scoped : ids).map((id) => s.doc.nodes[id]).filter(Boolean)
-  }, [ids, s.doc.nodes, s.doc, s.selection, editor])
+    return (scoped.length ? scoped : ids).map((id) => projectedNode(s.doc, id)).filter(Boolean)
+  }, [ids, s.doc, s.selection, editor])
   if (s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
   if (sketchStyles && s.tool === 'graphic') return <GraphicTemplatePanel editor={editor} />
   if (s.tool === 'scale' && uiMode === 'sketch') return <ScaleInspector key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />
@@ -668,7 +669,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     <FrameGlyph size={16} aria-hidden/>{uiMode === 'sketch' ? <span className="sr-only">{tr('选择模板')}</span> : tr('画框尺寸预设')}
   </button> : null
   const units = propertyUnits(s.doc, n.id, parents)
-  const authoredFills = editor.authoredDocument.nodes[n.id]?.fills ?? n.fills
+  const authoredFills = projectedNode(editor.authoredDocument, n.id)?.fills ?? n.fills
   const visibleFills = authoredFills.filter(paint => paint.visible && paint.opacity > 0)
   const opaqueFill = visibleFills.length === 1 && visibleFills[0].kind === 'solid'
     && visibleFills[0].blend === 'normal' && visibleFills[0].opacity === 1
@@ -681,9 +682,9 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     : []
   const activeBackdrop = opaqueFill && backdropEffect(n.effects)
   const styleDescription = styleUnitDescription(s.doc, [n.id], parents)
-  const constraintParent = s.doc.nodes[parents.get(n.id) || '']
+  const constraintParent = projectedNode(s.doc, parents.get(n.id) || '')
   const frameDistance = uiMode === 'sketch' ? sketchFrameDistance(s.doc, n.id, parents) : undefined
-  const frameNode = frameDistance ? s.doc.nodes[frameDistance.frameId] : undefined
+  const frameNode = frameDistance ? projectedNode(s.doc, frameDistance.frameId) : undefined
   const positionOffset = uiMode === 'figma'
     ? figmaPositionOffset(s.doc, n.id, parents)
     : frameDistance ? { x: frameDistance.offsetX, y: frameDistance.offsetY } : { x: 0, y: 0 }
@@ -702,7 +703,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
   ) {
     insideTransparentGroup = true
     figmaConstraintAnchor = enclosingParent
-    enclosingParent = s.doc.nodes[parents.get(enclosingParent.id) || '']
+    enclosingParent = projectedNode(s.doc, parents.get(enclosingParent.id) || '')
   }
   const constraintFlow = !!enclosingParent?.layout && enclosingParent.layout.mode !== 'none'
   const figmaConstraintFrame = uiMode === 'figma' && enclosingParent?.kind === 'frame' && !enclosingParent.graphic && (!constraintFlow || !!figmaConstraintAnchor.sizing?.absolute || n.kind === 'slice')
@@ -748,13 +749,13 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
   const resolvePositionInput = (axis: 'x' | 'y') => (text: string, original: number) => {
     const suffix = sketchNumericAnchor(text, axis)
     if (!suffix) return
-    const doc = editor.state.doc, layer = doc.nodes[n.id], parents = editor.parentMap(doc)
+    const doc = editor.state.doc, layer = projectedNode(doc, n.id), parents = editor.parentMap(doc)
     if (!layer) return
-    const parent = doc.nodes[parents.get(n.id) || '']
+    const parent = projectedNode(doc, parents.get(n.id) || '')
     if (parent?.layout && parent.layout.mode !== 'none' && !layer.sizing?.absolute)
       throw new Error('层叠布局控制该图层的位置')
     const distance = sketchFrameDistance(doc, n.id, parents)
-    const frame = distance && doc.nodes[distance.frameId]
+    const frame = distance && projectedNode(doc, distance.frameId)
     if (!distance || !frame) throw new Error('该图层没有可换算的画框坐标')
     const units = propertyUnits(doc, n.id, parents), box = selectionParentBounds(doc, n.id)
     const variables = {
@@ -776,7 +777,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
   const writeFrameEdge = (edge: 'right' | 'bottom', value: number) => updateBounds(node => {
     const doc = editor.state.doc
     const distance = sketchFrameDistance(doc, node.id, parents)
-    const frame = distance && doc.nodes[distance.frameId]
+    const frame = distance && projectedNode(doc, distance.frameId)
     if (!distance || !frame) throw new Error('当前图层没有可写的画框距离')
     const box = selectionParentBounds(doc, node.id, node.transform)
     const freshUnits = propertyUnits(doc, node.id, parents)
@@ -786,7 +787,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
   const sketchPoints = sketchStyles && (s.tool === 'vector' || s.tool === 'paint-bucket' || s.tool === 'cut') && ids.length === 1 && vectorPointKinds.includes(n.kind)
   const figmaVectorPoints = !sketchStyles && ['vector', 'pen', 'bend'].includes(s.tool) && ids.length === 1 && vectorPointKinds.includes(n.kind)
   const booleanParentId = parents.get(n.id)
-  const booleanParent = booleanParentId ? s.doc.nodes[booleanParentId] : undefined
+  const booleanParent = booleanParentId ? projectedNode(s.doc, booleanParentId) : undefined
   const insideBooleanParent = booleanParent?.booleanOperation ? booleanParent : undefined
   const positionFixedByStack = n.kind !== 'slice' && constraintFlow && !n.sizing?.absolute
   const frameEdgeFields = frameDistance && frameNode ? <LiveFrameEdgeFields
@@ -1894,7 +1895,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                 <span className="boolean-children-label">{locale === 'en' ? `Operands (${n.children.length})` : `可逆子层 (${n.children.length})`}</span>
                 <div className="boolean-children-chips">
                   {n.children.map((childId, index) => {
-                    const child = s.doc.nodes[childId]
+                    const child = projectedNode(s.doc, childId)
                     if (!child) return null
                     return (
                       <button key={childId} type="button" className="boolean-child-chip" data-testid="boolean-child" data-node-id={childId}
@@ -2618,7 +2619,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           {uiMode === 'sketch' && !n.effects.length && !n.spatial && <p className="muted">{tr("用光影和质感表达层次")}</p>}
         </section>}
         {spatialAllowed && (sketchStyles || n.spatial || n.kind === 'frame' && !n.graphic &&
-          n.children.some(id => s.doc.nodes[id]?.spatial)) && <section data-property-section="spatial-effects">
+          n.children.some(id => projectedNode(s.doc, id)?.spatial)) && <section data-property-section="spatial-effects">
           <h3>{locale === 'en' ? 'Transform effects' : '变换效果'}{sketchStyles && <span className="inspector-heading-actions">{quick3DButton}</span>}</h3>
           {sketchStyles && <AppSelect
             ariaLabel={tr("添加 3D 效果")}
