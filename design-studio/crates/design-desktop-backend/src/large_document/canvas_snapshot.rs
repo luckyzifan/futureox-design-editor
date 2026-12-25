@@ -341,10 +341,10 @@ pub(super) fn prepare(s: &mut Session, cancel: &AtomicBool, navigation_preview:b
                 let bottom=work.items.iter().map(|i|i.placed.y+i.placed.height+margin).fold(f64::NEG_INFINITY,f64::max).min(window.y+window.height).min(layout.bounds.y+layout.bounds.height);
                 if right>left&&bottom>top {
                     let region=canvas_layout::Box2{x:left,y:top,width:right-left,height:bottom-top};
-                    snapshot.navigation=navigation_image::NavigationImage::start(document.into_document(),snapshot.page_id.clone(),region,snapshot.store.bytes,true);
+                    snapshot.navigation=navigation_image::NavigationImage::start(document.into_document(),snapshot.page_id.clone(),region,snapshot.store.bytes,true,s.directory.clone());
                 }
             }else if navigation_preview && scope.is_none() {
-                snapshot.navigation=navigation_image::NavigationImage::start(document.into_document(),snapshot.page_id.clone(),snapshot.bounds,snapshot.store.bytes,false);
+                snapshot.navigation=navigation_image::NavigationImage::start(document.into_document(),snapshot.page_id.clone(),snapshot.bounds,snapshot.store.bytes,false,s.directory.clone());
             }
             s.snapshot_account.scene_writes += 1;
             Ok(snapshot)
