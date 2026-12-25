@@ -254,7 +254,7 @@ test('#4804 gradient popover keeps flip, rotation and Sketch alpha interpolation
   expect(dialog.querySelectorAll<HTMLButtonElement>('.gradient-stop-thumb')[2].getAttribute('aria-pressed')).toBe('true')
 })
 
-test('#4804 Sketch fill type and color popover expose video fills', async () => {
+test('#4804 Sketch fill type exposes video and native color popover preserves its limited controls', async () => {
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch' })
   const doc = blank('4804 video')
   const shape = node('rectangle', 0, 0, 80, 60)
@@ -272,9 +272,12 @@ test('#4804 Sketch fill type and color popover expose video fills', async () => 
   expect(pick).toHaveBeenCalledOnce()
 
   click(element.querySelector<HTMLButtonElement>('.paint-color-row button[aria-label="颜色"]')!)
-  const videoKind = document.querySelector<HTMLButtonElement>('.property-color-popover .property-color-kinds button[aria-label="视频"]')
-  expect(videoKind).not.toBeNull()
-  expect(videoKind!.disabled).toBe(false)
+  const kinds = [...document.querySelectorAll<HTMLButtonElement>('.property-color-popover .property-color-kinds button')]
+  expect(kinds.map(button => button.getAttribute('aria-label'))).toEqual([
+    '纯色', '线性渐变', '径向渐变', '角度渐变', '图片', '变量', '去掉填充',
+  ])
+  expect(kinds.some(button => button.getAttribute('aria-label') === '视频')).toBe(false)
+  expect(pick).toHaveBeenCalledOnce()
 })
 
 test('#4805 Sketch noise exposes mode, seed, size, colors, blend mode and unified density range', async () => {
