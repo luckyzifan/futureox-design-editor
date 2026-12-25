@@ -79,6 +79,9 @@ beforeEach(async () => {
   vi.spyOn(dom.window.HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
     left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800, x: 0, y: 0, toJSON() {},
   })
+  dom.window.HTMLElement.prototype.setPointerCapture = () => {}
+  dom.window.HTMLElement.prototype.hasPointerCapture = () => false
+  dom.window.HTMLElement.prototype.releasePointerCapture = () => {}
   vi.spyOn(dom.window.HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   vi.spyOn(localStore, 'localOpen').mockResolvedValue(null)
   vi.spyOn(localStore, 'localList').mockResolvedValue([])
@@ -587,4 +590,65 @@ test('#5429 Sketch alignment reference is cleared on switch and cannot hijack Fi
   await act(async () => { editor.set({ alignmentReference: b.id }) })
   expect(editor.state.alignmentReference).toBe(b.id)
   expect(alignedX()).toEqual([100, 100, 100])
+})
+
+function pointer(type: string,x:number,y:number) {
+  const e=new dom.window.MouseEvent(type,{bubbles:true,cancelable:true,clientX:x,clientY:y,button:0,buttons:type==='pointerup'?0:1})
+  Object.defineProperties(e,{pointerId:{value:7},isPrimary:{value:true},pointerType:{value:'mouse'}})
+  canvas().dispatchEvent(e)
+}
+test.each(['button','preference'] as const)('Sketch eraser cannot survive Figma Design entry (%s) or damage the next drag',async route=>{
+  const editor=await renderApp()
+  await switchMode('Sketch')
+  const shape=await loadShape(editor,'Eraser isolation')
+  await act(async()=>{await dispatchEditorCommand(editor,'set-tool-eraser')})
+  expect(editor.state.tool).toBe('eraser')
+  expect(canvas().classList.contains('canvas-eraser')).toBe(true)
+  const before=editor.state.doc
+  if(route==='button')await switchMode('Figma')
+  else await act(async()=>{interfacePreference.set({uiMode:'figma'})})
+  expect(shell().getAttribute('data-ui-mode')).toBe('figma')
+  expect(figmaDrawMode()).toBe(false)
+  const entered=editor.state.tool
+  const ghost=canvas().classList.contains('canvas-eraser')
+  expect(editor.state.doc).toEqual(before)
+  await act(async()=>{editor.set({view:{x:0,y:0,zoom:1},snap:false,snapPixels:false});canvas().focus()})
+  await act(async()=>pointer('pointerdown',60,60))
+  await act(async()=>pointer('pointermove',85,72))
+  await act(async()=>pointer('pointerup',85,72))
+  const result=editor.state.doc.nodes[shape.id]
+  expect({entered,ghost,kind:result.kind,x:result.transform[4],y:result.transform[5]}).toEqual({entered:'select',ghost:false,kind:'rectangle',x:45,y:42})
+  await act(async()=>editor.undo())
+  expect(editor.state.doc).toEqual(before)
+})
+
+test('leaving Figma Draw explicitly retires its active eraser before the first Design drag',async()=>{
+  const editor=await renderApp(),shape=await loadShape(editor,'Draw transition')
+  const mode=(label:string)=>document.querySelector<HTMLButtonElement>('.figma-toolbelt-mode button[aria-label="'+label+'"]')!
+  await act(async()=>mode('绘制').click())
+  expect(figmaDrawMode()).toBe(true)
+  await act(async()=>{await dispatchEditorCommand(editor,'set-tool-eraser')})
+  expect(editor.state.tool).toBe('eraser')
+  const before=editor.state.doc
+  await act(async()=>mode('设计').click())
+  expect(figmaDrawMode()).toBe(false)
+  expect(editor.state.tool).toBe('select')
+  expect(canvas().classList.contains('canvas-eraser')).toBe(false)
+  await act(async()=>{editor.set({view:{x:0,y:0,zoom:1},snap:false,snapPixels:false});canvas().focus()})
+  await act(async()=>pointer('pointerdown',60,60))
+  await act(async()=>pointer('pointermove',85,72))
+  await act(async()=>pointer('pointerup',85,72))
+  const result=editor.state.doc.nodes[shape.id]
+  expect([result.kind,result.transform[4],result.transform[5]]).toEqual(['rectangle',45,42])
+  await act(async()=>editor.undo())
+  expect(editor.state.doc).toEqual(before)
+})
+test.each(['hand','rectangle','pencil'] as const)('shared tool %s remains active across layout switch',async tool=>{
+  const editor=await renderApp();await switchMode('Sketch');await loadShape(editor)
+  await act(async()=>{await dispatchEditorCommand(editor,('set-tool-'+tool) as import('./editor-commands').EditorCommand)})
+  expect(editor.state.tool).toBe(tool)
+  const before=editor.state.doc
+  await switchMode('Figma')
+  expect(editor.state.tool).toBe(tool)
+  expect(editor.state.doc).toEqual(before)
 })

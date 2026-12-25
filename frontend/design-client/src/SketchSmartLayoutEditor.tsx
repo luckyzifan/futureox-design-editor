@@ -3,6 +3,7 @@ import { buildSmartLayoutModelJson } from './sketch-smart-layout-baseline'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 export { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import type { Editor } from './engine'
+import { isEffectivelyLocked } from './layer-lock'
 import type { DesignDocument, DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
 import { MenuSelect } from './MenuSelect'
@@ -181,6 +182,7 @@ export function SketchSmartLayoutEditor({
     if (focusedAxis.current !== 'max') setMaxDraft(formatLimit(limits.maxSize))
   }, [node.id, limits.maxSize])
   if (!supportsSketchSmartLayout(node)) return null
+  const locked = isEffectivelyLocked(doc, node.id, editor.parentMap(doc))
   const label = en ? 'Smart Layout' : '智能布局'
   const minLabel = en ? 'Min Size' : '最小尺寸'
   const maxLabel = en ? 'Max Size' : '最大尺寸'
@@ -191,6 +193,7 @@ export function SketchSmartLayoutEditor({
       ? (en ? 'Enter a non-negative number.' : '请输入非负数值。')
       : ''
   const commitLimits = (nextMinRaw = minDraft, nextMaxRaw = maxDraft) => {
+    if (locked) return false
     const check = validateSmartLayoutLimits(nextMinRaw, nextMaxRaw)
     if (check.minInvalid || check.maxInvalid) return false
     if (check.min !== limits.minSize || check.max !== limits.maxSize) {
@@ -211,12 +214,13 @@ export function SketchSmartLayoutEditor({
         <MenuSelect<SketchSmartLayoutDirection>
           label={label}
           value={current}
-          disabled={node.locked}
+          disabled={locked}
           options={smartLayoutDirections.map(option => ({
             value: option.id,
             label: en ? option.en : option.zh,
           }))}
           onChange={next => {
+            if (locked) return
             editor.update(ids, (target, draft) => {
               applySketchSmartLayoutDirection(draft, target, next)
             }, '修改智能布局')
@@ -236,7 +240,7 @@ export function SketchSmartLayoutEditor({
                 aria-invalid={validation.minInvalid || undefined}
                 data-testid="sketch-smart-layout-min-size"
                 placeholder={en ? 'Auto' : '自动'}
-                disabled={node.locked}
+                disabled={locked}
                 value={minDraft}
                 onFocus={() => { focusedAxis.current = 'min' }}
                 onChange={event => { setMinDraft(event.currentTarget.value) }}
@@ -272,7 +276,7 @@ export function SketchSmartLayoutEditor({
                 aria-invalid={validation.maxInvalid || undefined}
                 data-testid="sketch-smart-layout-max-size"
                 placeholder={en ? 'Auto' : '自动'}
-                disabled={node.locked}
+                disabled={locked}
                 value={maxDraft}
                 onFocus={() => { focusedAxis.current = 'max' }}
                 onChange={event => { setMaxDraft(event.currentTarget.value) }}

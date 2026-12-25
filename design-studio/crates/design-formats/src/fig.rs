@@ -301,6 +301,14 @@ impl TypeLookup {
     }
 }
 
+struct DecodeCtx<'a, 'b> {
+    types: &'a [TypeDef],
+    lookups: &'a [TypeLookup],
+    budget: DecodeBudget,
+    blobs: Option<&'b mut Vec<Vec<u8>>>,
+}
+
+#[cfg(test)]
 fn decode_value(
     r: &mut Reader<'_>,
     types: &[TypeDef],
@@ -308,30 +316,27 @@ fn decode_value(
     array: bool,
 ) -> Result<Value, Error> {
     let lookups: Vec<TypeLookup> = types.iter().map(TypeLookup::for_type).collect();
-    decode_value_limited(
-        r,
+    let mut ctx = DecodeCtx {
         types,
-        &lookups,
-        type_id,
-        array,
-        &mut DecodeBudget { work: 0 },
-        0,
-    )
+        lookups: &lookups,
+        budget: DecodeBudget { work: 0 },
+        blobs: None,
+    };
+    decode_value_limited(r, &mut ctx, type_id, array, 0, false)
 }
 
 fn decode_value_limited(
     r: &mut Reader<'_>,
-    types: &[TypeDef],
-    lookups: &[TypeLookup],
+    ctx: &mut DecodeCtx<'_, '_>,
     type_id: i64,
     array: bool,
-    budget: &mut DecodeBudget,
     depth: u32,
+    in_top_blobs: bool,
 ) -> Result<Value, Error> {
     if array {
-        return decode_array(r, types, lookups, type_id, budget, depth);
+        return decode_array(r, ctx, type_id, depth, in_top_blobs);
     }
-    charge(budget, depth)?;
+    charge(&mut ctx.budget, depth)?;
     if type_id < 0 {
         // builtins: -1 bool, -2 byte, -3 int, -4 uint, -5 float, -6 string,
         //           -7 int64, -8 uint64
@@ -349,10 +354,10 @@ fn decode_value_limited(
     }
     let idx = usize::try_from(type_id)
         .ok()
-        .filter(|&i| i < types.len())
+        .filter(|&i| i < ctx.types.len())
         .ok_or_else(|| Error::Malformed(format!("type {type_id} out of range")))?;
-    let ty = &types[idx];
-    let lookup = &lookups[idx];
+    let ty = &ctx.types[idx];
+    let lookup = &ctx.lookups[idx];
     match ty.kind {
         0 => {
             // enum: uvarint → member name
@@ -366,34 +371,45 @@ fn decode_value_limited(
         1 => {
             // Struct fields stay in one segment. A struct is one value, so a
             // single over-budget struct still rejects instead of being split.
+            let is_blob_struct = in_top_blobs && ty.name == "Blob";
+            if is_blob_struct
+                && ctx.blobs.is_some()
+                && ty.fields.len() == 1
+                && ty.fields[0].name == "bytes"
+                && ty.fields[0].type_id == -2
+                && ty.fields[0].array
+            {
+                let _ = decode_array(r, ctx, -2, depth.saturating_add(1), true)?;
+                return Ok(Value::Null);
+            }
             let mut map = serde_json::Map::new();
             for f in &ty.fields {
+                let child_in_top_blobs =
+                    is_blob_struct && f.name == "bytes" && f.type_id == -2 && f.array;
                 map.insert(
                     f.name.clone(),
                     decode_value_limited(
                         r,
-                        types,
-                        lookups,
+                        ctx,
                         f.type_id,
                         f.array,
-                        budget,
                         depth.saturating_add(1),
+                        child_in_top_blobs,
                     )?,
                 );
             }
             Ok(Value::Object(map))
         }
-        _ => decode_message(r, types, lookups, ty, lookup, budget, depth),
+        _ => decode_message(r, ctx, idx, depth, in_top_blobs),
     }
 }
 
 fn decode_array(
     r: &mut Reader<'_>,
-    types: &[TypeDef],
-    lookups: &[TypeLookup],
+    ctx: &mut DecodeCtx<'_, '_>,
     type_id: i64,
-    budget: &mut DecodeBudget,
     element_depth: u32,
+    in_top_blobs: bool,
 ) -> Result<Value, Error> {
     let count = r.uint()?;
     let bytes = type_id == -2;
@@ -406,46 +422,53 @@ fn decode_array(
             r.p.checked_add(count)
                 .filter(|end| *end <= r.b.len())
                 .ok_or_else(|| Error::Malformed("eof".into()))?;
-        let items = r.b[r.p..end]
+        let slice = &r.b[r.p..end];
+        r.p = end;
+        if in_top_blobs && let Some(out_blobs) = ctx.blobs.as_deref_mut() {
+            out_blobs.push(slice.to_vec());
+            return Ok(Value::Null);
+        }
+        let items = slice
             .iter()
             .map(|byte| Value::from(i64::from(*byte)))
             .collect();
-        r.p = end;
         return Ok(Value::Array(items));
     }
     let message = usize::try_from(type_id)
         .ok()
-        .and_then(|index| types.get(index))
+        .and_then(|index| ctx.types.get(index))
         .is_some_and(|ty| ty.kind != 0 && ty.kind != 1);
     let mut items = Vec::with_capacity(count.min(1 << 20));
     for _ in 0..count {
         if !message {
             items.push(decode_value_limited(
                 r,
-                types,
-                lookups,
+                ctx,
                 type_id,
                 false,
-                budget,
                 element_depth,
+                in_top_blobs,
             )?);
             continue;
         }
         let at = r.p;
-        let spent = budget.work;
-        match decode_value_limited(r, types, lookups, type_id, false, budget, element_depth) {
+        let spent = ctx.budget.work;
+        let saved_blobs_len = ctx.blobs.as_ref().map(|b| b.len());
+        match decode_value_limited(r, ctx, type_id, false, element_depth, in_top_blobs) {
             Ok(value) => items.push(value),
             Err(err) if work_budget(&err) && spent > 0 => {
                 r.p = at;
-                budget.work = 0;
+                ctx.budget.work = 0;
+                if let (Some(out), Some(len)) = (ctx.blobs.as_deref_mut(), saved_blobs_len) {
+                    out.truncate(len);
+                }
                 items.push(decode_value_limited(
                     r,
-                    types,
-                    lookups,
+                    ctx,
                     type_id,
                     false,
-                    budget,
                     element_depth,
+                    in_top_blobs,
                 )?);
             }
             Err(err) => return Err(err),
@@ -456,18 +479,21 @@ fn decode_array(
 
 fn decode_message(
     r: &mut Reader<'_>,
-    types: &[TypeDef],
-    lookups: &[TypeLookup],
-    ty: &TypeDef,
-    lookup: &TypeLookup,
-    budget: &mut DecodeBudget,
+    ctx: &mut DecodeCtx<'_, '_>,
+    type_idx: usize,
     depth: u32,
+    in_top_blobs: bool,
 ) -> Result<Value, Error> {
+    let ty = &ctx.types[type_idx];
+    let lookup = &ctx.lookups[type_idx];
     let mut map = serde_json::Map::new();
     let is_node_change = ty.name == "NodeChange";
+    let is_root_message = depth == 0 && ty.name == "Message";
+    let is_blob_entry = in_top_blobs && ty.name == "Blob";
+    let mut saw_blob_bytes = false;
     loop {
         let tag_at = r.p;
-        let spent = budget.work;
+        let spent = ctx.budget.work;
         let fid = r.uint()?;
         if fid == 0 {
             break;
@@ -482,10 +508,13 @@ fn decode_message(
             && !field.array;
         let type_id = field.type_id;
         let is_array = field.array;
-        let read_field = |r: &mut Reader, budget: &mut DecodeBudget| -> Result<Value, Error> {
+        let child_in_top_blobs = (is_root_message && field.name == "blobs")
+            || (is_blob_entry && field.name == "bytes" && type_id == -2 && is_array);
+        let saved_blobs_len = ctx.blobs.as_ref().map(|b| b.len());
+        let read_field = |r: &mut Reader, ctx: &mut DecodeCtx<'_, '_>| -> Result<Value, Error> {
             if spacing {
                 // Same one-read charge as any other scalar field.
-                charge(budget, child_depth)?;
+                charge(&mut ctx.budget, child_depth)?;
                 let gap = r.float()?;
                 if gap.is_infinite() {
                     return Err(Error::Malformed("Infinite stackCounterSpacing".into()));
@@ -494,15 +523,21 @@ fn decode_message(
                 // preserve that one sentinel without accepting infinite spacing.
                 return Ok(json_float(gap));
             }
-            decode_value_limited(r, types, lookups, type_id, is_array, budget, child_depth)
+            decode_value_limited(r, ctx, type_id, is_array, child_depth, child_in_top_blobs)
         };
-        match read_field(r, budget) {
+        match read_field(r, ctx) {
             Ok(value) => {
+                if is_blob_entry && field.name == "bytes" && type_id == -2 && is_array {
+                    saw_blob_bytes = true;
+                }
                 map.insert(field.name.clone(), value);
             }
             Err(err) if work_budget(&err) && spent > 0 => {
                 r.p = tag_at;
-                budget.work = 0;
+                ctx.budget.work = 0;
+                if let (Some(out), Some(len)) = (ctx.blobs.as_deref_mut(), saved_blobs_len) {
+                    out.truncate(len);
+                }
                 let retried = r.uint()?;
                 if retried != fid {
                     return Err(Error::Malformed(format!(
@@ -510,10 +545,20 @@ fn decode_message(
                         ty.name
                     )));
                 }
-                map.insert(field.name.clone(), read_field(r, budget)?);
+                let value = read_field(r, ctx)?;
+                if is_blob_entry && field.name == "bytes" && type_id == -2 && is_array {
+                    saw_blob_bytes = true;
+                }
+                map.insert(field.name.clone(), value);
             }
             Err(err) => return Err(err),
         }
+    }
+    if is_blob_entry
+        && !saw_blob_bytes
+        && let Some(out_blobs) = ctx.blobs.as_deref_mut()
+    {
+        out_blobs.push(Vec::new());
     }
     Ok(Value::Object(map))
 }
@@ -547,6 +592,19 @@ fn looks_like_zlib_header(raw: &[u8]) -> bool {
 
 /// Decode `canvas.fig` bytes (Kiwi stream) into a JSON value tree.
 pub fn decode_canvas(data: &[u8]) -> Result<Value, Error> {
+    decode_canvas_inner(data, None)
+}
+
+/// Streaming variant of `decode_canvas` that extracts root `Message.blobs[i].bytes`
+/// directly into `Vec<Vec<u8>>` instead of inflating every blob byte into a 24-byte
+/// `serde_json::Value::Number`.
+pub fn decode_canvas_with_blobs(data: &[u8]) -> Result<(Value, Vec<Vec<u8>>), Error> {
+    let mut blobs = Vec::new();
+    let tree = decode_canvas_inner(data, Some(&mut blobs))?;
+    Ok((tree, blobs))
+}
+
+fn decode_canvas_inner(data: &[u8], blobs: Option<&mut Vec<Vec<u8>>>) -> Result<Value, Error> {
     if data.len() < 16 || !is_fig_canvas_header(data) {
         return Err(Error::NotAFig("canvas.fig magic missing".into()));
     }
@@ -585,13 +643,22 @@ pub fn decode_canvas(data: &[u8]) -> Result<Value, Error> {
     // the root message is located by name (figformat/kiwi.py filters
     // schema.types for the "Message" entry before decoding)
     let root_id = types.iter().position(|t| t.name == "Message").unwrap_or(0) as i64;
-    decode_value(
+    let lookups: Vec<TypeLookup> = types.iter().map(TypeLookup::for_type).collect();
+    let mut ctx = DecodeCtx {
+        types: &types,
+        lookups: &lookups,
+        budget: DecodeBudget { work: 0 },
+        blobs,
+    };
+    decode_value_limited(
         &mut Reader {
             b: &data_blob,
             p: 0,
         },
-        &types,
+        &mut ctx,
         root_id,
+        false,
+        0,
         false,
     )
 }
@@ -1447,5 +1514,58 @@ mod tests {
         assert!(
             matches!(err, Error::Malformed(ref message) if message == "enum member C not in Choice")
         );
+    }
+
+    #[test]
+    fn decode_canvas_with_blobs_extracts_binary_blobs_without_json_inflation() {
+        for blob_kind in [1u8, 2u8] {
+            let types = vec![
+                TypeDef {
+                    name: "Blob".into(),
+                    kind: blob_kind,
+                    fields: vec![field_def("bytes", -2, true, 1)],
+                },
+                TypeDef {
+                    name: "Message".into(),
+                    kind: 2,
+                    fields: vec![
+                        field_def("blobs", 0, true, 1),
+                        field_def("name", -6, false, 2),
+                    ],
+                },
+            ];
+            let payload_a: Vec<u8> = (0u8..64).collect();
+            let payload_b: Vec<u8> = vec![0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0xFF];
+            let tree = serde_json::json!({
+                "blobs": [
+                    {"bytes": payload_a},
+                    {"bytes": payload_b},
+                ],
+                "name": "kiwi-fast",
+            });
+            let schema_bytes = encode_schema(&types);
+            let msg_bytes = encode_canvas_message(&types, &tree).unwrap();
+            let mut fig = Vec::new();
+            fig.extend_from_slice(b"fig-kiwi");
+            fig.extend_from_slice(&48u32.to_le_bytes());
+            let comp_schema = miniz_oxide::deflate::compress_to_vec(&schema_bytes, 6);
+            let comp_msg = miniz_oxide::deflate::compress_to_vec(&msg_bytes, 6);
+            fig.extend_from_slice(&(comp_schema.len() as u32).to_le_bytes());
+            fig.extend_from_slice(&comp_schema);
+            fig.extend_from_slice(&(comp_msg.len() as u32).to_le_bytes());
+            fig.extend_from_slice(&comp_msg);
+
+            let legacy = decode_canvas(&fig).unwrap();
+            let (streamed, blobs) = decode_canvas_with_blobs(&fig).unwrap();
+            assert_eq!(blobs, vec![payload_a, payload_b], "blob kind {blob_kind}");
+            assert_eq!(streamed["name"], legacy["name"]);
+            if blob_kind == 1 {
+                assert!(streamed["blobs"][0].is_null());
+                assert!(streamed["blobs"][1].is_null());
+            } else {
+                assert!(streamed["blobs"][0]["bytes"].is_null());
+                assert!(streamed["blobs"][1]["bytes"].is_null());
+            }
+        }
     }
 }
