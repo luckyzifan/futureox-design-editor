@@ -191,6 +191,16 @@ function utf16StyleIds(text: string, ids: readonly number[]) {
   return count === ids.length ? expanded : ids
 }
 
+/** Figma stores `fillPaints` bottom-to-top; the last visible paint is visually topmost. */
+export function topVisibleFigFillPaint(fillPaints: unknown): any {
+  if (!Array.isArray(fillPaints)) return undefined
+  for (let index = fillPaints.length - 1; index >= 0; index--) {
+    const paint = fillPaints[index]
+    if (paint && paint.visible !== false) return paint
+  }
+  return undefined
+}
+
 /** Index the style table once. The text and grapheme boundaries stay intact. */
 export function importFigTextRuns(node: DesignNode, record: any, warnings: ImportWarningSink, colorSpace: 'srgb' | 'display-p3' = 'srgb',
   slots?: WeightSlots, restoreSketchParagraphs = false) {
@@ -221,9 +231,7 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       const caseValue=figTextCase(style.textCase)
       if (caseValue) run.textCase=caseValue
       else if (style.textCase) warnings.add(`文字片段大小写 ${style.textCase} 尚需核对`)
-      const fill = Array.isArray(style.fillPaints)
-        ? style.fillPaints.find((p: any) => p && p.visible !== false)
-        : undefined
+      const fill = topVisibleFigFillPaint(style.fillPaints)
       if (fill?.type==='SOLID' && fill.color) {
         const {r=0,g=0,b=0,a=1}=fill.color
         run.color=`color(${colorSpace} ${r} ${g} ${b} / ${a*(fill.opacity ?? 1)})`

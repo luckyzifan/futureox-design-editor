@@ -7,6 +7,7 @@ import { apply, inverse, worldMatrix } from './geometry'
 import { interactivePath } from './selection-hierarchy'
 import { sketchDistributionPrompt } from './sketch-distribution'
 import { defaultSizing, type Matrix, type Network, type Point, type Vertex } from './model'
+import { repeatAfterLocalTransform } from './repeat-transforms'
 import { interfacePreference } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
 import { isVectorEditableNode } from './vector-editing-depth'
@@ -254,6 +255,11 @@ export function tidySelection(editor: Editor) {
   if (!commitPendingEdits(editor)) return
   const patches = tidyPatches(editor)
   if (patches) editor.change('整理图层', draft => {
-    for (const [id, patch] of Object.entries(patches)) draft.nodes[id].transform = patch.transform
+    for (const [id, patch] of Object.entries(patches)) {
+      const target = draft.nodes[id]
+      if (!target) continue
+      if (target.repeat) target.repeat = repeatAfterLocalTransform(target.transform, patch.transform, target.repeat)
+      target.transform = patch.transform
+    }
   })
 }

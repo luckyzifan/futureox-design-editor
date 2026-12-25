@@ -1,4 +1,5 @@
 import type {Bounds,DesignDocument,Matrix,Point} from './model'
+import { repeatAfterLocalTransform, type RepeatTransform } from './repeat-transforms'
 import { resourceLimits } from './resource-budget'
 import {allParents,scene,unionBounds,multiply,inverse,worldMatrix,translate,type SceneEntry} from './geometry'
 export type SmartTrack={ids:string[];bounds:Bounds}
@@ -162,11 +163,13 @@ export function smartSelectionForLayer(doc: DesignDocument, page: string, id: st
   return best && best.ids.length !== other?.ids.length ? best : null
 }
 
-function patchesFor(doc:DesignDocument,positions:Record<string,Point>):Record<string,{transform:Matrix}>{
-  const parents=allParents(doc),out:Record<string,{transform:Matrix}>={}
+function patchesFor(doc:DesignDocument,positions:Record<string,Point>):Record<string,{transform:Matrix;repeat?:RepeatTransform}>{
+  const parents=allParents(doc),out:Record<string,{transform:Matrix;repeat?:RepeatTransform}>={}
   for(const [id,p] of Object.entries(positions)){
     const parent=parents.get(id),basis=parent&&doc.nodes[parent]?worldMatrix(doc,parent,parents):[1,0,0,1,0,0] as Matrix
-    out[id]={transform:multiply(inverse(basis),multiply(translate(p.x,p.y),worldMatrix(doc,id,parents)))}
+    const transform=multiply(inverse(basis),multiply(translate(p.x,p.y),worldMatrix(doc,id,parents)))
+    const node=doc.nodes[id]
+    out[id]=node?.repeat?{transform,repeat:repeatAfterLocalTransform(node.transform,transform,node.repeat)}:{transform}
   }
   return out
 }

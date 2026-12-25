@@ -699,6 +699,17 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
           })
         }
       }
+      if ('styleRefs' in changed) {
+        const source = key === '$root' ? d.nodes[compId] : instanceDescendantSource(d, old.id)
+        if (source && sameInstanceField('styleRefs', source.styleRefs, next.styleRefs)) {
+          delete changed.styleRefs
+          editInstance(d, owner, i => {
+            if (!i.overrides[key] || !Object.hasOwn(i.overrides[key], 'styleRefs')) return
+            delete i.overrides[key].styleRefs
+            if (!Object.keys(i.overrides[key]).length) delete i.overrides[key]
+          })
+        }
+      }
       // If an edited text override matches the main component's source text,
       // prune the redundant diff instead of recording a stale override (#3160).
       if ('text' in changed && old.instanceOrigin) {

@@ -103,10 +103,10 @@ export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedS
       target.effects = cloneValue(style.value)
       materialized.effects = cloneValue(target.effects)
     } else if (field === 'textStyle' && style.kind === 'text' && style.value && typeof style.value === 'object') {
-      const { fontSize, includeAlignment: _ia, ...rest } = style.value as Record<string, unknown>
+      const { fontSize, includeAlignment: _ia, ...rest } = cloneValue(style.value) as Record<string, unknown>
       if (typeof fontSize === 'number') target.fontSize = fontSize
       const existingStyle = target.textStyle ? cloneValue(target.textStyle) : defaultTextStyle()
-      target.textStyle = { ...existingStyle, ...(cloneValue(rest) as NonNullable<DesignNode['textStyle']>) }
+      target.textStyle = { ...existingStyle, ...(rest as NonNullable<DesignNode['textStyle']>) }
       if (target.textStyle) materialized.textStyle = cloneValue(target.textStyle)
       if (typeof target.fontSize === 'number') materialized.fontSize = target.fontSize
     } else if (field === 'layoutGrids' && style.kind === 'grid' && Array.isArray(style.value)) {
@@ -202,9 +202,9 @@ function materializeStyleOverrideField(
   } else if (field === 'effects' && style.kind === 'effect' && Array.isArray(style.value)) {
     put('effects', cloneValue(style.value))
   } else if (field === 'textStyle' && style.kind === 'text' && style.value && typeof style.value === 'object') {
-    const { fontSize, includeAlignment: _ia, ...rest } = style.value as Record<string, unknown>
+    const { fontSize, includeAlignment: _ia, ...rest } = cloneValue(style.value) as Record<string, unknown>
     if (!Object.hasOwn(fields, 'textStyle')) {
-      fields.textStyle = { ...(base?.textStyle ? cloneValue(base.textStyle) : {}), ...(cloneValue(rest) as Record<string, unknown>) }
+      fields.textStyle = { ...(base?.textStyle ? cloneValue(base.textStyle) : {}), ...rest }
     }
     if (typeof fontSize === 'number') put('fontSize', fontSize)
   } else if (field === 'layoutGrids' && style.kind === 'grid' && Array.isArray(style.value)) {
@@ -242,6 +242,8 @@ export function deleteSharedStyleInDraft(doc: DesignDocument, styleId: string): 
         if ((refs as Record<string, string>)[field] === styleId) {
           materializeStyleOverrideField(doc, candidate, key, overrideFields, field, style)
           delete (refs as Record<string, string>)[field]
+          if (field === 'fills') delete overrideFields.sketchLayerStyleOverridden
+          if (field === 'textStyle') delete overrideFields.sketchTextStyleOverridden
         }
       }
       if (!Object.keys(refs).length) delete overrideFields.styleRefs

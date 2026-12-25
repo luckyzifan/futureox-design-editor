@@ -8,11 +8,12 @@ import { graphemeBoundarySet, isPrintableAscii } from './intl-text'
 import { commitPendingEdits } from './pending-edits'
 import { internalPageIds } from './fig-document'
 import { clearBindingOverride, templateMap } from './components'
+import { componentPropertyBindingPath, componentPropertyBindingVariable, removeComponentPropertyBinding } from './component-property-variables'
 import { immutableDocument } from './immutable-document'
 import { safeRegex } from './batch-rename'
 
 /** Find classifications. Empty `types` means every classification. */
-export const layerFindTypes = ['text', 'frame', 'group', 'component', 'instance', 'shape', 'image', 'section', 'other'] as const
+export const layerFindTypes = ['text', 'frame', 'group', 'component', 'instance', 'shape', 'image', 'video', 'section', 'other'] as const
 export type LayerFindType = (typeof layerFindTypes)[number]
 export type LayerFindScope = 'page' | 'file'
 export type LayerFindResult = {
@@ -38,6 +39,14 @@ export type LayerFindOptions = {
 
 const shapeKinds = new Set<DesignNode['kind']>(['rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector'])
 
+function hasVisibleVideoFill(node: DesignNode): boolean {
+  return node.fills.some(fill => fill.visible && fill.kind === 'image' && Boolean(fill.video))
+}
+
+function hasVisibleImageFill(node: DesignNode): boolean {
+  return node.fills.some(fill => fill.visible && fill.kind === 'image' && !fill.video)
+}
+
 /** Instance and component win over the underlying frame or shape, matching the layer's role. */
 export function layerFindType(node: DesignNode): LayerFindType {
   if (node.instance) return 'instance'
@@ -45,10 +54,17 @@ export function layerFindType(node: DesignNode): LayerFindType {
   if (node.kind === 'text') return 'text'
   if (node.kind === 'group') return 'group'
   if (node.kind === 'section') return 'section'
-  if (node.kind === 'frame') return 'frame'
   if (node.kind === 'slice') return 'other'
-  if (shapeKinds.has(node.kind) && node.fills.some(fill => fill.visible && fill.kind === 'image')) return 'image'
-  if (shapeKinds.has(node.kind)) return 'shape'
+  if (node.kind === 'frame') {
+    if (hasVisibleVideoFill(node)) return 'video'
+    if (hasVisibleImageFill(node)) return 'image'
+    return 'frame'
+  }
+  if (shapeKinds.has(node.kind)) {
+    if (hasVisibleVideoFill(node)) return 'video'
+    if (hasVisibleImageFill(node)) return 'image'
+    return 'shape'
+  }
   return 'other'
 }
 
@@ -278,7 +294,7 @@ function inheritedTextSource(doc: DesignDocument, node: DesignNode): string | un
   const key = origin.key
   if (Object.hasOwn(owner.instance.overrides[key] ?? {}, 'text')) return undefined
   const propId = ownerTextPropertyId(doc, owner, key)
-  if (propId && Object.hasOwn(owner.instance.propertyValues, propId)) return undefined
+  if (propId && (Object.hasOwn(owner.instance.propertyValues, propId) || componentPropertyBindingVariable(doc, owner.id, propId))) return undefined
   const segments = key.split('/')
   let compId = owner.instance.componentId
   for (let i = 0; i < segments.length; i++) {
@@ -297,9 +313,9 @@ function inheritedTextSource(doc: DesignDocument, node: DesignNode): string | un
     if (!mid?.instance) return undefined
     const midProps = doc.nodes[mid.instance.componentId]?.component?.properties || {}
     const midOverridesText = Object.hasOwn(mid.instance.overrides[rest] ?? {}, 'text') ||
-      Object.entries(midProps).some(([propId, prop]) =>
+      Object.entries(midProps).some(([midPropId, prop]) =>
         prop.kind === 'text' && (prop.targetKey === rest || prop.alsoTargets?.includes(rest)) &&
-        Object.hasOwn(mid.instance!.propertyValues, propId))
+        (Object.hasOwn(mid.instance?.propertyValues ?? {}, midPropId) || !!componentPropertyBindingVariable(doc, mid.id, midPropId)))
     if (midOverridesText) {
       return Object.values(doc.nodes).find(
         candidate => candidate.instanceOrigin?.owner === mid.id && candidate.instanceOrigin.key === rest,
@@ -694,8 +710,27 @@ export function replaceLayerFindTextDetailed(
         const owner = draft.nodes[node.instanceOrigin.owner]
         if (owner?.instance) {
           const propId = ownerTextPropertyId(draft, owner, node.instanceOrigin.key)
-          if (propId && Object.hasOwn(owner.instance.propertyValues, propId)) {
-            owner.instance.propertyValues = { ...owner.instance.propertyValues, [propId]: node.text }
+          if (propId) {
+            const bindingPath = componentPropertyBindingPath(propId)
+            const hasBinding = !!componentPropertyBindingVariable(draft, owner.id, propId)
+            if (hasBinding) {
+              removeComponentPropertyBinding(owner, propId)
+              if (owner.instanceOrigin) {
+                const outer = draft.nodes[owner.instanceOrigin.owner]?.instance
+                const nestedFields = outer?.overrides?.[owner.instanceOrigin.key] as Record<string, unknown> | undefined
+                const nestedBindings = nestedFields?.bindings && typeof nestedFields.bindings === 'object' && !Array.isArray(nestedFields.bindings)
+                  ? { ...(nestedFields.bindings as Record<string, string>) }
+                  : undefined
+                if (nestedFields && nestedBindings && Object.hasOwn(nestedBindings, bindingPath)) {
+                  delete nestedBindings[bindingPath]
+                  if (Object.keys(nestedBindings).length) nestedFields.bindings = nestedBindings
+                  else delete nestedFields.bindings
+                }
+              }
+            }
+            if (hasBinding || Object.hasOwn(owner.instance.propertyValues, propId)) {
+              owner.instance.propertyValues = { ...owner.instance.propertyValues, [propId]: node.text }
+            }
           }
         }
       }

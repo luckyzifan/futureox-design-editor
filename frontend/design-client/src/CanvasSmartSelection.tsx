@@ -199,8 +199,13 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
     }else{
       const nearest=a.model.ids.reduce((best,id)=>{const b=a.model.boxes[id],c=a.model.boxes[best];return Math.hypot(p.x-b.x-b.width/2,p.y-b.y-b.height/2)<Math.hypot(p.x-c.x-c.width/2,p.y-c.y-c.height/2)?id:best},a.model.ids[0])
       const patches=smartReorder(a.doc,a.model,a.marked,nearest,e.metaKey||e.ctrlKey)
-      // Restore every original transform when dragging back to the source slot.
-      editor.preview(Object.fromEntries(a.model.ids.map(id=>[id,patches[id]||{transform:a.doc.nodes[id].transform}])))
+      // Restore every original transform and repeat when dragging back to the source slot.
+      editor.preview(Object.fromEntries(a.model.ids.map(id => {
+        const patch = patches[id]
+        if (patch) return [id, patch]
+        const source = a.doc.nodes[id]
+        return [id, source.repeat ? { transform: source.transform, repeat: source.repeat } : { transform: source.transform }]
+      })))
     }
   }
   const end=(e:React.PointerEvent)=>{const a=active.current;if(!a||a.pointer!==e.pointerId)return;move(e);active.current=null;setLabel(null);const resolved=a.model.ids.map(id=>editor.state.doc.nodes[id]?.transform);if(a.session===editor.sessionGeneration&&a.page===editor.state.page)editor.commit();a.action.finish(false,{motionObserved:a.moved,resolvedCommittedComparison:JSON.stringify(resolved)===JSON.stringify(a.model.ids.map(id=>editor.state.doc.nodes[id]?.transform))?1:2})}

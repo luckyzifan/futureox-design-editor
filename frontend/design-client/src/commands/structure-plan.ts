@@ -46,7 +46,10 @@ export function planChildReparent(profile: CommandProfile, moving: readonly { id
   return { profile, lists: [...changed].map(([parent, children]) => ({ parent, children })) }
 }
 
-const clampRepeatCoord = (value: number) => Math.max(-1e7, Math.min(1e7, value))
+const clampRepeatCoord = (value: number) => {
+  const clamped = Math.max(-1e7, Math.min(1e7, value))
+  return Object.is(clamped, -0) ? 0 : clamped
+}
 
 /** Keep a radial/rotated repeat array traveling rigidly with its source node when translated in parent coordinates (#5024). */
 export function translateRepeatPivot(repeat: RepeatTransform, dx: number, dy: number): RepeatTransform {
@@ -60,17 +63,30 @@ export function translateRepeatPivot(repeat: RepeatTransform, dx: number, dy: nu
   }
 }
 
-/** Map a repeat's parent-space pivot through an affine matrix (used when reparenting or transforming a source layer). */
+/** Map a repeat's parent-space pivot, linear translation step, and rotation
+ * handedness through an affine matrix (used when reparenting, duplicating, or
+ * transforming a source layer). */
 export function transformRepeatPivot(repeat: RepeatTransform, matrix: Matrix): RepeatTransform {
   const px = matrix[0] * repeat.pivot.x + matrix[2] * repeat.pivot.y + matrix[4]
   const py = matrix[1] * repeat.pivot.x + matrix[3] * repeat.pivot.y + matrix[5]
-  if (!Number.isFinite(px) || !Number.isFinite(py)) return repeat
+  const tx = matrix[0] * repeat.translation.x + matrix[2] * repeat.translation.y
+  const ty = matrix[1] * repeat.translation.x + matrix[3] * repeat.translation.y
+  if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(tx) || !Number.isFinite(ty)) return repeat
+  const det = matrix[0] * matrix[3] - matrix[1] * matrix[2]
+  const rotation = Number.isFinite(det) && det < 0
+    ? (repeat.rotation === 0 ? 0 : -repeat.rotation)
+    : repeat.rotation
   return {
     ...repeat,
     pivot: {
       x: clampRepeatCoord(px),
       y: clampRepeatCoord(py),
     },
+    translation: {
+      x: clampRepeatCoord(tx),
+      y: clampRepeatCoord(ty),
+    },
+    rotation,
   }
 }
 
