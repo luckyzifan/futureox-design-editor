@@ -119,7 +119,7 @@ it.each(['root','child'] as const)('#6663 %s portable variable and clip dependen
   expect(after.designSystem!.variables.count.values.Dark).toBe(20)
   expect(after.animations!.find(c=>c.id===clipId)?.tracks[0].nodeId).toBe(copiedTarget)
   expect(events[0].endActions?.[0].clipId).toBe(clipId)
-  const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(after)))
+  const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(after)) as ConstructorParameters<typeof Editor>[0])
   try{expect(Object.values(cold.authoredDocument.nodes[copied.id].instance!.overrides).find(f=>Array.isArray(f.prototypeInteractions))!.prototypeInteractions).toEqual(events)}finally{cold.dispose()}
   dest.undo();expect(encodeDocumentBinary(dest.authoredDocument)).toEqual(before)
  }finally{source.dispose();dest.dispose()}

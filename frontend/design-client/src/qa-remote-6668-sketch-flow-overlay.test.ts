@@ -37,7 +37,7 @@ it.each(cases)('#6668 per-trigger override interaction=$interaction backdrop=$ba
   if(backdrop==='empty')expect(privateFields.backdrop).toEqual({})
  }else expect(privateFields).toBeUndefined()
  expect(wire.flow.overlayBackgroundInteraction).toBeUndefined()
- const reopened=parseDocumentJson(import_sketch_json(bytes)).document
+ const reopened=parseDocumentJson(import_sketch_json(bytes)).document as NonNullable<ConstructorParameters<typeof Editor>[0]>
  validateDocument(reopened)
  const byName=(name:string)=>Object.values(reopened.nodes).find(n=>n.name===name)!
  const effective=effectiveSketchOverlay(reopened,byName('Overlay'),byName('Trigger'))!

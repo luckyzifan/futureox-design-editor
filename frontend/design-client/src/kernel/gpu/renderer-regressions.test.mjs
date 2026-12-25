@@ -27,6 +27,7 @@ const hooks = registerHooks({
   load(url, context, nextLoad) {
     if (url === 'renderer-unit:kernel') return { format: 'module', shortCircuit: true,
       source: rendererKernelStubNames.map(unavailable).join('\n')+
+        "\nexport default function initKernel(){throw new Error('Unexpected WASM boundary: default')}" +
         '\nexport {compiled_scene_plan_json} from '+JSON.stringify(new URL('./renderer-test-plan.mjs',import.meta.url).href) }
     if (url === 'renderer-unit:geometry') return { format: 'module', shortCircuit: true,
       source: unavailable('inverse') }

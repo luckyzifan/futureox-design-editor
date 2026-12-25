@@ -87,7 +87,7 @@ it('group conversion prunes only frame-required targets including instance overr
   expect(after.nodes[instance].instance!.overrides[child.id]).toEqual({opacity:.8,prototypeInteractions:retained})
   for(const key of ['sketchOverlay','prototypeDevicePreset','figOverlayFrameSettings'])expect(readSketchNodeBinding(after,after.nodes[target.id],key)).toBeUndefined()
   expect(()=>validateDocument(after)).not.toThrow()
-  const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(after)))
+  const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(after)) as ConstructorParameters<typeof Editor>[0])
   try{expect(cold.authoredDocument.nodes[instance].instance!.overrides[child.id].prototypeInteractions).toEqual(retained)}finally{cold.dispose()}
   ed.undo();expect(encodeDocumentBinary(ed.authoredDocument)).toEqual(before)
  }finally{ed.dispose()}

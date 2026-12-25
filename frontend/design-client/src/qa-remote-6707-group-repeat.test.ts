@@ -38,12 +38,12 @@ test('#6707 reclaimed group preview accumulates two further translations', () =>
     const samples = JSON.parse(root.getAttribute('data-place-samples')!) as number[]
     expect(samples.length).toBe(1)
     expect(samples[0]).toBeLessThan(50)
-    layer!.holdForCommit(); layer!.reclaim()
+    layer!.holdForCommit(); layer!.reclaim?.()
     layer!.place(translate(20, -2), { x: 0, y: 0 })
     expect(sprites[0].style.transform).toBe('translate(28px, 3px)')
     expect(sprites[1].style.transform).toBe('translate(28px, 3px)')
     expect(root.querySelector('polygon')!.getAttribute('points')).toBe('48,33 148,33 148,53 48,53')
-    layer!.holdForCommit(); layer!.reclaim()
+    layer!.holdForCommit(); layer!.reclaim?.()
     layer!.place(translate(-5, 2), { x: 0, y: 0 })
     expect(sprites[0].style.transform).toBe('translate(23px, 5px)')
     expect(root.querySelector('polygon')!.getAttribute('points')).toBe('43,35 143,35 143,55 43,55')
@@ -92,7 +92,7 @@ test('#6707 reclaimed group preview checks stationary bounds for cumulative tran
     const samples = JSON.parse(root.getAttribute('data-place-samples')!) as number[]
     expect(samples.length).toBe(1)
     expect(samples[0]).toBeLessThan(50)
-    layer!.holdForCommit(); layer!.reclaim()
+    layer!.holdForCommit(); layer!.reclaim?.()
     expect(layer!.canPlace(translate(20,-2),2)).toBe(false)
     expect(layer!.canPlace(translate(2,-2),2)).toBe(true)
     expect(sprites[0].style.transform).toBe('translate(8px, 5px)')

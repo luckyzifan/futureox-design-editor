@@ -2340,7 +2340,7 @@ export function prototypeEvent(
             for (const [oldK] of moves) delete states[oldK]
             for (const [, newK, val] of moves) states[newK] = val
           }
-          states[resolved.stateKey] = targetVariant
+          ;(next.instanceStates ??= {})[resolved.stateKey] = targetVariant
           const afterDoc = prototypeDocument(doc, next)
           if (a.transitionResetVideoPosition === true) {
             const beforeInstanceRoot = liveOwnerId ?? resolved.ownerId

@@ -58,7 +58,7 @@ it.each(['figma','sketch'] as const)('#6663 %s page duplicate remaps nested navi
   const copiedEvents=Object.values(copy.instance!.overrides).find(f=>Array.isArray(f.prototypeInteractions))!.prototypeInteractions
   expect(copiedEvents).toEqual([{trigger:'while-hovering',actions:[{kind:'if',expression:{kind:'literal',value:true},thenActions:[{kind:'navigate',target:targetCopy.id},{kind:'play-animation',clipId:copyClip.id}],elseActions:[]}],endActions:[{kind:'stop-animation',clipId:copyClip.id}]}])
   expect(after.nodes[owner].instance!.overrides[child.id].prototypeInteractions).toEqual(stored)
-  const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(after)))
+  const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(after)) as ConstructorParameters<typeof Editor>[0])
   try{expect(Object.values(cold.authoredDocument.nodes[copy.id].instance!.overrides).find(f=>Array.isArray(f.prototypeInteractions))!.prototypeInteractions).toEqual(copiedEvents)}finally{cold.dispose()}
   ed.undo();expect(encodeDocumentBinary(ed.authoredDocument)).toEqual(before)
  }finally{ed.dispose()}

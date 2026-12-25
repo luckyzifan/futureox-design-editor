@@ -11,6 +11,7 @@ const rendererUrl = new URL('./renderer.ts', import.meta.url)
 const kernelSource = rendererKernelStubNames.filter(name => name !== 'gaussian_box_radii').map(name => name.endsWith('Builder')
   ? `export class ${name} {}`
   : `export function ${name}(){ return new Uint8Array(16) }`).join('\n') +
+  '\nexport default function initKernel(){}' +
   '\nexport {compiled_scene_plan_json, gaussian_box_radii} from ' +
   JSON.stringify(new URL('../../generated/design-kernel/design_kernel.js', import.meta.url).href)
 const hooks = registerHooks({

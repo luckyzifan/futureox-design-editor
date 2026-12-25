@@ -298,7 +298,8 @@ describe('#6503 prototype interaction popover and canvas wires', () => {
     expect(backToVariant?.overlayPosition).toBeUndefined()
     expect(backToVariant?.transitionStyle).toBeUndefined()
 
-    // Drag change-to arrow head onto a variant in a DIFFERENT component set (State=X, center 70, 270) -> switches to navigate.
+    // Per #6669, variants in a DIFFERENT component set (State=X, center 70, 270) are excluded wire targets,
+    // so dropping a wire head there disconnects rather than linking across component sets.
     await renderWire()
     const headToOtherSet = host.querySelector<HTMLButtonElement>('[data-testid="prototype-wire-head"]')
     expect(headToOtherSet).not.toBeNull()
@@ -307,10 +308,7 @@ describe('#6503 prototype interaction popover and canvas wires', () => {
       dispatchPointer(headToOtherSet!, 'pointermove', 70, 270)
       dispatchPointer(headToOtherSet!, 'pointerup', 70, 270)
     })
-    expect(editor.state.doc.prototype?.interactions[stateA.id]?.[0]?.actions[0]).toMatchObject({
-      kind: 'navigate',
-      target: stateX.id,
-    })
+    expect(editor.state.doc.prototype?.interactions[stateA.id]).toBeUndefined()
   })
 
   test('choosing Open URL or Back from the + wire menu immediately invokes onWireLinked and resolves for the interaction popover', async () => {

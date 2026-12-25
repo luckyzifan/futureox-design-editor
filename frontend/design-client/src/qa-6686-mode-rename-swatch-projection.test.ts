@@ -37,7 +37,7 @@ it.each([false,true])('#6686 pure rename with preexisting derived swatches=%s re
   if(oldMap)expect(current).toEqual(oldMap)
   const swatches=after.designSystem!.sketchContainers!.sharedSwatches as {objects:{name:string;value:unknown}[]}
   expect(swatches.objects.find(s=>s.name==='Color')!.value).toMatchObject({_class:'color',red:17/255,green:51/255,blue:85/255})
-  const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(after)))
+  const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(after)) as ConstructorParameters<typeof Editor>[0])
   try{expect(cold.authoredDocument.nodes[owner].instance!.overrides).toEqual({});expect(cold.authoredDocument.designSystem!.sketchContainers!.sketchSwatchVariables).toEqual(current)}finally{cold.dispose()}
   ed.undo();expect(encodeDocumentBinary(ed.authoredDocument)).toEqual(before)
   ed.redo();ed.change('Change source',d=>{d.nodes[child.id].variableModes={theme:'Light'}})

@@ -35,11 +35,11 @@ it.each(['root','child'] as const)('#6668 %s instance-only variable action round
   expect(ed.authoredDocument.nodes[owner].instance!.overrides[key].prototypeInteractions).toEqual(events)
   const bytes=export_sketch_json(JSON.stringify(ed.authoredDocument))
   expect(bytes.byteLength).toBeGreaterThan(100)
-  const reopened=parseDocumentJson(import_sketch_json(bytes)).document
+  const reopened=parseDocumentJson(import_sketch_json(bytes)).document as NonNullable<ConstructorParameters<typeof Editor>[0]>
   validateDocument(reopened)
-  const instance=Object.values(reopened.nodes).find(n=>n.instance&&Object.values(n.instance.overrides).some(o=>o.prototypeInteractions?.length))!
+  const instance=Object.values(reopened.nodes).find(n=>n.instance&&Object.values(n.instance.overrides).some(o=>Array.isArray(o.prototypeInteractions)&&o.prototypeInteractions.length))!
   expect(instance).toBeDefined()
-  expect(Object.values(instance.instance!.overrides).find(o=>o.prototypeInteractions?.length)?.prototypeInteractions).toEqual(events)
+  expect(Object.values(instance.instance!.overrides).find(o=>Array.isArray(o.prototypeInteractions)&&o.prototypeInteractions.length)?.prototypeInteractions).toEqual(events)
   expect(reopened.designSystem?.variables.count).toEqual(doc.designSystem.variables.count)
   expect(reopened.designSystem?.collections.theme).toEqual(doc.designSystem.collections.theme)
   expect(reopened.designSystem?.variables.unused).toBeUndefined()
@@ -63,7 +63,7 @@ it.each([false,true])('#6668 nested actions, condition, aliases and mode-only co
  doc.nodes[owner].instance!.overrides[key]={prototypeInteractions:events}
  const ed=new Editor(doc)
  try{
-  const reopened=parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(ed.authoredDocument)))).document
+  const reopened=parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(ed.authoredDocument)))).document as NonNullable<ConstructorParameters<typeof Editor>[0]>
   validateDocument(reopened)
   const inst=Object.values(reopened.nodes).find(n=>n.instance&&Object.values(n.instance.overrides).some(o=>Array.isArray(o.prototypeInteractions)&&o.prototypeInteractions.length))!
   expect(Object.values(inst.instance!.overrides).find(o=>Array.isArray(o.prototypeInteractions)&&o.prototypeInteractions.length)?.prototypeInteractions).toEqual(events)

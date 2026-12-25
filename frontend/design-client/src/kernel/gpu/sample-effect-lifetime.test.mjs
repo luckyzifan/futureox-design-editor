@@ -36,6 +36,7 @@ const hooks = registerHooks({
       source: rendererKernelStubNames.map(name => boundaries[name]
         ? `export const ${name} = ${boundaries[name]};`
         : `export function ${name}(){ throw Error('Unexpected WASM boundary: ${name}') }`).join('\n')+
+        "\nexport default function initKernel(){ throw Error('Unexpected WASM boundary: default') }" +
         '\nexport {compiled_scene_plan_json} from '+JSON.stringify(new URL('./renderer-test-plan.mjs',import.meta.url).href) }
     if (url === 'sample-effect-test:geometry') return { format: 'module', shortCircuit: true,
       source: "export function inverse(){ throw Error('Unexpected geometry boundary') }" }

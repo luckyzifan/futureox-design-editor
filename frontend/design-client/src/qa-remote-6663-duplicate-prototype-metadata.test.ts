@@ -39,7 +39,7 @@ it.each(modes)('#6663 $layout duplicate page=$page preserves five prototype bind
   expect(readSketchNodeBinding(after,overlayCopy,'figOverlayFrameSettings')).toBe(f)
   expect(sketchFlowOverlay(after,buttonCopy)).toEqual(sketchFlowOverlay(doc,button))
   expect(after.prototype!.interactions[buttonCopy.id][0].actions[0].target).toBe(overlayCopy.id)
-  const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(after)))
+  const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(after)) as ConstructorParameters<typeof Editor>[0])
   try{expect(readSketchNodeBinding(cold.authoredDocument,cold.authoredDocument.nodes[overlayCopy.id],'figOverlayFrameSettings')).toBe(f)}finally{cold.dispose()}
   ed.undo();expect(encodeDocumentBinary(ed.authoredDocument)).toEqual(before)
  }finally{ed.dispose()}

@@ -92,10 +92,10 @@
   width: 100%; min-height: 26px; padding: 4px 7px; background: transparent; gap: 5px;
   color: var(--workspace-text, inherit);
 }
-.sketch-frame-template-list button:hover,
-.sketch-frame-template-list button:focus-visible { background: var(--sketch-hover, var(--workspace-hover, #f0f0f2)); color: var(--workspace-text, inherit); }
+.sketch-frame-template-list button:hover { background: var(--workspace-hover, var(--sketch-hover, #f0f0f2)); color: var(--workspace-text, inherit); }
+.sketch-frame-template-list button:focus-visible { background: var(--workspace-hover, var(--sketch-hover, #f0f0f2)); color: var(--workspace-text, inherit); }
 .sketch-frame-template-list button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.sketch-frame-template-list button small { flex-shrink: 0; color: var(--sketch-secondary, var(--workspace-muted, #666666)); }
+.sketch-frame-template-list button small { flex-shrink: 0; color: var(--workspace-muted, var(--sketch-secondary, #69696c)); }
 :root[data-figma-appearance="dark"] .sketch-frame-template-list button:hover,
 :root[data-figma-appearance="dark"] .sketch-frame-template-list button:focus-visible,
 :root[data-sketch-appearance="dark"] .sketch-frame-template-list button:hover,

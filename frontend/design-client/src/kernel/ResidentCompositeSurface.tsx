@@ -202,7 +202,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     cancelPanDelivery()
     p.onPresented?.(frame,source,device)
   }
-  const sameBackingContract = (p: typeof props, backing: typeof acceptedCamera.current): backing is NonNullable<typeof acceptedCamera.current> =>
+  const sameBackingContract = (p: typeof props, backing: typeof acceptedCamera.current): boolean =>
     atomicCanvas.current && !!backing &&
     backing.client === p.client && backing.source.document.id === p.sourceDocument.id && backing.source.pageId === p.pageId &&
     backing.source.epoch === (p.presentation?.epoch ?? p.presentationEpoch) && backing.source.rasterProfile === p.rasterProfile &&
@@ -211,13 +211,13 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     backing.source.animation === p.presentation?.animation &&
     !backing.source.managed && !backing.source.grid && !backing.source.checkerboard && !backing.source.pixelPreview
   const canProject = (p: typeof props, backing: typeof acceptedCamera.current) =>
-    sameBackingContract(p, backing) && backing.source.document === p.sourceDocument &&
+    !!backing && sameBackingContract(p, backing) && backing.source.document === p.sourceDocument &&
     p.allowPanPreview === true && !backing.actual.interaction && !p.interaction?.active
   // Visual-only CSS camera reprojection may follow live zoom/pan on the
   // still-visible pre-edit bitmap (same document id) while the edited revision
   // renders, without claiming content authority or deferring the new revision (#6751).
   const canProjectVisual = (p: typeof props, backing: typeof acceptedCamera.current) =>
-    sameBackingContract(p, backing) && p.allowPanPreview === true &&
+    !!backing && sameBackingContract(p, backing) && p.allowPanPreview === true &&
     !backing.actual.interaction && !p.interaction?.active
   const projectCamera=(newBacking=false)=>{
     const p=latest.current,backing=acceptedCamera.current

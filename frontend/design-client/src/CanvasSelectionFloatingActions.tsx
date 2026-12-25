@@ -12,7 +12,6 @@ import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { sketchComponentAction } from './sketch-variants'
 import { parentComponentId } from './component-navigation'
-import { useFigmaDevMode } from './figma-dev-mode'
 import { isEffectivelyLocked } from './layer-lock'
 import { MultiEditVariantsButton } from './MultiEditVariantsButton'
 

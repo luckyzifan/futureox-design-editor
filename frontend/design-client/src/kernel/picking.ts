@@ -1183,9 +1183,11 @@ function frameResizeNeedsNoChildLayout(previous: DesignDocument, next: DesignDoc
   }
   return ids
 }
-const layoutDefaultKeys = Object.keys(defaultLayout())
+let cachedLayoutDefaultKeys: readonly string[] | undefined
+let cachedSizingDefaultKeys: readonly string[] | undefined
+const layoutDefaultKeys = () => cachedLayoutDefaultKeys ??= Object.keys(defaultLayout())
 // Cleared grid alignment deletes the key instead of hydrating alignSelf/justifySelf null (#6089).
-const sizingDefaultKeys = Object.keys(defaultSizing()).filter(key => key !== 'alignSelf' && key !== 'justifySelf')
+const sizingDefaultKeys = () => cachedSizingDefaultKeys ??= Object.keys(defaultSizing()).filter(key => key !== 'alignSelf' && key !== 'justifySelf')
 const pageLimitedEdits = new WeakMap<DesignDocument, readonly string[]>()
 /** Node ids whose latest layout stayed inside one page. Absent means a full resolve. */
 export function pageLimitedEditIds(document: DesignDocument): readonly string[] | undefined {
@@ -1201,9 +1203,9 @@ function normalizeIds(input: DesignDocument, ids: readonly string[]): DesignDocu
       patch.component = { ...n.component, variants: n.component.variants ?? {}, properties: n.component.properties ?? {} }
     if (n.instance && (!n.instance.overrides || !n.instance.propertyValues))
       patch.instance = { ...n.instance, overrides: n.instance.overrides ?? {}, propertyValues: n.instance.propertyValues ?? {} }
-    if (n.layout && layoutDefaultKeys.some(key => !(key in n.layout!)))
+    if (n.layout && layoutDefaultKeys().some(key => !(key in n.layout!)))
       patch.layout = { ...defaultLayout(), ...n.layout }
-    if (n.sizing && sizingDefaultKeys.some(key => !(key in n.sizing!)))
+    if (n.sizing && sizingDefaultKeys().some(key => !(key in n.sizing!)))
       patch.sizing = { ...defaultSizing(), ...n.sizing }
     if (Object.keys(patch).length) {
       if (document === input) document = { ...input, nodes: { ...input.nodes } }
@@ -1820,9 +1822,9 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
         overrides: n.instance.overrides ?? {},
         propertyValues: n.instance.propertyValues ?? {},
       }
-    if (n.layout && layoutDefaultKeys.some((key) => !(key in n.layout!)))
+    if (n.layout && layoutDefaultKeys().some((key) => !(key in n.layout!)))
       patch.layout = { ...defaultLayout(), ...n.layout }
-    if (n.sizing && sizingDefaultKeys.some((key) => !(key in n.sizing!)))
+    if (n.sizing && sizingDefaultKeys().some((key) => !(key in n.sizing!)))
       patch.sizing = { ...defaultSizing(), ...n.sizing }
     if (Object.keys(patch).length) {
       if (document === input) document = { ...input, nodes: { ...input.nodes } }

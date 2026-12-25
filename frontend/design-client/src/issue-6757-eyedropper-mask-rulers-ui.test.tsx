@@ -49,6 +49,7 @@ import { formatRulerRangeLabel, paintRuler } from './canvas-ruler'
 import { opaqueHexColor, parsePickerColor } from './color-field'
 import { fitEditorCamera } from './editor-commands'
 import { Editor } from './engine'
+import { vectorVertexKey } from './vector-vertex-key'
 import { interfacePreference } from './interface-preference'
 import { blank, node } from './model'
 import { PendingEditContext } from './pending-edit-context'
@@ -429,21 +430,21 @@ describe('Issue #6757: eyedropper loupe wheel & Display P3, Shift+1 mask bounds,
       await pressTab(false)
       expect(editor.state.tool).toBe('vector')
       expect(editor.state.selection).toEqual([v1.id, v2.id])
-      expect(editor.state.editingVertex).toBe('a1')
+      expect(editor.state.editingVertex).toBe(vectorVertexKey(v1.id, 'a1'))
 
       await pressTab(false)
-      expect(editor.state.editingVertex).toBe('a2')
+      expect(editor.state.editingVertex).toBe(vectorVertexKey(v1.id, 'a2'))
 
       await pressTab(false)
       expect(editor.state.tool).toBe('vector')
       expect(editor.state.selection).toEqual([v1.id, v2.id])
-      expect(editor.state.editingVertex).toBe('b1')
+      expect(editor.state.editingVertex).toBe(vectorVertexKey(v2.id, 'b1'))
 
       await pressTab(false)
-      expect(editor.state.editingVertex).toBe('b2')
+      expect(editor.state.editingVertex).toBe(vectorVertexKey(v2.id, 'b2'))
 
       await pressTab(true)
-      expect(editor.state.editingVertex).toBe('b1')
+      expect(editor.state.editingVertex).toBe(vectorVertexKey(v2.id, 'b1'))
     } finally {
       editor.dispose()
     }

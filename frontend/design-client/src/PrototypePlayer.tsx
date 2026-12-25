@@ -35,7 +35,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react'
-import { nestedPrototypeView, nestedPrototypeScroll } from './prototype-nested-scroll'
+import { nestedPrototypeClip, nestedPrototypeView, nestedPrototypeScroll } from './prototype-nested-scroll'
 import { effectiveSketchOverlay, formatSketchBackdropCss, layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { previewDisplayMode, previewHideHints, writePreviewPreference } from './prototype-preview-preferences'
 import { Overlay } from './PrototypeOverlay'
@@ -75,7 +75,7 @@ import {
 import { applyConcurrentAnimations, usePrototypeAnimations } from './prototype-player-animations'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { computeStickyScreenTop, offsetStickyDocument, prototypeStickySplit } from './prototype-sticky'
-import { canStepPrototype, collectActiveKeyScope, hasGamepadKeyInteraction, isAxisAlignedHotspotMatrix, layoutFigmaOverlayOffset, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, resolvePrototypeStep, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
+import { canStepPrototype, collectActiveKeyScope, hasGamepadKeyInteraction, isAxisAlignedHotspotMatrix, layoutFigmaOverlayOffset, nestedHotspotClip, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, resolvePrototypeStep, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
 import {
   DEVICE_FRAME_PRESETS,
   DEVICE_SHELL_COLORS,

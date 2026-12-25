@@ -3548,7 +3548,7 @@ impl<'a> Importer<'a> {
                 .filter(|v| sketch_overlay_placement(v));
             let close = flow["shouldCloseExistingOverlays"] == true;
             let toggle = flow["interactionAction"] == 2 && flow["interactionTrigger"] == 1;
-            if let Some(encoded) = sketch_styles::flow_overlay_binding_json(user_ns, settings, close, toggle) {
+            if let Some(encoded) = sketch_styles::flow_overlay_binding_json(&user_ns, settings, close, toggle) {
                 node.bindings.insert(crate::sketch_keys::FLOW_OVERLAY.into(), encoded);
             }
         }

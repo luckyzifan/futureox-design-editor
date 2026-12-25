@@ -49,7 +49,7 @@ it.each(cases)('#6663 $layout $storage detach preserves root/child effective pro
   expect(()=>validateDocument(after)).not.toThrow()
   expect(()=>export_fig_json(JSON.stringify(after))).not.toThrow()
   expect(()=>export_fig_relaxed_report_json(JSON.stringify(after))).not.toThrow()
-  const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(after)))
+  const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(after)) as ConstructorParameters<typeof Editor>[0])
   try{expect.soft(effectivePrototypeInteractions(cold.authoredDocument,generated.id)).toEqual(childExpected);expect.soft(isSketchHotspot(cold.authoredDocument,cold.authoredDocument.nodes[generated.id])).toBe(true)}finally{cold.dispose()}
   ed.undo();expect(encodeDocumentBinary(ed.authoredDocument)).toEqual(before)
  }finally{ed.dispose()}
