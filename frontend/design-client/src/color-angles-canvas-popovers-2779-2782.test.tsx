@@ -811,8 +811,13 @@ describe('#2781 Direct canvas popovers P0/P1', () => {
     expect(document.activeElement).toBe(fontSizeInput)
     expect(textarea.value).toBe('HelloWorld')
 
-    // Pressing Escape inside toolbar fontSizeInput exits editor cleanly
+    // Pressing Escape inside toolbar fontSizeInput cancels only the field draft
+    // and returns focus to the textarea (#6497); a second Escape exits cleanly.
     await act(async () => fireKey(fontSizeInput, 'Escape'))
+    expect(closed).toBe(0)
+    expect(document.activeElement).toBe(textarea)
+    expect(fontSizeInput.value).toBe('16')
+    await act(async () => fireKey(textarea, 'Escape'))
     expect(closed).toBe(1)
     expect(editor.state.doc.nodes[txt.id].text).toBe('HelloWorld')
   })

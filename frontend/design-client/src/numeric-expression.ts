@@ -34,6 +34,7 @@ export function numericExpression(source: string, base: number, unit: NumericUni
   const finite = (value: number) => { if (!Number.isFinite(value)) throw new Error('数值不能为无限值'); return value }
   function primary(productOperand = false): number {
     let value: number
+    let fromVariable = false
     if (input[at] === '(') { at++; value = sum(); skip(); if (input[at++] !== ')') throw new Error('括号不匹配') }
     else {
       const identifier = input.slice(at).match(/^[a-z]+/i)
@@ -41,7 +42,7 @@ export function numericExpression(source: string, base: number, unit: NumericUni
         const key = identifier[0].toLowerCase()
         const variable = variables && Object.prototype.hasOwnProperty.call(variables, key) ? variables[key] : undefined
         if (typeof variable !== 'number') throw new Error('需要数值')
-        at += identifier[0].length; value = finite(variable)
+        at += identifier[0].length; value = finite(variable); fromVariable = true
       } else {
         const match = input.slice(at).match(/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+\-]?\d+)?/i)
         if (!match) throw new Error('需要数值')
@@ -53,7 +54,7 @@ export function numericExpression(source: string, base: number, unit: NumericUni
       at++
       skip()
       value *= (explicitRatio || productOperand || input[at] === '*' ? 1 : unit === 'percent' ? 100 : base) / 100
-    } else if (!/^[a-z]/i.test(input.slice(at))) {
+    } else if (fromVariable) {
       // Unit suffixes only apply to numeric literals; a following identifier is
       // left for the outer parser so malformed expressions still fail closed.
     } else {

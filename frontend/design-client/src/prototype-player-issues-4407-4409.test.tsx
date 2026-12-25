@@ -293,12 +293,12 @@ describe('#4409 canvas wires and interaction popup', () => {
     const handle = host.querySelector<HTMLButtonElement>('[data-testid="prototype-wire-handle"]')!
     expect(handle).not.toBeNull()
     await act(async () => { handle.click() })
-    const select = host.querySelector<HTMLSelectElement>('.prototype-wire-choice')!
-    expect(select).not.toBeNull()
-    await act(async () => {
-      select.value = destination.id
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    const choice = host.querySelector<HTMLButtonElement>('.prototype-wire-choice [role="combobox"]')!
+    expect(choice).not.toBeNull()
+    await act(async () => { choice.click() })
+    const destinationOption = document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${destination.id}"]`)!
+    expect(destinationOption).not.toBeNull()
+    await act(async () => { destinationOption.click() })
     const actions = effectivePrototypeInteractions(editor.authoredDocument, id).flatMap(event => event.actions)
     expect(actions).toEqual([{ kind: 'navigate', target: destination.id, transitionStyle: 'dissolve' }])
     expect(editor.authoredDocument.prototype?.interactions[id]).toBeUndefined()
@@ -329,18 +329,20 @@ describe('#4409 canvas wires and interaction popup', () => {
       </div>)
     })
     const handle = () => host.querySelector<HTMLButtonElement>('[data-testid="prototype-wire-handle"]')!
-    await act(async () => { handle().click() })
-    const select = () => host.querySelector<HTMLSelectElement>('.prototype-wire-choice')!
-    expect([...select().options].map(option => option.textContent)).toEqual(expect.arrayContaining(['Top frame', 'Section', 'State=On']))
+    const openWireOptions = async () => {
+      await act(async () => { handle().click() })
+      const choice = host.querySelector<HTMLButtonElement>('.prototype-wire-choice [role="combobox"]')!
+      await act(async () => { choice.click() })
+    }
+    await openWireOptions()
+    expect([...document.querySelectorAll('[role="listbox"] [role="option"]')].map(option => option.textContent)).toEqual(expect.arrayContaining(['Top frame', 'Section', 'State=On']))
     await act(async () => {
-      select().value = topFrame.id
-      select().dispatchEvent(new Event('change', { bubbles: true }))
+      document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${topFrame.id}"]`)!.click()
     })
     expect(editor.state.doc.prototype!.interactions[source.id]).toHaveLength(1)
-    await act(async () => { handle().click() })
+    await openWireOptions()
     await act(async () => {
-      select().value = variant.id
-      select().dispatchEvent(new Event('change', { bubbles: true }))
+      document.querySelector<HTMLButtonElement>(`[role="listbox"] [role="option"][data-value="${variant.id}"]`)!.click()
     })
     expect(editor.state.doc.prototype!.interactions[source.id]).toHaveLength(1)
     expect(editor.state.doc.prototype!.interactions[source.id][0].actions[0].target).toBe(variant.id)

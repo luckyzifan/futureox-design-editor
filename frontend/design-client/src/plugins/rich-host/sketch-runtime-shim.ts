@@ -1808,6 +1808,19 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         if (key !== 'NSVerticalGlyphForm') throw new Error('unsupported_api: Only NSVerticalGlyphForm is supported by attributeForKey')
         return host('sketchVerticalGlyphForm', { id: node.id })
       },
+      addAttribute_value: function (key, value) {
+        if (key === 'NSParagraphStyle') {
+          const state = __sketchParagraphStyles.get(value)
+          if (!state || state.id !== node.id) throw new Error('invalid_value: Paragraph style must belong to this text layer')
+          host('sketchSetParagraphTruncation', { id: node.id, mode: state.mode })
+          return
+        }
+        if (key === 'NSVerticalGlyphForm') {
+          host('sketchSetVerticalGlyphForm', { id: node.id, value: value })
+          return
+        }
+        throw new Error('unsupported_api: Only NSParagraphStyle and NSVerticalGlyphForm are supported by addAttribute_value')
+      },
       insertLayer_atIndex: function (child, index) {
         if (!child || child.__transient) return
         const target = child._figmaNode || child
