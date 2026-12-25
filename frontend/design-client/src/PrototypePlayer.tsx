@@ -205,7 +205,19 @@ export function PrototypePlayer({
     top: number
     width: number
     height: number
+    originalPos: { left: number; top: number } | null
+    originalSize: { width: number; height: number }
+    capture: HTMLElement
   } | null>(null)
+  const cancelInlineDrag = () => {
+    const drag = inlineDragRef.current
+    if (!drag) return false
+    inlineDragRef.current = null
+    setInlinePos(drag.originalPos)
+    setInlineSize(drag.originalSize)
+    try { drag.capture.releasePointerCapture?.(drag.pointerId) } catch { /* already lost */ }
+    return true
+  }
   const inlineHostRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (!inline) return
@@ -218,10 +230,13 @@ export function PrototypePlayer({
     }
     measure()
     window.addEventListener('resize', measure)
+    const blur = () => { cancelInlineDrag() }
+    window.addEventListener('blur', blur)
     const observer = canvas && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
     if (canvas) observer?.observe(canvas)
     return () => {
       window.removeEventListener('resize', measure)
+      window.removeEventListener('blur', blur)
       observer?.disconnect()
       inlineDragRef.current = null
     }
@@ -1633,6 +1648,7 @@ export function PrototypePlayer({
     }
   }
   const handleEscape = () => {
+    if (cancelInlineDrag()) return
     // Escape unwinds one layer at a time. The inline Options popover is the
     // innermost layer; it must close before overlays or the preview itself.
     const options = optionsRef.current
@@ -1827,7 +1843,7 @@ export function PrototypePlayer({
   }, [])
 
   const beginInlineDrag = (kind: 'move' | 'resize', event: PointerEvent<HTMLElement>) => {
-    if (!inline || event.button !== 0) return
+    if (!inline || event.button !== 0 || inlineDragRef.current) return
     if (kind === 'move' && (event.target as HTMLElement).closest('button,select,input,details,summary,a')) return
     const host = inlineHostRef.current
     if (!host) return
@@ -1841,6 +1857,7 @@ export function PrototypePlayer({
       top: rect.height ? rect.top : inlineSize.top,
       width: rect.width || inlineSize.width,
       height: rect.height || inlineSize.height,
+      originalPos: inlinePos, originalSize: preferredInlineSize, capture: event.currentTarget,
     }
     event.currentTarget.setPointerCapture?.(event.pointerId)
     event.preventDefault()
@@ -1870,6 +1887,10 @@ export function PrototypePlayer({
       inlineDragRef.current = null
       try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch { /* ignore */ }
     }
+  }
+
+  const cancelInlineDragPointer = (event: PointerEvent<HTMLElement>) => {
+    if (inlineDragRef.current?.pointerId === event.pointerId) cancelInlineDrag()
   }
 
   const figmaScaleSummary = responsive && inline
@@ -2731,7 +2752,8 @@ export function PrototypePlayer({
             onPointerDown={event => beginInlineDrag('move', event)}
             onPointerMove={moveInlineDrag}
             onPointerUp={endInlineDrag}
-            onPointerCancel={endInlineDrag}
+            onPointerCancel={cancelInlineDragPointer}
+            onLostPointerCapture={cancelInlineDragPointer}
           >
             <strong title={prototypeTitle(n.name, locale)}>{n.name || tr('交互原型预览')}</strong>
             {steppableFrames.length > 1 && (
@@ -2951,7 +2973,8 @@ export function PrototypePlayer({
             onPointerDown={event => beginInlineDrag('resize', event)}
             onPointerMove={moveInlineDrag}
             onPointerUp={endInlineDrag}
-            onPointerCancel={endInlineDrag}
+            onPointerCancel={cancelInlineDragPointer}
+            onLostPointerCapture={cancelInlineDragPointer}
           />
         )}
       </div>
