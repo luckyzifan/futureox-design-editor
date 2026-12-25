@@ -139,19 +139,19 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
     let asset = managedPng
       ? batch?.[0]
       : format === 'svg'
-        ? await abortable(exportImage(request.document, request.page, format, 1, undefined, request.signal, target), request.signal)
+        ? await abortable(exportImage(request.document, request.page, format, 1, undefined, request.signal, target, { svgIncludeId: true }), request.signal)
           .catch(async error => {
             if (request.signal?.aborted) throw error
             try {
               const { compatibleSketchSvg } = await import('./export')
-              return compatibleSketchSvg(request.document, request.page, target, 1)
+              return compatibleSketchSvg(request.document, request.page, target, 1, 'none', true)
             } catch { throw error }
           })
         : await abortable(exportImage(request.document, request.page, format, format === 'png' ? 2 : 1, undefined, request.signal, target), request.signal)
     if (!request.isCurrent()) throw new Error('复制已取消：文档或选区已变化')
     if (!asset) throw new Error('复制已取消：文档或选区已变化')
     const { blob } = asset
-    const svg = format === 'svg' ? await abortable(blob.text(), request.signal) : undefined
+    const svg = format === 'svg' ? await readBlobText(blob, request.signal) : undefined
     if (!request.isCurrent()) throw new Error('复制已取消：文档或选区已变化')
     if (format === 'svg' && svg === undefined) throw new Error('复制已取消：文档或选区已变化')
     const payload = svg !== undefined ? {svg, text:svg} : {image:await dataUrl(blob, signal)}

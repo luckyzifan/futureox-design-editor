@@ -14,6 +14,7 @@ import {
   hasStrokeMarkers,
   node,
   paint,
+  schema37Node,
   stroke,
   identity,
   uid,
@@ -43,21 +44,33 @@ import {
 } from './svg-presentation'
 import { parseSvgViewBox, svgViewportTransform } from './import-svg-viewport'
 import { networkFromCommands, parseSvgPathCommands } from './path-network'
-import { svgAbsoluteLength, svgLength, svgNumber, svgNumberList, svgFraction, svgStrokeDasharray, type SvgLengthContext } from './svg-values'
+import { svgLength, svgNumber, svgNumberList, svgFraction, svgStrokeDasharray, type SvgLengthContext } from './svg-values'
 import { assignSvgProfile, svgColorWithAlphaParser, svgStopOpacity } from './svg-color'
 import { svgGradientParser } from './svg-gradient'
 import {
+  collapseSvgWrappers,
+  collapseTextChunkWhitespace,
   ellipseSubpath,
+  estimateSvgTextWidth,
   hasOpenFillableSubpath,
+  hasValidEmbeddedRasterHeader,
+  isInternalFutureoxSvgWrapper,
+  isSvgItalic,
+  parseSvgFontFamily,
+  parseSvgFontWeight,
+  parseSvgLetterSpacing,
   parseSvgMarkerOrient,
   parseSvgPaintOrder,
   parseSvgPathSubpaths,
+  parseSvgTextAnchor,
+  parseSvgTextDecoration,
   rectSubpath,
   singleSubpathToNetwork,
   subpathArcLength,
   subpathsFromCommands,
   subpathsToVectorGeometry,
   svgPathMarkerPlacements,
+  svgShadowOffsetForCtm,
   transformSubpaths,
   uniformScaleOf,
   type SvgSubpath,
@@ -97,83 +110,6 @@ const SVG_BLEND_MODES = new Set<Blend>([
   'color',
   'luminosity',
 ])
-
-const GENERIC_FONT_FAMILIES = new Set([
-  'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
-  'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math',
-  'fangsong', 'inherit', 'initial', 'unset',
-])
-
-function parseSvgFontFamily(raw: string | undefined): string | undefined {
-  if (!raw) return undefined
-  const tokens: string[] = []
-  let current = '', quote: '"' | "'" | '' = ''
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i]
-    if (quote) {
-      if (ch === '\\' && i + 1 < raw.length) { current += raw[++i]; continue }
-      if (ch === quote) { quote = ''; continue }
-      current += ch
-    } else if (ch === '"' || ch === "'") {
-      quote = ch
-    } else if (ch === ',') {
-      tokens.push(current.trim()); current = ''
-    } else {
-      current += ch
-    }
-  }
-  tokens.push(current.trim())
-  for (const token of tokens) {
-    const clean = token.replace(/^['"]+|['"]+$/g, '').trim()
-    if (!clean || GENERIC_FONT_FAMILIES.has(clean.toLowerCase())) continue
-    return clean.slice(0, 200)
-  }
-  return undefined
-}
-
-function parseSvgFontWeight(raw: string | undefined, inherited = 400): number {
-  const token = (raw || '').trim().toLowerCase()
-  if (!token) return inherited
-  if (token === 'normal') return 400
-  if (token === 'bold') return 700
-  if (token === 'bolder') return inherited < 350 ? 400 : inherited < 550 ? 700 : 900
-  if (token === 'lighter') return inherited < 550 ? 100 : inherited < 750 ? 400 : 700
-  const numeric = Number(token)
-  if (Number.isFinite(numeric) && numeric >= 1) return Math.min(1000, Math.max(1, numeric))
-  return inherited
-}
-
-function isSvgItalic(raw: string | undefined): boolean {
-  return /^(?:italic|oblique)\b/i.test((raw || '').trim())
-}
-
-function parseSvgLetterSpacing(raw: string | undefined, fontSize: number): number {
-  const token = (raw || '').trim().toLowerCase()
-  if (!token || token === 'normal') return 0
-  const em = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)em$/i.exec(token)
-  if (em) {
-    const value = Number(em[1]) * fontSize
-    return Number.isFinite(value) ? Math.max(-1000, Math.min(1000, value)) : 0
-  }
-  try {
-    const value = svgAbsoluteLength(token, 'letter-spacing')
-    return Number.isFinite(value) ? Math.max(-1000, Math.min(1000, value)) : 0
-  } catch {
-    return 0
-  }
-}
-
-function parseSvgTextAnchor(raw: string | undefined): 'start' | 'center' | 'end' {
-  const token = (raw || '').trim().toLowerCase()
-  if (token === 'middle') return 'center'
-  if (token === 'end') return 'end'
-  return 'start'
-}
-
-function parseSvgTextDecoration(raw: string | undefined): { underline: boolean; strikethrough: boolean } {
-  const tokens = (raw || '').trim().toLowerCase().split(/\s+/)
-  return { underline: tokens.includes('underline'), strikethrough: tokens.includes('line-through') }
-}
 
 function isSvgNone(value: string | undefined | null): boolean {
   return (value || '').trim().toLowerCase() === 'none'
@@ -288,60 +224,9 @@ function parseSvgCoordFirst(el: Element, key: string, context?: SvgLengthContext
   return first ? svgLength(first, key, context) : undefined
 }
 
-function hasValidEmbeddedRasterHeader(mime: 'png' | 'jpeg' | 'webp' | 'gif', b64: string): boolean {
-  if (b64.length < 4 || b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return false
-  const headChars = Math.min(b64.length, 36) - (Math.min(b64.length, 36) % 4)
-  if (headChars < 4) return false
-  let raw: string
-  try {
-    raw = atob(b64.slice(0, headChars))
-  } catch {
-    return false
-  }
-  const bytes = new Uint8Array(raw.length)
-  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
-  if (mime === 'png') {
-    if (bytes.length < 24) return false
-    const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-    for (let i = 0; i < 8; i++) if (bytes[i] !== sig[i]) return false
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    if (view.getUint32(8, false) !== 13) return false
-    if (bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) return false
-    const w = view.getUint32(16, false), h = view.getUint32(20, false)
-    return w >= 1 && h >= 1 && w <= 65536 && h <= 65536
-  }
-  if (mime === 'jpeg') {
-    return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
-  }
-  if (mime === 'webp') {
-    return bytes.length >= 12 &&
-      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
-      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
-  }
-  if (mime === 'gif') {
-    if (bytes.length < 10) return false
-    const header = raw.slice(0, 6)
-    if (header !== 'GIF87a' && header !== 'GIF89a') return false
-    const w = bytes[6] | (bytes[7] << 8)
-    const h = bytes[8] | (bytes[9] << 8)
-    return w >= 1 && h >= 1
-  }
-  return false
-}
-
 function futureoxBuiltinMarker(markerEl: Element): StrokeMarker | null {
   const match = /^fx-marker-(arrow|triangle|reversed-triangle|circle|diamond|square|bar)$/.exec(markerEl.getAttribute('id') || '')
   return match ? (match[1] as StrokeMarker) : null
-}
-
-function estimateSvgTextWidth(text: string, fontSize: number, letterSpacing: number): number {
-  let units = 0, chars = 0
-  for (const ch of text) {
-    chars++
-    const code = ch.codePointAt(0) || 0
-    units += code > 0x2e7f ? 1 : ch === ' ' ? 0.35 : 0.62
-  }
-  return Math.max(1, units * fontSize + Math.max(0, chars - 1) * letterSpacing)
 }
 
 function graphemeBoundaries(text: string): Set<number> {
@@ -498,12 +383,27 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
   const forbiddenTags = budget.strictTree
     ? ['script','foreignObject','animate','animateTransform','set']
     : ['script','animate','animateTransform','set']
+  const internalEditIds = new Set<string>()
   for (let index = 0, count = descendants.length; index < count; index++) {
     // Indexed access avoids resolving the named property "item" against
     // every element for each iteration of a live HTMLCollection.
     const element = descendants[index]
     if (forbiddenTags.includes(element.localName) || Array.from(element.attributes).some(a => /^on/i.test(a.name))) throw new Error('SVG 动态或活动内容不能导入')
     if (element.localName === 'a') svgAnchorLink(element)
+    const editNode = element.getAttribute('data-edit-node')
+    if (editNode) internalEditIds.add(editNode)
+  }
+  const collapsibleWrappers = new Set<string>()
+  const namedInternalUseWrappers = new Set<string>()
+  let inClipPath = false
+  const withClipPath = <T>(active: boolean, fn: () => T): T => {
+    const prev = inClipPath
+    inClipPath = active
+    try {
+      return fn()
+    } finally {
+      inClipPath = prev
+    }
   }
   const doc = blank(name),
     warnings = new Set<string>()
@@ -670,7 +570,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       })
       .join(' ')
   }
-  const resolveSvgFilterEffects = (filterValue: string, fallbackColor?: string): Effect[] => {
+  const resolveSvgFilterEffects = (filterValue: string, fallbackColor: string | undefined, filterCtm: Matrix): Effect[] => {
     const match = filterValue.trim().match(/^url\(#([^\s)]+)\)$/)
     const filterEl = match ? xml.getElementById(match[1]) : null
     if (!filterEl || filterEl.localName !== 'filter') {
@@ -705,7 +605,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       const { color: parsedFlood, opacity: floodOpacity } = floodPaint(p)
       const effectiveOpacity = parsedFlood.alpha * floodOpacity
       if (radius !== null && Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(floodOpacity) && floodOpacity >= 0 && floodOpacity <= 1) {
-        return { id: uid(), kind: 'shadow', visible: true, x: dx, y: dy, radius, spread: 0, color: parsedFlood.color, opacity: effectiveOpacity, amount: 0 }
+        const off = svgShadowOffsetForCtm(filterCtm, dx, dy)
+        return { id: uid(), kind: 'shadow', visible: true, x: off.x, y: off.y, radius, spread: 0, color: parsedFlood.color, opacity: effectiveOpacity, amount: 0 }
       }
       throw unsupportedFilterError()
     }
@@ -796,12 +697,13 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       const spread = cur.morphOp
         ? (cur.inner ? (cur.morphOp === 'erode' ? cur.morphRadius ?? 0 : -(cur.morphRadius ?? 0)) : (cur.morphOp === 'dilate' ? cur.morphRadius ?? 0 : -(cur.morphRadius ?? 0)))
         : cur.spread
+      const off = svgShadowOffsetForCtm(filterCtm, cur.dx, cur.dy)
       effects.push({
         id: uid(),
         kind: cur.inner ? 'inner-shadow' : 'shadow',
         visible: true,
-        x: cur.dx,
-        y: cur.dy,
+        x: off.x,
+        y: off.y,
         radius: cur.radius,
         spread,
         color: cur.color,
@@ -1074,6 +976,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       const wrapper = node('group', 0, 0, targetNode.width, targetNode.height)
       wrapper.name = targetNode.name + ' / ' + (isClip ? '裁剪' : '蒙版')
       wrapper.fills = []
+      wrapper.blend = 'pass-through'
       wrapper.transform = targetNode.transform
       targetNode.transform = identity()
       wrapper.children = [targetNode.id]
@@ -1081,7 +984,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       mask.name = 'SVG mask'
       mask.fills = []
       mask.mask = true
-      const defBaseStyle = isClip ? style : inheritedAncestorPresentation(definition).style
+      const defBaseStyle = inheritedAncestorPresentation(definition).style
       const defPres = svgPresentation(definition, defBaseStyle, classStyles)
       const rawMaskType = (
         defPres.inline['mask-type'] ||
@@ -1119,7 +1022,6 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       storeNode(mask)
       storeNode(wrapper)
       wrapper.children.unshift(mask.id)
-      const defClipRule = defPres.style['clip-rule']
       const prevViewport = viewport
       const prevViewportDiag = viewportDiagonal
       if (units === 'objectBoundingBox') {
@@ -1127,36 +1029,16 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         viewportDiagonal = 1
       }
       try {
-        for (const source of definition.children) {
-          const child = source.cloneNode(true) as Element
-          if (isClip) {
-            const normalizeClip = (cur: Element, inheritedRule: string | undefined): boolean => {
-              const pres = svgPresentation(cur, inheritedRule ? { 'clip-rule': inheritedRule } : {}, classStyles)
-              const disp = (pres.style.display || '').trim().toLowerCase()
-              const vis = (pres.style.visibility || '').trim().toLowerCase()
-              if (disp === 'none' || vis === 'hidden') return false
-              const rule = (pres.style['clip-rule'] || '').trim().toLowerCase()
-              cur.removeAttribute('class')
-              cur.removeAttribute('style')
-              cur.setAttribute('fill', '#ffffff')
-              cur.setAttribute('fill-opacity', '1')
-              cur.setAttribute('stroke', 'none')
-              cur.setAttribute('opacity', '1')
-              if (rule === 'evenodd' || rule === 'nonzero') cur.setAttribute('fill-rule', rule)
-              for (const sub of Array.from(cur.children)) {
-                if (!normalizeClip(sub, rule || inheritedRule)) sub.remove()
-              }
-              return true
+        if (isClip) {
+          withClipPath(true, () => {
+            for (const source of definition.children) {
+              visit(source, mask.children, defPres.style, depth + 1, parentFontSize)
             }
-            if (!normalizeClip(child, defClipRule)) continue
+          })
+        } else {
+          for (const source of definition.children) {
+            visit(source, mask.children, defPres.style, depth + 1, parentFontSize)
           }
-          visit(
-            child,
-            mask.children,
-            isClip ? { fill: '#ffffff', stroke: 'none' } : defPres.style,
-            depth + 1,
-            parentFontSize,
-          )
         }
       } finally {
         viewport = prevViewport
@@ -1166,9 +1048,9 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         const normalizeClipNodes = (ids: string[]) => {
           for (const cid of ids) {
             const item = doc.nodes[cid]
-            if (!item) continue
+            if (!item || !item.visible) continue
             item.opacity = 1
-            item.visible = true
+            item.effects = []
             if (item.kind === 'group') {
               normalizeClipNodes(item.children)
             } else {
@@ -1662,16 +1544,30 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       return 'normal'
     }
     const pres = svgPresentation(el, inherited, classStyles, parentOpacity)
-    const { style, inline, fromStylesheet, opacity, display, mixBlendMode } = pres
+    const { style, inline, fromStylesheet, display, mixBlendMode } = pres
+    const opacity = inClipPath ? 1 : pres.opacity
+    if (inClipPath) {
+      if (display === 'none') return
+      if (tag !== 'g' && tag !== 'svg' && tag !== 'a' && tag !== 'use' && ['hidden', 'collapse'].includes((style.visibility || '').trim().toLowerCase())) return
+    }
     const anchorLink = tag === 'a' ? svgAnchorLink(el) : inheritedLink
     const elFontSize = parseSvgFontSize(ownDeclaredProperty(pres, el, 'font-size'), parentFontSize, rootFontSize)
-    const nodeBlend = resolveBlend(mixBlendMode)
+    const nodeBlend = inClipPath ? 'normal' : resolveBlend(mixBlendMode)
     if ((inline.transform && !isSvgNone(inline.transform)) || inline['transform-origin'] || el.hasAttribute('transform-origin'))
       throw new Error('SVG CSS transform/transform-origin 暂不能无损导入，请转换为 transform 属性；原文件未修改')
     const transformValue = isSvgNone(inline.transform) ? '' : el.getAttribute('transform') || ''
+    const elOwnTransform = svgTransform(transformValue)
+    const elCtm = multiply(currentCtm, elOwnTransform)
     if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) throw new Error('SVG opacity 必须为 0–1')
-    const filterValue = (inline.filter || fromStylesheet.filter || el.getAttribute('filter') || '').trim()
-    const filterEffects = filterValue && !isSvgNone(filterValue) ? resolveSvgFilterEffects(filterValue, style.color) : []
+    const filterValue = inClipPath ? '' : (inline.filter || fromStylesheet.filter || el.getAttribute('filter') || '').trim()
+    const filterEffects = filterValue && !isSvgNone(filterValue) ? resolveSvgFilterEffects(filterValue, style.color, elCtm) : []
+    const isolationVal = (ownDeclaredProperty(pres, el, 'isolation') || '').trim().toLowerCase()
+    const containerBlend: DesignNode['blend'] =
+      nodeBlend !== 'normal'
+        ? nodeBlend
+        : !inClipPath && (isolationVal === 'isolate' || opacity < 1 || filterEffects.length > 0)
+          ? 'normal'
+          : 'pass-through'
     if (tag === 'svg') {
       const nx = length(el, 'x', 0, elFontSize)
       const ny = length(el, 'y', 0, elFontSize)
@@ -1689,15 +1585,10 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       nestedFrame.strokes = []
       nestedFrame.clip = overflowVal !== 'visible'
       nestedFrame.opacity = opacity
-      nestedFrame.blend =
-        nodeBlend !== 'normal'
-          ? nodeBlend
-          : opacity < 1 || filterEffects.length > 0
-            ? 'normal'
-            : 'pass-through'
+      nestedFrame.blend = containerBlend
       if (filterEffects.length) nestedFrame.effects = filterEffects
       nestedFrame.visible = display !== 'none'
-      nestedFrame.transform = multiply(svgTransform(transformValue), translate(nx, ny))
+      nestedFrame.transform = multiply(elOwnTransform, translate(nx, ny))
       storeNode(nestedFrame)
       parent.push(nestedFrame.id)
       const nestedViewport = { width: nestedVb?.[2] ?? nw, height: nestedVb?.[3] ?? nh }
@@ -1726,10 +1617,10 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       if (useId) g.name = useId
       g.fills = []
       g.opacity = opacity
-      if (nodeBlend !== 'normal') g.blend = nodeBlend
+      g.blend = containerBlend
       if (filterEffects.length) g.effects = filterEffects
       g.visible = display !== 'none'
-      const useOwnTransform = svgTransform(transformValue)
+      const useOwnTransform = elOwnTransform
       const useX = length(el, 'x', 0, elFontSize)
       const useY = length(el, 'y', 0, elFontSize)
       const useOffset = translate(useX, useY)
@@ -1745,6 +1636,10 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       )
       g.transform = separateUseOffset ? useOwnTransform : useEffectiveTransform
       storeNode(g)
+      if (isInternalFutureoxSvgWrapper(target, internalEditIds)) {
+        if (!useId) collapsibleWrappers.add(g.id)
+        else namedInternalUseWrappers.add(g.id)
+      }
       parent.push(g.id)
       activeUseIds.add(targetId)
       useDepth += 1
@@ -1752,8 +1647,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         if (target.localName === 'symbol' || target.localName === 'svg') {
           const symPres = svgPresentation(target, style, classStyles, opacity)
           const symFontSize = parseSvgFontSize(ownDeclaredProperty(symPres, target, 'font-size'), elFontSize, rootFontSize)
-          const targetX = target.localName === 'svg' ? length(target, 'x', 0, symFontSize) : 0
-          const targetY = target.localName === 'svg' ? length(target, 'y', 0, symFontSize) : 0
+          const targetX = length(target, 'x', 0, symFontSize)
+          const targetY = length(target, 'y', 0, symFontSize)
           const symTransform = multiply(
             svgTransform(isSvgNone(symPres.inline.transform) ? '' : target.getAttribute('transform') || ''),
             translate(targetX, targetY),
@@ -1778,8 +1673,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             symbolViewportSize = { width: useW, height: useH }
             vbMatrix = svgViewportTransform(symVb, useW, useH, target.getAttribute('preserveAspectRatio'))
           } else if (
-            target.localName === 'svg' &&
-            (el.hasAttribute('width') || el.hasAttribute('height') || target.hasAttribute('width') || target.hasAttribute('height'))
+            el.hasAttribute('width') || el.hasAttribute('height') || target.hasAttribute('width') || target.hasAttribute('height')
           ) {
             const useW = el.hasAttribute('width')
               ? length(el, 'width', viewport.width, elFontSize)
@@ -1798,7 +1692,10 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           }
           const symOverflow = (ownDeclaredProperty(symPres, target, 'overflow') || '').trim().toLowerCase()
           const hasViewportClip = !!(symbolViewportSize && symOverflow !== 'visible')
-          const childMatrix = hasViewportClip ? (vbMatrix ?? identity()) : (vbMatrix ? multiply(symTransform, vbMatrix) : symTransform)
+          const symClipAttr = symPres.inline['clip-path'] || symPres.fromStylesheet['clip-path'] || target.getAttribute('clip-path')
+          const symMaskAttr = symPres.inline.mask || symPres.fromStylesheet.mask || target.getAttribute('mask')
+          const symHasClipOrMask = (!!symClipAttr && !isSvgNone(symClipAttr)) || (!!symMaskAttr && !isSvgNone(symMaskAttr))
+          const childMatrix = hasViewportClip || symHasClipOrMask ? (vbMatrix ?? identity()) : (vbMatrix ? multiply(symTransform, vbMatrix) : symTransform)
           const isIdentity =
             childMatrix[0] === 1 &&
             childMatrix[1] === 0 &&
@@ -1806,32 +1703,51 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             childMatrix[3] === 1 &&
             childMatrix[4] === 0 &&
             childMatrix[5] === 0
-          const symFilterVal = (symPres.inline.filter || symPres.fromStylesheet.filter || target.getAttribute('filter') || '').trim()
-          const symFilterEffects = symFilterVal && !isSvgNone(symFilterVal) ? resolveSvgFilterEffects(symFilterVal, symPres.style.color) : []
-          const symBlend = resolveBlend(symPres.mixBlendMode)
-          const symContainer = symPres.opacity < 1 || symPres.display === 'none' || symFilterEffects.length > 0 || symBlend !== 'normal'
+          const symFilterCtm = multiply(multiply(currentCtm, useEffectiveTransform), symTransform)
+          const symFilterVal = inClipPath ? '' : (symPres.inline.filter || symPres.fromStylesheet.filter || target.getAttribute('filter') || '').trim()
+          const symFilterEffects = symFilterVal && !isSvgNone(symFilterVal) ? resolveSvgFilterEffects(symFilterVal, symPres.style.color, symFilterCtm) : []
+          const symBlend = inClipPath ? 'normal' : resolveBlend(symPres.mixBlendMode)
+          const symIsolation = (ownDeclaredProperty(symPres, target, 'isolation') || '').trim().toLowerCase()
+          const symOpacity = inClipPath ? 1 : symPres.opacity
+          const symContainerBlend: DesignNode['blend'] =
+            symBlend !== 'normal'
+              ? symBlend
+              : !inClipPath && (symIsolation === 'isolate' || symOpacity < 1 || symFilterEffects.length > 0)
+                ? 'normal'
+                : 'pass-through'
+          const symContainer = symOpacity < 1 || symPres.display === 'none' || symFilterEffects.length > 0 || symBlend !== 'normal' || symIsolation === 'isolate' || (!hasViewportClip && symHasClipOrMask)
           let contentParent = g.children
+          let symMaskHost: DesignNode | undefined
           if (hasViewportClip && symbolViewportSize) {
             const viewportFrame = node('frame', 0, 0, symbolViewportSize.width, symbolViewportSize.height)
             viewportFrame.name = `${target.getAttribute('id') || target.localName} / viewport`
             viewportFrame.fills = []
             viewportFrame.strokes = []
             viewportFrame.clip = true
+            viewportFrame.blend = 'pass-through'
             viewportFrame.transform = symTransform
             storeNode(viewportFrame)
             g.children.push(viewportFrame.id)
             contentParent = viewportFrame.children
+            symMaskHost = viewportFrame
           }
           let childParent = contentParent
+          let applyVbToSgChildren = false
           if (symContainer) {
             const sg = node('group')
             sg.name = target.getAttribute('id') || target.localName
             sg.fills = []
-            sg.opacity = symPres.opacity
-            if (symBlend !== 'normal') sg.blend = symBlend
+            sg.opacity = symOpacity
+            sg.blend = symContainerBlend
             if (symFilterEffects.length) sg.effects = symFilterEffects
             sg.visible = symPres.display !== 'none'
-            sg.transform = childMatrix
+            if (!hasViewportClip && symHasClipOrMask) {
+              sg.transform = symTransform
+              symMaskHost = sg
+              applyVbToSgChildren = !!vbMatrix
+            } else {
+              sg.transform = childMatrix
+            }
             storeNode(sg)
             contentParent.push(sg.id)
             childParent = sg.children
@@ -1840,16 +1756,23 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             ? { width: symVb[2], height: symVb[3] }
             : symbolViewportSize ?? viewport
           withViewport(symViewport, () =>
-            withCtm(multiply(multiply(currentCtm, useEffectiveTransform), childMatrix), () => {
+            withCtm(multiply(symFilterCtm, vbMatrix ?? identity()), () => {
               for (const child of Array.from(target.children)) {
-                visit(child, childParent, symPres.style, depth + 1, symFontSize, symPres.opacity, anchorLink)
+                visit(child, childParent, symPres.style, depth + 1, symFontSize, symOpacity, anchorLink)
               }
             }),
           )
-          if (!symContainer && !isIdentity) {
+          if (applyVbToSgChildren && vbMatrix) {
+            for (const childId of childParent) {
+              doc.nodes[childId].transform = multiply(vbMatrix, doc.nodes[childId].transform)
+            }
+          } else if (!symContainer && !isIdentity) {
             for (const childId of contentParent) {
               doc.nodes[childId].transform = multiply(childMatrix, doc.nodes[childId].transform)
             }
+          }
+          if (symHasClipOrMask && symMaskHost) {
+            attachMask(target, symMaskHost, g.children, { x: targetX, y: targetY }, symPres.style, depth + 1, symFontSize)
           }
         } else {
           withCtm(multiply(currentCtm, useEffectiveTransform), () => {
@@ -1867,8 +1790,6 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       }
       return attachMask(el, g, parent, { x: 0, y: 0 }, style, depth, elFontSize)
     }
-    const elOwnTransform = svgTransform(transformValue)
-    const elCtm = multiply(currentCtm, elOwnTransform)
     const n = node(
       tag === 'g' || tag === 'svg' || tag === 'a'
         ? 'group'
@@ -1880,12 +1801,14 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
               ? 'text'
               : 'vector',
     )
-    n.name = el.getAttribute('id') || tag
+    const isInternalGroup = tag === 'g' && isInternalFutureoxSvgWrapper(el, internalEditIds)
+    n.name = isInternalGroup ? 'g' : (el.getAttribute('id') || tag)
     n.fills = []
     n.strokes = []
     n.transform = elOwnTransform
     n.opacity = opacity
-    if (nodeBlend !== 'normal') n.blend = nodeBlend
+    if (tag === 'g' || tag === 'svg' || tag === 'a') n.blend = containerBlend
+    else if (nodeBlend !== 'normal') n.blend = nodeBlend
     if (filterEffects.length) n.effects = filterEffects
     // visibility inherits but may be overridden below a hidden container;
     // display:none suppresses the entire subtree and cannot be overridden.
@@ -1895,6 +1818,9 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     const box = { x: 0, y: 0 }
     if (tag === 'g' || tag === 'svg' || tag === 'a') {
       storeNode(n)
+      if (tag === 'g' && (isInternalGroup || (!el.getAttribute('id') && internalEditIds.size > 0))) {
+        collapsibleWrappers.add(n.id)
+      }
       parent.push(n.id)
       withCtm(elCtm, () => {
         for (const child of el.children) visit(child, n.children, style, depth + 1, elFontSize, opacity, anchorLink)
@@ -2005,7 +1931,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           }
         }
         const TRANSPARENT_TEXT_FILL = 'color(srgb 0 0 0 / 0)'
-        const resolveSolidColor = (s: Record<string, string>): string | undefined => {
+        const resolveSolidColor = (s: Record<string, string>, spanOpacity = 1): string | undefined => {
           const raw = s.fill
           if (isSvgNone(raw)) return TRANSPARENT_TEXT_FILL
           const paintVal = resolveContextPaintValue(raw || '#000000', s)
@@ -2013,7 +1939,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           if (paintVal.startsWith('url(')) return undefined
           const fillOp = svgFraction(s['fill-opacity'] || '1', 'fill-opacity')
           const parsed = colorWithAlpha(paintVal)
-          return svgStopOpacity(parsed.color, parsed.alpha * fillOp)
+          return svgStopOpacity(parsed.color, parsed.alpha * fillOp * spanOpacity)
         }
         type TextSegment = {
           text: string
@@ -2026,6 +1952,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           strikethrough: boolean
           fontFamily?: string
           solidColor?: string
+          spanOpacity: number
+          preserveSpace: boolean
           link?: string
         }
         type TextPathBinding = {
@@ -2046,11 +1974,26 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           baseFontSize: number
           textPath?: TextPathBinding
         }
-        const preserveSpace = el.getAttribute('xml:space') === 'preserve' || (inline['white-space'] || fromStylesheet['white-space'] || '').trim().toLowerCase() === 'pre'
-        const hasElementChildren = el.children.length > 0
+        const isSpacePreserved = (targetEl: Element, targetPres: { inline: SvgStyle; fromStylesheet: SvgStyle }, fallback: boolean): boolean => {
+          const ws = (targetPres.inline['white-space'] || targetPres.fromStylesheet['white-space'] || targetEl.getAttribute('white-space') || '').trim().toLowerCase()
+          if (ws === 'pre' || ws === 'pre-wrap' || ws === 'break-spaces') return true
+          if (ws === 'normal' || ws === 'nowrap' || ws === 'pre-line') return false
+          const xs = (targetEl.getAttribute('xml:space') || '').trim().toLowerCase()
+          if (xs === 'preserve') return true
+          if (xs === 'default') return false
+          return fallback
+        }
+        let rootPreserveSpace = false
+        for (let anc: Element | null = el; anc; anc = anc.parentElement) {
+          const xs = (anc.getAttribute('xml:space') || '').trim().toLowerCase()
+          if (xs === 'preserve' || xs === 'default') { rootPreserveSpace = xs === 'preserve'; break }
+        }
+        const preserveSpace = isSpacePreserved(el, pres, rootPreserveSpace)
         const chunks: TextChunk[] = []
-        let curX = parseSvgCoordFirst(el, 'x', { percentBase: viewport.width, emBase: elFontSize, remBase: rootFontSize }) ?? 0
-        let curY = parseSvgCoordFirst(el, 'y', { percentBase: viewport.height, emBase: elFontSize, remBase: rootFontSize }) ?? 0
+        const rootDx = parseSvgCoordFirst(el, 'dx', { percentBase: viewport.width, emBase: elFontSize, remBase: rootFontSize }) ?? 0
+        const rootDy = parseSvgCoordFirst(el, 'dy', { percentBase: viewport.height, emBase: elFontSize, remBase: rootFontSize }) ?? 0
+        let curX = (parseSvgCoordFirst(el, 'x', { percentBase: viewport.width, emBase: elFontSize, remBase: rootFontSize }) ?? 0) + rootDx
+        let curY = (parseSvgCoordFirst(el, 'y', { percentBase: viewport.height, emBase: elFontSize, remBase: rootFontSize }) ?? 0) + rootDy
         let currentChunk: TextChunk | null = null
         let hasTextInChunk = false
         const ensureChunk = (chunkStyle: Record<string, string>, chunkFontSize: number) => {
@@ -2068,7 +2011,15 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           }
           return currentChunk
         }
-        const makeSegment = (text: string, segStyle: Record<string, string>, resolvedFontSize: number, resolvedWeight?: number, link?: string): TextSegment => {
+        const makeSegment = (
+          text: string,
+          segStyle: Record<string, string>,
+          resolvedFontSize: number,
+          resolvedWeight?: number,
+          link?: string,
+          spanOpacity = 1,
+          segPreserveSpace = preserveSpace,
+        ): TextSegment => {
           const fontSize = Number.isFinite(resolvedFontSize) && resolvedFontSize > 0 ? Math.min(4096, Math.max(1, resolvedFontSize)) : 16
           const deco = parseSvgTextDecoration(segStyle['text-decoration'])
           const segment: TextSegment = {
@@ -2081,7 +2032,9 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             underline: deco.underline,
             strikethrough: deco.strikethrough,
             fontFamily: parseSvgFontFamily(segStyle['font-family']),
-            solidColor: resolveSolidColor(segStyle),
+            solidColor: resolveSolidColor(segStyle, spanOpacity),
+            spanOpacity,
+            preserveSpace: segPreserveSpace,
           }
           if (link) segment.link = link
           return segment
@@ -2173,13 +2126,15 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           containerFontSize: number,
           targetChunk: TextChunk,
           activeLink?: string,
+          spanOpacity = 1,
+          curPreserveSpace = preserveSpace,
         ) => {
           for (const childNode of Array.from(containerEl.childNodes)) {
             if (childNode.nodeType === 3) {
               const raw = childNode.nodeValue || ''
               if (!raw) continue
-              if (!preserveSpace && containerEl.children.length > 0 && /^\s*$/.test(raw) && /[\r\n]/.test(raw)) continue
-              targetChunk.segments.push(makeSegment(raw, parentStyle, containerFontSize, parentWeight, activeLink))
+              if (!curPreserveSpace && targetChunk.segments.length === 0 && /^\s*$/.test(raw)) continue
+              targetChunk.segments.push(makeSegment(raw, parentStyle, containerFontSize, parentWeight, activeLink, spanOpacity, curPreserveSpace))
             } else if (childNode.nodeType === 1) {
               const childEl = childNode as Element
               admitElement(depth + relDepth)
@@ -2191,25 +2146,34 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
                 continue
               }
               const childLink = childTag === 'a' ? svgAnchorLink(childEl) : activeLink
-              const childPres = svgPresentation(childEl, parentStyle, classStyles)
+              const childPres = svgPresentation(childEl, parentStyle, classStyles, opacity)
               if (childPres.display === 'none') continue
               const childFontSize = parseSvgFontSize(ownDeclaredProperty(childPres, childEl, 'font-size'), containerFontSize, rootFontSize)
               const childOwnWeight = ownDeclaredProperty(childPres, childEl, 'font-weight')
               const childWeight = childOwnWeight
                 ? parseSvgFontWeight(childOwnWeight, parentWeight)
                 : parentWeight
-              collectTextPathSegments(childEl, childPres.style, relDepth + 1, childWeight, childFontSize, targetChunk, childLink)
+              collectTextPathSegments(childEl, childPres.style, relDepth + 1, childWeight, childFontSize, targetChunk, childLink, spanOpacity * childPres.opacity, isSpacePreserved(childEl, childPres, curPreserveSpace))
             }
           }
         }
-        const collectText = (containerEl: Element, parentStyle: Record<string, string>, relDepth: number, parentWeight: number, containerFontSize: number, activeLink?: string) => {
+        const collectText = (
+          containerEl: Element,
+          parentStyle: Record<string, string>,
+          relDepth: number,
+          parentWeight: number,
+          containerFontSize: number,
+          activeLink?: string,
+          spanOpacity = 1,
+          curPreserveSpace = preserveSpace,
+        ) => {
           for (const childNode of Array.from(containerEl.childNodes)) {
             if (childNode.nodeType === 3) {
               const raw = childNode.nodeValue || ''
               if (!raw) continue
-              if (!preserveSpace && hasElementChildren && /^\s*$/.test(raw) && /[\r\n]/.test(raw)) continue
+              if (!curPreserveSpace && !hasTextInChunk && /^\s*$/.test(raw)) continue
               const chunk = ensureChunk(parentStyle, containerFontSize)
-              chunk.segments.push(makeSegment(raw, parentStyle, containerFontSize, parentWeight, activeLink))
+              chunk.segments.push(makeSegment(raw, parentStyle, containerFontSize, parentWeight, activeLink, spanOpacity, curPreserveSpace))
               hasTextInChunk = true
             } else if (childNode.nodeType === 1) {
               const childEl = childNode as Element
@@ -2217,7 +2181,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
               const childTag = childEl.localName
               if (['title', 'desc', 'metadata'].includes(childTag)) continue
               if (childTag === 'textPath') {
-                const childPres = svgPresentation(childEl, parentStyle, classStyles)
+                const childPres = svgPresentation(childEl, parentStyle, classStyles, opacity)
                 if (childPres.display === 'none') continue
                 const childFontSize = parseSvgFontSize(ownDeclaredProperty(childPres, childEl, 'font-size'), containerFontSize, rootFontSize)
                 const childOwnWeight = ownDeclaredProperty(childPres, childEl, 'font-weight')
@@ -2236,7 +2200,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
                   baseFontSize: childFontSize,
                   textPath: binding,
                 }
-                collectTextPathSegments(childEl, childPres.style, relDepth + 1, childWeight, childFontSize, tpChunk, activeLink)
+                collectTextPathSegments(childEl, childPres.style, relDepth + 1, childWeight, childFontSize, tpChunk, activeLink, spanOpacity * childPres.opacity, isSpacePreserved(childEl, childPres, curPreserveSpace))
                 chunks.push(tpChunk)
                 currentChunk = null
                 hasTextInChunk = false
@@ -2248,7 +2212,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
                 continue
               }
               const childLink = childTag === 'a' ? svgAnchorLink(childEl) : activeLink
-              const childPres = svgPresentation(childEl, parentStyle, classStyles)
+              const childPres = svgPresentation(childEl, parentStyle, classStyles, opacity)
               if (childPres.display === 'none') continue
               const childFontSize = parseSvgFontSize(ownDeclaredProperty(childPres, childEl, 'font-size'), containerFontSize, rootFontSize)
               const childOwnWeight = ownDeclaredProperty(childPres, childEl, 'font-weight')
@@ -2286,7 +2250,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
                 currentChunk.baseStyle = childPres.style
                 currentChunk.baseFontSize = childFontSize
               }
-              collectText(childEl, childPres.style, relDepth + 1, childWeight, childFontSize, childLink)
+              collectText(childEl, childPres.style, relDepth + 1, childWeight, childFontSize, childLink, spanOpacity * childPres.opacity, isSpacePreserved(childEl, childPres, curPreserveSpace))
             }
           }
         }
@@ -2303,7 +2267,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         }
 
         const populateTextNode = (target: DesignNode, chunk: TextChunk, applyOwnPaint: boolean): { x: number; y: number } => {
-          const segs = chunk.segments
+          const segs = collapseTextChunkWhitespace(chunk.segments)
           const fullText = segs.map(s => s.text).join('')
           const primary = segs[0] ?? makeSegment('', chunk.baseStyle, chunk.baseFontSize)
           const maxFontSize = segs.length ? Math.max(...segs.map(s => s.fontSize)) : primary.fontSize
@@ -2326,13 +2290,14 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           // <tspan> happened to provide the first character. Per-span fills are
           // emitted as run colors below; unrepresentable per-span strokes fail
           // closed instead of leaking onto unrelated text.
+          const singleSpanOpacity = segs.length === 1 ? primary.spanOpacity : 1
           let textPaintStyle = segs.length > 1 ? chunk.paintStyle : primary.style
-          let baseColor = resolveSolidColor(textPaintStyle)
+          let baseColor = resolveSolidColor(textPaintStyle, singleSpanOpacity)
           if (segs.length > 1 && baseColor === TRANSPARENT_TEXT_FILL) {
             const visible = segs.find(s => s.solidColor !== undefined && s.solidColor !== TRANSPARENT_TEXT_FILL)
             if (visible) {
               textPaintStyle = visible.style
-              baseColor = resolveSolidColor(textPaintStyle)
+              baseColor = resolveSolidColor(textPaintStyle, 1)
             }
           }
           const needsRuns = fullText.length > 0 && segs.some(s =>
@@ -2429,6 +2394,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
                   seg.style['stroke-miterlimit'] || '4',
                   seg.style['stroke-dasharray'] || '',
                   seg.style['stroke-dashoffset'] || '0',
+                  seg.spanOpacity,
                 ])
               }
               const firstStroke = strokeKey(segs[0])
@@ -2439,7 +2405,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             }
             const fillVal = resolveContextPaintValue(textPaintStyle.fill || '#000000', textPaintStyle)
             if (!isSvgNone(fillVal)) {
-              target.fills = [makePaint(fillVal, target, localBox, svgFraction(textPaintStyle['fill-opacity'] || '1', 'fill-opacity'))]
+              target.fills = [makePaint(fillVal, target, localBox, svgFraction(textPaintStyle['fill-opacity'] || '1', 'fill-opacity') * singleSpanOpacity)]
             }
             const strokeVal = strokeStyle.stroke ? resolveContextPaintValue(strokeStyle.stroke, strokeStyle) : ''
             if (strokeVal && !isSvgNone(strokeVal)) {
@@ -2451,7 +2417,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
               if (rawWidth < 0) throw new Error('SVG stroke-width 不能为负数')
               const strokeScale = textUniformScale ?? 1
               const s = stroke('#000000', rawWidth / strokeScale)
-              s.paint = makePaint(strokeVal, target, localBox, svgFraction(strokeStyle['stroke-opacity'] || '1', 'stroke-opacity'))
+              const strokeSpanOpacity = segs.length > 0 ? segs[0].spanOpacity : 1
+              s.paint = makePaint(strokeVal, target, localBox, svgFraction(strokeStyle['stroke-opacity'] || '1', 'stroke-opacity') * strokeSpanOpacity)
               s.cap = (strokeStyle['stroke-linecap'] || 'butt').trim().toLowerCase() as typeof s.cap
               s.join = (strokeStyle['stroke-linejoin'] || 'miter').trim().toLowerCase() as typeof s.join
               const rawDash = svgStrokeDasharray(strokeStyle['stroke-dasharray'] || '', viewportDiagonal)
@@ -2544,8 +2511,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         data = 'M' + (el.getAttribute('points') || '') + (tag === 'polygon' ? 'Z' : '')
       else if (tag !== 'path') throw new Error(`SVG ${tag} 尚不支持`)
       const fillRule: 'evenodd' | 'nonzero' =
-        (style['fill-rule'] || '').trim().toLowerCase() === 'evenodd' ? 'evenodd' : 'nonzero'
-      const resolvedFillForGeom = resolveContextPaintValue(style.fill || '#000000', style)
+        ((inClipPath ? style['clip-rule'] : style['fill-rule']) || '').trim().toLowerCase() === 'evenodd' ? 'evenodd' : 'nonzero'
+      const resolvedFillForGeom = inClipPath ? '#ffffff' : resolveContextPaintValue(style.fill || '#000000', style)
       const pathCommands = parseSvgPathCommands(data)
       const parsedSubpaths = subpathsFromCommands(pathCommands)
       const useOpenFillGeometry =
@@ -2601,6 +2568,13 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     const shapeSubpaths = (n as DesignNode & { __svgSubpaths?: SvgSubpath[] }).__svgSubpaths
     delete (n as DesignNode & { __svgSubpaths?: SvgSubpath[] }).__svgSubpaths
     n.transform = multiply(n.transform, translate(box.x, box.y))
+    if (inClipPath) {
+      n.fills = [{ ...paint(), color: '#ffffff', opacity: 1 }]
+      n.strokes = []
+      storeNode(n)
+      parent.push(n.id)
+      return attachMask(el, n, parent, box, style, depth, elFontSize)
+    }
     let patternFillGroup: DesignNode | null = null
     if (tag === 'image') {
       const rawHref = (el.getAttribute('href') || el.getAttribute('xlink:href') || '').trim()
@@ -2888,18 +2862,22 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     const m = svgViewportTransform(vb, frame.width, frame.height, root.getAttribute('preserveAspectRatio'))
     for (const id of frame.children) doc.nodes[id].transform = multiply(m, doc.nodes[id].transform)
   }
+  collapseSvgWrappers(doc, frame.id, collapsibleWrappers, namedInternalUseWrappers)
   const nodes = Object.values(doc.nodes)
-  let hasListText = false, hasItalicRun = false, hasVectorGeometry = false, hasTextPath = false
+  let hasSchema37Text = false, hasListText = false, hasItalicRun = false, hasVectorGeometry = false, hasTextPath = false
   for (const item of nodes) {
+    if (!hasSchema37Text && schema37Node(item)) hasSchema37Text = true
     if (!hasListText && (Boolean(item.textStyle?.list) ||
         item.textRuns?.some(r => r.paragraph?.list && r.paragraph.list !== 'none'))) hasListText = true
     if (!hasItalicRun && item.textRuns?.some(r => r.italic)) hasItalicRun = true
     if (!hasVectorGeometry && item.vectorGeometry !== undefined) hasVectorGeometry = true
     if (!hasTextPath && item.textPath !== undefined) hasTextPath = true
-    if (hasListText && hasItalicRun && hasVectorGeometry && hasTextPath) break
+    if (hasSchema37Text && hasListText && hasItalicRun && hasVectorGeometry && hasTextPath) break
   }
-  doc.schemaVersion = hasListText
-    ? 33
+  doc.schemaVersion = hasSchema37Text
+    ? 37
+    : hasListText
+      ? 33
     : hasItalicRun
       ? 27
     : hasSchema21Features(doc, nodes)

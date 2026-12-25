@@ -3768,7 +3768,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         {
             return Err("Invalid DCTDecode JPEG payload".into());
         }
-        if let Some(linear) = crate::image_color::decode_cmyk_icc_jpeg(
+        if let Some((linear, orientation)) = crate::image_color::decode_cmyk_icc_jpeg_raw(
             data,
             ColorSettings::default(),
             8192,
@@ -3782,7 +3782,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 }
             },
         )? {
-            if !need_rgba {
+            if !need_rgba && orientation == image::metadata::Orientation::NoTransforms {
                 return Ok(None);
             }
             let settings = ColorSettings::default();
@@ -3812,7 +3812,7 @@ impl<'a, 'f> Runner<'a, 'f> {
         }
         let profile = crate::image_color::icc(&mut decoder)?;
         let orientation = crate::image_color::orientation(&mut decoder)?;
-        let mut decoded = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+        let decoded = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
         if let Some(icc) = profile.as_deref() {
             // Verify ICC profile is admissible so rendering won't fail later.
             let _ = crate::image_color::WorkingTransform::new(
@@ -3821,10 +3821,10 @@ impl<'a, 'f> Runner<'a, 'f> {
                 Some(icc),
             )?;
         }
-        if !need_rgba {
+        // ISO 32000-1 ignores EXIF in /DCTDecode; rasterize when oriented or masked.
+        if !need_rgba && orientation == image::metadata::Orientation::NoTransforms {
             return Ok(None);
         }
-        decoded.apply_orientation(orientation);
         if let Some(icc) = profile.as_deref() {
             let mut img = decoded.into_rgba32f();
             crate::image_color::to_sdr(&mut img, None, Some(icc))?;

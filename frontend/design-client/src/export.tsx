@@ -1324,6 +1324,10 @@ function svgSourceFromAuthored(
   // inside an SVG filter primitive or silently drops the blend.
   const blocking = issues.find(issue => issue === '线性加深/减淡混合' || issue === '投影混合模式')
   if (blocking) throw new Error(`SVG 暂不能保留${blocking}，请导出 PNG`)
+  const svgTitle =
+    target.kind === 'selection' && target.nodeIds.length === 1
+      ? (authored.nodes[target.nodeIds[0]]?.name?.trim() || doc.name)
+      : doc.name
   let source = xmlSafeText(renderToStaticMarkup(
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -1332,7 +1336,7 @@ function svgSourceFromAuthored(
       viewBox={`${localOrigin ? 0 : b.x} ${localOrigin ? 0 : b.y} ${dimension(b.width)} ${dimension(b.height)}`}
       colorInterpolation="sRGB"
     >
-      <title>{xmlSafeText(doc.name)}</title>
+      <title>{xmlSafeText(svgTitle)}</title>
       {ramps && <desc>Perceptual gradients use an sRGB vector approximation. The stop interpolation error is bounded by 0.5/255 per RGB component before rendering.</desc>}
       {fontMode === 'embed' && <defs>{svgEmbeddedFonts(embeddedFonts ?? doc.fonts, new Set(entries.filter((e) => doc.nodes[e.id].kind === 'text').flatMap((e) => ['default', doc.nodes[e.id].textStyle?.fontId || 'default', ...(doc.nodes[e.id].textStyle?.fallbacks || []), ...(doc.nodes[e.id].textRuns || []).map((r) => r.fontId || doc.nodes[e.id].textStyle?.fontId || 'default')])), fontByteLimit).map((font) => <style key={font.id} data-svg-font="1" data-font-id={font.id} data-font-family={font.family}>{font.css}</style>)}</defs>}
       {target.kind === 'slice' && <defs><clipPath id="futureox-slice-clip"><rect width={dimension(b.width)} height={dimension(b.height)} /></clipPath></defs>}
@@ -1354,10 +1358,10 @@ function svgSourceFromAuthored(
 
 /** Opt-in, static vector approximation. Keep strict SVG and visual raster
  * exports on their original paths. No projection edits the input document. */
-export function compatibleSketchSvg(doc:DesignDocument,pageId:string,target:ExportTarget,scale=1,compression:'none'|'gzip'='none'):ExportImageAsset {
+export function compatibleSketchSvg(doc:DesignDocument,pageId:string,target:ExportTarget,scale=1,compression:'none'|'gzip'='none',includeIds=false):ExportImageAsset {
   const authored=resolveExportLayout(doc,pageId)
   const {source}=svgSourceFromAuthored(authored,pageId,target,scale,undefined,'outlines','references',
-    false,0,undefined,undefined,true)
+    false,0,undefined,undefined,true,includeIds)
   return {name:svgExportFileName(targetName(authored,target)),blob:new Blob([new Uint8Array(svgFileBytes(source,compression))],{type:'image/svg+xml'})}
 }
 

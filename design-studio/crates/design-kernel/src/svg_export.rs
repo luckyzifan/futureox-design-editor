@@ -312,12 +312,53 @@ impl Writer<'_> {
     }
 
     /// One gradient def per gradient paint; `None` for kinds that degrade.
-    fn write_gradient(&mut self, paint: &crate::scene::Paint) -> Option<String> {
+    /// Stroke gradients use `gradientUnits="userSpaceOnUse"` anchored to the
+    /// node's authored box so zero-height/zero-width lines remain visible and
+    /// expanded stroke contours keep exact paint alignment.
+    fn write_gradient(
+        &mut self,
+        paint: &crate::scene::Paint,
+        user_space_box: Option<[f64; 2]>,
+    ) -> Option<String> {
         if paint.stops.is_empty() {
             return None;
         }
         let id = self.gradient_id();
         let angle_rad = paint.angle.to_radians();
+        let (sin, cos) = angle_rad.sin_cos();
+        let half = (cos.abs() + sin.abs()) * 0.5;
+        let units_and_transform = if let Some([w, h]) = user_space_box {
+            let gw = if w.is_finite() && w > 1e-6 { w } else { 1. };
+            let gh = if h.is_finite() && h > 1e-6 { h } else { 1. };
+            let box_t = Transform([gw, 0., 0., gh, 0., 0.]);
+            let effective = match paint.transform {
+                Some(t) => box_t.concat(t),
+                None => box_t,
+            };
+            let [a, b, c, d, e, f] = effective.0;
+            format!(
+                " gradientUnits=\"userSpaceOnUse\" gradientTransform=\"matrix({} {} {} {} {} {})\"",
+                g6(a),
+                g6(b),
+                g6(c),
+                g6(d),
+                g6(e),
+                g6(f)
+            )
+        } else if let Some(t) = paint.transform {
+            let [a, b, c, d, e, f] = t.0;
+            format!(
+                " gradientTransform=\"matrix({} {} {} {} {} {})\"",
+                g6(a),
+                g6(b),
+                g6(c),
+                g6(d),
+                g6(e),
+                g6(f)
+            )
+        } else {
+            String::new()
+        };
         let (tag, geometry) = match paint.kind.as_str() {
             "linear" => {
                 let spread = match paint.spread_method {
@@ -325,18 +366,31 @@ impl Writer<'_> {
                     Some(crate::scene::GradientSpread::Reflect) => " spreadMethod=\"reflect\"",
                     _ => "",
                 };
+                let (x1, y1, x2, y2) = if paint.transform.is_some() {
+                    (0., 0., 1., 0.)
+                } else {
+                    (
+                        0.5 - cos * half,
+                        0.5 - sin * half,
+                        0.5 + cos * half,
+                        0.5 + sin * half,
+                    )
+                };
                 (
                     "linearGradient",
                     format!(
-                        "x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"{spread}",
-                        g6(0.5 - angle_rad.cos() * 0.5),
-                        g6(0.5 - angle_rad.sin() * 0.5),
-                        g6(0.5 + angle_rad.cos() * 0.5),
-                        g6(0.5 + angle_rad.sin() * 0.5)
+                        "x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\"{units_and_transform}{spread}",
+                        g6(x1),
+                        g6(y1),
+                        g6(x2),
+                        g6(y2),
                     ),
                 )
             }
-            "radial" | "diamond" => ("radialGradient", "cx=\"0.5\" cy=\"0.5\" r=\"0.5\"".into()),
+            "radial" | "diamond" => (
+                "radialGradient",
+                format!("cx=\"0.5\" cy=\"0.5\" r=\"0.5\"{units_and_transform}"),
+            ),
             _ => return None,
         };
         let _ = writeln!(self.defs, "  <{tag} id=\"{id}\" {geometry}>");
@@ -367,6 +421,7 @@ impl Writer<'_> {
         &mut self,
         paint: &crate::scene::Paint,
         box_size: [f64; 2],
+        user_space_gradient: bool,
     ) -> Result<Option<(String, f64)>, String> {
         if !paint.visible {
             return Ok(None);
@@ -386,7 +441,7 @@ impl Writer<'_> {
         }
         if matches!(paint.kind.as_str(), "linear" | "radial" | "diamond") {
             return Ok(self
-                .write_gradient(paint)
+                .write_gradient(paint, user_space_gradient.then_some(box_size))
                 .map(|id| (format!("url(#{id})"), paint.opacity)));
         }
         if paint.kind == "angular" {
@@ -602,7 +657,7 @@ impl Writer<'_> {
         stroke: &Stroke,
         box_size: [f64; 2],
     ) -> Result<(), String> {
-        if let Some((color, opacity)) = self.paint_fill(&stroke.paint, box_size)? {
+        if let Some((color, opacity)) = self.paint_fill(&stroke.paint, box_size, true)? {
             let _ = write!(out, " stroke=\"{color}\"");
             if opacity < 1. {
                 let _ = write!(out, " stroke-opacity=\"{}\"", g6(opacity));
@@ -681,7 +736,9 @@ impl Writer<'_> {
             let _ = write!(out, " d=\"{d}\"");
             let mut filled = false;
             for paint in node.fills.iter().filter(|p| p.visible) {
-                if let Some((fill, opacity)) = self.paint_fill(paint, [node.width, node.height])? {
+                if let Some((fill, opacity)) =
+                    self.paint_fill(paint, [node.width, node.height], false)?
+                {
                     let _ = write!(out, " fill=\"{fill}\"");
                     if opacity < 1. {
                         let _ = write!(out, " fill-opacity=\"{}\"", g6(opacity));
@@ -724,7 +781,7 @@ impl Writer<'_> {
             .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
         {
             let Some((fill, opacity)) =
-                self.paint_fill(&stroke.paint, [node.width, node.height])?
+                self.paint_fill(&stroke.paint, [node.width, node.height], true)?
             else {
                 continue;
             };
@@ -796,7 +853,9 @@ impl Writer<'_> {
         let _ = write!(out, " font-size=\"{}\"", g6(node.font_size));
         let mut filled = false;
         for paint in node.fills.iter().filter(|p| p.visible) {
-            if let Some((fill, opacity)) = self.paint_fill(paint, [node.width, node.height])? {
+            if let Some((fill, opacity)) =
+                self.paint_fill(paint, [node.width, node.height], false)?
+            {
                 let _ = write!(out, " fill=\"{fill}\"");
                 if opacity < 1. {
                     let _ = write!(out, " fill-opacity=\"{}\"", g6(opacity));

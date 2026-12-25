@@ -1102,14 +1102,26 @@ fn parse_page_box(obj: &Obj) -> Result<[f64; 4], String> {
                 .filter(|v| v.len() == 4)
         })
         .ok_or("invalid pdf page box")?;
-    if values.iter().any(|v| !v.is_finite())
-        || values[2] <= values[0]
-        || values[3] <= values[1]
-        || values.iter().any(|v| v.abs() > SCENE_LIMIT)
+    if values
+        .iter()
+        .any(|v| !v.is_finite() || v.abs() > SCENE_LIMIT)
     {
         return Err("invalid pdf page box".into());
     }
-    Ok([values[0], values[1], values[2], values[3]])
+    let (x0, x1) = if values[0] <= values[2] {
+        (values[0], values[2])
+    } else {
+        (values[2], values[0])
+    };
+    let (y0, y1) = if values[1] <= values[3] {
+        (values[1], values[3])
+    } else {
+        (values[3], values[1])
+    };
+    if x1 <= x0 || y1 <= y0 {
+        return Err("invalid pdf page box".into());
+    }
+    Ok([x0, y0, x1, y1])
 }
 
 fn read_field(row: &[u8], start: usize, len: usize) -> u64 {
@@ -1640,5 +1652,40 @@ mod tests {
         assert_eq!(pages[0].annots.len(), 1);
         let annot = file.resolve(&pages[0].annots[0]).unwrap();
         assert_eq!(annot.get("Subtype").and_then(Obj::name), Some("Highlight"));
+    }
+
+    #[test]
+    fn issue_6626_parse_page_box_normalizes_reversed_diagonals_and_rejects_degenerate() {
+        for media in [
+            "[200 100 0 0]",
+            "[200 0 0 100]",
+            "[0 100 200 0]",
+            "[0 0 200 100]",
+        ] {
+            let page_obj =
+                format!("<< /Type /Page /Parent 2 0 R /MediaBox {media} /CropBox [180 90 10 5] >>");
+            let objects = vec![
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                page_obj.into_bytes(),
+            ];
+            let pdf = build_objects_pdf("1.4", &objects);
+            let mut file = PdfFile::new(&pdf).unwrap();
+            let pages = file.pages().unwrap();
+            assert_eq!(pages.len(), 1);
+            assert_eq!(pages[0].geometry.media, Some([0., 0., 200., 100.]));
+            assert_eq!(pages[0].geometry.crop, Some([10., 5., 180., 90.]));
+        }
+        for bad in ["[100 0 100 50]", "[0 50 100 50]", "[0 0 0 0]"] {
+            let page_obj = format!("<< /Type /Page /Parent 2 0 R /MediaBox {bad} >>");
+            let objects = vec![
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                page_obj.into_bytes(),
+            ];
+            let pdf = build_objects_pdf("1.4", &objects);
+            let mut file = PdfFile::new(&pdf).unwrap();
+            assert_eq!(file.pages().err().as_deref(), Some("invalid pdf page box"));
+        }
     }
 }

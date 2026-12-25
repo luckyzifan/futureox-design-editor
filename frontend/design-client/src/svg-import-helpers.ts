@@ -1,7 +1,8 @@
 import { SVGPathData } from 'svg-pathdata'
-import { apply } from './geometry'
-import { uid, type Matrix, type Network, type Point, type VectorGeometry } from './model'
+import { apply, multiply } from './geometry'
+import { uid, type DesignDocument, type DesignNode, type Matrix, type Network, type Point, type VectorGeometry } from './model'
 import { parseSvgPathCommands } from './path-network'
+import { svgAbsoluteLength } from './svg-values'
 
 type VectorCurve = VectorGeometry['fill'][number]
 
@@ -402,4 +403,336 @@ export function singleSubpathToNetwork(sp: SvgSubpath): Network {
     g.edges.push({ id: uid(), from: prevId, to: startId })
   }
   return g
+}
+
+/** Convert an SVG local-space filter offset `(dx, dy)` under `ctm` into the
+ * canvas-space shadow offset expected by Futureox's `Transform::shadow_offset`
+ * (matching both `shadow` and `inner-shadow` on rotated/flipped layers). */
+export function svgShadowOffsetForCtm(ctm: Matrix, dx: number, dy: number): Point {
+  const [a, b, c, d] = ctm
+  if (b === 0 && c === 0 && a > 0 && d > 0) return { x: dx, y: dy }
+  const det = a * d - b * c
+  const scale = Number.isFinite(det) ? Math.sqrt(Math.abs(det)) : 0
+  if (!Number.isFinite(scale) || scale < 1e-12) return { x: dx, y: dy }
+  const x = (a * dx + c * dy) / scale
+  const y = (b * dx + d * dy) / scale
+  return { x: Math.abs(x) < 1e-12 ? 0 : x, y: Math.abs(y) < 1e-12 ? 0 : y }
+}
+
+/** Collapse XML whitespace across a `<text>` chunk according to SVG
+ * `xml:space="default"` / CSS `white-space: normal` rules while leaving
+ * `preserveSpace` segments verbatim. */
+export function collapseTextChunkWhitespace<T extends { text: string; preserveSpace: boolean }>(segments: T[]): T[] {
+  const out: T[] = []
+  let prevEndedWithSpace = true
+  for (const seg of segments) {
+    let text = seg.text
+    if (!seg.preserveSpace) {
+      text = text.replace(/[\r\n\t ]+/g, ' ')
+      if (prevEndedWithSpace && text.startsWith(' ')) text = text.slice(1)
+      if (!text.length) continue
+      prevEndedWithSpace = text.endsWith(' ')
+    } else {
+      if (!text.length) continue
+      prevEndedWithSpace = false
+    }
+    out.push(text === seg.text ? seg : { ...seg, text })
+  }
+  while (out.length > 0) {
+    const last = out[out.length - 1]
+    if (!last.preserveSpace && last.text.endsWith(' ')) {
+      const trimmed = last.text.slice(0, -1)
+      if (!trimmed.length) {
+        out.pop()
+        continue
+      }
+      out[out.length - 1] = { ...last, text: trimmed }
+    }
+    break
+  }
+  return out
+}
+
+const FUTUREOX_INTERNAL_WRAPPER_ID_RE = /^(?:visual|surface|surface-strokes)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const GENERIC_SVG_LAYER_NAMES = new Set(['g', '编组', 'path', 'rect', 'circle', 'ellipse', 'line', 'polygon', 'polyline', 'text', 'image'])
+
+export function isInternalFutureoxSvgWrapper(
+  el: Element,
+  internalEditIds: ReadonlySet<string>,
+): boolean {
+  if (el.hasAttribute('data-edit-node')) return true
+  const id = el.getAttribute('id')
+  if (!id) return false
+  if (FUTUREOX_INTERNAL_WRAPPER_ID_RE.test(id)) return true
+  for (const prefix of ['visual-', 'surface-', 'surface-strokes-']) {
+    if (id.startsWith(prefix) && internalEditIds.has(id.slice(prefix.length))) return true
+  }
+  return false
+}
+
+function isPureTranslation(m: Matrix): boolean {
+  return m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 1
+}
+
+/** Collapse anonymous and Futureox-internal wrapper groups after SVG import
+ * without changing rendered pixels, user-authored IDs, or mask scopes. */
+export function collapseSvgWrappers(
+  doc: DesignDocument,
+  rootFrameId: string,
+  collapsibleWrappers: ReadonlySet<string>,
+  namedInternalUseWrappers: ReadonlySet<string>,
+): void {
+  const visit = (parentId: string) => {
+    const parent = doc.nodes[parentId]
+    if (!parent || !parent.children.length) return
+    for (const childId of parent.children) visit(childId)
+    const nextChildren: string[] = []
+    const parentIsIsolatedRoot = parentId === rootFrameId && parent.blend === 'normal'
+    const parentHadSingleChild = parent.children.length === 1
+    for (const childId of parent.children) {
+      const g = doc.nodes[childId]
+      if (!g) continue
+      const isNamedInternalUse = namedInternalUseWrappers.has(childId)
+      const isCollapsible = collapsibleWrappers.has(childId)
+      if (!isCollapsible && !isNamedInternalUse) {
+        nextChildren.push(childId)
+        continue
+      }
+      const canInspectGroup =
+        g.kind === 'group' &&
+        !g.mask &&
+        !g.clip &&
+        g.fills.length === 0 &&
+        g.strokes.length === 0 &&
+        !g.children.some(cid => doc.nodes[cid]?.mask)
+      if (!canInspectGroup) {
+        nextChildren.push(childId)
+        continue
+      }
+      if (isNamedInternalUse) {
+        if (
+          g.visible &&
+          g.opacity === 1 &&
+          g.effects.length === 0 &&
+          g.blend === 'pass-through' &&
+          g.children.length === 1
+        ) {
+          const only = doc.nodes[g.children[0]]
+          if (only && !only.mask) {
+            only.transform = multiply(g.transform, only.transform)
+            if (GENERIC_SVG_LAYER_NAMES.has(only.name) || only.name.endsWith(' / 裁剪') || only.name.endsWith(' / 蒙版')) {
+              only.name = g.name
+            }
+            delete doc.nodes[childId]
+            nextChildren.push(only.id)
+            continue
+          }
+        }
+        nextChildren.push(childId)
+        continue
+      }
+      if (g.children.length === 0) {
+        delete doc.nodes[childId]
+        continue
+      }
+      if (g.visible && g.opacity === 1 && g.effects.length === 0 && g.blend === 'pass-through') {
+        for (const grandId of g.children) {
+          const grand = doc.nodes[grandId]
+          if (!grand) continue
+          grand.transform = multiply(g.transform, grand.transform)
+          nextChildren.push(grandId)
+        }
+        delete doc.nodes[childId]
+        continue
+      }
+      if (
+        g.visible &&
+        g.opacity === 1 &&
+        g.effects.length === 0 &&
+        g.blend === 'normal' &&
+        parentIsIsolatedRoot &&
+        parentHadSingleChild
+      ) {
+        for (const grandId of g.children) {
+          const grand = doc.nodes[grandId]
+          if (!grand) continue
+          grand.transform = multiply(g.transform, grand.transform)
+          nextChildren.push(grandId)
+        }
+        delete doc.nodes[childId]
+        continue
+      }
+      if (g.visible && g.children.length === 1) {
+        const only: DesignNode | undefined = doc.nodes[g.children[0]]
+        if (only && !only.mask && only.visible) {
+          if (g.opacity === 1 && g.effects.length === 0 && g.blend === 'normal' && only.blend === 'normal') {
+            only.transform = multiply(g.transform, only.transform)
+            delete doc.nodes[childId]
+            nextChildren.push(only.id)
+            continue
+          }
+          if (
+            g.opacity === 1 &&
+            g.blend === 'normal' &&
+            g.effects.length > 0 &&
+            only.effects.length === 0 &&
+            only.opacity === 1 &&
+            (only.blend === 'normal' || only.blend === 'pass-through') &&
+            isPureTranslation(only.transform)
+          ) {
+            only.effects = g.effects
+            only.blend = 'normal'
+            only.transform = multiply(g.transform, only.transform)
+            delete doc.nodes[childId]
+            nextChildren.push(only.id)
+            continue
+          }
+          if (
+            g.effects.length === 0 &&
+            only.opacity === 1 &&
+            (only.blend === 'normal' || only.blend === 'pass-through') &&
+            (g.blend !== 'pass-through' || g.opacity === 1)
+          ) {
+            only.opacity = g.opacity
+            only.blend = g.blend
+            only.transform = multiply(g.transform, only.transform)
+            delete doc.nodes[childId]
+            nextChildren.push(only.id)
+            continue
+          }
+        }
+      }
+      nextChildren.push(childId)
+    }
+    parent.children = nextChildren
+  }
+  visit(rootFrameId)
+}
+
+const GENERIC_FONT_FAMILIES = new Set([
+  'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui',
+  'ui-serif', 'ui-sans-serif', 'ui-monospace', 'ui-rounded', 'emoji', 'math',
+  'fangsong', 'inherit', 'initial', 'unset',
+])
+
+export function parseSvgFontFamily(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  const tokens: string[] = []
+  let current = '', quote: '"' | "'" | '' = ''
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]
+    if (quote) {
+      if (ch === '\\' && i + 1 < raw.length) { current += raw[++i]; continue }
+      if (ch === quote) { quote = ''; continue }
+      current += ch
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === ',') {
+      tokens.push(current.trim()); current = ''
+    } else {
+      current += ch
+    }
+  }
+  tokens.push(current.trim())
+  for (const token of tokens) {
+    const clean = token.replace(/^['"]+|['"]+$/g, '').trim()
+    if (!clean || GENERIC_FONT_FAMILIES.has(clean.toLowerCase())) continue
+    return clean.slice(0, 200)
+  }
+  return undefined
+}
+
+export function parseSvgFontWeight(raw: string | undefined, inherited = 400): number {
+  const token = (raw || '').trim().toLowerCase()
+  if (!token) return inherited
+  if (token === 'normal') return 400
+  if (token === 'bold') return 700
+  if (token === 'bolder') return inherited < 350 ? 400 : inherited < 550 ? 700 : 900
+  if (token === 'lighter') return inherited < 550 ? 100 : inherited < 750 ? 400 : 700
+  const numeric = Number(token)
+  if (Number.isFinite(numeric) && numeric >= 1) return Math.min(1000, Math.max(1, numeric))
+  return inherited
+}
+
+export function isSvgItalic(raw: string | undefined): boolean {
+  return /^(?:italic|oblique)\b/i.test((raw || '').trim())
+}
+
+export function parseSvgLetterSpacing(raw: string | undefined, fontSize: number): number {
+  const token = (raw || '').trim().toLowerCase()
+  if (!token || token === 'normal') return 0
+  const em = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)em$/i.exec(token)
+  if (em) {
+    const value = Number(em[1]) * fontSize
+    return Number.isFinite(value) ? Math.max(-1000, Math.min(1000, value)) : 0
+  }
+  try {
+    const value = svgAbsoluteLength(token, 'letter-spacing')
+    return Number.isFinite(value) ? Math.max(-1000, Math.min(1000, value)) : 0
+  } catch {
+    return 0
+  }
+}
+
+export function parseSvgTextAnchor(raw: string | undefined): 'start' | 'center' | 'end' {
+  const token = (raw || '').trim().toLowerCase()
+  if (token === 'middle') return 'center'
+  if (token === 'end') return 'end'
+  return 'start'
+}
+
+export function parseSvgTextDecoration(raw: string | undefined): { underline: boolean; strikethrough: boolean } {
+  const tokens = (raw || '').trim().toLowerCase().split(/\s+/)
+  return { underline: tokens.includes('underline'), strikethrough: tokens.includes('line-through') }
+}
+
+export function hasValidEmbeddedRasterHeader(mime: 'png' | 'jpeg' | 'webp' | 'gif', b64: string): boolean {
+  if (b64.length < 4 || b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return false
+  const headChars = Math.min(b64.length, 36) - (Math.min(b64.length, 36) % 4)
+  if (headChars < 4) return false
+  let raw: string
+  try {
+    raw = atob(b64.slice(0, headChars))
+  } catch {
+    return false
+  }
+  const bytes = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
+  if (mime === 'png') {
+    if (bytes.length < 24) return false
+    const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    for (let i = 0; i < 8; i++) if (bytes[i] !== sig[i]) return false
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    if (view.getUint32(8, false) !== 13) return false
+    if (bytes[12] !== 0x49 || bytes[13] !== 0x48 || bytes[14] !== 0x44 || bytes[15] !== 0x52) return false
+    const w = view.getUint32(16, false), h = view.getUint32(20, false)
+    return w >= 1 && h >= 1 && w <= 65536 && h <= 65536
+  }
+  if (mime === 'jpeg') {
+    return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+  }
+  if (mime === 'webp') {
+    return bytes.length >= 12 &&
+      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  }
+  if (mime === 'gif') {
+    if (bytes.length < 10) return false
+    const header = raw.slice(0, 6)
+    if (header !== 'GIF87a' && header !== 'GIF89a') return false
+    const w = bytes[6] | (bytes[7] << 8)
+    const h = bytes[8] | (bytes[9] << 8)
+    return w >= 1 && h >= 1
+  }
+  return false
+}
+
+export function estimateSvgTextWidth(text: string, fontSize: number, letterSpacing: number): number {
+  let units = 0, chars = 0
+  for (const ch of text) {
+    chars++
+    const code = ch.codePointAt(0) || 0
+    units += code > 0x2e7f ? 1 : ch === ' ' ? 0.35 : 0.62
+  }
+  return Math.max(1, units * fontSize + Math.max(0, chars - 1) * letterSpacing)
 }
