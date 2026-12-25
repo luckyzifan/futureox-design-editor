@@ -95,7 +95,13 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
     const position = () => {
       const box = button.getBoundingClientRect()
       panel.style.left = `${Math.max(8, Math.min(box.left - panel.offsetWidth - 8, window.innerWidth - panel.offsetWidth - 8))}px`
-      panel.style.top = `${Math.max(8, Math.min(box.top, window.innerHeight - panel.offsetHeight - 8))}px`
+      const chrome = ['.canvas-workspace > .floating-toolbar', '.canvas-workspace .canvas-controls']
+        .flatMap(selector => [...document.querySelectorAll<HTMLElement>(selector)])
+        .filter(element => element.getClientRects().length)
+        .map(element => element.getBoundingClientRect().top)
+      const bottom = Math.min(window.innerHeight - 8, ...(chrome.length ? [Math.min(...chrome) - 8] : []))
+      panel.style.maxHeight = `${Math.max(0, bottom - 8)}px`
+      panel.style.top = `${Math.max(8, Math.min(box.top, bottom - panel.offsetHeight))}px`
     }
     const outside = (event: PointerEvent) => {
       const target = event.target
