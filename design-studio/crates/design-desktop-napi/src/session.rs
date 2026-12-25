@@ -142,6 +142,26 @@ fn read_bounded_font(path: &str) -> Result<Vec<u8>, NapiError> {
     Ok(bytes)
 }
 
+fn create_validated_pipeline_cache(
+    device: &wgpu::Device,
+    _info: &wgpu::AdapterInfo,
+    initial_data: Option<&[u8]>,
+) -> Option<wgpu::PipelineCache> {
+    if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        return None;
+    }
+    // SAFETY: `initial_data` was read from the host-owned SHA-256 keyed
+    // `PipelineBinaryDiskCache` (bounded <= 8 MiB), and `fallback: true`
+    // instructs wgpu/Vulkan/DX12 to ignore incompatible/stale cache headers.
+    Some(unsafe {
+        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+            label: Some("futureox-pso-cache"),
+            data: initial_data,
+            fallback: true,
+        })
+    })
+}
+
 fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, NapiError> {
     if backends.is_empty() {
         return Ok(None);
@@ -150,7 +170,10 @@ fn acquire_gpu(backends: Backends, fallback: bool) -> Result<Option<NativeGpu>, 
     std::thread::Builder::new()
         .name("futureox-napi-gpu-init".into())
         .spawn(move || {
-            let result = poll::block_on(NativeGpu::new(backends));
+            let result = poll::block_on(NativeGpu::new_with_pipeline_cache(
+                backends,
+                Some(create_validated_pipeline_cache),
+            ));
             let _ = tx.send(result);
         })
         .map_err(|e| NapiError::new(format!("Could not spawn GPU init thread: {e}")))?;

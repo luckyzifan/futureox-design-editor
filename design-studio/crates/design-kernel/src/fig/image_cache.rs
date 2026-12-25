@@ -1,4 +1,5 @@
 use super::{Error, strip_image_ext};
+use crate::paint::BinaryAssetPool;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -8,10 +9,12 @@ struct ActiveImportCaches {
     uri_cache: HashMap<(usize, usize), Option<Arc<str>>>,
     dims_cache: HashMap<(usize, usize), Option<(u32, u32)>>,
     validated: HashSet<(usize, usize, bool, bool)>,
+    pool: Option<BinaryAssetPool>,
 }
 
 thread_local! {
     static IMPORT_CACHES: RefCell<Option<ActiveImportCaches>> = const { RefCell::new(None) };
+    static EXPORT_POOL: RefCell<Option<Arc<BinaryAssetPool>>> = const { RefCell::new(None) };
 }
 
 /// RAII scope guard that enables per-import image validation, base64 data-URI,
@@ -28,6 +31,57 @@ impl FigImportCacheGuard {
             IMPORT_CACHES.with(|slot| slot.borrow_mut().replace(ActiveImportCaches::default()));
         Self { prev }
     }
+
+    pub(super) fn enter_pooled() -> Self {
+        let prev = IMPORT_CACHES.with(|slot| {
+            slot.borrow_mut().replace(ActiveImportCaches {
+                pool: Some(BinaryAssetPool::new()),
+                ..ActiveImportCaches::default()
+            })
+        });
+        Self { prev }
+    }
+
+    pub(super) fn take_pool(&mut self) -> BinaryAssetPool {
+        IMPORT_CACHES
+            .with(|slot| slot.borrow_mut().as_mut().and_then(|c| c.pool.take()))
+            .unwrap_or_default()
+    }
+}
+
+pub(super) fn resolve_export_asset(uri: &str) -> Option<Vec<u8>> {
+    EXPORT_POOL.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|pool| pool.resolve(uri).ok().map(|b| b.as_ref().clone()))
+    })
+}
+
+pub fn export_fig_with_asset_pool(
+    doc: &crate::scene::Document,
+    page_id: Option<&str>,
+    pool: Option<Arc<BinaryAssetPool>>,
+) -> Result<Vec<u8>, Error> {
+    with_export_asset_pool(pool, || match page_id {
+        Some(pid) => super::export_fig_page(doc.clone(), pid),
+        None => super::export_fig(doc),
+    })
+}
+
+pub(super) fn with_export_asset_pool<R>(
+    pool: Option<Arc<BinaryAssetPool>>,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct Reset(Option<Arc<BinaryAssetPool>>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            EXPORT_POOL.with(|slot| *slot.borrow_mut() = prev);
+        }
+    }
+    let prev = EXPORT_POOL.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), pool));
+    let _reset = Reset(prev);
+    f()
 }
 
 impl Drop for FigImportCacheGuard {
@@ -72,6 +126,18 @@ pub(super) fn image_data_uri_cached(bytes: &[u8]) -> Option<Arc<str>> {
     });
     if let Some(hit) = cached {
         return hit;
+    }
+    let pooled = IMPORT_CACHES.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let caches = borrow.as_mut()?;
+        let pool = caches.pool.as_mut()?;
+        crate::interop::try_sniff_image_mime(bytes)?;
+        let uri = pool.insert(bytes.to_vec()).ok()?;
+        caches.uri_cache.insert(k, Some(Arc::clone(&uri)));
+        Some(uri)
+    });
+    if let Some(uri) = pooled {
+        return Some(uri);
     }
     let encoded = crate::interop::try_image_data_uri(bytes).map(Arc::<str>::from);
     IMPORT_CACHES.with(|slot| {

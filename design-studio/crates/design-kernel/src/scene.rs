@@ -4026,7 +4026,7 @@ fn validate_embedded_image_uri(
     color_managed: bool,
     declared_encoded_srgb: bool,
 ) -> Result<(), String> {
-    if uri.starts_with("source-bitmap://") || uri.starts_with("design-app://app/source-image/") {
+    if uri.starts_with("source-bitmap://") || uri.starts_with("design-app://app/source-image/") || crate::paint::binary_asset_pool::parse_asset_hash_hex(uri).is_ok() {
         return Ok(());
     }
     let max_encoded_bytes = embedded_image_uri_limit(uri);

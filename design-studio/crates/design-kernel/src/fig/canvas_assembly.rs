@@ -397,6 +397,24 @@ pub fn document_from_canvas(
     document_from_canvas_with_images(tree, shared, kiwi_blobs, None, Vec::new())
 }
 
+fn document_from_canvas_with_images_pooled(
+    tree: &Value,
+    images: BTreeMap<String, std::sync::Arc<Vec<u8>>>,
+    kiwi_blobs: Vec<Vec<u8>>,
+    generator: Option<&str>,
+    retained_animations: Vec<crate::animation::Clip>,
+    pooled: bool,
+) -> Result<(Document, crate::paint::BinaryAssetPool), Error> {
+    let mut cache_guard = if pooled {
+        image_cache::FigImportCacheGuard::enter_pooled()
+    } else {
+        image_cache::FigImportCacheGuard::enter()
+    };
+    let doc = document_from_canvas_inner(tree, images, kiwi_blobs, generator, retained_animations)?;
+    let pool = cache_guard.take_pool();
+    Ok((doc, pool))
+}
+
 fn document_from_canvas_with_images(
     tree: &Value,
     images: BTreeMap<String, std::sync::Arc<Vec<u8>>>,
@@ -404,7 +422,24 @@ fn document_from_canvas_with_images(
     generator: Option<&str>,
     retained_animations: Vec<crate::animation::Clip>,
 ) -> Result<Document, Error> {
-    let _cache_guard = image_cache::FigImportCacheGuard::enter();
+    document_from_canvas_with_images_pooled(
+        tree,
+        images,
+        kiwi_blobs,
+        generator,
+        retained_animations,
+        false,
+    )
+    .map(|(doc, _)| doc)
+}
+
+fn document_from_canvas_inner(
+    tree: &Value,
+    images: BTreeMap<String, std::sync::Arc<Vec<u8>>>,
+    kiwi_blobs: Vec<Vec<u8>>,
+    generator: Option<&str>,
+    retained_animations: Vec<crate::animation::Clip>,
+) -> Result<Document, Error> {
     let mut doc = Document {
         reviews: Vec::new(),
         design_system: None,
@@ -1839,23 +1874,39 @@ pub fn import_fig_native(bytes: &[u8]) -> Result<Document, Error> {
     finish_fig_import(super::parse_fig_archive(bytes)?)
 }
 
+/// Native `.fig` import backed by a deduplicated [`crate::paint::BinaryAssetPool`]
+/// emitting compact `asset://<sha256>` paint URIs with zero base64 encoding.
+pub fn import_fig_native_pooled(
+    bytes: &[u8],
+) -> Result<(Document, crate::paint::BinaryAssetPool), Error> {
+    finish_fig_import_pooled(super::parse_fig_archive(bytes)?)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn import_fig_native_files(files: BTreeMap<String, Vec<u8>>) -> Result<Document, Error> {
     finish_fig_import(super::parse_fig_archive_files(files)?)
 }
 
-fn finish_fig_import(
+fn finish_fig_import_pooled(
     (tree, images, kiwi_blobs, name, generator, retention): super::FigArchive,
-) -> Result<Document, Error> {
+) -> Result<(Document, crate::paint::BinaryAssetPool), Error> {
     let retained_animations = retention.animations.clone();
-    let mut doc = document_from_canvas_with_images(
+    let (mut doc, pool) = document_from_canvas_with_images_pooled(
         &tree,
         images,
         kiwi_blobs,
         generator.as_deref(),
         retained_animations,
+        true,
     )?;
     super::retention::apply_fig_retention(&mut doc, retention);
+    finalize_fig_schema_version(&mut doc, name);
+    crate::paint::binary_asset_pool::validate_pooled_document_assets(&doc, &pool)
+        .map_err(Error::Unsupported)?;
+    Ok((doc, pool))
+}
+
+fn finalize_fig_schema_version(doc: &mut Document, name: Option<String>) {
     let mut version = doc.schema_version;
     if doc.nodes.values().any(|node| node.path_offset != 0.) {
         version = version.max(10);
@@ -1888,12 +1939,27 @@ fn finish_fig_import(
         version = version.max(43);
     }
     doc.schema_version = version;
-    doc.validate().map_err(Error::Unsupported)?;
     if doc.name == "Document"
         && let Some(name) = name
     {
         doc.name = name;
     }
+}
+
+fn finish_fig_import(
+    (tree, images, kiwi_blobs, name, generator, retention): super::FigArchive,
+) -> Result<Document, Error> {
+    let retained_animations = retention.animations.clone();
+    let mut doc = document_from_canvas_with_images(
+        &tree,
+        images,
+        kiwi_blobs,
+        generator.as_deref(),
+        retained_animations,
+    )?;
+    super::retention::apply_fig_retention(&mut doc, retention);
+    finalize_fig_schema_version(&mut doc, name);
+    doc.validate().map_err(Error::Unsupported)?;
     doc.share_repeated_rasters();
     Ok(doc)
 }

@@ -1897,7 +1897,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   private schedulePipelineWarmup() {
     if (this.pipelineWarmupArmed) return
     this.pipelineWarmupArmed = true
-    if (import.meta.env.VITE_DESIGN_PIPELINE_IDLE_WARMUP === '1') this.armPipelineWarmup()
+    if (import.meta.env.VITE_DESIGN_PIPELINE_IDLE_WARMUP !== '0') this.armPipelineWarmup()
   }
   private armPipelineWarmup() {
     if (typeof requestIdleCallback === 'function') {
