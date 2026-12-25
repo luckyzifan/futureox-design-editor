@@ -2971,8 +2971,11 @@ footer button {
 .canvas-panel-toggle.right { right: 0; border-right: 0; border-radius: 7px 0 0 7px; }
 .canvas-panel-toggle:hover { color: var(--workspace-accent); background: var(--workspace-selected); }
 .canvas-panel-toggle:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: 2px; }
+.editor-shell .sketch-design-content .panel-tabs,
 .editor-shell .properties-content .panel-tabs { height: 50px; flex: none; display: flex; align-items: center; justify-content: space-between; color: var(--workspace-text); font-size: 12px; font-weight: 600; padding: 0 16px; }
+.editor-shell .sketch-design-content .panel-tabs button:not(.app-select-trigger),
 .editor-shell .properties-content .panel-tabs button:not(.app-select-trigger) { font-size: 20px; padding: 2px 6px; }
+.editor-shell .sketch-design-content .panel-tabs .frame-size-preset,
 .editor-shell .properties-content .panel-tabs .frame-size-preset { margin: 0; font-size: 12px; width: auto; }
 .editor-shell .layout-panel > h4, .layout-grid-list > h4, .layout-section-heading, .layout-guide-section > h3 {
   display: flex; align-items: center; justify-content: space-between;
@@ -3852,6 +3855,8 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .properties-content .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .properties-content .image-adjust .field-grid,
 .properties-content .image-adjust-sliders,
+.sketch-design-content .image-adjust .field-grid,
+.sketch-design-content .image-adjust-sliders,
 .image-adjust-sliders {
   display: grid !important;
   grid-template-columns: minmax(0, 1fr) !important;
@@ -3861,6 +3866,34 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .properties-content .number-field > span { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
 .properties-content .number-field input { width: 0; min-width: 48px; flex: 1 0 48px; }
 .properties-content .inspector h3 { font-size: 12px; font-weight: 600; line-height: 1.5; }
+/* Companion rules for Sketch prototype tab's floating design inspector host (#6704). */
+.sketch-design-content .number-field { height: 32px; border-radius: 6px; }
+.sketch-design-content .number-field:not(:has(input:disabled)):hover { border-color: var(--workspace-border); }
+.sketch-design-content .number-field:focus-within, .sketch-design-content .number-field:focus-within:hover { border-color: var(--workspace-accent); }
+.sketch-design-content .number-field input { font-variant-numeric: tabular-nums; width: 0; min-width: 48px; flex: 1 0 48px; }
+.sketch-design-content .number-field > span { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.sketch-design-content .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sketch-design-content .selection-spacing-fields.field-grid { grid-template-columns: minmax(0, 1fr); }
+.sketch-design-content .inspector h3 { font-size: 12px; font-weight: 600; line-height: 1.5; }
+.sketch-design-content .ellipse-arc-fields .number-field { gap: 3px; padding-left: 3px; overflow: hidden; min-width: 0; }
+.sketch-design-content .ellipse-arc-fields .number-field input { font-size: 11px; padding-inline: 1px; min-width: 0; width: 0; flex: 1 1 auto; }
+.sketch-design-content .ellipse-arc-fields .number-field > .number-unit { margin-right: 2px; }
+.sketch-design-content .multi-appearance-row .number-field,
+.sketch-design-content .stop-row .number-field,
+.sketch-design-content .multi-fill-row .number-field { overflow: hidden; min-width: 0; }
+.sketch-design-content .multi-appearance-row .number-field input,
+.sketch-design-content .stop-row .number-field input,
+.sketch-design-content .multi-fill-row .number-field input { min-width: 0; width: 0; flex: 1 1 auto; }
+.sketch-design-content .geometry-position .number-field,
+.sketch-design-content .geometry-rotation .number-field,
+.sketch-design-content .geometry-dimensions .number-field { min-width: 0; height: 27px; padding-inline: 5px; gap: 4px; border-radius: 5px; }
+.sketch-design-content .geometry-position .number-field input,
+.sketch-design-content .geometry-rotation .number-field input,
+.sketch-design-content .geometry-dimensions .number-field input { min-width: 0; flex: 1 1 0; }
+.sketch-design-content .geometry-primitive-fields .number-field { min-width: 0; padding-inline: 5px; gap: 3px; }
+.sketch-design-content .geometry-primitive-fields .number-field > .number-scrub { flex: 0 1 auto; min-width: 0; }
+.sketch-design-content .geometry-primitive-fields .number-field input { min-width: 30px; flex: 1 1 30px; }
+.sketch-design-content .inspector .font-management-panel { padding-inline: 0; }
 .editor-workspace .layer-heading b { font-weight: 600; line-height: 1.5; }
 .properties-tabs button, .workspace-rail button { transition: background-color 120ms ease, color 120ms ease; }
 @media (prefers-reduced-motion: reduce) {
@@ -4314,6 +4347,8 @@ html[data-reduced-motion=true] .animation-modal * {
   min-width: 320px;
 }
 .editor-shell.design-agent-open .properties-content,
+.editor-shell.design-agent-open .sketch-floating-design-inspector,
+.editor-shell.design-agent-open .sketch-design-content,
 .editor-shell.design-agent-open .properties-tab-buttons { display: none; }
 .editor-shell[data-ui-mode="sketch"].design-agent-open .properties-tabs { display: none; }
 .editor-shell.design-agent-open .properties-tabs { display: flex; }
@@ -4932,10 +4967,14 @@ html[data-reduced-motion=true] .animation-modal * {
     --workspace-panel-cap: calc((100vw - 280px) / 2);
   }
 }
+.editor-shell[data-ui-mode="sketch"] .sketch-design-content .inspector > section,
+.editor-shell[data-ui-mode="sketch"] .sketch-design-content .property-card,
 .editor-shell[data-ui-mode="sketch"] .properties-content .inspector > section,
 .editor-shell[data-ui-mode="sketch"] .properties-content .property-card {
   margin: 8px; padding: 8px; background: #ffffff; border: 1px solid #d0d0d0; border-radius: 6px;
 }
+.editor-shell[data-ui-mode="sketch"] .sketch-design-content .inspector h3,
+.editor-shell[data-ui-mode="sketch"] .sketch-design-content .inspector h4,
 .editor-shell[data-ui-mode="sketch"] .properties-content .inspector h3,
 .editor-shell[data-ui-mode="sketch"] .properties-content .inspector h4 {
   font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; color: #6e6e73;
@@ -5924,11 +5963,11 @@ summary:focus-visible, .nomi-model-popover-search input:focus-visible {
 }
 
 /* Readable light-mode secondary text and placeholders in the inspector. */
-:root:not([data-sketch-appearance="dark"]):not([data-figma-appearance="dark"]) .editor-shell .properties-content .inspector :is(.muted, small, .labeled-select, .field-hint) {
+:root:not([data-sketch-appearance="dark"]):not([data-figma-appearance="dark"]) .editor-shell :is(.properties-content, .sketch-design-content) .inspector :is(.muted, small, .labeled-select, .field-hint) {
   color: #5f6673;
 }
-:root:not([data-sketch-appearance="dark"]):not([data-figma-appearance="dark"]) .editor-shell .properties-content .inspector input::placeholder,
-:root:not([data-sketch-appearance="dark"]):not([data-figma-appearance="dark"]) .editor-shell .properties-content .inspector textarea::placeholder {
+:root:not([data-sketch-appearance="dark"]):not([data-figma-appearance="dark"]) .editor-shell :is(.properties-content, .sketch-design-content) .inspector input::placeholder,
+:root:not([data-sketch-appearance="dark"]):not([data-figma-appearance="dark"]) .editor-shell :is(.properties-content, .sketch-design-content) .inspector textarea::placeholder {
   color: #6b7280;
   opacity: 1;
 }

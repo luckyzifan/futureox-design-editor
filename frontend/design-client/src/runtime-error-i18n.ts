@@ -39,6 +39,7 @@ const EXACT_EN: Readonly<Record<string, string>> = Object.freeze({
   '图层已锁定': 'Layer is locked.',
   '带透视的 3D 倾斜 / 挤出仅支持纯矢量图层，且不能与其他已启用的效果同时使用': 'Tilt with perspective requires solid vector layers without other enabled effects',
   '路径文本仅支持单条连续路径，不支持分叉或多轮廓路径': 'Text on path requires one continuous path without branches or multiple contours.',
+  '图片填充缺少图片资源': 'Image fill is missing its image asset',
   '主组件已锁定，无法推送更改': 'The main component is locked; changes cannot be pushed.',
   '插槽层级存在循环引用': 'Cyclic slot ancestry',
   '插槽内容或其父级已锁定': 'Slot content or ancestor is locked',

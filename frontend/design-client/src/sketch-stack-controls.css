@@ -1,3 +1,4 @@
+.editor-shell[data-ui-mode="sketch"] .sketch-design-content .inspector,
 .editor-shell[data-ui-mode="sketch"] .properties-content .inspector {
   .sketch-stack-controls {
     margin-top: 16px;
@@ -20,7 +21,7 @@
   }
   .sketch-stack-grid > button[aria-pressed="true"], .sketch-stack-padding > button[aria-pressed="true"] {
     color: white;
-    background: var(--workspace-accent);
+    background: var(--workspace-accent-fill, var(--workspace-accent));
   }
   .sketch-stack-settings {
     inset: auto; margin: 0; width: min(248px, calc(100vw - 16px)); padding: 14px 16px;
@@ -43,7 +44,7 @@
     height: 25px; padding: 0; border-radius: 8px; color: var(--workspace-muted);
     border: 0; background: var(--workspace-field);
     &:hover:not(:disabled,[aria-pressed="true"],[aria-checked="true"]) { color: var(--workspace-text); background: var(--workspace-hover); }
-    &:is([aria-checked="true"], [aria-pressed="true"]) { color: white; background: var(--workspace-accent); }
+    &:is([aria-checked="true"], [aria-pressed="true"]) { color: white; background: var(--workspace-accent-fill, var(--workspace-accent)); }
   }
   .sketch-stack-padding {
     margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--workspace-border);

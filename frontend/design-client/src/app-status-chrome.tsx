@@ -43,7 +43,7 @@ function statusAutoDismisses(
   if (!message || busy || READY_MESSAGES.has(message)) return false
   if (uiMode === 'figma' && statusKey === 'layersMovedToPage') return false
   if (statusKey && PERSISTENT_STATUS_KEYS.has(statusKey)) return false
-  if (/失败|错误|无法|不能|请先|请结束|请一次|当前输入已保留|尚未完成|导出已取消/.test(canvasStatusLabel(message))) return false
+  if (/失败|错误|无法|不能|缺少图片资源|请先|请结束|请一次|当前输入已保留|尚未完成|导出已取消/.test(canvasStatusLabel(message))) return false
   return true
 }
 

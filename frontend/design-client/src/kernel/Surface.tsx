@@ -950,7 +950,7 @@ export function ReferenceSurface(
       {!props.paused && (!props.suppressLoadingPlaceholder || error) && <div
         className={`kernel-status ${error ? 'error' : ''}`}
         role="status"
-        title={presentKernelStatus(detail, locale)}
+        title={presentKernelStatus(error ? (detail || status) : detail, locale, { document: props.document, pageId: props.pageId })}
         style={{
           position: 'absolute',
           right: 14,
@@ -961,7 +961,7 @@ export function ReferenceSurface(
           zIndex: 4,
         }}
       >
-        {presentKernelStatus(status, locale)}
+        {presentKernelStatus(status, locale, { document: props.document, pageId: props.pageId })}
 
       </div>}
     </div>

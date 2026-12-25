@@ -2209,6 +2209,27 @@ fieldset.dialog-card > legend + * {
 .editor-shell > .editor-header {
   z-index: 90;
 }
+/* Sketch Components View lifts its category tabs, create button, and size
+   control into the empty middle track of the 52px header strip (#6704).
+   Pass pointer events and macOS window-drag hit-testing through the empty
+   header shell while keeping left/right clusters interactive and raising
+   the Components View controls above z-index 90. */
+.editor-shell[data-ui-mode="sketch"][data-sketch-assets] > .editor-header,
+.editor-shell[data-ui-mode="sketch"][data-window-controls="inset"][data-sketch-assets] > .editor-header {
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+}
+.editor-shell[data-ui-mode="sketch"][data-sketch-assets] > .editor-header > :is(.sketch-workspace-switch, .header-right) {
+  pointer-events: auto;
+}
+.editor-shell[data-ui-mode="sketch"][data-sketch-assets] .sketch-components-view :is(.layer-tabs, .asset-size, .asset-new) {
+  z-index: 95;
+  -webkit-app-region: no-drag;
+  pointer-events: auto;
+}
+.editor-shell[data-ui-mode="sketch"][data-sketch-assets] .sketch-components-view .sketch-color-variable-form {
+  z-index: 96;
+}
 .sketch-prototype-popup,
 .prototype-interaction-popover,
 .comment-thread-popover {
@@ -2261,6 +2282,7 @@ body[data-ui-mode="figma"] :is(
   --overlay-field: #f3f5f8;
   --overlay-accent: #595bff;
   --overlay-accent-hover: #484ae6;
+  --overlay-accent-ink: #4143d3;
   --overlay-selected: #ececfe;
 }
 
@@ -2278,8 +2300,9 @@ body[data-ui-mode="figma"] :is(
   --overlay-border: #3a3a3d;
   --overlay-hover: #36363a;
   --overlay-field: #2e2e31;
-  --overlay-accent: #595bff;
-  --overlay-accent-hover: #484ae6;
+  --overlay-accent: #4b4ddb;
+  --overlay-accent-hover: #595bff;
+  --overlay-accent-ink: #b0b0ff;
   --overlay-selected: #383842;
 }
 
@@ -2295,10 +2318,11 @@ body[data-ui-mode="figma"] :is(
   --workspace-border: var(--overlay-border);
   --workspace-hover: var(--overlay-hover);
   --workspace-field: var(--overlay-field);
-  --workspace-accent: var(--overlay-accent);
+  --workspace-accent: var(--overlay-accent-ink, var(--overlay-accent));
   --workspace-accent-hover: var(--overlay-accent-hover);
+  --workspace-accent-fill: var(--overlay-accent);
   --workspace-selected: var(--overlay-selected);
-  --workspace-selected-ink: var(--overlay-text);
+  --workspace-selected-ink: var(--overlay-accent-ink, var(--overlay-text));
   --context-menu-surface: var(--overlay-panel);
   --context-menu-text: var(--overlay-text);
   --context-menu-highlight: var(--overlay-accent);
@@ -2347,7 +2371,7 @@ body[data-ui-mode="figma"] :is(
   background: var(--workspace-panel, var(--overlay-panel, #ffffff));
 }
 .property-color-menu button[aria-selected="true"] {
-  background: var(--workspace-accent, var(--overlay-accent, #595bff));
+  background: var(--overlay-accent, var(--workspace-accent, #595bff));
 }
 
 /* Linux gets an in-app font-style listbox because the native select popup is

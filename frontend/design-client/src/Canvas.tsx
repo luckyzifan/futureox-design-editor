@@ -6996,7 +6996,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           {((figmaPrototype) || (uiMode === 'sketch' && sketchPrototype && !state.selection.length)) && onPreviewFlow &&
             <PrototypeFlowBadges document={state.doc} page={state.page} entries={entries} entryById={entryById}
               view={displayView} size={size} locale={locale} onPreview={onPreviewFlow} sketch={uiMode === 'sketch'} />}
-          <PrototypeWireLive sketch={uiMode === 'sketch'} overlayPreview={sketchPrototype} editor={editor} entries={entries}
+          <PrototypeWireLive sketch={uiMode === 'sketch'} overlayPreview={sketchPrototype} designWireOnly={sketchDesignWire} editor={editor} entries={entries}
             entryById={entryById} view={displayView} locale={locale} hoverSuppressed={hoverSuppressed} hoverOverride={hoverOverride}
             selection={state.selection} sketchWire={!!state.sketchWire}
             onWireLinked={(sourceId, eventIndex, actionIndex) => setSelectedLinkId(`${sourceId}:${eventIndex}:${actionIndex}`)} />

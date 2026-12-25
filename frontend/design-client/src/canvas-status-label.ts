@@ -1,6 +1,75 @@
 import type { InterfaceLocale } from './interface-preference'
+import type { DesignDocument, DesignNode } from './model'
 import { isDocumentCapacityError, isPreviewCancelledError } from './kernel/error-codes'
 import { sourceErrorKind, sourceErrorSummary } from './source-error-text'
+
+/** Exact kernel error emitted when an image fill/stroke has no bound image asset. */
+const MISSING_IMAGE_ASSET_RAW = 'Image fill has no asset'
+const MISSING_IMAGE_ASSET_ZH = '图片填充缺少图片资源'
+const MISSING_IMAGE_ASSET_EN = 'Image fill is missing its image asset'
+const MAX_MISSING_IMAGE_SCAN_NODES = 50_000
+const MAX_LAYER_LABEL_CHARS = 32
+
+const MISSING_IMAGE_ASSET_COPY: Record<InterfaceLocale, {
+  base: string
+  single: (name: string) => string
+  multiple: (first: string, count: number) => string
+}> = {
+  'zh-CN': {
+    base: MISSING_IMAGE_ASSET_ZH,
+    single: name => `${MISSING_IMAGE_ASSET_ZH}（图层：${name}）`,
+    multiple: (first, count) => `${MISSING_IMAGE_ASSET_ZH}（图层：${first} 等 ${count} 个图层）`,
+  },
+  en: {
+    base: MISSING_IMAGE_ASSET_EN,
+    single: name => `${MISSING_IMAGE_ASSET_EN} (Layer: ${name})`,
+    multiple: (first, count) => `${MISSING_IMAGE_ASSET_EN} (Layer: ${first} and ${count - 1} more)`,
+  },
+}
+
+function stripErrorPrefix(message: string): string {
+  return message.startsWith('Error: ') ? message.slice(7) : message
+}
+
+export function isMissingImageAssetFailure(message: string): boolean {
+  const stripped = stripErrorPrefix(message)
+  return stripped === MISSING_IMAGE_ASSET_RAW || stripped === MISSING_IMAGE_ASSET_ZH
+}
+
+function hasMissingImageAssetPaint(node: DesignNode): boolean {
+  const isMissing = (paint: { kind: string; visible?: boolean; image?: string } | undefined) =>
+    !!paint && paint.kind === 'image' && paint.visible !== false && !paint.image
+  return (node.fills?.some(fill => isMissing(fill)) ?? false) ||
+    (node.strokes?.some(stroke => stroke.visible !== false && isMissing(stroke.paint)) ?? false)
+}
+
+/** Collect bounded display names of visible layers on the active page whose
+ * visible image fill or stroke is missing its asset URI. */
+export function missingImageAssetLayerNames(doc: DesignDocument, pageId?: string): string[] {
+  const page = (pageId ? doc.pages.find(item => item.id === pageId) : undefined) ?? doc.pages[0]
+  if (!page) return []
+  const names: string[] = []
+  const seen = new Set<string>()
+  const stack: string[] = []
+  for (let i = page.children.length - 1; i >= 0; i--) stack.push(page.children[i])
+  let scanned = 0
+  while (stack.length > 0 && scanned < MAX_MISSING_IMAGE_SCAN_NODES) {
+    const id = stack.pop()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    scanned++
+    const layer = doc.nodes[id]
+    if (!layer || layer.visible === false) continue
+    if (hasMissingImageAssetPaint(layer)) {
+      const raw = (layer.name || layer.kind || layer.id).trim()
+      names.push(raw.length > MAX_LAYER_LABEL_CHARS ? `${raw.slice(0, MAX_LAYER_LABEL_CHARS - 1)}…` : raw)
+    }
+    if (layer.children?.length) {
+      for (let i = layer.children.length - 1; i >= 0; i--) stack.push(layer.children[i])
+    }
+  }
+  return names
+}
 
 /** Exact decoded-image budget refusal shared by status and retained-frame pressure checks. */
 export const DECODED_IMAGE_BUDGET_FAILURE = /^Decoded image budget exceeded(?:: [0-9]{1,10}x[0-9]{1,10} source pixels cannot fit without loss; automatic downsampling is disabled)?$/
@@ -34,7 +103,10 @@ export function kernelBudgetFailureText(message: string, locale: InterfaceLocale
 export function canvasStatusLabel(message: string): string {
   if (sourceErrorKind(message) === 'window') return sourceErrorSummary(message)
   if (isPreviewCancelledError(message)) return '预览已取消'
-  const stripped = message.startsWith('Error: ') ? message.slice(7) : message
+  const stripped = stripErrorPrefix(message)
+  if (stripped === MISSING_IMAGE_ASSET_RAW) {
+    return MISSING_IMAGE_ASSET_ZH
+  }
   if (stripped === 'Tilt with perspective requires solid vector layers without other enabled effects') {
     return '带透视的 3D 倾斜 / 挤出仅支持纯矢量图层，且不能与其他已启用的效果同时使用'
   }
@@ -61,9 +133,20 @@ export function canvasStatusLabel(message: string): string {
 }
 
 /** Presentation of the kernel status line. Unknown diagnostics stay verbatim. */
-export function presentKernelStatus(message: string, locale: InterfaceLocale = 'zh-CN'): string {
+export function presentKernelStatus(
+  message: string,
+  locale: InterfaceLocale = 'zh-CN',
+  context?: { document?: DesignDocument; pageId?: string },
+): string {
   const budget = kernelBudgetFailureText(message, locale)
   if (budget) return budget
+  if (isMissingImageAssetFailure(message)) {
+    const copy = MISSING_IMAGE_ASSET_COPY[locale]
+    const layers = context?.document ? missingImageAssetLayerNames(context.document, context.pageId) : []
+    if (layers.length === 1) return copy.single(layers[0])
+    if (layers.length > 1) return copy.multiple(layers[0], layers.length)
+    return copy.base
+  }
   const labeled = canvasStatusLabel(message)
   if (locale !== 'en') return labeled
   if (labeled === '内存不足，当前画面已保留') return 'Insufficient memory. The current canvas has been retained.'

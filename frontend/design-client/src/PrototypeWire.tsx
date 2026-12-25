@@ -70,8 +70,8 @@ type WirePress = {
 
 /** The handle owns pointer input until release. The wire and target outline
  * are transient canvas chrome and never enter the rendering document. */
-export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entryById, view, locale, sketch = false, overlayPreview = false, hoverId = null, selection: selectionProp, sketchWire: sketchWireProp, onWireLinked }: {
-  overlayPreview?: boolean; sketch?: boolean; editor: Editor; entries: readonly SceneEntry[]; entryById?: ReadonlyMap<string, SceneEntry>
+export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entryById, view, locale, sketch = false, overlayPreview = false, designWireOnly = false, hoverId = null, selection: selectionProp, sketchWire: sketchWireProp, onWireLinked }: {
+  overlayPreview?: boolean; sketch?: boolean; designWireOnly?: boolean; editor: Editor; entries: readonly SceneEntry[]; entryById?: ReadonlyMap<string, SceneEntry>
   view: CanvasCamera; locale: string; hoverId?: string | null; selection?: readonly string[]; sketchWire?: boolean
   onWireLinked?: (sourceId: string, eventIndex: number, actionIndex: number) => void
 }) {
@@ -99,9 +99,10 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
   const activeSourceId = press.current?.sourceId
     ?? (armed ? selection[0] : undefined)
     ?? choosing?.sourceId
-    ?? (pinnedHoverId && isUsableEntry(pinnedHoverId) ? pinnedHoverId : undefined)
-    ?? (hoverId && isUsableEntry(hoverId) ? hoverId : undefined)
-    ?? selectedId
+    ?? (designWireOnly ? selectedId
+      : (pinnedHoverId && isUsableEntry(pinnedHoverId) ? pinnedHoverId : undefined)
+        ?? (hoverId && isUsableEntry(hoverId) ? hoverId : undefined)
+        ?? selectedId)
   const source = isUsableEntry(activeSourceId)
   useEffect(() => {
     if (!choosing) return
@@ -313,7 +314,7 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
   const outline = quick ? undefined : preview?.target?.bounds
   const en = locale === 'en'
   const label = en ? 'Connect prototype' : '连接原型'
-  const visibleEdges: readonly WireEdge[] = sketch && armed ? [primaryEdge] : WIRE_EDGES
+  const visibleEdges: readonly WireEdge[] = designWireOnly ? [] : sketch && armed ? [primaryEdge] : WIRE_EDGES
   const edgeHandles: { key: string; testId: string; edge: WireEdge; point: Point; isHead: boolean }[] = visibleEdges.map(edge => ({
     key: `edge-${edge}`,
     testId: edge === primaryEdge ? 'prototype-wire-handle' : `prototype-wire-handle-${edge}`,

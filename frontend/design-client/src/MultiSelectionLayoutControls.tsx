@@ -115,7 +115,7 @@ export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: 
     const mixed = native === undefined
     return <label className="number-field mixed-field">
       <span title={label}>{caption}</span>
-      <DraftInput aria-label={label} type="number" value={text}
+      <DraftInput aria-label={label} type="text" inputMode="decimal" value={text}
         placeholder={mixed ? tr('混合') : '—'}
         validate={value => value.trim() === '' || (Number.isFinite(Number(value)) && Number(value) / scale >= 0.01 && Number(value) / scale <= 1e7)}
         onCommit={value => {
