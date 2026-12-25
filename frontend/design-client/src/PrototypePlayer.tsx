@@ -74,7 +74,7 @@ import {
 import { PlaybackClock, type AnimationSample } from './animation'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { computeStickyScreenTop, offsetStickyDocument, prototypeStickySplit } from './prototype-sticky'
-import { collectTextLinkHotspots, isAxisAlignedHotspotMatrix, layoutFigmaOverlayOffset, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
+import { collectTextLinkHotspots, isAxisAlignedHotspotMatrix, isPrototypeShortcutBlockedTarget, layoutFigmaOverlayOffset, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
 import {
   DEVICE_FRAME_PRESETS,
   DEVICE_SHELL_COLORS,
@@ -1367,7 +1367,7 @@ export function PrototypePlayer({
   }, [current, state.navigation?.serial, restartEpoch, variantSignature, descendants, doc, blocked, dragPreviewState])
   useEffect(() => () => { afterDelayTimersRef.current.forEach(clearTimeout); afterDelayTimersRef.current.clear(); afterDelayFiredRef.current.clear(); afterDelayEpochRef.current = '' }, [])
   useEffect(() => {
-    if (!state.scrollTarget) return
+    if (!state.scrollTarget || !descendants.has(state.scrollTarget)) return
     const target = entries.find((e) => e.id === state.scrollTarget)
     const element = scroll.current
     if (!target) return
@@ -1682,8 +1682,7 @@ export function PrototypePlayer({
     stopPropagation: () => void
   }) => {
     if (event.repeat || event.isComposing) return false
-    const targetEl = event.target as HTMLElement | null
-    const inEditable = !!targetEl?.matches?.('input:not([type=checkbox]),select,textarea,[contenteditable=true]')
+    const inEditable = isPrototypeShortcutBlockedTarget(event.target)
     const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
     const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
 
@@ -1783,11 +1782,24 @@ export function PrototypePlayer({
         }
         return
       }
+      // An active inline window drag/resize always owns Escape regardless of
+      // where focus sits (e.g. canvas or toolbar).
+      if (inline && inlineDragRef.current && event.key === 'Escape' && !event.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!event.repeat) windowKeyRef.current.handleEscape()
+        return
+      }
       // An inline preview is not modal: clicking the canvas must not make a
       // later Escape close it. Only the disabled-pager fallback (focus on
       // document.body) belongs to the preview.
       if (inline && event.target !== document.body && event.target !== document && event.target !== window) return
       if (event.key === 'Escape' && !event.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        if (!inline && windowKeyRef.current.handlePreviewKey({
+          key: event.key, code: event.code, repeat: event.repeat, metaKey: event.metaKey, ctrlKey: event.ctrlKey,
+          altKey: event.altKey, shiftKey: event.shiftKey, isComposing: event.isComposing, target: event.target,
+          preventDefault: () => event.preventDefault(), stopPropagation: () => event.stopPropagation(),
+        })) return
         event.preventDefault()
         event.stopPropagation()
         if (!event.repeat) windowKeyRef.current.handleEscape()
@@ -1812,7 +1824,7 @@ export function PrototypePlayer({
     }
     window.addEventListener('keydown', onWindowKeyDown, true)
     return () => window.removeEventListener('keydown', onWindowKeyDown, true)
-  }, [inline, native, presentMode])
+  }, [inline, native, presentMode, sketch])
   useEffect(() => {
     const dismissOptions = (event: globalThis.PointerEvent) => {
       const details = optionsRef.current
@@ -2452,6 +2464,7 @@ export function PrototypePlayer({
                   mediaRuntime={viewState.mediaRuntime} onRuntimeSync={syncVideoRuntime}
                   inactive={blockers.some(layer => layer.index > index)} blocked={owner => blockedOwner(owner, index)}
                   dispatch={dispatch} hotspotEvents={hotspotEvents}
+                  scrollRequest={state.scrollTarget ? { target: state.scrollTarget, offset: state.scrollOffset, serial: state.scrollRequest, transitionMs: state.transitionMs, transitionEasing: state.transitionEasing, transitionSpringParams: state.transitionSpringParams } : undefined}
                   onOpenLink={url => setState(currentState => ({ ...currentState,
                     pendingLink: { url, openInNewTab: true, serial: (currentState.pendingLink?.serial ?? 0) + 1 } }))} />
               </div>

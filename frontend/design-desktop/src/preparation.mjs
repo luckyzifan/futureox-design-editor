@@ -367,9 +367,12 @@ export function bindCanvasCompilePort(port,worker,current,retire){
  port.start();movesBuffers=portMovesArrayBuffers(port,{canvasCompileReady:true})
 }
 
-export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,resolveSourceSnapshot,sourceBitmaps,utilityProcess,isPackaged,transferBudget}){
+export const MAX_PREPARATION_SESSIONS = 12
+
+export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,resolveSourceSnapshot,sourceBitmaps,utilityProcess,isPackaged,transferBudget,maxSessions=MAX_PREPARATION_SESSIONS}){
  const admission=transferBudget?new PreparationAdmission(MAX_LANE_BYTES,transferBudget):sharedAdmission
  const utilityFork=utilityProcess?.fork?(modulePath,args,options)=>utilityProcess.fork(modulePath,args,options):null
+ const sessionLimit=Number.isSafeInteger(maxSessions)&&maxSessions>=1?maxSessions:MAX_PREPARATION_SESSIONS
  const sessions=new Map(),owners=new Set(),retiring=new Set(),codecs=new Map()
  const close=worker=>{const done=worker.close();retiring.add(done);void done.finally(()=>retiring.delete(done));return done}
  const retireSession=s=>{s.terminal?.close();s.canvasPatch?.close();s.canvasCompile?.close();return close(s.worker)}
@@ -401,7 +404,7 @@ export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,re
  })
  ipcMain.handle('native-preparation:open',event=>{
   assertSender(event)
-  if(sessions.size>=4)throw Error('Native preparation session limit exceeded')
+  if(sessions.size>=sessionLimit)throw Error('Native preparation session limit exceeded')
   const id=randomUUID(),worker=new NativePreparation(path.join(resourcesRoot,'bin',`design-prepare${process.platform==='win32'?'.exe':''}`),path.join(resourcesRoot,'fonts','NotoSansSC.ttf'),false,admission,utilityFork,{isPackaged})
   const owner=observeOwner(event)
   sessions.set(id,{owner,worker})

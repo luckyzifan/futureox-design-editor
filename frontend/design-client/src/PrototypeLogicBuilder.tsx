@@ -113,6 +113,7 @@ const VALIDATION_MESSAGES_ZH: Readonly<Record<string, string>> = {
   'Prototype if requires boolean expression and branches': '条件分支需要布尔表达式及有效的分支',
   'Prototype expression variable missing or unsupported': '表达式变量不存在或不受支持',
   'Interaction owner missing': '交互所属图层不存在',
+  'Unknown prototype variable mode': '未知的原型变量模式',
 }
 
 const TARGET_KINDS = ['navigate','swap-with','overlay','swap-overlay','change-to','scroll-to','set-visibility'] as const
@@ -381,6 +382,10 @@ function Actions({ actions, onChange, doc, variables, candidateTargets, pageId, 
       delete next.value
       delete next.targetVariable
       delete next.targetVariableData
+      const collection = v ? doc.designSystem?.collections[v.collection] : undefined
+      if (next.targetVariableModeId && !collection?.modes.includes(next.targetVariableModeId)) {
+        delete next.targetVariableModeId
+      }
       update(i, next)
     }}>{variables.map(([id, v]) => <option key={id} value={id}>{v.name}</option>)}</SketchSelect><Expression variables={variables} value={a.expression || { kind: 'literal', value: a.value ?? 0 }} onChange={expression => update(i, { ...a, value: undefined, expression })} /></>}
     {modeAction && <>

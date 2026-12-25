@@ -41,6 +41,9 @@ export function canvasStatusLabel(message: string): string {
   if (stripped === 'Text requires one continuous path') {
     return '路径文本仅支持单条连续路径，不支持分叉或多轮廓路径'
   }
+  if (stripped === 'Native preparation session limit exceeded') {
+    return '原生渲染会话已达上限，请关闭多余预览或重试'
+  }
   const budget = kernelBudgetFailureText(message, 'zh-CN')
   if (budget) return budget
   if (isDocumentCapacityError(message) || /memory allowance|working-memory|wasm memory|out of memory/i.test(message))
@@ -60,6 +63,7 @@ export function presentKernelStatus(message: string, locale: InterfaceLocale = '
   if (labeled === 'GPU 浮点图片内存预算超限，已保留可用预览') return 'GPU float-image memory budget exceeded. The usable preview is kept.'
   if (labeled === '当前视口超出渲染限制，暂时无法显示画面') return 'Rendering limits prevent this viewport from being displayed.'
   if (labeled === '当前视口精修受限，已保留缓存画面') return 'Viewport detail is limited. The cached picture is kept.'
+  if (labeled === '原生渲染会话已达上限，请关闭多余预览或重试') return 'Native preparation session limit exceeded.'
   if (sourceErrorKind(message) === 'window') return 'The selection exceeds the fixed conversion window. Choose a smaller page, asset, or subtree from the source list.'
   return labeled
     .replaceAll('正在初始化自研渲染内核…', 'Starting the rendering kernel…')

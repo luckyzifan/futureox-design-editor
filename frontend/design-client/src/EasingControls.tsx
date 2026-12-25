@@ -12,6 +12,34 @@ import {
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { useInterfacePreferences } from './interface-preference'
 
+function clampRange(value: number, min: number, max: number, fallback: number): number {
+  const n = Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback
+  return Object.is(n, -0) ? 0 : n
+}
+
+/** Clamp cubic/spring easing parameters to the kernel-validated bounds. */
+export function clampEasing(easing: Easing): Easing {
+  if (easing.kind === 'cubic') {
+    return {
+      kind: 'cubic',
+      x1: clampRange(easing.x1, 0, 1, 0.42),
+      y1: clampRange(easing.y1, -10, 10, 0),
+      x2: clampRange(easing.x2, 0, 1, 0.58),
+      y2: clampRange(easing.y2, -10, 10, 1),
+    }
+  }
+  if (easing.kind === 'spring') {
+    return {
+      kind: 'spring',
+      mass: clampRange(easing.mass, 0.0001, 1000, 1),
+      stiffness: clampRange(easing.stiffness, 0.01, 1e6, 200),
+      damping: clampRange(easing.damping, 0, 1e5, 20),
+      velocity: clampRange(easing.velocity, -10000, 10000, 0),
+    }
+  }
+  return easing
+}
+
 const CURVE_W = 180
 const CURVE_H = 120
 const CURVE_PAD_X = 20
@@ -57,7 +85,7 @@ function EasingNumberInput({
     if (!trimmed) return
     const parsed = Number(trimmed)
     if (!Number.isFinite(parsed)) return
-    const clamped = Math.min(max, Math.max(min, parsed))
+    const clamped = clampRange(parsed, min, max, value)
     if (clamped !== value) onCommit(clamped)
   }
 
@@ -65,13 +93,11 @@ function EasingNumberInput({
     <label>
       {label}
       <input
-        type="number"
+        type="text"
+        inputMode="decimal"
         aria-label={label}
         aria-invalid={invalid || undefined}
         value={displayed}
-        min={min}
-        max={max}
-        step="any"
         onChange={(e) => setDraft(e.currentTarget.value)}
         onBlur={(e) => {
           if (draft !== null) commit(e.currentTarget.value)
@@ -259,7 +285,7 @@ export function EasingControls({
       value={v}
       min={min}
       max={max}
-      onCommit={(next) => onChange({ ...active, [key]: next } as Easing)}
+      onCommit={(next) => onChange(clampEasing({ ...active, [key]: next } as Easing))}
     />
   )
 

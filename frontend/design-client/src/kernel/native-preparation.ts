@@ -9,7 +9,8 @@ import { subscribePowerState } from './power-source'
 export function sanitizePreparationTransportError(error: unknown): Error {
   const raw = error instanceof Error ? error.message : String(error ?? '')
   const cleaned = raw
-    .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '')
+    .replace(/^(?:Error:\s*)*Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '')
+    .replace(/^Error:\s*/, '')
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -202,7 +203,11 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
     void session.then(owner => bridge.close(owner)).catch(error => recordLocalError('runtime', error, 'OPERATION_FAILED'))
   }
   const serialize = async (value: unknown): Promise<string> => {
-    const owner = await session
+    const owner = await session.catch(error => {
+      const failure = sanitizePreparationTransportError(error)
+      failed(failure)
+      throw failure
+    })
     if (closed) throw Error('Native preparation closed')
     const reply = await bridge.request(owner, { lane: 'canvas', method: 'serialize', args: [value] }).catch(error => {
       const failure = sanitizePreparationTransportError(error)
