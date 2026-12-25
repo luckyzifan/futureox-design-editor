@@ -4,8 +4,9 @@ export { LayerFindHighlightOverlay } from './LayerFindHighlightOverlay'
 import { CanvasSceneAnnotationsSvg } from './CanvasSceneAnnotationsSvg'
 import { PrototypeWire } from './PrototypeWire'
 import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-frame'
-import { apply, worldMatrix } from './geometry'
-import { worldToScreen, type CanvasCamera } from './canvas-camera'
+import { adjacentFrameButtonPositions } from './canvas-floating-action-layout'
+import { worldMatrix } from './geometry'
+import type { CanvasCamera, CanvasSize } from './canvas-camera'
 import type { Editor } from './engine'
 
 function useEditorHover(editor: Editor): string | null {
@@ -43,10 +44,11 @@ export function PrototypeWireLive({
 }
 
 export function CanvasAdjacentFrameButtons({
-  editor, displayView, locale, enabled, onFocusCanvas,
+  editor, displayView, size, locale, enabled, onFocusCanvas,
 }: {
   editor: Editor
   displayView: CanvasCamera
+  size?: CanvasSize
   locale: 'zh-CN' | 'en'
   enabled: boolean
   onFocusCanvas: () => void
@@ -60,9 +62,7 @@ export function CanvasAdjacentFrameButtons({
   const page = editor.state.page, parents = editor.parentMap(doc)
   if (hoveredAdjacentFrame(doc, page, hover, parents) !== hover) return null
   const matrix = worldMatrix(doc, hover, parents)
-  const edges = ([-1, 1] as const).map(side => ({
-    side, ...worldToScreen(displayView, apply(matrix, { x: side < 0 ? 0 : node.width, y: node.height / 2 })),
-  }))
+  const edges = adjacentFrameButtonPositions(node, matrix, displayView, size)
   return <>{edges.map(({ side, x, y }) => {
     const label = ({ en: side < 0 ? 'Add frame on the left' : 'Add frame on the right',
       'zh-CN': side < 0 ? '在左侧添加画板' : '在右侧添加画板' } as const)[locale]

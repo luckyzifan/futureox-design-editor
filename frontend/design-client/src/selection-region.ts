@@ -244,3 +244,58 @@ export function outlineIntersectsConstraints(outline: SelectionOutline, constrai
   }
   return false
 }
+
+const OUTSIDE_EPSILON = 1e-6
+
+function pointInsideBounds(point: Point, area: Bounds): boolean {
+  return point.x >= area.x && point.y >= area.y &&
+    point.x <= area.x + area.width && point.y <= area.y + area.height
+}
+
+/** Whether the visible clipped geometry `outline ∩ clips` is non-empty and
+ * lies entirely within `area`. Clipped-away overflow outside `clips` never
+ * disqualifies a fully visible child from contained marquee selection (#6708). */
+export function outlineContainedInArea(
+  outline: SelectionOutline,
+  area: Bounds,
+  clips: readonly SelectionConstraint[],
+): boolean {
+  const allPointsInside = outline.loops.length > 0 &&
+    outline.loops.every(loop => loop.points.every(point => pointInsideBounds(point, area)))
+  if (allPointsInside) {
+    return !clips.length || outlineIntersectsConstraints(outline, clips)
+  }
+  if (!clips.length) return false
+  if (clips.some(constraint => !constraint.loops.some(loop => loop.length >= 2))) return false
+  if (!outlineIntersectsConstraints(outline, clips)) return false
+  // Fast path: if any active clip constraint lies wholly inside the marquee,
+  // the non-empty visible intersection is guaranteed to lie inside it as well.
+  if (clips.some(constraint =>
+    constraint.loops.every(loop => loop.every(point => pointInsideBounds(point, area))),
+  )) return true
+  if (!outlineIntersectsConstraints(outline, [areaConstraint(area), ...clips])) return false
+  // General case: check whether any part of `outline ∩ clips` leaks strictly
+  // outside `area` into any of the four open half-planes around `area`.
+  let minX = area.x, minY = area.y, maxX = area.x + area.width, maxY = area.y + area.height
+  const include = (point: Point) => {
+    if (point.x < minX) minX = point.x
+    if (point.y < minY) minY = point.y
+    if (point.x > maxX) maxX = point.x
+    if (point.y > maxY) maxY = point.y
+  }
+  for (const loop of outline.loops) for (const point of loop.points) include(point)
+  for (const clip of clips) for (const loop of clip.loops) for (const point of loop) include(point)
+  const pad = Math.max(1024, (maxX - minX) + (maxY - minY))
+  const extMinX = minX - pad, extMaxX = maxX + pad, extMinY = minY - pad, extMaxY = maxY + pad
+  const rightEdge = area.x + area.width, bottomEdge = area.y + area.height
+  const outsideStrips: SelectionConstraint[] = [
+    areaConstraint({ x: extMinX, y: extMinY, width: (area.x - OUTSIDE_EPSILON) - extMinX, height: extMaxY - extMinY }),
+    areaConstraint({ x: rightEdge + OUTSIDE_EPSILON, y: extMinY, width: extMaxX - (rightEdge + OUTSIDE_EPSILON), height: extMaxY - extMinY }),
+    areaConstraint({ x: extMinX, y: extMinY, width: extMaxX - extMinX, height: (area.y - OUTSIDE_EPSILON) - extMinY }),
+    areaConstraint({ x: extMinX, y: bottomEdge + OUTSIDE_EPSILON, width: extMaxX - extMinX, height: extMaxY - (bottomEdge + OUTSIDE_EPSILON) }),
+  ]
+  for (const strip of outsideStrips) {
+    if (outlineIntersectsConstraints(outline, [...clips, strip])) return false
+  }
+  return true
+}
