@@ -6,7 +6,6 @@ import { figmaPositionOffset, sketchFrameDistance } from './sketch-frame-distanc
 import { FontManagementPanel } from './FontManagementPanel'
 import { FigmaFontPicker, useHostLocalFonts, type ResolvedFontSelection } from './FigmaFontPicker'
 import { FontFaceOptions } from './FontFaceOptions'
-import { applySketchTextStyle } from './sketch-text-style'
 import { applySelectionFont } from './font-management'
 import { unmatchedSourceFontRequests } from './font-matching'
 import { resolveListedFace } from './font-catalog'
@@ -14,7 +13,7 @@ import { installAndApplyImportedFonts, parseImportedFontFiles } from './font-fil
 import { ImportOwner, importStep } from './import-ownership'
 import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { MultiStylePanel } from './MultiStylePanel'
-import { SketchMultiLayerStylePicker } from './SketchMultiLayerStylePicker'
+import { SketchMultiLayerStylePicker, SketchMultiTextStylePicker } from './SketchMultiLayerStylePicker'
 import { FigmaMultiSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { pruneInvalidIndexedBindings } from './paint-row-clipboard'
@@ -27,8 +26,10 @@ import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } fro
 import { propertyExpression } from './numeric-expression'
 import { ActionContextMenu } from './ActionContextMenu'
 import { DesignStatusToggle } from './DesignStatusToggle'
+import { MultiEditVariantsButton } from './MultiEditVariantsButton'
+import { multiEditVariantsLabel, multiEditVariantsStatus } from './multi-edit-variants'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
-import type { Editor } from './engine'
+import type { CommittedEditReceipt, Editor } from './engine'
 import { type DesignNode, type NodeBlend, type TextStyle, blendModes } from './model'
 import { applyWholeTextStyle, setWholeTextFontSize } from './text'
 import { commonValue, resizeNodeDimension, selectionMetric, setNodePosition, type SelectionMetric } from './selection-properties'
@@ -53,15 +54,17 @@ import { commitPendingEdits } from './pending-edits'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
 import { isEffectivelyLocked } from './layer-lock'
-import { definitionOwner, family, switchVariant as switchComponentVariant } from './components'
+import { definitionOwner, family, instanceHasChanges, resetInstance, switchVariant as switchComponentVariant } from './components'
 import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
 import { dispatchEditorCommand } from './editor-commands'
 import { sketchSelectionCommands } from './canvas-menu-model'
 import { MultiSelectionCornerControls, MultiSelectionPrimitiveFields } from './MultiSelectionShapeControls'
-import { ChevronDown, Component as ComponentGlyph, Contrast, Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCw, SquaresUnite, Unlink2, UnlockKeyhole } from 'lucide-react'
+import { ChevronDown, Component as ComponentGlyph, Contrast, Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCcw, RotateCw, SquaresUnite, Unlink2, UnlockKeyhole } from 'lucide-react'
 import { LayerVariableModes } from './LayerVariableModes'
 import { selectionFillRuleState, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
-import { applyMultiEditText, isMultiFrameSelection } from './multi-edit'
+import { editMultiEditText, isMultiFrameSelection } from './multi-edit'
+import { applyMultiInstanceDetach, applyMultiInstanceResetOverrides, applyMultiInstanceSwap } from './multi-instance'
+import { canReduceImageSize, canRemoveImageBackground, canTrimImageTransparency } from './sketch-image-commands'
 
 /** Figma keeps one shared font family field and missing-font notice when every
  * selected text layer still points at the same face. Applying from the picker
@@ -158,6 +161,8 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   const en = locale === 'en'
   const [booleanMenu, setBooleanMenu] = useState<{ left: number; top: number; maxHeight: number } | null>(null)
   const [componentMenu, setComponentMenu] = useState<{ x: number; y: number; trigger: HTMLButtonElement } | null>(null)
+  const [instanceSwapQuery, setInstanceSwapQuery] = useState('')
+  const multiEditReceiptRef = useRef<CommittedEditReceipt | null>(null)
   const booleanOpen = !!booleanMenu
   const booleanTriggerRef = useRef<HTMLButtonElement>(null)
   const booleanMenuRef = useRef<HTMLDivElement>(null)
@@ -267,17 +272,24 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
     const flow = parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute
     const horizontal = field === 'x' || field === 'width'
     const scale = horizontal ? units.parentX : units.parentY
+    const bounds = selectionParentBounds(doc, node.id)
+    const variables = {
+      w: selectionMetric(node, 'width', doc, units), h: selectionMetric(node, 'height', doc, units),
+      x: (bounds.x + positionOffset(node, 'x', doc, units)) * units.parentX,
+      y: (bounds.y + positionOffset(node, 'y', doc, units)) * units.parentY,
+    }
     if (field === 'width' || field === 'height') {
       if (suffix.anchor && flow) throw Error('层叠布局控制该图层的位置')
-      const parentSize = parent?.kind === 'frame' && !flow ? parent[field] * scale : undefined
-      return { value: sketchAnchorSize(suffix.expression, base, parentSize), anchor: suffix.anchor }
+      const parentSize = parent && (parent.kind === 'frame' || parent.kind === 'group') && !flow
+        ? Math.max(parent[field], parent.kind === 'group' ? selectionLocalBounds(doc, parent.id)[field] : 0) * scale : undefined
+      return { value: sketchAnchorSize(suffix.expression, base, parentSize, variables), anchor: suffix.anchor }
     }
     if (flow) throw Error('层叠布局控制该图层的位置')
     const edge = sketchFrameDistance(doc, node.id, map)
     if (!edge) throw Error('该图层没有可换算的画框坐标')
     const axis = horizontal ? 'width' : 'height'
     const value = sketchAnchorPosition(suffix.expression, suffix.anchor, base,
-      doc.nodes[edge.frameId][axis] * scale, selectionParentBounds(doc, node.id)[axis] * scale)
+      doc.nodes[edge.frameId][axis] * scale, bounds[axis] * scale, variables)
     return { value, anchor: suffix.anchor }
   }
   const metric = (field: SelectionMetric, input: number | string) => {
@@ -288,11 +300,19 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         ? panelRotationDegrees(node.transform, uiMode, node.id)
         : selectionMetric(node, field, editor.state.doc, resolved) + offset
       const anchored = typeof input === 'string' && resolved ? resolveAnchor(node, field, input, base, editor.state.doc, resolved) : undefined
-      const value = anchored?.value ?? (typeof input === 'string' ? propertyExpression(input, base, field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length') : input)
+      const bounds = selectionParentBounds(editor.state.doc, node.id)
+      const variables = resolved ? {
+        w: selectionMetric(node, 'width', editor.state.doc, resolved), h: selectionMetric(node, 'height', editor.state.doc, resolved),
+        x: (bounds.x + positionOffset(node, 'x', editor.state.doc, resolved)) * resolved.parentX,
+        y: (bounds.y + positionOffset(node, 'y', editor.state.doc, resolved)) * resolved.parentY,
+      } : undefined
+      const value = anchored?.value ?? (typeof input === 'string' ? propertyExpression(input, base, field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length', variables) : input)
       if (field === 'x' || field === 'y') setNodePosition(node, field, value - offset, editor.state.doc, resolved)
-      else if (field === 'rotation') anglePivot
-        ? rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForPanelAngle(value, uiMode), anglePivot, editor.parentMap())
-        : rotateNode(node, nodeDegreesForPanelAngle(value, uiMode), selectionLocalBounds(editor.state.doc, node.id))
+      else if (field === 'rotation') {
+        const flipV = nodeFlipVertical(node.transform, node.id)
+        if (anglePivot) rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForPanelAngle(value, uiMode, flipV), anglePivot, editor.parentMap())
+        else rotateNode(node, nodeDegreesForPanelAngle(value, uiMode, flipV), selectionLocalBounds(editor.state.doc, node.id))
+      }
       else if (field === 'opacity') node.opacity = Math.max(0, Math.min(1, value / 100))
       else {
         const doc = editor.state.doc
@@ -305,6 +325,11 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   }
   const anyLocked = useMemo(() => nodes.some(node => isEffectivelyLocked(baseDoc, node.id, parents)), [baseDoc, nodes, parents])
   const structureDisabled = editor.state.busy || editor.interactionActive || anyLocked
+  const selectedInstanceIds = useMemo(() => nodes.filter(node => !!node.instance && !node.instanceOrigin).map(node => node.id), [nodes])
+  const resettableInstanceIds = useMemo(
+    () => selectedInstanceIds.filter(id => !isEffectivelyLocked(baseDoc, id, parents) && instanceHasChanges(baseDoc, id)),
+    [baseDoc, parents, selectedInstanceIds],
+  )
   const canCombine = useMemo(() => sketchSelectionCommands(editor).canCombine, [editor, baseDoc, nodes, structureDisabled])
   useEffect(() => {
     if (!canCombine && booleanOpen) setBooleanMenu(null)
@@ -398,6 +423,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   const multiEditTextDisabled = editableTextNodes.length === 0
   const frameNodes = nodes.filter(node => node.kind === 'frame')
   const multiFrame = isMultiFrameSelection(editor.state.doc, ids, parents)
+  const multiEditVariants = multiEditVariantsStatus(editor)
   const sharedTextValue = textNodes.length >= 2 ? commonValue(editableTextNodes.map(n => n.text)) : undefined
   const [multiTextDraft, setMultiTextDraft] = useState(sharedTextValue ?? '')
   useEffect(() => {
@@ -411,6 +437,18 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   )
   const fillRuleState = selectionFillRuleState(editor.state.doc, ids, parents)
   const sketchComponent = sketch ? sketchComponentAction(baseDoc, editor.topSelection(), parents) : undefined
+  const multiInstances = !sketch && nodes.length >= 2 && nodes.every(node => !!node.instance && !node.instanceOrigin)
+  const instanceComponentIds = multiInstances ? nodes.map(node => (node.instance ? node.instance.componentId : '')) : []
+  const sharedInstanceComponentId = multiInstances ? commonValue(instanceComponentIds) : undefined
+  const multiInstanceHasOverrides = multiInstances && nodes.some(node => instanceHasChanges(baseDoc, node.id))
+  const multiInstanceSwapOptions = useMemo(() => {
+    if (!multiInstances) return []
+    return Object.values(baseDoc.nodes).filter(node => !!node.component).map(component => {
+      const ownerSet = family(baseDoc, component.id, parents)
+      return { value: component.id, label: ownerSet ? `${ownerSet.name} / ${component.name}` : component.name }
+    })
+  }, [baseDoc, multiInstances, parents])
+  useEffect(() => { multiEditReceiptRef.current = null }, [textIds.join(','), editor])
   const instanceVariants = useMemo(() => {
     if (!nodes.length || !nodes.every(node => node.instance && !node.instanceOrigin)) return null
     const firstSource = nodes[0].instance && baseDoc.nodes[nodes[0].instance.componentId]
@@ -531,6 +569,23 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         <div className="property-context-actions">
           {componentOptionsControl}
           {booleanPopoverControl}
+          {selectedInstanceIds.length > 0 && (
+            <button
+              type="button"
+              data-testid="multi-reset-overrides"
+              aria-label={en ? 'Reset all overrides' : '重置全部覆盖'}
+              title={en ? 'Reset all overrides' : '重置全部覆盖'}
+              disabled={structureDisabled || !resettableInstanceIds.length}
+              onClick={() => {
+                if (structureDisabled || !resettableInstanceIds.length) return
+                editor.change('重置全部覆盖', draft => {
+                  for (const id of resettableInstanceIds) resetInstance(draft, id)
+                })
+              }}
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </> : <>
         <div className="property-selection-title">
@@ -540,9 +595,15 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
               {locale === 'en' ? 'Multi-edit' : '跨画框同步编辑'}
             </span>
           )}
+          {multiEditVariants.available && multiEditVariants.active && multiEditVariants.kind === 'variants' && (
+            <span className="multi-edit-badge" data-testid="multi-edit-variants-badge">
+              {multiEditVariantsLabel(locale)}
+            </span>
+          )}
         </div>
         <div className="property-context-actions">
           <DesignStatusToggle editor={editor} nodes={nodes} />
+          <MultiEditVariantsButton editor={editor} locale={locale} showLabel />
           <button
             type="button"
             data-testid="figma-quick-create-component"
@@ -641,6 +702,49 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
           })}
         </section>
       })()}
+      {multiInstances && (
+        <section data-property-section="instance" data-testid="multi-instance-section" aria-label={tr('组件实例')}>
+          <h3>{tr('组件实例')}</h3>
+          <div className="component-swap-field" data-testid="multi-instance-swap-field">
+            <span className="component-swap-label">{tr('替换组件')}</span>
+            <AppSelect
+              ariaLabel={tr('替换组件')}
+              triggerTestId="multi-instance-swap-select"
+              menuTestId="multi-instance-swap-menu"
+              value={sharedInstanceComponentId ?? ''}
+              disabled={structureDisabled}
+              minMenuWidth={200}
+              placeholder={sharedInstanceComponentId === undefined ? tr('混合') : undefined}
+              menuHeader={<input type="search" data-testid="multi-instance-swap-search"
+                aria-label={en ? 'Search components to swap' : '搜索可替换组件'}
+                placeholder={en ? 'Filter components…' : '搜索组件…'}
+                value={instanceSwapQuery} autoFocus
+                onChange={event => setInstanceSwapQuery(event.currentTarget.value)} />}
+              options={multiInstanceSwapOptions.filter(item =>
+                !instanceSwapQuery.trim() || item.label.toLowerCase().includes(instanceSwapQuery.trim().toLowerCase()))}
+              onChange={(next) => {
+                if (!next || structureDisabled) return
+                applyMultiInstanceSwap(editor, ids, next)
+                setInstanceSwapQuery('')
+              }}
+            />
+          </div>
+          <div className="selection-actions component-actions">
+            <button type="button" data-testid="multi-instance-reset-overrides"
+              disabled={structureDisabled || !multiInstanceHasOverrides}
+              onClick={() => {
+                if (!structureDisabled && multiInstanceHasOverrides) applyMultiInstanceResetOverrides(editor, ids)
+              }}>
+              {tr('重置全部覆盖')}
+            </button>
+            <button type="button" data-testid="multi-instance-detach"
+              disabled={structureDisabled}
+              onClick={() => { if (!structureDisabled) applyMultiInstanceDetach(editor, ids) }}>
+              {tr('分离实例')}
+            </button>
+          </div>
+        </section>
+      )}
       {scaleTool && !sketch && <ScaleInspector embedded key={`${editor.sessionGeneration}:${basePage}:${ids.join(',')}`} editor={editor} />}
       <fieldset className="inspector-edit-scope" disabled={sketch && anyLocked} data-testid="inspector-edit-scope">
       <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
@@ -745,37 +849,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       <SelectionColorsPanel editor={editor} />
       {!!textNodes.length && <FontManagementPanel editor={editor} ids={textIds} />}
       {!!textNodes.length && <section aria-label={tr("多选文字")}><h3>{tr(sketch ? '字符' : '排版')}{!sketch && <FigmaMultiSharedStylePicker editor={editor} nodes={textNodes} field="textStyle" />}</h3>
-        {sketch && (() => {
-          const styles = Object.entries(editor.state.doc.designSystem?.styles || {}).filter(([, style]) => style.kind === 'text')
-          const current = commonValue(textNodes.map(n => n.styleRefs?.textStyle ?? ''))
-          return <label className="labeled-select">{en ? 'Text Style' : '字符样式'}<AppSelect
-            ariaLabel={en ? 'Text Style' : '字符样式'}
-            triggerTestId="multi-sketch-text-style-select"
-            menuTestId="multi-sketch-text-style-menu"
-            value={current ?? 'mixed'}
-            options={[
-              ...(current === undefined ? [{ value: 'mixed', label: tr('混合'), disabled: true }] : []),
-              { value: '', label: en ? 'No Text Style' : '无字符样式' },
-              ...styles.map(([id, style]) => ({ value: id, label: style.name })),
-            ]}
-            onChange={id => {
-              if (id === 'mixed') return
-              editor.change('应用字符样式', draft => {
-                for (const nodeId of textIds) {
-                  const target = draft.nodes[nodeId]
-                  if (!target || target.kind !== 'text') continue
-                  const style = id ? draft.designSystem?.styles[id] : undefined
-                  if (style?.kind === 'text') applySketchTextStyle(draft, target, id, style)
-                  else {
-                    if (target.styleRefs?.textStyle) delete target.styleRefs.textStyle
-                    if (target.styleRefs && !Object.keys(target.styleRefs).length) delete target.styleRefs
-                    delete target.sketchTextStyleOverridden
-                  }
-                }
-              })
-            }} />
-          </label>
-        })()}
+        {sketch && <SketchMultiTextStylePicker editor={editor} nodes={textNodes} />}
         <SharedTextFontControl editor={editor} nodes={textNodes} sketch={sketch} />
         {textNodes.length >= 2 && (
           <label className="multi-edit-text-field">
@@ -791,8 +865,11 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
                 if (multiEditTextDisabled) return
                 const nextVal = event.currentTarget.value
                 setMultiTextDraft(nextVal)
-                applyMultiEditText(editor, textIds, nextVal)
+                const outcome = editMultiEditText(editor, textIds, nextVal, multiEditReceiptRef.current ?? false)
+                multiEditReceiptRef.current = outcome.receipt ?? null
               }}
+              onFocus={() => { multiEditReceiptRef.current = null }}
+              onBlur={() => { multiEditReceiptRef.current = null }}
             />
           </label>
         )}
@@ -915,6 +992,28 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
           /></label>
         })()}
       </section>}
+      {sketch && nodes.length > 0 && nodes.every(node => node.fills.some(fill => fill.kind === 'image' && !!fill.image && !fill.video)) &&
+        <section data-property-section="image" data-testid="sketch-multi-image-actions">
+          <h3>{tr('图像')}</h3>
+          <div className="field-grid">
+            <button type="button" data-testid="sketch-multi-image-bg-people" disabled={!canRemoveImageBackground(editor)}
+              onClick={() => void dispatchEditorCommand(editor, 'sketch-image-remove-bg-people')}>
+              {tr(en ? 'Remove Background from People' : '从人物移除背景')}
+            </button>
+            <button type="button" data-testid="sketch-multi-image-bg-object" disabled={!canRemoveImageBackground(editor)}
+              onClick={() => void dispatchEditorCommand(editor, 'sketch-image-remove-bg-object')}>
+              {tr(en ? 'Remove Background from Object' : '从对象移除背景')}
+            </button>
+            <button type="button" disabled={!canTrimImageTransparency(editor)}
+              onClick={() => void dispatchEditorCommand(editor, 'sketch-image-trim-transparency')}>
+              {tr(en ? 'Trim Transparency' : '裁剪透明区域')}
+            </button>
+            <button type="button" disabled={!canReduceImageSize(editor)}
+              onClick={() => void dispatchEditorCommand(editor, 'sketch-image-reduce-size')}>
+              {tr(en ? 'Reduce Image Size…' : '减小图像大小…')}
+            </button>
+          </div>
+        </section>}
       {sketch && <SketchMultiLayerStylePicker editor={editor} nodes={nodes} />}
       {(['fills', 'strokes', 'effects'] as const).map(field => <MultiStylePanel key={field} editor={editor} nodes={nodes}
         field={field} readUnits={readUnits} removeStacks={removeStacks} />)}

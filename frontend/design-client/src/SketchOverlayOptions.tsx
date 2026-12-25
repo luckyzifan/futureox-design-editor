@@ -8,8 +8,9 @@ import { isSketchFrameFillIncludedInExport, setSketchFrameFillIncludedInExport }
 import type { DesignDocument, DesignNode, Point } from './model'
 import { interactivePath } from './selection-hierarchy'
 import {
-  overlayAlignment, sketchBackdrop, sketchBackdropSwatchId, sketchBackdropSwatchWire, sketchFlowOverlay, sketchOverlay, setSketchOverlay, writeSketchAlignment,
-  writeSketchBackdrop, type BackgroundInteraction, type SketchOverlayAlignment, type SketchBackdropPatch,
+  effectiveSketchOverlay, overlayAlignment, sketchBackdrop, sketchBackdropSwatchId, sketchBackdropSwatchWire, sketchOverlay,
+  writeSketchAlignment, writeSketchBackdrop, writeSketchOverlayInteraction,
+  type BackgroundInteraction, type SketchOverlayAlignment, type SketchBackdropPatch,
 } from './sketch-overlay'
 import { sketchWireSources } from './sketch-prototype-actions'
 
@@ -54,9 +55,10 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
   const { doc } = editor.state
   const options = sketchOverlay(doc, frame)
   if (!options) return null
+  const effective = effectiveSketchOverlay(doc, frame, source) ?? options
   const alignment = (document: DesignDocument) => overlayAlignment(
-    (source && sketchFlowOverlay(document, document.nodes[source.id])?.settings) ?? sketchOverlay(document, document.nodes[frame.id])?.settings)
-  const align = alignment(doc), backdrop = sketchBackdrop(options.backdrop, doc)
+    effectiveSketchOverlay(document, document.nodes[frame.id], source ? document.nodes[source.id] : undefined)?.settings)
+  const align = alignment(doc), backdrop = sketchBackdrop(effective.backdrop, doc)
   const editable = sketchWireSources(editor)
   const disabled = source ? !editable.includes(source.id) : !targets.every(target => editable.includes(target.id))
   const update = (write: (doc: DesignDocument, target: DesignNode) => void) =>
@@ -71,7 +73,7 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
   const place = (change: Partial<SketchOverlayAlignment>) =>
     update((doc, target) => writeSketchAlignment(doc, target, source ? doc.nodes[source.id] : undefined, { ...alignment(doc), ...change }))
   const tint = (change: SketchBackdropPatch) =>
-    update((doc, target) => writeSketchBackdrop(doc, target, change))
+    update((doc, target) => writeSketchBackdrop(doc, target, change, source ? doc.nodes[source.id] : undefined))
   const field = (label: string, value: number, min: number, max: number,
     set: (value: number) => void, percent = false, autofocus = false) => {
     const parse = (s: string) => Number(percent ? s.replace(/%$/, '') : s)
@@ -119,53 +121,54 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
         </div>)}
       </div>
     </div>
-    {!source && <>
-      <h3>{english ? 'Backdrop' : '遮罩层'}</h3>
-      <div className="sketch-overlay-row">
-        <div className="overlay-switch">
-          <label className="overlay-switch-hit">
-            <input type="checkbox" role="switch" checked={backdrop.enabled} disabled={disabled} aria-label={english ? 'Backdrop color' : '遮罩层颜色'}
-              onChange={e => tint({ enabled: e.currentTarget.checked })} />
-          </label>
-          <ColorSwatchPicker value={backdrop.color} disabled={disabled} label={english ? 'Color' : '颜色'}
-            onChange={color => tint({ color: opaqueHexColor(color) ?? backdrop.color, swatchID: null, enabled: true })} />
-        </div>
-        <div className="overlay-pair"><div><Blend size={12} />{field(english ? 'Opacity' : '不透明度',
-          backdrop.opacity * 100, 0, 100, value => tint({ opacity: value / 100, enabled: true }), true)}</div></div>
+    <h3>{english ? 'Backdrop' : '遮罩层'}</h3>
+    <div className="sketch-overlay-row">
+      <div className="overlay-switch">
+        <label className="overlay-switch-hit">
+          <input type="checkbox" role="switch" checked={backdrop.enabled} disabled={disabled} aria-label={english ? 'Backdrop color' : '遮罩层颜色'}
+            onChange={e => tint({ enabled: e.currentTarget.checked })} />
+        </label>
+        <ColorSwatchPicker value={backdrop.color} disabled={disabled} label={english ? 'Color' : '颜色'}
+          onChange={color => tint({
+            color: doc.colorManagement?.documentSpace === 'display-p3' ? color : opaqueHexColor(color) ?? backdrop.color,
+            swatchID: null, enabled: true,
+          })} />
       </div>
-      <div className="sketch-overlay-row">
-        <span>{english ? 'Color variable' : '颜色变量'}</span>
-        <SketchSelect data-testid="sketch-overlay-color-variable" aria-label={english ? 'Backdrop color variable' : '遮罩层颜色变量'}
-          disabled={disabled} value={colorVariable}
-          onChange={event => {
-            const id = event.currentTarget.value
-            tint(id ? { swatchID: sketchBackdropSwatchWire(doc, id), enabled: true } : { swatchID: null })
-          }}>
-          <option value="">{english ? 'None' : '无'}</option>
-          {colors.map(([id, variable]) => <option key={id} value={id}>{variable.name}</option>)}
-        </SketchSelect>
+      <div className="overlay-pair"><div><Blend size={12} />{field(english ? 'Opacity' : '不透明度',
+        backdrop.opacity * 100, 0, 100, value => tint({ opacity: value / 100, enabled: true }), true)}</div></div>
+    </div>
+    <div className="sketch-overlay-row">
+      <span>{english ? 'Color variable' : '颜色变量'}</span>
+      <SketchSelect data-testid="sketch-overlay-color-variable" aria-label={english ? 'Backdrop color variable' : '遮罩层颜色变量'}
+        disabled={disabled} value={colorVariable}
+        onChange={event => {
+          const id = event.currentTarget.value
+          tint(id ? { swatchID: sketchBackdropSwatchWire(doc, id), enabled: true } : { swatchID: null })
+        }}>
+        <option value="">{english ? 'None' : '无'}</option>
+        {colors.map(([id, variable]) => <option key={id} value={id}>{variable.name}</option>)}
+      </SketchSelect>
+    </div>
+    <div className="sketch-overlay-row">
+      <div className="overlay-switch"><label className="overlay-switch-hit"><input type="checkbox" role="switch" disabled={disabled} checked={backdrop.blur}
+        aria-label={english ? 'Backdrop blur' : '遮罩层模糊'} onChange={e => tint({ blur: e.target.checked })} /></label><Droplet size={17}/></div>
+      <div className="overlay-pair">
+        <div><Blend size={12} />{field(english ? 'Blur saturation' : '模糊饱和度', (backdrop.saturation - 1) * 100,
+          -100, 100, value => tint({ saturation: 1 + value / 100, blur: true }), true)}</div>
+        <div><Droplet size={12} />{field(english ? 'Blur radius' : '模糊半径', backdrop.radius, 0, 1000,
+          radius => tint({ radius, blur: true }))}</div>
       </div>
-      <div className="sketch-overlay-row">
-        <div className="overlay-switch"><label className="overlay-switch-hit"><input type="checkbox" role="switch" disabled={disabled} checked={backdrop.blur}
-          aria-label={english ? 'Backdrop blur' : '遮罩层模糊'} onChange={e => tint({ blur: e.target.checked })} /></label><Droplet size={17}/></div>
-        <div className="overlay-pair">
-          <div><Blend size={12} />{field(english ? 'Blur saturation' : '模糊饱和度', (backdrop.saturation - 1) * 100,
-            -100, 100, value => tint({ saturation: 1 + value / 100, blur: true }), true)}</div>
-          <div><Droplet size={12} />{field(english ? 'Blur radius' : '模糊半径', backdrop.radius, 0, 1000,
-            radius => tint({ radius, blur: true }))}</div>
-        </div>
-      </div>
-      <label>{english ? 'Interaction' : '交互行为'}
-        <SketchSelect data-testid="sketch-overlay-background" disabled={disabled} value={options.interaction}
-          onChange={e => {
-            const behavior = Number(e.currentTarget.value) as BackgroundInteraction
-            update((doc, target) => setSketchOverlay(doc, target.id, behavior))
-          }}>
-          <option value="0">{english ? 'None' : '无'}</option>
-          <option value="1">{english ? 'Close Overlay' : '关闭覆盖层'}</option>
-          <option value="2">{english ? 'Allow All' : '允许所有'}</option>
-        </SketchSelect>
-      </label>
-    </>}
+    </div>
+    <label>{english ? 'Interaction' : '交互行为'}
+      <SketchSelect data-testid="sketch-overlay-background" disabled={disabled} value={effective.interaction}
+        onChange={e => {
+          const behavior = Number(e.currentTarget.value) as BackgroundInteraction
+          update((doc, target) => writeSketchOverlayInteraction(doc, target, source ? doc.nodes[source.id] : undefined, behavior))
+        }}>
+        <option value="0">{english ? 'None' : '无'}</option>
+        <option value="1">{english ? 'Close Overlay' : '关闭覆盖层'}</option>
+        <option value="2">{english ? 'Allow All' : '允许所有'}</option>
+      </SketchSelect>
+    </label>
   </section>
 }

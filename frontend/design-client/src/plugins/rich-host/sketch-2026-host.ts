@@ -243,8 +243,11 @@ function resetOverride(document: DesignDocument, params: Record<string, unknown>
     if (!instanceNode || !currentInstance) throw new PluginApiError('not_found', 'SymbolInstance does not exist')
     const existing = { ...(currentInstance.overrides[key] ?? {}) }
     if (row.property === 'symbolID') delete existing.swapComponent
-    else if (row.property === 'image') delete existing.fills
-    else throw new PluginApiError('unsupported_api', 'This override cannot be reset by the local host')
+    else if (row.property === 'image') {
+      delete existing.fills
+      const sourceChild = child ? instanceDescendantSource(document, child.id) : undefined
+      if (child && sourceChild) child.fills = structuredClone(sourceChild.fills)
+    } else throw new PluginApiError('unsupported_api', 'This override cannot be reset by the local host')
     const overrides = { ...currentInstance.overrides }
     if (Object.keys(existing).length) overrides[key] = existing
     else delete overrides[key]
@@ -340,6 +343,7 @@ export const sketch2026Extension: AutomationExtension = {
       properties: { type: 'array' },
       instanceId: { type: 'string' },
       overrideId: { type: 'string' },
+      templateId: { type: 'string' },
     },
     required: ['action'],
     additionalProperties: false,

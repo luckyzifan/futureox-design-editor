@@ -104,3 +104,18 @@ test.each(['variable','mode','collection'] as const)('#6542 live preview removes
  // Deleted runtime state never resurrects when the same authored IDs return.
  expect(renderedDocs.at(-1)?.designSystem?.variables.v.values.Dark).toBe(2)
 })
+
+
+test('#6542 live deletion during an actual drag preview prunes both preview and committed variable values', async () => {
+ const doc=blank('Live drag variables');doc.schemaVersion=39;doc.designSystem=emptySystem();const sys=doc.designSystem
+ sys.collections.theme={name:'Theme',modes:['Default'],defaultMode:'Default'};sys.variables.v={name:'V',kind:'number',collection:'theme',values:{Default:1}}
+ const home=frame('Home',0,0,400,300),target=frame('Target',500,0,400,300),writer=rect('Write',10,10,100,40),drag=rect('Drag',20,80,120,60);home.children=[writer.id,drag.id];doc.nodes=Object.fromEntries([home,target,writer,drag].map(n=>[n.id,n]));doc.pages[0].children=[home.id,target.id]
+ doc.prototype={startNode:home.id,interactions:{[writer.id]:[{trigger:'click',actions:[{kind:'set-variable',target:'v',value:7}]}],[drag.id]:[{trigger:'drag',actions:[{kind:'navigate',target:target.id,transitionStyle:'slide-left',durationMs:300}]}]}}
+ const onClose=vi.fn(),render=async(d:DesignDocument)=>{await act(async()=>root?.render(<PrototypePlayer document={d} startNode={home.id} onClose={onClose}/>))}
+ await render(doc);await act(async()=>host.querySelector<HTMLButtonElement>('button[aria-label="Write"]')!.click());expect(renderedDocs.at(-1)?.designSystem?.variables.v.values.Default).toBe(7)
+ const hotspot=host.querySelector<HTMLButtonElement>(`button[data-prototype-owner="${drag.id}"]`)!;const player=()=>host.querySelector<HTMLElement>('.prototype-player')!;
+ const pointer=(el:EventTarget,type:string,x:number,y:number)=>{const event=new MouseEvent(type,{bubbles:true,cancelable:true,clientX:x,clientY:y,buttons:type==='pointerup'?0:1});Object.defineProperties(event,{pointerId:{value:7},isPrimary:{value:true},pointerType:{value:'mouse'}});el.dispatchEvent(event)}
+ let now=1000;vi.spyOn(performance,'now').mockImplementation(()=>now);await act(async()=>pointer(hotspot,'pointerdown',40,100));now+=300;await act(async()=>pointer(hotspot,'pointermove',220,100));expect(player().getAttribute('data-drag-scrubbing')).toBe('true')
+ const updated=structuredClone(doc);delete updated.designSystem!.variables.v;delete updated.prototype!.interactions[writer.id];await render(updated);expect(onClose).not.toHaveBeenCalled();expect(renderedDocs.at(-1)?.designSystem?.variables.v).toBeUndefined()
+ const restored=structuredClone(doc);delete restored.prototype!.interactions[writer.id];await render(restored);expect(renderedDocs.at(-1)?.designSystem?.variables.v?.values.Default).toBe(1);await act(async()=>window.dispatchEvent(new MouseEvent('pointercancel',{bubbles:true,clientX:220,clientY:100})));expect(onClose).not.toHaveBeenCalled()
+})

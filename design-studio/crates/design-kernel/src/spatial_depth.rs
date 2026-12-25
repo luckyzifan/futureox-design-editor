@@ -118,6 +118,10 @@ impl PlaneDepth {
         self.0[0] * p.x + self.0[1] * p.y + self.0[2]
     }
 
+    pub(crate) fn finite(self) -> bool {
+        self.0.iter().all(|value| value.is_finite())
+    }
+
     pub(crate) fn from_projected(samples: &[(Point, f64)]) -> Option<Self> {
         if samples.len() < 3 {
             return None;
@@ -129,7 +133,10 @@ impl PlaneDepth {
                     let (b, zb) = samples[j];
                     let (c, zc) = samples[k];
                     if (b - a).cross(c - a).abs() > 1e-12 {
-                        return Some(depth_plane(a, b, c, za, zb, zc));
+                        let depth = depth_plane(a, b, c, za, zb, zc);
+                        if depth.finite() {
+                            return Some(depth);
+                        }
                     }
                 }
             }
@@ -148,9 +155,29 @@ fn depth_plane(a: Point, b: Point, c: Point, za: f64, zb: f64, zc: f64) -> Plane
     let x = b - a;
     let y = c - a;
     let area = x.cross(y);
-    let zx = ((zb - za) * y.y - (zc - za) * x.y) / area;
-    let zy = (x.x * (zc - za) - y.x * (zb - za)) / area;
-    PlaneDepth([zx, zy, za - zx * a.x - zy * a.y])
+    if area != 0. && area.is_finite() {
+        let zx = ((zb - za) * y.y - (zc - za) * x.y) / area;
+        let zy = (x.x * (zc - za) - y.x * (zb - za)) / area;
+        let depth = PlaneDepth([zx, zy, za - zx * a.x - zy * a.y]);
+        if depth.finite() {
+            return depth;
+        }
+    }
+    let scale = x.x.abs().max(x.y.abs()).max(y.x.abs()).max(y.y.abs());
+    if scale > 0. && scale.is_finite() {
+        let xn = Point::new(x.x / scale, x.y / scale);
+        let yn = Point::new(y.x / scale, y.y / scale);
+        let normalized_area = xn.cross(yn);
+        if normalized_area != 0. && normalized_area.is_finite() {
+            let zx = ((zb - za) * yn.y - (zc - za) * xn.y) / normalized_area / scale;
+            let zy = (xn.x * (zc - za) - yn.x * (zb - za)) / normalized_area / scale;
+            let depth = PlaneDepth([zx, zy, za - zx * a.x - zy * a.y]);
+            if depth.finite() {
+                return depth;
+            }
+        }
+    }
+    PlaneDepth([f64::NAN; 3])
 }
 
 #[derive(Clone, Copy)]
@@ -434,8 +461,23 @@ impl<'a> Collector<'a> {
         let (br, _, _) = world.point(Point::new(node.width, node.height))?;
         let (c, _, zc) = world.point(Point::new(0., node.height))?;
         let [ma, mb, mc, md, _, _] = placement.0;
-        let facing = (b - a).cross(c - a) / ((ma * md - mb * mc) * node.width * node.height);
-        if facing.abs() < 1e-12 || facing < 0. && backface_hidden {
+        let placement_det = ma * md - mb * mc;
+        let raw_facing = (b - a).cross(c - a) / (placement_det * node.width * node.height);
+        let facing = if raw_facing.is_finite() && raw_facing.abs() >= 1e-12 {
+            raw_facing
+        } else {
+            let vx = (b.x - a.x) / node.width;
+            let vy = (b.y - a.y) / node.width;
+            let ux = (c.x - a.x) / node.height;
+            let uy = (c.y - a.y) / node.height;
+            let robust = (vx * uy - vy * ux) / placement_det;
+            if robust.is_finite() {
+                robust
+            } else {
+                raw_facing
+            }
+        };
+        if !facing.is_finite() || facing.abs() < 1e-12 || facing < 0. && backface_hidden {
             let mut patch = Projection::new(node.transform, false);
             patch.pivot_plane = pivot;
             self.patches.insert(id.into(), patch);
@@ -449,6 +491,12 @@ impl<'a> Collector<'a> {
             return Ok(());
         }
         let depth = depth_plane(a, b, c, za, zb, zc);
+        if !depth.finite() {
+            let mut patch = Projection::new(node.transform, false);
+            patch.pivot_plane = pivot;
+            self.patches.insert(id.into(), patch);
+            return Ok(());
+        }
         let sampled_fill = node.fills.iter().any(|paint| {
             paint.visible
                 && matches!(
@@ -668,11 +716,16 @@ pub(crate) fn project_scene(
                 opacity: face.node.opacity,
             })
             .collect::<Vec<_>>();
-        planes.extend(collector.extrusion_planes.iter().map(|plane| MaterialPlane {
-            paints: &plane.paints,
-            depth: plane.depth,
-            opacity: plane.opacity,
-        }));
+        planes.extend(
+            collector
+                .extrusion_planes
+                .iter()
+                .map(|plane| MaterialPlane {
+                    paints: &plane.paints,
+                    depth: plane.depth,
+                    opacity: plane.opacity,
+                }),
+        );
         frame_patch.composed = true;
         frame_patch.extruded |= has_extrusion;
         frame_patch.hide_fills = true;
@@ -741,8 +794,7 @@ pub(crate) fn project_scene(
             }
             parts.push((face.extrusion.clone(), true));
             let (merged, even_odd) = crate::spatial::merge_shape_contours(&parts);
-            patch.viewport_geometry =
-                outline_geometry(&merged, face.scene_to_local, even_odd).ok();
+            patch.viewport_geometry = outline_geometry(&merged, face.scene_to_local, even_odd).ok();
             patch.extruded = true;
         }
         patch.paint_projected = face.paint_projection.is_some();

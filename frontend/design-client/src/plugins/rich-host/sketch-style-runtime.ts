@@ -32,15 +32,16 @@ export const SKETCH_STYLE_SOURCE = `
 
   function applyStyleObject(node, styleObj) {
     if (!styleObj || typeof styleObj !== 'object') return
+    const size = sketchNodeSize(node)
     if (typeof styleObj.opacity === 'number') node.opacity = Math.max(0, Math.min(1, styleObj.opacity))
     if (styleObj.blendingMode !== undefined) node.blendMode = resolveSketchBlendingMode(styleObj.blendingMode)
     if (Array.isArray(styleObj.fills)) {
-      node.fills = styleObj.fills.map(sketchFillToFigma)
+      node.fills = styleObj.fills.map(function (fill) { return sketchFillToFigma(fill, size) })
     }
     if (Array.isArray(styleObj.borders)) {
       const fallbackWeight = typeof node.strokeWeight === 'number' ? node.strokeWeight : 1
       const strokes = styleObj.borders.map(function (b) {
-        const fill = sketchFillToFigma(b)
+        const fill = sketchFillToFigma(b, size)
         const thickness = b && typeof b.thickness === 'number' ? b.thickness : fallbackWeight
         if (typeof thickness === 'number' && Number.isFinite(thickness) && thickness >= 0) fill.strokeWeight = thickness
         return fill
@@ -95,7 +96,7 @@ export const SKETCH_STYLE_SOURCE = `
   }
 
   function makeLiveSketchFills(node) {
-    const list = figmaFillsToSketch(node.fills)
+    const list = figmaFillsToSketch(node.fills, sketchNodeSize(node))
     for (let i = 0; i < list.length; i++) {
       const item = list[i]
       Object.defineProperty(item, 'enabled', {
@@ -289,7 +290,7 @@ export const SKETCH_STYLE_SOURCE = `
         if (prop === 'blendingMode') return FIGMA_TO_SKETCH_BLENDING[node.blendMode] || 'Normal'
         if (prop === 'fills') return makeLiveSketchFills(node)
         if (prop === 'borders') {
-          return figmaFillsToSketch(node.strokes).map(function (border, index) {
+          return figmaFillsToSketch(node.strokes, sketchNodeSize(node)).map(function (border, index) {
             const read = function () {
               const strokes = Array.isArray(node.strokes) ? node.strokes : []
               return strokes[index] || border
@@ -389,12 +390,12 @@ export const SKETCH_STYLE_SOURCE = `
       }
     }
     const borders = (Array.isArray(info.borders) ? info.borders : []).map(function (border) {
-      const item = figmaFillsToSketch([border])[0]
+      const item = figmaFillsToSketch([border], [1, 1])[0]
       item.thickness = typeof border.thickness === 'number' ? border.thickness : 1
       return item
     })
     return {
-      fills: figmaFillsToSketch(Array.isArray(info.fills) ? info.fills : []),
+      fills: figmaFillsToSketch(Array.isArray(info.fills) ? info.fills : [], [1, 1]),
       borders: borders,
       shadows: shadows,
       innerShadows: innerShadows,

@@ -2,9 +2,29 @@ import { nestedPrototypeScroll, nestedPrototypeView } from './prototype-nested-s
 import { sketchVisibility } from './sketch-visibility'
 import type { SceneEntry } from './geometry'
 import type { Bounds, DesignDocument, Point } from './model'
-import type { PrototypeState } from './prototype'
+import { unwindMaintainedInteractions, type PrototypeState } from './prototype'
 
 export type SketchVisibilityMap = Map<string, { mode: 'show' | 'hide' | 'toggle'; trigger: 'hover' | 'press' | 'both' }>
+
+type ScrollPoint = { left: number; top: number }
+export function scalePrototypeScroll(point: ScrollPoint, scale: number): ScrollPoint {
+  return { left: point.left * scale, top: point.top * scale }
+}
+export function dividePrototypeScroll(point: ScrollPoint, scale: number): ScrollPoint {
+  return { left: point.left / scale, top: point.top / scale }
+}
+export function capturePrototypeScroll(
+  host: HTMLElement | null,
+  zoom: number,
+  css: { current: ScrollPoint },
+  design: { current: ScrollPoint },
+): ScrollPoint {
+  if (!host) return css.current
+  const position = { left: host.scrollLeft, top: host.scrollTop }
+  css.current = position
+  design.current = dividePrototypeScroll(position, zoom)
+  return position
+}
 
 export function collectSketchVisibilityRules(doc: DesignDocument): SketchVisibilityMap {
   const rules: SketchVisibilityMap = new Map()
@@ -92,15 +112,25 @@ export function pruneDeletedPrototypeVariables(state: PrototypeState, doc: Desig
 
 export function pruneDeletedOverlays(previousState: PrototypeState, doc: DesignDocument): PrototypeState {
   if (!previousState.overlays.some(id => !doc.nodes[id])) return previousState
+  const removed: string[] = []
   const overlays: string[] = []
   const overlayPositions: NonNullable<PrototypeState['overlayPositions']> = []
   previousState.overlays.forEach((id, index) => {
-    if (!doc.nodes[id]) return
+    if (!doc.nodes[id]) { removed.push(id); return }
     overlays.push(id)
-    const position = previousState.overlayPositions?.[index]
-    if (position) overlayPositions.push(position)
+    overlayPositions.push(previousState.overlayPositions?.[index])
   })
-  return { ...previousState, overlays, overlayPositions: overlayPositions.length ? overlayPositions : undefined }
+  const next: PrototypeState = {
+    ...previousState,
+    overlays,
+    // Keep every retained overlay aligned with its original position slot.
+    overlayPositions: overlayPositions.some(Boolean) ? overlayPositions : undefined,
+  }
+  if (previousState.maintainedInteractions) next.maintainedInteractions = structuredClone(previousState.maintainedInteractions)
+  if (previousState.layerVisibility) next.layerVisibility = { ...previousState.layerVisibility }
+  if (previousState.instanceStates) next.instanceStates = structuredClone(previousState.instanceStates)
+  unwindMaintainedInteractions(doc, next, removed)
+  return next
 }
 
 export function hoverOverlayLeaveSource(
@@ -140,11 +170,12 @@ export function installPrototypePointerPan(options: {
   const down = (event: globalThis.PointerEvent) => {
     if (event.button !== 0 || blocked || event.pointerType === 'touch') return
     const target = event.target as Element | null
-    if (target?.closest?.('.prototype-hotspot,button,input,select,textarea,a')) return
+    if (target?.closest?.('.prototype-hotspot,button,input,select,textarea,a,[data-prototype-overlay]')) return
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
   }
   const move = (event: globalThis.PointerEvent) => {
     if (!drag || event.pointerId !== drag.id) return
+    if (blocked) { drag = null; return }
     const dx = event.clientX - drag.x, dy = event.clientY - drag.y
     if (!drag.moved) {
       if (Math.hypot(dx, dy) < 3) return

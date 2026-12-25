@@ -122,7 +122,7 @@ export function namedInstanceWeight(resource: FontResource | undefined, sourceNa
   const source = normalize(sourceName)
   if (!source) return
   const variations = parseEmbeddedFontVariations(resource)
-  if (!variations.instances.length) return
+  if (!variations?.instances.length) return
   const wght = variations.axes.find(axis => axis.tag === 'wght')
   if (!wght || !Number.isFinite(wght.min) || !Number.isFinite(wght.max)) return
   let best: { length: number; weight: number; conflicting: boolean } | undefined

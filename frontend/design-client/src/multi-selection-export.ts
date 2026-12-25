@@ -115,6 +115,8 @@ export async function buildMultiSelectionExportFiles(
     const fitted = row.isVector ? row.target : fitSketchExport(row.target, row.size, remaining + row.pixels)
     const rasterOpts = {
       jpegQuality: rowOpts.jpegQuality,
+      webpLossless: rowOpts.webpLossless,
+      webpQuality: rowOpts.webpQuality,
       saveForWeb: rowOpts.saveForWeb,
       interlacePng: rowOpts.interlacePng,
       progressiveJpeg: rowOpts.progressiveJpeg,

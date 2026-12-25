@@ -10,7 +10,7 @@ export type DesktopFile = { pendingCount?: number; handle: string; displayName: 
 export type WindowSourceReference = { handle: string; dirty?: boolean; externalChanged?: boolean }
 export type WindowSourceBinding = { handle: string; displayName: string; sourceKey?: string; readonly?: boolean; externalLock?: boolean; dirty?: boolean; externalChanged?: boolean }
 /** Bytes-only result of a host-owned import picker. Paths never reach the renderer. */
-export type DesktopPickedFile = { displayName: string; bytes: Uint8Array; relativePath?: string }
+export type DesktopPickedFile = { displayName: string; bytes: Uint8Array; relativePath?: string; sourceToken?: string; revealToken?: string }
 export type DesktopPickFilter = { name: string; extensions: readonly string[] }
 export type DesktopPickFilesRequest = { filters?: readonly DesktopPickFilter[]; multiple?: boolean; directory?: boolean }
 export type DesktopPickFilesResult = { files: DesktopPickedFile[] }
@@ -40,11 +40,12 @@ export type SketchViewCommand = 'sketch-find-color' | 'sketch-replace-library' |
   'sketch-select-next' | 'sketch-select-previous' | 'sketch-deselect' | 'sketch-show-canvas' | 'sketch-show-assets' |
   'sketch-assets-symbols' | 'sketch-assets-text' | 'sketch-assets-layer' | 'sketch-assets-color' | 'sketch-assets-frames' | 'sketch-assets-graphics' |
   'sketch-assets-view-grid' | 'sketch-assets-view-list' |
-  'sketch-insert-frame-template' | 'sketch-insert-graphic-template' | 'sketch-data-populate' |
+  'sketch-new-from-template' | 'sketch-replace-graphic-template' |
+  'sketch-insert-text-style' | 'sketch-insert-layer-style' | 'sketch-insert-frame-template' | 'sketch-insert-graphic-template' | 'sketch-data-populate' |
   'sketch-show-in-assets' | 'sketch-unlink-from-library' | 'sketch-view-external-components' |
   'sketch-toggle-agents' | 'sketch-start-agent-session'
   | 'sketch-run-script' | 'sketch-run-last-plugin' | 'sketch-show-plugins-folder' | 'sketch-start-mcp-server' | 'sketch-copy-layer-id'
-export type DesktopCommand = `plugin-launch:${string}` | 'figma-show-comments' | 'figma-show-annotations' | 'figma-run-last-plugin' | 'figma-show-plugins-folder' | 'show-version-history' | 'save-version-history' | 'open-layer-find' | 'find-and-replace' | 'collapse-layers' | 'toggle-dev-mode' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'place-image' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'close-tab' | 'close-window' | 'quit-app' | 'detach-tab-window' | 'merge-all-windows' | 'appearance-system' | 'appearance-light' | 'appearance-dark' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
+export type DesktopCommand = `plugin-launch:${string}` | `sketch-insert-data:${string}` | `sketch-populate-data:${string}` | 'figma-show-comments' | 'figma-show-annotations' | 'figma-run-last-plugin' | 'figma-show-plugins-folder' | 'figma-import-plugin' | 'figma-hot-reload-plugin' | 'figma-toggle-plugin-console' | 'figma-import-widget' | 'figma-manage-widgets' | 'figma-select-all-widgets' | 'figma-code-connect' | 'show-version-history' | 'save-version-history' | 'open-layer-find' | 'find-and-replace' | 'collapse-layers' | 'toggle-dev-mode' | SketchViewCommand | EditorCommand | SketchLayerAction | 'insert-rounded-rectangle' | 'insert-triangle' | 'toggle-ui' | 'toggle-property-labels' | 'shortcut-reference' | 'settings' | 'revert' | 'command-search' | 'preview-prototype' | 'automation-settings' | 'plugins' | 'open' | 'openPending' | 'save' | 'saveAs' | 'duplicate-document' | 'export-all-assets' | 'export-frames-pdf' | 'export-png' | 'export-fig' | 'export-sketch' | 'export-comments-csv' | 'place-image' | 'page-setup' | 'print-document' | 'new' | 'recover' | 'reopen-closed-tab' | 'close-tab' | 'close-window' | 'quit-app' | 'detach-tab-window' | 'merge-all-windows' | 'appearance-system' | 'appearance-light' | 'appearance-dark' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'zoomIn' | 'zoomOut' | 'zoom100' | 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-html' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'select-all' | 'duplicate' | 'group' | 'ungroup' | 'delete' | 'zoom-fit' | 'zoom-selection' | 'center-selection' | 'reclaim-memory'
 export type PluginDirectoryGrant = {
   grant: string; disabled?: true; manifestText: string; displayName: string; sketchFiles?: string[]; sketchResources?: string[]
   sketchCommandIndex?: import('../../design-desktop/src/sketch-manifest-admission.mjs').SketchCommandIndex
@@ -138,7 +139,7 @@ export type WorkspaceSaveDelta = {
 }
 export type WorkspaceRootSelection = { selectionId: string; displayName: string; isDefault: boolean }
 export interface WorkspaceRootBridge {
-  status(): Promise<DesktopResult<{ displayName: string; isDefault: boolean; canSwitch: boolean }>>
+  status(): Promise<DesktopResult<{ displayName: string; isDefault: boolean; canSwitch: boolean; workspaceId?: string }>>
   select(): Promise<DesktopResult<WorkspaceRootSelection>>
   useDefault(): Promise<DesktopResult<WorkspaceRootSelection>>
   /** Requests the existing native close handshake; activation occurs only after approval. */
@@ -275,6 +276,16 @@ export interface VideoEncodeBridge {
   encode(request: { format: 'mp4' | 'webm'; fps: number; frames: Uint8Array[]; audio?: Uint8Array }): Promise<VideoEncodeResult>
   decodeAudio?(request: { format: 'aac' | 'mpa' | 'mp3' | 'wav'; bytes: Uint8Array }): Promise<
     { status: 'ok'; bytes: Uint8Array } | { status: 'error'; code: string; message: string }>
+}
+/** Host-owned local speech-to-text permission policy. Default-off: a missing
+ * bridge or disabled policy keeps the composer dictation button unavailable.
+ * Engine names only describe the host/browser local recognizer; no cloud
+ * fallback is ever attempted from the renderer. */
+export type LocalSpeechToTextStatus = {
+  enabled: boolean
+  available: boolean
+  engine?: string
+  reason?: string
 }
 export type PrivacyAction = 'mask' | 'warn' | 'block'
 export type PrivacyConfigView = {
@@ -425,8 +436,23 @@ export type DesktopPrintRequest = {
   requestId?: string
   deviceName?: string
 }
+export type DesktopSketchTextFeatureOption = {
+  tag: string
+  zh: string
+  en: string
+  checked?: boolean
+  defaultOn?: boolean
+}
+export type DesktopSketchDataSourceOption = {
+  id: string
+  name: string
+  kind: 'text' | 'json' | 'images'
+  builtin?: boolean
+}
 export type DesktopSketchViewOptions = {
   frameOrder?: 'ltr' | 'rtl'
+  textFeatures?: DesktopSketchTextFeatureOption[]
+  dataSources?: DesktopSketchDataSourceOption[]
   libraryEdit?: 'none' | 'available' | 'unavailable'
   librarySwap?: 'none' | 'all' | 'selection'
   commandBar: string
@@ -585,7 +611,28 @@ export interface DesktopBridge {
     remove(body: { id: string }): Promise<DesktopResult<{ stats?: DesignKnowledgeStats }>>
     search(body: { query: string; limit?: number }): Promise<DesktopResult<{ hits: DesignKnowledgeHit[] }>>
   }
+  /** Trusted host permission policy + local recognizer admission for dictation. */
+  readonly speechToText?: {
+    status(): Promise<DesktopResult<LocalSpeechToTextStatus>>
+  }
   readonly designAi?: import('./design-ai/types').DesignAiBridge
+  /** Local Make Kits assembled from the canvas library, Markdown specs, and codebase manifest. */
+  readonly makeKits?: {
+    list(): Promise<DesktopResult<{ kits: Array<import('./design-ai/make-kits-types').MakeKit> }>>
+    save(body: { kit: import('./design-ai/make-kits-types').MakeKit }): Promise<DesktopResult<{ kit: import('./design-ai/make-kits-types').MakeKit }>>
+    remove(body: { id: string }): Promise<DesktopResult>
+  }
+  /** Host-authorized local source directory for the visual code editor. No paths cross the bridge. */
+  readonly localCodebase?: {
+    open(): Promise<DesktopResult<{ handle: string; rootName: string; files: Array<{ fileId: string; path: string; content: string }>; truncated: boolean }>>
+    write(request: { handle: string; fileId: string; content: string }): Promise<DesktopResult<{ fileId: string; bytes: number }>>
+    close(request: { handle: string }): Promise<DesktopResult>
+  }
+  /** Local prompt attachment extraction helpers (bounded offline audio transcription). */
+  readonly designAttachments?: {
+    status(): Promise<DesktopResult<{ transcriptionAvailable: boolean; engine?: string }>>
+    transcribeAudio(request: { name: string; mimeType: string; bytes: Uint8Array }): Promise<DesktopResult<{ text: string; truncated?: boolean }>>
+  }
   readonly codeConnect?: {
     list(request: { documentId: string }): Promise<DesktopResult<{ mappings: import('./code-connect').CodeConnectMapping[]; catalogRevision?: number }>>
     save(request: {
@@ -800,6 +847,9 @@ export interface DesktopBridge {
   pickFontFiles?(): Promise<DesktopResult<DesktopPickFilesResult>>
   /** Generic bounded host picker replacing renderer <input type="file"> surfaces (#5436). */
   pickFiles?(request?: DesktopPickFilesRequest): Promise<DesktopResult<DesktopPickFilesResult>>
+  /** Reveal a host-picked file in Finder/Explorer using its opaque source/reveal token. */
+  revealPickedFile?(request: string | { token: string }): Promise<DesktopResult>
+  pickedFileExists?(request: { token: string }): Promise<DesktopResult<{ exists: boolean }>>
   openExternalLink?(request: { url: string }): Promise<DesktopResult<{ url: string }>>
   onSketchDownload?(callback: (receipt: {url:string; completed:boolean})=>void): () => void
   openPickedFile?(file: File): Promise<DesktopResult<DesktopFile>>
@@ -875,6 +925,7 @@ export interface DesktopBridge {
   setDirty(dirty: boolean): Promise<void>
   onCommand(callback: (command: DesktopCommand) => void): () => void
   onCloseRequested(callback: (request: { requestId: string; intent?: 'tab' }) => void): () => void
+  onCloseCancelled?(callback: (request: { requestId: string }) => void): () => void
   acknowledgeClose?(notice: { requestId: string; state: 'awaiting-user' | 'saving' }): Promise<{ accepted: boolean }>
   respondToClose(response: { allow: boolean; requestId: string }): Promise<{ accepted: boolean }>
   onDeepLink?(callback: (link: { documentId: string; nodeId?: string; pageId?: string }) => void): () => void

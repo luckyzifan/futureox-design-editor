@@ -245,10 +245,10 @@ export function createExportActions({
       if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); notifyExportBusy(); return }
       setMenu(false)
       editor.notify('正在生成原生 .fig 文件…', { key: 'figExportGenerating' })
-      const { bytes, omittedPresetFormats, fidelityNotes } = await exportFigInWorker(request.document, request.signal)
+      const { bytes, omittedPresetFormats, fidelityNotes, affectedLayers } = await exportFigInWorker(request.document, request.signal)
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
       if (fidelityNotes?.length) {
-        const approved = await figReview.approve(fidelityNotes, request.signal)
+        const approved = await figReview.approve(fidelityNotes, request.signal, affectedLayers)
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
         if (!approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
       }
@@ -300,12 +300,12 @@ export function createExportActions({
       request = exports.begin(editor, 'menu:export-refusal-choice')
       if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); notifyExportBusy(); return }
       if (prompt.kind === 'fig') {
-        const { bytes, discardedFeatures, fidelityNotes, omittedPresetFormats } = await exportFigRelaxedInWorker(prompt.document, request.signal, prompt.pageId)
+        const { bytes, discardedFeatures, fidelityNotes, omittedPresetFormats, affectedLayers } = await exportFigRelaxedInWorker(prompt.document, request.signal, prompt.pageId)
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
         // The strict encoder reports its first refusal. Review the entire
         // compatibility copy before writing, including any additional losses.
         setExportRefusalChoice(null)
-        const approved = await figReview.approve([...discardedFeatures, ...(fidelityNotes ?? [])], request.signal)
+        const approved = await figReview.approve([...discardedFeatures, ...(fidelityNotes ?? [])], request.signal, affectedLayers)
         if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
         if (!approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
         const saved = await saveSingleExportBytes(exportFileName(prompt.label, 'fig'), bytes, { locale })

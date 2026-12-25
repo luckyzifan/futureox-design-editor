@@ -1,4 +1,5 @@
 import type { DesignDocument, Page } from './model'
+import { hasControlCharacters } from './shared/text'
 
 /** Inert Figma file receipt. It round-trips through save/open and does not execute variables. */
 export type FigDocumentReceipt = {
@@ -91,7 +92,7 @@ export function canDeletePage(doc: DesignDocument, pageId: string): boolean {
  * one other real page remains so the document never ends up with zero selectable pages. */
 export function canRenamePageTo(doc: DesignDocument, pageId: string, nextName: string): boolean {
   const trimmed = nextName.trim()
-  if (!trimmed) return false
+  if (!trimmed || hasControlCharacters(trimmed)) return false
   const target = doc.pages.find(page => page.id === pageId)
   if (!target) return false
   if (!pageDivider({ ...target, name: trimmed })) return true

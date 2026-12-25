@@ -140,6 +140,44 @@ fn variable_tent_matches_a_uniform_integer_radius() {
 }
 
 #[test]
+fn variable_tent_fractional_near_ties_match_the_portable_q24_kernel() {
+    // radius 5/16 gives exact binary64 half-byte ties for this pattern while
+    // the Q24 side weight rounds down; both paths must pick the same byte.
+    let rect = Rect::new(0, 0, 3, 3);
+    let mut source = Surface::new(rect).unwrap();
+    for pixel in &mut source.pixels {
+        pixel.0 = [0., 0., 0., 1.];
+    }
+    for y in 0..3 {
+        for (x, red) in [(0, 16), (1, 0), (2, 128)] {
+            source.pixels[rect.index(x, y).unwrap()] = Pixel([red as f32 / 255., 0., 0., 1.]);
+        }
+    }
+    let field = crate::gradient_blur::CompositeField {
+        a: 0.,
+        b: 0.,
+        c: 0.,
+        start_count: 0.,
+        end_count: 0.,
+        smooth: false,
+    };
+    let radius = 5. / 16.;
+    let varying = variable_endpoint_tent(
+        &source,
+        &field,
+        radius,
+        radius,
+        crate::math::Point::default(),
+        false,
+    )
+    .unwrap();
+    let uniform = portable_tent_blur_edge(&source, radius, false).unwrap();
+    assert_eq!(varying.pixels, uniform.pixels);
+    let center = varying.at(1, 1).0[0];
+    assert_eq!((center * 255.).round_ties_even() as i32, 7);
+}
+
+#[test]
 fn vertical_ramp_rows_match_the_uniform_radius() {
     let rect = Rect::new(0, 0, 96, 80);
     let mut source = Surface::new(rect).unwrap();

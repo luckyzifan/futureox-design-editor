@@ -18,12 +18,15 @@ export function appMenuLabel(label: Label, locale: AppMenuLocale): string {
 }
 
 const appearanceGroup: Label = { 'zh-CN': '外观', en: 'Appearance' }
+const pinGroup: Label = { 'zh-CN': '固定', en: 'Pin' }
 
 const fileMenu = (sketch: boolean): AppMenu => ({
   id: 'file',
   label: { 'zh-CN': '文件', en: 'File' },
   items: [
     cmd('new', '新建', 'New', 'new'),
+    ...(sketch ? [cmd('sketch-new-from-template', '从模板新建…', 'New from Template…', 'sketch-new-from-template')] : []),
+    cmd('file-rename', '重命名', 'Rename', 'rename'),
     cmd('new-page', '新建页面', 'New Page', 'new-page'),
     ...(sketch ? [
       cmd('sketch-open-workspace', '打开工作区文档…', 'Open Workspace Document…', 'sketch-open-workspace'),
@@ -46,6 +49,7 @@ const fileMenu = (sketch: boolean): AppMenu => ({
     ...(!sketch ? [cmd('place-image', '置入图片…', 'Place Image…', 'place-image')] : []),
     cmd('export-fig', '导出 Figma（原生 .fig）', 'Export Figma (.fig)', 'export-fig'),
     cmd('export-sketch', '导出 Sketch（兼容格式）', 'Export Sketch (.sketch)', 'export-sketch'),
+    cmd('export-comments-csv', '导出评论为 CSV…', 'Export Comments to CSV…', 'export-comments-csv'),
     sep,
     cmd('page-setup', '打印设置…', 'Page Setup…', 'page-setup'),
     cmd('print-document', '打印…', 'Print…', 'print-document'),
@@ -275,6 +279,8 @@ const sketchMenus: AppMenu[] = [
       cmd('set-tool-slice', '切片', 'Slice', 'set-tool-slice'),
       cmd('place-image', '图片…', 'Image…', 'place-image'),
       sep,
+      cmd('sketch-insert-text-style', '文字样式…', 'Text Style…', 'sketch-insert-text-style'),
+      cmd('sketch-insert-layer-style', '图层样式…', 'Layer Style…', 'sketch-insert-layer-style'),
       cmd('sketch-insert-frame-template', '画框模板…', 'Frame Template…', 'sketch-insert-frame-template'),
       cmd('sketch-insert-graphic-template', '图形模板…', 'Graphic Template…', 'sketch-insert-graphic-template'),
     ],
@@ -288,6 +294,7 @@ const sketchMenus: AppMenu[] = [
       cmd('size-to-fill', '调整为填充', 'Size to Fill', 'size-to-fill'),
       cmd('create-component', '创建组件', 'Create Component', 'create-component'),
       cmd('sketch-replace-with-component', '替换组件…', 'Replace Component…', 'sketch-replace-with-component'),
+      cmd('sketch-replace-graphic-template', '替换图形模板…', 'Replace Graphic Template…', 'sketch-replace-graphic-template'),
       sep,
       cmd('sketch-send-components', '发送至“组件”页面', 'Send to “Components” Page', 'sketch-send-components'),
       cmd('sketch-show-in-assets', '在资源视图中显示', 'Show in Assets View', 'sketch-show-in-assets'),
@@ -319,6 +326,7 @@ const sketchMenus: AppMenu[] = [
       cmd('sketch-remove-unused-styles', '移除未使用的样式', 'Remove Unused Styles', 'sketch-remove-unused-styles'),
       sep,
       cmd('sketch-style-create', '创建样式', 'Create Style', 'sketch-style-create'),
+      cmd('sketch-style-rename', '重命名样式', 'Rename Style', 'sketch-style-rename'),
       cmd('sketch-style-detach', '取消样式链接', 'Detach from Style', 'sketch-style-detach'),
       cmd('sketch-style-update', '更新样式', 'Update Style', 'sketch-style-update'),
       cmd('sketch-style-reset', '重设覆盖', 'Reset Overrides', 'sketch-style-reset'),
@@ -346,6 +354,16 @@ const sketchMenus: AppMenu[] = [
       cmd('sketch-refresh-data', '刷新数据', 'Refresh Data', 'sketch-refresh-data'),
       cmd('sketch-data-populate', '数据源…', 'Data Source…', 'sketch-data-populate'),
       sep,
+      cmd('auto-pin-selection', '自动固定', 'Auto Pin', 'auto-pin-selection', pinGroup),
+      cmd('auto-pin-contents', '自动固定内容', 'Auto Pin Contents', 'auto-pin-contents', pinGroup),
+      cmd('pin-left', '固定到左侧', 'Pin to Left', 'pin-left', pinGroup),
+      cmd('pin-right', '固定到右侧', 'Pin to Right', 'pin-right', pinGroup),
+      cmd('pin-top', '固定到顶部', 'Pin to Top', 'pin-top', pinGroup),
+      cmd('pin-bottom', '固定到底部', 'Pin to Bottom', 'pin-bottom', pinGroup),
+      cmd('pin-all', '固定到全部', 'Pin to All', 'pin-all', pinGroup),
+      cmd('pin-none', '不固定', 'Pin to None', 'pin-none', pinGroup),
+      cmd('reset-pins', '将固定恢复为默认值', 'Reset Pins to Default', 'reset-pins', pinGroup),
+      sep,
       cmd('sketch-transform', '变换', 'Transform', 'sketch-transform'),
       cmd('toggle-rotation-origin', '旋转', 'Rotate', 'toggle-rotation-origin'),
       cmd('rotate-90-left', '向左旋转 90°', 'Rotate 90° Left', 'rotate-90-left'),
@@ -369,6 +387,7 @@ const sketchMenus: AppMenu[] = [
       cmd('flatten', '合并', 'Flatten', 'flatten'),
       sep,
       cmd('mask-selection', '用作蒙版', 'Use as Mask', 'mask-selection'),
+      cmd('mask-image', '蒙版图像', 'Mask Image', 'mask-image'),
       cmd('ignore-underlying-mask', '忽略底层蒙版', 'Ignore Underlying Mask', 'ignore-underlying-mask'),
       cmd('sketch-mask-outline', '轮廓蒙版', 'Outline Mask', 'sketch-mask-outline'),
       cmd('sketch-mask-alpha', '透明度蒙版', 'Alpha Mask', 'sketch-mask-alpha'),
@@ -478,7 +497,6 @@ const sketchMenus: AppMenu[] = [
       cmd('sketch-smart-ltr', '从左往右', 'Left to Right', 'sketch-smart-ltr'),
       cmd('sketch-smart-h-center', '居中对齐', 'Center', 'sketch-smart-h-center'),
       cmd('sketch-smart-rtl', '从右往左', 'Right to Left', 'sketch-smart-rtl'),
-      cmd('sketch-choose-smart-layout', '选择智能布局…', 'Choose Smart Layout…', 'sketch-choose-smart-layout'),
       cmd('sketch-toggle-smart-layout-pause', '暂停智能布局', 'Pause Smart Layout', 'sketch-toggle-smart-layout-pause'),
       sep,
       cmd('align-left', '左', 'Left', 'align-left'),
@@ -521,6 +539,8 @@ const figmaMenus: AppMenu[] = [
       cmd('auto-layout', '添加自动布局', 'Add Auto Layout', 'auto-layout'),
       cmd('create-component', '创建组件', 'Create Component', 'create-component'),
       cmd('combine-variants', '创建组件集', 'Create Component Set', 'combine-variants'),
+      cmd('toggle-multi-edit-variants', '同步编辑变体', 'Multi-edit variants', 'toggle-multi-edit-variants'),
+      cmd('check-designs', '检查设计', 'Check designs', 'check-designs'),
       cmd('detach-instance', '分离实例', 'Detach Instance', 'detach-instance'),
       cmd('go-to-main-component', '转到主组件', 'Go to Main Component', 'go-to-main-component'),
       cmd('reset-instance', '重置所有更改', 'Reset All Changes', 'reset-instance'),
@@ -619,6 +639,7 @@ const figmaMenus: AppMenu[] = [
 
 const mcpGroup = { 'zh-CN': 'MCP', en: 'MCP' }
 const developerGroup = { 'zh-CN': '开发者', en: 'Developer' }
+const developmentGroup = { 'zh-CN': '开发', en: 'Development' }
 
 const trailingMenus = (sketch = false): AppMenu[] => [
   {
@@ -639,8 +660,21 @@ const trailingMenus = (sketch = false): AppMenu[] => [
       cmd('figma-run-last-plugin', '运行上一个插件', 'Run Last Plugin', 'figma-run-last-plugin'),
       cmd('figma-show-plugins-folder', '显示插件文件夹', 'Show Plugins Folder', 'figma-show-plugins-folder'),
       cmd('figma-code-connect', 'Code Connect…', 'Code Connect…', 'figma-code-connect'),
+      sep,
+      cmd('figma-import-plugin', '从清单导入插件…', 'Import plugin from manifest…', 'figma-import-plugin', developmentGroup),
+      cmd('figma-hot-reload-plugin', '热重载插件', 'Hot reload plugin', 'figma-hot-reload-plugin', developmentGroup),
+      cmd('figma-toggle-plugin-console', '显示/隐藏控制台', 'Show/Hide console', 'figma-toggle-plugin-console', developmentGroup),
     ],
   },
+  ...(!sketch ? [{
+    id: 'widgets',
+    label: { 'zh-CN': '小组件', en: 'Widgets' },
+    items: [
+      cmd('widgets-import', '从清单导入小组件…', 'Import widget from manifest…', 'figma-import-widget'),
+      cmd('widgets-manage', '管理小组件…', 'Manage widgets…', 'figma-manage-widgets'),
+      cmd('widgets-select-all', '选择所有小组件', 'Select all widgets', 'figma-select-all-widgets'),
+    ],
+  }] : []),
   ...(!sketch ? [{
     id: 'automation',
     label: { 'zh-CN': '自动化', en: 'Automation' },
@@ -659,10 +693,75 @@ const trailingMenus = (sketch = false): AppMenu[] => [
 /** App-owned top menu model for the Linux desktop shell (#3399). The order
  * matches the native Electron menu per layout so users see the same command
  * groups after the system menu bar is hidden. */
-export function buildAppMenuBarModel(uiMode: UiMode): AppMenu[] {
+export type AppMenuBarModelOptions = {
+  dataSources?: readonly { id: string; name: string; kind: string }[]
+  textFeatures?: readonly { tag: string; zh: string; en: string; checked?: boolean; defaultOn?: boolean }[]
+}
+
+const DEFAULT_SKETCH_DATA_SOURCES = [
+  { id: 'builtin-names', name: '姓名', en: 'Names', kind: 'text' },
+  { id: 'builtin-roles', name: '职位', en: 'Roles', kind: 'text' },
+  { id: 'builtin-cities', name: '城市', en: 'Cities', kind: 'text' },
+  { id: 'builtin-avatars', name: '本地头像', en: 'Local Avatars', kind: 'images' },
+  { id: 'builtin-tile-patterns', name: '平铺图案', en: 'Tile Patterns', kind: 'images' },
+  { id: 'builtin-team-json', name: '团队成员卡片 (JSON)', en: 'Team Member Cards (JSON)', kind: 'json' },
+] as const
+
+export function buildAppMenuBarModel(uiMode: UiMode, options: AppMenuBarModelOptions = {}): AppMenu[] {
   const sketch = uiMode === 'sketch'
   const trailing = trailingMenus(sketch)
-  return sketch
-    ? [fileMenu(true), editMenu(true), ...sketchMenus, trailing[0], viewMenu(true), ...trailing.slice(1)]
-    : [fileMenu(false), editMenu(false), viewMenu(false), ...figmaMenus, ...trailing]
+  if (!sketch) return [fileMenu(false), editMenu(false), viewMenu(false), ...figmaMenus, ...trailing]
+  const dataGroup: Label = { 'zh-CN': '数据', en: 'Data' }
+  const sources = options.dataSources?.length
+    ? options.dataSources.map(source => ({ id: source.id, name: source.name, en: source.name }))
+    : DEFAULT_SKETCH_DATA_SOURCES
+  const insertDataItems: AppMenuItem[] = sources.map(source =>
+    ({ type: 'command', id: `sketch-insert-data:${source.id}`, label: { 'zh-CN': source.name, en: source.en },
+      command: `sketch-insert-data:${source.id}` as AppMenuCommand, group: dataGroup }))
+  const populateDataItems: AppMenuItem[] = sources.map(source =>
+    ({ type: 'command', id: `sketch-populate-data:${source.id}`, label: { 'zh-CN': source.name, en: source.en },
+      command: `sketch-populate-data:${source.id}` as AppMenuCommand, group: dataGroup }))
+  const featureItems: AppMenuItem[] = options.textFeatures?.length
+    ? options.textFeatures.map(feature => ({
+        type: 'command', id: `text-feature-${feature.tag}`,
+        label: { 'zh-CN': feature.zh, en: feature.en },
+        command: `text-feature-${feature.tag}` as AppMenuCommand,
+        checked: feature.checked, group: { 'zh-CN': 'OpenType 字体特性', en: 'OpenType Features' },
+      }))
+    : [
+        cmd('text-feature-liga', '常用连字', 'Standard Ligatures', 'text-feature-liga'),
+        cmd('text-feature-dlig', '罕见连字', 'Discretionary Ligatures', 'text-feature-dlig'),
+        cmd('text-feature-tnum', '等宽数字', 'Tabular Numbers', 'text-feature-tnum'),
+      ]
+  const menus = sketchMenus.map(menu => {
+    if (menu.id === 'insert') {
+      const index = menu.items.findIndex(item => item.type === 'command' && item.command === 'place-image')
+      const items = [...menu.items]
+      items.splice(index >= 0 ? index + 1 : items.length, 0, ...insertDataItems)
+      return { ...menu, items }
+    }
+    if (menu.id === 'layer') {
+      const index = menu.items.findIndex(item => item.type === 'command' && item.command === 'sketch-refresh-data')
+      const items = menu.items.filter(item => !(item.type === 'command' && (item.command === 'sketch-refresh-data' || item.command === 'sketch-data-populate')))
+      const dataCommands: AppMenuItem[] = [
+        ...populateDataItems,
+        cmd('sketch-refresh-data', '刷新数据', 'Refresh Data', 'sketch-refresh-data'),
+        cmd('sketch-detach-data', '断开数据源', 'Disconnect from Data Source', 'sketch-detach-data'),
+        cmd('sketch-data-populate', '数据源…', 'Data Source…', 'sketch-data-populate'),
+      ]
+      if (index >= 0) items.splice(Math.min(index, items.length), 0, ...dataCommands)
+      return { ...menu, items }
+    }
+    if (menu.id === 'text') {
+      const first = menu.items.findIndex(item => item.type === 'command' && item.command === 'text-feature-liga')
+      const last = menu.items.findIndex(item => item.type === 'command' && item.command === 'text-feature-tnum')
+      if (first >= 0 && last >= first) {
+        const items = [...menu.items]
+        items.splice(first, last - first + 1, ...featureItems)
+        return { ...menu, items }
+      }
+    }
+    return menu
+  })
+  return [fileMenu(true), editMenu(true), ...menus, trailing[0], viewMenu(true), ...trailing.slice(1)]
 }

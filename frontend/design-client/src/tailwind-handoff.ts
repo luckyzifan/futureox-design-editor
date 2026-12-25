@@ -417,13 +417,17 @@ function tailwindGapClasses(layout: AutoLayout, node: DesignNode): string[] {
   if (gap < 0) {
     classes.push(horizontal ? `-space-x-[${round(Math.abs(gap))}px]` : `-space-y-[${round(Math.abs(gap))}px]`)
   }
-  if (mainGap === 0 && crossGap === 0) return classes
+  if (mainGap === 0 && crossGap === 0 && !(lineGap < 0)) return classes
   if (mainGap > 0 && crossGap > 0 && mainGap === crossGap) {
     classes.push(twSpacing('gap', mainGap))
     return classes
   }
   if (!(gap < 0)) classes.push(twSpacing(horizontal ? 'gap-x' : 'gap-y', mainGap))
-  classes.push(twSpacing(horizontal ? 'gap-y' : 'gap-x', crossGap))
+  if (lineGap < 0) {
+    classes.push(horizontal ? `-space-y-[${round(Math.abs(lineGap))}px]` : `-space-x-[${round(Math.abs(lineGap))}px]`)
+  } else {
+    classes.push(twSpacing(horizontal ? 'gap-y' : 'gap-x', crossGap))
+  }
   return classes
 }
 
@@ -631,7 +635,8 @@ export function tailwindClassesForNode(
         const tokenColor = (token: string) => {
           const cleaned = token.replace(/\s+/g, '_')
           if (strokeAlpha >= 0.999) return cleaned
-          return `color-mix(in_srgb,${cleaned}_${round(strokeAlpha * 100)}%,transparent)`
+          const mixSpace = /color\(\s*display-p3\b/i.test(token) ? 'display-p3' : 'srgb'
+          return `color-mix(in_${mixSpace},${cleaned}_${round(strokeAlpha * 100)}%,transparent)`
         }
         const colorCss = strokeToken.syntax
           ? tokenColor(strokeToken.syntax)
@@ -769,8 +774,10 @@ function vectorSvgHtml(node: DesignNode, _document?: DesignDocument): string | u
   const d = safePathD(node, false) ?? safePathD(node, true)
   if (d) paths.push(`<path d="${escapeAttr(d)}" />`)
   if (!paths.length) paths.push(`<rect x="${viewport.viewX}" y="${viewport.viewY}" width="${viewport.viewW}" height="${viewport.viewH}" rx="0" />`)
+  const fillRule = node.vectorGeometry?.fillRule ?? node.network?.fillRule
   const attrs = [
     `fill="${escapeAttr(fill)}"`,
+    fillRule === 'evenodd' || fillRule === 'nonzero' ? `fill-rule="${fillRule}"` : '',
     `stroke="${escapeAttr(stroke)}"`,
     strokeWidth !== undefined ? `stroke-width="${strokeWidth}"` : '',
     strokePaint?.dash?.trim() ? `stroke-dasharray="${escapeAttr(strokePaint.dash)}"` : '',
@@ -843,7 +850,7 @@ export function exportDesignTailwindHtml(
       .map(childId => renderNode(childId, depth + 1, hasFlow, false, layoutMode))
       .filter(Boolean)
 
-    const vectorHtml = renderedChildren.length === 0 ? vectorSvgHtml(node) : undefined
+    const vectorHtml = renderedAsVector ? vectorSvgHtml(node) : undefined
     if (vectorHtml) return `${indent}<${tag}${labelAttr}${classAttr}>${vectorHtml}</${tag}>`
     if (renderedChildren.length === 0) {
       return `${indent}<${tag}${labelAttr}${classAttr}></${tag}>`

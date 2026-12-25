@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { unzipSync, strFromU8 } from 'fflate'
 import { blank, defaultLayout, defaultSizing, node, paint, stroke } from './model'
 import { emptySystem } from './design-system'
+import { pathNetwork } from './path-network'
 import { twTextDecoration } from './tailwind-code-utils'
 import { exportDesignTailwindHtml, exportDesignTailwindZip, tailwindExportZip } from './tailwind-handoff'
 // @ts-expect-error desktop host module has no TypeScript declarations
@@ -276,6 +277,18 @@ describe('Tailwind CSS v4 HTML handoff export', () => {
     expect(result.classesByNode[faded.id]).not.toContain('rgba(0,0,0,0)_0%')
   })
 
+  test('keeps negative wrapped-flex line gaps as overlapping space utilities (#5911)', () => {
+    const doc = blank('Tailwind negative line gap')
+    const wrapped = node('frame', 0, 0, 200, 60)
+    wrapped.layout = { ...defaultLayout(), mode: 'horizontal', wrap: true, gap: 12, lineGap: -4, padding: [0, 0, 0, 0] }
+    doc.nodes = { [wrapped.id]: wrapped }
+    doc.pages[0].children = [wrapped.id]
+    const result = exportDesignTailwindHtml(doc)
+    expect(result.classesByNode[wrapped.id]).toContain('gap-x-3')
+    expect(result.classesByNode[wrapped.id]).toContain('-space-y-[4px]')
+    expect(result.classesByNode[wrapped.id]).not.toContain('gap-y-0')
+  })
+
   test('preserves Display-P3, gradient interpolation/radial transform, clamps radii, and renders vectors once (#5908/#5910)', () => {
     const doc = blank('Tailwind fidelity')
     const p3 = node('rectangle', 0, 0, 100, 40)
@@ -332,6 +345,49 @@ describe('Tailwind CSS v4 HTML handoff export', () => {
     expect(leafResult.classesByNode[leaf.id]).not.toContain('bg-')
     expect(leafResult.classesByNode[leaf.id]).not.toContain('border-')
     expect(leafResult.html).toContain('fill="none"')
+  })
+
+  test('keeps relative context for auto-layout absolute children, pads vertical lines, and preserves boolean fill rules (#5908)', () => {
+    const doc = blank('Tailwind containment')
+    const row = node('frame', 0, 0, 200, 120)
+    row.layout = { ...defaultLayout(), mode: 'horizontal', gap: 8, padding: [0, 0, 0, 0] }
+    const absolute = node('rectangle', 10, 20, 40, 30)
+    absolute.sizing = { ...defaultSizing(), absolute: true }
+    const flowVector = node('star', 0, 0, 40, 40)
+    flowVector.fills = [paint('#ff0000')]
+    flowVector.strokes = [stroke('#0000ff', 2)]
+    row.children = [absolute.id, flowVector.id]
+    doc.nodes = { [row.id]: row, [absolute.id]: absolute, [flowVector.id]: flowVector }
+    doc.pages[0].children = [row.id]
+    const rowResult = exportDesignTailwindHtml(doc)
+    expect(rowResult.classesByNode[row.id]).toContain('relative')
+    expect(rowResult.classesByNode[flowVector.id]).toContain('relative')
+    expect(rowResult.classesByNode[flowVector.id]).not.toContain('bg-')
+    expect(rowResult.classesByNode[flowVector.id]).not.toContain('border-')
+
+    const shapeDoc = blank('Tailwind vector shapes')
+    const vertical = node('line', 10, 20, 0, 80)
+    vertical.fills = []
+    vertical.strokes = [stroke('#ff0000', 6)]
+    const boolean = node('vector', 0, 0, 100, 100)
+    boolean.booleanOperation = 'subtract'
+    boolean.network = pathNetwork('M0 0 H100 V100 H0 Z M25 25 H75 V75 H25 Z')
+    boolean.network.fillRule = 'evenodd'
+    boolean.fills = [paint('#ff0000')]
+    boolean.strokes = []
+    const operand = node('rectangle', 0, 0, 50, 50)
+    operand.name = 'BOOLEAN_OPERAND_SHOULD_NOT_RENDER'
+    boolean.children = [operand.id]
+    shapeDoc.nodes = { [vertical.id]: vertical, [boolean.id]: boolean, [operand.id]: operand }
+    shapeDoc.pages[0].children = [vertical.id, boolean.id]
+    const shapeResult = exportDesignTailwindHtml(shapeDoc)
+    expect(shapeResult.classesByNode[vertical.id]).toContain('w-[12px]')
+    expect(shapeResult.classesByNode[vertical.id]).toContain('h-[92px]')
+    expect(shapeResult.html).toContain('viewBox="-6 -6 12 92"')
+    expect(shapeResult.html).not.toContain('BOOLEAN_OPERAND_SHOULD_NOT_RENDER')
+    const booleanHtml = shapeResult.html.slice(shapeResult.html.lastIndexOf('<section'))
+    expect(booleanHtml.match(/<path/g)).toHaveLength(1)
+    expect(booleanHtml).toContain('fill-rule="evenodd"')
   })
 
   test('sanitizes WEB code syntax, respects bound paint visibility/opacity, and decorates only fully covered text (#5909)', () => {

@@ -146,6 +146,19 @@ test('component selection accent survives the display-worker wire without wideni
   expect(sameResidentFrame(wire, residentFrameMessage(withoutAccent))).toBe(false)
 })
 
+test('Sketch graphic hollow-handle flag survives the display-worker wire', () => {
+  const corners = [{ x: 10, y: 10 }, { x: 90, y: 10 }, { x: 90, y: 60 }, { x: 10, y: 60 }]
+  const base: ResidentFrame = {
+    view: { x: 0, y: 0, zoom: 1 }, width: 200, height: 200, dpr: 1, items: [],
+    overlay: { pixelGrid: false, selection: { corners, handles: true, owners: ['graphic'], uiMode: 'sketch', graphic: true } },
+  }
+  const wire = residentFrameMessage(base)
+  expect(wire.overlay?.selection?.graphic).toBe(true)
+  const plain = { ...base, overlay: { ...base.overlay!, selection: { ...base.overlay!.selection!, graphic: undefined } } }
+  expect(residentFrameMessage(plain).overlay?.selection?.graphic).toBeUndefined()
+  expect(residentFrameSignature(wire)).not.toBe(residentFrameSignature(residentFrameMessage(plain)))
+})
+
 test('Sketch outlines and neutral handles survive the display-worker handoff and pose changes', () => {
   const corners = [{ x: 10, y: 10 }, { x: 60, y: 10 }, { x: 60, y: 50 }, { x: 10, y: 50 }]
   const view = { x: 0, y: 0, zoom: 1 }

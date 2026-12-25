@@ -2,6 +2,7 @@ import { validColor } from './color'
 import {
   collectionInheritanceChain,
   listEffectiveVariablesForCollection,
+  variableValue as resolveVariableValue,
   type DesignSystem,
   type VariableCollection,
 } from './design-system'
@@ -18,6 +19,7 @@ import {
   type Stroke,
 } from './model'
 import { isPrototypeEasing, parseBezierEasing } from './prototype'
+import { readDtcgTokenMetadata } from './variable-tokens'
 import { utf8ByteLength } from './shared/encoding'
 import { validSharedCorners } from './sketch-shared-corners'
 import { readSharedStyleFade, validSketchFade } from './sketch-shared-fade'
@@ -519,9 +521,19 @@ function encodeVariables(
           }
         }
       } else {
-        const encoded = encodeVariableLiteral(variable.kind, raw, managed, variable.name)
-        type = encoded.type
-        value = encoded.value
+        const metadata = readDtcgTokenMetadata(system, id, mode)
+        if (metadata && Object.is(metadata.stored, raw) && (
+          metadata.type === 'dimension' || metadata.type === 'strokeStyle' ||
+          metadata.type === 'transition' || metadata.type === 'gradient' ||
+          metadata.type === 'typography' || metadata.type === 'shadow' || metadata.type === 'border'
+        )) {
+          type = metadata.type
+          value = JSON.parse(JSON.stringify(metadata.value))
+        } else {
+          const encoded = encodeVariableLiteral(variable.kind, raw, managed, variable.name)
+          type = encoded.type
+          value = encoded.value
+        }
       }
       const codeSyntax = variable.codeSyntax
       if (codeSyntax !== undefined) {
@@ -1217,6 +1229,7 @@ function encodeStyleBindings(
   target: ResolvedTarget,
   exported: ReadonlyMap<string, string[]>,
   code: LibraryTokenExportErrorCode,
+  targetForVariable?: (variableId: string) => ResolvedTarget | undefined,
 ) {
   if (bindings === undefined) return undefined
   if (!isRecord(bindings)) fail(code, 'bindings')
@@ -1237,8 +1250,9 @@ function encodeStyleBindings(
       name: variable.name,
     }
     if (parts) {
+      const referenceTarget = targetForVariable?.(variableId) ?? target
       const references: Record<string, string> = {}
-      for (const mode of target.collection.modes) references[mode] = `{variables.${mode}.${parts.join('.')}}`
+      for (const mode of referenceTarget.collection.modes) references[mode] = `{variables.${mode}.${parts.join('.')}}`
       entry.references = references
     } else {
       const targetCollection = system.collections?.[variable.collection]
@@ -1261,6 +1275,7 @@ function encodeStyles(
   entries: Array<[string, DesignSystem['styles'][string]]>,
   exported: ReadonlyMap<string, string[]>,
   ownership: StyleOwnership,
+  targetForVariable?: (variableId: string) => ResolvedTarget | undefined,
 ) {
   if (entries.length > MAX_LIBRARY_TOKEN_STYLES) fail('style-limit')
   const managed = !!doc.colorManagement
@@ -1327,6 +1342,7 @@ function encodeStyles(
         target,
         exported,
         'style-binding-invalid',
+        targetForVariable,
       )
       if (bindings) extensions['com.futureox.variableBindings'] = bindings
       token.$extensions = extensions
@@ -1382,7 +1398,8 @@ function sanitizeFilePart(value: string, fallback: string): string {
  *   with explicit `{variables.<mode>.<path>}` references for every exported
  *   mode; external bindings carry their collection and variable identity.
  */
-export function exportLibraryTokens(doc: DesignDocument, collectionId: string): LibraryTokenExportFile {
+export function exportLibraryTokens(doc: DesignDocument, collectionId?: string): LibraryTokenExportFile {
+  if (collectionId === undefined) return exportDocumentTokens(doc)
   const target = resolveTarget(doc, collectionId)
   const system = doc.designSystem
   if (!system) fail('collection-missing')
@@ -1454,6 +1471,315 @@ export function exportLibraryTokens(doc: DesignDocument, collectionId: string): 
 export function downloadLibraryTokens(file: LibraryTokenExportFile) {
   if (typeof document === 'undefined' || typeof URL === 'undefined' || !URL.createObjectURL) return
   const url = URL.createObjectURL(new Blob([file.json], { type: 'application/json' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = file.fileName
+  link.rel = 'noopener'
+  document.body.append(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+}
+
+export type DocumentTokenExportOptions = { libraryId?: string }
+export type LibraryTokenCssFile = { fileName: string; css: string }
+
+type DocumentTokenScope = {
+  system: DesignSystem
+  targets: ResolvedTarget[]
+  library: LibraryIdentity | null
+  libraryIds: string[]
+  styleTarget: ResolvedTarget
+}
+
+function documentIdentity(doc: DesignDocument): DocumentIdentity {
+  return {
+    id: typeof doc.id === 'string' ? doc.id : '',
+    name: typeof doc.name === 'string' ? doc.name : '',
+    schemaVersion: typeof doc.schemaVersion === 'number' ? doc.schemaVersion : 0,
+  }
+}
+
+function resolveDocumentScope(doc: DesignDocument, options: DocumentTokenExportOptions): DocumentTokenScope {
+  const system = doc.designSystem
+  if (!system) fail('collection-missing')
+  const libraries = system.libraries
+  if (libraries !== undefined && !isRecord(libraries)) fail('library-invalid')
+  const libraryKeys = Object.keys(libraries ?? {})
+  for (const key of libraryKeys) {
+    if (!key || /[\u0000-\u001f\u007f]/.test(key)) fail('library-invalid')
+  }
+  const libraryIds = libraryKeys.sort((a, b) => b.length - a.length || stableCompare(a, b))
+  const collections = isRecord(system.collections) ? system.collections : {}
+  const targets: ResolvedTarget[] = []
+  let library: LibraryIdentity | null = null
+  if (options.libraryId !== undefined) {
+    if (typeof options.libraryId !== 'string' || !options.libraryId) fail('library-missing')
+    if (!libraries || !Object.hasOwn(libraries, options.libraryId)) fail('library-missing')
+    library = resolveLibraryIdentity(options.libraryId, libraries[options.libraryId])
+    const prefix = `${library.id}/`
+    for (const collectionId of Object.keys(collections).sort(stableCompare)) {
+      if (!collectionId.startsWith(prefix)) continue
+      const target = resolveTarget(doc, collectionId)
+      if (target.source !== 'library' || target.library?.id !== library.id) fail('library-missing')
+      targets.push(target)
+    }
+  } else {
+    for (const collectionId of Object.keys(collections).sort(stableCompare)) {
+      let target: ResolvedTarget
+      try {
+        target = resolveTarget(doc, collectionId)
+      } catch (error) {
+        if (error instanceof LibraryTokenExportError && (
+          error.code === 'library-missing' || error.code === 'library-ambiguous' ||
+          error.code === 'library-invalid' || error.code === 'library-version-invalid')) continue
+        throw error
+      }
+      if (target.source === 'document') targets.push(target)
+    }
+  }
+  const source = options.libraryId !== undefined ? 'library' : 'document'
+  const styleTarget: ResolvedTarget = targets[0] ?? {
+    source,
+    library,
+    document: source === 'document' ? documentIdentity(doc) : null,
+    collection: {} as VariableCollection,
+    collectionId: '',
+    chain: [],
+    libraryIds,
+  }
+  return { system, targets, library, libraryIds, styleTarget }
+}
+
+function documentFileName(doc: DesignDocument, scope: DocumentTokenScope, extension: string) {
+  if (scope.library) return `${sanitizeFilePart(scope.library.name, 'library')}-v${scope.library.version}.tokens.${extension}`
+  const name = typeof doc.name === 'string' && doc.name.trim() ? doc.name : 'document'
+  return `${sanitizeFilePart(name, 'document')}.document.tokens.${extension}`
+}
+
+/**
+ * Export every local document collection (or every collection of one installed
+ * library version) together with the matching owned local/shared styles in a
+ * single deterministic DTCG-compatible JSON bundle.
+ */
+export function exportDocumentTokens(doc: DesignDocument, options: DocumentTokenExportOptions = {}): LibraryTokenExportFile {
+  const scope = resolveDocumentScope(doc, options)
+  const { system, targets, library, styleTarget } = scope
+  const ownership = readStyleOwnership(system)
+  const styleEntries = includedStyleIds(system, styleTarget, ownership)
+  if (!targets.length && !styleEntries.length) fail('collection-missing')
+  const mergedExported = new Map<string, string[]>()
+  const variableTargets = new Map<string, ResolvedTarget>()
+  const collectionEntries: Array<Record<string, unknown>> = []
+  const manifestCollections: Array<Record<string, unknown>> = []
+  let totalVariables = 0
+  for (const target of targets) {
+    const entries = listExportVariables(system, target.collectionId, target)
+    const variables = encodeVariables(doc, system, target, entries)
+    for (const [id, parts] of variables.exported) {
+      mergedExported.set(id, parts)
+      variableTargets.set(id, target)
+    }
+    totalVariables += entries.length
+    collectionEntries.push({
+      id: target.collectionId,
+      name: target.collection.name,
+      defaultMode: target.collection.defaultMode,
+      modes: [...target.collection.modes],
+      extendsCollectionId: target.collection.extendsCollectionId ?? null,
+      inheritanceChain: [...target.chain],
+      variables: variables.root,
+    })
+    manifestCollections.push({
+      id: target.collectionId,
+      name: target.collection.name,
+      defaultMode: target.collection.defaultMode,
+      modes: [...target.collection.modes],
+      extendsCollectionId: target.collection.extendsCollectionId ?? null,
+      inheritanceChain: [...target.chain],
+      variables: { count: entries.length, modes: [...target.collection.modes] },
+    })
+  }
+  const styles = encodeStyles(
+    doc,
+    system,
+    styleTarget,
+    styleEntries,
+    mergedExported,
+    ownership,
+    variableId => variableTargets.get(variableId),
+  )
+  const source = library ? 'library' : 'document'
+  const manifest: Record<string, unknown> = {
+    format: LIBRARY_TOKEN_FORMAT,
+    schemaVersion: 2,
+    scope: source,
+    source,
+    library: library ? {
+      id: library.id,
+      name: library.name,
+      version: library.version,
+      digest: library.digest,
+    } : null,
+    document: source === 'document' ? documentIdentity(doc) : null,
+    colorSpace: doc.colorManagement?.documentSpace ?? 'srgb',
+    colorManagement: doc.colorManagement ? {
+      documentSpace: doc.colorManagement.documentSpace,
+      referenceWhiteNits: doc.colorManagement.referenceWhiteNits,
+      peakLuminanceNits: doc.colorManagement.peakLuminanceNits,
+      ...(doc.colorManagement.compositingSpace !== undefined
+        ? { compositingSpace: doc.colorManagement.compositingSpace }
+        : {}),
+    } : null,
+    collections: manifestCollections,
+    variables: {
+      count: totalVariables,
+      collections: targets.length,
+    },
+    styles: {
+      source,
+      count: styles.counts.text + styles.counts.paint + styles.counts.effect + styles.counts.grid,
+      counts: {
+        text: styles.counts.text,
+        paint: styles.counts.paint,
+        effect: styles.counts.effect,
+        grid: styles.counts.grid,
+      },
+    },
+  }
+  const root: Record<string, unknown> = {
+    $extensions: { [LIBRARY_TOKEN_EXTENSION]: manifest },
+    collections: collectionEntries,
+    styles: styles.root,
+  }
+  const json = `${JSON.stringify(root, null, 2)}\n`
+  if (utf8ByteLength(json) > MAX_LIBRARY_TOKEN_BYTES) fail('output-too-large')
+  return { fileName: documentFileName(doc, scope, 'json'), json }
+}
+
+function cssSegment(value: string) {
+  const normalized = value.trim().replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+  return normalized || 'token'
+}
+function cssAttr(value: string) {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\u0000-\u001f\u007f]/g, '')
+}
+function cssVariableName(collectionName: string, tokenName: string, multi: boolean) {
+  const path = tokenName.split('/').map(cssSegment).join('-')
+  return multi ? `--${cssSegment(collectionName)}-${path}` : `--${path}`
+}
+function cssLiteral(value: unknown) {
+  if (typeof value === 'number') return String(value === 0 ? 0 : value)
+  if (typeof value === 'boolean') return value ? 'true' : 'false'
+  if (typeof value === 'string') return value
+  return undefined
+}
+function cssTokenValue(
+  system: DesignSystem,
+  target: ResolvedTarget,
+  id: string,
+  variable: DesignSystem['variables'][string],
+  mode: string,
+  multi: boolean,
+  included: ReadonlySet<string>,
+) {
+  const raw = effectiveRawValue(system, target.collectionId, target, id, variable, mode)
+  if (raw === undefined) return undefined
+  if (isRecord(raw) && typeof raw.alias === 'string') {
+    const alias = raw.alias
+    const aliasVariable = system.variables?.[alias]
+    if (aliasVariable && included.has(alias)) {
+      const aliasCollection = system.collections[aliasVariable.collection]
+      if (aliasCollection) {
+        const name = cssVariableName(aliasCollection.name, aliasVariable.name, multi)
+        return `var(${name})`
+      }
+    }
+    try {
+      const modes = { ...system.activeModes, [target.collectionId]: mode }
+      const resolved = resolveVariableValue(system, alias, modes, new Set<string>(), target.collectionId)
+      const literal = cssLiteral(resolved)
+      if (literal !== undefined) return literal
+    } catch {
+      return undefined
+    }
+    return undefined
+  }
+  const metadata = readDtcgTokenMetadata(system, id, mode)
+  if (metadata && Object.is(metadata.stored, raw) && metadata.type === 'dimension' && isRecord(metadata.value)) {
+    const amount = metadata.value.value
+    const unit = metadata.value.unit
+    if ((typeof amount === 'number' || typeof amount === 'string') && typeof unit === 'string')
+      return `${amount}${unit}`
+  }
+  if (variable.kind === 'timing' && typeof raw === 'number') return `${raw}ms`
+  return cssLiteral(raw)
+}
+
+function buildDocumentCss(doc: DesignDocument, scope: DocumentTokenScope, header: string): LibraryTokenCssFile {
+  const { system, targets } = scope
+  const multi = targets.length > 1
+  const included = new Set<string>()
+  for (const target of targets) {
+    for (const entry of listExportVariables(system, target.collectionId, target)) included.add(entry.id)
+  }
+  const blocks: string[] = []
+  for (const target of targets) {
+    const entries = listExportVariables(system, target.collectionId, target)
+    const modes = [target.collection.defaultMode, ...target.collection.modes.filter(mode => mode !== target.collection.defaultMode)]
+    for (const mode of modes) {
+      const declarations: string[] = []
+      for (const { id, variable } of entries) {
+        if (!isRecord(variable) || variable.kind === undefined) continue
+        const value = cssTokenValue(system, target, id, variable, mode, multi, included)
+        if (value === undefined) continue
+        const name = cssVariableName(target.collection.name, variable.name, multi)
+        declarations.push(`  ${name}: ${value};`)
+      }
+      if (!declarations.length) continue
+      const selector = !multi && mode === target.collection.defaultMode
+        ? ':root'
+        : multi
+          ? `[data-collection="${cssAttr(target.collection.name)}"][data-mode="${cssAttr(mode)}"]`
+          : `[data-mode="${cssAttr(mode)}"]`
+      blocks.push(`${selector} {\n${declarations.join('\n')}\n}`)
+    }
+  }
+  const css = `${header}\n\n${blocks.join('\n\n')}${blocks.length ? '\n' : ''}`
+  if (utf8ByteLength(css) > MAX_LIBRARY_TOKEN_BYTES) fail('output-too-large')
+  const fileName = scope.targets.length === 1
+    ? scope.targets[0].library
+      ? `${sanitizeFilePart(scope.targets[0].library.name, 'library')}-v${scope.targets[0].library.version}-${sanitizeFilePart(scope.targets[0].collection.name, 'collection')}.tokens.css`
+      : `${sanitizeFilePart(scope.targets[0].collection.name, 'collection')}.document.tokens.css`
+    : documentFileName(doc, scope, 'css')
+  return { fileName, css }
+}
+
+/** Multi-mode CSS custom properties for every local document collection. */
+export function exportDocumentTokensCss(doc: DesignDocument, options: DocumentTokenExportOptions = {}): LibraryTokenCssFile {
+  const scope = resolveDocumentScope(doc, options)
+  if (!scope.targets.length) fail('collection-missing')
+  return buildDocumentCss(doc, scope, `/* Futureox design tokens · ${scope.library ? `${scope.library.name} v${scope.library.version}` : 'document'} */`)
+}
+
+/** One collection as multi-mode CSS custom properties. */
+export function exportLibraryTokensCss(doc: DesignDocument, collectionId: string): LibraryTokenCssFile {
+  const target = resolveTarget(doc, collectionId)
+  const system = doc.designSystem
+  if (!system) fail('collection-missing')
+  const scope: DocumentTokenScope = {
+    system,
+    targets: [target],
+    library: target.library,
+    libraryIds: target.libraryIds,
+    styleTarget: target,
+  }
+  return buildDocumentCss(doc, scope, `/* Futureox design tokens · ${target.library ? `${target.library.name} v${target.library.version}` : 'document'} · ${target.collection.name} */`)
+}
+
+export function downloadLibraryTokensCss(file: LibraryTokenCssFile) {
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || !URL.createObjectURL) return
+  const url = URL.createObjectURL(new Blob([file.css], { type: 'text/css' }))
   const link = document.createElement('a')
   link.href = url
   link.download = file.fileName

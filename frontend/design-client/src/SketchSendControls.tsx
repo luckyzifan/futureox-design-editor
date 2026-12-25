@@ -5,6 +5,7 @@ import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { commitPendingEdits } from './pending-edits'
+import { useNoticeCountdown } from './notice-countdown'
 import {
   bindSketchSend, currentSendSelection, revealSentLayers, sendSelection, sendSketchLayers, sendTargets,
   suggestedSendPage, type SendSelection, type SentLayers,
@@ -13,6 +14,7 @@ import './sketch-send.css'
 
 type Prompt = { owner: SendSelection; newPage: boolean }
 type Destination = Parameters<typeof sendSketchLayers>[2]
+export const SEND_NOTICE_LIFETIME_MS = 6000
 export function SketchSendControls({ editor, canOpen }: { editor: Editor; canOpen: () => boolean }) {
   const en = useInterfacePreferences().locale === 'en'
   const [prompt, open] = useState<Prompt>()
@@ -21,6 +23,7 @@ export function SketchSendControls({ editor, canOpen }: { editor: Editor; canOpe
     const done = sendSketchLayers(editor, request, target)
     open(undefined); show(done)
   }
+  const remaining = useNoticeCountdown(!!sent, sent, SEND_NOTICE_LIFETIME_MS, () => show(undefined))
   useEffect(() => bindSketchSend(editor, (command, id) => {
     if (!canOpen() || !commitPendingEdits(editor) || !canOpen()) return
     const owner = sendSelection(editor)
@@ -30,11 +33,6 @@ export function SketchSendControls({ editor, canOpen }: { editor: Editor; canOpe
     else if (id) apply(owner, { id })
     else open({ owner, newPage: command === 'sketch-send-new-page' })
   }), [editor, canOpen])
-  useEffect(() => {
-    if (!sent) return
-    const timer = window.setTimeout(() => show(undefined), 6000)
-    return () => window.clearTimeout(timer)
-  }, [sent])
   const { page, doc, version } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const current = prompt && currentSendSelection(editor, prompt.owner)
   useEffect(() => { if (prompt && !current) open(undefined) }, [prompt, current])
@@ -53,6 +51,11 @@ export function SketchSendControls({ editor, canOpen }: { editor: Editor; canOpe
         canvas.focus({ preventScroll: true })
       show(undefined)
     }}>{en ? (roots.length > 1 ? 'Go to Layers' : 'Go to Layer') : '转到图层'}</button>
+    <button type="button" className="sketch-send-dismiss" aria-label={en ? 'Dismiss notification' : '关闭通知'}
+      title={en ? 'Dismiss notification' : '关闭通知'} onClick={() => show(undefined)}>×</button>
+    <div className="sketch-send-countdown" data-testid="sketch-send-countdown" data-countdown="true" aria-hidden="true">
+      <i style={{ width: `${Math.max(0, Math.min(100, remaining / SEND_NOTICE_LIFETIME_MS * 100))}%` }} />
+    </div>
   </div>
 }
 

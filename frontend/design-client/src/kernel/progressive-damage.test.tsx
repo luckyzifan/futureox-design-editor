@@ -671,6 +671,19 @@ async function navigationReturnFixture() {
   return { h, first, second, a, b }
 }
 
+test('repeated camera frames of one cached navigation sample reuse its published tiles without forcing another submit', async () => {
+  const { h, first } = await navigationReturnFixture()
+  worker.navigation = { active: true, suspended: false, sample: { active: true, sequence: 3, view: first.view } }
+  h.render(first); await settleRejected()
+  const firstReuse = surfaceParts(h.render(first)).compositor.props.reuseSequence
+  expect(firstReuse).toBeGreaterThan(0)
+  for (let i = 0; i < 8; i++) {
+    const nudged = { ...first, view: { ...first.view, x: first.view.x + i * 2, y: first.view.y - i } }
+    h.render(nudged); await settleRejected()
+    expect(surfaceParts(h.render(nudged)).compositor.props.reuseSequence).toBe(firstReuse)
+  }
+})
+
 test('default whole-navigation revisits retain the actual acknowledged texture after idle without a worker render', async () => {
   const { h, first, a } = await navigationReturnFixture(), before = worker.calls.length
   const now = performance.now(), clock = vi.spyOn(performance, 'now').mockReturnValue(now + 60_000)

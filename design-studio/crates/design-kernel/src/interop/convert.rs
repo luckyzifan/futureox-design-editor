@@ -48,7 +48,6 @@ pub use sections::{sketch_variant_source_changes, sketch_variant_source_changes_
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "source_size.rs"]
 mod source_size;
-
 #[derive(Debug)]
 pub enum Error {
     NotAZip(String),
@@ -63,7 +62,6 @@ pub enum Error {
     InvalidDocument(String),
     AmbiguousLibraryResource(String),
 }
-
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -91,7 +89,6 @@ impl std::fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
-
 type Result<T> = std::result::Result<T, Error>;
 
 // ---------------------------------------------------------------------------
@@ -977,7 +974,7 @@ impl<'a> Importer<'a> {
             out.push((
                 part,
                 Stroke {
-                    side_weights,
+                    side_weights, stroke_side: None,
                     start_marker,
                     end_marker,
                     id: String::new(),
@@ -1059,6 +1056,7 @@ impl<'a> Importer<'a> {
                     zoom_blur: None,
                     motion_angle: 0.,
                     motion_zoom_origin: None,
+                    shader: None,
                 });
             }
         }
@@ -1121,6 +1119,7 @@ impl<'a> Importer<'a> {
                     zoom_blur: None,
                     motion_angle: 0.,
                     motion_zoom_origin: None,
+                    shader: None,
                 });
             }
         };
@@ -1254,6 +1253,7 @@ impl<'a> Importer<'a> {
                         } else {
                             None
                         },
+                        shader: None,
                     });
                 }
             }
@@ -1347,10 +1347,10 @@ impl<'a> Importer<'a> {
             node.bindings
                 .insert("sketchLayerFromLibraryObjectID".into(), wire.into());
         }
-        node.graphic =
-            kind == "frame" && layer.get("groupBehavior").and_then(Value::as_i64) == Some(2);
-        node.sketch_template =
-            kind == "frame" && class != "symbolMaster" && bool_at(layer, "isTemplate");
+        // Sections default to unclipped; preserve an authored Sketch clip code.
+        if kind == "section" { node.clip = clipping == Some(1); }
+        node.graphic = kind == "frame" && layer.get("groupBehavior").and_then(Value::as_i64) == Some(2);
+        node.sketch_template = kind == "frame" && class != "symbolMaster" && bool_at(layer, "isTemplate");
         if kind == "frame" {
             let wire_id = sketch_id(&id);
             node.guides = crate::sketch::rulers::import(
@@ -2623,7 +2623,7 @@ impl<'a> Importer<'a> {
                                 .map(|weight| (weight as f32).clamp(1., 1000.)),
                             letter_spacing: run_spacing,
                             line_height: None,
-                            baseline_offset: None,
+                            baseline_offset: text_features::sketch_baseline_offset(a),
                         });
                         run_extras.push((
                             underline_extra,
@@ -4244,7 +4244,7 @@ impl<'a> Importer<'a> {
             node.bindings
                 .insert("sketchDataRaw".into(), binding.to_string());
         }
-        store_sketch_layer_flags(&mut node, layer);
+        store_sketch_layer_flags(&mut node, layer); sketch_styles::restore_sketch_node_userinfo_fields(&mut node, &user_ns);
         if node.kind == "slice" {
             if bool_at(layer, "hasBackgroundColor")
                 && let Some(bg) = layer.get("backgroundColor")
@@ -4380,7 +4380,7 @@ pub use sketch_export::{
     export_fig, export_sketch, export_sketch_baked, export_sketch_baked_report,
     export_sketch_report, export_sketch_report_with_options, export_sketch_with_options,
 };
-pub use sketch_export_compat::SketchExportOptions;
+pub use sketch_export_compat::{export_sketch_report_attributed, SketchExportAffectedLayer, SketchExportOptions};
 pub(crate) use sketch_export_compat::SketchExportRefusal;
 #[path = "sketch_image_appearance.rs"]
 mod sketch_image_appearance;

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES } from '../src/document-capacity.mjs'
 import { buildSketchMenus, buildTrailingMenus } from '../src/application-menu.mjs'
 import { DEEP_LINK_SCHEME, deepLinksFromArgv, parseDeepLinkUrl } from '../src/deep-link.mjs'
-import { LOCAL_PEER_LIFECYCLE_CHANNEL, mergePeerWindows, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizeHostSourceTransfer, sanitizeInitialSourceBinding, sanitizePeerMergeDocuments, sanitizeRendererSourceReference } from '../src/local-peer-lifecycle.mjs'
+import { LOCAL_PEER_LIFECYCLE_CHANNEL, localWindowLaunchArguments, mergePeerWindows, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizeHostSourceTransfer, sanitizeInitialSourceBinding, sanitizePeerMergeDocuments, sanitizeRendererSourceReference } from '../src/local-peer-lifecycle.mjs'
 import { encodeInitialSourceBinding, resolveRendererSourceTransfer } from '../src/local-peer-merge.mjs'
 import { createLocalWindowProfile, seedLocalWindowProfile } from '../src/local-window-profile.mjs'
 
@@ -45,6 +45,7 @@ async function startDesktopHost({ platform = 'darwin', argvExtra = [], prepare }
   const app = new EventEmitter()
   Object.assign(app, {
     commandLine: { appendSwitch() {}, getSwitchValue() { return '' } },
+    disableHardwareAcceleration() {},
     setName() {},
     setAppUserModelId() {},
     setUserTasks() {},
@@ -337,6 +338,112 @@ test('#2643.3: requestPeerChildrenQuit handles multiple children exiting cleanly
   a.exitCode = 0; a.connected = false; a.emit('exit', 0)
   b.exitCode = 0; b.connected = false; b.emit('exit', 0)
   assert.deepEqual(await pending, { ok: true, cancelled: false, asked: 2 })
+})
+
+test('#5975 requestPeerChildrenQuit does not commit clean siblings before a dirty peer cancels or approves', async () => {
+  const makeChild = () => Object.assign(new EventEmitter(), {
+    exitCode: null, signalCode: null, connected: true, sent: [],
+    send(msg, cb) { this.sent.push(msg); cb?.() },
+  })
+  const clean = makeChild(), dirty = makeChild()
+  const cancelled = requestPeerChildrenQuit([clean, dirty], { requestId: 'req-cancel' })
+  const requestId = clean.sent[0].requestId
+  assert.equal(requestId, 'req-cancel')
+  assert.equal(dirty.sent[0].type, 'quit-request')
+  clean.emit('message', { channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: 'quit-ready', requestId })
+  assert.equal(clean.sent.some(message => message.type === 'quit-commit'), false)
+  dirty.emit('message', { channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: 'quit-cancelled', requestId })
+  assert.deepEqual(await cancelled, { ok: false, cancelled: true, asked: 2 })
+  assert.equal(clean.sent.some(message => message.type === 'quit-commit'), false)
+  assert.equal(clean.sent.some(message => message.type === 'quit-abort'), true)
+
+  const clean2 = makeChild(), dirty2 = makeChild()
+  const approved = requestPeerChildrenQuit([clean2, dirty2], { requestId: 'req-commit' })
+  clean2.emit('message', { channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: 'quit-ready', requestId: 'req-commit' })
+  assert.equal(clean2.sent.some(message => message.type === 'quit-commit'), false)
+  dirty2.emit('message', { channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: 'quit-ready', requestId: 'req-commit' })
+  assert.equal(clean2.sent.some(message => message.type === 'quit-commit'), true)
+  assert.equal(dirty2.sent.some(message => message.type === 'quit-commit'), true)
+  for (const child of [clean2, dirty2]) { child.exitCode = 0; child.connected = false; child.emit('exit', 0) }
+  assert.deepEqual(await approved, { ok: true, cancelled: false, asked: 2 })
+})
+
+test('#5975 live-new-window forwards trusted host render policy flags and rejects cpu-only GPU bits', async () => {
+  assert.deepEqual(localWindowLaunchArguments({
+    packaged: false, appPath: '/app', peerId: 'peer-1', cpuOnly: true,
+    hdrDisplay: true, displayDither: true, imageMips: true, imageAtlas: true,
+  }), ['/app', '--local-peer=peer-1', '--core-cpu-only'])
+  assert.deepEqual(localWindowLaunchArguments({
+    packaged: true, appPath: '/ignored', peerId: 'peer-2', cpuOnly: false,
+    hdrDisplay: true, displayDither: true, imageMips: true, imageAtlas: true,
+  }), [
+    '--local-peer=peer-2', '--desktop-hdr-display', '--desktop-display-dither',
+    '--desktop-image-mips', '--desktop-image-atlas',
+  ])
+
+  const cpuOnly = await startDesktopHost({ argvExtra: ['--core-cpu-only'] })
+  try {
+    const docId = '10000000-0000-4000-8000-000000000011'
+    assert.equal((await cpuOnly.invoke('live-new-window', { id: docId })).status, 'ok')
+    const args = cpuOnly.spawnArgs.at(-1).args
+    assert.ok(args.includes('--core-cpu-only'))
+    assert.equal(args.includes('--desktop-hdr-display'), false)
+    assert.equal(args.includes('--desktop-display-dither'), false)
+  } finally { await cpuOnly.dispose() }
+
+  const policy = await startDesktopHost({ argvExtra: ['--desktop-hdr-display', '--desktop-display-dither'] })
+  try {
+    const docId = '10000000-0000-4000-8000-000000000012'
+    assert.equal((await policy.invoke('live-new-window', { id: docId })).status, 'ok')
+    const args = policy.spawnArgs.at(-1).args
+    assert.equal(args.filter(value => value === '--desktop-hdr-display').length, 1)
+    assert.equal(args.filter(value => value === '--desktop-display-dither').length, 1)
+    assert.equal(args.includes('--core-cpu-only'), false)
+  } finally { await policy.dispose() }
+})
+
+test('#5975 parent quit keeps clean child windows open until every child approves', async () => {
+  const state = await startDesktopHost({ platform: 'win32' })
+  try {
+    const docA = '10000000-0000-4000-8000-000000000021'
+    const docB = '10000000-0000-4000-8000-000000000022'
+    assert.equal((await state.invoke('live-new-window', { id: docA })).status, 'ok')
+    assert.equal((await state.invoke('live-new-window', { id: docB })).status, 'ok')
+    const [clean, dirty] = state.children
+    const closeCalls = state.closeCalls
+    state.electron.app.emit('before-quit', { preventDefault() {} })
+    await state.waitFor(() => clean.sent.some(m => m.type === 'quit-request') && dirty.sent.some(m => m.type === 'quit-request'))
+    const requestId = clean.sent.find(m => m.type === 'quit-request').requestId
+    clean.emit('message', { channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: 'quit-ready', requestId })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(clean.sent.some(m => m.type === 'quit-commit'), false)
+    dirty.emit('message', { channel: LOCAL_PEER_LIFECYCLE_CHANNEL, type: 'quit-cancelled', requestId })
+    await state.waitFor(() => clean.sent.some(m => m.type === 'quit-abort'))
+    assert.equal(clean.sent.some(m => m.type === 'quit-commit'), false)
+    assert.equal(state.closeCalls, closeCalls)
+    assert.equal(state.quitCalls, 0)
+  } finally { await state.dispose() }
+})
+
+test('#5975 cancelling a close flushes queued and duplicate deep links without a permanent dedupe short-circuit', async () => {
+  const state = await startDesktopHost({ platform: 'darwin' })
+  try {
+    const docId = '11111111-2222-4333-8444-555555555555'
+    const url = `futureox-design:${docId}?node-id=layer-42`
+    state.sent = []
+    state.window.close()
+    const requestId = state.sent.findLast(([channel]) => channel === 'design-desktop:close-request')[1].requestId
+    state.electron.app.emit('open-url', { preventDefault() {} }, url)
+    state.electron.app.emit('open-url', { preventDefault() {} }, url)
+    assert.equal(state.sent.filter(([channel]) => channel === 'design-desktop:deep-link').length, 0)
+    assert.deepEqual(await state.invoke('close-response', { requestId, allow: false }), { accepted: true })
+    await state.waitFor(() => state.sent.filter(([channel]) => channel === 'design-desktop:deep-link').length === 1)
+    assert.deepEqual(state.sent.filter(([channel]) => channel === 'design-desktop:deep-link'), [
+      ['design-desktop:deep-link', { documentId: docId, nodeId: 'layer-42' }],
+    ])
+    state.electron.app.emit('open-url', { preventDefault() {} }, url)
+    await state.waitFor(() => state.sent.filter(([channel]) => channel === 'design-desktop:deep-link').length === 2)
+  } finally { await state.dispose() }
 })
 
 test('#2643.4: futureox-design: deep link parser, Info.plist URL scheme, open-url delivery, windowless Cmd+O filters, and English drag-drop error code', async () => {

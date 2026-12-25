@@ -8,8 +8,12 @@ import { assertDocumentStructure, documentCapacity } from './document-capacity'
 import { resourceLimits } from './resource-budget'
 import { documentNodeValues, hasDocumentNodeTable, immutableDocument, lookupDocumentNode, projectedIds, projectedNode, projectionRoot } from './immutable-document'
 import { validSharedCorners } from './sketch-shared-corners'
-import { GRADIENT_SPREAD_SCHEMA, hasSchema43Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, schema15AfterNodes, schema15Node, schema38AfterNodes, schema38Node, schema42AfterNodes, schema42Node, supportsIndividualStrokes, TEXT_BASELINE_OFFSET_LIMIT, TEXT_BASELINE_OFFSET_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
-export { GRADIENT_SPREAD_SCHEMA, hasSchema38Features, hasSchema42Features, hasSchema43Features, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes, TEXT_BASELINE_OFFSET_LIMIT, TEXT_BASELINE_OFFSET_SCHEMA } from './schema-features'
+import { GRADIENT_SPREAD_SCHEMA, hasSchema43Features, hasSchema44Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, schema15AfterNodes, schema15Node, schema38AfterNodes, schema38Node, schema42AfterNodes, schema42Node, SHADER_CODE_LAYER_SCHEMA, supportsIndividualStrokes, TEXT_BASELINE_OFFSET_LIMIT, TEXT_BASELINE_OFFSET_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
+export { GRADIENT_SPREAD_SCHEMA, hasSchema38Features, hasSchema42Features, hasSchema43Features, hasSchema44Features, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, SHADER_CODE_LAYER_SCHEMA, supportsIndividualStrokes, TEXT_BASELINE_OFFSET_LIMIT, TEXT_BASELINE_OFFSET_SCHEMA } from './schema-features'
+import { defaultShaderDefinition, shaderError, type ShaderDefinition } from './shader-model'
+import { codeLayerError, type CodeLayer } from './code-layer'
+export type { ShaderDefinition, ShaderUniform, ShaderUniformType } from './shader-model'
+export type { CodeLayer } from './code-layer'
 import { validateRepeat, validateRepeatDocument, type RepeatTransform } from './repeat-transforms'
 import { hasLogic, validateLogicActions } from './prototype-logic'
 import { hasExtendedPrototypeTriggers, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
@@ -29,6 +33,7 @@ import { isLocalVideoData } from './local-video-fill'
 import { defaultMeshGradient, validMeshGradient, type MeshGradient } from './mesh-gradient'
 import { localizedRuntimeError } from './runtime-error-i18n'
 import { TEXT_LIST_NUMBER_STYLES, validListAffix, validListBullet, validListStart, type TextListNumberStyle } from './list-options'
+import { validTextLinkUrl } from './safe-url'
 export { defaultMeshGradient, validMeshGradient, type MeshGradient, type MeshPoint } from './mesh-gradient'
 export const MAX_GRADIENT_STOPS = resourceLimits().maxGradientStops
 export type Point = { x: number; y: number }
@@ -146,7 +151,9 @@ export type Paint = {
   /** SVG linear-gradient spread mode (schema 42). Absent = pad. */
   spreadMethod?: 'pad' | 'repeat' | 'reflect'
   id: string
-  kind: 'solid' | 'linear' | 'radial' | 'image' | 'angular' | 'diamond' | 'mesh' | 'pattern'
+  kind: 'solid' | 'linear' | 'radial' | 'image' | 'angular' | 'diamond' | 'mesh' | 'pattern' | 'shader'
+  /** Local WGSL shader definition (schema 44, `kind === 'shader'` only). */
+  shader?: ShaderDefinition
   transform?: Matrix
   color: string
   opacity: number
@@ -178,6 +185,8 @@ export type StrokeMarker = 'none' | 'arrow' | 'triangle' | 'reversed-triangle' |
 export type Stroke = {
   /** Sketch widths per border, clockwise from the top. */
   sideWeights?: [number, number, number, number]
+  /** Explicit single-side selection retained when all side weights are zero (e.g. width 0). */
+  strokeSide?: 'top' | 'right' | 'bottom' | 'left'
   startMarker?: StrokeMarker
   endMarker?: StrokeMarker
   id: string
@@ -358,7 +367,9 @@ export type Effect = {
   motionZoomOrigin?: ZoomBlur['center']
   colorControls?: ColorControls
   id: string
-  kind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'glass' | 'noise' | 'texture' | 'color-controls' | 'gaussian-blur' | 'motion-blur' | 'zoom-blur'
+  kind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'glass' | 'noise' | 'texture' | 'color-controls' | 'gaussian-blur' | 'motion-blur' | 'zoom-blur' | 'shader'
+  /** Local WGSL shader definition (schema 44, `kind === 'shader'` only). */
+  shader?: ShaderDefinition
   visible: boolean
   radius: number
   x: number
@@ -745,6 +756,8 @@ export type DesignNode = {
   pathOffset?:number
   connector?: {from:ConnectorEndpoint;to:ConnectorEndpoint;style:'straight'|'elbow';labelPosition?:number;labelBackground?:boolean}
   board?: {kind:string;rows?:number;columns?:number;language?:string}
+  /** Sandboxed local canvas Code Layer (schema 44, frame placeholder host). */
+  codeLayer?: CodeLayer
   repeat?: RepeatTransform
   layoutGrid?: LayoutGrid
   layoutGrids?: LayoutGrid[]
@@ -999,7 +1012,7 @@ export type DesignDocument = {
   rasterProfile?: 'analytic' | 'figma' | 'figmaSoftware'
   fonts?: Record<string, { family: string; style?: string; data: string; index?: number; postscript?: string }>
   animations?: AnimationClip[]
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44
   id: string
   name: string
   pages: Page[]
@@ -1029,6 +1042,7 @@ export const paint = (color = '#818cf8', kind: Paint['kind'] = 'solid'): Paint =
   blend: 'normal',
   ...(kind === 'mesh' ? { mesh: defaultMeshGradient() } : {}),
   ...(kind === 'pattern' ? { tile: defaultPatternTile() } : {}),
+  ...(kind === 'shader' ? { shader: defaultShaderDefinition(uid()) } : {}),
 })
 export const stroke = (color = '#303344', width = 2): Stroke => ({
   id: uid(),
@@ -1039,6 +1053,11 @@ export const stroke = (color = '#303344', width = 2): Stroke => ({
   join: 'round',
   dash: '',
   visible: true,
+})
+/** Sketch's borderOptions.centerDashes is on for newly created borders. */
+export const sketchDefaultStroke = (color = '#303344', width = 2): Stroke => ({
+  ...stroke(color, width),
+  centerDashes: true,
 })
 export const figmaDefaultStroke = (): Stroke => ({
   id: uid(),
@@ -1058,13 +1077,14 @@ export const effect = (kind: Effect['kind']): Effect => ({
   id: uid(),
   kind,
   visible: true,
-  radius: kind === 'glass' ? 12 : kind === 'texture' ? 2 : 8,
+  radius: kind === 'glass' ? 12 : kind === 'texture' ? 2 : kind === 'shader' ? 0 : 8,
   x: 0,
   y: kind === 'shadow' ? 8 : 0,
   spread: 0,
   color: kind === 'glass' ? GLASS_DEFAULT_TINT_COLOR : '#172033',
-  opacity: kind === 'noise' ? 0.2 : kind === 'glass' ? 0.5 : 0.25,
-  amount: kind === 'glass' ? 14 : kind === 'texture' ? 3 : kind === 'noise' ? 0.5 : 0.65,
+  opacity: kind === 'noise' ? 0.2 : kind === 'glass' ? 0.5 : kind === 'shader' ? 1 : 0.25,
+  amount: kind === 'glass' ? 14 : kind === 'texture' ? 3 : kind === 'noise' ? 0.5 : kind === 'shader' ? 0 : 0.65,
+  ...(kind === 'shader' ? { shader: defaultShaderDefinition(uid()) } : {}),
   ...(kind === 'zoom-blur' ? {zoomBlur:{amount:10,center:[0.5,0.5] as [number,number]},radius:0,amount:0,opacity:1} : {}),
   ...(kind === 'motion-blur' ? {motionAngle:0} : {}),
   ...(kind === 'color-controls' ? { colorControls: defaultColorControls(), radius: 0, amount: 0, opacity: 1 } : {}),
@@ -1567,7 +1587,7 @@ const codeLanguages = ['plain', 'javascript', 'typescript', 'rust', 'python', 'j
 export function validateDocument(value: unknown, scope?: DocumentValidationScope): DesignDocument {
   if (
     !isObject(value) ||
-    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43].includes(value.schemaVersion as number) ||
+    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44].includes(value.schemaVersion as number) ||
     typeof value.id !== 'string' ||
     typeof value.name !== 'string' ||
     !Array.isArray(value.pages) ||
@@ -1656,6 +1676,19 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     }
     for (const style of Object.values(d.designSystem.styles ?? {})) {
       if (!hiddenFlag(style?.hiddenFromPublishing)) throw new Error('共享样式隐藏发布标记无效')
+      if (style?.kind === 'paint') {
+        const paints = Array.isArray(style.value) ? style.value : [style.value]
+        const invalidPaint = (p: any) => p && typeof p === 'object' &&
+          (p.kind === 'shader' || p.shader !== undefined) && (p.kind !== 'shader' || shaderError(p.shader) !== undefined)
+        if (paints.some(invalidPaint) || (style.strokes ?? []).some((s: any) => invalidPaint(s?.paint)))
+          throw new Error('共享样式着色器无效')
+      } else if (style?.kind === 'effect') {
+        const effects = Array.isArray(style.value) ? style.value : [style.value]
+        const invalidEffect = (e: any) => e && typeof e === 'object' &&
+          (e.kind === 'shader' || e.shader !== undefined) && (e.kind !== 'shader' || shaderError(e.shader) !== undefined)
+        if (effects.some(invalidEffect) || (style.effects ?? []).some(invalidEffect))
+          throw new Error('共享样式着色器无效')
+      }
     }
   }
   if (d.schemaVersion < 9 && features.has(FEATURE_GRADIENT_BLUR)) throw new Error('渐变模糊需要设计文件版本 9')
@@ -1691,6 +1724,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     throw new Error('SVG 渐变扩展模式需要设计文件版本 42')
   if (d.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(featureDoc, nodes))
     throw new Error('文字基线偏移需要设计文件版本 43')
+  if (d.schemaVersion < SHADER_CODE_LAYER_SCHEMA && hasSchema44Features(featureDoc, nodes))
+    throw new Error('自定义着色器和代码图层需要设计文件版本 44')
   // Mirror scene::Document::validate and animation::validate schema gates.
   // This pre-initialization boundary is not a replacement for full Rust validation.
   for (const events of Object.values(d.prototype?.interactions || {})) for (const event of events) {
@@ -1825,8 +1860,9 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     (t.spacing === undefined || (Array.isArray(t.spacing) && t.spacing.length === 2 && t.spacing.every(value => finite(value, 0, 1e7))))
   const validPaint = (p: Paint) =>
     p &&
-    ['solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh', 'pattern'].includes(p.kind) &&
+    ['solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh', 'pattern', 'shader'].includes(p.kind) &&
     color.test(p.color) &&
+    (p.kind === 'shader' ? (p.shader !== undefined && shaderError(p.shader) === undefined) : p.shader === undefined) &&
     (p.colorInterpolation == null || p.colorInterpolation === 'rgb' || p.colorInterpolation === 'oklab' || p.colorInterpolation === 'oklch') &&
     (p.spreadMethod == null || (p.kind === 'linear' && ['pad', 'repeat', 'reflect'].includes(p.spreadMethod))) &&
     blendModes.includes(p.blend ?? 'normal') &&
@@ -1929,7 +1965,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (run.variations !== undefined && (d.schemaVersion < 38 || !validRangeAxes(run.variations))) ||
           (run.features !== undefined && (!Array.isArray(run.features) || run.features.length > 16 || run.features.some(f => !validOpenTypeFeature(f)))) ||
           (run.color != null && !color.test(run.color)) ||
-          (run.link != null && (typeof run.link !== 'string' || !wellFormed(run.link) || run.link.length > 4096 || /[\u0000-\u001f\u007f]/.test(run.link) || !/^(?:https?:\/\/|mailto:)/.test(run.link))) ||
+          (run.link != null && (typeof run.link !== 'string' || !wellFormed(run.link) || !validTextLinkUrl(run.link))) ||
           (run.letterSpacing !== undefined && !finite(run.letterSpacing, -1000, 1000)) ||
           (run.lineHeight !== undefined && !finite(run.lineHeight, 0.1, 10)) ||
           (run.fontId !== undefined &&
@@ -2056,6 +2092,11 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           !n.strokeWeights.every(w => finite(w, 0, 10000)))
         throw new Error('独立四边描边参数无效')
     }
+    if (Array.isArray(n?.strokes) && n.strokes.some((s) => s?.strokeSide !== undefined)) {
+      if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA) throw new Error('独立四边描边需要设计文件版本 38')
+      if (n.strokes.some((s) => s?.strokeSide !== undefined && s.sideWeights === undefined && n.strokeWeights === undefined))
+        throw new Error('独立四边描边参数无效')
+    }
     if (n?.sketchFade != null) {
       const fade = n.sketchFade
       const point = (p: number[]) => Array.isArray(p) && p.length === 2 && p.every(v => finite(v,-1000,1000))
@@ -2137,7 +2178,9 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
             'color-controls',
             'gaussian-blur',
             'motion-blur', 'zoom-blur',
+            'shader',
           ].includes(e.kind) &&
+          (e.kind === 'shader' ? (e.shader !== undefined && shaderError(e.shader) === undefined && !e.glass && !e.texture && !e.noise && !e.gradientBlur) : e.shader === undefined) &&
           (e.showShadowBehindNode === undefined || typeof e.showShadowBehindNode === 'boolean') &&
           (e.shadowKnockout === undefined || typeof e.shadowKnockout === 'boolean' && (!e.shadowKnockout || e.kind === 'shadow')) &&
           (e.sketchShadowOffset === undefined || typeof e.sketchShadowOffset === 'boolean' && (!e.sketchShadowOffset || e.kind === 'shadow')) &&
@@ -2217,6 +2260,11 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       !finite(n.fontSize, 1, 4096)
     )
       throw localizedRuntimeError(`图层数据无效：${id}`)
+    if (n.codeLayer !== undefined) {
+      if (n.kind !== 'frame' || d.schemaVersion < SHADER_CODE_LAYER_SCHEMA)
+        throw new Error('代码图层需要帧图层和设计文件版本 44')
+      if (codeLayerError(n.codeLayer)) throw new Error('代码图层数据无效')
+    }
     if (n.board !== undefined) {
       const board = n.board
       if (!isObject(board) || typeof board.kind !== 'string' || !boardKinds.includes(board.kind) ||

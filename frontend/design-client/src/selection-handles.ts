@@ -48,6 +48,21 @@ export function transformCursor(kind: 'resize' | 'rotate', angle: number) {
   return result
 }
 
+/** Resolve the exterior rotation hotspot from pointer geometry when the canvas
+ * surface (not the SVG hotspot) receives the press. */
+export function selectionRotateHandleAtPoint(
+  handles: ReturnType<typeof selectionHandles>,
+  point: Point,
+  canRotate: boolean,
+  tool: string,
+): number | null {
+  if (!canRotate || tool === 'scale') return null
+  for (const handle of handles) {
+    if (pointInContours(point, [handle.rotatePoints], 'nonzero')) return handle.index
+  }
+  return null
+}
+
 /** Smaller screen-space edge of an oriented selection quad. */
 export function smallerSelectionEdge(corners: readonly Point[], zoom: number): number {
   if (corners.length < 2 || !(zoom > 0) || !Number.isFinite(zoom)) return 0

@@ -167,3 +167,38 @@ export function movedQuad(quad: Quad, index: number, point: Point): Quad {
   }) as unknown as Quad
 }
 
+/** Command-drag one corner alone; other corners stay put for a perspective quad. */
+export function movedQuadCorner(quad: Quad, index: number, point: Point): Quad {
+  if (index < 0 || index > 3 || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+    return quad.map(corner => ({ ...corner })) as unknown as Quad
+  }
+  return quad.map((corner, at) =>
+    at === index ? { x: point.x, y: point.y } : { x: corner.x, y: corner.y }) as unknown as Quad
+}
+
+/** Drag the midpoint of edge i (corner i -> corner i+1) to move both corners together. */
+export function movedQuadEdge(quad: Quad, index: number, point: Point): Quad {
+  if (index < 0 || index > 3 || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+    return quad.map(corner => ({ ...corner })) as unknown as Quad
+  }
+  const next = (index + 1) % 4
+  const midpoint = {
+    x: (quad[index].x + quad[next].x) / 2,
+    y: (quad[index].y + quad[next].y) / 2,
+  }
+  const dx = point.x - midpoint.x
+  const dy = point.y - midpoint.y
+  return quad.map((corner, at) =>
+    at === index || at === next
+      ? { x: corner.x + dx, y: corner.y + dy }
+      : { x: corner.x, y: corner.y }) as unknown as Quad
+}
+
+export function quadEdgeMidpoint(quad: Quad, index: number): Point {
+  const next = (index + 1) % 4
+  return {
+    x: (quad[index].x + quad[next].x) / 2,
+    y: (quad[index].y + quad[next].y) / 2,
+  }
+}
+

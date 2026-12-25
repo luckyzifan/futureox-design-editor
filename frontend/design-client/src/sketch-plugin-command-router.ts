@@ -6,13 +6,18 @@ import { requestSketchRunScript } from './sketch-run-script-session'
 import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
 import { copySketchLayerIds, showSketchPluginsFolder } from './sketch-plugin-actions'
 import { requestOpenCodeConnect } from './code-connect'
+import { requestOpenWidgetCatalog, type PluginDevAction } from './plugins/open-plugins'
+import { selectAllWidgets } from './plugins/widgets'
 
 type PluginLaunch = { grant?: string; pluginId?: string; command?: string; token: number }
+type PluginDevRequest = { action: PluginDevAction; token: number }
 type PluginLaunchState = {
   setMenu: (open: boolean) => void
-  setPluginPanelView: (view: 'plugins' | null) => void
+  setPluginPanelView: (view: 'plugins' | 'widgets' | null) => void
   setPluginLaunch: (value: PluginLaunch | null) => void
   pluginLaunchToken: { current: number }
+  setPluginDevAction?: (value: PluginDevRequest | null) => void
+  pluginDevToken?: { current: number }
 }
 
 /** Runs the last locally remembered plugin in the active layout's plugin panel. */
@@ -23,6 +28,17 @@ export function launchLastPlugin(options: PluginLaunchState & { uiMode?: UiMode 
   options.setMenu(false)
   options.setPluginPanelView('plugins')
   options.setPluginLaunch({ ...last, token: options.pluginLaunchToken.current })
+  return true
+}
+
+function requestPluginDev(options: PluginLaunchState, action: PluginDevAction): boolean {
+  options.setMenu(false)
+  options.setPluginPanelView('plugins')
+  const token = options.pluginDevToken ?? options.pluginLaunchToken
+  if (options.setPluginDevAction && token) {
+    token.current += 1
+    options.setPluginDevAction({ action, token: token.current })
+  }
   return true
 }
 
@@ -51,6 +67,30 @@ export function handleSketchPluginCommand(name: DesktopCommand | 'figma-code-con
     if (options.uiMode !== 'figma') return true
     options.setMenu(false)
     requestOpenCodeConnect()
+    return true
+  }
+  if (name === 'figma-import-plugin' || name === 'figma-import-widget') {
+    if (options.uiMode !== 'figma') return true
+    return requestPluginDev(options, 'import-plugin')
+  }
+  if (name === 'figma-hot-reload-plugin') {
+    if (options.uiMode !== 'figma') return true
+    return requestPluginDev(options, 'hot-reload')
+  }
+  if (name === 'figma-toggle-plugin-console') {
+    if (options.uiMode !== 'figma') return true
+    return requestPluginDev(options, 'toggle-console')
+  }
+  if (name === 'figma-manage-widgets') {
+    if (options.uiMode !== 'figma') return true
+    options.setMenu(false)
+    requestOpenWidgetCatalog()
+    return true
+  }
+  if (name === 'figma-select-all-widgets') {
+    if (options.uiMode !== 'figma') return true
+    options.setMenu(false)
+    selectAllWidgets(options.editor)
     return true
   }
   if (name !== 'sketch-run-script' && name !== 'sketch-run-last-plugin' && name !== 'sketch-show-plugins-folder' &&

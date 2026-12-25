@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
-import { applyFrameSizePreset, createPresetFrame, filterFramePresets, frameCategories, sketchFrameCategories, validFrameSize, type FrameCategory } from './frame-presets'
+import { applyFrameSizePreset, createPresetFrame, filterFramePresets, frameCategories, sketchFrameCategories, useCustomFramePresets, validFrameSize, type FrameCategory } from './frame-presets'
 import { modalKeyDown } from './modal-keyboard'
 import { AppSelect } from './AppSelect'
 import './frame-presets.css'
@@ -11,7 +11,8 @@ import './frame-presets.css'
 export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor;onClose:()=>void;intent?:'create'|'apply'}) {
   const { tr } = useProfessionalDialogText()
   const { uiMode } = useInterfacePreferences()
-  const [query,setQuery] = useState(''), [category,setCategory] = useState<FrameCategory|'all'>('all')
+  const customPresets = useCustomFramePresets()
+  const [query,setQuery] = useState(''), [category,setCategory] = useState<FrameCategory|'custom'|'all'>('all')
   const sketch = uiMode === 'sketch'
   const text = (source: string) => tr(sketch ? source.replaceAll('画板', '画框').replaceAll('自动布局', '层叠') : source)
   const [width,setWidth] = useState('390'), [height,setHeight] = useState('844'), [customName,setCustomName] = useState<string | null>(null)
@@ -46,7 +47,8 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
     const result = createPresetFrame(editor, sized)
     if (result.ok) onClose(); else setError(result.error || '画板未创建')
   }
-  const categories = uiMode === 'sketch' ? sketchFrameCategories : frameCategories
+  const baseCategories = uiMode === 'sketch' ? sketchFrameCategories : frameCategories
+  const categories: Record<string, string> = customPresets.length ? { ...baseCategories, custom: sketch ? '自定义' : 'Custom' } : baseCategories
   const activeCategory = Object.hasOwn(categories, category) ? category : 'all'
   const presets = filterFramePresets(query, activeCategory, uiMode)
   return createPortal(<div className="frame-preset-backdrop" ref={backdrop} onPointerDown={e => {e.stopPropagation(); if(e.target===e.currentTarget) onClose()}} onWheel={e => e.stopPropagation()}>
@@ -59,13 +61,13 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
         <div className="frame-preset-toolbar">
           <input ref={search} aria-label={text('搜索画板预设')} placeholder={text('搜索名称或尺寸')} value={query} onChange={e=>setQuery(e.target.value)}
             onKeyDown={e=>{ if(e.key==='ArrowDown' && presets.length){e.preventDefault(); dialog.current?.querySelector<HTMLButtonElement>('.frame-preset-list button')?.focus()} }}/>
-          <AppSelect<FrameCategory | 'all'>
+          <AppSelect<FrameCategory | 'custom' | 'all'>
             ariaLabel={text('预设分类')}
             value={activeCategory}
             minMenuWidth={140}
             options={[
               { value: 'all', label: text('全部分类') },
-              ...Object.entries(categories).map(([id, label]) => ({ value: id as FrameCategory, label: text(label) })),
+              ...Object.entries(categories).map(([id, label]) => ({ value: id as FrameCategory | 'custom', label: text(label) })),
             ]}
             onChange={setCategory}
           />

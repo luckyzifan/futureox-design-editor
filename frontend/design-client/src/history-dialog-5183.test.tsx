@@ -199,7 +199,7 @@ test('#5183 dirty history restore uses a dedicated confirmation naming the targe
   await act(async () => {
     root!.render(<DesktopLeaveDialog name="未命名设计" reason="revert" targetRevision={1} onDecision={decision => decisions.push(decision)} />)
   })
-  const dialog = host!.querySelector<HTMLElement>('[role="alertdialog"]')!
+  const dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')!
   expect(dialog.querySelector('h2')?.textContent).toBe('恢复历史版本 r1？')
   expect(dialog.querySelector('p')?.textContent).toContain('历史版本 r1')
   expect(dialog.querySelector('p')?.textContent).not.toContain('磁盘')

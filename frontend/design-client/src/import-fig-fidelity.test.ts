@@ -1343,13 +1343,16 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // #5906 aligns foreign Sketch solid border import opacity with native Sketch
   // 2026.4.2 (`color.alpha * contextSettings.opacity`), updating 57 borders on
   // 117.sketch while keeping the embedded 6252-byte schema identical.
+  // Later native checked-line, scroll/video and prototype variable-target
+  // additions grow the schema to 6304 bytes. The 117.sketch message and
+  // all 575 blobs stay byte-identical; preserve their independent oracles.
   const canvas = figArchive(bytes)['canvas.fig']
   expect(createHash('sha256').update(canvas).digest('hex'))
-    .toBe('869addd935b5d908da90155d8b2e942e09fca8329208ce12d239e6b3361ae112')
+    .toBe('1d32376cd8b8f66fc183f8aface28df8ada9a615f54d5d491929cb5696ab0165')
   const schemaLength = new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength).getUint32(12, true)
-  expect(schemaLength).toBe(6252)
+  expect(schemaLength).toBe(6304)
   expect(createHash('sha256').update(canvas.slice(16, 16 + schemaLength)).digest('hex'))
-    .toBe('0abcaae34908d9e1b8c00fdff3636391c347eb1ef25c694c6321e0d0927a5f87')
+    .toBe('69a1aff09f7b83469df38e39c0a101fbd2acdc3be1c59159307d585acdb173c0')
   expect(createHash('sha256').update(canvas.slice(16 + schemaLength)).digest('hex'))
     .toBe('e57854a9379a3cf17027ef42d5343d4d4aed7320a613aa7cba4073d8d62b990d')
   const nativeSchema = decodeBinarySchema(inflateSync(canvas.slice(16, 16 + schemaLength)))
@@ -1361,6 +1364,11 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   expect(nativeField('VariableMapValue', 'key')?.type).toBe('string')
   expect(nativeField('VariableMapValue', 'value')?.type).toBe('VariableData')
   expect(nativeField('VariableMap', 'values')).toMatchObject({ type: 'VariableMapValue', isArray: true })
+  expect(nativeField('TextLineData', 'isLineChecked')).toMatchObject({ value: 5, type: 'bool' })
+  expect(nativeField('PrototypeAction', 'extraScrollOffset')).toMatchObject({ value: 13, type: 'Vector' })
+  expect(nativeField('PrototypeAction', 'transitionResetVideoPosition')).toMatchObject({ value: 17, type: 'bool' })
+  expect(nativeField('PrototypeAction', 'targetVariable')).toMatchObject({ value: 19, type: 'PrototypeVariableTarget' })
+  expect(nativeField('PrototypeVariableTarget', 'id')).toMatchObject({ value: 1, type: 'VariableID' })
 
   const message = decodeFig(bytes).data
   const constrained = message.nodeChanges.filter((n: { proportionsConstrained?: boolean }) =>

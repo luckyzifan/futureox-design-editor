@@ -3,9 +3,13 @@ import { SelectionCommandError, selectionCommandAdmission } from './commands/sel
 import { commitPendingEdits } from './pending-edits'
 import { arrangePatches } from './align-engine'
 import { editablePointNetwork } from './editable-network'
+import { apply, inverse, worldMatrix } from './geometry'
 import { interactivePath } from './selection-hierarchy'
 import { sketchDistributionPrompt } from './sketch-distribution'
-import type { Network } from './model'
+import { defaultSizing, type Matrix, type Network, type Point, type Vertex } from './model'
+import { interfacePreference } from './interface-preference'
+import { isVectorEditableNode } from './vector-editing-depth'
+import { pointNetworkPatch } from './vector-point-corners'
 
 export const alignmentCommands = {
   'align-left': { axis: 'x', mode: 'start', label: ['左对齐', 'Align Left'] },
@@ -37,59 +41,122 @@ export function isAlignmentCommand(command: string): command is AlignmentCommand
   return Object.hasOwn(alignmentCommands, command)
 }
 
-type VectorAnchorSelection = { nodeId: string; ids: string[]; network: Network }
+type VectorAnchorTarget = {
+  nodeId: string
+  ids: string[]
+  network: Network
+  inverse: Matrix
+}
+type VectorAnchorSelection = { ids: string[]; targets: VectorAnchorTarget[]; count: number }
 
 function vectorAnchorSelection(editor: Editor): VectorAnchorSelection | undefined {
   const { doc, selection, tool, busy, editingVertex, editingVertices } = editor.state
-  if (busy || editor.interactionActive || tool !== 'vector' || selection.length !== 1 || editor.selectionSplitsLocked()) return
-  const node = doc.nodes[selection[0]]
-  if (!node) return
-  const requested = editingVertices?.length ? editingVertices : editingVertex ? [editingVertex] : []
-  const ids = [...new Set(requested)]
-  if (ids.length < 2) return
-  let network: Network
-  try { network = editablePointNetwork(node, false) } catch { return }
-  const valid = new Set(network.vertices.map(vertex => vertex.id))
-  const present = ids.filter(id => valid.has(id))
-  if (present.length < 2) return
-  return { nodeId: node.id, ids: present, network }
+  if (busy || editor.interactionActive || tool !== 'vector' || !selection.length || editor.selectionSplitsLocked()) return
+  const requested = [...new Set(editingVertices?.length ? editingVertices : editingVertex ? [editingVertex] : [])]
+  if (!requested.length) return
+  const top = new Set(editor.topSelection())
+  const parents = editor.parentMap(doc)
+  const targets: VectorAnchorTarget[] = []
+  const ids: string[] = []
+  let count = 0
+  for (const nodeId of selection) {
+    const node = doc.nodes[nodeId]
+    if (!node || !top.has(nodeId) || !isVectorEditableNode(node) || node.children.length) continue
+    let network: Network
+    try { network = editablePointNetwork(node, false) } catch (error) { void error; continue }
+    const present = network.vertices.map(vertex => vertex.id).filter(id => requested.includes(id))
+    if (!present.length) continue
+    let matrix: Matrix
+    let inv: Matrix
+    try {
+      matrix = worldMatrix(doc, nodeId, parents)
+      inv = inverse(matrix)
+    } catch (error) { void error; continue }
+    if (!matrix.every(Number.isFinite) || !inv.every(Number.isFinite)) continue
+    targets.push({ nodeId, ids: present, network, inverse: inv })
+    for (const id of present) {
+      if (!ids.includes(id)) ids.push(id)
+      count++
+    }
+  }
+  return { ids, targets, count }
 }
 
 function alignVectorAnchors(editor: Editor, selection: VectorAnchorSelection, axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute'): boolean {
-  const network = structuredClone(selection.network)
-  const selected = new Set(selection.ids)
-  const vertices = network.vertices.filter(vertex => selected.has(vertex.id))
-  if (mode === 'distribute' ? vertices.length < 3 : vertices.length < 2) return false
-  const targets = new Map<string, number>()
+  if (mode === 'distribute' ? selection.count < 3 : selection.count < 2) return false
+  const entries = selection.targets.map(target => ({
+    nodeId: target.nodeId,
+    network: structuredClone(target.network),
+    inverse: target.inverse,
+    ids: new Set(target.ids),
+  }))
+  const anchors: { network: Network; inverse: Matrix; vertex: Vertex; world: Point }[] = []
+  const parents = editor.parentMap()
+  for (const entry of entries) {
+    const matrix = worldMatrix(editor.state.doc, entry.nodeId, parents)
+    for (const vertex of entry.network.vertices) {
+      if (!entry.ids.has(vertex.id)) continue
+      anchors.push({ network: entry.network, inverse: entry.inverse, vertex, world: apply(matrix, vertex) })
+    }
+  }
+  if (mode === 'distribute' ? anchors.length < 3 : anchors.length < 2) return false
+  const targets = new Map<Vertex, number>()
   if (mode === 'distribute') {
-    const ordered = [...vertices].sort((a, b) => a[axis] - b[axis] || a.id.localeCompare(b.id))
-    const first = ordered[0][axis], last = ordered[ordered.length - 1][axis]
+    const ordered = [...anchors].sort((a, b) =>
+      a.world[axis] - b.world[axis] || a.vertex.id.localeCompare(b.vertex.id) ||
+      (a.world.x - b.world.x) || (a.world.y - b.world.y))
+    const first = ordered[0].world[axis], last = ordered[ordered.length - 1].world[axis]
     const step = (last - first) / (ordered.length - 1)
     for (let index = 1; index < ordered.length - 1; index++) {
-      targets.set(ordered[index].id, first + step * index)
+      targets.set(ordered[index].vertex, first + step * index)
     }
   } else {
-    const values = vertices.map(vertex => vertex[axis])
+    const values = anchors.map(anchor => anchor.world[axis])
     const min = Math.min(...values), max = Math.max(...values)
     const target = mode === 'start' ? min : mode === 'end' ? max : (min + max) / 2
-    for (const vertex of vertices) targets.set(vertex.id, target)
+    for (const anchor of anchors) targets.set(anchor.vertex, target)
   }
   let changed = false
-  for (const vertex of network.vertices) {
-    const target = targets.get(vertex.id)
+  for (const anchor of anchors) {
+    const target = targets.get(anchor.vertex)
     if (target === undefined) continue
-    const delta = target - vertex[axis]
-    if (Math.abs(delta) <= 1e-9) continue
-    vertex[axis] = target
+    const targetWorld = { ...anchor.world, [axis]: target }
+    const local = apply(anchor.inverse, targetWorld)
+    const dx = local.x - anchor.vertex.x, dy = local.y - anchor.vertex.y
+    if (Math.abs(dx) <= 1e-9 && Math.abs(dy) <= 1e-9) continue
+    anchor.vertex.x = local.x
+    anchor.vertex.y = local.y
     changed = true
-    for (const edge of network.edges) {
-      if (edge.from === vertex.id && edge.c1) edge.c1[axis] += delta
-      if (edge.to === vertex.id && edge.c2) edge.c2[axis] += delta
+    for (const edge of anchor.network.edges) {
+      if (edge.from === anchor.vertex.id && edge.c1) { edge.c1.x += dx; edge.c1.y += dy }
+      if (edge.to === anchor.vertex.id && edge.c2) { edge.c2.x += dx; edge.c2.y += dy }
     }
   }
   if (!changed) return false
-  return editor.updatePointNetwork(selection.nodeId, network, selection.ids,
-    mode === 'distribute' ? '分布矢量锚点' : '对齐矢量锚点')
+  const label = mode === 'distribute' ? '分布矢量锚点' : '对齐矢量锚点'
+  if (entries.length === 1) return editor.updatePointNetwork(entries[0].nodeId, entries[0].network, selection.ids, label)
+  const result = editor.change(label, draft => {
+    for (const entry of entries) {
+      const target = draft.nodes[entry.nodeId]
+      if (!target) continue
+      if (target.kind !== 'vector' || target.vectorGeometry) Object.assign(target, pointNetworkPatch(target, entry.network))
+      else target.network = entry.network
+    }
+  }, undefined, entries.map(entry => entry.nodeId))
+  return result.status === 'committed'
+}
+
+function sketchStackItem(editor: Editor) {
+  if (interfacePreference.getSnapshot().uiMode !== 'sketch' || editor.state.busy || editor.interactionActive) return
+  const { doc, selection } = editor.state
+  if (selection.length !== 1) return
+  const child = doc.nodes[selection[0]]
+  if (!child) return
+  const parents = editor.parentMap(doc)
+  const parent = doc.nodes[parents.get(child.id) ?? '']
+  if (!parent?.layout || (parent.layout.mode !== 'horizontal' && parent.layout.mode !== 'vertical')) return
+  if (child.sizing?.absolute || child.kind === 'slice') return
+  return { child, parent }
 }
 
 /** The toolbar and Inspector expose the same existing parent/selection alignment contract. */
@@ -98,11 +165,12 @@ export function alignmentAvailability(editor: Editor) {
   const available = !busy && !editor.interactionActive
   const anchors = available ? vectorAnchorSelection(editor) : undefined
   if (anchors) return {
-    align: available && anchors.ids.length >= 2,
-    distribute: available && anchors.ids.length >= 3,
+    align: available && anchors.count >= 2,
+    distribute: available && anchors.count >= 3,
   }
+  const stack = available ? sketchStackItem(editor) : undefined
   return {
-    align: available && selectionCommandAdmission(doc, selection, 'align', parents).ok,
+    align: available && (!!stack || selectionCommandAdmission(doc, selection, 'align', parents).ok),
     distribute: available && selectionCommandAdmission(doc, selection, 'distribute', parents).ok,
   }
 }
@@ -113,6 +181,18 @@ export function alignSelection(editor: Editor, axis: 'x' | 'y', mode: 'start' | 
   if (anchors) {
     if (!toTopLevelFrame) alignVectorAnchors(editor, anchors, axis, mode)
     return
+  }
+  if (!toTopLevelFrame && mode !== 'distribute') {
+    const stack = sketchStackItem(editor)
+    if (stack) {
+      const crossAxis = stack.parent.layout?.mode === 'horizontal' ? 'y' : 'x'
+      if (axis === crossAxis) {
+        editor.updateProperties([stack.child.id], target => {
+          target.sizing = { ...defaultSizing(), ...target.sizing, alignSelf: mode }
+        }, '修改层叠对齐')
+      }
+      return
+    }
   }
   if (!toTopLevelFrame && !alignmentAvailability(editor)[mode === 'distribute' ? 'distribute' : 'align']) return
   editor.align(axis, mode, toTopLevelFrame, mode === 'distribute' ? sketchDistributionPrompt(editor) : undefined)
@@ -144,6 +224,10 @@ function showArrangementPreview(editor: Editor, patches: NonNullable<Editor['liv
 
 export function previewAlignment(editor: Editor, axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false) {
   if (vectorAnchorSelection(editor)) {
+    editor.setLiveArrangement(null)
+    return
+  }
+  if (!toTopLevelFrame && mode !== 'distribute' && sketchStackItem(editor)) {
     editor.setLiveArrangement(null)
     return
   }

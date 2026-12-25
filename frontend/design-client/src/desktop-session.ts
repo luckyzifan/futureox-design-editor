@@ -37,6 +37,7 @@ import { currentAutoSaveEnabled, currentAutosaveIdleMs } from './saving-preferen
 import { WorkspacePager, type WorkspacePageEntry, type WorkspacePageText } from './workspace-pager'
 import type { DesktopBridge, DesktopDelegatedOpenResult, DesktopFile, DesktopOpenDialogFileResult, DesktopOpenDialogResult, DesktopResult, WindowSourceBinding, WindowSourceReference, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 import { MAX_WINDOW_MERGE_DOCUMENTS, normalizeWindowSourceBinding, type WorkspaceMergeDocument } from './window-transfer'
+import { notifySaveChanged, runWindowClose, type WindowCloseHost } from './desktop-session-close'
 const localizedSessionText = (zh: string, en: string) => interfacePreference.getSnapshot().locale === 'en' ? en : zh
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
 export type LeaveReason = 'open' | 'new' | 'recover' | 'revert' | 'history' | 'close' | 'tab'
@@ -475,7 +476,7 @@ export class DesktopSession {
     if (this.tabsValue.some(tab => tab.id === id)) throw new Error('该设计已在标签页中打开，请先关闭标签页后再重命名')
     const store = this.bridge.workspace
     if (!store) throw new Error('本机文档库不可用')
-    return this.run('save', async () => {
+    return this.runHomeWrite(async () => {
       const head = await store.open({ id })
       if (head.status !== 'ok') { if (head.status === 'cancelled') return false; throw new Error(head.message) }
       if (head.deleted || head.id !== id) throw new Error('本机文档响应无效')
@@ -499,13 +500,17 @@ export class DesktopSession {
   }
   /** Home-level duplicate: fresh head read, new id and 副本 name, commit with a
    * null expected revision so SQLite creates the row. The open dirty document
-   * is flushed first so the copy is not the pre-edit SQLite row. */
+   * syncs only its local SQLite working copy; a bound external .fd is never
+   * written, so read-only or externally changed sources still duplicate. */
   async duplicateWorkspaceFile(id: string): Promise<boolean> {
     const store = this.bridge.workspace
     if (!store) throw new Error('本机文档库不可用')
-    return this.run('save', async () => {
+    return this.runHomeWrite(async () => {
       if (id === this.currentDocument.id && (this.dirty || hasPendingEdits(this.editor))) {
-        if (!(await this.saveCurrent()) || this.dirty) return false
+        if (!commitPendingEdits(this.editor) || !(await this.flushWorkspace()) || this.dirty) {
+          if (this.conflict && this.error) throw new Error(this.error)
+          return false
+        }
       }
       const head = await store.open({ id })
       if (head.status !== 'ok') { if (head.status === 'cancelled') return false; throw new Error(head.message) }
@@ -1995,35 +2000,7 @@ export class DesktopSession {
       this.wakePostAdoptDeferral?.()
       return this.active.then(() => this.requestClose())
     }
-    return this.run('close', async () => {
-      if (this.editor.state.busy) {
-        this.editor.notify('设计计算尚未完成，暂未关闭窗口；请稍后重试', { key: 'closePendingCalculation' })
-        return false
-      }
-      const otherDirty = this.tabsValue.filter(tab => tab.id !== this.currentDocument.id && this.tabNeedsConfirmation(tab.id))
-      for (const tab of otherDirty) {
-        const decision = await this.promptLeave('close', tab.name)
-        if (decision === 'cancel') return false
-        if (decision === 'save') {
-          if (!(await this.saveInactiveWorkspaceTab(tab.id))) return false
-        } else if (this.localDrafts.has(tab.id)) {
-          if (!(await this.discardLocalDraft(tab.id))) return false
-        } else {
-          this.sourceDirtyDocuments.delete(tab.id)
-        }
-      }
-      const confirmedSnapshot = await this.leave('close')
-      if (!this.authorized(confirmedSnapshot)) return false
-      // A final fence covers edits arriving during asynchronous journal cleanup too.
-      await this.updateRecovery(confirmedSnapshot)
-      if (this.generation !== confirmedSnapshot || this.editor.state.busy) {
-        await this.updateRecovery()
-        this.editor.notify('关闭期间设计有新修改，窗口已保留', { key: 'closeChanged' })
-        return false
-      }
-      this.closeSnapshot = confirmedSnapshot
-      return true
-    })
+    return this.run('close', () => runWindowClose(this as unknown as WindowCloseHost))
   }
 
   dispose() {
@@ -2121,6 +2098,14 @@ export class DesktopSession {
       this.publishedStatus = status
       this.onStatus(status)
     }
+  }
+
+  /** Home writes share the gate but never clear the current editor's conflict/error banner. */
+  private runHomeWrite<T = boolean>(action: () => Promise<T>): Promise<T | false> {
+    const trace = beginEditorAction(this.editor, CanvasAction.save, ActionSource.lifecycle, 303); if (this.active || this.disposed || this.closeSnapshot !== undefined || this.workspaceMergeHold) { trace.result(ActionOutcome.blocked, ActionReason.busy); trace.finish(); return Promise.resolve(false) }
+    const previousOperation = this.operation; this.operation = 'save'; this.publish()
+    const task = Promise.resolve().then(action).then(result => { trace.result(result ? ActionOutcome.observed : ActionOutcome.cancelled, result ? ActionReason.none : ActionReason.unobserved); return result }).catch((error: unknown) => { trace.result(ActionOutcome.rejected, ActionReason.validation); throw error }).finally(() => { trace.finish(); if (this.active === task) this.active = null; this.operation = previousOperation; this.publish(); this.scheduleTabRetry() })
+    this.active = task; return task
   }
 
   private run<T = boolean>(operation: DesktopStatus['operation'], action: () => Promise<T>, managedOpening = false): Promise<T | false> {
@@ -2329,7 +2314,9 @@ export class DesktopSession {
     this.warning = undefined
     this.error = undefined
     this.conflict = false; this.conflictSource = undefined
+    this.workspaceWritable = undefined
     this.workspaceWriteBlocked = false
+    this.editor.setMutationRestriction?.(undefined, 'workspace-observer')
     // A tab switch reloads the SQLite working copy. It is not evidence that
     // the bound disk file was written, so source dirtiness and the last disk
     // snapshot survive adoption unless an explicit disk open/save/revert clears
@@ -2747,7 +2734,7 @@ export class DesktopSession {
       // A locked or externally changed disk file must not block quitting
       // by retrying an in-place save that the host will reject.
       const diskBound = this.portableFile || this.sourceBindings.has(this.currentDocument.id)
-      if (diskBound && (this.externalChange || this.fileReadonly)) return this.generation
+      if (diskBound && (this.externalChange || this.fileReadonly) && !confirm) return this.generation
       if (!confirm) {
         if (this.portableFile) {
           if (!(await this.saveCurrent()) || this.dirty) return null
@@ -2764,7 +2751,7 @@ export class DesktopSession {
       if (decision === 'save') {
         if (!(await this.saveCurrent()) || this.dirty) return null
         if (this.sourceDirty) {
-          this.editor.notify('保存期间设计有新修改，当前画布已保留；请再次保存')
+          notifySaveChanged(this.editor)
           return null
         }
         this.localDrafts.delete(this.currentDocument.id)
@@ -2787,7 +2774,7 @@ export class DesktopSession {
     if (decision === 'save') {
       if (!(await this.saveCurrent())) return null
       if (this.dirty) {
-        this.editor.notify('保存期间设计有新修改，当前画布已保留；请再次保存')
+        notifySaveChanged(this.editor)
         return null
       }
     }
@@ -2809,7 +2796,12 @@ export class DesktopSession {
     if (this.closeDiscardId === this.currentDocument.id) return false
     if (this.localDrafts.has(this.currentDocument.id))
       return !this.isDefaultBlank(this.currentDocument) || this.dirty
-    return this.sourceDirty
+    if (this.sourceDirty) return true
+    if (this.dirty && (reason === 'close' || reason === 'tab')) {
+      if (this.bridge.workspace && (this.workspaceWritable === false || this.workspaceWriteBlocked)) return true
+      if ((this.portableFile || this.sourceBindings.has(this.currentDocument.id)) && (this.externalChange || this.fileReadonly)) return true
+    }
+    return false
   }
 
   /** Flushes the current canvas into the working-copy library without touching

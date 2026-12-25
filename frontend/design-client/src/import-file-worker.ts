@@ -4,6 +4,7 @@ import { assertDocumentBytes, documentCapacity, exportDocumentBytes } from './do
 import { FIG_WARNING_LIMITS, FIG_WARNINGS_TRUNCATED } from './import-warnings'
 import type { ImportedDesign } from './import-svg'
 import { validateDocument, type DesignDocument } from './model'
+import { parseFigExportAffectedLayers } from './fig-export-attribution'
 import { sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
 import type { StructuredImportFormat } from './import-design-bytes'
 import { kernelModuleShareDescriptor } from './kernel/module'
@@ -158,9 +159,11 @@ function figCompatibilityReport(message: Record<string, unknown>) {
   if (notes !== undefined && (!Array.isArray(notes) || notes.length > 16 ||
       !notes.every(note => typeof note === 'string' && /^[a-z-]{1,96}$/.test(note))))
     throw new Error('FIG 导出兼容报告无效')
+  const affected = message.affectedLayers === undefined ? undefined : parseFigExportAffectedLayers(message.affectedLayers)
   return {
     omittedPresetFormats: omittedPresetFormats as string[],
     ...(notes !== undefined && { fidelityNotes: notes as string[] }),
+    ...(affected !== undefined && { affectedLayers: affected }),
   }
 }
 
@@ -175,7 +178,7 @@ export function exportSketchInWorker(document: DesignDocument, signal?: AbortSig
  * encoder recorded (`Sketch: fill-diamond->radial`), so the desktop export
  * worker reports the same specific loss the MCP path re-derives on re-import. */
 export function exportSketchReportInWorker(document: DesignDocument, signal?: AbortSignal, options?: { meshRasterSize?: number; discardProprietary?: boolean }):
-  Promise<{ bytes: Uint8Array; notices: string[] }> {
+  Promise<{ bytes: Uint8Array; notices: string[]; affectedLayers?: ReturnType<typeof parseFigExportAffectedLayers> }> {
   const maxBytes = exportByteLimit()
   const meshRasterSize = options?.meshRasterSize
   const discardProprietary = options?.discardProprietary
@@ -185,7 +188,8 @@ export function exportSketchReportInWorker(document: DesignDocument, signal?: Ab
     if (!Array.isArray(notices) || notices.length > 64 ||
         notices.some(notice => typeof notice !== 'string' || notice.length > 256))
       throw new Error('Sketch 导出损失提示无效')
-    return { bytes, notices: notices as string[] }
+    const affected = message.affectedLayers === undefined ? undefined : parseFigExportAffectedLayers(message.affectedLayers)
+    return { bytes, notices: notices as string[], ...(affected !== undefined && { affectedLayers: affected }) }
   }, signal, undefined, exportWorkerBudgetMs(document))
 }
 

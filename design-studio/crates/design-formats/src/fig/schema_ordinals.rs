@@ -22,12 +22,14 @@ fn all_features(spatial_3d: bool) -> ExportSchemaFeatures {
         cut_corners: true,
         handle_mirroring: true,
         futureox_effect_kind: true,
+        effect_material_bindings: true,
         futureox_stroke_cap: true,
         sketch_semantics: true,
         frame_overlay: true,
         target_aspect_ratio: true,
         draw_features: true,
         grid_track_flex: true,
+        shader_code_layer: true,
     }
 }
 
@@ -207,6 +209,8 @@ fn local_variables_and_styles_use_figma_desktop_field_ids() {
     assert_eq!(ordinal("ComponentPropRef", "defID"), 2);
     assert_eq!(ordinal("ComponentPropNodeField", "SLOT_CONTENT_ID"), 4);
     assert_eq!(ordinal("ComponentPropRef", "componentPropNodeField"), 4);
+    assert_eq!(ordinal("NodeChange", "isSlot"), 463);
+    assert_eq!(ordinal("NodeChange", "isSlotContent"), 495);
     assert_eq!(ordinal("ExportSettings", "useAbsoluteBounds"), 9);
     assert_eq!(ordinal("NodeChange", "leadingTrim"), 322);
     assert_eq!(ordinal("NodeChange", "hangingPunctuation"), 337);

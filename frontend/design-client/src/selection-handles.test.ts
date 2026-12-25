@@ -51,6 +51,13 @@ test('small selection handles shrink to keep the selected content visible while 
   expect(selectionHandleSize(0.0001)).toBe(0)
   expect(selectionHandleSize(4.999)).toBe(0)
   expect(selectionHandleSize(Number.NaN)).toBe(0)
+  // Horizontal and vertical zero-thickness lines keep full DOM handles too (#5904).
+  for (const corners of [boxPoints({x:0,y:0,width:64,height:0}), boxPoints({x:0,y:0,width:0,height:64})])
+    for (const handle of selectionHandles(corners, 1)) {
+      expect(handle.sizePx).toBe(SELECTION_HANDLE_PX)
+      expect(handle.halfPx).toBe(SELECTION_HANDLE_PX / 2)
+      expect(handle.resizePoints).toHaveLength(4)
+    }
 })
 
 test('four exterior rotate regions keep fixed screen size across zoom and transformed parents',()=>{

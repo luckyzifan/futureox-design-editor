@@ -2,6 +2,7 @@ import { allParents } from '../../geometry'
 import type { DesignDocument } from '../../model'
 import { hasSketchSmartLayout } from '../../scene-dependencies'
 import { operationsMayNeedLayout } from './session-compiler'
+import { SKETCH_FONT_FAMILY_EXTENSION } from './sketch-style-value'
 
 type DraftOperation = { method: string; params?: Record<string, unknown> }
 type DraftResult = { method: string; result: unknown }
@@ -68,6 +69,8 @@ export function createPluginLayoutTracker() {
     if (!operationsMayNeedLayout(operations)) return
     for (let index = 0; index < operations.length; index++) {
       const operation = operations[index]
+      // Metadata-only font family writes must not poison dirtyAll in a mixed batch.
+      if (operation.method === SKETCH_FONT_FAMILY_EXTENSION) continue
       const params = operation.params ?? {}
       const result = results[index]?.result as { id?: unknown } | null | undefined
       if (operation.method === 'node.update') {

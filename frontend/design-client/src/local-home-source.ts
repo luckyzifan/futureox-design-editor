@@ -2,6 +2,7 @@ import type { DesktopSession } from './desktop-session'
 import type { LocalEntry } from './local-store'
 
 export type HomeEntry = Pick<LocalEntry,'id'|'name'|'revision'|'updatedAt'|'deleted'> & {
+  createdAt?: number
   format?: 'fd' | 'fig' | 'sketch'
   thumbnail?: string
   folder?: string
@@ -17,7 +18,7 @@ export type HomeDocumentOps = {
   trash?:(id:string,revision:number)=>Promise<boolean>
   restore?:(id:string,revision:number)=>Promise<boolean>
   purge?:(id:string,revision:number)=>Promise<boolean>
-  emptyTrash?:()=>Promise<{purged:number;reclaimedBytes:number;warning?:string}>
+  emptyTrash?:()=>Promise<{purged:number;reclaimedBytes:number;warning?:string;purgedIds?:readonly string[]}>
   exportFile?:(id:string,revision:number)=>Promise<boolean>
   reveal?:(id:string)=>Promise<boolean>
 }
@@ -33,7 +34,7 @@ export type HomeSource = {
   listDeleted?:()=>Promise<HomeEntry[]>
   listDeletedPage?:(request: HomeListRequest) => Promise<HomeListPage>
   listTrash?:()=>Promise<HomeEntry[]>
-  open:(id:string)=>Promise<boolean>
+  open:(id:string)=>Promise<boolean|'pending'>
   /** Adds the document as an inactive tab, or reuses the existing tab for it,
    * without adopting it into the current canvas. Hosts without a tab model
    * omit this capability so Home never promises a replace that cannot happen. */
@@ -122,7 +123,7 @@ export function admitHomeDocumentCommand(name: string, state: {
   ready: boolean; switching: boolean; busy: boolean; transitioning: boolean
   interactionActive: boolean; modalOwnsFocus: boolean
 }): boolean {
-  return ['new', 'open', 'openPending'].includes(name) && state.ready &&
+  return ['new', 'open', 'openPending', 'rename'].includes(name) && state.ready &&
     !state.switching && !state.busy && !state.transitioning &&
     !state.interactionActive && !state.modalOwnsFocus
 }

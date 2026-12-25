@@ -3,13 +3,13 @@ import { StylePropertyRow, useSketchStyleOptions, useSketchStyleReorder } from '
 import { PaintRowShell } from './PaintRowShell'
 import { MenuSelect } from './MenuSelect'
 import { AppSelect } from './AppSelect'
-import { appendCopiedPaintRow, copyPaintRow, duplicateEffectRow, duplicatePaintRow, moveEffectRow, movePaintRow, pruneInvalidIndexedBindings, reconcilePaintRowBindings, removeEffectRow, removeEffectRowById, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
+import { appendCopiedPaintRow, copyPaintRow, duplicateEffectRow, duplicatePaintRow, hasCopiedPaintRow, moveEffectRow, movePaintRow, pruneInvalidIndexedBindings, reconcilePaintRowBindings, removeEffectRow, removeEffectRowById, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
 import { canChangeSketchContainer } from './sketch-sections'
-import { Settings as DocumentSettings, Frame as FrameGlyph, Maximize, LockKeyhole, UnlockKeyhole, RectangleHorizontal, Variable } from 'lucide-react'
+import { Settings as DocumentSettings, Frame as FrameGlyph, Maximize, LockKeyhole, UnlockKeyhole, RectangleHorizontal, Variable, Grid2X2 } from 'lucide-react'
 import { SketchLayerStyle } from './SketchLayerStyle'
 import { SketchOffsetPathPanel } from './SketchOffsetPathPanel'
 import { isOffsetPathSupportedNode } from './offset-path-support'
@@ -23,7 +23,7 @@ import { GraphicTemplatePanel } from './GraphicTemplatePanel'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { ActionContextMenu } from './ActionContextMenu'
 import { removeSketchExportFormatIndex } from './export-metadata'
-import { propertyUnits, dashInUnits, styleUnitDescription } from './property-units'
+import { propertyUnits, styleUnitDescription } from './property-units'
 import { UnitNumberField } from './UnitNumberField'
 import { ScaleInspector } from './ScaleInspector'
 import { NodeExportPanel } from './NodeExportPanel'
@@ -32,6 +32,7 @@ import { resourceLimits } from './resource-budget'
 import { nodeRelaunchActions, pageRelaunchActions } from './plugins/rich-host/plugin-data'
 import { maskGroupMaskChild, setMaskMode } from './mask-mode'
 import { DesignStatusToggle } from './DesignStatusToggle'
+import { MultiEditVariantsButton } from './MultiEditVariantsButton'
 import { requestCheckDesigns } from './check-designs-request'
 import { sketchSelectivePasteSpecs, type SketchSelectivePasteCommand } from './sketch-selective-paste'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
@@ -40,19 +41,23 @@ import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
 import { sketchPageColor, setSketchPageColor } from './sketch-page-color'
 import { SketchStartPoints } from './SketchStartPoints'
-import { SolidFillColorInput } from './ColorPickerPopover'
+import { FloatingColorPanelHost, SolidFillColorInput } from './ColorPickerPopover'
 import { PaintEditor, PAINT_BLENDS as blends, PencilCapSection } from './PaintEditor'
-import { colorSpaceName, defaultColorSettings } from './color'
+import { colorSpaceName, defaultColorSettings, withDocumentSpace } from './color'
 import { documentFitsUnmanagedSrgb, rewriteDocumentColorsForSpace, type PickerSpace } from './color-field'
 import { FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { editableFillRows, isPlainSketchGroupTintHost, isSketchInstanceTintPaint } from './sketch-tint-fills'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
+import { SketchDashGapControls } from './SketchDashGapControls'
 import { StrokeProfilePanel, syncIndividualStrokeWidth } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
+import { detachTextPath } from './text-path-link'
+import { SketchDataDialog } from './SketchDataDialog'
 import { TextStylePanel } from './TextStylePanel'
 import { TextSizingControls } from './TextSizingControls'
 import { clearWholeTextRunColor, setWholeTextFontSize, wholeTextRunValues } from './text'
+import { colorCopyValueFormats, formatColorCopyValue, readLastColorCopyFormat, rememberColorCopyFormat, writeClipboardText, type ColorCopyValueFormat } from './color-copy-value'
 import { applyActiveTextRangeStyle } from './active-text-edit'
 import { supportsStrokeAlignment } from './stroke-profile'
 import { selectionParentBounds } from './canvas-view'
@@ -60,7 +65,7 @@ import { canAutoPinChild, figmaGroupConstraintMembers, nextConstraint } from './
 import { isEffectivelyLocked } from './layer-lock'
 import { SketchPinControls } from './SketchPinControls'
 import { ComponentPanel } from './ComponentPanel'
-import { definitionOwner, instanceOwner } from './components'
+import { definitionOwner, instanceHasChanges, instanceOwner } from './components'
 import { dormantVariantSet } from './sketch-variants'
 import { CornerRadiusFields } from './corner-radius-fields'
 import { SketchCornerControls } from './SketchCornerControls'
@@ -110,10 +115,12 @@ import {
   RotationAngleField,
   RotationOriginButton,
 } from './inspector-live-controls'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, RotateCcw, Palette, Crosshair, Component as ComponentGlyph, Contrast, Ellipsis } from 'lucide-react'
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, RotateCcw, Palette, Crosshair, Component as ComponentGlyph, Contrast, Ellipsis, Database } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
+import { ShaderControls } from './ShaderControls'
+import { CodeLayerSection } from './CodeLayerPanel'
 import {
   MAX_SHAPE_POINTS,
   figmaDefaultStroke,
@@ -127,6 +134,7 @@ import {
   type NodeBlend,
   paint,
   stroke,
+  sketchDefaultStroke,
   effect,
   container,
   uid,
@@ -142,9 +150,10 @@ const effects: Record<Effect['kind'], string> = {
   texture: '纹理',
   'color-controls': '颜色调整',
   'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊',
+  shader: '着色器',
 }
 const effectKinds = Object.keys(effects) as Effect['kind'][]
-const figmaEffectKinds: Effect['kind'][] = ['shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture']
+const figmaEffectKinds: Effect['kind'][] = ['shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture', 'shader']
 const sketchEffectKinds = effectKinds.filter(kind => kind !== 'blur' && kind !== 'zoom-blur')
 const vectorPointKinds = ['vector','rectangle','line','ellipse','star','polygon']
 const stackNames = { fills: '填充', strokes: '描边', effects: '效果' } as const
@@ -163,7 +172,7 @@ const unmanagedColorProfileOrigin = new WeakMap<Editor, UnmanagedColorProfileOri
 
 // Camera presentation updates re-render the parent shell. The controls consume
 // the editor's independent panel snapshot and must not rebuild for those frames.
-export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenDocumentFonts, onPreviewSketchStart, onOpenPageVariables, onOpenPageStyles, onOpenPageExport, onEditSpecification, onRelaunchPlugin }: {
+type InspectorProps = {
   editor: Editor
   blurEffectIndex?: number
   blurStopIndex?: number
@@ -179,7 +188,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   onOpenPageExport?: () => void
   onEditSpecification?: (id: string) => void
   onRelaunchPlugin?: (request: { pluginId: string; command: string }) => void
-}) {
+}
+const InspectorContent = memo(function InspectorContent({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenDocumentFonts, onPreviewSketchStart, onOpenPageVariables, onOpenPageStyles, onOpenPageExport, onEditSpecification, onRelaunchPlugin }: InspectorProps) {
   const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
   const sketchStyles = uiMode === 'sketch'
   const spatialAllowed = allowSpatial && uiMode === 'figma'
@@ -203,6 +213,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     to: PickerSpace
     error?: string
   } | null>(null)
+  const [textDataOpen, setTextDataOpen] = useState(false)
   const s = useEditorPanelSlice(editor, panel => ({
     doc: panel.doc,
     selection: panel.selection,
@@ -230,6 +241,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       pruneInvalidIndexedBindings(node)
     }, label)
   const update = (fn: Parameters<Editor['updateProperties']>[1], label = '修改属性') => editTargets(ids, fn, label)
+  const bindEffect = (nodeId: string, path: string, label: string, child: ReactNode) => (
+    <PropertyVariableSlot editor={editor} nodeId={nodeId} path={path} kinds={['number']}
+      applyLabel={`应用${label}变量`} boundPrefix={{ zh: `${label}变量`, en: 'Effect variable' }}
+      unbindLabel={`解除${label}变量`} searchLabel="搜索效果变量" filterLabel="效果变量集合"
+      listLabel="效果变量" emptyLabel="没有匹配的数值变量">{child}</PropertyVariableSlot>
+  )
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
   const [paintRow, setPaintRow] = useState<{ field: StyleField; id: string } | null>(null)
   const selectionKey = ids.join(',')
@@ -255,8 +272,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         rewriteDocumentColorsForSpace(doc, current, pending.to, mode)
       }
       if (!doc.colorManagement && doc.rasterProfile === 'analytic') doc.rasterProfile = 'figma'
-      doc.colorManagement = { ...(doc.colorManagement || defaultColorSettings()), documentSpace: pending.to }
-      if (pending.to !== 'display-p3') delete doc.colorManagement.compositingSpace
+      doc.colorManagement = withDocumentSpace(doc.colorManagement, pending.to)
       doc.schemaVersion = Math.max(doc.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
     })
     if (outcome.status === 'rejected') setProfileSwitch({ ...pending, error: outcome.message })
@@ -427,6 +443,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <input type="checkbox" defaultChecked aria-label={{ en: 'Show in exports', 'zh-CN': '在导出中显示' }[locale]} />
             <span>{{ en: 'Show in exports', 'zh-CN': '在导出中显示' }[locale]}</span>
           </label>}
+          {uiMode === 'figma' && page.children.length > 0 && <div className="selection-actions">
+            <button type="button" data-testid="page-check-designs" disabled={s.busy || editor.interactionActive}
+              onClick={() => requestCheckDesigns(editor, [])}>
+              {{ en: 'Check designs', 'zh-CN': '检查设计' }[locale]}
+            </button>
+          </div>}
           {sketchStyles && onOpenDocumentColors ? <details className="sketch-document-view-options">
             <summary>{tr('视图选项')}</summary>{viewOptions}
           </details> : uiMode !== 'figma' ? viewOptions : null}
@@ -467,8 +489,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     return
                   }
                   if (!doc.colorManagement && doc.rasterProfile === 'analytic') doc.rasterProfile = 'figma'
-                  doc.colorManagement = { ...(doc.colorManagement || defaultColorSettings()), documentSpace: next }
-                  if (next !== 'display-p3') delete doc.colorManagement.compositingSpace
+                  doc.colorManagement = withDocumentSpace(doc.colorManagement, next)
                   doc.schemaVersion = Math.max(doc.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
                 })
                 if (outcome.status === 'committed') {
@@ -557,6 +578,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           </section>
         )}
         </div>
+        {textDataOpen && <SketchDataDialog editor={editor} onClose={() => setTextDataOpen(false)} />}
         {profileSwitch && (
           <div
             className="modal-backdrop"
@@ -620,6 +642,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const maskGroupTarget = uiMode === 'figma' ? maskGroupMaskChild(s.doc, n) : undefined
   const maskFieldNode = n.mask ? n : maskGroupTarget
   const layerLocked = isEffectivelyLocked(s.doc, n.id, parents)
+  const en = locale === 'en'
   const sketchPropertyLock = uiMode === 'sketch' && layerLocked
   const sketchLocked = sketchPropertyLock
   const presetGate = frameSizePresetGate(s.doc, s.page, ids, parents)
@@ -712,17 +735,22 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     const suffix = sketchNumericAnchor(text, axis)
     if (!suffix) return
     const doc = editor.state.doc, layer = doc.nodes[n.id], parents = editor.parentMap(doc)
+    if (!layer) return
     const parent = doc.nodes[parents.get(n.id) || '']
-    if (parent?.layout && parent.layout.mode !== 'none' && !layer?.sizing?.absolute)
+    if (parent?.layout && parent.layout.mode !== 'none' && !layer.sizing?.absolute)
       throw new Error('层叠布局控制该图层的位置')
-    const distance = layer && sketchFrameDistance(doc, n.id, parents)
+    const distance = sketchFrameDistance(doc, n.id, parents)
     const frame = distance && doc.nodes[distance.frameId]
     if (!distance || !frame) throw new Error('该图层没有可换算的画框坐标')
     const units = propertyUnits(doc, n.id, parents), box = selectionParentBounds(doc, n.id)
+    const variables = {
+      w: selectionMetric(layer, 'width', doc, units), h: selectionMetric(layer, 'height', doc, units),
+      x: (box.x + positionOffset.x) * units.parentX, y: (box.y + positionOffset.y) * units.parentY,
+    }
     const scale = axis === 'x' ? units.parentX : units.parentY
     const shift = (axis === 'x' ? distance.offsetX : distance.offsetY) * scale
     const local = sketchAnchorPosition(suffix.expression, suffix.anchor, original,
-      (axis === 'x' ? frame.width : frame.height) * scale, (axis === 'x' ? box.width : box.height) * scale) - shift
+      (axis === 'x' ? frame.width : frame.height) * scale, (axis === 'x' ? box.width : box.height) * scale, variables) - shift
     return { value: local + shift, commit: () => updateBounds(node => setNodePosition(node, axis, local, doc, units)) }
   }
   const positionFields = <LivePositionFields
@@ -754,7 +782,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     documentId={s.doc.id} parents={parents} uiMode={uiMode} label={tr("旋转 °")} update={update} />
   const dimensionField = (field: 'width' | 'height') => <LiveDimensionField
     editor={editor} node={n} doc={s.doc} page={s.page} activeNodeId={activeNodeId} parents={parents}
-    field={field} uiMode={uiMode} constraintParent={constraintParent} constraintFlow={constraintFlow} updateBounds={updateBounds} />
+    field={field} uiMode={uiMode} constraintParent={constraintParent} constraintFlow={constraintFlow} updateBounds={updateBounds}
+    positionOffset={positionOffset} />
   const changeOrientation = locale === 'en' ? 'Change Orientation' : '更改方向'
   const orientationWidth = selectionMetric(n, 'width', s.doc, units)
   const orientationHeight = selectionMetric(n, 'height', s.doc, units)
@@ -864,6 +893,22 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       onClick={() => removeStacks ? clearStack(field) : add?.()}>
       {removeStacks ? <Minus size={16} /> : <Plus size={16} />}
     </button>
+  }
+  const cleanupDisabledButton = (field: StyleField) => {
+    if (!sketchStyles || !n[field].some(row => row.visible === false)) return null
+    const label = locale.startsWith('en') ? 'Remove Disabled Items' : '清除未启用项'
+    return <button type="button" className="sketch-cleanup-disabled" aria-label={label} title={label}
+      disabled={layerLocked || s.busy || editor.interactionActive}
+      onClick={() => {
+        if (!commitPendingEdits(editor)) return
+        update(node => {
+          if (field === 'effects') {
+            for (let index = node.effects.length - 1; index >= 0; index--) if (node.effects[index].visible === false) removeEffectRow(node, index)
+          } else {
+            for (let index = node[field].length - 1; index >= 0; index--) if (node[field][index].visible === false) removePaintRow(node, field, index)
+          }
+        }, label)
+      }}><Trash2 size={14} /></button>
   }
   const rowEdit = (fn: Parameters<Editor['updateProperties']>[1], label: string) => editTargets([n.id], fn, label)
   const paintRowProps = (field: StyleField, index: number, id: string) => ({
@@ -988,6 +1033,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     {n.pathOffset !== undefined && isOffsetPathSupportedNode(n) && s.tool !== 'offset-path' &&
       <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} />}
     <BoardPanel editor={editor} node={n} onEditSpecification={onEditSpecification} />
+    <CodeLayerSection key={`${editor.sessionGeneration}:${n.id}`} editor={editor} node={n} />
     {uiMode === 'figma' && (canRepeat || !!n.repeat) && <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
       <summary>{locale === 'en' ? 'Repeat' : '重复变换'}</summary>
       <RepeatPanel editor={editor} node={n} />
@@ -1007,7 +1053,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     }
     const kind = choice as Effect['kind'] | ''
     if (!kind || n.effects.length >= resourceLimits().maxEffectsPerLayer) return
-    if (uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects)) return
+    if (uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects, n)) return
     const added = kind === 'glass' ? createGlassEffect(uiMode) : effect(kind)
     if (uiMode === 'figma' && kind === 'shadow') added.showShadowBehindNode = false
     if (uiMode === 'sketch' && kind === 'background-blur') added.sketchBackdrop = true
@@ -1017,7 +1063,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     }
     if (nativeBlurSettings(kind) && kind !== 'zoom-blur') added.radius = uiMode === 'figma' ? 4 : 10
     update(target => {
-      if (target.effects.length >= resourceLimits().maxEffectsPerLayer || uiMode === 'sketch' && !canAddSketchEffect(kind, target.effects)) return
+      if (target.effects.length >= resourceLimits().maxEffectsPerLayer || uiMode === 'sketch' && !canAddSketchEffect(kind, target.effects, target)) return
       if (added.glass) prepareGlassFill(target, uiMode)
       target.effects.push(added)
     }, '添加效果')
@@ -1029,7 +1075,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       value: kind,
       label: tr(uiMode === 'sketch' && kind === 'motion-blur' ? '运动和缩放模糊' :
         uiMode === 'sketch' && kind === 'gaussian-blur' ? effects.blur : effects[kind]),
-      disabled: uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects),
+      disabled: uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects, n),
     })),
     ...(uiMode === 'sketch' && canUseSketchFade(n) ? [{
       value: 'fade', label: locale === 'en' ? 'Fade' : '渐隐', disabled: !!n.sketchFade,
@@ -1166,7 +1212,20 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         ) : <span>{n.componentSet || dormant ? (locale === 'en' ? 'Variant Set' : '变体集') : n.component ? tr('组件') : n.instance ? tr('实例') : layerKind}</span>}
         <span className="inspector-layer-name" data-testid="inspector-layer-name" title={n.name}>{n.name}</span>
         <div className="property-context-actions">
+          {sketchStyles && n.instance && !n.instanceOrigin && (
+            <button
+              type="button"
+              data-testid="sketch-title-reset-overrides"
+              aria-label={en ? 'Reset all overrides' : '重置全部覆盖'}
+              title={en ? 'Reset all overrides' : '重置全部覆盖'}
+              disabled={s.busy || editor.interactionActive || layerLocked || !instanceHasChanges(s.doc, n.id)}
+              onClick={() => editor.resetInstance(n.id)}
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+            </button>
+          )}
           {uiMode === 'figma' && <DesignStatusToggle editor={editor} nodes={[n]} />}
+          {uiMode === 'figma' && <MultiEditVariantsButton editor={editor} locale={locale} showLabel />}
           {uiMode === 'figma' && n.kind === 'section' && !n.instanceOrigin && <button type="button"
             className="design-status-check" disabled={s.busy || editor.interactionActive}
             onClick={() => requestCheckDesigns(editor, [n.id])}>
@@ -1195,6 +1254,16 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               <Contrast size={14} aria-hidden="true" />
             </button>
           </>}
+          <button
+            type="button"
+            data-testid="inspector-round-to-pixel"
+            disabled={s.busy || editor.interactionActive || layerLocked}
+            aria-label={tr('取整到像素')}
+            title={tr('取整到像素')}
+            onClick={() => void dispatchEditorCommand(editor, 'round-to-pixel')}
+          >
+            <Grid2X2 size={14} aria-hidden="true" />
+          </button>
           {(() => {
             const visibilityButton = (
               <button type="button" disabled={s.busy || editor.interactionActive}
@@ -1536,7 +1605,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             )
             const booleanCorners = !!n.booleanOperation
             const roundedCorners = ['rectangle', 'frame', 'section'].includes(n.kind)
-            const hasCorners = roundedCorners || (uiMode === 'figma' && booleanCorners)
+            const hasCorners = roundedCorners || booleanCorners
             if (uiMode === 'figma' && hasCorners) {
               const showMore = roundedCorners && n.smoothing > 0
               return <>
@@ -1601,7 +1670,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 <div className="sketch-appearance-opacity">{opacityControl}</div>
               </div>
               {hasCorners && <SketchCornerControls key={n.id} node={n} update={update}
-                unitDescription={styleDescription} unitScale={units.style} />}
+                unitDescription={styleDescription} unitScale={units.style} uniformOnly={booleanCorners} />}
               {n.kind === 'vector' && n.vectorGeometry?.cornerSource &&
                 <VectorCornerFields key={n.id} geometry={n.vectorGeometry} styleScale={units.style}
                   styleDescription={styleDescription} update={update}/>}
@@ -1647,7 +1716,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 <PropertyVariableSlot editor={editor} nodeId={n.id} path="text" kinds={['string', 'number']} preserveField
                   applyLabel="应用文字变量" boundPrefix={{ zh: '文字变量', en: 'Text variable' }} unbindLabel="解除文字变量"
                   searchLabel="搜索文字变量" filterLabel="文字变量集合" listLabel="文字变量" emptyLabel="没有匹配的文字变量" />
-              </> : <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />}
+              </> : <div className="sketch-text-input-row"><TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} /><button type="button" className="sketch-text-data-button" data-testid="sketch-text-data-button" aria-label={tr('数据')} title={tr('数据填充…')} onClick={() => setTextDataOpen(true)}><Database size={14} aria-hidden="true" /></button></div>}
               {n.textPath && (
                 <div className="text-path-controls" data-testid="text-path-controls">
                   <NumberField
@@ -1678,7 +1747,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     type="button"
                     className="text-path-detach-btn"
                     data-testid="detach-text-path"
-                    onClick={() => update(target => { delete target.textPath }, '解除路径文本')}
+                    onClick={() => update(target => { detachTextPath(target) }, '解除路径文本')}
                   >
                     {tr("从路径移除")}
                   </button>
@@ -1824,7 +1893,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 (node.kind === 'frame' || node.kind === 'section') ? '#ffffff' : undefined))
               clearWholeTextRunColor(node)
             }
-          }, '添加填充'))}</span></h3>
+          }, '添加填充'))}{cleanupDisabledButton('fills')}</span></h3>
           {fillRows.map(({ paint: p, index: i }) => (
             <PaintRowShell key={p.id} {...paintRowProps('fills', i, p.id)}>
             <StylePropertyRow sketch={sketchStyles} figmaFlat={uiMode === 'figma'} label={`${tr('填充')}${i + 1}`}
@@ -1900,8 +1969,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </section>}
         <section data-property-section="stroke">
           <h3>{tr(uiMode === 'sketch' ? '边框' : '描边')}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
-            if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(uiMode === 'figma' ? figmaDefaultStroke() : stroke())
-          }, '添加描边'))}</span></h3>
+            if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(uiMode === 'figma' ? figmaDefaultStroke() : sketchDefaultStroke())
+          }, '添加描边'))}{cleanupDisabledButton('strokes')}</span></h3>
 
           {n.strokes.map((st, i) => {
             const rawWeightField = (
@@ -2021,9 +2090,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   }, '交换起点终点箭头')}>⇄</button>
               </div>}
               {styleDescription && <small title={tr(styleDescription)}>{tr('虚线：最大缩放系数换算')}</small>}
-              <DraftInput aria-description={styleDescription} title={styleDescription} aria-label={tr("虚线")} placeholder={tr("虚线，如 8 4")} value={dashInUnits(st.dash, units.style)}
-                validate={value => { try { dashInUnits(value, 1 / units.style); return true } catch { return false } }}
-                onCommit={(value) => update((n) => { if (n.strokes[i]) n.strokes[i].dash = dashInUnits(value, 1 / units.style) })} />
+              <SketchDashGapControls dash={st.dash} unitScale={units.style} description={styleDescription}
+                onChange={value => update(n => { if (n.strokes[i]) n.strokes[i].dash = value }, '修改虚线')} />
               <label className="check-row">
                 <input type="checkbox" aria-label={tr("在拐角居中")} checked={!!st.centerDashes}
                   onChange={event => update(n => { if (n.strokes[i]) n.strokes[i].centerDashes = event.target.checked }, '在拐角居中')} />
@@ -2088,6 +2156,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                           if (target.strokeWeights || target.strokes[0]?.sideWeights) {
                             delete target.strokeWeights
                             delete target.strokes[0]?.sideWeights
+                            delete target.strokes[0]?.strokeSide
                           } else {
                             const w = target.strokes[0]?.width ?? 1
                             target.strokeWeights = [w, w, w, w]
@@ -2181,7 +2250,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               actions={listControls('effects', i)} fillNotice={backdropFillNotice(fx)} /> :
             <StylePropertyRow key={fx.id} sketch={sketchStyles} label={tr(effects[fx.kind])} effect
               check={sketchStyles && visibilityCheckbox('effects', i)} actions={listControls('effects', i, true)}
-              extra={fx.glass && <GlassEffectPanel effect={fx} nodeId={n.id} effectIndex={i} mode={uiMode} styleScale={units.style}
+              extra={fx.glass && <GlassEffectPanel effect={fx} editor={editor} nodeId={n.id} effectIndex={i} mode={uiMode} styleScale={units.style}
                   styleDescription={styleDescription}
                   documentSpace={s.doc.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb'}
                   openOnCreate={fx.id === glassToOpen} onOpened={() => setGlassToOpen(null)}
@@ -2192,7 +2261,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               {!fx.glass && <div className="field-grid effect-fields">
                 {(['radius', 'x', 'y', 'spread', 'opacity', 'amount'] as const)
                   .filter((k) =>
-                    ['color-controls','zoom-blur'].includes(fx.kind) ? false : fx.glass
+                    ['color-controls','zoom-blur'].includes(fx.kind) || fx.kind === 'shader' ? false : fx.glass
                       ? k === 'radius'
                       : fx.texture
                         ? k === 'radius' || k === 'opacity'
@@ -2204,8 +2273,21 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                               ? k === 'opacity'
                               : ['radius', 'amount', 'opacity'].includes(k),
                   )
-                  .map((key) => (
-                    <UnitNumberField unitDescription={['radius', 'x', 'y', 'spread'].includes(key) || (key === 'amount' && fx.kind !== 'noise') ? styleDescription : undefined} historyLabel={
+                  .map((key) => {
+                    const label = tr({
+                      radius: fx.glass ? '磨砂' : fx.texture ? '位移半径' : '模糊',
+                      x: '偏移 X',
+                      y: '偏移 Y',
+                      spread: '扩展',
+                      opacity: ['shadow', 'inner-shadow'].includes(fx.kind) ? '不透明度 %' : '强度 %',
+                      amount:
+                        fx.kind === 'glass'
+                          ? '折射'
+                          : fx.kind === 'noise'
+                            ? '颗粒密度'
+                            : '纹理幅度',
+                    }[key])
+                    const field = <UnitNumberField unitDescription={['radius', 'x', 'y', 'spread'].includes(key) || (key === 'amount' && fx.kind !== 'noise') ? styleDescription : undefined} historyLabel={
                         {
                           radius: fx.glass ? '磨砂' : fx.texture ? '位移半径' : '模糊',
                           x: '偏移 X',
@@ -2221,21 +2303,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         }[key]
                       } unit={key === 'opacity' ? 'percent' : ['radius', 'x', 'y', 'spread'].includes(key) ? 'length' : 'number'} diagnosticFamily={2} unitScale={['radius', 'x', 'y', 'spread'].includes(key) || (key === 'amount' && fx.kind !== 'noise') ? units.style : 1}
                       key={key}
-                      label={
-                        tr({
-                          radius: fx.glass ? '磨砂' : fx.texture ? '位移半径' : '模糊',
-                          x: '偏移 X',
-                          y: '偏移 Y',
-                          spread: '扩展',
-                          opacity: ['shadow', 'inner-shadow'].includes(fx.kind) ? '不透明度 %' : '强度 %',
-                          amount:
-                            fx.kind === 'glass'
-                              ? '折射'
-                              : fx.kind === 'noise'
-                                ? '颗粒密度'
-                                : '纹理幅度',
-                        }[key])
-                      }
+                      label={label}
                       caption={uiMode === 'figma' ? ({
                         radius: locale === 'en' ? 'Blur' : '模糊',
                         x: 'X',
@@ -2254,7 +2322,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         })
                       }
                     />
-                  ))}
+                    return <Fragment key={key}>{bindEffect(n.id, `effects.${i}.${key}`, label, field)}</Fragment>
+                  })}
               </div>}
               {fx.kind === 'noise' && (() => {
                 const noise = fx.noise ?? { mode: 'monotone' as const, density: fx.amount || 0.5, noiseSize: [4, 4] as [number, number], seed: 1 }
@@ -2290,7 +2359,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       />
                     </label>
                     <div className="field-grid effect-fields">
-                      <NumberField
+                      {bindEffect(n.id, `effects.${i}.noise.density`, '颗粒密度', <NumberField
                         historyLabel="颗粒密度"
                         unit="number"
                         diagnosticFamily={2}
@@ -2300,7 +2369,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         max={1}
                         step={0.05}
                         onChange={value => patchNoise(t => { t.density = Math.max(0, Math.min(1, value)) }, '修改噪点密度')}
-                      />
+                      />)}
                       <NumberField
                         historyLabel="噪点种子"
                         unit="number"
@@ -2312,7 +2381,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         step={1}
                         onChange={value => patchNoise(t => { t.seed = Math.max(0, Math.round(value)) }, '修改噪点种子')}
                       />
-                      <UnitNumberField
+                      {bindEffect(n.id, `effects.${i}.noise.noiseSize`, '噪点尺寸', <UnitNumberField
                         historyLabel="噪点尺寸 X"
                         unit="length"
                         diagnosticFamily={2}
@@ -2323,8 +2392,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         max={1000}
                         step={0.5}
                         onChange={value => patchNoise(t => { t.noiseSize[0] = value }, '修改噪点尺寸 X')}
-                      />
-                      <UnitNumberField
+                      />)}
+                      {bindEffect(n.id, `effects.${i}.noise.noiseSize`, '噪点尺寸', <UnitNumberField
                         historyLabel="噪点尺寸 Y"
                         unit="length"
                         diagnosticFamily={2}
@@ -2335,7 +2404,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         max={1000}
                         step={0.5}
                         onChange={value => patchNoise(t => { t.noiseSize[1] = value }, '修改噪点尺寸 Y')}
-                      />
+                      />)}
                     </div>
                     {noise.mode !== 'multitone' && (
                       <ColorInput
@@ -2375,14 +2444,20 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   const controls = fx.colorControls || { space:'srgb' as const, brightness:0, contrast:1, saturation:1, hue:0 }
                   const isHue = key === 'hue'
                   const label = {brightness:'亮度',contrast:'对比度',saturation:'饱和度',hue:'色相'}[key]
+                  const sliderLabel = {brightness:'亮度滑块',contrast:'对比度滑块',saturation:'饱和度滑块',hue:'色相滑块'}[key]
+                  const reset = key === 'brightness' || isHue ? 0 : 1
                   return <NumberField key={key} label={tr(label)} historyLabel={label} unit={isHue ? 'angle' : 'number'} diagnosticFamily={2}
                     min={key === 'brightness' ? -1 : isHue ? -180 : 0} max={key === 'brightness' ? 1 : isHue ? 180 : 4}
-                    step={isHue ? 1 : 0.05} value={isHue ? controls.hue * 180 / Math.PI : controls[key]} onChange={v => update(n => {
+                    step={isHue ? 1 : 0.05} value={isHue ? controls.hue * 180 / Math.PI : controls[key]}
+                    sliderLabel={tr(sliderLabel)} sliderResetValue={reset}
+                    onChange={v => update(n => {
                       const target = n.effects[i]
                       target.colorControls = {...(target.colorControls || {space:'srgb' as const,brightness:0,contrast:1,saturation:1,hue:0}), [key]: isHue ? v * Math.PI / 180 : v}
                     },label)}/>
                 })}
               </div>}
+              {fx.kind === 'shader' && fx.shader && <ShaderControls shader={fx.shader} width={Math.min(n.width, 240)} height={Math.min(n.height, 140)}
+                onChange={next => update(node => { const current = node.effects[i]; if (current) current.shader = next }, '修改着色器效果')} />}
               {fx.zoomBlur && <div className="field-grid effect-fields">
                 <NumberField label={tr('缩放模糊强度')} historyLabel="缩放模糊强度" unit="number" diagnosticFamily={2} min={0} max={1000} value={fx.zoomBlur.amount} onChange={v=>update(n=>{n.effects[i].zoomBlur!.amount=v})}/>
                 <LiveZoomBlurCenterFields editor={editor} activeNodeId={activeNodeId} page={s.page} documentId={s.doc.id} effectId={fx.id}
@@ -2423,8 +2498,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   </label>
                   <div className="field-grid effect-fields">
                     {([0, 1] as const).map((axis) => (
-                      <UnitNumberField historyLabel={axis === 0 ? '纹理尺寸 X' : '纹理尺寸 Y'} unit="length" diagnosticFamily={2} unitScale={axis === 0 ? units.x : units.y}
-                        key={axis}
+                      <Fragment key={axis}>{bindEffect(n.id, `effects.${i}.texture.noiseSize`, '纹理尺寸', <UnitNumberField historyLabel={axis === 0 ? '纹理尺寸 X' : '纹理尺寸 Y'} unit="length" diagnosticFamily={2} unitScale={axis === 0 ? units.x : units.y}
                         label={tr(axis === 0 ? '纹理尺寸 X' : '纹理尺寸 Y')}
                         value={fx.texture?.noiseSize[axis] ?? 8}
                         min={0.001}
@@ -2436,7 +2510,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                             if (t) t.noiseSize[axis] = value
                           })
                         }
-                      />
+                      />)}</Fragment>
                     ))}
                   </div>
                   <label className="check-row">
@@ -2578,6 +2652,17 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               }}>
                 {en ? 'Copy' : uiMode === 'sketch' ? '拷贝' : '复制'}
               </button>
+              {field !== 'effects' && <button type="button" role="menuitem" data-menu-command="paste-row"
+                disabled={!hasCopiedPaintRow(field as PaintRowField)} onClick={() => {
+                  setRowContext(null)
+                  rowEdit((node, doc) => { appendCopiedPaintRow(node, field as PaintRowField, !!doc.colorManagement) }, `粘贴${fieldName(field)}`)
+                }}>
+                {en ? 'Paste' : uiMode === 'sketch' ? '粘贴' : '粘贴'}
+              </button>}
+              {field === 'fills' && <button type="button" role="menuitem" data-menu-command="paste-image-as-fill"
+                onClick={() => { setRowContext(null); void dispatchEditorCommand(editor, 'paste-image-as-fill') }}>
+                {en ? 'Paste Image as Fill' : '将图像粘贴为填充'}
+              </button>}
               <button type="button" role="menuitem" data-menu-command="duplicate-row" disabled={n[field].length >= (field === 'effects' ? resourceLimits().maxEffectsPerLayer : field === 'strokes' ? resourceLimits().maxStrokesPerLayer : resourceLimits().maxFillsPerLayer)} onClick={() => {
                 setRowContext(null)
                 rowEdit(node => {
@@ -2587,6 +2672,30 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               }}>
                 {en ? 'Duplicate' : uiMode === 'sketch' ? '复制' : '创建副本'}
               </button>
+              {(() => {
+                const color = field === 'effects' ? (item as Effect).color
+                  : field === 'strokes' ? (item as Stroke).paint.color : (item as Paint).color
+                const opacity = field === 'effects' ? (item as Effect).opacity
+                  : field === 'strokes' ? (item as Stroke).paint.opacity : (item as Paint).opacity
+                if (typeof color !== 'string') return null
+                const documentSpace = s.doc.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb'
+                const copyValue = (format: ColorCopyValueFormat) => {
+                  rememberColorCopyFormat(format)
+                  const text = formatColorCopyValue(color, Number.isFinite(opacity) ? opacity : 1, format, documentSpace)
+                  void writeClipboardText(text).catch(reason => { if ((reason as Error)?.name !== 'AbortError') { /* clipboard failures stay silent */ } })
+                }
+                return <>
+                  <button type="button" role="menuitem" data-menu-command="copy-value"
+                    aria-label={en ? 'Copy Value' : '拷贝颜色值'} onClick={() => copyValue(readLastColorCopyFormat())}>
+                    {en ? `Copy Value (${readLastColorCopyFormat().toUpperCase()})` : `拷贝颜色值（${readLastColorCopyFormat().toUpperCase()}）`}
+                  </button>
+                  {colorCopyValueFormats.map(option => <button type="button" role="menuitem" key={option.value}
+                    data-menu-command={`copy-value-${option.value}`} aria-label={`${en ? 'Copy Value' : '拷贝颜色值'} ${option.label}`}
+                    onClick={() => copyValue(option.value)}>
+                    {option.label}
+                  </button>)}
+                </>
+              })()}
               <button type="button" role="menuitem" data-menu-command="toggle-row-visibility" onClick={() => {
                 setRowContext(null)
                 if (field === 'effects' && item.visible) onEditBlur?.(null)
@@ -2696,4 +2805,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     {presetFrameId === n.id && presetGate === 'ready' && <FramePresetPanel editor={editor} intent="apply" onClose={() => setPresetFrameId(null)} />}
     </>
   )
+})
+
+export const Inspector = memo(function Inspector(props: InspectorProps) {
+  return <FloatingColorPanelHost editor={props.editor}><InspectorContent {...props} /></FloatingColorPanelHost>
 })

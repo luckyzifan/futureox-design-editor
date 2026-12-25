@@ -96,6 +96,50 @@ test('Preview receives one current document and tears down without closing a new
   assert.equal(child.isDestroyed(), true)
 })
 
+test('#5886 prototype preview window receives the host render policy launch arguments', async () => {
+  const seen = []
+  let child
+  const parent = {
+    isDestroyed: () => false, show() {},
+    webContents: { mainFrame: { url: APP_URL }, send() {} },
+  }
+  const host = createPrototypeWindow({
+    session: { fromPartition: () => ({
+      setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, on() {},
+      protocol: { handle() {} }, webRequest: { onBeforeRequest() {} },
+    }) },
+    ipcMain: { handle() {} },
+    shell: { async openExternal() {} },
+    BrowserWindow: class extends EventEmitter {
+      constructor(opts) {
+        super()
+        child = this
+        seen.push(opts)
+        this.webContents = Object.assign(new EventEmitter(), {
+          mainFrame: {}, send() {}, setIgnoreMenuShortcuts() {}, setWindowOpenHandler() {},
+        })
+      }
+      destroyed = false
+      isDestroyed() { return this.destroyed }
+      isMinimized() { return false }
+      loadURL(url) { this.webContents.mainFrame.url = url }
+      show() {}
+      destroy() { this.destroyed = true; this.emit('closed') }
+    },
+    getWindow: () => parent, isSketch: () => true,
+    renderPolicyArguments: () => ['--desktop-hdr-display', '--desktop-display-color-space=display-p3'],
+  })
+  const input = { owner: randomUUID(), revision: 1, page: 'p', start: 'a', selection: 'a',
+    follow: true, floating: false, locale: 'en', snapshot: '{}' }
+  await host.open(input)
+  assert.deepEqual(seen[0].webPreferences.additionalArguments, ['--desktop-hdr-display', '--desktop-display-color-space=display-p3'])
+  host.update({ ...input, start: 'b' })
+  assert.equal(seen.length, 1)
+  assert.deepEqual(seen[0].webPreferences.additionalArguments, ['--desktop-hdr-display', '--desktop-display-color-space=display-p3'])
+  host.close()
+  assert.equal(child.isDestroyed(), true)
+})
+
 test('#3208 Linux prototype preview window opens frameless (no OS native titlebar or buttons)', async () => {
   const seenOptions = []
   const parent = {

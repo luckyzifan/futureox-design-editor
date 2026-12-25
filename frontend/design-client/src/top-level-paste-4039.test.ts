@@ -59,7 +59,7 @@ test('#4039 a locked unrelated group never wraps the page during paste', () => {
   expect(editor.state.doc.nodes[backup.id].locked).toBe(false)
 })
 
-test('#4039 Sketch copy still updates OS clipboard when selection changes during async render, while cut still aborts', async () => {
+test('#4039 Sketch copy still updates OS clipboard when selection changes during async render, while cut commits immediately', async () => {
   interfacePreference.set({ uiMode: 'sketch' })
   const frame = node('frame', 400, 40, 500, 400); frame.name = '117'
   const backup = node('rectangle', 200, 100, 80, 60); backup.name = '矩形备份'
@@ -112,15 +112,21 @@ test('#4039 Sketch copy still updates OS clipboard when selection changes during
       .filter(n => n.name === '矩形备份')
     expect(copies).toHaveLength(2)
 
-    // Cut still aborts and keeps the original layer if selection changes mid-render.
+    // Cut removes the original immediately instead of waiting for optional
+    // cross-app SVG/PNG rendering; a later render completion cannot revive it.
     editor.select([backup.id])
-    const cutPromise = dispatchEditorCommand(editor, 'cut', {})
+    const cutVersion = editor.state.version
+    await dispatchEditorCommand(editor, 'cut', {})
+    expect(editor.state.version).toBe(cutVersion + 1)
+    expect(editor.state.doc.nodes[backup.id]).toBeUndefined()
+    expect(editor.state.message).toBe('删除图层')
+    expect(stored.forma).toBeTruthy()
     await vi.waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(2))
     editor.select([other.id])
     releaseRender()
-    await cutPromise
-    expect(editor.state.message).toContain('复制期间选择已变化，原图层已保留')
-    expect(editor.state.doc.nodes[backup.id]).toBeTruthy()
+    await Promise.resolve()
+    expect(editor.state.doc.nodes[backup.id]).toBeUndefined()
+    expect(editor.state.doc.nodes[other.id]).toBeTruthy()
   } finally {
     renderSpy.mockRestore()
     if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window

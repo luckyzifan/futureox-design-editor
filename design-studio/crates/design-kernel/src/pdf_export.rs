@@ -825,8 +825,7 @@ fn visit_node(
     node: &Node,
     inherited_opacity: f64,
 ) -> Result<(), String> {
-    let progressive = node.sketch_fade.as_ref().is_some_and(|f| f.enabled);
-    let opacity = if progressive { 1. } else { node.opacity };
+    let opacity = node.opacity;
     let layer_opacity = (inherited_opacity * opacity).clamp(0., 1.);
     if !node.visible || layer_opacity <= 0. {
         return Ok(());
@@ -1184,13 +1183,15 @@ fn node_geometry(fonts: Option<&Fonts>, node: &Node) -> Result<(Path, Path), Str
 }
 
 /// Text runs through BT/Tj only for the plain case: no path text, no clip,
-/// no stroke, solid fills only and no underline/strikethrough runs (nodes
-/// with colored or decorated runs usually arrive already expanded into
-/// outline groups by `font::expand_rich_text`). Everything else falls back
-/// to the outline geometry the CPU renderer draws.
+/// no stroke, solid fills only, no italic (node-level synthetic italic or
+/// italic runs) and no underline/strikethrough runs (nodes with colored or
+/// decorated runs usually arrive already expanded into outline groups by
+/// `font::expand_rich_text`). Everything else falls back to the outline
+/// geometry the CPU renderer draws.
 fn text_operators_apply(node: &Node) -> bool {
     node.text_path.is_none()
         && !node.clip
+        && !node.text_style.as_ref().is_some_and(|style| style.italic)
         && node.strokes.iter().all(|s| !s.visible || s.width <= 0.)
         && node
             .fills
@@ -1236,7 +1237,7 @@ fn write_text_operators(
     let fonts = &portable;
     let layout = fonts.node_layout(node, crate::font::node_wrap_limit(node))?;
     let all_glyphs = || layout.glyphs.iter().chain(layout.list_marker_glyphs.iter());
-    let mut outline_memo: std::collections::HashMap<(&str, u32, u64, bool), bool> =
+    let mut outline_memo: std::collections::HashMap<(&str, u16, u32, u64, bool), bool> =
         std::collections::HashMap::new();
     if all_glyphs().any(|g| {
         if g.path_transform.is_some() {
@@ -1244,6 +1245,7 @@ fn write_text_operators(
         }
         let key = (
             g.font_id.as_str(),
+            g.id,
             g.weight.to_bits(),
             g.size.to_bits(),
             Fonts::glyph_has_variations(g),

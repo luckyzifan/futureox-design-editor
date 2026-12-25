@@ -397,9 +397,17 @@ try {
   }
   console.log(`[PASS] Steps 2 & 3: .fig (${figState.nodeCount}n, wheel peak ${peakZoom}x, 3200% ${figZoom3200.settleMs}ms) & .sketch (${sketchState.nodeCount}n 200% + clipped 3200% ${clippedZoom3200.settleMs}ms)`)
 
+  const openFileMenuAction = async (name) => {
+    await page.locator('button.brand').first().click()
+    const fileGroupSummary = page.locator('.file-menu details[data-figma-menu-section="file"]:not([open]) > summary').first()
+    if (await fileGroupSummary.isVisible().catch(() => false)) {
+      await fileGroupSummary.click()
+    }
+    await page.getByRole('menuitem', { name }).click()
+  }
+
   // 4) Fresh design: Figma UI3 authoring, Auto Layout, Inspector W/H, Undo/Redo & Nomi AI dock
-  await page.locator('button.brand').first().click()
-  await page.getByRole('menuitem', { name: /^(新建设计|New design)$/i }).click()
+  await openFileMenuAction(/^(新建设计|New design)$/i)
   await expect.poll(async () => (await readEditorState(page))?.nodeCount ?? -1, { timeout: 30_000 }).toBe(0)
   await setZoomViaUi(page, 100)
 
@@ -501,7 +509,7 @@ try {
   await page.locator('.local-home').waitFor({ state: 'visible', timeout: 30_000 })
   const catalogCard = page.locator('.local-home-file').filter({ hasText: targetDocName }).first()
   await catalogCard.waitFor({ state: 'visible', timeout: 30_000 })
-  await catalogCard.click()
+  await catalogCard.dblclick()
   await expect(page.locator('.local-home')).toHaveCount(0, { timeout: 30_000 })
   await expect.poll(async () => (await readEditorState(page))?.id ?? null, { timeout: 30_000 }).toBe(preCloseState.id)
   const reopenedFrame = await waitForNativeZoomFrame(page, { timeoutMs: 45_000 })
@@ -591,8 +599,7 @@ try {
   const figOut = path.join(exportsDir, 'regression.fig')
   await armNativeSaveDialog(figOut)
   await armDownloadCapture(app, '.fig', figOut)
-  await page.locator('button.brand').first().click()
-  await page.getByRole('menuitem', { name: /^(导出 Figma（原生 \.fig）|Export Figma \(native \.fig\))$/i }).click()
+  await openFileMenuAction(/^(导出 Figma（原生 \.fig）|Export Figma \(native \.fig\))$/i)
   await expect.poll(() => existsSync(figOut) && statSync(figOut).size > 32, { timeout: 30_000 }).toBe(true)
   const figEntries = unzipSync(await readFile(figOut))
   assert.ok(figEntries['canvas.fig']?.length > 0)
@@ -602,8 +609,7 @@ try {
   const sketchOut = path.join(exportsDir, 'regression.sketch')
   await armNativeSaveDialog(sketchOut)
   await armDownloadCapture(app, '.sketch', sketchOut)
-  await page.locator('button.brand').first().click()
-  await page.getByRole('menuitem', { name: /^(导出 Sketch（兼容格式）|Export Sketch \(compatibility\))$/i }).click()
+  await openFileMenuAction(/^(导出 Sketch（兼容格式）|Export Sketch \(compatibility\))$/i)
   await expect.poll(() => existsSync(sketchOut) && statSync(sketchOut).size > 64, { timeout: 45_000 }).toBe(true)
   const sketchEntries = unzipSync(await readFile(sketchOut))
   const sketchDoc = JSON.parse(strFromU8(sketchEntries['document.json']))

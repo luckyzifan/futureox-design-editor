@@ -154,7 +154,8 @@ describe('#4623 Sketch context menu stack layout, prototype actions and thumbnai
       expect(startBtn).not.toBeNull()
       expect(startBtn.textContent).toContain('将画框设为起点')
       expect(document.querySelector('[data-menu-command="convert-to-hotspot"]')).toBeNull()
-      expect(document.querySelector('[data-menu-command="remove-prototype-links"]')).toBeNull()
+      // frameA contains child btn with a prototype link, so Remove All Interactions surfaces for its subtree.
+      expect(document.querySelector('[data-menu-command="remove-prototype-links"]')).not.toBeNull()
 
       // sketch-set-thumbnail unchecked: zero SVG inside .context-label (no 19px leading gutter).
       const thumbBtn = document.querySelector<HTMLButtonElement>('[data-menu-command="sketch-set-thumbnail"]')!
@@ -406,9 +407,9 @@ describe('#4661 Sketch prototype preview display mode select and sequential fram
 })
 
 describe('#4662 Part 1 Sketch inspector details, boolean terminology and frame-edge labels', () => {
-  test('sketch-workspace.css widens Sketch multi-fill opacity column without modifying Figma styles.css', () => {
+  test('sketch-workspace.css widens Sketch multi-fill opacity column while Figma styles.css also reserves 56px for 100% (#6193)', () => {
     expect(sketchWorkspaceCss).toMatch(/\.inspector \.multi-fill-row\s*\{[^}]*grid-template-columns:\s*16px minmax\(52px, 1fr\) minmax\(56px, 60px\) auto auto;/)
-    expect(stylesCss).toContain('.multi-fill-row { display: grid; grid-template-columns: 16px minmax(56px, 1fr) minmax(0, 48px) auto auto; gap: 3px; align-items: center; min-height: 28px; margin-top: 4px; }')
+    expect(stylesCss).toContain('.multi-fill-row { display: grid; grid-template-columns: 16px minmax(56px, 1fr) minmax(0, 56px) auto auto; gap: 2px; align-items: center; min-height: 28px; margin-top: 4px; }')
   })
 
   test('booleanOperationLabel returns Sketch Chinese terms in Sketch mode and preserves Figma terms in Figma mode', () => {

@@ -1,4 +1,16 @@
-use super::{Obj, Segment, Subpath, Transform};
+use super::{Obj, Point, Segment, Subpath, Transform};
+
+pub(super) fn rectangle_subpath(x0: f64, y0: f64, x1: f64, y1: f64) -> Subpath {
+    Subpath {
+        start: Point::new(x0, y0),
+        segments: vec![
+            Segment::Line(Point::new(x1, y0)),
+            Segment::Line(Point::new(x1, y1)),
+            Segment::Line(Point::new(x0, y1)),
+        ],
+        closed: true,
+    }
+}
 
 pub(super) fn format_dash(dash: &[f64]) -> String {
     if dash.is_empty() || dash.iter().all(|v| *v <= 0.) {

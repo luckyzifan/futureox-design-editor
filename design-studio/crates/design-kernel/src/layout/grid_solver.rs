@@ -349,20 +349,20 @@ pub(super) fn grid_node_tracks(
     let mut sizing = nodes[id].sizing_value();
     // Resolve hug/fill dependencies locally for this pass without mutating
     // the node's authored Hug sizing mode.
-    if sizing.width == SizeMode::Hug
+    let hug_fill_width = sizing.width == SizeMode::Hug
         && slots.iter().any(|&(c_idx, _, col, _, span)| {
             nodes[&ids[c_idx]].sizing_ref().width == SizeMode::Fill
                 && col_tracks[col..col + span].iter().any(|t| t.is_flex())
-        })
-    {
+        });
+    if hug_fill_width {
         sizing.width = SizeMode::Fixed;
     }
-    if sizing.height == SizeMode::Hug
+    let hug_fill_height = sizing.height == SizeMode::Hug
         && slots.iter().any(|&(c_idx, row, _, span, _)| {
             nodes[&ids[c_idx]].sizing_ref().height == SizeMode::Fill
                 && row_tracks[row..row + span].iter().any(|t| !t.is_fixed())
-        })
-    {
+        });
+    if hug_fill_height {
         sizing.height = SizeMode::Fixed;
     }
 
@@ -392,7 +392,9 @@ pub(super) fn grid_node_tracks(
             },
         ),
     );
-    if !slots.is_empty() && sizing.width == SizeMode::Hug {
+    let hug_width = if !slots.is_empty()
+        && (sizing.width == SizeMode::Hug || hug_fill_width)
+    {
         let mut unit_fr = 0.0_f64;
         for &(c_idx, _, col, _, span) in &slots {
             let fr_sum: f64 = col_tracks[col..col + span]
@@ -412,13 +414,23 @@ pub(super) fn grid_node_tracks(
                 unit_fr = unit_fr.max(need);
             }
         }
+        let mut natural = col_widths.clone();
         for (c, track) in col_tracks.iter().enumerate() {
             if track.is_flex() {
-                col_widths[c] = track.clamp_size(unit_fr * track.flex_weight());
+                natural[c] = track.clamp_size(unit_fr * track.flex_weight());
             }
         }
-        let (min_e, max_e) = line_envelope(col_widths.iter().copied(), l.gap);
+        let (min_e, max_e) = line_envelope(natural.iter().copied(), l.gap);
         let total_w = (max_e - min_e) + pad[1] + pad[3];
+        let current = nodes[id].width;
+        (sizing.width == SizeMode::Hug
+            || total_w > current + 1e-9 * current.abs().max(1.))
+            .then_some((natural, total_w))
+    } else {
+        None
+    };
+    if let Some((natural, total_w)) = hug_width {
+        col_widths = natural;
         let p = nodes.get_mut(id).unwrap();
         resize(p, total_w, p.height);
     } else {
@@ -479,7 +491,9 @@ pub(super) fn grid_node_tracks(
             },
         ),
     );
-    if !slots.is_empty() && sizing.height == SizeMode::Hug {
+    let hug_height = if !slots.is_empty()
+        && (sizing.height == SizeMode::Hug || hug_fill_height)
+    {
         let mut unit_fr = 0.0_f64;
         for &(c_idx, row, _, span, _) in &slots {
             let fr_sum: f64 = row_tracks[row..row + span]
@@ -499,15 +513,25 @@ pub(super) fn grid_node_tracks(
                 unit_fr = unit_fr.max(need);
             }
         }
+        let mut natural = heights.clone();
         for (r, track) in row_tracks.iter().enumerate() {
             if track.is_flex() {
-                heights[r] = track.clamp_size(unit_fr * track.flex_weight());
+                natural[r] = track.clamp_size(unit_fr * track.flex_weight());
             }
         }
-        let (min_e, max_e) = line_envelope(heights.iter().copied(), l.line_gap);
-        let natural = (max_e - min_e) + pad[0] + pad[2];
+        let (min_e, max_e) = line_envelope(natural.iter().copied(), l.line_gap);
+        let total_h = (max_e - min_e) + pad[0] + pad[2];
+        let current = nodes[id].height;
+        (sizing.height == SizeMode::Hug
+            || total_h > current + 1e-9 * current.abs().max(1.))
+            .then_some((natural, total_h))
+    } else {
+        None
+    };
+    if let Some((natural, total_h)) = hug_height {
+        heights = natural;
         let p = nodes.get_mut(id).unwrap();
-        resize(p, p.width, natural);
+        resize(p, p.width, total_h);
     } else if rows > 0 {
         let non_flex_h: f64 = (0..rows)
             .filter(|&r| !row_tracks[r].is_flex())
@@ -815,18 +839,18 @@ fn uniform_grid_tracks(
     let mut sizing = nodes[id].sizing_value();
     // Resolve hug/fill dependencies locally for this pass without mutating
     // the node's authored Hug sizing mode.
-    if sizing.width == SizeMode::Hug
+    let hug_fill_width = sizing.width == SizeMode::Hug
         && slots
             .iter()
-            .any(|(id, _, _, _, _)| nodes[id].sizing_value().width == SizeMode::Fill)
-    {
+            .any(|(id, _, _, _, _)| nodes[id].sizing_value().width == SizeMode::Fill);
+    if hug_fill_width {
         sizing.width = SizeMode::Fixed;
     }
-    if sizing.height == SizeMode::Hug
+    let hug_fill_height = sizing.height == SizeMode::Hug
         && slots
             .iter()
-            .any(|(id, _, _, _, _)| nodes[id].sizing_value().height == SizeMode::Fill)
-    {
+            .any(|(id, _, _, _, _)| nodes[id].sizing_value().height == SizeMode::Fill);
+    if hug_fill_height {
         sizing.height = SizeMode::Fixed;
     }
     let intrinsic_col = slots
@@ -837,11 +861,21 @@ fn uniform_grid_tracks(
                 .max(0.)
         })
         .fold(0., f64::max);
-    let hug_width_active = !slots.is_empty() && sizing.width == SizeMode::Hug;
+    let intrinsic_width = if slots.is_empty() {
+        0.
+    } else {
+        let (min_e, max_e) =
+            line_envelope(std::iter::repeat_n(intrinsic_col, l.columns), l.gap);
+        (max_e - min_e) + pad[1] + pad[3]
+    };
+    let current_width = nodes[id].width;
+    let hug_width_active = !slots.is_empty()
+        && (sizing.width == SizeMode::Hug
+            || (hug_fill_width
+                && intrinsic_width > current_width + 1e-9 * current_width.abs().max(1.)));
     if hug_width_active {
-        let (min_e, max_e) = line_envelope(std::iter::repeat_n(intrinsic_col, l.columns), l.gap);
         let p = nodes.get_mut(id).unwrap();
-        resize(p, (max_e - min_e) + pad[1] + pad[3], p.height);
+        resize(p, intrinsic_width, p.height);
     }
     let cell = if hug_width_active {
         intrinsic_col
@@ -899,15 +933,27 @@ fn uniform_grid_tracks(
             }
         }
     }
-    let hug_height_active = !slots.is_empty() && sizing.height == SizeMode::Hug;
-    if hug_height_active {
+    let hug_height = if !slots.is_empty()
+        && (sizing.height == SizeMode::Hug || hug_fill_height)
+    {
+        let mut natural = heights.clone();
         if l.fill_rows && rows > 0 {
-            let max_row = heights.iter().copied().fold(0., f64::max);
-            heights.fill(max_row);
+            let max_row = natural.iter().copied().fold(0., f64::max);
+            natural.fill(max_row);
         }
-        let (min_e, max_e) = line_envelope(heights.iter().copied(), l.line_gap);
+        let (min_e, max_e) = line_envelope(natural.iter().copied(), l.line_gap);
+        let total_h = (max_e - min_e) + pad[0] + pad[2];
+        let current = nodes[id].height;
+        (sizing.height == SizeMode::Hug
+            || total_h > current + 1e-9 * current.abs().max(1.))
+            .then_some((natural, total_h))
+    } else {
+        None
+    };
+    if let Some((natural, total_h)) = hug_height {
+        heights = natural;
         let p = nodes.get_mut(id).unwrap();
-        resize(p, p.width, (max_e - min_e) + pad[0] + pad[2]);
+        resize(p, p.width, total_h);
     } else if l.fill_rows && rows > 0 {
         let h = ((nodes[id].height - pad[0] - pad[2] - l.line_gap * (rows - 1) as f64)
             / rows as f64)

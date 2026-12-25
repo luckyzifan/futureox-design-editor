@@ -264,3 +264,104 @@ test('fallback warns about text metrics and counts editable source references wi
   expect(editor.state.doc).toBe(before)
   expect(editor.canUndo).toBe(false)
 })
+
+test('#5879 installed unembedded source font has an embed toggle that installs bytes', async () => {
+  const face = JSON.parse(font_faces_json(fontBytes))[0]
+  const read = vi.fn(async () => ({ status: 'ok' as const, font: { id: 'returned', family: face.family, style: face.style, postscript: face.postscript, index: 0 }, data: dejavu.data, index: 0, sourceIndex: 0, extracted: true }))
+  const list = vi.fn(async () => ({ status: 'ok' as const, fonts: [{ id: 'sys-dejavu', family: face.family, style: face.style, postscript: face.postscript, index: 0 }], truncated: false, skippedCollections: 0 }))
+  Object.defineProperty(window, 'coreDesktop', { configurable: true, value: { version: 1, fonts: { list, read } } })
+  try {
+    const doc = blank('Installed source embed')
+    doc.schemaVersion = 4
+    const text = node('text', 0, 0, 200, 30)
+    text.text = 'Installed font sample'
+    text.textStyle = { ...defaultTextStyle(), fontId: 'default' }
+    doc.nodes[text.id] = text
+    doc.pages[0].children.push(text.id)
+    doc.designSystem = emptySystem()
+    doc.designSystem.fontSources = { [text.id]: { style: face.postscript } }
+    const editor = new Editor(doc)
+    editors.push(editor)
+    await act(async () => root.render(<FontManagementPanel editor={editor} includeNative={false} />))
+    await vi.waitFor(() => expect(list).toHaveBeenCalled())
+    const auditSummary = mount.querySelector<HTMLElement>('[data-testid="embedded-fonts-audit"] summary')!
+    await act(async () => { auditSummary.click() })
+    await vi.waitFor(() => expect(mount.querySelector('[data-testid="font-audit-row"][data-font-status="installed"]')).not.toBeNull())
+    const row = mount.querySelector<HTMLElement>('[data-testid="font-audit-row"][data-font-status="installed"]')!
+    const toggle = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(toggle.checked).toBe(false)
+    await act(async () => { toggle.click() })
+    await vi.waitFor(() => expect(editor.state.doc.nodes[text.id].textStyle?.fontId).not.toBe('default'))
+    const fontId = editor.state.doc.nodes[text.id].textStyle!.fontId
+    expect(editor.state.doc.fonts?.[fontId]?.data).toBe(dejavu.data)
+    expect(read).toHaveBeenCalledWith({ id: 'sys-dejavu' })
+  } finally {
+    delete (window as unknown as { coreDesktop?: unknown }).coreDesktop
+  }
+})
+
+test('#5879 unchecking embed keeps the font reference instead of resetting text to default', async () => {
+  const embedded = { family: 'Embedded Test', postscript: 'EmbeddedTest-Regular', data: dejavu.data, index: 0 }
+  const doc = blank('Unembed reference')
+  doc.schemaVersion = 4
+  doc.fonts = { embedded }
+  const text = node('text', 0, 0, 200, 30)
+  text.text = 'Unembed sample'
+  text.textStyle = { ...defaultTextStyle(), fontId: 'embedded' }
+  doc.nodes[text.id] = text
+  doc.pages[0].children.push(text.id)
+  const editor = new Editor(doc)
+  editors.push(editor)
+  await act(async () => root.render(<FontManagementPanel editor={editor} includeNative={false} />))
+  const auditSummary = mount.querySelector<HTMLElement>('[data-testid="embedded-fonts-audit"] summary')!
+  await act(async () => { auditSummary.click() })
+  const row = mount.querySelector<HTMLElement>('[data-testid="font-audit-row"][data-font-id="embedded"]')!
+  const toggle = row.querySelector<HTMLInputElement>('input[data-testid="font-embed-toggle"]')!
+  expect(toggle.checked).toBe(true)
+  await act(async () => { toggle.click() })
+  expect(editor.state.doc.fonts?.embedded).toBeUndefined()
+  expect(editor.state.doc.nodes[text.id].textStyle?.fontId).toBe('default')
+  expect(editor.state.doc.designSystem?.fontSources?.[text.id]?.style).toBe('EmbeddedTest-Regular')
+  const refs = editor.state.doc.designSystem?.sketchContainers?.nonEmbeddedFontReferences as Array<Record<string, unknown>>
+  expect(refs).toContainEqual(expect.objectContaining({ fontFamilyName: 'Embedded Test', postscriptNames: ['EmbeddedTest-Regular'] }))
+})
+
+test('#6042 local source fonts can be embedded from the Document Fonts audit', async () => {
+  const face = JSON.parse(font_faces_json(fontBytes))[0]
+  const read = vi.fn(async () => ({ status: 'ok' as const, font: { id: 'returned', family: face.family, style: face.style, postscript: face.postscript, index: 0 }, data: dejavu.data, index: 0, sourceIndex: 0, extracted: true }))
+  const list = vi.fn(async () => ({ status: 'ok' as const, fonts: [{ id: 'sys-dejavu', family: face.family, style: face.style, postscript: face.postscript, index: 0 }], truncated: false, skippedCollections: 0 }))
+  Object.defineProperty(window, 'coreDesktop', { configurable: true, value: { version: 1, fonts: { list, read } } })
+  try {
+    const doc = blank('Embed local source font')
+    doc.schemaVersion = 43
+    doc.fonts = { dejavu }
+    const text = node('text', 0, 0, 200, 30)
+    text.text = 'Local heading'
+    text.textStyle = { ...defaultTextStyle(), fontId: 'default' }
+    doc.nodes[text.id] = text
+    doc.pages[0].children.push(text.id)
+    doc.designSystem = emptySystem()
+    doc.designSystem.fontSources = { [text.id]: { style: face.postscript } }
+    const editor = new Editor(doc)
+    editor.select([text.id])
+    editors.push(editor)
+    await act(async () => root.render(<FontManagementPanel editor={editor} />))
+    await act(async () => { mount.querySelector<HTMLElement>('[data-testid="embedded-fonts-audit"] summary')!.click() })
+    await vi.waitFor(() => {
+      const row = mount.querySelector<HTMLElement>('[data-testid="font-audit-row"][data-font-status="installed"]')
+      expect(row).toBeTruthy()
+      expect(row!.textContent).toContain('本机已安装 · 未嵌入')
+    })
+    const row = mount.querySelector<HTMLElement>('[data-testid="font-audit-row"][data-font-status="installed"]')!
+    const checkbox = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+    expect(checkbox.getAttribute('aria-label')).toContain('嵌入')
+    await act(async () => { checkbox.click() })
+    await vi.waitFor(() => expect(editor.state.doc.nodes[text.id].textStyle?.fontId).not.toBe('default'))
+    const fontId = editor.state.doc.nodes[text.id].textStyle!.fontId!
+    expect(editor.state.doc.fonts?.[fontId].data).toBe(dejavu.data)
+    expect(read).toHaveBeenCalledWith({ id: 'sys-dejavu' })
+    expect(auditDocumentFonts(editor.state.doc).missingCount).toBe(0)
+  } finally {
+    delete (window as unknown as { coreDesktop?: unknown }).coreDesktop
+  }
+})

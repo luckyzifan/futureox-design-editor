@@ -156,3 +156,23 @@ test('grid drag preview targets empty cells, restores the original cell and comm
     editor.dispose()
   }
 })
+
+test('grid occupancy advances the auto flow cursor for explicit column-start items', () => {
+  const doc = blank('Grid cursor')
+  doc.schemaVersion = 38
+  const grid = node('frame', 0, 0, 300, 300)
+  grid.layout = { ...defaultLayout(), mode: 'grid', columns: 3, fillRows: true, gap: 0, lineGap: 0, padding: [0, 0, 0, 0] }
+  const auto = node('rectangle', 0, 0, 20, 20)
+  const explicit = node('rectangle', 0, 0, 20, 20)
+  explicit.sizing = { ...defaultSizing(), columnStart: 1 }
+  const tail = node('rectangle', 0, 0, 20, 20)
+  grid.children = [auto.id, explicit.id, tail.id]
+  doc.nodes = { [grid.id]: grid, [auto.id]: auto, [explicit.id]: explicit, [tail.id]: tail }
+  doc.pages[0].children = [grid.id]
+  // Rust Pass 3: auto at (0,0) leaves cursor=1; explicit column 1 starts at
+  // row 1 and advances cursor to 4; tail lands at (1,1).
+  expect(computeGridOccupancy(doc, grid.id).occupied).toEqual([
+    [true, false, false],
+    [true, true, false],
+  ])
+})

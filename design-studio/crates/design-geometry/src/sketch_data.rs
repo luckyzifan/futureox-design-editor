@@ -78,6 +78,7 @@ impl Binding {
                 | "builtin-roles"
                 | "builtin-cities"
                 | "builtin-avatars"
+                | "builtin-tile-patterns"
                 | "builtin-team-json"
         )
     }
@@ -120,6 +121,8 @@ fn resource_bytes(ds: &Payload) -> Result<usize, String> {
                     "data:image/png;base64,",
                     "data:image/jpeg;base64,",
                     "data:image/webp;base64,",
+                    "data:image/gif;base64,",
+                    "data:image/tiff;base64,",
                 ]
                 .iter()
                 .find_map(|prefix| s.strip_prefix(prefix));

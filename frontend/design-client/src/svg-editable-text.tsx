@@ -2,6 +2,7 @@ import React from 'react'
 import { blank, node, defaultTextStyle, validateDocument, type DesignDocument, type DesignNode } from './model'
 import { kernelTextLayout } from './kernel/picking'
 import { cssFontStyle } from './svg-font-face'
+import { xmlSafeText } from './svg-xml'
 
 export const EDITABLE_TEXT_WARNING = 'Editable SVG references font families without embedding fonts. Missing fonts, fallback, shaping and browser layout can change appearance; use outlines for visual fidelity.'
 const EDITABLE_RUN_COLOR_RE = /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})|color\(\s*(?:srgb|display-p3)\s+-?(?:\d+\.?\d*|\.\d+)\s+-?(?:\d+\.?\d*|\.\d+)\s+-?(?:\d+\.?\d*|\.\d+)(?:\s*\/\s*(?:\d+\.?\d*|\.\d+)%?)?\s*\))$/i
@@ -48,7 +49,7 @@ export function EditableSvgText({ n, fonts, paintProps }: { n: DesignNode; fonts
         const textStyleDeco = n.textStyle as (typeof n.textStyle & { underline?: boolean; strikethrough?: boolean }) | undefined
         const hasUnderline = run?.underline ?? textStyleDeco?.underline
         const hasStrike = run?.strikethrough ?? textStyleDeco?.strikethrough
-        return <tspan key={j} fontFamily={cssFamily(run?.fontId)} fontSize={run?.fontSize || n.fontSize} fontStyle={italicFor(runFont, run?.italic) ? 'italic' : cssFontStyle(family(runFont), fonts?.[runFont]?.postscript)} fontWeight={run?.weight || n.textStyle?.weight || 400} letterSpacing={run?.letterSpacing} fill={run?.color || paintProps.fill} textDecoration={[hasUnderline ? 'underline' : '', hasStrike ? 'line-through' : ''].filter(Boolean).join(' ') || undefined}>{n.text.slice(start,cuts[j+1]).replace(/\n/g,'')}</tspan>
+        return <tspan key={j} fontFamily={cssFamily(run?.fontId)} fontSize={run?.fontSize || n.fontSize} fontStyle={italicFor(runFont, run?.italic) ? 'italic' : cssFontStyle(family(runFont), fonts?.[runFont]?.postscript)} fontWeight={run?.weight || n.textStyle?.weight || 400} letterSpacing={run?.letterSpacing} fill={run?.color || paintProps.fill} textDecoration={[hasUnderline ? 'underline' : '', hasStrike ? 'line-through' : ''].filter(Boolean).join(' ') || undefined}>{xmlSafeText(n.text.slice(start,cuts[j+1]).replace(/\n/g,''))}</tspan>
       })}</tspan>
     })}
   </text>
@@ -97,7 +98,7 @@ export function readEditableSvgText(el: Element, target: DesignNode, fonts: Desi
     delete doc.rasterProfile
   }
   validateDocument(doc); supported(probe)
-  if (el.textContent !== probe.text.replace(/\n/g,'')) throw new Error('Editable SVG text content does not match its model')
+  if (el.textContent !== xmlSafeText(probe.text).replace(/\n/g,'')) throw new Error('Editable SVG text content does not match its model')
   for (const key of allowed) if (Object.hasOwn(value,key)) (target as unknown as Record<string,unknown>)[key] = (probe as unknown as Record<string,unknown>)[key]
   if (embeddedDefault && !Object.hasOwn(value,'textStyle')) target.textStyle = probe.textStyle
   return true

@@ -16,6 +16,7 @@ import { applySampledVariableToNode, sampleColorVariableAt, type SampledVariable
 import { resourceLimits } from './resource-budget'
 import { screenToWorld } from './canvas-camera'
 import { applySharedStyleInDraft } from './shared-style-apply'
+import { rememberLastColorVariable } from './last-color-variable'
 
 const pickerText = (zh: string, en: string) => interfacePreference.getSnapshot().locale === 'en' ? en : zh
 
@@ -1028,6 +1029,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
           }, '画布取色变量')
           if (editor.state.doc !== before) {
             recentColorsStore.record(variable.color)
+            rememberLastColorVariable(variable.id, variable.color)
             editor.notify(pickerText(`已应用颜色变量 ${variable.name}`, `Applied Color Variable ${variable.name}`), { key: 'eyedropperAppliedVariable', variableName: variable.name })
           }
           const requestOwner = currentRequest()

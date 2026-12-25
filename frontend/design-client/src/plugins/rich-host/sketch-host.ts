@@ -220,7 +220,8 @@ export function createSketchHostSupport(options: HostSupportOptions) {
         const id = finiteText(body.id, 'layer id', 80)
         const isPng = op === 'sketchSmallPng'
         const bytes = isPng ? localSketchSmallPng(options.stagedDocument(), id, body.scale) : localSketchSmallTiff(options.stagedDocument(), id, body.scale)
-        const byteLimit = isPng ? Math.min(options.hostLimits.imageBytes, 1024 * 1024) : options.hostLimits.imageBytes
+        // Keep the synchronous PNG under the panel message budget after base64 expansion.
+        const byteLimit = isPng ? Math.min(options.hostLimits.imageBytes, 2_500_000) : options.hostLimits.imageBytes
         if (bytes.byteLength > byteLimit) throw new PluginApiError('plugin_limit', isPng ? 'Local PNG exceeds plugin byte limit' : 'Local TIFF exceeds plugin byte limit')
         return { handled: true, value: bytesToBase64(bytes) }
       }

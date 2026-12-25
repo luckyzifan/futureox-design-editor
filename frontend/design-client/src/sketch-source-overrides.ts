@@ -113,7 +113,8 @@ function freshOverrideEntries(
       if (child.fills.some(fill => fill.kind === 'image')) native('image')
       if (child.kind !== 'text') native('layerStyle')
     }
-    if (child.fills.length) { native('fillColor'); native('tintColor') }
+    if (child.fills.length) native('fillColor')
+    if (child.fills.length || child.instance || child.kind === 'frame' || child.kind === 'group') native('tintColor')
     const hasNavigation = readSketchNodeBinding(document, child, 'sketchSourceHotspot') === 'true' ||
       !!document.prototype?.interactions?.[child.id]?.some(event =>
         event.actions.some(action => action.kind === 'navigate' || action.kind === 'overlay' || action.kind === 'back'))

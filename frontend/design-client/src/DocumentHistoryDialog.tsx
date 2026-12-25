@@ -12,6 +12,8 @@ import { renderHistoryPixelDiff, type PixelDiffSummary } from './history-pixel-d
 import { KernelSurface } from './kernel/Surface'
 import { useInterfacePreferences } from './interface-preference'
 import { resourceLimits } from './resource-budget'
+import { AiCheckpointHistoryList } from './design-ai/AiCheckpointViews'
+import type { AiCheckpoint } from './design-ai/ai-checkpoints'
 
 const DIFF_PAGE_SIZE = 200
 
@@ -35,10 +37,12 @@ export function DocumentHistoryDialog({
   selection = [],
   unsaved,
   initialCreateMilestone = false,
+  initialCompare = false,
   readOnly: readOnlyProp,
   onLocalAdopt,
   onOpenCopy,
   beforeLocalRestore,
+  onRollbackAiCheckpoint,
   onClose,
 }: {
   session?: DesktopSession | null
@@ -48,8 +52,10 @@ export function DocumentHistoryDialog({
   selection?: readonly string[]
   unsaved: boolean
   initialCreateMilestone?: boolean
+  initialCompare?: boolean
   readOnly?: boolean
   beforeLocalRestore?: () => (() => boolean)
+  onRollbackAiCheckpoint?: (checkpoint: AiCheckpoint) => boolean | { ok: boolean; error?: string } | Promise<boolean | { ok: boolean; error?: string }>
   onLocalAdopt: (record: { document: DesignDocument; revision: number }) => Promise<boolean> | boolean
   onOpenCopy?: (record: { document: DesignDocument; revision: number; updatedAt: number }) => Promise<boolean> | boolean
   onClose: () => void
@@ -77,6 +83,7 @@ export function DocumentHistoryDialog({
   const [compareTo, setCompareTo] = useState<number | ''>('')
   const [milestonesOnly, setMilestonesOnly] = useState(false)
   const [creatingMilestone, setCreatingMilestone] = useState(Boolean(initialCreateMilestone))
+  const initialCompareRef = useRef(Boolean(initialCompare))
   const [milestoneTitle, setMilestoneTitle] = useState('')
   const [milestoneNote, setMilestoneNote] = useState('')
   const [editingRevision, setEditingRevision] = useState<number | null>(null)
@@ -235,6 +242,15 @@ export function DocumentHistoryDialog({
         setPage(result)
         setDiffPage(0)
         syncCompareDefaults(selectedCompareEntries(result))
+        if (initialCompareRef.current) {
+          initialCompareRef.current = false
+          const entries = selectedCompareEntries(result)
+          if (entries.length >= 2) {
+            void guarded(() => compareRevisions(entries[1].revision, entries[0].revision))
+          } else {
+            setNotice(tx('至少需要两个已保存版本才能比较更改。', 'At least two saved versions are needed to compare changes.'))
+          }
+        }
       })
       .catch((e) => {
         if (alive) setError(String(e))
@@ -373,6 +389,12 @@ export function DocumentHistoryDialog({
               : ` ${tr('浏览器本地保留最近 50 个已保存版本。')}`}
           </p>
           {readOnly && <p className="dialog-status-note" role="status" data-history-readonly="true">{tx('当前文件为只读或已锁定，版本历史仅支持查看与预览。', 'This file is read-only or locked; version history is limited to viewing and preview.')}</p>}
+          <AiCheckpointHistoryList
+            documentId={documentId}
+            allowRestore={!readOnly && Boolean(onRollbackAiCheckpoint)}
+            showEmpty={false}
+            onRestore={onRollbackAiCheckpoint}
+          />
           {error && <p role="alert">{tr(error)}</p>}
           {notice && <p className="dialog-status-note" role="status">{notice}</p>}
           {creatingMilestone && canCreateMilestone && !readOnly && (

@@ -4,6 +4,7 @@ import { useInterfacePreferences } from './interface-preference'
 import { applySketchLibraryUpdatePackage, availableSketchLibraryUpdates } from './sketch-library-updates'
 import { SketchLibraryUpdateDialog } from './SketchLibraryUpdateDialog'
 import { clearSketchLibraryWorkingId, subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision } from './sketch-library-registry'
+import { useSketchLibraryPreferences } from './sketch-library-preferences'
 
 export function SketchLibraryUpdateNotice({ editor, enabled }: { editor: Editor; enabled: boolean }) {
   const { locale } = useInterfacePreferences()
@@ -11,7 +12,8 @@ export function SketchLibraryUpdateNotice({ editor, enabled }: { editor: Editor;
   const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument, () => editor.authoredDocument)
   useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRegistryRevision, () => 0)
   const [open, setOpen] = useState(false)
-  if (!enabled) return null
+  const { autoUpdate } = useSketchLibraryPreferences()
+  if (!enabled || !autoUpdate) return null
   const updates = availableSketchLibraryUpdates(doc)
   const update = updates[0]
   if (!update) return null

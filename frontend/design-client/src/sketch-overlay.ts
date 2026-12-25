@@ -1,7 +1,7 @@
 import type { Bounds, DesignDocument, DesignNode, Point } from './model'
 import type { PrototypeAction } from './prototype'
 import { variableValue } from './design-system'
-import { opaqueHexColor } from './color-field'
+import { convertEncoded, documentPickerColor, opaqueHexColor, parsePickerColor } from './color-field'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 
 // Preserve the native timing codes via the equivalent named Back families.
@@ -17,6 +17,10 @@ type OverlayBackdrop = {
   fill?: { isEnabled?: boolean; color?: { alpha?: number; red?: number; green?: number; blue?: number; swatchID?: string } }
   blur?: { isEnabled?: boolean; radius?: number; saturation?: number }
 }
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value)
+const isBackgroundInteraction = (value: unknown): value is BackgroundInteraction =>
+  value === 0 || value === 1 || value === 2
 
 const key = 'sketchOverlay'
 const flowKey = 'sketchFlowOverlay'
@@ -105,18 +109,72 @@ export function layoutSketchOverlay(alignment: SketchOverlayAlignment, viewport:
   }
 }
 
-type FlowOverlay = { settings?: Record<string, unknown>; closeExisting?: boolean; toggle?: boolean }
+type FlowOverlay = { settings?: Record<string, unknown>; backdrop?: OverlayBackdrop; interaction?: BackgroundInteraction; closeExisting?: boolean; toggle?: boolean }
 export function sketchFlowOverlay(doc: DesignDocument, node: DesignNode | undefined): FlowOverlay | undefined {
   if (!node) return
   const origin = node.instanceOrigin?.source ?? node.instance?.componentId
   const source = origin && !doc.prototype?.interactions[node.id]?.length ? doc.nodes[origin] : undefined
   const raw = readSketchNodeBinding(doc, source ?? node, flowKey)
-  if (raw) try { return JSON.parse(raw) } catch { /* Unknown metadata is inert. */ }
+  if (raw) try {
+    const value = JSON.parse(raw)
+    if (isRecord(value)) return value as FlowOverlay
+  } catch { /* Unknown metadata is inert. */ }
 }
 
 export function setSketchFlowOverlay(doc: DesignDocument, node: DesignNode, value?: FlowOverlay) {
-  if (!value?.settings && !value?.closeExisting && !value?.toggle) deleteSketchNodeBinding(doc, node, flowKey)
+  if (!value?.settings && !value?.backdrop && value?.interaction === undefined && !value?.closeExisting && !value?.toggle)
+    deleteSketchNodeBinding(doc, node, flowKey)
   else setSketchNodeBinding(doc, node, flowKey, JSON.stringify(value))
+}
+
+/** Flow-level override for one trigger; omitted fields inherit the target
+ * overlay's authored defaults. */
+export function effectiveSketchOverlay(doc: DesignDocument, frame: DesignNode | undefined, source?: DesignNode | string) {
+  const value = sketchOverlay(doc, frame)
+  if (!value) return
+  const link = typeof source === 'string' ? doc.nodes[source] : source
+  const flow = link ? sketchFlowOverlay(doc, link) : undefined
+  return {
+    interaction: isBackgroundInteraction(flow?.interaction) ? flow.interaction : value.interaction,
+    settings: isRecord(flow?.settings) ? flow.settings : value.settings,
+    backdrop: isRecord(flow?.backdrop) ? flow.backdrop as OverlayBackdrop : value.backdrop,
+  }
+}
+
+export function hasSketchFlowOverlayOverrides(value: FlowOverlay | undefined) {
+  return !!value && (value.settings !== undefined || value.backdrop !== undefined || value.interaction !== undefined)
+}
+
+export function resetSketchFlowOverlayOverrides(doc: DesignDocument, link: DesignNode) {
+  const flow = sketchFlowOverlay(doc, link)
+  if (!flow || !hasSketchFlowOverlayOverrides(flow)) return false
+  const next = { ...flow }
+  delete next.settings; delete next.backdrop; delete next.interaction
+  setSketchFlowOverlay(doc, link, next)
+  return true
+}
+
+/** Copy this trigger's overrides onto the target overlay defaults, then
+ * remove the now-redundant overrides while keeping flow-only flags. */
+export function promoteSketchFlowOverlayOverrides(doc: DesignDocument, frame: DesignNode, link: DesignNode) {
+  const value = sketchOverlay(doc, frame), flow = sketchFlowOverlay(doc, link)
+  if (!value || !flow || !hasSketchFlowOverlayOverrides(flow)) return false
+  const next = { ...value }
+  if (isRecord(flow.settings)) next.settings = flow.settings
+  if (isRecord(flow.backdrop)) next.backdrop = flow.backdrop as OverlayBackdrop
+  if (isBackgroundInteraction(flow.interaction)) next.interaction = flow.interaction
+  setSketchNodeBinding(doc, frame, key, JSON.stringify(next))
+  const remaining = { ...flow }
+  delete remaining.settings; delete remaining.backdrop; delete remaining.interaction
+  setSketchFlowOverlay(doc, link, remaining)
+  return true
+}
+
+export function writeSketchOverlayInteraction(doc: DesignDocument, frame: DesignNode, link: DesignNode | undefined, interaction: BackgroundInteraction) {
+  const value = sketchOverlay(doc, frame)
+  if (!value || !isBackgroundInteraction(interaction)) return
+  if (link) setSketchFlowOverlay(doc, link, { ...sketchFlowOverlay(doc, link), interaction })
+  else setSketchNodeBinding(doc, frame, key, JSON.stringify({ ...value, interaction }))
 }
 
 export function writeSketchAlignment(doc: DesignDocument, frame: DesignNode, link: DesignNode | undefined, position: SketchOverlayAlignment) {
@@ -157,17 +215,35 @@ export function sketchBackdropSwatchWire(doc: DesignDocument, variableId: string
   return (typeof wire === 'string' && wire ? wire : variableId).toUpperCase()
 }
 
+const colorNumberText = (value: number) => Object.is(value, -0) ? '0' : String(value)
+
 export function sketchBackdropSwatchColor(doc: DesignDocument, swatchID: string | undefined) {
   const system = doc.designSystem
   const id = sketchBackdropSwatchId(doc, swatchID)
   if (!system || !id) return
   try {
     const value = variableValue(system, id, system.activeModes)
-    return typeof value === 'string' ? opaqueHexColor(value) ?? undefined : undefined
+    if (typeof value !== 'string') return undefined
+    const text = value.trim()
+    if (/^color\(/i.test(text)) return parsePickerColor(text) ? text : undefined
+    if (/^#[0-9a-f]{6}$/i.test(text) && doc.colorManagement?.documentSpace === 'display-p3') {
+      const rgb = [1, 3, 5].map(start => parseInt(text.slice(start, start + 2), 16) / 255)
+      return `color(display-p3 ${rgb.map(colorNumberText).join(' ')})`
+    }
+    return opaqueHexColor(text) ?? undefined
   } catch (error) {
     void error
     return undefined
   }
+}
+
+function backdropChannels(color: string, documentSpace: 'srgb' | 'display-p3'): [number, number, number] | undefined {
+  const parsed = documentPickerColor(color, documentSpace)
+  if (!parsed) return undefined
+  const rgb = parsed.space === documentSpace ? parsed.rgb : convertEncoded(parsed.rgb, parsed.space, documentSpace)
+  if (documentSpace === 'display-p3') return rgb.map(value => Number.isFinite(value) ? value : 0) as [number, number, number]
+  // sRGB archives remain bounded 8-bit-compatible channels.
+  return rgb.map(value => Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0))) as [number, number, number]
 }
 
 export function sketchBackdrop(raw?: OverlayBackdrop, doc?: DesignDocument): SketchBackdrop {
@@ -176,32 +252,55 @@ export function sketchBackdrop(raw?: OverlayBackdrop, doc?: DesignDocument): Ske
   const { fill, blur } = raw ?? {}
   const swatchID = typeof fill?.color?.swatchID === 'string' && fill.color.swatchID ? fill.color.swatchID : undefined
   const resolved = doc && swatchID ? sketchBackdropSwatchColor(doc, swatchID) : undefined
-  const color = resolved ? resolved.slice(1) : [fill?.color?.red, fill?.color?.green, fill?.color?.blue]
-    .map(value => Math.round(255 * number(value, 0)).toString(16).padStart(2, '0')).join('')
-  return { color: '#' + color, enabled: fill?.isEnabled === true, opacity: number(fill?.color?.alpha, .6),
+  const p3 = doc?.colorManagement?.documentSpace === 'display-p3'
+  const color = resolved ?? (p3
+    ? `color(display-p3 ${[fill?.color?.red, fill?.color?.green, fill?.color?.blue]
+        .map(value => colorNumberText(typeof value === 'number' && Number.isFinite(value) ? value : 0)).join(' ')})`
+    : '#' + [fill?.color?.red, fill?.color?.green, fill?.color?.blue]
+        .map(value => Math.round(255 * number(value, 0)).toString(16).padStart(2, '0')).join(''))
+  return { color, enabled: fill?.isEnabled === true, opacity: number(fill?.color?.alpha, .6),
     blur: blur?.isEnabled === true, saturation: number(blur?.saturation, 1, 2), radius: number(blur?.radius, 10, 1000),
     ...(swatchID ? { swatchID } : {}) }
 }
 
-export function writeSketchBackdrop(doc: DesignDocument, frame: DesignNode, patch: SketchBackdropPatch) {
+/** CSS paint for a Sketch overlay backdrop; keeps P3 color() values in their
+ * authored space instead of quantizing to an sRGB 8-bit hex color. */
+export function formatSketchBackdropCss(color: string, opacity: number): string {
+  const clamped = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : .6
+  if (/^#[0-9a-f]{6}$/i.test(color)) return color + Math.round(clamped * 255).toString(16).padStart(2, '0')
+  const parsed = parsePickerColor(color)
+  if (!parsed) return color
+  return `color(${parsed.space} ${parsed.rgb.map(colorNumberText).join(' ')} / ${colorNumberText(clamped)})`
+}
+
+export function writeSketchBackdrop(doc: DesignDocument, frame: DesignNode, patch: SketchBackdropPatch, link?: DesignNode) {
   const value = sketchOverlay(doc, frame)
   if (!value) return
-  const backdrop = value.backdrop ?? {}
+  const flow = link ? sketchFlowOverlay(doc, link) : undefined
+  const backdrop = ((link && isRecord(flow?.backdrop) ? flow.backdrop : value.backdrop) as OverlayBackdrop | undefined) ?? {}
   const next = { ...sketchBackdrop(backdrop, doc), ...patch }
   const requestedSwatch = patch.swatchID !== undefined ? patch.swatchID || undefined : patch.color !== undefined ? undefined : next.swatchID
   const variableId = requestedSwatch ? sketchBackdropSwatchId(doc, requestedSwatch) : undefined
   const swatchID = variableId ? sketchBackdropSwatchWire(doc, variableId) : requestedSwatch
-  const resolvedSwatch = swatchID ? sketchBackdropSwatchColor(doc, swatchID) ?? next.color : next.color
-  const shown = patch.color ? next.color : resolvedSwatch
-  const [red, green, blue] = [1, 3, 5].map(start => parseInt(shown.slice(start, start + 2), 16) / 255)
-  const existingColor = !patch.color && patch.swatchID === undefined && backdrop.fill?.color
-    ? { ...backdrop.fill.color } : {}
-  if (!swatchID) delete existingColor.swatchID
-  const color = { ...existingColor, red, green, blue, ...(swatchID ? { swatchID } : {}) }
-  setSketchNodeBinding(doc, frame, key, JSON.stringify({ ...value, backdrop: {
+  const resolvedSwatch = swatchID ? sketchBackdropSwatchColor(doc, swatchID) : undefined
+  const shown = patch.color !== undefined ? patch.color : resolvedSwatch ?? next.color
+  const existingColor = backdrop.fill?.color ? { ...backdrop.fill.color } : undefined
+  // Preserve authored floating/extended channels when only opacity or blur changes.
+  const keepRaw = !!existingColor && patch.color === undefined && !resolvedSwatch
+  const channels = keepRaw ? undefined : backdropChannels(shown, doc.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb') ??
+    (existingColor ? undefined : [0, 0, 0] as [number, number, number])
+  const color = {
+    ...(existingColor ?? {}),
+    ...(channels ? { red: channels[0], green: channels[1], blue: channels[2] } : {}),
+    ...(swatchID ? { swatchID } : {}),
+  }
+  if (!swatchID) delete color.swatchID
+  const nextBackdrop = {
     fill: { ...backdrop.fill, _class: 'fill', layeringType: 2, fillType: 0, isEnabled: next.enabled,
       color: { ...color, _class: 'color', alpha: next.opacity } },
     blur: { ...backdrop.blur, _class: 'blur', layeringType: 2, type: 3, isEnabled: next.blur,
       radius: next.radius, saturation: next.saturation },
-  } }))
+  }
+  if (link) setSketchFlowOverlay(doc, link, { ...flow, backdrop: nextBackdrop })
+  else setSketchNodeBinding(doc, frame, key, JSON.stringify({ ...value, backdrop: nextBackdrop }))
 }
