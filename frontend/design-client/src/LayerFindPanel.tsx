@@ -15,7 +15,7 @@ import { translateProfessional } from './professional-dialog-messages'
 
 const typeTextKey = {
   text: 'findTypeText', frame: 'findTypeFrame', group: 'findTypeGroup', component: 'findTypeComponent',
-  instance: 'findTypeInstance', shape: 'findTypeShape', image: 'findTypeImage', section: 'findTypeSection', other: 'findTypeOther',
+  instance: 'findTypeInstance', shape: 'findTypeShape', image: 'findTypeImage', video: 'findTypeVideo', section: 'findTypeSection', other: 'findTypeOther',
 } as const
 
 type FindRow = { kind: 'heading'; key: string; label: string } | { kind: 'hit'; key: string; resultIndex: number }

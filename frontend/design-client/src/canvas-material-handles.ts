@@ -509,9 +509,13 @@ export function gradientHandleTransform(
   const newLength = Math.hypot(newVector.x, newVector.y)
   if (!(oldLength > 1e-9)) return paint.transform
   const factor = Math.max(0.001, Math.min(1000, newLength / oldLength))
+  const deltaDeg = newLength > 1e-9
+    ? ((Math.atan2(newVector.y, newVector.x) - Math.atan2(oldVector.y, oldVector.x)) * 180) / Math.PI
+    : 0
   const centerUv = { x: center.x / width, y: center.y / height }
+  const rot = Math.abs(deltaDeg) > 1e-9 ? uvRotation({ width, height }, deltaDeg, centerUv) : identityMatrix
   const scaled = around(centerUv, [factor, 0, 0, factor, 0, 0])
-  const next = multiply(scaled, base)
+  const next = multiply(scaled, multiply(rot, base))
   if (!next.every(Number.isFinite)) return paint.transform
   const det = next[0] * next[3] - next[1] * next[2]
   if (!Number.isFinite(det) || Math.abs(det) < 1e-11) return paint.transform
@@ -788,8 +792,8 @@ export function applyGradientHandleDrag(
   }
   const delta = { x: local.x - localStart.x, y: local.y - localStart.y }
   const handle: GradientHandle = parameter === 'gradientStart' ? 'start' : parameter === 'gradientCenter' ? 'center' : 'end'
-  if (shiftKey && fill.kind === 'linear' && handle !== 'center') {
-    const ends = gradientEndpoints(width, height, fill.angle, fill.kind, fill.transform)
+  const ends = handle !== 'center' ? gradientEndpoints(width, height, fill.angle, fill.kind, fill.transform) : undefined
+  if (shiftKey && handle !== 'center' && ends) {
     const originalPoint = handle === 'end' ? ends.end : ends.start
     const anchor = handle === 'end' ? ends.start : ends.end
     const locked = lockVectorAngle(anchor, { x: originalPoint.x + delta.x, y: originalPoint.y + delta.y }, 15)
@@ -797,6 +801,31 @@ export function applyGradientHandleDrag(
     delta.y = locked.y - originalPoint.y
   }
   const transform = gradientHandleTransform(fill, width, height, handle, delta)
+  if (fill.kind !== 'linear' && handle === 'end' && ends && width > 0 && height > 0) {
+    const oldVec = { x: ends.end.x - ends.start.x, y: ends.end.y - ends.start.y }
+    const newVec = { x: oldVec.x + delta.x, y: oldVec.y + delta.y }
+    const oldLength = Math.hypot(oldVec.x, oldVec.y)
+    const newLength = Math.hypot(newVec.x, newVec.y)
+    const deltaDeg = oldLength > 1e-9 && newLength > 1e-9
+      ? ((Math.atan2(newVec.y, newVec.x) - Math.atan2(oldVec.y, oldVec.x)) * 180) / Math.PI
+      : 0
+    if (fill.kind === 'radial') {
+      if (newLength > 1e-9) {
+        fill.angle = normalizeGradientDegrees((Math.atan2(newVec.y, newVec.x) * 180) / Math.PI)
+      }
+      if (transform) fill.transform = transform
+      else delete fill.transform
+      return
+    }
+    const oldAngle = Number.isFinite(fill.angle) ? fill.angle : 0
+    fill.angle = normalizeGradientDegrees(oldAngle + deltaDeg)
+    const compensated = Math.abs(deltaDeg) > 1e-9
+      ? multiply(transform ?? identityMatrix, around({ x: 0.5, y: 0.5 }, rotate(-deltaDeg)))
+      : transform
+    if (compensated && !nearMatrix(compensated, identityMatrix)) fill.transform = compensated
+    else delete fill.transform
+    return
+  }
   if (transform) {
     fill.transform = transform
     if (fill.kind === 'linear') {

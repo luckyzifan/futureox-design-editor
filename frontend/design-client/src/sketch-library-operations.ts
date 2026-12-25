@@ -327,12 +327,29 @@ function fallbackValue(kind: string) {
   return ''
 }
 
-function stripForeignMap(record: { bindings?: Record<string, string>; styleRefs?: Record<string, string>; variableModes?: Record<string, string>; swapComponent?: string } | undefined, foreign: (value: unknown) => boolean) {
+function stripForeignMap(
+  record: {
+    bindings?: Record<string, string>
+    styleRefs?: Record<string, string>
+    variableModes?: Record<string, string>
+    swapComponent?: string
+    sketchLayerStyleOverridden?: boolean
+    sketchTextStyleOverridden?: boolean
+  } | undefined,
+  foreign: (value: unknown) => boolean,
+) {
   if (!record) return
   for (const key of ['bindings', 'styleRefs'] as const) {
     const table = record[key]
     if (!table) continue
-    for (const [path, value] of Object.entries(table)) if (foreign(value)) delete table[path]
+    for (const [path, value] of Object.entries(table)) {
+      if (!foreign(value)) continue
+      delete table[path]
+      if (key === 'styleRefs') {
+        if (path === 'fills') delete record.sketchLayerStyleOverridden
+        if (path === 'textStyle') delete record.sketchTextStyleOverridden
+      }
+    }
     if (!Object.keys(table).length) delete record[key]
   }
   if (record.variableModes) {
@@ -558,7 +575,21 @@ export function releaseLibraryKeepingInstances(editor: Editor, base: DesignDocum
     interfacePreference.getSnapshot().uiMode !== 'sketch'
   )
     return false
+  const libraryPageId = base.designSystem?.libraries[id]?.pageId
+  const baseReservedPages = new Set(
+    Object.entries(base.designSystem?.libraries ?? {})
+      .filter(([libraryId]) => libraryId !== id)
+      .flatMap(([, other]) => other.pageId ? [other.pageId] : []),
+  )
+  const existingLocalComponents = libraryPageId
+    ? base.pages.find(page =>
+        ['Components', '组件'].includes(page.name) && !baseReservedPages.has(page.id) && page.id !== libraryPageId)
+    : undefined
+  if (libraryPageId && libraryPageId === editor.state.page && existingLocalComponents) {
+    editor.switchPage(existingLocalComponents.id)
+  }
   const en = locale === 'en'
+  let targetLocalPageId: string | undefined
   let committed = false
   try {
     const result = editor.change(en ? 'Uninstall Library' : '卸载组件库', draft => {
@@ -760,6 +791,7 @@ export function releaseLibraryKeepingInstances(editor: Editor, base: DesignDocum
         }
       }
       if (!localPage) throw new Error(en ? 'The components page is unavailable.' : '组件页面不可用')
+      targetLocalPageId = localPage.id
       const roots = library.componentIds.filter(rootId => !!draft.nodes[rootId])
       for (const page of draft.pages) {
         if (page.id === localPage.id) continue
@@ -785,6 +817,11 @@ export function releaseLibraryKeepingInstances(editor: Editor, base: DesignDocum
       delete system.libraries[id]
     })
     committed = result.status === 'committed'
+    if (committed && !editor.state.doc.pages.some(page => page.id === editor.state.page)) {
+      const fallback = (targetLocalPageId && editor.state.doc.pages.find(page => page.id === targetLocalPageId))
+        || editor.state.doc.pages[0]
+      if (fallback) editor.switchPage(fallback.id)
+    }
   } catch (error) {
     editor.notify(error instanceof Error ? error.message : String(error), {
       key: 'sketchLibraryUninstallFailed',

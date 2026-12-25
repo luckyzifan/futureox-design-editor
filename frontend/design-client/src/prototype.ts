@@ -1439,6 +1439,38 @@ function upgradeMaintainedChangeToBaseline(
   if (!Object.keys(maintained).length) delete state.maintainedInteractions
 }
 
+const UNWIND_SAFE_ACTION_KINDS = new Set<PrototypeAction['kind']>([
+  'set-variable',
+  'play-animation',
+  'pause-animation',
+  'stop-animation',
+  'media',
+  'set-visibility',
+  'change-to',
+])
+
+function filterUnwindEndActions(actions: readonly PrototypeAction[]): PrototypeAction[] {
+  const out: PrototypeAction[] = []
+  for (const action of actions) {
+    if (action.kind === 'if') {
+      const thenActions = filterUnwindEndActions(action.thenActions ?? [])
+      const elseActions = filterUnwindEndActions(action.elseActions ?? [])
+      if (
+        thenActions.length ||
+        elseActions.length ||
+        action.mediaAction ||
+        action.mediaSkipByAmount !== undefined ||
+        action.mediaSkipToTime !== undefined
+      ) {
+        out.push({ ...action, thenActions, elseActions })
+      }
+      continue
+    }
+    if (UNWIND_SAFE_ACTION_KINDS.has(action.kind)) out.push(action)
+  }
+  return out
+}
+
 /** Unwind active transient hold overrides (`while-hovering` / `while-pressing`)
  * when navigating away from a frame or closing an overlay, so hover/press states
  * never leak across navigation or stay stuck when returning. */
@@ -1447,9 +1479,19 @@ export function unwindMaintainedInteractions(
   state: PrototypeState,
   scopeRootIds?: readonly string[],
 ) {
+  const scope = scopeRootIds ? collectSubtreeIds(doc, scopeRootIds) : undefined
+  if (state.sketch && scope && state.overlayPositions?.length) {
+    for (let idx = state.overlayPositions.length - 1; idx >= 0; idx--) {
+      const pos = state.overlayPositions[idx]
+      if (pos?.sketchSource && pos.sketchHold && scope.has(pos.sketchSource)) {
+        const [removedOverlay] = state.overlays.splice(idx, 1)
+        state.overlayPositions.splice(idx, 1)
+        if (removedOverlay) unwindMaintainedInteractions(doc, state, [removedOverlay])
+      }
+    }
+  }
   const maintained = state.maintainedInteractions
   if (!maintained) return
-  const scope = scopeRootIds ? collectSubtreeIds(doc, scopeRootIds) : undefined
   const ownerIdOfKey = (key: string) => {
     const sep = key.indexOf('::')
     return sep === -1 ? key : key.slice(0, sep)
@@ -1472,18 +1514,77 @@ export function unwindMaintainedInteractions(
   // Unwind inner holds (`while-pressing`) before outer holds (`while-hovering`)
   // so the deepest original baseline wins cleanly.
   toUnwind.sort((a, b) => (a.entry.trigger === 'while-pressing' ? -1 : b.entry.trigger === 'while-pressing' ? 1 : 0))
-  for (const { entry } of toUnwind) {
+  for (const { hotspotId, entry } of toUnwind) {
+    if (entry.overlayCloses?.length && state.overlays.length) {
+      for (const close of entry.overlayCloses) {
+        let slot = state.overlayPositions?.findIndex(pos => pos?.overlayToken === close.token) ?? -1
+        if (slot < 0) {
+          slot = state.overlays.findIndex((overlayId, idx) =>
+            overlayId === close.targetId &&
+            state.overlayPositions?.[idx]?.triggerId === hotspotId &&
+            state.overlayPositions?.[idx]?.figmaHold === entry.trigger,
+          )
+        }
+        if (slot >= 0) {
+          const [removedOverlay] = state.overlays.splice(slot, 1)
+          state.overlayPositions?.splice(slot, 1)
+          if (removedOverlay) unwindMaintainedInteractions(doc, state, [removedOverlay])
+        }
+      }
+    }
+    const handledChangeToTargets = new Set<string>()
     if (entry.changeToReverts?.length && state.instanceStates) {
       for (const revert of entry.changeToReverts) {
+        handledChangeToTargets.add(revert.revertTo)
         if (Object.hasOwn(state.instanceStates, revert.stateKey)) {
           state.instanceStates[revert.stateKey] = revert.revertTo
         }
       }
     }
+    const handledVisibilityTargets = new Set<string>()
     if (entry.visibilityReverts?.length && state.layerVisibility) {
       for (const revert of entry.visibilityReverts) {
+        handledVisibilityTargets.add(revert.targetId)
         state.layerVisibility[revert.targetId] = revert.visible
       }
+    }
+    if (!entry.endActions?.length) continue
+    const safeActions = filterUnwindEndActions(entry.endActions).filter(act => {
+      if (act.kind === 'change-to' && act.target && handledChangeToTargets.has(act.target)) return false
+      if (act.kind === 'set-visibility' && act.target && handledVisibilityTargets.has(act.target)) return false
+      return true
+    })
+    if (!safeActions.length) continue
+    const liveDoc = prototypeDocument(doc, state)
+    const ownerNodeId = prototypeOwnerNodeId(liveDoc, entry.ownerKey)
+    const execId = liveDoc.nodes[hotspotId]
+      ? hotspotId
+      : ownerNodeId ?? (entry.ownerKey && liveDoc.nodes[entry.ownerKey] ? entry.ownerKey : (state.overlays.at(-1) ?? state.current))
+    if (!execId || !liveDoc.nodes[execId]) continue
+    try {
+      const unwindInput = (state.eventCount ?? 0) >= 1024 ? { ...state, eventCount: 0 } : state
+      const unwound = prototypeEvent(doc, unwindInput, execId, entry.trigger, { trigger: entry.trigger, actions: safeActions })
+      state.values = unwound.values
+      if (unwound.valueModes) state.valueModes = unwound.valueModes
+      else delete state.valueModes
+      if (unwound.valueCollections) state.valueCollections = unwound.valueCollections
+      else delete state.valueCollections
+      if (unwound.modeValues) state.modeValues = unwound.modeValues
+      else delete state.modeValues
+      if (unwound.collectionModeValues) state.collectionModeValues = unwound.collectionModeValues
+      else delete state.collectionModeValues
+      if (unwound.activeModes) state.activeModes = unwound.activeModes
+      else delete state.activeModes
+      if (unwound.instanceStates) state.instanceStates = unwound.instanceStates
+      else delete state.instanceStates
+      if (unwound.layerVisibility) state.layerVisibility = unwound.layerVisibility
+      else delete state.layerVisibility
+      if (unwound.mediaRuntime) state.mediaRuntime = unwound.mediaRuntime
+      else delete state.mediaRuntime
+      if (unwound.animationRuntime) state.animationRuntime = unwound.animationRuntime
+      else delete state.animationRuntime
+    } catch (err) {
+      void err
     }
   }
 }

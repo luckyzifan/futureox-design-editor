@@ -1,7 +1,7 @@
 import { MAX_DOCUMENT_VARIABLE_MODES } from './resource-budget'
 import type { DesignDocument, DesignNode, Effect, Paint, RulerGuide, Stroke, TextStyle } from './model'
 import { defaultTextStyle } from './model'
-import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, parseFigFontStyle } from './import-fig-text'
+import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, parseFigFontStyle, topVisibleFigFillPaint } from './import-fig-text'
 import { figLayoutGrids } from './import-fig-properties'
 import { isFigCodeLayerRecord, isFigFrameCodeLayerRecord, isFigShaderEffectRecord, isFigShaderPaint } from './import-fig-nodes'
 import { figCodeLayerFromRecord } from './code-layer'
@@ -1015,7 +1015,7 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
         const styleColorVars = new Map<number, string>()
         for (const entry of record.textData.styleOverrideTable as FigRecord[]) {
           if (typeof entry?.styleID !== 'number') continue
-          const visPaint = Array.isArray(entry.fillPaints) ? entry.fillPaints.find((p: any) => p && p.visible !== false) : undefined
+          const visPaint = topVisibleFigFillPaint(entry.fillPaints)
           const cData = visPaint?.colorVar || visPaint?.boundVariables?.color
           const cTarget = aliasTarget(cData?.value || cData, keyToId, known)
           if (cTarget && systemDoc.variables[cTarget]?.kind === 'color') styleColorVars.set(entry.styleID, cTarget)

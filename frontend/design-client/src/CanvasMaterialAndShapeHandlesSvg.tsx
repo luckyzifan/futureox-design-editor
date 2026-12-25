@@ -686,6 +686,38 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                     pointerEvents="none"
                   />
                 )}
+                {gradient.paint.stops.map((stop, stopIndex) => {
+                  const p = worldPoint(gradientStopPoint(n.width, n.height, gradient.paint.angle, stop.offset, gradient.paint.kind, gradient.paint.transform))
+                  const active =
+                    gradientEdit?.selectedStop === stopIndex ||
+                    (gradientKeyboardTarget?.nodeId === n.id &&
+                      gradientKeyboardTarget.paintId === gradient.paint.id &&
+                      (gradientKeyboardTarget.channel ?? 'fill') === gradient.channel &&
+                      gradientKeyboardTarget.index === stopIndex &&
+                      gradientKeyboardTarget.session === editor.sessionGeneration &&
+                      gradientKeyboardTarget.page === state.page &&
+                      gradientKeyboardTarget.revision === state.version)
+                  return (
+                    <circle
+                      key={stopIndex}
+                      data-testid={`gradient-stop-${stopIndex}`}
+                      data-selected={active || undefined}
+                      cx={p.x}
+                      cy={p.y}
+                      r={(active ? 5 : 3.5) / zoom}
+                      fill={stop.color}
+                      stroke={selectionColor}
+                      strokeWidth={1 / zoom}
+                      style={{ cursor: 'pointer' }}
+                      onPointerDown={(event) => {
+                        selectGradientCanvasStop(stopIndex)
+                        beginMaterial(event, 'gradientStop', undefined, '调整渐变色标', gradient.index, stopIndex, gradient.channel)
+                      }}
+                    >
+                      <title>{chromeCopy.gradientStop}</title>
+                    </circle>
+                  )
+                })}
                 {gradient.paint.kind === 'linear' ? (
                   <circle
                     data-testid="gradient-start-handle"
@@ -756,38 +788,6 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                     <title>{chromeCopy.gradientCross}</title>
                   </circle>
                 )}
-                {gradient.paint.stops.map((stop, stopIndex) => {
-                  const p = worldPoint(gradientStopPoint(n.width, n.height, gradient.paint.angle, stop.offset, gradient.paint.kind, gradient.paint.transform))
-                  const active =
-                    gradientEdit?.selectedStop === stopIndex ||
-                    (gradientKeyboardTarget?.nodeId === n.id &&
-                      gradientKeyboardTarget.paintId === gradient.paint.id &&
-                      (gradientKeyboardTarget.channel ?? 'fill') === gradient.channel &&
-                      gradientKeyboardTarget.index === stopIndex &&
-                      gradientKeyboardTarget.session === editor.sessionGeneration &&
-                      gradientKeyboardTarget.page === state.page &&
-                      gradientKeyboardTarget.revision === state.version)
-                  return (
-                    <circle
-                      key={stopIndex}
-                      data-testid={`gradient-stop-${stopIndex}`}
-                      data-selected={active || undefined}
-                      cx={p.x}
-                      cy={p.y}
-                      r={(active ? 5 : 3.5) / zoom}
-                      fill={stop.color}
-                      stroke={selectionColor}
-                      strokeWidth={1 / zoom}
-                      style={{ cursor: 'pointer' }}
-                      onPointerDown={(event) => {
-                        selectGradientCanvasStop(stopIndex)
-                        beginMaterial(event, 'gradientStop', undefined, '调整渐变色标', gradient.index, stopIndex, gradient.channel)
-                      }}
-                    >
-                      <title>{chromeCopy.gradientStop}</title>
-                    </circle>
-                  )
-                })}
               </g>,
             )
           }

@@ -6,6 +6,7 @@ import { createEditorPreviewChannel, sketchTargetIsCurrent } from './editor-prev
 import { allParents, apply, boxPoints, unionBounds, worldMatrix } from './geometry'
 import type { Editor } from './engine'
 import type { DesignDocument, Matrix } from './model'
+import { repeatAfterLocalTransform } from './repeat-transforms'
 import { interactivePath } from './selection-hierarchy'
 import { growSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 
@@ -143,8 +144,10 @@ export function applySketchGrid(editor: Editor, target: MakeGridTarget, options:
         const source = existing ?? template
         const id = existing?.id ?? duplicateGraph(draft, copyPlan!.content, { wrapAnimated: true }).roots[0]
         const node = draft.nodes[id]
+        const beforeTransform: Matrix = [...node.transform]
         node.transform[4] += originX + column * (cellWidth + options.gapX) - source.x
         node.transform[5] += originY + row * (cellHeight + options.gapY) - source.y
+        if (node.repeat) node.repeat = repeatAfterLocalTransform(beforeTransform, node.transform, node.repeat)
         selection.push(id)
       }
     }

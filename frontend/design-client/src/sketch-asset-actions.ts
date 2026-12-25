@@ -3,8 +3,9 @@ import { cloneValue } from './draft'
 import { duplicateGraph } from './duplicate-graph'
 import type { Editor } from './engine'
 import { allParents } from './geometry'
-import { interfacePreference } from './interface-preference'
+import { interfacePreference, type InterfaceLocale } from './interface-preference'
 import { uid, type DesignDocument, type DesignNode } from './model'
+import { deleteSharedStyleInDraft } from './shared-style-apply'
 import { editableAsset, type Asset } from './sketch-assets'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { cloneSharedStyleFade, deleteSharedStyleFade } from './sketch-shared-fade'
@@ -99,15 +100,35 @@ const current = (editor: Editor, doc: DesignDocument) =>
   !editor.interactionActive &&
   editor.authoredDocument === doc
 
+const SKETCH_ASSET_LABELS: Record<InterfaceLocale, {
+  duplicateAsset: string
+  deleteAsset: string
+  deleteSharedStyle: string
+}> = {
+  'zh-CN': {
+    duplicateAsset: '创建资源副本',
+    deleteAsset: '删除资源',
+    deleteSharedStyle: '删除共享样式',
+  },
+  en: {
+    duplicateAsset: 'Duplicate Asset',
+    deleteAsset: 'Delete Asset',
+    deleteSharedStyle: 'Delete Shared Style',
+  },
+}
+
+const assetActionLabels = () => SKETCH_ASSET_LABELS[interfacePreference.getSnapshot().locale]
+
 export function copyAssets(editor: Editor, doc: DesignDocument, category: Category, items: Asset[]) {
   if (!current(editor, doc)) return false
   if (category === 'color') return duplicateSwatches(editor, doc, items)
   const ids = sources(doc, category, items)
   if (!ids) return false
   const style = category === 'layer' || category === 'text'
+  const systemStyles = doc.designSystem?.styles ?? {}
   const names = new Set(
     style
-      ? Object.values(doc.designSystem!.styles)
+      ? Object.values(systemStyles)
           .filter(s => (s.kind === 'text') === (category === 'text'))
           .map(s => s.name)
       : Object.values(doc.nodes)
@@ -116,7 +137,7 @@ export function copyAssets(editor: Editor, doc: DesignDocument, category: Catego
   )
   const parents = allParents(doc)
   return (
-    editor.change('创建资源副本', draft => {
+    editor.change(assetActionLabels().duplicateAsset, draft => {
       ids.forEach((id, index) => {
         let suffix = 2
         const base = items[index].name
@@ -124,7 +145,8 @@ export function copyAssets(editor: Editor, doc: DesignDocument, category: Catego
         const name = base + ' ' + suffix
         names.add(name)
         if (style) {
-          const system = draft.designSystem!
+          const system = draft.designSystem
+          if (!system) return
           const key = uid().toUpperCase()
           system.styles[key] = { ...cloneValue(system.styles[id]), name }
           const fields = system.sketchContainers?.sharedStyleFidelity as Record<string, unknown> | undefined
@@ -132,12 +154,13 @@ export function copyAssets(editor: Editor, doc: DesignDocument, category: Catego
           cloneSharedStyleFade(draft, id, key)
         } else {
           const nodes = assetTree(doc, id)
-          const parent = parents.get(id)!
+          const parent = parents.get(id)
+          if (!parent) return
           const created = duplicateGraph(draft, { document: doc, nodes, roots: [id] }, { page: parent })
           cloneAssetMetadata(draft, created.ids)
           const copy = draft.nodes[created.roots[0]]
           copy.name = name
-          const siblings = draft.nodes[parent]?.children ?? draft.pages.find(p => p.id === parent)!.children
+          const siblings = draft.nodes[parent]?.children ?? draft.pages.find(p => p.id === parent)?.children ?? []
           placeAsset(draft, siblings, copy, true)
         }
       })
@@ -150,40 +173,36 @@ export function removeAssets(editor: Editor, doc: DesignDocument, category: Cate
   if (category === 'color') return removeSwatches(editor, doc, items)
   const ids = sources(doc, category, items)
   if (!ids) return false
+  const labels = assetActionLabels()
   if (category !== 'layer' && category !== 'text') {
     // removeNodes reconciles dependents against the materialized pre-edit tree.
     // detachMissing preserves instance position and the resolved override values.
-    editor.removeNodes(ids, '删除资源')
+    editor.removeNodes(ids, labels.deleteAsset)
     return ids.every(id => !editor.authoredDocument.nodes[id])
   }
   const removing = new Set(ids)
   return (
-    editor.change('删除共享样式', draft => {
-      const system = draft.designSystem!
-      const metadata = system.sketchContainers?.nodeMetadata as
-        Record<string, { styleRefs?: Record<string, string> }> | undefined
-      for (const n of Object.values(draft.nodes)) {
-        for (const fields of Object.values(n.instance?.overrides ?? {})) {
-          if (Object.values(fields.styleRefs ?? {}).some(id => removing.has(String(id))))
-            throw Error('组件覆盖仍使用该样式')
-        }
-        // The document already contains resolved paints, typography and manual
-        // overrides. Remove both the active link and the native fallback receipt.
-        for (const refs of [n.styleRefs, metadata?.[n.id]?.styleRefs]) {
-          if (!refs) continue
-          for (const [path, id] of Object.entries(refs))
-            if (removing.has(id)) {
-              delete refs[path]
-              if (path === 'fills') delete n.sketchLayerStyleOverridden
-              if (path === 'textStyle') delete n.sketchTextStyleOverridden
-            }
-        }
-      }
+    editor.change(labels.deleteSharedStyle, draft => {
+      const system = draft.designSystem
+      if (!system) return
       for (const id of ids) {
-        delete system.styles[id]
+        deleteSharedStyleInDraft(draft, id)
         const table = system.sketchContainers?.sharedStyleFidelity as Record<string, unknown> | undefined
         if (table) delete table[id]
         deleteSharedStyleFade(draft, id)
+      }
+      const metadata = system.sketchContainers?.nodeMetadata as
+        Record<string, { styleRefs?: Record<string, string> }> | undefined
+      if (metadata) {
+        for (const [nodeId, entry] of Object.entries(metadata)) {
+          const refs = entry?.styleRefs
+          if (!refs) continue
+          for (const [path, refId] of Object.entries(refs)) {
+            if (removing.has(refId)) delete refs[path]
+          }
+          if (!Object.keys(refs).length) delete entry.styleRefs
+          if (!Object.keys(entry).length) delete metadata[nodeId]
+        }
       }
     }).status === 'committed'
   )
