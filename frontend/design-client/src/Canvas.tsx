@@ -973,6 +973,25 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     return () => { cancelQueuedMove(); clearMouseCaptureRecovery() }
   }, [editor, editor.sessionGeneration, state.page, uiMode])
+  // Commit holds are screen-space captures. Page/session/layout or camera
+  // changes supersede the captured pixels even when no pointer is active.
+  const heldGestureScope = useRef({ editor, session: editor.sessionGeneration, page: state.page, uiMode, ...view })
+  useLayoutEffect(() => {
+    const next = { editor, session: editor.sessionGeneration, page: state.page, uiMode, ...view }
+    const previous = heldGestureScope.current
+    heldGestureScope.current = next
+    if (gestureFollow.current?.holding &&
+        (previous.editor !== next.editor || previous.session !== next.session ||
+         previous.page !== next.page || previous.uiMode !== next.uiMode ||
+         previous.x !== next.x || previous.y !== next.y || previous.zoom !== next.zoom)) {
+      dropGestureFollow()
+    }
+  }, [editor, editor.sessionGeneration, state.page, uiMode, view.x, view.y, view.zoom])
+  // Camera-free presentation can change the committed view without a React
+  // shell render. Retire the old screen-space capture on that path too.
+  useEffect(() => editor.subscribeCamera(() => {
+    if (gestureFollow.current?.holding) dropGestureFollow()
+  }), [editor])
   const queuePointerMove = (event: React.PointerEvent) => actionTrace.cpu.run(CpuStage.pointerQueue, () => queuePointerMoveImpl(event), drag.current?.actionToken)
   const queuePointerMoveImpl = (event: React.PointerEvent) => {
     // The two finger camera is frame-exact: it must not be deferred behind
