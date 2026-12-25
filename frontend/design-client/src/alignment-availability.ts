@@ -10,6 +10,7 @@ import { defaultSizing, type Matrix, type Network, type Point, type Vertex } fro
 import { interfacePreference } from './interface-preference'
 import { isVectorEditableNode } from './vector-editing-depth'
 import { pointNetworkPatch } from './vector-point-corners'
+import { selectedVectorVertexEntries, vectorVertexKey, vertexIdsForNode } from './vector-vertex-key'
 
 export const alignmentCommands = {
   'align-left': { axis: 'x', mode: 'start', label: ['左对齐', 'Align Left'] },
@@ -52,7 +53,7 @@ type VectorAnchorSelection = { ids: string[]; targets: VectorAnchorTarget[]; cou
 function vectorAnchorSelection(editor: Editor): VectorAnchorSelection | undefined {
   const { doc, selection, tool, busy, editingVertex, editingVertices } = editor.state
   if (busy || editor.interactionActive || tool !== 'vector' || !selection.length || editor.selectionSplitsLocked()) return
-  const requested = [...new Set(editingVertices?.length ? editingVertices : editingVertex ? [editingVertex] : [])]
+  const requested = [...new Set(selectedVectorVertexEntries(editingVertices, editingVertex))]
   if (!requested.length) return
   const top = new Set(editor.topSelection())
   const parents = editor.parentMap(doc)
@@ -64,7 +65,8 @@ function vectorAnchorSelection(editor: Editor): VectorAnchorSelection | undefine
     if (!node || !top.has(nodeId) || !isVectorEditableNode(node) || node.children.length) continue
     let network: Network
     try { network = editablePointNetwork(node, false) } catch (error) { void error; continue }
-    const present = network.vertices.map(vertex => vertex.id).filter(id => requested.includes(id))
+    const nodeRequested = new Set(vertexIdsForNode(requested, nodeId))
+    const present = network.vertices.map(vertex => vertex.id).filter(id => nodeRequested.has(id))
     if (!present.length) continue
     let matrix: Matrix
     let inv: Matrix
@@ -75,7 +77,8 @@ function vectorAnchorSelection(editor: Editor): VectorAnchorSelection | undefine
     if (!matrix.every(Number.isFinite) || !inv.every(Number.isFinite)) continue
     targets.push({ nodeId, ids: present, network, inverse: inv })
     for (const id of present) {
-      if (!ids.includes(id)) ids.push(id)
+      const key = selection.length > 1 ? vectorVertexKey(nodeId, id) : id
+      if (!ids.includes(key)) ids.push(key)
       count++
     }
   }

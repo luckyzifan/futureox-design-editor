@@ -64,10 +64,9 @@ import { recordNavigationInput } from './kernel/navigation-input'
 import { desktopPet } from './desktop-pet'
 import { nudgePreference } from './nudge-preference'
 import { createKeyboardNudgeGesture, keyboardNudgeActive } from './keyboard-nudge-gesture'
-import { deleteSketchInteriorAnchor, sketchDeletionLeavesNoEdge } from './sketch-path-commands'
 import { canResizeKeepingContents, isDimensionNudgeCommand, nudgeSelectionDimensions, rotateSelectionShortcutEvent, rulersToggleEvent } from './canvas-workflow-shortcuts'
 import { canvasMarqueeSelection, marqueeReleasePlan, marqueeUsesMatchingSelection, sketchMarqueeClick } from './canvas-selection-workflows'
-import { deepSelectChord, doubleClickFollowUp, enterKeyEditsOutline, enterKeyEditsText } from './figma-basic-ops'
+import { canEnterOutlineEdit, deepSelectChord, doubleClickFollowUp, enterKeyEditsOutline, enterKeyEditsText } from './figma-basic-ops'
 import { selectionHasMatchingLayers, shiftMatchingClickTarget } from './selection-queries'
 import { CanvasSceneSnapshots, sourceScene } from './canvas-scene-snapshots'
 import { subscribeMemoryReclaim } from './kernel/memory-reclaim-bus'
@@ -98,7 +97,7 @@ import { createSmartGuidesIndex, placedSmartGuides, type SmartGuideSegment, type
 import { useCanvasColorPicker } from './canvas-color-picker'
 import { cancelPatternSourcePick, completePatternSourcePick, patternSourcePickSession } from './pattern-source-picker'
 import { captureContentPlane, previewContentCanvas } from './kernel/content-plane'
-import { useUtilityTools, translateVertices, type BoardPlacement } from './utility-tools'
+import { useUtilityTools, type BoardPlacement } from './utility-tools'
 import { SelectionCommandError } from './commands/selection-command'
 import { selectionErrorNotice } from './selection-error-messages'
 import { boardTextEntryTarget, nextStickyNoteObjects, stickyNoteRootForText } from './board-tools'
@@ -153,7 +152,7 @@ import { PencilInput, freehandNode, freehandToolActionLabel, isFreehandColor, ty
 import { FreehandPreview, type FreehandPreviewHandle } from './FreehandPreview'
 import { brushPreviewSettings } from './draw-brush-style'
 import { figmaDrawDocksFreehandOptions } from './app-tool-catalog'
-import { createShapeSeed, resolveShapeCreation, creationPointCount, creationToolStaysArmed, creationGhostNode, creationGhostWorldTransform, creationPreviewPoints, creationVisiblePaint, retainHeldCreation, translateCreationAnchor, breakOpenPageMaskChain, applyNewPenStyle, type ShapeCreationKind } from './shape-creation'
+import { createShapeSeed, resolveShapeCreation, creationPointCount, creationToolStaysArmed, creationGhostNode, creationGhostWorldTransform, creationPreviewPoints, creationVisiblePaint, retainHeldCreation, translateCreationAnchor, breakOpenPageMaskChain, type ShapeCreationKind } from './shape-creation'
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
@@ -169,17 +168,17 @@ import { applySketchNestedFrameFill, applySketchPreviewFrameTint } from './sketc
 import { ConstraintGuidesOverlay } from './constraint-guides-overlay'
 import { SketchCreationAssist, isSketchCreationHoverTool } from './sketch-creation-assist'
 import { beginVectorEdgeInsert, createDragSlot, previewVectorVertexDrag, vectorEdgeBendParameter, vectorEdgeBendPatch } from './vector-edit-gestures'
-import { applySketchAnchorMode, applyVectorMarqueeRelease, enterVectorEditForSelection, finishVectorInsertDrag, openPathMarqueeKey, previewVectorInsertStart, retractSelectedVectorHandle, selectAllVectorAnchorIds, setVectorStartSelection } from './vector-multi-edit'
+import { applySketchAnchorMode, applyVectorMarqueeRelease, deleteSelectedVectorVertices, enterVectorEditForSelection, finishVectorInsertDrag, formatVectorVertexSelectionKey, nudgeSelectedVectorVertices, openPathMarqueeKey, previewVectorInsertStart, resolveVectorClickSelection, retractSelectedVectorHandle, selectAllVectorAnchorIds, selectedVectorVertexEntries, setVectorStartSelection, vertexIdsForNode } from './vector-multi-edit'
 import { useVectorEditState } from './vector-edit-state'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
 import { isAlignmentCommand } from './alignment-availability'
 import { editablePointNetwork } from './editable-network'
-import { selectAllVectorAnchors, vectorEditChrome } from './figma-vector-edit'
+import { vectorEditChrome } from './figma-vector-edit'
 import { pointNetworkPatch } from './vector-point-corners'
-import { useSketchPenResume, resumePenAtBlank, prepareCommittedPenNetwork, penPresentation } from './canvas-sketch-pen-resume'
-import { PEN_HIT_PX, constrainToAngles, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
+import { commitPenDraft, penPresentation, resumePenAtBlank, safeInverseMatrix, useSketchPenResume } from './canvas-sketch-pen-resume'
+import { PEN_HIT_PX, constrainToAngles, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, SKETCH_CURVE_MODES } from './pen-geometry'
 import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedGroupHoverHit, selectedChildDragIntent, selectedOwnedDragIntent, selectedHitBehind, selectionPointerDown, frameTitleHit, frameTitleTargetId } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback } from './canvas-move-feedback'
@@ -1118,6 +1117,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
   }, [heldCreation, editor.sessionGeneration, state.page, state.doc, presentationScopeMatches, presented?.document])
   function cancelPencil(recordCancellation = true, reason: ActionReasonCode = ActionReason.unobserved) {
+    const pointerId = pencil.current?.input.pointerId
     if (pencil.current?.actionToken && recordCancellation) actionTrace.finish(pencil.current.actionToken, ActionOutcome.cancelled, reason)
     if (pencil.current) editor.cancel()
     if (pencilFrame.current !== null) cancelAnimationFrame(pencilFrame.current)
@@ -1125,6 +1125,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     pencil.current = null
     freehandPreview.current?.draw(null)
     setPencilPreview(null)
+    if (pointerId !== undefined && host.current?.hasPointerCapture(pointerId)) host.current.releasePointerCapture(pointerId)
   }
   function pencilPreviewFrame() {
     pencilFrame.current = null
@@ -1409,7 +1410,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     dirty: () => !!penRef.current?.network.vertices.length,
     commit: () => {
       if (drag.current || pencil.current || utility.active()) return false
-      finishPen()
+      finishPenRef.current()
       return !penRef.current
     },
   }), [editor])
@@ -1424,7 +1425,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     penUiMode.current = uiMode
     // A layout switch must not keep a pen draft, the pen tool, or its hint.
     if (penRef.current) finishPenRef.current()
-    if (editor.state.tool === 'pen') editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
+    if (!penRef.current && editor.state.tool === 'pen') editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
   }, [uiMode, editor])
   const [cursor, setCursor] = useState<Point | null>(null)
   const cursorPoint = useRef<Point | null>(null)
@@ -2438,64 +2439,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const p = penRef.current
     if (!p) return
     if (drag.current?.kind === 'vertex' && !drag.current.node) {
+      if (host.current?.hasPointerCapture(drag.current.pointerId)) host.current.releasePointerCapture(drag.current.pointerId)
       finishDragTrace(drag.current, ActionOutcome.observed, ActionReason.unobserved)
       drag.current = null
     }
-    penRef.current = null
-    setPen(null)
-    pendingEditsChanged(editor)
-    if (p.session !== editor.sessionGeneration || p.page !== editor.state.page) return
-    let created: string | undefined
-    if (p.network.edges.length) {
-      if (p.id) {
-        const source = editor.state.doc.nodes[p.id]
-        if (source && (!p.resumeExisting || p.undo?.length))
-          editor.update([p.id], (n, document) => {
-            n.kind = 'vector'
-            n.network = prepareCommittedPenNetwork(p, document, n, source)
-            delete n.vectorGeometry
-            delete n.arc
-            delete n.cornerRadius
-          }, '编辑矢量网络')
-        created = p.id
-      } else {
-        const temp = node('vector', 0, 0, 1, 1)
-        temp.network = p.network
-        const b = kernelBounds(temp) || bounds(p.network.vertices)
-        const g = structuredClone(p.network)
-        g.vertices.forEach((v) => {
-          v.x -= b.x
-          v.y -= b.y
-        })
-        g.edges.forEach((e) => {
-          for (const c of [e.c1, e.c2])
-            if (c) {
-              c.x -= b.x
-              c.y -= b.y
-            }
-        })
-        const createdNode = node('vector', b.x, b.y, Math.max(b.width, 1), Math.max(b.height, 1))
-        createdNode.network = g
-        applyNewPenStyle(createdNode, !!p.closed, interfacePreference.getSnapshot().uiMode)
-        editor.change(`创建${createdNode.name}`, (document) => {
-          document.nodes[createdNode.id] = createdNode
-          const page = document.pages.find(page => page.id === editor.state.page)!
-          page.children.push(createdNode.id)
-          const center = apply(createdNode.transform, { x: createdNode.width / 2, y: createdNode.height / 2 })
-          const parent = canvasDropFrame(document, page.id, [createdNode.id], center)
-          if (parent) {
-            page.children.splice(page.children.indexOf(createdNode.id), 1)
-            document.nodes[parent].children.push(createdNode.id)
-            document.nodes[createdNode.id].transform = multiply(inverse(worldMatrix(document, parent)), createdNode.transform)
-          } else breakOpenPageMaskChain(document, page.children, createdNode)
-        }, [createdNode.id])
-        created = createdNode.id
-      }
-    }
-    if (mode === 'deselect') editor.set({ tool: 'pen', selection: created && editor.state.doc.nodes[created] ? [created] : [], editingVertex: null, editingVertices: [], vectorEditLatched: !!(created && editor.state.doc.nodes[created]) })
-    else if (creationToolStaysArmed('pen', uiMode)) editor.set({ tool: 'pen', ...(created ? {} : { editingVertex: null }) })
-    else if (uiMode === 'figma' && p.closed && created) editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] })
-    else editor.set({ tool: 'select', ...(created ? {} : { editingVertex: null }) })
+    commitPenDraft(editor, p, mode, uiMode, () => {
+      penRef.current = null
+      setPen(null)
+      pendingEditsChanged(editor)
+    })
   }
   finishPenRef.current = finishPen
   handleKeyboardBox.current = event => {
@@ -2916,9 +2868,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         e.preventDefault()
         cancelQueuedMove()
         flushView()
-        const pointerId = pencil.current.input.pointerId
         cancelPencil(true, ActionReason.escape)
-        if (host.current?.hasPointerCapture(pointerId)) host.current.releasePointerCapture(pointerId)
         pendingEditsChanged(editor)
         editor.hoverLayer(null, 'canvas')
         return
@@ -2935,13 +2885,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           cancelPencil()
           setShapePreview(null)
           const cancelledDraft = drag.current
+          if (cancelledDraft && host.current?.hasPointerCapture(cancelledDraft.pointerId)) host.current.releasePointerCapture(cancelledDraft.pointerId)
           editor.cancel()
           finishDragTrace(cancelledDraft, ActionOutcome.observed, ActionReason.none)
           drag.current = null
           setPanning(false)
           setRubber(null)
           clearMoveGuides()
-          finishPen()
+          finishPenRef.current()
           return
         }
         cancelQueuedMove()
@@ -2959,11 +2910,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         const cancelOnly = !!drag.current || !!pencil.current || !!penRef.current || editor.state.tool !== 'select'
           || blurEditActive.current
-        const cancelledDraft = drag.current, cancelledPencilPointerId = pencil.current?.input.pointerId
+        const cancelledDraft = drag.current
         const cancellingBlurHandle = cancelledDraft?.kind === 'parameter' && (cancelledDraft.parameter === 'blurEndpoint' || cancelledDraft.parameter === 'blurStop' || cancelledDraft.parameter === 'zoomBlurCenter')
         edgeAutoScroll.current.stop(); flushView()
         cancelPencil(true, ActionReason.escape)
-        if (cancelledPencilPointerId !== undefined && host.current?.hasPointerCapture(cancelledPencilPointerId)) host.current.releasePointerCapture(cancelledPencilPointerId)
         if (cancelledDraft && host.current?.hasPointerCapture(cancelledDraft.pointerId)) host.current.releasePointerCapture(cancelledDraft.pointerId)
         setShapePreview(null); setCropRect(null); setHeldCreation(null); if(drag.current?.kind==='pivot'&&drag.current.originalPivot)setOrigin(drag.current.originalPivot)
         editor.cancel()
@@ -3100,7 +3050,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       if (penRef.current && (mod && e.key.toLowerCase() === 'z' || mode === 'sketch' && !penRef.current.id && !mod && !e.altKey && !e.shiftKey && e.key === 'Backspace')) {
         e.preventDefault()
-        if (drag.current?.kind === 'vertex' && !drag.current.node) drag.current = null
+        if (drag.current?.kind === 'vertex' && !drag.current.node) {
+          if (host.current?.hasPointerCapture(drag.current.pointerId)) host.current.releasePointerCapture(drag.current.pointerId)
+          finishDragTrace(drag.current, ActionOutcome.cancelled, ActionReason.none)
+          drag.current = null
+        }
         const next = mod && e.shiftKey ? redoPenDraft(penRef.current) : undoPenDraft(penRef.current)
         if (next) {
           // Keep the empty draft alive so ⌘⇧Z can replay the first point.
@@ -3178,7 +3132,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         e.preventDefault()
         return
       }
-      if (shortcut && !(shortcut.command === 'delete' && editor.state.tool === 'vector' && (editor.state.editingVertex || editor.state.editingHandle))) {
+      if (shortcut && !(shortcut.command === 'delete' && editor.state.tool === 'vector' && (editor.state.editingVertex || editor.state.editingVertices?.length || editor.state.editingHandle))) {
         if (shortcut.command.startsWith('set-tool-') && ownsTextEntry(textEntryOwner.current)) return
         if (shortcut.command === 'set-tool-zoom' && !e.repeat && editor.state.tool !== 'zoom' &&
             !drag.current && !pencil.current && !penRef.current && !editor.state.busy && !editor.interactionActive) {
@@ -3191,35 +3145,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (!mod && !e.altKey && !e.shiftKey && (e.key === 'Delete' || e.key === 'Backspace')) {
         e.preventDefault()
         if (editor.state.tool === 'vector' && editor.state.editingHandle) { retractSelectedVectorHandle(editor); return }
-        if (editor.state.tool === 'vector' && editor.state.editingVertex) {
-          if (mode === 'sketch' && deleteSketchInteriorAnchor(editor)) return
-          const vertices = new Set(editor.state.editingVertices?.length?editor.state.editingVertices:[editor.state.editingVertex])
-          const selected = editor.state.selection.length === 1 ? editor.state.doc.nodes[editor.state.selection[0]] : undefined
-          const anchors = selectAllVectorAnchors(selected, uiMode === 'sketch')
-          const removesEveryVertex = (!!anchors && anchors.length > 0 && anchors.every(vertex => vertices.has(vertex))) || (mode === 'sketch' && sketchDeletionLeavesNoEdge(selected, vertices))
-          // Removing every anchor leaves no editable geometry. Delete the layer
-          // in one step instead of committing a zero-vertex ghost vector.
-          if (removesEveryVertex) {
-            editor.set({ editingVertex: null, editingVertices: [] })
-            void dispatchEditorCommand(editor, 'delete')
-            return
-          }
-          editor.update(
-            editor.state.selection,
-            (n) => {
-              const network = n.network ?? editablePointNetwork(n, uiMode === 'sketch')
-              network.vertices = network.vertices.filter(p => !vertices.has(p.id))
-              network.edges = network.edges.filter(e => !vertices.has(e.from) && !vertices.has(e.to))
-              pruneCurveModes(network)
-              if (network.filledFaces) {
-                const edges = new Set(network.edges.map(edge => edge.id))
-                network.filledFaces = network.filledFaces.filter(face => face.every(id => edges.has(id)))
-              }
-              if (!n.network) Object.assign(n, pointNetworkPatch(n, network))
-            },
-            '删除矢量节点',
-          )
-          editor.set({ editingVertex: null, editingVertices:[] })
+        if (editor.state.tool === 'vector' && (editor.state.editingVertex || editor.state.editingVertices?.length)) {
+          deleteSelectedVectorVertices(editor, mode, () => void dispatchEditorCommand(editor, 'delete'))
         } else void dispatchEditorCommand(editor, 'delete')
       } else if (!mod && !e.altKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
         e.preventDefault()
@@ -3237,19 +3164,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               for (const [id, patch] of Object.entries(frameCropPatches(doc, crop, { transform }))) Object.assign(draft.nodes[id], patch)
             })
           })
-        } else if (editor.state.tool === 'vector' && editor.state.editingVertex) {
-          const vertices=editor.state.editingVertices?.length?editor.state.editingVertices:[editor.state.editingVertex]
-          nudge.step(e, '微移矢量节点', () => editor.update(editor.topSelection(), n => {
-            const inv = inverse(worldMatrix(editor.state.doc, n.id))
-            const dx = e.key === 'ArrowLeft' ? -amount : e.key === 'ArrowRight' ? amount : 0
-            const dy = e.key === 'ArrowUp' ? -amount : e.key === 'ArrowDown' ? amount : 0
-            const delta = { x: inv[0] * dx + inv[2] * dy, y: inv[1] * dx + inv[3] * dy }
-            if (n.network) n.network = translateVertices(n.network, vertices, delta)
-            else {
-              const network = translateVertices(editablePointNetwork(n, uiMode === 'sketch'), vertices, delta)
-              Object.assign(n, pointNetworkPatch(n, network))
-            }
-          }, '微移矢量节点'))
+        } else if (editor.state.tool === 'vector' && (editor.state.editingVertex || editor.state.editingVertices?.length)) {
+          const dx = e.key === 'ArrowLeft' ? -amount : e.key === 'ArrowRight' ? amount : 0
+          const dy = e.key === 'ArrowUp' ? -amount : e.key === 'ArrowDown' ? amount : 0
+          nudge.step(e, '微移矢量节点', () => nudgeSelectedVectorVertices(editor, dx, dy, uiMode === 'sketch'))
         } else if (editor.selectionSplitsLocked()) {
           // A mixed locked selection stays put so unlocked layers do not leave the locked ones behind.
         } else if (editor.topSelection(true).length) {
@@ -3338,6 +3256,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (cancelledDraft?.gestureCursor && host.current?.style) host.current.style.cursor = ''
       drag.current = null
       setRubber(null); clearMoveGuides()
+      if (penRef.current?.closed) finishPenRef.current('select')
       hoverPoint.current = null
       setGradientKeyboardTarget(null)
       editor.hoverLayer(null, 'canvas')
@@ -3803,36 +3722,51 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       const continuingDraft = !!draft
       const selectedNode = s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : null
-      const penEditable = !!selectedNode && ['line', 'vector', 'rectangle', 'ellipse', 'polygon', 'star'].includes(selectedNode.kind)
-      if (!draft && penEditable && editor.topSelection().includes(selectedNode.id)) {
+      const penEditable = canEnterOutlineEdit(selectedNode, s.doc)
+      if (!draft && penEditable && selectedNode && editor.topSelection().includes(selectedNode.id)) {
         try {
           const network = editablePointNetwork(selectedNode)
-          const probe = apply(inverse(worldMatrix(s.doc, selectedNode.id)), vectorPointSnaps(s.snapPixels, e.ctrlKey, s.view.zoom) ? kernelSnapPoint(p) : p)
-          const shown = displayedSnapshot?.document.nodes[selectedNode.id]
-          const shownVertex = shown?.network && displayedSnapshot
-            ? presentedPenVertex(network, shown.network, worldMatrix(displayedSnapshot.document, selectedNode.id), p, zoom) : undefined
-          if (shownVertex || penHitsNetwork(network, probe, PEN_HIT_PX / zoom))
-            draft = { session: editor.sessionGeneration, page: s.page, id: selectedNode.id, network, last: null, first: null }
+          const selectedMatrix = worldMatrix(s.doc, selectedNode.id)
+          const selectedInv = safeInverseMatrix(selectedMatrix)
+          if (selectedInv) {
+            const probe = apply(selectedInv, vectorPointSnaps(s.snapPixels, e.ctrlKey, s.view.zoom) ? kernelSnapPoint(p) : p)
+            const shown = displayedSnapshot?.document.nodes[selectedNode.id]
+            const shownVertex = shown?.network && displayedSnapshot
+              ? presentedPenVertex(network, shown.network, worldMatrix(displayedSnapshot.document, selectedNode.id), p, zoom) : undefined
+            if (shownVertex || penHitsNetwork(network, probe, PEN_HIT_PX / zoom, selectedMatrix))
+              draft = { session: editor.sessionGeneration, page: s.page, id: selectedNode.id, network, last: null, first: null }
+          }
         } catch { /* A shape that cannot be edited yet starts a new path. */ }
       }
       if (!draft)
         draft = { session: editor.sessionGeneration, page: s.page, network: { vertices: [], edges: [], fillRule: 'evenodd' }, last: null, first: null }
       const liveMatrix = draft.id ? worldMatrix(s.doc, draft.id) : identity()
+      const liveInv = draft.id ? safeInverseMatrix(liveMatrix) : identity()
+      if (!liveInv) { releaseCapture(); return }
       let worldPoint = p
       if (e.shiftKey && draft.last) {
         const from = draft.network.vertices.find(vertex => vertex.id === draft.last)
         if (from) worldPoint = constrainToAngles(apply(liveMatrix, from), p)
       } else if (vectorPointSnaps(s.snapPixels, e.ctrlKey, s.view.zoom)) worldPoint = kernelSnapPoint(p)
-      let local = draft.id ? apply(inverse(liveMatrix), worldPoint) : worldPoint
+      let local = draft.id ? apply(liveInv, worldPoint) : worldPoint
       if (!continuingDraft && draft.id && displayedSnapshot?.document.nodes[draft.id]?.network) {
         const shownVertex = presentedPenVertex(draft.network, displayedSnapshot.document.nodes[draft.id].network!, worldMatrix(displayedSnapshot.document, draft.id), worldPoint, zoom)
         if (shownVertex) local = { x: shownVertex.x, y: shownVertex.y }
       }
-      const placed = penPointerDown(draft, local, e.altKey, PEN_HIT_PX / zoom)
+      const placed = penPointerDown(draft, local, e.altKey, PEN_HIT_PX / zoom, draft.id ? liveMatrix : undefined)
       if (placed.healed && draft.id) {
         const source = editor.state.doc.nodes[draft.id]
-        if (source && !placed.draft.network.edges.length) editor.removeNodes([draft.id], '删除矢量节点')
-        else if (source) editor.update([draft.id], n => Object.assign(n, pointNetworkPatch(n, placed.draft.network)), '删除并愈合节点')
+        if (source && canEnterOutlineEdit(source, editor.state.doc)) {
+          if (!placed.draft.network.edges.length) editor.removeNodes([draft.id], '删除矢量节点')
+          else {
+            const result = editor.update([draft.id], n => Object.assign(n, pointNetworkPatch(n, placed.draft.network)), '删除并愈合节点')
+            if (result?.status === 'rejected') {
+              editor.notify(result.message, { key: 'operationFailedCanvasRetained', error: result.message })
+              releaseCapture()
+              return
+            }
+          }
+        }
         penRef.current = null
         setPen(null)
         pendingEditsChanged(editor)
@@ -4105,7 +4039,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       node: nodeId ? { ...structuredClone(s.doc.nodes[nodeId]), ...(['vertex', 'handle', 'insert'].includes(dragKind) ? { network: editablePointNetwork(s.doc.nodes[nodeId], uiMode === 'sketch') } : {}) } : undefined,
       ...(insertSetup ? { insertSplit: insertSetup.network, insertNetwork: insertSetup.network, insertVertex: insertSetup.vertexId } : {}),
       vertex,
-      vertices:vertex?(s.editingVertices?.includes(vertex)?[...s.editingVertices]:e.shiftKey?[...new Set([...(s.editingVertices||[]),vertex])]:[vertex]):undefined,
+      vertices: vertex && nodeId ? resolveVectorClickSelection(s.selection, s.editingVertices, s.editingVertex, nodeId, vertex, e.shiftKey).vertices : undefined,
       edge: edgeId,
       control,
       additive: e.shiftKey || s.tool==='multiselect',
@@ -4949,7 +4883,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (penRef.current && d.kind === 'vertex' && !d.node) {
       const pen = penRef.current
       const matrix = pen.id ? worldMatrix(editor.state.doc, pen.id) : identity()
-      let local = pen.id ? apply(inverse(matrix), p) : p
+      const inv = pen.id ? safeInverseMatrix(matrix) : identity()
+      if (!inv) return
+      let local = pen.id ? apply(inv, p) : p
       if (space.current) {
         // Figma/Sketch: hold Space while dragging a handle to move the anchor
         // instead. Handles travel rigidly with the point. The pointer delta is
@@ -4969,12 +4905,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       const vertex = pen.network.vertices.find(item => item.id === d.vertex)
-      const movedPast = distance(local, d.start) > 2 / zoom
-      if (e.shiftKey && vertex) local = apply(inverse(matrix), constrainToAngles(apply(matrix, vertex), p))
+      const movedPast = distance(apply(matrix, local), apply(matrix, d.start)) > 2 / zoom
+      if (e.shiftKey && vertex) local = apply(inv, constrainToAngles(apply(matrix, vertex), p))
       // Releasing Alt inside the same gesture must not re-mirror the handle
       // that Alt just broke.
       if (e.altKey) d.penAltBreak = true
-      const next = movedPast ? penHandleMove(pen, d.vertex!, e.shiftKey && vertex ? vertex : d.start, local, e.altKey || !!d.penAltBreak, false, 0) : pen
+      const next = d.vertex && movedPast ? penHandleMove(pen, d.vertex, e.shiftKey && vertex ? vertex : d.start, local, e.altKey || !!d.penAltBreak, false, 0) : pen
       d.pointer = local
       if (next !== pen) { setPen(next); penRef.current = next }
       rememberPenKeys(e.shiftKey, e.altKey)
@@ -5295,6 +5231,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     restoreGpuOverlays()
     setActiveTransformKind(null)
     setPanning(false); setShapePreview(null); setHeldCreation(null); setRubber(null); clearMoveGuides(); setStackDrop(null)
+    if (draft.kind === 'vertex' && !draft.node && penRef.current?.closed) finishPenRef.current('select')
     restoreCancelledMarqueeSelection(draft)
   }
   function recoverMouseCapture(e: React.PointerEvent, draft: Drag) {
@@ -7024,8 +6961,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             e.preventDefault()
             e.stopPropagation()
             if (drag.current || pencil.current || editor.interactionActive || space.current || editor.state.tool === 'hand' || !commitPendingEdits(editor)) return
-            if (target.vertexId && !(editor.state.editingVertices?.includes(target.vertexId) || editor.state.editingVertex === target.vertexId)) {
-              editor.set({ editingVertex: target.vertexId, editingVertices: [target.vertexId] })
+            if (target.vertexId) {
+              const key = formatVectorVertexSelectionKey(editor.state.selection, target.nodeId, target.vertexId)
+              const current = selectedVectorVertexEntries(editor.state.editingVertices, editor.state.editingVertex)
+              if (!current.includes(key) && !vertexIdsForNode(current, target.nodeId).includes(target.vertexId))
+                editor.set({ editingVertex: key, editingVertices: [key] })
             }
             host.current?.focus({ preventScroll: true })
             setContextMenu({ x: e.clientX, y: e.clientY, worldPoint: world(e), candidates: [], origin: 'canvas', vectorTarget: target })

@@ -9,6 +9,7 @@ import { MixedNumberField } from './MixedNumberField'
 import { UnitNumberField } from './UnitNumberField'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
+import { selectedVectorVertexEntries, vertexIdsForNode } from './vector-vertex-key'
 
 const CAPS: readonly { value: Stroke['cap']; zh: string; en: string }[] = [
   { value: 'butt', zh: '平头', en: 'Flat' },
@@ -48,7 +49,7 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
   }, [node])
   if (!network) return null
   const { editingVertex, editingVertices } = editor.state
-  const ids = editingVertices?.length ? editingVertices : editingVertex ? [editingVertex] : []
+  const ids = vertexIdsForNode(selectedVectorVertexEntries(editingVertices, editingVertex), node.id)
   const points = network.vertices.filter(point => ids.includes(point.id))
   const activeVectorTool = editor.state.tool === 'vector' || editor.state.tool === 'pen' || editor.state.tool === 'bend'
   const enabled = editor.topSelection()[0] === node.id && !editor.state.busy && !editor.interactionActive && activeVectorTool

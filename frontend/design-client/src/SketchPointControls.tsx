@@ -21,6 +21,7 @@ import {
   setEditablePointCorners, setEditablePointSmoothings, toggleEditablePointMaxCorners,
 } from './vector-point-corners'
 import { hasClosedVectorPath, readVectorFillRule, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
+import { selectedVectorVertexEntries, vertexIdsForNode } from './vector-vertex-key'
 import './sketch-corner-controls.css'
 
 function PointGlyph({ mode }: { mode: CurveMode }) {
@@ -41,11 +42,14 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
   const network = useMemo(() => {
     try { return editablePointNetwork(node, true) } catch { return undefined }
   }, [node])
-  const corners = useMemo(() => network ? editablePointCorners(node, network,
-    editingVertices?.length ? editingVertices : editingVertex ? [editingVertex] : []) : undefined,
-    [node, network, editingVertex, editingVertices])
+  const selectedIds = useMemo(
+    () => vertexIdsForNode(selectedVectorVertexEntries(editingVertices, editingVertex), node.id),
+    [editingVertex, editingVertices, node.id],
+  )
+  const corners = useMemo(() => network ? editablePointCorners(node, network, selectedIds) : undefined,
+    [node, network, selectedIds])
   if (!network) return null
-  const ids = new Set(editingVertices?.length ? editingVertices : editingVertex ? [editingVertex] : [])
+  const ids = new Set(selectedIds)
   const points = network.vertices.filter(point => ids.has(point.id))
   const cornerScale = corners?.[0]?.scale ?? 0
   const sharedRadius = corners?.every(corner => corner.radius === corners[0].radius) ? corners[0].radius : undefined

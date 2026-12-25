@@ -1,6 +1,6 @@
-import { cloneNetwork, cubicAt, distance } from './geometry'
+import { apply, cloneNetwork, cubicAt, distance } from './geometry'
 import { interfacePreference } from './interface-preference'
-import { uid, type CurveMode, type Edge, type Network, type Point } from './model'
+import { uid, type CurveMode, type Edge, type Matrix, type Network, type Point } from './model'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { splitEdge } from './vector'
 
@@ -257,17 +257,20 @@ export function dragBezierHandle(original: Network, edgeId: string, control: 'c1
   return next
 }
 
-function nearestVertex(network: Network, point: Point, limit: number) {
+function nearestVertex(network: Network, point: Point, limit: number, matrix?: Matrix) {
+  const target = matrix ? apply(matrix, point) : point
   let best: Network['vertices'][number] | undefined
   let bestDistance = limit
   for (const vertex of network.vertices) {
-    const delta = distance(vertex, point)
+    const delta = distance(matrix ? apply(matrix, vertex) : vertex, target)
     if (delta <= bestDistance) { best = vertex; bestDistance = delta }
   }
   return best
 }
 
-export function penSegmentHit(network: Network, point: Point, limit: number): { edgeId: string; t: number } | null {
+export function penSegmentHit(network: Network, point: Point, limit: number, matrix?: Matrix): { edgeId: string; t: number } | null {
+  const target = matrix ? apply(matrix, point) : point
+  const distToTarget = (candidate: Point) => distance(matrix ? apply(matrix, candidate) : candidate, target)
   let best: { edgeId: string; t: number; distance: number } | null = null
   for (const edge of network.edges) {
     const a = network.vertices.find(vertex => vertex.id === edge.from)
@@ -278,24 +281,24 @@ export function penSegmentHit(network: Network, point: Point, limit: number): { 
     let t = 0, found = Infinity
     for (let i = 0; i <= steps; i++) {
       const at = i / steps
-      const delta = distance(cubicAt(a, b, c, d, at), point)
+      const delta = distToTarget(cubicAt(a, b, c, d, at))
       if (delta < found) { found = delta; t = at }
     }
     let lo = Math.max(0, t - 1 / steps), hi = Math.min(1, t + 1 / steps)
     for (let i = 0; i < 16; i++) {
       const left = lo + (hi - lo) / 3, right = hi - (hi - lo) / 3
-      if (distance(cubicAt(a, b, c, d, left), point) < distance(cubicAt(a, b, c, d, right), point)) hi = right
+      if (distToTarget(cubicAt(a, b, c, d, left)) < distToTarget(cubicAt(a, b, c, d, right))) hi = right
       else lo = left
     }
     t = (lo + hi) / 2
-    const delta = distance(cubicAt(a, b, c, d, t), point)
+    const delta = distToTarget(cubicAt(a, b, c, d, t))
     if (delta <= limit && (!best || delta < best.distance)) best = { edgeId: edge.id, t, distance: delta }
   }
   return best ? { edgeId: best.edgeId, t: best.t } : null
 }
 
-export function penHitsNetwork(network: Network, point: Point, limit: number) {
-  return !!nearestVertex(network, point, limit) || !!penSegmentHit(network, point, limit * 0.75)
+export function penHitsNetwork(network: Network, point: Point, limit: number, matrix?: Matrix) {
+  return !!nearestVertex(network, point, limit, matrix) || !!penSegmentHit(network, point, limit * 0.75, matrix)
 }
 
 function handleAt(edge: Edge, id: string) {
@@ -396,10 +399,10 @@ function connect(draft: PenDraft, network: Network, vertexId: string) {
 }
 
 /** Place, continue, insert, or Option-delete. Shift is already applied to `point`. */
-export function penPointerDown(draft: PenDraft, point: Point, alt: boolean, hit: number): { draft: PenDraft; dragVertex: string | null; healed: boolean } {
+export function penPointerDown(draft: PenDraft, point: Point, alt: boolean, hit: number, matrix?: Matrix): { draft: PenDraft; dragVertex: string | null; healed: boolean } {
   if (draft.closed && !alt) return { healed: false, dragVertex: null, draft }
   const network = cloneNetwork(draft.network)
-  const near = nearestVertex(network, point, hit)
+  const near = nearestVertex(network, point, hit, matrix)
   if (alt && near) {
     const healed = deleteAndHealVertex(network, near.id)
     const still = (id: string | null) => !!id && healed.vertices.some(vertex => vertex.id === id)
@@ -452,7 +455,7 @@ export function penPointerDown(draft: PenDraft, point: Point, alt: boolean, hit:
       draft: { network, last: near.id, first: draft.first || near.id, closed, outgoing: undefined },
     }
   }
-  const segment = penSegmentHit(network, point, hit * 0.75)
+  const segment = penSegmentHit(network, point, hit * 0.75, matrix)
   if (segment && segment.t > 0.05 && segment.t < 0.95) {
     const vertexId = splitEdge(network, segment.edgeId, segment.t)
     // Inserting an anchor on an existing segment must not shoot a cross edge
@@ -537,8 +540,8 @@ export function popPenPoint<T extends PenDraft>(pen: T): T {
   return { ...pen, network, last: null, first: null, outgoing: undefined, closed: false }
 }
 
-export function penAffordance(draft: PenDraft, point: Point, hit: number, alt: boolean): 'close' | 'insert' | 'delete' | null {
-  const near = nearestVertex(draft.network, point, hit)
+export function penAffordance(draft: PenDraft, point: Point, hit: number, alt: boolean, matrix?: Matrix): 'close' | 'insert' | 'delete' | null {
+  const near = nearestVertex(draft.network, point, hit, matrix)
   if (near) {
     if (alt) return 'delete'
     const sketchMode = interfacePreference.getSnapshot().uiMode === 'sketch'
@@ -547,7 +550,7 @@ export function penAffordance(draft: PenDraft, point: Point, hit: number, alt: b
         (sketchMode && closeOnEndpoints && draft.first && draft.first !== draft.last && draft.network.vertices.length >= 2))) return 'close'
     return null
   }
-  if (penSegmentHit(draft.network, point, hit * 0.75)) return 'insert'
+  if (penSegmentHit(draft.network, point, hit * 0.75, matrix)) return 'insert'
   return null
 }
 

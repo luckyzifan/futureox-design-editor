@@ -1,5 +1,6 @@
 import { commitPendingEdits } from './pending-edits'
 import { editablePointNetwork } from './editable-network'
+import { pruneEmptyGroups } from './empty-group-cleanup'
 import { deleteAndHealVertex, pruneCurveModes } from './pen-geometry'
 import { splitEdge } from './vector'
 import type { Editor } from './engine'
@@ -12,6 +13,12 @@ import type { PrototypeAction } from './prototype'
 import { interactivePath } from './selection-hierarchy'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { pointNetworkPatch } from './vector-point-corners'
+import {
+  formatVectorVertexSelectionKey,
+  selectedVectorVertexEntries,
+  vectorVertexKey,
+  vertexIdsForNode,
+} from './vector-vertex-key'
 
 /** Open endpoints are vertices with degree one. A network with exactly two
  * endpoints is one open path; more endpoints means multiple open subpaths and
@@ -635,9 +642,10 @@ function healedContour(source: Network, remaining: readonly Vertex[], edges: rea
 export function deleteSketchInteriorAnchor(editor: Editor): boolean {
   const { doc, selection, editingVertex, editingVertices } = editor.state
   if (selection.length > 1) return deleteSketchInteriorAnchors(editor)
-  const vertex = editingVertices?.[0] ?? editingVertex
-  if (!vertex || selection.length !== 1) return false
-  const deleting = editingVertices?.length ? editingVertices : [vertex]
+  if (selection.length !== 1) return false
+  const deleting = vertexIdsForNode(selectedVectorVertexEntries(editingVertices, editingVertex), selection[0])
+  const vertex = deleting[0]
+  if (!vertex) return false
   const layer = doc.nodes[selection[0]]
   if (!layer || (layer.vectorGeometry && !layer.vectorGeometry.cornerSource)) return false
   const editableKind = layer.kind === 'vector' ||
@@ -771,12 +779,15 @@ function planSketchLayerDeletion(
 }
 
 function deleteSketchInteriorAnchors(editor: Editor): boolean {
-  const { doc, selection, editingVertex, editingVertices, busy } = editor.state
-  const requested = editingVertices?.length ? editingVertices : editingVertex ? [editingVertex] : []
+  const { selection, editingVertex, editingVertices, busy } = editor.state
+  const requested = selectedVectorVertexEntries(editingVertices, editingVertex)
   if (!requested.length || busy || editor.interactionActive || !commitPendingEdits(editor)) return false
   const live = editor.state.doc
+  const top = new Set(editor.topSelection())
   const plans: { layerId: string; plan: SketchLayerDeletionPlan; single: boolean }[] = []
+  let unhandledTargets = false
   for (const layerId of selection) {
+    if (!top.has(layerId)) continue
     const layer = live.nodes[layerId]
     if (!layer || (layer.vectorGeometry && !layer.vectorGeometry.cornerSource)) continue
     const editableKind = layer.kind === 'vector' ||
@@ -787,22 +798,26 @@ function deleteSketchInteriorAnchors(editor: Editor): boolean {
     else {
       try { source = editablePointNetwork(layer, true) } catch (error) { void error; continue }
     }
-    const deleting = [...new Set(requested.filter(id => source.vertices.some(vertex => vertex.id === id)))]
+    const layerRequested = vertexIdsForNode(requested, layerId)
+    const deleting = [...new Set(layerRequested.filter(id => source.vertices.some(vertex => vertex.id === id)))]
     if (!deleting.length) continue
     const chain = directedChain(source)
     const loop = chain ? undefined : directedLoop(source)
-    if (!chain && !loop) continue
+    if (!chain && !loop) { unhandledTargets = true; continue }
     const orderedEdges = chain ? chain.edges : loop ? loop.edges : []
     const plan = planSketchLayerDeletion(live, layer, source, orderedEdges, !!loop, deleting)
     if (plan) plans.push({ layerId, plan, single: deleting.length === 1 })
+    else unhandledTargets = true
   }
-  if (!plans.length) return false
+  if (!plans.length || unhandledTargets) return false
   const removed = plans.filter(entry => 'remove' in entry.plan).map(entry => entry.layerId)
   const updated = plans.filter((entry): entry is { layerId: string; plan: Extract<SketchLayerDeletionPlan, { network: Network }>; single: boolean } =>
     !('remove' in entry.plan))
-  const nextEditing = [...new Set(updated.flatMap(entry => entry.plan.selected))]
   const parents = editor.parentMap(live)
   const remainingSelection = selection.filter(id => !removed.includes(id))
+  const nextEditing = remainingSelection.length > 1
+    ? [...new Set(updated.flatMap(entry => entry.plan.selected.map(vertexId => vectorVertexKey(entry.layerId, vertexId))))]
+    : [...new Set(updated.flatMap(entry => entry.plan.selected))]
   const pointEdit = {
     layer: remainingSelection[0] ?? selection[0] ?? '',
     before: { editingVertex, editingVertices: [...(editingVertices ?? [])] },
@@ -819,6 +834,10 @@ function deleteSketchInteriorAnchors(editor: Editor): boolean {
       }
     }
     const pageId = editor.state.page
+    const rawMetadata = draft.designSystem?.sketchContainers?.nodeMetadata
+    const nodeMetadata = rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata)
+      ? (rawMetadata as Record<string, unknown>) : undefined
+    const affectedParents = new Set<string>()
     for (const layerId of removed) {
       const parentId = parents.get(layerId)
       const siblings = parentId && draft.nodes[parentId]
@@ -828,8 +847,11 @@ function deleteSketchInteriorAnchors(editor: Editor): boolean {
         const index = siblings.indexOf(layerId)
         siblings.splice(index, 1)
       }
+      if (parentId) affectedParents.add(parentId)
       delete draft.nodes[layerId]
+      if (nodeMetadata && layerId in nodeMetadata) delete nodeMetadata[layerId]
     }
+    if (affectedParents.size) pruneEmptyGroups(draft, parents, affectedParents)
   }, remainingSelection, remainingSelection.length ? remainingSelection : selection, 'user', undefined, undefined, false, undefined, pointEdit)
   if (result.status !== 'committed') return false
   if (!remainingSelection.length) {
@@ -856,7 +878,11 @@ export function commitSketchEdgeInsert(
     const byId = new Map(source.vertices.map((vertex, index) => [vertex.id, radii[index] ?? 0]))
     nextRadii = network.vertices.map(vertex => vertex.id === vertexId ? 0 : byId.get(vertex.id) ?? 0)
   }
-  return editor.updatePointNetwork(layerId, network, [vertexId], label,
+  return editor.updatePointNetwork(
+    layerId,
+    network,
+    [formatVectorVertexSelectionKey(editor.state.selection, layerId, vertexId)],
+    label,
     nextRadii !== undefined
       ? (draft, target) => setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', JSON.stringify(nextRadii))
       : undefined)
@@ -884,7 +910,11 @@ export function insertSketchSegmentMidpoint(editor: Editor, layer: DesignNode, e
     while (nextRadii.length < source.vertices.length) nextRadii.push(0)
     nextRadii.splice(vertexIndex, 0, 0)
   }
-  return editor.updatePointNetwork(layer.id, network, [midpoint], '插入路径中点',
+  return editor.updatePointNetwork(
+    layer.id,
+    network,
+    [formatVectorVertexSelectionKey(editor.state.selection, layer.id, midpoint)],
+    '插入路径中点',
     nextRadii !== undefined
       ? (draft, target) => setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', JSON.stringify(nextRadii))
       : undefined)
