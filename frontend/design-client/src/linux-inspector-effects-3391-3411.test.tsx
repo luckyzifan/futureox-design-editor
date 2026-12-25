@@ -478,8 +478,9 @@ test('#3411 fill type uses the app listbox instead of a native select in both la
     const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
     expect(options.map(option => option.dataset.value)).toEqual([
       'solid', 'linear', 'radial', 'angular', 'diamond', 'mesh', 'image', 'pattern',
-      'video', 'noise-image',
+      'shader', 'video', 'noise-image',
     ])
+    expect(options.find(option => option.dataset.value === 'shader')?.textContent).toBe('着色器')
     expect(options.every(option => option.tagName === 'BUTTON')).toBe(true)
     click(options.find(option => option.dataset.value === 'linear')!)
     expect(document.querySelector('[role="listbox"][aria-label="填充类型"]')).toBeNull()

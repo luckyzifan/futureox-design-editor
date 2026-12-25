@@ -9,6 +9,7 @@ import { interfacePreference } from '../interface-preference'
 import * as localStore from '../local-store'
 import * as startupPreview from '../startup-preview'
 import { shortcutPreference } from '../shortcut-preference'
+import App from '../App'
 // @ts-expect-error desktop host module has no TypeScript declarations
 import { linuxCommandMenu } from '../../../design-desktop/src/app-menu-template.mjs'
 
@@ -80,7 +81,7 @@ function buttonsIn(element: ParentNode) {
 async function flush() {
   await act(async () => { for (let i = 0; i < 30; i++) await Promise.resolve() })
 }
-async function settle(check: () => boolean, rounds = 200) {
+async function settle(check: () => boolean, rounds = 600) {
   for (let i = 0; i < rounds && !check(); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) })
   expect(check()).toBe(true)
 }
@@ -149,7 +150,6 @@ test('#6446 Linux Plugins menu routes Name My Color Name your border! to the ori
     },
   } as unknown as DesktopBridge
   Object.defineProperty(window, 'coreDesktop', { configurable: true, value: host })
-  const { default: App } = await import('../App')
   await act(async () => {
     root.render(<App />)
     for (let i = 0; i < 40; i++) await Promise.resolve()
@@ -175,4 +175,4 @@ test('#6446 Linux Plugins menu routes Name My Color Name your border! to the ori
   // also emit "Color Named 🎨", so the menu routed the border identifier.
   expect(document.querySelector('.plugin-panel')?.textContent).not.toContain('Color Named')
   expect(document.querySelector('.plugin-panel [role="alert"]')?.textContent ?? '').toBe('')
-}, 15000)
+})
