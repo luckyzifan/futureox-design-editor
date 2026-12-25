@@ -241,6 +241,91 @@ export function absoluteSizing(sizing: DesignNode['sizing']): Sizing {
   return next
 }
 
+/** Transfer parent-level layout sizing from combined component variants onto
+ * the new non-layout component set section, and strip non-layout sizing from
+ * the reparented member variants (#7018). */
+export function hoistVariantSetLayoutSizing(
+  parentNode: DesignNode | undefined,
+  set: DesignNode,
+  members: readonly DesignNode[],
+) {
+  const parentFlows = !!parentNode?.layout && parentNode.layout.mode !== 'none'
+  if (parentFlows && members.length > 0) {
+    const allAbsolute = members.every(member => !!member.sizing?.absolute)
+    if (allAbsolute) {
+      const next = absoluteSizing(set.sizing)
+      clearGridPlacement(next)
+      set.sizing = next
+      if (members.length === 1 && members[0].constraints) {
+        set.constraints = { ...members[0].constraints }
+      }
+    } else if (parentNode.layout?.mode === 'grid') {
+      const flowMembers = members.filter(member => !member.sizing?.absolute)
+      if (flowMembers.length > 0) {
+        const maxColSpan = Math.max(1, ...flowMembers.map(member => member.sizing?.columnSpan ?? 1))
+        const maxRowSpan = Math.max(1, ...flowMembers.map(member => member.sizing?.rowSpan ?? 1))
+        const allFillW = flowMembers.every(member => member.sizing?.width === 'fill')
+        const allFillH = flowMembers.every(member => member.sizing?.height === 'fill')
+        const single = flowMembers.length === 1 ? flowMembers[0].sizing : undefined
+        if (
+          allFillW ||
+          allFillH ||
+          maxColSpan > 1 ||
+          maxRowSpan > 1 ||
+          single?.columnStart !== undefined ||
+          single?.rowStart !== undefined ||
+          single?.alignSelf !== undefined ||
+          single?.justifySelf !== undefined
+        ) {
+          const next: Sizing = {
+            ...defaultSizing(),
+            width: allFillW ? 'fill' : 'fixed',
+            height: allFillH ? 'fill' : 'fixed',
+            columnSpan: maxColSpan,
+            rowSpan: maxRowSpan,
+          }
+          if (single?.columnStart !== undefined) next.columnStart = single.columnStart
+          if (single?.rowStart !== undefined) next.rowStart = single.rowStart
+          if (single?.alignSelf !== undefined) next.alignSelf = single.alignSelf
+          if (single?.justifySelf !== undefined) next.justifySelf = single.justifySelf
+          set.sizing = next
+        }
+      }
+    } else {
+      const flowMembers = members.filter(member => !member.sizing?.absolute)
+      if (flowMembers.length === 1 && flowMembers[0].sizing) {
+        const source = flowMembers[0].sizing
+        const next: Sizing = { ...defaultSizing() }
+        let changed = false
+        if (source.width === 'fill' || source.width === 'relative') {
+          next.width = source.width
+          if (source.width === 'relative' && source.widthRatio !== undefined) next.widthRatio = source.widthRatio
+          changed = true
+        }
+        if (source.height === 'fill' || source.height === 'relative') {
+          next.height = source.height
+          if (source.height === 'relative' && source.heightRatio !== undefined) next.heightRatio = source.heightRatio
+          changed = true
+        }
+        if (source.alignSelf) {
+          next.alignSelf = source.alignSelf
+          changed = true
+        }
+        if (changed) set.sizing = next
+      }
+    }
+  }
+  for (const member of members) {
+    if (member.sizing) {
+      const cleaned = clearNonLayoutSizing(member.sizing)
+      if (cleaned) member.sizing = cleaned
+    }
+    if (member.constraints) {
+      member.constraints = { ...member.constraints, referenceWidth: null, referenceHeight: null }
+    }
+  }
+}
+
 /** Restore temporarily parked flow sizing only where the destination parent
  * can consume it. A free canvas parent requires fixed dimensions, while an
  * absolute drop inside an auto-layout parent pins fixed axes plus `absolute`. */

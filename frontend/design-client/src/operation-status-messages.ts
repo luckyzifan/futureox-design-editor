@@ -22,6 +22,7 @@ export type OperationStatus =
   | { key: 'eyedropperAppliedVariable'; variableName: string }
   | { key: 'eyedropperColorBound'; name: string }
   | { key: 'eyedropperBindUnavailable' | 'eyedropperNoReference' }
+  | { key: 'groupTintConvertBlocked' | 'lockedLayerEditBlocked' }
   | { key: 'pdfFramesExported'; delivered: string; output: 'book' | 'separate'; count: number; rasterCount: number; rasterScale: number }
 export type MessagePresentation = Readonly<{ raw: string; status: OperationStatus }>
 /** Only explicitly tagged producers localize; arbitrary text is never interpreted. */
@@ -139,6 +140,8 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'imageReduceReadOnly': return 'Read-only document cannot be modified.'
     case 'imageReduceNoImages': return 'This document has no embedded images to reduce.'
     case 'imageReduceSelectLayers': return 'Select unlocked image layers.'
+    case 'groupTintConvertBlocked': return 'Remove the group tints before converting this group to a frame.'
+    case 'lockedLayerEditBlocked': return 'Unlock selected layers and their parents before editing.'
     default: return raw
   }
 }

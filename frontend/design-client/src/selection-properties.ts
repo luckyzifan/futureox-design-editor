@@ -1,5 +1,5 @@
 import { defaultSizing, defaultTextStyle, type Constraints, type DesignDocument, type DesignNode, type Matrix } from './model'
-import { translateRepeatPivot } from './repeat-transforms'
+import { transformRepeatPivot, translateRepeatPivot } from './repeat-transforms'
 import { localBounds, parentBounds, selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import { figmaRotationDegrees } from './rotation-field'
 import { propertyUnits, type PropertyUnits } from './property-units'
@@ -249,6 +249,7 @@ export function frameCropPatches(doc: DesignDocument, id: string, patch: Partial
     if (offset || (child.constraints && resized) || sizing) {
       patches[childId] = {
         ...(offset && { transform: multiply(offset, child.transform) }),
+        ...(offset && child.repeat && { repeat: transformRepeatPivot(child.repeat, offset) }),
         ...(child.constraints && resized && { constraints: { ...child.constraints, referenceWidth: width, referenceHeight: height } }),
         ...(sizing && { sizing }),
       }

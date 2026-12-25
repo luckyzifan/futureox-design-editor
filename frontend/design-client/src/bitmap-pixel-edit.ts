@@ -1,14 +1,17 @@
 import { base64ToBytes, bytesToDataUrl } from './shared/encoding'
 import type { Editor } from './engine'
+import { equalValue } from './document-patch'
 import { multiply, translate } from './geometry'
 import { imageNaturalSize, imagePixelMatrix, imageUvTransform } from './image-crop'
+import { kernelScaleGeometry } from './kernel/picking'
 import { embeddedRasterUri } from './raster-assets'
 import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference } from './interface-preference'
-import { container, type DesignDocument, type DesignNode, type Matrix, type Paint } from './model'
+import { container, defaultSizing, type DesignDocument, type DesignNode, type Matrix, type Paint } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { adler32, crc32 } from './shared/checksums'
 import { convertEncoded, parseCssColorEntry, parsePickerColor } from './color-field'
+import { keepSketchLayerStyleEdit } from './sketch-layer-style'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { unbindNodeBindings } from './node-binding-unbind'
 
@@ -21,8 +24,62 @@ export type RgbaTuple = readonly [number, number, number, number]
 export function primaryImageFill(layer: DesignNode | undefined, paintId?: string): Paint | undefined {
   if (!layer) return undefined
   return layer.fills.find(
-    fill => fill.kind === 'image' && fill.visible && !!fill.image && (paintId === undefined || fill.id === paintId),
+    fill => fill.kind === 'image' && fill.visible && !!fill.image && !fill.video && (paintId === undefined || fill.id === paintId),
   )
+}
+
+function scaleLayerVectorGeometry(
+  layer: DesignNode,
+  oldWidth: number,
+  oldHeight: number,
+  nextWidth: number,
+  nextHeight: number,
+) {
+  if (!(oldWidth > 1e-6) || !(oldHeight > 1e-6)) return
+  const sx = nextWidth / oldWidth
+  const sy = nextHeight / oldHeight
+  if (!Number.isFinite(sx) || !Number.isFinite(sy) || !(sx > 0) || !(sy > 0)) return
+  if (Math.abs(sx - 1) <= 1e-12 && Math.abs(sy - 1) <= 1e-12) return
+  if (layer.vectorGeometry) {
+    layer.vectorGeometry = kernelScaleGeometry(layer.vectorGeometry, sx, sy)
+  }
+  if (layer.network) {
+    layer.network = {
+      ...layer.network,
+      vertices: layer.network.vertices.map(v => ({ ...v, x: v.x * sx, y: v.y * sy })),
+      edges: layer.network.edges.map(e => ({
+        ...e,
+        ...(e.c1 ? { c1: { x: e.c1.x * sx, y: e.c1.y * sy } } : {}),
+        ...(e.c2 ? { c2: { x: e.c2.x * sx, y: e.c2.y * sy } } : {}),
+      })),
+    }
+  }
+}
+
+function pinResizableAxesToFixed(layer: DesignNode) {
+  if (!layer.sizing) return
+  if (
+    layer.sizing.width === 'fixed' &&
+    layer.sizing.height === 'fixed' &&
+    layer.sizing.widthRatio === undefined &&
+    layer.sizing.heightRatio === undefined
+  ) return
+  const next = { ...defaultSizing(), ...layer.sizing, width: 'fixed' as const, height: 'fixed' as const }
+  delete next.widthRatio
+  delete next.heightRatio
+  layer.sizing = next
+}
+
+function preserveBitmapFillStyleOverride(draft: DesignDocument, layer: DesignNode, beforeLayer: DesignNode | undefined) {
+  if (!beforeLayer || layer.instance || layer.instanceOrigin || !layer.styleRefs?.fills) return
+  if (equalValue(layer.fills, beforeLayer.fills)) return
+  if (interfacePreference.getSnapshot().uiMode === 'figma') {
+    delete layer.styleRefs.fills
+    if (!Object.keys(layer.styleRefs).length) delete layer.styleRefs
+    delete layer.sketchLayerStyleOverridden
+  } else {
+    keepSketchLayerStyleEdit(draft, layer, beforeLayer)
+  }
 }
 
 export function isBitmapLayer(layer: DesignNode | undefined): boolean {
@@ -229,25 +286,30 @@ export async function resizeSelectionToOriginalSize(
       for (const [id, spec] of resolved) {
         const layer = draft.nodes[id]
         if (!layer) continue
+        const oldWidth = layer.width
+        const oldHeight = layer.height
         if (anchor === 'center') {
-          const dx = (layer.width - spec.width) / 2
-          const dy = (layer.height - spec.height) / 2
+          const dx = (oldWidth - spec.width) / 2
+          const dy = (oldHeight - spec.height) / 2
           layer.transform = multiply(layer.transform, translate(dx, dy))
         }
         layer.width = spec.width
         layer.height = spec.height
+        scaleLayerVectorGeometry(layer, oldWidth, oldHeight, spec.width, spec.height)
+        pinResizableAxesToFixed(layer)
         if (layer.bindings) {
           delete layer.bindings.width
           delete layer.bindings.height
           if (!Object.keys(layer.bindings).length) delete layer.bindings
         }
         if (spec.paintId) {
-          const fill = layer.fills.find(item => item.id === spec.paintId && item.kind === 'image')
+          const fill = layer.fills.find(item => item.id === spec.paintId && item.kind === 'image' && !item.video)
           if (fill) {
             delete fill.transform
             delete fill.tile
             fill.fit = 'cover'
           }
+          preserveBitmapFillStyleOverride(draft, layer, before.nodes[id])
         } else if (layer.instance?.overrides?.$root) {
           const root = layer.instance.overrides.$root
           delete root.width
@@ -766,8 +828,10 @@ export function commitEditedBitmapToLayer(
     draft => {
       const layer = draft.nodes[target.nodeId]
       if (!layer) return
-      const fill = layer.fills.find(item => item.id === target.paintId && item.kind === 'image')
+      const fill = layer.fills.find(item => item.id === target.paintId && item.kind === 'image' && !item.video)
       if (!fill) return
+      const oldWidth = layer.width
+      const oldHeight = layer.height
       fill.image = nextDataUrl
       const natural = crop && crop.sourceWidth > 0 && crop.sourceHeight > 0
         ? { width: crop.sourceWidth, height: crop.sourceHeight }
@@ -864,7 +928,10 @@ export function commitEditedBitmapToLayer(
         }
         fill.fit = nextFit
         unbindNodeBindings(layer, ['width', 'height'])
+        scaleLayerVectorGeometry(layer, oldWidth, oldHeight, layer.width, layer.height)
+        pinResizableAxesToFixed(layer)
       }
+      preserveBitmapFillStyleOverride(draft, layer, existing)
     },
     undefined,
     [target.nodeId],

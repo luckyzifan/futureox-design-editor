@@ -485,7 +485,16 @@ export function eraseFilledNetwork(
   space?: { toLocal: (point: Point) => Point; toWorld: (point: Point) => Point },
 ): Network | null | 'unchanged' {
   const contours = networkContours(network)
-  if (!contours.length) return eraseStrokeNetwork(network, circles)
+  if (!contours.length) {
+    if (!space) return eraseStrokeNetwork(network, circles)
+    const local = circles.map(circle => {
+      const center = space.toLocal(circle.c)
+      const rx = distance(center, space.toLocal({ x: circle.c.x + circle.r, y: circle.c.y }))
+      const ry = distance(center, space.toLocal({ x: circle.c.x, y: circle.c.y + circle.r }))
+      return { c: center, r: Math.max(1e-3, rx, ry) }
+    })
+    return eraseStrokeNetwork(network, local, undefined, point => insidePoint(space.toWorld(point), circles))
+  }
   const brushBox = circlesBounds(circles)
   const vertices = vertexLookup(network)
   const probe = space ? (local: Point) => insidePoint(space.toWorld(local), circles) : undefined
@@ -558,7 +567,7 @@ function pageNodeIds(doc: DesignDocument, pageId: string) {
   const ids: string[] = []
   const visit = (id: string, ancestorsVisible: boolean) => {
     const node = doc.nodes[id]
-    if (!node) return
+    if (!node || node.mask) return
     const visible = ancestorsVisible && node.visible
     if (!node.booleanOperation && visible) ids.push(id)
     if (node.instance || node.instanceOrigin || node.booleanOperation) return
@@ -736,15 +745,18 @@ function eraseOne(
   parents: ReturnType<typeof allParents>,
 ): EraserEdit | 'unchanged' | 'locked' {
   const node = doc.nodes[id]
-  if (!node?.visible || !ERASABLE.has(node.kind)) return 'unchanged'
+  if (!node?.visible || node.mask || !ERASABLE.has(node.kind)) return 'unchanged'
   if (lockedNode(doc, id, parents)) return 'locked'
   let source: Network
   try { source = editableNetwork(node) } catch { return 'unchanged' }
   const matrix = worldMatrix(doc, id)
   // A vector brush owns its painted body. Its guide network is the editable
   // stroke even when the brush fill is visible, so route it through the stroke
-  // cut instead of subtracting the guide contour from its own fill.
-  const filled = !node.vectorBrush && node.fills.some(paint => paint.visible)
+  // cut instead of subtracting the guide contour from its own fill. Open paths
+  // with visible fills (including filled lines) have no closed contour to
+  // boolean-subtract, so they must also take the local stroke path with ink
+  // width instead of mixing world and local coordinates (#7011).
+  const filled = !node.vectorBrush && node.fills.some(paint => paint.visible) && networkContours(source).length > 0
   const remapsProfile = node.strokes.some(stroke => stroke.widthProfile?.length) ||
     !!node.vectorBrush?.tiltSamples?.length
   const progress: EraseProgress | undefined = remapsProfile ? { removed: [] } : undefined
@@ -767,11 +779,26 @@ function eraseOne(
 }
 
 /** Local half-width of the painted band: eraser hits must include the stroke
- * and brush body, not only the centerline. */
+ * and brush body, including outside-aligned strokes and variable width profiles,
+ * not only the centerline (#7011). */
 function inkHalfWidth(node: DesignNode) {
+  const sideMax = node.strokeWeights
+    ? node.strokeWeights.reduce((max, weight) => (Number.isFinite(weight) ? Math.max(max, weight) : max), 0)
+    : 0
   const stroke = node.strokes
     .filter(stroke => stroke.visible && Number.isFinite(stroke.width) && stroke.width > 0)
-    .reduce((widest, stroke) => Math.max(widest, stroke.width / 2), 0)
+    .reduce((widest, stroke) => {
+      const width = Math.max(stroke.width, sideMax)
+      const profileScale = stroke.widthProfile?.length
+        ? stroke.widthProfile.reduce(
+            (max, pt) => Math.max(max, Number.isFinite(pt.left) ? pt.left : 0, Number.isFinite(pt.right) ? pt.right : 0),
+            0,
+          )
+        : 1
+      const half = (width / 2) * Math.max(1, profileScale)
+      const reach = stroke.align === 'outside' ? Math.max(width, half * 2) : half
+      return Math.max(widest, reach)
+    }, 0)
   const brush = node.vectorBrush && Number.isFinite(node.vectorBrush.width) && node.vectorBrush.width > 0
     ? node.vectorBrush.width / 2
     : 0

@@ -6,8 +6,9 @@ import { instanceReferences } from './components'
 import type { DesignDependencyMap } from './design-system'
 import { normalizedOverrideInteractions, type Interaction, type Prototype, type PrototypeAction } from './prototype'
 import type { AnimationClip } from './animation'
-import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
+import { MOTION_TRACKS_SCHEMA, supportsPathTrim } from './motion-tracks'
 import { remapPrototypeClipIds } from './prototype-clip-remap'
+import { isSketchHotspot } from './sketch-hotspot'
 
 export type ClipboardSemantics = {
   prototype?: Prototype
@@ -56,6 +57,99 @@ export function remapPasteReplacePrototypeTarget(doc: DesignDocument, oldId: str
     for (const fields of Object.values(candidate.instance.overrides)) {
       const events = normalizedOverrideInteractions(fields)
       if (events?.length) remapEvents(events)
+    }
+  }
+}
+
+/** One-to-one Paste to Replace (⇧⌘R) transfers prototype links, connector
+ * attachments, animation tracks, pattern paint sources, and mask semantics
+ * atomically from `oldId` to `newId` before `oldId` is removed (#6998). */
+export function applyPasteReplaceSemantics(doc: DesignDocument, oldId: string, newId: string) {
+  remapPasteReplacePrototypeTarget(doc, oldId, newId)
+  const oldNode = doc.nodes[oldId], newNode = doc.nodes[newId]
+  if (!oldNode || !newNode) return
+
+  // 1. Preserve mask role & mask chain boundaries when replacement kind supports masking.
+  if (oldNode.mask) {
+    const canMask =
+      !newNode.repeat &&
+      newNode.kind !== 'slice' &&
+      newNode.kind !== 'section' &&
+      !newNode.componentSet &&
+      !newNode.instanceOrigin &&
+      !isSketchHotspot(doc, newNode)
+    if (canMask) {
+      newNode.mask = true
+      if (oldNode.maskType !== undefined) {
+        newNode.maskType = oldNode.maskType
+        if (doc.schemaVersion < 4) doc.schemaVersion = 4
+      } else {
+        delete newNode.maskType
+      }
+      if (oldNode.maskChain !== undefined) {
+        newNode.maskChain = oldNode.maskChain
+        if (doc.schemaVersion < 4) doc.schemaVersion = 4
+      }
+    }
+  } else if (oldNode.maskChain === 'break' && !newNode.mask) {
+    newNode.maskChain = 'break'
+    if (doc.schemaVersion < 4) doc.schemaVersion = 4
+  }
+
+  // 2. Remap attached connector endpoints (`from.nodeId` / `to.nodeId`).
+  if (!newNode.connector && newNode.kind !== 'slice') {
+    for (const candidate of Object.values(doc.nodes)) {
+      if (!candidate.connector || candidate.id === oldId || candidate.id === newId) continue
+      if (candidate.connector.from.nodeId === oldId) candidate.connector.from.nodeId = newId
+      if (candidate.connector.to.nodeId === oldId) candidate.connector.to.nodeId = newId
+    }
+  }
+
+  // 3. Remap animation timeline tracks & motion sub-tracks.
+  for (const clip of doc.animations ?? []) {
+    if (newNode.kind === oldNode.kind && !clip.tracks.some(track => track.nodeId === newId)) {
+      for (const track of clip.tracks) {
+        if (track.nodeId === oldId && track.keyframes.every(kf => kf.value.kind === newNode.kind)) {
+          track.nodeId = newId
+        }
+      }
+    }
+    if (clip.motion?.pathTrims && !clip.motion.pathTrims.some(track => track.nodeId === newId)) {
+      const keyTrack = clip.tracks.find(track => track.nodeId === newId)
+      if (supportsPathTrim(newNode, keyTrack)) {
+        for (const trim of clip.motion.pathTrims) {
+          if (trim.nodeId === oldId) trim.nodeId = newId
+        }
+      }
+    }
+    if (clip.motion?.textAnimations && newNode.kind === 'text' && !clip.motion.textAnimations.some(track => track.nodeId === newId)) {
+      for (const textAnim of clip.motion.textAnimations) {
+        if (textAnim.nodeId === oldId) textAnim.nodeId = newId
+      }
+    }
+  }
+
+  // 4. Remap pattern fill/stroke `sourceNodeId` references without creating cycles.
+  if (newNode.kind !== 'slice') {
+    const blocked = new Set<string>([oldId, newId])
+    const stack = [...newNode.children]
+    while (stack.length) {
+      const cur = stack.pop()
+      if (!cur || blocked.has(cur)) continue
+      blocked.add(cur)
+      const nodeItem = doc.nodes[cur]
+      if (nodeItem) stack.push(...nodeItem.children)
+    }
+    const parents = allParents(doc)
+    for (let at = parents.get(newId); at && doc.nodes[at]; at = parents.get(at)) blocked.add(at)
+    for (const candidate of Object.values(doc.nodes)) {
+      if (blocked.has(candidate.id)) continue
+      for (const fill of candidate.fills) {
+        if (fill.kind === 'pattern' && fill.sourceNodeId === oldId) fill.sourceNodeId = newId
+      }
+      for (const stroke of candidate.strokes) {
+        if (stroke.paint.kind === 'pattern' && stroke.paint.sourceNodeId === oldId) stroke.paint.sourceNodeId = newId
+      }
     }
   }
 }
