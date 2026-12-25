@@ -1,4 +1,5 @@
 import { instanceReferences } from './components'
+import { isSketchLayoutReceiptBinding } from './design-system'
 import { cloneValue } from './draft'
 import { internalPageIds } from './fig-document'
 import { allParents } from './geometry'
@@ -221,7 +222,9 @@ export function sketchPreviewSnapshot(doc: DesignDocument, start: string): Desig
     selected[id] = node.kind === 'section' ? { ...visual, children: node.children.filter(id => nodes.has(id)) } : visual
     for (const fields of [node, ...Object.values(node.instance?.overrides ?? {})] as Partial<DesignNode>[]) {
       Object.values(fields.styleRefs ?? {}).forEach(id => styles.add(id))
-      Object.values(fields.bindings ?? {}).forEach(id => variables.add(id))
+      Object.entries(fields.bindings ?? {}).forEach(([path, id]) => {
+        if (!isSketchLayoutReceiptBinding(path)) variables.add(id)
+      })
       scanRasterReferences(fields, rasterRefs)
       textFonts(fields)
     }

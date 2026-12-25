@@ -25,3 +25,4 @@ pub(crate) const UNDERLINE_STYLES: &str = concat!("sketch", "UnderlineStyles");
 pub(crate) const PARAGRAPH_LINE_SPACING: &str = concat!("sketch", "ParagraphLineSpacing");
 pub(crate) const GHENT_INSTANCE_FILL: &str = concat!("sketch", "GhentInstanceFill");
 pub(crate) const STALE_OVERRIDES: &str = concat!("sketch", "StaleOverrides");
+pub(crate) const TEXT_PATH_SOURCE: &str = concat!("sketch", "TextPathSource");

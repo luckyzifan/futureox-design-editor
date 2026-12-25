@@ -377,63 +377,51 @@ impl Compiler<'_> {
         Some((programs, slots))
     }
 
-    pub(super) fn node(
-        &mut self,
-        id: &str,
-        parent: Transform,
-        requested: Option<Rect>,
-    ) -> Result<Rect, String> {
-        self.node_with_outline(id, parent, requested, false)
-    }
-    pub(super) fn node_with_outline(
-        &mut self,
-        id: &str,
-        parent: Transform,
-        requested: Option<Rect>,
-        inherited_outline: bool,
-    ) -> Result<Rect, String> {
-        crate::render_cancellation::checkpoint()?;
-        let n = &self.doc.nodes[id];
-        // An ancestor can change the optical meaning without changing a child's
-        // authored paint. Do not reuse standalone subtree color fragments here.
-        if inherited_outline || n.mask && n.mask_type.as_deref() == Some("outline") {
-            return self.compile_node(id, parent, requested, true);
+    #[inline(never)]
+    pub(super) fn try_replay_fragment(&mut self, id: &str) -> Result<Option<Rect>, String> {
+        let Some(fragment) = self.fragments.entries.get(id).cloned() else {
+            return Ok(None);
+        };
+        // Relocate each handle once, in the painter's original order of
+        // first use. Path slots refer to these per-frame addresses.
+        let mut rebindings = std::mem::take(&mut self.fragment_rebindings);
+        rebindings.clear();
+        for program in &fragment.programs {
+            crate::render_cancellation::checkpoint()?;
+            rebindings.push(self.install_program(program.clone())?);
         }
-        if let Some(fragment) = self.fragments.entries.get(id).cloned() {
-            // Relocate each handle once, in the painter's original order of
-            // first use. Path slots refer to these per-frame addresses.
-            let mut rebindings = std::mem::take(&mut self.fragment_rebindings);
-            rebindings.clear();
-            for program in &fragment.programs {
-                crate::render_cancellation::checkpoint()?;
-                rebindings.push(self.install_program(program.clone())?);
-            }
-            let mut slots = fragment.slots.iter().copied();
-            for old in &fragment.nodes {
-                crate::render_cancellation::checkpoint()?;
-                let mut node = old.clone();
-                for path in std::iter::once(&mut node.fill)
-                    .chain(node.strokes.iter_mut().map(|s| &mut s.path))
-                    .chain(
-                        node.source_filter_field
-                            .iter_mut()
-                            .flat_map(|f| f.channels_mut().map(|m| &mut m.path)),
-                    )
-                {
-                    if let Some(area) = &mut path.area {
-                        *area = rebindings[slots.next().expect("retained path slot")].clone();
-                    }
+        let mut slots = fragment.slots.iter().copied();
+        for old in &fragment.nodes {
+            crate::render_cancellation::checkpoint()?;
+            let mut node = old.clone();
+            for path in std::iter::once(&mut node.fill)
+                .chain(node.strokes.iter_mut().map(|s| &mut s.path))
+                .chain(
+                    node.source_filter_field
+                        .iter_mut()
+                        .flat_map(|f| f.channels_mut().map(|m| &mut m.path)),
+                )
+            {
+                if let Some(area) = &mut path.area {
+                    *area = rebindings[slots.next().expect("retained path slot")].clone();
                 }
-                self.compiled_order.push(node.id.clone());
-                self.nodes.insert(node.id.clone(), node);
             }
-            debug_assert!(slots.next().is_none());
-            self.fragment_rebindings = rebindings;
-            self.fragments.hits += 1;
-            return Ok(fragment.bounds);
+            self.compiled_order.push(node.id.clone());
+            self.nodes.insert(node.id.clone(), node);
         }
-        let begin = self.compiled_order.len();
-        let bounds = self.compile_node(id, parent, requested, false)?;
+        debug_assert!(slots.next().is_none());
+        self.fragment_rebindings = rebindings;
+        self.fragments.hits += 1;
+        Ok(Some(fragment.bounds))
+    }
+
+    #[inline(never)]
+    pub(super) fn retain_fragment(
+        &mut self,
+        id: &str,
+        begin: usize,
+        bounds: Rect,
+    ) -> Result<(), String> {
         if self.fragment_targets.contains(id) {
             let nodes = self.compiled_order[begin..]
                 .iter()
@@ -488,7 +476,7 @@ impl Compiler<'_> {
             }
         }
         self.programs.reserve(self.fragments.bytes);
-        Ok(bounds)
+        Ok(())
     }
 }
 
