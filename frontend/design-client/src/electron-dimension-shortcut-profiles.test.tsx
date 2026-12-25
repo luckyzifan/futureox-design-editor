@@ -443,7 +443,7 @@ test('Mac Sketch large container nudges preserve the content of a Graphic under 
   await oneHistory(before)
 })
 
-test('Mac Sketch Shift+Command+Option does not fall back to a content resize when the frame cannot crop', async () => {
+test('Mac Sketch Shift+Command+Option crops supported stack frames and rejects unsupported selections', async () => {
   shortcutPreference.set('sketch-like')
   interfacePreference.set({ uiMode: 'sketch' })
   const frame = node('frame', 100, 80, 120, 80)
@@ -488,12 +488,22 @@ test('Mac Sketch Shift+Command+Option does not fall back to a content resize whe
   await act(async () => editor.select([flow.id]))
   const flowing = editor.state.doc
   await act(async () => { key('ArrowDown', chord); key('ArrowDown', chord, 'keyup') })
-  expect(editor.state.doc).toBe(flowing)
+  expect(editor.state.doc.nodes[flow.id].height).toBeCloseTo(flowing.nodes[flow.id].height + 10, 8)
+  expect(editor.state.doc.nodes[flowChild.id].width).toBe(flowing.nodes[flowChild.id].width)
+  expect(editor.state.doc.nodes[flowChild.id].height).toBe(flowing.nodes[flowChild.id].height)
+  expect(worldMatrix(editor.state.doc, flowChild.id)).toEqual(worldMatrix(flowing, flowChild.id))
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(flowing)
 
   await act(async () => editor.select([nested.id]))
   const nestedBefore = editor.state.doc
   await act(async () => { key('ArrowRight', chord); key('ArrowRight', chord, 'keyup') })
-  expect(editor.state.doc).toBe(nestedBefore)
+  expect(editor.state.doc.nodes[nested.id].width).toBeCloseTo(nestedBefore.nodes[nested.id].width + 10, 8)
+  expect(editor.state.doc.nodes[leaf.id].width).toBe(nestedBefore.nodes[leaf.id].width)
+  expect(editor.state.doc.nodes[leaf.id].height).toBe(nestedBefore.nodes[leaf.id].height)
+  expect(worldMatrix(editor.state.doc, leaf.id)).toEqual(worldMatrix(nestedBefore, leaf.id))
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(nestedBefore)
   await act(async () => editor.update([nested.id], { sizing: { ...defaultSizing(), absolute: true } }))
   const absoluteBefore = editor.state.doc
   const leafWorld = worldMatrix(absoluteBefore, leaf.id)
