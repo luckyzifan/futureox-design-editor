@@ -10,6 +10,7 @@ import { explicitWeightSlots, hasExplicitRunWeight, lookupMatchedFont, namedInst
 import { documentTransition, documentTransitionNodeIds } from './document-patch'
 import { immutableDocument } from './immutable-document'
 import { DEFAULT_FONT_FAMILY } from './font-family-resolution'
+import { unbindNodeProperties } from './node-bindings'
 
 export const FONT_PAGE_SIZE = 40
 export type FontChoice = { id: string; family: string; style?: string; postscript?: string }
@@ -358,7 +359,8 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
       const italicChanged = nextItalic !== undefined &&
         ((n.textStyle?.italic ?? false) !== nextItalic || !!n.textRuns?.some(run => run.italic !== undefined))
       const previousFontId = n.textStyle?.fontId ?? 'default'
-      if (!resolvedSource && !weightChanged && !italicChanged && previousFontId === fontId && !n.textRuns?.some(run => run.fontId !== undefined) && !(options.detachSharedStyle && n.styleRefs?.textStyle)) continue
+      const fontChanged = previousFontId !== fontId || resolvedSource || !!n.textRuns?.some(run => run.fontId !== undefined)
+      if (!fontChanged && !weightChanged && !italicChanged && !(options.detachSharedStyle && n.styleRefs?.textStyle)) continue
       changedNodes++; changedReferences++
       if (options.detachSharedStyle) detachTextStyle(n)
       else if (n.styleRefs?.textStyle &&
@@ -366,6 +368,10 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
         n.sketchTextStyleOverridden = true
         if (doc.schemaVersion < 26) doc.schemaVersion = 26
       }
+      const unbindPaths: string[] = []
+      if (previousFontId !== fontId || resolvedSource) unbindPaths.push('textStyle.fontId')
+      if (weightChanged) unbindPaths.push('textStyle.weight')
+      unbindNodeProperties(n, unbindPaths)
       if (n.textStyle) {
         n.textStyle.fontId = fontId
         if (previousFontId !== fontId) delete n.textStyle.variations
@@ -423,6 +429,7 @@ export function replaceFontReferences(editor: Editor, scope: FontScope, from: st
       let changed = 0
       const changesBaseFace = target.style && base === from
       if (changesBaseFace) {
+        unbindNodeProperties(n, ['textStyle.fontId'])
         if (n.textStyle) {
           n.textStyle.fontId = to
           delete n.textStyle.variations

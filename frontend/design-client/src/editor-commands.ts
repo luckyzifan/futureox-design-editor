@@ -3,6 +3,8 @@ import { executeFitFrameContent } from './editor-fit-frame-content'
 import { copySketchLayerIds } from './sketch-plugin-actions'
 import { utf8ByteLength } from './shared/encoding'
 import { applyCanvasBoldItalicToggle } from './font-style-toggle'
+import { detachSharedStyleFieldInDraft } from './shared-style-apply'
+import { unbindNodeProperties } from './node-bindings'
 import { requestTextLinkDialog } from './TextLinkDialog'
 import { editableNetwork } from './editable-network'
 import { deleteSketchSelection, detachSketchSymbols } from './sketch-detach'
@@ -2098,7 +2100,17 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'text-kern-default': {
         const textIds = editor.state.selection.filter(id => editor.state.doc.nodes[id]?.kind === 'text')
         if (!textIds.length) break
-        editor.updateProperties(textIds, n => applyWholeTextStyle(n, { letterSpacing: 0 }), '重置字距')
+        editor.updateProperties(textIds, (n, draft) => {
+          const changed = (n.textStyle?.letterSpacing ?? 0) !== 0 ||
+            Boolean(n.bindings?.['textStyle.letterSpacing']) ||
+            Boolean(n.textRuns?.some(run => run.letterSpacing !== undefined))
+          if (!changed) return
+          if (interfacePreference.getSnapshot().uiMode === 'figma' && n.styleRefs?.textStyle) {
+            detachSharedStyleFieldInDraft(n, 'textStyle', draft)
+          }
+          unbindNodeProperties(n, ['textStyle.letterSpacing'])
+          applyWholeTextStyle(n, { letterSpacing: 0 })
+        }, '重置字距')
         break
       }
       case 'toggle-text-direction': {

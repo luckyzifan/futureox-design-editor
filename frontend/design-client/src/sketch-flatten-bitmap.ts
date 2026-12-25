@@ -12,6 +12,7 @@ import { sketchLayerPreference } from './sketch-layer-preference'
 import { setSketchNodeBinding } from './sketch-node-bindings'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import { strokeHasInk } from './stroke-ink'
+import { deleteStyleRefFields, unbindNodePropertiesWhere } from './node-bindings'
 
 function hasLockedAncestorOrSelf(editor: Editor): boolean {
   const { doc, selection } = editor.state
@@ -296,14 +297,24 @@ function clearOutlineSource(target: DesignNode) {
   delete target.textRuns
   delete target.textPath
   delete target.board
+  delete target.sketchTextStyleOverridden
   if (target.sizing) {
     if (target.sizing.width === 'hug') target.sizing.width = 'fixed'
     if (target.sizing.height === 'hug') target.sizing.height = 'fixed'
+    if (target.sizing.minWidth > 0.01) target.sizing.minWidth = 0.01
+    if (target.sizing.minHeight > 0.01) target.sizing.minHeight = 0.01
+    if (target.sizing.maxWidth < 1e7) target.sizing.maxWidth = 1e7
+    if (target.sizing.maxHeight < 1e7) target.sizing.maxHeight = 1e7
   }
-  delete target.styleRefs?.textStyle
-  for (const field of Object.keys(target.bindings ?? {})) {
-    if (field === 'text' || field === 'fontSize' || field.startsWith('textStyle.')) delete target.bindings![field]
-  }
+  deleteStyleRefFields(target, ['textStyle'])
+  unbindNodePropertiesWhere(target, field =>
+    field === 'text' ||
+    field === 'fontSize' ||
+    field === 'width' ||
+    field === 'height' ||
+    field.startsWith('textStyle.') ||
+    field.startsWith('textRuns.') ||
+    field.startsWith('sizing.'))
   delete target.vectorGeometry
   delete target.arc
   delete target.cornerRadius
@@ -318,10 +329,8 @@ function applyOutlinePlan(target: DesignNode, plan: OutlinePlan) {
   target.transform = plan.transform
   if (plan.fillColor !== undefined) {
     target.fills = [paint(plan.fillColor)]
-    delete target.styleRefs?.fills
-    for (const field of Object.keys(target.bindings ?? {})) {
-      if (field.startsWith('fills.')) delete target.bindings![field]
-    }
+    deleteStyleRefFields(target, ['fills'])
+    unbindNodePropertiesWhere(target, field => field.startsWith('fills.'))
   }
 }
 
@@ -420,13 +429,9 @@ export function applyTextOutlines(draft: DesignDocument, plansById: ReadonlyMap<
     target.width = box.width
     target.height = box.height
     target.transform = multiply(target.transform, [1, 0, 0, 1, box.minX, box.minY])
-    delete target.styleRefs?.fills
-    delete target.styleRefs?.strokes
-    if (target.bindings) {
-      for (const field of Object.keys(target.bindings)) {
-        if (field.startsWith('fills.') || field.startsWith('strokes.')) delete target.bindings[field]
-      }
-    }
+    deleteStyleRefFields(target, ['fills', 'strokes'])
+    unbindNodePropertiesWhere(target, field =>
+      field.startsWith('fills.') || field.startsWith('strokes.') || field.startsWith('strokeWeights.'))
     target.children = children.map(child => child.id)
     for (const child of children) draft.nodes[child.id] = child
   }

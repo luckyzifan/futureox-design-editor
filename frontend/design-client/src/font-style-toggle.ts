@@ -6,6 +6,10 @@ import { bundledImportFonts, loadBundledTypeface, peekVerifiedBundledFont } from
 import { sourceFonts, storeRemappedSourceFonts, type FontResource } from './font-matching'
 import { withFontResource } from './font-management'
 import { isEffectivelyLocked } from './layer-lock'
+import { interfacePreference } from './interface-preference'
+import { detachSharedStyleFieldInDraft } from './shared-style-apply'
+import { keepSketchTextStyleEdit } from './sketch-text-style'
+import { unbindNodeProperties } from './node-bindings'
 
 interface ResolvedFaceInfo {
   familyKey: string
@@ -149,6 +153,7 @@ export function applyCanvasBoldItalicToggle(
     ? editableIds.every(id => isNodeBold(doc, doc.nodes[id]))
     : editableIds.every(id => isNodeItalic(doc, doc.nodes[id]))
   const nextActive = !allActive
+  const uiMode = interfacePreference.getSnapshot().uiMode
 
   const pendingLoads = new Map<string, { nodeId: string; fontId: string; weight: number; italic: boolean }[]>()
   const session = editor.sessionGeneration
@@ -159,11 +164,13 @@ export function applyCanvasBoldItalicToggle(
     for (const id of editableIds) {
       const node = draft.nodes[id]
       if (!node || node.kind !== 'text' || isEffectivelyLocked(draft, id, draftParents)) continue
+      const beforeNode = doc.nodes[id]
       const currentItalic = isNodeItalic(draft, node)
       const currentWeight = node.textStyle?.weight ?? resolveFaceInfo(draft, node.textStyle?.fontId)?.weight ?? 400
       const targetWeight = kind === 'bold' ? (nextActive ? 700 : 400) : currentWeight
       const targetItalic = kind === 'italic' ? nextActive : currentItalic
       const sibling = findSiblingFontFace(draft, node.textStyle?.fontId, targetWeight, targetItalic)
+      const previousFontId = node.textStyle?.fontId ?? 'default'
 
       if (kind === 'bold') {
         const patch: { weight: number; fontId?: string } = { weight: targetWeight }
@@ -175,6 +182,17 @@ export function applyCanvasBoldItalicToggle(
           list.push({ nodeId: id, fontId: sibling.fontId, weight: targetWeight, italic: targetItalic })
           pendingLoads.set(sibling.fontId, list)
         }
+        const fontChanged = patch.fontId !== undefined && patch.fontId !== previousFontId
+        const weightChanged = currentWeight !== targetWeight ||
+          Boolean(node.bindings?.['textStyle.weight']) ||
+          Boolean(node.textRuns?.some(run => run.weight !== undefined))
+        if (!weightChanged && !fontChanged) continue
+        if (uiMode === 'figma' && node.styleRefs?.textStyle) {
+          detachSharedStyleFieldInDraft(node, 'textStyle', draft)
+        }
+        const unbindPaths = ['textStyle.weight']
+        if (fontChanged) unbindPaths.push('textStyle.fontId')
+        unbindNodeProperties(node, unbindPaths)
         applyWholeTextStyle(node, patch)
       } else {
         const patch: { italic: boolean; fontId?: string } = { italic: nextActive }
@@ -186,6 +204,15 @@ export function applyCanvasBoldItalicToggle(
           list.push({ nodeId: id, fontId: sibling.fontId, weight: targetWeight, italic: targetItalic })
           pendingLoads.set(sibling.fontId, list)
         }
+        const fontChanged = patch.fontId !== undefined && patch.fontId !== previousFontId
+        const italicChanged = currentItalic !== nextActive ||
+          (node.textStyle?.italic ?? false) !== nextActive ||
+          Boolean(node.textRuns?.some(run => run.italic !== undefined && Boolean(run.italic) !== nextActive))
+        if (!italicChanged && !fontChanged) continue
+        if (uiMode === 'figma' && node.styleRefs?.textStyle) {
+          detachSharedStyleFieldInDraft(node, 'textStyle', draft)
+        }
+        if (fontChanged) unbindNodeProperties(node, ['textStyle.fontId'])
         applyWholeTextStyle(node, patch)
         if (node.text.length > 0) {
           const fonts = styleTextRange(node, 0, node.text.length, { italic: nextActive ? true : undefined }, sourceFonts(draft, node))
@@ -198,6 +225,7 @@ export function applyCanvasBoldItalicToggle(
           }
         }
       }
+      if (uiMode === 'sketch') keepSketchTextStyleEdit(draft, node, beforeNode)
     }
   })
 
@@ -222,6 +250,9 @@ export function applyCanvasBoldItalicToggle(
           for (const target of targets) {
             const node = draft.nodes[target.nodeId]
             if (!node || node.kind !== 'text' || node.locked) continue
+            if ((node.textStyle?.fontId ?? 'default') !== fontId) {
+              unbindNodeProperties(node, ['textStyle.fontId'])
+            }
             applyWholeTextStyle(node, { fontId })
           }
         }

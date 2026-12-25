@@ -1,10 +1,14 @@
+import { current, isDraft } from 'immer'
+import { cloneValue } from './draft'
 import type { Editor } from './engine'
-import { defaultTextStyle, type DesignNode, type TextListStyle, type TextParagraph, type TextRun, type TextStyle } from './model'
+import { defaultTextStyle, type DesignDocument, type DesignNode, type TextListStyle, type TextParagraph, type TextRun, type TextStyle } from './model'
 import { isGraphemeBoundaryAt } from './intl-text'
 import { applyWholeTextStyle, styleTextRange } from './text'
 import type { ShortcutAction } from './shortcut-profiles'
 import { interfacePreference, type UiMode } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
+import { detachSharedStyleFieldInDraft } from './shared-style-apply'
+import { unbindNodeProperties } from './node-bindings'
 
 /** Text commands shared by canvas selection and the inline editor.
  * Key mappings are defined in shortcut-profiles for each keyboard layout. */
@@ -316,6 +320,7 @@ function adjustSize(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [nu
       const runNext = stepFontSize(run.fontSize, delta)
       if (runNext !== undefined) { run.fontSize = runNext; changed = true }
     }
+    if (changed) unbindNodeProperties(node, ['fontSize'])
     return changed
   }
   const [start, end] = range
@@ -334,6 +339,7 @@ function adjustWeight(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [
       const runNext = stepWeight(run.weight, delta)
       if (runNext !== undefined) { run.weight = runNext; changed = true }
     }
+    if (changed) unbindNodeProperties(node, ['textStyle.weight'])
     return changed
   }
   const [start, end] = range
@@ -352,6 +358,7 @@ function adjustTracking(node: DesignNode, delta: 1 | -1, range: 'all' | readonly
       const runNext = stepTracking(run.letterSpacing, run.fontSize ?? node.fontSize, delta, mode)
       if (runNext !== undefined) { run.letterSpacing = runNext; changed = true }
     }
+    if (changed) unbindNodeProperties(node, ['textStyle.letterSpacing'])
     return changed
   }
   const [start, end] = range
@@ -385,6 +392,7 @@ function adjustLine(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [nu
       const runNext = stepLine(run.lineHeight, run.fontSize ?? node.fontSize, delta)
       if (runNext !== undefined) { run.lineHeight = runNext; changed = true }
     }
+    if (changed) unbindNodeProperties(node, ['textStyle.lineHeight'])
     return changed
   }
   const [start, end] = range
@@ -394,8 +402,7 @@ function adjustLine(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [nu
     return next === undefined ? undefined : { lineHeight: next }
   })
 }
-export function adjustTextNode(node: DesignNode, command: FigmaTextCommand, range: 'all' | readonly [number, number] = 'all', mode: UiMode = 'figma') {
-  if (node.kind !== 'text' || node.locked) return false
+function applyTextCommand(node: DesignNode, command: FigmaTextCommand, range: 'all' | readonly [number, number], mode: UiMode) {
   if (command === 'text-bullet-list' || command === 'text-numbered-list') return setList(node, command === 'text-bullet-list' ? 'bullet' : 'ordered', range)
   if (command === 'text-list-none') return setList(node, 'none', range)
   if (command === 'toggle-text-underline') return toggleUnderline(node, range)
@@ -404,6 +411,21 @@ export function adjustTextNode(node: DesignNode, command: FigmaTextCommand, rang
   if (command.endsWith('font-weight')) return adjustWeight(node, delta, range)
   if (command.includes('letter-spacing')) return adjustTracking(node, delta, range, mode)
   return adjustLine(node, delta, range, mode)
+}
+export function adjustTextNode(
+  node: DesignNode,
+  command: FigmaTextCommand,
+  range: 'all' | readonly [number, number] = 'all',
+  mode: UiMode = 'figma',
+  draft?: DesignDocument,
+) {
+  if (node.kind !== 'text' || node.locked) return false
+  if (mode === 'figma' && node.styleRefs?.textStyle) {
+    const probe = cloneValue(isDraft(node) ? current(node) : node)
+    if (!applyTextCommand(probe, command, range, mode)) return false
+    detachSharedStyleFieldInDraft(node, 'textStyle', draft)
+  }
+  return applyTextCommand(node, command, range, mode)
 }
 function committed(editor: Editor, version: number) {
   return editor.state.version !== version
@@ -421,7 +443,7 @@ export function applyFigmaTextShortcut(editor: Editor, command: FigmaTextCommand
     const parents = editor.parentMap()
     if (ids.some(id => isEffectivelyLocked(editor.state.doc, id, parents))) return false
   }
-  editor.update(ids, node => { adjustTextNode(node, command, 'all', mode) }, labels[command])
+  editor.update(ids, (node, draft) => { adjustTextNode(node, command, 'all', mode, draft) }, labels[command])
   return committed(editor, version)
 }
 export function commitFigmaTextCommand(editor: Editor, id: string, command: FigmaTextCommand, range: readonly [number, number]) {
@@ -430,7 +452,7 @@ export function commitFigmaTextCommand(editor: Editor, id: string, command: Figm
   const mode = interfacePreference.getSnapshot().uiMode
   if (mode === 'sketch' && isEffectivelyLocked(editor.state.doc, id, editor.parentMap())) return false
   const version = editor.state.version
-  editor.update([id], current => { adjustTextNode(current, command, range, mode) }, labels[command])
+  editor.update([id], (currentNode, draft) => { adjustTextNode(currentNode, command, range, mode, draft) }, labels[command])
   return committed(editor, version)
 }
 export function commitListIndent(editor: Editor, id: string, range: readonly [number, number], direction: 1 | -1) {
