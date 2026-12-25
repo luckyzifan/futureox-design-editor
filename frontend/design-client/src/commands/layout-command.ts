@@ -1,6 +1,7 @@
 import { sketchAlignment } from '../layout-properties'
 import { applyLayoutWrap, clearGridPlacement } from '../layout-sizing'
 import { restoreSketchContainerFit } from '../sketch-container-sizing'
+import { isSketchHotspot } from '../sketch-hotspot'
 import { allParents } from '../geometry'
 import { defaultLayout, defaultSizing, LAYOUT_GAP_LIMIT, node, type AutoLayout, type DesignDocument, type DesignNode, type Sizing } from '../model'
 import { hasControlCharacters } from '../shared/text'
@@ -45,8 +46,9 @@ function layoutAffectedAdmission(doc: DesignDocument, ids: readonly string[], in
   // metadata. Existing frames (and Sketch Sections, which support native
   // Stacks) retain identity/topology: stack switches are properties.
   const isPropertyContainer = (id: string) => {
-    const kind = doc.nodes[id]?.kind
-    return kind === 'frame' || (sketch && kind === 'section')
+    const n = doc.nodes[id]
+    if (!n || isSketchHotspot(doc, n)) return false
+    return n.kind === 'frame' || (sketch && n.kind === 'section')
   }
   const propertyIntent = intent === 'remove'
     ? ids.every(isPropertyContainer)
@@ -73,10 +75,16 @@ function layoutAffectedAdmission(doc: DesignDocument, ids: readonly string[], in
     const node = doc.nodes[id]
     if (node?.instanceOrigin)
       reject('instance_structure', 'Layout commands cannot restructure components or edit instance internals')
+    if (node?.kind === 'slice' || isSketchHotspot(doc, node))
+      reject('invalid_kind', 'Slices and hotspots do not support Auto Layout')
     const parent = index.parents.get(id)
     if (parent && doc.nodes[parent]) assertStructuralParent(doc, parent, index.parents)
     visit(id)
   }
+  if (sketch && intent === 'add' && index.ids.length === 1 && doc.nodes[index.ids[0]]?.instance)
+    reject('instance_structure', 'Symbol instances cannot be converted to stacks in place')
+  if (sketch && intent === 'remove' && index.ids.some(id => !!doc.nodes[id]?.instance))
+    reject('instance_structure', 'Symbol instances cannot have stacks removed in place')
   return index
 }
 export function layoutCommandAdmission(doc: DesignDocument, ids: readonly string[], intent: 'add' | 'remove' = 'add', sketch = false) {

@@ -76,13 +76,17 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
     if (!editor || !nodeId || !bindingPath) return
     rememberColorVariableForNode(editor.state.doc, nodeId, variableId)
     try {
-      editor.change('绑定颜色变量', document => {
+      const result = editor.change('绑定颜色变量', document => {
         if (!document.nodes[nodeId]) return
         executeDesignSystemOperation(document, 'variable.bind', { nodeId, path: bindingPath, variableId }, {
           pageId: editor.state.page,
           selection: editor.state.selection,
         })
       })
+      if (result.status === 'rejected') {
+        setError(result.message)
+        return
+      }
       setOpen(false)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -90,12 +94,16 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
   }
   const detachVariable = () => {
     if (!editor || !nodeId || !bindingPath) return
-    editor.change('解绑颜色变量', document => {
+    const result = editor.change('解绑颜色变量', document => {
       executeDesignSystemOperation(document, 'variable.unbind', { nodeId, path: bindingPath }, {
         pageId: editor.state.page,
         selection: editor.state.selection,
       })
     })
+    if (result.status === 'rejected') {
+      setError(result.message)
+      return
+    }
     setOpen(false)
   }
   const updateVariable = () => {

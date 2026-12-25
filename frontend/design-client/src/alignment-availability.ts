@@ -8,6 +8,7 @@ import { interactivePath } from './selection-hierarchy'
 import { sketchDistributionPrompt } from './sketch-distribution'
 import { defaultSizing, type Matrix, type Network, type Point, type Vertex } from './model'
 import { interfacePreference } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
 import { isVectorEditableNode } from './vector-editing-depth'
 import { pointNetworkPatch } from './vector-point-corners'
 import { selectedVectorVertexEntries, vectorVertexKey, vertexIdsForNode } from './vector-vertex-key'
@@ -156,6 +157,7 @@ function sketchStackItem(editor: Editor) {
   const child = doc.nodes[selection[0]]
   if (!child) return
   const parents = editor.parentMap(doc)
+  if (child.instanceOrigin || isEffectivelyLocked(doc, child.id, parents)) return
   const parent = doc.nodes[parents.get(child.id) ?? '']
   if (!parent?.layout || (parent.layout.mode !== 'horizontal' && parent.layout.mode !== 'vertical')) return
   if (child.sizing?.absolute || child.kind === 'slice') return

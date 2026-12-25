@@ -3,12 +3,13 @@ import { emptySystem } from './design-system'
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import type { DesignDocument } from './model'
+import { isSketchHotspot } from './sketch-hotspot'
 
 export function documentThumbnailId(doc: DesignDocument): string | undefined {
   const raw = doc.designSystem?.sketchContainers?.thumbnailNodeId
   if (typeof raw !== 'string' || !raw) return undefined
   const node = doc.nodes[raw]
-  return node && node.kind === 'frame' && !node.instanceOrigin ? raw : undefined
+  return node && node.kind === 'frame' && !node.instanceOrigin && !isSketchHotspot(doc, node) ? raw : undefined
 }
 
 export function canSetSketchThumbnail(editor: Editor): boolean {
@@ -17,7 +18,7 @@ export function canSetSketchThumbnail(editor: Editor): boolean {
   if (ids.length !== 1 || editor.state.selection.length !== 1) return false
   const node = editor.state.doc.nodes[ids[0]]
   if (!node || node.locked) return false
-  return node.kind === 'frame' && !node.component && !node.componentSet && !node.instance && !node.instanceOrigin
+  return node.kind === 'frame' && !node.component && !node.componentSet && !node.instance && !node.instanceOrigin && !isSketchHotspot(editor.state.doc, node)
 }
 
 export function isSelectionSketchThumbnail(editor: Editor): boolean {

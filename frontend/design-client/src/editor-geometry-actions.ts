@@ -6,6 +6,7 @@ import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake
 import { type DesignDocument, type DesignNode, type Point, container, node } from './model'
 import { cloneValue } from './draft'
 import { allParents, worldMatrix, multiply, inverse, bounds, contoursToNetwork } from './geometry'
+import { isSketchHotspot } from './sketch-hotspot'
 import type { Editor } from './engine'
 
 export class GeometryCancelled extends Error {}
@@ -38,7 +39,7 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
   }
   if (ids.some(id => {
     const n = doc.nodes[id]
-    return !n || n.kind === 'slice' || !!n.instance || !!n.component || !!n.componentSet
+    return !n || n.kind === 'slice' || !!n.instance || !!n.instanceOrigin || !!n.component || !!n.componentSet || isSketchHotspot(doc, n)
   })) {
     editor.notify('切片和组件不能展平', { key: 'flattenUnsupported' })
     return

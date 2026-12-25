@@ -8,6 +8,7 @@ import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import type { DesignDocument, Point } from './model'
 import { resourceLimits } from './resource-budget'
+import { isSketchHotspot } from './sketch-hotspot'
 
 /** Native Sketch 2025.1.3 Layer > Path > Rotate Copies asks for a copy count
  * and rotates copies around a center point. The sheet default is 6 copies,
@@ -59,13 +60,16 @@ export function rotateCopiesTarget(editor: Editor): SketchRotateCopiesTarget | n
   const { doc, page, selection, busy } = editor.state
   if (interfacePreference.getSnapshot().uiMode !== 'sketch' || busy || editor.interactionActive ||
       !selection.length || selection.length > MAX_ROTATE_COPIES) return null
-  if (selection.some(id => doc.nodes[id]?.kind === 'section')) return null
+  if (selection.some(id => {
+    const n = doc.nodes[id]
+    return !n || n.kind === 'section' || n.kind === 'slice' || isSketchHotspot(doc, n)
+  })) return null
   try {
     const plan = prepareDuplication(doc, selection, { kind: 'world-offset', x: 0, y: 0 },
       { fresh: true, singleStep: true, mutable: false })
     const roots = plan.content.roots, parents = editor.parentMap()
-    // Sections are page containers, not rotate-copy operands.
-    if (!roots.length || roots.some(id => !doc.nodes[id] || doc.nodes[id].kind === 'section')) return null
+    // Sections, slices and hotspots are not rotate-copy operands.
+    if (!roots.length || roots.some(id => !doc.nodes[id] || doc.nodes[id].kind === 'section' || doc.nodes[id].kind === 'slice' || isSketchHotspot(doc, doc.nodes[id]))) return null
     // Native layout owns the placement of flow children, so a rotated copy
     // would not keep its authored transform. Absolute children keep their
     // transform inside a layout container and containers themselves stay valid.

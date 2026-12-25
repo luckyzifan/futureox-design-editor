@@ -53,7 +53,7 @@ function gridSource(editor: Editor): GridSource | null {
         !interactivePath(doc, page, id, false, parents).length ||
         (owner?.layout && owner.layout.mode !== 'none' && !doc.nodes[id].sizing?.absolute))) return null
     assertStructuralParent(doc, parent, parents)
-    if (ids.some(id => doc.nodes[id].instanceOrigin)) return null
+    if (ids.some(id => doc.nodes[id].instanceOrigin || doc.nodes[id].kind === 'slice')) return null
     const boxes = ids.map(id => selectionParentBounds(doc, id))
     if (boxes.some(box => ![box.x, box.y, box.width, box.height].every(Number.isFinite))) return null
     const cellWidth = Math.max(...boxes.map(box => box.width))

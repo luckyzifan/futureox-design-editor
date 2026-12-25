@@ -15,15 +15,15 @@ import { authorSketchHotspot, isSketchHotspot, subtreeHasComponentSource } from 
 /** Native Sketch Prototype menu edits. All three go through the same
  * document transaction as the inspector, so undo, save and reopen keep them. */
 
-const startable = (node: DesignNode | undefined): node is DesignNode =>
-  !!node && node.kind === 'frame' && !node.locked
+const startable = (doc: DesignDocument, node: DesignNode | undefined): node is DesignNode =>
+  !!node && node.kind === 'frame' && !node.locked && !node.instance && !node.instanceOrigin && !node.componentSet && !isSketchHotspot(doc, node)
 
 export function prototypeStartCandidate(editor: Editor): DesignNode | undefined {
   const { doc, selection } = editor.state
   if (selection.length !== 1) return
   const node = doc.nodes[selection[0]]
   const parents = editor.parentMap()
-  return startable(node) && !node.componentSet && !sketchOverlay(doc, node) && interactivePath(doc, editor.state.page, node.id, false, parents).length &&
+  return startable(doc, node) && !node.componentSet && !sketchOverlay(doc, node) && interactivePath(doc, editor.state.page, node.id, false, parents).length &&
     outerPrototypeFrame(doc, node.id, parents) === node.id && !hasComponentSetAncestor(doc, node.id, parents) ? node : undefined
 }
 
@@ -49,7 +49,7 @@ export function setPrototypeStart(editor: Editor) {
   if (!node) return false
   const result = editor.change('将画框设为起点', draft => {
     const target = draft.nodes[node.id]
-    if (!target || !startable(target)) return
+    if (!target || !startable(draft, target)) return
     setSketchStart(draft, editor.state.page, target.id, true)
   })
   return result.status === 'committed'
@@ -139,7 +139,7 @@ export function removePrototypeLinks(editor: Editor) {
 
 export function isSketchStartFrame(doc: DesignDocument, id: string) {
   const layer = doc.nodes[id]
-  if (!layer || layer.kind !== 'frame' || layer.componentSet || layer.instanceOrigin || sketchOverlay(doc, layer)) return false
+  if (!layer || layer.kind !== 'frame' || layer.componentSet || layer.instance || layer.instanceOrigin || isSketchHotspot(doc, layer) || sketchOverlay(doc, layer)) return false
   return doc.prototype?.startNode === id || !!doc.prototype?.flows?.some(flow => flow.startNode === id)
 }
 

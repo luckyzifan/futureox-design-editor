@@ -2914,6 +2914,13 @@ footer button {
 .menu-scroll-hint[data-direction="bottom"]::after { bottom: -10px; transform: rotate(45deg); }
 .menu-scroll-hint[data-visible]::after { opacity: .9; }
 .geometry-dimensions:has(.property-variable-slot[data-bound="true"]) { align-items: start; }
+.context-menu-scroll-hint { position: fixed; z-index: 901; height: 14px; pointer-events: none; opacity: 0; transition: opacity 120ms ease; }
+.context-menu-scroll-hint[data-visible] { opacity: 1; }
+.context-menu-scroll-hint[data-direction="top"] { border-radius: 8px 8px 0 0; background: linear-gradient(to bottom, color-mix(in srgb, var(--workspace-panel, #2c2c2c) 88%, transparent), transparent); }
+.context-menu-scroll-hint[data-direction="bottom"] { border-radius: 0 0 8px 8px; background: linear-gradient(to top, color-mix(in srgb, var(--workspace-panel, #2c2c2c) 88%, transparent), transparent); }
+.context-menu-scroll-hint::after { content: ''; position: absolute; left: 50%; width: 7px; height: 7px; margin-left: -3.5px; border-right: 1.5px solid var(--workspace-muted, #999); border-bottom: 1.5px solid var(--workspace-muted, #999); }
+.context-menu-scroll-hint[data-direction="top"]::after { top: 4px; transform: rotate(-135deg); }
+.context-menu-scroll-hint[data-direction="bottom"]::after { bottom: 4px; transform: rotate(45deg); }
 .layout-flow .layout-flow-wrap[aria-pressed="true"] { background: var(--workspace-panel); color: var(--workspace-accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--workspace-accent) 40%, var(--workspace-border)); }
 .editor-shell[data-ui-mode="figma"] .figma-legacy-wrap-check { display: none; }
 .editor-shell .view-menu-body :is(button, label) { display: flex; align-items: center; gap: 6px; }
@@ -6344,7 +6351,7 @@ html[data-reduced-motion="true"] :is(
 }
 /* Body-portaled menus/popovers sit outside the zoomed shell. Scale them around
    their anchor (top-left) without changing their fixed left/top coordinates. */
-:root[data-interface-scale] body > :is(.canvas-context-menu, .tool-popover-content, .page-menu,
+:root[data-interface-scale] body > :is(.canvas-context-menu, .context-menu-scroll-hint, .tool-popover-content, .page-menu,
   .gradient-stop-context-menu, .property-color-popover, .figma-font-popover,
   .figma-shared-style-popover, .sketch-fade-popup, .multi-boolean-menu,
   .local-window-popover, .app-select-menu) {

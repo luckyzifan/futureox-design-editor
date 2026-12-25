@@ -5112,7 +5112,7 @@ export class Editor {
     this.update(
       ids,
       (n) => {
-        if (!container(n) && n.kind !== 'text') applyEditableNetwork(n, editableNetwork(n))
+        if (!container(n) && n.kind !== 'text' && n.kind !== 'slice' && !n.instanceOrigin && readSketchNodeBinding(this.state.doc, n, 'sketchSourceHotspot') !== 'true') applyEditableNetwork(n, editableNetwork(n))
       },
       '转换为矢量',
     )
