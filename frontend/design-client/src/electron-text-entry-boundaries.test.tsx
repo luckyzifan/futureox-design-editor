@@ -99,6 +99,24 @@ function field<T extends HTMLElement = HTMLInputElement>(name: string) {
 }
 function button(name: string) { const b = [...document.querySelectorAll<HTMLButtonElement>('button')].find(e => e.textContent?.trim() === name); expect(b, `Missing ${name}`).toBeTruthy(); return b! }
 async function click(element: HTMLElement) { await act(async () => element.click()) }
+async function finishText(name: '完成' | '取消') {
+  // Figma only shows its rich-text toolbar for a range/link. Reveal the
+  // actual toolbar through the editable field, not a substitute callback.
+  const toolbarButton = () => [...mount.querySelectorAll<HTMLButtonElement>('[data-testid="canvas-text-toolbar"] button')].find(b => b.textContent?.trim() === name)
+  if (!toolbarButton()) {
+    const input = field<HTMLTextAreaElement>('画布文字编辑')
+    expect(input.value.length).toBeGreaterThan(0)
+    await act(async () => {
+      input.focus()
+      input.setSelectionRange(0, input.value.length)
+      input.dispatchEvent(new Event('select', { bubbles: true }))
+      document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+    })
+    await settle(() => !!toolbarButton())
+  }
+  await click(toolbarButton()!)
+}
+
 async function type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
   await act(async () => { input.focus(); const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })) })
 }
@@ -156,20 +174,20 @@ test('T09 centered auto-width inline editing follows preview layout matrix while
   expect(left()).toBeLessThan(initialLeft-0.5)
   expect(Number(mount.querySelector('[data-testid="canvas-text-edit-border"]')!.getAttribute('width')))
     .toBeGreaterThan(beforeDoc.nodes[text.id].width)
-  await click(button('取消'))
+  await finishText('取消')
   expect(editor.state.doc).toBe(beforeDoc)
 })
 test('T01 nested Canvas double-click existing text enters without mutation then Done commits one history',async()=>{
   const f=textFixture();const before=await renderDoc(f.doc,[f.text.id]);const version=editor.state.version
   const input=await openDouble(f.text.id);expect(editor.state.doc).toBe(before);expect(editor.canUndo).toBe(false)
   await type(input,'AB中文 changed CD');expect(editor.state.doc).toBe(before)
-  await click(button('完成'));expect(editor.state.doc.nodes[f.text.id].text).toBe('AB中文 changed CD');expect(editor.state.version).toBe(version+1)
+  await finishText('完成');expect(editor.state.doc.nodes[f.text.id].text).toBe('AB中文 changed CD');expect(editor.state.version).toBe(version+1)
   expect(editor.state.doc.nodes[f.parent.id]).toEqual(before.nodes[f.parent.id]);expect(editor.state.doc.nodes[f.sibling.id]).toEqual(before.nodes[f.sibling.id]);expect(mount.querySelector('.rich-text-editor')).toBeNull();await oneHistory(before)
 })
 test('T02 cancelling a context-menu text edit preserves exact resources and existing redo',async()=>{
   const f=textFixture();await renderDoc(f.doc,[f.text.id]);await act(async()=>{editor.updateProperties([f.sibling.id],{name:'Redo sibling'});editor.undo()})
   const before=editor.state.doc, bytes=encodeDocumentBinary(before);const input=await openMenuText(f.text.id)
-  await type(input,'Discard this rich text');await click(button('取消'))
+  await type(input,'Discard this rich text');await finishText('取消')
   expect(encodeDocumentBinary(editor.state.doc)).toEqual(bytes);expect(editor.state.doc).toBe(before);expect(editor.canUndo).toBe(false);expect(editor.canRedo).toBe(true)
   expect(mount.querySelector('.rich-text-editor')).toBeNull();expect(document.activeElement).toBe(host())
   await act(async()=>editor.redo());expect(editor.state.doc.nodes[f.sibling.id].name).toBe('Redo sibling')
@@ -184,10 +202,10 @@ test('T03 actual Unicode-range toolbar weight/color preserves outside runs, comm
   await type(colorHex,'#ff0000')
   await key(colorHex,'Enter')
   expect(editor.state.doc).toBe(before)
-  await click(button('完成'));const after=editor.state.doc,runs=after.nodes[f.text.id].textRuns!
+  await finishText('完成');const after=editor.state.doc,runs=after.nodes[f.text.id].textRuns!
   expect(runs).toEqual([{start:0,end:2,color:'#112233',weight:500},{start:2,end:4,underline:true,weight:700,color:'#ff0000'},{start:4,end:6,color:'#445566',weight:600}])
   expect(after.nodes[f.text.id].text).toBe(before.nodes[f.text.id].text);await oneHistory(before)
-  await openMenuText(f.text.id);await type(field('选中文字字重'),'300');await click(button('取消'));expect(editor.state.doc).toEqual(after);expect(editor.canRedo).toBe(false)
+  await openMenuText(f.text.id);await type(field('选中文字字重'),'300');await finishText('取消');expect(editor.state.doc).toEqual(after);expect(editor.canRedo).toBe(false)
 })
 test('T04 mounted IME vetoes same-ID load; cancel permits replacement and stale completion cannot overwrite it',async()=>{
   const f=textFixture();const before=await renderDoc(f.doc,[f.text.id]), input=await openDouble(f.text.id), generation=editor.sessionGeneration
@@ -195,7 +213,7 @@ test('T04 mounted IME vetoes same-ID load; cancel permits replacement and stale 
   const replacement=structuredClone(before);replacement.nodes[f.text.id].text='Replacement text'
   await act(async()=>expect(editor.load(replacement)).toBe(false));expect(editor.sessionGeneration).toBe(generation);expect(editor.state.doc).toBe(before)
   await act(async()=>input.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'文'})))
-  await click(button('取消'))
+  await finishText('取消')
   expect(editor.state.doc).toBe(before)
   await act(async()=>expect(editor.load(replacement)).toBe(true));const adopted=editor.state.doc
   await act(async()=>{input.value='Late old draft';input.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'旧'}));input.dispatchEvent(new FocusEvent('blur',{bubbles:true}))})
@@ -264,7 +282,7 @@ test('T08 real local-font input pending bytes meets new invalid draft across loc
 for (const finish of ['Escape', 'Done'] as const) test(`T02 focus contract ${finish}: next actual focused-target menu keyboard route works`,async()=>{
   const f=textFixture();const before=await renderDoc(f.doc,[f.text.id]);const input=await openMenuText(f.text.id)
   await type(input,'Updated via focused route')
-  if(finish==='Escape')await key(input,'Escape');else await click(button('完成'))
+  if(finish==='Escape')await key(input,'Escape');else await finishText('完成')
   const active=document.activeElement!;await key(active,finish==='Escape'?'ContextMenu':'F10',finish==='Done'?{shiftKey:true}:{})
   expect(document.querySelector('[role="menu"]')).not.toBeNull();expect(button('编辑文字')).toBeTruthy()
   expect(editor.state.doc.nodes[f.text.id].text).toBe('Updated via focused route')
@@ -295,7 +313,7 @@ test('T02 same-ID session adopted synchronously before old close cannot lose des
 
 for(const finish of ['Cancel','ModEnter'] as const)test(`T02 focus contract ${finish}: actual focused-target ContextMenu entry`,async()=>{
   const f=textFixture();const before=await renderDoc(f.doc,[f.text.id]),input=await openDouble(f.text.id);await type(input,'Explicit exit draft')
-  if(finish==='Cancel')await click(button('取消'));else await key(input,'Enter',{metaKey:true})
+  if(finish==='Cancel')await finishText('取消');else await key(input,'Enter',{metaKey:true})
   await key(document.activeElement!,'ContextMenu');expect(document.querySelector('[role="menu"]')).not.toBeNull();expect(button('编辑文字')).toBeTruthy()
   if(finish==='Cancel'){expect(editor.state.doc).toBe(before);expect(editor.canUndo).toBe(false)}else{expect(editor.state.doc.nodes[f.text.id].text).toBe('Explicit exit draft');await oneHistory(before)}
 })
@@ -310,10 +328,10 @@ test('T02 same-session restoration subscriber opens a second actual text entry; 
     host().dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,clientX:point.x,clientY:point.y}))
   })
   try{
-    await click(button('取消'));expect(opened).toBe(1);expect(editor.sessionGeneration).toBe(generation)
+    await finishText('取消');expect(opened).toBe(1);expect(editor.sessionGeneration).toBe(generation)
     const next=field<HTMLTextAreaElement>('画布文字编辑');expect(next).not.toBe(input);expect(next.value).toBe('Second live entry');expect(document.activeElement).toBe(next)
     expect(editor.state.selection).toEqual([second.id]);expect(editor.state.doc).toBe(before);expect(editor.canUndo).toBe(false)
-    await type(next,'Second entry committed');await click(button('完成'));expect(editor.state.doc.nodes[second.id].text).toBe('Second entry committed');expect(editor.state.doc.nodes[f.text.id]).toEqual(before.nodes[f.text.id]);await oneHistory(before)
+    await type(next,'Second entry committed');await finishText('完成');expect(editor.state.doc.nodes[second.id].text).toBe('Second entry committed');expect(editor.state.doc.nodes[f.text.id]).toEqual(before.nodes[f.text.id]);await oneHistory(before)
   }finally{unsubscribe()}
 })
 
@@ -325,9 +343,9 @@ test('T02 active rich-text SVG double-click cannot remount the same entry or dis
   await act(async()=>surface.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,clientX:point.x,clientY:point.y})))
   expect(field<HTMLTextAreaElement>('画布文字编辑')).toBe(input);expect(input.value).toBe('Dirty same-node draft');expect(hasPendingEdits(editor)).toBe(true)
   expect(editor.state.doc).toBe(before);expect(editor.canUndo).toBe(false)
-  await click(button('完成'));expect(editor.state.doc.nodes[f.text.id].text).toBe('Dirty same-node draft');await oneHistory(before)
+  await finishText('完成');expect(editor.state.doc.nodes[f.text.id].text).toBe('Dirty same-node draft');await oneHistory(before)
   const first=editor.state.doc,reopened=await openDouble(f.text.id);expect(reopened).not.toBe(input);expect(reopened.value).toBe('Dirty same-node draft')
-  await type(reopened,'Closed then reopened draft');await click(button('完成'));const second=editor.state.doc
+  await type(reopened,'Closed then reopened draft');await finishText('完成');const second=editor.state.doc
   expect(second.nodes[f.text.id].text).toBe('Closed then reopened draft')
   await act(async()=>editor.undo());expect(editor.state.doc).toEqual(first)
   await act(async()=>editor.undo());expect(editor.state.doc).toEqual(before);expect(editor.canUndo).toBe(false)
