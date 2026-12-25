@@ -1726,6 +1726,7 @@
 
 .sketch-toolbar-notices { display: flex; align-items: center; gap: 4px; flex: none; -webkit-app-region: no-drag; }
 .sketch-toolbar-notices .header-missing-fonts-badge,
+.sketch-toolbar-notices .header-comments-badge,
 .sketch-toolbar-notices .header-library-updates-badge {
   display: inline-flex; align-items: center; height: 26px; padding: 0 8px; border-radius: 13px;
   border: 1px solid var(--workspace-border); background: var(--workspace-panel); color: var(--workspace-text);
@@ -1733,7 +1734,6 @@
 }
 .sketch-toolbar-notices .header-missing-fonts-badge { color: #b42318; border-color: #f3c4c0; }
 .sketch-toolbar-notices .header-library-updates-badge { color: var(--workspace-accent); border-color: color-mix(in srgb, var(--workspace-accent) 35%, transparent); }
-
 /* #6065: Sketch sidebar compact document/page switches and floating panels. */
 .editor-shell[data-ui-mode="sketch"] .workspace-tabs.sketch-document-list { overflow: visible; }
 .editor-shell[data-ui-mode="sketch"] .sketch-documents-compact { position: relative; padding: 0 1px 2px; }
@@ -1797,3 +1797,11 @@
 }
 
 .editor-shell[data-ui-mode="sketch"] .sketch-window-tools .tool-group[hidden] { display: none; }
+.sketch-toolbar-notices .header-comments-badge { color: var(--workspace-text); }
+
+.sketch-customize-toolbar-popover { max-height: min(420px, calc(100vh - 16px)); overflow: auto; }
+.sketch-customize-toolbar-tools { border-top: 1px solid var(--workspace-border); margin-top: 6px; padding-top: 6px; }
+.sketch-customize-toolbar-mode { font-weight: 600; }
+.sketch-window-tools[data-toolbar-labels="true"] :is(button, .tool-popover > button) { width: auto; min-width: var(--sketch-tool-size, 32px); padding-inline: 8px; gap: 5px; }
+.sketch-window-tools .sketch-toolbar-label, .sketch-window-tools .tool-popover-label { font-size: 11px; line-height: 1; white-space: nowrap; }
+.tool-popover > button:has(.tool-popover-label) { width: auto; padding-inline: 8px; gap: 5px; }

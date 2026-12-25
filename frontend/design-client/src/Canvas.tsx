@@ -110,7 +110,7 @@ import { closeShortcutReference, recordShortcutUse, shortcutReferenceOpen } from
 import { isSketchBooleanCommand } from './sketch-boolean-commands'
 import { requestCommandSearch } from './command-search-session'
 import { closeLayerFind, layerFindSnapshot, requestLayerFind } from './layer-find-session'
-import { dispatchEditorShortcut, resolveEditorShortcut, shortcutTargetOwnsKeyboard, nativeFormControlOwnsKeyboard, observeFocusModality } from './editor-shortcuts'
+import { dispatchEditorShortcut, dispatchOwnedKeyboardDeselect, resolveEditorShortcut, shortcutTargetOwnsKeyboard, nativeFormControlOwnsKeyboard, observeFocusModality } from './editor-shortcuts'
 import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
 import { gridOverlayCells, gridOverlayPlan } from './grid-overlay'
@@ -2632,7 +2632,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         editor.setLiveArrangement(null)
         return
       }
-      if (shortcutTargetOwnsKeyboard(e.target, e) || nativeFormControlOwnsKeyboard(e.target, e)) { nudge.finish(); return }
+      if (shortcutTargetOwnsKeyboard(e.target, e) || nativeFormControlOwnsKeyboard(e.target, e)) { nudge.finish(); dispatchOwnedKeyboardDeselect(editor, e, !!desktopBridge()); return }
       if (!['Shift', 'Alt', 'Control', 'Meta'].includes(e.key) && e.code !== 'Space') resume.clear()
       if ((e.key === ' ' || e.code === 'Space') && !e.repeat && !e.metaKey && !e.ctrlKey && !e.shiftKey && cursorPoint.current) {
         const readout = measureReadoutRef.current

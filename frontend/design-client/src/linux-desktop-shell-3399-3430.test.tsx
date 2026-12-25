@@ -359,8 +359,8 @@ test('#5155.3 Linux App menu arms Rounded Rectangle and Triangle from canvas and
     interfacePreference.set({ shortcutOverrides: { figma: {}, sketch: { ...interfacePreference.getSnapshot().shortcutOverrides.sketch, 'open-command-search': 'Mod+/' } } })
     for (let i = 0; i < 20; i++) await Promise.resolve()
   })
-  // Windows/Linux hide Sketch's Command Bar preference and keep the fixed Mod+K chord.
-  expect(setSketchViewOptions.mock.calls.at(-1)?.[0]).toMatchObject({ commandBar: 'Mod+K' })
+  // Custom Sketch Command Bar shortcuts apply on Windows/Linux too.
+  expect(setSketchViewOptions.mock.calls.at(-1)?.[0]).toMatchObject({ commandBar: 'Mod+/' })
 }, 120_000)
 
 test('#5258 Linux AppMenuBar closes an open dropdown on mode change and retries a stale host menu response', async () => {

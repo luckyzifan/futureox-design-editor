@@ -12,6 +12,7 @@ import {
   documentFontChoices,
   embedSourceFont,
   formatFontByteSize,
+  matchSourceFontsInDocument,
   missingEditableSourceFontUsage,
   pruneUnusedEmbeddedFonts,
   removeEmbeddedFont,
@@ -78,7 +79,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
   const filtered = useMemo(() => searchFontChoices(choices, query), [choices, query])
   const confirming = useRef(false)
   const rawMissingUsage = useMemo(() => unmatchedEditableSourceFontUsage(doc), [doc])
-  const localFonts = useHostLocalFonts(rawMissingUsage.length > 0)
+  const localFonts = useHostLocalFonts(rawMissingUsage.length > 0 || auditOpen)
   const visibleLocalFonts = useMemo(
     () => localFonts.filter(font => !font.family.startsWith('.') && !font.postscript?.startsWith('.')),
     [localFonts],

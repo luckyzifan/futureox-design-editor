@@ -6,11 +6,11 @@ import { SelectionAiOptionsHost } from './design-ai/SelectionAiOptionsDialog'
 import { LocalComponentSearchHost } from './design-ai/LocalComponentSearchDialog'
 import { FirstDraftHost } from './design-ai/FirstDraftDialog'
 import { AnnotationQueueHost } from './design-ai/AnnotationQueueHost'
-import { closeCommandSearch, commandSearchInitialQuery, commandSearchReturnTarget, commandSearchScope, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch, type CommandSearchScope } from './command-search-session'
+import { closeCommandSearch, commandSearchInitialQuery, commandSearchReplacement, commandSearchReturnTarget, commandSearchScope, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch, type CommandSearchReplaceKind, type CommandSearchScope } from './command-search-session'
 import { desktopBridge } from './desktop'
 import { acceptedDeclaredPlugins, PLUGIN_HOST_EDITOR_TYPES, pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
 import type { Editor } from './engine'
-import { useInterfacePreferences } from './interface-preference'
+import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
 import { hasPendingEdits } from './pending-edits'
 import { beginComponentDrag, endComponentDrag } from './component-drag'
@@ -37,7 +37,8 @@ export function CommandSearch({ editor }: { editor: Editor }) {
 }
 
 function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: CommandSearchScope }) {
-  const { locale, uiMode, figmaSimplifyActionsFocus } = useInterfacePreferences()
+  const replaceKind = commandSearchReplacement()
+  const { locale, uiMode, figmaSimplifyActionsFocus, sketchCommandBarHideNested } = useInterfacePreferences()
   const figmaDraw = useFigmaDrawMode()
   const figmaDev = useFigmaDevMode()
   const profile = useShortcutProfile()
@@ -46,7 +47,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const commandText = commandSearchCopy(uiMode, locale)
   const text = inserting ? {
     ...commandText,
-    title: locale === 'en' ? 'Quick insert' : '快速插入组件',
+    title: replaceKind ? commandText.replaceTitle : commandText.quickInsertTitle,
     search: locale === 'en' ? 'Search components' : '搜索可插入组件',
     placeholder: locale === 'en' ? 'Find a component or library…' : '搜索组件或组件库…',
     empty: locale === 'en' ? 'No matching components' : '没有匹配的组件',
@@ -88,7 +89,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   ].join('|'), () => '')
   const context = useMemo(() => ({ profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw, figmaDev: uiMode === 'figma' && figmaDev, profileExplicit: profileMode !== 'follow-layout' }), [profile, profileMode, uiMode, figmaDraw, figmaDev])
   const entries = useMemo(() => inserting ? quickInsertEntries(editor, locale) : commandSearchEntries(editor, context, locale, { plugins }),
-    [editor, context, locale, revision, inserting, plugins])
+    [editor, context, locale, revision, inserting, plugins, sketchCommandBarHideNested])
   const hideDisabledInFigma = uiMode === 'figma' && !inserting && !query.trim()
   const showTabs = !inserting && uiMode === 'figma'
   const visiblePool = useMemo(() => hideDisabledInFigma ? entries.filter(entry => !entry.disabled) : entries, [entries, hideDisabledInFigma])
@@ -167,9 +168,10 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
     const before = editor.state.doc
     const pending = hasPendingEdits(editor)
     const reopen = commandSearchReturnTarget()
+    const replace = replaceKind
     // Drop the modal before dispatch. The shared command path refuses work while a dialog owns the keyboard.
     flushSync(() => closeCommandSearch())
-    try { await runCommandSearch(editor, entry, context, swapTarget) }
+    try { await runCommandSearch(editor, entry, context, swapTarget, replace) }
     finally { running.current = false }
     if (pending && hasPendingEdits(editor) && editor.state.doc === before) requestCommandSearch(reopen, scope)
   }
@@ -202,7 +204,29 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
           return
         }
         // Sketch Command Bar: ⌘↑ enters the selected group or goes back to all
-        // commands; ⌥⌘↑ always returns to all commands and jumps to the top row.
+        // commands; ⌥⌘↑ returns to all commands / current library; ⌃⌥⌘↑ always
+        // returns to all commands/components and jumps to the top row.
+        if (!inserting && event.ctrlKey && event.altKey && event.key === 'ArrowUp' && primary) {
+          event.preventDefault()
+          if (event.repeat) return
+          keyboardNavigation.current = true
+          setGroup(null); setActive(0); closeFilter()
+          return
+        }
+        if (inserting && primary && event.altKey && !event.ctrlKey && event.key === 'ArrowUp') {
+          event.preventDefault()
+          if (event.repeat) return
+          keyboardNavigation.current = true
+          setGroup(null); setActive(0); closeFilter()
+          return
+        }
+        if (inserting && event.ctrlKey && event.altKey && primary && event.key === 'ArrowUp') {
+          event.preventDefault()
+          if (event.repeat) return
+          keyboardNavigation.current = true
+          setGroup(null); setActive(0); closeFilter()
+          return
+        }
         if (!inserting && primary && event.altKey && event.key === 'ArrowUp') {
           event.preventDefault()
           if (event.repeat) return
@@ -217,6 +241,25 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
           setGroup(current => current ? null : selected?.group ?? current)
           setActive(0)
           closeFilter()
+          return
+        }
+        if (primary && !event.altKey && event.key === 'ArrowDown') {
+          event.preventDefault()
+          if (event.repeat) return
+          if (filterOpen) closeFilter()
+          else setFilterOpen(true)
+          return
+        }
+        if (inserting && primary && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'p') {
+          event.preventDefault()
+          if (event.repeat) return
+          interfacePreference.set({ sketchPreserveInstanceSize: !interfacePreference.getSnapshot().sketchPreserveInstanceSize })
+          return
+        }
+        if (inserting && primary && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'h') {
+          event.preventDefault()
+          if (event.repeat) return
+          interfacePreference.set({ sketchCommandBarHideNested: !interfacePreference.getSnapshot().sketchCommandBarHideNested })
           return
         }
         if (filterOpen && (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End')) {

@@ -783,33 +783,28 @@ export function auditDocumentFonts(doc: DesignDocument, localFonts: readonly Fon
 
   const missingNames = missingEditableSourceFontUsage(doc, localFonts).map(row => row.name)
   const missingNameSet = new Set(missingNames)
-  const missingLayerCounts = new Map<string, Set<string>>()
-  const missingWeights = new Map<string, Set<number>>()
+  const sourceLayerCounts = new Map<string, Set<string>>()
+  const sourceWeights = new Map<string, Set<number>>()
   for (const layer of Object.values(doc.nodes)) {
     if (layer.kind !== 'text') continue
     const src = sourceFonts(doc, layer)
     const baseId = layer.textStyle?.fontId ?? 'default'
     const baseWeight = layer.textStyle?.weight ?? 400
-    if (typeof src.style === 'string' && baseId === 'default' && !sourceNameResolved(src, src.style) &&
-        missingNameSet.has(src.style) && sourceFontNameMissing(src.style, src.digest, localFonts)) {
-      const set = missingLayerCounts.get(src.style) ?? new Set<string>()
+    const trackSource = (name: string, digest: string | undefined, weight: number) => {
+      if (!(missingNameSet.has(name) && sourceFontNameMissing(name, digest, localFonts))) return
+      const set = sourceLayerCounts.get(name) ?? new Set<string>()
       set.add(layer.id)
-      missingLayerCounts.set(src.style, set)
-      const wSet = missingWeights.get(src.style) ?? new Set<number>()
-      wSet.add(Math.round(baseWeight))
-      missingWeights.set(src.style, wSet)
+      sourceLayerCounts.set(name, set)
+      const wSet = sourceWeights.get(name) ?? new Set<number>()
+      wSet.add(Math.round(weight))
+      sourceWeights.set(name, wSet)
     }
+    if (typeof src.style === 'string' && baseId === 'default' && !sourceNameResolved(src, src.style))
+      trackSource(src.style, src.digest, baseWeight)
     for (const [index, name] of Object.entries(src.runs ?? {})) {
       const run = layer.textRuns?.[Number(index)]
-      if (run && typeof name === 'string' && (run.fontId ?? baseId) === 'default' && !sourceNameResolved(src, name) &&
-          missingNameSet.has(name) && sourceFontNameMissing(name, src.runDigests?.[index], localFonts)) {
-        const set = missingLayerCounts.get(name) ?? new Set<string>()
-        set.add(layer.id)
-        missingLayerCounts.set(name, set)
-        const wSet = missingWeights.get(name) ?? new Set<number>()
-        wSet.add(Math.round(run.weight ?? baseWeight))
-        missingWeights.set(name, wSet)
-      }
+      if (run && typeof name === 'string' && (run.fontId ?? baseId) === 'default' && !sourceNameResolved(src, name))
+        trackSource(name, src.runDigests?.[index], run.weight ?? baseWeight)
     }
   }
   for (const name of missingNames) {
@@ -820,9 +815,9 @@ export function auditDocumentFonts(doc: DesignDocument, localFonts: readonly Fon
       status: 'missing',
       embedded: false,
       unused: false,
-      layerCount: missingLayerCounts.get(name)?.size ?? 0,
+      layerCount: sourceLayerCounts.get(name)?.size ?? 0,
       styleCount: 0,
-      weights: [...(missingWeights.get(name) ?? [])].sort((a, b) => a - b),
+      weights: [...(sourceWeights.get(name) ?? [])].sort((a, b) => a - b),
       byteSize: 0,
     })
   }

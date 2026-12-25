@@ -806,7 +806,6 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'toggle-show-slices') {
-    if (interfacePreference.getSnapshot().uiMode !== 'figma') return
     const preferences = interfacePreference.getSnapshot()
     if (!editor.interactionActive && !editor.state.busy) {
       const next = !preferences.figmaShowSlices

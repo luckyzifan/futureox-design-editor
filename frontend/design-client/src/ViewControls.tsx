@@ -548,11 +548,11 @@ export function ViewControls({
               onChange={event => interfacePreference.set({ figmaFrameOutlines: event.currentTarget.checked })} />
               {label('画框轮廓', 'Frame outlines')}
             </label>
-            <label><input type="checkbox" data-testid="view-toggle-slices" checked={preferences.figmaShowSlices}
-              onChange={event => interfacePreference.set({ figmaShowSlices: event.currentTarget.checked })} />
-              {label('显示切片', 'Slices')}
-            </label>
           </>}
+          <label><input type="checkbox" data-testid="view-toggle-slices" checked={preferences.figmaShowSlices}
+            onChange={event => interfacePreference.set({ figmaShowSlices: event.currentTarget.checked })} />
+            {label('显示切片', 'Slices')}
+          </label>
           {!sketch && <label><input type="checkbox" checked={figmaPropertyLabels}
             onChange={event => interfacePreference.set({ figmaPropertyLabels: event.currentTarget.checked })} />
             {label('属性标签', 'Property labels')}

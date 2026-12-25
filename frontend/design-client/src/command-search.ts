@@ -86,6 +86,7 @@ import { openFirstDraft } from './design-ai/first-draft-session'
 import { openLocalComponentSearch } from './design-ai/local-component-search'
 import { componentVisualSearchAliases } from './design-ai/local-visual-search'
 import { pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
+import { replaceSketchSelection, replacementSelection, type SketchReplaceKind } from './sketch-replace-selection'
 import { pinyinSearchVariants } from './pinyin-search'
 import { appMenuLabel, buildAppMenuBarModel } from './app-menu-bar'
 import { assetDescription } from './sketch-assets'
@@ -104,7 +105,7 @@ export type CommandSearchAction =
   | { kind: 'place-template'; templateId: string }
   | { kind: 'align'; axis: 'x' | 'y'; mode: 'start' | 'center' | 'end' | 'distribute' }
   | { kind: 'geometry'; operation: 'union' | 'subtract' | 'intersect' | 'exclude' | 'divide' }
-  | { kind: 'run-plugin'; grant: string; name: string }
+  | { kind: 'run-plugin'; grant: string; name: string; command?: string }
   | { kind: 'go-to-page'; pageId: string }
   | { kind: 'open-panel'; panel: CommandPanelTarget }
   | { kind: 'combine-variants' }
@@ -277,7 +278,7 @@ const catalog: readonly Spec[] = [
   { command: 'convert-group', layout: 'figma', zh: '转换为编组', en: 'Convert to group', group: 'structure' },
   { command: 'toggle-aspect-ratio-lock', layout: 'figma', zh: '锁定 / 解锁宽高比', en: 'Lock/unlock aspect ratio', group: 'layout' },
   { command: 'hide-other-layers', layout: 'figma', zh: '隐藏其他图层', en: 'Hide other layers', group: 'view' },
-  { command: 'toggle-show-slices', layout: 'figma', zh: '显示切片', en: 'Show slices', group: 'view' },
+  { command: 'toggle-show-slices', zh: '显示切片', en: 'Show slices', group: 'view' },
   { command: 'toggle-frame-outlines', layout: 'figma', zh: '画框轮廓', en: 'Frame outlines', group: 'view' },
   { command: 'toggle-keep-tool-selected', layout: 'figma', zh: '使用后保持创建工具选中', en: 'Keep tool selected after use', group: 'view' },
   { command: 'toggle-right-click-pan', layout: 'figma', zh: '右键拖拽平移画布', en: 'Right-click and drag to pan', group: 'view' },
@@ -1552,15 +1553,71 @@ export function commandSearchEntries(
   }
   for (const plugin of options?.plugins ?? []) {
     if (!pluginMatchesLayout(plugin, mode)) continue
-    push({
-      id: `plugin-${plugin.grant}`,
-      group: 'plugins',
-      label: phrase(locale, `运行插件：${plugin.name}`, `Run plugin: ${plugin.name}`),
-      aliases: ['plugin', 'run plugin', '插件', plugin.name, plugin.id],
-      detail: phrase(locale, '插件', 'Plugin'),
-      action: { kind: 'run-plugin', grant: plugin.grant, name: plugin.name },
-      menuDisabled: false,
-    })
+    const commands: { id: string; name: string }[] = []
+    const sketchCommands = plugin.sketchCommandIndex?.commands
+    if (Array.isArray(sketchCommands)) {
+      for (const row of sketchCommands) {
+        if (!row || typeof row !== 'object' || commands.length >= 64) continue
+        const value = row as { identifier?: unknown; name?: unknown }
+        const id = typeof value.identifier === 'string' ? value.identifier : ''
+        const name = typeof value.name === 'string' ? value.name : id
+        if (id && name && !commands.some(item => item.id === id)) commands.push({ id, name })
+      }
+    }
+    if (!commands.length) try {
+      const manifest = JSON.parse(plugin.manifestText) as {
+        commands?: unknown
+        menu?: unknown
+      }
+      const commandRows = Array.isArray(manifest.commands) ? manifest.commands : []
+      for (const row of commandRows) {
+        if (!row || typeof row !== 'object' || Array.isArray(row)) continue
+        const value = row as Record<string, unknown>
+        const id = typeof value.identifier === 'string' ? value.identifier
+          : typeof value.command === 'string' ? value.command
+            : typeof value.id === 'string' ? value.id : ''
+        const name = typeof value.name === 'string' ? value.name : id
+        if (id && name && !commands.some(item => item.id === id)) commands.push({ id, name })
+        if (commands.length >= 64) break
+      }
+      if (!commands.length) {
+        const visitMenu = (rows: unknown) => {
+          if (!Array.isArray(rows)) return
+          for (const row of rows) {
+            if (!row || typeof row !== 'object' || Array.isArray(row) || commands.length >= 64) continue
+            const value = row as Record<string, unknown>
+            if (Array.isArray(value.menu)) { visitMenu(value.menu); continue }
+            const id = typeof value.command === 'string' ? value.command : typeof value.id === 'string' ? value.id : ''
+            const name = typeof value.name === 'string' ? value.name : id
+            if (id && name && !commands.some(item => item.id === id)) commands.push({ id, name })
+          }
+        }
+        visitMenu(manifest.menu)
+      }
+    } catch (error) { void error /* Invalid manifests were already rejected by the catalog. */ }
+    if (commands.length) {
+      for (const [index, command] of commands.entries()) {
+        push({
+          id: `plugin-${plugin.grant}-command-${index}`,
+          group: 'plugins',
+          label: phrase(locale, `${plugin.name}：${command.name}`, `${plugin.name}: ${command.name}`),
+          aliases: ['plugin', 'run plugin', '插件', plugin.name, plugin.id, command.name, command.id],
+          detail: phrase(locale, `插件命令 · ${plugin.name}`, `Plugin command · ${plugin.name}`),
+          action: { kind: 'run-plugin', grant: plugin.grant, name: plugin.name, command: command.id },
+          menuDisabled: false,
+        })
+      }
+    } else {
+      push({
+        id: `plugin-${plugin.grant}`,
+        group: 'plugins',
+        label: phrase(locale, `运行插件：${plugin.name}`, `Run plugin: ${plugin.name}`),
+        aliases: ['plugin', 'run plugin', '插件', plugin.name, plugin.id],
+        detail: phrase(locale, '插件', 'Plugin'),
+        action: { kind: 'run-plugin', grant: plugin.grant, name: plugin.name },
+        menuDisabled: false,
+      })
+    }
   }
   const quickEffects: readonly { id: string; effectKind: 'shadow' | 'inner-shadow' | 'blur' | 'background-blur' | 'motion-blur' | 'fade' | 'glass' | 'clear' | 'pose' | 'perspective'; layout?: UiMode; zh: string; en: string; aliases: readonly string[] }[] = [
     { id: 'effect-add-drop-shadow', effectKind: 'shadow', zh: '添加投影', en: 'Add drop shadow', aliases: ['投影', '阴影', 'drop shadow', 'shadow', '效果', 'effect'] },
@@ -1739,8 +1796,21 @@ function componentSearchRows(editor: Editor, locale: InterfaceLocale, mode: UiMo
     for (const id of [...library.componentIds, ...Object.values(library.nodeMap)]) libraries.set(id, library.name)
   }
   const sketch = mode === 'sketch'
-  const candidates = (sketch ? sketchComponentEntries(doc, undefined, parents) : componentSources(doc))
-    .filter(item => !sketch || !sketchSymbolDisabled(doc, item.id))
+  const hideNested = sketch && interfacePreference.getSnapshot().sketchCommandBarHideNested
+  const candidates = sketch
+    ? sketchComponentEntries(doc, undefined, parents)
+        .filter(item => !sketchSymbolDisabled(doc, item.id))
+        .filter(({ id }) => {
+          if (!hideNested) return true
+          let current = parents.get(id)
+          for (let depth = 0; current && depth < 128; depth++) {
+            const ancestor = doc.nodes[current]
+            if (!ancestor || ancestor.component || ancestor.componentSet || ancestor.instance) return false
+            current = parents.get(current)
+          }
+          return true
+        })
+    : componentSources(doc)
   return candidates.map(({ id, name }, index): CommandSearchEntry => {
     const node = doc.nodes[id]
     const parent = doc.nodes[parents.get(node.id) ?? '']
@@ -1918,7 +1988,7 @@ export function filterCommandSearch(entries: readonly CommandSearchEntry[], quer
 }
 
 /** Executes one admitted row. Disabled rows, failed pending drafts, and no-op preconditions do not record recents. */
-export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry, context: ShortcutContext, swapTarget?: string): Promise<void> {
+export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry, context: ShortcutContext, swapTarget?: string, sketchReplace?: SketchReplaceKind): Promise<void> {
   if (entry.disabled) return
   const record = () => recordCommandSearchUse(entry.id)
   const action = entry.action
@@ -1927,7 +1997,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
   if (writeActionReadOnlyReason(editor, action, context, locale) ||
       writeActionReadOnlyReason(editor, action, layout, locale)) return
   if (action.kind==='find-color') {requestFindColor(editor);record();return}
-  if (action.kind === 'run-plugin') { requestOpenPlugins(action.grant); record(); return }
+  if (action.kind === 'run-plugin') { requestOpenPlugins(action.grant, action.command); record(); return }
   if (action.kind === 'open-plugins') {
     if (action.view === 'widgets') requestOpenWidgetCatalog()
     else requestOpenPlugins(action.grant, action.devAction)
@@ -2115,12 +2185,21 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     if (editor.sessionGeneration !== session || editor.state.page !== page || !editor.state.doc.nodes[id]?.component ||
         editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     if (editor.sessionGeneration !== session || editor.state.page !== page || !editor.state.doc.nodes[id]?.component) return
+    if (sketchReplace === 'component') {
+      const target = replacementSelection(editor, 'component')
+      if (target && target.page === page && target.generation === session) {
+        replaceSketchSelection(editor, target, id)
+        record()
+        return
+      }
+    }
     const before = editor.state.version
     if (swapTarget) {
-      if (quickInsertSwapTarget(editor) === swapTarget) {
-        const preferences = interfacePreference.getSnapshot()
-        editor.swapInstance(swapTarget, id, preferences.uiMode === 'sketch' ? preferences.sketchPreserveInstanceSize : undefined)
-      }
+      const ui = interfacePreference.getSnapshot()
+      if (ui.uiMode === 'figma' && quickInsertSwapTarget(editor) === swapTarget)
+        editor.swapInstance(swapTarget, id)
+      else if (ui.uiMode === 'sketch')
+        editor.swapInstance(swapTarget, id, ui.sketchPreserveInstanceSize)
     } else editor.insertComponent(id)
     if (editor.state.version !== before) record()
     return
@@ -2130,6 +2209,14 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     const action = entry.action
     const style = editor.state.doc.designSystem?.styles[action.styleId]
     if (!style) return
+    const sketchKind = sketchReplace === 'text' ? 'text' : sketchReplace === 'paint' && style.kind === 'paint' ? 'paint' : undefined
+    if (sketchKind) {
+      const target = replacementSelection(editor, sketchKind)
+      if (target && target.generation === editor.sessionGeneration) {
+        if (replaceSketchSelection(editor, target, action.styleId) === undefined) record()
+        return
+      }
+    }
     const ids = editor.state.selection.filter(id => {
       const node = editor.state.doc.nodes[id]
       return node && node.kind !== 'slice' && (style.kind !== 'grid' || supportsLayoutGridStyle(node))

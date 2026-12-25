@@ -85,6 +85,7 @@ export function buildApplicationMenuTemplate({
       label: 'File',
       submenu: [
         { label: 'New', ...nativeMenuShortcut('new', 'CmdOrCtrl+N', { platform, shortcutOverrides }), click: () => sendCommand('new') },
+        { id: 'file-rename', label: 'Rename', ...nativeMenuShortcut('rename', 'CmdOrCtrl+R', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('rename') },
         // Profile-specific page chords belong to the renderer, not a global accelerator.
         { label: 'New Page', click: () => sendCommand('new-page') },
         ...(sketchMenu ? [

@@ -157,7 +157,7 @@ test('a collapsed native-style tree reveals selected ancestors and remembers dis
   expect(filters.open).toBe(false)
   await act(async () => filters.querySelector('summary')!.click())
   expect(filters.open).toBe(true)
-  expect(filters.querySelectorAll('[data-layer-filter]')).toHaveLength(8)
+  expect(filters.querySelectorAll('[data-layer-filter]')).toHaveLength(10)
   await act(async () => interfacePreference.set({ uiMode:'figma' }))
   expect(row(group.id)?.getAttribute('aria-expanded')).toBe('true')
   editor.dispose()
@@ -204,7 +204,8 @@ test('Figma Option+L collapses an expanded group and Sketch Control+Command+C co
   frame.children = [nested.id]
   await act(async () => editor.load(sketchDoc))
   expect(row(frame.id)?.getAttribute('aria-expanded')).toBe('true')
-  await act(async () => press({ key: 'c', code: 'KeyC', metaKey: true, ctrlKey: true }))
+  const macPlatform = /Mac|iPhone|iPad/.test(navigator.platform)
+  await act(async () => press(macPlatform ? { key: 'c', code: 'KeyC', metaKey: true, ctrlKey: true } : { key: 'c', code: 'KeyC', ctrlKey: true, altKey: true, shiftKey: true }))
   expect(row(frame.id)?.getAttribute('aria-expanded')).toBe('false')
   expect(row(nested.id)).toBeNull()
   expect(editor.canUndo).toBe(false)

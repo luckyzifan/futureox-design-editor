@@ -7,11 +7,12 @@ import { applySketchLibraryUpdatePackage, availableSketchLibraryUpdates } from '
 import { SketchLibraryUpdateDialog } from './SketchLibraryUpdateDialog'
 import { useSketchLibraryPreferences } from './sketch-library-preferences'
 
-export function SketchToolbarNotices({ editor, locale, onOpenFonts, onOpenLibraries, hidden = false }: {
+export function SketchToolbarNotices({ editor, locale, onOpenFonts, onOpenLibraries, onOpenComments, hidden = false }: {
   editor: Editor
   locale: 'zh-CN' | 'en'
   onOpenFonts: () => void
   onOpenLibraries: () => void
+  onOpenComments?: () => void
   hidden?: boolean
 }) {
   const en = locale === 'en'
@@ -22,7 +23,8 @@ export function SketchToolbarNotices({ editor, locale, onOpenFonts, onOpenLibrar
   const libraryUpdates = useMemo(() => autoUpdate ? sketchLibraryUpdates(doc.designSystem?.libraries) : [], [doc, records, autoUpdate])
   const availableUpdate = useMemo(() => availableSketchLibraryUpdates(doc)[0], [doc, records])
   const [updateOpen, setUpdateOpen] = useState(false)
-  if (hidden || (!missingFontCount && !libraryUpdates.length)) return null
+  const commentCount = useMemo(() => (doc.reviews ?? []).filter(review => review.kind === 'comment' && !review.resolved).length, [doc])
+  if (hidden || (!missingFontCount && !libraryUpdates.length && !(commentCount && onOpenComments))) return null
   return (
     <div className="sketch-toolbar-notices">
       {missingFontCount > 0 && (
@@ -65,6 +67,18 @@ export function SketchToolbarNotices({ editor, locale, onOpenFonts, onOpenLibrar
             setUpdateOpen(false)
           }}
         />
+      )}
+      {onOpenComments && (
+        <button
+          type="button"
+          className="header-comments-badge"
+          data-testid="header-comments-badge"
+          aria-label={en ? `Comments (${commentCount} open)` : `评论（${commentCount} 条未解决）`}
+          title={en ? `${commentCount} open comment(s)` : `${commentCount} 条未解决评论`}
+          onClick={onOpenComments}
+        >
+          {en ? `Comments (${commentCount})` : `评论 (${commentCount})`}
+        </button>
       )}
     </div>
   )

@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react'
 import { interfacePreference, type UiMode } from './interface-preference'
 import { sketchTemplateSection, tileSketchSection } from './sketch-sections'
 import { rememberFigmaFrameSize } from './figma-frame-size'
@@ -15,7 +16,7 @@ export const frameCategories = {
   paper: '纸张', social: '社交媒体', plugin: 'Figma 社区', archive: '归档',
 } as const
 export type FrameCategory = keyof typeof frameCategories
-export type FramePreset = { id: string; category: FrameCategory; name: string; width: number; height: number }
+export type FramePreset = { id: string; category: FrameCategory | 'custom'; name: string; width: number; height: number }
 type PresetGroups = [FrameCategory, [name: string, width: number, height: number][]][]
 const sketchSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
 // Sketch generated IDs from the original row index. Keep those IDs for the
@@ -218,9 +219,103 @@ export const framePresets: readonly FramePreset[] = figmaGroups.flatMap(([catego
     return { id, category, name, width, height }
   }))
 
-export function filterFramePresets(query: string, category: FrameCategory | 'all', mode: UiMode = 'figma') {
+export const CUSTOM_FRAME_PRESETS_KEY = 'forma.custom-frame-presets.v1'
+export type CustomFramePreset = { id: string; name: string; width: number; height: number }
+const MAX_CUSTOM_FRAME_PRESETS = 64
+let customFrameSnapshot: readonly CustomFramePreset[] = []
+let customFrameLoaded = false
+let customFrameRaw: string | null | undefined
+const customFrameListeners = new Set<() => void>()
+function customFrameStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | undefined {
+  try { return typeof localStorage === 'undefined' ? undefined : localStorage } catch { return undefined }
+}
+function validCustomFramePreset(value: unknown): value is CustomFramePreset {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const item = value as Record<string, unknown>
+  return typeof item.id === 'string' && item.id.length > 0 && item.id.length <= 80 &&
+    typeof item.name === 'string' && item.name.trim().length > 0 && item.name.length <= 80 &&
+    typeof item.width === 'number' && typeof item.height === 'number' && validFrameSize(item.width, item.height)
+}
+function loadCustomFramePresets(): readonly CustomFramePreset[] {
+  const target = customFrameStorage()
+  let raw: string | null = null
+  try { raw = target?.getItem(CUSTOM_FRAME_PRESETS_KEY) ?? null } catch { raw = null }
+  if (customFrameLoaded && raw === customFrameRaw) return customFrameSnapshot
+  customFrameLoaded = true; customFrameRaw = raw
+  if (!raw) { customFrameSnapshot = Object.freeze([]); return customFrameSnapshot }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    const list = Array.isArray(parsed) ? parsed : []
+    const seen = new Set<string>()
+    const out: CustomFramePreset[] = []
+    for (const item of list) {
+      if (out.length >= MAX_CUSTOM_FRAME_PRESETS) break
+      if (!validCustomFramePreset(item) || seen.has(item.id)) continue
+      seen.add(item.id)
+      out.push({ id: item.id, name: item.name.trim(), width: item.width, height: item.height })
+    }
+    customFrameSnapshot = Object.freeze(out)
+  } catch { customFrameSnapshot = Object.freeze([]) }
+  return customFrameSnapshot
+}
+function persistCustomFramePresets(next: readonly CustomFramePreset[]): boolean {
+  customFrameLoaded = true
+  customFrameSnapshot = Object.freeze(next.slice(0, MAX_CUSTOM_FRAME_PRESETS))
+  const serialized = JSON.stringify(customFrameSnapshot)
+  customFrameRaw = serialized
+  let saved = true
+  try { customFrameStorage()?.setItem(CUSTOM_FRAME_PRESETS_KEY, serialized) } catch { saved = false }
+  customFrameListeners.forEach(listener => listener())
+  return saved
+}
+function onCustomFrameStorage(event: StorageEvent) {
+  if (event.key === CUSTOM_FRAME_PRESETS_KEY || event.key === null) {
+    customFrameLoaded = false; customFrameRaw = undefined
+    loadCustomFramePresets(); customFrameListeners.forEach(listener => listener())
+  }
+}
+export function customFramePresets(): readonly CustomFramePreset[] { return loadCustomFramePresets() }
+export function useCustomFramePresets(): readonly CustomFramePreset[] {
+  return useSyncExternalStore(listener => {
+    customFrameListeners.add(listener)
+    if (customFrameListeners.size === 1 && typeof window !== 'undefined') window.addEventListener('storage', onCustomFrameStorage)
+    return () => {
+      customFrameListeners.delete(listener)
+      if (!customFrameListeners.size && typeof window !== 'undefined') window.removeEventListener('storage', onCustomFrameStorage)
+    }
+  }, customFramePresets, () => [])
+}
+export function createCustomFramePreset(name: string, width: number, height: number): CustomFramePreset {
+  const clean = name.trim()
+  if (!clean || clean.length > 80 || /[\u0000-\u001f\u007f]/.test(clean)) throw new Error('预设名称须为 1–80 个可见字符 / Preset name must be 1–80 printable characters')
+  if (!validFrameSize(width, height)) throw new Error('宽高必须为 1–100000 的整数 / Width and height must be integers from 1 to 100000')
+  const current = loadCustomFramePresets()
+  if (current.length >= MAX_CUSTOM_FRAME_PRESETS) throw new Error('自定义画框预设数量已达上限 / Custom frame preset limit reached')
+  const preset = { id: `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`, name: clean, width, height }
+  persistCustomFramePresets([...current, preset])
+  return preset
+}
+export function deleteCustomFramePreset(id: string): boolean {
+  const current = loadCustomFramePresets()
+  const next = current.filter(item => item.id !== id)
+  if (next.length === current.length) return false
+  persistCustomFramePresets(next)
+  return true
+}
+export function resetCustomFramePresets(): boolean {
+  const current = loadCustomFramePresets()
+  if (current.length) persistCustomFramePresets([])
+  let removed = true
+  try { customFrameStorage()?.removeItem(CUSTOM_FRAME_PRESETS_KEY) } catch { removed = false }
+  customFrameRaw = null
+  customFrameListeners.forEach(listener => listener())
+  return removed
+}
+export function filterFramePresets(query: string, category: FrameCategory | 'custom' | 'all', mode: UiMode = 'figma') {
   const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
-  const presets = mode === 'figma' ? framePresets : sketchFramePresets
+  const base = mode === 'figma' ? framePresets : sketchFramePresets
+  const custom = customFramePresets().map(preset => ({ ...preset, category: 'custom' as const }))
+  const presets: readonly FramePreset[] = category === 'custom' ? custom : category === 'all' ? [...base, ...custom] : base
   return presets.filter(preset => {
     if (category !== 'all' && preset.category !== category) return false
     const priorName = previousPresetNames[preset.name] ?? ''

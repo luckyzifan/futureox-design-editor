@@ -201,7 +201,7 @@ export function SketchAssetPicker({
       onOpenCommandBar()
       return
     }
-    requestCommandSearch(search.current ?? dialog.current, commandBarScope, query)
+    requestCommandSearch(search.current ?? dialog.current, commandBarScope, { query })
     onClose()
   }
   const handleKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {

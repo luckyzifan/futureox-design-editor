@@ -10,7 +10,7 @@ export type DesktopFile = { pendingCount?: number; handle: string; displayName: 
 export type WindowSourceReference = { handle: string; dirty?: boolean; externalChanged?: boolean }
 export type WindowSourceBinding = { handle: string; displayName: string; sourceKey?: string; readonly?: boolean; externalLock?: boolean; dirty?: boolean; externalChanged?: boolean }
 /** Bytes-only result of a host-owned import picker. Paths never reach the renderer. */
-export type DesktopPickedFile = { displayName: string; bytes: Uint8Array; relativePath?: string; sourceToken?: string }
+export type DesktopPickedFile = { displayName: string; bytes: Uint8Array; relativePath?: string; sourceToken?: string; revealToken?: string }
 export type DesktopPickFilter = { name: string; extensions: readonly string[] }
 export type DesktopPickFilesRequest = { filters?: readonly DesktopPickFilter[]; multiple?: boolean; directory?: boolean }
 export type DesktopPickFilesResult = { files: DesktopPickedFile[] }
@@ -847,8 +847,8 @@ export interface DesktopBridge {
   pickFontFiles?(): Promise<DesktopResult<DesktopPickFilesResult>>
   /** Generic bounded host picker replacing renderer <input type="file"> surfaces (#5436). */
   pickFiles?(request?: DesktopPickFilesRequest): Promise<DesktopResult<DesktopPickFilesResult>>
-  /** Reveal a host-picked file in Finder/Explorer using its opaque source token. */
-  revealPickedFile?(request: { token: string }): Promise<DesktopResult>
+  /** Reveal a host-picked file in Finder/Explorer using its opaque source/reveal token. */
+  revealPickedFile?(request: string | { token: string }): Promise<DesktopResult>
   pickedFileExists?(request: { token: string }): Promise<DesktopResult<{ exists: boolean }>>
   openExternalLink?(request: { url: string }): Promise<DesktopResult<{ url: string }>>
   onSketchDownload?(callback: (receipt: {url:string; completed:boolean})=>void): () => void

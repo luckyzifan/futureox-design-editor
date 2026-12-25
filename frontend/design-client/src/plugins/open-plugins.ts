@@ -28,12 +28,16 @@ export function parsePluginLaunchCommand(name: unknown): { grant: string; comman
   } catch { return null }
 }
 
-export function requestOpenPlugins(grant?: string, devAction?: PluginDevAction) {
+export function requestOpenPlugins(grant?: string, commandOrDevAction?: string) {
   if (typeof window === 'undefined') return
   const accepted = pluginLaunchGrant(grant)
-  const action = pluginDevAction(devAction)
+  const action = pluginDevAction(commandOrDevAction)
+  const commandId = !action && typeof commandOrDevAction === 'string' && commandOrDevAction.length > 0 && commandOrDevAction.length <= 80 && !/[\u0000-\u001f\u007f]/.test(commandOrDevAction) ? commandOrDevAction : undefined
   window.dispatchEvent(new window.CustomEvent(OPEN_PLUGINS_EVENT, {
-    detail: { ...(accepted ? { grant: accepted } : {}), ...(action ? { devAction: action } : {}) },
+    detail: {
+      ...(accepted ? { grant: accepted, ...(commandId ? { command: commandId } : {}) } : {}),
+      ...(action ? { devAction: action } : {}),
+    },
   }))
 }
 
