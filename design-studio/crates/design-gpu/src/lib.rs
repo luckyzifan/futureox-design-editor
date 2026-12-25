@@ -12,6 +12,7 @@ compile_error!("The static-dxc feature is supported only on x86_64-pc-windows-ms
 /// executable shell (`main.rs`) owns the allocator and role dispatch.
 pub mod bin_entry;
 mod compositor;
+pub mod compute_lane;
 mod device;
 #[doc(hidden)]
 pub mod dx12_shader;
@@ -19,8 +20,8 @@ mod exact_node_witness;
 /// Opt-in (host-created) frame slot used by the FRS1 serve transport.
 pub mod frame_shm;
 mod mask_key;
-mod shadow_optics;
 pub mod serve_protocol;
+mod shadow_optics;
 pub mod tile_cache;
 pub mod tiled_host;
 
