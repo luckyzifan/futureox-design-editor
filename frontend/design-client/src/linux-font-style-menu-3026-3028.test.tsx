@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { LinuxFontStyleMenu } from './FigmaFontPicker'
+import { FigmaFontStyleSelect, LinuxFontStyleMenu } from './FigmaFontPicker'
+import { Editor } from './engine'
+import { blank } from './model'
 
 const styles = ['Thin', 'ExtraLight', 'Light', 'Regular', 'Medium', 'SemiBold', 'Bold', 'ExtraBold', 'Black']
   .map(label => ({ key: label.toLowerCase(), label }))
@@ -59,11 +61,22 @@ test('Linux font styles stay inside the viewport and scroll (#3027, #3028)', asy
   expect(document.querySelector('.figma-font-style-menu')).toBeNull()
 })
 
-test('the font-style select routes Linux to the in-app listbox', () => {
-  const picker = readFileSync(new URL('./FigmaFontPicker.tsx', import.meta.url), 'utf8')
-  expect(picker).toContain("typeof navigator !== 'undefined' && /Linux/.test(navigator.platform)")
-  expect(picker).toContain('<LinuxFontStyleMenu')
-  expect(picker).toContain("onChoose={(key) => void chooseStyle(key)}")
+test('the font-style select routes Linux to the in-app listbox', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Linux x86_64' })
+  const editor = new Editor(blank('Linux font style route'))
+  try {
+    await act(async () => root.render(<FigmaFontStyleSelect editor={editor} activeFontId="default"
+      activeWeight={400} onSelectResolved={vi.fn()} />))
+    const trigger = host.querySelector<HTMLButtonElement>('button[data-testid="figma-font-style-select"]')
+    expect(trigger).toBeTruthy()
+    expect(host.querySelector('select')).toBeNull()
+    expect(trigger?.disabled).toBe(false)
+    await act(async () => trigger!.click())
+    const menu = document.querySelector('.figma-font-style-menu[role="listbox"]')
+    expect(menu).toBeTruthy()
+    expect(menu?.querySelector('[role="option"]')).toBeTruthy()
+    await act(async () => root.render(<div />))
+  } finally { editor.dispose() }
 })
 
 test('arrow keys only move the highlight, so abandoning the list commits nothing (#3026)', async () => {
