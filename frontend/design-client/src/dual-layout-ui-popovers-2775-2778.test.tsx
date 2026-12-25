@@ -1006,8 +1006,14 @@ describe('#2777 Click Popovers 1:1 Parity & Zero Native <input type="color">', (
           <SketchInteractionPanel editor={editor} doc={editor.state.doc} selection={[f1.id]} armed={false} floating={floating} inline={!floating} />
         </PendingEditContext.Provider>,
       )
-      const triggerSelect = mount.querySelector<HTMLSelectElement>('select[aria-label="Trigger On"]')!
-      expect(triggerSelect.options.length).toBeGreaterThanOrEqual(10)
+      const triggerSelect = mount.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Trigger On"]')
+      expect(triggerSelect).not.toBeNull()
+      expect(mount.querySelector('select[aria-label="Trigger On"]')).toBeNull()
+      await act(async () => triggerSelect?.click())
+      const triggerMenu = document.querySelector('[role="listbox"][aria-label="Trigger On"]')
+      expect(triggerMenu?.querySelectorAll('[role="option"]').length).toBeGreaterThanOrEqual(10)
+      await act(async () => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })))
+      expect(document.querySelector('[role="listbox"][aria-label="Trigger On"]')).toBeNull()
       const durationInput = mount.querySelector<HTMLInputElement>('input[aria-label="Duration (ms)"]')!
       expect(durationInput).not.toBeNull()
       expect(durationInput.value).toBe('300')
