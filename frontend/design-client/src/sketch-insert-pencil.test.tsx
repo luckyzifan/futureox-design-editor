@@ -172,7 +172,7 @@ test('Sketch Insert pencil starts the same tool and stroke settings as P, then k
   const chinese = itemLabels(insertMenu)
   expect(chinese).toEqual([
     '画框', '图形', '分区', '切片', '热点', '矩形', '圆角矩形', '椭圆', '三角形', '直线', '箭头', '多边形', '星形', '钢笔', '铅笔', '文本',
-    '图片…', '批量置入图片…', '设备与尺寸预设…',
+    '图片…', '批量置入图片…', '数据 · 姓名', '数据 · 职位', '数据 · 城市', '数据 · 本地头像', '数据 · 平铺图案', '数据 · 团队成员卡片 (JSON)', '设备与尺寸预设…',
   ])
   expect(itemShortcut(insertMenu, '画框')).toBe('F / A')
   expect(itemShortcut(insertMenu, '热点')).toBe('W')
@@ -259,7 +259,7 @@ test('Sketch Insert pencil starts the same tool and stroke settings as P, then k
   const english = itemLabels(englishMenu!)
   expect(english).toEqual([
     'Frame', 'Graphic', 'Section', 'Slice', 'Hotspot', 'Rectangle', 'Rounded Rectangle', 'Ellipse', 'Triangle', 'Line', 'Arrow', 'Polygon', 'Star', 'Pen', 'Pencil', 'Text',
-    'Image…', 'Place images…', 'Device and size presets…',
+    'Image…', 'Place images…', 'Data · Names', 'Data · Roles', 'Data · Cities', 'Data · Local Avatars', 'Data · Tile Patterns', 'Data · Team Member Cards (JSON)', 'Device and size presets…',
   ])
   expect(itemShortcut(englishMenu!, 'Place images…')).toBe('⇧⌘K')
   const pencilEn = [...englishMenu!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find(entry => itemLabel(entry) === 'Pencil')!
