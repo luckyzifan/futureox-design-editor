@@ -3,12 +3,13 @@ import { figmaType } from './node-type'
 
 /** Lightweight node metadata used by guest tree traversal. Full node snapshots
  * still go through `readNode`; these summaries only cover type/visibility/child
- * structure so plugins can walk large documents in bounded host batches. */
+ * structure and short, exact names so plugins can walk large documents in bounded host batches. */
 export type PluginNodeSummary = {
   id: string
   type: string
   childIds: string[]
   visible: boolean
+  name?: string
 }
 
 /** Return up to `limit` unique node summaries breadth-first from `ids`.
@@ -38,6 +39,10 @@ export function readNodeSummaryBatch(
       if (node) summary = { id: node.id, type: figmaType(node), childIds: node.children, visible: node.visible }
     }
     if (!summary) continue
+    // Long names fall back to a full snapshot rather than increasing the bounded
+    // batch payload or silently truncating a guest-visible property.
+    const name = page?.name ?? document.nodes[id]?.name
+    if (typeof name === 'string' && name.length <= 128) summary.name = name
     summaries.push(summary)
     if (summaries.length >= limit) break
     for (let index = 0; index < summary.childIds.length; index++) {

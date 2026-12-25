@@ -116,14 +116,59 @@ describe('Document Statistics sample batched traversal (#5221)', () => {
 
     const roots = readNodeSummaryBatch(doc, [page.id], 2)
     expect(roots).toEqual([
-      { id: page.id, type: 'PAGE', childIds: [frame.id], visible: true },
-      { id: frame.id, type: 'FRAME', childIds: [hidden.id], visible: true },
+      { id: page.id, name: page.name, type: 'PAGE', childIds: [frame.id], visible: true },
+      { id: frame.id, name: frame.name, type: 'FRAME', childIds: [hidden.id], visible: true },
     ])
     const next = readNodeSummaryBatch(doc, [hidden.id], 8)
     expect(next).toEqual([
-      { id: hidden.id, type: 'RECTANGLE', childIds: [child.id], visible: false },
-      { id: child.id, type: 'TEXT', childIds: [], visible: true },
+      { id: hidden.id, name: hidden.name, type: 'RECTANGLE', childIds: [child.id], visible: false },
+      { id: child.id, name: child.name, type: 'TEXT', childIds: [], visible: true },
     ])
     expect(readNodeSummaryBatch(doc, ['missing-node'], 8)).toEqual([])
+  })
+})
+
+describe('bounded exact name summaries', () => {
+  it('preserves short names and omits rather than truncates long names', () => {
+    const doc = blank('Summary')
+    const names = ['名😀\\\"', 'x'.repeat(128), 'x'.repeat(129), '😀'.repeat(70), 'a\nb']
+    const nodes = names.map(name => {
+      const item = node('rectangle', 0, 0, 10, 10)
+      item.name = name
+      doc.nodes[item.id] = item
+      doc.pages[0].children.push(item.id)
+      return item
+    })
+    const summaries = readNodeSummaryBatch(doc, nodes.map(n => n.id), 512)
+    expect(summaries.map(s => s.name)).toEqual([names[0], names[1], undefined, undefined, names[4]])
+    expect(summaries.map(s => s.id)).toEqual(nodes.map(n => n.id))
+  })
+  it('returns entire names to guests before and after a rename without stale cache', async () => {
+    const doc = blank('Summary')
+    const names = ['短😀', 'x'.repeat(129), 'y'.repeat(128), 'quote"\\end']
+    const nodes = names.map(name => {
+      const item = node('rectangle', 0, 0, 10, 10)
+      item.name = name
+      doc.nodes[item.id] = item
+      doc.pages[0].children.push(item.id)
+      return item
+    })
+    const editor = makeEditor(doc)
+    const bundle = statisticsBundle()
+    bundle.main = `
+      const children = figma.currentPage.children
+      const before = children.map(n => n.name)
+      children[0].name = 'renamed'
+      const after = children.map(n => n.name)
+      figma.showUI(JSON.stringify([before, after]), {width:500,height:500})
+    `
+    const run = await openPlugin(editor, bundle)
+    try {
+      expect(JSON.parse(run.ui?.html ?? '')).toEqual([names, ['renamed', ...names.slice(1)]])
+      expect(editor.authoredDocument.nodes[nodes[0].id].name).toBe('renamed')
+      expect(editor.canUndo).toBe(true)
+      editor.undo()
+      expect(editor.authoredDocument.nodes[nodes[0].id].name).toBe(names[0])
+    } finally { run.close() }
   })
 })
