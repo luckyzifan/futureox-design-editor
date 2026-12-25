@@ -8,7 +8,7 @@
 // DOM/helper contracts only; exact pixel parity is covered by the Rust glass
 // suite and real Electron GPU acceptance is not claimed here.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { ColorInput } from './ColorInput'
 import {
@@ -93,20 +93,41 @@ function openGlassPopover(host: HTMLElement) {
 }
 
   it('switches Sketch glass to Tinted with translucent alpha and exposes opacity editing', () => {
-    const fx = { ...effect('glass'), glass: { ...effect('glass').glass! } }
-    const host = mount(
-      <GlassEffectPanel
-        effect={fx}
+    const initial = { ...effect('glass'), glass: { ...effect('glass').glass! } }
+    let fx = initial
+    function Harness() {
+      const [current, setCurrent] = useState(initial)
+      return <GlassEffectPanel
+        effect={current}
         mode="sketch"
         styleScale={1}
         openOnCreate={false}
         onOpened={() => {}}
-        onChange={apply => apply(fx)}
-      />,
-    )
+        onChange={apply => {
+          const next = structuredClone(current)
+          apply(next)
+          fx = next
+          setCurrent(next)
+        }}
+      />
+    }
+    const host = mount(<Harness />)
     openGlassPopover(host)
-    const material = host.querySelector<HTMLSelectElement>('select[aria-label="Glass material"]')!
-    act(() => { setInputValue(material, 'tinted') })
+    const chooseMaterial = (value: string) => {
+      const trigger = host.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Glass material"]')
+      expect(trigger).not.toBeNull()
+      act(() => { trigger!.click() })
+      const popupId = trigger!.getAttribute('aria-controls')
+      expect(popupId).toBeTruthy()
+      const listbox = trigger!.ownerDocument.getElementById(popupId!)
+      expect(listbox?.getAttribute('role')).toBe('listbox')
+      const option = listbox!.querySelector<HTMLButtonElement>(`[role="option"][data-value="${value}"]:not([aria-disabled="true"])`)
+      expect(option).not.toBeNull()
+      expect(option!.disabled).toBe(false)
+      act(() => { option!.click() })
+      expect(host.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Glass material"]')?.dataset.value).toBe(value)
+    }
+    chooseMaterial('tinted')
     expect(fx.glass.material).toBe('tinted')
     expect(fx.glass.tintColor).toBeTruthy()
     const tintedParts = splitColorAlpha(fx.glass.tintColor!)
@@ -123,9 +144,9 @@ function openGlassPopover(host: HTMLElement) {
 
     // Clearing removes the stored tint; selecting Tinted again restores the
     // translucent default instead of an opaque block.
-    act(() => { setInputValue(material, 'clear') })
+    chooseMaterial('clear')
     expect(fx.glass.tintColor).toBeUndefined()
-    act(() => { setInputValue(material, 'tinted') })
+    chooseMaterial('tinted')
     expect(Number(splitColorAlpha(fx.glass.tintColor!).opacity)).toBeCloseTo(GLASS_DEFAULT_TINT_OPACITY * 100, 5)
   })
 
