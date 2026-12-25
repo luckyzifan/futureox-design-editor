@@ -147,7 +147,7 @@ it('renders the exact inactive-page layer as native PNG, without same-name/selec
   const args = { targetDocumentID: doc.id, layerID: target.id, expectedRevision: rev, expectedSession: session }
   const tool = (values: Json) => f.rpc('tools/call', { name: 'get_screenshot', arguments: values })
   for (const invalid of [{ ...args, targetDocumentID: 'wrong' }, { ...args, expectedSession: session + 1 },
-    { ...args, expectedRevision: rev + 1 }, { ...args, layerID: 'missing' }, { targetDocumentID: doc.id }]) {
+    { ...args, expectedRevision: rev + 1 }, { ...args, layerID: 'missing' }, { targetDocumentID: doc.id, layerID: '' }]) {
     const fail = await tool(invalid)
     expect(fail.result.isError).toBe(true)
     expect(fail.result.content.every((item: Json) => item.type !== 'image' && item.type !== 'resource_link')).toBe(true)
@@ -174,6 +174,10 @@ it('renders the exact inactive-page layer as native PNG, without same-name/selec
   expect(center[1]).toBeLessThan(95)
   const repeated = (await tool({ targetDocumentID: doc.id, layerID: target.id })).result
   expect(repeated.content.find((item: Json) => item.type === 'image').data).toBe(image.data)
+  const pageShot = (await tool({ targetDocumentID: doc.id })).result
+  expect(pageShot.isError, JSON.stringify(pageShot.structuredContent)).toBe(false)
+  expect(pageShot.structuredContent.result).toMatchObject({ documentId: doc.id, pageId: first.id, target: 'page', screenshot: false, source: 'futureox-cpu-page-preview', mimeType: 'image/png' })
+  expect(pageShot.content.find((item: Json) => item.type === 'image').mimeType).toBe('image/png')
   const firstCapture = (await tool({ ...args, layerID: sameName.id })).result
   const firstBytes = Buffer.from(firstCapture.content.find((item: Json) => item.type === 'image').data, 'base64')
   expect(hash(firstBytes)).not.toBe(hash(bytes))

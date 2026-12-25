@@ -110,6 +110,7 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
     'copy-as-compose': !!nodes.length,
     'copy-properties': nodes.length === 1,
     'sketch-copy-css': mode === 'sketch' && !!nodes.length,
+    'sketch-copy-layer-id': mode === 'sketch' && !!nodes.length,
     'split-vector': splitVectorPaths(splitNode) !== null,
   }
 }
@@ -349,7 +350,7 @@ const sketchContextOrder: EditorCommand[] = [
   'cut', 'copy', 'paste', 'paste-in-place', 'duplicate', 'delete',
   'copy-as-svg', 'copy-as-png', 'copy-as-html', 'copy-as-css', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'paste-over-selection', 'paste-as-rich-text', 'duplicate-behind', 'duplicate-without-interactions', 'graphic-selection',
   'bring-to-front', 'send-to-back', 'sketch-move-up', 'sketch-move-to-top', 'sketch-ignore-stack',
-  'sketch-replace-layer-style','sketch-replace-with-component','sketch-copy-css',
+  'sketch-replace-layer-style','sketch-replace-with-component','sketch-copy-css','sketch-copy-layer-id',
   'select-all', 'select-children', 'select-parent', 'select-matching',
   'move-to-page', 'sketch-move-to-frame', 'bring-forward', 'send-backward', 'copy-properties', 'paste-properties',
   'paste-properties-no-corners',
@@ -384,6 +385,7 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'copy-as-swiftui': ['拷贝 SwiftUI 代码', 'Copy SwiftUI Code'],
   'copy-as-compose': ['拷贝 Compose 代码', 'Copy Compose Code'],
   'sketch-copy-css': ['拷贝 CSS 代码', 'Copy CSS Code'],
+  'sketch-copy-layer-id': ['拷贝图层 ID', 'Copy Layer ID'],
   'paste-properties': ['粘贴样式', 'Paste Style'],
   'paste-properties-no-corners': ['粘贴样式而不保留角', 'Paste Style without Corners'],
   'style-add-border': ['添加边框', 'Add Border'],
@@ -528,6 +530,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     add('sketch-replace-layer-style', '替换图层样式…', 'Replace Layer Style…', canReplaceSketchSelection(editor, 'paint'), 'style')
     add('sketch-replace-with-component', '替换组件…', 'Replace Component…', canReplaceSketchSelection(editor, 'component'), 'component')
     add('sketch-copy-css', '拷贝 CSS 代码', 'Copy CSS Code', !!selection.length, 'copy-as')
+    add('sketch-copy-layer-id', '拷贝图层 ID', 'Copy Layer ID', !!selection.length, 'copy-as')
     add('copy-as-html', '拷贝为 HTML', 'Copy as HTML', !!selection.length, 'copy-as')
     add('copy-as-tailwind', '拷贝 Tailwind CSS', 'Copy Tailwind CSS', !!selection.length, 'copy-as')
     add('copy-as-swiftui', '拷贝 SwiftUI 代码', 'Copy SwiftUI Code', !!selection.length, 'copy-as')

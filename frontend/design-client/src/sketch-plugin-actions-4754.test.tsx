@@ -9,6 +9,10 @@ import { blank, node } from './model'
 import { buildAppMenuBarModel } from './app-menu-bar'
 import { lastPluginLaunch, rememberLastPlugin, clearLastPlugin } from './plugins/last-plugin'
 import { copySketchLayerIds, showSketchPluginsFolder } from './sketch-plugin-actions'
+import { commandSearchEntries } from './command-search'
+import { canvasContextItems } from './canvas-menu-model'
+import { dispatchEditorCommand } from './editor-commands'
+import type { ShortcutContext } from './shortcut-profiles'
 import { SketchRunScriptDialog } from './SketchRunScriptDialog'
 import { closeSketchRunScript, requestSketchRunScript } from './sketch-run-script-session'
 
@@ -96,4 +100,29 @@ test('#4754 Run Script dialog executes a local Sketch script in the editor and c
   expect(document.querySelector('[data-testid="sketch-run-script-run"]')).toBeTruthy()
   await act(async () => { [...document.querySelectorAll('button')].find(button => button.textContent === 'Close')!.click() })
   expect(document.querySelector('[role="dialog"]')).toBeNull()
+})
+
+
+test('#6043 Copy Layer ID is available in the Sketch command bar and context menu', async () => {
+  const doc = blank('Copy Layer ID entries')
+  const a = node('rectangle', 0, 0, 10, 10)
+  const b = node('ellipse', 20, 0, 10, 10)
+  doc.nodes[a.id] = a; doc.nodes[b.id] = b
+  doc.pages[0].children = [a.id, b.id]
+  const editor = new Editor(doc); editors.push(editor)
+  const context: ShortcutContext = { profile: 'sketch-like', platform: 'mac', desktop: true, uiMode: 'sketch' }
+  expect(commandSearchEntries(editor, context, 'en').find(row => row.id === 'sketch-copy-layer-id')).toMatchObject({
+    label: 'Copy Layer ID', disabled: true,
+  })
+  editor.select([a.id, b.id])
+  expect(commandSearchEntries(editor, context, 'en').find(row => row.id === 'sketch-copy-layer-id')).toMatchObject({
+    label: 'Copy Layer ID', disabled: false,
+  })
+  expect(canvasContextItems(editor, context, 'sketch', 'canvas').find(item => item.command === 'sketch-copy-layer-id')).toMatchObject({
+    label: 'Copy Layer ID', disabled: false,
+  })
+  const writes: string[] = []
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { writes.push(text) } } })
+  await dispatchEditorCommand(editor, 'sketch-copy-layer-id')
+  expect(writes).toEqual([`${a.id}\n${b.id}`])
 })
