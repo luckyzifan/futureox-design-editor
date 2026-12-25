@@ -17,7 +17,7 @@ import { propertyExpression, type NumericUnit } from './numeric-expression'
 import { validColor } from './color'
 import { commitPendingEdits } from './pending-edits'
 import { clearWholeTextRunColor } from './text'
-import { moveEffectRow, movePaintRow, pruneInvalidIndexedBindings, removeEffectRow, removePaintRow } from './paint-row-clipboard'
+import { moveEffectRow, movePaintRow, prependEffectRow, pruneInvalidIndexedBindings, removeEffectRow, removePaintRow } from './paint-row-clipboard'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { FigmaMultiSharedStylePicker } from './FigmaSharedStylePicker'
 import { clearStyleStack, styleSlots, editStyleSlot, styleValue, setStyleValue, type StyleField } from './style-stack'
@@ -97,7 +97,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
             ...(added.colorControls ?? defaultColorControls()),
             space: document.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb',
           }
-          n.effects.unshift(added)
+          prependEffectRow(n, added)
           return
         }
         if (added.glass) {

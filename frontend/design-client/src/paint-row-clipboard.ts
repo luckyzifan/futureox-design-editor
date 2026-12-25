@@ -482,6 +482,20 @@ export function duplicateEffectRow(node: DesignNode, index: number): number | nu
   return index + 1
 }
 
+/** Swap two actual slots, preserving non-adjacent effects between them. */
+export function swapEffectRows(node: DesignNode, left: number, right: number): boolean {
+  if (left === right || !node.effects[left] || !node.effects[right]) return false
+  ;[node.effects[left], node.effects[right]] = [node.effects[right], node.effects[left]]
+  remapIndexedBindings(node, 'effects', at => at === left ? right : at === right ? left : at)
+  return true
+}
+/** Color adjustments precede the existing effect stack. Bindings follow the
+ * original effect rows when their index shifts by one. */
+export function prependEffectRow(node: DesignNode, item: DesignNode['effects'][number]) {
+  node.effects.unshift(item)
+  remapIndexedBindings(node, 'effects', at => at + 1)
+}
+
 export function moveEffectRow(node: DesignNode, from: number, to: number): boolean {
   if (from === to) return false
   if (from < 0 || from >= node.effects.length || to < 0 || to >= node.effects.length) return false

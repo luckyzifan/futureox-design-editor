@@ -28,7 +28,7 @@ import { readSketchNodeBinding } from './sketch-node-bindings'
 import { canUseSketchFade, defaultSketchFade, SketchFadeSection } from './SketchFadeSection'
 import { SketchAppearancePreviewToggle } from './SketchSwatchActions'
 import { clearStyleStack } from './style-stack'
-import { filterEffectRows, reconcilePaintRowBindings, removeEffectRow, removePaintRow } from './paint-row-clipboard'
+import { filterEffectRows, moveEffectRow, prependEffectRow, reconcilePaintRowBindings, removeEffectRow, removePaintRow, swapEffectRows } from './paint-row-clipboard'
 import { StylePropertyRow, useSketchStyleReorder } from './StylePropertyRow'
 import { resourceLimits } from './resource-budget'
 import { clearWholeTextRunColor } from './text'
@@ -192,13 +192,13 @@ export function SketchStyleSections({
         const currentIdx = list.findIndex(item => item.id === fx.id)
         const peerIdx = peerId ? list.findIndex(item => item.id === peerId) : -1
         if (currentIdx >= 0 && peerIdx >= 0) {
-          ;[list[currentIdx], list[peerIdx]] = [list[peerIdx], list[currentIdx]]
+          swapEffectRows(target, currentIdx, peerIdx)
         }
         return
       }
       const next = effectIndex + delta
       if (list[effectIndex] && list[next]) {
-        ;[list[next], list[effectIndex]] = [list[effectIndex], list[next]]
+        swapEffectRows(target, effectIndex, next)
       }
     })
     return (
@@ -370,10 +370,10 @@ export function SketchStyleSections({
         if (target.effects.length >= resourceLimits().maxEffectsPerLayer) return
         fx = effect('color-controls')
         // Color Adjust applies to content before shadows; keep it first.
-        target.effects.unshift(fx)
+        prependEffectRow(target, fx)
       } else {
         const index = target.effects.indexOf(fx)
-        if (index > 0) target.effects.unshift(target.effects.splice(index, 1)[0])
+        if (index > 0) moveEffectRow(target, index, 0)
       }
       fx.visible = true
       fx.colorControls = { ...(fx.colorControls ?? defaultColorControls()), space, [key]: value }
@@ -410,9 +410,9 @@ export function SketchStyleSections({
                   const plainGroup = target.kind === 'group' && !target.booleanOperation && !target.instance
                   const tintHost = plainGroup || target.kind === 'frame' || !!target.instance
                   if (removeStacks) {
-                    target.fills = plainGroup
-                      ? []
-                      : target.fills.filter(entry => entry.id !== 'sketch-instance-tint')
+                    for (let index = target.fills.length - 1; index >= 0; index--) {
+                      if (plainGroup || target.fills[index].id === 'sketch-instance-tint') removePaintRow(target, 'fills', index)
+                    }
                   } else if (tintHost && !plainGroup) {
                     if (target.fills.length < resourceLimits().maxFillsPerLayer &&
                         !target.fills.some(entry => entry.id === 'sketch-instance-tint')) {
@@ -1065,7 +1065,7 @@ export function SketchStyleSections({
                     }
                     if (checked) {
                       const index = target.effects.indexOf(existing)
-                      if (index > 0) target.effects.unshift(target.effects.splice(index, 1)[0])
+                      if (index > 0) moveEffectRow(target, index, 0)
                     }
                   } else if (checked && target.effects.length < resourceLimits().maxEffectsPerLayer) {
                     const added = effect('color-controls')
@@ -1073,7 +1073,7 @@ export function SketchStyleSections({
                       ...(added.colorControls ?? defaultColorControls()),
                       space: document.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb',
                     }
-                    target.effects.unshift(added)
+                    prependEffectRow(target, added)
                     if (document.schemaVersion < 17) document.schemaVersion = 17
                   }
                 }, '切换色彩调整')
