@@ -2390,7 +2390,7 @@ impl Network {
             }
             if closed {
                 stroke.commands.push(Command::Close);
-            } else if commands_meet_themselves(&stroke.commands[stroke_start..]) {
+            } else if self.filled_faces.is_none() && commands_meet_themselves(&stroke.commands[stroke_start..]) {
                 // Sketch stores some filled outlines with isClosed false and a
                 // repeated final anchor. The chain is not a graph cycle, so the
                 // face walk emits no fill, but the outline still encloses ink.

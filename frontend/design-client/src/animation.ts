@@ -1414,6 +1414,20 @@ export function sampleTrackPose(track: AnimationTrack, timeMs: number): Pose {
 }
 
 const MAX_COMPOSITE_KEYFRAMES = 240
+const MAX_TRACK_KEYFRAMES = 256
+
+function compactSortedTimestamps(sorted: readonly number[], limit: number): number[] {
+  if (sorted.length <= limit) return [...sorted]
+  if (limit <= 1) return sorted.length ? [sorted[0]] : []
+  const last = sorted.length - 1
+  const picked = new Set<number>([0, last])
+  const step = last / (limit - 1)
+  for (let i = 1; i < limit - 1; i++) {
+    picked.add(Math.min(last - 1, Math.max(1, Math.round(i * step))))
+  }
+  for (let idx = 1; idx < last && picked.size < limit; idx++) picked.add(idx)
+  return [...picked].sort((a, b) => a - b).map((idx) => sorted[idx])
+}
 
 /**
  * Rebuilds `track.keyframes` from authored whole-Pose keyframes + independent
@@ -1458,7 +1472,7 @@ export function syncTrackCompositeKeyframes(track: AnimationTrack, durationMs: n
   // Determine which intervals require intermediate linear baking (overlapping
   // staggered channels or a non-linear channel split by another channel's anchor).
   const bakedTimes = new Set<number>(anchors)
-  const segmentEasings = new Map<number, Easing>()
+  const segmentEasings = new Map<number, { endMs: number; easing: Easing }>()
   // Anchors are sorted, so each channel's keyframe cursor advances at most once
   // through the whole sweep instead of rescanning from index 0 per interval.
   const channelLists = activeChannels.flatMap((ch) => {
@@ -1492,21 +1506,34 @@ export function syncTrackCompositeKeyframes(track: AnimationTrack, durationMs: n
       baseKeys[authoredCursor + 1].timeMs >= t1
         ? baseKeys[authoredCursor]
         : undefined
+    const authoredEnd = authoredSpan ? baseKeys[authoredCursor + 1] : undefined
+    const authoredExact = Boolean(authoredSpan && authoredEnd && authoredSpan.timeMs === t0 && authoredEnd.timeMs === t1)
+    const authoredVaries = Boolean(
+      authoredSpan &&
+      authoredEnd &&
+      (Boolean(track.motionPath) || track.rotationTurns !== 0 || !equalValue(authoredSpan.value, authoredEnd.value)),
+    )
     const exactSingle =
       spanningChannels.length === 1 &&
       spanningChannels[0].exact &&
-      (!authoredSpan || authoredSpan.timeMs === t0)
+      (!authoredVaries || (authoredExact && Boolean(authoredSpan && equalValue(authoredSpan.easing, spanningChannels[0].easing))))
     if (exactSingle) {
-      segmentEasings.set(t0, cloneValue(spanningChannels[0].easing))
-    } else if (spanningChannels.length === 0 && authoredSpan && authoredSpan.timeMs === t0) {
-      segmentEasings.set(t0, cloneValue(authoredSpan.easing))
+      segmentEasings.set(t0, { endMs: t1, easing: cloneValue(spanningChannels[0].easing) })
+    } else if (spanningChannels.length === 0 && authoredExact && authoredSpan) {
+      segmentEasings.set(t0, { endMs: t1, easing: cloneValue(authoredSpan.easing) })
     } else {
-      // Multiple overlapping channels or split non-linear curve: bake smooth linear substeps.
-      const needsSubsteps =
-        spanningChannels.some((s) => s.easing.kind !== 'linear' && s.easing.kind !== 'hold') ||
-        (authoredSpan && authoredSpan.easing.kind !== 'linear' && authoredSpan.easing.kind !== 'hold')
-      const substeps = needsSubsteps ? Math.min(12, Math.max(2, Math.round(span / 25))) : 1
-      segmentEasings.set(t0, { kind: 'linear' })
+      // Multiple overlapping channels, mixed authored+channel curves, or split
+      // non-linear curve: bake smooth linear substeps.
+      const hasSpring =
+        spanningChannels.some((s) => s.easing.kind === 'spring') ||
+        (authoredVaries && authoredSpan?.easing.kind === 'spring')
+      const allLinear =
+        spanningChannels.every((s) => s.easing.kind === 'linear') &&
+        (!authoredVaries || !authoredSpan || authoredSpan.easing.kind === 'linear')
+      const needsSubsteps = !allLinear || Boolean(track.motionPath) || track.rotationTurns !== 0
+      const maxSubsteps = hasSpring ? 24 : 12
+      const substeps = needsSubsteps ? Math.min(maxSubsteps, Math.max(2, Math.round(span / 25))) : 1
+      segmentEasings.set(t0, { endMs: t1, easing: { kind: 'linear' } })
       if (substeps > 1) {
         for (let s = 1; s < substeps; s++) {
           const sampleT = Math.round(((t0 + (span * s) / substeps) * 1000)) / 1000
@@ -1517,7 +1544,11 @@ export function syncTrackCompositeKeyframes(track: AnimationTrack, durationMs: n
   }
 
   let times = [...bakedTimes].sort((a, b) => a - b)
-  if (times.length > MAX_COMPOSITE_KEYFRAMES) {
+  if (anchors.length > MAX_TRACK_KEYFRAMES) {
+    // Keep exact first/last anchors and uniformly compact interior anchors so
+    // the baked track always satisfies Rust's <=256-keyframe track invariant.
+    times = compactSortedTimestamps(anchors, MAX_TRACK_KEYFRAMES)
+  } else if (times.length > MAX_COMPOSITE_KEYFRAMES) {
     // Keep all anchors first, then thin baked intermediate samples to stay within Rust's 256 limit.
     const anchorLookup = new Set(anchors)
     const extra = times.filter((t) => !anchorLookup.has(t))
@@ -1530,13 +1561,17 @@ export function syncTrackCompositeKeyframes(track: AnimationTrack, durationMs: n
     times = [...new Set([...anchors, ...keptExtra])].sort((a, b) => a - b)
   }
 
-  const next: Keyframe[] = times.map((t) => {
+  const next: Keyframe[] = times.map((t, idx) => {
     const poseAtT = sampleTrackPose(track, t)
     const authoredMatch = authoredByTime.get(t)
-    const isAnchor = anchorSet.has(t)
+    const nextTime = times[idx + 1]
+    const seg = segmentEasings.get(t)
     const easing =
-      segmentEasings.get(t) ??
-      (isAnchor ? authoredMatch?.easing : undefined) ?? { kind: 'linear' as const }
+      seg && nextTime !== undefined && seg.endMs === nextTime
+        ? seg.easing
+        : nextTime !== undefined
+          ? { kind: 'linear' as const }
+          : (authoredMatch?.easing ?? { kind: 'linear' as const })
     const key: Keyframe = {
       timeMs: t,
       value: poseAtT,

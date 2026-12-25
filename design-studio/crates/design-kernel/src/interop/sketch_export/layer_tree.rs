@@ -319,7 +319,10 @@ pub(super) fn finalize_layer_tail(
             user_info.insert("responsiveSymbolInstance".into(), json!(true));
         }
         if n.sketch_layer_style_overridden {
-            user_info.insert("sketchLayerStyleOverridden".into(), json!(true));
+            user_info.insert(
+                crate::components::SKETCH_LAYER_STYLE_OVERRIDDEN_OVERRIDE_KEY.into(),
+                json!(true),
+            );
         }
         if n.sketch_text_style_overridden {
             user_info.insert("sketchTextStyleOverridden".into(), json!(true));

@@ -24,6 +24,7 @@ use variant_bindings::{
 
 pub type Overrides = BTreeMap<String, BTreeMap<String, Value>>;
 pub(crate) const SKETCH_FADE_OVERRIDE_KEY: &str = "sketchFade";
+pub(crate) const SKETCH_LAYER_STYLE_OVERRIDDEN_OVERRIDE_KEY: &str = "sketchLayerStyleOverridden";
 #[cfg(test)]
 thread_local! { static COMPONENT_BYTE_MEASUREMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]
@@ -514,6 +515,7 @@ pub const FIELDS: &[&str] = &[
     "variableModes",
     "bindings",
     "styleRefs",
+    SKETCH_LAYER_STYLE_OVERRIDDEN_OVERRIDE_KEY,
     "prototypeInteractions",
     "booleanOperation",
     "maskType",
@@ -874,6 +876,11 @@ fn validate_instance<'a>(
             }
             if field == "propertyValues" && value.as_object().is_none_or(|m| m.len() > 256) {
                 return Err("Invalid nested property values".into());
+            }
+            if field == SKETCH_LAYER_STYLE_OVERRIDDEN_OVERRIDE_KEY
+                && (!value.is_boolean() || (value.as_bool() == Some(true) && d.schema_version < 26))
+            {
+                return Err("Local Sketch layer style overrides require schema 26".into());
             }
             if field == "strokeWeights"
                 && !value.is_null()
@@ -1334,7 +1341,9 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
                     // An explicit instance style override supersedes the master
                     // layer's local style-override receipt. Without clearing it,
                     // resolve_node skips the newly referenced shared style.
-                    if refs.contains_key("fills") || refs.contains_key("strokes") {
+                    if (refs.contains_key("fills") || refs.contains_key("strokes"))
+                        && !fields.contains_key(SKETCH_LAYER_STYLE_OVERRIDDEN_OVERRIDE_KEY)
+                    {
                         n.sketch_layer_style_overridden = false;
                     }
                     if refs.contains_key("textStyle") {
@@ -1342,6 +1351,9 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
                     }
                 }
                 n.style_refs = refs;
+            }
+            SKETCH_LAYER_STYLE_OVERRIDDEN_OVERRIDE_KEY => {
+                n.sketch_layer_style_overridden = bool::deserialize(v).map_err(err)?;
             }
             "booleanOperation" => {
                 n.boolean_operation =

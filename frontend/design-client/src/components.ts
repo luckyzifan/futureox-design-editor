@@ -94,6 +94,7 @@ export const overrideFields = [
   'autoCorners',
   'smoothing',
   'sketchFade',
+  'sketchLayerStyleOverridden',
   'arc',
   'cornerRadius',
   'constrainProportions',
@@ -521,6 +522,7 @@ function sameInstanceField(field: string, a: unknown, b: unknown) {
 }
 function overrideFieldDefault(field: string) {
   if (field === 'pathOffset') return 0
+  if (field === 'sketchLayerStyleOverridden') return false
   if (['bindings', 'styleRefs', 'variableModes'].includes(field)) return {}
   if (['textRuns', 'fills', 'strokes', 'effects', 'exportSettings', 'layoutGrids'].includes(field)) return []
   return null

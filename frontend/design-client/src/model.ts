@@ -2503,6 +2503,10 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
                 !(fields.strokeWeights as unknown[]).every(w => finite(w, 0, 10000)))
               throw localizedRuntimeError('实例引用或覆盖数据无效')
           }
+          if (isObject(fields) && Object.hasOwn(fields, 'sketchLayerStyleOverridden') && fields.sketchLayerStyleOverridden !== undefined) {
+            if (typeof fields.sketchLayerStyleOverridden !== 'boolean' || (fields.sketchLayerStyleOverridden && d.schemaVersion < 26))
+              throw localizedRuntimeError('实例引用或覆盖数据无效')
+          }
         }
       }
     }
