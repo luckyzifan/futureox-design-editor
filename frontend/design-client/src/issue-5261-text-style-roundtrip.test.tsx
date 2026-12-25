@@ -274,7 +274,7 @@ describe('#5261 Sketch text styles, inspector, override marker and rich paste', 
       expect(host.querySelector('[data-testid="multi-sketch-text-style-select"]')).toBeTruthy()
       expect(host.querySelector('[data-testid="data-layer-list-type"]')).toBeTruthy()
       expect(host.querySelector('[data-testid="multi-line-height-mode"]')).toBeTruthy()
-      expect(host.querySelector('select[data-layer-typeface]')).toBeTruthy()
+      expect(host.querySelector('button[role="combobox"][data-layer-typeface]')).toBeTruthy()
 
       await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="multi-sketch-text-style-select"]')!.click() })
       await act(async () => { document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="body"]')!.click() })
