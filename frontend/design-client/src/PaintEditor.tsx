@@ -48,7 +48,10 @@ import {
   type PatternTile,
   defaultImageAdjust,
   defaultPatternTile,
+  uid,
 } from './model'
+import { defaultShaderDefinition } from './shader-model'
+import { ShaderControls } from './ShaderControls'
 import { imageData, GIF_FIRST_FRAME_RULE, RASTER_MIME_ACCEPT } from './image-import'
 import { dataUrlImageSize, materializedImageTransform, rotateImageTransform } from './image-crop'
 import { kernelNoiseFillPreset } from './kernel/picking'
@@ -141,6 +144,8 @@ export function preparePaintForKind(paint: Paint, next: Paint['kind']): Paint {
   } else {
     delete out.mesh
   }
+  if (next === 'shader') out.shader = out.shader ?? defaultShaderDefinition(uid())
+  else delete out.shader
   if (isEditableGradient(next)) {
     // A solid fill keeps a legacy default stop pair until it becomes a
     // gradient. Never carry that stale/hard-coded pair across the conversion:
@@ -336,6 +341,7 @@ export function PaintEditor({
     { value: 'mesh', label: tr("网格渐变") },
     { value: 'image', label: tr("图片") },
     { value: 'pattern', label: tr("图案") },
+    { value: 'shader', label: tr("着色器") },
     ...(chooseVideo || p.video ? [{ value: 'video', label: tr('视频'), disabled: !chooseVideo }] : []),
     { value: 'noise-image', label: tr("噪声图片预设") },
   ]
@@ -1043,6 +1049,9 @@ export function PaintEditor({
       )}
       {p.kind === 'pattern' && (
         <PatternFillControls paint={p} onChange={onChange} editor={editor} nodeId={nodeId} />
+      )}
+      {p.kind === 'shader' && p.shader && (
+        <ShaderControls shader={p.shader} onChange={next => onChange({ ...p, shader: next })} />
       )}
     </div>
   )

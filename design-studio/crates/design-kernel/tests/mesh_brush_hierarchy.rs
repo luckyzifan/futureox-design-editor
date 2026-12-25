@@ -174,6 +174,7 @@ fn mesh_gradient_validates_renders_cpu_gpu_and_exports_all_formats() {
                 },
             ],
         })),
+        shader: None,
     }];
     doc.pages[0].children.push("mesh-card".into());
     doc.nodes.insert("mesh-card".into(), rect);
@@ -350,6 +351,7 @@ fn multi_color_holed_vector_brush_and_stylus_tilt_render_accurately() {
         spread_method: None,
         source_node_id: None,
         mesh: None,
+        shader: None,
     }];
     brush_node.vector_brush = Some(Box::new(VectorBrush {
         source: red_holed.clone(),

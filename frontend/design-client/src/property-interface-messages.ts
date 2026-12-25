@@ -1038,7 +1038,29 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "结束 (s)": "End (s)",
   "封面帧 (s)": "Poster frame (s)",
   "按比例扩图…": "Expand image by ratio…",
-  "位图转可编辑矢量…": "Trace bitmap to vector…"
+  "位图转可编辑矢量…": "Trace bitmap to vector…",
+  "着色器": "Shader",
+  "着色器填充": "Shader fill",
+  "着色器效果": "Shader effect",
+  "着色器参数": "Shader parameters",
+  "着色器源码": "Shader source",
+  "着色器源码 (WGSL)": "Shader source (WGSL)",
+  "着色器预览": "Shader preview",
+  "着色器预览不可用": "Shader preview unavailable",
+  "着色器名称": "Shader name",
+  "应用着色器源码": "Apply shader source",
+  "重置": "Reset",
+  "本地着色器": "Local shader",
+  "代码图层": "Code layer",
+  "代码图层源码": "Code layer source",
+  "代码图层预览": "Code layer preview",
+  "运行代码图层": "Run code layer",
+  "零网络沙箱": "Zero-network sandbox",
+  "代码图层已更新": "Code layer updated",
+  "代码图层执行失败": "Code layer failed",
+  "添加代码图层": "Add code layer",
+  "移除代码图层": "Remove code layer",
+  "本地 QuickJS 零网络沙箱预览；无 DOM、网络、存储或宿主函数权限。": "Local zero-network QuickJS sandbox preview; no DOM, network, storage or host function access."
 })
 
 /** Figma UI3 labels that differ from the shared English catalog. */

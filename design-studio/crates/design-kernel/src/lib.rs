@@ -46,6 +46,8 @@ pub mod dirty_region;
 pub use futureox_design_raster::drag_profile;
 pub mod editing;
 pub mod effects;
+pub mod shader;
+pub mod shader_eval;
 pub mod shape_builder;
 pub mod spatial_blur;
 mod wide_image_gaussian;

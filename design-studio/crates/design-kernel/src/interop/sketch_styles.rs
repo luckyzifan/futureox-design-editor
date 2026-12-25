@@ -1440,6 +1440,7 @@ pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
         shadow_knockout: false,
         sketch_shadow_offset: false,
         sketch_backdrop: true,
+        shader: None,
     })
 }
 
@@ -1839,6 +1840,7 @@ mod tests {
             shadow_knockout: false,
             sketch_shadow_offset: false,
             sketch_backdrop: true,
+            shader: None,
         });
         let mut doc: Document = serde_json::from_value(json!({
             "schemaVersion": 17,

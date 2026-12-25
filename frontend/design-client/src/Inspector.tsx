@@ -114,6 +114,8 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } 
 import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, RotateCcw, Palette, Crosshair, Component as ComponentGlyph, Contrast, Ellipsis } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
+import { ShaderControls } from './ShaderControls'
+import { CodeLayerSection } from './CodeLayerPanel'
 import {
   MAX_SHAPE_POINTS,
   figmaDefaultStroke,
@@ -142,9 +144,10 @@ const effects: Record<Effect['kind'], string> = {
   texture: '纹理',
   'color-controls': '颜色调整',
   'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊',
+  shader: '着色器',
 }
 const effectKinds = Object.keys(effects) as Effect['kind'][]
-const figmaEffectKinds: Effect['kind'][] = ['shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture']
+const figmaEffectKinds: Effect['kind'][] = ['shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture', 'shader']
 const sketchEffectKinds = effectKinds.filter(kind => kind !== 'blur' && kind !== 'zoom-blur')
 const vectorPointKinds = ['vector','rectangle','line','ellipse','star','polygon']
 const stackNames = { fills: '填充', strokes: '描边', effects: '效果' } as const
@@ -1001,6 +1004,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     {n.pathOffset !== undefined && isOffsetPathSupportedNode(n) && s.tool !== 'offset-path' &&
       <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} />}
     <BoardPanel editor={editor} node={n} onEditSpecification={onEditSpecification} />
+    <CodeLayerSection key={`${editor.sessionGeneration}:${n.id}`} editor={editor} node={n} />
     {uiMode === 'figma' && (canRepeat || !!n.repeat) && <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
       <summary>{locale === 'en' ? 'Repeat' : '重复变换'}</summary>
       <RepeatPanel editor={editor} node={n} />
@@ -2206,7 +2210,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
               {!fx.glass && <div className="field-grid effect-fields">
                 {(['radius', 'x', 'y', 'spread', 'opacity', 'amount'] as const)
                   .filter((k) =>
-                    ['color-controls','zoom-blur'].includes(fx.kind) ? false : fx.glass
+                    ['color-controls','zoom-blur'].includes(fx.kind) || fx.kind === 'shader' ? false : fx.glass
                       ? k === 'radius'
                       : fx.texture
                         ? k === 'radius' || k === 'opacity'
@@ -2397,6 +2401,8 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                     },label)}/>
                 })}
               </div>}
+              {fx.kind === 'shader' && fx.shader && <ShaderControls shader={fx.shader} width={Math.min(n.width, 240)} height={Math.min(n.height, 140)}
+                onChange={next => update(node => { const current = node.effects[i]; if (current) current.shader = next }, '修改着色器效果')} />}
               {fx.zoomBlur && <div className="field-grid effect-fields">
                 <NumberField label={tr('缩放模糊强度')} historyLabel="缩放模糊强度" unit="number" diagnosticFamily={2} min={0} max={1000} value={fx.zoomBlur.amount} onChange={v=>update(n=>{n.effects[i].zoomBlur!.amount=v})}/>
                 <LiveZoomBlurCenterFields editor={editor} activeNodeId={activeNodeId} page={s.page} documentId={s.doc.id} effectId={fx.id}

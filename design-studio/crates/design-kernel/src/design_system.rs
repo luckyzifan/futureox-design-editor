@@ -1359,12 +1359,12 @@ fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), Strin
                     | "diamond"
                     | "image"
                     | "mesh"
-                    | "pattern"
+                    | "pattern" | "shader"
             )
             || paint.transform.is_some_and(|t| {
                 t.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) || t.inverse().is_err()
             })
-            || !matches!(paint.fit.as_str(), "cover" | "contain" | "stretch")
+            || !matches!(paint.fit.as_str(), "cover" | "contain" | "stretch") || (paint.kind == "shader") != paint.shader.is_some() || paint.shader.as_deref().is_some_and(|s| s.validate().is_err())
             || paint.stops.len() > crate::capacity::gradient_stops_limit()
             || !crate::blend::valid_mode(&paint.blend)
         {
@@ -1409,7 +1409,8 @@ fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), Strin
                     | "gaussian-blur"
                     | "motion-blur"
                     | "zoom-blur"
-            )
+                    | "shader"
+            ) || (e.kind == "shader") != e.shader.is_some() || e.shader.as_deref().is_some_and(|s| s.validate().is_err())
         {
             return Err("Invalid shared style effect parameters".into());
         }
@@ -1593,8 +1594,8 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                     .iter()
                     .chain(style.strokes.iter().map(|stroke| &stroke.paint))
                 {
-                    paint.validate_media_fill(doc.schema_version)?;
-                    crate::mesh_gradient::validate_paint_mesh(paint, doc.color_management)?;
+                    if (paint.kind == "shader") != paint.shader.is_some() || paint.shader.as_deref().is_some_and(|s| s.validate().is_err()) { return Err("Invalid shared style shader paint".into()); }
+                    paint.validate_media_fill(doc.schema_version)?; crate::mesh_gradient::validate_paint_mesh(paint, doc.color_management)?;
                 }
                 if !style.strokes.is_empty() || !style.effects.is_empty() {
                     if doc.schema_version < 12 {
@@ -1612,8 +1613,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 }
             }
             "effect" => {
-                let _: Vec<crate::scene::Effect> =
-                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?;
+                let effects: Vec<crate::scene::Effect> = Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?; if effects.iter().any(|e| (e.kind == "shader") != e.shader.is_some() || e.shader.as_deref().is_some_and(|s| s.validate().is_err())) { return Err("Invalid shared style shader effect".into()); }
                 if !style.strokes.is_empty() || !style.effects.is_empty() {
                     return Err("Only paint styles carry strokes/effects".into());
                 }

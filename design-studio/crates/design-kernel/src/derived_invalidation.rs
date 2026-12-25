@@ -127,9 +127,11 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         instance,
         instance_origin,
         dev_status,
+        code_layer,
         sketch_data,
     } = old;
-    *sketch_data == next.sketch_data
+    *code_layer == next.code_layer
+        && *sketch_data == next.sketch_data
         && *spatial == next.spatial
         && *repeat == next.repeat
         && *repeat_origin == next.repeat_origin

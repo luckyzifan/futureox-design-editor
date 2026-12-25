@@ -79,7 +79,7 @@ export const FIGMA_DESKTOP_TOOL_SPECS = Object.freeze([
   },
   {
     name: 'get_shader',
-    description: 'Read a Figma shader source. Futureox has no shader library or shader source model, so this tool returns unsupported_remote_capability and does not call the Design API. Local effects and fills are available through node and context reads.',
+    description: 'Read one local authored WGSL shader definition (metadata, uniform parameters and optionally source) when this session exposes shader.get. This is local document data, not the Figma cloud shader library; sessions without shader.get return unsupported_remote_capability without calling the Design API.',
     mutates: false,
     annotations: READ_ANNOTATIONS,
     properties: {
@@ -91,7 +91,7 @@ export const FIGMA_DESKTOP_TOOL_SPECS = Object.freeze([
   },
   {
     name: 'list_shaders',
-    description: 'List Figma shader effects and fills. Futureox has no shader library, so this tool returns unsupported_remote_capability and does not call the Design API.',
+    description: 'List local authored WGSL shader effects and fills used by the open document when this session exposes shader.list. This is not the Figma cloud shader library; sessions without shader.list return unsupported_remote_capability without calling the Design API.',
     mutates: false,
     annotations: READ_ANNOTATIONS,
     properties: {
@@ -1219,7 +1219,7 @@ function figjam(facade, args, context) {
     'Futureox documents are not FigJam boards and have no connectors or FigJam-specific XML. Use get_metadata for a local outline.')
 }
 
-function getShader(facade, args) {
+async function getShader(facade, args, context) {
   const invalid = unknownArguments(args, new Set(['id', 'version', 'includeSource']))
   if (invalid) return failure('get_shader', 'invalid_params', invalid)
   const problem = text(args.id, 'id', 256)
@@ -1228,17 +1228,73 @@ function getShader(facade, args) {
   if (versionProblem) return failure('get_shader', 'invalid_params', versionProblem)
   if (args.includeSource !== undefined && typeof args.includeSource !== 'boolean')
     return failure('get_shader', 'invalid_params', 'includeSource must be a boolean')
-  return unsupported('get_shader', 'Figma shader source',
-    'Futureox effects and fills are available through local node and context reads.')
+  if (!facade.methodNames.has('shader.get'))
+    return unsupported('get_shader', 'Figma shader source',
+      'This session does not expose shader.get, so there is no local authored shader to read. Local effects and fills remain available through node and context reads.')
+  const fences = await facade.fences(context)
+  if (!fences.ok) return remap(fences, 'get_shader')
+  const response = await facade.call('shader.get', {
+    id: args.id,
+    ...(args.version === undefined ? {} : { version: args.version }),
+    ...(args.includeSource === undefined ? {} : { includeSource: args.includeSource }),
+  }, context, fences)
+  if (!response.ok) return remap(response, 'get_shader')
+  const shader = isRecord(response.result?.shader) ? response.result.shader : null
+  if (!shader || typeof shader.id !== 'string' || shader.id !== args.id)
+    return failure('get_shader', 'invalid_backend', 'The local shader response did not contain the requested shader.', fences)
+  const includeSource = args.includeSource !== false
+  const result = {
+    format: 'futureox.figma-shader.v1',
+    id: shader.id,
+    name: typeof shader.name === 'string' ? shader.name : shader.id,
+    ...(typeof shader.version === 'string' ? { version: shader.version } : {}),
+    kind: shader.kind === 'effect' || shader.kind === 'mixed' ? shader.kind : 'fill',
+    language: typeof shader.language === 'string' ? shader.language : 'wgsl',
+    entryPoint: typeof shader.entryPoint === 'string' ? shader.entryPoint : 'main',
+    uniformCount: Array.isArray(shader.uniforms) ? shader.uniforms.length : (Number.isInteger(shader.uniformCount) ? shader.uniformCount : 0),
+    usageCount: Number.isInteger(shader.usageCount) ? shader.usageCount : 0,
+    ...(includeSource && typeof shader.source === 'string' ? { source: shader.source } : {}),
+    ...(includeSource && Array.isArray(shader.uniforms) ? { uniforms: shader.uniforms } : {}),
+    note: 'Local authored WGSL shader definition in the open document. This is not Figma cloud shader source or a build service.',
+    modelText: `Local shader ${shader.id}${includeSource && typeof shader.source === 'string' ? `\n${shader.source}` : ''}`,
+  }
+  return done('get_shader', fences, result)
 }
 
-function listShaders(facade, args) {
+async function listShaders(facade, args, context) {
   const invalid = unknownArguments(args, new Set(['cursor']))
   if (invalid) return failure('list_shaders', 'invalid_params', invalid)
   if (args.cursor !== undefined && (typeof args.cursor !== 'string' || !args.cursor.length || args.cursor.length > 1024))
     return failure('list_shaders', 'invalid_params', 'cursor must be a nonempty string of at most 1024 characters')
-  return unsupported('list_shaders', 'Figma shader library',
-    'Futureox documents do not use Figma shader effects or shader fills.')
+  if (!facade.methodNames.has('shader.list'))
+    return unsupported('list_shaders', 'Figma shader library',
+      'This session does not expose shader.list, so there is no local authored shader list to read.')
+  const fences = await facade.fences(context)
+  if (!fences.ok) return remap(fences, 'list_shaders')
+  const response = await facade.call('shader.list', {}, context, fences)
+  if (!response.ok) return remap(response, 'list_shaders')
+  if (!Array.isArray(response.result?.shaders))
+    return failure('list_shaders', 'invalid_backend', 'The local shader response did not contain a shader list.', fences)
+  const shaders = response.result.shaders.slice(0, 256).map(shader => ({
+    id: typeof shader?.id === 'string' ? shader.id : '',
+    name: typeof shader?.name === 'string' ? shader.name : '',
+    ...(typeof shader?.version === 'string' ? { version: shader.version } : {}),
+    kind: shader?.kind === 'effect' || shader?.kind === 'mixed' ? shader.kind : 'fill',
+    language: typeof shader?.language === 'string' ? shader.language : 'wgsl',
+    entryPoint: typeof shader?.entryPoint === 'string' ? shader.entryPoint : 'main',
+    uniformCount: Number.isInteger(shader?.uniformCount) ? shader.uniformCount : 0,
+    usageCount: Number.isInteger(shader?.usageCount) ? shader.usageCount : 0,
+    sourceAvailable: shader?.sourceAvailable === true,
+  })).filter(shader => shader.id.length > 0)
+  const result = {
+    format: 'futureox.figma-shaders.v1',
+    shaders,
+    nextCursor: null,
+    truncated: response.result.truncated === true,
+    note: 'Local authored WGSL shader definitions used by fills or effects in the open document. This is not Figma cloud shader library data.',
+    modelText: shaders.length ? `${shaders.length} local shader(s): ${shaders.map(shader => shader.id).join(', ')}` : 'No local authored shaders are used in this document.',
+  }
+  return done('list_shaders', fences, result)
 }
 
 /** Dispatch one desktop/Dev Mode Figma-shaped tool.
@@ -1256,8 +1312,8 @@ export async function callFigmaDesktopTool(facade, name, args, context = {}) {
     if (name === 'add_code_connect_map') return await addCodeConnectMap(facade, toolArgs, context)
     if (name === 'send_code_connect_mappings') return await sendCodeConnectMappings(facade, toolArgs, context)
     if (name === 'get_figjam') return figjam(facade, toolArgs, context)
-    if (name === 'get_shader') return getShader(facade, toolArgs)
-    if (name === 'list_shaders') return listShaders(facade, toolArgs)
+    if (name === 'get_shader') return await getShader(facade, toolArgs, context)
+    if (name === 'list_shaders') return await listShaders(facade, toolArgs, context)
     return failure(name, 'unknown_tool', `Unknown Figma desktop-shaped tool ${name}`)
   } catch (error) {
     return failure(name, typeof error?.code === 'string' ? error.code : 'facade_error', error?.message || 'Figma desktop-shaped tool failed')

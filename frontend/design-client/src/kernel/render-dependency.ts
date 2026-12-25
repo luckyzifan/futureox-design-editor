@@ -54,7 +54,7 @@ export function cachedFrozenJson(value: object | undefined): string {
 const knownEffectCache = new WeakMap<readonly Effect[], boolean>()
 function computeEffectsAreKnown(effects: readonly Effect[]): boolean {
   return effects.every(effect => !effect.visible ||
-    ['shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture', 'color-controls', 'gaussian-blur', 'motion-blur', 'zoom-blur'].includes(effect.kind))
+    ['shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture', 'color-controls', 'gaussian-blur', 'motion-blur', 'zoom-blur', 'shader'].includes(effect.kind))
 }
 function frozenEffectList(effects: readonly Effect[]): boolean {
   if (!Object.isFrozen(effects)) return false

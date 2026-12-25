@@ -48,7 +48,6 @@ pub use sections::{sketch_variant_source_changes, sketch_variant_source_changes_
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "source_size.rs"]
 mod source_size;
-
 #[derive(Debug)]
 pub enum Error {
     NotAZip(String),
@@ -63,7 +62,6 @@ pub enum Error {
     InvalidDocument(String),
     AmbiguousLibraryResource(String),
 }
-
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -91,7 +89,6 @@ impl std::fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
-
 type Result<T> = std::result::Result<T, Error>;
 
 // ---------------------------------------------------------------------------
@@ -1059,6 +1056,7 @@ impl<'a> Importer<'a> {
                     zoom_blur: None,
                     motion_angle: 0.,
                     motion_zoom_origin: None,
+                    shader: None,
                 });
             }
         }
@@ -1121,6 +1119,7 @@ impl<'a> Importer<'a> {
                     zoom_blur: None,
                     motion_angle: 0.,
                     motion_zoom_origin: None,
+                    shader: None,
                 });
             }
         };
@@ -1254,6 +1253,7 @@ impl<'a> Importer<'a> {
                         } else {
                             None
                         },
+                        shader: None,
                     });
                 }
             }

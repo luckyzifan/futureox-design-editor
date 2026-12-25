@@ -361,6 +361,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         spread_method: None,
         source_node_id: None,
         mesh: None,
+        shader: None,
     }];
     comp.bindings
         .insert("fills.0.color".into(), "var-brand".into());
@@ -443,6 +444,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
             spread_method: None,
             source_node_id: None,
             mesh: None,
+            shader: None,
         },
         width: 2.0,
         align: "inside".into(),
@@ -482,6 +484,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         gradient_blur: None,
         inactive_gradient_blur: None,
         show_shadow_behind_node: Some(false),
+        shader: None,
     }];
     hero.layout = Some(Box::new(Layout {
         mode: Flow::Grid,
@@ -528,6 +531,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         spread_method: None,
         source_node_id: None,
         mesh: None,
+        shader: None,
     }];
     avatar.sizing = Some(Sizing {
         width: SizeMode::Fill,
@@ -570,6 +574,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         spread_method: None,
         source_node_id: None,
         mesh: None,
+        shader: None,
     }];
     grad_card.sizing = Some(Sizing {
         width: SizeMode::Fill,
@@ -652,6 +657,7 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
         spread_method: None,
         source_node_id: None,
         mesh: None,
+        shader: None,
     }];
 
     let mut btn_inst = sample_node("btn-inst-1", "frame");

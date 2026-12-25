@@ -60,7 +60,6 @@ fn fig_arc(start_angle: f64, ending_angle: f64, inner_radius: f64) -> EllipseArc
         inner_radius,
     }
 }
-
 fn f32_half_ulp(value: f64) -> f64 {
     let rounded = value as f32;
     if !rounded.is_finite() {
@@ -512,7 +511,7 @@ impl FigImporter<'_> {
                             | "REPEAT"
                             | "SYMMETRY"
                             | "CUSTOM"
-                    ) {
+                    ) && !crate::shader::is_fig_shader_effect(effect) {
                         return Err(Error::Unsupported(format!("effectType={kind}")));
                     }
                 }
@@ -643,8 +642,7 @@ impl FigImporter<'_> {
             .unwrap_or_else(|| "normal".into());
         let kind = p.get("type").and_then(Value::as_str).unwrap_or("SOLID");
         if document::has_shader_paint_metadata(p) {
-            // Figma 2026 Shader Fills are not executed; drop fail-closed and emit a
-            // content-free unsupported_feature diagnostic instead of silently flattening.
+            if let Some(paint) = crate::shader::fig_shader_paint(p, self.display_p3, opacity, visible, &blend) { return Some(paint); }
             untranslated.push("unsupported_feature:figma_shader_fill".into());
             return None;
         }
@@ -1002,11 +1000,11 @@ impl FigImporter<'_> {
         } else {
             kind_of(fig_type).unwrap_or("group")
         };
-        if document::is_code_layer_record(change) {
-            untranslated.push("unsupported_feature:figma_code_layer".into());
-        }
+        let code_layer_record = document::is_code_layer_record(change); let imported_code_layer = (kind == "frame" && code_layer_record).then(|| crate::shader::fig_code_layer_from_record(change)).flatten();
+        if code_layer_record && imported_code_layer.is_none() { untranslated.push("unsupported_feature:figma_code_layer".into()); }
         let id = guid_string(change.get("guid").unwrap_or(&Value::Null));
         let mut node = crate::facet::sample_node(&id, kind);
+        if let Some(layer) = imported_code_layer { node.code_layer = Some(Box::new(layer)); }
         node.name = str_of(change, "name").unwrap_or_default().into();
         node.visible = bool_of(change, "visible").unwrap_or(true);
         node.locked = bool_of(change, "locked").unwrap_or(false);
@@ -1470,6 +1468,7 @@ impl FigImporter<'_> {
         }
         if let Some(effects) = change.get("effects").and_then(Value::as_array) {
             for e in effects {
+                if crate::shader::fig_shader_effect_into(e, self.display_p3, untranslated, &mut node.effects) { continue; }
                 let etype = str_of(e, "type").unwrap_or("");
                 if matches!(etype, "REPEAT" | "SYMMETRY" | "CUSTOM") {
                     untranslated.push(format!("effectType={etype}"));
@@ -1731,6 +1730,7 @@ impl FigImporter<'_> {
                     zoom_blur: None,
                     motion_angle: 0.,
                     motion_zoom_origin: None,
+                    shader: None,
                 });
             }
         }

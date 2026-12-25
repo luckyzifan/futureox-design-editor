@@ -22,8 +22,19 @@ const point = obj({ x: num(), y: num() }, ['x', 'y'])
 const color = describe(str(), 'Native color string; validated against document color-management settings.')
 export const nodeTransformSchema = describe(tuple(num(), 6), 'Parent-local affine matrix [a,b,c,d,tx,ty]: x′=a*x+c*y+tx, y′=b*x+d*y+ty. Negative coordinates, reflection and negative scales are allowed. Absolute determinant |a*d-b*c| must be at least 1e-9; singular matrices are rejected by model validation.')
 const paintTransform = describe(tuple(num(), 6), 'Paint affine matrix [a,b,c,d,tx,ty]; absolute determinant must be at least 1e-12.')
+const shaderUniformSchema = obj({
+  key: describe(str(64), 'Valid WGSL identifier; unique per shader.'),
+  label: str(120), type: en('float', 'int', 'bool', 'color', 'vec2', 'vec3', 'vec4'),
+  value: { anyOf: [num(), bool, str(64), array(num(), 4)] },
+  min: num(), max: num(), step: num(Number.MIN_VALUE, 1e7),
+}, ['key', 'type', 'value'])
+const shaderDefinition = describe(obj({
+  id: describe(str(128), 'Stable local shader id.'), name: str(200), version: str(128), language: en('wgsl'),
+  entryPoint: str(64), source: describe(str(16384), 'Bounded fragment-only WGSL source; host-owned uniform futureox.'),
+  uniforms: array(shaderUniformSchema, 16),
+}, ['id', 'name', 'language', 'source']), 'Local authored WGSL shader definition (schema 44).')
 const paint = obj({
-  id: str(), kind: en('solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh'), color, opacity: unit,
+  id: str(), kind: en('solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh', 'pattern', 'shader'), color, opacity: unit, shader: nullable(shaderDefinition),
   visible: bool, angle: num(), stops: describe(array(obj({ offset: unit, color }, ['offset', 'color']), MAX_GRADIENT_STOPS), 'Gradient kinds require at least two stops.'),
   image: describe(nullable(str()), 'PNG/JPEG/WebP base64 data URL; subject to request byte budget.'), fit: en('cover', 'contain', 'stretch'), blend: en(...blendModes), transform: nullable(paintTransform),
   adjust: describe(obj({ exposure: num(-1, 1), contrast: num(-1, 1), temperature: num(-1, 1), tint: num(-1, 1), highlights: num(-1, 1), shadows: num(-1, 1), color: num(-1, 1), highlightShadowThreshold: unit }), 'Image paints only; missing adjustments use identity defaults.'),
@@ -50,7 +61,7 @@ const gradientBlur = obj({
     stops: array(obj({ offset: unit, strength: unit }, ['offset', 'strength']), 64),
   }, ['shape', 'ellipse', 'stops']),
 }, ['start', 'end', 'startCount', 'endCount', 'smooth'])
-const effect = obj({ motionZoomOrigin: nullable(describe(tuple(num(-1e6, 1e6), 2), 'Retained normalized zoom origin while motion blur is active.')), zoomBlur: describe(obj({amount:num(0,1000),center:tuple(num(-1e6,1e6),2)}, ['amount','center']), 'Zoom-blur only: dimensionless amount, normalized node-local focal point; radius must be zero.'), colorControls, motionAngle: describe(num(-1e7,1e7), "Motion blur direction in node-local degrees, also retained while zoom blur is active. For motion blur radius is Gaussian sigma."), id: str(), kind: en('shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture', 'color-controls', 'gaussian-blur', 'motion-blur', 'zoom-blur'), visible: bool, radius: num(0, 1000), x: num(), y: num(), spread: num(), color, opacity: unit, blend: en(...blendModes), amount: num(),
+const effect = obj({ motionZoomOrigin: nullable(describe(tuple(num(-1e6, 1e6), 2), 'Retained normalized zoom origin while motion blur is active.')), zoomBlur: describe(obj({amount:num(0,1000),center:tuple(num(-1e6,1e6),2)}, ['amount','center']), 'Zoom-blur only: dimensionless amount, normalized node-local focal point; radius must be zero.'), colorControls, motionAngle: describe(num(-1e7,1e7), "Motion blur direction in node-local degrees, also retained while zoom blur is active. For motion blur radius is Gaussian sigma."), id: str(), kind: en('shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture', 'color-controls', 'gaussian-blur', 'motion-blur', 'zoom-blur', 'shader'), shader: nullable(shaderDefinition), visible: bool, radius: num(0, 1000), x: num(), y: num(), spread: num(), color, opacity: unit, blend: en(...blendModes), amount: num(),
   showShadowBehindNode: describe(bool, 'Optional FIG drop-shadow flag. When false, outer shadow is knocked out inside visible fill coverage.'),
   glass: describe(obj({ bevelSize: num(0.001, 1000), depth: num(0, 1000), refraction: unit, dispersion: unit, lightAngle: num(), lightIntensity: unit, splay: unit, material: en('clear', 'tinted', 'custom'), tintColor: color }, ['depth', 'refraction', 'dispersion', 'lightAngle', 'lightIntensity']), 'Glass kind only; mutually exclusive with texture/gradientBlur.'),
   texture: describe(obj({ noiseSize: tuple(num(0.001, 10000), 2), clipToShape: bool, noise: en('figma', 'gabor', 'perlin') }, ['noiseSize', 'clipToShape']), 'Texture kind only; mutually exclusive with glass/gradientBlur.'),
@@ -88,7 +99,7 @@ const textParagraph = obj({ align: en('start','center','end','justify'), minimum
 const textStyle = obj({ verticalAlign: en('top','center','bottom'), fontId: describe(id, 'default or an existing document font ID.'), fallbacks: array(id, 16), weight: num(1, 1000), italic: bool, lineHeight: num(0.1, 10), lineHeightPixels: num(0.1, 40960), lineHeightAuto: bool, letterSpacing: num(-1000, 1000), wrap: bool, wrapStyle: en('auto', 'balance', 'pretty'), truncation: en('none', 'ending'), maxLines: integer(1, 10000), align: en('start', 'center', 'end', 'justify'), direction: en('auto', 'ltr', 'rtl'), paragraphSpacing: num(0, 10000), paragraphIndent: num(-10000, 10000), textCase, writingMode: en('horizontal', 'vertical'), features: describe(array(str(32), 16), 'Valid HarfBuzz/OpenType feature syntax, e.g. -liga or kern.'), variations: array(obj({ tag: describe({ type: 'string', minLength: 4, maxLength: 4 }, 'Four ASCII alphanumeric characters; wght is reserved, use weight instead.'), value: num(-10000, 10000) }, ['tag', 'value']), 16) })
 const endpoint = obj({ point, nodeId: nullable(id), anchor: nullable(obj({ x: unit, y: unit }, ['x', 'y'])) }, ['point'])
 /** Null on these top-level fields removes the property, preserving patchNode semantics. */
-export const OPTIONAL_NODE_FIELDS = new Set<string>(['sketchData', 'vectorGeometry','vectorBrush', 'dynamicStroke', 'repeat', 'network', 'textStyle', 'textRuns', 'layout', 'sizing', 'constraints', 'layoutGrid', 'layoutGrids', 'prototypeOverflow', 'fixedToViewport', 'guides', 'arc', 'cornerRadius', 'constrainProportions', 'booleanOperation', 'exportSettings', 'textPath', 'pathOffset', 'connector', 'board', 'maskType', 'devStatus', 'strokeWeights'])
+export const OPTIONAL_NODE_FIELDS = new Set<string>(['sketchData', 'vectorGeometry','vectorBrush', 'dynamicStroke', 'repeat', 'network', 'textStyle', 'textRuns', 'layout', 'sizing', 'constraints', 'layoutGrid', 'layoutGrids', 'prototypeOverflow', 'fixedToViewport', 'guides', 'arc', 'cornerRadius', 'constrainProportions', 'booleanOperation', 'exportSettings', 'textPath', 'pathOffset', 'connector', 'board', 'maskType', 'devStatus', 'strokeWeights', 'codeLayer'])
 const layoutGrid = obj({ axis: en('column', 'row', 'uniform'), count: integer(0, 64),
   gutter: num(0), margin: num(0), color, visible: bool, opacity: unit,
   alignment: en('start','center','end','stretch'), sectionSize: num(0.01) }, ['axis','count','color'])
@@ -139,6 +150,7 @@ const fields = {
   pathOffset: describe(num(-10000, 10000), 'Nonzero unsupported on text/frame/section/group/slice.'),
   connector: describe(obj({ from: endpoint, to: endpoint, style: en('straight', 'elbow') }, ['from', 'to', 'style']), 'Vector nodes only. Attached endpoints require an anchor and an existing nonslice/nonconnector target other than self.'),
   board: describe(obj({ kind: en('sticky', 'table', 'code-block', 'shape-whiteboard-square', 'shape-whiteboard-ellipse', 'shape-whiteboard-rounded-rectangle', 'shape-whiteboard-triangle-up', 'shape-whiteboard-triangle-down', 'shape-whiteboard-diamond', 'sites-responsive-set'), rows: integer(0, 4294967295), columns: integer(0, 4294967295), language: en('plain', 'javascript', 'typescript', 'rust', 'python', 'json') }, ['kind']), 'Table requires rows 1–50 and columns 1–30 with product <=600.'),
+  codeLayer: describe(obj({ language: en('javascript'), source: describe(str(32768), 'Bounded local JavaScript source; executes only in the host zero-network QuickJS sandbox.'), entry: en('render'), autoplay: bool, revision: integer(0, 10000000) }, ['language', 'source']), 'Sandboxed canvas Code Layer on a frame (schema 44). Source is inert data and never executes in the automation process.'),
   devStatus: describe(en('ready', 'completed'), 'Delivery status for an authored frame or section. ready means ready for development; completed means development is done. Requires document schema 37. Generated instance children cannot carry a status.'),
 } satisfies Partial<Record<keyof DesignNode, Schema>>
 export const NODE_FIELDS = new Set<string>(Object.keys(fields))

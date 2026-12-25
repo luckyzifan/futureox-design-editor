@@ -91,7 +91,6 @@ fn font_variations(
     }
     Ok(Value::Array(values))
 }
-
 fn encode_open_type(features: &[String], node: &mut Map<String, Value>) {
     // Use the shaper's own parser for -liga, liga=0, +kern, etc. Exclude
     // a tag with a scoped, non-boolean or conflicting value rather than
@@ -185,18 +184,15 @@ fn encode_open_type(features: &[String], node: &mut Map<String, Value>) {
         node.insert("toggledOffOTFeatures".into(), Value::Array(off));
     }
 }
-
 const OVERRIDE_CORNER_KEYS: [(&str, usize); 4] = [
     ("rectangleTopLeftCornerRadius", 0),
     ("rectangleTopRightCornerRadius", 1),
     ("rectangleBottomRightCornerRadius", 2),
     ("rectangleBottomLeftCornerRadius", 3),
 ];
-
 fn guid_json(pair: (u32, u32)) -> Value {
     json!({ "sessionID": pair.0, "localID": pair.1 })
 }
-
 fn fig_wrap_style(style: &str) -> Option<&'static str> {
     match style {
         "balance" => Some("BALANCE"),
@@ -204,7 +200,6 @@ fn fig_wrap_style(style: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-
 fn unrepresentable_text_style(style: &crate::font::TextStyle) -> Option<&'static str> {
     if !style.fallbacks.is_empty() {
         return Some("font fallbacks");
@@ -229,7 +224,6 @@ fn unrepresentable_text_style(style: &crate::font::TextStyle) -> Option<&'static
     }
     None
 }
-
 fn parse_dash_vals(dash: &str) -> Vec<f64> {
     dash.split(|c: char| c.is_ascii_whitespace() || c == ',')
         .filter(|part| !part.is_empty())
@@ -237,7 +231,6 @@ fn parse_dash_vals(dash: &str) -> Vec<f64> {
         .filter(|value| value.is_finite() && *value >= 0.)
         .collect()
 }
-
 fn write_text_typography_fields(style: &crate::font::TextStyle, target: &mut Map<String, Value>) {
     if style.leading_trim == "cap-height" {
         target.insert("leadingTrim".into(), json!("CAP_HEIGHT"));
@@ -252,7 +245,6 @@ fn write_text_typography_fields(style: &crate::font::TextStyle, target: &mut Map
         target.insert("textWritingMode".into(), json!("VERTICAL"));
     }
 }
-
 fn write_line_direction(direction: &str, line: &mut Map<String, Value>) {
     match direction {
         "rtl" => {
@@ -268,7 +260,6 @@ fn write_line_direction(direction: &str, line: &mut Map<String, Value>) {
         _ => {}
     }
 }
-
 fn cut_corner_style_enum(style: Option<crate::scene::CornerStyle>) -> &'static str {
     match style {
         None | Some(crate::scene::CornerStyle::Rounded) => "ROUNDED",
@@ -277,7 +268,6 @@ fn cut_corner_style_enum(style: Option<crate::scene::CornerStyle>) -> &'static s
         Some(crate::scene::CornerStyle::InsideArc) => "INSIDE_ARC",
     }
 }
-
 fn encode_stroke_data_entries(
     strokes: &[crate::scene::Stroke],
     stroke_paints: &[Value],
@@ -317,7 +307,6 @@ fn encode_stroke_data_entries(
         "version": 1,
     }))
 }
-
 fn figma_scope_name(scope: &str) -> Result<&'static str, Error> {
     Ok(match scope {
         "ALL_SCOPES" => "ALL_SCOPES",
@@ -351,7 +340,6 @@ fn figma_scope_name(scope: &str) -> Result<&'static str, Error> {
         }
     })
 }
-
 fn prototype_literal(value: &Value) -> Option<Value> {
     let (data_type, payload) = match value {
         Value::Bool(b) => ("BOOLEAN", json!({ "boolValue": b })),
@@ -361,11 +349,9 @@ fn prototype_literal(value: &Value) -> Option<Value> {
     };
     Some(json!({ "dataType": data_type, "resolvedDataType": data_type, "value": payload }))
 }
-
 fn position_key(idx: usize) -> String {
     format!("p{idx:06x}")
 }
-
 fn fig_key_code(key: &str) -> Option<u32> {
     Some(match key {
         "Enter" => 13,
@@ -382,10 +368,8 @@ fn fig_key_code(key: &str) -> Option<u32> {
         _ => return None,
     })
 }
-
 mod prototype_wire;
 use prototype_wire::{media_hit_time, synthesized_end_actions};
-
 fn parse_color_rgba(doc: &Document, raw: &str) -> Result<[f64; 4], Error> {
     use crate::color::{ColorSpace, parse};
     let settings = doc.color_management.unwrap_or_default();
@@ -1572,6 +1556,11 @@ impl<'a> FigExporter<'a> {
         m.insert("opacity".into(), json!(p.opacity.clamp(0., 1.)));
         m.insert("blendMode".into(), json!(blend_enum(&p.blend)));
         match p.kind.as_str() {
+            "shader" => {
+                m.insert("type".into(), json!("SOLID")); let mut rgba = parse_color_rgba(self.doc, &p.color)?; let combined_opacity = (rgba[3] * p.opacity).clamp(0., 1.); rgba[3] = 1.0;
+                m.insert("color".into(), color_json(rgba)); m.insert("opacity".into(), json!(combined_opacity));
+                if let Some(shader) = &p.shader { m.insert("shaderCode".into(), json!(shader.source)); m.insert("shaderData".into(), json!(serde_json::to_string(shader).unwrap_or_default())); }
+            }
             "solid" => {
                 m.insert("type".into(), json!("SOLID"));
                 let mut rgba = parse_color_rgba(self.doc, &p.color)?;
@@ -1931,6 +1920,13 @@ impl<'a> FigExporter<'a> {
                             color_json(parse_color_rgba(self.doc, sec)?),
                         );
                     }
+                }
+            }
+            "shader" => {
+                m.insert("type".into(), json!("GRAIN"));
+                if let Some(shader) = &e.shader {
+                    m.insert("shaderCode".into(), json!(shader.source));
+                    m.insert("shaderData".into(), json!(serde_json::to_string(shader).unwrap_or_default()));
                 }
             }
             "texture" => {
@@ -2925,6 +2921,7 @@ impl<'a> FigExporter<'a> {
             // our native .fig round trip.
             m.insert("devStatus".into(), json!(status.to_ascii_uppercase()));
         }
+        if let Some(layer) = &n.code_layer { m.insert("codeLayer".into(), json!(layer.source)); }
         if n.mask {
             m.insert("mask".into(), json!(true));
             let mt = match n.mask_type.as_deref() {

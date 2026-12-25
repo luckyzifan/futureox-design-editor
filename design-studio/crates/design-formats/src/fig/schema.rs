@@ -59,6 +59,7 @@ struct ExportSchemaFeatures {
     target_aspect_ratio: bool,
     draw_features: bool,
     grid_track_flex: bool,
+    shader_code_layer: bool,
 }
 
 fn cached_export_schema(features: ExportSchemaFeatures) -> Arc<(Vec<TypeDef>, Vec<u8>)> {
@@ -117,6 +118,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         target_aspect_ratio,
         draw_features,
         grid_track_flex,
+        shader_code_layer,
     } = features;
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         (
@@ -2150,6 +2152,21 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             ("noiseSizeVar", "VariableData", false),
         ]);
     }
+    if shader_code_layer {
+        for name in ["Paint", "Effect"] {
+            let (_, _, fields) = raw
+                .iter_mut()
+                .find(|t| t.0 == name)
+                .expect("Paint/Effect schema");
+            fields.push(("shaderCode", "string", false));
+            fields.push(("shaderData", "string", false));
+        }
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "NodeChange")
+            .expect("NodeChange schema");
+        fields.push(("codeLayer", "string", false));
+    }
     if futureox_stroke_cap {
         // Figma's StrokeCap enum has no Square/Bar endpoint marker values.
         // Keep a valid line cap in strokeCap and archive the exact Futureox
@@ -2469,6 +2486,11 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("Paint", "patternSpacing") => 37,
                         ("Paint", "opacityVar") => 38,
                         ("Paint", "interpolationColorSpace") => 41,
+                        ("Paint", "shaderCode") => 42,
+                        ("Paint", "shaderData") => 43,
+                        ("Effect", "shaderCode") => 50,
+                        ("Effect", "shaderData") => 51,
+                        ("NodeChange", "codeLayer") => 712,
                         ("Message", "blobs") => 6,
                         ("NodeChange", "devStatus") => 711,
                         ("VariableDataType", "EASING") => 22,
@@ -2762,6 +2784,19 @@ pub fn encode_snapshot(
         }
         if n.get("futureoxStrokeCap").is_some() {
             features.futureox_stroke_cap = true;
+        }
+        let shader_paint = |paint: &Value| {
+            paint.get("shaderCode").is_some() || paint.get("shaderData").is_some()
+        };
+        if n.get("codeLayer").is_some()
+            || ["fillPaints", "strokePaints"]
+                .iter()
+                .any(|key| n.get(*key).and_then(Value::as_array).is_some_and(|paints| paints.iter().any(shader_paint)))
+            || n.get("effects")
+                .and_then(Value::as_array)
+                .is_some_and(|effects| effects.iter().any(shader_paint))
+        {
+            features.shader_code_layer = true;
         }
         for key in ["gridColumnsSizing", "gridRowsSizing"] {
             if n.get(key)
