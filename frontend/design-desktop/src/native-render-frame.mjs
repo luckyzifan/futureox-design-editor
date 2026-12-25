@@ -4,6 +4,19 @@
 const METADATA_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 export const MAX_METADATA_BYTES = 64 * 1024
 export const MAX_RGBA_BYTES = 48 * 1024 * 1024
+export const NATIVE_RENDER_MAX_PENDING = 8
+/** Host-owned hard ceiling for document transport (matches DOCUMENT_BYTE_LIMIT = 512 MiB). */
+export const NATIVE_RENDER_MAX_DOCUMENT_BYTES = 512 * 1024 * 1024
+export const NATIVE_RENDER_ADMISSION_MODES = Object.freeze(['reject', 'coalesce'])
+
+/** Structured bridge failure. Codes stay stable across the IPC boundary:
+ * QUEUE_FULL and SUPERSEDED are admission signals, not render failures. */
+export class NativeRenderBridgeError extends Error {
+  constructor(code, message) {
+    super(message)
+    this.code = code
+  }
+}
 const MAX_PARTS = 65536
 function copy(parts, start, target) {
   let position = 0, written = 0

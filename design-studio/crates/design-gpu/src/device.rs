@@ -75,8 +75,8 @@ pub struct RenderedFrame {
 mod windows_program;
 pub struct NativeGpu {
     windows_sources: Option<windows_program::Sources>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
     solid_layout: wgpu::BindGroupLayout,
     float_paint: FloatPaintPipelines,
@@ -141,7 +141,7 @@ pub struct NativeGpu {
     ledger: GpuMemoryLedger,
     /// Render-pass count of the last public [`Self::render`], for draw/pass
     /// evidence in hardware tests and benchmarks.
-    last_passes: std::cell::Cell<usize>,
+    pub(crate) last_passes: std::cell::Cell<usize>,
     /// Diagnostic switch for the sampled-interval-program instances. Off
     /// keeps the historical whole-pixel rectangle batch, so byte-parity gates
     /// can render the same scene with the widened batch disabled.
@@ -165,9 +165,9 @@ pub struct NativeGpu {
     /// instance buffers. A later submission writes the differing span.
     uniform_mirror: std::cell::RefCell<Vec<u8>>,
     instance_mirror: std::cell::RefCell<Vec<u32>>,
-    curve_upload_bytes: std::cell::Cell<usize>,
-    uniform_upload_bytes: std::cell::Cell<usize>,
-    instance_upload_bytes: std::cell::Cell<usize>,
+    pub(crate) curve_upload_bytes: std::cell::Cell<usize>,
+    pub(crate) uniform_upload_bytes: std::cell::Cell<usize>,
+    pub(crate) instance_upload_bytes: std::cell::Cell<usize>,
     /// Present only when `FUTUREOX_GPU_TIMESTAMPS` opted in and the adapter
     /// exposes timestamp queries.
     timings: Option<GpuTimings>,
@@ -1980,13 +1980,13 @@ pub(crate) struct FrameStats {
     pub passes: usize,
     pub peak_texture_bytes: u64,
 }
-struct Texture {
-    texture: wgpu::Texture,
+pub(crate) struct Texture {
+    pub(crate) texture: wgpu::Texture,
     view: wgpu::TextureView,
     width: u32,
     height: u32,
     busy: bool,
-    floating: bool,
+    pub(crate) floating: bool,
     reusable: bool,
 }
 struct PendingDraw<'a> {
@@ -1999,13 +1999,13 @@ struct PendingDraw<'a> {
 }
 
 pub(crate) struct Frame<'a> {
-    gpu: &'a NativeGpu,
-    color: Option<futureox_design_kernel::color::ColorSettings>,
+    pub(crate) gpu: &'a NativeGpu,
+    pub(crate) color: Option<futureox_design_kernel::color::ColorSettings>,
     floating: bool,
-    software_raster: bool,
-    software_straight_resolved: bool,
+    pub(crate) software_raster: bool,
+    pub(crate) software_straight_resolved: bool,
     encoder: Option<wgpu::CommandEncoder>,
-    textures: Vec<Texture>,
+    pub(crate) textures: Vec<Texture>,
     free_textures: FrameFreeList,
     uniform: Option<wgpu::Buffer>,
     uniforms: Vec<u8>,
@@ -2946,7 +2946,7 @@ impl<'a> Frame<'a> {
         self.flush_pending_draws();
         self.flush_pending_plane_draws();
     }
-    fn submit(&mut self) -> wgpu::SubmissionIndex {
+    pub(crate) fn submit(&mut self) -> wgpu::SubmissionIndex {
         self.flush_all_pending();
         if !self.uniforms.is_empty() {
             let uploaded = upload_bytes(

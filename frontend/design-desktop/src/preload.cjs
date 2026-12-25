@@ -1,6 +1,6 @@
 'use strict'
 // Sandboxed preloads can require Electron, but must not expose it or ipcRenderer.
-const { contextBridge, ipcRenderer, webUtils } = require('electron')
+const { contextBridge, ipcRenderer, sharedTexture, webUtils } = require('electron')
 // Sandboxed preload cannot import local host modules. Accept only the host's
 // canonical numeric argument, with the same launch bounds as the pure parser.
 const gpuBudgetMaxPrefix = '--core-gpu-budget-max-mib='
@@ -673,9 +673,59 @@ contextBridge.exposeInMainWorld(
     }),
     nativeRender: Object.freeze({
       load: (value) => ipcRenderer.invoke('native-render:load', value),
-      frame: (options, pan, intent) => ipcRenderer.invoke('native-render:frame', options, pan, intent),
+      frame: (options, pan, intent, transport) =>
+        transport === undefined
+          ? ipcRenderer.invoke('native-render:frame', options, pan, intent)
+          : ipcRenderer.invoke('native-render:frame', options, pan, intent, transport),
       stop: () => ipcRenderer.invoke('native-render:stop'),
       stats: () => ipcRenderer.invoke('native-render:stats'),
+      onSharedTextureFrame: (callback) => {
+        if (typeof callback !== 'function') throw new TypeError('Expected a callback')
+        if (!sharedTexture || typeof sharedTexture.setSharedTextureReceiver !== 'function') {
+          return () => {}
+        }
+        let active = true
+        sharedTexture.setSharedTextureReceiver(async (received, meta) => {
+          const imported = received?.importedSharedTexture
+          if (!active || !imported) {
+            try { imported?.release?.() } catch {}
+            return
+          }
+          let released = false
+          const release = () => {
+            if (released) return
+            released = true
+            try { imported.release() } catch {}
+          }
+          const payload = Object.freeze({
+            frameId: typeof meta?.frameId === 'number' && Number.isSafeInteger(meta.frameId) ? meta.frameId : 0,
+            width: typeof meta?.width === 'number' && Number.isSafeInteger(meta.width) ? meta.width : 0,
+            height: typeof meta?.height === 'number' && Number.isSafeInteger(meta.height) ? meta.height : 0,
+            stats: meta?.stats && typeof meta.stats === 'object' && !Array.isArray(meta.stats) ? meta.stats : {},
+            getVideoFrame: () => {
+              if (released) throw new Error('Shared texture frame already released')
+              return imported.getVideoFrame()
+            },
+            release,
+          })
+          try {
+            await callback(payload)
+          } finally {
+            release()
+          }
+        })
+        void ipcRenderer.invoke('native-render:shared-texture-receiver', true).catch(() => {})
+        return () => {
+          if (!active) return
+          active = false
+          try {
+            sharedTexture.setSharedTextureReceiver(async (received) => {
+              try { received?.importedSharedTexture?.release?.() } catch {}
+            })
+          } catch {}
+          void ipcRenderer.invoke('native-render:shared-texture-receiver', false).catch(() => {})
+        }
+      },
     }),
     // Latest E6 four-bucket GPU memory breakdown as a JSON string, or null
     // when no native frame has rendered yet (GpuMemoryPanel consumes this).
