@@ -408,15 +408,15 @@ export function mountGestureFollow(host: HTMLElement, options: {
   let holding = false
   let waiting: DesignDocument | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
-  // An overlay that draws no selection polygon (Sketch layer move) must not
-  // hide the live selection box and handles while it holds committed pixels:
-  // the authored document already owns the correct new geometry.
-  const revealSelectionOnHold = !options.drawSelection
+  // A commit hold must not conceal the live selection box and handles while
+  // exact pixels arrive: the authored document already owns the correct new
+  // geometry. When the active-drag polygon is replaced on hold, hide it so the
+  // restored authored chrome is not drawn twice.
   const layer: GestureFollowLayer = {
     leaf: options.leaf === true,
     get holding() { return holding },
     get waiting() { return waiting },
-    reconceal(host) { if (!destroyed && !(holding && revealSelectionOnHold)) concealCanvasFeedback(host, options.ids, hidden) },
+    reconceal(host) { if (!destroyed && !holding) concealCanvasFeedback(host, options.ids, hidden) },
     place(worldDelta, screen, degrees) {
       if (destroyed) return
       const started = import.meta.env.DEV ? performance.now() : 0
@@ -448,12 +448,14 @@ export function mountGestureFollow(host: HTMLElement, options: {
     holdForCommit() {
       holding = true
       hint.style.display = 'none'
-      if (revealSelectionOnHold) restoreCanvasFeedbackVisibility(hidden)
+      if (polygon) polygon.style.display = 'none'
+      restoreCanvasFeedbackVisibility(hidden)
     },
     waitFor(document) {
       holding = true
       waiting = document
-      if (revealSelectionOnHold) restoreCanvasFeedbackVisibility(hidden)
+      if (polygon) polygon.style.display = 'none'
+      restoreCanvasFeedbackVisibility(hidden)
       clearTimeout(timer)
       // Exact pixels replace this preview. If they never arrive, uncover the
       // canvas anyway so a commit cannot stay hidden behind the snapshot.

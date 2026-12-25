@@ -472,7 +472,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const gpuPreviewAvailable = !canvasFilterEdit && !outlines && !!gpuMove.current?.covers(interactionDocument, state.selection, view)
   const exactRotation = drag.current?.kind === 'rotate' && !!drag.current.renderRotationRaster
   const vectorPreviewSupport = useMemo(() => ({ document: interactionDocument, pageId: state.page,
-    supported: !canvasFilterEdit && !residentWebgpuEditSync && !gpuPreviewAvailable && !exactRotation && supportsEditPreview(interactionDocument, state.page) }),
+    supported: !canvasFilterEdit && !residentWebgpuEditSync && !gpuPreviewAvailable && !exactRotation && !(interactionDocument.colorManagement && renderExecutionPolicy.hdrCompositing) && supportsEditPreview(interactionDocument, state.page) }),
     [interactionDocument, state.page, residentWebgpuEditSync, gpuPreviewAvailable, canvasFilterEdit, exactRotation])
   const vectorPreviewSupported = vectorPreviewSupport.supported
   const domEditPreviewSupported = !outlines && !canvasFilterEdit && !residentWebgpuEditSync && !gpuPreviewAvailable &&
