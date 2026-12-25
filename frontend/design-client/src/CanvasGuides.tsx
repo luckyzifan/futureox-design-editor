@@ -380,7 +380,9 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const dragOrigin=(e:React.PointerEvent)=>{
     if(e.button!==0||guidesLocked||editor.state.busy||editor.interactionActive||editor.state.tool!=='select')return
     e.preventDefault();e.stopPropagation()
-    host.current?.setPointerCapture(e.pointerId)
+    // Capture on the origin itself: pointer events still bubble to the guide
+    // layer, and the browser's click/double-click target stays the origin.
+    e.currentTarget.setPointerCapture(e.pointerId)
     originDrag.current={pointer:e.pointerId,start:{x:e.clientX,y:e.clientY},started:false,session:editor.sessionGeneration}
   }
   const handleOriginDoubleClick = (e: React.MouseEvent) => {
