@@ -22,6 +22,7 @@ import {
   loadCodeConnectMappings,
   removeCodeConnectMapping,
   removeCodeConnectMappingPersisted,
+  resolveCodeConnectMappingsForNode,
   saveCodeConnectMapping,
   saveCodeConnectMappingPersisted,
   subscribeCodeConnectStore,
@@ -91,6 +92,8 @@ type Copy = {
   persistentRemoved: string
   persistentEntryCount: (count: number) => string
   persistentEntryHint: string
+  inheritedFromComponent: string
+  inheritedFromComponentSet: string
 }
 
 const COPY: Record<InterfaceLocale, Copy> = {
@@ -152,6 +155,8 @@ const COPY: Record<InterfaceLocale, Copy> = {
     persistentRemoved: '已从本机映射中移除。',
     persistentEntryCount: count => `此文档有 ${count} 条本机 Code Connect 映射`,
     persistentEntryHint: '保存在本机并与本机 MCP 工具共享；不会修改设计文档或连接 Figma 云服务。',
+    inheritedFromComponent: '继承自主组件',
+    inheritedFromComponentSet: '继承自父组件集',
   },
   en: {
     title: 'Code Connect',
@@ -211,6 +216,8 @@ const COPY: Record<InterfaceLocale, Copy> = {
     persistentRemoved: 'Removed from local mappings.',
     persistentEntryCount: count => `This document has ${count} local Code Connect mapping${count === 1 ? '' : 's'}`,
     persistentEntryHint: 'Stored locally and shared with local MCP tools; never modifies the design document or contacts Figma cloud services.',
+    inheritedFromComponent: 'Inherited from component',
+    inheritedFromComponentSet: 'Inherited from component set',
   },
 }
 
@@ -583,12 +590,26 @@ export function DevCodeConnectEntry({ editor, document, selection, locale }: {
   const triggerRef = useRef<HTMLButtonElement>(null)
   const { host, mappings } = useDocumentCodeConnect(document)
   const context = useMemo(() => codeConnectSelectionTarget(document, selection), [document, selection])
+  const resolvedMappings = useMemo(
+    () => (context ? resolveCodeConnectMappingsForNode(document, context.nodeId, mappings) : []),
+    [context, document, mappings],
+  )
   const count = useMemo(() => mappings.filter(mapping => codeConnectMappingReferenceStatus(document, mapping).valid).length, [mappings, document])
   return <section aria-label="Code Connect" className="dev-code-connect" data-testid="dev-code-connect">
     <h3>{text.title}</h3>
     <p className="muted" style={{ fontSize: 11, margin: '4px 0' }}>
       {context ? text.selectedTarget(context.name, roleLabel(text, context.role)) : text.noSelectedTarget}
     </p>
+    {resolvedMappings.length > 0 && <ul className="code-connect-list" data-testid="dev-code-connect-resolved" style={{ margin: '4px 0' }}>
+      {resolvedMappings.map(({ mapping, inheritedFrom }) => <li key={codeConnectMappingKey(mapping.nodeId, mapping.label)} data-testid="dev-code-connect-resolved-item" data-inherited-from={inheritedFrom}>
+        <span className="code-connect-target-name">{mapping.componentName}</span>
+        <span className="code-connect-meta">
+          <span>{mapping.label}</span>
+          {inheritedFrom && <span>{inheritedFrom === 'componentSet' ? text.inheritedFromComponentSet : text.inheritedFromComponent}</span>}
+        </span>
+        <code className="code-connect-source">{mapping.source}</code>
+      </li>)}
+    </ul>}
     <p className="muted" style={{ fontSize: 11, margin: '4px 0' }}>
       {host ? text.persistentEntryCount(count) : text.entryCount(count)}
     </p>

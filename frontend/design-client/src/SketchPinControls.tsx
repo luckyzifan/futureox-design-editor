@@ -4,7 +4,7 @@ import { selectionLocalBounds } from './canvas-view'
 import { dispatchEditorCommand } from './editor-commands'
 import type { Editor } from './engine'
 import { allParents } from './geometry'
-import { editSketchPin, setSketchPinPreset, syncSketchUnpinnedAxes } from './layout-constraints'
+import { editSketchPin, effectiveSketchAxisPin, isSketchEdgePinned, setSketchPinPreset, syncSketchUnpinnedAxes } from './layout-constraints'
 import { applyNodeSizing, sketchRelativeRatio } from './layout-sizing'
 import type { DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
@@ -51,9 +51,9 @@ export function SketchPinControls({ editor, node, disabled }: { editor: Editor; 
       setMenu({ point: { x: bounds.left, y: bounds.bottom }, trigger: event.target, version: editor.state.version })
     }}>
     {edges.map(([edge, axis, anchor, label]) => {
-      const current = node.constraints?.[axis]
+      const current = effectiveSketchAxisPin(node.constraints, axis)
       return <button type="button" key={edge} className={`constraint-edge edge-${edge}`} aria-label={tr(label)}
-        title={tr('按住 Option 修改此轴的固定')} aria-pressed={current === anchor || current === 'stretch'} disabled={disabled}
+        title={tr('按住 Option 修改此轴的固定')} aria-pressed={isSketchEdgePinned(current, anchor)} disabled={disabled}
         onClick={event => {
           const alternate = event.altKey
           editor.updateProperties([node.id], target => editSketchPin(target, axis, anchor, alternate), '修改约束')

@@ -34,7 +34,7 @@ import { SelectionCommandError, assertStructuralParent, directChildInParent, low
 import { absoluteSizing, clearNonLayoutSizing, reconcileWrappedSizing, restoreCanvasDropSizing } from './layout-sizing'
 import { setLayoutProperties, switchToGridLayout } from './layout-properties'
 import { uprightTransformPatches } from './text-transform'
-import { mirrorAutoLayoutNode } from './figma-flip'
+import { hasFlippedFrameChanges, mirrorFlippedFrameNode } from './figma-flip'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { layerExpanded } from './layer-tree'
@@ -4932,9 +4932,9 @@ export class Editor {
     const keepFramesUpright = (m[0] * m[3] - m[1] * m[2]) < 0
     const worlds = new Map(ids.map(id => [id, worldMatrix(doc, id, parents)]))
     const flips = new Map<string, import('./figma-flip').FlipAxis>()
-    const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worlds.get(id)!) })), parents, { keepFramesUpright, layoutFlips: flips })
+    const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worlds.get(id)!) })), parents, { keepFramesUpright, frameFlips: flips })
     const targetIds = Object.keys(patches)
-    if (!targetIds.length && !flips.size) return
+    if (!targetIds.length && !hasFlippedFrameChanges(doc, flips)) return
     this.change(label, (d) => {
       for (const id of targetIds) {
         const target = d.nodes[id]
@@ -4944,7 +4944,7 @@ export class Editor {
       }
       for (const [id, axis] of flips) {
         const target = d.nodes[id]
-        if (target) mirrorAutoLayoutNode(target, axis, d)
+        if (target) mirrorFlippedFrameNode(target, axis, d)
       }
     })
     if (pivotWorld) repinSelectionPivot(this, pivotWorld)

@@ -905,12 +905,14 @@ test('#5151.7 single-corner rounded keeps other smooth corners and detach guards
   const section = node('section', 10, 10, 200, 150)
   const variant = node('frame', 0, 0, 100, 100)
   variant.component = { variants: { State: 'Default' }, properties: {} }
+  const keepVariant = node('frame', 220, 10, 60, 100)
+  keepVariant.component = { variants: { State: 'Hover' }, properties: {} }
   const vtext = node('text', 0, 0, 60, 20)
   vtext.text = 'V'
   variant.children = [vtext.id]
   section.children = [variant.id]
-  set.children = [section.id]
-  setDoc.nodes = { [set.id]: set, [section.id]: section, [variant.id]: variant, [vtext.id]: vtext }
+  set.children = [section.id, keepVariant.id]
+  setDoc.nodes = { [set.id]: set, [section.id]: section, [variant.id]: variant, [keepVariant.id]: keepVariant, [vtext.id]: vtext }
   setDoc.pages[0].children = [set.id]
   const setEditor = editorFor(setDoc)
   let confirm: (() => void) | undefined

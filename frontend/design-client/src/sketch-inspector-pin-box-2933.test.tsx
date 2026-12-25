@@ -83,10 +83,17 @@ test('#2933 a Sketch layer inside an artboard keeps an enabled pin box with clea
   // Width and height toggles are marked for the corner placement.
   expect(toggles().map(button => button.className)).toEqual(['pin-sizing-toggle pin-sizing-width', 'pin-sizing-toggle pin-sizing-height'])
   expect(toggles().map(button => button.getAttribute('aria-label'))).toEqual(['固定宽度', '固定高度'])
-  // The box still pins: the right edge pin writes a constraint.
+  // The box reflects the kernel's default top-left pin and clicking right adds
+  // the right pin ('stretch') without mutating the untouched vertical axis (#7086).
+  expect(box.querySelector<HTMLButtonElement>('.edge-left')!.getAttribute('aria-pressed')).toBe('true')
+  expect(box.querySelector<HTMLButtonElement>('.edge-top')!.getAttribute('aria-pressed')).toBe('true')
   await act(async () => { box.querySelector<HTMLButtonElement>('.edge-right')!.click() })
   const id = instance.state.selection[0]
+  expect(instance.state.doc.nodes[id].constraints?.horizontal).toBe('stretch')
+  expect(instance.state.doc.nodes[id].constraints?.vertical).toBe('start')
+  await act(async () => { box.querySelector<HTMLButtonElement>('.edge-left')!.click() })
   expect(instance.state.doc.nodes[id].constraints?.horizontal).toBe('end')
+  expect(instance.state.doc.nodes[id].constraints?.vertical).toBe('start')
 })
 
 test('#2933 the fixed-size toggle still writes the sizing mode', async () => {

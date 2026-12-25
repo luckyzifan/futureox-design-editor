@@ -2,13 +2,14 @@ import type { Bounds, DesignDocument, DesignNode, Matrix } from './model'
 import type { CommittedEditReceipt, Editor } from './engine'
 import { allParents, apply, around, bounds, boxPoints, inverse, multiply, scene, subtreeWorldBox, translate, worldMatrix } from './geometry'
 import { repeatAfterLocalTransform } from './repeat-transforms'
-import { mirrorAutoLayoutNode } from './figma-flip'
+import { hasFlippedFrameChanges, mirrorFlippedFrameNode } from './figma-flip'
 import type { AlignCommand } from './align-engine'
 import { uprightTransformPatches, type WorldTransformTarget } from './text-transform'
 import { isEffectivelyLocked } from './layer-lock'
 import { disabledOverrideFields } from './disabled-override-fields'
 import { clearBindingOverride } from './components'
 import { remapTextRunBindings, updateTextLayerTitle } from './text'
+import { variantOwner } from './sketch-variants'
 
 /** Resolve the nearest enclosing frame or section ancestor of `id`, if any. */
 export function enclosingFrameId(
@@ -48,6 +49,12 @@ export function isMultiFrameSelection(
       p = parents.get(p)
     }
     if (ancestorSelected) continue
+    // Variants inside a Component Set act as distinct peer frames during
+    // Figma Multi-edit variants (`Q`) even though they share one set container.
+    if (node.kind === 'frame' && node.component && !node.instanceOrigin && variantOwner(doc, id, parents)?.componentSet) {
+      frames.add(id)
+      continue
+    }
     const frameId = enclosingFrameId(doc, id, parents)
     if (!frameId) return false
     frames.add(frameId)
@@ -162,9 +169,21 @@ export function multiFrameLocalTransform(
   // Shift+H / Shift+V, so upright flipping is no longer a Figma-only rule.
   const keepFramesUpright =
     mode === 'flip-horizontal' || mode === 'flip-vertical'
-  for (const id of ids) {
+  const eligible = ids.filter((id) => {
     const node = doc.nodes[id]
-    if (!node || isEffectivelyLocked(doc, id, parents) || node.instanceOrigin || node.kind === 'section') continue
+    return !!node && !isEffectivelyLocked(doc, id, parents) && !node.instanceOrigin && node.kind !== 'section'
+  })
+  const eligibleSet = new Set(eligible)
+  for (const id of eligible) {
+    let ancestor = parents.get(id)
+    let ancestorSelected = false
+    while (ancestor && doc.nodes[ancestor]) {
+      if (eligibleSet.has(ancestor)) { ancestorSelected = true; break }
+      ancestor = parents.get(ancestor)
+    }
+    if (ancestorSelected) continue
+    const node = doc.nodes[id]
+    if (!node) continue
     const wm = worldMatrix(doc, id, parents)
     // Sketch groups measure their children at render time; measure the subtree
     // so a stale stored frame cannot misplace the rotation center (#5833).
@@ -191,9 +210,9 @@ export function multiFrameLocalTransform(
     targets.push({ id, world: raw })
   }
   if (!targets.length) return false
-  const patches = uprightTransformPatches(doc, targets, parents, { keepFramesUpright, layoutFlips: flips })
+  const patches = uprightTransformPatches(doc, targets, parents, { keepFramesUpright, frameFlips: flips })
   const targetIds = Object.keys(patches)
-  if (!targetIds.length && !flips.size) return true
+  if (!targetIds.length && !hasFlippedFrameChanges(doc, flips)) return true
   const result = editor.change(label, (draft) => {
     for (const id of targetIds) {
       const target = draft.nodes[id]
@@ -203,7 +222,7 @@ export function multiFrameLocalTransform(
     }
     for (const [id, axis] of flips) {
       const target = draft.nodes[id]
-      if (target) mirrorAutoLayoutNode(target, axis, draft)
+      if (target) mirrorFlippedFrameNode(target, axis, draft)
     }
   })
   return result?.status !== 'rejected'

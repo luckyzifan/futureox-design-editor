@@ -67,12 +67,22 @@ test('#5872 Sketch multi-selection shows the Sketch pin box + Auto Pin instead o
     .toEqual(['顶部', '左侧', '右侧', '底部', '自动固定选区'])
 
   const right = box!.querySelector<HTMLButtonElement>('.edge-right')!
+  const left = box!.querySelector<HTMLButtonElement>('.edge-left')!
+  expect(left.getAttribute('aria-pressed')).toBe('true')
+  expect(right.getAttribute('aria-pressed')).toBe('false')
   await act(async () => right.click())
   for (const child of children) {
-    expect(instance.state.doc.nodes[child.id].constraints).toMatchObject({ horizontal: 'end', vertical: 'scale' })
-    expect(instance.state.doc.nodes[child.id].bindings?.sketchFixedUnpinnedAxes).toBe('[false,true]')
+    // Untouched vertical axis keeps the kernel's default 'start' pin (#7086).
+    expect(instance.state.doc.nodes[child.id].constraints).toMatchObject({ horizontal: 'stretch', vertical: 'start' })
+    expect(instance.state.doc.nodes[child.id].bindings?.sketchFixedUnpinnedAxes).toBeUndefined()
   }
   expect(right.getAttribute('aria-pressed')).toBe('true')
+  await act(async () => left.click())
+  for (const child of children) {
+    expect(instance.state.doc.nodes[child.id].constraints).toMatchObject({ horizontal: 'end', vertical: 'start' })
+    expect(instance.state.doc.nodes[child.id].bindings?.sketchFixedUnpinnedAxes).toBeUndefined()
+  }
+  await act(async () => instance.undo())
   await act(async () => instance.undo())
   expect(children.every(child => instance.state.doc.nodes[child.id].constraints === undefined)).toBe(true)
 

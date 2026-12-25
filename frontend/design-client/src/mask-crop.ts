@@ -71,7 +71,7 @@ export function maskCropBySibling(doc: DesignDocument, pageId?: string): Map<str
       if (isActiveSiblingMask(node)) maskId = id
       else if (node.maskChain === 'break') maskId = undefined
       else if (maskId) result.set(id, { maskId })
-      if (node.children.length) visit(node.children)
+      if (node.children.length && !node.booleanOperation) visit(node.children)
     }
   }
   if (pageId !== undefined) {

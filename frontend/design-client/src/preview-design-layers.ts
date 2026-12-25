@@ -15,6 +15,7 @@ import {
   type CodeConnectMapping,
 } from './code-connect'
 import * as Components from './components'
+import { variantMembers, variantOwner } from './sketch-variants'
 import { effectiveVariableModesForNode, variableValue } from './design-system'
 import type { Editor } from './engine'
 import { allParents } from './geometry'
@@ -413,49 +414,137 @@ function defaultPreviewOrigin(doc: DesignDocument, pageId: string): Point {
   return { x: maxRight + 80, y: Number.isFinite(minY) ? minY : 0 }
 }
 
+type CodeConnectCandidate = {
+  mapping: CodeConnectMapping
+  componentId: string
+  componentName: string
+  componentSetId?: string
+  variantIds?: readonly string[]
+}
+
+function componentSetVariantIds(doc: DesignDocument, set: DesignNode): string[] {
+  return variantMembers(doc, set).filter((memberId) => {
+    const member = doc.nodes[memberId]
+    return Boolean(member?.component && !member.instanceOrigin)
+  })
+}
+
 function resolveCodeConnectCandidates(
   doc: DesignDocument,
   options: PreviewLayerBuildOptions,
-): { mapping: CodeConnectMapping; componentId: string; componentName: string }[] {
+): CodeConnectCandidate[] {
   const raw = options.mappings ?? listCodeConnectMappings(doc.id)
-  const resolved: { mapping: CodeConnectMapping; componentId: string; componentName: string }[] = []
+  const resolved: CodeConnectCandidate[] = []
+  const parents = allParents(doc)
   const sorted = [...raw].sort((a, b) => `${a.componentName}\u0000${a.nodeId}\u0000${a.label}`.localeCompare(`${b.componentName}\u0000${b.nodeId}\u0000${b.label}`))
   for (const mapping of sorted) {
     if (!codeConnectMappingReferenceStatus(doc, mapping).valid) continue
     const target = doc.nodes[mapping.nodeId]
-    const componentId = target?.component ? target.id : doc.nodes[mapping.componentId]?.component ? mapping.componentId : undefined
-    if (!componentId) continue
-    const component = doc.nodes[componentId]
-    const componentName = (mapping.componentName || component?.name || '').trim()
-    resolved.push({ mapping, componentId, componentName })
+    const componentNode = target?.component
+      ? target
+      : doc.nodes[mapping.componentId]?.component
+        ? doc.nodes[mapping.componentId]
+        : undefined
+    if (componentNode) {
+      const owner = variantOwner(doc, componentNode.id, parents)
+      const componentSetId = owner?.componentSet ? owner.id : undefined
+      const componentName = (mapping.componentName || componentNode.name || '').trim()
+      resolved.push({ mapping, componentId: componentNode.id, componentName, ...(componentSetId ? { componentSetId } : {}) })
+      continue
+    }
+    const setNode = target?.componentSet === true
+      ? target
+      : doc.nodes[mapping.componentId]?.componentSet === true
+        ? doc.nodes[mapping.componentId]
+        : undefined
+    if (!setNode) continue
+    const variantIds = componentSetVariantIds(doc, setNode)
+    if (!variantIds.length) continue
+    const componentName = (mapping.componentName || setNode.name || '').trim()
+    resolved.push({
+      mapping,
+      componentId: variantIds[0],
+      componentName,
+      componentSetId: setNode.id,
+      variantIds,
+    })
   }
   return resolved
 }
 
+function pickCandidateComponentId(
+  snapshotNode: PreviewSnapshotNode,
+  candidate: CodeConnectCandidate,
+  doc: DesignDocument,
+): string {
+  const variants = candidate.variantIds
+  if (!variants?.length) return candidate.componentId
+  const snapshotNodeId = snapshotNode.nodeId?.trim()
+  if (snapshotNodeId) {
+    if (variants.includes(snapshotNodeId)) return snapshotNodeId
+    const instComponentId = doc.nodes[snapshotNodeId]?.instance?.componentId
+    if (instComponentId && variants.includes(instComponentId)) return instComponentId
+  }
+  const snapshotName = snapshotNode.name?.trim().toLowerCase()
+  if (snapshotName) {
+    const byName = variants.find((id) => (doc.nodes[id]?.name || '').trim().toLowerCase() === snapshotName)
+    if (byName) return byName
+  }
+  return candidate.componentId
+}
+
 function matchCodeConnect(
   snapshotNode: PreviewSnapshotNode,
-  candidates: readonly { mapping: CodeConnectMapping; componentId: string; componentName: string }[],
+  candidates: readonly CodeConnectCandidate[],
   doc: DesignDocument,
 ): ResolvedComponent | undefined {
   if (!candidates.length) return undefined
   const nodeId = snapshotNode.nodeId?.trim()
   if (nodeId) {
     const direct = candidates.find((candidate) => candidate.mapping.nodeId === nodeId)
-    if (direct) return { componentId: direct.componentId, componentName: direct.componentName, mappingKey: `${direct.mapping.nodeId}\u0000${direct.mapping.label}` }
+    if (direct) {
+      return {
+        componentId: pickCandidateComponentId(snapshotNode, direct, doc),
+        componentName: direct.componentName,
+        mappingKey: `${direct.mapping.nodeId}\u0000${direct.mapping.label}`,
+      }
+    }
+    const target = doc.nodes[nodeId]
+    const targetComponentId = target?.instance?.componentId ?? (target?.component ? target.id : undefined)
+    if (targetComponentId) {
+      const inherited = candidates.find(
+        (candidate) => candidate.variantIds?.includes(targetComponentId) && candidate.mapping.nodeId === candidate.componentSetId,
+      )
+      if (inherited) {
+        return {
+          componentId: targetComponentId,
+          componentName: inherited.componentName,
+          mappingKey: `${inherited.mapping.nodeId}\u0000${inherited.mapping.label}`,
+        }
+      }
+    }
   }
   const componentName = snapshotNode.component?.trim()
   if (!componentName) return undefined
   const lower = componentName.toLowerCase()
-  const byMapping = candidates.find((candidate) => {
+  const matchesName = (candidate: CodeConnectCandidate) => {
     const target = doc.nodes[candidate.mapping.nodeId]
     const component = doc.nodes[candidate.componentId]
+    const set = candidate.componentSetId ? doc.nodes[candidate.componentSetId] : undefined
     return candidate.componentName.toLowerCase() === lower ||
       (candidate.mapping.label || '').trim().toLowerCase() === lower ||
       (target?.name || '').trim().toLowerCase() === lower ||
-      (component?.name || '').trim().toLowerCase() === lower
-  })
+      (component?.name || '').trim().toLowerCase() === lower ||
+      (set?.name || '').trim().toLowerCase() === lower
+  }
+  const byMapping = candidates.find((candidate) => !candidate.variantIds && matchesName(candidate))
+    ?? candidates.find(matchesName)
   if (!byMapping) return undefined
-  return { componentId: byMapping.componentId, componentName: byMapping.componentName, mappingKey: `${byMapping.mapping.nodeId}\u0000${byMapping.mapping.label}` }
+  return {
+    componentId: pickCandidateComponentId(snapshotNode, byMapping, doc),
+    componentName: byMapping.componentName,
+    mappingKey: `${byMapping.mapping.nodeId}\u0000${byMapping.mapping.label}`,
+  }
 }
 
 type InsertContext = {
@@ -465,7 +554,7 @@ type InsertContext = {
   maxNodes: number
   locale: 'zh-CN' | 'en'
   resolveFontId: (family: string) => string | undefined
-  codeConnect: readonly { mapping: CodeConnectMapping; componentId: string; componentName: string }[]
+  codeConnect: readonly CodeConnectCandidate[]
   rootSnapshot: PreviewSnapshotNode
   restoreComponents: boolean
 }
@@ -935,6 +1024,28 @@ function buildPreviewLayers(
   const rootRect = snapshot.root.rect
   const width = clampNumber(Number.isFinite(snapshot.width) && snapshot.width > 0 ? snapshot.width : rootRect.width > 0 ? rootRect.width : 1, 0.01, 1e7)
   const height = clampNumber(Number.isFinite(snapshot.height) && snapshot.height > 0 ? snapshot.height : rootRect.height > 0 ? rootRect.height : 1, 0.01, 1e7)
+  if (options.restoreComponents !== false && mappings.length > 0) {
+    const rootMatch = matchCodeConnect(snapshot.root, mappings, doc)
+    if (rootMatch) {
+      const created = Components.insertInstance(doc, rootMatch.componentId, pageId, origin)
+      const instance = doc.nodes[created]
+      if (instance) {
+        instance.name = cleanName(options.name || snapshot.root.name || rootMatch.componentName, rootMatch.componentName || 'Component')
+        instance.transform = [1, 0, 0, 1, origin.x, origin.y]
+        if (width >= 0.01 && height >= 0.01) {
+          instance.width = width
+          instance.height = height
+        }
+        const opacity = parsePx(snapshot.root.style.opacity)
+        if (opacity !== null) instance.opacity = clampNumber(opacity, 0, 1)
+        report.nodeIds.push(created)
+        report.layers.push(created)
+        report.codeConnectInstances.push(instance.name)
+        report.layerCount += 1
+        return { roots: [created], report }
+      }
+    }
+  }
   const root = node('frame', origin.x, origin.y, width, height)
   const defaultName = PREVIEW_LAYER_TEXT[locale].defaultName
   root.name = cleanName(options.name, defaultName)
