@@ -1,4 +1,5 @@
 /** Sketch image masking actions (Layer > Mask > Mask Image). */
+import { parentRebaseMatrix, rebaseNodeAnimations } from './animation-rebase'
 import type { Editor } from './engine'
 import { cloneValue } from './draft'
 import { allParents, type ParentMap } from './geometry'
@@ -193,10 +194,14 @@ export function applyMaskImage(editor: Editor): boolean {
     const index = list.indexOf(id)
     if (index < 0) throw new Error('Image layer parent changed')
     const sibling = cloneValue(mask)
+    const wrapper = cloneValue(group)
+    wrapper.transform = cloneValue(image.transform)
     draft.nodes[sibling.id] = sibling
-    draft.nodes[group.id] = cloneValue(group)
-    list.splice(index, 1, group.id)
+    draft.nodes[wrapper.id] = wrapper
+    list.splice(index, 1, wrapper.id)
+    const rebase = parentRebaseMatrix([1, 0, 0, 1, 0, 0], wrapper.transform)
     image.transform = [1, 0, 0, 1, 0, 0]
+    if (rebase) rebaseNodeAnimations(draft, [image.id], rebase)
     delete image.constraints
     delete image.sizing
     delete image.repeat

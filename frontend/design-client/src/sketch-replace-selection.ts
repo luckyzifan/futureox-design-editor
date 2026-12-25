@@ -1,6 +1,7 @@
 import { family, insertInstance, swapInstance } from './components'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
+import { allParents } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 import { interfacePreference } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
@@ -21,6 +22,13 @@ export type ReplaceSelection = {
   base: DesignDocument
 }
 
+function insideBooleanOperation(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>): boolean {
+  for (let at = parents.get(id); at && doc.nodes[at]; at = parents.get(at)) {
+    if (doc.nodes[at].booleanOperation) return true
+  }
+  return false
+}
+
 function eligible(editor:Editor,kind:SketchReplaceKind) {
   if (editor.readOnly || interfacePreference.getSnapshot().uiMode !== 'sketch' || editor.state.busy || editor.interactionActive) return []
   const {doc,page}=editor.state, parents=editor.parentMap(doc)
@@ -33,12 +41,15 @@ function eligible(editor:Editor,kind:SketchReplaceKind) {
       if (n.instance) return []
     } else if (kind==='text') {
       if (n.instance || n.kind!=='text') return []
-    } else if (!n.instance) {
-      const pending=[id]
-      while (pending.length) {
-        const child=doc.nodes[pending.pop()!]
-        if (child.component || child.componentSet || child.locked || child.mask) return []
-        if (!child.instance) for (const key of child.children) pending.push(key)
+    } else {
+      if (insideBooleanOperation(doc, id, parents)) return []
+      if (!n.instance) {
+        const pending=[id]
+        while (pending.length) {
+          const child=doc.nodes[pending.pop()!]
+          if (child.component || child.componentSet || child.locked || child.mask) return []
+          if (!child.instance) for (const key of child.children) pending.push(key)
+        }
       }
     }
   }
@@ -65,6 +76,9 @@ export function sketchReplacementCandidates(target:ReplaceSelection) {
 /** Keep authored placement identity and sibling index. Never flatten a
  * component to pictures or replace the main definition with a copy. */
 function replaceComponent(doc:DesignDocument, page:string, n:DesignNode, source:string, parent:string|undefined) {
+  if (insideBooleanOperation(doc, n.id, allParents(doc))) {
+    throw new Error('不能将布尔运算操作数替换为组件。')
+  }
   const bounds={width:n.width,height:n.height}
   if (n.instance) {
     const prefs=interfacePreference.getSnapshot()

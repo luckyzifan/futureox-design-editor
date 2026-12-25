@@ -159,7 +159,8 @@ function parseStyleAttribute(style: string, state: StyleState) {
   }
 }
 
-const blockTags = new Set(['p', 'div', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'section', 'article', 'header', 'footer', 'main', 'nav', 'aside'])
+const blockTags = new Set(['p', 'div', 'li', 'tr', 'ul', 'ol', 'table', 'dl', 'dt', 'dd', 'caption', 'figure', 'figcaption', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'section', 'article', 'header', 'footer', 'main', 'nav', 'aside'])
+const structuralStyleTags = new Set(['tbody', 'thead', 'tfoot', 'body', 'html'])
 const formattingTags = new Set(['b', 'strong', 'i', 'em', 'u', 'ins', 's', 'strike', 'del', 'span', 'font', 'a', 'code', 'td', 'th', 'mark', 'label', 'small', 'sub', 'sup', 'abbr', 'cite', 'q', 'time', 'kbd', 'samp', 'var'])
 const tableCellTags = new Set(['td', 'th'])
 
@@ -315,7 +316,7 @@ export function parseRichTextHtml(input: string): ParsedRichText | null {
         if (parsed) next.color = parsed
       }
       const nextPre: boolean = preformatted || tag === 'pre' || (decodedStyle ? preservesWhitespaceStyle(decodedStyle) : false)
-      if (tag === 'span' || formattingTags.has(tag) || blockTags.has(tag)) {
+      if (tag === 'span' || formattingTags.has(tag) || blockTags.has(tag) || structuralStyleTags.has(tag)) {
         if (!selfClosing) {
           stack.push({ tag, prev: state, prevPre: preformatted })
           state = next
@@ -601,6 +602,8 @@ export function parseRichTextRtf(input: string): ParsedRichText | null {
     const next = input[i + 1]
     if (next === undefined) break
     if (next === '\\' || next === '{' || next === '}') { append(next); i += 2; continue }
+    if (next === '\n') { append('\n'); i += 2; continue }
+    if (next === '\r') { append('\n'); i += input[i + 2] === '\n' ? 3 : 2; continue }
     if (next === '~') { append('\u00a0'); i += 2; continue }
     if (next === '-' || next === '_') { i += 2; continue }
     if (next === '*') {

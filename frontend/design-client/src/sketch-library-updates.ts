@@ -5,6 +5,7 @@ import type { Editor } from './engine'
 import type { InterfaceLocale } from './interface-preference'
 import type { DesignDocument, DesignNode } from './model'
 import { copyReferencedRasterAssets } from './raster-assets'
+import { deleteSharedStyleContext, readSharedStyleContext, writeSharedStyleContext } from './sketch-shared-context'
 import { deleteSharedStyleFade, readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
 import { registerLibrarySource } from './sketch-library-links'
 import { markSketchDocumentLibraryEnabled } from './sketch-library-operations'
@@ -131,7 +132,12 @@ export function sketchLibraryChanges(previous: DesignDocument | undefined, next:
   const newStyles = new Map(collectStyleIds(next))
   for (const [id, oldStyle] of oldStyles) {
     const newStyle = newStyles.get(id)
-    if (newStyle && equalValue(oldStyle, newStyle)) continue
+    if (
+      newStyle &&
+      equalValue(oldStyle, newStyle) &&
+      equalValue(previous ? readSharedStyleFade(previous, id) : undefined, readSharedStyleFade(next, id)) &&
+      equalValue(previous ? readSharedStyleContext(previous, id) : undefined, readSharedStyleContext(next, id))
+    ) continue
     changes.push({
       key: `style:${id}`,
       kind: 'style',
@@ -238,19 +244,30 @@ function copyNodeMetadataEntries(
   }
 }
 
+function deleteSharedStyleFidelityEntry(target: DesignDocument, styleId: string): void {
+  const containers = target.designSystem?.sketchContainers
+  const fidelity = containers?.sharedStyleFidelity as Record<string, unknown> | undefined
+  if (containers && fidelity && Object.hasOwn(fidelity, styleId)) {
+    delete fidelity[styleId]
+    if (!Object.keys(fidelity).length) delete containers.sharedStyleFidelity
+  }
+}
+
 function restoreStyleSidecars(target: DesignDocument, previous: DesignDocument | undefined, styleId: string) {
-  if (!previous) return
-  const oldStyle = previous.designSystem?.styles[styleId]
-  if (!oldStyle) {
+  const oldStyle = previous?.designSystem?.styles[styleId]
+  if (!previous || !oldStyle) {
     deleteSharedStyleFade(target, styleId)
-    const fidelity = target.designSystem?.sketchContainers?.sharedStyleFidelity as Record<string, unknown> | undefined
-    if (fidelity && Object.hasOwn(fidelity, styleId)) delete fidelity[styleId]
+    deleteSharedStyleContext(target, styleId)
+    deleteSharedStyleFidelityEntry(target, styleId)
     return
   }
   copyReferencedRasterAssets(target, previous, [], [styleId], [])
   const oldFade = readSharedStyleFade(previous, styleId)
   if (oldFade) writeSharedStyleFade(target, styleId, oldFade)
   else deleteSharedStyleFade(target, styleId)
+  const oldContext = readSharedStyleContext(previous, styleId)
+  if (oldContext) writeSharedStyleContext(target, styleId, oldContext)
+  else deleteSharedStyleContext(target, styleId)
   const sourceFidelity = previous.designSystem?.sketchContainers?.sharedStyleFidelity as Record<string, unknown> | undefined
   if (sourceFidelity && Object.hasOwn(sourceFidelity, styleId)) {
     const targetSystem = (target.designSystem ??= {
@@ -259,6 +276,8 @@ function restoreStyleSidecars(target: DesignDocument, previous: DesignDocument |
     const containers = (targetSystem.sketchContainers ??= {})
     const targetFidelity = (containers.sharedStyleFidelity ??= {}) as Record<string, unknown>
     targetFidelity[styleId] = cloneValue(sourceFidelity[styleId])
+  } else {
+    deleteSharedStyleFidelityEntry(target, styleId)
   }
   if (oldStyle.kind === 'text' && previous.fonts) {
     const textValue = oldStyle.value as { fontId?: unknown; fallbacks?: unknown } | undefined
@@ -336,14 +355,73 @@ export async function buildSketchLibraryUpdatePackage(
     } else {
       const oldVariable = previous?.designSystem?.variables[change.id]
       if (oldVariable) {
-        merged.designSystem.variables[change.id] = cloneValue(oldVariable)
-        const collectionId = oldVariable.collection
-        if (collectionId && !merged.designSystem.collections[collectionId] && previous?.designSystem?.collections[collectionId])
+        const restored = cloneValue(oldVariable)
+        const collectionId = restored.collection
+        if (collectionId && !merged.designSystem.collections[collectionId] && previous?.designSystem?.collections[collectionId]) {
           merged.designSystem.collections[collectionId] = cloneValue(previous.designSystem.collections[collectionId])
-        if (previous?.designSystem?.activeModes?.[collectionId] !== undefined)
-          merged.designSystem.activeModes[collectionId] = previous.designSystem.activeModes[collectionId]
+        }
+        const targetCollection = merged.designSystem.collections[collectionId]
+        if (targetCollection) {
+          const previousCollection = previous?.designSystem?.collections[collectionId]
+          const fallbackMode =
+            (previousCollection?.defaultMode && Object.hasOwn(restored.values, previousCollection.defaultMode)
+              ? previousCollection.defaultMode
+              : undefined) ??
+            (Object.hasOwn(restored.values, targetCollection.defaultMode)
+              ? targetCollection.defaultMode
+              : undefined) ??
+            Object.keys(restored.values)[0]
+          const fallbackValue = fallbackMode !== undefined ? restored.values[fallbackMode] : undefined
+          const aligned: typeof restored.values = {}
+          for (const mode of targetCollection.modes) {
+            if (Object.hasOwn(restored.values, mode)) aligned[mode] = cloneValue(restored.values[mode])
+            else if (fallbackValue !== undefined) aligned[mode] = cloneValue(fallbackValue)
+          }
+          restored.values = aligned
+          const prevActive = previous?.designSystem?.activeModes?.[collectionId]
+          if (prevActive !== undefined && targetCollection.modes.includes(prevActive)) {
+            merged.designSystem.activeModes[collectionId] = prevActive
+          } else if (!targetCollection.modes.includes(merged.designSystem.activeModes[collectionId])) {
+            merged.designSystem.activeModes[collectionId] = targetCollection.defaultMode
+          }
+        }
+        merged.designSystem.variables[change.id] = restored
       } else {
         delete merged.designSystem.variables[change.id]
+      }
+    }
+  }
+  const mergedSystem = merged.designSystem
+  for (const [colId, col] of Object.entries(mergedSystem.collections)) {
+    if (!col.modes.includes(mergedSystem.activeModes[colId])) {
+      mergedSystem.activeModes[colId] = col.defaultMode
+    }
+    if (col.overrides) {
+      for (const varId of Object.keys(col.overrides)) {
+        if (!Object.hasOwn(mergedSystem.variables, varId)) delete col.overrides[varId]
+      }
+      if (!Object.keys(col.overrides).length) delete col.overrides
+    }
+  }
+  const previousSystem = previous?.designSystem
+  if (previousSystem) {
+    const tryResolveFallback = (alias: string, collection: string, mode: string) => {
+      try {
+        return variableValue(
+          previousSystem,
+          alias,
+          { ...previousSystem.activeModes, [collection]: mode },
+        )
+      } catch {
+        return undefined
+      }
+    }
+    for (const variable of Object.values(mergedSystem.variables)) {
+      for (const [mode, val] of Object.entries(variable.values)) {
+        if (!val || typeof val !== 'object' || !('alias' in val)) continue
+        if (Object.hasOwn(mergedSystem.variables, val.alias)) continue
+        const resolved = tryResolveFallback(val.alias, variable.collection, mode)
+        if (resolved !== undefined) variable.values[mode] = resolved
       }
     }
   }
