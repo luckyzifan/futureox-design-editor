@@ -538,4 +538,80 @@ mod packed_tests {
         assert_eq!(packed[6] as usize, expected.network.edges.len());
         assert_eq!(packed[7] as usize, expected.width_profile.len());
     }
+
+    #[test]
+    fn monotonic_straight_projection_fits_single_edge_and_preserves_pressure_peaks() {
+        let cases = [
+            // Retracted horizontal pullback: (0,0) -> (50,0) -> (70,0)
+            vec![
+                Sample { x: 0.0, y: 0.0, pressure: 0.5 },
+                Sample { x: 50.0, y: 0.0, pressure: 0.5 },
+                Sample { x: 70.0, y: 0.0, pressure: 0.5 },
+            ],
+            // Short marker straight line after pullback retraction: (0,0) -> (15,0) -> (25,0)
+            vec![
+                Sample { x: 0.0, y: 0.0, pressure: 0.5 },
+                Sample { x: 15.0, y: 0.0, pressure: 0.5 },
+                Sample { x: 25.0, y: 0.0, pressure: 0.5 },
+            ],
+            // Diagonal line with interior pressure peak
+            vec![
+                Sample { x: 10.0, y: 20.0, pressure: 0.2 },
+                Sample { x: 45.0, y: 36.5, pressure: 0.9 },
+                Sample { x: 80.0, y: 53.0, pressure: 0.5 },
+            ],
+            // Reverse-direction straight line
+            vec![
+                Sample { x: 100.0, y: 0.0, pressure: 0.3 },
+                Sample { x: 40.0, y: 0.0, pressure: 0.8 },
+                Sample { x: 0.0, y: 0.0, pressure: 0.4 },
+            ],
+        ];
+        for samples in cases {
+            let start = samples[0];
+            let end = *samples.last().unwrap();
+            let peak = samples
+                .iter()
+                .map(|s| s.pressure)
+                .fold(0.0_f64, f64::max);
+            let triples: Vec<f64> = samples
+                .iter()
+                .flat_map(|s| [s.x, s.y, s.pressure])
+                .collect();
+            let fitted = fit_samples(Request {
+                samples,
+                tolerance: 0.8,
+                pressure_tolerance: 0.015,
+            })
+            .unwrap();
+            let packed = fit_packed(&triples, 0.8, 0.015).unwrap();
+            assert_eq!(fitted.network.edges.len(), 1);
+            assert_eq!(fitted.network.vertices.len(), 2);
+            assert_eq!(packed[6] as usize, 1);
+            assert!((fitted.network.vertices[0].x + fitted.origin.x - start.x).abs() < 1e-9);
+            assert!((fitted.network.vertices[0].y + fitted.origin.y - start.y).abs() < 1e-9);
+            assert!((fitted.network.vertices[1].x + fitted.origin.x - end.x).abs() < 1e-9);
+            assert!((fitted.network.vertices[1].y + fitted.origin.y - end.y).abs() < 1e-9);
+            let max_left = fitted
+                .width_profile
+                .iter()
+                .map(|w| w.left)
+                .fold(0.0_f64, f64::max);
+            assert!((max_left - peak * 2.0).abs() < 1e-9);
+        }
+
+        // Intentional 180-degree freehand reversals still split at hard corners.
+        let folded = fit_samples(Request {
+            samples: vec![
+                Sample { x: 0.0, y: 0.0, pressure: 0.5 },
+                Sample { x: 70.0, y: 0.0, pressure: 0.5 },
+                Sample { x: 50.0, y: 0.0, pressure: 0.5 },
+                Sample { x: 70.0, y: 0.0, pressure: 0.5 },
+            ],
+            tolerance: 0.8,
+            pressure_tolerance: 0.015,
+        })
+        .unwrap();
+        assert_eq!(folded.network.edges.len(), 3);
+    }
 }

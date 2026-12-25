@@ -333,3 +333,26 @@ test('freehandNode applies sketch ends only for an uncustomized pencil', () => {
   const figma = freehandNode(uid(), samples, defaultPencil(), 1, 'pencil', 'figma')
   expect(styleOf(figma)).toMatchObject({ color: '#000000', cap: 'round', join: 'round' })
 })
+
+test('#6571 Figma dark mode defaults pencil stroke to high-contrast white on #1e1e1e canvas and preserves manual color edits', async () => {
+  interfacePreference.set({ uiMode: 'figma', sketchAppearance: 'dark', locale: 'zh-CN' })
+  shortcutPreference.set('figma-like')
+  await render([])
+  await act(async () => { await dispatchEditorCommand(editor, 'set-tool-pencil') })
+  expect(editor.state.pencil).toMatchObject({ color: '#ffffff', width: 3 })
+  const darkStroke = await draw([[20, 20], [80, 20], [140, 20]])
+  expect(styleOf(darkStroke)).toMatchObject({ color: '#ffffff', width: 3, cap: 'round', join: 'round' })
+
+  // Switching back to light appearance restores #000000 for an untouched pencil.
+  await act(async () => { interfacePreference.set({ sketchAppearance: 'light' }) })
+  expect(editor.state.pencil).toMatchObject({ color: '#000000', width: 3 })
+
+  // Switching back to dark restores #ffffff.
+  await act(async () => { interfacePreference.set({ sketchAppearance: 'dark' }) })
+  expect(editor.state.pencil).toMatchObject({ color: '#ffffff', width: 3 })
+
+  // Once the user edits the pencil color manually, theme switches preserve their choice.
+  await act(async () => { editor.set({ pencil: { ...editor.state.pencil, color: '#ff3366' } }) })
+  await act(async () => { interfacePreference.set({ sketchAppearance: 'light' }) })
+  expect(editor.state.pencil).toMatchObject({ color: '#ff3366', width: 3 })
+})

@@ -105,7 +105,7 @@ import { remapCopiedConnector } from './clipboard-core'
 import { captureClipboardSourceParents, hasRestorableCutParent, restoreCutParentId } from './clipboard-cut-parents'
 import { editableNetwork, editablePointNetwork } from './editable-network'
 import { nextVectorEditLatch } from './figma-vector-edit'
-import { defaultPencil, defaultBrush, defaultMarker, defaultTape, freehandToolActionLabel, SKETCH_PENCIL_COLOR, type FreehandTool, type PencilSettings } from './freehand'
+import { defaultPencil, defaultBrush, defaultMarker, defaultTape, freehandToolActionLabel, DARK_PENCIL_COLOR, SKETCH_PENCIL_COLOR, type FreehandTool, type PencilSettings } from './freehand'
 import { drawBrushPresetId, reconcileDrawBrush } from './draw-brush-style'
 import { wrappedInsertion } from './layout-order'
 import { previewParkedStackOrder, stackInsertionBefore, stackDropPreview as stackDropIndicator } from './stack-drag-preview'
@@ -564,7 +564,7 @@ export class Editor {
       messageSerial: 0,
       busy: false,
       widthStroke: 0,
-      pencil: defaultPencil(),
+      pencil: defaultPencil(interfacePreference.getSnapshot().uiMode !== 'sketch' && interfacePreference.getSnapshot().sketchAppearance === 'dark'),
       brush: defaultBrush(),marker:defaultMarker(),'washi-tape':defaultTape(),
       bucket: { color: '#000000' },
       editingVertex: null, editingVertices: [], editingHandle: null, vectorEditLatched: false,
@@ -828,12 +828,10 @@ export class Editor {
     return previous.width !== next.width ||
       previous.color.toLowerCase() !== next.color.toLowerCase() || previous.cap !== next.cap || previous.join !== next.join
   }
-  /** Untouched pencil width and color follow the layout. A hand-set or sampled
-   * appearance stays, including the width after the user edits only color. */
-  applyPencilLayout(uiMode: 'figma' | 'sketch') {
+  /** Untouched pencil width and color follow layout and canvas theme; hand-set or sampled appearance stays. */
+  applyPencilLayout(uiMode: 'figma' | 'sketch', dark = false) {
     if (this.disposed || this.pencilAppearanceTuned) return
-    const color = uiMode === 'sketch' ? SKETCH_PENCIL_COLOR : '#000000'
-    // Figma's pencil is a round 3px black stroke; Sketch keeps its 1px pencil.
+    const color = uiMode === 'sketch' ? SKETCH_PENCIL_COLOR : dark ? DARK_PENCIL_COLOR : '#000000'
     const width = uiMode === 'sketch' ? 1 : 3
     if (this.state.pencil.color.toLowerCase() === color.toLowerCase() && this.state.pencil.width === width) return
     this.applyingPencilLayout = true
@@ -2772,11 +2770,9 @@ export class Editor {
     // Sketch treats a locked layer, including one under a locked parent, as
     // read-only in the inspector. Figma still edits that layer from the sidebar.
     if (sketchProperties && !exempt && ids.some(id => this.state.doc.nodes[id] && isEffectivelyLocked(this.state.doc, id, parents))) {
-      this.notify(interfacePreference.getSnapshot().locale === 'en'
-        ? 'Unlock selected layers and their parents before editing'
-        : '请先解锁选中的图层及其父级')
-      action?.result(ActionOutcome.blocked, ActionReason.locked)
-      return
+      const message = interfacePreference.getSnapshot().locale === 'en' ? 'Unlock selected layers and their parents before editing' : '请先解锁选中的图层及其父级'
+      this.notify(message); action?.result(ActionOutcome.blocked, ActionReason.locked)
+      return { status: 'rejected' as const, revision: this.state.version, message }
     }
     const result = this.change(
       label,
@@ -2820,14 +2816,14 @@ export class Editor {
     )
     if (result?.status === 'rejected') {
       action?.result(ActionOutcome.rejected, ActionReason.validation)
-      if (result.message.includes('禁用覆盖') || result.message.includes('disabled for overrides')) this.notify(result.message)
+      if (result.message && (result.message.includes('禁用覆盖') || result.message.includes('disabled for overrides') || this.state.message !== result.message)) this.notify(result.message)
     }
+    return result
     } finally { action?.finish() }
   }
-  /** The property panel can edit a layer selected explicitly in the layer tree.
-   * Canvas gestures keep update()'s existing lock protection. */
+  /** Property panel edits an explicitly selected layer; canvas gestures keep update()'s lock protection. */
   updateProperties(ids: string[], patch: Partial<DesignNode> | ((n: DesignNode, document: DesignDocument) => void), label = '修改属性') {
-    this.update(ids, patch, label, 'properties')
+    return this.update(ids, patch, label, 'properties')
   }
   remove(pruneEmpty = true) {
     const action = beginEditorAction(this, CanvasAction.delete, ActionSource.unknown, 204)

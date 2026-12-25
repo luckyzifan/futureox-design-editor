@@ -2033,6 +2033,15 @@ footer button {
 .vector-brush-panel > p {
   overflow-wrap: anywhere;
 }
+.vector-brush-panel .vector-brush-error {
+  margin: 0;
+  color: var(--workspace-danger, #b42318);
+  font-size: 11px;
+}
+:root[data-sketch-appearance="dark"] .vector-brush-panel .vector-brush-error,
+:root[data-figma-appearance="dark"] .vector-brush-panel .vector-brush-error {
+  color: #fca5a5;
+}
 .vector-brush-panel > summary {
   cursor: pointer;
 }
