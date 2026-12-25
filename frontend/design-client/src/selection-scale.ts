@@ -1,6 +1,8 @@
 import { defaultSizing, type Bounds, type CurveCommand, type DesignDocument, type DesignNode, type GradientBlur, type Matrix, type Paint, type Point } from './model'
 import { allParents, apply, around, inverse, multiply, scene, unionBounds, worldMatrix, type ParentMap } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
+import { equalValue } from './document-patch'
+import { interfacePreference } from './interface-preference'
 import { numericExpression } from './numeric-expression'
 import { clamp } from './shared/format-helpers'
 import { TEXT_BASELINE_OFFSET_LIMIT } from './schema-features'
@@ -199,9 +201,115 @@ function pruneScaledBindings(
   if (!removed) return { changed: false, next: bindings }
   return { changed: true, next: Object.keys(next).length ? next : undefined }
 }
-export function applyScaleNodePatch(node: DesignNode, patch: Partial<DesignNode>): void {
+type PrunedStyleRefs = {
+  changed: boolean
+  next: Record<string, string> | undefined
+  sketchLayerStyleOverridden?: boolean
+  sketchTextStyleOverridden?: boolean
+  clearSketchLayerStyleOverridden?: boolean
+  clearSketchTextStyleOverridden?: boolean
+}
+function pruneScaledStyleRefs(
+  doc: DesignDocument | undefined,
+  n: DesignNode,
+  patch: Partial<DesignNode>,
+  factor: number,
+  isInstanceSubtree: boolean,
+): PrunedStyleRefs {
+  const refs = n.styleRefs
+  if (factor === 1 || !refs) return { changed: false, next: refs }
+  const styles = doc?.designSystem?.styles
+  const uiMode = interfacePreference.getSnapshot().uiMode
+  const canKeepSketchOverride = !isInstanceSubtree && !n.instance && !n.instanceOrigin
+  const next: Record<string, string> = { ...refs }
+  let changed = false
+  let sketchLayerStyleOverridden: boolean | undefined
+  let sketchTextStyleOverridden: boolean | undefined
+  let clearSketchLayerStyleOverridden = false
+  let clearSketchTextStyleOverridden = false
+
+  const strokesChanged = patch.strokes !== undefined && !equalValue(n.strokes, patch.strokes)
+  const effectsChanged = patch.effects !== undefined && !equalValue(n.effects, patch.effects)
+  const fillsChanged = patch.fills !== undefined && !equalValue(n.fills, patch.fills)
+  const radiiChanged = (patch.radii !== undefined && !equalValue(n.radii, patch.radii)) ||
+    (patch.cornerRadius !== undefined && patch.cornerRadius !== n.cornerRadius)
+
+  if (refs.fills && (!n.sketchLayerStyleOverridden || isInstanceSubtree)) {
+    const fillStyle = styles?.[refs.fills]
+    const hasSketchPayload = fillStyle?.kind === 'paint' && (
+      (fillStyle.strokes?.length ?? 0) > 0 ||
+      (fillStyle.effects?.length ?? 0) > 0 ||
+      !!fillStyle.sketchCorners
+    )
+    const fillsAffected = fillsChanged ||
+      (fillStyle?.kind === 'paint' && !refs.strokes && (fillStyle.strokes?.length ?? 0) > 0 && strokesChanged) ||
+      (fillStyle?.kind === 'paint' && !refs.effects && (fillStyle.effects?.length ?? 0) > 0 && effectsChanged) ||
+      (fillStyle?.kind === 'paint' && !!fillStyle.sketchCorners?.enabled && radiiChanged)
+    if (fillsAffected) {
+      if (canKeepSketchOverride && (uiMode === 'sketch' || hasSketchPayload)) {
+        sketchLayerStyleOverridden = true
+      } else {
+        delete next.fills
+        changed = true
+        if (n.sketchLayerStyleOverridden) clearSketchLayerStyleOverridden = true
+      }
+    }
+  }
+
+  if (refs.strokes && strokesChanged) {
+    const strokeStyle = styles?.[refs.strokes]
+    const strokesAffected = !strokeStyle || (strokeStyle.strokes?.length ?? 0) > 0 || n.strokes.some(stroke => !!stroke.paint.tile)
+    if (strokesAffected) {
+      delete next.strokes
+      changed = true
+    }
+  }
+
+  if (refs.effects && effectsChanged) {
+    delete next.effects
+    changed = true
+  }
+
+  if (refs.layoutGrids && (
+    (patch.layoutGrids !== undefined && !equalValue(n.layoutGrids, patch.layoutGrids)) ||
+    (patch.layoutGrid !== undefined && !equalValue(n.layoutGrid, patch.layoutGrid))
+  )) {
+    delete next.layoutGrids
+    changed = true
+  }
+
+  if (refs.textStyle && n.kind === 'text' && (!n.sketchTextStyleOverridden || isInstanceSubtree)) {
+    const textChanged = (patch.fontSize !== undefined && patch.fontSize !== n.fontSize) ||
+      (patch.textStyle !== undefined && !equalValue(n.textStyle, patch.textStyle)) ||
+      (patch.textRuns !== undefined && !equalValue(n.textRuns, patch.textRuns))
+    if (textChanged) {
+      if (canKeepSketchOverride && uiMode === 'sketch') {
+        sketchTextStyleOverridden = true
+      } else {
+        delete next.textStyle
+        changed = true
+        if (n.sketchTextStyleOverridden) clearSketchTextStyleOverridden = true
+      }
+    }
+  }
+
+  return {
+    changed,
+    next: changed ? (Object.keys(next).length ? next : undefined) : refs,
+    sketchLayerStyleOverridden,
+    sketchTextStyleOverridden,
+    clearSketchLayerStyleOverridden,
+    clearSketchTextStyleOverridden,
+  }
+}
+export function applyScaleNodePatch(node: DesignNode, patch: Partial<DesignNode>, doc?: DesignDocument): void {
   Object.assign(node, patch)
   if (Object.hasOwn(patch, 'bindings') && patch.bindings === undefined) delete node.bindings
+  if (Object.hasOwn(patch, 'styleRefs') && patch.styleRefs === undefined) delete node.styleRefs
+  if (Object.hasOwn(patch, 'sketchLayerStyleOverridden') && patch.sketchLayerStyleOverridden === undefined) delete node.sketchLayerStyleOverridden
+  if (Object.hasOwn(patch, 'sketchTextStyleOverridden') && patch.sketchTextStyleOverridden === undefined) delete node.sketchTextStyleOverridden
+  if (doc && (patch.sketchLayerStyleOverridden || patch.sketchTextStyleOverridden) && doc.schemaVersion < 26)
+    doc.schemaVersion = 26
 }
 function bakedStyle(
   n: DesignNode,
@@ -210,6 +318,8 @@ function bakedStyle(
   frameAncestorScaled = false,
   parentLayout?: DesignNode['layout'],
   repeatAnchor?: Point,
+  doc?: DesignDocument,
+  isInstanceSubtree = false,
 ): Partial<DesignNode> {
   const patch: Partial<DesignNode> = { width: n.width * factor, height: n.height * factor }
   if (n.pathOffset !== undefined) patch.pathOffset = clamp(n.pathOffset * factor, -10000, 10000)
@@ -429,18 +539,30 @@ function bakedStyle(
   }
   const prunedBindings = pruneScaledBindings(n, n.bindings, factor)
   if (prunedBindings.changed) patch.bindings = prunedBindings.next
+  const prunedStyleRefs = pruneScaledStyleRefs(doc, n, patch, factor, isInstanceSubtree)
+  if (prunedStyleRefs.changed) patch.styleRefs = prunedStyleRefs.next
+  if (prunedStyleRefs.sketchLayerStyleOverridden) patch.sketchLayerStyleOverridden = true
+  else if (prunedStyleRefs.clearSketchLayerStyleOverridden) patch.sketchLayerStyleOverridden = undefined
+  if (prunedStyleRefs.sketchTextStyleOverridden) patch.sketchTextStyleOverridden = true
+  else if (prunedStyleRefs.clearSketchTextStyleOverridden) patch.sketchTextStyleOverridden = undefined
   return patch
 }
 /** Component instance children are generated from the master, so K must scale
  * them through overrides. The kernel only applies authored override fields,
  * which also keeps unsupported derived fields out of the document. */
 const INSTANCE_SCALE_FIELDS = new Set([
+  'bindings', 'styleRefs',
   'width', 'height', 'transform', 'fontSize', 'textStyle', 'textRuns',
   'fills', 'strokes', 'strokeWeights', 'effects', 'radii', 'cornerRadius',
   'layout', 'layoutGrid', 'layoutGrids', 'sizing', 'network', 'vectorGeometry',
   'vectorBrush', 'textPath', 'pathOffset', 'arc', 'points',
   'innerRadius', 'clip', 'opacity', 'visible', 'blend', 'mask', 'repeat', 'constraints', 'spatial',
 ])
+const DERIVED_RESOLVED_METRIC_FIELDS = [
+  'width', 'height', 'fontSize', 'textStyle', 'textRuns', 'fills', 'strokes',
+  'strokeWeights', 'effects', 'radii', 'cornerRadius', 'layout', 'sizing',
+  'layoutGrid', 'layoutGrids',
+] as const
 type OverrideFields = Record<string, Record<string, unknown>>
 function mergeOverrideFields(...sources: Array<Record<string, unknown> | undefined>): Record<string, unknown> {
   const merged: Record<string, unknown> = {}
@@ -466,13 +588,30 @@ function overriddenNode(base: DesignNode, ...sources: Array<Record<string, unkno
   }
   return node as unknown as DesignNode
 }
-function scaledOverrideFields(node: DesignNode, factor: number): Record<string, unknown> {
+function syncInstancePrunedMap(
+  target: Record<string, unknown>,
+  field: 'bindings' | 'styleRefs',
+  baked: Partial<DesignNode>,
+  inherited: Record<string, string> | undefined,
+): void {
+  if (!Object.hasOwn(baked, field)) return
+  const next = baked[field]
+  if (next && Object.keys(next).length > 0) target[field] = next
+  else if (inherited && Object.keys(inherited).length > 0) target[field] = {}
+  else delete target[field]
+}
+function scaledOverrideFields(node: DesignNode, factor: number, doc: DesignDocument): {
+  fields: Record<string, unknown>
+  baked: Partial<DesignNode>
+} {
+  const baked = bakedStyle(node, factor, true, true, undefined, undefined, doc, true)
   const fields: Record<string, unknown> = {}
-  for (const [field, value] of Object.entries(bakedStyle(node, factor, true, true)))
-    if (INSTANCE_SCALE_FIELDS.has(field) && value !== undefined) fields[field] = value
+  for (const [field, value] of Object.entries(baked))
+    if (field !== 'bindings' && field !== 'styleRefs' && INSTANCE_SCALE_FIELDS.has(field) && value !== undefined)
+      fields[field] = value
   const t = node.transform
   fields.transform = [t[0], t[1], t[2], t[3], t[4] * factor, t[5] * factor]
-  return fields
+  return { fields, baked }
 }
 function resolveBoundInstanceSwap(
   doc: DesignDocument,
@@ -524,6 +663,11 @@ function scaledInstanceSubtree(
   if (!source) return undefined
   const template = doc.nodes[source.componentId]
   if (!template?.component) return undefined
+  const derivedByKey = new Map<string, DesignNode>()
+  for (const candidate of Object.values(doc.nodes)) {
+    if (candidate.instanceOrigin?.owner === n.id) derivedByKey.set(candidate.instanceOrigin.key, candidate)
+  }
+  const hasRootModeOverride = !!n.variableModes || !!source.overrides.$root?.variableModes
   const overrides: OverrideFields = {}
   const qualify = (fields: Record<string, Record<string, unknown>>, prefix: string): OverrideFields => {
     const qualified: OverrideFields = {}
@@ -563,6 +707,12 @@ function scaledInstanceSubtree(
             ...(child.repeat ? { repeat: child.repeat } : {}),
           }
         : child
+      const inherited = overriddenNode(
+        baseSource,
+        swappedTarget ? child.instance?.overrides.$root : undefined,
+        local[key],
+        rootScoped,
+      )
       const base = overriddenNode(
         baseSource,
         swappedTarget ? child.instance?.overrides.$root : undefined,
@@ -570,15 +720,25 @@ function scaledInstanceSubtree(
         rootScoped,
         owned,
       )
-      const fields = scaledOverrideFields(base, factor)
-      const nextOwned: Record<string, unknown> = { ...(owned ?? {}), ...fields }
-      if (owned?.bindings && typeof owned.bindings === 'object' && !Array.isArray(owned.bindings)) {
-        const pruned = pruneScaledBindings(base, owned.bindings as Record<string, string>, factor)
-        if (pruned.changed) {
-          if (pruned.next) nextOwned.bindings = pruned.next
-          else delete nextOwned.bindings
+      const explicit = mergeOverrideFields(
+        swappedTarget ? child.instance?.overrides.$root : undefined,
+        local[key],
+        rootScoped,
+        owned,
+      )
+      const derived = derivedByKey.get(key)
+      if (derived && (hasRootModeOverride || Object.hasOwn(explicit, 'styleRefs') || Object.hasOwn(explicit, 'bindings') || Object.hasOwn(explicit, 'variableModes'))) {
+        const baseRecord = base as unknown as Record<string, unknown>
+        const derivedRecord = derived as unknown as Record<string, unknown>
+        for (const field of DERIVED_RESOLVED_METRIC_FIELDS) {
+          if (!Object.hasOwn(explicit, field) && derivedRecord[field] !== undefined)
+            baseRecord[field] = derivedRecord[field]
         }
       }
+      const { fields, baked } = scaledOverrideFields(base, factor, doc)
+      const nextOwned: Record<string, unknown> = { ...(owned ?? {}), ...fields }
+      syncInstancePrunedMap(nextOwned, 'bindings', baked, inherited.bindings)
+      syncInstancePrunedMap(nextOwned, 'styleRefs', baked, inherited.styleRefs)
       overrides[key] = nextOwned
       if (child.instance) {
         const nestedLocal = { ...qualify(child.instance.overrides, key), ...local }
@@ -591,18 +751,18 @@ function scaledInstanceSubtree(
   }
   visit(template.id, '', {}, 0)
   const rootBase = overriddenNode(template, source.overrides.$root)
+  if (n.bindings && Object.keys(n.bindings).length) {
+    rootBase.bindings = { ...(rootBase.bindings ?? {}), ...n.bindings }
+  }
   if (!source.overrides.$root || !Object.hasOwn(source.overrides.$root, 'width')) rootBase.width = n.width
   if (!source.overrides.$root || !Object.hasOwn(source.overrides.$root, 'height')) rootBase.height = n.height
   const root: Record<string, unknown> = { ...(source.overrides.$root ?? {}) }
-  for (const [field, value] of Object.entries(bakedStyle(rootBase, factor, parentScaled, frameAncestorScaled, parentLayout, repeatAnchor)))
-    if (INSTANCE_SCALE_FIELDS.has(field) && value !== undefined) root[field] = value
-  if (root.bindings && typeof root.bindings === 'object' && !Array.isArray(root.bindings)) {
-    const pruned = pruneScaledBindings(rootBase, root.bindings as Record<string, string>, factor)
-    if (pruned.changed) {
-      if (pruned.next) root.bindings = pruned.next
-      else delete root.bindings
-    }
-  }
+  const rootBaked = bakedStyle(rootBase, factor, parentScaled, frameAncestorScaled, parentLayout, repeatAnchor, doc, true)
+  for (const [field, value] of Object.entries(rootBaked))
+    if (field !== 'bindings' && field !== 'styleRefs' && INSTANCE_SCALE_FIELDS.has(field) && value !== undefined)
+      root[field] = value
+  syncInstancePrunedMap(root, 'bindings', rootBaked, template.bindings)
+  syncInstancePrunedMap(root, 'styleRefs', rootBaked, template.styleRefs)
   return {
     ...source,
     overrides: { ...source.overrides, ...overrides, $root: root },
@@ -626,7 +786,7 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
     const parentScaled = !root
     const t = n.transform
     const patch: Partial<DesignNode> = {
-      ...bakedStyle(n, factor, parentScaled, frameAncestorScaled, parentLayout, repeatAnchor),
+      ...bakedStyle(n, factor, parentScaled, frameAncestorScaled, parentLayout, repeatAnchor, doc, !!n.instance),
       transform: [t[0], t[1], t[2], t[3], t[4] * translate + (shift?.x ?? 0), t[5] * translate + (shift?.y ?? 0)],
     }
     if (n.connector && (!n.connector.from.nodeId || !n.connector.to.nodeId)) {

@@ -126,6 +126,59 @@ enum RunColorValidation {
     SyntaxOnly,
 }
 
+/// Sync underline and strikethrough decorations across the full text extent,
+/// inserting gap runs when an instance overrides a text style onto a layer
+/// whose master has empty or partial `text_runs`.
+pub(crate) fn sync_text_run_decorations(
+    runs: &mut crate::scene::ColdNodeVec<TextRun>,
+    utf16_len: usize,
+    underline: bool,
+    strikethrough: bool,
+) {
+    for run in runs.iter_mut() {
+        run.underline = underline;
+        run.strikethrough = strikethrough;
+    }
+    if (!underline && !strikethrough) || utf16_len == 0 {
+        return;
+    }
+    if runs.is_empty() {
+        runs.push(TextRun {
+            start: 0,
+            end: utf16_len,
+            underline,
+            strikethrough,
+            ..Default::default()
+        });
+        return;
+    }
+    let mut cursor = 0usize;
+    let mut gaps = Vec::new();
+    for run in runs.iter() {
+        if run.start > cursor {
+            gaps.push((cursor, run.start.min(utf16_len)));
+        }
+        cursor = cursor.max(run.end);
+    }
+    if cursor < utf16_len {
+        gaps.push((cursor, utf16_len));
+    }
+    if !gaps.is_empty() {
+        for (start, end) in gaps {
+            if start < end {
+                runs.push(TextRun {
+                    start,
+                    end,
+                    underline,
+                    strikethrough,
+                    ..Default::default()
+                });
+            }
+        }
+        runs.sort_by_key(|run| run.start);
+    }
+}
+
 pub fn validate_node(node: &Node) -> Result<(), String> {
     validate_node_with_color(node, None)
 }

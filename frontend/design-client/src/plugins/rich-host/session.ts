@@ -2446,15 +2446,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!edits.length) return null
         const ops = compile(commands, currentPageId())
         if (pluginStoreDirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
-        const planned = edits.map(([nodeId, patch]) => ({ nodeId, ...rescalePatchPlan(nodeId, view.document.nodes[nodeId]?.bindings, patch) }))
+        const planned = edits.map(([nodeId, patch]) => ({ nodeId, ...rescalePatchPlan(nodeId, view.document.nodes[nodeId]?.bindings, patch, view.document.nodes[nodeId]?.styleRefs) }))
         const extraOps = planned.flatMap(item => item.ops)
         if (ops.length + extraOps.length > PLUGIN_LIMITS.batchOps)
           throw new PluginApiError('plugin_limit', 'Rescale exceeds the plugin edit batch limit')
         ops.push(...extraOps)
         const preview = previewDraftOps(ops)
-        for (const { nodeId, nodePatch, unboundPaths } of planned) {
+        for (const { nodeId, nodePatch, unboundPaths, unappliedStyles } of planned) {
           const working = workingFromNode(nodeId, preview.document.nodes[nodeId])
-          commands.push({ type: 'rescaleGeometry', id: nodeId, patch: nodePatch, unboundPaths, working })
+          commands.push({ type: 'rescaleGeometry', id: nodeId, patch: nodePatch, unboundPaths, unappliedStyles, working })
           workingPreview.set(nodeId, working)
         }
         markCommandsDirty()

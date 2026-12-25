@@ -4740,6 +4740,7 @@ fn prepare_prepared_layer_head(
                     Some("slide-bottom") => 2,
                     Some("slide-top") => 3,
                     Some("dissolve") => 4,
+                    None if action.kind == "overlay" => 4,
                     None if (action.kind == "navigate"
                         && action.transition_should_smart_animate != Some(false))
                         || (action.kind == "back"
@@ -4818,13 +4819,6 @@ fn prepare_prepared_layer_head(
                 {
                     flow.insert("maintainScrollPosition".into(), json!(preserve_scroll));
                 }
-                if action.kind == "overlay" {
-                    // Legacy explicit overlay actions may only carry a marker.
-                    flow.insert(
-                        "overlaySettings".into(),
-                        json!({"_class": "MSImmutableFlowOverlaySettings"}),
-                    );
-                }
                 if action.kind != "back"
                     && let Some(raw) = sketch_binding(doc, n, "sketchFlowOverlay")
                     && let Ok(options) = serde_json::from_str::<Value>(raw)
@@ -4870,6 +4864,10 @@ fn prepare_prepared_layer_head(
                     && first.end_actions.is_none()
                     && action == &plain
                     && (action.easing_curve.is_none() || timing.is_some())
+                    && (action.kind != "overlay"
+                        || action.target.as_deref().and_then(|t| doc.nodes.get(t)).is_some_and(|t| {
+                            sketch_binding(doc, t, crate::sketch_keys::OVERLAY).is_some()
+                        }))
                     && (action.kind != "back"
                         || action.transition_style.is_some() && action.target.is_none())
                     && !hold_trigger
@@ -6166,6 +6164,7 @@ pub(super) fn encode_sketch(
                     key.as_str(),
                     "sharedStyleFidelity"
                         | "sharedStyleFades"
+                        | "sharedStyleContext"
                         | "sharedStyleIds"
                         | swatches::IDS
                         | swatches::STYLES

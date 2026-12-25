@@ -415,7 +415,7 @@ fn retain_page_sketch_containers(
             }
         }
     }
-    for key in ["sharedStyleFidelity", "sharedStyleFades"] {
+    for key in ["sharedStyleFidelity", "sharedStyleFades", "sharedStyleContext"] {
         if let Some(value) = system.sketch_containers.get_mut(key) {
             if let Some(map) = value.as_object_mut() {
                 map.retain(|key, _| resource.styles.contains(key));

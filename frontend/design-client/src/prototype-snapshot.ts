@@ -316,6 +316,7 @@ export function sketchPreviewSnapshot(doc: DesignDocument, start: string): Desig
         textSourceLayouts: subset(meta.textSourceLayouts as Record<string, unknown>, nodes),
         sharedStyleFidelity: subset(meta.sharedStyleFidelity as Record<string, unknown>, styles),
         sharedStyleFades: subset(meta.sharedStyleFades as Record<string, unknown>, styles),
+        sharedStyleContext: subset(meta.sharedStyleContext as Record<string, unknown>, styles),
         ...(swatchWires && Object.keys(swatchWires).length ? { sketchSwatchVariables: swatchWires } : {}),
       },
     }

@@ -1028,6 +1028,14 @@ pub(crate) fn blend_of(style: &Value) -> (f64, String) {
     (opacity, blend)
 }
 
+pub(crate) fn context_settings_overridden(definition: &Value, opacity: f64, blend: &str) -> bool {
+    if definition.get("contextSettings").is_none() {
+        return false;
+    }
+    let (def_opacity, def_blend) = blend_of(definition);
+    (def_opacity - opacity).abs() > 1e-6 || def_blend != blend
+}
+
 pub(super) fn solid_paint(
     color: &Value,
     base_opacity: f64,

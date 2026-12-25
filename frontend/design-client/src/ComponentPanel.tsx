@@ -3,6 +3,7 @@ import { variantActionLabels } from './variant-action-labels'
 import { SketchLibraryActions } from './SketchLibraryActions'
 import { HostFileInput } from './HostFileInput'
 import { cloneValue } from './draft'
+import { readSharedStyleContext } from './sketch-shared-context'
 import { readSharedStyleFade } from './sketch-shared-fade'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
 import { sketchSourceDisabledFieldIndex, sketchSourcePropertyFilter } from './sketch-source-overrides'
@@ -797,9 +798,16 @@ function SketchOverridesList({
                 clearStyleBindings(fields, sourceBindings, layerStyleBindingPaths)
                 const fade = readSharedStyleFade(doc, styleId)
                 fields.sketchFade = fade ? cloneValue(fade) : null
+                const context = readSharedStyleContext(doc, styleId)
+                if (context) {
+                  fields.opacity = context.opacity
+                  fields.blend = context.blend
+                }
               } else {
                 restoreStyleBindings(fields, sourceBindings, layerStyleBindingPaths)
                 delete fields.sketchFade
+                delete fields.opacity
+                delete fields.blend
               }
             })
           }}

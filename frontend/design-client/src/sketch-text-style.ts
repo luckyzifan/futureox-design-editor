@@ -5,7 +5,7 @@ import type { Editor } from './engine'
 import { allParents } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference } from './interface-preference'
-import { defaultTextStyle, uid, type DesignDocument, type DesignNode } from './model'
+import { uid, type DesignDocument, type DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { hasControlCharacters } from './shared/text'
 import { editableAsset } from './sketch-assets'
@@ -18,16 +18,25 @@ import {
   updateSketchLayerStyle,
   type LayerStyle,
 } from './sketch-layer-style'
+import { captureSharedContext, readSharedStyleContext, writeSharedStyleContext } from './sketch-shared-context'
 import { readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
 import { assetLink, editLibrary, unlinkAsset } from './sketch-library-links'
 import { inheritSketchTypography } from './sketch-library-resources'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { defaultSharedCorners } from './sketch-shared-corners'
-import { applyAssetTextStyle, editAssetStyles, type Typography } from './sketch-shared-style'
+import {
+  applyAssetTextStyle,
+  captureTextStyle,
+  editAssetStyles,
+  isSketchTextStyleOverridden,
+  linkedTextStyle,
+  type Typography,
+} from './sketch-shared-style'
 import { clearSketchStyleBindings, clearSketchTextRunStyleBindings } from './sketch-style-variable-bindings'
 import { pageOfNode } from './canvas-navigation'
 import { equalValue } from './document-patch'
-import { wholeTextRunValues } from './text'
+
+export { captureTextStyle, isSketchTextStyleOverridden, linkedTextStyle }
 
 export const sketchSharedStyleCommandIds = [
   'sketch-style-create',
@@ -50,38 +59,6 @@ export function isSketchSharedStyleCommand(command: string): command is SketchSh
   return (sketchSharedStyleCommandIds as readonly string[]).includes(command)
 }
 
-export function captureTextStyle(node: DesignNode, name: string, existing?: Typography): LayerStyle {
-  const {
-    wrap: _wrap,
-    wrapStyle: _wrapStyle,
-    truncation: _truncation,
-    maxLines: _maxLines,
-    lineBoxBaseline: _lineBoxBaseline,
-    writingMode: _writingMode,
-    direction: _direction,
-    ...typography
-  } = { ...defaultTextStyle(), ...cloneValue(node.textStyle) }
-  const solid = node.fills.find(f => f.kind === 'solid' && f.visible) ?? node.fills[0]
-  const hasWhole = (field: 'underline' | 'strikethrough') =>
-    node.text.length > 0 && wholeTextRunValues(node, run => !!run?.[field]).every(Boolean)
-  const defaults = sketchLayerPreference.getSnapshot()
-  const includeColor = existing ? existing.includeColor !== false : defaults.newTextStyleIncludeColor
-  const includeAlignment = existing ? existing.includeAlignment !== false : defaults.newTextStyleIncludeAlignment
-  const value: Typography = {
-    ...typography,
-    wrap: false,
-    fontSize: node.fontSize,
-    ...(hasWhole('underline') ? { underline: true } : {}),
-    ...(hasWhole('strikethrough') ? { strikethrough: true } : {}),
-    ...(solid?.kind === 'solid' ? { color: solid.color } : existing?.color ? { color: existing.color } : {}),
-    // Sketch excludes Color and Alignment by default for new Text Styles;
-    // existing styles keep their authored include flags (absent means included).
-    ...(existing?.includeColor !== undefined ? { includeColor: existing.includeColor } : !existing && !includeColor ? { includeColor: false } : {}),
-    ...(existing?.includeAlignment !== undefined ? { includeAlignment: existing.includeAlignment } : !existing && !includeAlignment ? { includeAlignment: false } : {}),
-  }
-  return { kind: 'text', name, value }
-}
-
 export function applySketchTextStyle(doc: DesignDocument, node: DesignNode, id: string, style: LayerStyle) {
   if (style.kind !== 'text' || node.kind !== 'text') return
   applyAssetTextStyle(doc, node, id, style.value as Typography)
@@ -101,49 +78,6 @@ export function keepSketchTextStyleEdit(doc: DesignDocument, node: DesignNode, b
   if (!changed) return
   node.sketchTextStyleOverridden = true
   if (doc.schemaVersion < 26) doc.schemaVersion = 26
-}
-
-export function linkedTextStyle(doc: DesignDocument, node: DesignNode) {
-  if (node.kind !== 'text') return undefined
-  const id = node.styleRefs?.textStyle
-  const style = id && doc.designSystem?.styles[id]
-  if (id && style && style.kind === 'text') return { id, style }
-  return undefined
-}
-
-export function isSketchTextStyleOverridden(doc: DesignDocument, node: DesignNode): boolean {
-  const linked = linkedTextStyle(doc, node)
-  if (!linked) return false
-  const shared = linked.style.value as Typography
-  const current = { ...defaultTextStyle(), ...node.textStyle }
-  if (node.sketchTextStyleOverridden) return true
-  if (shared.fontSize !== undefined && Math.abs(node.fontSize - shared.fontSize) > 1e-6) return true
-  if (shared.fontId !== undefined && current.fontId !== shared.fontId) return true
-  if (shared.weight !== undefined && current.weight !== shared.weight) return true
-  if (shared.italic !== undefined && (current.italic ?? false) !== shared.italic) return true
-  if (shared.textCase !== undefined && (current.textCase ?? 'original') !== shared.textCase) return true
-  if (shared.letterSpacing !== undefined && Math.abs(current.letterSpacing - shared.letterSpacing) > 1e-6) return true
-  if (shared.lineHeightPixels !== undefined) {
-    if (current.lineHeightPixels === undefined || Math.abs(current.lineHeightPixels - shared.lineHeightPixels) > 1e-6) return true
-  } else if (shared.lineHeight !== undefined && Math.abs(current.lineHeight - shared.lineHeight) > 1e-6) {
-    return true
-  }
-  if (shared.paragraphSpacing !== undefined && (current.paragraphSpacing ?? 0) !== shared.paragraphSpacing) return true
-  if (shared.paragraphIndent !== undefined && (current.paragraphIndent ?? 0) !== shared.paragraphIndent) return true
-  if (shared.includeAlignment !== false && shared.align !== undefined && current.align !== shared.align) return true
-  if (shared.includeAlignment !== false && shared.verticalAlign !== undefined &&
-      (current.verticalAlign ?? 'top') !== shared.verticalAlign) return true
-  if (shared.includeColor !== false && shared.color !== undefined) {
-    const primaryColor = node.fills[0]?.kind === 'solid' ? node.fills[0].color : undefined
-    if (primaryColor?.toLowerCase() !== shared.color.toLowerCase()) return true
-  }
-  if (node.text.length > 0) {
-    const whole = (field: 'underline' | 'strikethrough') =>
-      wholeTextRunValues(node, run => !!run?.[field]).every(Boolean)
-    if (!!shared.underline !== whole('underline')) return true
-    if (!!shared.strikethrough !== whole('strikethrough')) return true
-  }
-  return false
 }
 
 function mutableSingleSelection(editor: Editor): DesignNode | undefined {
@@ -407,11 +341,12 @@ export function editSketchSharedStyle(editor: Editor, command: SketchSharedStyle
         const previousKey = selected.styleRefs?.fills
         const previous = system.styles[previousKey || '']
         if (previous?.kind === 'paint' && !selected.sketchLayerStyleOverridden)
-          copyLayerStyle(selected, previous, previousKey ? readSharedStyleFade(draft, previousKey) : undefined, draft)
+          copyLayerStyle(selected, previous, previousKey ? readSharedStyleFade(draft, previousKey) : undefined, draft, previousKey ? readSharedStyleContext(draft, previousKey) : undefined)
         delete selected.sketchLayerStyleOverridden
         const captured = captureLayerStyle(selected, title, sketchLayerPreference.getSnapshot().newLayerStyleIncludeCorners)
         system.styles[id] = captured
         if (selected.sketchFade) writeSharedStyleFade(draft, id, selected.sketchFade)
+        writeSharedStyleContext(draft, id, captureSharedContext(selected))
         selected.styleRefs = { ...selected.styleRefs, fills: id }
         draft.schemaVersion = Math.max(12, draft.schemaVersion) as DesignDocument['schemaVersion']
         bumpStyleEffectsSchema(draft, captured.effects, selected.sketchFade)

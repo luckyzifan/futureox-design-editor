@@ -218,6 +218,12 @@ pub(super) fn apply_shared_style_fade(
     system: &crate::design_system::DesignSystem,
     style_id: &str,
 ) {
+    let shared_context = system
+        .sketch_containers
+        .get("sharedStyleContext")
+        .and_then(Value::as_object)
+        .and_then(|table| table.get(style_id))
+        .and_then(Value::as_object);
     let shared_fade = system
         .sketch_containers
         .get("sharedStyleFades")
@@ -230,11 +236,22 @@ pub(super) fn apply_shared_style_fade(
                 .and_then(|styles| styles.get(style_id))
                 .and_then(|fidelity| fidelity.get(SKETCH_FADE))
         });
-    let Some(fade) = shared_fade else { return };
+    if shared_context.is_none() && shared_fade.is_none() {
+        return;
+    }
     let context = &mut object["value"]["contextSettings"];
     if !context.is_object() {
         *context = json!({"_class":"graphicsContextSettings","blendMode":0,"opacity":1.});
     }
+    if let Some(ctx) = shared_context {
+        if let Some(op) = ctx.get("opacity").and_then(Value::as_f64).filter(|v| v.is_finite()) {
+            context["opacity"] = json!(op.clamp(0., 1.));
+        }
+        if let Some(blend) = ctx.get("blend").and_then(Value::as_str) {
+            context["blendMode"] = json!(super::sketch_styles::blend_code(blend));
+        }
+    }
+    let Some(fade) = shared_fade else { return };
     if let Ok(model) = serde_json::from_value::<crate::sketch_fade::Fade>(fade.clone()) {
         model.write(context);
     } else {

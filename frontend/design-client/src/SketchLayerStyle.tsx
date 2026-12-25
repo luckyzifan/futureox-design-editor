@@ -14,6 +14,7 @@ import { disabledOverrideFields } from './disabled-override-fields'
 import { MenuSelect } from './MenuSelect'
 import { editableAsset } from './sketch-assets'
 import { applySketchLayerStyle, bumpStyleEffectsSchema, captureLayerStyle, copyLayerStyle, resetSketchLayerStyle, updateSketchLayerStyle } from './sketch-layer-style'
+import { captureSharedContext, readSharedStyleContext, writeSharedStyleContext } from './sketch-shared-context'
 import { readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
 import { defaultSharedCorners } from './sketch-shared-corners'
 import { editAssetStyles, type Typography } from './sketch-shared-style'
@@ -294,12 +295,14 @@ export function SketchLayerStyle({ editor, node }: { editor: Editor; node: Desig
         const system = (draft.designSystem ??= emptySystem()), id = uid()
         const previous = system.styles[selected.styleRefs?.fills || '']
         if (previous?.kind === 'paint' && !selected.sketchLayerStyleOverridden) {
-          copyLayerStyle(selected, previous, readSharedStyleFade(draft, selected.styleRefs!.fills), draft)
+          const prevId = selected.styleRefs?.fills
+          copyLayerStyle(selected, previous, prevId ? readSharedStyleFade(draft, prevId) : undefined, draft, prevId ? readSharedStyleContext(draft, prevId) : undefined)
         }
         delete selected.sketchLayerStyleOverridden
         const captured = captureLayerStyle(selected, title)
         system.styles[id] = captured
         if (selected.sketchFade) writeSharedStyleFade(draft, id, selected.sketchFade)
+        writeSharedStyleContext(draft, id, captureSharedContext(selected))
         selected.styleRefs = { ...selected.styleRefs, fills: id }
         draft.schemaVersion = Math.max(12, draft.schemaVersion) as DesignDocument['schemaVersion']
         bumpStyleEffectsSchema(draft, captured.effects, selected.sketchFade)

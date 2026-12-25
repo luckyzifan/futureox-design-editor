@@ -298,8 +298,11 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const triggerValues = events.map(event => event?.trigger ?? 'click')
   const commonTrigger = common(triggerValues)
   const trigger = commonTrigger === mixed ? 'click' : commonTrigger
-  const animationValues = actions.map(action =>
-    action && action.kind !== 'overlay' ? action.transitionStyle ?? 'smart' : 'none')
+  const animationValues = actions.map(action => {
+    if (!action) return 'none'
+    if (action.kind === 'overlay') return action.transitionStyle ?? 'dissolve'
+    return action.transitionStyle ?? 'smart'
+  })
   const commonAnimation = common(animationValues)
   const animation = commonAnimation === mixed ? 'none' : commonAnimation
   const animationSelectValue = commonAnimation === mixed ? mixed : animation
@@ -425,7 +428,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const destinationOverlay = destinationValid ? sketchOverlay(doc, doc.nodes[destinationValid]) : undefined
   const overlayLinkSettings = firstLinkOptions?.settings ?? destinationOverlay?.settings
   const springActions = actions.filter((action): action is PrototypeAction => !!action &&
-    (action.kind === 'navigate' || action.kind === 'back') &&
+    (action.kind === 'navigate' || action.kind === 'back' || action.kind === 'overlay') &&
     (action.easingCurve === 'spring' || !!action.easingCurve?.endsWith('-spring')))
   return <>
     {allFrames && <section className="sketch-interaction-panel sketch-prototype-frame" aria-label={frameTitle}>
@@ -590,18 +593,20 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         update('修改交互触发', (_draft, event) => { if (event) event.delayMs = Math.round(Number(raw)) })
       }} /></label>}
     {floating && <h3>{english ? 'Animation' : '动画'}</h3>}
-    <label>{floating ? (english ? 'Type' : '类型') : animationLabel}<SketchSelect aria-label={animationLabel} disabled={layerLocked || !allHaveAction || actions.some(action => action?.kind === 'overlay')}
+    <label>{floating ? (english ? 'Type' : '类型') : animationLabel}<SketchSelect aria-label={animationLabel} disabled={layerLocked || !allHaveAction}
       value={animationSelectValue}
       onChange={change => {
         const next = change.currentTarget.value as PrototypeTransitionStyle | 'smart'
         update('修改交互动画', (_draft, event) => {
           const action = navigationAction(event)
-          if (!action || action.kind === 'overlay') return
+          if (!action || (action.kind === 'overlay' && next === 'smart')) return
           setSketchAnimation(action, next, floating)
         })
       }}>
       {commonAnimation === mixed && <option value={mixed} disabled>{english ? 'Mixed' : '混合'}</option>}
-      {animations.map(item => <option key={item.value} value={item.value}>{english ? item.en : item.zh}</option>)}
+      {animations
+        .filter(item => item.value !== 'smart' || !actions.some(action => action?.kind === 'overlay'))
+        .map(item => <option key={item.value} value={item.value}>{english ? item.en : item.zh}</option>)}
     </SketchSelect></label>
     <label hidden={floating && durationDisabled}>{floating ? (english ? 'Duration' : '持续时间') : durationLabel}<DraftInput key={nodeIds.join(',')} editor={editor}
       type="number" aria-label={durationLabel} min={0} max={10000 / durationUnit} step={50 / durationUnit}

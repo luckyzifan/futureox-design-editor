@@ -5,9 +5,15 @@ import { interfacePreference } from './interface-preference'
 import { readSketchNodeBinding, deleteSketchNodeBinding } from './sketch-node-bindings'
 import { variantOwner } from './sketch-variants'
 import { allParents } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import { placeAsset, assetTree } from './sketch-asset-actions'
 import { cloneValue } from './draft'
-import { applySketchLayerStyle, captureLayerStyle } from './sketch-layer-style'
+import { applySketchLayerStyle, bumpStyleEffectsSchema, captureLayerStyle } from './sketch-layer-style'
+import { captureSharedCorners } from './sketch-shared-corners'
+import { captureSharedContext, cloneSharedStyleContext, writeSharedStyleContext } from './sketch-shared-context'
+import { cloneSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
+import { captureTextStyle, isSketchTextStyleOverridden, type Typography } from './sketch-shared-style'
+import { inheritSketchTypography } from './sketch-library-resources'
 import { createSketchSwatch } from './sketch-swatch'
 import { variableValue, type LibraryPackage } from './design-system'
 import { validColor } from './color'
@@ -263,20 +269,28 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
   )
     return
   const en = interfacePreference.getSnapshot().locale === 'en'
-  const original = updateFrom && base.nodes[updateFrom]
-  if (
-    updateFrom &&
-    (!original ||
-      original.locked ||
-      original.instance ||
-      original.instanceOrigin ||
-      link.category !== 'layer' ||
-      !original.sketchLayerStyleOverridden ||
-      original.styleRefs?.fills !== link.id ||
-      original.styleRefs.strokes ||
-      original.styleRefs.effects)
-  )
-    return
+  const original = updateFrom ? base.nodes[updateFrom] : undefined
+  if (updateFrom) {
+    if (!original || original.locked || original.instance || original.instanceOrigin) return
+    if (link.category === 'layer') {
+      if (
+        !original.sketchLayerStyleOverridden ||
+        original.styleRefs?.fills !== link.id ||
+        original.styleRefs.strokes ||
+        original.styleRefs.effects
+      )
+        return
+    } else if (link.category === 'text') {
+      if (
+        original.kind !== 'text' ||
+        original.styleRefs?.textStyle !== link.id ||
+        !isSketchTextStyleOverridden(base, original)
+      )
+        return
+    } else {
+      return
+    }
+  }
   let resultId = ''
   const originalPageId = allParents(base).get(link.id)
   const result = editor.change('与组件库取消关联', draft => {
@@ -291,6 +305,7 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
     const s = draft.designSystem!
     const fields = (s.sketchContainers ??= {})
     const key = link.id
+    let previousTextStyle: Typography | undefined
     if (link.category === 'color') {
       const v = s.variables[key]
       const collection = v ? s.collections[v.collection] : undefined
@@ -346,28 +361,69 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
             }
           : { description: v.description },
       )
-    } else if (link.category === 'text' || link.category === 'layer') {
+    } else if (link.category === 'layer') {
       resultId = uid().toUpperCase()
-      s.styles[resultId] = original ? captureLayerStyle(original, s.styles[key].name) : cloneValue(s.styles[key])
-      if (original) delete draft.nodes[original.id].sketchLayerStyleOverridden
+      const prior = s.styles[key]
+      if (original) {
+        const updated = captureLayerStyle(original, prior.name)
+        if (!prior.sketchCorners) delete updated.sketchCorners
+        else updated.sketchCorners = cloneValue(prior.sketchCorners.enabled
+          ? captureSharedCorners(original, prior.sketchCorners) ?? prior.sketchCorners
+          : prior.sketchCorners)
+        s.styles[resultId] = updated
+        writeSharedStyleFade(draft, resultId, original.sketchFade ? cloneValue(original.sketchFade) : undefined)
+        writeSharedStyleContext(draft, resultId, captureSharedContext(original))
+        delete draft.nodes[original.id].sketchLayerStyleOverridden
+        if (draft.schemaVersion < 12) draft.schemaVersion = 12
+        bumpStyleEffectsSchema(draft, updated.effects, original.sketchFade)
+      } else {
+        s.styles[resultId] = cloneValue(prior)
+        cloneSharedStyleFade(draft, key, resultId)
+        cloneSharedStyleContext(draft, key, resultId)
+      }
+      const fidelity = fields.sharedStyleFidelity as Record<string, unknown> | undefined
+      if (fidelity?.[key]) fidelity[resultId] = cloneValue(fidelity[key])
+    } else if (link.category === 'text') {
+      resultId = uid().toUpperCase()
+      const prior = s.styles[key]
+      previousTextStyle = cloneValue(prior.value) as Typography
+      if (original) {
+        s.styles[resultId] = captureTextStyle(original, prior.name, previousTextStyle)
+        delete draft.nodes[original.id].sketchTextStyleOverridden
+        if (draft.schemaVersion < 4) draft.schemaVersion = 4
+      } else {
+        s.styles[resultId] = cloneValue(prior)
+      }
       const fidelity = fields.sharedStyleFidelity as Record<string, unknown> | undefined
       if (fidelity?.[key]) fidelity[resultId] = cloneValue(fidelity[key])
     } else throw Error('不支持此资源')
     // Installed definitions remain available to other components belonging
     // to the library. Relink consumers only, including authored overrides.
     const installed = new Set(Object.values(s.libraries).flatMap(l => Object.values(l.nodeMap)))
+    const draftParents = allParents(draft)
     for (const n of Object.values(draft.nodes)) {
       if (installed.has(n.id) || n.instanceOrigin) continue
       const field = link.category === 'color' ? 'bindings' : 'styleRefs'
       for (const target of [n, ...Object.values(n.instance?.overrides ?? {})]) {
         const refs = target[field] as Record<string, string> | undefined
-        for (const path of Object.keys(refs ?? {})) {
-          if (refs![path] !== key) continue
-          refs![path] = resultId
-          if (target === n && field === 'styleRefs' && path === 'fills' && resultId) {
+        if (!refs) continue
+        for (const path of Object.keys(refs)) {
+          if (refs[path] !== key) continue
+          refs[path] = resultId
+          if (target === n && field === 'styleRefs' && resultId && !isEffectivelyLocked(draft, n.id, draftParents)) {
             const style = s.styles[resultId]
-            if (style?.kind === 'paint' && !n.sketchLayerStyleOverridden)
+            if (path === 'fills' && style?.kind === 'paint' && !n.sketchLayerStyleOverridden)
               applySketchLayerStyle(n, resultId, style, draft)
+            else if (
+              path === 'textStyle' &&
+              style?.kind === 'text' &&
+              original &&
+              n.kind === 'text' &&
+              n.id !== original.id &&
+              !n.sketchTextStyleOverridden &&
+              previousTextStyle
+            )
+              inheritSketchTypography(n, previousTextStyle, style.value as Typography)
           }
         }
       }

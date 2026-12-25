@@ -8,6 +8,7 @@ import { uid, type DesignDocument, type DesignNode } from './model'
 import { deleteSharedStyleInDraft } from './shared-style-apply'
 import { editableAsset, type Asset } from './sketch-assets'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { cloneSharedStyleContext, deleteSharedStyleContext } from './sketch-shared-context'
 import { cloneSharedStyleFade, deleteSharedStyleFade } from './sketch-shared-fade'
 import { SKETCH_VARIANT_PROPERTIES } from './sketch-variants'
 import type { SketchComponentCategory as Category } from './SketchComponentsView'
@@ -152,6 +153,7 @@ export function copyAssets(editor: Editor, doc: DesignDocument, category: Catego
           const fields = system.sketchContainers?.sharedStyleFidelity as Record<string, unknown> | undefined
           if (fields && Object.hasOwn(fields, id)) fields[key] = cloneValue(fields[id])
           cloneSharedStyleFade(draft, id, key)
+          cloneSharedStyleContext(draft, id, key)
         } else {
           const nodes = assetTree(doc, id)
           const parent = parents.get(id)
@@ -190,6 +192,7 @@ export function removeAssets(editor: Editor, doc: DesignDocument, category: Cate
         const table = system.sketchContainers?.sharedStyleFidelity as Record<string, unknown> | undefined
         if (table) delete table[id]
         deleteSharedStyleFade(draft, id)
+        deleteSharedStyleContext(draft, id)
       }
       const metadata = system.sketchContainers?.nodeMetadata as
         Record<string, { styleRefs?: Record<string, string> }> | undefined

@@ -2484,6 +2484,29 @@ pub(crate) fn resolve_node_with_cache(
                         if !shared.effects.is_empty() && !overridden("effects") {
                             n.effects = shared.effects.clone();
                         }
+                        if let Some(ctx) = s
+                            .sketch_containers
+                            .get("sharedStyleContext")
+                            .and_then(|table| table.get(id.as_str()))
+                            .and_then(Value::as_object)
+                        {
+                            if !overridden("opacity")
+                                && let Some(op) = ctx
+                                    .get("opacity")
+                                    .and_then(Value::as_f64)
+                                    .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                            {
+                                n.opacity = op;
+                            }
+                            if !overridden("blend")
+                                && let Some(blend) = ctx
+                                    .get("blend")
+                                    .and_then(Value::as_str)
+                                    .filter(|b| crate::blend::valid_mode(b))
+                            {
+                                n.blend = blend.to_owned();
+                            }
+                        }
                     }
                 }
                 "textStyle" => {
@@ -2586,10 +2609,16 @@ pub(crate) fn resolve_node_with_cache(
                     // actually takes effect instead of being masked by the
                     // master's run attributes (#4657).
                     if style_ref_overridden && !overridden("textRuns") && n.kind == "text" {
-                        let shared_underline =
-                            shared.value.get("underline").and_then(Value::as_bool);
-                        let shared_strike =
-                            shared.value.get("strikethrough").and_then(Value::as_bool);
+                        let want_underline = shared
+                            .value
+                            .get("underline")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let want_strike = shared
+                            .value
+                            .get("strikethrough")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
                         for run in &mut n.text_runs {
                             if let Some(color) = shared_color {
                                 run.color = Some(color.to_owned());
@@ -2609,13 +2638,13 @@ pub(crate) fn resolve_node_with_cache(
                             // runs must not mask the newly referenced style.
                             run.paragraph = None;
                             run.line_height = None;
-                            if let Some(u) = shared_underline {
-                                run.underline = u;
-                            }
-                            if let Some(st) = shared_strike {
-                                run.strikethrough = st;
-                            }
                         }
+                        crate::text_model::sync_text_run_decorations(
+                            &mut n.text_runs,
+                            n.text.encode_utf16().count(),
+                            want_underline,
+                            want_strike,
+                        );
                     }
                 }
                 "effects" => {

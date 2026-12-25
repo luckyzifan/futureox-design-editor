@@ -490,6 +490,11 @@ export function importDesignDependencies(
       const next = (targetContainers.sharedStyleFades ??= {}) as Record<string, unknown>
       next[local] = cloneValue(fades[id])
     }
+    const contexts = sourceContainers?.sharedStyleContext as Record<string, unknown> | undefined
+    if (contexts && Object.hasOwn(contexts, id)) {
+      const next = (targetContainers.sharedStyleContext ??= {}) as Record<string, unknown>
+      next[local] = cloneValue(contexts[id])
+    }
   }
   // Authored (not yet resolved) text styles may be the only font reference.
   const styledNodes = [...styles].flatMap((id) => {
