@@ -78,7 +78,7 @@ export class SolidBinPipeline {
     private readonly shade: GPURenderPipeline, private readonly indirect: boolean) {}
 
   static async create(device: GPUDevice) {
-    const indirect = import.meta.env.VITE_DESIGN_GPU_DRIVEN_BINS === '1'
+    const indirect = import.meta.env.VITE_DESIGN_GPU_DRIVEN_BINS !== '0'
     const bin = device.createShaderModule({ code: solidBinningSource(indirect), label: 'Solid-vector tile bins' })
     const shade = device.createShaderModule({ code: solidBinShadeWgsl + (indirect ? solidBinVertices : ''), label: 'Exact binned solid-vector paint' })
     const shadeLayout = device.createBindGroupLayout({ entries: [

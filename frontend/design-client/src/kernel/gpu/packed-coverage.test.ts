@@ -137,9 +137,9 @@ test('renderer falls back to four original mask calls when the packed driver dec
 })
 
 test.each([
-  [undefined, true, false, false, 1],
+  [undefined, true, false, false, 2],
   ['0', true, false, false, 1],
-  ['true', true, false, false, 1],
+  ['true', true, false, false, 2],
   ['1', false, false, false, 1],
   ['1', true, true, false, 1],
   ['1', true, false, true, 1],

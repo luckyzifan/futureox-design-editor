@@ -511,9 +511,14 @@ pub fn create_session(options_json: Option<String>) -> Result<CreatedSessionInfo
         }
     };
     let auto_fallback = backend_str == "auto";
-    let pan_reuse = opts
-        .pan_reuse
-        .unwrap_or_else(|| env_truthy("FUTUREOX_SERVE_PAN_REUSE"));
+    let pan_reuse = opts.pan_reuse.unwrap_or_else(|| {
+        !std::env::var("FUTUREOX_SERVE_PAN_REUSE").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "off" | "no"
+            )
+        })
+    });
     let image_mips = opts.image_mips;
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();

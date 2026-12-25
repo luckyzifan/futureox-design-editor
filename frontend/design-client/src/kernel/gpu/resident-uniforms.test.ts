@@ -15,7 +15,7 @@ test('persistent transform slots preserve old f32 packing and update only change
 import { afterEach, vi } from 'vitest'
 afterEach(() => vi.unstubAllEnvs())
 
-test.each([undefined, '0', 'true', '1'])('sparse uploads are strict opt-in and retain f32 bits (%s)', flag => {
+test.each([undefined, '0', 'true', '1'])('sparse uploads default ON with "0" kill switch and retain f32 bits (%s)', flag => {
   vi.stubEnv('VITE_DESIGN_SPARSE_TRANSFORM_UPLOAD', flag)
   const cache = new ResidentUniforms(512), device = new Float32Array(512 * 64)
   const write = vi.fn((offset: number, data: Float32Array) => device.set(data, offset / 4))
@@ -23,8 +23,9 @@ test.each([undefined, '0', 'true', '1'])('sparse uploads are strict opt-in and r
   cache.begin()
   cache.set(511, values)
   cache.set(0, values)
-  expect(cache.upload(write)).toBe(flag === '1' ? 2 * 48 : 511 * 256 + 48)
-  expect(write).toHaveBeenCalledTimes(flag === '1' ? 2 : 1)
+  const sparse = flag !== '0'
+  expect(cache.upload(write)).toBe(sparse ? 2 * 48 : 511 * 256 + 48)
+  expect(write).toHaveBeenCalledTimes(sparse ? 2 : 1)
   expect(new Uint32Array(device.buffer)).toEqual(new Uint32Array(cache.data.buffer))
   cache.begin()
   cache.set(0, values)

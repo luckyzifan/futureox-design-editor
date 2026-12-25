@@ -1,7 +1,7 @@
 /** Optional direct worker presentation for the resident SDR canvas.
  * Never transform a live swapchain via main-thread bitmap reprojection.
  * The shared camera is a coalescing hint, never an authority for pixels. */
-import { evaluateRenderGeneration, isOptInFlagEnabled } from '../render-flag-policy'
+import { evaluateRenderGeneration, isDefaultOnFlagEnabled } from '../render-flag-policy'
 
 export type CameraSnapshot = Readonly<{
   sequence: number
@@ -38,7 +38,7 @@ const MAX_SEQLOCK_SPINS = 64
 export function workerOffscreenPresentEnabled(
   env: Readonly<Record<string, unknown>>,
 ): boolean {
-  return isOptInFlagEnabled(env, 'VITE_DESIGN_WORKER_OFFSCREEN_PRESENT')
+  return isDefaultOnFlagEnabled(env, 'VITE_DESIGN_WORKER_OFFSCREEN_PRESENT')
 }
 
 function assertValidCameraInput(input: {
@@ -227,7 +227,7 @@ export function computeCameraReprojectionQuad(
 
 
 type DisplayCamera = Pick<CameraSnapshot, 'view' | 'width' | 'height' | 'dpr'> & {
-  panGesture?: boolean; interaction?: boolean; terminalQuality?: unknown
+  panGesture?: boolean; zoomSample?: boolean; interaction?: boolean; terminalQuality?: unknown
 }
 
 export function sameDisplayViewport(a: DisplayCamera, b: DisplayCamera) {
@@ -249,7 +249,7 @@ export function newWorkerCamera(atomic: boolean) {
 }
 
 export function publishWorkerPan(mailbox: CameraSeqlockMailbox | undefined, frame: DisplayCamera) {
-  if (!mailbox || !frame.panGesture || frame.interaction || frame.terminalQuality) return
+  if (!mailbox || (!frame.panGesture && !frame.zoomSample) || frame.interaction || frame.terminalQuality) return
   try { mailbox.publish({ ...frame, generation: 1 }) }
   catch (error) {
     // The full display command retains its own validation and error path.
@@ -261,8 +261,9 @@ export function publishWorkerPan(mailbox: CameraSeqlockMailbox | undefined, fram
  * Never mix a newer transform with old overlay positions or acknowledge an
  * unseen request. If no further command arrives the queued frame still runs. */
 export function deferWorkerPan(mailbox: CameraSeqlockMailbox | undefined, frame: DisplayCamera) {
-  if (!mailbox || !frame.panGesture || frame.interaction || frame.terminalQuality) return false
+  if (!mailbox || (!frame.panGesture && !frame.zoomSample) || frame.interaction || frame.terminalQuality) return false
   const latest = mailbox.read(1)
-  return !!latest && latest.width === frame.width && latest.height === frame.height &&
-    latest.dpr === frame.dpr && latest.view.zoom === frame.view.zoom && !sameDisplayViewport(latest, frame)
+  if (!latest || latest.width !== frame.width || latest.height !== frame.height || latest.dpr !== frame.dpr) return false
+  if (frame.panGesture && !frame.zoomSample && latest.view.zoom !== frame.view.zoom) return false
+  return !sameDisplayViewport(latest, frame)
 }
