@@ -2352,7 +2352,7 @@ export function PrototypePlayer({
             const position = viewState.overlayPositions?.[index]
             const overlay = sketch ? effectiveSketchOverlay(doc, doc.nodes[id], position?.sketchSource) : sketchOverlay(doc, doc.nodes[id])
             const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
-            const tint = sketchBackdrop(sketch ? overlay?.backdrop : undefined, doc)
+            const tint = sketchBackdrop(sketch ? overlay?.backdrop : undefined, doc, id)
             const authoredOverlayBackdrop = readAuthoredOverlayBackdropConfig(doc, doc.nodes[id])
             // Absence of an authored backdrop keeps Figma's default (click
             // outside closes); a deleted default binding must not disable it.

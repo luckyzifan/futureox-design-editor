@@ -8,6 +8,7 @@ import { serializeDocumentJson } from './document-compact-json'
 import type { DesignDocument } from './model'
 import type { Editor } from './engine'
 import { filename } from './export-names'
+import { interfacePreference } from './interface-preference'
 import { exportReviewsToCsv, loadReviewEditedMap } from './review-export'
 import { sketchLayerPreference } from './sketch-layer-preference'
 export { localSave } from './local-store'
@@ -77,10 +78,12 @@ export async function readDesignFile(file:File, signal?:AbortSignal, diagnostic?
 export { imageData } from './image-import'
 
 /** File > Export > Comments to CSV. Exports every review thread of the live
- * document, independent of the Reviews panel's current page/filter view. */
+ * document allowed by the active layout mode, independent of the Reviews
+ * panel's current page/filter view. */
 export function exportDocumentCommentsCsv(editor: Editor): void {
   const doc = editor.state.doc
-  const reviews = doc.reviews ?? []
+  const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+  const reviews = (doc.reviews ?? []).filter(review => !sketch || review.kind === 'comment')
   if (!reviews.length) {
     editor.notify('没有可导出的评论', { key: 'noCommentsToExport' })
     return

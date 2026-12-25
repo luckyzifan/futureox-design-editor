@@ -251,10 +251,13 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
       const dx = targetBox.x - sourceBox.x, dy = targetBox.y - sourceBox.y
       for (const id of output) {
         const n = d.nodes[id]; translateNodeWithRepeat(n, dx, dy)
+        if (n.constraints) n.constraints = { ...n.constraints, referenceWidth: null, referenceHeight: null }
         if (parent?.layout && parent.layout.mode !== 'none') {
-          const preservesFlowSizing = !!(n.sizing && !n.sizing.absolute &&
-            (n.sizing.width === 'fill' || n.sizing.width === 'hug' || n.sizing.height === 'fill' || n.sizing.height === 'hug'))
-          if (!preservesFlowSizing) {
+          const forceAbsolute = pasteIntoFrame
+            ? n.kind === 'slice' || !!n.sizing?.absolute
+            : !(n.sizing && !n.sizing.absolute &&
+              (n.sizing.width === 'fill' || n.sizing.width === 'hug' || n.sizing.height === 'fill' || n.sizing.height === 'hug'))
+          if (forceAbsolute) {
             const next = absoluteSizing({ ...defaultSizing(), ...n.sizing })
             delete next.widthRatio
             delete next.heightRatio

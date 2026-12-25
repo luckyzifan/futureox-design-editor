@@ -199,7 +199,10 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "无法启用广色域 / HDR": "Could not enable wide color / HDR.",
   "当前文档为只读，无法修改字体设置。": "This document is read-only. Font settings cannot be modified.",
   "当前文档为只读，无法修改组件库设置。": "This document is read-only. Library settings cannot be modified.",
-  "不支持的文件格式；支持 .fd、.sketch、.fig、.svg、.svgz、.pdf、.json 以及 PNG、JPEG、WebP、GIF、TIFF 图片": "Unsupported file format. Supported formats: .fd, .sketch, .fig, .svg, .svgz, .pdf, .json, and PNG, JPEG, WebP, GIF, TIFF images."
+  "不支持的文件格式；支持 .fd、.sketch、.fig、.svg、.svgz、.pdf、.json 以及 PNG、JPEG、WebP、GIF、TIFF 图片": "Unsupported file format. Supported formats: .fd, .sketch, .fig, .svg, .svgz, .pdf, .json, and PNG, JPEG, WebP, GIF, TIFF images.",
+  "四舍五入到像素": "Round to Pixel",
+  "贴合像素边界": "Fit Selection to Pixel Bounds",
+  "层叠布局控制所选图层的位置，无法单独对齐到像素": "Stack layout controls the position of selected layers and cannot be individually aligned to pixels."
 })
 const chineseError: Readonly<Record<string, string>> = Object.freeze({
   'Invalid external prototype URL or target': '无效的外部原型链接或目标',
@@ -716,6 +719,8 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '重置颜色覆盖': 'Reset Color Overrides',
   '调整选区颜色相对不透明度': 'Adjust Selection Opacity',
   '交换填充和描边': 'Swap Fills and Borders',
+  '四舍五入到像素': 'Round to Pixel',
+  '贴合像素边界': 'Fit Selection to Pixel Bounds',
   '修改宽度模式': 'Edit Width Resizing',
   '修改高度模式': 'Edit Height Resizing',
   '修改文字样式': 'Edit Text Style',

@@ -1,7 +1,10 @@
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
-import { apply, multiply } from './geometry'
-import type { CurveCommand, DesignDocument, DesignNode, Matrix, Network, Point, VectorGeometry } from './model'
+import { apply, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
+import { interfacePreference } from './interface-preference'
+import { relativeBase } from './layout-sizing'
+import { defaultSizing, type CurveCommand, type DesignDocument, type DesignNode, type Matrix, type Network, type Point, type VectorGeometry } from './model'
+import { translateProfessional } from './professional-dialog-messages'
 import { interactivePath } from './selection-hierarchy'
 import { resizedNode } from './selection-properties'
 import { nearestPixel, stablePixelEdge as stableEdge } from './commands/affine'
@@ -81,8 +84,93 @@ function snapVectorLayer(layer: DesignNode): Partial<DesignNode> | undefined {
 
 type PixelPatch = { transform: Matrix; patch?: Partial<DesignNode> }
 
+function resolvedConnectorPoint(doc: DesignDocument, endpoint: NonNullable<DesignNode['connector']>['from'], parents: ParentMap): Point {
+  if (endpoint.nodeId && endpoint.anchor) {
+    const target = doc.nodes[endpoint.nodeId]
+    if (target) {
+      return apply(worldMatrix(doc, endpoint.nodeId, parents), {
+        x: target.width * endpoint.anchor.x,
+        y: target.height * endpoint.anchor.y,
+      })
+    }
+  }
+  return endpoint.point
+}
+
+function snapConnector(
+  doc: DesignDocument,
+  layer: DesignNode,
+  parents: ParentMap,
+  mode: 'round' | 'fit',
+): PixelPatch | undefined {
+  const connector = layer.connector
+  if (!connector || (connector.from.nodeId && connector.to.nodeId)) return undefined
+  const parentId = parents.get(layer.id)
+  const parentWorld = parentId && doc.nodes[parentId] ? worldMatrix(doc, parentId, parents) : undefined
+  let toParent: Matrix | undefined
+  if (parentWorld) {
+    const det = parentWorld[0] * parentWorld[3] - parentWorld[1] * parentWorld[2]
+    if (Number.isFinite(det) && Math.abs(det) > 1e-12) {
+      try {
+        const inv = inverse(parentWorld)
+        if (inv.every(Number.isFinite)) toParent = inv
+      } catch (error) {
+        void error
+      }
+    }
+  }
+  const mapToSpace = (p: Point) => toParent ? apply(toParent, p) : p
+  const mapFromSpace = (p: Point) => parentWorld && toParent ? apply(parentWorld, p) : p
+  const fromSpace = mapToSpace(resolvedConnectorPoint(doc, connector.from, parents))
+  const toSpace = mapToSpace(resolvedConnectorPoint(doc, connector.to, parents))
+  const alignCoord = (value: number, other: number) => {
+    if (mode === 'round') return snap(value)
+    const stable = stableEdge(value)
+    const stableOther = stableEdge(other)
+    if (stable > stableOther) return Math.ceil(stable)
+    return Math.floor(stable)
+  }
+  let changed = false
+  const alignEndpoint = (
+    endpoint: NonNullable<DesignNode['connector']>['from'],
+    own: Point,
+    other: Point,
+  ) => {
+    if (endpoint.nodeId) return endpoint
+    const nextSpace: Point = {
+      x: alignCoord(own.x, other.x),
+      y: alignCoord(own.y, other.y),
+    }
+    if (Math.abs(nextSpace.x - own.x) <= 1e-10 && Math.abs(nextSpace.y - own.y) <= 1e-10) {
+      return endpoint
+    }
+    changed = true
+    const nextWorld = mapFromSpace(nextSpace)
+    return {
+      ...endpoint,
+      point: {
+        x: Math.abs(nextWorld.x - Math.round(nextWorld.x)) <= 1e-9 ? Math.round(nextWorld.x) : nextWorld.x,
+        y: Math.abs(nextWorld.y - Math.round(nextWorld.y)) <= 1e-9 ? Math.round(nextWorld.y) : nextWorld.y,
+      },
+    }
+  }
+  const nextFrom = alignEndpoint(connector.from, fromSpace, toSpace)
+  const nextTo = alignEndpoint(connector.to, toSpace, fromSpace)
+  if (!changed) return undefined
+  return {
+    transform: layer.transform,
+    patch: { connector: { ...connector, from: nextFrom, to: nextTo } },
+  }
+}
+
+function snapExactInteger(value: number | undefined): number | undefined {
+  if (value === undefined || !Number.isFinite(value)) return value
+  const rounded = Math.round(value)
+  return Math.abs(value - rounded) <= 1e-9 ? rounded : value
+}
+
 function applyPixelTransform(editor: Editor, label: string,
-  transformLayer: (doc: DesignDocument, id: string, matrix: Matrix) => Matrix | PixelPatch | undefined) {
+  transformLayer: (doc: DesignDocument, id: string, matrix: Matrix, parents: ParentMap) => Matrix | PixelPatch | undefined) {
   const { doc, page, tool, selection } = editor.state
   if (editor.interactionActive || editor.state.busy || !['select', 'scale', 'vector'].includes(tool)) return
   const parents = editor.parentMap(doc)
@@ -111,7 +199,7 @@ function applyPixelTransform(editor: Editor, label: string,
     // edge and left the local coordinate at .5; it also introduced shear when
     // the layer itself was rotated.
     const matrix = layer.transform
-    const result = transformLayer(doc, id, matrix)
+    const result = transformLayer(doc, id, matrix, parents)
     if (!result) continue
     const transform = Array.isArray(result) ? result : result.transform
     const extra = Array.isArray(result) ? undefined : result.patch
@@ -121,6 +209,28 @@ function applyPixelTransform(editor: Editor, label: string,
         Math.hypot(layer.transform[at], layer.transform[at + 1]) - 1) > 1e-10
     })
     const base = axes.length ? resizedNode(layer, transform, axes, true) : { transform }
+    if (axes.length) {
+      if (base.width !== undefined) base.width = snapExactInteger(base.width)
+      if (base.height !== undefined) base.height = snapExactInteger(base.height)
+      const parentNode = parent ? doc.nodes[parent] : undefined
+      if (parentNode && layer.sizing) {
+        const nextSizing = { ...defaultSizing(), ...(base.sizing ?? layer.sizing) }
+        let restoredRelative = false
+        for (const axis of axes) {
+          if (layer.sizing[axis] !== 'relative') continue
+          const capacity = relativeBase(doc, parentNode, layer, axis)
+          const dim = (axis === 'width' ? base.width : base.height) ?? layer[axis]
+          const ratio = capacity > 0 && Number.isFinite(capacity) ? dim / capacity : NaN
+          if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 100) {
+            nextSizing[axis] = 'relative'
+            if (axis === 'width') nextSizing.widthRatio = ratio
+            else nextSizing.heightRatio = ratio
+            restoredRelative = true
+          }
+        }
+        if (restoredRelative) base.sizing = nextSizing
+      }
+    }
     patches.set(id, extra ? { ...base, ...extra } : base)
     if (axes.length && layer.kind !== 'group') unbindAxes.set(id, [...axes])
   }
@@ -131,27 +241,39 @@ function applyPixelTransform(editor: Editor, label: string,
       if (axes?.length) unbindNodeProperties(layer, axes)
     }, label)
   else if (controlledByLayout)
-    editor.notify('层叠布局控制所选图层的位置，无法单独对齐到像素')
+    editor.notify(translateProfessional('层叠布局控制所选图层的位置，无法单独对齐到像素', interfacePreference.getSnapshot().locale))
 }
 
 export function fitSelectionToPixelBounds(editor: Editor) {
-  applyPixelTransform(editor, '贴合像素边界', (doc, id, matrix) => {
+  applyPixelTransform(editor, '贴合像素边界', (doc, id, matrix, parents) => {
     const layer = doc.nodes[id]
+    if (layer?.connector) return snapConnector(doc, layer, parents, 'fit')
     const box = selectionParentBounds(doc, id, matrix)
     const left = stableEdge(box.x), top = stableEdge(box.y)
     const right = stableEdge(box.x + box.width), bottom = stableEdge(box.y + box.height)
     const x = Math.floor(left), y = Math.floor(top), r = Math.ceil(right), b = Math.ceil(bottom)
     if (x === left && y === top && r === right && b === bottom) return
-    // Never write a non-unit scale matrix onto a group container (#4944).
-    if (layer?.kind === 'group') {
+    const hugWidth = layer?.sizing?.width === 'hug'
+    const hugHeight = layer?.sizing?.height === 'hug'
+    // Never write a non-unit scale matrix onto a group container (#4944) or
+    // collapse content-driven Hug axes into Fixed (#7096).
+    if (layer?.kind === 'group' || (hugWidth && hugHeight)) {
       if (x === left && y === top) return
       return multiply([1, 0, 0, 1, x - box.x, y - box.y], matrix)
     }
-    const sx = box.width > 0 && right > left ? (r - x) / box.width : 1
-    const sy = box.height > 0 && bottom > top ? (b - y) / box.height : 1
     // Non-axis-aligned rotated layers cannot accept unequal parent-axis scale
     // without introducing permanent parallelogram shear (#4944, #4948).
     const rotated = Math.abs(matrix[0]) > 1e-9 && Math.abs(matrix[1]) > 1e-9
+    if (rotated && (hugWidth || hugHeight)) {
+      if (x === left && y === top) return
+      return multiply([1, 0, 0, 1, x - box.x, y - box.y], matrix)
+    }
+    const swappedAxes = Math.abs(matrix[0]) <= 1e-9 && Math.abs(matrix[1]) > 1e-9
+    const lockParentX = swappedAxes ? hugHeight : hugWidth
+    const lockParentY = swappedAxes ? hugWidth : hugHeight
+    const sx = !lockParentX && box.width > 0 && right > left ? (r - x) / box.width : 1
+    const sy = !lockParentY && box.height > 0 && bottom > top ? (b - y) / box.height : 1
+    if (sx === 1 && sy === 1 && x === left && y === top) return
     if (rotated && Math.abs(sx - sy) > 1e-9) {
       // Scale the two local basis vectors independently, keeping their
       // directions. Solve the two projected spans for the new side lengths.
@@ -207,8 +329,9 @@ const geometryMin = (patch: Partial<DesignNode>): Point => {
 }
 
 export function roundSelectionToPixels(editor: Editor) {
-  applyPixelTransform(editor, '四舍五入到像素', (doc, id, matrix) => {
+  applyPixelTransform(editor, '四舍五入到像素', (doc, id, matrix, parents) => {
     const layer = doc.nodes[id]
+    if (layer?.connector) return snapConnector(doc, layer, parents, 'round')
     // Authored vector points round in layer space. Scaling the box to round
     // its bounds multiplied the same fractional points and left them
     // fractional after Sketch's ⇧⌘P.
@@ -243,8 +366,10 @@ export function roundSelectionToPixels(editor: Editor) {
     const { x, y } = selectionParentBounds(doc, id, matrix)
     const width = stableEdge(local.width * Math.hypot(matrix[0], matrix[1]))
     const height = stableEdge(local.height * Math.hypot(matrix[2], matrix[3]))
-    const sx = width > 0 ? Math.max(1, nearestPixel(width)) / width : 1
-    const sy = height > 0 ? Math.max(1, nearestPixel(height)) / height : 1
+    const hugWidth = layer?.sizing?.width === 'hug'
+    const hugHeight = layer?.sizing?.height === 'hug'
+    const sx = !hugWidth && width > 0 ? Math.max(1, nearestPixel(width)) / width : 1
+    const sy = !hugHeight && height > 0 ? Math.max(1, nearestPixel(height)) / height : 1
     const targetX = nearestPixel(x), targetY = nearestPixel(y)
     if (sx === 1 && sy === 1 && targetX === stableEdge(x) && targetY === stableEdge(y)) return
     // Size follows the layer's own axes. Position follows the canvas bounds.

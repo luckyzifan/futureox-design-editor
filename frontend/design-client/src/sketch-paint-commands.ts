@@ -1,23 +1,62 @@
 import type { Editor } from './engine'
 import { cloneValue } from './draft'
 import { interfacePreference } from './interface-preference'
-import { stroke, uid, type DesignDocument, type DesignNode, type Paint, type Stroke } from './model'
+import { paint, stroke, uid, type DesignDocument, type DesignNode, type Paint, type Stroke } from './model'
 import { linkedLayerStyle } from './sketch-layer-style'
 import { isPlainSketchGroupTintHost, SKETCH_INSTANCE_TINT_ID } from './sketch-tint-fills'
 
-function uniformTextRunColor(node: DesignNode): string | undefined | 'mixed' {
+type UniformTextRunPaint = {
+  color: string
+  variable?: string
+  coversAll: boolean
+}
+
+function textRunsCoverAllCharacters(node: DesignNode): boolean {
+  if (node.kind !== 'text' || node.text.length === 0 || !node.textRuns?.length) return false
+  let cursor = 0
+  for (const run of [...node.textRuns].sort((a, b) => a.start - b.start)) {
+    if (run.end <= cursor) continue
+    if (run.start > cursor || !run.color) return false
+    cursor = Math.min(node.text.length, run.end)
+    if (cursor >= node.text.length) return true
+  }
+  return cursor >= node.text.length
+}
+
+function uniformTextRunPaint(node: DesignNode): UniformTextRunPaint | undefined | 'mixed' {
   const runs = node.textRuns
   if (!runs?.length) return undefined
   let shared: string | undefined
-  for (const run of runs) {
+  let sharedVariable: string | undefined
+  let variableConsistent = true
+  let sawColoredRun = false
+  for (let index = 0; index < runs.length; index++) {
+    const run = runs[index]
     if (run.color === undefined) continue
     if (shared === undefined) shared = run.color
     else if (shared !== run.color) return 'mixed'
+    const binding = node.bindings?.[`textRuns.${index}.color`]
+    if (!sawColoredRun) {
+      sharedVariable = binding
+      sawColoredRun = true
+    } else if (binding !== sharedVariable) {
+      variableConsistent = false
+    }
   }
-  return shared
+  if (shared === undefined) return undefined
+  const coversAll = textRunsCoverAllCharacters(node)
+  if (!coversAll) {
+    const visibleFills = node.fills.filter(item => !isTint(item) && item.visible)
+    if (visibleFills.some(item => item.kind !== 'solid' || item.color !== shared)) return 'mixed'
+  }
+  return {
+    color: shared,
+    ...(variableConsistent && sharedVariable ? { variable: sharedVariable } : {}),
+    coversAll,
+  }
 }
 
-const isTint = (paint: { id?: string }) => paint.id === SKETCH_INSTANCE_TINT_ID
+const isTint = (paintRow: { id?: string }) => paintRow.id === SKETCH_INSTANCE_TINT_ID
 
 function effectiveStrokeVisible(border: Stroke) {
   return border.visible && border.paint.visible
@@ -26,14 +65,16 @@ function effectiveStrokeVisible(border: Stroke) {
 function supportsPaintSwap(node: DesignNode) {
   return node.kind !== 'line' && node.kind !== 'slice' &&
     !isPlainSketchGroupTintHost(node) &&
-    uniformTextRunColor(node) !== 'mixed'
+    uniformTextRunPaint(node) !== 'mixed'
 }
 
 export function selectedPaintSwap(editor: Editor) {
   const ids = editor.topSelection(true)
   const { doc } = editor.state
-  const targets = ids.map(id => doc.nodes[id]).filter(node =>
-    node.fills.some(paint => !isTint(paint)) || node.strokes.length)
+  const targets = ids.map(id => doc.nodes[id]).filter(node => {
+    const runPaint = uniformTextRunPaint(node)
+    return node.fills.some(item => !isTint(item)) || node.strokes.length > 0 || (runPaint !== undefined && runPaint !== 'mixed')
+  })
   return ids.length === editor.topSelection().length && targets.every(supportsPaintSwap) ? targets : null
 }
 
@@ -86,6 +127,7 @@ function remapNodeBindings(
   strokeGeometryTargets: Map<number, BindingTarget>,
   hasStrokes: boolean,
   doc?: DesignDocument,
+  promotedRunStroke?: { index: number; variable: string },
 ) {
   if (node.bindings) {
     const next: Record<string, string> = {}
@@ -121,8 +163,13 @@ function remapNodeBindings(
       }
       if (mapped) next[mapped] = variableId
     }
+    if (promotedRunStroke) {
+      next[`strokes.${promotedRunStroke.index}.paint.color`] = promotedRunStroke.variable
+    }
     if (Object.keys(next).length) node.bindings = next
     else delete node.bindings
+  } else if (promotedRunStroke) {
+    node.bindings = { [`strokes.${promotedRunStroke.index}.paint.color`]: promotedRunStroke.variable }
   }
   const metadata = doc?.designSystem?.sketchContainers?.nodeMetadata as
     Record<string, { bindings?: Record<string, string> }> | undefined
@@ -157,7 +204,10 @@ function paintForBorder(paint: Paint, id: string, forceOpaqueGradient = false): 
 function swapNodePaints(node: DesignNode, doc?: DesignDocument) {
   const oldFills = node.fills
   const oldStrokes = node.strokes
-  const enabledFillIndexes = oldFills.map((paint, index) => !isTint(paint) && paint.visible ? index : -1).filter(index => index >= 0)
+  const runPaintInfo = uniformTextRunPaint(node)
+  const uniformRun = runPaintInfo && runPaintInfo !== 'mixed' ? runPaintInfo : undefined
+  const enabledFillIndexes = oldFills.map((item, index) => !isTint(item) && item.visible ? index : -1).filter(index => index >= 0)
+  const useUniformRunAsFill = !!uniformRun && (uniformRun.coversAll || enabledFillIndexes.length === 0)
   const enabledStrokeIndexes = oldStrokes.map((border, index) => effectiveStrokeVisible(border) ? index : -1).filter(index => index >= 0)
   const nextFills: Paint[] = []
   const nextStrokes: Stroke[] = []
@@ -171,19 +221,21 @@ function swapNodePaints(node: DesignNode, doc?: DesignDocument) {
   // in the fill stack in their original relative order.
   const pendingFillSources: number[] = []
   for (let index = 0; index < oldFills.length; index++) {
-    const paint = oldFills[index]
-    if (isTint(paint) || !paint.visible) {
+    const item = oldFills[index]
+    if (isTint(item) || !item.visible) {
       fillTargets.set(index, { kind: 'fills', index: nextFills.length })
-      nextFills.push(cloneValue(paint))
+      nextFills.push(cloneValue(item))
       continue
     }
     const sourceStroke = enabledStrokeIndexes[fillCursor++]
     if (sourceStroke === undefined) {
-      pendingFillSources.push(index)
+      if (useUniformRunAsFill) fillTargets.set(index, { kind: 'dropped' })
+      else pendingFillSources.push(index)
       continue
     }
+    if (useUniformRunAsFill) fillTargets.set(index, { kind: 'dropped' })
     const border = oldStrokes[sourceStroke]
-    const nextPaint: Paint = { ...cloneValue(border.paint), id: paint.id, visible: true }
+    const nextPaint: Paint = { ...cloneValue(border.paint), id: item.id, visible: true }
     strokePaintTargets.set(sourceStroke, { kind: 'fills', index: nextFills.length })
     strokeToFill.set(sourceStroke, nextFills.length)
     nextFills.push(nextPaint)
@@ -192,20 +244,40 @@ function swapNodePaints(node: DesignNode, doc?: DesignDocument) {
   for (let cursor = fillCursor; cursor < enabledStrokeIndexes.length; cursor++) {
     const sourceStroke = enabledStrokeIndexes[cursor]
     const border = oldStrokes[sourceStroke]
-    const paint: Paint = { ...cloneValue(border.paint), id: uid(), visible: true }
+    const item: Paint = { ...cloneValue(border.paint), id: uid(), visible: true }
     strokePaintTargets.set(sourceStroke, { kind: 'fills', index: nextFills.length })
-    nextFills.push(paint)
+    nextFills.push(item)
   }
 
   // Disabled borders keep their geometry and visibility. Enabled fills fill the
   // enabled border slots top-down; any extra fills become new default borders.
+  // When uniform covering textRuns.color supplies the visible text fill, promote
+  // that visible run color (and its variable binding) onto the stroke instead of
+  // the hidden fallback fills[0].
   let strokeCursor = 0
+  let uniformRunPlaced = false
+  let promotedRunStroke: { index: number; variable: string } | undefined
   for (let index = 0; index < oldStrokes.length; index++) {
     const border = oldStrokes[index]
     if (!effectiveStrokeVisible(border)) {
       strokePaintTargets.set(index, { kind: 'strokes', index: nextStrokes.length })
       strokeGeometryTargets.set(index, { kind: 'strokes', index: nextStrokes.length })
       nextStrokes.push(cloneValue(border))
+      continue
+    }
+    if (useUniformRunAsFill) {
+      if (uniformRunPlaced) continue
+      const targetIndex = nextStrokes.length
+      uniformRunPlaced = true
+      strokeGeometryTargets.set(index, { kind: 'strokes', index: targetIndex })
+      if (!strokePaintTargets.has(index)) strokePaintTargets.set(index, { kind: 'fills', index: strokeToFill.get(index) ?? 0 })
+      const runPaint: Paint = { ...paint(uniformRun.color), id: border.paint.id, visible: true }
+      nextStrokes.push({
+        ...cloneValue(border),
+        visible: true,
+        paint: runPaint,
+      })
+      if (uniformRun.variable) promotedRunStroke = { index: targetIndex, variable: uniformRun.variable }
       continue
     }
     const sourceFill = enabledFillIndexes[strokeCursor++]
@@ -223,20 +295,30 @@ function swapNodePaints(node: DesignNode, doc?: DesignDocument) {
       paint: paintForBorder(sourcePaint, border.paint.id, dropOpacity),
     })
   }
-  for (const sourceFill of pendingFillSources) {
+  if (useUniformRunAsFill && !uniformRunPlaced) {
     const base = stroke()
-    const sourcePaint = oldFills[sourceFill]
-    const dropOpacity = isGradientPaint(sourcePaint) &&
-      (sourcePaint.opacity !== 1 || node.bindings?.[`fills.${sourceFill}.opacity`] !== undefined)
-    fillTargets.set(sourceFill, { kind: 'strokes', index: nextStrokes.length, ...(dropOpacity ? { dropOpacity: true } : {}) })
+    const targetIndex = nextStrokes.length
     nextStrokes.push({
       ...base,
-      paint: paintForBorder(sourcePaint, base.paint.id, dropOpacity),
+      paint: { ...paint(uniformRun.color), id: base.paint.id, visible: true },
     })
+    if (uniformRun.variable) promotedRunStroke = { index: targetIndex, variable: uniformRun.variable }
+  } else {
+    for (const sourceFill of pendingFillSources) {
+      const base = stroke()
+      const sourcePaint = oldFills[sourceFill]
+      const dropOpacity = isGradientPaint(sourcePaint) &&
+        (sourcePaint.opacity !== 1 || node.bindings?.[`fills.${sourceFill}.opacity`] !== undefined)
+      fillTargets.set(sourceFill, { kind: 'strokes', index: nextStrokes.length, ...(dropOpacity ? { dropOpacity: true } : {}) })
+      nextStrokes.push({
+        ...base,
+        paint: paintForBorder(sourcePaint, base.paint.id, dropOpacity),
+      })
+    }
   }
 
   const hasStrokes = nextStrokes.length > 0
-  remapNodeBindings(node, fillTargets, strokePaintTargets, strokeGeometryTargets, hasStrokes, doc)
+  remapNodeBindings(node, fillTargets, strokePaintTargets, strokeGeometryTargets, hasStrokes, doc, promotedRunStroke)
   node.fills = nextFills
   node.strokes = nextStrokes
   if (!hasStrokes) delete node.strokeWeights
