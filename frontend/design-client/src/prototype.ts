@@ -1941,9 +1941,6 @@ export function prototypeEvent(
             next.overlayPositions?.pop()
             if (removedOverlay) unwindMaintainedInteractions(doc, next, [removedOverlay])
           }
-          if (next.overlays.length) unwindMaintainedInteractions(doc, next, next.overlays)
-          next.overlays = []
-          next.overlayPositions = []
           break
         case 'overlay': {
           if (next.sketch && !a.overlayPosition &&

@@ -373,3 +373,44 @@ describe('#6188 Figma Present unbound Escape preserves overlays', () => {
     expect(host.querySelector(`[data-prototype-overlay="${yellow.id}"]`)).toBeNull()
   })
 })
+
+describe('#6492 Back from stacked Figma overlays', () => {
+  test('mounted player Back action dismisses only the top overlay when page history is empty', async () => {
+    const doc = blank('Stacked Back')
+    doc.schemaVersion = 39
+    const home = frame('Home', 0, 0, 400, 300)
+    const openFirst = rect('Open First', 20, 20, 120, 30)
+    const first = frame('First', 400, 0, 320, 260)
+    const openSecond = rect('Open Second', 20, 20, 100, 30)
+    const backFirst = rect('Back First', 20, 80, 100, 30)
+    const second = frame('Second', 800, 0, 220, 160)
+    const backSecond = rect('Back Second', 20, 20, 100, 30)
+    home.children = [openFirst.id]
+    first.children = [openSecond.id, backFirst.id]
+    second.children = [backSecond.id]
+    doc.nodes = Object.fromEntries([home,openFirst,first,openSecond,backFirst,second,backSecond].map(n=>[n.id,n]))
+    doc.pages[0].children = [home.id, first.id, second.id]
+    doc.prototype = {startNode:home.id,interactions:{
+      [openFirst.id]:[{trigger:'click',actions:[{kind:'overlay',target:first.id,transitionStyle:'none'}]}],
+      [openSecond.id]:[{trigger:'click',actions:[{kind:'overlay',target:second.id,transitionStyle:'none'}]}],
+      [backFirst.id]:[{trigger:'click',actions:[{kind:'back'}]}],
+      [backSecond.id]:[{trigger:'click',actions:[{kind:'back'}]}],
+    }}
+    const click = async (label:string) => {
+      const btn = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
+      expect(btn).not.toBeNull()
+      await act(async()=>{btn?.click()})
+    }
+    await mount(doc,home.id)
+    await click('Open First')
+    await click('Open Second')
+    expect(host.querySelectorAll('.prototype-overlay')).toHaveLength(2)
+    await click('Back Second')
+    expect(host.querySelectorAll('.prototype-overlay')).toHaveLength(1)
+    expect(host.querySelector(`[data-prototype-overlay="${first.id}"]`)).not.toBeNull()
+    expect(host.querySelector(`[data-prototype-overlay="${second.id}"]`)).toBeNull()
+    await click('Back First')
+    expect(host.querySelectorAll('.prototype-overlay')).toHaveLength(0)
+    expect(host.querySelector('.prototype-player')?.getAttribute('data-presented-frame')).toBe(home.id)
+  })
+})
