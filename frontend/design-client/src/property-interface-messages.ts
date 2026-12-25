@@ -52,6 +52,11 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "边框选项": "Border options",
   "边框位置": "Border position",
   "渐变角度": "Gradient angle",
+  "渐变插值": "Gradient interpolation",
+  "插值方法": "Interpolation",
+  "经典": "Classic",
+  "感知": "Perceptual",
+  "鲜艳": "Vibrant",
   "翻转渐变": "Reverse gradient",
   "旋转渐变 90°": "Rotate gradient 90°",
   "位置 %": "Position %",
@@ -1173,7 +1178,7 @@ export function stylePropertyLabel(field: 'fills' | 'strokes' | 'effects', index
   const detailSuffix = suffix.trim()
   if (locale !== 'en') return detailSuffix ? `${titles[field]} ${index + 1} ${detailSuffix}` : `${titles[field]} ${index + 1}`
   const details: Record<string, string> = {
-    '颜色': 'color', '不透明度 %': 'opacity %', '混合模式': 'blend mode', '渐变角度': 'gradient angle',
+    '颜色': 'color', '不透明度 %': 'opacity %', '混合模式': 'blend mode', '渐变角度': 'gradient angle', '渐变插值': 'gradient interpolation', '插值方法': 'interpolation',
     '图片适配': 'image fit', '粗细': 'width', '四边': 'sides', '上边粗细': 'top width', '右边粗细': 'right width', '下边粗细': 'bottom width', '左边粗细': 'left width', '位置': 'position', '端点': 'cap', '连接': 'join', '起点箭头': 'start marker', '终点箭头': 'end marker',
     '模糊': 'blur', '阴影颜色': 'shadow color', '偏移 X': 'offset X', '偏移 Y': 'offset Y', '扩展': 'spread',
     '强度 %': 'intensity %', '幅度': 'amount', '深度': 'depth', '倒角宽度': 'bevel width',

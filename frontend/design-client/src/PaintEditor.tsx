@@ -37,8 +37,8 @@ import { MenuSelect, type MenuSelectOption } from './MenuSelect'
 import { AppSelect } from './AppSelect'
 import { formatPercent } from './numeric-expression'
 import { interfacePreference } from './interface-preference'
-import { rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
-import { applyGradientStops, flipGradientStops, rememberNewGradientInterpolation, sketchClassicInterpolation } from './gradient-paint-editing'
+import { gradientStopColor, rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
+import { applyGradientInterpolation, applyGradientStops, flipGradientStops, gradientCssInterpolation, rememberNewGradientInterpolation } from './gradient-paint-editing'
 import type { PencilCap } from './freehand'
 import type { Editor } from './engine'
 import {
@@ -247,10 +247,10 @@ export function PaintEditor({
   useEffect(() => { setMeshPopoverSignal(0) }, [p.id, nodeId])
   const gradientTrigger = useRef<HTMLButtonElement>(null)
   const gradientOpacityTrigger = useRef<HTMLButtonElement>(null)
-  const { kind, angle, stops, transform } = p
+  const { kind, angle, stops, transform, colorInterpolation } = p
   const gradientKind = isEditableGradient(kind) ? kind : undefined
-  const swatch = useMemo(() => gradientKind && gradientPreview({ kind: gradientKind, angle, transform, stops }),
-    [gradientKind, angle, transform, stops])
+  const swatch = useMemo(() => gradientKind && gradientPreview({ kind: gradientKind, angle, transform, stops, colorInterpolation }),
+    [gradientKind, angle, transform, stops, colorInterpolation])
   const changeKind = (next: Paint['kind'] | 'none', patch?: { color?: string; opacity?: number; keepOpen?: boolean }) => {
     const base = { ...latestPaint.current }
     if (typeof patch?.color === 'string') base.color = patch.color
@@ -640,8 +640,8 @@ export function PaintEditor({
             <AppSelect<'classic' | 'oklab' | 'oklch'>
               ariaLabel={locale === 'en' ? 'Gradient interpolation' : '渐变插值'}
               value={!p.colorInterpolation || p.colorInterpolation === 'rgb' ? 'classic' : p.colorInterpolation}
-              triggerTestId="gradient-interpolation-select"
-              menuTestId="gradient-interpolation-menu"
+              triggerTestId={gradientPicker ? undefined : 'gradient-interpolation-select'}
+              menuTestId={gradientPicker ? undefined : 'gradient-interpolation-menu'}
               options={[
                 { value: 'classic', label: locale === 'en' ? 'Classic' : '经典' },
                 { value: 'oklab', label: locale === 'en' ? 'Perceptual' : '感知' },
@@ -649,7 +649,7 @@ export function PaintEditor({
               ]}
               onChange={mode => {
                 rememberGradientInterpolation(mode)
-                onChange({ ...p, colorInterpolation: mode === 'oklab' || mode === 'oklch' ? mode : sketchClassicInterpolation(p.stops) })
+                onChange(applyGradientInterpolation(p, mode, true))
               }}
             />
           </label>}
@@ -690,7 +690,7 @@ export function PaintEditor({
             role="listbox"
             aria-label={tr('色标')}
             style={{
-              background: `linear-gradient(90deg${p.colorInterpolation && p.colorInterpolation !== 'rgb' ? ` in ${p.colorInterpolation}` : ""},${p.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(',')})`,
+              background: `linear-gradient(90deg${gradientCssInterpolation(p.colorInterpolation)},${p.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(',')})`,
             }}
             onPointerDown={event => {
               if ((event.target as Element).closest('button')) return
@@ -758,24 +758,10 @@ export function PaintEditor({
           <button
             className="text-button"
             onClick={() => {
-              const ordered = [...p.stops].sort((a, b) => a.offset - b.offset)
               const offset = 0.5
-              const hi = ordered.findIndex(s => s.offset >= offset)
-              const right = hi >= 0 ? ordered[hi] : ordered[ordered.length - 1]
-              const left = hi > 0 ? ordered[hi - 1] : ordered[0]
-              const parseHex = (hex: string) => {
-                const m = /^#([0-9a-f]{6})$/i.exec(hex.trim())
-                return m ? [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)] : null
-              }
-              let color = left?.color ?? '#808080'
-              const a = left ? parseHex(left.color) : null
-              const b = right ? parseHex(right.color) : null
-              if (a && b && right && left) {
-                const span = right.offset - left.offset
-                const t = span > 1e-6 ? Math.max(0, Math.min(1, (offset - left.offset) / span)) : 0.5
-                const ch = (i: number) => Math.round(a[i] + (b[i] - a[i]) * t).toString(16).padStart(2, '0')
-                color = `#${ch(0)}${ch(1)}${ch(2)}`
-              }
+              const color = p.stops.length
+                ? gradientStopColor(p.stops, offset, p.colorInterpolation, editor?.state.doc.colorManagement?.documentSpace)
+                : '#808080'
               onChange(applyGradientStops(p, [...p.stops, { offset, color }].sort((x, y) => x.offset - y.offset), !figma))
             }}
           >{tr("＋ 添加色标")}</button>

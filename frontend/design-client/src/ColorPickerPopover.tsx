@@ -20,7 +20,7 @@ import { defaultMeshGradient, meshCssPreviewBackground } from './mesh-gradient'
 import { validColor } from './color'
 import {
   collectFileColors, colorWithNotation, colorWithRgbChannel, commitPaintReadout, paintReadout, contrastBoundary, documentPickerColor, downgradeColorForDocument, effectiveContrastBackgroundRgb, fixContrastColor, formatCssColor, formatHex, formatPickerColor,
-  gamutMark, hsbToRgb, hueCss, inferChannelDepth, nearestStopIndex, notationReadout, pageBackgroundRgb, parseColorInput, parseCssColorEntry, parsePickerColor, pickerCss,
+  gamutMark, hsbToRgb, hueCss, inferChannelDepth, notationReadout, pageBackgroundRgb, parseColorInput, parseCssColorEntry, parsePickerColor, pickerCss,
   measureContrast, pickerOpacityPercent, reencodeParsed, rgbToHsb, swatchPaint, withPickerOpacity, type ChannelDepth, type ColorNotation, type ContrastCategory, type ContrastLevel, type ContrastStandard, type PickerSpace,
 } from './color-field'
 import { paperDocument, useSketchAppearance } from './sketch-appearance'
@@ -32,10 +32,10 @@ import { VariablePicker } from './VariablePicker'
 import { AppSelect } from './AppSelect'
 import { useBodyOverlayPresence } from './workspace-body-state'
 import { useSketchStyleOptions } from './StylePropertyRow'
-import { rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
-import { applyGradientStops, flipGradientStops } from './gradient-paint-editing'
+import { gradientStopColor, rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
+import { applyGradientInterpolation, applyGradientStops, flipGradientStops, gradientCssInterpolation, gradientInterpolationMode, type GradientInterpolationMode } from './gradient-paint-editing'
 import { GradientPresetStrip } from './GradientPresetStrip'
-import { applyGradientPreset } from './gradient-presets'
+import { applyGradientPreset, rememberGradientInterpolation } from './gradient-presets'
 import { gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { desktopBridge } from './desktop'
 import { bodyPortalScale, menuPlacementScale } from './menu-placement-scale'
@@ -89,18 +89,19 @@ export const gradientKindText: Record<EditableGradient, string> = {
 /** Gradient swatch CSS aligned to the kernel angle convention (`0° = +X` left-to-right,
  * angular starting at 3 o'clock `+X`). CSS linear/conic start 90° counter-clockwise (`-Y`),
  * so add `+90deg` to match the canvas rendering. */
-export function gradientPreview(source: { kind?: string; angle?: number; transform?: Matrix; stops?: readonly { offset: number; color: string }[] }) {
+export function gradientPreview(source: { kind?: string; angle?: number; transform?: Matrix; stops?: readonly { offset: number; color: string }[]; colorInterpolation?: Paint['colorInterpolation'] }) {
   const authored = source.stops ?? []
   const stops = authored.every((stop, index) => index === 0 || authored[index - 1].offset <= stop.offset)
     ? authored : [...authored].sort((a, b) => a.offset - b.offset)
   const list = stops.length ? stops.map(stop => `${stop.color} ${Math.round(stop.offset * 1000) / 10}%`).join(',') : '#d9d9d9,#ffffff'
-  if (source.kind === 'radial' || source.kind === 'diamond') return `radial-gradient(circle,${list})`
+  const interpolation = gradientCssInterpolation(source.colorInterpolation)
+  if (source.kind === 'radial' || source.kind === 'diamond') return `radial-gradient(circle${interpolation},${list})`
   const baseAngle = source.kind === 'linear' && source.transform && Math.hypot(source.transform[0], source.transform[1]) > 1e-6
     ? Math.round((Math.atan2(source.transform[1], source.transform[0]) * 180 / Math.PI) * 100) / 100
     : (source.angle ?? 0)
   const cssAngle = Math.round(((baseAngle + 90) % 360 + 360) % 360 * 100) / 100
-  if (source.kind === 'angular') return `conic-gradient(from ${cssAngle}deg,${list})`
-  return `linear-gradient(${cssAngle}deg,${list})`
+  if (source.kind === 'angular') return `conic-gradient(from ${cssAngle}deg${interpolation},${list})`
+  return `linear-gradient(${cssAngle}deg${interpolation},${list})`
 }
 
 /** Right edge sits one gap left of the inspector. Without a real right-hand inspector, keep the trigger anchor.
@@ -469,7 +470,7 @@ export function paintSummarySwatch(paintValue: Paint | undefined, color: string,
   const stops = paintValue?.stops?.length
     ? paintValue.stops
     : [{ offset: 0, color }, { offset: 1, color: '#ffffff' }]
-  return gradientPreview({ kind, angle: paintValue?.angle, transform: paintValue?.transform, stops })
+  return gradientPreview({ kind, angle: paintValue?.angle, transform: paintValue?.transform, stops, colorInterpolation: paintValue?.colorInterpolation })
 }
 
 export function paintSummaryLabel(kind: Paint['kind'] | undefined, isVideo: boolean | undefined, hex: string, tr: (source: string) => string): string {
@@ -2496,35 +2497,38 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     onVideo={onVideo ? () => { onClose(); onVideo() } : undefined}
     leading={<>
       <GradientPresetStrip doc={editor?.state.doc} paint={source} onApply={preset => write(applyGradientPreset(paintRef.current, preset))} />
+      {sketch && <label className="popover-gradient-interpolation">
+        <span>{en ? 'Interpolation' : '插值方法'}</span>
+        <AppSelect<GradientInterpolationMode>
+          ariaLabel={en ? 'Gradient interpolation' : '渐变插值'}
+          value={gradientInterpolationMode(source)}
+          triggerTestId="gradient-interpolation-select"
+          menuTestId="gradient-interpolation-menu"
+          options={[
+            { value: 'classic', label: en ? 'Classic' : '经典' },
+            { value: 'oklab', label: en ? 'Perceptual' : '感知' },
+            { value: 'oklch', label: en ? 'Vibrant' : '鲜艳' },
+          ]}
+          onChange={mode => {
+            rememberGradientInterpolation(mode)
+            write(applyGradientInterpolation(paintRef.current, mode, sketch))
+          }}
+        />
+      </label>}
       <div className="popover-gradient-tools">
       <div ref={bar} className="gradient-preview gradient-stop-bar" data-testid="popover-gradient-stops" role="listbox" aria-label={tr('色标')}
-        style={{ background: `linear-gradient(90deg,${[...source.stops].sort((a, b) => a.offset - b.offset).map(item => `${item.color} ${item.offset * 100}%`).join(',')})` }}
+        style={{ background: `linear-gradient(90deg${gradientCssInterpolation(source.colorInterpolation)},${[...source.stops].sort((a, b) => a.offset - b.offset).map(item => `${item.color} ${item.offset * 100}%`).join(',')})` }}
         onPointerDown={event => {
           if (!event.isPrimary || event.button !== 0) return
-          if ((event.target as Element).closest('button') || source.stops.length >= MAX_GRADIENT_STOPS) return
+          const current = paintRef.current
+          if ((event.target as Element).closest('button') || current.stops.length >= MAX_GRADIENT_STOPS) return
           const offset = offsetAt(event.clientX)
-          const ordered = [...source.stops].sort((a, b) => a.offset - b.offset)
-          const hi = ordered.findIndex(s => s.offset >= offset)
-          const right = hi >= 0 ? ordered[hi] : ordered[ordered.length - 1]
-          const left = hi > 0 ? ordered[hi - 1] : ordered[0]
-          const parseHex = (hex: string) => {
-            const m = /^#([0-9a-f]{6})$/i.exec(hex.trim())
-            return m ? [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)] : null
-          }
-          let sampled = source.stops[nearestStopIndex(source.stops, offset)]?.color ?? source.color
-          const ca = left ? parseHex(left.color) : null
-          const cb = right ? parseHex(right.color) : null
-          if (ca && cb && left && right) {
-            const span = right.offset - left.offset
-            const t = span > 1e-6 ? Math.max(0, Math.min(1, (offset - left.offset) / span)) : 0.5
-            const ch = (i: number) => Math.round(ca[i] + (cb[i] - ca[i]) * t).toString(16).padStart(2, '0')
-            sampled = `#${ch(0)}${ch(1)}${ch(2)}`
-          }
-          const stops = [...source.stops, { offset, color: sampled }]
+          const sampled = gradientStopColor(current.stops, offset, current.colorInterpolation, documentSpace)
+          const stops = [...current.stops, { offset, color: sampled }]
           const placed = sortedStops(stops, stops.length - 1)
           setStopAt(placed.index)
           setDraft({})
-          write(applyGradientStops(source, placed.ordered, sketch))
+          write(applyGradientStops(current, placed.ordered, sketch))
         }}>
         {source.stops.map((item, index) => <button type="button" key={index} className="gradient-stop-thumb" aria-pressed={index === selected}
           aria-label={`${tr('选择色标')} ${index + 1}`} style={{ left: `${item.offset * 100}%`, background: item.color }}

@@ -19,6 +19,8 @@ import { effect, node, paint, stroke, type DesignDocument, type DesignNode, type
 import { changedColor, colorFields } from './sketch-assets'
 import { type LayerStyle } from './sketch-layer-style'
 import { editAssetStyles, sourceFace, type Typography } from './sketch-shared-style'
+import { gradientInterpolationMode, gradientInterpolationValue, type GradientInterpolationMode } from './gradient-paint-editing'
+import { rememberGradientInterpolation } from './gradient-presets'
 import './sketch-shared-style.css'
 
 type Part = Paint | Stroke | Effect
@@ -226,12 +228,29 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
   }
   const paintControls = (p: Paint, set: (change: (item: Paint) => void) => void, name: string) => <>
     {p.kind === 'solid' ? color(name, p.color, value => set(item => { item.color = value })) :
-      p.kind === 'image' || p.kind === 'mesh' ? <span>{p.kind === 'image' ? t('图像', 'Image') : t('网格渐变', 'Mesh')}</span> :
-      p.stops.map((stop, i) => <div key={i}>
+      p.kind === 'image' || p.kind === 'mesh' ? <span>{p.kind === 'image' ? t('图像', 'Image') : t('网格渐变', 'Mesh')}</span> : <>
+      {['linear', 'radial', 'angular', 'diamond'].includes(p.kind) && <label>
+        <span>{t('插值方法', 'Interpolation')}</span>
+        <SketchSelect aria-label={t('渐变插值', 'Gradient interpolation')} value={gradientInterpolationMode(p)} onChange={e => {
+          const mode = e.currentTarget.value as GradientInterpolationMode
+          rememberGradientInterpolation(mode)
+          set(item => {
+            const next = gradientInterpolationValue(item.stops, mode, true)
+            if (next) item.colorInterpolation = next
+            else delete item.colorInterpolation
+          })
+        }}>
+          <option value="classic">{t('经典', 'Classic')}</option>
+          <option value="oklab">{t('感知', 'Perceptual')}</option>
+          <option value="oklch">{t('鲜艳', 'Vibrant')}</option>
+        </SketchSelect>
+      </label>}
+      {p.stops.map((stop, i) => <div key={i}>
         {color(t('色标 ', 'Color stop ') + (i + 1), stop.color, value => set(item => { item.stops[i].color = value }))}
         {field(t('位置', 'Offset'), stop.offset * 100, (p.stops[i - 1]?.offset ?? 0) * 100,
           (p.stops[i + 1]?.offset ?? 1) * 100, value => set(item => { item.stops[i].offset = value / 100 }), true)}
       </div>)}
+    </>}
     {opacity(p.opacity, value => set(item => { item.opacity = value }))}
   </>
   return <fieldset disabled={disabled} className="asset-style">

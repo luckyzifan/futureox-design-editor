@@ -1,12 +1,41 @@
 import type { Paint } from './model'
 import { rememberedGradientInterpolation } from './gradient-presets'
 
+export type GradientInterpolationMode = 'classic' | 'oklab' | 'oklch'
+
 /** Sketch classic gradients switch to straight sRGB whenever any stop carries
  * alpha; perceptual interpolation would otherwise blend semi-transparent stops
  * differently from the authored classic ramp. */
 export function sketchClassicInterpolation(stops: Paint['stops']): 'rgb' | undefined {
   const alpha = (value: string) => Number(value.match(/\/\s*([^)]*)\)$/)?.[1] ?? 1)
   return stops.some(stop => alpha(stop.color) !== alpha(stops[0].color)) ? 'rgb' : undefined
+}
+
+/** The selector value for a gradient paint (`rgb` is Sketch's classic mode). */
+export function gradientInterpolationMode(paint: Pick<Paint, 'colorInterpolation'>): GradientInterpolationMode {
+  return paint.colorInterpolation === 'oklab' || paint.colorInterpolation === 'oklch' ? paint.colorInterpolation : 'classic'
+}
+
+/** Resolve a selector choice to the stored paint field, keeping Sketch's
+ * classic sRGB-alpha rule when the user switches back from a perceptual mode. */
+export function gradientInterpolationValue(
+  stops: Paint['stops'], mode: GradientInterpolationMode, sketch: boolean,
+): Paint['colorInterpolation'] {
+  if (mode === 'oklab' || mode === 'oklch') return mode
+  return sketch ? sketchClassicInterpolation(stops) : undefined
+}
+
+export function applyGradientInterpolation(paint: Paint, mode: GradientInterpolationMode, sketch: boolean): Paint {
+  const value = gradientInterpolationValue(paint.stops, mode, sketch)
+  if (value) return { ...paint, colorInterpolation: value }
+  const next = { ...paint }
+  delete next.colorInterpolation
+  return next
+}
+
+/** `in oklch` / `in oklab` clause for CSS gradient previews. */
+export function gradientCssInterpolation(mode: Paint['colorInterpolation'] | undefined): string {
+  return mode === 'oklab' || mode === 'oklch' ? ` in ${mode}` : ''
 }
 
 /** Shared stop write for the inline Inspector and the gradient popover so both

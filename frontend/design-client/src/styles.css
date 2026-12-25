@@ -3699,6 +3699,8 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .paint-color-row { flex-wrap: nowrap; }
 .paint-color-row .paint-hex { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .paint-color-row[data-gradient] .color-swatch-trigger { width: 16px; height: 16px; flex: none; }
+.popover-gradient-interpolation { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--workspace-muted, #666); }
+.popover-gradient-interpolation .app-select { flex: 1; min-width: 0; }
 .popover-gradient-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .popover-gradient-tools .gradient-stop-bar { flex: 1 1 110px; height: 18px; margin: 0; }
 .popover-gradient-tools > button { flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: #f3f3f3; }
