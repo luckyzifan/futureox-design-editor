@@ -108,7 +108,7 @@ import { useInterfacePreferences } from './interface-preference'
 import { PrototypeFrameLayer, StillFrame, usePrototypeFrameLayers, type PrototypeVisualLayer } from './prototype-frame-layers'
 import { buildChangeToBakeDocument } from './prototype-bake-document'
 import { elementRect, isDesignDescendant, type HoveredElementRecord, type PressedElementRecord } from './prototype-player-types'
-import { applySketchVisibilityRules, capturePrototypeScroll, collectSketchVisibilityRules, dividePrototypeScroll, hoverOverlayLeaveSource, installPrototypePointerPan, pruneDeletedOverlays, sameSketchVisibilityRules, scalePrototypeScroll, type SketchVisibilityMap } from './prototype-player-runtime'
+import { applySketchVisibilityRules, capturePrototypeScroll, collectSketchVisibilityRules, dividePrototypeScroll, hoverOverlayLeaveSource, installPrototypePointerPan, pruneDeletedOverlays, pruneDeletedPrototypeVariables, sameSketchVisibilityRules, scalePrototypeScroll, type SketchVisibilityMap } from './prototype-player-runtime'
 
 export function PrototypePlayer({
   document: liveDocument,
@@ -271,23 +271,20 @@ export function PrototypePlayer({
       observer?.disconnect()
     }
   }, [sketch, native, inline, hideToolbar, showSidebar])
-  const [state, setState] = useState(() => initialPrototype(liveDocument, openingStart, startPage, sketch)),
+  const [storedState, setState] = useState(() => initialPrototype(liveDocument, openingStart, startPage, sketch)),
     [restartEpoch, setRestartEpoch] = useState(0),
     [flowStart, setFlowStart] = useState(openingStart),
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
     [videoAsset, setVideoAsset] = useState<{ url: string; name: string } | null>(null)
-  // A drag scrub renders the target transition as an ephemeral preview. The
-  // committed state (scroll history, nested offsets, after-delay timers and
-  // navigation serial) stays untouched until the release commits the drag.
+  // Drag scrub renders an ephemeral preview while committed state stays untouched until release.
   const [dragPreviewState, setDragPreviewState] = useState<PrototypeState | null>(null)
   const dragPreviewStateRef = useRef<PrototypeState | null>(null)
-  const setDragPreview = (next: PrototypeState | null) => {
-    dragPreviewStateRef.current = next
-    setDragPreviewState(next)
-  }
-  const viewState = dragPreviewState ?? state
-  const source = liveDocument.nodes[viewState.current] ? liveDocument : openingDocument
+  const setDragPreview = (next: PrototypeState | null) => { dragPreviewStateRef.current = next; setDragPreviewState(next) }
+  const source = liveDocument.nodes[(dragPreviewState ?? storedState).current] ? liveDocument : openingDocument
+  const state = useMemo(() => pruneDeletedPrototypeVariables(storedState, source), [storedState, source])
+  const viewState = useMemo(() => dragPreviewState ? pruneDeletedPrototypeVariables(dragPreviewState, source) : state, [dragPreviewState, source, state])
+  useLayoutEffect(() => { if (state !== storedState) setState(previous => pruneDeletedPrototypeVariables(previous, source)) }, [state, storedState, source])
   const sketchVisibilityRulesRef = useRef<SketchVisibilityMap | null>(null)
   useEffect(() => {
     if (!sketch) { sketchVisibilityRulesRef.current = null; return }
