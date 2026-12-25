@@ -120,8 +120,8 @@ pub use futureox_design_color::scanline_parallel;
 mod derived_invalidation;
 mod display_cull;
 mod geometry_support;
-mod glass_shadow;
 pub mod glass_capture;
+mod glass_shadow;
 pub mod gpu;
 pub mod gradient_blur;
 pub mod graph_api;
@@ -1102,6 +1102,8 @@ pub fn stroke_geometry(json: &str) -> Result<String, String> {
         .collect::<Result<Vec<_>, String>>()?;
     serde_json::to_string(&result).map_err(|e| e.to_string())
 }
+
+pub mod spatial_pick;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;

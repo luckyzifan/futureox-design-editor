@@ -1,16 +1,15 @@
 use super::*;
 use js_sys::{Array, Uint8Array};
-use wasm_bindgen::JsCast;
-use wasm_bindgen::prelude::*;
-
+use wasm_bindgen::{JsCast, prelude::*};
 mod sketch_import;
-#[path = "wasm_sketch_export.rs"]
-mod wasm_sketch_export;
 #[path = "wasm_fig_export.rs"]
 mod wasm_fig_export;
+#[path = "wasm_sketch_export.rs"]
+mod wasm_sketch_export;
+#[path = "wasm_spatial_index.rs"]
+mod wasm_spatial_index;
 
-/// Undo the optional native IPC encoding before interpreting any FGSC
-/// fields. The expanded pose retains the existing 32 MiB capture limit.
+/// Undo optional native IPC encoding; retains the 32 MiB capture limit.
 #[wasm_bindgen]
 pub fn unpack_native_pose_packet(
     bytes: &[u8],
