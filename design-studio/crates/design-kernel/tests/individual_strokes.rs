@@ -326,3 +326,94 @@ fn per_side_stroke_float_variables_resolve_across_modes_and_schema_gates_reject_
     }
     assert_eq!(pixel(&spacious_rgba, 32, 16, 15), [255, 255, 255, 255]);
 }
+
+#[test]
+fn explicit_single_side_survives_zero_width_fd_roundtrip_and_schema_gate() {
+    let document: Document = serde_json::from_value(json!({
+        "schemaVersion": 38,
+        "id": "00000000-0000-4000-8000-000000000020",
+        "name": "Zero Width Side",
+        "pages": [{
+            "id": "00000000-0000-4000-8000-000000000021",
+            "name": "Page 1",
+            "background": "#ffffff",
+            "children": ["00000000-0000-4000-8000-000000000022"]
+        }],
+        "nodes": {
+            "00000000-0000-4000-8000-000000000022": {
+                "id": "00000000-0000-4000-8000-000000000022",
+                "name": "Card",
+                "kind": "rectangle",
+                "width": 40.0,
+                "height": 24.0,
+                "fills": [],
+                "strokes": [{
+                    "id": "s1",
+                    "paint": { "id": "p1", "kind": "solid", "color": "#ff0000", "opacity": 1.0, "visible": true, "angle": 0.0, "stops": [], "fit": "cover", "blend": "normal" },
+                    "width": 0.0,
+                    "align": "inside",
+                    "cap": "butt",
+                    "join": "miter",
+                    "dash": "",
+                    "visible": true,
+                    "strokeSide": "top"
+                }],
+                "strokeWeights": [0.0, 0.0, 0.0, 0.0],
+                "effects": [],
+                "children": [],
+                "visible": true,
+                "locked": false,
+                "opacity": 1.0,
+                "blend": "normal",
+                "clip": true,
+                "mask": false,
+                "points": 0,
+                "innerRadius": 0.0,
+                "text": "",
+                "fontSize": 16.0
+            }
+        }
+    }))
+    .unwrap();
+    document.validate().expect("schema 38 admits explicit side");
+
+    let encoded = binfmt::encode(&document);
+    let decoded = binfmt::decode(&encoded).expect("decode fd");
+    assert_eq!(
+        decoded.nodes["00000000-0000-4000-8000-000000000022"]
+            .strokes[0]
+            .stroke_side,
+        Some(futureox_design_kernel::individual_stroke::StrokeSide::Top)
+    );
+    assert_eq!(
+        decoded.nodes["00000000-0000-4000-8000-000000000022"]
+            .stroke_weights
+            .as_deref()
+            .copied(),
+        Some([0.0, 0.0, 0.0, 0.0])
+    );
+    // All-zero weights still paint nothing; the explicit side only guides a later width edit.
+    let clear = render_doc_rgba(&decoded, "00000000-0000-4000-8000-000000000021", 40, 24);
+    assert!(clear.chunks_exact(4).all(|pixel| pixel == [255, 255, 255, 255]));
+
+    let mut legacy = document.clone();
+    legacy.schema_version = 37;
+    assert!(
+        legacy
+            .validate()
+            .unwrap_err()
+            .contains("Individual stroke weights require document schema 38")
+    );
+    let mut orphan: Value = serde_json::to_value(&document).unwrap();
+    orphan["nodes"]["00000000-0000-4000-8000-000000000022"]
+        .as_object_mut()
+        .unwrap()
+        .remove("strokeWeights");
+    let orphan: Document = serde_json::from_value(orphan).unwrap();
+    assert!(
+        orphan
+            .validate()
+            .unwrap_err()
+            .contains("Individual stroke side requires individual stroke weights")
+    );
+}

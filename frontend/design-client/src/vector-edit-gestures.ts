@@ -3,12 +3,13 @@ import type { Editor } from './engine'
 import { editablePointNetwork, materializeEditableNetwork } from './editable-network'
 import { apply, inverse, worldMatrix } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
-import { constrainToAngles, dragBezierHandle } from './pen-geometry'
-import type { DesignNode, Matrix, Point } from './model'
+import { constrainToAngles, constrainToDirection, dragBezierHandle } from './pen-geometry'
+import type { DesignNode, Matrix, Network, Point } from './model'
 import { vectorPointSnaps } from './canvas-view'
 import { nearestGeometrySnap } from './snap-to-geometry'
 import { beginVertexDrag, vectorTool } from './utility-tools'
 import { pointNetworkPatch } from './vector-point-corners'
+import { splitEdge } from './vector'
 
 export type VectorVertexDragOptions = {
   shift: boolean
@@ -72,9 +73,40 @@ export function previewVectorVertexDrag(
   modifiers: { shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean },
   uiMode: 'figma' | 'sketch',
 ): boolean {
-  if (drag.kind !== 'vertex' && drag.kind !== 'handle') return false
+  if (drag.kind !== 'vertex' && drag.kind !== 'handle' && drag.kind !== 'insert') return false
   const node = drag.node
   if (!node?.network) return true
+  if (drag.kind === 'insert') {
+    const split = drag.insertSplit
+    const vertexId = drag.insertVertex
+    if (!split || !vertexId) return true
+    const matrix = worldMatrix(editor.state.doc, node.id, editor.parentMap())
+    const localFromWorld = inverse(matrix)
+    const local = apply(localFromWorld, pointerWorld)
+    const next = structuredClone(split)
+    const anchor = next.vertices.find(vertex => vertex.id === vertexId)
+    if (anchor && (pointerScreen.x !== drag.screen.x || pointerScreen.y !== drag.screen.y)) {
+      const start = apply(localFromWorld, drag.start)
+      const dx = local.x - start.x, dy = local.y - start.y
+      if (dx !== 0 || dy !== 0) {
+        const handle = { x: anchor.x + dx, y: anchor.y + dy }
+        const mirrored = { x: anchor.x - dx, y: anchor.y - dy }
+        for (const edge of next.edges) {
+          if (edge.from === vertexId) edge.c1 = { ...handle }
+          if (edge.to === vertexId) edge.c2 = { ...mirrored }
+        }
+        next.curveModes = { ...(next.curveModes ?? {}), [vertexId]: 'mirrored' }
+      }
+    }
+    drag.insertNetwork = next
+    try {
+      if (editor.preview({ [node.id]: pointNetworkPatch(node, next) })) drag.vertexZeroOffset = false
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      editor.notify(message, { key: 'operationFailedCanvasRetained', error: message })
+    }
+    return true
+  }
   const restoreBaselinePreview = () => {
     const originalNetwork = drag.sizes?.[node.id]?.network
     const live = editor.state.doc.nodes[node.id]
@@ -135,7 +167,18 @@ export function previewVectorVertexDrag(
     const anchorId = drag.control === 'c1' ? sourceEdge?.from : sourceEdge?.to
     const anchor = node.network.vertices.find(vertex => vertex.id === anchorId)
     let handle = local
-    if (modifiers.shiftKey && anchor) handle = apply(localFromWorld, constrainToAngles(apply(matrix, anchor), pointerWorld))
+    if (modifiers.shiftKey && anchor) {
+      const sourceHandle = drag.control ? sourceEdge?.[drag.control] : undefined
+      if (sourceHandle) {
+        const anchorWorld = apply(matrix, anchor)
+        const handleWorld = apply(matrix, sourceHandle)
+        handle = apply(localFromWorld, constrainToDirection(anchorWorld, pointerWorld, {
+          x: handleWorld.x - anchorWorld.x, y: handleWorld.y - anchorWorld.y,
+        }))
+      } else {
+        handle = apply(localFromWorld, constrainToAngles(apply(matrix, anchor), pointerWorld))
+      }
+    }
     const independent = uiMode === 'sketch' ? modifiers.metaKey : modifiers.altKey
     if (!drag.edge || !drag.control) return true
     const edited = dragBezierHandle(node.network, drag.edge, drag.control, handle, independent)
@@ -170,6 +213,18 @@ export function vectorEdgeBendParameter(
   } catch {
     return null
   }
+}
+
+/** Split a segment at the clicked parameter for an interactive point insert. */
+export function beginVectorEdgeInsert(source: DesignNode, edgeId: string, local: Point, sketch = false) {
+  const parameter = vectorEdgeBendParameter(source, edgeId, local, sketch)
+  if (parameter === null) return null
+  const t = Math.min(1 - 1e-4, Math.max(1e-4, parameter))
+  let network: Network
+  try { network = editablePointNetwork(source, sketch) } catch { return null }
+  const vertexId = splitEdge(network, edgeId, t)
+  if (!network.edges.some(edge => edge.from === vertexId) || !network.edges.some(edge => edge.to === vertexId)) return null
+  return { network, vertexId }
 }
 
 /** Bend one segment with the kernel's exact control-point solver. The source

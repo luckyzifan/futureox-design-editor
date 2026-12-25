@@ -415,6 +415,7 @@ fn issue_3134_oklab_and_oklch_gradient_fig_export_roundtrip_and_rgb_fail_closed(
         color_interpolation: Some(interp),
         spread_method: None,
         mesh: None,
+        shader: None,
     };
 
     let mut oklab = sample_node("oklab", "rectangle");

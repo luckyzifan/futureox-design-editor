@@ -233,6 +233,7 @@ mod ramp_preparation_tests {
                 spread_method: None,
                 source_node_id: None,
                 mesh: None,
+                shader: None,
             };
             let ramp = Ramp::new(&paint, Some(settings)).unwrap().unwrap();
             let ordered = sorted_stops(&paint.stops);

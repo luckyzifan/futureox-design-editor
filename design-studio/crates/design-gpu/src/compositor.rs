@@ -3,6 +3,7 @@
 //! them at effect boundaries rather than independently filtering geometry masks.
 use crate::device::{Frame, Surface, parameters};
 use crate::mask_key::MaskKey;
+use crate::shadow_optics::{casts_glass_shadow_silhouette, geometric_shadow};
 use futureox_design_kernel::{
     blend::Pixel,
     gpu::{GpuNode, GpuPaint, GpuPath, GpuScene},
@@ -82,39 +83,6 @@ fn glass_tint(scene: &GpuScene, fx: &Effect) -> Result<[f32; 4], String> {
         straight[2] * alpha,
         alpha,
     ])
-}
-/// True when the outer shadow may be knocked out by authored fill geometry
-/// instead of the rendered layer alpha. Mirrors the CPU `geometric_knockout`
-/// gate in `renderer.rs`, including its "no layer filter first" restriction.
-fn geometric_shadow(n: &GpuNode, fx: &Effect, inner: bool, silhouette_blurred: bool) -> bool {
-    geometric_shadow_gate(
-        inner,
-        &fx.kind,
-        fx.shadow_knockout,
-        fx.show_shadow_behind_node,
-        silhouette_blurred,
-        n.shadow_paint_alpha.is_some(),
-        n.fills
-            .iter()
-            .any(|paint| paint.visible && paint.opacity > 0.),
-    )
-}
-fn geometric_shadow_gate(
-    inner: bool,
-    kind: &str,
-    shadow_knockout: bool,
-    show_shadow_behind_node: Option<bool>,
-    silhouette_blurred: bool,
-    paint_alpha_recovered: bool,
-    has_visible_fill: bool,
-) -> bool {
-    !inner
-        && kind == "shadow"
-        && shadow_knockout
-        && show_shadow_behind_node == Some(false)
-        && !silhouette_blurred
-        && !paint_alpha_recovered
-        && has_visible_fill
 }
 fn configure_noise_uniforms(
     scene: &GpuScene,
@@ -503,7 +471,7 @@ pub(crate) fn render(
                         p.offset_y as f32,
                         p.scale as f32,
                     ]);
-                    u[39] = f32::from(p.software_color_coverage);
+                    u[39] = f32::from(p.software_color_coverage); u[40] = f32::from(scene.presentation.is_none());
                 },
             )?,
             p.width,
@@ -1075,7 +1043,11 @@ impl<'c> Compositor<'_, '_, 'c> {
                 // keeps clipped frames, translucent fills and stroked shapes
                 // at the CPU's full-strength outer shadow.
                 let geometric = geometric_shadow(n, fx, inner, silhouette_blurred);
-                let fill_mask = if geometric {
+                let glass_cast = !inner
+                    && casts_glass_shadow_silhouette(n)
+                    && !geometric
+                    && !fx.shadow_knockout;
+                let fill_mask = if geometric || glass_cast {
                     Some(self.mask(&n.fill, 4)?)
                 } else {
                     None
@@ -2248,9 +2220,8 @@ impl<'c> Compositor<'_, '_, 'c> {
             u[60..146].copy_from_slice(futureox_design_kernel::sketch_gradient::phase_uniforms());
             u[199] = -1.;
         }
-        if let Some(projection) = p.paint_projection {
-            pack_paint_projection(u, projection);
-        }
+        if let Some(projection) = p.paint_projection { pack_paint_projection(u, projection); }
+        if kind == 3 { self.configure_image_footprint(u, n, p); }
         Ok(())
     }
     fn base_variant(&self, uri: &str) -> Result<Variant, String> {
@@ -4295,7 +4266,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         spread_path: Option<&GpuPath>,
         scale: f64,
     ) -> Result<Surface, String> {
-        let cast = n.shadow_paint_alpha.filter(|_| fx.shadow_knockout);
+        let cast = n.shadow_paint_alpha.filter(|_| fx.shadow_knockout || (fx.kind == "shadow" && fx.show_shadow_behind_node == Some(true)));
         let silhouette = if let Some(alpha) = cast {
             self.frame.run(63., input.rect, &[input], |u| {
                 u[41] = 1. / alpha;
@@ -4545,7 +4516,11 @@ impl<'c> Compositor<'_, '_, 'c> {
                 let offset = effect_paint_offset(n.matrix, fx);
                 let (dx, dy) = (offset.x, offset.y);
                 let geometric = geometric_shadow(n, fx, inner, silhouette_blurred);
-                let knockout_masks = if geometric {
+                let glass_cast = !inner
+                    && casts_glass_shadow_silhouette(n)
+                    && !geometric
+                    && !fx.shadow_knockout;
+                let fill_masks = if geometric || glass_cast {
                     Some([
                         self.mask(&n.fill, 0)?,
                         self.mask(&n.fill, 1)?,
@@ -4555,8 +4530,10 @@ impl<'c> Compositor<'_, '_, 'c> {
                 } else {
                     None
                 };
+                let knockout_masks = if geometric { fill_masks } else { None };
                 let pointwise = !geometric
-                    && !(fx.shadow_knockout && n.shadow_paint_alpha.is_some())
+                    && !glass_cast
+                    && !(n.shadow_paint_alpha.is_some() && (fx.shadow_knockout || (fx.kind == "shadow" && fx.show_shadow_behind_node == Some(true))))
                     && fx.radius == 0.
                     && fx.spread == 0.
                     && dx.fract() == 0.
@@ -4568,7 +4545,7 @@ impl<'c> Compositor<'_, '_, 'c> {
                 // materialize a mean when a filter or explicit spread plan needs it.
                 let mut filtered = None;
                 if !pointwise || spread_path.is_some() || !sc.is_finite() {
-                    let resolved = if let Some(masks) = &knockout_masks {
+                    let resolved = if let Some(masks) = &fill_masks {
                         self.frame.run(23., n.rect, masks, |_| {})?
                     } else {
                         self.frame.run(23., n.rect, basis, |_| {})?

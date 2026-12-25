@@ -36,6 +36,7 @@ import { findScissorsAnchor } from './vector-editing-depth'
 import { replaceVectorPaths } from './figma-vector-menu'
 import { isSingleContinuousTextPath } from './typography-advanced'
 import { offsetBakeCreatesLayerPreferred } from './offset-path-copy-preference'
+import { linkTextPathToSource } from './text-path-link'
 
 export const utilityToolNames: Partial<Record<Tool, string>> = {
   multiselect: '多选',
@@ -316,15 +317,17 @@ export function useUtilityTools(
       p = snapDevMeasurePoint(p, scene(editor.state.doc, editor.state.page), 8 / Math.max(1e-6, zoom))
     }
     if (tool === 'comments' || tool === 'annotate') {
+      const targetNodeId = hit(p, true) || undefined
       editor.set({
         commentSelection: undefined,
         commentDraft: {
           position: p,
-          nodeId: hit(p, true) || undefined,
+          nodeId: targetNodeId,
           pageId: editor.state.page,
           kind: tool === 'comments' ? 'comment' : 'annotation',
         },
       })
+      editor.hoverLayer(targetNodeId ?? null, 'canvas')
       action.finish(true)
       return true
     }
@@ -454,6 +457,7 @@ export function useUtilityTools(
               target.width = clickedNode.width
               target.height = Math.max(clickedNode.height, 40)
               target.textPath = { network, offset: 0, normal: 0, reverse: false }
+              linkTextPathToSource(target, clickedNode.id)
             },
             [selectedNode.id],
           )
@@ -500,6 +504,7 @@ export function useUtilityTools(
           text.effects = structuredClone(source.effects)
         }
         text.textPath = { network: sourceNetwork, offset: 0, normal: 0, reverse: false }
+        linkTextPathToSource(text, source.id)
         const result = editor.change(
           '创建路径文本',
           (doc) => {
@@ -950,12 +955,18 @@ export function useUtilityTools(
                 const startY = e.clientY
                 const startWorld = reviewPoint(editor, r)
                 let moved = false
+                if (r.nodeId && editor.state.doc.nodes[r.nodeId]) editor.hoverLayer(r.nodeId, 'canvas')
                 const onMove = (ev: PointerEvent) => {
                   const sdx = ev.clientX - startX
                   const sdy = ev.clientY - startY
                   if (!moved && Math.hypot(sdx, sdy) < 4) return
                   moved = true
+                  const nextWorld = {
+                    x: startWorld.x + sdx / zoom,
+                    y: startWorld.y + sdy / zoom,
+                  }
                   setPinDrag({ id: r.id, dx: sdx / zoom, dy: sdy / zoom })
+                  editor.hoverLayer(hit(nextWorld, true) || null, 'canvas')
                 }
                 const detach = () => {
                   window.removeEventListener('pointermove', onMove)
@@ -983,6 +994,9 @@ export function useUtilityTools(
                         target.position = nextWorld
                       }
                     })
+                    editor.hoverLayer(nextNodeId ?? null, 'canvas')
+                  } else {
+                    editor.hoverLayer(null, 'canvas')
                   }
                   runUtilityAction(editor, CanvasAction.review, ActionSource.pointer, () => editor.set({ tool: r.kind === 'annotation' ? 'annotate' : 'comments', commentSelection: r.id, commentDraft: undefined }), true)
                 }

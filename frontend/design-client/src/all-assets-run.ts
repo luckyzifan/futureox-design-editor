@@ -132,11 +132,16 @@ export async function encodeAllAssetTask(
   const effectiveEncoding = rowOptions?.colorProfile === 'DISPLAY_P3' ? 'display-p3'
     : rowOptions?.colorProfile === 'SRGB' ? 'srgb' : encoding
   const colorOutput = layerExportColorOutput(document, node.id, effectiveEncoding)
+  const batchChoseWebp = rasterOptions !== undefined && (
+    (rasterOptions.webpLossless !== undefined && rasterOptions.webpLossless !== true) ||
+    (rasterOptions.webpQuality !== undefined && rasterOptions.webpQuality !== 90))
   const mergedRasterOptions: RasterEncodeOptions = {
     ...rasterOptions,
     ...(rowOptions && {
       jpegQuality: rasterOptions?.jpegQuality !== undefined && rasterOptions.jpegQuality < 100
         ? rasterOptions.jpegQuality : rowOptions.jpegQuality,
+      ...(format === 'webp' && !batchChoseWebp
+        ? { webpLossless: rowOptions.webpLossless, webpQuality: rowOptions.webpQuality } : {}),
       saveForWeb: rasterOptions?.saveForWeb || rowOptions.saveForWeb,
       interlacePng: rasterOptions?.interlacePng || rowOptions.interlacePng,
       progressiveJpeg: rasterOptions?.progressiveJpeg || rowOptions.progressiveJpeg,

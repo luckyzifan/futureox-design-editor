@@ -95,21 +95,29 @@ pub(super) fn attach_effect_bindings(
     let Some(obj) = encoded.as_object_mut() else {
         return;
     };
-    if let Some(cv) = bindings.get(&format!("effects.{index}.color"))
-        && let Some(&vgid) = var_guids.get(cv)
-    {
-        obj.insert("colorVar".into(), var_alias(vgid, "COLOR"));
-    }
-    for (field, fig_key) in [
-        ("radius", "radiusVar"),
-        ("spread", "spreadVar"),
-        ("x", "xVar"),
-        ("y", "yVar"),
+    for (field, fig_key, resolved) in [
+        ("color", "colorVar", "COLOR"),
+        ("radius", "radiusVar", "FLOAT"),
+        ("spread", "spreadVar", "FLOAT"),
+        ("x", "xVar", "FLOAT"),
+        ("y", "yVar", "FLOAT"),
+        ("amount", "amountVar", "FLOAT"),
+        ("opacity", "opacityVar", "FLOAT"),
+        ("glass.depth", "refractionRadiusVar", "FLOAT"),
+        ("glass.splay", "reflectionDistanceVar", "FLOAT"),
+        ("glass.refraction", "refractionIntensityVar", "FLOAT"),
+        ("glass.dispersion", "chromaticAberrationVar", "FLOAT"),
+        ("glass.lightAngle", "specularAngleVar", "FLOAT"),
+        ("glass.lightIntensity", "specularIntensityVar", "FLOAT"),
+        ("glass.tintColor", "tintColorVar", "COLOR"),
+        ("noise.density", "densityVar", "FLOAT"),
+        ("noise.noiseSize", "noiseSizeVar", "FLOAT"),
+        ("texture.noiseSize", "noiseSizeVar", "FLOAT"),
     ] {
         if let Some(v) = bindings.get(&format!("effects.{index}.{field}"))
             && let Some(&vgid) = var_guids.get(v)
         {
-            obj.insert(fig_key.into(), var_alias(vgid, "FLOAT"));
+            obj.insert(fig_key.into(), var_alias(vgid, resolved));
         }
     }
 }
@@ -139,6 +147,34 @@ fn numeric_path(rest: &str, fields: &[&str]) -> bool {
     })
 }
 
+fn effect_binding_path(rest: &str) -> bool {
+    let Some((index, tail)) = rest.split_once('.') else {
+        return false;
+    };
+    !index.is_empty()
+        && index.bytes().all(|byte| byte.is_ascii_digit())
+        && matches!(
+            tail,
+            "color"
+                | "radius"
+                | "spread"
+                | "x"
+                | "y"
+                | "amount"
+                | "opacity"
+                | "glass.depth"
+                | "glass.splay"
+                | "glass.refraction"
+                | "glass.dispersion"
+                | "glass.lightAngle"
+                | "glass.lightIntensity"
+                | "glass.tintColor"
+                | "noise.density"
+                | "noise.noiseSize"
+                | "texture.noiseSize"
+        )
+}
+
 /// Paint/effect binding paths that the FIG record cannot represent. Scalar
 /// node bindings and legacy Sketch metadata are handled elsewhere and ignored.
 pub(super) fn has_unrepresentable_paint_binding(node: &Node) -> bool {
@@ -153,7 +189,7 @@ pub(super) fn has_unrepresentable_paint_binding(node: &Node) -> bool {
             );
         }
         if let Some(rest) = prop.strip_prefix("effects.") {
-            return !numeric_path(rest, &["color", "radius", "spread", "x", "y"]);
+            return !effect_binding_path(rest);
         }
         false
     })

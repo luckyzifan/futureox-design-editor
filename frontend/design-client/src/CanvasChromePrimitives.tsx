@@ -83,31 +83,34 @@ export function SelectionResizeHandle({ handle, figma, opacity, onPointerDown, p
   </g>
 }
 
-export function SelectionScaleHandles({ handles, figma, zoom, opacity, onResize, project, accent }: {
+export function SelectionScaleHandles({ handles, figma, zoom, opacity, onResize, project, accent, graphic = false }: {
   handles: ReturnType<typeof selectionHandles>
   figma: boolean
   zoom: number
   opacity?: number
   project?: (point: Point) => Point
   accent?: string
+  /** Sketch Graphics use hollow circular handles instead of solid dots. */
+  graphic?: boolean
   onResize: (event: React.PointerEvent<SVGCircleElement | SVGPolygonElement>, index: number) => void
 }) {
   if (figma) return handles.map(handle =>
     <SelectionResizeHandle key={handle.index} handle={handle} zoom={zoom} figma opacity={opacity} project={project} accent={accent}
       onPointerDown={event => onResize(event, handle.index)} />)
   const screen = !!project
+  const hollow = graphic && !figma
   const place = (point: Point) => project ? project(point) : point
   const knob = (handle: ReturnType<typeof selectionHandles>[number], index: number, point: Point, cursor: string) => {
     if (!(handle.sizePx > 0)) return null
     const outer = screen ? handle.halfPx : handle.halfPx / zoom
     const inner = screen ? handle.innerHalfPx : handle.innerHalfPx / zoom
     const at = place(point)
-    return <g key={index} opacity={opacity}>
+    return <g key={index} opacity={opacity} data-selection-handle={hollow ? 'graphic' : undefined}>
       <circle data-testid={`resize-${index}`} cx={at.x} cy={at.y} r={outer}
-        fill="#ffffff" stroke="none" pointerEvents="all" style={{ cursor }}
+        fill={hollow ? selectionStroke('sketch') : '#ffffff'} stroke="none" pointerEvents="all" style={{ cursor }}
         onPointerDown={event => onResize(event, index)} />
       {inner > 0 && <circle data-selection-resize-inset={index} cx={at.x} cy={at.y} r={inner}
-        fill={selectionStroke('sketch')} pointerEvents="none" />}
+        fill={hollow ? '#ffffff' : (accent ?? selectionStroke('sketch'))} pointerEvents="none" />}
     </g>
   }
   return handles.map(handle => {

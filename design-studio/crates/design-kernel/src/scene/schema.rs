@@ -532,8 +532,65 @@ impl Document {
         self.schema_version = version;
         changed
     }
+    pub fn requires_schema44(&self) -> bool {
+        let paint_marked = |paint: &Paint| paint.kind == "shader" || paint.shader.is_some();
+        let raw_paint = |value: &serde_json::Value| {
+            value.get("kind").and_then(|v| v.as_str()) == Some("shader")
+                || value.get("shader").is_some_and(|v| !v.is_null())
+        };
+        let raw_effect = raw_paint;
+        let raw_paints = |value: &serde_json::Value| {
+            value.as_array().is_some_and(|items| items.iter().any(raw_paint))
+        };
+        let raw_strokes = |value: &serde_json::Value| {
+            value.as_array().is_some_and(|items| {
+                items.iter().any(|item| item.get("paint").is_some_and(raw_paint))
+            })
+        };
+        let raw_effects = |value: &serde_json::Value| {
+            value.as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("kind").and_then(|v| v.as_str()) == Some("shader")
+                        || item.get("shader").is_some_and(|v| !v.is_null())
+                })
+            })
+        };
+        self.nodes.values().any(|node| {
+            node.code_layer.is_some()
+                || node.fills.iter().any(paint_marked)
+                || node.strokes.iter().any(|stroke| paint_marked(&stroke.paint))
+                || node.effects.iter().any(|effect| effect.kind == "shader" || effect.shader.is_some())
+                || node.instance.as_ref().is_some_and(|instance| {
+                    instance.overrides.values().any(|fields| {
+                        fields.get("codeLayer").is_some_and(|v| !v.is_null())
+                            || fields.get("fills").is_some_and(raw_paints)
+                            || fields.get("strokes").is_some_and(raw_strokes)
+                            || fields.get("effects").is_some_and(raw_effects)
+                    })
+                })
+        }) || self.design_system.as_ref().is_some_and(|system| {
+            system.styles.values().any(|style| {
+                raw_paint(&style.value)
+                    || raw_effect(&style.value)
+                    || raw_paints(&style.value)
+                    || raw_effects(&style.value)
+                    || style.strokes.iter().any(|stroke| paint_marked(&stroke.paint))
+                    || style.effects.iter().any(|effect| {
+                        effect.kind == "shader" || effect.shader.is_some()
+                    })
+            })
+        }) || self.animations.iter().flat_map(|clip| &clip.tracks).flat_map(|track| &track.keyframes).any(|keyframe| {
+            keyframe.value.fills.iter().any(paint_marked)
+                || keyframe.value.strokes.iter().any(|stroke| paint_marked(&stroke.paint))
+                || keyframe.value.effects.iter().any(|effect| effect.kind == "shader" || effect.shader.is_some())
+        })
+    }
+
     fn validate_schema_gates_head(&self) -> Result<(), String> {
         let v = self.schema_version;
+        if v < crate::shader::SHADER_CODE_LAYER_SCHEMA && self.requires_schema44() {
+            return Err("Custom shaders and Code Layers require schema 44".into());
+        }
         if v >= TEXT_BASELINE_OFFSET_SCHEMA {
             return Ok(());
         }
@@ -579,7 +636,9 @@ impl Document {
                     flags |= S38_CUT_CORNERS;
                 }
                 if n.stroke_weights.is_some()
-                    || n.strokes.iter().any(|s| s.side_weights.is_some())
+                    || n.strokes
+                        .iter()
+                        .any(|s| s.side_weights.is_some() || s.stroke_side.is_some())
                     || n.bindings.keys().any(|k| k.starts_with("strokeWeights."))
                 {
                     flags |= S38_INDIV_STROKE;
@@ -693,7 +752,10 @@ impl Document {
                                 .get("strokes")
                                 .and_then(serde_json::Value::as_array)
                                 .is_some_and(|items| {
-                                    items.iter().any(|s| s.get("sideWeights").is_some())
+                                    items.iter().any(|s| {
+                                        s.get("sideWeights").is_some()
+                                            || s.get("strokeSide").is_some()
+                                    })
                                 })
                             || ov
                                 .get("bindings")
@@ -849,7 +911,10 @@ impl Document {
         if let Some(ds) = &self.design_system {
             for s in ds.styles.values() {
                 if check38 {
-                    if s.strokes.iter().any(|st| st.side_weights.is_some()) {
+                    if s.strokes
+                        .iter()
+                        .any(|st| st.side_weights.is_some() || st.stroke_side.is_some())
+                    {
                         flags |= S38_INDIV_STROKE;
                     }
                     let has_ci = |p: &serde_json::Value| {
@@ -948,7 +1013,12 @@ impl Document {
                 .flat_map(|t| &t.keyframes)
             {
                 if check38 {
-                    if kf.value.strokes.iter().any(|s| s.side_weights.is_some()) {
+                    if kf
+                        .value
+                        .strokes
+                        .iter()
+                        .any(|s| s.side_weights.is_some() || s.stroke_side.is_some())
+                    {
                         flags |= S38_INDIV_STROKE;
                     }
                     if kf
@@ -1182,7 +1252,7 @@ impl Document {
         {
             return Err("Ruler guide limit exceeded".into());
         }
-        if self.schema_version > TEXT_BASELINE_OFFSET_SCHEMA {
+        if self.schema_version > crate::shader::SHADER_CODE_LAYER_SCHEMA {
             return Err("Document schema version is newer than this application supports".into());
         }
         if self.schema_version < 1
@@ -1249,6 +1319,67 @@ impl Document {
         crate::animation::validate(self)?;
         crate::design_system::validate(self)?;
         crate::prototype::validate(self)?;
+        Ok(())
+    }
+}
+
+impl Effect {
+    pub(super) fn validate_material_fields(&self) -> Result<(), String> {
+        if self.kind == "glass"
+            && (!self.radius.is_finite()
+                || !(0. ..=1000.).contains(&self.radius)
+                || !self.amount.is_finite()
+                || !(0. ..=1000.).contains(&self.amount)
+                || !self.opacity.is_finite()
+                || !(0. ..=1.).contains(&self.opacity))
+        {
+            return Err("Invalid glass parameters".into());
+        }
+        if let Some(g) = &self.glass
+            && (self.kind != "glass"
+                || self.texture.is_some()
+                || g.bevel_size
+                    .is_some_and(|b| !b.is_finite() || !(0.001..=1000.).contains(&b))
+                || !g.depth.is_finite()
+                || !(0. ..=1000.).contains(&g.depth)
+                || g.splay.is_some_and(|v| !(0. ..=1.).contains(&v))
+                || g.material
+                    .as_deref()
+                    .is_some_and(|m| !matches!(m, "clear" | "tinted" | "custom"))
+                || g.tint_color.as_deref().is_some_and(|tint| {
+                    crate::color::parse(tint, crate::color::ColorSpace::Srgb).is_err()
+                })
+                || !g.light_angle.is_finite()
+                || g.light_angle.abs() > 1e7
+                || [g.refraction, g.dispersion, g.light_intensity]
+                    .iter()
+                    .any(|v| !v.is_finite() || !(0. ..=1.).contains(v)))
+        {
+            return Err("Invalid glass parameters".into());
+        }
+        if let Some(t) = &self.texture
+            && (self.kind != "texture"
+                || self.glass.is_some()
+                || self.noise.is_some()
+                || t.noise_size
+                    .iter()
+                    .any(|v| !v.is_finite() || !(0.001..=10000.).contains(v))
+                || t.noise
+                    .as_deref()
+                    .is_some_and(|n| !matches!(n, "figma" | "gabor" | "perlin")))
+        {
+            return Err("Invalid texture parameters".into());
+        }
+        if (self.kind == "shader") != self.shader.is_some()
+            || self.shader.as_deref().is_some_and(|s| s.validate().is_err())
+            || (self.kind == "shader"
+                && (self.glass.is_some()
+                    || self.texture.is_some()
+                    || self.noise.is_some()
+                    || self.gradient_blur.is_some()))
+        {
+            return Err("Invalid shader effect parameters".into());
+        }
         Ok(())
     }
 }

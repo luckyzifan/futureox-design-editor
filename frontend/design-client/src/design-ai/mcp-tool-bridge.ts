@@ -61,6 +61,8 @@ export interface TaskPlanStep {
 export interface TaskPlanState {
   title: string
   steps: TaskPlanStep[]
+  /** Optional author-editable plan constraints shown in Plan Mode. */
+  constraints?: string[]
   updatedAt: number
 }
 
@@ -584,6 +586,11 @@ export class DesignMcpBridge {
                 required: ['title', 'status'],
               },
             },
+            constraints: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Optional constraints that bound how the plan may be executed.',
+            },
           },
           required: ['title', 'steps'],
           additionalProperties: false,
@@ -1097,7 +1104,19 @@ export class DesignMcpBridge {
             ...(typeof rec.note === 'string' && rec.note ? { note: rec.note } : {}),
           }
         })
-        const taskPlan: TaskPlanState = { title, steps, updatedAt: Date.now() }
+        const constraints = Array.isArray(args.constraints)
+          ? args.constraints
+              .filter((item): item is string => typeof item === 'string')
+              .map(item => item.trim().slice(0, 500))
+              .filter(Boolean)
+              .slice(0, 12)
+          : []
+        const taskPlan: TaskPlanState = {
+          title,
+          steps,
+          ...(constraints.length > 0 ? { constraints } : {}),
+          updatedAt: Date.now(),
+        }
         return {
           ok: true,
           data: { taskPlan },

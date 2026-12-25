@@ -479,3 +479,39 @@ it('#4862 window merge preparation fails closed when a tab cannot be saved or is
   expect(f.session.tabsSnapshot().length).toBe(1)
   expect(f.session.dirty).toBe(true)
 })
+
+it('#6008 a failed home rename keeps the current document conflict banner and propagates the real error', async () => {
+  const f = fixture()
+  await f.session.start()
+  f.rename('mine')
+  await f.session.save()
+  const currentId = f.editor.state.doc.id
+  const other = blank('Other')
+  f.rows.set(other.id, { id: other.id, name: other.name, revision: 1, hash: 'other', updatedAt: Date.now(), deleted: false, documentJson: JSON.stringify(other) })
+  f.rows.get(currentId)!.revision = 2
+  f.rename('pending')
+  expect(await f.session.save()).toBe(false)
+  expect(f.session.status.conflict).toBe(true)
+  const conflictError = f.session.status.error
+  vi.mocked(f.store.commit).mockResolvedValueOnce({ status: 'error', code: 'WORKSPACE_WRITE_FAILED', message: 'disk full' })
+  await expect(f.session.renameWorkspaceFile(other.id, 'Renamed')).rejects.toThrow('disk full')
+  expect(f.session.status.conflict).toBe(true)
+  expect(f.session.status.error).toBe(conflictError)
+  expect(f.session.status.operation).toBe('idle')
+  expect(f.editor.state.doc.name).toBe('pending')
+})
+
+it('#6008 a failed home duplicate of a conflicted dirty document surfaces the conflict without clearing it', async () => {
+  const f = fixture()
+  await f.session.start()
+  f.rename('mine')
+  await f.session.save()
+  const currentId = f.editor.state.doc.id
+  f.rows.get(currentId)!.revision = 2
+  f.rename('pending')
+  await expect(f.session.duplicateWorkspaceFile(currentId)).rejects.toThrow('new revision')
+  expect(f.session.status.conflict).toBe(true)
+  expect(f.session.dirty).toBe(true)
+  expect(f.editor.state.doc.name).toBe('pending')
+  expect(f.rows.get(currentId)!.name).toBe('mine')
+})

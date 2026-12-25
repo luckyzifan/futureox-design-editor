@@ -156,6 +156,20 @@ impl MeshGradient {
             return Err(format!("Mesh gradient requires 2–{axis} rows and columns"));
         }
         let patches = self.patches(settings)?;
+        // Resampled control points interpolate straight RGB and alpha
+        // separately, matching gradient_color.rs. Premultiplied interpolation
+        // would erase the authored RGB of transparent vertices to black.
+        let straight = self
+            .points
+            .iter()
+            .map(|pt| {
+                let [r, g, b, alpha] = match settings {
+                    Some(settings) => settings.parse_straight(&pt.color)?,
+                    None => crate::color::unmanaged_straight(&pt.color)?,
+                };
+                Ok([r, g, b, alpha * pt.opacity.clamp(0.0, 1.0) as f32])
+            })
+            .collect::<Result<Vec<[f32; 4]>, String>>()?;
         // Sampled colours are stored in the document's picker-supported
         // display space (encoded sRGB or Display P3) whenever the converted
         // values remain inside that space. This keeps newly inserted mesh
@@ -185,8 +199,22 @@ impl MeshGradient {
                 let s = col_num as f64 / (columns - 1) as f64 - patch_col as f64;
                 let t = row_num as f64 / (rows - 1) as f64 - patch_row as f64;
                 let pos = patch.eval_pos(s, t);
-                let pixel = patch.eval_color(s, t);
-                let [r, g, b] = pixel.rgb();
+                let i00 = patch_row * self.columns + patch_col;
+                let i10 = i00 + 1;
+                let i01 = i00 + self.columns;
+                let i11 = i01 + 1;
+                let (c00, c10, c01, c11) =
+                    (straight[i00], straight[i10], straight[i01], straight[i11]);
+                let hs = smoothstep(s);
+                let ht = smoothstep(t);
+                let interpolated: [f32; 4] = std::array::from_fn(|i| {
+                    let dc_top = c10[i] - c00[i];
+                    let dc_bot = c11[i] - c01[i];
+                    let top = c00[i] + dc_top * hs;
+                    let bot = c01[i] + dc_bot * hs;
+                    top + (bot - top) * ht
+                });
+                let [r, g, b, alpha] = interpolated;
                 let (color_space, channels) = match (settings, display_target) {
                     (Some(settings), Some((space, label))) => {
                         let encoded_p3 =
@@ -216,7 +244,7 @@ impl MeshGradient {
                     x: pos.x,
                     y: pos.y,
                     color: format!("color({color_space} {r} {g} {b})"),
-                    opacity: f64::from(pixel.0[3]),
+                    opacity: f64::from(alpha),
                 });
             }
         }
@@ -588,11 +616,11 @@ impl MeshSampler {
     }
 }
 
-const EXTENDED_HDR_CHUNK_TYPE: [u8; 4] = *b"foXf";
+pub(crate) const EXTENDED_HDR_CHUNK_TYPE: [u8; 4] = *b"foXf";
 const EXTENDED_HDR_MAGIC: [u8; 4] = *b"FXF1";
 use futureox_design_formats::png_crc32;
 
-fn insert_png_chunk_before_iend(
+pub(crate) fn insert_png_chunk_before_iend(
     png: &[u8],
     chunk_type: [u8; 4],
     data: &[u8],
@@ -630,7 +658,12 @@ fn insert_png_chunk_before_iend(
     Ok(out)
 }
 
-fn encode_extended_hdr_chunk(w: u32, h: u32, pixels: &[Pixel], settings: ColorSettings) -> Vec<u8> {
+pub(crate) fn encode_extended_hdr_chunk(
+    w: u32,
+    h: u32,
+    pixels: &[Pixel],
+    settings: ColorSettings,
+) -> Vec<u8> {
     let mut raw = Vec::with_capacity(pixels.len() * 16);
     for p in pixels {
         for c in p.0 {
@@ -704,7 +737,8 @@ pub(crate) fn decode_extended_hdr_png_chunk(
     }
     let w = u32::from_be_bytes(payload[5..9].try_into().unwrap());
     let h = u32::from_be_bytes(payload[9..13].try_into().unwrap());
-    if w == 0 || h == 0 || w > 8192 || h > 8192 || (w, h) != (ihdr_w, ihdr_h) {
+    let max_dim = crate::capacity::fig_image_dimension_limit();
+    if w == 0 || h == 0 || w > max_dim || h > max_dim || (w, h) != (ihdr_w, ihdr_h) {
         return Err("Extended HDR PNG dimensions do not match IHDR".into());
     }
     admit(w, h)?;

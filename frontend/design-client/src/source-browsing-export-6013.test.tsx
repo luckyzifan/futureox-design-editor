@@ -77,7 +77,19 @@ for(const layout of ['figma','sketch'] as const)for(const format of ['PNG @2x','
   await act(async()=>{root.render(<App sourceWorkspace={source}/>);for(let i=0;i<30;i++)await Promise.resolve()})
   const menu=document.querySelector<HTMLButtonElement>('[aria-label="文件菜单"]')!
   await act(async()=>menu.click())
-  const target=[...document.querySelectorAll<HTMLButtonElement>('.file-menu button')].find(b=>format==='FIG'?b.textContent?.includes('导出 Figma'):format==='visual-svg'?b.textContent?.includes('导出 SVG（保留视觉效果'):b.textContent?.trim()==='导出 '+format)!
+  const buttons=[...document.querySelectorAll<HTMLButtonElement>('.file-menu button')]
+  // Figma removed the duplicate plain SVG entry; the visual SVG path remains.
+  if(layout==='figma'&&format==='SVG'){
+    expect(buttons.filter(b=>b.textContent?.trim()==='导出 SVG')).toHaveLength(0)
+    const svg=buttons.filter(b=>b.textContent?.includes('导出 SVG（保留视觉效果'))
+    expect(svg).toHaveLength(1);expect(svg[0].disabled).toBe(browsing)
+    await act(async()=>{svg[0].click();await new Promise(resolve=>setTimeout(resolve,100))})
+    expect(exportCalls.visual).toHaveLength(browsing?0:1)
+    if(!browsing)expect(Object.keys((exportCalls.visual[0] as {nodes:object}).nodes)).toHaveLength(1)
+    expect(exportCalls.image).toHaveLength(0)
+    return
+  }
+  const target=buttons.find(b=>format==='FIG'?b.textContent?.includes('导出 Figma'):format==='visual-svg'?b.textContent?.includes('导出 SVG（保留视觉效果'):b.textContent?.trim()==='导出 '+format)!
   expect(target).toBeTruthy()
   const disabled=target.disabled
   await act(async()=>{target.click();await new Promise(resolve=>setTimeout(resolve,100))})

@@ -164,7 +164,7 @@ export function KeyboardProfileSettings() {
     if (event.repeat || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     const native = event.nativeEvent
     if (sketchBar) {
-      const combo = recordSketchCommandBar(native)
+      const combo = recordSketchCommandBar(native, platform)
       if (!combo) { setInvalid(true); return }
       setInvalid(false)
       setSketchCommandBar(combo)
@@ -228,10 +228,10 @@ export function KeyboardProfileSettings() {
     </div>}
     <small id={`${id}-help`}>{platformModifierText(text.shortcutHelp, platform)}</small>
     <small>{text.pen} {toolShortcutLabel('pen', context)} · {text.pencil} {toolShortcutLabel('pencil', context)} · {text.slice} {toolShortcutLabel('slice', context)} · {text.fitAll} {shortcutLabel('zoom-fit', context)} · {text.rename} {shortcutLabel('rename', context)}</small>
-    {profile === 'sketch-like' && platform === 'mac' && <div className="sketch-command-pref">
+    {profile === 'sketch-like' && <div className="sketch-command-pref">
       <label htmlFor={id + '-bar'}>{local.commandBar}</label>
       <input id={id + '-bar'} data-shortcut-recorder="open-command-search" data-testid="sketch-command-key" readOnly
-        value={recording ? local.pressShortcut : formatShortcutCombo(commandBarValue, 'mac')}
+        value={recording ? local.pressShortcut : formatShortcutCombo(commandBarValue, platform)}
         onFocus={() => { setRecording(true); void desktopBridge()?.setShortcutRecording?.(true) }}
         onBlur={() => { setRecording(false); setInvalid(false); void desktopBridge()?.setShortcutRecording?.(false) }}
         onKeyDown={event => handleRecordKey(event, 'open-command-search', true)} />

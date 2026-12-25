@@ -151,3 +151,49 @@ test('multi-window session displays clean localized quota alert without Error: o
   expect(enAlert?.textContent).not.toContain('Local windows:')
   expect(enAlert?.textContent).not.toMatch(/[\u4e00-\u9fff]/)
 })
+
+test('#5975 new-window control disables itself in peer windows and forwards the source binding for .fd designs', async () => {
+  const observe = vi.fn(async () => ({ status: 'ok' as const, viewHash: 'vh', peers: [], documents: [] }))
+  const openWindow = vi.fn(async () => ({ status: 'ok' as const, windowId: 'win-2' }))
+  ;(window as unknown as { coreDesktop?: DesktopBridge }).coreDesktop = {
+    version: 1,
+    live: { initial: vi.fn(), observe, openWindow },
+  } as unknown as DesktopBridge
+  const sourceRef = { handle: '10000000-0000-4000-8000-000000000001', dirty: false, externalChanged: false }
+  const parentSession = {
+    canOpenWindow: true,
+    status: { busy: false },
+    save: vi.fn(async () => true),
+    workspaceSourceForTransfer: vi.fn(() => sourceRef),
+    refreshLocalHead: vi.fn(async () => false),
+  } as unknown as DesktopSession
+  await act(async () => { root.render(<Harness editorInstance={editor} session={parentSession} />) })
+  await act(async () => { await Promise.resolve(); await Promise.resolve() })
+  const trigger = mount.querySelector<HTMLButtonElement>('.local-window-control > button')!
+  await act(async () => { trigger.click() })
+  const primary = [...document.querySelectorAll<HTMLButtonElement>('.local-window-popover button')]
+    .find(button => button.textContent?.includes('在新窗口打开此设计'))!
+  expect(primary.disabled).toBe(false)
+  await act(async () => { primary.click(); await Promise.resolve() })
+  expect(openWindow).toHaveBeenCalledWith({ id: editor.state.doc.id, source: sourceRef })
+
+  await act(async () => { root.unmount() })
+  root = createRoot(mount)
+  const childSession = {
+    canOpenWindow: false,
+    status: { busy: false },
+    save: vi.fn(async () => true),
+    workspaceSourceForTransfer: vi.fn(() => undefined),
+    refreshLocalHead: vi.fn(async () => false),
+  } as unknown as DesktopSession
+  openWindow.mockClear()
+  await act(async () => { root.render(<Harness editorInstance={editor} session={childSession} />) })
+  await act(async () => { await Promise.resolve(); await Promise.resolve() })
+  const childTrigger = mount.querySelector<HTMLButtonElement>('.local-window-control > button')!
+  await act(async () => { childTrigger.click() })
+  const childPrimary = [...document.querySelectorAll<HTMLButtonElement>('.local-window-popover button')]
+    .find(button => button.textContent?.includes('在新窗口打开此设计'))!
+  expect(childPrimary.disabled).toBe(true)
+  await act(async () => { childPrimary.click(); await Promise.resolve() })
+  expect(openWindow).not.toHaveBeenCalled()
+})

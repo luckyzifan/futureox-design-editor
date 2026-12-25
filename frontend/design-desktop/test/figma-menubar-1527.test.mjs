@@ -297,7 +297,7 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
     const top = label => state.menu.find(item => item.label === label)
     assert.deepEqual(
       state.menu.map(item => item.label).filter(Boolean),
-      ['File', 'Edit', 'View', 'Object', 'Text', 'Arrange', 'Vector', 'Plugins', 'Automation', 'Window', 'Help'],
+      ['File', 'Edit', 'View', 'Object', 'Text', 'Arrange', 'Vector', 'Plugins', 'Widgets', 'Automation', 'Window', 'Help'],
     )
 
     const objectLabels = top('Object').submenu.filter(item => item.label).map(item => item.label)
@@ -389,7 +389,7 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
 
     // Chinese localization translates all new Figma menu groups, Help, and macOS app/window items.
     await state.invoke('set-interface-locale', 'zh-CN')
-    for (const zhGroup of ['文件', '编辑', '视图', '对象', '文本', '排列', '矢量', '插件', '自动化', '窗口', '帮助']) {
+    for (const zhGroup of ['文件', '编辑', '视图', '对象', '文本', '排列', '矢量', '插件', '小组件', '自动化', '窗口', '帮助']) {
       assert.ok(top(zhGroup), `zh-CN top menu ${zhGroup}`)
     }
     const appSubmenu = state.menu.find(item => item.role === 'appMenu')?.submenu ?? []

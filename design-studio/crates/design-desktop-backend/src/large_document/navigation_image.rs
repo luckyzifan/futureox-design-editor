@@ -66,6 +66,52 @@ fn enqueue(work:Work,material:bool,budget:u64)->bool {
     accepted
 }
 
+
+// Only the disposable navigation copy may inline a bounded original bitmap.
+// Source paths are granted by the native session, never by document data.
+fn materialize_source_bitmaps(
+    mut document: futureox_design_kernel::scene::Document,
+    source_directory: &Path,
+) -> std::result::Result<futureox_design_kernel::scene::Document, String> {
+    use futureox_design_kernel::{source_bitmap_pixels::{Access, Directory, is_source}, render_cancellation};
+    let owner = source_directory.file_name().and_then(|v| v.to_str()).ok_or("Invalid navigation source owner")?;
+    let directory: Directory = serde_json::from_value(json!({
+        "owner":owner, "directory":source_directory.join("bitmaps"),
+    })).map_err(|e| e.to_string())?;
+    let access = Access::new(directory);
+    let mut cache: BTreeMap<Arc<str>, Arc<str>> = BTreeMap::new();
+    let mut encoded_bytes = 0usize;
+    // Smaller than the renderer's 32 MiB URI allowance, including base64.
+    const MAX_ENCODED: usize = 24 * 1024 * 1024;
+    for node in document.nodes.values_mut() {
+        render_cancellation::checkpoint()?;
+        for paint in node.fills.iter_mut().chain(node.strokes.iter_mut().map(|s| &mut s.paint)) {
+            let Some(uri) = paint.image.as_mut() else { continue };
+            if !is_source(uri) { continue }
+            if let Some(value) = cache.get(uri) {
+                *uri = value.clone();
+                continue
+            }
+            if cache.len() >= 512 { return Err("Navigation bitmap working set exceeded".into()) }
+            let bitmap = access.resolve(uri)?;
+            let [width,height] = bitmap.size();
+            if width.max(height) > 8192 || u64::from(width)*u64::from(height)>16_777_216 {
+                return Err("Navigation source bitmap is too large".into());
+            }
+            let png = bitmap.png()?;
+            // Preflight expansion before allocating the new base64 string.
+            let estimate = png.len().checked_add(2).and_then(|v| (v/3).checked_mul(4)).and_then(|v| v.checked_add(22))
+                .ok_or("Navigation bitmap budget overflow")?;
+            encoded_bytes = encoded_bytes.checked_add(estimate).ok_or("Navigation bitmap budget overflow")?;
+            if encoded_bytes > MAX_ENCODED { return Err("Navigation bitmap working set exceeded".into()) }
+            let inline: Arc<str> = futureox_design_kernel::interop::image_data_uri_public(&png).into();
+            cache.insert(uri.clone(), inline.clone());
+            *uri = inline;
+        }
+    }
+    Ok(document)
+}
+
 pub(super) struct NavigationImage {
     cancel: Arc<AtomicBool>,
     result: Completion,
@@ -82,6 +128,7 @@ impl NavigationImage {
         bounds: canvas_layout::Box2,
         store_bytes: u64,
         material_window:bool,
+        source_directory: PathBuf,
     ) -> Option<Self> {
         // This is an allowance for one optional concurrent copy, not a limit
         // on the original document, its authoritative snapshot or exports.
@@ -103,6 +150,7 @@ impl NavigationImage {
                                 || started.elapsed() >= Duration::from_secs(30)
                         },
                         || {
+                            let document = materialize_source_bitmaps(document, &source_directory)?;
                             let world=[bounds.x,bounds.y,bounds.width,bounds.height];
                             if material_window{
                                 let mut engine=futureox_design_kernel::Engine::new();engine.load_font(&font)?;
@@ -127,6 +175,69 @@ impl NavigationImage {
             Some(Some(image)) => json!({"phase":"ready","image":image}),
             None => json!({"phase":"pending"}),
             Some(None) => json!({"phase":"unavailable"}),
+        }
+    }
+}
+
+#[cfg(test)]
+mod source_navigation_tests {
+    use super::*;
+    use futureox_design_kernel::scene::Document;
+
+    fn document(uri: &str) -> Document {
+        serde_json::from_value(json!({
+            "schemaVersion":7,"id":"d","name":"Bitmap",
+            "pages":[{"id":"p","name":"p","children":["b"],"background":"#ffffff"}],
+            "nodes":{"b":{"id":"b","kind":"rectangle","width":1,"height":1,
+                "fills":[{"kind":"image","color":"#000000","image":uri,"fit":"stretch"},
+                         {"kind":"image","color":"#000000","image":uri,"fit":"stretch"}]}}
+        })).unwrap()
+    }
+
+    #[test]
+    fn navigation_inlines_only_immutable_owned_source_bitmap() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source-owner");
+        let bitmaps = source.join("bitmaps");
+        fs::create_dir_all(&bitmaps).unwrap();
+        let name = format!("{}-1x1.png", "ab".repeat(32));
+        let path = bitmaps.join(&name);
+        let mut encoded = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut encoded, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.write_header().unwrap().write_image_data(&[10, 20, 30, 255]).unwrap();
+        }
+        fs::write(&path, &encoded).unwrap();
+        let uri = format!("design-app://app/source-image/source-owner/{name}");
+        let original = document(&uri);
+        let copy = materialize_source_bitmaps(original.clone(), &source).unwrap();
+        let expected = futureox_design_kernel::interop::image_data_uri_public(&encoded);
+        let fills = &copy.nodes["b"].fills;
+        assert_eq!(fills[0].image.as_deref(), Some(expected.as_str()));
+        assert!(Arc::ptr_eq(fills[0].image.as_ref().unwrap(), fills[1].image.as_ref().unwrap()));
+        assert_eq!(original.nodes["b"].fills[0].image.as_deref(), Some(uri.as_str()));
+        assert_eq!(fs::read(&path).unwrap(), encoded);
+        for rejected in [
+            uri.replace("source-owner", "foreign-owner"),
+            uri.replace(&name, "../secret.png"),
+            uri.replace("-1x1.png", "-8193x1.png"),
+            uri.replace("ab", "cd"),
+        ] {
+            assert!(materialize_source_bitmaps(document(&rejected), &source).is_err());
+        }
+        assert!(futureox_design_kernel::render_cancellation::with_probe(
+            || true, || materialize_source_bitmaps(original.clone(), &source),
+        ).is_err());
+
+        #[cfg(unix)]
+        {
+            fs::remove_file(&path).unwrap();
+            let outside = temp.path().join("outside.png");
+            fs::write(&outside, &encoded).unwrap();
+            std::os::unix::fs::symlink(&outside, &path).unwrap();
+            assert!(materialize_source_bitmaps(original, &source).is_err());
         }
     }
 }

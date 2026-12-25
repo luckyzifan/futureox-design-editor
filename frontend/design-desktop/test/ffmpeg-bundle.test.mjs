@@ -119,12 +119,15 @@ test('a Windows host warns by default and fails closed when the build requires F
     assert.equal(requiresBundledFfmpeg('win32', 'x64', { FUTUREOX_RELEASE_PACKAGING: '1' }), true)
     assert.equal(requiresBundledFfmpeg('win32', 'arm64', { FUTUREOX_RELEASE_PACKAGING: '1' }), false)
     assert.equal(requiresBundledFfmpeg('win32', 'arm64', { FUTUREOX_FFMPEG_REQUIRED: '1' }), true)
+    assert.equal(requiresBundledFfmpeg('win32', 'x86', { FUTUREOX_RELEASE_PACKAGING: '1' }), false)
+    assert.equal(requiresBundledFfmpeg('win32', 'x86', { FUTUREOX_FFMPEG_REQUIRED: '1' }), true)
     assert.equal(requiresBundledFfmpeg('darwin', 'arm64', { FUTUREOX_RELEASE_PACKAGING: '1' }), false)
     assert.equal(requiresBundledFfmpeg('darwin', 'arm64', { FUTUREOX_FFMPEG_REQUIRED: '1' }), true)
     assert.equal(requiresBundledFfmpeg('linux', 'x64'), true)
     assert.equal(requiresBundledFfmpeg('linux', 'arm64'), false)
     assert.equal(pinnedFfmpegFetchAvailable('win32', 'x64'), true)
     assert.equal(pinnedFfmpegFetchAvailable('win32', 'arm64'), false)
+    assert.equal(pinnedFfmpegFetchAvailable('win32', 'x86'), false)
     await assert.rejects(
       installBundledFfmpeg({ desktop, output: path.join(root, 'out2'), platform: 'win32', arch: 'x64', env: { FUTUREOX_RELEASE_PACKAGING: '1' } }),
       /ffmpeg-fetch\.mjs/,

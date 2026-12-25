@@ -86,10 +86,25 @@ function capturedBatch(drag: Capture, document: DesignDocument, parents: ParentM
   return drag.transformBatch = new SelectionTransformBatch(ids, matrices, parentMatrices)
 }
 
+function gestureFlipAxis(transform: Matrix, basis?: Matrix): 'x' | 'y' | undefined {
+  if (![transform[0], transform[1], transform[2], transform[3]].every(Number.isFinite)) return undefined
+  const axisScale = (x: number, y: number) => {
+    const length = x * x + y * y
+    if (!(length > 1e-12)) return 1
+    return ((transform[0] * x + transform[2] * y) * x + (transform[1] * x + transform[3] * y) * y) / length
+  }
+  const bx = basis ? [basis[0], basis[1]] : [1, 0]
+  const by = basis ? [basis[2], basis[3]] : [0, 1]
+  const sx = axisScale(bx[0], bx[1]), sy = axisScale(by[0], by[1])
+  if (sx < 0 && sy >= 0) return 'x'
+  if (sy < 0 && sx >= 0) return 'y'
+  return undefined
+}
 export function selectionGesturePatches(drag: Capture, transform: Matrix, document: DesignDocument,
   parents: ParentMap, modifiers: { ctrlKey: boolean; shiftKey: boolean }): Patches {
   const batch = capturedBatch(drag, document, parents)
   const patches: Patches = {}
+  const flipAxis = drag.kind === 'resize' ? gestureFlipAxis(transform, drag.basis) : undefined
   for (let i = 0; i < drag.ids.length; i++) {
     const id = drag.ids[i]
     let local: Matrix
@@ -110,7 +125,7 @@ export function selectionGesturePatches(drag: Capture, transform: Matrix, docume
       const proportional = !modifiers.ctrlKey &&
         (modifiers.shiftKey || (drag.ids.length === 1 && !!drag.basis && !!original.constrainProportions))
       const axes = resizeGestureAxes(drag.handle ?? 0, proportional, drag.basis ? undefined : drag.matrices[id])
-      patches[id] = resizedNode(original, local, axes)
+      patches[id] = resizedNode(original, local, axes, false, flipAxis)
     } else {
       const sourceNode = drag.sourceDocument?.nodes[id] ?? document.nodes[id]
       patches[id] = sourceNode?.repeat && drag.kind === 'move'

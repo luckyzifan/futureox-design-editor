@@ -350,6 +350,9 @@ contextBridge.exposeInMainWorld(
       remove: value => invoke('design-skills-remove', value),
       toggle: value => invoke('design-skills-toggle', value),
     }),
+    speechToText: Object.freeze({
+      status: () => invoke('design-speech-status'),
+    }),
     designMemory: Object.freeze({
       list: () => invoke('design-memory-list'),
       setEnabled: value => invoke('design-memory-set-enabled', value),
@@ -365,6 +368,20 @@ contextBridge.exposeInMainWorld(
       update: value => invoke('design-knowledge-update', value),
       remove: value => invoke('design-knowledge-remove', value),
       search: value => invoke('design-knowledge-search', value),
+    }),
+    makeKits: Object.freeze({
+      list: () => invoke('make-kits-list'),
+      save: value => invoke('make-kits-save', value),
+      remove: value => invoke('make-kits-remove', value),
+    }),
+    localCodebase: Object.freeze({
+      open: () => invoke('local-codebase-open'),
+      write: value => invoke('local-codebase-write', value),
+      close: value => invoke('local-codebase-close', value),
+    }),
+    designAttachments: Object.freeze({
+      status: () => invoke('design-attachments-status'),
+      transcribeAudio: value => invoke('design-attachments-transcribe-audio', value),
     }),
     codeConnect: Object.freeze({
       list: value => invoke('code-connect-list', value),
@@ -686,6 +703,8 @@ contextBridge.exposeInMainWorld(
     pickImageFiles: () => invoke('pick-import-files', { kind: 'images' }),
     pickFontFiles: () => invoke('pick-import-files', { kind: 'fonts' }),
     pickFiles: request => invoke('pick-files', request),
+    revealPickedFile: value => invoke('picked-file-reveal', typeof value === 'string' ? { token: value } : value),
+    pickedFileExists: value => invoke('picked-file-exists', value),
     // Only a genuine Chromium file-picker/drop File has a filesystem path.
     // The renderer cannot request arbitrary paths with this capability.
     openPickedFile: file => {
@@ -784,6 +803,13 @@ contextBridge.exposeInMainWorld(
         callback,
         (value) => value && typeof value.requestId === 'string' && (value.intent === undefined || value.intent === 'tab'),
       ),
+    onCloseCancelled: (callback) =>
+      subscribe(
+        'design-desktop:close-cancelled',
+        callback,
+        (value) => !!value && typeof value === 'object' && !Array.isArray(value) &&
+          Object.keys(value).length === 1 && typeof value.requestId === 'string',
+      ),
     onDeepLink: (callback) =>
       subscribe(
         'design-desktop:deep-link',
@@ -802,33 +828,33 @@ contextBridge.exposeInMainWorld(
       /^blob:design-app:\/\/app\/[0-9a-f-]{36}$/.test(value.url) && typeof value.completed === 'boolean'),
     onCommand: (callback) =>
       subscribe('design-desktop:command', callback, (value) =>
-        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'revert', 'export-all-assets', 'export-frames-pdf', 'export-png', 'export-fig', 'export-sketch', 'place-image', 'page-setup', 'print-document', 'sketch-reduce-file-size', 'recover', 'reopen-closed-tab', 'close-tab', 'close-window', 'quit-app', 'detach-tab-window', 'merge-all-windows', 'appearance-system', 'appearance-light', 'appearance-dark', 'interface-scale-in', 'interface-scale-out', 'interface-scale-reset', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties', 'paste-properties', 'paste-properties-no-corners', 'paste-as-rich-text',
+        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'revert', 'export-all-assets', 'export-frames-pdf', 'export-png', 'export-fig', 'export-sketch', 'export-comments-csv', 'place-image', 'page-setup', 'print-document', 'sketch-reduce-file-size', 'recover', 'reopen-closed-tab', 'close-tab', 'close-window', 'quit-app', 'detach-tab-window', 'merge-all-windows', 'appearance-system', 'appearance-light', 'appearance-dark', 'interface-scale-in', 'interface-scale-out', 'interface-scale-reset', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties', 'paste-properties', 'paste-properties-no-corners', 'paste-as-rich-text',
           'paste-fills', 'paste-replace-fills', 'paste-image-as-fill', 'paste-borders', 'paste-replace-borders', 'paste-shadows', 'paste-replace-shadows', 'paste-inner-shadows', 'paste-replace-inner-shadows', 'paste-effects', 'paste-position', 'paste-size', 'paste-layout', 'paste-interactions',
           'select-matching', 'select-inverse', 'select-properties', 'select-fill', 'select-stroke', 'select-effect', 'select-text', 'select-font', 'select-instance', 'copy-as-png', 'copy-as-svg', 'copy-as-css', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'duplicate-behind', 'duplicate-without-interactions', 'group', 'frame-selection', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection', 'zoom-next-frame', 'zoom-previous-frame',
           'align-left', 'align-horizontal-center', 'align-right', 'align-top', 'align-vertical-center', 'align-bottom', 'distribute-horizontal', 'distribute-vertical',
           'align-left-in-frame', 'align-horizontal-center-in-frame', 'align-right-in-frame', 'align-top-in-frame', 'align-vertical-center-in-frame', 'align-bottom-in-frame', 'graphic-selection',
           'fit-frame-content', 'fit-frame-width', 'fit-frame-height', 'size-to-fill', 'size-to-fill-width', 'size-to-fill-height', 'round-to-pixel', 'toggle-pixel-snapping',
           'sketch-image-replace', 'sketch-image-remove-bg-people', 'sketch-image-remove-bg-object', 'sketch-image-trim-transparency', 'sketch-image-reduce-size', 'sketch-image-replace-with-fill',
-          'sketch-style-create', 'sketch-style-detach', 'sketch-style-update', 'sketch-style-reset', 'sketch-style-unlink', 'sketch-style-unlink-update', 'sketch-style-include-corners', 'sketch-style-include-color', 'sketch-style-include-alignment', 'sketch-style-select-layers', 'sketch-style-open-assets',
+          'sketch-style-create', 'sketch-style-rename', 'sketch-style-detach', 'sketch-style-update', 'sketch-style-reset', 'sketch-style-unlink', 'sketch-style-unlink-update', 'sketch-style-include-corners', 'sketch-style-include-color', 'sketch-style-include-alignment', 'sketch-style-select-layers', 'sketch-style-open-assets',
           'sketch-corners-auto', 'sketch-corners-max', 'sketch-corners-rounded', 'sketch-corners-smooth', 'sketch-corners-angled', 'sketch-corners-inside-square', 'sketch-corners-inside-arc', 'sketch-corners-reset',
           'set-tool-section', 'section-selection', 'sketch-container-section', 'set-tool-frame', 'set-tool-graphic', 'set-tool-rectangle', 'insert-rounded-rectangle', 'set-tool-ellipse', 'insert-triangle', 'set-tool-regular-polygon', 'set-tool-star', 'set-tool-line', 'set-tool-arrow', 'set-tool-marquee',
           'set-tool-pen', 'set-tool-pencil', 'set-tool-text', 'set-tool-text-path', 'set-tool-hotspot', 'set-tool-slice',
-          'sketch-replace-with-component',
+          'sketch-replace-with-component', 'sketch-new-from-template', 'sketch-replace-graphic-template',
           'flip-horizontal', 'flip-vertical', 'toggle-rotation-origin', 'set-tool-scale',
-          'create-component', 'combine-variants', 'detach-instance', 'go-to-main-component', 'sketch-detach-all-contents',
-          'mask-selection', 'ignore-underlying-mask', 'sketch-mask-outline', 'sketch-mask-alpha', 'flatten', 'flatten-to-bitmap', 'resize-to-original-size', 'edit-bitmap', 'select-containing-symbol', 'edit-parent-component', 'edit-selection', 'rename',
+          'create-component', 'combine-variants', 'toggle-multi-edit-variants', 'check-designs', 'detach-instance', 'go-to-main-component', 'sketch-detach-all-contents',
+          'mask-selection', 'mask-image', 'ignore-underlying-mask', 'sketch-mask-outline', 'sketch-mask-alpha', 'flatten', 'flatten-to-bitmap', 'resize-to-original-size', 'edit-bitmap', 'select-containing-symbol', 'edit-parent-component', 'edit-selection', 'rename',
           'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back', 'sketch-move-up', 'sketch-move-to-frame', 'sketch-move-to-top', 'select-children', 'select-parent',
           'hide-selection', 'lock-selection', 'toggle-visibility', 'toggle-lock',
           'sketch-smart-none', 'sketch-smart-ttb', 'sketch-smart-v-center', 'sketch-smart-btt', 'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl',
           'sketch-send-to', 'sketch-send-new-page', 'sketch-send-components',
           'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause', 'sketch-toggle-template', 'sketch-set-thumbnail', 'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group',
           'sketch-copy-css','sketch-open-workspace','sketch-document-settings','sketch-add-as-library','sketch-enable-library','sketch-replace-library','sketch-replace-selected-library','sketch-find-color','sketch-collapse-layers', 'sketch-show-canvas', 'sketch-show-assets', 'sketch-show-selection',
-          'figma-show-comments', 'figma-show-annotations', 'figma-run-last-plugin', 'figma-show-plugins-folder', 'figma-code-connect',
+          'figma-show-comments', 'figma-show-annotations', 'figma-run-last-plugin', 'figma-show-plugins-folder', 'figma-import-plugin', 'figma-hot-reload-plugin', 'figma-toggle-plugin-console', 'figma-import-widget', 'figma-manage-widgets', 'figma-select-all-widgets', 'figma-code-connect',
           'toggle-grid', 'sketch-grid-settings', 'sketch-layout-settings', 'sketch-toggle-minimap', 'sketch-hide-grids',
           'sketch-show-comments', 'sketch-include-resolved', 'sketch-show-prototyping', 'sketch-show-guides', 'sketch-show-highlight', 'sketch-select-next', 'sketch-select-previous', 'sketch-deselect',
           'sketch-assets-symbols', 'sketch-assets-text', 'sketch-assets-layer', 'sketch-assets-color', 'sketch-assets-frames', 'sketch-assets-graphics',
           'sketch-assets-view-grid', 'sketch-assets-view-list',
-          'sketch-insert-frame-template', 'sketch-insert-graphic-template', 'sketch-data-populate', 'sketch-transform', 'sketch-refresh-data',
+          'sketch-insert-text-style', 'sketch-insert-layer-style', 'sketch-insert-frame-template', 'sketch-insert-graphic-template', 'sketch-data-populate', 'sketch-transform', 'sketch-refresh-data', 'sketch-detach-data',
           'sketch-show-in-assets', 'reset-instance', 'sketch-unlink-from-library', 'sketch-view-external-components',
           'sketch-toggle-agents', 'sketch-start-agent-session', 'sketch-run-script', 'sketch-run-last-plugin', 'sketch-show-plugins-folder', 'sketch-start-mcp-server', 'sketch-copy-layer-id',
           'sketch-add-glass', 'sketch-add-fade', 'sketch-add-layer-blur', 'sketch-add-background-blur', 'sketch-add-motion-zoom-blur',
@@ -876,7 +902,9 @@ contextBridge.exposeInMainWorld(
           'pack-horizontal', 'pack-vertical', 'distribute-left', 'distribute-horizontal-centers', 'distribute-right', 'distribute-top', 'distribute-vertical-centers', 'distribute-bottom',
           'increase-font-weight', 'decrease-font-weight', 'increase-line-height', 'decrease-line-height', 'text-direction-ltr', 'text-direction-rtl', 'text-create-link',
           'toggle-show-slices', 'toggle-frame-outlines', 'minimize-ui', 'toggle-dev-mode',
-          'toggle-keep-tool-selected', 'toggle-right-click-pan'].includes(value),
+          'toggle-keep-tool-selected', 'toggle-right-click-pan'].includes(value) ||
+          /^sketch-(?:insert|populate)-data:[^\u0000-\u001f\u007f]{1,256}$/.test(value) ||
+          /^text-feature-[A-Za-z0-9_]{1,4}$/.test(value),
       ),
   }),
 )

@@ -1,13 +1,13 @@
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
 import { dragThresholdPassed } from './canvas-pointer-intent'
 import { sketchRulerInsetPx } from './sketch-layout-metrics'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
-import {apply,inverse,segmentDistance,worldMatrix,type SceneEntry} from './geometry'
+import {allParents,apply,inverse,segmentDistance,worldMatrix,type SceneEntry} from './geometry'
 import type {Editor} from './engine'
 import type {CanvasCamera,CanvasSize} from './canvas-camera'
 import {screenToWorld} from './canvas-camera'
-import {uid,type Point,type RulerGuide} from './model'
+import {uid,type DesignDocument,type Point,type RulerGuide} from './model'
 import {guideOwner,guidePosition,worldGuides,type WorldGuide} from './ruler-guides'
 import {NumberField} from './fields'
 import {useProfessionalDialogText} from './professional-dialog-messages'
@@ -19,6 +19,19 @@ import { propertyExpression } from './numeric-expression'
 import { guidesLockedPreference, resetRulerOrigin, setRulerOrigin, useGuidesLocked, useRulerOrigin } from './guides-preferences'
 import { useSketchAppearance } from './sketch-appearance'
 import { drawRulerCanvas, rulerTicks, type RulerPalette } from './canvas-ruler'
+
+function nearestSketchFrameOrigin(doc: DesignDocument, selection: readonly string[] | undefined, uiMode: string): Point | undefined {
+  if (uiMode !== 'sketch' || !selection?.length) return undefined
+  const parents = allParents(doc)
+  for (let at: string | undefined = selection[0]; at; at = parents.get(at)) {
+    const node = doc.nodes[at]
+    if (!node) return undefined
+    if (node.kind !== 'frame' && node.kind !== 'section') continue
+    const origin = apply(worldMatrix(doc, at, parents), { x: 0, y: 0 })
+    return Number.isFinite(origin.x) && Number.isFinite(origin.y) ? origin : undefined
+  }
+  return undefined
+}
 
 type GuideRef = { owner: string; id: string }
 export type GuideMeasureHit = GuideRef & { axis: 'x' | 'y' | null; position: number; label: number; at: Point; from: Point; to: Point }
@@ -50,20 +63,32 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const [rulerMenu,setRulerMenu]=useState<{axis:'x'|'y';x:number;y:number;worldPoint:Point;page:string;session:number}|null>(null)
   const [guideMenu,setGuideMenu]=useState<{owner:string;id:string;axis:'x'|'y';x:number;y:number;page:string;session:number}|null>(null)
   const guidesLocked = useGuidesLocked()
-  const rulerOrigin = useRulerOrigin(editor)
+  const pageRulerOrigin = useRulerOrigin(editor)
   const { dark } = useSketchAppearance()
   const horizontalRulerCanvas = useRef<HTMLCanvasElement>(null), verticalRulerCanvas = useRef<HTMLCanvasElement>(null)
   const rulerPalette = useRef<{ key: string; palette: RulerPalette } | null>(null)
-  const originDrag=useRef<{pointer:number;start:Point;started:boolean}|null>(null)
+  const originDrag=useRef<{pointer:number;start:Point;started:boolean;session:number}|null>(null)
   const [hoverGuide,setHoverGuide]=useState<(GuideRef & { screen: Point })|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;owner:string;id:string;axis:'x'|'y';view:CanvasCamera;created:boolean;canReparent:boolean;start:{x:number;y:number};moved:boolean}|null>(null)
   const selectGuide=(ref:GuideRef|null)=>{setSelected(ref);if(ref&&editor.state.selection.length)editor.select([])}
-  const doc=panel.doc ?? editor.state.doc,page=panel.page,shown=panel.rulers
+  // Ruler visibility is host UI state that must update live during ruler-origin
+  // drags (panel snapshots hold authored fields while a transaction is active).
+  const shown=useSyncExternalStore(editor.subscribe,()=>editor.state.rulers)
+  const doc=panel.doc ?? editor.state.doc,page=panel.page
+  const frameRulerOrigin = nearestSketchFrameOrigin(doc, panel.selection, uiMode)
+  const rulerOrigin = frameRulerOrigin ?? pageRulerOrigin
   const guides = useMemo(() => shown && !guidesHidden ? worldGuides(doc,page,entries) : [], [shown,guidesHidden,doc,page,entries])
   const selectedGuide=selected&&guideOwner(doc,selected.owner)?.guides?.find(g=>g.id===selected.id)
-  const cancel=()=>{const d=active.current;active.current=null;if(d?.session===editor.sessionGeneration&&d.page===editor.state.page)editor.cancel();d?.action.cancel()}
+  const cancelOriginDrag=()=>{
+    const drag=originDrag.current
+    if(!drag)return false
+    originDrag.current=null
+    if(drag.started&&drag.session===editor.sessionGeneration&&editor.interactionActive)editor.cancel()
+    return true
+  }
+  const cancel=()=>{cancelOriginDrag();const d=active.current;active.current=null;if(d?.session===editor.sessionGeneration&&d.page===editor.state.page)editor.cancel();d?.action.cancel()}
+  useEffect(()=>()=>{cancel()},[editor])
   useEffect(()=>{cancel();setSelected(null);setHoverGuide(null)},[editor.sessionGeneration,page,shown])
-  useEffect(()=>{originDrag.current=null},[editor.sessionGeneration])
   useEffect(()=>{setRulerMenu(null);setGuideMenu(null)},[editor.sessionGeneration,page,shown,guidesHidden,uiMode])
   useEffect(()=>{if(guidesHidden)setHoverGuide(null)},[guidesHidden])
   useEffect(()=>{setHoverGuide(null)},[view.x,view.y,view.zoom])
@@ -88,6 +113,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   useEffect(()=>{
     const down=(e:PointerEvent)=>{if(!host.current?.contains(e.target as Node))setSelected(null)}
     const key=(e:KeyboardEvent)=>{
+      if(e.key==='Escape'&&originDrag.current){e.preventDefault();e.stopImmediatePropagation();cancel();return}
       if(!selected||!shown||guidesHidden||guidesLocked||(e.target instanceof Element&&e.target.closest('input,textarea,[contenteditable],[role="menu"]')))return
       if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();cancel();setSelected(null)}
       if(['Delete','Backspace'].includes(e.key)&&!active.current){e.preventDefault();e.stopImmediatePropagation();runUtilityAction(editor,CanvasAction.guide,ActionSource.keyboard,()=>editor.change('删除参考线',d=>{const owner=guideOwner(d,selected.owner);if(owner)owner.guides=owner.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}
@@ -206,8 +232,10 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       const drag=originDrag.current
       if(!drag.started){
         if(!dragThresholdPassed(drag.start,{x:e.clientX,y:e.clientY},false))return
-        drag.started=true
+        if(editor.interactionActive||editor.state.busy)return
         editor.begin('调整标尺原点')
+        if(!editor.interactionActive)return
+        drag.started=true
       }
       const p=location(e)
       if(Number.isFinite(p.x)&&Number.isFinite(p.y)){
@@ -272,7 +300,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     if(originDrag.current?.pointer===e.pointerId){
       const drag=originDrag.current
       originDrag.current=null
-      if(drag.started&&editor.interactionActive)editor.commit()
+      if(drag.started&&drag.session===editor.sessionGeneration&&editor.interactionActive)editor.commit()
       return
     }
     const a=active.current;if(!a||a.pointer!==e.pointerId)return;move(e);active.current=null
@@ -353,7 +381,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     if(e.button!==0||guidesLocked||editor.state.busy||editor.interactionActive||editor.state.tool!=='select')return
     e.preventDefault();e.stopPropagation()
     host.current?.setPointerCapture(e.pointerId)
-    originDrag.current={pointer:e.pointerId,start:{x:e.clientX,y:e.clientY},started:false}
+    originDrag.current={pointer:e.pointerId,start:{x:e.clientX,y:e.clientY},started:false,session:editor.sessionGeneration}
   }
   const handleOriginDoubleClick = (e: React.MouseEvent) => {
     e.preventDefault(); e.stopPropagation()
@@ -363,7 +391,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const topSelection = editor.topSelection()
   const selectedFrame=topSelection.length===1?doc.nodes[topSelection[0]]:null
   const owner=selectedFrame&&['frame','section'].includes(selectedFrame.kind)&&!selectedFrame.instance&&!selectedFrame.instanceOrigin&&!selectedFrame.locked?selectedFrame.id:page
-  return <div ref={host} tabIndex={-1} className="canvas-guide-layer" onPointerMove={move} onPointerUp={end} onPointerCancel={()=>{const drag=originDrag.current;if(drag){originDrag.current=null;if(drag.started&&editor.interactionActive)editor.cancel();return}cancel()}} onLostPointerCapture={()=>{const drag=originDrag.current;if(drag){originDrag.current=null;if(drag.started&&editor.interactionActive)editor.cancel();return}if(active.current)cancel()}}>
+  return <div ref={host} tabIndex={-1} className="canvas-guide-layer" onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(originDrag.current||active.current)cancel()}}>
     <svg className="ruler-guide-lines" width={size.width} height={size.height}>
       {guides.map(g=>{const a=g.page?(g.guide.axis==='x'?{x:g.from.x,y:-view.y/view.zoom}:{x:-view.x/view.zoom,y:g.from.y}):g.from,b=g.page?(g.guide.axis==='x'?{x:g.to.x,y:(size.height-view.y)/view.zoom}:{x:(size.width-view.x)/view.zoom,y:g.to.y}):g.to
         const key=g.owner+'/'+g.guide.id,isSelected=selected?.owner===g.owner&&selected.id===g.guide.id
@@ -391,7 +419,8 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       className="ruler-origin"
       data-testid="ruler-origin"
       data-ruler-unit={rulerUnit}
-      data-origin-custom={rulerOrigin.x !== 0 || rulerOrigin.y !== 0 ? 'true' : 'false'}
+      data-origin-custom={pageRulerOrigin.x !== 0 || pageRulerOrigin.y !== 0 ? 'true' : 'false'}
+      data-origin-source={frameRulerOrigin ? 'frame' : 'page'}
       data-origin-x={rulerOrigin.x}
       data-origin-y={rulerOrigin.y}
       title={locale==='en'?`Ruler unit: ${rulerUnit} — drag to set origin, double-click to reset`:`${tr('拖动设置标尺原点，双击重设')}（标尺单位：${rulerUnit}）`}

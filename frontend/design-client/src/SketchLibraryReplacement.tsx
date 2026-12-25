@@ -117,7 +117,8 @@ export function SketchLibraryReplacement({ editor }: { editor: Editor }) {
   const hasGlobalCandidate = records.some(record => !!sketchLibraryPackage(record.id, record.digest))
   if (uiMode !== 'sketch' || libraries.length < 1) return null
   if (libraries.length < 2 && !hasGlobalCandidate)
-    return <SingleLibraryReplacement editor={editor} base={editor.authoredDocument} selection={[...editor.state.selection]} />
+    return <SingleLibraryReplacement editor={editor} base={editor.authoredDocument} selection={[...editor.state.selection]}
+      scope={editor.state.selection.length ? 'selection' : 'all'} showFilters />
   return (
     <>
       <button className="dialog-btn" type="button" aria-haspopup="dialog" onClick={() => {

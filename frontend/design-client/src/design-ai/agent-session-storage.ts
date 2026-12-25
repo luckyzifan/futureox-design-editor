@@ -1,5 +1,5 @@
 import { sanitizeLlmMessages, sliceRecentLlmMessages } from './agent-loop'
-import type { SavedSession } from './DesignAgentPanel'
+import type { SavedSession } from './agent-panel-types'
 import { recordLocalError } from '../local-diagnostics'
 
 const SESSION_STORAGE_KEY = 'futureox.design-agent.sessions.v1'

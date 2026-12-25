@@ -1,6 +1,9 @@
 import type { DesignNode, Stroke, WidthPoint } from './model'
 import { supportsIndividualStrokes } from './schema-features'
 
+export type StrokeWeightSide = 'top' | 'right' | 'bottom' | 'left'
+export const STROKE_WEIGHT_SIDES: readonly StrokeWeightSide[] = ['top', 'right', 'bottom', 'left']
+
 export function individualStrokeWeights(n: DesignNode, s: Stroke) {
   return supportsIndividualStrokes(n) ? s.sideWeights ?? n.strokeWeights : undefined
 }
@@ -65,6 +68,7 @@ export function validStroke(s: Stroke): boolean {
     ![undefined, 'none', 'arrow', 'triangle', 'reversed-triangle', 'circle', 'open-circle', 'diamond', 'square', 'open-square', 'bar'].includes(s.endMarker) ||
     (s.sideWeights !== undefined && (!Array.isArray(s.sideWeights) || s.sideWeights.length !== 4 ||
       !Array.from(s.sideWeights).every(w => Number.isFinite(w) && w >= 0 && w <= 10000))) ||
+    (s.strokeSide !== undefined && !STROKE_WEIGHT_SIDES.includes(s.strokeSide)) ||
     !Number.isFinite(s.width) ||
     s.width < 0 ||
     s.width > 10000 ||

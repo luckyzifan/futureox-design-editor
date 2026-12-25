@@ -120,9 +120,13 @@ test('normalizeSafeExternalUrl enforces allowlist and rejects malformed hosts, o
   assert.equal(normalizeSafeExternalUrl('  https://figma.com/file/abc?x=1#s  '), 'https://figma.com/file/abc?x=1#s')
   assert.equal(normalizeSafeExternalUrl('HTTP://localhost:5173/demo'), 'http://localhost:5173/demo')
   assert.equal(normalizeSafeExternalUrl('http://[::1]:8080/ok'), 'http://[::1]:8080/ok')
+  assert.equal(normalizeSafeExternalUrl('https://127.0.0.1/ok'), 'https://127.0.0.1/ok')
   assert.equal(normalizeSafeExternalUrl('MAILTO:design@example.com?subject=Spec'), 'mailto:design@example.com?subject=Spec')
   for (const unsafe of [
     '',
+    'https://123',
+    'https://example.123',
+    'https://127.0.0.999',
     'javascript:alert(1)',
     'file:///etc/passwd',
     'data:text/html,<script>alert(1)</script>',

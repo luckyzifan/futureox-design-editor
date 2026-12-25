@@ -208,3 +208,87 @@ fn placement_budget_guards_degenerate_layouts() {
     // The authored span stays intact; placement clamps to two columns.
     assert_eq!(doc.nodes["c0"].sizing_value().column_span, 3);
 }
+
+#[test]
+fn hug_grid_fill_child_expands_container_to_minimum_and_stays_stable() {
+    // Explicit Flex column track: Fill child minWidth grows the Hug frame.
+    let mut doc = grid_doc(1, 0., 0., &[(80., 40., 1, 1)]);
+    doc.schema_version = 38;
+    doc.nodes.get_mut("f").unwrap().layout.as_mut().unwrap().grid_columns =
+        vec![GridTrack::Flex { value: 1. }];
+    let frame = doc.nodes.get_mut("f").unwrap();
+    frame.width = 50.;
+    frame.height = 100.;
+    frame.sizing = Some(Sizing {
+        width: SizeMode::Hug,
+        height: SizeMode::Fixed,
+        ..Default::default()
+    });
+    doc.nodes.get_mut("c0").unwrap().sizing = Some(Sizing {
+        width: SizeMode::Fill,
+        min_width: 200.,
+        ..Default::default()
+    });
+    resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+    assert!((doc.nodes["f"].width - 200.).abs() < 1e-6, "{}", doc.nodes["f"].width);
+    assert!((doc.nodes["c0"].width - 200.).abs() < 1e-6, "{}", doc.nodes["c0"].width);
+    assert_eq!(doc.nodes["f"].sizing_value().width, SizeMode::Hug);
+    let settled = doc.clone();
+    resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+    assert_eq!(doc, settled, "Hug grid Fill expansion stays idempotent");
+
+    // When authored size already covers the Fill minimum, the cycle keeps it.
+    doc.nodes.get_mut("f").unwrap().width = 300.;
+    resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+    assert!((doc.nodes["f"].width - 300.).abs() < 1e-6);
+    assert!((doc.nodes["c0"].width - 300.).abs() < 1e-6);
+
+    // Explicit Flex row track: Fill child minHeight grows the Hug frame.
+    let mut row = grid_doc(1, 0., 0., &[(80., 40., 1, 1)]);
+    row.schema_version = 38;
+    row.nodes.get_mut("f").unwrap().layout.as_mut().unwrap().grid_rows =
+        vec![GridTrack::Flex { value: 1. }];
+    let frame = row.nodes.get_mut("f").unwrap();
+    frame.width = 100.;
+    frame.height = 50.;
+    frame.sizing = Some(Sizing {
+        width: SizeMode::Fixed,
+        height: SizeMode::Hug,
+        ..Default::default()
+    });
+    row.nodes.get_mut("c0").unwrap().sizing = Some(Sizing {
+        height: SizeMode::Fill,
+        min_height: 200.,
+        ..Default::default()
+    });
+    resolve(&mut row, &crate::font::Fonts::default()).unwrap();
+    assert!((row.nodes["f"].height - 200.).abs() < 1e-6, "{}", row.nodes["f"].height);
+    assert!((row.nodes["c0"].height - 200.).abs() < 1e-6, "{}", row.nodes["c0"].height);
+
+    // Uniform grid path shares the same Hug/Fill expansion floor.
+    for (axis, hug_width) in [(0, true), (1, false)] {
+        let mut uniform = grid_doc(1, 0., 0., &[(80., 40., 1, 1)]);
+        uniform.schema_version = 38;
+        let frame = uniform.nodes.get_mut("f").unwrap();
+        frame.width = 50.;
+        frame.height = 50.;
+        frame.sizing = Some(Sizing {
+            width: if hug_width { SizeMode::Hug } else { SizeMode::Fixed },
+            height: if hug_width { SizeMode::Fixed } else { SizeMode::Hug },
+            ..Default::default()
+        });
+        let child = uniform.nodes.get_mut("c0").unwrap();
+        child.sizing = Some(Sizing {
+            width: if axis == 0 { SizeMode::Fill } else { SizeMode::Fixed },
+            height: if axis == 1 { SizeMode::Fill } else { SizeMode::Fixed },
+            min_width: if axis == 0 { 200. } else { 0.01 },
+            min_height: if axis == 1 { 200. } else { 0.01 },
+            ..Default::default()
+        });
+        resolve(&mut uniform, &crate::font::Fonts::default()).unwrap();
+        let extent = if axis == 0 { uniform.nodes["f"].width } else { uniform.nodes["f"].height };
+        let child_extent = if axis == 0 { uniform.nodes["c0"].width } else { uniform.nodes["c0"].height };
+        assert!((extent - 200.).abs() < 1e-6, "axis {axis} frame {extent}");
+        assert!((child_extent - 200.).abs() < 1e-6, "axis {axis} child {child_extent}");
+    }
+}

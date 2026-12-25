@@ -14,7 +14,6 @@ pub const MAX_GRADIENT_STOPS: usize = 64;
 std::thread_local! {
     pub(crate) static FULL_DOCUMENT_VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
-
 fn yes() -> bool {
     true
 }
@@ -294,14 +293,12 @@ pub type ColdNodeVec<T> = Vec<T>;
 fn cold_node_vec_is_empty<T>(values: &ColdNodeVec<T>) -> bool {
     values.is_empty()
 }
-
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum MaskChain {
     Start,
     Break,
 }
-
 /// Cut corners use the same fitted clockwise radii as rounded rectangles.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -311,7 +308,6 @@ pub enum CornerStyle {
     InsideSquare,
     InsideArc,
 }
-
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
@@ -490,6 +486,8 @@ pub struct Node {
     pub instance: Option<Box<crate::components::Instance>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_origin: Option<Box<crate::components::Origin>>,
+    #[serde(default, rename = "codeLayer", skip_serializing_if = "Option::is_none")]
+    pub code_layer: Option<Box<crate::shader::CodeLayer>>,
     /// Handoff status for an authored frame or section. Absent means unmarked.
     /// `ready` is ready for development; `completed` means development is done.
     /// Generated instance children do not keep a copy of a template status.
@@ -523,7 +521,6 @@ pub enum GradientInterpolation {
     Oklab,
     Oklch,
 }
-
 impl GradientInterpolation {
     pub(crate) fn from_sketch(g: &serde_json::Value) -> Option<Self> {
         match g["colorInterpolation"].as_u64() {
@@ -549,7 +546,6 @@ impl GradientInterpolation {
         }
     }
 }
-
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct VideoPlaybackSettings {
@@ -644,6 +640,8 @@ pub struct Paint {
     /// Freeform 2D mesh gradient control lattice (schema 38+).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh: Option<Box<crate::mesh_gradient::MeshGradient>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader: Option<Box<crate::shader::ShaderDefinition>>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Stop {
@@ -685,6 +683,7 @@ impl Paint {
             spread_method: None,
             source_node_id: None,
             mesh: None,
+            shader: None,
         }
     }
 
@@ -804,7 +803,7 @@ pub struct Stroke {
     /// Optional per-border [top, right, bottom, left] thicknesses. Sketch can
     /// give each border its own sides. Figma's layer-wide weights stay on Node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub side_weights: Option<Box<[f64; 4]>>,
+    pub side_weights: Option<Box<[f64; 4]>>, #[serde(default, skip_serializing_if = "Option::is_none")] pub stroke_side: Option<crate::individual_stroke::StrokeSide>,
     #[serde(default, skip_serializing_if = "crate::stroke::Marker::is_none")]
     pub start_marker: crate::stroke::Marker,
     #[serde(default, skip_serializing_if = "crate::stroke::Marker::is_none")]
@@ -914,6 +913,8 @@ pub struct Effect {
     pub texture: Option<TextureParameters>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noise: Option<NoiseParameters>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader: Option<Box<crate::shader::ShaderDefinition>>,
     /// Gradient-modulated blur: strength ramps between two node-space
     /// anchors; the blurred and sharp layers blend per pixel by the
     /// decoded two-tier weight curves.
@@ -952,14 +953,12 @@ pub enum BlurRampShape {
     Linear,
     Radial,
 }
-
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BlurStop {
     pub offset: f64,
     pub strength: f64,
 }
-
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SketchBlurRamp {
@@ -968,7 +967,6 @@ pub struct SketchBlurRamp {
     pub ellipse: f64,
     pub stops: Vec<BlurStop>,
 }
-
 impl SketchBlurRamp {
     fn validate(&self) -> bool {
         (0. ..=1e6).contains(&self.ellipse)
@@ -982,7 +980,6 @@ impl SketchBlurRamp {
                 .all(|pair| pair[0].offset <= pair[1].offset)
     }
 }
-
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GradientBlurParameters {
@@ -995,7 +992,6 @@ pub struct GradientBlurParameters {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sketch: Option<SketchBlurRamp>,
 }
-
 impl GradientBlurParameters {
     fn validate(&self) -> bool {
         self.start
@@ -1235,41 +1231,7 @@ impl Effect {
         {
             return Err("Invalid gradient blur parameters".into());
         }
-        if let Some(g) = &self.glass
-            && (self.kind != "glass"
-                || self.texture.is_some()
-                || g.bevel_size
-                    .is_some_and(|b| !b.is_finite() || !(0.001..=1000.).contains(&b))
-                || !g.depth.is_finite()
-                || !(0. ..=1000.).contains(&g.depth)
-                || g.splay.is_some_and(|v| !(0. ..=1.).contains(&v))
-                || g.material
-                    .as_deref()
-                    .is_some_and(|m| !matches!(m, "clear" | "tinted" | "custom"))
-                || g.tint_color.as_deref().is_some_and(|tint| {
-                    crate::color::parse(tint, crate::color::ColorSpace::Srgb).is_err()
-                })
-                || !g.light_angle.is_finite()
-                || g.light_angle.abs() > 1e7
-                || [g.refraction, g.dispersion, g.light_intensity]
-                    .iter()
-                    .any(|v| !v.is_finite() || !(0. ..=1.).contains(v)))
-        {
-            return Err("Invalid glass parameters".into());
-        }
-        if let Some(t) = &self.texture
-            && (self.kind != "texture"
-                || self.glass.is_some()
-                || self.noise.is_some()
-                || t.noise_size
-                    .iter()
-                    .any(|v| !v.is_finite() || !(0.001..=10000.).contains(v))
-                || t.noise
-                    .as_deref()
-                    .is_some_and(|n| !matches!(n, "figma" | "gabor" | "perlin")))
-        {
-            return Err("Invalid texture parameters".into());
-        }
+        self.validate_material_fields()?;
         if let Some(np) = &self.noise
             && (self.kind != "noise"
                 || self.glass.is_some()
@@ -1708,7 +1670,7 @@ impl Node {
             return false;
         }
         effect.shadow_knockout
-            || (effect.show_shadow_behind_node == Some(false) && self.has_visible_fill())
+            || (effect.show_shadow_behind_node == Some(false) && (self.has_visible_fill() || crate::glass_shadow::casts_silhouette(self)))
     }
     pub(crate) fn effect_paint_offset(&self, effect: &Effect, matrix: Transform) -> Point {
         effect_paint_offset(matrix, effect)
@@ -3629,6 +3591,7 @@ impl Document {
                             | "image"
                             | "mesh"
                             | "pattern"
+                            | "shader"
                     )
                     || paint.transform.is_some_and(|t| {
                         t.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) || t.inverse().is_err()
@@ -3669,6 +3632,7 @@ impl Document {
                     }
                 }
                 crate::mesh_gradient::validate_paint_mesh(paint, self.color_management)?;
+                if (paint.kind == "shader") != paint.shader.is_some() || paint.shader.as_deref().is_some_and(|s| s.validate().is_err()) { return Err("Invalid shader paint".into()); }
                 if paint.adjust.is_some()
                     && (paint.kind != "image"
                         || self.schema_version < 13
@@ -3801,6 +3765,7 @@ impl Document {
             {
                 return Err("Dev status requires schema 37 on an authored frame or section".into());
             }
+            if n.code_layer.is_some() && (self.schema_version < crate::shader::SHADER_CODE_LAYER_SCHEMA || n.kind != "frame" || n.code_layer.as_deref().is_some_and(|layer| layer.validate().is_err())) { return Err("Invalid code layer".into()); }
             if let Some(binding) = &n.sketch_data {
                 binding.validate(
                     self.schema_version,

@@ -570,6 +570,10 @@ fn expand_geometry(
     budget: &mut Budget,
     double_open: bool,
 ) -> Result<Vec<Contour>, String> {
+    // With round/square caps, dashes closer than the stroke thickness merge
+    // into a continuous line (Ghent 2026.4). Butt caps keep authored gaps.
+    let swallowed = s.cap != "butt" && super::dash_gap_swallows_dashes(s.width, pattern);
+    let pattern: &[f64] = if swallowed { &[] } else { pattern };
     let double_contour = |c: &Contour| double_open || contour_has_area(c);
     let all_single = cs.iter().all(|c| !double_contour(c));
     let all_double = cs.iter().all(double_contour);
@@ -1282,6 +1286,7 @@ mod r5_marker_tests {
             start_marker: start,
             end_marker: end,
             side_weights: None,
+            stroke_side: None,
         };
         let line = Contour {
             points: vec![Point::new(0., 0.), Point::new(len, 0.)],

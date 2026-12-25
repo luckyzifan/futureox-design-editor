@@ -85,12 +85,27 @@ pub(crate) struct DashDot {
     pub tangent: Point,
 }
 
+/// Ghent (Sketch 2026.4) paints a dashed stroke solid when its thickness is
+/// larger than the gap between dashes.
+pub(crate) fn dash_gap_swallows_dashes(width: f64, pattern: &[f64]) -> bool {
+    if !width.is_finite() || width <= 0. || pattern.len() < 2 {
+        return false;
+    }
+    let Some(gap) = (1..pattern.len()).step_by(2).map(|i| pattern[i]).reduce(f64::min) else {
+        return false;
+    };
+    gap < width
+}
+
 pub(crate) fn dash_for_stroke(
     cs: &[Contour],
     s: &crate::scene::Stroke,
 ) -> Result<(Vec<Contour>, Vec<DashDot>), String> {
     let pat = pattern(&s.dash)?;
     if pat.is_empty() {
+        return Ok((cs.to_vec(), Vec::new()));
+    }
+    if dash_gap_swallows_dashes(s.width, &pat) {
         return Ok((cs.to_vec(), Vec::new()));
     }
     let mut count = 0usize;
@@ -639,7 +654,7 @@ pub(crate) fn outline_with_miter_limit(
         return Err("Invalid stroke width".into());
     }
     let limit = if miter_limit.is_finite() {
-        miter_limit.clamp(1., 100.)
+        miter_limit.clamp(1., MITER_LIMIT_MAX)
     } else {
         default_miter_limit()
     };

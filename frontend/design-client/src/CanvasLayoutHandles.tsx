@@ -13,6 +13,9 @@ import {NumberField} from './fields'
 import {useProfessionalDialogText} from './professional-dialog-messages'
 import { rotatedResizeCursor } from './rotated-cursor'
 import { SKETCH_SELECTION } from './selection-blue'
+import { SketchScrollViewportHandles } from './SketchScrollViewportHandles'
+import { sketchScrollViewportSize } from './sketch-prototype-viewport'
+import { useSketchPaddingState } from './sketch-padding-mode'
 
 function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTargetCell=null,stackDrop=null}:{editor:Editor;view:CanvasCamera;size:CanvasSize;visible:boolean;uiMode?:UiMode;dropTargetCell?:{columnStart:number;rowStart:number}|null;stackDrop?:import('./stack-drag-preview').StackDropIndicator|null}){
   const {tr}=useProfessionalDialogText()
@@ -63,6 +66,8 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
       parentOverlay: gridLayoutOverlay(panel.doc, parentId, { excludeChildId: id }),
     }
   }, [panel.doc, id, parentId, gridParent, selectedGridChild, parentMap])
+  const sketchPadding = useSketchPaddingState(uiMode === 'sketch' ? editor : undefined, uiMode === 'sketch' ? id ?? undefined : undefined, n?.layout)
+  const paddingMode = uiMode !== 'sketch' ? undefined : sketchPadding.link ? 'paired' : sketchPadding.individual ? 'individual' : 'unpaired'
   if (panel.tool !== 'select') return null
   if (!id || !n) return null
   if (n.locked) return null
@@ -71,7 +76,9 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
       if (panel.doc.nodes[parent]?.locked) return null
     }
   }
-  if (!layoutGeometry && (!selectedGridChild || !childGridGeometry?.parentOverlay)) return null
+  const scrollArea = uiMode === 'sketch' && n.kind === 'frame' && !n.instanceOrigin && !!n.prototypeOverflow && n.prototypeOverflow !== 'none' &&
+    !!sketchScrollViewportSize(panel.doc, n)
+  if (!layoutGeometry && (!selectedGridChild || !childGridGeometry?.parentOverlay) && !scrollArea) return null
   const renderChildGridEmptyCells = () => {
     if (!selectedGridChild || !childGridGeometry?.parentOverlay) return null
     const colSpan = n.sizing?.columnSpan ?? 1
@@ -106,8 +113,8 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
           onPointerEnter={() => setHoverEmptyCell({ col: cell.col, row: cell.row })}
           onPointerLeave={() => setHoverEmptyCell(cur => cur?.col === cell.col && cur?.row === cell.row ? null : cur)}
           onPointerDown={e => {
-            e.stopPropagation()
             if (e.button !== 0) return
+            e.stopPropagation()
             const snapped: Sizing = {
               ...defaultSizing(),
               ...n.sizing,
@@ -318,6 +325,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
           {stackDropMarkup}
         </svg>
         {renderChildGridSpanControls()}
+        <SketchScrollViewportHandles editor={editor} view={view} size={size} visible={visible} uiMode={uiMode}/>
       </div>
     )
   }
@@ -351,8 +359,9 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   const inputMin = inputProperty ? layoutGapMinimum(nodeLayout.mode, inputProperty, uiMode) : 0
   const point=(e:{clientX:number;clientY:number},camera=view)=>{const b=host.current!.getBoundingClientRect();return screenToWorld(camera,{x:e.clientX-b.left,y:e.clientY-b.top})}
   const start=(e:React.PointerEvent,h:LayoutHandle)=>{
-    e.stopPropagation();const action=utilityAction(editor,CanvasAction.layoutHandle);if(!visible||n.locked||e.button!==0||editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
-    e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);setInput(null);editor.begin(h.padding===undefined?'调整自动布局间距':'调整内边距')
+    if(e.button!==0)return
+    const action=utilityAction(editor,CanvasAction.layoutHandle);if(!visible||n.locked||editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
+    e.stopPropagation();e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);setInput(null);editor.begin(h.padding===undefined?'调整自动布局间距':'调整内边距')
     const inv=inverse(matrix);active.current={action,pointer:e.pointerId,session:editor.sessionGeneration,page:editor.state.page,id:nodeId,handle:h,layout:structuredClone(nodeLayout),inverse:inv,view:{...view},start:apply(inv,point(e)),moved:false}
   }
   const startGridDivider = (e: React.PointerEvent, divider: GridTrackDivider) => {
@@ -440,7 +449,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     const local=apply(a.inverse,point(e,a.view)),delta=local[a.handle.axis]-a.start[a.handle.axis]
     a.moved ||= Math.abs(delta)*a.view.zoom>2;if(!a.moved)return
     const gapMin = a.handle.property ? layoutGapMinimum(a.layout.mode, a.handle.property, uiMode) : 0
-    const layout=adjustLayoutHandle(a.layout,a.handle,delta,{alt:e.altKey,shift:e.shiftKey,ctrl:e.ctrlKey,gapMin});editor.preview({[a.id]:{layout}})
+    const layout=adjustLayoutHandle(a.layout,a.handle,delta,{alt:e.altKey,shift:e.shiftKey,ctrl:e.ctrlKey,gapMin,paddingMode});editor.preview({[a.id]:{layout}})
     setFeedback(String(a.handle.padding===undefined?layout[a.handle.property!]:layout.padding[a.handle.padding]))
   }
   const end=(e:React.PointerEvent)=>{
@@ -737,7 +746,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
           clampMinimum={!!inputProperty && inputMin===0}
           onChange={value=>{
             const layout = adjustLayoutHandle(nodeLayout, {...input.handle,value}, 0, {
-              alt:input.alt, shift:input.shift, ctrl:true, gapMin:inputMin,
+              alt:input.alt, shift:input.shift, ctrl:true, gapMin:inputMin, paddingMode,
             })
             runUtilityAction(editor,CanvasAction.layoutHandle,ActionSource.properties,()=>editor.update([nodeId],{layout},'设置自动布局'))
             setInput(null)
@@ -745,6 +754,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
         <button type="button" onClick={()=>setInput(null)}>{tr('完成')}</button>
       </div>
     })()}
+    <SketchScrollViewportHandles editor={editor} view={view} size={size} visible={visible} uiMode={uiMode}/>
   </div>
 }
 export const CanvasLayoutHandles = memo(CanvasLayoutHandlesImpl, (prev, next) =>

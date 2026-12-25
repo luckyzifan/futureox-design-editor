@@ -13,6 +13,7 @@ export type AgentDockState = {
 
 let state: AgentDockState = { open: false, initial: null, focusSerial: 0, resumeSerial: 0, floating: false }
 let pendingSettings: AgentSettingsSectionId | null = null
+let pendingTemplate: { prompt: string; skillName?: string } | null = null
 const listeners = new Set<() => void>()
 const settingsListeners = new Set<() => void>()
 
@@ -74,6 +75,7 @@ export function setAgentDockFloating(floating: boolean) {
 export function resetAgentDockForTests() {
   state = { open: false, initial: null, focusSerial: 0, resumeSerial: 0, floating: false }
   pendingSettings = null
+  pendingTemplate = null
   emit()
 }
 
@@ -96,4 +98,17 @@ export function takePendingAgentSettings(): AgentSettingsSectionId | null {
   const section = pendingSettings
   pendingSettings = null
   return section
+}
+
+/** Apply a saved workflow template into the composer on the next dock update. */
+export function requestAgentTemplate(prompt: string, skillName?: string) {
+  pendingTemplate = { prompt, ...(skillName ? { skillName } : {}) }
+  if (!state.open) openAgentDock()
+  for (const listener of settingsListeners) listener()
+}
+
+export function takePendingAgentTemplate(): { prompt: string; skillName?: string } | null {
+  const template = pendingTemplate
+  pendingTemplate = null
+  return template
 }

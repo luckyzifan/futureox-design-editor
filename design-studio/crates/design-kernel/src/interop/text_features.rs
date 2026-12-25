@@ -100,6 +100,14 @@ fn settings(value: Option<&Value>) -> Option<Vec<Selector>> {
         .collect()
 }
 
+pub(super) fn sketch_baseline_offset(attributes: &Value) -> Option<f64> {
+    attributes
+        .get("NSBaselineOffset")
+        .or_else(|| attributes.get("NSBaselineOffsetAttributeName"))
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && value.abs() <= 4096.)
+}
+
 pub(super) fn valid(value: &Value) -> bool {
     settings(Some(value)).is_some()
 }

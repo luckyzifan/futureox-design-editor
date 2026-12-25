@@ -517,9 +517,9 @@ test('#2810.4 DesktopLeaveDialog, BatchRenameDialog, SketchDistributionDialog CS
   document.body.append(sibling)
   const onDecision = vi.fn()
   await act(async () => root.render(<DesktopLeaveDialog name="Doc.fd" reason="revert" onDecision={onDecision} />))
-  expect(mount.querySelector('h2')?.textContent).toBe('Revert to Saved?')
+  expect(document.body.querySelector('[role="alertdialog"] h2')?.textContent).toBe('Revert to Saved?')
   expect(sibling.hasAttribute('inert')).toBe(true)
-  const leaveBackdrop = mount.querySelector<HTMLElement>('.modal-backdrop')!
+  const leaveBackdrop = document.body.querySelector<HTMLElement>('.modal-backdrop[data-desktop-dialog="true"]')!
   await act(async () => { leaveBackdrop.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true })) })
   await act(async () => {
     document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))

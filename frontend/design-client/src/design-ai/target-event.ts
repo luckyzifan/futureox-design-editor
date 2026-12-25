@@ -19,6 +19,8 @@ export type AgentTargetDetail = {
   /** Structured selection action, so local-rules mode can refuse semantic
    * operations before any prompt reaches the gateway. */
   selectionAction?: SelectionAiAction
+  /** Explicit layer context captured with the prompt (e.g. annotation queue). */
+  selection?: readonly string[]
 }
 
 export function requestAgentTarget(detail: AgentTargetDetail) {

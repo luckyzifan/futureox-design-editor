@@ -60,6 +60,7 @@ const phrases = {
   exportSvg: ['导出 SVG', 'Export SVG'],
   exportHtml: ['导出 HTML / 素材 ZIP', 'Export HTML / asset ZIP'],
   previewHtml: ['预览 HTML', 'Preview HTML'],
+  interactivePreview: ['点选即改', 'Point and edit'],
   htmlScope: ['HTML 转化范围', 'HTML scope'],
   scopeSelection: ['当前选区', 'Current selection'],
   scopePage: ['当前整页', 'Current page'],

@@ -8,7 +8,7 @@ import { applyShapeBuilder, previewShapeBuilder, type ShapeBuilderMode } from '.
 import { shapeBuilderSegmentRegions } from './shape-builder-picking'
 import type { Point } from './model'
 import { hasPendingEdits } from './pending-edits'
-import { modalKeyDown } from './modal-keyboard'
+import { modalKeyDown, modalPopoverOwnsNode } from './modal-keyboard'
 import './shape-builder.css'
 
 /** Shared Web/Electron dialog host retained alongside the main-canvas tool.
@@ -39,7 +39,7 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
       .map((e) => ({ e, inert: e.getAttribute('inert') }))
     background.forEach(({ e }) => e.setAttribute('inert', ''))
     const retain = (e: FocusEvent) => {
-      if (e.target instanceof Node && !dialog.current?.contains(e.target)) dialog.current?.focus()
+      if (e.target instanceof Node && !dialog.current?.contains(e.target) && !modalPopoverOwnsNode(e.target)) dialog.current?.focus()
     }
     document.addEventListener('focusin', retain)
     dialog.current?.focus()

@@ -10,7 +10,7 @@ const record = (value: unknown): value is Record<string, unknown> =>
 const key = (value: unknown): value is string => typeof value === 'string' && value.length > 0 &&
   value.length <= 256 && !['__proto__', 'prototype', 'constructor'].includes(value)
 const invalid = (): never => { throw new Error('Sketch Data 数据集或绑定无效') }
-const builtinIds = new Set(['builtin-names', 'builtin-roles', 'builtin-cities', 'builtin-avatars', 'builtin-team-json'])
+const builtinIds = new Set(['builtin-names', 'builtin-roles', 'builtin-cities', 'builtin-avatars', 'builtin-tile-patterns', 'builtin-team-json'])
 
 export function validateSketchDataCatalog(input: unknown, schema: number): void {
   if (input === undefined) return

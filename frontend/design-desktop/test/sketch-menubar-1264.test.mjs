@@ -220,7 +220,7 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     await state.invoke('set-interface-locale', 'en')
     // Default Figma layout exposes Figma Desktop View (after Edit), Object, Text, Arrange, Vector, and Help menus.
     const figmaTop = state.menu.map(item => item.label).filter(Boolean)
-    assert.deepEqual(figmaTop, ['File', 'Edit', 'View', 'Object', 'Text', 'Arrange', 'Vector', 'Plugins', 'Automation', 'Window', 'Help'])
+    assert.deepEqual(figmaTop, ['File', 'Edit', 'View', 'Object', 'Text', 'Arrange', 'Vector', 'Plugins', 'Widgets', 'Automation', 'Window', 'Help'])
     const figmaObjectLabels = state.menu.find(item => item.label === 'Object').submenu.filter(item => item.label).map(item => item.label)
     assert.ok(figmaObjectLabels.includes('Group') && figmaObjectLabels.includes('Ungroup'))
 
@@ -319,7 +319,7 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     assert.deepEqual(containerMenu.filter(item => item.click).map(item => item.label), ['Frame', 'Graphic', 'Group', 'Section', 'Set as Template', 'Set as Thumbnail'])
     containerMenu.filter(item => item.click).forEach(item => item.click(item))
     assert.deepEqual(state.sent.map(([, id]) => id), ['sketch-smart-none', 'sketch-smart-ttb', 'sketch-smart-v-center', 'sketch-smart-btt',
-      'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl', 'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause',
+      'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl', 'sketch-toggle-smart-layout-pause',
       'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-container-section', 'sketch-toggle-template', 'sketch-set-thumbnail'])
 
     const component = top('Layer').submenu.find(item => item.label === 'Component').submenu
@@ -480,7 +480,7 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
       'Trim Transparency', 'Reduce Image Size…', 'Replace Image with Fill',
     ])
     assert.deepEqual(layerMenu.find(item => item.label === 'Shared Style').submenu.filter(item => item.label).map(item => item.label), [
-      'Create Style', 'Detach from Style', 'Update Style', 'Reset Overrides', 'Unlink from Library', 'Unlink and Update Style',
+      'Create Style', 'Rename Style', 'Detach from Style', 'Update Style', 'Reset Overrides', 'Unlink from Library', 'Unlink and Update Style',
       'Include Corners', 'Include Color', 'Include Alignment', 'Select Layers Using Style', 'Open in Assets View',
     ])
     assert.deepEqual(layerMenu.find(item => item.label === 'Corners').submenu.filter(item => item.label).map(item => item.label), [

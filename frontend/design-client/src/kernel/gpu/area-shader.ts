@@ -46,4 +46,8 @@ vec4 cvFetch(uint index){int i=int(uint(u[9].x)+index);ivec2 size=textureSize(so
   ) +
   coverageGlsl +
   areaGlsl +
-  `void main(){color=vec4(areaCoverage(ivec2(floor(gl_FragCoord.xy))));}`
+  `void main(){
+ ivec2 pixel=ivec2(floor(gl_FragCoord.xy))+ivec2(u[10].xy);
+ if(pixel.x<0||pixel.y<0||pixel.x>=int(u[10].z)||pixel.y>=int(u[10].w)){color=vec4(0.);return;}
+ color=vec4(areaCoverage(pixel));
+}`

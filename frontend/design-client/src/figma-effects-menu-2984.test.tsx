@@ -110,7 +110,7 @@ test('#2984 the effect menu lists 透视 last and still applies an effect', asyn
   expect(menu).not.toBeNull()
   const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
   expect(items.map(item => item.textContent)).toEqual([
-    '投影', '内阴影', '图层模糊', '背景模糊', '玻璃', '噪声', '纹理', '3D 变换', '透视',
+    '投影', '内阴影', '图层模糊', '背景模糊', '玻璃', '噪声', '纹理', '着色器', '3D 变换', '透视',
   ])
   expect(items.at(-1)?.dataset.effectKind).toBe('perspective')
   await act(async () => { items[2].click() })

@@ -53,6 +53,7 @@ fn main() {
         spread_method: None,
         source_node_id: None,
         mesh: None,
+        shader: None,
     });
     let mut text = futureox_design_kernel::facet::sample_node("caption", "text");
     text.name = "Caption".into();

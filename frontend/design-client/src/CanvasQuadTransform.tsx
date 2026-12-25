@@ -3,11 +3,13 @@ import { screenToWorld, worldToScreen, type CanvasCamera } from './canvas-camera
 import type { Editor } from './engine'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Point } from './model'
+import { quadEdgeMidpoint } from './quad-transform'
 import {
   cancelQuadTransform,
   endQuadTransform,
   finishQuadDrag,
   moveQuadCorner,
+  moveQuadEdge,
   quadTransformSnapshot,
   quadTransformWorldPoint,
   subscribeQuadTransform,
@@ -16,7 +18,7 @@ import {
 export function CanvasQuadTransform({ editor, view }: { editor: Editor; view: CanvasCamera }) {
   const { uiMode } = useInterfacePreferences()
   const state = useSyncExternalStore(subscribeQuadTransform, quadTransformSnapshot, quadTransformSnapshot)
-  const drag = useRef<{ pointerId: number; index: number } | null>(null)
+  const drag = useRef<{ pointerId: number; kind: 'corner' | 'edge'; index: number; singleCorner: boolean } | null>(null)
   const active = uiMode === 'sketch' && !!state && state.session === editor.sessionGeneration &&
     state.document === editor.state.doc.id && state.page === editor.state.page
 
@@ -44,7 +46,7 @@ export function CanvasQuadTransform({ editor, view }: { editor: Editor; view: Ca
   if (!active || !state) return null
 
   const screenCorners = state.corners.map(corner => worldToScreen(view, quadTransformWorldPoint(editor, corner)))
-  const localPoint = (event: React.PointerEvent<SVGElement>, index: number): Point => {
+  const localPoint = (event: React.PointerEvent<SVGElement>): Point => {
     const svg = event.currentTarget.ownerSVGElement
     const rect = svg?.getBoundingClientRect()
     const at = rect ? { x: event.clientX - rect.left, y: event.clientY - rect.top } : { x: event.clientX, y: event.clientY }
@@ -54,17 +56,20 @@ export function CanvasQuadTransform({ editor, view }: { editor: Editor; view: Ca
       y: state.toParent[1] * world.x + state.toParent[3] * world.y + state.toParent[5],
     }
   }
-  const begin = (event: React.PointerEvent<SVGElement>, index: number) => {
+  const begin = (event: React.PointerEvent<SVGElement>, kind: 'corner' | 'edge', index: number) => {
     if (event.button !== 0) return
     event.preventDefault(); event.stopPropagation()
-    drag.current = { pointerId: event.pointerId, index }
+    drag.current = { pointerId: event.pointerId, kind, index, singleCorner: event.metaKey || event.ctrlKey }
     event.currentTarget.setPointerCapture?.(event.pointerId)
   }
   const move = (event: React.PointerEvent<SVGElement>) => {
     const current = drag.current
     if (!current || current.pointerId !== event.pointerId) return
     event.preventDefault(); event.stopPropagation()
-    moveQuadCorner(editor, current.index, localPoint(event, current.index))
+    if (current.kind === 'edge') moveQuadEdge(editor, current.index, localPoint(event))
+    else moveQuadCorner(editor, current.index, localPoint(event), {
+      singleCorner: event.metaKey || event.ctrlKey || current.singleCorner,
+    })
   }
   const finish = (event: React.PointerEvent<SVGElement>) => {
     if (drag.current?.pointerId !== event.pointerId) return
@@ -85,11 +90,26 @@ export function CanvasQuadTransform({ editor, view }: { editor: Editor; view: Ca
         <rect key={index} data-testid={`quad-transform-handle-${index}`}
           x={point.x - 5} y={point.y - 5} width={10} height={10} rx={1.5}
           fill="#ffffff" stroke="#0d99ff" strokeWidth={1.5} style={{ pointerEvents: 'all', cursor: 'crosshair' }}
-          onPointerDown={event => begin(event, index)}
+          onPointerDown={event => begin(event, 'corner', index)}
           onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} />
       ))}
+      {([0, 1, 2, 3] as const).map(index => {
+        const world = quadEdgeMidpoint(state.corners, index)
+        const point = worldToScreen(view, quadTransformWorldPoint(editor, world))
+        return (
+          <g key={`edge-${index}`} data-testid={`quad-transform-edge-handle-${index}`} data-quad-edge={index}
+            style={{ pointerEvents: 'all', cursor: 'alias' }}
+            onPointerDown={event => begin(event, 'edge', index)}
+            onPointerMove={move} onPointerUp={finish} onPointerCancel={finish}>
+            <rect data-testid={`quad-transform-handle-${4 + index}`} data-quad-edge={index}
+              x={point.x - 4} y={point.y - 4} width={8} height={8} rx={1}
+              transform={`rotate(45 ${point.x} ${point.y})`}
+              fill="#ffffff" stroke="#0d99ff" strokeWidth={1.5} style={{ pointerEvents: 'all' }} />
+          </g>
+        )
+      })}
       <text x={screenCorners[0].x} y={screenCorners[0].y - 12} fill="#0d99ff" fontSize={11}>
-        {en ? 'Transform · Enter apply · Esc cancel' : '四角变换 · Enter 确认 · Esc 取消'}
+        {en ? 'Transform · ⌘ single corner · Enter apply · Esc cancel' : '四角变换 · ⌘ 移动单角 · Enter 确认 · Esc 取消'}
       </text>
       {state.error && <text x={screenCorners[0].x} y={screenCorners[0].y - 26} fill="#bf3d34" fontSize={11}>{state.error}</text>}
     </svg>

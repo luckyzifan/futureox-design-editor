@@ -1,8 +1,9 @@
 import { allParents, isHiddenActiveMaskSelection, type ParentMap } from './geometry'
 import type { DesignDocument } from './model'
 
-/** Tree selection can include hidden or locked layers. Feedback describes
- * those targets without changing visibility or granting editing capability. */
+/** Tree selection can include hidden or locked layers. A locked-only
+ * selection stays transformable on the canvas, matching Sketch's Layer List
+ * flow; mixed locked/unlocked selections stay read-only. */
 export function canvasLayerFeedback(document: DesignDocument, page: string, selection: readonly string[], parents: ParentMap = allParents(document)) {
   const visible = new Set<string>(), locked = new Set<string>()
   let hidden = 0, hiddenMask = false, unavailable = 0
@@ -32,5 +33,6 @@ export function canvasLayerFeedback(document: DesignDocument, page: string, sele
     ? visible.size ? '部分所选图层已隐藏，仅显示可见图层' : '所选图层已隐藏，画布不显示'
     : unavailable ? '所选图层不在当前页面或已不存在'
       : locked.size ? '图层已锁定，仅显示选框' : null
-  return { ids, readOnly: locked.size > 0 || hidden > 0 || hiddenMask || unavailable > 0, locked: locked.size > 0, message }
+  const allLocked = visible.size > 0 && locked.size === visible.size
+  return { ids, readOnly: hidden > 0 || hiddenMask || unavailable > 0 || (locked.size > 0 && !allLocked), locked: locked.size > 0, message }
 }

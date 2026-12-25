@@ -491,6 +491,32 @@ export function moveEffectRow(node: DesignNode, from: number, to: number): boole
   return true
 }
 
+/** Reorder one effect among a subset of stack slots (for example the Sketch
+ * Shadows or Blur section) while retaining index-addressed effect bindings. */
+export function moveEffectRowInSlots(
+  node: DesignNode,
+  slots: readonly number[],
+  from: number,
+  to: number,
+): boolean {
+  const indexes = [...new Set(slots)].filter(index =>
+    Number.isInteger(index) && index >= 0 && index < node.effects.length).sort((a, b) => a - b)
+  if (from === to || from < 0 || to < 0 || from >= indexes.length || to >= indexes.length) return false
+  const original = indexes.map(index => node.effects[index])
+  const ids = original.map(item => item.id)
+  const ordered = [...original]
+  const [moved] = ordered.splice(from, 1)
+  ordered.splice(to, 0, moved)
+  indexes.forEach((slot, position) => { node.effects[slot] = ordered[position] })
+  const remap = new Map<number, number>()
+  indexes.forEach((slot, oldPosition) => {
+    const nextPosition = ordered.findIndex(item => item.id === ids[oldPosition])
+    remap.set(slot, indexes[nextPosition])
+  })
+  remapIndexedBindings(node, 'effects', at => remap.get(at) ?? at)
+  return true
+}
+
 export function removeEffectRow(node: DesignNode, index: number): boolean {
   if (index < 0 || index >= node.effects.length) return false
   node.effects.splice(index, 1)

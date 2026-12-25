@@ -74,7 +74,7 @@ function host(op, payload) {
   flushPendingMoves()
   globalThis.__lastMissingFigmaApi = ''
   const reading = {
-    readNode: 1, readNodeSummaries: 1, readVectorNetwork: 1, readVectorPaths: 1, isVectorNode: 1, readDocument: 1, children: 1, fonts: 1, log: 1, logClear: 1, notify: 1, postMessage: 1,
+    pluginDropTarget: 1, readNode: 1, readNodeSummaries: 1, readVectorNetwork: 1, readVectorPaths: 1, isVectorNode: 1, readDocument: 1, children: 1, fonts: 1, log: 1, logClear: 1, notify: 1, postMessage: 1,
     timerSchedule: 1, timerCancel: 1, textSegments: 1, textRangeRead: 1, getSelectionColors: 1,
     showUI: 1, uiResize: 1, uiShow: 1, uiHide: 1, uiClose: 1, loadFont: 1, meta: 1, listen: 1,
     viewportRead: 1, clientStorageGet: 1, clientStorageKeys: 1,
@@ -2688,6 +2688,13 @@ globalThis.__deliverPluginPreferencesChange = function (propertyName) {
   if (promises.length === 1) return promises[0]
   if (promises.length > 1) return Promise.all(promises)
 }
+// Resolve the target from the current page's actual local hit geometry.
+function pluginDropCoordinates(x, y) {
+  const target = host('pluginDropTarget', { x, y })
+  const node = target && figma.getNodeById(target.id)
+  return node ? { node, x: target.x, y: target.y, absoluteX: x, absoluteY: y }
+    : { node: figma.currentPage, x, y, absoluteX: x, absoluteY: y }
+}
 // The desktop host supplies only the PNG from this canvas gesture.
 globalThis.__deliverPluginPngDrop = function (name, base64, x, y) {
   const list = listeners.drop.slice()
@@ -2697,7 +2704,7 @@ globalThis.__deliverPluginPngDrop = function (name, base64, x, y) {
     getBytesAsync: async function () { return base64DecodeLocal(base64) },
     getTextAsync: async function () { return utf8DecodeBytes(base64DecodeLocal(base64)) },
   }
-  const event = { node: figma.currentPage, x: x, y: y, absoluteX: x, absoluteY: y, items: [], files: [file] }
+  const event = { ...pluginDropCoordinates(x, y), items: [], files: [file] }
   let handled = false
   for (const callback of list) if (callback(event) === false) handled = true
   return handled
@@ -2722,11 +2729,7 @@ globalThis.__deliverPluginUiDrop = function (items, files, x, y, dropMetadata) {
       })
     : []
   const event = {
-    node: figma.currentPage,
-    x: x,
-    y: y,
-    absoluteX: x,
-    absoluteY: y,
+    ...pluginDropCoordinates(x, y),
     items: safeItems,
     files: safeFiles,
     ...(dropMetadata === undefined ? {} : { dropMetadata: dropMetadata }),

@@ -15,6 +15,18 @@ import { installTestGlobals } from './test-dom'
 import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
 import type { Typography } from './sketch-shared-style'
 const variants={'multi-figma':'Regular','multi-sketch':'Medium','shared-linked':'Bold','shared-unlinked':'SemiBold'} as const
+async function chooseTypeface(mount:HTMLElement,multi:boolean,faceId:string,delay:number){
+ const trigger=mount.querySelector<HTMLButtonElement>(multi?'button[data-layer-typeface][role="combobox"]':'button[aria-label="Font"][role="combobox"]')!
+ expect(trigger).not.toBeNull()
+ await act(async()=>trigger.click())
+ const menu=document.getElementById(trigger.getAttribute('aria-controls')??'')!
+ expect(menu?.getAttribute('role')).toBe('listbox')
+ const options=[...menu.querySelectorAll<HTMLButtonElement>('button[role="option"]')]
+ expect(options.filter(o=>o.dataset.value==='default')).toHaveLength(1)
+ const option=options.find(o=>o.dataset.value===faceId)!
+ expect(option).toBeTruthy();expect(option.disabled).toBe(false)
+ await act(async()=>{option.click();await new Promise(r=>setTimeout(r,delay))})
+}
 for(const kind of ['multi-figma','multi-sketch','shared-linked','shared-unlinked'] as const){
  test(`#6017 ${kind} selects real unembedded Poppins atomically`,async()=>{
   const mode=kind==='multi-figma'?'figma':'sketch'
@@ -40,10 +52,7 @@ for(const kind of ['multi-figma','multi-sketch','shared-linked','shared-unlinked
   try{
    const before=editor.authoredDocument
    await act(async()=>root.render(<Panel/>))
-   const sel=mount.querySelector<HTMLSelectElement>(kind.startsWith('multi')?'select[data-layer-typeface]':'select[aria-label="Font"]')!
-   expect(sel).not.toBeNull();expect(sel.querySelector(`option[value="${face.id}"]`)).not.toBeNull()
-   expect([...sel.options].filter(o=>o.value==='default')).toHaveLength(1)
-   await act(async()=>{sel.value=face.id;sel.dispatchEvent(new Event('change',{bubbles:true}));await new Promise(r=>setTimeout(r,50))})
+   await chooseTypeface(mount,kind.startsWith('multi'),face.id,50)
    for(let i=0;i<25&&!editor.authoredDocument.fonts?.[face.id];i++)await act(async()=>{await new Promise(r=>setTimeout(r,10))})
    const after=editor.authoredDocument
    expect(after.fonts?.[face.id]).toBeDefined()
@@ -78,8 +87,7 @@ for(const kind of ['multi','shared'] as const){
   function Panel(){useSyncExternalStore(fn=>editor.subscribe(fn),()=>editor.state);return <PendingEditContext.Provider value={editor}>{kind==='multi'?<Inspector editor={editor}/>:<SketchSharedStyleEditor doc={editor.authoredDocument} id="body" editor={editor} disabled={false} en/>}</PendingEditContext.Provider>}
   try{
    await act(async()=>root.render(<Panel/>))
-   const sel=mount.querySelector<HTMLSelectElement>(kind==='multi'?'select[data-layer-typeface]':'select[aria-label="Font"]')!
-   await act(async()=>{sel.value=face.id;sel.dispatchEvent(new Event('change',{bubbles:true}));await new Promise(r=>setTimeout(r,5))})
+   await chooseTypeface(mount,kind==='multi',face.id,5)
    expect(fetchFont).toHaveBeenCalledTimes(1)
    await act(async()=>{if(kind==='multi')editor.select(nodes.slice(1).map(n=>n.id));else editor.change('Unrelated edit',d=>{d.name='Different snapshot'})})
    const beforeResolve=editor.authoredDocument

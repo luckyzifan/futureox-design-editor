@@ -404,48 +404,251 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
     return null
   }
 
-  function sketchFillToFigma(item) {
+  function sketchGradientSize(value) {
+    var width = Array.isArray(value) ? Number(value[0]) : value && typeof value === 'object' ? Number(value.width) : NaN
+    var height = Array.isArray(value) ? Number(value[1]) : value && typeof value === 'object' ? Number(value.height) : NaN
+    if (!Number.isFinite(width) || width <= 1e-6) width = 1
+    if (!Number.isFinite(height) || height <= 1e-6) height = 1
+    return [width, height]
+  }
+  function sketchNodeSize(node) {
+    try { return sketchGradientSize([Number(node.width), Number(node.height)]) } catch (_e) { return [1, 1] }
+  }
+  function sketchGradientMatrix(value) {
+    if (!Array.isArray(value) || value.length < 2 || !Array.isArray(value[0]) || !Array.isArray(value[1]) || value[0].length < 3 || value[1].length < 3) return null
+    var matrix = [Number(value[0][0]), Number(value[1][0]), Number(value[0][1]), Number(value[1][1]), Number(value[0][2]), Number(value[1][2])]
+    return matrix.every(function (entry) { return Number.isFinite(entry) }) ? matrix : null
+  }
+  function sketchMatrixToFigma(matrix) {
+    return [[matrix[0], matrix[2], matrix[4]], [matrix[1], matrix[3], matrix[5]]]
+  }
+  function sketchMatrixInverse(matrix) {
+    if (!matrix) return null
+    var a = matrix[0], b = matrix[1], c = matrix[2], d = matrix[3], tx = matrix[4], ty = matrix[5]
+    var det = a * d - b * c
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return null
+    return [d / det, -b / det, -c / det, a / det, (c * ty - d * tx) / det, (b * tx - a * ty) / det]
+  }
+  function sketchMatrixPoint(matrix, x, y) {
+    return [matrix[0] * x + matrix[2] * y + matrix[4], matrix[1] * x + matrix[3] * y + matrix[5]]
+  }
+  function sketchParsePoint(value) {
+    if (!value) return null
+    if (Array.isArray(value) && value.length >= 2) {
+      var ax = Number(value[0]), ay = Number(value[1])
+      return Number.isFinite(ax) && Number.isFinite(ay) ? { x: ax, y: ay } : null
+    }
+    if (typeof value === 'string') {
+      var raw = value.trim()
+      if (raw.charAt(0) === '{' && raw.charAt(raw.length - 1) === '}') raw = raw.slice(1, -1)
+      var parts = raw.split(',')
+      if (parts.length !== 2) return null
+      var sx = Number(parts[0].trim()), sy = Number(parts[1].trim())
+      return Number.isFinite(sx) && Number.isFinite(sy) ? { x: sx, y: sy } : null
+    }
+    if (typeof value === 'object') {
+      var ox = Number(value.x), oy = Number(value.y)
+      return Number.isFinite(ox) && Number.isFinite(oy) ? { x: ox, y: oy } : null
+    }
+    return null
+  }
+  function sketchSnapGradientNumber(value) {
+    if (!Number.isFinite(value)) return value
+    if (Math.abs(value) < 1e-12) return 0
+    if (Math.abs(value - 0.5) < 1e-12) return 0.5
+    if (Math.abs(value - 1) < 1e-12) return 1
+    if (Math.abs(value + 1) < 1e-12) return -1
+    return value
+  }
+  function sketchGradientPoint(x, y) {
+    return { x: sketchSnapGradientNumber(x), y: sketchSnapGradientNumber(y) }
+  }
+  function sketchLinearGradientEndpoints(matrix, size) {
+    var inverse = sketchMatrixInverse(matrix)
+    if (!inverse) return { from: { x: 0.5, y: 0 }, to: { x: 0.5, y: 1 } }
+    var a = inverse[0], b = inverse[2], c = inverse[4]
+    var wh = sketchGradientSize(size), w = wh[0], h = wh[1]
+    var dx, dy
+    var gx = a / w, gy = b / h
+    var normPx = gx * gx + gy * gy
+    if (Number.isFinite(normPx) && normPx > 0) {
+      dx = gx / (normPx * w)
+      dy = gy / (normPx * h)
+    } else {
+      var norm = a * a + b * b
+      if (!(norm > 0) || !Number.isFinite(norm)) return { from: { x: 0.5, y: 0 }, to: { x: 0.5, y: 1 } }
+      dx = a / norm
+      dy = b / norm
+    }
+    var t = (a + b) * 0.5 + c
+    var px = 0.5 - t * dx
+    var py = 0.5 - t * dy
+    return { from: sketchGradientPoint(px, py), to: sketchGradientPoint(px + dx, py + dy) }
+  }
+  function sketchLinearAngleEndpoints(angle, size) {
+    var radians = (Number.isFinite(angle) ? angle : 90) * Math.PI / 180
+    var sin = Math.sin(radians), cos = Math.cos(radians)
+    var norm = Math.max(Math.abs(cos) + Math.abs(sin), 1e-12)
+    var matrix = [
+      norm * cos, norm * sin, -norm * sin, norm * cos,
+      0.5 - 0.5 * norm * (cos - sin),
+      0.5 - 0.5 * norm * (sin + cos),
+    ]
+    return sketchLinearGradientEndpoints(matrix, size)
+  }
+  function sketchLinearTransformFromEndpoints(from, to, size) {
+    var x = from.x, y = from.y
+    var dx = to.x - x, dy = to.y - y
+    if (dx === 0 && dy !== 0 && Math.abs(x) > 1e7) x = 0
+    if (dy === 0 && dx !== 0 && Math.abs(y) > 1e7) y = 0
+    if (!(dx * dx + dy * dy > 1e-12)) return null
+    var wh = sketchGradientSize(size), w = wh[0], h = wh[1]
+    var u, v
+    if (dx !== 0 && dy !== 0 && w > 1e-6 && h > 1e-6) {
+      u = -dy * Math.max(1e-6, Math.min(1e6, h / w))
+      v = dx * Math.max(1e-6, Math.min(1e6, w / h))
+    } else {
+      u = -dy
+      v = dx
+    }
+    var matrix = [dx, dy, u, v, x - u * 0.5, y - v * 0.5]
+    if (!matrix.every(function (entry) { return Number.isFinite(entry) && Math.abs(entry) <= 1e7 })) return null
+    return sketchMatrixInverse(matrix) ? matrix : null
+  }
+  function sketchRadialGradientEndpoints(matrix, size) {
+    var source = matrix || [1, 0, 0, 1, 0, 0]
+    var center = sketchMatrixPoint(source, 0.5, 0.5)
+    var edge = sketchMatrixPoint(source, 1, 0.5)
+    var wh = sketchGradientSize(size), w = wh[0], h = wh[1]
+    var primary = Math.hypot(source[0] * w, source[1] * h)
+    var perpendicular = Math.hypot(source[2] * w, source[3] * h)
+    var ratio = primary > 0 && Number.isFinite(perpendicular / primary) && perpendicular / primary > 0 ? perpendicular / primary : 1
+    return { from: sketchGradientPoint(center[0], center[1]), to: sketchGradientPoint(edge[0], edge[1]), elipseLength: sketchSnapGradientNumber(ratio) }
+  }
+  function sketchRadialTransformFromEndpoints(from, to, size, elipseLength) {
+    var x = from.x, y = from.y
+    var dx = to.x - x, dy = to.y - y
+    if (!(dx * dx + dy * dy > 1e-12)) return null
+    var wh = sketchGradientSize(size), w = wh[0], h = wh[1]
+    var ratio = typeof elipseLength === 'number' && Number.isFinite(elipseLength) && elipseLength > 0 ? elipseLength : 1
+    var aspectYx = w > 1e-6 && h > 1e-6 ? Math.max(1e-6, Math.min(1e6, h / w)) : 1
+    var aspectXy = w > 1e-6 && h > 1e-6 ? Math.max(1e-6, Math.min(1e6, w / h)) : 1
+    var crossX = -dy * aspectYx * ratio
+    var crossY = dx * aspectXy * ratio
+    var matrix = [2 * dx, 2 * dy, 2 * crossX, 2 * crossY, x - dx - crossX, y - dy - crossY]
+    if (!matrix.every(function (entry) { return Number.isFinite(entry) && Math.abs(entry) <= 1e7 })) return null
+    return sketchMatrixInverse(matrix) ? matrix : null
+  }
+  function sketchImplicitGradientAngle(fill) {
+    var matrix = sketchGradientMatrix(fill && fill.gradientTransform)
+    if (!matrix) return 90
+    var angle = Math.atan2(matrix[1], matrix[0]) * 180 / Math.PI
+    if (!Number.isFinite(angle)) return 90
+    angle = ((angle % 360) + 360) % 360
+    var rounded = Math.round(angle)
+    if (Math.abs(angle - rounded) < 1e-9) angle = rounded
+    return angle
+  }
+  function sketchLinearAngleModelMatrix(angle) {
+    var degrees = Number.isFinite(angle) ? angle : 90
+    var radians = degrees * Math.PI / 180
+    var sin = Math.sin(radians), cos = Math.cos(radians)
+    var quarter = Math.round(degrees / 90)
+    if (Math.abs(degrees - quarter * 90) < 1e-9) {
+      var turn = ((quarter % 4) + 4) % 4
+      cos = [1, 0, -1, 0][turn]
+      sin = [0, 1, 0, -1][turn]
+    }
+    var norm = Math.max(Math.abs(cos) + Math.abs(sin), 1e-12)
+    var nodeToGradient = [
+      cos / norm, -sin / norm, sin / norm, cos / norm,
+      0.5 - 0.5 * (cos + sin) / norm,
+      0.5 - 0.5 * (cos - sin) / norm,
+    ]
+    return sketchMatrixInverse(nodeToGradient) || [1, 0, 0, 1, 0, 0]
+  }
+  function sketchGradientPointsEqual(a, b) {
+    if (!a || !b) return false
+    return Math.abs(a.x - b.x) <= 1e-9 && Math.abs(a.y - b.y) <= 1e-9
+  }
+  const sketchGradientMetaKey = typeof Symbol === 'function' ? Symbol('sketchGradientMeta') : '__sketchGradientMeta'
+  function sketchPaintIsImplicitGradient(fill) {
+    try {
+      return typeof nodePaintOrigin === 'symbol' && typeof fill[nodePaintOrigin] === 'string'
+    } catch (_e) { return false }
+  }
+  function sketchFillToFigma(item, size) {
     if (typeof item === 'string') {
-      const c = parseSketchColor(item)
+      var c = parseSketchColor(item)
       return { type: 'SOLID', visible: true, opacity: c.a, color: { r: c.r, g: c.g, b: c.b } }
     }
     if (!item || typeof item !== 'object') {
       return { type: 'SOLID', visible: true, opacity: 1, color: { r: 0, g: 0, b: 0 } }
     }
-    const enabled = item.enabled !== false
+    var enabled = item.enabled !== false
     if (item.fillType === 'Pattern' || item.fill === 'Pattern' || item.pattern) {
-      const pat = item.pattern && typeof item.pattern === 'object' ? item.pattern : {}
-      const imageHash = resolveSketchImageHash(pat.image || item.image || pat.imageHash || item.imageHash)
+      var pat = item.pattern && typeof item.pattern === 'object' ? item.pattern : {}
+      var imageHash = resolveSketchImageHash(pat.image || item.image || pat.imageHash || item.imageHash)
       if (!imageHash) {
         throw new Error('unsupported_pattern_fill: Sketch Pattern fill requires image bytes, base64, dataUrl, or imageHash; silent fallback to solid black is disabled')
       }
-      const rawType = String(pat.patternFillType || item.patternFillType || 'Fill').toLowerCase()
-      const scaleMode = rawType === 'fit' ? 'FIT' : rawType === 'stretch' ? 'STRETCH' : rawType === 'tile' ? 'TILE' : 'FILL'
-      const opacity = typeof item.opacity === 'number' ? Math.max(0, Math.min(1, item.opacity)) : 1
+      var rawType = String(pat.patternFillType || item.patternFillType || 'Fill').toLowerCase()
+      var scaleMode = rawType === 'fit' ? 'FIT' : rawType === 'stretch' ? 'STRETCH' : rawType === 'tile' ? 'TILE' : 'FILL'
+      var patternOpacity = typeof item.opacity === 'number' ? Math.max(0, Math.min(1, item.opacity)) : 1
       return {
         type: 'IMAGE',
         visible: enabled,
-        opacity: opacity,
+        opacity: patternOpacity,
         scaleMode: scaleMode,
         imageHash: imageHash,
       }
     }
     if (item.fillType === 'Gradient' || item.fill === 'Gradient' || item.gradient) {
-      const g = item.gradient && typeof item.gradient === 'object' ? item.gradient : {}
+      var g = item.gradient && typeof item.gradient === 'object' ? item.gradient : {}
       if (!Array.isArray(g.stops) || g.stops.length < 2) {
         throw new Error('invalid_value: Sketch Gradient fill requires at least two gradient stops')
       }
-      const gTypeName = String(g.gradientType || g.type || 'Linear').toLowerCase()
-      const gType = gTypeName === 'radial' ? 'GRADIENT_RADIAL' : gTypeName === 'angular' ? 'GRADIENT_ANGULAR' : gTypeName === 'diamond' ? 'GRADIENT_DIAMOND' : 'GRADIENT_LINEAR'
-      const rawStops = g.stops
-      const storedTransform = typeof sketchGradientTransforms === 'object' ? sketchGradientTransforms.get(item) : null
+      var gTypeName = String(g.gradientType || g.type || 'Linear').toLowerCase()
+      var gType = gTypeName === 'radial' ? 'GRADIENT_RADIAL' : gTypeName === 'angular' ? 'GRADIENT_ANGULAR' : gTypeName === 'diamond' ? 'GRADIENT_DIAMOND' : 'GRADIENT_LINEAR'
+      var rawStops = g.stops
+      var gradientSize = sketchGradientSize(size)
+      var matrix = null
+      var fromPoint = sketchParsePoint(g.from)
+      var toPoint = sketchParsePoint(g.to)
+      var gradientMeta = g[sketchGradientMetaKey]
+      if (gradientMeta && fromPoint && toPoint && gradientMeta.kind === gType.slice(9).toLowerCase() &&
+          sketchGradientPointsEqual(fromPoint, gradientMeta.from) && sketchGradientPointsEqual(toPoint, gradientMeta.to)) {
+        if (gradientMeta.kind === 'linear' && gradientMeta.implicit && Number.isFinite(gradientMeta.angle)) {
+          matrix = sketchLinearAngleModelMatrix(gradientMeta.angle)
+        } else if (Array.isArray(gradientMeta.matrix)) {
+          matrix = gradientMeta.matrix.slice()
+        }
+      }
+      if (!matrix && fromPoint && toPoint) {
+        if (gType === 'GRADIENT_RADIAL') matrix = sketchRadialTransformFromEndpoints(fromPoint, toPoint, gradientSize, g.elipseLength)
+        else if (gType === 'GRADIENT_ANGULAR' || gType === 'GRADIENT_DIAMOND') {
+          var angle = Math.atan2(toPoint.y - fromPoint.y, toPoint.x - fromPoint.x) * 180 / Math.PI
+          var angleRadians = (Number.isFinite(angle) ? angle : 90) * Math.PI / 180
+          var ac = Math.cos(angleRadians), as = Math.sin(angleRadians)
+          var candidate = [ac, as, -as, ac, 0, 0]
+          matrix = sketchMatrixInverse(candidate) ? candidate : null
+        } else {
+          matrix = sketchLinearTransformFromEndpoints(fromPoint, toPoint, gradientSize)
+        }
+      }
+      if (!matrix) {
+        var storedTransform = typeof sketchGradientTransforms === 'object' ? sketchGradientTransforms.get(item) : null
+        var parsedStored = sketchGradientMatrix(storedTransform)
+        if (parsedStored) matrix = parsedStored
+      }
+      if (!matrix) matrix = [1, 0, 0, 1, 0, 0]
       return {
         type: gType,
         visible: enabled,
         opacity: typeof item.opacity === 'number' ? Math.max(0, Math.min(1, item.opacity)) : 1,
-        gradientTransform: Array.isArray(storedTransform) ? storedTransform.map(function (row) { return Array.isArray(row) ? row.slice() : row }) : [[1, 0, 0], [0, 1, 0]],
+        gradientTransform: sketchMatrixToFigma(matrix),
         gradientStops: rawStops.map(function (s, idx) {
-          const sc = parseSketchColor(s && s.color ? s.color : '#000000ff')
+          var sc = parseSketchColor(s && s.color ? s.color : '#000000ff')
           return {
             position: s && typeof s.position === 'number' ? Math.max(0, Math.min(1, s.position)) : idx / Math.max(1, rawStops.length - 1),
             color: { r: sc.r, g: sc.g, b: sc.b, a: sc.a },
@@ -453,19 +656,20 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
         }),
       }
     }
-    const swatchId = sketchFillSwatchId(item)
-    const c = parseSketchColor(sketchFillColorInput(item))
-    const solid = { type: 'SOLID', visible: enabled, opacity: c.a, color: { r: c.r, g: c.g, b: c.b } }
+    var swatchId = sketchFillSwatchId(item)
+    var solidColor = parseSketchColor(sketchFillColorInput(item))
+    var solid = { type: 'SOLID', visible: enabled, opacity: solidColor.a, color: { r: solidColor.r, g: solidColor.g, b: solidColor.b } }
     if (swatchId) solid.boundVariables = { color: { type: 'VARIABLE_ALIAS', id: swatchId } }
     return solid
   }
 
   const sketchGradientTransforms = new WeakMap()
-  function figmaFillsToSketch(fills) {
+  function figmaFillsToSketch(fills, size) {
     if (!Array.isArray(fills)) return []
+    var gradientSize = sketchGradientSize(size)
     return fills.map(function (f) {
       if (f.type === 'IMAGE') {
-        const modeMap = { FILL: 'Fill', FIT: 'Fit', STRETCH: 'Stretch', TILE: 'Tile' }
+        var modeMap = { FILL: 'Fill', FIT: 'Fit', STRETCH: 'Stretch', TILE: 'Tile' }
         return {
           fillType: 'Pattern',
           enabled: f.visible !== false,
@@ -477,24 +681,55 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
         }
       }
       if (f.type && f.type.indexOf('GRADIENT_') === 0) {
-        const gradientType = f.type === 'GRADIENT_RADIAL' ? 'Radial' : f.type === 'GRADIENT_ANGULAR' ? 'Angular' : 'Linear'
-        const stops = Array.isArray(f.gradientStops) ? f.gradientStops : []
-        const item = {
+        var gradientType = f.type === 'GRADIENT_RADIAL' || f.type === 'GRADIENT_DIAMOND' ? 'Radial' : f.type === 'GRADIENT_ANGULAR' ? 'Angular' : 'Linear'
+        var stops = Array.isArray(f.gradientStops) ? f.gradientStops : []
+        var rawMatrix = sketchGradientMatrix(f.gradientTransform)
+        var implicit = sketchPaintIsImplicitGradient(f)
+        var endpoints
+        var gradient = { gradientType: gradientType }
+        if (f.type === 'GRADIENT_RADIAL') {
+          endpoints = sketchRadialGradientEndpoints(implicit ? [1, 0, 0, 1, 0, 0] : (rawMatrix || [1, 0, 0, 1, 0, 0]), gradientSize)
+          gradient.from = endpoints.from
+          gradient.to = endpoints.to
+          gradient.elipseLength = endpoints.elipseLength
+        } else if (f.type === 'GRADIENT_ANGULAR' || f.type === 'GRADIENT_DIAMOND') {
+          var sourceMatrix = implicit ? [1, 0, 0, 1, 0, 0] : (rawMatrix || [1, 0, 0, 1, 0, 0])
+          var center = sketchMatrixPoint(sourceMatrix, 0.5, 0.5)
+          var angleDegrees = implicit ? sketchImplicitGradientAngle(f) : (rawMatrix ? Math.atan2(rawMatrix[1], rawMatrix[0]) * 180 / Math.PI : 90)
+          var angleRadians = (Number.isFinite(angleDegrees) ? angleDegrees : 90) * Math.PI / 180
+          var edge = sketchMatrixPoint(sourceMatrix, 0.5 + 0.5 * Math.cos(angleRadians), 0.5 + 0.5 * Math.sin(angleRadians))
+          gradient.from = sketchGradientPoint(center[0], center[1])
+          gradient.to = sketchGradientPoint(edge[0], edge[1])
+        } else {
+          endpoints = implicit
+            ? sketchLinearAngleEndpoints(sketchImplicitGradientAngle(f), gradientSize)
+            : sketchLinearGradientEndpoints(rawMatrix || [1, 0, 0, 1, 0, 0], gradientSize)
+          gradient.from = endpoints.from
+          gradient.to = endpoints.to
+        }
+        gradient.stops = stops.map(function (s, idx) {
+          var sc = s && s.color && typeof s.color === 'object' ? s.color : { r: 0, g: 0, b: 0, a: 1 }
+          return {
+            position: s && typeof s.position === 'number' ? Math.max(0, Math.min(1, s.position)) : idx / Math.max(1, stops.length - 1),
+            color: rgbaToSketchHex(sc, typeof sc.a === 'number' ? sc.a : 1),
+          }
+        })
+        var gradientMeta = {
+          kind: f.type === 'GRADIENT_RADIAL' ? 'radial' : f.type === 'GRADIENT_ANGULAR' ? 'angular' : f.type === 'GRADIENT_DIAMOND' ? 'diamond' : 'linear',
+          implicit: implicit,
+          from: { x: gradient.from.x, y: gradient.from.y },
+          to: { x: gradient.to.x, y: gradient.to.y },
+          matrix: implicit ? null : (rawMatrix ? rawMatrix.slice() : [1, 0, 0, 1, 0, 0]),
+        }
+        if (implicit) gradientMeta.angle = f.type === 'GRADIENT_LINEAR' ? sketchImplicitGradientAngle(f) : (rawMatrix ? Math.atan2(rawMatrix[1], rawMatrix[0]) * 180 / Math.PI : 90)
+        try {
+          Object.defineProperty(gradient, sketchGradientMetaKey, { value: gradientMeta, enumerable: true, configurable: true, writable: true })
+        } catch (_e) {}
+        var item = {
           fillType: 'Gradient',
           enabled: f.visible !== false,
           opacity: typeof f.opacity === 'number' ? f.opacity : 1,
-          gradient: {
-            gradientType: gradientType,
-            from: { x: 0.5, y: 0 },
-            to: { x: 0.5, y: 1 },
-            stops: stops.map(function (s, idx) {
-              const sc = s && s.color && typeof s.color === 'object' ? s.color : { r: 0, g: 0, b: 0, a: 1 }
-              return {
-                position: s && typeof s.position === 'number' ? Math.max(0, Math.min(1, s.position)) : idx / Math.max(1, stops.length - 1),
-                color: rgbaToSketchHex(sc, typeof sc.a === 'number' ? sc.a : 1),
-              }
-            }),
-          },
+          gradient: gradient,
         }
         if (Array.isArray(f.gradientTransform)) sketchGradientTransforms.set(item, f.gradientTransform)
         return item
@@ -579,10 +814,16 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       get hasClippingMask() { return host('readSketchMask', { id: node.id }).masksSiblings },
       set hasClippingMask(value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
       setHasClippingMask: function (value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
+      setNameIsFixed: function (value) {
+        if (node.type !== 'TEXT' || (value !== 0 && value !== 1 && value !== false && value !== true)) throw new Error('invalid_value: setNameIsFixed requires a text layer and boolean or 0/1')
+        __touchApi()
+        __sketch2026Call('setLayerFlag', { id: node.id, flag: 'nameIsFixed', value: Boolean(value) })
+      },
       isClippingMask: function () { return host('readSketchMask', { id: node.id }).masksSiblings },
       styleAttributes: function () { return __sketchTextStyleAttributes(node) },
       addAttribute_value_forRange: function (name, value, range) { __sketchAddAttributeForRange(node, name, value, range) },
       immutableModelObject: function () { return __makeLocalSketchModelObject(node, 'layer') },
+      children: function () { return legacyLayer(node).children() },
       parentPage: function () {
         let cur = node
         let guard = 0
@@ -592,6 +833,14 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         }
         return null
       },
+    }
+    // Automate Sketch's selected-mask command invokes the native Cocoa getter
+    // as a method. Keep the existing property getter/setter for other guests.
+    if (figma.pluginId === 'com.ashung.hung.automate_sketch' && figma.command === 'toggle_mask_for_selected_layers') {
+      Object.defineProperty(obj, 'hasClippingMask', {
+        value: function () { return host('readSketchMask', { id: node.id }).masksSiblings },
+        configurable: true,
+      })
     }
     return __augmentSketchNativeLayer(obj, node, true)
   }
@@ -617,6 +866,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         }
         host('setSketchPageLayers', { id: pageNode.id, ids: ids })
       },
+      get sketchObject() { return legacyLayer(pageNode) },
       get selectedLayers() { return makeSelection(pageNode) },
       get canvasLevelFrames() {
         // Reuse the Artboard classification without including nested Artboards in this Page query.
@@ -873,7 +1123,8 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       adjustToFit: function () {
         const kind = sketchTypeOf(node)
-        if (node.type !== 'SECTION' && (kind === 'Group' || kind === 'Artboard')) host('fitSketchGroup', { id: node.id })
+        if (node.type === 'TEXT') host('fitSketchText', { id: node.id })
+        else if (node.type !== 'SECTION' && (kind === 'Group' || kind === 'Artboard')) host('fitSketchGroup', { id: node.id })
         return this
       },
       scale: function (factor, options) {
@@ -1415,6 +1666,17 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         if (!p || p.type === 'DOCUMENT') return null
         return legacyLayer(p)
       },
+      // Native parentArtboard() is local to the current authored page and returns
+      // the nearest Sketch-classified artboard, not an arbitrary Figma frame.
+      parentArtboard: function () {
+        let cur = node.parent
+        let guard = 0
+        while (cur && cur.type !== 'PAGE' && cur.type !== 'DOCUMENT' && guard++ < 64) {
+          if (sketchTypeOf(cur) === 'Artboard') return legacyLayer(cur)
+          cur = cur.parent
+        }
+        return null
+      },
       // Legacy Sketch children() visits all descendants; layers() stays shallow.
       children: function () {
         const pending = obj.layers().reverse()
@@ -1475,14 +1737,39 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         }
       },
       isVisible: function () { return node.visible !== false },
+      setIsVisible: function (value) {
+        if (node.type === 'PAGE' || node.type === 'DOCUMENT') throw new Error('unsupported_api: setIsVisible requires a scene layer')
+        node.visible = Boolean(value)
+        return obj
+      },
       isLocked: function () { return !!node.locked },
       isSelected: function () { return (figma.currentPage.selection || []).some(function (item) { return item && item.id === node.id }) },
       containsLayers: function () {
-        return node.type === 'PAGE' || node.type === 'GROUP' || node.type === 'FRAME' ||
-          node.type === 'COMPONENT' || node.type === 'INSTANCE' || node.type === 'SECTION'
+        // A container's ability to hold layers is distinct from having any.
+        // Respect the visible legacy child list, including transient ordering
+        // and detach operations, without materializing wrappers on the normal path.
+        if (virtualChildOrder.has(node.id)) return obj.layers().length > 0
+        return Array.isArray(node.children) && node.children.some(function (child) {
+          return !detachedLegacyNodes.has(child.id)
+        })
+      },
+      // Read-only legacy export preset collection used by Sketch commands.
+      // Reuse the same safe snapshot projection as the modern JS API.
+      exportOptions: function () {
+        return { exportFormats: function () { return legacyList(wrapLayer(node).exportFormats || []) } }
       },
       sharedStyleID: function () { return host('readSketchSharedStyle', { id: node.id })?.id || null },
       stringValue: function () { return node.type === 'TEXT' ? node.characters : '' },
+      ...(node.type === 'TEXT' ? { adjustFrameToFit: function () { host('sketchAdjustTextFrameToFit', { id: node.id }); return obj } } : {}),
+      isEditingText: function () { return node.type === 'TEXT' && host('sketchActiveTextRange', { id: node.id }) !== null },
+      editingDelegate: function () {
+        if (node.type !== 'TEXT') throw new Error('invalid_value: editingDelegate requires a text layer')
+        return { textView: function () { return { selectedRange: function () {
+          const range = host('sketchActiveTextRange', { id: node.id })
+          if (!range) throw new Error('invalid_value: text layer has no active edit range')
+          return range
+        } } } }
+      },
       insertLayer_atIndex: function (child, index) {
         if (!child || child.__transient) return
         const target = child._figmaNode || child
@@ -1640,9 +1927,14 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         return legacyList(ids.map(function (id) { return figma.getNodeById(id) }).filter(Boolean).map(legacyLayer))
       }
       obj.selectedLayers = function () {
-        return { layers: function () {
+        const readSelection = function () {
           return figma.currentPage.id === node.id ? legacySelection() : legacyList([])
-        } }
+        }
+        // Modern Sketch returns a directly enumerable selection; retain the
+        // older selectedLayers().layers() accessor for legacy commands.
+        const selection = readSelection()
+        Object.defineProperty(selection, 'layers', { value: readSelection })
+        return selection
       }
     }
     __installSketchRulerSurface(obj, node, __touchApi, figma, legacyLayer, __cocoaBridge.makeRectValue)
@@ -2296,6 +2588,8 @@ ${SKETCH_FIND_SOURCE}
   }
 
   const dom = {
+    // Some released Sketch scripts access the same compatibility version via sketch/dom.
+    version: { sketch: '101.0', api: '1.0.0' },
     Document: Document,
     Layer: Layer,
     Page: Page,
@@ -2362,12 +2656,21 @@ ${SKETCH_FIND_SOURCE}
     export: exportLayers,
     getLibraries: function (document) { return Library.getLibraries(document) },
     getStringFromUser: UI.getStringFromUser,
-    version: { sketch: '101.0', api: '1.0.0' },
+    version: dom.version,
   })
   // Legacy Sketch API 1.x property (context.api().selectedDocument), used by
   // released plugins such as Groupie (#4249). Defined as a getter so every read
   // sees the current active document facade.
   Object.defineProperty(sketch, 'selectedDocument', { enumerable: true, get: makeDocument })
+  // CocoaScript context.api() historically returns nil when a modal is cancelled
+  // (Paddy 1.0.7 checks it explicitly). Keep the separate Sketch JS UI default
+  // semantics for require('sketch') / require('sketch/ui').
+  const legacyContextApi = Object.create(Object.getPrototypeOf(sketch), Object.getOwnPropertyDescriptors(sketch))
+  legacyContextApi.getStringFromUser = function (msg, initialValue) {
+    __touchApi()
+    return __sketchGetStringFromUserBridge(isPromptSuspendError, msg, initialValue, true)
+  }
+
 
   const __cocoaTextOf = function (value) {
     if (value && typeof value === 'object' && typeof value.__sketchText === 'string') return value.__sketchText
@@ -2423,6 +2726,7 @@ ${SKETCH_MODEL_ARCHIVE_SHIM}${SKETCH_TEXT_BASELINE_SHIM}${SKETCH_PATH_SHIM}${SKE
   const palette = __createSketchPaletteApi(host, __touchApi)
   return {
     sketch: sketch,
+    legacyContextApi: legacyContextApi,
     dom: dom,
     ui: UI,
     settings: Settings,

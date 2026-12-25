@@ -302,7 +302,9 @@ fn adjusted_image_pixels_match_the_cpu_srgb_core_and_keep_premultiplication() {
 
 #[test]
 fn geometric_shadow_gate_matches_the_cpu_knockout_conditions() {
-    let ok = || geometric_shadow_gate(false, "shadow", true, Some(false), false, false, true);
+    use crate::shadow_optics::geometric_shadow_gate;
+    let ok =
+        || geometric_shadow_gate(false, "shadow", true, Some(false), false, false, true, false);
     assert!(ok());
     assert!(!geometric_shadow_gate(
         true,
@@ -311,7 +313,8 @@ fn geometric_shadow_gate_matches_the_cpu_knockout_conditions() {
         Some(false),
         false,
         false,
-        true
+        true,
+        false
     ));
     assert!(!geometric_shadow_gate(
         false,
@@ -320,13 +323,73 @@ fn geometric_shadow_gate_matches_the_cpu_knockout_conditions() {
         Some(false),
         false,
         false,
-        true
+        true,
+        false
     ));
     assert!(!geometric_shadow_gate(
         false,
         "shadow",
         false,
         Some(false),
+        false,
+        false,
+        true,
+        false
+    ));
+    assert!(!geometric_shadow_gate(
+        false,
+        "shadow",
+        true,
+        Some(true),
+        false,
+        false,
+        true,
+        false
+    ));
+    assert!(!geometric_shadow_gate(
+        false, "shadow", true, None, false, false, true, false
+    ));
+    assert!(!geometric_shadow_gate(
+        false,
+        "shadow",
+        true,
+        Some(false),
+        true,
+        false,
+        true,
+        false
+    ));
+    assert!(!geometric_shadow_gate(
+        false,
+        "shadow",
+        true,
+        Some(false),
+        false,
+        true,
+        true,
+        false
+    ));
+    assert!(!geometric_shadow_gate(
+        false,
+        "shadow",
+        true,
+        Some(false),
+        false,
+        false,
+        false,
+        false
+    ));
+    // Visible Glass effects keep their body silhouette for outer shadows unless
+    // show_shadow_behind_node is explicitly true.
+    assert!(geometric_shadow_gate(
+        false, "shadow", true, None, false, false, false, true
+    ));
+    assert!(geometric_shadow_gate(
+        false,
+        "shadow",
+        true,
+        Some(false),
+        false,
         false,
         false,
         true
@@ -338,36 +401,7 @@ fn geometric_shadow_gate_matches_the_cpu_knockout_conditions() {
         Some(true),
         false,
         false,
-        true
-    ));
-    assert!(!geometric_shadow_gate(
-        false, "shadow", true, None, false, false, true
-    ));
-    assert!(!geometric_shadow_gate(
-        false,
-        "shadow",
-        true,
-        Some(false),
-        true,
         false,
         true
-    ));
-    assert!(!geometric_shadow_gate(
-        false,
-        "shadow",
-        true,
-        Some(false),
-        false,
-        true,
-        true
-    ));
-    assert!(!geometric_shadow_gate(
-        false,
-        "shadow",
-        true,
-        Some(false),
-        false,
-        false,
-        false
     ));
 }

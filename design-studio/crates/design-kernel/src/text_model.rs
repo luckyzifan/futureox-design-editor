@@ -165,13 +165,10 @@ pub(crate) fn validate_node_with_color(
                 .color
                 .as_ref()
                 .is_some_and(|c| crate::color::pixel(color_management, c, 1.).is_err())
-            || run.link.as_ref().is_some_and(|s| {
-                s.len() > 4096
-                    || s.bytes().any(|b| b < 0x20 || b == 0x7f)
-                    || !(s.starts_with("https://")
-                        || s.starts_with("http://")
-                        || s.starts_with("mailto:"))
-            })
+            || run
+                .link
+                .as_ref()
+                .is_some_and(|s| !crate::prototype::valid_text_link_url(s))
             || run.start >= run.end
             || !boundaries.contains(run.start)
             || !boundaries.contains(run.end)

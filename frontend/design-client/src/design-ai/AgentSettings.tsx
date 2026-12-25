@@ -14,6 +14,7 @@ import {
   Brain,
   Cpu,
   Image as ImageIcon,
+  LayoutTemplate,
   Plug,
   Shield,
   Sparkles,
@@ -37,11 +38,13 @@ import {
   MemorySection,
   RoutingPrivacySection,
   SkillsSection,
+  TemplatesSection,
   UsageSection,
   type ExternalMcpServerView,
   type SkillView,
 } from './SettingsSections'
 import { DesignImageAssistant } from './DesignImageAssistant'
+import { MakeKitsSection } from './MakeKitsSection'
 import './design-agent.css'
 import { AppSelect } from '../AppSelect'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
@@ -54,10 +57,12 @@ export type AgentSettingsSectionId =
   | 'usage'
   | 'mcp'
   | 'skills'
+  | 'templates'
   | 'images'
   | 'image'
   | 'memory'
   | 'knowledge'
+  | 'makeKits'
 
 function refused(result: Exclude<DesktopResult, { status: 'ok' }>, en: boolean) {
   return result.status === 'cancelled' ? (en ? 'Cancelled' : '已取消') : result.message
@@ -407,6 +412,7 @@ export function AgentSettings({
       items: [
         { id: 'mcp', label: en ? 'MCP Servers' : 'MCP 服务器', icon: Plug, badge: mcpServers.length ? `${mcpServers.filter(s => s.connected).length}/${mcpServers.length}` : undefined },
         { id: 'skills', label: en ? 'Design Skills' : '设计技能', icon: Sparkles, badge: skills.length ? String(skills.filter(s => s.enabled).length) : undefined },
+        { id: 'templates', label: en ? 'Workflow Templates' : '工作流模板', icon: LayoutTemplate },
         { id: 'images', label: en ? 'Image AI' : '图像生成', icon: ImageIcon },
       ],
     },
@@ -416,6 +422,7 @@ export function AgentSettings({
       items: [
         { id: 'memory', label: en ? 'Design Memory' : '设计记忆', icon: Brain },
         { id: 'knowledge', label: en ? 'Knowledge Base' : '规范知识库', icon: BookOpen },
+        { id: 'makeKits', label: en ? 'Make Kits' : 'Make Kits 套件', icon: BookOpen },
       ],
     },
   ]
@@ -735,6 +742,10 @@ export function AgentSettings({
           <SkillsSection skills={skills} onRefresh={() => refresh(false)} onNotify={notify} />
         )}
 
+        {section === 'templates' && (
+          <TemplatesSection editor={editor} skills={skills} onNotify={notify} />
+        )}
+
         {section === 'images' && (
           <div className="nomi-sec-stack">
             <div className="settings-card">
@@ -755,6 +766,10 @@ export function AgentSettings({
 
         {section === 'knowledge' && (
           <KnowledgeSection editor={editor} onNotify={notify} />
+        )}
+
+        {section === 'makeKits' && (
+          <MakeKitsSection editor={editor} onNotify={notify} />
         )}
       </div>
     </div>

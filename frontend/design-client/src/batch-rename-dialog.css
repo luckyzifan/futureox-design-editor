@@ -25,6 +25,12 @@
 .batch-rename-options { display: flex; flex-wrap: wrap; gap: 16px; }
 .batch-rename-toggle { display: inline-flex; gap: 8px; align-items: center; margin: 12px 0 8px; font-size: 12px; cursor: pointer; }
 .batch-rename-toggle input { accent-color: var(--workspace-accent); margin: 0; }
+.batch-rename-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 12px 0 6px; }
+.batch-rename-preview-head h3 { margin: 0; }
+.batch-rename-reverse { padding: 3px 8px; min-height: 26px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); font-size: 11px; cursor: pointer; }
+.batch-rename-reverse:disabled { opacity: .5; cursor: default; }
+.batch-rename-preview tbody tr[draggable="true"] { cursor: grab; }
+.batch-rename-options .app-select { min-width: 120px; }
 .batch-rename-preview { max-height: 200px; overflow: auto; border: 1px solid var(--workspace-border); border-radius: 8px; }
 .batch-rename-preview table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; font-size: 12px; }
 .batch-rename-preview th, .batch-rename-preview td { padding: 6px 10px; border-bottom: 1px solid var(--workspace-border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

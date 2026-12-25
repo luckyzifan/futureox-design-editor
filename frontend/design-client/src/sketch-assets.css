@@ -9,7 +9,6 @@
   background: var(--workspace-panel);
   color: var(--workspace-text);
   font-size: 12px;
-  &[data-view-mode="list"] { --asset-tile: 126px; }
   button { color: inherit; font: inherit; }
   h3 { margin: 6px 0 12px; padding-inline: 10px; font-weight: 650; font-size: 11.5px; }
   .sketch-components-bar, .sketch-components-controls { display: contents; }
@@ -46,6 +45,8 @@
     button:hover { background: var(--workspace-hover); }
   }
   .asset-new { width: var(--sketch-tool-size); left: calc(var(--asset-left) + 9px); }
+  .asset-place[data-count] { width: auto; min-width: var(--sketch-tool-size); padding: 0 9px; gap: 4px; }
+  .asset-place-count { font-size: 10.5px; line-height: 1; font-weight: 650; }
   .asset-place[data-color] { margin-left: calc(var(--sketch-tool-size) + 8px); }
   .asset-size {
     right: calc(var(--asset-right) + 9px); width: 52px; gap: 4px;
@@ -115,6 +116,13 @@
     > * { min-width: 0; overflow: auto; }
   }
   .sketch-asset-folders { padding: 46px 8px 40px; }
+  .asset-groups-heading {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 0 4px 0 6px; margin-top: 8px; font-size: 11px; color: var(--workspace-muted);
+    button { border: 0; background: transparent; color: inherit; font-size: 10.5px; padding: 2px 4px; border-radius: 4px; }
+    button:hover:enabled { background: var(--workspace-hover); }
+    button:disabled { opacity: .45; }
+  }
   .asset-preview-backdrop {
     display: flex; gap: 3px; margin: 0 0 8px;
     button {
@@ -178,11 +186,36 @@
       &[aria-pressed="true"] { color: inherit; }
       &[aria-pressed="true"] .asset-preview { outline: 2px solid var(--workspace-accent); outline-offset: 0; box-shadow: 0 2px 4px #585afe40; }
     }
+    ul[data-list-mode] { gap: 4px; }
+    ul[data-list-mode] .asset-select {
+      display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 10px;
+      height: 52px; padding: 4px 8px; border-radius: 8px;
+      .asset-preview { width: 44px; height: 44px; aspect-ratio: auto; margin: 0; border-radius: 7px; }
+      .asset-name { grid-column: 2; align-self: end; }
+      small { grid-column: 2; align-self: start; font-size: 11px; }
+      &[aria-pressed="true"] { background: color-mix(in srgb, var(--workspace-accent) 12%, transparent); }
+    }
     .sketch-component-actions {
       position: absolute; top: 5px; right: 5px; opacity: 0; pointer-events: none;
       button { border: 0; border-radius: 5px; padding: 5px; background: var(--workspace-panel); margin-inline-start: 2px; }
     }
     li:is(:hover,:focus-within) .sketch-component-actions { opacity: 1; pointer-events: auto; }
+    &[data-view-mode="list"] {
+      padding: 12px 16px;
+      ul { display: flex; flex-direction: column; gap: 4px; }
+      section + section { margin-top: 18px; }
+      h3 { margin-bottom: 10px; }
+      .asset-select {
+        display: grid; grid-template-columns: 56px minmax(0, 1fr); grid-template-rows: auto auto;
+        column-gap: 12px; align-items: center; min-height: 64px; padding: 4px 8px; border-radius: 8px;
+      }
+      .asset-select:hover { background: var(--workspace-hover); }
+      .asset-select[aria-pressed="true"] { background: var(--workspace-selected); }
+      .asset-preview { grid-row: 1 / span 2; width: 56px; height: 56px; aspect-ratio: auto; margin: 0; border-radius: 8px; }
+      .asset-name { align-self: end; padding-right: 72px; }
+      small { align-self: start; padding-right: 72px; }
+      .sketch-component-actions { top: 50%; right: 8px; translate: 0 -50%; }
+    }
   }
   .asset-preview {
     display: grid; place-items: center; aspect-ratio: 1; border-radius: 10px; overflow: hidden;
@@ -204,6 +237,12 @@
     }
     .asset-paint { border-radius: 6px; }
     .asset-source { width: 85%; height: 85%; overflow: hidden; display: grid; place-items: center; }
+    .asset-variant-preview { position: relative; width: 100%; height: 100%; display: grid; place-items: center; overflow: hidden; }
+    .asset-variant-badge {
+      position: absolute; right: 5px; bottom: 5px; display: inline-flex; align-items: center; justify-content: center;
+      min-width: 18px; height: 18px; padding: 0 4px; border-radius: 5px;
+      background: var(--workspace-panel); color: var(--workspace-text); box-shadow: 0 1px 3px #00000022;
+    }
     img { min-width: 0; min-height: 0; width: 100%; height: 100%; object-fit: contain; }
     b { font-size: 36px; }
   }
@@ -236,6 +275,20 @@
     .asset-spectrum { display: grid; gap: 10px; }
     .asset-spectrum [role=application] { height: 150px; }
     .asset-spectrum [role=slider] { height: 11px; }
+    .asset-variants { display: grid; gap: 8px; margin-top: 16px; }
+    .asset-variants h3 { margin: 0; }
+    .asset-variant-inspector-preview {
+      width: 96px; height: 96px; border-radius: 10px; overflow: hidden; display: grid; place-items: center;
+      background: color-mix(in srgb, var(--workspace-text) 4%, var(--workspace-panel));
+    }
+    .asset-variant-inspector-preview .asset-source { width: 85%; height: 85%; overflow: hidden; display: grid; place-items: center; }
+    .asset-variant-inspector-preview img { width: 100%; height: 100%; object-fit: contain; }
+    .asset-variant-inspector-preview .asset-variant-badge { display: none; }
+    .asset-variant-axis { display: grid; gap: 4px; font-size: 11px; color: var(--workspace-muted); }
+    .asset-variant-axis .app-select { width: 100%; min-width: 0; }
+    .asset-variant-axis .app-select-trigger { width: 100%; min-width: 0; }
+    .asset-variants > button { padding: 7px 8px; border-radius: 7px; background: var(--workspace-hover); }
+    .asset-variants > button:disabled { opacity: .5; }
   }
   :is(.sketch-asset-body,.sketch-color-variable-form) input {
     width: 100%; min-width: 0; padding: 0 7px; height: 25px; border: 0; border-radius: 6px;
@@ -279,8 +332,25 @@
   button:hover:enabled { background: var(--workspace-hover); }
 }
 
+.sketch-replacement-panel .sketch-asset-picker-body {
+  display: flex; align-items: flex-start; gap: 10px; min-height: 0;
+  .sketch-asset-picker-list { flex: 1 1 auto; min-width: 0; margin: 0; }
+  .sketch-asset-picker-large {
+    width: 168px; flex: 0 0 168px; padding: 8px; box-sizing: border-box;
+    border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-field);
+  }
+  .sketch-asset-picker-large-frame {
+    display: grid; width: 100%; aspect-ratio: 1; place-items: center; overflow: hidden;
+    border-radius: 7px; background: #ffffff; box-shadow: inset 0 0 0 1px var(--workspace-border);
+    .asset-source { width: 86%; height: 86%; }
+    .asset-source img { width: 100%; height: 100%; object-fit: contain; }
+  }
+  .sketch-asset-picker-large strong { display: block; overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+  .sketch-asset-picker-large small { display: block; color: var(--workspace-muted); font-size: 10.5px; }
+  .sketch-asset-picker-large p { margin: 0; max-height: 4.2em; overflow: hidden; color: var(--workspace-muted); font-size: 10.5px; line-height: 1.4; }
+}
 .sketch-replacement-panel .sketch-asset-picker-list {
-  list-style: none; margin: 8px 0; padding: 0; max-height: 240px; overflow: auto;
+  list-style: none; margin: 0; padding: 0; max-height: 240px; overflow: auto;
   border: 1px solid var(--workspace-border); border-radius: 8px;
   .sketch-asset-picker-option {
     display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 8px;
@@ -289,16 +359,78 @@
   }
   .sketch-asset-picker-option:hover,
   .sketch-asset-picker-option[aria-selected="true"] { background: var(--workspace-selected); }
-  .sketch-asset-picker-preview { width: 28px; height: 28px; flex: none; display: grid; place-items: center; overflow: hidden; border-radius: 5px; background: #ffffff14; }
+  .sketch-asset-picker-preview { width: 32px; height: 32px; flex: none; display: grid; place-items: center; overflow: hidden; border-radius: 5px; background: #ffffff14; }
+  .sketch-asset-picker-preview .asset-source { width: 100%; height: 100%; display: grid; place-items: center; overflow: hidden; }
   .sketch-asset-picker-preview img { width: 100%; height: 100%; object-fit: contain; }
+  .sketch-asset-picker-preview .asset-source { width: 86%; height: 86%; }
+  .sketch-asset-picker-preview .asset-color-chip { width: 17px; height: 17px; border-radius: 50%; box-shadow: inset 0 0 0 1px #0002; }
+  .sketch-asset-picker-text { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 1px; }
   .sketch-asset-picker-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sketch-asset-picker-source { flex: none; color: var(--workspace-muted); font-size: 10.5px; }
+  .sketch-asset-picker-variant { flex: none; padding: 1px 5px; border-radius: 4px; background: #585afe1f; color: var(--workspace-accent); font-size: 9.5px; line-height: 14px; }
 }
+
+.sketch-asset-picker-search-row { display: flex; align-items: center; gap: 6px; }
+.sketch-asset-picker-search-row input { flex: 1; min-width: 0; }
+.sketch-asset-picker-command {
+  flex: none; display: inline-flex; align-items: center; gap: 4px; height: 27px; padding: 0 7px;
+  border: 1px solid var(--workspace-border); border-radius: 7px; background: var(--workspace-field);
+  color: var(--workspace-text); font-size: 11px; white-space: nowrap;
+}
+.sketch-asset-picker-pathbar { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.sketch-asset-picker-filter-trigger {
+  flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 7px;
+  border: 1px solid var(--workspace-border); border-radius: 7px; background: var(--workspace-field);
+  color: var(--workspace-text); font-size: 11px;
+  span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+.sketch-asset-picker-clear-filter {
+  flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px;
+  background: var(--workspace-hover); color: var(--workspace-text);
+}
+.sketch-asset-picker-filter-menu {
+  position: absolute; z-index: 3; left: 16px; right: 16px; max-height: 220px; overflow: auto; padding: 4px;
+  display: grid; gap: 1px; border: 1px solid var(--workspace-border); border-radius: 8px;
+  background: var(--workspace-panel); box-shadow: 0 6px 20px #00000024;
+  button { text-align: left; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 11.5px; }
+  button[aria-checked="true"], button:hover { background: var(--workspace-hover); }
+}
+.sketch-replacement-panel > form { position: relative; }
+.sketch-asset-picker-options { display: flex; flex-wrap: wrap; gap: 4px; }
+.sketch-asset-picker-options:empty { display: none; }
+.sketch-asset-picker-toggle {
+  display: inline-flex; align-items: center; gap: 4px; height: 25px; padding: 0 6px;
+  border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field);
+  color: var(--workspace-text); font-size: 10.5px; line-height: 1;
+  kbd { margin-left: 2px; padding: 1px 3px; border-radius: 3px; background: var(--workspace-hover); font: inherit; font-size: 9.5px; color: var(--workspace-muted); }
+  &[aria-pressed="true"] { border-color: var(--workspace-accent); color: var(--workspace-accent); }
+}
+.sketch-asset-picker-guidance {
+  display: grid; gap: 6px; padding: 8px; border: 1px solid #d9941c66; border-radius: 8px;
+  background: #d9941c14; color: var(--workspace-text); font-size: 11px; line-height: 1.4;
+}
+.sketch-asset-picker-guidance-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.sketch-asset-picker-guidance-actions button {
+  height: 25px; padding: 0 8px; border: 1px solid var(--workspace-border); border-radius: 6px;
+  background: var(--workspace-panel); color: var(--workspace-text); font: inherit; font-size: 11px;
+}
+.sketch-replacement-panel .sketch-asset-picker-list .sketch-asset-picker-group {
+  display: flex; align-items: center; gap: 5px; width: 100%; padding: 5px 8px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--workspace-muted); font: inherit; font-size: 11px; font-weight: 650; text-align: left;
+}
+.sketch-replacement-panel .sketch-asset-picker-list .sketch-asset-picker-group[aria-expanded="true"] svg { transform: rotate(90deg); }
+.sketch-replacement-panel .sketch-asset-picker-list .sketch-asset-picker-option:disabled { opacity: .5; }
 
 .editor-shell[data-ui-mode="sketch"] .component-panel {
   .sketch-source-actions { padding-top: 0; }
   .sketch-source-actions button[aria-pressed="true"] { color: var(--workspace-accent); }
   .sketch-instance-swap-search { width: 100%; box-sizing: border-box; height: 27px; margin-bottom: 5px; padding: 0 8px; border: 1px solid var(--workspace-border); border-radius: 7px; background: var(--workspace-field); color: var(--workspace-text); font: inherit; }
+  .sketch-swap-option { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .sketch-swap-option-preview { width: 28px; height: 28px; flex: none; display: grid; place-items: center; overflow: hidden; border-radius: 5px; background: #00000010; }
+  .sketch-swap-option-preview .asset-source { width: 85%; height: 85%; display: grid; place-items: center; overflow: hidden; }
+  .sketch-swap-option-preview img { width: 100%; height: 100%; object-fit: contain; }
+  .sketch-swap-option > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .app-select-option:has(.sketch-swap-option) { min-height: 36px; }
   .labeled-select select { padding: 0 6px; min-width: 0; line-height: normal; }
   .sketch-instance-choice {
     display: flex; align-items: center; gap: 7px; min-width: 0; height: 35px;

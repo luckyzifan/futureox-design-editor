@@ -8,6 +8,8 @@ import { stackOrder } from './layer-order'
 import { safeAlignment } from './layout-properties'
 import { usePropertyText } from './property-interface-messages'
 import { LAYOUT_GAP_LIMIT, type AutoLayout, type StackingOrder } from './model'
+import type { Editor } from './engine'
+import { deriveSketchPaddingState, setSketchPaddingState, useSketchPaddingState, type SketchPaddingState } from './sketch-padding-mode'
 import './sketch-stack-controls.css'
 
 type Alignment = NonNullable<AutoLayout['sketchWrapAlignment']>
@@ -18,9 +20,11 @@ type Props = {
   update: (patch: Partial<AutoLayout>) => void
   setOrder: (order: StackingOrder) => void
   remove: () => void
+  editor?: Editor
+  nodeId?: string
 }
 
-export function SketchStackControls({layout,units,suggestions,update,setOrder,remove}: Props) {
+export function SketchStackControls({layout,units,suggestions,update,setOrder,remove,editor,nodeId}: Props) {
   const { locale, tr } = usePropertyText()
   const t = (zh: string, en: string) => locale === 'en' ? en : zh
   const vertical = layout.mode === 'vertical'
@@ -35,7 +39,6 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
     </>}
   </>
   const itemAlign = safeAlignment(layout.align)
-  const block = layout.alignContent ?? layout.sketchWrapAlignment ?? 'start'
   const Axis = vertical ? AlignVerticalJustifyStart : AlignHorizontalJustifyStart
   const Cross = vertical ? AlignHorizontalJustifyStart : AlignVerticalJustifyStart
   const id = useId()
@@ -89,19 +92,38 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
       try { if (el.hidePopover && el.matches(':popover-open')) el.hidePopover() } catch { /* jsdom has no :popover-open */ }
     }
   }, [opened])
-  const [individual,setIndividual] = useState(false)
-  const [link,setLink] = useState(false)
+  const sharedPadding = useSketchPaddingState(editor, nodeId, layout)
+  const [localPadding, setLocalPadding] = useState<SketchPaddingState>(() => deriveSketchPaddingState(layout))
+  const paddingState = editor && nodeId ? sharedPadding : localPadding
+  const setPaddingState = (next: SketchPaddingState) => {
+    if (editor && nodeId) setSketchPaddingState(editor, nodeId, next)
+    else setLocalPadding(next)
+  }
+  const { individual, link } = paddingState
   const [top,right,bottom,left] = layout.padding
-  const separated = individual || top !== bottom || left !== right
+  const separated = individual || (!link && (top !== bottom || left !== right))
   const changePadding = (i: number, value: number) => {
     const padding = [...layout.padding] as AutoLayout['padding']
-    if (link) padding.fill(value)
-    else {
+    if (link) {
+      if (i % 2 === 1) {
+        // Horizontal is the linked primary value; editing it keeps all four paired.
+        padding.fill(value)
+      } else {
+        // Editing the paired vertical placeholder unpairs vertical from horizontal.
+        padding[0] = value
+        padding[2] = value
+        setPaddingState({ individual: false, link: false })
+      }
+    } else {
       padding[i] = value
-      if (!separated) padding[(i + 2) % 4] = value
+      if (!separated || !individual) padding[(i + 2) % 4] = value
     }
     update({padding})
   }
+  const justify = safeAlignment(layout.justify)
+  const block = layout.alignContent ?? layout.sketchWrapAlignment ?? 'start'
+  const gapAuto = justify.startsWith('space-')
+  const lineGapAuto = block.startsWith('space-')
   const settings = t('层叠设置','Stack Settings')
   const wrap = t('在堆栈中换行项目','Wrap items in stack')
   const paddingMode = t('切换单独填充','Toggle individual padding')
@@ -143,6 +165,7 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
         onChange={e=>update({justify:e.currentTarget.value as Alignment})}>{options(vertical,true)}</SketchSelect></label>
       <UnitNumberField label={tr('项目间距')} historyLabel="项目间距" unit="length" diagnosticFamily={2}
         unitScale={vertical?units.y:units.x} caption={vertical?'↕':'↔'} value={layout.gap}
+        displayText={gapAuto ? 'Auto' : undefined} disabled={gapAuto}
         min={-LAYOUT_GAP_LIMIT} max={LAYOUT_GAP_LIMIT} onChange={gap=>update({gap})}/>
       <label><Cross size={13}/><SketchSelect aria-label={tr('交叉轴对齐')} value={itemAlign} onChange={e=>update({
         align:e.currentTarget.value as AutoLayout['align'], ...(layout.wrap && !layout.alignContent ? {sketchWrapAlignment:block} : {}),
@@ -155,6 +178,7 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
           onChange={e=>update({alignContent:undefined,sketchWrapAlignment:e.currentTarget.value as Alignment})}>{options(!vertical,true)}</SketchSelect></label>
         <UnitNumberField label={tr('换行间距')} historyLabel="换行间距" unit="length" diagnosticFamily={2}
           unitScale={vertical?units.x:units.y} caption={vertical?'↔':'↕'} value={layout.lineGap}
+          displayText={lineGapAuto ? 'Auto' : undefined} disabled={lineGapAuto}
           min={-LAYOUT_GAP_LIMIT} max={LAYOUT_GAP_LIMIT} onChange={lineGap=>update({lineGap})}/>
       </>}
     </div>
@@ -163,20 +187,17 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
         const label = separated ? ['上内边距','右内边距','下内边距','左内边距'][i] : i ? '水平内边距' : '垂直内边距'
         return <UnitNumberField label={tr(label)} key={i} historyLabel={label} unit="length" diagnosticFamily={2}
           unitScale={i%2 ? units.x:units.y} caption={separated ? ['↑','→','↓','←'][i] : i ? '⇥' : '↧'}
+          placeholder={!separated && link && i === 0 ? String(layout.padding[3]) : undefined}
           value={layout.padding[i]} min={0} max={1e5} onChange={value=>changePadding(i,value)}/>
       })}
       <button type="button" title={paddingMode} aria-label={paddingMode} aria-pressed={separated} onClick={()=>{
         const next = !separated
-        setIndividual(next)
-        // Individual fields own one side each; leaving Link active would
-        // silently write the edited value to all four sides again.
-        if (next) setLink(false)
-        if (separated && (top !== bottom || left !== right)) update({padding:[top,left,top,left]})
+        setPaddingState({individual: next, link: next ? false : link})
+        if (separated && !next && (top !== bottom || left !== right)) update({padding:[top,left,top,left]})
       }}><SquareDashed size={14}/></button>
       <button type="button" title={paddingLink} aria-label={paddingLink} aria-pressed={link} onClick={()=>{
-        if (link) { setLink(false); return }
-        setLink(true)
-        setIndividual(false)
+        if (link) { setPaddingState({individual, link:false}); return }
+        setPaddingState({individual:false, link:true})
         if (top !== right || top !== bottom || top !== left) update({padding:[top,top,top,top]})
       }}><Square size={14}/></button>
     </div>

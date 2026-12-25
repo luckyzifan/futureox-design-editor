@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent as ReactDragEvent } from 'react'
 import { HostFileInput } from './HostFileInput'
 import { ImagePlus, Trash2 } from 'lucide-react'
 import { usePropertyText, blendModeLabel } from './property-interface-messages'
@@ -37,8 +37,8 @@ import { MenuSelect, type MenuSelectOption } from './MenuSelect'
 import { AppSelect } from './AppSelect'
 import { formatPercent } from './numeric-expression'
 import { interfacePreference } from './interface-preference'
-import { rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
-import { applyGradientStops, flipGradientStops, rememberNewGradientInterpolation, sketchClassicInterpolation } from './gradient-paint-editing'
+import { gradientStopColor, rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
+import { applyGradientInterpolation, applyGradientStops, flipGradientStops, gradientCssInterpolation, rememberNewGradientInterpolation } from './gradient-paint-editing'
 import type { PencilCap } from './freehand'
 import type { Editor } from './engine'
 import {
@@ -48,7 +48,10 @@ import {
   type PatternTile,
   defaultImageAdjust,
   defaultPatternTile,
+  uid,
 } from './model'
+import { defaultShaderDefinition } from './shader-model'
+import { ShaderControls } from './ShaderControls'
 import { imageData, GIF_FIRST_FRAME_RULE, RASTER_MIME_ACCEPT } from './image-import'
 import { dataUrlImageSize, materializedImageTransform, rotateImageTransform } from './image-crop'
 import { kernelNoiseFillPreset } from './kernel/picking'
@@ -64,7 +67,9 @@ import {
   subscribePatternSourcePick,
 } from './pattern-source-picker'
 import { requestBitmapEdit, resizeSelectionToOriginalSize } from './bitmap-pixel-edit'
+import { recentImagesStore, useRecentImages } from './recent-images'
 import { textRunColorAtRange, useActiveTextEditRange } from './active-text-edit'
+import { capturePointerIds } from './pointer-gestures'
 
 export const PAINT_BLENDS: Blend[] = [
   'normal',
@@ -141,6 +146,8 @@ export function preparePaintForKind(paint: Paint, next: Paint['kind']): Paint {
   } else {
     delete out.mesh
   }
+  if (next === 'shader') out.shader = out.shader ?? defaultShaderDefinition(uid())
+  else delete out.shader
   if (isEditableGradient(next)) {
     // A solid fill keeps a legacy default stop pair until it becomes a
     // gradient. Never carry that stale/hard-coded pair across the conversion:
@@ -224,6 +231,7 @@ export function PaintEditor({
   const activeTextFill = channel === 'fill' && p.kind === 'solid' && !!activeTextRange &&
     ownerNode?.kind === 'text' && !!editor?.state.doc.nodes[nodeId ?? '']
   const activeTextColor = activeTextFill ? textRunColorAtRange(ownerNode, activeTextRange, p.color) : p.color
+  const recentImages = useRecentImages()
   const ownerPaintIndex = ownerNode
     ? channel === 'fill'
       ? ownerNode.fills.findIndex(entry => p.id ? entry.id === p.id : entry === p)
@@ -241,10 +249,10 @@ export function PaintEditor({
   useEffect(() => { setMeshPopoverSignal(0) }, [p.id, nodeId])
   const gradientTrigger = useRef<HTMLButtonElement>(null)
   const gradientOpacityTrigger = useRef<HTMLButtonElement>(null)
-  const { kind, angle, stops, transform } = p
+  const { kind, angle, stops, transform, colorInterpolation } = p
   const gradientKind = isEditableGradient(kind) ? kind : undefined
-  const swatch = useMemo(() => gradientKind && gradientPreview({ kind: gradientKind, angle, transform, stops }),
-    [gradientKind, angle, transform, stops])
+  const swatch = useMemo(() => gradientKind && gradientPreview({ kind: gradientKind, angle, transform, stops, colorInterpolation }),
+    [gradientKind, angle, transform, stops, colorInterpolation])
   const changeKind = (next: Paint['kind'] | 'none', patch?: { color?: string; opacity?: number; keepOpen?: boolean }) => {
     const base = { ...latestPaint.current }
     if (typeof patch?.color === 'string') base.color = patch.color
@@ -336,6 +344,7 @@ export function PaintEditor({
     { value: 'mesh', label: tr("网格渐变") },
     { value: 'image', label: tr("图片") },
     { value: 'pattern', label: tr("图案") },
+    { value: 'shader', label: tr("着色器") },
     ...(chooseVideo || p.video ? [{ value: 'video', label: tr('视频'), disabled: !chooseVideo }] : []),
     { value: 'noise-image', label: tr("噪声图片预设") },
   ]
@@ -394,6 +403,26 @@ export function PaintEditor({
   // Short numeric/hex readouts fit beside the swatch, alpha and row actions in
   // the default inspector width; long sRGB triples keep the wrapping layout.
   const compactInlineReadout = inline && !/\s/.test(hex) && hex.length <= 8
+  const dropImage = async (event: ReactDragEvent<HTMLDivElement>) => {
+    const list = event.dataTransfer?.files
+    const dropped = list ? [...list].find(file =>
+      /^image\//i.test(file.type) || /\.(png|jpe?g|gif|webp|avif|bmp|tiff?)$/i.test(file.name)) : undefined
+    if (!dropped) return
+    event.preventDefault()
+    event.stopPropagation()
+    setImageError('')
+    try {
+      const image = await imageData(dropped, maxImagePixels, editor?.state.doc.colorManagement)
+      if (!mounted.current) return
+      const base = preparePaintForKind(latestPaint.current, 'image')
+      recentImagesStore.record(image.data, dropped.name)
+      onChange(replaceImageFill(base, image.data))
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      setImageError(detail)
+      editor?.notify(detail)
+    }
+  }
   return (
     <div className="paint-editor" data-non-solid={p.kind !== 'solid' ? 'true' : undefined} onPointerDownCapture={() => {
       if (!nodeId || !editor) return
@@ -408,7 +437,10 @@ export function PaintEditor({
       {videoError && <p role="alert">{tr(videoError)}</p>}
       {imageError && <p role="alert">{tr(imageError)}</p>}
       {videoLoading && <p role="status">{tr('正在解码视频首帧')}</p>}
-      <div className="paint-color-row" data-inline-solid={!gradientKind && inlineOpacity || undefined} data-compact-readout={compactInlineReadout ? '' : undefined} data-gradient={!!gradientKind || undefined} onPointerDownCapture={() => { rememberPaintChannel(editor, channel); rememberGradientStop(editor, null) }}>
+      <div className="paint-color-row" data-inline-solid={!gradientKind && inlineOpacity || undefined} data-compact-readout={compactInlineReadout ? '' : undefined} data-gradient={!!gradientKind || undefined}
+        onPointerDownCapture={() => { rememberPaintChannel(editor, channel); rememberGradientStop(editor, null) }}
+        onDragOver={event => { if ([...(event.dataTransfer?.types ?? [])].includes('Files')) event.preventDefault() }}
+        onDrop={event => { void dropImage(event) }}>
         {gradientKind ? <>
           <button ref={gradientTrigger} type="button" className="color-swatch-trigger" aria-label={tr('颜色')} aria-haspopup="dialog"
             aria-expanded={!!gradientPicker && !gradientPicker.focusOpacity} style={{ background: swatch }}
@@ -514,6 +546,11 @@ export function PaintEditor({
               <button type="button" className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
                 <ImagePlus size={14} />{p.image ? tr('替换图片') : tr('选择图片')}
               </button>
+              {recentImages.length > 0 && <div className="recent-image-fills" data-testid="recent-image-fills" role="group" aria-label={tr('常用图片')}>
+                {recentImages.map(item => <button type="button" key={item.uri.slice(-32)} title={item.name || tr('常用图片')}
+                  aria-label={`${tr('常用图片')} ${item.name}`} onClick={() => onChange(replaceImageFill(p, item.uri))}
+                  style={{ width: 28, height: 28, padding: 0, backgroundImage: `url("${item.uri}")`, backgroundSize: 'cover', borderRadius: 4 }} />)}
+              </div>}
               {p.image && !p.video && editor && (
                 <div className="image-bitmap-actions" style={{ display: 'flex', gap: 6 }}>
                   <button
@@ -633,8 +670,8 @@ export function PaintEditor({
             <AppSelect<'classic' | 'oklab' | 'oklch'>
               ariaLabel={locale === 'en' ? 'Gradient interpolation' : '渐变插值'}
               value={!p.colorInterpolation || p.colorInterpolation === 'rgb' ? 'classic' : p.colorInterpolation}
-              triggerTestId="gradient-interpolation-select"
-              menuTestId="gradient-interpolation-menu"
+              triggerTestId={gradientPicker ? undefined : 'gradient-interpolation-select'}
+              menuTestId={gradientPicker ? undefined : 'gradient-interpolation-menu'}
               options={[
                 { value: 'classic', label: locale === 'en' ? 'Classic' : '经典' },
                 { value: 'oklab', label: locale === 'en' ? 'Perceptual' : '感知' },
@@ -642,7 +679,7 @@ export function PaintEditor({
               ]}
               onChange={mode => {
                 rememberGradientInterpolation(mode)
-                onChange({ ...p, colorInterpolation: mode === 'oklab' || mode === 'oklch' ? mode : sketchClassicInterpolation(p.stops) })
+                onChange(applyGradientInterpolation(p, mode, true))
               }}
             />
           </label>}
@@ -683,7 +720,7 @@ export function PaintEditor({
             role="listbox"
             aria-label={tr('色标')}
             style={{
-              background: `linear-gradient(90deg${p.colorInterpolation && p.colorInterpolation !== 'rgb' ? ` in ${p.colorInterpolation}` : ""},${p.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(',')})`,
+              background: `linear-gradient(90deg${gradientCssInterpolation(p.colorInterpolation)},${p.stops.map((s) => `${s.color} ${s.offset * 100}%`).join(',')})`,
             }}
             onPointerDown={event => {
               if ((event.target as Element).closest('button')) return
@@ -751,24 +788,10 @@ export function PaintEditor({
           <button
             className="text-button"
             onClick={() => {
-              const ordered = [...p.stops].sort((a, b) => a.offset - b.offset)
               const offset = 0.5
-              const hi = ordered.findIndex(s => s.offset >= offset)
-              const right = hi >= 0 ? ordered[hi] : ordered[ordered.length - 1]
-              const left = hi > 0 ? ordered[hi - 1] : ordered[0]
-              const parseHex = (hex: string) => {
-                const m = /^#([0-9a-f]{6})$/i.exec(hex.trim())
-                return m ? [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)] : null
-              }
-              let color = left?.color ?? '#808080'
-              const a = left ? parseHex(left.color) : null
-              const b = right ? parseHex(right.color) : null
-              if (a && b && right && left) {
-                const span = right.offset - left.offset
-                const t = span > 1e-6 ? Math.max(0, Math.min(1, (offset - left.offset) / span)) : 0.5
-                const ch = (i: number) => Math.round(a[i] + (b[i] - a[i]) * t).toString(16).padStart(2, '0')
-                color = `#${ch(0)}${ch(1)}${ch(2)}`
-              }
+              const color = p.stops.length
+                ? gradientStopColor(p.stops, offset, p.colorInterpolation, editor?.state.doc.colorManagement?.documentSpace)
+                : '#808080'
               onChange(applyGradientStops(p, [...p.stops, { offset, color }].sort((x, y) => x.offset - y.offset), !figma))
             }}
           >{tr("＋ 添加色标")}</button>
@@ -881,6 +904,7 @@ export function PaintEditor({
                   const image = await imageData(f, maxImagePixels, editor?.state?.doc?.colorManagement)
                   if (!current()) return
                   setImageError('')
+                  recentImagesStore.record(image.data, f.name)
                   // Replacing the image payload keeps placement mode (Fit/Tile/
                   // Crop transform) and all seven authored adjustments.
                   onChange(replaceImageFill(latestPaint.current, image.data))
@@ -1043,6 +1067,9 @@ export function PaintEditor({
       )}
       {p.kind === 'pattern' && (
         <PatternFillControls paint={p} onChange={onChange} editor={editor} nodeId={nodeId} />
+      )}
+      {p.kind === 'shader' && p.shader && (
+        <ShaderControls shader={p.shader} onChange={next => onChange({ ...p, shader: next })} />
       )}
     </div>
   )
@@ -1234,24 +1261,48 @@ function ImageAdjustControls({ paint, onChange, editor }: { paint: Paint; onChan
   const { tr } = usePropertyText()
   const adjust = { ...defaultImageAdjust(), ...paint.adjust }
   // One continuous drag is one undo step. Track transaction ownership so
-  // Escape or popover unmount never leaves `editor.interactionActive` stuck.
-  const activeSession = useRef<number | null>(null)
+  // pointer release outside, window blur, Escape or popover unmount never
+  // leaves `editor.interactionActive` stuck or commits a cancelled slider.
+  const activeSession = useRef<{ editor: Editor; session: number } | null>(null)
+  const dragPointer = useRef<number | null>(null)
   const editorRef = useRef(editor)
   editorRef.current = editor
   const begin = () => {
     const currentEditor = editorRef.current
-    if (!currentEditor || currentEditor.interactionActive) return
+    if (!currentEditor || currentEditor.interactionActive) return false
     currentEditor.begin('调整图片')
-    if (currentEditor.interactionActive) activeSession.current = currentEditor.sessionGeneration
+    if (!currentEditor.interactionActive) return false
+    activeSession.current = { editor: currentEditor, session: currentEditor.sessionGeneration }
+    return true
   }
-  const end = () => {
+  const finish = (cancel: boolean) => {
     const owner = activeSession.current
     activeSession.current = null
-    const currentEditor = editorRef.current
-    if (owner === null || !currentEditor || currentEditor.sessionGeneration !== owner || !currentEditor.interactionActive) return
-    currentEditor.commit()
+    dragPointer.current = null
+    if (!owner || owner.editor.sessionGeneration !== owner.session || !owner.editor.interactionActive) return
+    if (cancel) owner.editor.cancel()
+    else owner.editor.commit()
   }
-  useEffect(() => () => { end() }, [editor])
+  const end = () => finish(false)
+  const cancel = () => finish(true)
+  useEffect(() => {
+    const onPointerUp = (event: PointerEvent) => {
+      if (dragPointer.current !== null && dragPointer.current === event.pointerId) end()
+    }
+    const onPointerCancel = (event: PointerEvent) => {
+      if (dragPointer.current !== null && dragPointer.current === event.pointerId) cancel()
+    }
+    const onWindowBlur = () => cancel()
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerCancel)
+    window.addEventListener('blur', onWindowBlur)
+    return () => {
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerCancel)
+      window.removeEventListener('blur', onWindowBlur)
+      cancel()
+    }
+  }, [editor])
   return <div className="field-grid image-adjust-sliders" data-testid="image-adjust-controls">
     {IMAGE_ADJUST_FIELDS.map(({ key, zh }) => {
       const value = Math.round((adjust[key] ?? 0) * 100)
@@ -1259,13 +1310,22 @@ function ImageAdjustControls({ paint, onChange, editor }: { paint: Paint; onChan
       return <label key={key} className="adjust-row" aria-label={tr(zh)} title={tr('双击复位')} onDoubleClick={() => { begin(); set(0); end() }}>
         <span>{tr(zh)}</span>
         <input type="range" min={-100} max={100} step={1} value={value}
-          onPointerDown={begin} onPointerUp={end} onPointerCancel={end}
+          onPointerDown={event => {
+            if (event.button !== 0 || event.isPrimary === false) return
+            if (!begin()) return
+            dragPointer.current = event.pointerId
+            capturePointerIds(event.currentTarget, [event.pointerId])
+          }}
+          onPointerUp={event => { if (dragPointer.current === event.pointerId) end() }}
+          onPointerCancel={event => { if (dragPointer.current === event.pointerId) cancel() }}
           onKeyDown={event => {
-            if (event.key === 'Escape') { end(); return }
+            if (event.key === 'Escape') { cancel(); return }
             if (event.metaKey || event.ctrlKey || event.altKey || !RANGE_ADJUST_KEYS.has(event.key)) return
+            if (dragPointer.current !== null) return
             begin()
           }}
-          onKeyUp={end} onBlur={end}
+          onKeyUp={() => { if (dragPointer.current === null) end() }}
+          onBlur={cancel}
           onChange={event => set(Number(event.target.value))}
           onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); begin(); set(0); end() }} />
         <span className="adjust-value">{value}</span>

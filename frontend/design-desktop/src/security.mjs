@@ -114,6 +114,14 @@ export function validHandle(value) {
 const FORBIDDEN_EXTERNAL_URL_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
 const FORBIDDEN_EXTERNAL_URL_WS_RE = /[\u0000-\u0020\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/
 const FORBIDDEN_HOST_CHAR_RE = /[!"#$%&'()*+,/:;<=>?@[\\\]^`{|}~]/
+const IPV4_LABEL_RE = /^(?:0|[1-9]\d{0,2})$/
+
+/** Match Rust's strict dotted-quad rule for numeric final host labels so
+ * WHATWG URL normalization cannot admit `https://123` here. */
+function isStrictIpv4Host(host) {
+  const labels = host.split('.')
+  return labels.length === 4 && labels.every(label => IPV4_LABEL_RE.test(label) && Number(label) <= 255)
+}
 
 /** Fail-closed external URL validation shared by Electron main and prototype
  * window IPC handlers. Mirrors Rust `normalize_safe_prototype_url` and TS
@@ -150,6 +158,7 @@ export function normalizeSafeExternalUrl(raw) {
       const trimmedHost = host.endsWith('.') ? host.slice(0, -1) : host
       const labels = trimmedHost.split('.')
       if (!trimmedHost || labels.some(l => !l || l.length > 63 || l.startsWith('-') || l.endsWith('-'))) return undefined
+      if (/^\d+$/.test(labels[labels.length - 1]) && !isStrictIpv4Host(trimmedHost)) return undefined
     }
     const candidate = `${scheme}://${afterSlashes}`
     try {

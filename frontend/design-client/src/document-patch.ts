@@ -231,7 +231,7 @@ function transitionFlags(before: DesignDocument, after: DesignDocument, ids: rea
       left.instance !== right.instance || left.instanceOrigin !== right.instanceOrigin || left.component !== right.component ||
       left.componentSet !== right.componentSet || left.componentKey !== right.componentKey ||
       left.booleanOperation !== right.booleanOperation || left.bindings !== right.bindings ||
-      left.styleRefs !== right.styleRefs || left.variableModes !== right.variableModes || left.board !== right.board)
+      left.styleRefs !== right.styleRefs || left.variableModes !== right.variableModes || left.board !== right.board || left.codeLayer !== right.codeLayer)
       references = true
   }
   return { structural, references }

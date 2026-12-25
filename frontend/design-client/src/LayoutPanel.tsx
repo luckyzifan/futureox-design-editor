@@ -4,6 +4,7 @@ import { usePropertyText } from './property-interface-messages'
 import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useState } from 'react'
 import type { LayoutSuggestionPreview } from './layout-suggestions'
 import { SketchStackControls } from './SketchStackControls'
+import { sketchConstrainSizeText } from './sketch-constrain-size-text'
 import { UnitNumberField } from './UnitNumberField'
 import { propertyUnits } from './property-units'
 import { layoutGapMinimum } from './interface-layout'
@@ -335,8 +336,19 @@ export function LayoutPanel({
           <button type="button" onClick={() => { setSuggestion(null); setSuggestionError('') }}>{tr("取消")}</button>
         </div>}
       </div>
-  const minMaxUnavailable = sketchMode && sizing.width === 'fixed' && sizing.height === 'fixed' &&
-    sizing.minWidth === 0.01 && sizing.minHeight === 0.01 && sizing.maxWidth === 1e7 && sizing.maxHeight === 1e7
+  const hasCustomMinMax = sizing.minWidth > 0.01 || sizing.minHeight > 0.01 ||
+    sizing.maxWidth < 1e7 || sizing.maxHeight < 1e7
+  const [constrainWanted, setConstrainWanted] = useState(hasCustomMinMax)
+  useEffect(() => { setConstrainWanted(hasCustomMinMax) }, [n.id])
+  const constrainAvailable = sizing.width !== 'fixed' || sizing.height !== 'fixed'
+  const constrainOpen = sketchMode && constrainWanted && constrainAvailable
+  const constrainSizeText = sketchConstrainSizeText[locale]
+  const minMaxFields = (['minWidth', 'minHeight'] as const)
+    .map((key, i) => [key, i] as const)
+    .filter(([, i]) => !sketchMode || (i === 0 ? sizing.width !== 'fixed' : sizing.height !== 'fixed'))
+  const maxMaxFields = (['maxWidth', 'maxHeight'] as const)
+    .map((key, i) => [key, i] as const)
+    .filter(([, i]) => !sketchMode || (i === 0 ? sizing.width !== 'fixed' : sizing.height !== 'fixed'))
   const sizingControls = !parent?.graphic && <>
       {(n.kind !== 'text' || (!!geometry && (flow || (sketchMode && frameRelativeItem) || (unstackedFrameParent && (sizing.width === 'relative' || sizing.height === 'relative'))))) &&
         !(uiMode === 'figma' && embedded && geometry != null) && <>
@@ -377,16 +389,80 @@ export function LayoutPanel({
       })}
       </div>
       </>}
-      <details className="figma-minmax-disclosure" key={sketchMode ? n.id + String(minMaxUnavailable) : 'bounds'}>
-        {sketchMode ? <summary aria-label={tr('最小 / 最大尺寸')} aria-disabled={minMaxUnavailable || undefined}
-          title={minMaxUnavailable ? (locale === 'en' ? 'Set a non-fixed width or height to use size limits' :
-            '设置最小/最大尺寸需使用非固定宽度或高度') : tr('最小 / 最大尺寸')}
-          onClick={event => { if (minMaxUnavailable) event.preventDefault() }}>
-          {sketchMode && <Maximize size={14} aria-hidden="true" />}
-          <span>{tr("最小 / 最大尺寸")}</span>
-        </summary> : <summary>{tr("最小 / 最大尺寸")}</summary>}
+      {sketchMode ? <>
+        <button type="button" className="sketch-constrain-size-toggle" data-testid="sketch-constrain-size-toggle"
+          aria-label={constrainSizeText.label}
+          aria-pressed={constrainOpen} disabled={!constrainAvailable}
+          title={!constrainAvailable ? constrainSizeText.unavailable : constrainSizeText.label}
+          onClick={() => {
+            if (!constrainAvailable) return
+            if (constrainOpen) {
+              updateSize({ minWidth: 0.01, minHeight: 0.01, maxWidth: 1e7, maxHeight: 1e7 })
+              setConstrainWanted(false)
+            } else setConstrainWanted(true)
+          }}>
+          <Maximize size={14} aria-hidden="true" />
+          <span>{constrainSizeText.label}</span>
+        </button>
+        {constrainOpen && <div className="field-grid sketch-constrain-size-fields">
+          {minMaxFields.map(([key, i]) => {
+            const scale = i ? units.y : units.x
+            const maxVal = i ? sizing.maxHeight : sizing.maxWidth
+            const labelText = tr(i ? '最小高度' : '最小宽度')
+            const baseVal = sizing[key] <= 0.01 ? 0 : sizing[key] * scale
+            const parseMin = (text: string) => {
+              try { return propertyExpression(text, baseVal, 'length') } catch { return NaN }
+            }
+            return (
+              <label className="number-field" key={key}>
+                <span title={labelText}>{labelText}</span>
+                <DraftInput aria-label={labelText} type="text" inputMode="decimal"
+                  value={sizing[key] <= 0.01 ? '' : String(Number((sizing[key] * scale).toFixed(2)))}
+                  placeholder="—"
+                  validate={(text) => {
+                    const trimmed = text.trim()
+                    if (trimmed === '') return true
+                    const parsed = parseMin(trimmed)
+                    return Number.isFinite(parsed) && parsed / scale >= 0.01 && parsed / scale <= maxVal
+                  }}
+                  onCommit={(text) => {
+                    const trimmed = text.trim()
+                    updateSize({ [key]: trimmed === '' ? 0.01 : parseMin(trimmed) / scale })
+                  }} />
+              </label>
+            )
+          })}
+          {maxMaxFields.map(([key, i]) => {
+            const scale = i ? units.y : units.x
+            const minVal = i ? sizing.minHeight : sizing.minWidth
+            const baseVal = sizing[key] >= 1e7 ? (i ? n.height : n.width) * scale : sizing[key] * scale
+            const parseMax = (text: string) => {
+              try { return propertyExpression(text, baseVal, 'length') } catch { return NaN }
+            }
+            const labelText = tr(i ? '最大高度' : '最大宽度')
+            return (
+              <label className="number-field" key={key}>
+                <span title={labelText}>{labelText}</span>
+                <DraftInput aria-label={labelText} type="text" inputMode="decimal"
+                  value={sizing[key] >= 1e7 ? '' : String(Number((sizing[key] * scale).toFixed(2)))} placeholder="—"
+                  validate={(text) => {
+                    const trimmed = text.trim()
+                    if (trimmed === '') return true
+                    const parsed = parseMax(trimmed)
+                    return Number.isFinite(parsed) && parsed / scale >= minVal && parsed / scale <= 1e7
+                  }}
+                  onCommit={(text) => {
+                    const trimmed = text.trim()
+                    updateSize({ [key]: trimmed === '' ? 1e7 : parseMax(trimmed) / scale })
+                  }} />
+              </label>
+            )
+          })}
+        </div>}
+      </> : <details className="figma-minmax-disclosure" key="bounds">
+        <summary>{tr("最小 / 最大尺寸")}</summary>
         <div className="field-grid">
-          {(['minWidth', 'minHeight'] as const).map((key, i) => {
+          {minMaxFields.map(([key, i]) => {
             const scale = i ? units.y : units.x
             const maxVal = i ? sizing.maxHeight : sizing.maxWidth
             const labelText = tr(i ? '最小高度' : '最小宽度')
@@ -422,7 +498,7 @@ export function LayoutPanel({
               </PropertyVariableSlot>
             ) : field
           })}
-          {(['maxWidth', 'maxHeight'] as const).map((key, i) => {
+          {maxMaxFields.map(([key, i]) => {
             const scale = i ? units.y : units.x
             const minVal = i ? sizing.minHeight : sizing.minWidth
             const baseVal = sizing[key] >= 1e7 ? (i ? n.height : n.width) * scale : sizing[key] * scale
@@ -457,7 +533,7 @@ export function LayoutPanel({
             ) : field
           })}
         </div>
-      </details>
+      </details>}
       </>
   const Tag = embedded ? 'div' : 'section'
   const Heading = embedded ? 'h4' : 'h3'
@@ -800,6 +876,7 @@ export function LayoutPanel({
             {suggestions}
             {n.kind === 'frame' && <LayoutGuidePanel editor={editor} frame={n} ids={ids} />}
           </>}
+          editor={editor} nodeId={n.id}
           update={updateLayout} setOrder={updateStackOrder} remove={()=>setLayoutMode('none')}/>
       </>}
       {flow && (

@@ -105,6 +105,15 @@ export function constrainToAngles(origin: Point, point: Point, step = Math.PI / 
   return { x: origin.x + Math.cos(angle) * len, y: origin.y + Math.sin(angle) * len }
 }
 
+/** Shift-dragging a handle keeps its authored tangent angle and changes only its length. */
+export function constrainToDirection(origin: Point, point: Point, direction: Point): Point {
+  const len = Math.hypot(point.x - origin.x, point.y - origin.y)
+  const span = Math.hypot(direction.x, direction.y)
+  if (len < 1e-9 || span < 1e-9) return { x: point.x, y: point.y }
+  const angle = Math.atan2(direction.y, direction.x)
+  return { x: origin.x + Math.cos(angle) * len, y: origin.y + Math.sin(angle) * len }
+}
+
 export function mirrorAcross(anchor: Point, handle: Point): Point {
   return { x: 2 * anchor.x - handle.x, y: 2 * anchor.y - handle.y }
 }

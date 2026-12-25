@@ -160,12 +160,15 @@ test('#4404 Rust WASM relaxed export downgrades imported features with notes', (
   validateDocument(doc)
   expect(() => export_fig_report_json(JSON.stringify(doc), undefined, undefined)).toThrow(/path text|repeat|whiteboard|overlay|prototype/)
   const [bytes, , , discarded] = export_fig_relaxed_report_json(JSON.stringify(doc), undefined, undefined) as [Uint8Array, string[], string[], string[]]
-  expect(discarded).toEqual(expect.arrayContaining(['discarded-text-path', 'discarded-repeat', 'discarded-whiteboard']))
+  expect(discarded).toEqual(expect.arrayContaining(['discarded-repeat', 'discarded-whiteboard']))
+  expect(discarded).not.toContain('discarded-text-path')
+  expect(discarded).not.toContain('discarded-vector-brush')
   expect(discarded).not.toContain('discarded-overlay-settings')
   const reopened = importFig(bytes)
   validateDocument(reopened.document)
   const byName = (name: string) => Object.values(reopened.document.nodes).find(n => n.name === name)!
-  expect(byName('Path text').textPath).toBeUndefined()
+  expect(byName('Path text').textPath).toBeDefined()
+  expect(byName('Path text').textPath?.normal).toBe(0)
   expect(byName('Repeated').repeat).toBeUndefined()
   expect(Object.values(reopened.document.nodes).some(node => node.name === 'Sticky' || node.board)).toBe(false)
   const overlayAction = Object.values(reopened.document.prototype?.interactions || {}).flat()[0].actions[0]

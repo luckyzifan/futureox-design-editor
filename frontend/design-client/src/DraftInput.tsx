@@ -35,6 +35,12 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
   useEffect(() => () => diagnostic.dispose(), [diagnostic])
   const [draft, setDraft] = useState(value)
   const input = useRef<HTMLInputElement>(null), latest = useRef(value), original = useRef(value)
+  const menuBlurCleanup = useRef<(() => void) | null>(null)
+  const cancelMenuBlur = useCallback(() => {
+    menuBlurCleanup.current?.()
+    menuBlurCleanup.current = null
+  }, [])
+  useEffect(() => cancelMenuBlur, [cancelMenuBlur])
   useEffect(() => {
     if (input.current?.validity.customError) input.current.setCustomValidity(tr('输入无效或属性已变化；输入已保留，请修正或按 Esc 取消'))
   }, [tr])
@@ -127,11 +133,40 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
   }, [value, dirty, editor?.state.doc, editor?.sessionGeneration])
   return <AppSuggestionInput {...props} ref={input} suggestions={suggestions ?? []} value={draft} data-document-number={editor && forwardHistoryKeys ? '' : undefined}
     aria-invalid={dirty() ? !validate(normalize(draft)) : (draft !== '' && !validate(normalize(draft)))}
-    onFocus={(event) => { startDraft(); diagnostic.event(InputPhase.focus); props.onFocus?.(event) }}
+    onFocus={(event) => { cancelMenuBlur(); startDraft(); diagnostic.event(InputPhase.focus); props.onFocus?.(event) }}
     onChange={(event) => { startDraft(); diagnostic.start(); latest.current = event.currentTarget.value; setDraft(latest.current); event.currentTarget.setCustomValidity(''); changed() }}
     onCompositionStart={() => { startDraft(); diagnostic.start(); diagnostic.event(InputPhase.compositionStart); composing.current = true; changed() }}
     onCompositionEnd={(event) => { diagnostic.event(InputPhase.compositionEnd); composing.current = false; latest.current = event.currentTarget.value; setDraft(latest.current); changed() }}
-    onBlur={() => { diagnostic.event(InputPhase.blur); finish() }}
+    onBlur={(event) => {
+      diagnostic.event(InputPhase.blur)
+      const related = event.relatedTarget as Element | null
+      if (related?.closest?.('.editable-context-menu')) {
+        cancelMenuBlur()
+        const finishAfterMenu = (away: EventTarget | null) => {
+          const target = away as Element | null
+          if (target === input.current) { cancelMenuBlur(); return }
+          cancelMenuBlur()
+          commit.current()
+        }
+        const onPointerDown = (down: PointerEvent) => {
+          if ((down.target as Element | null)?.closest?.('.editable-context-menu')) return
+          finishAfterMenu(down.target)
+        }
+        const onFocusIn = (event: FocusEvent) => {
+          if ((event.target as Element | null)?.closest?.('.editable-context-menu')) return
+          finishAfterMenu(event.target)
+        }
+        document.addEventListener('pointerdown', onPointerDown, true)
+        document.addEventListener('focusin', onFocusIn, true)
+        menuBlurCleanup.current = () => {
+          document.removeEventListener('pointerdown', onPointerDown, true)
+          document.removeEventListener('focusin', onFocusIn, true)
+        }
+        return
+      }
+      cancelMenuBlur()
+      finish()
+    }}
     onKeyDown={(event) => {
       props.onKeyDown?.(event)
       if (event.defaultPrevented || composing.current || event.nativeEvent.isComposing) return

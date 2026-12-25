@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { dispatchEditorCommand } from './editor-commands'
+import type { Editor } from './engine'
+import type { FigExportAffectedLayer } from './fig-export-attribution'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 
 const warnings = {
@@ -37,7 +40,8 @@ const warnings = {
   'texture-noise-not-expressible-in-fig': ['FIG 无法保留纹理的噪声变体设置，导出副本将使用默认噪声。', 'FIG cannot preserve the grain texture noise variant; the copy will use the default noise.'],
   'extended-variable-collection-not-expressible-in-fig': ['FIG 无法保留扩展变量集合的继承关系，导出副本中的集合将不再继承父集合。', 'FIG cannot preserve extended variable collection inheritance; collections in the copy will not inherit from their parent.'],
   'variable-collection-overrides-not-expressible-in-fig': ['FIG 无法保留扩展变量集合的稀疏覆盖值，导出副本将移除这些覆盖。', 'FIG cannot preserve sparse overrides on extended variable collections; the copy will omit those overrides.'],
-  'document-animation-tracks-not-expressible-in-fig': ['FIG 无法保留文档动画轨道，导出副本将不包含动画。', 'FIG cannot preserve document animation tracks; the copy will omit animations.'],
+  'document-animation-tracks-not-expressible-in-fig': ['FIG 无法原生表达文档动画轨道；Futureox 会在兼容信息中保留，原生 Figma 打开时可能不包含动画。', 'FIG cannot express document animation tracks natively; Futureox retains them in compatibility metadata, while native Figma may omit animations.'],
+  'document-animation-tracks-retention-truncated': ['部分动画轨道超出兼容信息容量，未能随 .fig 保留。', 'Some animation tracks exceeded compatibility metadata capacity and were not retained in the .fig.'],
   'text-default-baseline-retained-for-futureox': ['部分底对齐文字的本地基线已保留在兼容信息中；原生 Figma 的排版可能不同。', 'Some bottom-aligned local text baselines are retained for Futureox; native Figma typography may differ.'],
   'text-local-auto-line-box-retained-for-futureox': ['本地自动行高已保留供 Futureox 重新导入，Figma 原版显示可能不同。', 'Local automatic line metrics are retained for Futureox; Figma may display them differently.'],
   'text-line-box-retention-truncated': ['部分文字的首行基线信息无法保留。', 'Some first-line baselines cannot be preserved.'],
@@ -58,6 +62,7 @@ const warnings = {
   'discarded-overlay-position': ['兼容副本无法保留浮层的预设定位或关闭设置，浮层位置或行为可能变化。', 'The copy cannot keep preset overlay positioning or close settings; overlay placement or behavior may change.'],
   'discarded-prototype-action-outside-page': ['兼容副本将移除指向其他页面的原型动作或动画引用。', 'Prototype actions or animation references outside the exported page will be removed from the compatibility copy.'],
   'discarded-prototype-action': ['兼容副本将移除无法保存的原型动作。', 'Prototype actions that cannot be saved will be removed from the copy.'],
+  'discarded-prototype-end-action': ['兼容副本将移除自定义的悬停或按下结束动作，恢复 .fig 原生的默认结束行为。', 'The copy will omit custom hover or press end actions and keep the native .fig release behavior.'],
   'discarded-prototype-easing': ['兼容副本将无法保留自定义原型缓动，过渡动画可能变化。', 'The copy cannot keep custom prototype easing; transition animation may change.'],
   'discarded-unsupported-feature': ['兼容副本将移除此 .fig 无法保留的功能。', 'A feature that .fig cannot preserve will be removed from the copy.'],
   'image-adjust-highlight-shadow-threshold-not-expressible-in-fig': ['FIG 无法保存图片调整的高光/阴影阈值。', 'FIG cannot keep the image adjustment highlight/shadow threshold.'],
@@ -65,7 +70,20 @@ const warnings = {
   'export-preset-options-not-expressible-in-fig': ['部分导出预设选项无法在 FIG 中保留。', 'Some export preset options cannot be preserved in FIG.'],
 } as const
 
-type Review = { messages: string[]; finish: (accepted: boolean) => void }
+type Review = { messages: string[]; affected: readonly FigExportAffectedLayer[]; editor?: Editor; finish: (accepted: boolean) => void }
+
+export function locateFigExportAffectedLayer(editor: Editor, target: FigExportAffectedLayer): boolean {
+  if (!target.nodeId) return false
+  const doc = editor.state.doc
+  if (!doc.nodes[target.nodeId]) return false
+  if (target.pageId && editor.state.page !== target.pageId) {
+    if (!doc.pages.some(page => page.id === target.pageId)) return false
+    if (!editor.switchPage(target.pageId)) return false
+  }
+  editor.select([target.nodeId])
+  void dispatchEditorCommand(editor, 'center-selection')
+  return true
+}
 
 export function figExportReviewMessage(note: string, en: boolean) {
   return Object.hasOwn(warnings, note)
@@ -78,12 +96,33 @@ function ReviewDialog({ review, en }: { review: Review; en: boolean }) {
   const cancel = useRef<HTMLButtonElement>(null)
   useModalOwnership(dialog, cancel)
   const title = en ? 'Review FIG export changes' : '检查 FIG 导出差异'
+  const heading = en ? 'Affected objects' : '受影响对象'
   return createPortal(<div className="frame-preset-backdrop" onPointerDown={e => e.stopPropagation()}>
     <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel"
       role="dialog" aria-modal="true" aria-label={title} onKeyDown={e => modalKeyDown(e, () => review.finish(false))}>
       <header><strong>{title}</strong></header>
       <div className="frame-preset-body">
         <ul>{review.messages.map(message => <li key={message}>{message}</li>)}</ul>
+        {review.affected.length > 0 && <>
+          <p className="dialog-status-note">{heading}</p>
+          <ul className="fig-export-affected-layers" data-testid="fig-export-affected-layers" aria-label={heading}>
+            {review.affected.map((entry, index) => {
+              const nodeLabel = entry.nodeName || entry.nodeId
+              const pageLabel = entry.pageName || entry.pageId
+              const identity = nodeLabel ? `${pageLabel ? `${pageLabel} / ` : ''}${nodeLabel}` : (en ? 'Document' : '文档')
+              const detail = `${entry.property} — ${figExportReviewMessage(entry.noteCode, en)}`
+              const locateEditor = review.editor
+              const key = `${entry.noteCode}:${entry.pageId}:${entry.nodeId}:${entry.property}:${index}`
+              return <li key={key} data-node-id={entry.nodeId || undefined} data-property={entry.property} data-note-code={entry.noteCode}>
+                {locateEditor && entry.nodeId
+                  ? <button type="button" className="fig-export-affected-locate" title={entry.nodeId} onClick={() => { locateFigExportAffectedLayer(locateEditor, entry) }}>
+                    <strong>{identity}</strong><span>{detail}</span>
+                  </button>
+                  : <span><strong>{identity}</strong><span>{detail}</span></span>}
+              </li>
+            })}
+          </ul>
+        </>}
         <div className="sketch-dialog-actions">
           <button ref={cancel} className="dialog-btn" onClick={() => review.finish(false)}>{en ? 'Cancel' : '取消'}</button>
           <button className="dialog-btn primary" onClick={() => review.finish(true)}>{en ? 'Export anyway' : '继续导出'}</button>
@@ -93,12 +132,12 @@ function ReviewDialog({ review, en }: { review: Review; en: boolean }) {
   </div>, document.body)
 }
 
-export function useFigExportReview(locale: string) {
+export function useFigExportReview(locale: string, editor?: Editor) {
   const [review, setReview] = useState<Review>()
   const pending = useRef<Review | undefined>(undefined)
   useEffect(() => () => pending.current?.finish(false), [])
   const en = locale === 'en'
-  function approve(notes: readonly string[], signal: AbortSignal) {
+  function approve(notes: readonly string[], signal: AbortSignal, affected: readonly FigExportAffectedLayer[] = []) {
     if (signal.aborted || pending.current) return false
     const messages = new Set<string>()
     for (const note of notes) {
@@ -106,7 +145,10 @@ export function useFigExportReview(locale: string) {
       if (note === 'text-paragraph-line-height-reexpressed-as-segment-line-height') continue
       messages.add(figExportReviewMessage(note, en))
     }
-    if (!messages.size) return true
+    const rows = affected
+      .filter(entry => entry.noteCode !== 'text-paragraph-line-height-reexpressed-as-segment-line-height')
+      .slice(0, 256)
+    if (!messages.size && !rows.length) return true
     return new Promise<boolean>(resolve => {
       const abort = () => finish(false)
       function finish(accepted: boolean) {
@@ -116,7 +158,7 @@ export function useFigExportReview(locale: string) {
         setReview(undefined)
         resolve(accepted && !signal.aborted)
       }
-      pending.current = { messages: [...messages], finish }
+      pending.current = { messages: [...messages], affected: rows, editor, finish }
       signal.addEventListener('abort', abort, { once: true })
       setReview(pending.current)
     })

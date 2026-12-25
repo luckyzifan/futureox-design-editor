@@ -9,6 +9,7 @@ import { recentColorsStore } from './recent-colors'
 import { executeDesignSystemOperation } from './automation/design-system'
 import { effectiveVariableModesForNode } from './design-system'
 import { createSketchSwatch, syncSketchSwatchTables } from './sketch-swatch'
+import { rememberColorVariableForNode, rememberLastColorVariable } from './last-color-variable'
 import type { Editor } from './engine'
 
 type SketchVariableColorInputProps = {
@@ -33,6 +34,7 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
   const { tr } = usePropertyText()
   const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
+  const [initialTab, setInitialTab] = useState<'custom' | 'libraries'>('custom')
   const [error, setError] = useState('')
   const managed = !!editor?.state.doc.colorManagement
   const documentSpace = editor?.state.doc.colorManagement?.documentSpace
@@ -72,6 +74,7 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
   }
   const bindVariable = (variableId: string) => {
     if (!editor || !nodeId || !bindingPath) return
+    rememberColorVariableForNode(editor.state.doc, nodeId, variableId)
     try {
       editor.change('绑定颜色变量', document => {
         if (!document.nodes[nodeId]) return
@@ -131,6 +134,7 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
     const nextColor = withPickerOpacity(draft.color, '100', documentSpace)
     editor.change('新建颜色变量', document => {
       const id = createSketchSwatch(document, name, nextColor)
+      rememberLastColorVariable(id, nextColor)
       if (!document.nodes[nodeId]) return
       try {
         executeDesignSystemOperation(document, 'variable.bind', { nodeId, path: bindingPath, variableId: id }, {
@@ -144,15 +148,15 @@ export function SketchVariableColorInput({ editor: editorProp, nodeId, variableP
     setOpen(false)
   }
   const swatch = swatchPaint(value, documentSpace) ?? displayColorHex(value) ?? value
-  return <span className="color-input sketch-variable-color-input" data-property-preview-trigger>
+  return <span className="color-input sketch-variable-color-input" data-property-preview-trigger data-variable-path={bindingPath}>
     <button ref={trigger} type="button" className="color-swatch-trigger" aria-label={label} aria-haspopup="dialog" aria-expanded={open}
       data-color={displayColorHex(value)?.toLowerCase() ?? value}
-      style={{ background: swatch }} onClick={openDialog}>
+      style={{ background: swatch }} onClick={event => { setInitialTab(event.altKey ? 'libraries' : 'custom'); openDialog() }}>
       <span className="sr-only">{label}</span>
     </button>
     {!hasOpacitySupport && <GamutBadge color={value} />}
     {editableHex && <span className="color-readout" title={value}>{displayColorHex(value) ?? value}</span>}
-    {open && <MacColorDialog trigger={trigger} focusOpacity={false} preview={false}
+    {open && <MacColorDialog trigger={trigger} focusOpacity={false} preview={false} initialTab={initialTab}
       color={draft.color} opacity={draft.opacity} valid={valid} error={error}
       targetNodeId={nodeId} bindingPath={bindingPath} bindingKind={node?.kind}
       boundVariableId={boundVariableId} variableReadOnly={readOnly}

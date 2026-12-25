@@ -19,6 +19,8 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "动画面板": "Animation panel",
   "大文档工作区": "Large document workspace",
   "设计助手": "Design assistant",
+  "标注队列": "Annotations",
+  "打开 AI 标注队列": "Open AI annotation queue",
   "原型预览": "Prototype preview",
   "文档历史": "Document history",
   "检查设计": "Check designs",
@@ -128,6 +130,10 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "设备与尺寸画框": "Device and size frames",
   "搜索画框预设": "Search frame presets",
   "自定义画框": "Custom frame",
+  "自定义": "Custom",
+  "调整滚动视口宽度": "Resize scroll viewport width",
+  "调整滚动视口高度": "Resize scroll viewport height",
+  "调整滚动视口尺寸": "Resize scroll viewport size",
   "自定义画框名称": "Custom frame name",
   "自定义画框宽": "Custom frame width",
   "自定义画框高": "Custom frame height",
@@ -360,8 +366,12 @@ export function formatLocalTimestamp(value: number | string | Date, locale: Inte
 export function libraryHistoryTitle(name: string, locale: InterfaceLocale) {
   return locale === 'en' ? `${name} · Version history` : `${name} · 历史版本`
 }
-export function batchRenameHelp(count: number, locale: InterfaceLocale) {
-  return locale === 'en'
+export function batchRenameHelp(count: number, locale: InterfaceLocale, pageScope = false) {
+  const en = locale === 'en'
+  if (pageScope) return en
+    ? `${count} layers on this page · Use Filter to include only matching current names. Filtered layers keep their current names.`
+    : `${count} 个当前页面图层 · 可用过滤仅包含现有名称匹配的图层，未包含的图层保持原名。`
+  return en
     ? `${count} selected layers · Numbered from top to bottom in the layer panel. Unselected children are not included.`
     : `${count} 个所选图层 · 按图层面板从上到下编号，不包含未选中的子图层。`
 }
@@ -721,7 +731,7 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '留空保留原名（例如 %* %nn）': 'Leave empty to keep current name (e.g. %* %nn)',
   '留空保留原名（例如 $& $nn）': 'Leave empty to keep current name (e.g. $& $nn)',
   '应用于模板中的 $n / $N。': 'Applied to $n / $N in the template.',
-  '重命名模板、前缀、后缀与替换栏支持 Sketch 占位符（%* 当前名称、%n 升序、%N 降序、%w/%h 尺寸、%p 父级）。查找和替换可区分大小写或使用正则表达式（$1 引用捕获组）。': 'Rename, prefix, suffix and replace fields support Sketch tokens (%* current name, %n ascending, %N descending, %w/%h size, %p parent). Find and replace can match case exactly or use a regular expression with $1 capture groups.',
+  '重命名模板、前缀、后缀与替换栏支持 Sketch 占位符（%* 当前名称、%*u% 大写、%*l% 小写、%n 升序、%N 降序、%A/%Z 字母序列、%w/%h 尺寸、%p 父级）。查找和替换可区分大小写或使用正则表达式（$1 引用捕获组）。': 'Rename, prefix, suffix and replace fields support Sketch tokens (%* current name, %*u% uppercase, %*l% lowercase, %n ascending, %N descending, %A/%Z alphabetical, %w/%h size, %p parent). Find and replace can match case exactly or use a regular expression with $1 capture groups.',
   '重命名模板、前缀、后缀与替换栏支持 Figma 占位符（$& 当前名称、$n 升序、$N 降序、$W 宽度、$H 高度）。查找和替换可区分大小写或使用正则表达式（$1 引用捕获组）。': 'Rename, prefix, suffix and replace fields support Figma tokens ($& current name, $n ascending, $N descending, $W width, $H height). Find and replace can match case exactly or use a regular expression with $1 capture groups.',
   '切换锁定': 'Toggle Lock',
   '切换可见性': 'Toggle Visibility',

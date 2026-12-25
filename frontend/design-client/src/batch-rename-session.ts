@@ -1,9 +1,10 @@
 import type { Editor } from './engine'
 import { commitPendingEdits } from './pending-edits'
-import { applyBatchRename, planBatchRename, type BatchRenameOptions } from './batch-rename'
+import { applyBatchRename, pageRenameLayerIds, planBatchRename, type BatchRenameOptions } from './batch-rename'
 
 export type BatchRenameSession = Readonly<{
   id: number; document: Editor['state']['doc']; pageId: string; selection: readonly string[]
+  scope: 'selection' | 'page'; sourceSelection?: readonly string[]
   version: number; generation: number; stale: boolean
 }>
 type Store = { session: BatchRenameSession | null; listeners: Set<() => void>; stop?: () => void }
@@ -21,22 +22,26 @@ export function subscribeBatchRename(editor: Editor, listener: () => void) {
 }
 export function batchRenameSnapshot(editor: Editor) { return store(editor).session }
 export function batchRenameIsCurrent(editor: Editor, session: BatchRenameSession) {
+  const source = session.sourceSelection ?? session.selection
   return store(editor).session === session && !session.stale && editor.state.doc === session.document && editor.state.page === session.pageId && editor.state.version === session.version &&
     editor.sessionGeneration === session.generation && !editor.state.busy && !editor.interactionActive &&
-    editor.state.selection.length === session.selection.length && editor.state.selection.every((id, index) => id === session.selection[index])
+    editor.state.selection.length === source.length && editor.state.selection.every((id, index) => id === source[index])
 }
 export function closeBatchRename(editor: Editor) {
   const value = store(editor)
   value.stop?.(); value.stop = undefined
   if (value.session) { value.session = null; publish(value) }
 }
-export function requestBatchRename(editor: Editor) {
+export function requestBatchRename(editor: Editor, scope: 'selection' | 'page' = 'selection') {
   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
   const { doc: document, page: pageId, version, selection } = editor.state
-  planBatchRename(document, pageId, selection, {})
+  const targets = scope === 'page' ? pageRenameLayerIds(document, pageId) : selection
+  if (!targets.length) return
+  planBatchRename(document, pageId, targets, {})
   closeBatchRename(editor)
   const value = store(editor)
-  value.session = Object.freeze({ id: ++sequence, document, pageId, version, selection: Object.freeze([...selection]), generation: editor.sessionGeneration, stale: false })
+  value.session = Object.freeze({ id: ++sequence, document, pageId, version, selection: Object.freeze([...targets]), scope,
+    ...(scope === 'page' ? { sourceSelection: Object.freeze([...selection]) } : {}), generation: editor.sessionGeneration, stale: false })
   value.stop = editor.subscribe(() => {
     if (value.session && !value.session.stale && !batchRenameIsCurrent(editor, value.session)) {
       value.session = Object.freeze({ ...value.session, stale: true }); publish(value)

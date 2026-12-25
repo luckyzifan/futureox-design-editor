@@ -7,6 +7,7 @@ import { contextExtensions } from './context'
 import { designFilesExport } from './design-files'
 import { exportExtensions } from './export'
 import { interactionExtensions } from './interactions'
+import { shaderExtensions } from './shaders'
 import { sketchExtensions } from './sketch'
 import { appExportExtensions } from './app-export'
 import { bulkExtensions } from './bulk'
@@ -16,7 +17,7 @@ import type { AutomationExtension } from './types'
  * `extra` stays on this editor instance. The plugin host uses it for document plugin data and does not register that method in the end-user UI. */
 export function createEditorDesignAutomation(editor: Editor, permissions?: AutomationPermissionPolicy, extra: readonly AutomationExtension[] = [], undoPolicy?: AutomationUndoPolicy) {
   return createDesignAutomation(editor, [
-    ...designSystemExtensions, ...contextExtensions, ...exportExtensions, designFilesExport, ...interactionExtensions, ...sketchExtensions, ...appExportExtensions, ...bulkExtensions, ...shapeBuilderExtensions, ...clipboardExtensions,
+    ...designSystemExtensions, ...contextExtensions, ...exportExtensions, designFilesExport, ...interactionExtensions, ...shaderExtensions, ...sketchExtensions, ...appExportExtensions, ...bulkExtensions, ...shapeBuilderExtensions, ...clipboardExtensions,
     ...extra,
   ], [validateDesignSystemDocument], permissions, undoPolicy)
 }

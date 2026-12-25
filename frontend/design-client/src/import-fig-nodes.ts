@@ -142,6 +142,9 @@ const CODE_LANGUAGES: Record<string, string> = {
 
 export type FigReceipts = Map<string, Record<string, string>>
 
+import { figCodeLayerFromRecord } from './code-layer'
+export { figShaderEffect, figShaderEffects, figShaderFromRecord, figShaderPaint, isFigShaderEffectRecord } from './import-fig-shader'
+
 const entryCount = (record: any, field: string) => {
   const entries = record?.[field]?.entries
   return Array.isArray(entries) ? entries.length : 0
@@ -168,8 +171,19 @@ export function isFigCodeLayerRecord(record: any): boolean {
     || record.type === 'INTERACTIVE_CODE_LAYER'
     || record.codeLayer != null
     || record.codeLayerData != null
+    || record.codeLayerSource != null
     || record.codeComponentData != null
     || record.codeFileId != null
+}
+
+/** A Code Layer can only execute on a local frame host; other FIG node types
+ * keep the explicit unsupported diagnostic instead of failing validation. */
+export function isFigFrameCodeLayerRecord(record: any): boolean {
+  if (!isFigCodeLayerRecord(record)) return false
+  const type = String(record?.type ?? '')
+  const nativeGroup = type === 'FRAME' && record.resizeToFit === true && record.isStateGroup !== true &&
+    (record.stackMode === undefined || record.stackMode === 'NONE')
+  return !nativeGroup && FIG_KINDS[type] === 'frame'
 }
 
 export function isFigShaderPaint(paint: any): boolean {
@@ -179,6 +193,7 @@ export function isFigShaderPaint(paint: any): boolean {
     || paint.shader != null
     || paint.shaderFill != null
     || paint.shaderCode != null
+    || paint.shaderData != null
     || paint.shaderProgram != null
 }
 
@@ -248,7 +263,9 @@ export function applyFigFacet(
   warnings: ImportWarningSink,
 ) {
   if (isFigCodeLayerRecord(record)) {
-    figNote(receipts, node.id, 'unsupported_feature:figma_code_layer')
+    const codeLayer = node.kind === 'frame' ? figCodeLayerFromRecord(record) : undefined
+    if (codeLayer) node.codeLayer = codeLayer
+    else figNote(receipts, node.id, 'unsupported_feature:figma_code_layer')
   }
   if (record.type === 'STICKY') node.board = { kind: 'sticky' }
   if (LOSSY_STAND_IN.has(record.type)) {

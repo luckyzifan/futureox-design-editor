@@ -296,6 +296,39 @@ export function resizeImageTransform(
   return finiteMatrix(transformFromImagePixels(withColumns(anchor, anchorU, anchorV, columnU, columnV), width, height), transform)
 }
 
+/** Read the primary IFD's EXIF Orientation tag (274) from a classic TIFF
+ * header embedded in `bytes[start..end)`. Returns undefined for absent or
+ * malformed orientation metadata so callers keep the raw dimensions. */
+function tiffExifOrientation(bytes: Uint8Array, start: number, end: number): number | undefined {
+  if (end - start < 8) return undefined
+  const little = bytes[start] === 0x49 && bytes[start + 1] === 0x49 && bytes[start + 2] === 0x2a && bytes[start + 3] === 0x00
+  const big = bytes[start] === 0x4d && bytes[start + 1] === 0x4d && bytes[start + 2] === 0x00 && bytes[start + 3] === 0x2a
+  if (!little && !big) return undefined
+  const u16 = (at: number) => little
+    ? (((bytes[at + 1] << 8) | bytes[at]) >>> 0)
+    : (((bytes[at] << 8) | bytes[at + 1]) >>> 0)
+  const u32 = (at: number) => little
+    ? ((bytes[at + 3] * 0x1000000) + ((bytes[at + 2] << 16) | (bytes[at + 1] << 8) | bytes[at])) >>> 0
+    : ((bytes[at] * 0x1000000) + ((bytes[at + 1] << 16) | (bytes[at + 2] << 8) | bytes[at + 3])) >>> 0
+  const ifdOffset = u32(start + 4)
+  if (ifdOffset < 8) return undefined
+  const ifd = start + ifdOffset
+  if (ifd + 2 > end) return undefined
+  const count = u16(ifd)
+  if (ifd + 2 + count * 12 > end) return undefined
+  let orientation: number | undefined
+  for (let i = 0; i < count; i++) {
+    const entry = ifd + 2 + i * 12
+    if (u16(entry) !== 274) continue
+    if (u16(entry + 2) !== 3 || u32(entry + 4) !== 1) return undefined
+    const value = u16(entry + 8)
+    if (value < 1 || value > 8) return undefined
+    if (orientation !== undefined && orientation !== value) return undefined
+    orientation = value
+  }
+  return orientation
+}
+
 /** Best-effort synchronous size read from a data-URL image header (PNG, GIF,
  * JPEG, WebP, TIFF, HEIC). Decodes base64 incrementally so large EXIF/ICC
  * headers before the SOF marker are scanned rather than truncated. */
@@ -325,6 +358,7 @@ export function dataUrlImageSize(data: string): { width: number; height: number 
     }
     if (b.length >= 2 && b[0] === 0xff && b[1] === 0xd8) {
       let at = 2
+      let orientation: number | undefined
       for (;;) {
         while (at < b.length && b[at] === 0xff) at++
         if (at >= b.length) return done()
@@ -335,10 +369,25 @@ export function dataUrlImageSize(data: string): { width: number; height: number 
         const length = u16be(at)
         if (length < 2) return done()
         if (at + length > b.length) return done()
+        if (marker === 0xe1 && length >= 8) {
+          const payload = at + 2
+          const payloadEnd = at + length
+          const hasExifHeader = payload + 6 <= payloadEnd &&
+            b[payload] === 0x45 && b[payload + 1] === 0x78 && b[payload + 2] === 0x69 &&
+            b[payload + 3] === 0x66 && b[payload + 4] === 0x00 && b[payload + 5] === 0x00
+          const tiffStart = hasExifHeader ? payload + 6
+            : payload + 4 <= payloadEnd && ((b[payload] === 0x49 && b[payload + 1] === 0x49) ||
+                (b[payload] === 0x4d && b[payload + 1] === 0x4d)) ? payload : -1
+          if (tiffStart >= 0) {
+            const parsed = tiffExifOrientation(b, tiffStart, payloadEnd)
+            if (parsed !== undefined) orientation = parsed
+          }
+        }
         if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7) ||
             (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
           if (length < 7) return done()
-          return done(valid(u16be(at + 5), u16be(at + 3)))
+          const width = u16be(at + 5), height = u16be(at + 3)
+          return done(orientation !== undefined && orientation >= 5 ? valid(height, width) : valid(width, height))
         }
         at += length
       }
@@ -374,6 +423,7 @@ export function dataUrlImageSize(data: string): { width: number; height: number 
       const entries = ifd + 2 + count * 12
       if (entries > b.length) return done()
       let width = 0, height = 0
+      const orientation = tiffExifOrientation(b, 0, b.length)
       for (let i = 0; i < count; i++) {
         const entry = ifd + 2 + i * 12
         const tag = u16(entry), type = u16(entry + 2), valueCount = u32(entry + 4)
@@ -383,16 +433,23 @@ export function dataUrlImageSize(data: string): { width: number; height: number 
         if (tag === 256) width = value
         else height = value
       }
-      return done(valid(width, height))
+      return done(orientation !== undefined && orientation >= 5 ? valid(height, width) : valid(width, height))
     }
     if (b.length >= 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
-      // ISO BMFF (HEIC/HEIF): locate the `ispe` image spatial extents box.
-      for (let i = 4; i + 16 <= b.length; i++) {
-        if (b[i] === 0x69 && b[i + 1] === 0x73 && b[i + 2] === 0x70 && b[i + 3] === 0x65) {
-          const width = u32be(i + 8), height = u32be(i + 12)
-          const size = valid(width, height)
-          if (size) return done(size)
+      // ISO BMFF (HEIC/HEIF): locate the `ispe` image spatial extents box and
+      // an `irot` quarter-turn property when present.
+      let spatial: { width: number; height: number } | undefined
+      let quarterTurns = 0
+      for (let i = 4; i + 4 <= b.length; i++) {
+        if (b[i] === 0x69 && b[i + 1] === 0x73 && b[i + 2] === 0x70 && b[i + 3] === 0x65 && i + 16 <= b.length) {
+          const size = valid(u32be(i + 8), u32be(i + 12))
+          if (size) spatial = size
+        } else if (b[i] === 0x69 && b[i + 1] === 0x72 && b[i + 2] === 0x6f && b[i + 3] === 0x74 && i + 5 <= b.length) {
+          if (b[i + 4] <= 3) quarterTurns = b[i + 4]
         }
+      }
+      if (spatial) {
+        return done(quarterTurns % 2 === 1 ? valid(spatial.height, spatial.width) : valid(spatial.width, spatial.height))
       }
       return done()
     }

@@ -160,6 +160,55 @@ test('wrong-architecture binaries and missing notices fail closed instead of bei
   }), /missing required notice COPYING\.GPLv3/)
 })
 
+test('win32-arm64 requires its own pinned source record and validates PE arm64', async t => {
+  const { root, vendorDir } = await vendor(t)
+  // A win32-x64 source record (or one without a matching triple) is never
+  // borrowed for ARM64, and rejection happens before any download.
+  const neverDownload = () => { throw new Error('must not download') }
+  await assert.rejects(fetchWindowsFfmpeg({
+    vendorDir, platform: 'win32', arch: 'arm64', fetchArchive: neverDownload,
+  }), /only recorded for win32-x64/)
+  const armDir = path.join(root, 'win32-arm64')
+  await mkdir(armDir, { recursive: true })
+  await writeFile(path.join(armDir, 'source.json'), JSON.stringify({
+    triple: 'win32-arm64',
+    version: '9.1',
+    url: 'https://example.invalid/ffmpeg-9.1-arm64.zip',
+    archiveSha256,
+    archiveBytes: archiveBytes.length,
+    license: 'GPL-3.0-or-later',
+  }))
+  const observed = await fetchWindowsFfmpeg({
+    vendorDir: armDir,
+    platform: 'win32',
+    arch: 'arm64',
+    proxy: undefined,
+    fetchArchive: (_url, file) => { writeFileSync(file, archiveBytes); return { status: 0 } },
+    extract: (target) => {
+      const bin = path.join(target, 'ffmpeg-9.1-essentials_build', 'bin')
+      mkdirSync(bin, { recursive: true })
+      writeFileSync(path.join(bin, 'ffmpeg.exe'), peBinary(0xaa64))
+      writeFileSync(path.join(target, 'ffmpeg-9.1-essentials_build', 'LICENSE.txt'), 'license')
+      writeFileSync(path.join(target, 'ffmpeg-9.1-essentials_build', 'COPYING.GPLv3'), 'gpl')
+      return { status: 0 }
+    },
+  })
+  assert.equal(observed.triple, 'win32-arm64')
+  assert.equal((await readFile(path.join(armDir, 'ffmpeg.exe'))).subarray(0, 2).toString('ascii'), 'MZ')
+  // A declared mismatched triple fails closed before download.
+  await writeFile(path.join(armDir, 'source.json'), JSON.stringify({
+    triple: 'win32-x64',
+    version: '9.1',
+    url: 'https://example.invalid/ffmpeg-9.1-arm64.zip',
+    archiveSha256,
+    archiveBytes: archiveBytes.length,
+    license: 'GPL-3.0-or-later',
+  }))
+  await assert.rejects(fetchWindowsFfmpeg({
+    vendorDir: armDir, platform: 'win32', arch: 'arm64', fetchArchive: neverDownload,
+  }), /does not match win32-arm64/)
+})
+
 test('a changed upstream archive fails closed instead of being vendored', async t => {
   const { vendorDir } = await vendor(t)
   await assert.rejects(fetchWindowsFfmpeg({

@@ -406,8 +406,8 @@ test('Sketch Control-T inserts a linked text style with the archived size and pa
   await render()
   const picker = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="置入文字样式"]')!
   const open = () => key('t', { code: 'KeyT', ctrlKey: true })
+  await act(async () => { editor!.load(blank('Empty text styles')); canvas().focus() })
   const empty = editor!.authoredDocument
-  await act(async () => canvas().focus())
   await open()
   expect(picker().textContent).toContain('没有匹配的文字样式')
   expect(picker().querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true)
@@ -1677,7 +1677,7 @@ test('Sketch Command-Y creates an in-place instance and a source in one undo ste
   for (const send of [false, true]) {
     await act(async () => { editor!.select([selected.id]); canvas().focus() })
     await open()
-    if (!send) await pickOption(dialog(), editor!.state.page, '页面')
+    await pickOption(dialog(), send ? '' : editor!.state.page, '页面')
     const version = editor!.state.version
     await act(async () => dialog().querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
     expect(dialog()).toBeNull()
@@ -1706,8 +1706,8 @@ test('Sketch Y opens the symbol picker and inserts an existing source only after
   const cancel = () => act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', {
     key: 'Escape', bubbles: true, cancelable: true,
   })))
+  await act(async () => { editor!.load(blank('Empty symbols')); canvas().focus() })
   const empty = editor!.authoredDocument
-  await act(async () => canvas().focus())
   await open()
   expect(picker().textContent).toContain('没有可置入的组件')
   expect(picker().querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true)
@@ -1736,6 +1736,22 @@ test('Sketch Y opens the symbol picker and inserts an existing source only after
   expect(editor!.state.version).toBe(version + 1)
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(initial)
+})
+
+test('Sketch Shift+C and Shift+Y do not open the component insertion dialog', async () => {
+  applyInterfaceLayout('sketch')
+  await render()
+  const before = editor!.state.doc
+  await act(async () => canvas().focus())
+  for (const [key, code] of [['C', 'KeyC'], ['Y', 'KeyY']] as const) {
+    await act(async () => canvas().dispatchEvent(new KeyboardEvent('keydown', {
+      key, code, shiftKey: true, bubbles: true, cancelable: true,
+    })))
+    expect(document.querySelector('[role="dialog"][aria-label="置入组件"]')).toBeNull()
+  }
+  expect(editor!.state.doc).toBe(before)
+  await key('c', { code: 'KeyC' })
+  expect(document.querySelector('[role="dialog"][aria-label="置入组件"]')).not.toBeNull()
 })
 
 test('Sketch Option-Command-R replaces the chosen instance or shared style in one undo', async () => {
@@ -2283,8 +2299,8 @@ test('Sketch combine shortcuts create the expected editable operands through the
   applyInterfaceLayout('sketch')
   await render()
   const doc = blank('Keyboard booleans'), a = node('rectangle', 40, 60, 90, 80), b = node('rectangle', 80, 60, 90, 80)
-  const text = node('text', 240, 60, 90, 80)
-  for (const layer of [a, b, text]) { doc.nodes[layer.id] = layer; doc.pages[0].children.push(layer.id) }
+  const grp = node('group', 240, 60, 90, 80)
+  for (const layer of [a, b, grp]) { doc.nodes[layer.id] = layer; doc.pages[0].children.push(layer.id) }
   await act(async () => { editor!.load(doc); canvas().focus() })
   const before = editor!.authoredDocument
   const chord = (value: string, letter: string) => key(value, { code: `Key${letter}`, altKey: true, metaKey: true })
@@ -2310,7 +2326,7 @@ test('Sketch combine shortcuts create the expected editable operands through the
     expect(editor!.authoredDocument).toEqual(before)
     expect(editor!.canUndo).toBe(false)
   }
-  await act(async () => editor!.select([a.id, text.id]))
+  await act(async () => editor!.select([a.id, grp.id]))
   await chord('ß', 'S')
   expect(editor!.authoredDocument).toEqual(before)
   // An explicitly renamed result keeps its user name when its operation is
@@ -2329,7 +2345,7 @@ test('Sketch combine shortcuts create the expected editable operands through the
   const other = structuredClone(doc), left = node('frame', 0, 0, 240, 180), right = node('frame', 260, 0, 240, 180)
   left.children = [a.id]; right.children = [b.id]
   other.nodes[left.id] = left; other.nodes[right.id] = right
-  other.pages[0].children = [left.id, right.id, text.id]
+  other.pages[0].children = [left.id, right.id, grp.id]
   await act(async () => { applyInterfaceLayout('figma'); editor!.load(other); editor!.select([a.id]) })
   const uncombined = editor!.authoredDocument
   await chord('å', 'A')
@@ -2509,7 +2525,7 @@ test('#5215 a page-row click during a live canvas transaction is not swallowed b
   await render()
   await act(async () => {
     editor!.addPage()
-    const second = editor!.state.doc.pages[1]
+    const second = editor!.state.doc.pages.at(-1)!
     editor!.renamePage('Cover', second.id)
     editor!.switchPage(editor!.state.doc.pages[0].id)
     const shape = editor!.add('rectangle', { x: 10, y: 10, width: 80, height: 60 })
@@ -2517,7 +2533,7 @@ test('#5215 a page-row click during a live canvas transaction is not swallowed b
     editor!.preview({ [shape]: { width: 120 } })
   })
   expect(editor!.interactionActive).toBe(true)
-  const target = editor!.state.doc.pages[1].id
+  const target = editor!.state.doc.pages.at(-1)!.id
   const coverButton = document.querySelector<HTMLButtonElement>(`[data-layer-drop-page="${target}"] button.page`)!
   const pointerDown = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
   await act(async () => { coverButton.dispatchEvent(pointerDown) })
@@ -2527,7 +2543,7 @@ test('#5215 a page-row click during a live canvas transaction is not swallowed b
   expect(editor!.interactionActive).toBe(false)
   expect(document.querySelector('[aria-current="page"]')?.textContent).toContain('Cover')
   expect(editor!.state.doc.pages[0].children).toHaveLength(1)
-  expect(editor!.state.doc.pages[1].children).toHaveLength(0)
+  expect(editor!.state.doc.pages.at(-1)!.children).toHaveLength(0)
 })
 
 test('mounted App workspace tabs preserve section on pending-input veto, busy state and active interaction', async () => {
@@ -2747,7 +2763,7 @@ test('layout switch keeps style ownership while Sketch and Figma edit it through
   expect(editorInstance.canUndo).toBe(false)
   await act(async () => disclosure.click())
 
-  for (const [index, field, label] of [[0, 'fills', '填充'], [2, 'strokes', '边框'], [3, 'effects', '效果']] as const) {
+  for (const [index, field, label] of [[0, 'fills', '填充'], [2, 'strokes', '边框'], [3, 'effects', '阴影']] as const) {
     const checkbox = rows()[index].querySelector<HTMLInputElement>('.sketch-style-check')!
     expect(checkbox.checked).toBe(true)
     await act(async () => checkbox.click())

@@ -41,6 +41,7 @@ import { AutomationError, type AutomationCapabilities, type AutomationContext, t
   type AutomationMethod, type AutomationRequest, type AutomationResponse, type AutomationMutationCompletion } from './types'
 import { createUnsupportedBranchingMergeError, isUnsupportedBranchingMergeMethod } from './collaboration-scope'
 import { utf8ByteLength } from '../shared/encoding'
+import { hasControlCharacters } from '../shared/text'
 
 const DRAFT_DEFERRED_VALIDATORS = new Set([
   'node.move', 'node.update', 'node.create', 'node.delete', 'selection.set', 'page.setCurrent',
@@ -129,8 +130,8 @@ function record(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 function text(value: unknown, label: string, max = 128): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > max || FORBIDDEN.has(value))
-    fail('invalid_params', `${label} must be a nonempty string of at most ${max} characters`)
+  if (typeof value !== 'string' || !value.trim() || value.length > max || FORBIDDEN.has(value) || hasControlCharacters(value))
+    fail('invalid_params', `${label} must be a nonempty string of at most ${max} characters without control characters`)
   return value as string
 }
 function number(value: unknown, fallback: number, label: string): number {
@@ -286,6 +287,8 @@ function patchNode(
   const patch = record(value, 'patch')
   assertUnlocked(doc, n.id, Object.keys(patch).length === 1 && patch.locked === false, parents, allowLockedIds)
   for (const key of Object.keys(patch)) if (!NODE_FIELDS.has(key)) fail('invalid_params', `Node property ${key} cannot be updated; use a structural or design-system operation`)
+  if (Object.hasOwn(patch, 'name') && (typeof patch.name !== 'string' || hasControlCharacters(patch.name)))
+    fail('invalid_params', 'Layer names must not contain control characters')
   for (const [key, value] of Object.entries(patch)) {
     if (value === null && OPTIONAL_NODE_FIELDS.has(key)) delete (n as unknown as Record<string, unknown>)[key]
     else (n as unknown as Record<string, unknown>)[key] = structuredClone(value)
@@ -383,7 +386,7 @@ const coreExtensions: AutomationExtension[] = [
     return { ...metadata, nodeCount: Object.keys(nodes).length, ...(p.includeNodes ? { nodes } : {}),
       fonts: p.includeFonts ? fonts || {} : Object.fromEntries(Object.entries(fonts || {}).map(([id, f]) => [id, { family: f.family, index: f.index, postscript: f.postscript }])) }
   }),
-  operation('document.rename', 'Rename the current authored document.', schema({ name: { type: 'string', minLength: 1, maxLength: 200, description: 'Native document names additionally require non-whitespace, well-formed text of at most 200 UTF-16 code units. This authored limit is independent of JSON Schema code-point length.' } }, ['name']), true,
+  operation('document.rename', 'Rename the current authored document.', schema({ name: { type: 'string', minLength: 1, maxLength: 200, description: 'Native document names additionally require non-whitespace, well-formed text of at most 200 UTF-16 code units without control characters. This authored limit is independent of JSON Schema code-point length.' } }, ['name']), true,
     (doc, p) => { doc.name = text(p.name, 'name', 200); return { name: doc.name } }),
   operation('page.list', 'List the document pages in authored order.', schema(), false, doc => ({ pages: doc.pages })),
   operation('page.get', 'Read one page and its ordered root node identifiers.', schema({ id: stringSchema }, ['id']), false, (doc, p) => getPage(doc, p.id)),
@@ -431,7 +434,14 @@ const coreExtensions: AutomationExtension[] = [
   }),
   operation('page.update', 'Update page name, background and ruler guides.', schema({ id: stringSchema,
     patch: schema({ name: { type: 'string', minLength: 1, maxLength: 200 }, background: { type: 'string' }, guides: { type: 'array', maxItems: 1000 } }) }, ['id', 'patch']), true,
-    (doc, p) => { const page = getPage(doc, p.id); Object.assign(page, structuredClone(record(p.patch, 'patch'))); return { id: page.id } }),
+    (doc, p) => {
+      const page = getPage(doc, p.id), patch = record(p.patch, 'patch'), next: Record<string, unknown> = {}
+      if (Object.hasOwn(patch, 'name')) next.name = text(patch.name, 'name', 200)
+      if (Object.hasOwn(patch, 'background')) next.background = text(patch.background, 'background', 200)
+      if (Object.hasOwn(patch, 'guides')) next.guides = structuredClone(patch.guides)
+      Object.assign(page, next)
+      return { id: page.id }
+    }),
   operation('page.delete', 'Delete a page and its descendants. At least one page must remain.', schema({ id: stringSchema }, ['id']), true, (doc, p, ctx) => {
     const page = getPage(doc, p.id)
     if (!canDeletePage(doc, page.id)) fail('last_page', 'At least one page must remain')
