@@ -39,6 +39,7 @@ import {
   type DeviceFramePresetId,
 } from './prototype-presentation'
 import { jumpToNode } from './canvas-navigation'
+import { allParents } from './geometry'
 import { SketchLibraryReplacement } from './SketchLibraryReplacement'
 import { SketchLibrariesManager } from './SketchLibrariesManager'
 import { exportPublishedLibrary } from './sketch-library-operations'
@@ -86,8 +87,11 @@ function commonPrototypeValue<T>(values: readonly T[]): T | 'mixed' {
 }
 
 function appendDefaultPrototypeInteraction(doc: DesignDocument, page: string, nodeId: string) {
-  const start = outerPrototypeFrame(doc, nodeId)
-  if (start && !doc.nodes[start].locked && prototypeFlowsOnPage(doc, page).length === 0)
+  const parents = allParents(doc)
+  const start = outerPrototypeFrame(doc, nodeId, parents)
+  const startParentId = start ? parents.get(start) : undefined
+  const inComponentSet = !!start && (!!doc.nodes[start]?.componentSet || !!doc.nodes[startParentId ?? '']?.componentSet)
+  if (start && !doc.nodes[start].locked && !inComponentSet && prototypeFlowsOnPage(doc, page).length === 0)
     addPrototypeFlow(doc, page, start)
   const defaultTarget = defaultPrototypeNavigateTarget(doc, page, nodeId)
   const actions: PrototypeAction[] = [{
