@@ -1521,6 +1521,17 @@ export function stepPrototypeFrameState(
   unwindMaintainedInteractions(doc, next)
   return next
 }
+/** Overlay positions are index-aligned with the overlay stack, even for
+ * imported/older sessions that omitted default positioning slots. */
+function appendPrototypeOverlayPosition(state: PrototypeState, position: NonNullable<PrototypeState['overlayPositions']>[number]) {
+  const positions = state.overlayPositions ??= []
+  // The caller has already pushed the overlay ID.
+  const index = state.overlays.length - 1
+  if (positions.length > index) positions.length = index
+  while (positions.length < index) positions.push(undefined)
+  positions.push(position)
+}
+
 export function prototypeEvent(
   doc: DesignDocument,
   state: PrototypeState,
@@ -1755,7 +1766,7 @@ export function prototypeEvent(
         if (next.overlays.length >= 16) throw new Error('弹层超过 16 层')
         if (a.transitionResetVideoPosition === true) resetPrototypeVideoState(doc, next, [a.target!])
         next.overlays.push(a.target!)
-        ;(next.overlayPositions ??= []).push({ origin: 'center', padding: 0, background: false,
+        appendPrototypeOverlayPosition(next, { origin: 'center', padding: 0, background: false,
           ...(next.sketch && { sketchSource: id, sketchHold: hold, toggle, motion: {
             style: a.transitionStyle ?? 'dissolve', duration: next.transitionMs,
             easing: next.transitionEasing,
@@ -1920,7 +1931,7 @@ export function prototypeEvent(
           const placedPosition = position
             ? { ...position, overlayToken, triggerId: id, ...(triggerAnchor ? { triggerAnchor } : {}), ...(figmaHold ? { figmaHold } : {}) }
             : undefined
-          ;(next.overlayPositions ??= []).push(
+          appendPrototypeOverlayPosition(next,
             placedPosition
               ? (motion ? { ...placedPosition, motion } : placedPosition)
               : (motion || figmaHold)
@@ -1984,7 +1995,7 @@ export function prototypeEvent(
             const swapAnchor = boundsRelativeToFrame(initialLiveDoc, id, next.current)
             const placed = withMotion(a.overlayPosition ? resolveFigOverlayPosition(doc, a.target!, a.overlayPosition) : undefined)
             next.overlays.push(a.target!)
-            ;(next.overlayPositions ??= []).push(
+            appendPrototypeOverlayPosition(next,
               placed ? { ...placed, triggerId: id, ...(swapAnchor ? { triggerAnchor: swapAnchor } : {}) } : placed,
             )
           }
