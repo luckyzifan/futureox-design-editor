@@ -266,3 +266,43 @@ test('Tab in plain canvas text inserts a tab at the caret and syncs the caret', 
   })
   expect(editor.state.doc.nodes[layer.id].text).toBe('He\tllo')
 })
+
+import { kernelTextLayout } from './kernel/picking'
+test('#6497 right/left cross hard line boundary instead of trapping at mixed visual edges',async()=>{
+ const layer=open('abc שלום\nabc שלום')
+ editor.update([layer.id],n=>{n.width=160;n.height=120;n.textStyle={...defaultTextStyle(),direction:'ltr',wrap:false}},'multiline mixed')
+ const area=await render()
+ await act(async()=>{area.setSelectionRange(0,0);area.dispatchEvent(new Event('select',{bubbles:true}))})
+ for(let i=0;i<8;i++)await press(area,'ArrowRight','ArrowRight')
+ expect(area.selectionStart).toBe(4)
+ await press(area,'ArrowRight','ArrowRight');expect(area.selectionStart).toBe(9)
+ await press(area,'ArrowLeft','ArrowLeft');expect(area.selectionStart).toBe(4)
+ await act(async()=>{area.setSelectionRange(0,0);area.dispatchEvent(new Event('select',{bubbles:true}))})
+ for(let i=0;i<3;i++)await press(area,'ArrowRight','ArrowRight',{altKey:true})
+ expect(area.selectionStart).toBe(4)
+ await press(area,'ArrowRight','ArrowRight',{altKey:true});expect(area.selectionStart).toBe(9)
+})
+test('#6497 reaching a mixed soft line end keeps first-line affinity until actual cross-line movement',async()=>{
+ const layer=open('abc שלום abc שלום')
+ const candidates=[95,100,105,110,115,120,125,130,140,150,160]
+ let layout:ReturnType<typeof kernelTextLayout>|undefined
+ for(const width of candidates){
+  editor.update([layer.id],n=>{n.width=width;n.height=120;n.textStyle={...defaultTextStyle(),direction:'ltr',wrap:true}},'soft mixed fixture')
+  const actual=kernelTextLayout(editor.state.doc.nodes[layer.id],true)
+  console.log('soft candidate',width,actual.lines.map(l=>[l.start,l.end]),actual.glyphs.map(g=>[g.cluster,!!g.rtl]))
+  const first=actual.lines[0],second=actual.lines[1]
+  if(second&&first.end===second.start&&actual.glyphs.some(g=>g.cluster>=first.start&&g.cluster<first.end&&g.rtl)&&actual.glyphs.some(g=>g.cluster>=first.start&&g.cluster<first.end&&!g.rtl)){layout=actual;break}
+ }
+ expect(layout).toBeDefined()
+ const first=layout!.lines[0],second=layout!.lines[1]
+ const area=await render()
+ const y=()=>Number(mount.querySelector('svg rect[fill="#7755dd"]')!.getAttribute('y'))
+ await act(async()=>{area.setSelectionRange(0,0);area.dispatchEvent(new Event('select',{bubbles:true}))})
+ let sawBoundary=false,crossed=false
+ for(let i=0;i<first.end+3;i++){
+  await press(area,'ArrowRight','ArrowRight')
+  if(area.selectionStart===first.end&&!sawBoundary){sawBoundary=true;expect(y()).toBeCloseTo(first.y,2)}
+  else if(y()>first.y+1){crossed=true;expect(y()).toBeCloseTo(second.y,2);break}
+ }
+ expect(sawBoundary).toBe(true);expect(crossed).toBe(true)
+})

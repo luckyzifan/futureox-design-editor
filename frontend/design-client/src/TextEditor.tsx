@@ -470,7 +470,9 @@ export function CanvasTextEditor({
     if (input.current) {
       const { selectionStart, selectionEnd } = input.current
       clearMovedTypingStyle(selectionStart, selectionEnd)
-      updateCaretAffinity('downstream')
+      // A programmatic visual caret move can emit a native select event with
+      // the same logical range. Do not erase its soft-wrap affinity.
+      if (selectionStart !== selectionRef.current[0] || selectionEnd !== selectionRef.current[1]) updateCaretAffinity('downstream')
       selectionRef.current = [selectionStart, selectionEnd]
       setSelection([selectionStart, selectionEnd])
     }
@@ -478,10 +480,10 @@ export function CanvasTextEditor({
   const select = (a: number, b = a, affinity: CaretAffinity = 'downstream') => {
     clearMovedTypingStyle(a, b)
     updateCaretAffinity(affinity)
-    input.current?.focus()
-    input.current?.setSelectionRange(Math.min(a, b), Math.max(a, b), a > b ? 'backward' : 'forward')
     const next: [number, number] = [Math.min(a, b), Math.max(a, b)]
     selectionRef.current = next
+    input.current?.focus()
+    input.current?.setSelectionRange(next[0], next[1], a > b ? 'backward' : 'forward')
     setSelection(next)
   }
   const finish = (cancel = false, restoreCanvasFocus = false) => {
@@ -1129,12 +1131,37 @@ export function CanvasTextEditor({
       mixedLine = sawLtr && sawRtl
       if (draft.textStyle?.direction !== 'rtl' && draft.textStyle?.direction !== 'ltr') lineBaseRtl = !!firstGlyph?.rtl
     }
+    let mixedAffinity: CaretAffinity = 'downstream'
     const mixedStep = (key: 'ArrowLeft' | 'ArrowRight', unit: 'grapheme' | 'word'): number | undefined => {
       if (!mixedLine || !focusLine || focus < focusLine.start || focus > focusLine.end) return undefined
-      const candidates = unit === 'word'
-        ? wordBoundaryOffsets(draft.text, focusLine.start, focusLine.end)
-        : graphemeBoundaries(draft.text).filter(offset => offset >= focusLine.start && offset <= focusLine.end)
-      return adjacentVisualOffset(candidates, focus, key, offset => point(offset, focusLine).x)
+      const boundaries = (line: TextLine) => unit === 'word'
+        ? wordBoundaryOffsets(draft.text, line.start, line.end)
+        : graphemeBoundaries(draft.text).filter(offset => offset >= line.start && offset <= line.end)
+      const affinityFor = (offset: number, line: TextLine, index: number): CaretAffinity =>
+        offset === line.end && isSoftWrapBoundary(layout.lines, index) ? 'upstream' : 'downstream'
+      const next = adjacentVisualOffset(boundaries(focusLine), focus, key, offset => point(offset, focusLine).x)
+      if (next !== focus) {
+        mixedAffinity = affinityFor(next, focusLine, focusLineIndex)
+        return next
+      }
+      // A clamped in-line result means we reached its visual edge, not
+      // necessarily the end of the paragraph. Enter the adjacent line at its
+      // matching visual edge, keeping the explicit shared wrap affinity.
+      const forward = (key === 'ArrowRight') !== lineBaseRtl
+      const index = focusLineIndex + (forward ? 1 : -1)
+      const line = layout.lines[index]
+      if (!line) { mixedAffinity = caretAffinityRef.current; return focus }
+      const right = key === 'ArrowRight'
+      let edge: number | undefined, edgeX = right ? Infinity : -Infinity
+      for (const offset of boundaries(line)) {
+        const x = point(offset, line).x
+        if (edge === undefined || (right ? x < edgeX || (x === edgeX && offset < edge) : x > edgeX || (x === edgeX && offset > edge))) {
+          edge = offset; edgeX = x
+        }
+      }
+      const entered = edge ?? line.start
+      mixedAffinity = affinityFor(entered, line, index)
+      return entered
     }
     // ⌘/Ctrl + arrows, ⌥ + arrows. macOS moved these chords to the hidden
     // 1px textarea before this handler, where the line geometry is wrong.
@@ -1154,6 +1181,7 @@ export function CanvasTextEditor({
           }
         } else {
           next = mixedStep(e.key, 'word') ?? adjacentWordBoundary(draft.text, focus, visualStep(e.key))
+          nextAffinity = mixedAffinity
         }
       } else if (e.key === 'ArrowUp') next = 0
       else if (e.key === 'ArrowDown') next = draft.text.length
@@ -1170,7 +1198,7 @@ export function CanvasTextEditor({
         const paragraph = paragraphRangeAt(draft.text, focus)
         next = e.key === 'ArrowUp' ? paragraph[0] : paragraph[1]
       } else return
-      select(e.shiftKey ? anchor : next, next)
+      select(e.shiftKey ? anchor : next, next, mixedAffinity)
       return
     }
     e.preventDefault()
@@ -1184,7 +1212,10 @@ export function CanvasTextEditor({
             ? (startX <= endX ? liveStart : liveEnd)
             : (startX >= endX ? liveStart : liveEnd)
         } else next = (e.key === 'ArrowLeft') !== isRtl ? liveStart : liveEnd
-      } else next = mixedStep(e.key, 'grapheme') ?? adjacentGraphemeBoundary(draft.text, focus, visualStep(e.key))
+      } else {
+        next = mixedStep(e.key, 'grapheme') ?? adjacentGraphemeBoundary(draft.text, focus, visualStep(e.key))
+        nextAffinity = mixedAffinity
+      }
     } else {
       const i = lineIndexAtOffset(layout.lines, focus, caretAffinityRef.current),
         targetIndex = Math.max(
