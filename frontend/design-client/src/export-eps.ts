@@ -1,5 +1,7 @@
 import { DOMParser } from '@xmldom/xmldom'
 import { SVGPathData } from 'svg-pathdata'
+import { kernelTextLayout } from './kernel/picking'
+import { defaultTextStyle, node as createDesignNode } from './model'
 import { parseSvgPathCommands } from './path-network'
 
 type SvgMatrix = [number, number, number, number, number, number]
@@ -12,6 +14,7 @@ type XmlNode = {
   getAttribute?: (name: string) => string | null
 }
 type Rgb = [number, number, number]
+type ParsedColor = { rgb: Rgb; alpha: number }
 type Paint = { kind: 'none' } | { kind: 'rgb'; rgb: Rgb }
 type InheritedStyle = {
   fill: string
@@ -27,6 +30,8 @@ type InheritedStyle = {
   strokeDasharray: string
   strokeDashoffset: number
   opacity: number
+  fontSize: number
+  textAnchor: string
 }
 
 const IDENTITY: SvgMatrix = [1, 0, 0, 1, 0, 0]
@@ -135,18 +140,28 @@ function clampChannel(value: number): number {
   return Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0))
 }
 
-function parseCssColor(raw: string | null | undefined): Rgb | undefined {
+function parseAlphaChannel(part: string): number {
+  const value = part.endsWith('%') ? Number(part.slice(0, -1)) / 100 : Number(part)
+  return clampChannel(value)
+}
+
+function parseCssColor(raw: string | null | undefined): ParsedColor | undefined {
   const value = raw?.trim().toLowerCase()
   if (!value) return undefined
-  if (Object.hasOwn(NAMED_COLORS, value)) return NAMED_COLORS[value]
+  if (value === 'transparent') return { rgb: [0, 0, 0], alpha: 0 }
+  if (Object.hasOwn(NAMED_COLORS, value)) return { rgb: NAMED_COLORS[value], alpha: 1 }
   const hex = /^#([0-9a-f]{3,8})$/i.exec(value)
   if (hex) {
     const digits = hex[1]
     if (digits.length === 3 || digits.length === 4) {
-      return [0, 1, 2].map(i => parseInt(digits[i] + digits[i], 16) / 255) as Rgb
+      const rgb = [0, 1, 2].map(i => parseInt(digits[i] + digits[i], 16) / 255) as Rgb
+      const alpha = digits.length === 4 ? parseInt(digits[3] + digits[3], 16) / 255 : 1
+      return { rgb, alpha }
     }
     if (digits.length === 6 || digits.length === 8) {
-      return [0, 1, 2].map(i => parseInt(digits.slice(i * 2, i * 2 + 2), 16) / 255) as Rgb
+      const rgb = [0, 1, 2].map(i => parseInt(digits.slice(i * 2, i * 2 + 2), 16) / 255) as Rgb
+      const alpha = digits.length === 8 ? parseInt(digits.slice(6, 8), 16) / 255 : 1
+      return { rgb, alpha }
     }
     return undefined
   }
@@ -154,12 +169,18 @@ function parseCssColor(raw: string | null | undefined): Rgb | undefined {
   if (rgb) {
     const parts = rgb[1].replace('/', ' ').split(/[\s,]+/).filter(Boolean)
     const channels = parts.slice(0, 3).map(part => part.endsWith('%') ? Number(part.slice(0, -1)) / 100 : Number(part) / 255)
-    if (channels.length === 3 && channels.every(Number.isFinite)) return channels.map(clampChannel) as Rgb
+    if (channels.length === 3 && channels.every(Number.isFinite)) {
+      const alpha = parts.length >= 4 ? parseAlphaChannel(parts[3]) : 1
+      return { rgb: channels.map(clampChannel) as Rgb, alpha }
+    }
   }
-  const modern = /^color\(\s*(?:srgb|display-p3)\s+([^\s/)]+)\s+([^\s/)]+)\s+([^\s/)]+)/.exec(value)
+  const modern = /^color\(\s*(?:srgb|display-p3)\s+([^\s/)]+)\s+([^\s/)]+)\s+([^\s/)]+)(?:\s*\/\s*([^\s)]+))?\s*\)$/.exec(value)
   if (modern) {
     const channels = modern.slice(1, 4).map(part => part.endsWith('%') ? Number(part.slice(0, -1)) / 100 : Number(part))
-    if (channels.every(Number.isFinite)) return channels.map(clampChannel) as Rgb
+    if (channels.every(Number.isFinite)) {
+      const alpha = modern[4] ? parseAlphaChannel(modern[4]) : 1
+      return { rgb: channels.map(clampChannel) as Rgb, alpha }
+    }
   }
   return undefined
 }
@@ -171,8 +192,10 @@ function findStopColor(node: XmlNode, ids: Map<string, XmlNode>, depth = 0): Rgb
     const child = children[i]
     if (tagOf(child) === 'stop') {
       const color = prop(child, 'stop-color') ?? styleAttr(child, 'stop-color') ?? attr(child, 'stop-color')
+      const stopOpacityRaw = prop(child, 'stop-opacity') ?? styleAttr(child, 'stop-opacity') ?? attr(child, 'stop-opacity')
+      const stopOpacity = stopOpacityRaw !== null && Number.isFinite(Number(stopOpacityRaw)) ? Number(stopOpacityRaw) : 1
       const parsed = parseCssColor(color)
-      if (parsed) return parsed
+      if (parsed && parsed.alpha > 0 && stopOpacity > 0) return parsed.rgb
     }
     const nested = findStopColor(child, ids, depth + 1)
     if (nested) return nested
@@ -182,7 +205,8 @@ function findStopColor(node: XmlNode, ids: Map<string, XmlNode>, depth = 0): Rgb
 
 function resolvePaint(value: string | null | undefined, ids: Map<string, XmlNode>): Paint {
   const raw = (value ?? 'none').trim()
-  if (!raw || raw === 'none' || raw === 'transparent') return { kind: 'none' }
+  const lowered = raw.toLowerCase()
+  if (!raw || lowered === 'none' || lowered === 'transparent') return { kind: 'none' }
   const reference = /^url\(\s*#([^)\s]+)\s*\)/i.exec(raw)
   if (reference) {
     const target = ids.get(reference[1])
@@ -190,8 +214,8 @@ function resolvePaint(value: string | null | undefined, ids: Map<string, XmlNode
     const rgb = findStopColor(target, ids)
     return rgb ? { kind: 'rgb', rgb } : { kind: 'none' }
   }
-  const rgb = parseCssColor(raw)
-  return rgb ? { kind: 'rgb', rgb } : { kind: 'none' }
+  const parsed = parseCssColor(raw)
+  return parsed && parsed.alpha > 0 ? { kind: 'rgb', rgb: parsed.rgb } : { kind: 'none' }
 }
 
 const DEFAULT_STYLE: InheritedStyle = {
@@ -208,6 +232,8 @@ const DEFAULT_STYLE: InheritedStyle = {
   strokeDasharray: '',
   strokeDashoffset: 0,
   opacity: 1,
+  fontSize: 12,
+  textAnchor: 'start',
 }
 
 function inheritStyle(node: XmlNode, parent: InheritedStyle): InheritedStyle {
@@ -224,6 +250,8 @@ function inheritStyle(node: XmlNode, parent: InheritedStyle): InheritedStyle {
   const strokeDasharray = prop(node, 'stroke-dasharray')
   const strokeDashoffset = prop(node, 'stroke-dashoffset')
   const opacity = prop(node, 'opacity')
+  const fontSize = prop(node, 'font-size')
+  const textAnchor = prop(node, 'text-anchor')
   return {
     fill: fill ?? parent.fill,
     stroke: stroke ?? parent.stroke,
@@ -238,10 +266,12 @@ function inheritStyle(node: XmlNode, parent: InheritedStyle): InheritedStyle {
     strokeDasharray: strokeDasharray ?? parent.strokeDasharray,
     strokeDashoffset: strokeDashoffset !== null && Number.isFinite(Number(strokeDashoffset)) ? Number(strokeDashoffset) : parent.strokeDashoffset,
     opacity: opacity !== null && Number.isFinite(Number(opacity)) ? parent.opacity * Number(opacity) : parent.opacity,
+    fontSize: fontSize !== null && Number.isFinite(parseFloat(fontSize)) && parseFloat(fontSize) > 0 ? parseFloat(fontSize) : parent.fontSize,
+    textAnchor: textAnchor ?? parent.textAnchor,
   }
 }
 
-function pathCommands(d: string): string {
+function pathCommands(d: string, startNewPath = true): string {
   if (!d.trim()) return ''
   let commands: ReturnType<typeof parseSvgPathCommands>
   try {
@@ -249,7 +279,7 @@ function pathCommands(d: string): string {
   } catch {
     return ''
   }
-  const out: string[] = ['newpath']
+  const out: string[] = startNewPath ? ['newpath'] : []
   for (const command of commands) {
     if (command.type === SVGPathData.CLOSE_PATH) { out.push('closepath'); continue }
     if (!('x' in command) || !('y' in command)) continue
@@ -258,7 +288,7 @@ function pathCommands(d: string): string {
       out.push(`${num(command.x1)} ${num(command.y1)} ${num(command.x2)} ${num(command.y2)} ${num(command.x)} ${num(command.y)} curveto`)
     } else out.push(`${num(command.x)} ${num(command.y)} lineto`)
   }
-  return out.join('\n') + '\n'
+  return out.length ? out.join('\n') + '\n' : ''
 }
 
 function roundedRectPath(x: number, y: number, width: number, height: number, rx: number, ry: number): string {
@@ -293,8 +323,8 @@ function ellipsePath(cx: number, cy: number, rx: number, ry: number): string {
   ].join(' ')
 }
 
-function shapePath(node: XmlNode, tag: string): string {
-  if (tag === 'path') return pathCommands(attr(node, 'd') ?? '')
+function shapePath(node: XmlNode, tag: string, startNewPath = true): string {
+  if (tag === 'path') return pathCommands(attr(node, 'd') ?? '', startNewPath)
   if (tag === 'rect') {
     const x = parseFloat(attr(node, 'x') ?? '0') || 0
     const y = parseFloat(attr(node, 'y') ?? '0') || 0
@@ -304,14 +334,14 @@ function shapePath(node: XmlNode, tag: string): string {
     const rxAttr = attr(node, 'rx'), ryAttr = attr(node, 'ry')
     const rx = rxAttr !== null ? parseFloat(rxAttr) : ryAttr !== null ? parseFloat(ryAttr) : 0
     const ry = ryAttr !== null ? parseFloat(ryAttr) : rxAttr !== null ? parseFloat(rxAttr) : 0
-    return pathCommands(roundedRectPath(x, y, width, height, rx || 0, ry || 0))
+    return pathCommands(roundedRectPath(x, y, width, height, rx || 0, ry || 0), startNewPath)
   }
   if (tag === 'circle') {
     const cx = parseFloat(attr(node, 'cx') ?? '0') || 0
     const cy = parseFloat(attr(node, 'cy') ?? '0') || 0
     const r = parseFloat(attr(node, 'r') ?? '0') || 0
     if (!(r > 0)) return ''
-    return pathCommands(ellipsePath(cx, cy, r, r))
+    return pathCommands(ellipsePath(cx, cy, r, r), startNewPath)
   }
   if (tag === 'ellipse') {
     const cx = parseFloat(attr(node, 'cx') ?? '0') || 0
@@ -319,21 +349,21 @@ function shapePath(node: XmlNode, tag: string): string {
     const rx = parseFloat(attr(node, 'rx') ?? '0') || 0
     const ry = parseFloat(attr(node, 'ry') ?? '0') || 0
     if (!(rx > 0) || !(ry > 0)) return ''
-    return pathCommands(ellipsePath(cx, cy, rx, ry))
+    return pathCommands(ellipsePath(cx, cy, rx, ry), startNewPath)
   }
   if (tag === 'line') {
     const x1 = parseFloat(attr(node, 'x1') ?? '0') || 0
     const y1 = parseFloat(attr(node, 'y1') ?? '0') || 0
     const x2 = parseFloat(attr(node, 'x2') ?? '0') || 0
     const y2 = parseFloat(attr(node, 'y2') ?? '0') || 0
-    return pathCommands(`M${x1} ${y1} L${x2} ${y2}`)
+    return pathCommands(`M${x1} ${y1} L${x2} ${y2}`, startNewPath)
   }
   if (tag === 'polyline' || tag === 'polygon') {
     const points = numbers(attr(node, 'points'))
     if (points.length < 4) return ''
     let d = `M${points[0]} ${points[1]}`
     for (let index = 2; index + 1 < points.length; index += 2) d += ` L${points[index]} ${points[index + 1]}`
-    return pathCommands(d + (tag === 'polygon' ? ' Z' : ''))
+    return pathCommands(d + (tag === 'polygon' ? ' Z' : ''), startNewPath)
   }
   return ''
 }
@@ -413,26 +443,25 @@ class EpsBuilder {
     return style
   }
 
-  private clip(node: XmlNode, clipRef: string | null, style: InheritedStyle, out: string[]): boolean {
+  private clip(_node: XmlNode, clipRef: string | null, style: InheritedStyle, out: string[]): boolean {
     if (!clipRef) return false
     const match = /^url\(\s*#([^)\s]+)\s*\)/i.exec(clipRef.trim())
     if (!match) return false
     const target = this.ids.get(match[1])
     if (!target) return false
     const children = target.childNodes ?? []
-    let emitted = false
+    const pieces: string[] = []
+    let evenOdd = (prop(target, 'clip-rule') ?? '').toLowerCase() === 'evenodd'
     for (let index = 0; index < children.length; index++) {
       const child = children[index]
       const tag = tagOf(child)
       if (!['path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'use'].includes(tag)) continue
+      if ((prop(child, 'clip-rule') ?? '').toLowerCase() === 'evenodd') evenOdd = true
       const piece = this.clipShape(child, style)
-      if (piece) {
-        out.push(piece)
-        emitted = true
-      }
+      if (piece) pieces.push(piece)
     }
-    if (!emitted) return false
-    out.push('clip\nnewpath\n')
+    if (!pieces.length) return false
+    out.push('newpath\n', ...pieces, evenOdd ? 'eoclip\nnewpath\n' : 'clip\nnewpath\n')
     return true
   }
 
@@ -450,15 +479,19 @@ class EpsBuilder {
           [1, 0, 0, 1, parseFloat(attr(node, 'x') ?? '0') || 0, parseFloat(attr(node, 'y') ?? '0') || 0],
         )
         const inverse = invert(transform)
-        return psiConcat(transform) + this.clipShape(target, inheritStyle(node, inherited)) + (inverse ? psiConcat(inverse) : '')
+        if (!isIdentity(transform) && !inverse) return ''
+        const inner = this.clipShape(target, inheritStyle(node, inherited))
+        if (!inner) return ''
+        return psiConcat(transform) + inner + (inverse ? psiConcat(inverse) : '')
       } finally {
         this.depth--
       }
     }
-    const path = shapePath(node, tag)
+    const path = shapePath(node, tag, false)
     if (!path) return ''
     const transform = parseTransform(attr(node, 'transform'))
     const inverse = invert(transform)
+    if (!isIdentity(transform) && !inverse) return ''
     return psiConcat(transform) + path + (inverse ? psiConcat(inverse) : '')
   }
 
@@ -520,31 +553,40 @@ class EpsBuilder {
     const stroke = resolvePaint(strokeRaw, this.ids)
     out.push('gsave\n')
     out.push(psiConcat(transform))
-    if (clipRef) {
-      const clipTarget = this.ids.get(/^url\(\s*#([^)\s]+)\s*\)/i.exec(clipRef)?.[1] ?? '')
-      if (clipTarget) {
-        const parentClip = out.length
-        const temp: string[] = []
-        for (const child of Array.from(clipTarget.childNodes ?? [])) {
-          if (child.nodeType === 3) continue
-          const clipPath = this.clipShape(child, style)
-          if (clipPath) temp.push(clipPath)
-        }
-        if (temp.length) {
-          out.splice(parentClip, 0, ...temp, 'clip\nnewpath\n')
-        }
-      }
-    }
+    if (clipRef) this.clip(node, clipRef, style, out)
     out.push(paintWithPath(path, fill, stroke, style))
     out.push('grestore\n')
   }
 
+  private outlineTextLine(text: string, fontSize: number, x: number, y: number, textAnchor: string): string {
+    const probe = createDesignNode('text', 0, 0, Math.max(1000, text.length * fontSize * 2), Math.max(40, fontSize * 4))
+    probe.text = text
+    probe.fontSize = fontSize
+    probe.textStyle = { ...defaultTextStyle(), align: 'start', verticalAlign: 'top', wrap: false }
+    let layout: ReturnType<typeof kernelTextLayout>
+    try {
+      layout = kernelTextLayout(probe)
+    } catch {
+      throw new Error('EPS 无法保留未转曲的非 ASCII 文字，请先将文字转为轮廓')
+    }
+    const paths = layout.spans.map(span => pathCommands(span.path)).filter(Boolean)
+    if (!paths.length && text.trim()) {
+      throw new Error('EPS 无法保留未转曲的非 ASCII 文字，请先将文字转为轮廓')
+    }
+    if (!paths.length) return ''
+    const line0 = layout.lines[0]
+    const baselineY = line0 ? line0.y + line0.height - (line0.baselineOffset ?? 0) : fontSize
+    const anchorOffset = textAnchor === 'middle' ? layout.width / 2 : textAnchor === 'end' ? layout.width : 0
+    return `gsave\n${psiConcat([1, 0, 0, 1, x - anchorOffset, y - baselineY])}${paths.map(path => `${path}fill\n`).join('')}grestore\n`
+  }
+
   private renderText(node: XmlNode, inherited: InheritedStyle, out: string[]) {
     const style = this.resolvedStyle(node, inherited)
-    if (style.opacity <= 0) return
+    if (style.opacity <= 0 || style.fillOpacity <= 0) return
     const fill = resolvePaint(prop(node, 'fill') ?? style.fill, this.ids)
     if (fill.kind !== 'rgb') return
-    const fontSize = parseFloat(attr(node, 'font-size') ?? '') || 12
+    const fontSize = style.fontSize
+    const textAnchor = style.textAnchor.toLowerCase()
     const transform = parseTransform(attr(node, 'transform'))
     const x = parseFloat(attr(node, 'x') ?? '0') || 0
     const y = parseFloat(attr(node, 'y') ?? '0') || 0
@@ -559,10 +601,27 @@ class EpsBuilder {
     out.push('gsave\n')
     out.push(psiConcat(transform))
     out.push(psiSetColor(fill.rgb))
-    out.push(`/Helvetica findfont ${num(fontSize)} scalefont setfont\n`)
+    let asciiFontSet = false
     for (const line of lines) {
       if (!line.text) continue
-      out.push(`${num(line.x)} ${num(line.y)} moveto (${psiString(line.text)}) show\n`)
+      const normalized = line.text.replace(/[\r\n]+/g, ' ')
+      if (/[^\x20-\x7e]/.test(normalized)) {
+        out.push(this.outlineTextLine(normalized, fontSize, line.x, line.y, textAnchor))
+        continue
+      }
+      if (!asciiFontSet) {
+        // Root CTM flips Y (SVG +Y down -> PostScript +Y up); negate font Y scale so glyphs stand upright.
+        out.push(`/Helvetica findfont [${num(fontSize)} 0 0 ${num(-fontSize)} 0 0] makefont setfont\n`)
+        asciiFontSet = true
+      }
+      const escaped = psiString(normalized)
+      if (textAnchor === 'middle') {
+        out.push(`${num(line.x)} ${num(line.y)} moveto (${escaped}) dup stringwidth pop -0.5 mul 0 rmoveto show\n`)
+      } else if (textAnchor === 'end') {
+        out.push(`${num(line.x)} ${num(line.y)} moveto (${escaped}) dup stringwidth pop neg 0 rmoveto show\n`)
+      } else {
+        out.push(`${num(line.x)} ${num(line.y)} moveto (${escaped}) show\n`)
+      }
     }
     out.push('grestore\n')
   }

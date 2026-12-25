@@ -12,6 +12,7 @@ type ExportEditor = {
 }
 type Identity = { session: number; doc: DesignDocument; id: string; page: string; selection: string; version: number }
 export type ExportAsset = { url: string; name: string }
+export type ExportOwnershipScope = 'selection' | 'document'
 export type ExportRequest = {
   readonly document: DesignDocument
   readonly page: string
@@ -19,7 +20,7 @@ export type ExportRequest = {
   readonly signal: AbortSignal
   isCurrent(): boolean
 }
-type ActiveRequest = ExportRequest & { key: string; controller: AbortController; ownsGeneration(): boolean }
+type ActiveRequest = ExportRequest & { key: string; scope: ExportOwnershipScope; controller: AbortController; ownsGeneration(): boolean }
 
 function identity(editor: ExportEditor): Identity {
   return { session: editor.sessionGeneration, doc: editor.state.doc, id: editor.state.doc.id,
@@ -28,6 +29,9 @@ function identity(editor: ExportEditor): Identity {
 function same(a: Identity, b: Identity): boolean {
   return a.session === b.session && a.doc === b.doc && a.id === b.id && a.page === b.page
     && a.selection === b.selection && a.version === b.version
+}
+function sameDocument(a: Identity, b: Identity): boolean {
+  return a.session === b.session && a.doc === b.doc && a.id === b.id && a.version === b.version
 }
 
 /** Draft commits may advance document revision. Navigation during that commit,
@@ -74,7 +78,12 @@ export class ExportOwner {
   private emit() { for (const listener of this.listeners) listener() }
   private observe(editor: ExportEditor) {
     const next = identity(editor)
-    if (this.observed && !same(this.observed, next)) this.close()
+    const changed = this.observed && (
+      this.current?.scope === 'document'
+        ? !sameDocument(this.observed, next)
+        : !same(this.observed, next)
+    )
+    if (changed) this.close()
     this.observed = next
   }
   activate(editor: ExportEditor) {
@@ -103,7 +112,7 @@ export class ExportOwner {
   cancel(request: ExportRequest) {
     if (this.current === request) this.close()
   }
-  begin(editor: ExportEditor, key: string): ExportRequest | null {
+  begin(editor: ExportEditor, key: string, options?: { scope?: ExportOwnershipScope }): ExportRequest | null {
     this.observe(editor)
     // Even a caller that missed the UI boundary cannot export a live preview.
     if (!this.active || editor.propertyPreviewActive) return null
@@ -111,12 +120,14 @@ export class ExportOwner {
     // Snapshot before asynchronous import/render. A failed copy adopts nothing.
     const document = structuredClone(editor.state.doc)
     const captured = identity(editor)
+    const scope: ExportOwnershipScope = options?.scope ?? 'selection'
     this.close()
     const generation = this.generation
     const controller = new AbortController()
-    const ownsGeneration = () => this.active && generation === this.generation && same(captured, identity(editor))
+    const matchesIdentity = (now: Identity) => scope === 'document' ? sameDocument(captured, now) : same(captured, now)
+    const ownsGeneration = () => this.active && generation === this.generation && matchesIdentity(identity(editor))
     const request: ActiveRequest = {
-      key, controller, document, page: captured.page, selection: [...editor.state.selection], signal: controller.signal,
+      key, scope, controller, document, page: captured.page, selection: [...editor.state.selection], signal: controller.signal,
       ownsGeneration, isCurrent: () => this.current === request && !controller.signal.aborted && ownsGeneration(),
     }
     this.current = request

@@ -36,7 +36,7 @@ import {
   nextFigmaExportSuffix,
 } from './layer-export-choices'
 
-const EXECUTABLE_FORMATS = new Set<string>(['png', 'svg', 'jpeg', 'jpg', 'webp', 'avif', 'pdf', 'pdf-vector', 'tiff', 'heic'])
+const EXECUTABLE_FORMATS = new Set<string>(['png', 'svg', 'eps', 'jpeg', 'jpg', 'webp', 'avif', 'pdf', 'pdf-vector', 'tiff', 'heic'])
 
 /** Multi-selection export section: shared preset rows with per-row format
  * choices, sketch/Figma presets and scales, and a selection-wide export action

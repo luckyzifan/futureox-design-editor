@@ -27,6 +27,25 @@ export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }
     root.focus({ preventScroll: true })
     return restoreBackground
   }, [])
+  const cancelDrag = (pointerId?: number) => {
+    const current = drag.current
+    if (!current || (pointerId !== undefined && current.pointerId !== pointerId)) return
+    drag.current = null
+    const root = overlay.current
+    if (root?.hasPointerCapture?.(current.pointerId)) {
+      root.releasePointerCapture?.(current.pointerId)
+    }
+    setRect(undefined)
+    setLiveRegion(undefined)
+  }
+  useEffect(() => {
+    const onBlur = () => cancelDrag()
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('blur', onBlur)
+      drag.current = null
+    }
+  }, [])
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if(event.key !== 'Escape') return
@@ -63,7 +82,7 @@ export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }
       const start=point(event)
       const camera={...editor.flushPendingView()}
       drag.current={pointerId:event.pointerId,camera,start,last:start}
-      event.currentTarget.setPointerCapture(event.pointerId)
+      event.currentTarget.setPointerCapture?.(event.pointerId)
       setRect(bounds(start,start))
       setLiveRegion(worldRegion(camera,start,start))
     }}
@@ -75,12 +94,14 @@ export function ExportRegionPicker({ editor, canvas, english, onPick, onCancel }
       setRect(bounds(current.start,current.last))
       setLiveRegion(worldRegion(current.camera,current.start,current.last))
     }}
-    onPointerCancel={event=>{event.stopPropagation();drag.current=null;setRect(undefined);setLiveRegion(undefined)}}
+    onPointerCancel={event=>{event.stopPropagation();cancelDrag(event.pointerId)}}
+    onLostPointerCapture={event=>{event.stopPropagation();cancelDrag(event.pointerId)}}
     onPointerUp={event=>{
       event.stopPropagation()
       const current=drag.current
       if(!current || current.pointerId!==event.pointerId)return
       drag.current=null
+      if(event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture?.(event.pointerId)
       const end=point(event)
       if(Math.abs(end.x-current.start.x)<2 || Math.abs(end.y-current.start.y)<2){setRect(undefined);setLiveRegion(undefined);return}
       const region=worldRegion(current.camera,current.start,end)

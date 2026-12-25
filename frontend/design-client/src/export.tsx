@@ -323,6 +323,35 @@ function exportAxes(doc: DesignDocument, pageId: string, target: ExportTarget) {
   return axes && scene(doc, pageId).some(entry => entry.id === frame.id) ? axes : undefined
 }
 
+/** Parse alpha of a page background color string. Hidden Figma page
+ * backgrounds carry alpha 0 and must stay transparent in vector exports. */
+function pageBackgroundAlpha(value: string | undefined): number {
+  const raw = value?.trim().toLowerCase()
+  if (!raw || raw === 'none' || raw === 'transparent') return 0
+  const hex = /^#([0-9a-f]{4}|[0-9a-f]{8})$/.exec(raw)
+  if (hex) {
+    const digits = hex[1]
+    const alpha = digits.length === 4 ? parseInt(digits[3] + digits[3], 16) : parseInt(digits.slice(6, 8), 16)
+    return alpha / 255
+  }
+  const colorFn = /^color\([^/)]+\/\s*([^)]+)\)$/.exec(raw)
+  if (colorFn) {
+    const token = colorFn[1].trim()
+    const alpha = token.endsWith('%') ? Number(token.slice(0, -1)) / 100 : Number(token)
+    return Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1
+  }
+  const rgba = /^rgba?\(\s*([^)]+)\)$/.exec(raw)
+  if (rgba) {
+    const parts = rgba[1].replace('/', ' ').split(/[\s,]+/).filter(Boolean)
+    if (parts.length >= 4) {
+      const token = parts[3]
+      const alpha = token.endsWith('%') ? Number(token.slice(0, -1)) / 100 : Number(token)
+      return Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1
+    }
+  }
+  return 1
+}
+
 /** Prepend a disposable opaque backdrop rectangle behind exported page roots
  * when an explicit background color is requested (e.g. slice background color
  * or non-transparent page export). Never mutates the authored document. */
@@ -1173,8 +1202,15 @@ function svgSourceFromAuthored(
       if (groupEntry) doc.nodes[groupEntry.id] = { ...doc.nodes[groupEntry.id], transform: [...groupEntry.matrix] }
       closeVectorExportSnapshot(doc, hasRepeats(authored), pageId)
     }
-    if (target.backgroundColor && !target.transparentBackground) {
-      doc = withExportBackdrop(doc, pageId, b, target.backgroundColor).doc
+    if (!target.transparentBackground) {
+      const pageBackground = target.includePageBackground
+        ? doc.pages.find(p => p.id === pageId)?.background
+        : undefined
+      const backdropColor = target.backgroundColor
+        ?? (pageBackground && pageBackgroundAlpha(pageBackground) > 0 ? pageBackground : undefined)
+      if (backdropColor) {
+        doc = withExportBackdrop(doc, pageId, b, backdropColor).doc
+      }
     }
   }
   if (target.kind === 'page' && target.transparentBackground) {
@@ -1742,7 +1778,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       }
     }
     closeVectorExportSnapshot(shifted, repeatedVisual, pageId)
-    const bytes = kernelPdfVector(shifted, pageId, width, height, true)
+    const includeSlicePageBackground = target.kind === 'slice' && !target.transparentBackground &&
+      !target.backgroundColor && !!target.includePageBackground
+    const bytes = kernelPdfVector(shifted, pageId, width, height, !includeSlicePageBackground)
     return {
       name: `${filename(targetName(doc, target))}.pdf`,
       blob: new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }),
@@ -1780,7 +1818,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       target,
       scale,
       undefined,
-      runOptions?.svgOutlineText === false ? 'editable' : 'outlines',
+      format === 'eps' || runOptions?.svgOutlineText !== false ? 'outlines' : 'editable',
       'references',
       false,
       4 * 1024 * 1024,

@@ -1,4 +1,4 @@
-import { selectionParentBounds } from './canvas-view'
+import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
 import {
   readSketchExportAffixMode,
@@ -49,7 +49,7 @@ export function createSliceFromLayer(editor: Editor, nodeId: string): string | u
       parentNode.children.splice(at < 0 ? parentNode.children.length : at + 1, 0, slice.id)
     } else {
       const matrix = worldMatrix(draft, current.id, parents)
-      const box = bounds(boxPoints({ x: 0, y: 0, width: current.width, height: current.height }).map(point => apply(matrix, point)))
+      const box = bounds(boxPoints(selectionLocalBounds(draft, current.id)).map(point => apply(matrix, point)))
       slice = createNode('slice', box.x, box.y, Math.max(1, box.width), Math.max(1, box.height))
       const page = draft.pages.find(entry => entry.id === editor.state.page)
       if (!page) return
