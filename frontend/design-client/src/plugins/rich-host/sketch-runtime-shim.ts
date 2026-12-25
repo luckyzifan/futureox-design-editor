@@ -568,6 +568,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     return list
   }
 
+  const __sketchParagraphStyles = new WeakMap()
   function makeLayerSketchObject(node) {
     const obj = {
       multiplyBy: function (factor) {
@@ -580,6 +581,30 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       set hasClippingMask(value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
       setHasClippingMask: function (value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
       isClippingMask: function () { return host('readSketchMask', { id: node.id }).masksSiblings },
+      paragraphStyle: function () {
+        const state = { id: node.id, mode: host('sketchParagraphTruncation', { id: node.id }) }
+        const paragraph = {
+          setLineBreakMode: function (mode) {
+            if (mode === null) state.mode = 'none'
+            else if (mode === 4) state.mode = 'ending'
+            else throw new Error('unsupported_api: Only no truncation and truncation at end are supported')
+          },
+          setAllowsDefaultTighteningForTruncation: function (value) {
+            if (value !== false) throw new Error('unsupported_api: Paragraph tightening is unavailable')
+          },
+          setTighteningFactorForTruncation: function (value) {
+            if (value !== 0) throw new Error('unsupported_api: Paragraph tightening is unavailable')
+          },
+        }
+        __sketchParagraphStyles.set(paragraph, state)
+        return paragraph
+      },
+      addAttribute_value: function (key, paragraph) {
+        if (key !== 'NSParagraphStyle') throw new Error('unsupported_api: Only NSParagraphStyle is supported by this adapter')
+        const state = __sketchParagraphStyles.get(paragraph)
+        if (!state || state.id !== node.id) throw new Error('invalid_value: Paragraph style must belong to this text layer')
+        host('sketchSetParagraphTruncation', { id: node.id, mode: state.mode })
+      },
       styleAttributes: function () { return __sketchTextStyleAttributes(node) },
       addAttribute_value_forRange: function (name, value, range) { __sketchAddAttributeForRange(node, name, value, range) },
       immutableModelObject: function () { return __makeLocalSketchModelObject(node, 'layer') },

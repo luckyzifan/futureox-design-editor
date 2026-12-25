@@ -2354,6 +2354,26 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         return null
       }
+      if (op === 'sketchParagraphTruncation' || op === 'sketchSetParagraphTruncation') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        const node = stagedView().document.nodes[id]
+        if (!node || node.kind !== 'text') throw new PluginApiError('invalid_value', 'Paragraph style requires a text layer')
+        if (node.textPath || node.textStyle?.writingMode === 'vertical')
+          throw new PluginApiError('unsupported_api', 'Paragraph truncation is limited to horizontal non-path text')
+        const current = node.textStyle?.truncation === 'ending' ? 'ending' : 'none'
+        if (op === 'sketchParagraphTruncation') return current
+        requireDesignWrite()
+        const mode = body.mode
+        if (mode !== 'none' && mode !== 'ending')
+          throw new PluginApiError('unsupported_api', 'Only no truncation and truncation at end are supported')
+        if (current !== mode || (mode === 'none' && node.textStyle?.maxLines !== undefined)) {
+          const textStyle = { ...(node.textStyle ?? defaultTextStyle()), truncation: mode as 'none' | 'ending' }
+          if (mode === 'none') delete textStyle.maxLines
+          batch([{ method: 'node.update', params: { ids: [id], patch: { textStyle } } }])
+        }
+        return null
+      }
       const sketchTextBaseline = handleSketchTextBaselineHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, ensureRoom, queueTextResult })
       if (sketchTextBaseline.handled) return sketchTextBaseline.value
       const sketchModelArchive = handleSketchModelArchiveHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document })
