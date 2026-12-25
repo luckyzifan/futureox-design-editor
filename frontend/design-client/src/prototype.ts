@@ -404,12 +404,16 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
 }
 /** A demoted frame can still be a visibility/scroll target or hotspot.
  * Only actions requiring a frame destination are removed. */
-export function pruneDemotedFrameTargets(doc: DesignDocument, ids: readonly string[]) {
+export function pruneDemotedFrameTargets(
+  doc: DesignDocument,
+  ids: readonly string[],
+  kinds: readonly string[] = ['navigate', 'overlay', 'swap-overlay', 'swap-with', 'change-to'],
+) {
   const demoted = new Set(ids)
+  const disallowed = new Set(kinds)
   const prune = (items: PrototypeAction[]): PrototypeAction[] => {
     const kept = items.flatMap(action => {
-      if (action.target && demoted.has(action.target) &&
-          ['navigate', 'overlay', 'swap-overlay', 'swap-with', 'change-to'].includes(action.kind)) return []
+      if (action.target && demoted.has(action.target) && disallowed.has(action.kind)) return []
       if (action.kind !== 'if') return [action]
       const thenActions = action.thenActions ? prune(action.thenActions) : undefined
       const elseActions = action.elseActions ? prune(action.elseActions) : undefined

@@ -43,7 +43,7 @@ export function requestBatchRename(editor: Editor, scope: 'selection' | 'page' =
     ? pageRenameLayerIds(document, pageId, { excludeSketchVariants: sketchMode })
     : selection
   if (!targets.length) return
-  planBatchRename(document, pageId, targets, {})
+  planBatchRename(document, pageId, targets, sketchMode ? { tokenSyntax: 'sketch' } : {})
   closeBatchRename(editor)
   const value = store(editor)
   value.session = Object.freeze({ id: ++sequence, document, pageId, version, selection: Object.freeze([...targets]), scope,
@@ -83,9 +83,10 @@ export function applyLastBatchRename(editor: Editor) {
   const options = lastBatchRenameFormat(editor)
   const { doc: document, page: pageId, selection } = editor.state
   if (!options || !selection.length) return false
-  if (interfacePreference.getSnapshot().uiMode === 'sketch' && !allowSketchLayerRename(editor, selection)) return false
+  const sketchMode = interfacePreference.getSnapshot().uiMode === 'sketch'
+  if (sketchMode && !allowSketchLayerRename(editor, selection)) return false
   try {
-    const plan = planBatchRename(document, pageId, selection, options)
+    const plan = planBatchRename(document, pageId, selection, sketchMode ? { ...options, excludeSketchVariants: true } : options)
     if (!plan.entries.some(entry => entry.from !== entry.to)) return false
     const result = editor.change('批量重命名', draft => applyBatchRename(draft, plan), undefined, plan.entries.map(entry => entry.id))
     return result.status === 'committed' || result.status === 'unchanged'

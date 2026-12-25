@@ -42,9 +42,11 @@ export type BatchRenameOptions = {
   reverse?: boolean
   /** Restrict placeholder token expansion to the active layout syntax. */
   tokenSyntax?: BatchRenameSyntax
+  /** Block renaming Sketch variant members whose display name is owned by variant properties. */
+  excludeSketchVariants?: boolean
 }
 export type BatchRenameEntry = Readonly<{ id: string; from: string; to: string }>
-export type BatchRenamePlan = Readonly<{ pageId: string; entries: readonly BatchRenameEntry[] }>
+export type BatchRenamePlan = Readonly<{ pageId: string; entries: readonly BatchRenameEntry[]; excludeSketchVariants?: boolean }>
 const validUnicode = (value: string) => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value)
 function text(value: unknown, label: string) {
   if (typeof value !== 'string' || value.length > 200 || !validUnicode(value) || /[\u0000-\u001f\u007f]/u.test(value)) throw new Error(`${label}无效，最多 200 个字符且不能含控制字符`)
@@ -55,7 +57,12 @@ function name(value: unknown) {
   if (!result.trim()) throw new Error('图层名称不能为空')
   return result
 }
-function targets(document: DesignDocument, pageId: string, selected: readonly string[]) {
+function targets(
+  document: DesignDocument,
+  pageId: string,
+  selected: readonly string[],
+  excludeSketchVariants = false,
+) {
   if (!selected.length || new Set(selected).size !== selected.length) throw new Error('请选择不重复的图层')
   const requested = new Set(selected)
   const ordered = layerTreeRows(document, pageId, new Set(), '').map(row => row.id).filter(id => requested.has(id))
@@ -65,6 +72,9 @@ function targets(document: DesignDocument, pageId: string, selected: readonly st
     // Locking prevents canvas edits, not a names-only rename. Figma and the
     // single-layer rename command both rename locked layers.
     if (isInstanceSublayer(document, id, parents)) throw new Error('实例内部图层由主组件继承，请先分离实例再批量重命名')
+    if (excludeSketchVariants && sketchLayerRenameBlocked(document, id, parents)) {
+      throw new Error('请在检查器中更改变体属性，以修改变体名称。')
+    }
   }
   return ordered
 }
@@ -87,8 +97,8 @@ export function pageRenameLayerIds(
 /** Sketch (%*, %n, %N, %w, %h, %p) and Figma ($&, $n, $N, $W, $H) rename tokens:
  * %* / $& current name, %n.. / $n.. ascending number padded to the marker width,
  * %N.. / $N.. descending number, %w/%h / $W/$H layer size, %p parent or page name. */
-const sketchTokenPattern = '%\\*(?:uf%|[ultc]%)?|%(?:n+|N+|[AaZz]|[uUlLtT]|[whpWRH])'
-const figmaTokenPattern = '\\$(?:&|n+|N+|[WH])'
+const sketchTokenPattern = '%%|%\\*(?:uf%|[ultc]%)?|%(?:n+|N+|[AaZz]|[uUlLtT]|[whpWRH])'
+const figmaTokenPattern = '\\$(?:\\$|&|n+|N+|[WH])'
 const renameTokenBySyntax: Readonly<Record<BatchRenameSyntax, RegExp>> = {
   figma: new RegExp(figmaTokenPattern, 'g'),
   sketch: new RegExp(sketchTokenPattern, 'g'),
@@ -145,6 +155,8 @@ function alphabeticText(index: number, uppercase: boolean) {
   return uppercase ? result : result.toLowerCase()
 }
 function expandRenameToken(token: string, values: TokenValues, matchedText?: string) {
+  if (token === '$$') return '$'
+  if (token === '%%') return '%'
   if (token === '%*') return values.name
   if (token === '$&') return matchedText ?? values.name
   if (token === '%w' || token === '%W' || token === '$W') return numberText(values.width)
@@ -261,7 +273,8 @@ function parentName(document: DesignDocument, pageId: string, parentId: string |
 /** Stable front-to-back layer-panel order, independent of selection click order.
  * Only explicitly selected names are planned; parent selection never expands. */
 export function planBatchRename(document: DesignDocument, pageId: string, selected: readonly string[], options: BatchRenameOptions): BatchRenamePlan {
-  let ordered = targets(document, pageId, selected)
+  const excludeSketchVariants = options.excludeSketchVariants ?? options.tokenSyntax === 'sketch'
+  let ordered = targets(document, pageId, selected, excludeSketchVariants)
   const filter = options.filter === undefined ? '' : text(options.filter, '过滤')
   const filterKey = filter.trim().toLocaleLowerCase()
   if (filterKey) ordered = ordered.filter(id => document.nodes[id].name.toLocaleLowerCase().includes(filterKey))
@@ -334,13 +347,29 @@ export function planBatchRename(document: DesignDocument, pageId: string, select
     if (caseMode) to = caseText(to, caseMode)
     return Object.freeze({ id, from, to: name(to) })
   })
-  return Object.freeze({ pageId, entries: Object.freeze(entries) })
+  return Object.freeze({
+    pageId,
+    entries: Object.freeze(entries),
+    ...(excludeSketchVariants ? { excludeSketchVariants: true } : {}),
+  })
 }
 
 /** Validate the complete plan before touching a draft. The same plan can be
  * used by Editor commands or an automation transaction without a second model. */
-export function applyBatchRename(document: DesignDocument, plan: BatchRenamePlan) {
-  const ordered = targets(document, plan.pageId, plan.entries.map(entry => entry.id))
+export function applyBatchRename(
+  document: DesignDocument,
+  plan: BatchRenamePlan,
+  options?: { excludeSketchVariants?: boolean; tokenSyntax?: BatchRenameSyntax },
+) {
+  if (!plan.entries.length) {
+    if (!document.pages.some(page => page.id === plan.pageId)) throw new Error('所选图层不属于当前页面或已不存在')
+    return
+  }
+  const excludeSketchVariants =
+    options?.excludeSketchVariants ??
+    (options?.tokenSyntax === 'sketch' ? true : undefined) ??
+    plan.excludeSketchVariants === true
+  const ordered = targets(document, plan.pageId, plan.entries.map(entry => entry.id), excludeSketchVariants)
   if (ordered.length !== plan.entries.length || new Set(plan.entries.map(entry => entry.id)).size !== plan.entries.length)
     throw new Error('重命名预览已过期，请重新打开')
   const available = new Set(ordered)

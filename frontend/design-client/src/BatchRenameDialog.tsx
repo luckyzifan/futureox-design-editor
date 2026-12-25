@@ -50,7 +50,7 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
   const [order, setOrder] = useState<string[] | null>(null)
   const closing = useRef(false)
   const close = () => { if (!closing.current) { closing.current = true; closeBatchRename(editor) } }
-  const figmaNumberToken = uiMode === 'figma' && [renameTo, prefix, suffix, replace].some(value => /\$(?:n+|N+)/.test(value))
+  const figmaNumberToken = uiMode === 'figma' && [renameTo, prefix, suffix, replace].some(value => /\$(?:n+|N+)/.test(value.replace(/\$\$/g, '')))
   const pageScope = session.scope === 'page'
   const options = useMemo((): BatchRenameOptions => {
     const value: BatchRenameOptions = { renameTo, prefix, suffix, find, replace, matchCase, useRegex, tokenSyntax: uiMode }

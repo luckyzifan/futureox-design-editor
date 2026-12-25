@@ -108,42 +108,67 @@ function numericFields(node: DesignNode, system?: DesignSystem): NumericField[] 
   const add = (path: string, value: number | undefined, min: number, max = 1e7) => {
     if (value !== undefined && Number.isFinite(value)) paths.push({ path, value, min, max })
   }
+  const hasBinding = (path: string) => Boolean(node.bindings && Object.hasOwn(node.bindings, path))
   const typography = node.textStyle ?? defaultTypography
   const activeLayout = node.layout && node.layout.mode !== 'none' ? node.layout : undefined
   for (const path of NUMBER_BINDING_PATHS) {
     if (typographyPath(path) && node.kind !== 'text') continue
     switch (path) {
-      case 'width': case 'height': add(path, node[path], Number.MIN_VALUE); break
+      case 'width': case 'height': {
+        const axisSizing = node.sizing?.[path]
+        if (axisSizing === 'hug' || axisSizing === 'fill' || axisSizing === 'relative') break
+        add(path, node[path], Number.MIN_VALUE)
+        break
+      }
       case 'opacity': add(path, node.opacity, 0, 1); break
       case 'fontSize': add(path, node.fontSize, 1, 4096); break
-      case 'cornerRadius':
-        if (!node.network && (node.kind === 'polygon' || node.kind === 'star')) add(path, node.cornerRadius ?? 0, 0)
+      case 'cornerRadius': {
+        const radius = node.cornerRadius ?? 0
+        if (!node.network && (node.kind === 'polygon' || node.kind === 'star') && (radius > 0 || hasBinding(path))) {
+          add(path, radius, 0)
+        }
         break
-      case 'layout.gap': case 'layout.lineGap':
-        if (activeLayout) add(path, activeLayout[path === 'layout.gap' ? 'gap' : 'lineGap'], -LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT)
+      }
+      case 'layout.gap':
+        if (activeLayout) add(path, activeLayout.gap, -LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT)
+        break
+      case 'layout.lineGap':
+        if (activeLayout && (activeLayout.wrap || activeLayout.mode === 'grid' || hasBinding(path))) {
+          add(path, activeLayout.lineGap, -LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT)
+        }
         break
       case 'textStyle.weight': add(path, typography.weight, 1, 1000); break
       case 'textStyle.lineHeight': add(path, typography.lineHeightPixels ?? typography.lineHeight, .1, 40960); break
-      case 'textStyle.letterSpacing': add(path, typography.letterSpacing, -1000, 1000); break
-      case 'textStyle.paragraphSpacing': add(path, typography.paragraphSpacing ?? 0, 0, 10000); break
-      case 'textStyle.paragraphIndent': add(path, typography.paragraphIndent ?? 0, -10000, 10000); break
+      case 'textStyle.letterSpacing':
+        if (typography.letterSpacing !== 0 || hasBinding(path)) add(path, typography.letterSpacing, -1000, 1000)
+        break
+      case 'textStyle.paragraphSpacing': {
+        const spacing = typography.paragraphSpacing ?? 0
+        if (spacing > 0 || hasBinding(path)) add(path, spacing, 0, 10000)
+        break
+      }
+      case 'textStyle.paragraphIndent': {
+        const indent = typography.paragraphIndent ?? 0
+        if (indent !== 0 || hasBinding(path)) add(path, indent, -10000, 10000)
+        break
+      }
       case 'sizing.minWidth':
-        if (node.sizing?.minWidth !== undefined && (node.sizing.minWidth > defaultSizeLimits.minWidth || Boolean(node.bindings?.[path]))) {
+        if (node.sizing?.minWidth !== undefined && (node.sizing.minWidth > defaultSizeLimits.minWidth || hasBinding(path))) {
           add(path, node.sizing.minWidth, .01, node.sizing.maxWidth)
         }
         break
       case 'sizing.minHeight':
-        if (node.sizing?.minHeight !== undefined && (node.sizing.minHeight > defaultSizeLimits.minHeight || Boolean(node.bindings?.[path]))) {
+        if (node.sizing?.minHeight !== undefined && (node.sizing.minHeight > defaultSizeLimits.minHeight || hasBinding(path))) {
           add(path, node.sizing.minHeight, .01, node.sizing.maxHeight)
         }
         break
       case 'sizing.maxWidth':
-        if (node.sizing?.maxWidth !== undefined && (node.sizing.maxWidth < defaultSizeLimits.maxWidth || Boolean(node.bindings?.[path]))) {
+        if (node.sizing?.maxWidth !== undefined && (node.sizing.maxWidth < defaultSizeLimits.maxWidth || hasBinding(path))) {
           add(path, node.sizing.maxWidth, node.sizing.minWidth ?? .01)
         }
         break
       case 'sizing.maxHeight':
-        if (node.sizing?.maxHeight !== undefined && (node.sizing.maxHeight < defaultSizeLimits.maxHeight || Boolean(node.bindings?.[path]))) {
+        if (node.sizing?.maxHeight !== undefined && (node.sizing.maxHeight < defaultSizeLimits.maxHeight || hasBinding(path))) {
           add(path, node.sizing.maxHeight, node.sizing.minHeight ?? .01)
         }
         break
@@ -151,17 +176,34 @@ function numericFields(node: DesignNode, system?: DesignSystem): NumericField[] 
   }
   activeLayout?.padding.forEach((value, i) => add(`layout.padding.${i}`, value, 0, 1e5))
   if (node.kind === 'rectangle' || node.kind === 'frame' || node.kind === 'section')
-    node.radii.forEach((value, i) => add(`radii.${i}`, value, 0))
+    node.radii.forEach((value, i) => {
+      const path = `radii.${i}`
+      if (value > 0 || hasBinding(path)) add(path, value, 0)
+    })
   effectiveFills(node, system).forEach((paint, i) => {
     const path = `fills.${i}.opacity`
-    if (paint.visible && (!node.styleRefs?.fills || node.bindings?.[path])) add(path, paint.opacity, 0, 1)
+    if (paint.visible && (!node.styleRefs?.fills || hasBinding(path))) add(path, paint.opacity, 0, 1)
   })
   node.strokes.forEach((stroke, i) => {
     const path = `strokes.${i}.width`
-    if (stroke.visible && (!node.styleRefs?.strokes || node.bindings?.[path])) add(path, stroke.width, 0, 10000)
+    if (stroke.visible && (!node.styleRefs?.strokes || hasBinding(path))) add(path, stroke.width, 0, 10000)
   })
-  node.strokeWeights?.forEach((value, i) => add(`strokeWeights.${i}`, value, 0, 10000))
+  node.strokeWeights?.forEach((value, i) => {
+    const path = `strokeWeights.${i}`
+    if (value > 0 || hasBinding(path)) add(path, value, 0, 10000)
+  })
   return paths
+}
+
+function numericSuggestionTolerance(field: string, current: number): number | undefined {
+  if (field.startsWith('sizing.')) return undefined
+  if (field === 'textStyle.weight') return current === defaultTypography.weight ? 1e-7 : 50
+  if (field === 'width' || field === 'height') return Math.max(4, Math.abs(current) * 0.05)
+  if (field === 'opacity' || field.endsWith('.opacity')) return 0.1
+  if (field === 'fontSize' || field === 'textStyle.lineHeight') return Math.max(2, Math.abs(current) * 0.15)
+  if (field === 'textStyle.letterSpacing') return current === 0 ? 1e-7 : Math.max(0.5, Math.abs(current) * 0.25)
+  if (field.startsWith('layout.')) return current === 0 ? 1e-7 : Math.max(2, Math.abs(current) * 0.2)
+  return current === 0 ? 1e-7 : Math.max(2, Math.abs(current) * 0.25)
 }
 
 function colorValue(value: string) {
@@ -316,15 +358,16 @@ export function checkDesigns(doc: DesignDocument, options: DesignCheckOptions): 
     if (!values.has(id)) values.set(id, variableValue(system!, id, modes))
     return values.get(id)!
   }
-  function numericIndex(field: string, node: DesignNode, modes: Record<string, string>) {
+  function numericIndex(field: string, node: DesignNode, modes: Record<string, string>, explicitFontWeightOnly = false) {
     let indexes = numberIndexes.get(modes)
     if (!indexes) { indexes = new Map(); numberIndexes.set(modes, indexes) }
-    const cacheKey = `${field}\0${node.kind}`
+    const cacheKey = `${field}\0${node.kind}\0${explicitFontWeightOnly ? 1 : 0}`
     const cachedIndex = indexes.get(cacheKey)
     if (cachedIndex) return cachedIndex
     const buckets = new Map<number, RankedChoice[]>()
     for (const [id, variable] of variableEntries) {
       if (variable.kind !== 'number' || !correctScope(variable, field, node)) continue
+      if (explicitFontWeightOnly && !variable.scopes?.includes('FONT_WEIGHT')) continue
       const value = valueFor(id, modes)
       if (typeof value !== 'number' || !Number.isFinite(value)) continue
       const candidate = { id, name: variable.name, value, distance: 0, exact: true }
@@ -357,18 +400,19 @@ export function checkDesigns(doc: DesignDocument, options: DesignCheckOptions): 
       const reason = linked ? libraryFinding(system, options.libraries, libraryForResource(system, linked)) : undefined
       if (linked && !reason) return
       const lineHeight = field === 'textStyle.lineHeight' ? (node.textStyle ?? defaultTypography) : undefined
+      const explicitFontWeightOnly = !reason && field === 'textStyle.weight' && current === defaultTypography.weight
       const key = JSON.stringify([field, current, min, max, typeof current === 'string' ? node.kind : null,
-        lineHeight ? node.fontSize : null, lineHeight?.lineHeightPixels ?? null])
+        lineHeight ? node.fontSize : null, lineHeight?.lineHeightPixels ?? null, Boolean(reason), explicitFontWeightOnly])
       let choices = choicesByField.get(key)
       if (!choices) {
         const indexed = typeof current === 'number' && !lineHeight
-        const candidates = indexed ? closestNumbers(numericIndex(field, node, modes), current, min!, max!) : []
+        const candidates = indexed ? closestNumbers(numericIndex(field, node, modes, explicitFontWeightOnly), current, min ?? -Infinity, max ?? Infinity) : []
         if (!indexed) for (const [id, variable] of variableEntries) {
           if (!correctScope(variable, field, node)) continue
           const value = valueFor(id, modes)
           if (typeof value === 'boolean') continue
           let distance = Infinity
-          if (typeof current === 'number' && typeof value === 'number' && value >= min! && value <= max!) {
+          if (typeof current === 'number' && typeof value === 'number' && value >= (min ?? -Infinity) && value <= (max ?? Infinity)) {
             if (lineHeight) {
               const pixels = lineHeight.lineHeightPixels !== undefined || variable.scopes?.includes('LINE_HEIGHT') || value > 10
               distance = Math.abs((pixels ? value : value * node.fontSize) - (lineHeight.lineHeightPixels ?? current * node.fontSize))
@@ -377,8 +421,14 @@ export function checkDesigns(doc: DesignDocument, options: DesignCheckOptions): 
           if (typeof current === 'string' && typeof value === 'string') distance = colorDistance(current, value)
           if (Number.isFinite(distance)) candidates.push({ id, name: variable.name, distance, value, exact: distance < 1e-7 })
         }
-        choices = rank(candidates, field)
-        choicesByField!.set(key, choices)
+        const tolerance = !reason && typeof current === 'number'
+          ? numericSuggestionTolerance(field, lineHeight ? (lineHeight.lineHeightPixels ?? current * node.fontSize) : current)
+          : undefined
+        const admissible = tolerance === undefined
+          ? candidates
+          : candidates.filter(candidate => candidate.distance <= tolerance)
+        choices = rank(admissible, field)
+        choicesByField.set(key, choices)
       }
       if (reason || choices.length) record(node, { category: paintCategory(field), kind: 'variable',
         field, current, reason, choices, editable })
@@ -441,7 +491,23 @@ export function applyDesignCheckFixes(draft: DesignDocument, fixes: readonly Des
         executeDesignSystemOperation(draft, 'variable.bind', { nodeId, path: row.field, variableId: choice.id })
       } else if (row.kind === 'style' && row.field === 'textStyle') {
         executeDesignSystemOperation(draft, 'style.apply', { nodeId, field: row.field, styleId: choice.id })
-        const size = textStyleValue(system.styles[choice.id].value).fontSize
+        const style = textStyleValue(system.styles[choice.id].value)
+        if (node.bindings) {
+          let changed = false
+          const next: Record<string, string> = {}
+          for (const [path, id] of Object.entries(node.bindings)) {
+            if (path === 'fontSize' || path.startsWith('textStyle.')) changed = true
+            else next[path] = id
+          }
+          if (changed) {
+            if (Object.keys(next).length) node.bindings = next
+            else delete node.bindings
+          }
+        }
+        if (style.lineHeightPixels === undefined && node.textStyle) {
+          delete node.textStyle.lineHeightPixels
+        }
+        const size = style.fontSize
         if (size !== undefined && !node.bindings?.fontSize) node.fontSize = size
       } else throw new Error('Design check suggestion cannot be applied')
     }

@@ -185,18 +185,22 @@ test('#4819 spacingSnap preserves pairwise bracket/gap results and prunes linear
       const near = (a: typeof m, b: typeof m) => a.crossStart <= b.crossEnd + threshold && b.crossStart <= a.crossEnd + threshold
       const list = siblings.filter(s => s.width > 0 && s.height > 0).map(s => axis === 'x'
         ? { start: s.x, end: s.x + s.width, crossStart: s.y, crossEnd: s.y + s.height }
-        : { start: s.y, end: s.y + s.height, crossStart: s.x, crossEnd: s.x + s.width }).filter(s => near(s, m)).sort((a, b) => a.start - b.start)
+        : { start: s.y, end: s.y + s.height, crossStart: s.x, crossEnd: s.x + s.width }).filter(s => near(s, m)).sort((a, b) => a.start - b.start || a.end - b.end)
       const gaps: number[] = []
-      for (let i = 1; i < list.length; i++) {
-        if (!near(list[i - 1], list[i])) continue
-        const g = list[i].start - list[i - 1].end
-        if (g >= 0 && !gaps.some(v => Math.abs(v - g) < 1e-6)) gaps.push(g)
+      for (let i = 0; i < list.length; i++) {
+        for (let j = i + 1; j < list.length; j++) {
+          const g = list[j].start - list[i].end
+          if (g < 0 || !near(list[i], list[j])) continue
+          if (!gaps.some(v => Math.abs(v - g) < 1e-6)) gaps.push(g)
+          break
+        }
       }
       let best: { delta: number; position: number; start: number; end: number } | undefined
       const consider = (delta: number, position: number, others: typeof list) => {
-        if (!Number.isFinite(delta) || Math.abs(delta) < EPS || Math.abs(delta) >= threshold) return
-        if (best && Math.abs(delta) >= Math.abs(best.delta)) return
-        best = { delta, position, start: Math.min(m.crossStart, ...others.map(o => o.crossStart)), end: Math.max(m.crossEnd, ...others.map(o => o.crossEnd)) }
+        if (!Number.isFinite(delta) || Math.abs(delta) >= threshold) return
+        const normalized = Math.abs(delta) < EPS ? 0 : delta
+        if (best && Math.abs(normalized) >= Math.abs(best.delta)) return
+        best = { delta: normalized, position, start: Math.min(m.crossStart, ...others.map(o => o.crossStart)), end: Math.max(m.crossEnd, ...others.map(o => o.crossEnd)) }
       }
       for (const s of list) for (const g of gaps) {
         consider(s.end + g - m.start, s.end, [s])

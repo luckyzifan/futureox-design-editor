@@ -1,3 +1,4 @@
+import { rebaseNodeAnimations } from './animation-rebase'
 import { containerContentBounds } from './commands/selection-command'
 import type { Editor } from './engine'
 import { multiply, translate } from './geometry'
@@ -5,8 +6,9 @@ import { interfacePreference } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
 import { clearNonLayoutSizing } from './layout-sizing'
 import { localizedGeneratedName, type DesignNode } from './model'
+import { unbindNodeBindings } from './node-binding-unbind'
 import { commitPendingEdits } from './pending-edits'
-import { pruneDemotedFrameTargets } from './prototype'
+import { pruneDemotedFrameTargets, prunePrototypeReferences } from './prototype'
 import { frameCropPatches } from './selection-properties'
 import { canChangeSketchContainer } from './sketch-sections'
 
@@ -56,15 +58,24 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
   }
 
   const cropPatches = new Map<string, Partial<DesignNode>>()
+  const unboundSizeAxes = new Map<string, ('width' | 'height')[]>()
+  const childAnimRebase = new Map<string, [number, number]>()
   if (targetKind !== 'group') {
     for (const id of ids) {
       const n = before.nodes[id]
       if (n.kind !== 'group' || !n.children.length) continue
       const box = containerContentBounds(before, id, containerParents)
+      const nextWidth = Math.max(0.01, box.width)
+      const nextHeight = Math.max(0.01, box.height)
+      const changedAxes: ('width' | 'height')[] = []
+      if (nextWidth !== n.width) changedAxes.push('width')
+      if (nextHeight !== n.height) changedAxes.push('height')
+      if (changedAxes.length) unboundSizeAxes.set(id, changedAxes)
+      if (box.x !== 0 || box.y !== 0) childAnimRebase.set(id, [-box.x, -box.y])
       const rebased = frameCropPatches(before, id, {
         transform: multiply(n.transform, translate(box.x, box.y)),
-        width: Math.max(0.01, box.width),
-        height: Math.max(0.01, box.height),
+        width: nextWidth,
+        height: nextHeight,
       })
       for (const [nodeId, patch] of Object.entries(rebased)) {
         cropPatches.set(nodeId, { ...cropPatches.get(nodeId), ...patch })
@@ -77,6 +88,14 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
     for (const [nodeId, patch] of cropPatches) {
       const target = draft.nodes[nodeId]
       if (target) Object.assign(target, patch)
+    }
+    for (const [id, axes] of unboundSizeAxes) {
+      const target = draft.nodes[id]
+      if (target) unbindNodeBindings(target, axes)
+    }
+    for (const [id, [dx, dy]] of childAnimRebase) {
+      const target = draft.nodes[id]
+      if (target) rebaseNodeAnimations(draft, target.children, translate(dx, dy))
     }
     for (const id of ids) {
       const n = draft.nodes[id]
@@ -155,6 +174,10 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
     }
     if (targetKind === 'group') {
       pruneDemotedFrameTargets(draft, ids)
+      prunePrototypeReferences(before, draft)
+    } else if (targetKind === 'section') {
+      pruneDemotedFrameTargets(draft, ids, ['overlay', 'swap-overlay', 'swap-with', 'change-to'])
+      prunePrototypeReferences(before, draft)
     }
   }, selected)
 }
