@@ -100,7 +100,7 @@ import { pruneAnimations, promoteLayoutSpacingSchema } from './animation'
 import { hasInvalidMotionPathTrim } from './motion-tracks'
 import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
-import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
+import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics, remapPasteReplacePrototypeTarget } from './clipboard-semantics'
 import { remapCopiedConnector } from './clipboard-core'
 import { captureClipboardSourceParents, hasRestorableCutParent, restoreCutParentId } from './clipboard-cut-parents'
 import { editableNetwork, editablePointNetwork } from './editable-network'
@@ -4085,23 +4085,21 @@ export class Editor {
         targets = allowed
       }
     }
+    const replaceRootTargets = new Set(replace && structure.roots.length === 1 ? targets.filter(id => before.nodes[id]?.kind === structure.doc.nodes[structure.roots[0]]?.kind) : [])
     if(replace) {
       const removed:DesignNode[]=[]
       const visit=(id:string)=>{removed.push(before.nodes[id]);before.nodes[id].children.forEach(visit)}
       targets.forEach(visit)
-      try{captureClipboardSemantics(before,removed,targets,{cut:true})}catch(error){this.notify(String(error));return}
+      try{captureClipboardSemantics(before,removed,targets,{cut:true,replaceRootTargets})}catch{this.notify('粘贴替换无法保留关联图层或原型引用，请检查替换目标');return}
     }
     this.begin(replace ? '粘贴替换' : inPlace ? '粘贴到原位' : '粘贴到选中容器')
     const selection:string[]=[]
     // Mac Figma steps the inspector X/Y by 10, then 20, then 30 from the
-    // copied local position. Restoring the placement alone leaves that delta
-    // at (0, 0). Paste in place first, then add the step in parent space.
+    // copied local position. Restore placement then add the step in parent space.
     // Sketch ordinary paste centers in each selected frame or group. In-place
     // paste keeps the copied container-local position and does not step it.
     const step = replace || inPlace ? 0 : this.duplicateOffset
-    // Foreign clipboard roots (external SVG, OS screenshot) carry no source
-    // placement: subtracting the container origin would hide them outside the
-    // clip. Center them inside the chosen container instead.
+    // Foreign clipboard roots lack source placement; center instead of subtracting the container origin.
     const externalContent = content.roots.some(id => !content.placements?.[id])
     const centerContainers = (sketch || externalContent) && !replace && !inPlace && selectedContainers
     try {
@@ -4176,12 +4174,13 @@ export class Editor {
           if (insideComponent) Components.stripCopiedComponentKeys(d.nodes, roots)
           if (sketch && !replace && !inPlace) tileSketchSection(d, destination, roots, parents)
           if (!replace && !sketch) numberFigmaSiblingCopies(d, content.roots, roots)
+          if (replaceRootTargets.has(target)) { if (roots.length !== 1 || d.nodes[target]?.kind !== d.nodes[roots[0]]?.kind) throw new Error('粘贴替换无法确认原型目标'); remapPasteReplacePrototypeTarget(d, target, roots[0]) }
         },roots)
         if(!roots.every(id=>this.parentMap().get(id)===destination))throw new Error(this.state.message)
         selection.push(...roots)
       }
       if(!replace && !inPlace) this.duplicateOffset += 10
-      if(replace){this.select(targets);this.remove();if(targets.some(id=>this.state.doc.nodes[id]))throw new Error('替换目标无法删除')}
+      if(replace){this.select(targets);this.remove();if(targets.some(id=>this.state.doc.nodes[id]))throw new Error('粘贴替换无法删除目标；请检查关联图层或原型引用')}
       this.select(selection);this.commit()
     } catch(error){this.cancel();this.notify(error instanceof Error?error.message:String(error))}
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
