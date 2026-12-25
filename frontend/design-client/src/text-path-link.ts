@@ -1,7 +1,7 @@
 import { produceDocumentDraft } from './document-patch'
 import { editableNetwork } from './editable-network'
-import { allParents, inverse, multiply, worldMatrix } from './geometry'
-import type { DesignDocument, DesignNode, Network } from './model'
+import { allParents, multiply, tryInverse, worldMatrix } from './geometry'
+import { validNodeTransform, type DesignDocument, type DesignNode, type Matrix, type Network } from './model'
 import { isSingleContinuousTextPath } from './typography-advanced'
 
 /** Node binding key recording the shape whose geometry drives a linked textPath.
@@ -49,15 +49,50 @@ function ownerParent(doc: DesignDocument, id: string, parents: Map<string, strin
   return parent && doc.nodes[parent] ? parent : undefined
 }
 
-function sourcePose(doc: DesignDocument, source: DesignNode, parents: Map<string, string>, textParent: string | undefined): {
+function isProtectedLinkedTarget(doc: DesignDocument, node: DesignNode, parents: Map<string, string>): boolean {
+  if (node.locked || node.instance || node.instanceOrigin) return true
+  let seen: Set<string> | undefined
+  let steps = 0
+  for (let current = parents.get(node.id); current; current = parents.get(current)) {
+    const ancestor = doc.nodes[current]
+    if (!ancestor) break
+    if (current === node.id) return true
+    if (++steps > 8) {
+      seen ??= new Set<string>([node.id])
+      if (seen.has(current)) return true
+      seen.add(current)
+    }
+    if (ancestor.locked || ancestor.instance || ancestor.instanceOrigin) return true
+  }
+  return false
+}
+
+function sourcePose(
+  doc: DesignDocument,
+  source: DesignNode,
+  parents: Map<string, string>,
+  textParent: string | undefined,
+): {
   transform: DesignNode['transform']
   width: number
   height: number
-} {
-  const world = worldMatrix(doc, source.id, parents)
-  const transform = textParent
-    ? multiply(inverse(worldMatrix(doc, textParent, parents)), world)
-    : world
+} | undefined {
+  const sourceParent = ownerParent(doc, source.id, parents)
+  let transform: Matrix
+  if (textParent && textParent === sourceParent) {
+    transform = source.transform
+  } else {
+    const world = worldMatrix(doc, source.id, parents)
+    if (!world.every(Number.isFinite)) return undefined
+    if (textParent) {
+      const parentInv = tryInverse(worldMatrix(doc, textParent, parents))
+      if (!parentInv) return undefined
+      transform = multiply(parentInv, world)
+    } else {
+      transform = world
+    }
+  }
+  if (!validNodeTransform(transform)) return undefined
   return { transform, width: source.width, height: Math.max(source.height, 40) }
 }
 
@@ -88,7 +123,7 @@ function sourceChanged(before: DesignDocument, draft: DesignDocument, sourceId: 
 export function syncLinkedTextPaths(before: DesignDocument, draft: DesignDocument) {
   const texts: { id: string; node: DesignNode; sourceId: string }[] = []
   for (const [id, node] of Object.entries(draft.nodes)) {
-    if (node.kind !== 'text' || !node.textPath) continue
+    if (node.kind !== 'text' || !node.textPath || node.locked || node.instance || node.instanceOrigin) continue
     const sourceId = linkedTextPathSourceId(node)
     if (sourceId) texts.push({ id, node, sourceId })
   }
@@ -96,7 +131,7 @@ export function syncLinkedTextPaths(before: DesignDocument, draft: DesignDocumen
   const beforeParents = allParents(before)
   const draftParents = allParents(draft)
   for (const { node, sourceId } of texts) {
-    if (!node.textPath) continue
+    if (!node.textPath || isProtectedLinkedTarget(draft, node, draftParents)) continue
     const source = draft.nodes[sourceId]
     if (!source || !pathShapeSource(source)) {
       // Missing or incompatible source: keep the last valid snapshot and stop
@@ -109,6 +144,7 @@ export function syncLinkedTextPaths(before: DesignDocument, draft: DesignDocumen
     if (!network) continue
     const textParent = ownerParent(draft, node.id, draftParents)
     const pose = sourcePose(draft, source, draftParents, textParent)
+    if (!pose) continue
     if (JSON.stringify(node.textPath.network) !== JSON.stringify(network)) node.textPath.network = network
     if (matrixDiffers(node.transform, pose.transform)) node.transform = pose.transform
     if (Math.abs(node.width - pose.width) > 1e-9) node.width = pose.width

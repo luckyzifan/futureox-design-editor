@@ -5,7 +5,7 @@ import { imageNaturalSize, imagePixelMatrix, imageUvTransform } from './image-cr
 import { embeddedRasterUri } from './raster-assets'
 import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference } from './interface-preference'
-import { container, type DesignDocument, type DesignNode, type Paint } from './model'
+import { container, type DesignDocument, type DesignNode, type Matrix, type Paint } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { adler32, crc32 } from './shared/checksums'
 import { convertEncoded, parseCssColorEntry, parsePickerColor } from './color-field'
@@ -42,7 +42,7 @@ function layoutlessInstanceOriginalSize(doc: DesignDocument, layer: DesignNode |
 }
 
 export function canResizeBitmapToOriginalSize(editor: Editor): boolean {
-  if (editor.state.busy || editor.interactionActive) return false
+  if (editor.state.busy || editor.interactionActive || editor.readOnly) return false
   const ids = editor.topSelection()
   if (!ids.length) return false
   const { doc } = editor.state
@@ -55,7 +55,7 @@ export function canResizeBitmapToOriginalSize(editor: Editor): boolean {
 }
 
 export function canEditBitmapSelection(editor: Editor): boolean {
-  if (editor.state.busy || editor.interactionActive) return false
+  if (editor.state.busy || editor.interactionActive || editor.readOnly) return false
   const ids = editor.topSelection()
   if (ids.length !== 1) return false
   const { doc } = editor.state
@@ -169,7 +169,7 @@ export async function resizeSelectionToOriginalSize(
     resolveSize?: (uri: string) => Promise<{ width: number; height: number }>
   } = {},
 ): Promise<boolean> {
-  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
+  if (editor.state.busy || editor.interactionActive || editor.readOnly || !commitPendingEdits(editor)) return false
   const before = editor.state.doc
   const epoch = editor.sessionGeneration
   const version = editor.state.version
@@ -214,6 +214,7 @@ export async function resizeSelectionToOriginalSize(
     editor.state.version !== version ||
     editor.state.busy ||
     editor.interactionActive ||
+    editor.readOnly ||
     !resolved.size
   ) {
     return false
@@ -707,7 +708,7 @@ export function bitmapEditSnapshot(): BitmapEditTarget | null {
 }
 
 export function requestBitmapEdit(editor: Editor, nodeId?: string, paintId?: string): boolean {
-  if (editor.state.busy || editor.interactionActive) return false
+  if (editor.state.busy || editor.interactionActive || editor.readOnly) return false
   const id = nodeId ?? (editor.topSelection().length === 1 ? editor.topSelection()[0] : undefined)
   if (!id) return false
   const layer = editor.state.doc.nodes[id]
@@ -743,7 +744,7 @@ export function commitEditedBitmapToLayer(
   crop?: { sourceWidth: number; sourceHeight: number; rect: PixelRect },
 ): boolean {
   if (!nextDataUrl.startsWith('data:image/png;base64,')) return false
-  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
+  if (editor.state.busy || editor.interactionActive || editor.readOnly || !commitPendingEdits(editor)) return false
   const existing = editor.state.doc.nodes[target.nodeId]
   if (!existing || !primaryImageFill(existing, target.paintId)) return false
 
@@ -776,23 +777,69 @@ export function commitEditedBitmapToLayer(
         }
       }
       if (crop && natural) {
+        const nextFit: Paint['fit'] =
+          interfacePreference.getSnapshot().uiMode === 'figma'
+            ? (fill.fit === 'stretch' ? 'cover' : fill.fit)
+            : 'stretch'
         delete fill.transform
         delete fill.tile
         // Map the crop rect from source pixels through the actual Fill/Fit/Crop
-        // placement instead of assuming stretch, so cropped pixels stay pinned.
-        const diagonal = !pixels || (Math.abs(pixels[1]) < 1e-9 && Math.abs(pixels[2]) < 1e-9)
-        if (pixels && diagonal) {
-          const mapX = (x: number) => pixels![4] + (pixels![0] * x) / natural.width
-          const mapY = (y: number) => pixels![5] + (pixels![3] * y) / natural.height
-          const left = mapX(crop.rect.x)
-          const top = mapY(crop.rect.y)
-          const right = mapX(crop.rect.x + crop.rect.width)
-          const bottom = mapY(crop.rect.y + crop.rect.height)
-          const width = Math.max(1, right - left)
-          const height = Math.max(1, bottom - top)
+        // placement instead of assuming stretch, so cropped pixels stay pinned
+        // (including horizontally/vertically flipped or rotated image transforms).
+        if (pixels && pixels.every(Number.isFinite)) {
+          const u0 = crop.rect.x / natural.width
+          const v0 = crop.rect.y / natural.height
+          const du = crop.rect.width / natural.width
+          const dv = crop.rect.height / natural.height
+          const croppedPixels: Matrix = [
+            pixels[0] * du,
+            pixels[1] * du,
+            pixels[2] * dv,
+            pixels[3] * dv,
+            pixels[0] * u0 + pixels[2] * v0 + pixels[4],
+            pixels[1] * u0 + pixels[3] * v0 + pixels[5],
+          ]
+          const c00x = croppedPixels[4], c00y = croppedPixels[5]
+          const c10x = croppedPixels[0] + croppedPixels[4], c10y = croppedPixels[1] + croppedPixels[5]
+          const c01x = croppedPixels[2] + croppedPixels[4], c01y = croppedPixels[3] + croppedPixels[5]
+          const c11x = croppedPixels[0] + croppedPixels[2] + croppedPixels[4], c11y = croppedPixels[1] + croppedPixels[3] + croppedPixels[5]
+          const left = Math.min(c00x, c10x, c01x, c11x)
+          const right = Math.max(c00x, c10x, c01x, c11x)
+          const top = Math.min(c00y, c10y, c01y, c11y)
+          const bottom = Math.max(c00y, c10y, c01y, c11y)
+          const rawWidth = right - left
+          const rawHeight = bottom - top
+          const nextWidth = Number(Math.max(1, rawWidth).toFixed(4))
+          const nextHeight = Number(Math.max(1, rawHeight).toFixed(4))
           layer.transform = multiply(layer.transform, translate(left, top))
-          layer.width = Number(width.toFixed(4))
-          layer.height = Number(height.toFixed(4))
+          layer.width = nextWidth
+          layer.height = nextHeight
+          const denomW = rawWidth >= 1 ? rawWidth : nextWidth
+          const denomH = rawHeight >= 1 ? rawHeight : nextHeight
+          const clean = (v: number) => (Math.abs(v) < 1e-12 ? 0 : v)
+          const candidate: Matrix = [
+            clean(croppedPixels[0] / denomW),
+            clean(croppedPixels[1] / denomH),
+            clean(croppedPixels[2] / denomW),
+            clean(croppedPixels[3] / denomH),
+            clean((croppedPixels[4] - left) / denomW),
+            clean((croppedPixels[5] - top) / denomH),
+          ]
+          const det = candidate[0] * candidate[3] - candidate[1] * candidate[2]
+          const validCandidate = candidate.every(Number.isFinite) && Number.isFinite(det) && Math.abs(det) >= 1e-12
+          if (validCandidate) {
+            const implicit = imageUvTransform(
+              { fit: nextFit === 'contain' ? 'contain' : nextFit === 'stretch' ? 'stretch' : 'cover' },
+              nextWidth,
+              nextHeight,
+              { width: Math.max(1, crop.rect.width), height: Math.max(1, crop.rect.height) },
+            )
+            const matchesImplicit = candidate.every((value, idx) => Math.abs(value - implicit[idx]) <= 1e-6)
+            if (!matchesImplicit) {
+              if (draft.schemaVersion < 4) draft.schemaVersion = 4
+              fill.transform = candidate
+            }
+          }
         } else {
           const sx = layer.width / crop.sourceWidth
           const sy = layer.height / crop.sourceHeight
@@ -802,11 +849,7 @@ export function commitEditedBitmapToLayer(
           layer.width = Math.max(1, Number((crop.rect.width * sx).toFixed(4)))
           layer.height = Math.max(1, Number((crop.rect.height * sy).toFixed(4)))
         }
-        if (interfacePreference.getSnapshot().uiMode === 'figma') {
-          if (fill.fit === 'stretch') fill.fit = 'cover'
-        } else {
-          fill.fit = 'stretch'
-        }
+        fill.fit = nextFit
       }
     },
     undefined,
