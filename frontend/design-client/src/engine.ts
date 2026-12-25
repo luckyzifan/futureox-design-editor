@@ -32,8 +32,8 @@ import { clipboardRenderSnapshot, type ClipboardRenderSnapshot } from './clipboa
 import { SelectionCommandError, assertStructuralParent, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 import { absoluteSizing, clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
 import { switchToGridLayout } from './layout-properties'
-import { uprightNodeWorld, uprightTransformPatches } from './text-transform'
-import { flipAxisFromLocalDelta, mirrorAutoLayoutNode } from './figma-flip'
+import { uprightTransformPatches } from './text-transform'
+import { mirrorAutoLayoutNode } from './figma-flip'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { layerExpanded } from './layer-tree'
@@ -5017,15 +5017,9 @@ export class Editor {
     const doc = this.state.doc, ids = this.topSelection(), parents = this.parentMap(), pivotWorld = isPureRotation(m) ? selectionPivotWorld(this) : null
     const keepFramesUpright = (m[0] * m[3] - m[1] * m[2]) < 0
     const worlds = new Map(ids.map(id => [id, worldMatrix(doc, id, parents)]))
-    const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worlds.get(id)!) })), parents, { keepFramesUpright })
-    const targetIds = Object.keys(patches)
     const flips = new Map<string, import('./figma-flip').FlipAxis>()
-    if (keepFramesUpright) for (const id of ids) {
-      const node = doc.nodes[id], world = worlds.get(id)
-      if (!world || node?.kind !== 'frame' || node.instance || node.instanceOrigin || !node.layout || node.layout.mode === 'none') continue
-      const raw = multiply(m, world), actual = uprightNodeWorld(node, raw, keepFramesUpright), axis = flipAxisFromLocalDelta(multiply(inverse(actual), raw))
-      if (axis) flips.set(id, axis)
-    }
+    const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worlds.get(id)!) })), parents, { keepFramesUpright, layoutFlips: flips })
+    const targetIds = Object.keys(patches)
     if (!targetIds.length && !flips.size) return
     this.change(label, (d) => {
       for (const id of targetIds) {

@@ -2,9 +2,9 @@ import type { Bounds, DesignDocument, DesignNode, Matrix } from './model'
 import type { Editor } from './engine'
 import { allParents, apply, around, bounds, boxPoints, inverse, multiply, scene, subtreeWorldBox, translate, worldMatrix } from './geometry'
 import { repeatAfterLocalTransform } from './repeat-transforms'
-import { flipAxisFromLocalDelta, mirrorAutoLayoutNode } from './figma-flip'
+import { mirrorAutoLayoutNode } from './figma-flip'
 import type { AlignCommand } from './align-engine'
-import { uprightNodeWorld, uprightTransformPatches, type WorldTransformTarget } from './text-transform'
+import { uprightTransformPatches, type WorldTransformTarget } from './text-transform'
 import { isEffectivelyLocked } from './layer-lock'
 import { clearBindingOverride } from './components'
 import { updateTextLayerTitle } from './text'
@@ -188,14 +188,9 @@ export function multiFrameLocalTransform(
     }
     const raw = multiply(worldOp, wm)
     targets.push({ id, world: raw })
-    if (keepFramesUpright && node.kind === 'frame' && !node.instance && node.layout && node.layout.mode !== 'none') {
-      const actual = uprightNodeWorld(node, raw, keepFramesUpright)
-      const axis = flipAxisFromLocalDelta(multiply(inverse(actual), raw))
-      if (axis) flips.set(id, axis)
-    }
   }
   if (!targets.length) return false
-  const patches = uprightTransformPatches(doc, targets, parents, { keepFramesUpright })
+  const patches = uprightTransformPatches(doc, targets, parents, { keepFramesUpright, layoutFlips: flips })
   const targetIds = Object.keys(patches)
   if (!targetIds.length && !flips.size) return true
   editor.change(label, (draft) => {
