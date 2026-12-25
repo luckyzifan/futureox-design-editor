@@ -9,6 +9,8 @@
 
 import { effectiveNodeVariableModes, variableValue, type DesignSystem } from '../design-system'
 import type { DesignDocument, DesignNode, Paint } from '../model'
+import type { ColorSettings } from '../color'
+import { convertEncoded } from '../color-field'
 
 export type LintSeverity = 'P0' | 'P1' | 'P2'
 
@@ -207,15 +209,51 @@ export function parseCssColor(raw: string | undefined): Rgba | null {
   }
 }
 
-function compositeOver(fg: Rgba, bg: Rgba): Rgba {
+type ContrastCompositing = 'legacy-srgb' | 'linear-srgb' | 'encoded-p3'
+
+/** Match the local CPU renderer's supported SDR working spaces. Untagged
+ * managed colors use the document's primaries; other profiles retain the
+ * pre-existing conservative linter behavior until their conversion is supported. */
+function contrastCompositing(settings: ColorSettings | undefined): ContrastCompositing {
+  if (!settings || !['srgb', 'srgb-linear', 'display-p3', 'display-p3-linear'].includes(settings.documentSpace))
+    return 'legacy-srgb'
+  return settings.compositingSpace === 'display-p3' ? 'encoded-p3' : 'linear-srgb'
+}
+
+function parseContrastColor(raw: string | undefined, settings: ColorSettings | undefined): Rgba | null {
+  if (contrastCompositing(settings) === 'legacy-srgb') return parseCssColor(raw)
+  if (raw?.trim().startsWith('#') && settings && settings.documentSpace !== 'srgb') {
+    const hex = parseCssColorUnclamped(raw)
+    if (!hex) return null
+    return parseCssColorUnclamped(`color(${settings.documentSpace} ${hex.r / 255} ${hex.g / 255} ${hex.b / 255} / ${hex.a})`)
+  }
+  // Preserve extended coordinates until the final working-space blend.
+  return parseCssColorUnclamped(raw)
+}
+
+function compositeOver(fg: Rgba, bg: Rgba, mode: ContrastCompositing = 'legacy-srgb'): Rgba {
   const a = Math.max(0, Math.min(1, fg.a))
   if (a === 1) return { ...fg, a }
-  return {
+  if (a === 0) return { ...bg, a: 1 }
+  if (mode === 'legacy-srgb') return {
     r: fg.r * a + bg.r * (1 - a),
     g: fg.g * a + bg.g * (1 - a),
     b: fg.b * a + bg.b * (1 - a),
     a: 1,
   }
+  const f: [number, number, number] = [fg.r / 255, fg.g / 255, fg.b / 255]
+  const b: [number, number, number] = [bg.r / 255, bg.g / 255, bg.b / 255]
+  const mix = (left: readonly number[], right: readonly number[]) =>
+    [left[0] * a + right[0] * (1 - a), left[1] * a + right[1] * (1 - a), left[2] * a + right[2] * (1 - a)] as [number, number, number]
+  if (mode === 'encoded-p3') {
+    const p3 = mix(convertEncoded(f, 'srgb', 'display-p3'), convertEncoded(b, 'srgb', 'display-p3'))
+    const [r, g, blue] = convertEncoded(p3, 'display-p3', 'srgb')
+    const y = .2289745640697488 * transferToLinear(p3[0]) + .6917385218365064 * transferToLinear(p3[1]) + .079286914093745 * transferToLinear(p3[2])
+    return { r: r * 255, g: g * 255, b: blue * 255, a: 1, y }
+  }
+  const [r, g, blue] = mix(f.map(transferToLinear), b.map(transferToLinear))
+  const y = .2126390058715104 * r + .715168678767756 * g + .0721923153607337 * blue
+  return { r: linearToSrgb(r) * 255, g: linearToSrgb(g) * 255, b: linearToSrgb(blue) * 255, a: 1, y }
 }
 
 function linearizeChannel(channel8: number): number {
@@ -237,9 +275,9 @@ function luminanceOf(color: Rgba): number {
 }
 
 /** WCAG 2.1 contrast ratio in `[1, 21]`. */
-export function wcagContrastRatio(fg: Rgba, bg: Rgba): number {
-  const opaqueBg = bg.a < 1 ? compositeOver(bg, DEFAULT_CANVAS_BG) : bg
-  const effectiveFg = fg.a < 1 ? compositeOver(fg, opaqueBg) : fg
+export function wcagContrastRatio(fg: Rgba, bg: Rgba, mode: ContrastCompositing = 'legacy-srgb'): number {
+  const opaqueBg = bg.a < 1 ? compositeOver(bg, DEFAULT_CANVAS_BG, mode) : bg
+  const effectiveFg = fg.a < 1 ? compositeOver(fg, opaqueBg, mode) : fg
   const l1 = luminanceOf(effectiveFg)
   const l2 = luminanceOf(opaqueBg)
   const lighter = Math.max(l1, l2)
@@ -285,6 +323,7 @@ function topVisibleSolidFill(
   node: DesignNode,
   system: DesignSystem | undefined,
   modes: Record<string, string>,
+  settings: ColorSettings | undefined,
 ): Rgba | null {
   const fills = resolvedNodeFills(node, system)
   if (!Array.isArray(fills) || fills.length === 0) return null
@@ -294,7 +333,7 @@ function topVisibleSolidFill(
     if (!p || !p.visible || p.kind !== 'solid') continue
     const boundColor = safeVariableValue(system, node.bindings?.[`fills.${i}.color`], modes)
     const effectiveColor = typeof boundColor === 'string' ? boundColor : p.color
-    const base = parseCssColor(effectiveColor)
+    const base = parseContrastColor(effectiveColor, settings)
     if (!base) continue
     const boundFillOpacity = safeVariableValue(system, node.bindings?.[`fills.${i}.opacity`], modes)
     const fillOpacity = typeof boundFillOpacity === 'number' && Number.isFinite(boundFillOpacity)
@@ -312,13 +351,14 @@ function topVisibleSolidFill(
 function worstTextContrast(
   node: DesignNode, own: Rgba | null, bg: Rgba, system: DesignSystem | undefined,
   modes: Record<string, string>, fontSize: number, weight: number, contrast: 'AA' | 'AAA' | undefined,
+  settings: ColorSettings | undefined, mode: ContrastCompositing,
 ): { ratio: number; minRatio: number; severity: LintSeverity } | undefined {
   let worst: { ratio: number; minRatio: number; severity: LintSeverity } | undefined
   const consider = (color: Rgba | null, size: number, w: number) => {
     if (!color || color.a <= 0.01) return
     const isLarge = size >= 24 || (size >= 56 / 3 && w >= 700)
     const minRatio = contrast === 'AAA' ? (isLarge ? 4.5 : 7) : (isLarge ? 3 : 4.5)
-    const ratio = wcagContrastRatio(color, bg)
+    const ratio = wcagContrastRatio(color, bg, mode)
     if (ratio < minRatio && (!worst || ratio < worst.ratio))
       worst = { ratio, minRatio, severity: ratio < (isLarge ? 2.5 : 3.0) ? 'P0' : 'P1' }
   }
@@ -333,7 +373,7 @@ function worstTextContrast(
     end = run.end
     if (!/\S/.test(text.slice(run.start, run.end))) continue
     const boundColor = safeVariableValue(system, node.bindings?.[`textRuns.${index}.color`], modes)
-    const override = nonSolid ? null : parseCssColor(typeof boundColor === 'string' ? boundColor : run.color)
+    const override = nonSolid ? null : parseContrastColor(typeof boundColor === 'string' ? boundColor : run.color, settings)
     const color = override ? { ...override, a: override.a * opacity } : own
     consider(color, run.fontSize ?? fontSize, run.weight ?? weight)
   }
@@ -411,6 +451,7 @@ export function lintDesignDocument(
   const filterSet = options.nodeIds && options.nodeIds.length > 0 ? new Set(options.nodeIds) : null
   const visited = new Set<string>()
   const baseModes = doc.designSystem?.activeModes ?? {}
+  const composition = contrastCompositing(doc.colorManagement)
 
   function nextModes(node: DesignNode, inheritedModes: Record<string, string>): Record<string, string> {
     if (!doc.designSystem) return inheritedModes
@@ -433,8 +474,8 @@ export function lintDesignDocument(
 
     const modes = nextModes(node, inheritedModes)
     const active = inScope || (filterSet ? filterSet.has(node.id) : true)
-    const ownSolid = topVisibleSolidFill(node, doc.designSystem, modes)
-    const surfaceBg = ownSolid && node.kind !== 'text' ? compositeOver(ownSolid, inheritedBg) : inheritedBg
+    const ownSolid = topVisibleSolidFill(node, doc.designSystem, modes, doc.colorManagement)
+    const surfaceBg = ownSolid && node.kind !== 'text' ? compositeOver(ownSolid, inheritedBg, composition) : inheritedBg
 
     if (active) {
       if (scannedNodes >= maxScannedNodes) {
@@ -458,7 +499,7 @@ export function lintDesignDocument(
           })
         }
 
-        const failure = worstTextContrast(node, ownSolid, inheritedBg, doc.designSystem, modes, fontSize, weight, options.contrast)
+        const failure = worstTextContrast(node, ownSolid, inheritedBg, doc.designSystem, modes, fontSize, weight, options.contrast, doc.colorManagement, composition)
         if (failure) {
           const { ratio, minRatio, severity } = failure
           push({
@@ -580,7 +621,8 @@ export function lintDesignDocument(
 
   for (const page of targetPages) {
     if (budgetExhausted) break
-    const pageBg = parseCssColor(page.background) ?? DEFAULT_CANVAS_BG
+    const pageColor = parseContrastColor(page.background, doc.colorManagement) ?? DEFAULT_CANVAS_BG
+    const pageBg = composition !== 'legacy-srgb' && pageColor.a < 1 ? compositeOver(pageColor, DEFAULT_CANVAS_BG, composition) : pageColor
     for (const rootId of page.children || []) {
       if (budgetExhausted) break
       const root = doc.nodes[rootId]
