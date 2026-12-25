@@ -347,7 +347,7 @@ test('bound color picker keeps fill-type toolbar, switches variables, and protec
   expect(editor.authoredDocument.designSystem!.variables['lib/foreign'].name).toBe('Library/Accent')
 })
 
-test('Sketch picker Libraries + creates a native color variable instead of a paint style', async () => {
+test('Sketch picker Color variables + creates a native color variable instead of a paint style', async () => {
   const doc = blank('Plus variable')
   doc.schemaVersion = 4
   const shape = node('rectangle', 0, 0, 50, 50)
@@ -374,8 +374,10 @@ test('Sketch picker Libraries + creates a native color variable instead of a pai
   })
   await act(async () => host!.querySelector<HTMLButtonElement>('.color-swatch-trigger')!.click())
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
-  const librariesTab = [...dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(button => button.textContent === 'Libraries')!
-  await act(async () => librariesTab.click())
+  const variablesTab = [...dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(button => button.textContent === 'Color variables')
+  expect(variablesTab).toBeDefined()
+  await act(async () => variablesTab!.click())
+  expect(variablesTab!.getAttribute('aria-selected')).toBe('true')
   const add = dialog.querySelector<HTMLButtonElement>('button[aria-label="New local color variable"]')!
   expect(add).not.toBeNull()
   await act(async () => add.click())
