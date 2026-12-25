@@ -219,6 +219,8 @@ export function mirrorAutoLayoutNode(node: DesignNode, axis: FlipAxis, doc?: Des
   if (affectsMain) layout.justify = swapStartEnd(layout.justify) as typeof layout.justify
   if (affectsCross) {
     layout.align = swapStartEnd(layout.align) as typeof layout.align
+    if (layout.sketchWrapAlignment === 'start' || layout.sketchWrapAlignment === 'end')
+      layout.sketchWrapAlignment = layout.sketchWrapAlignment === 'start' ? 'end' : 'start'
     for (const id of node.children) {
       const child = doc?.nodes[id]
       if (!child?.sizing?.alignSelf) continue
