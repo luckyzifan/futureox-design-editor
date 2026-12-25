@@ -2453,6 +2453,7 @@ pub(super) fn export_prepared_layer(
     // Kernel interactions that exceed Sketch's one-flow-per-layer model and
     // must ride userInfo (written near the end of the node branch).
     let mut pending_user_prototype: Option<Value> = None;
+    let mut pending_flow_overlay_overrides: Option<Value> = None;
     if let Some(n) = node {
         if n.dynamic_stroke.is_some() {
             note_lossy(&mut lossy, "dynamic-stroke-settings-omitted");
@@ -4992,6 +4993,15 @@ pub(super) fn export_prepared_layer(
                     if first.trigger == "click" && options["toggle"] == true {
                         flow.insert("interactionAction".into(), json!(2));
                     }
+                    // The native flow stores placement and toggle flags but
+                    // has no independent per-trigger backdrop or interaction
+                    // field. Preserve only those private fields and disclose
+                    // that native Sketch playback uses the target defaults.
+                    let private = super::sketch_styles::flow_overlay_private_fields(&options);
+                    if !private.is_empty() {
+                        pending_flow_overlay_overrides = Some(Value::Object(private));
+                        note_lossy(&mut lossy, "flow-overlay-overrides-in-userInfo");
+                    }
                 }
                 layer.insert("flow".into(), Value::Object(flow));
                 let plain = crate::prototype::Action {
@@ -5479,6 +5489,9 @@ pub(super) fn export_prepared_layer(
         }
         if let Some(events) = pending_user_prototype {
             user_info.insert("prototypeInteractions".into(), events);
+        }
+        if let Some(overrides) = pending_flow_overlay_overrides {
+            user_info.insert("sketchFlowOverlayOverrides".into(), overrides);
         }
         if let Some(binding) = &n.sketch_data {
             user_info.insert(

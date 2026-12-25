@@ -1113,6 +1113,30 @@ pub(crate) fn sketch_vertical_alignment(layer: &Value, attributes: &Value) -> Op
         .or_else(|| attributes["textStyleVerticalAlignmentKey"].as_i64())
 }
 
+/// Private per-trigger fields that have no native Sketch flow representation.
+/// Retain an explicit empty backdrop because it overrides destination defaults.
+pub(super) fn flow_overlay_private_fields(value: &Value) -> Map<String, Value> {
+    let mut out = Map::new();
+    if let Some(interaction @ 0..=2) = value["interaction"].as_u64() {
+        out.insert("interaction".into(), json!(interaction));
+    }
+    if let Some(backdrop) = value["backdrop"].as_object() {
+        // Only the authored, bounded fill/blur objects are meaningful here.
+        let mut fields = Map::new();
+        for key in ["fill", "blur"] {
+            if let Some(part) = backdrop.get(key).filter(|part| part.is_object()) {
+                if part.to_string().len() <= 16_384 {
+                    fields.insert(key.into(), part.clone());
+                }
+            }
+        }
+        if backdrop.is_empty() || !fields.is_empty() {
+            out.insert("backdrop".into(), Value::Object(fields));
+        }
+    }
+    out
+}
+
 pub(super) fn sketch_overlay_placement(settings: &Value) -> bool {
     settings["_class"] == "MSImmutableFlowOverlaySettings"
         && matches!(settings["overlayType"].as_i64(), Some(0 | 1))
