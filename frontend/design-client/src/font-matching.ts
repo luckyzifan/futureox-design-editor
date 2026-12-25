@@ -23,6 +23,14 @@ export function sourceNameResolved(source: Source, name: string) {
 export function sourceFonts(document: DesignDocument, node: DesignNode): Source {
   const direct = document.designSystem?.fontSources?.[node.id]
   if (direct) return direct
+  if (node.instanceOrigin) {
+    const owner = document.nodes[node.instanceOrigin.owner]
+    const override = owner?.instance?.overrides?.[node.instanceOrigin.key]
+    if (override && (Object.hasOwn(override, 'textStyle') || Object.hasOwn(override, 'textRuns'))) {
+      const ownerSource = document.designSystem?.fontSources?.[node.instanceOrigin.owner]
+      if (ownerSource) return ownerSource
+    }
+  }
   const metadata = document.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: Record<string, unknown> }> | undefined
   const raw = metadata?.[node.id]?.bindings?.sketchSourceFonts
   if (typeof raw !== 'string') return {}

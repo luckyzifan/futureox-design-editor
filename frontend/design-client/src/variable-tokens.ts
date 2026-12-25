@@ -213,6 +213,7 @@ export function importVariableModeTokens(
   const snapshot = {
     variables: cloneValue(system.variables),
     styles: cloneValue(system.styles),
+    fontSources: cloneValue(system.fontSources),
     sketchContainers: cloneValue(system.sketchContainers),
     modes: [...collection.modes],
     overrides: cloneValue(collection.overrides),
@@ -223,6 +224,8 @@ export function importVariableModeTokens(
   const restore = () => {
     system.variables = snapshot.variables
     system.styles = snapshot.styles
+    if (snapshot.fontSources === undefined) delete system.fontSources
+    else system.fontSources = snapshot.fontSources
     if (snapshot.sketchContainers === undefined) delete system.sketchContainers
     else system.sketchContainers = snapshot.sketchContainers
     collection.modes = snapshot.modes
@@ -347,7 +350,6 @@ export function importVariableModeTokens(
       const scopes = (item.token as { scopes?: unknown }).scopes
       if (Array.isArray(scopes) && scopes.every(scope => typeof scope === 'string'))
         variable.scopes = scopes.slice(0, 16) as typeof variable.scopes
-      else if (scopes === undefined) delete variable.scopes
     }
     if (updatedOverrides) validateCollectionInheritance(system)
     applyImportedStyles(doc, system, plannedStyles)
@@ -833,10 +835,75 @@ function normalizeAlphaHexColor(raw: string): string | undefined {
   return undefined
 }
 
+function parseCssAlphaToken(token: string): number | undefined {
+  const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(%)?$/i.exec(token.trim())
+  if (!match) return undefined
+  const value = Number(match[1])
+  if (!Number.isFinite(value)) return undefined
+  const alpha = match[2] ? value / 100 : value
+  return alpha >= 0 && alpha <= 1 ? alpha : undefined
+}
+
+function parseRgbFunctionColor(raw: string): { hex: string; rgb: [number, number, number]; alpha: number } | undefined {
+  const match = /^rgba?\(\s*([^)]+)\s*\)$/i.exec(raw.trim())
+  if (!match) return undefined
+  const body = match[1].trim()
+  const slash = body.indexOf('/')
+  let alpha = 1
+  if (slash >= 0) {
+    if (body.indexOf('/', slash + 1) >= 0) return undefined
+    const parsedAlpha = parseCssAlphaToken(body.slice(slash + 1))
+    if (parsedAlpha === undefined) return undefined
+    alpha = parsedAlpha
+  }
+  const main = (slash >= 0 ? body.slice(0, slash) : body).trim()
+  const tokens = main.split(/[\s,]+/).filter(Boolean)
+  if (slash >= 0 ? tokens.length !== 3 : (tokens.length !== 3 && tokens.length !== 4)) return undefined
+  if (tokens.length === 4) {
+    const parsedAlpha = parseCssAlphaToken(tokens[3])
+    if (parsedAlpha === undefined) return undefined
+    alpha = parsedAlpha
+  }
+  const channels: number[] = []
+  for (const token of tokens.slice(0, 3)) {
+    const part = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(%)?$/i.exec(token)
+    if (!part) return undefined
+    const amount = Number(part[1])
+    if (!Number.isFinite(amount)) return undefined
+    const scaled = part[2] ? amount * 2.55 : amount
+    if (scaled < 0 || scaled > 255) return undefined
+    channels.push(scaled)
+  }
+  const hex = `#${channels.map(v => Math.round(v).toString(16).padStart(2, '0')).join('')}`
+  return {
+    hex,
+    rgb: [channels[0] / 255, channels[1] / 255, channels[2] / 255],
+    alpha,
+  }
+}
+
+function normalizeCssColorString(raw: string): string | undefined {
+  const alphaHex = normalizeAlphaHexColor(raw)
+  if (alphaHex) return alphaHex
+  const trimmed = raw.trim()
+  const cssColor = /^(color\(\s*[a-z0-9-]+\s+[^/)]+?)\s*\/\s*([^)\s]+)\s*\)$/i.exec(trimmed)
+  if (cssColor) {
+    const alpha = parseCssAlphaToken(cssColor[2])
+    if (alpha === undefined) return undefined
+    return `${cssColor[1].trim()} / ${roundTokenNumber(alpha)})`
+  }
+  const rgbFn = parseRgbFunctionColor(trimmed)
+  if (rgbFn) {
+    if (rgbFn.alpha === 1) return rgbFn.hex
+    return `color(srgb ${rgbFn.rgb.map(roundTokenNumber).join(' ')} / ${roundTokenNumber(rgbFn.alpha)})`
+  }
+  return undefined
+}
+
 function resolveColorString(doc: DesignDocument, name: string, raw: unknown, options: ImportVariableModeOptions): string {
   const decoded = dtcgColor(raw)
   const trimmedRaw = typeof raw === 'string' ? raw.trim() : undefined
-  const color = decoded ?? (trimmedRaw ? (normalizeAlphaHexColor(trimmedRaw) ?? trimmedRaw) : undefined)
+  const color = decoded ?? (trimmedRaw ? (normalizeCssColorString(trimmedRaw) ?? trimmedRaw) : undefined)
   if (!color) throw new Error(`变量「${name}」的值无效`)
   const space = colorSpaceOf(color)
   if (space === 'display-p3' || space === 'p3') {
@@ -901,8 +968,13 @@ function extractColorAlpha(raw: unknown): number {
     const trimmed = raw.trim()
     if (/^#[0-9a-f]{8}$/i.test(trimmed)) return parseInt(trimmed.slice(7, 9), 16) / 255
     if (/^#[0-9a-f]{4}$/i.test(trimmed)) return parseInt(trimmed[4] + trimmed[4], 16) / 255
-    const match = /^color\([^)]*\/\s*([0-9.]+)\s*\)$/i.exec(trimmed)
-    if (match) return Math.max(0, Math.min(1, Number(match[1])))
+    const match = /^color\([^/)]+\/\s*([^)\s]+)\s*\)$/i.exec(trimmed)
+    if (match) {
+      const alpha = parseCssAlphaToken(match[1])
+      if (alpha !== undefined) return alpha
+    }
+    const rgbFn = parseRgbFunctionColor(trimmed)
+    if (rgbFn) return rgbFn.alpha
   }
   return 1
 }
@@ -918,8 +990,10 @@ function opaqueColorInput(raw: unknown): unknown {
     const trimmed = raw.trim()
     if (/^#[0-9a-f]{8}$/i.test(trimmed)) return trimmed.slice(0, 7)
     if (/^#[0-9a-f]{4}$/i.test(trimmed)) return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`
-    const css = /^(color\([^)]*?)\s*\/\s*[0-9.]+\s*\)$/i.exec(trimmed)
-    if (css) return `${css[1]})`
+    const css = /^(color\(\s*[a-z0-9-]+\s+[^/)]+?)\s*\/\s*([^)\s]+)\s*\)$/i.exec(trimmed)
+    if (css && parseCssAlphaToken(css[2]) !== undefined) return `${css[1].trim()})`
+    const rgbFn = parseRgbFunctionColor(trimmed)
+    if (rgbFn) return rgbFn.hex
   }
   return raw
 }
@@ -930,7 +1004,25 @@ function resolveStyleColor(doc: DesignDocument, name: string, raw: unknown, opti
   return { color, opacity }
 }
 
-function textStyleFromTypography(raw: unknown, name: string): Record<string, unknown> {
+const normalizeFontKey = (value: string) => value.normalize('NFKC').replace(/[\s_-]/g, '').toLowerCase()
+
+function matchEmbeddedFontId(doc: DesignDocument, name: string): string | undefined {
+  if (name === 'default') return 'default'
+  const fonts = doc.fonts
+  if (!fonts) return undefined
+  if (Object.hasOwn(fonts, name)) return name
+  const key = normalizeFontKey(name)
+  if (!key) return undefined
+  const entries = Object.entries(fonts)
+  const byPostscript = entries.filter(([, font]) => font.postscript && normalizeFontKey(font.postscript) === key)
+  if (byPostscript.length === 1) return byPostscript[0][0]
+  const byFamily = entries.filter(([, font]) => normalizeFontKey(font.family) === key)
+  if (byFamily.length === 1) return byFamily[0][0]
+  const regular = byFamily.find(([, font]) => /^(regular|normal|roman)$/i.test(font.style ?? ''))
+  return regular?.[0] ?? byFamily[0]?.[0]
+}
+
+function textStyleFromTypography(doc: DesignDocument, raw: unknown, name: string): { value: Record<string, unknown>; fontSource?: string } {
   if (!isRecord(raw)) throw new Error(`样式「${name}」的排版值无效`)
   const defaults = defaultTextStyle()
   const families = typeof raw.fontFamily === 'string'
@@ -946,10 +1038,18 @@ function textStyleFromTypography(raw: unknown, name: string): Record<string, unk
     : typeof raw.letterSpacing === 'number' ? raw.letterSpacing
       : typographyDimensionToPx(raw.letterSpacing, fontSize, name)
   if (!Number.isFinite(letterSpacing)) throw new Error(`样式「${name}」的字距无效`)
+  const matchedPrimary = matchEmbeddedFontId(doc, families[0])
+  const fontId = matchedPrimary ?? 'default'
+  const fontSource = matchedPrimary === undefined ? families[0].slice(0, 512) : undefined
+  const fallbacks: string[] = []
+  for (const fallbackName of families.slice(1)) {
+    const matched = matchEmbeddedFontId(doc, fallbackName)
+    if (matched && matched !== fontId && !fallbacks.includes(matched)) fallbacks.push(matched)
+  }
   const style: Record<string, unknown> = {
     ...defaults,
-    fontId: families[0],
-    fallbacks: families.slice(1),
+    fontId,
+    fallbacks,
     weight,
     letterSpacing,
     fontSize,
@@ -977,7 +1077,7 @@ function textStyleFromTypography(raw: unknown, name: string): Record<string, unk
   if (raw.paragraphIndent !== undefined)
     style.paragraphIndent = typographyDimensionToPx(raw.paragraphIndent, fontSize, name)
   if (typeof raw.fontStyle === 'string' && /italic|oblique/i.test(raw.fontStyle)) style.italic = true
-  return style
+  return { value: style, ...(fontSource ? { fontSource } : {}) }
 }
 
 function effectsFromShadow(doc: DesignDocument, raw: unknown, name: string, options: ImportVariableModeOptions): Effect[] {
@@ -1062,6 +1162,7 @@ type PlannedStyle = {
   value: unknown
   strokes?: Stroke[]
   description?: string
+  fontSource?: string
 }
 
 function nextStyleId(system: DesignSystem) {
@@ -1080,9 +1181,12 @@ function planImportedStyles(
     let kind: PlannedStyle['kind']
     let value: unknown
     let strokes: Stroke[] | undefined
+    let fontSource: string | undefined
     if (token.type === 'typography') {
       kind = 'text'
-      value = textStyleFromTypography(token.value, token.name)
+      const text = textStyleFromTypography(doc, token.value, token.name)
+      value = text.value
+      fontSource = text.fontSource
     } else if (token.type === 'shadow') {
       kind = 'effect'
       value = effectsFromShadow(doc, token.value, token.name, options)
@@ -1109,6 +1213,7 @@ function planImportedStyles(
       value,
       ...(strokes ? { strokes } : {}),
       ...(token.description ? { description: token.description } : {}),
+      ...(fontSource ? { fontSource } : {}),
     }
   })
 }
@@ -1137,6 +1242,14 @@ function applyImportedStyles(doc: DesignDocument, system: DesignSystem, planned:
       delete next.effects
     }
     system.styles[item.id] = next
+    if (item.kind === 'text') {
+      if (item.fontSource) {
+        ;(system.fontSources ??= {})[item.id] = { style: item.fontSource }
+      } else if (system.fontSources && Object.hasOwn(system.fontSources, item.id)) {
+        delete system.fontSources[item.id]
+        if (!Object.keys(system.fontSources).length) delete system.fontSources
+      }
+    }
     if (item.description) {
       const containers = system.sketchContainers ??= {}
       const rawFidelity = containers.sharedStyleFidelity

@@ -520,9 +520,10 @@ export function hueCss(space: PickerSpace, hue: number) {
 export function formatCssColor(color: string, opacityPercent: string, documentSpace?: string) {
   const parsed = documentPickerColor(color, documentSpace)
   if (!parsed?.editable) return color
-  if (parsed.alpha !== undefined) return `color(${parsed.space} ${parsed.rgb.map(formatUnit).join(' ')} / ${formatUnit(parsed.alpha)})`
   const opacity = Number(opacityPercent)
-  const alpha = finite(opacity) ? Math.min(1, Math.max(0, opacity / 100)) : 1
+  const layerAlpha = finite(opacity) ? Math.min(1, Math.max(0, opacity / 100)) : 1
+  const alpha = (parsed.alpha ?? 1) * layerAlpha
+  if (parsed.alpha !== undefined) return `color(${parsed.space} ${parsed.rgb.map(formatUnit).join(' ')} / ${formatUnit(alpha)})`
   if (parsed.space === 'srgb' && inferChannelDepth(parsed.rgb) === 8) {
     const [r, g, b] = parsed.rgb.map(channel => Math.round(channel * 255))
     return `rgba(${r}, ${g}, ${b}, ${formatUnit(alpha)})`
@@ -575,6 +576,26 @@ function cssAlpha(token: string | undefined): number | undefined {
   return finite(alpha) && alpha >= 0 && alpha <= 1 ? alpha : undefined
 }
 
+function cssAngleDegrees(token: string): number | undefined {
+  const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(deg|grad|rad|turn)?$/i.exec(token)
+  if (!match) return undefined
+  const value = cssNumber(match[1])
+  if (value === undefined) return undefined
+  const unit = match[2]?.toLowerCase()
+  if (!unit || unit === 'deg') return value
+  if (unit === 'turn') return value * 360
+  if (unit === 'grad') return value * 0.9
+  return value * (180 / Math.PI)
+}
+
+function exactHexAlpha(text: string): number | undefined {
+  const digits = (text.startsWith('#') ? text.slice(1) : text).toLowerCase()
+  if (!/^[0-9a-f]+$/.test(digits)) return undefined
+  if (digits.length === 4) return Number.parseInt(digits[3] + digits[3], 16) / 255
+  if (digits.length === 8) return Number.parseInt(digits.slice(6, 8), 16) / 255
+  return undefined
+}
+
 /** CSS Color 4 function syntax (`rgb()`, `hsl()`, `oklch()`) in both legacy
  * comma form and modern space/slash form. Returns encoded sRGB when the value
  * is representable; `color(srgb …)` HDR values keep their authored channels. */
@@ -589,7 +610,7 @@ function parseCssFunctionColor(text: string): PickerColor | null {
   const tokens = main.split(/[\s,]+/).filter(Boolean)
   if (fn === 'color') {
     if (tokens.length !== 4 || !['srgb', 'display-p3'].includes(tokens[0].toLowerCase())) return null
-    const channels = tokens.slice(1).map(cssNumber)
+    const channels = tokens.slice(1).map(token => cssScaled(token, 0.01))
     if (channels.some(channel => channel === undefined || Math.abs(channel) > 65504)) return null
     const rgb = channels as [number, number, number]
     return { space: tokens[0].toLowerCase() as PickerSpace, rgb, alpha, editable: rgb.every(channel => channel >= 0 && channel <= 1) }
@@ -613,7 +634,7 @@ function parseCssFunctionColor(text: string): PickerColor | null {
     if (tokens.length !== 3 && tokens.length !== 4) return null
     const legacyAlpha = tokens.length === 4 ? cssAlpha(tokens[3]) : alpha
     if (tokens.length === 4 && legacyAlpha === undefined) return null
-    const hue = cssNumber(tokens[0].replace(/deg$/i, ''))
+    const hue = cssAngleDegrees(tokens[0])
     const saturation = cssScaled(tokens[1], 1)
     const lightness = cssScaled(tokens[2], 1)
     if (hue === undefined || saturation === undefined || lightness === undefined) return null
@@ -625,16 +646,7 @@ function parseCssFunctionColor(text: string): PickerColor | null {
   if (tokens.length !== 3) return null
   const lightness = cssScaled(tokens[0], 0.01)
   const chroma = cssScaled(tokens[1], 0.4 / 100)
-  const rawHue = tokens[2]
-  const turnMatch = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(deg|grad|rad|turn)$/i.exec(rawHue)
-  const hue = turnMatch
-    ? (() => {
-        const value = cssNumber(turnMatch[1])
-        if (value === undefined) return undefined
-        const unit = turnMatch[2].toLowerCase()
-        return value * (unit === 'turn' ? 360 : unit === 'grad' ? 0.9 : unit === 'rad' ? 180 / Math.PI : 1)
-      })()
-    : cssNumber(rawHue.replace(/deg$/i, ''))
+  const hue = cssAngleDegrees(tokens[2])
   if (lightness === undefined || chroma === undefined || hue === undefined || chroma < 0) return null
   const linear = oklchToLinearSrgb(lightness, chroma, hue)
   if (!linear.every(finite)) return null
@@ -646,17 +658,27 @@ function parseCssFunctionColor(text: string): PickerColor | null {
 export function parseCssColorEntry(text: string, previous: string, depth: ChannelDepth, documentSpace?: string) {
   const trimmed = text.trim()
   if (!trimmed) return null
+  const prior = parsePickerColor(previous)
   const transparent = /^transparent$/i.test(trimmed)
   const namedOrHex = transparent ? null : parseColorInput(trimmed)
   if (namedOrHex) {
-    const alpha = namedOrHex.opacity === undefined ? undefined : Number(namedOrHex.opacity) / 100
-    const rgb = namedOrHex.color.slice(1).match(/../g)!.map(byte => Number.parseInt(byte, 16) / 255) as [number, number, number]
+    const bytes = parseHex(namedOrHex.color)
+    if (!bytes) return null
+    const rgb: [number, number, number] = [bytes[0] / 255, bytes[1] / 255, bytes[2] / 255]
+    const hexAlpha = exactHexAlpha(trimmed)
+    if (hexAlpha !== undefined && prior?.alpha !== undefined) {
+      return { color: formatPickerColor('srgb', rgb, depth, hexAlpha, documentSpace) }
+    }
     return {
       color: formatPickerColor('srgb', rgb, depth, undefined, documentSpace),
-      ...(alpha !== undefined && alpha < 1 ? { opacity: String(alpha * 100) } : {}),
+      ...(namedOrHex.opacity !== undefined ? { opacity: namedOrHex.opacity } : {}),
     }
   }
-  if (transparent) return { color: '#000000', opacity: '0' }
+  if (transparent) {
+    return prior?.alpha !== undefined
+      ? { color: formatPickerColor('srgb', [0, 0, 0], depth, 0, documentSpace) }
+      : { color: '#000000', opacity: '0' }
+  }
   const parsed = parsePickerColor(trimmed) ?? parseCssFunctionColor(trimmed)
   if (!parsed) return null
   // HDR/out-of-gamut channels cannot be re-encoded by the 8/16-bit picker
@@ -665,7 +687,6 @@ export function parseCssColorEntry(text: string, previous: string, depth: Channe
     return parsed.alpha === undefined || parsed.alpha >= 1
       ? { color: pickerCss(parsed) }
       : { color: pickerCss(parsed), opacity: String(parsed.alpha * 100) }
-  const prior = parsePickerColor(previous)
   if (parsed.alpha !== undefined && prior?.alpha === undefined) {
     return { color: formatPickerColor(parsed.space, parsed.rgb, depth, undefined, documentSpace), opacity: String(parsed.alpha * 100) }
   }
@@ -899,15 +920,15 @@ function contrastInput(parsed: PickerColor, background: readonly [number, number
   return color
 }
 
-function apcaY(rgb: readonly [number, number, number]) {
+function apcaYForSpace(rgb: readonly [number, number, number], space: PickerSpace) {
   const channel = (value: number) => Math.pow(Math.max(0, value), 2.4)
+  if (space === 'display-p3') {
+    return channel(rgb[0]) * P3_TO_XYZ[1][0] + channel(rgb[1]) * P3_TO_XYZ[1][1] + channel(rgb[2]) * P3_TO_XYZ[1][2]
+  }
   return channel(rgb[0]) * 0.2126729 + channel(rgb[1]) * 0.7151522 + channel(rgb[2]) * 0.0721750
 }
 
-/** APCA-W3 0.0.98G-4g signed Lc. Positive means dark text on light background. */
-export function apcaContrast(foreground: readonly [number, number, number], background: readonly [number, number, number]): number {
-  const txtY = apcaY(foreground)
-  const bgY = apcaY(background)
+function apcaContrastFromY(txtY: number, bgY: number): number {
   if (!Number.isFinite(txtY) || !Number.isFinite(bgY)) return 0
   const blkThrs = 0.022, blkClmp = 1.414, deltaYmin = 0.0005
   const scale = 1.14, offset = 0.027, loClip = 0.1
@@ -922,11 +943,15 @@ export function apcaContrast(foreground: readonly [number, number, number], back
   return (sapc > -loClip ? 0 : sapc + offset) * 100
 }
 
-function apcaInputRgb(parsed: PickerColor, background: readonly [number, number, number]): [number, number, number] {
+/** APCA-W3 0.0.98G-4g signed Lc. Positive means dark text on light background. */
+export function apcaContrast(foreground: readonly [number, number, number], background: readonly [number, number, number]): number {
+  return apcaContrastFromY(apcaYForSpace(foreground, 'srgb'), apcaYForSpace(background, 'srgb'))
+}
+
+function apcaContrastForColor(parsed: PickerColor, background: readonly [number, number, number]): number {
   const color = contrastInput(parsed, background)
-  if (color.space === 'srgb') return color.rgb.map(channel => Math.max(0, Math.min(1, channel))) as [number, number, number]
-  const srgb = convertEncoded(color.rgb, 'display-p3', 'srgb')
-  return srgb.map(channel => Math.max(0, Math.min(1, channel))) as [number, number, number]
+  const clamped = color.rgb.map(channel => Math.max(0, Math.min(1, channel))) as [number, number, number]
+  return apcaContrastFromY(apcaYForSpace(clamped, color.space), apcaYForSpace(background, 'srgb'))
 }
 
 export type ContrastMeasurement = {
@@ -947,7 +972,7 @@ export function measureContrast(
 ): ContrastMeasurement {
   const threshold = contrastThreshold(standard, level, category)
   const wcag = contrastAgainst(parsed, background)
-  const score = Math.abs(apcaContrast(apcaInputRgb(parsed, background), background))
+  const score = Math.abs(apcaContrastForColor(parsed, background))
   if (standard === 'apca') {
     const passes = score >= threshold
     const grade = passes ? level : '不足'
@@ -975,6 +1000,7 @@ export function contrastBoundary(
   const cached = contrastBoundaryCache.get(key)
   if (cached !== undefined) return cached
   const H = ((hue % 360) + 360) % 360
+  const bgY = apcaYForSpace(background, 'srgb')
   const at = (saturation: number, brightness: number) => {
     const clampedBrightness = Math.max(0, Math.min(1, brightness))
     const c = clampedBrightness * Math.max(0, Math.min(1, saturation))
@@ -987,8 +1013,7 @@ export function contrastBoundary(
     else if (H < 240) { g = x; b = c }
     else if (H < 300) { r = x; b = c }
     else { r = c; b = x }
-    const rgb: [number, number, number] = space === 'srgb' ? [r + m, g + m, b + m] : convertEncoded([r + m, g + m, b + m], 'display-p3', 'srgb').map(v => Math.max(0, Math.min(1, v))) as [number, number, number]
-    return Math.abs(apcaContrast(rgb, background))
+    return Math.abs(apcaContrastFromY(apcaYForSpace([r + m, g + m, b + m], space), bgY))
   }
   const points: string[] = []
   for (let step = 0; step <= 24; step++) {
@@ -1023,7 +1048,7 @@ export function fixContrastColor(
 ): PickerColor | null {
   const threshold = contrastThreshold(standard, level, category)
   const passes = (candidate: PickerColor) => {
-    if (standard === 'apca') return Math.abs(apcaContrast(apcaInputRgb(candidate, background), background)) >= threshold
+    if (standard === 'apca') return Math.abs(apcaContrastForColor(candidate, background)) >= threshold
     return contrastAgainst(candidate, background).ratio >= threshold
   }
   if (passes(parsed)) return parsed
@@ -1159,6 +1184,73 @@ function convertedColorString(value: string, from: PickerSpace, to: PickerSpace,
   return formatExtendedPickerColor(to, converted, parsed.alpha)
 }
 
+const DOCUMENT_COLOR_KEYS = new Set(['color', 'background', 'backgroundColor', 'secondaryColor', 'tintColor'])
+
+function isAuthoredColorString(value: unknown): value is string {
+  return typeof value === 'string' && (HEX_COLOR.test(value.trim()) || /^color\(/i.test(value.trim()))
+}
+
+function isOverlayPositionRecord(record: Record<string, unknown>): boolean {
+  return typeof record.origin === 'string' && 'padding' in record
+}
+
+function collectColorVariableIds(root: unknown): { hasTable: boolean; ids: Set<string> } {
+  const ids = new Set<string>()
+  let hasTable = false
+  const scan = (node: unknown) => {
+    if (!isRecord(node)) return
+    if (isRecord(node.variables)) {
+      hasTable = true
+      for (const [id, variable] of Object.entries(node.variables)) {
+        if (isRecord(variable) && variable.kind === 'color') ids.add(id)
+      }
+    }
+    if (isRecord(node.designSystem)) scan(node.designSystem)
+  }
+  scan(root)
+  return { hasTable, ids }
+}
+
+function setVariableTargetId(record: Record<string, unknown>): string | undefined {
+  if (typeof record.targetVariable === 'string') return record.targetVariable
+  if (isRecord(record.targetVariableData) && typeof record.targetVariableData.id === 'string') {
+    return record.targetVariableData.id
+  }
+  return typeof record.target === 'string' ? record.target : undefined
+}
+
+function visitPrototypeColorExpr(
+  expr: unknown,
+  isColorVar: (id: unknown) => boolean,
+  expectColor: boolean,
+  onColor: (holder: Record<string, unknown>, key: string) => boolean,
+): boolean {
+  if (!isRecord(expr) || typeof expr.kind !== 'string') return true
+  if (expr.kind === 'literal') {
+    return expectColor ? onColor(expr, 'value') : true
+  }
+  if (expr.kind === 'unary') {
+    return visitPrototypeColorExpr(expr.arg, isColorVar, false, onColor)
+  }
+  if (expr.kind === 'ternary') {
+    return (
+      visitPrototypeColorExpr(expr.cond, isColorVar, false, onColor) &&
+      visitPrototypeColorExpr(expr.thenExpr, isColorVar, expectColor, onColor) &&
+      visitPrototypeColorExpr(expr.elseExpr, isColorVar, expectColor, onColor)
+    )
+  }
+  if (expr.kind === 'binary') {
+    const eqOp = expr.op === 'eq' || expr.op === 'ne'
+    const leftIsColor = isRecord(expr.left) && expr.left.kind === 'variable' && isColorVar(expr.left.id)
+    const rightIsColor = isRecord(expr.right) && expr.right.kind === 'variable' && isColorVar(expr.right.id)
+    return (
+      visitPrototypeColorExpr(expr.left, isColorVar, eqOp && rightIsColor, onColor) &&
+      visitPrototypeColorExpr(expr.right, isColorVar, eqOp && leftIsColor, onColor)
+    )
+  }
+  return true
+}
+
 /** Convert or assign all authored color fields when the document profile
  * changes. Explicit color() spaces convert to the target profile; untagged hex
  * is interpreted in the source profile for convert and stays bare for assign. */
@@ -1169,22 +1261,39 @@ export function rewriteDocumentColorsForSpace(
   mode: 'convert' | 'assign',
 ) {
   if (from === to) return
-  const colorKeys = new Set(['color', 'background', 'secondaryColor', 'tintColor'])
+  const colorVars = collectColorVariableIds(root)
+  const isColorVar = (id: unknown) => typeof id === 'string' && (colorVars.hasTable ? colorVars.ids.has(id) : true)
+  const convertColorValue = (value: unknown): unknown =>
+    isAuthoredColorString(value) ? convertedColorString(value, from, to, mode) : value
+  const rewriteField = (holder: Record<string, unknown>, key: string): boolean => {
+    if (isAuthoredColorString(holder[key])) holder[key] = convertedColorString(holder[key], from, to, mode)
+    return true
+  }
   const visit = (node: unknown) => {
     if (!node || typeof node !== 'object') return
     if (Array.isArray(node)) { node.forEach(visit); return }
     const record = node as Record<string, unknown>
-    const convertColorValue = (value: unknown): unknown =>
-      typeof value === 'string' && (HEX_COLOR.test(value.trim()) || /^color\(/i.test(value.trim()))
-        ? convertedColorString(value, from, to, mode)
-        : value
     if (record.kind === 'color' && record.values && typeof record.values === 'object' && !Array.isArray(record.values)) {
       const values = record.values as Record<string, unknown>
       for (const [modeName, value] of Object.entries(values)) {
-        if (typeof value === 'string' && (HEX_COLOR.test(value.trim()) || /^color\(/i.test(value.trim()))) {
+        if (isAuthoredColorString(value)) {
           values[modeName] = convertedColorString(value, from, to, mode)
         }
       }
+    }
+    if (record.kind === 'set-variable') {
+      const targetVarId = setVariableTargetId(record)
+      if (isColorVar(targetVarId)) {
+        rewriteField(record, 'value')
+        if (record.expression !== undefined) visitPrototypeColorExpr(record.expression, isColorVar, true, rewriteField)
+      } else if (record.expression !== undefined) {
+        visitPrototypeColorExpr(record.expression, isColorVar, false, rewriteField)
+      }
+    } else if (record.expression !== undefined && isRecord(record.expression)) {
+      visitPrototypeColorExpr(record.expression, isColorVar, false, rewriteField)
+    }
+    if (typeof record.variable === 'string' && 'equals' in record && isColorVar(record.variable)) {
+      rewriteField(record, 'equals')
     }
     // Extended collections store sparse per-variable mode overrides outside
     // the variable record's own values map.
@@ -1203,8 +1312,10 @@ export function rewriteDocumentColorsForSpace(
     }
     for (const [key, value] of Object.entries(record)) {
       if (key === 'values' && record.kind === 'color') continue
-      if (typeof value === 'string' && colorKeys.has(key) &&
-          (HEX_COLOR.test(value.trim()) || /^color\(/i.test(value.trim()))) {
+      if (key === 'backgroundColor' && isOverlayPositionRecord(record) && typeof value === 'string' && HEX_COLOR.test(value.trim())) {
+        continue
+      }
+      if (DOCUMENT_COLOR_KEYS.has(key) && isAuthoredColorString(value)) {
         record[key] = convertedColorString(value, from, to, mode)
       } else if (value && typeof value === 'object') visit(value)
     }
@@ -1215,11 +1326,11 @@ export function rewriteDocumentColorsForSpace(
 /** Returns true when every authored color string in `root` is valid in an
  * unmanaged (bounded sRGB) document, allowing reversible P3 -> sRGB toggle. */
 export function documentFitsUnmanagedSrgb(root: unknown): boolean {
-  const colorKeys = new Set(['color', 'background', 'secondaryColor', 'tintColor'])
+  const colorVars = collectColorVariableIds(root)
+  const isColorVar = (id: unknown) => typeof id === 'string' && (colorVars.hasTable ? colorVars.ids.has(id) : true)
   const check = (value: unknown): boolean =>
-    typeof value !== 'string' ||
-    !(HEX_COLOR.test(value.trim()) || /^color\(/i.test(value.trim())) ||
-    validColor(value, false)
+    !isAuthoredColorString(value) || validColor(value, false)
+  const checkField = (holder: Record<string, unknown>, key: string): boolean => check(holder[key])
   const visit = (node: unknown): boolean => {
     if (!node || typeof node !== 'object') return true
     if (Array.isArray(node)) return node.every(visit)
@@ -1228,6 +1339,22 @@ export function documentFitsUnmanagedSrgb(root: unknown): boolean {
       for (const value of Object.values(record.values as Record<string, unknown>)) {
         if (!check(value)) return false
       }
+    }
+    if (record.kind === 'set-variable') {
+      const targetVarId = setVariableTargetId(record)
+      if (isColorVar(targetVarId)) {
+        if (!check(record.value)) return false
+        if (record.expression !== undefined && !visitPrototypeColorExpr(record.expression, isColorVar, true, checkField)) {
+          return false
+        }
+      } else if (record.expression !== undefined && !visitPrototypeColorExpr(record.expression, isColorVar, false, checkField)) {
+        return false
+      }
+    } else if (record.expression !== undefined && isRecord(record.expression)) {
+      if (!visitPrototypeColorExpr(record.expression, isColorVar, false, checkField)) return false
+    }
+    if (typeof record.variable === 'string' && 'equals' in record && isColorVar(record.variable)) {
+      if (!check(record.equals)) return false
     }
     if (record.variables && record.collections && typeof record.variables === 'object' && typeof record.collections === 'object') {
       const variables = record.variables as Record<string, unknown>
@@ -1246,7 +1373,7 @@ export function documentFitsUnmanagedSrgb(root: unknown): boolean {
     }
     for (const [key, value] of Object.entries(record)) {
       if (key === 'values' && record.kind === 'color') continue
-      if (typeof value === 'string' && colorKeys.has(key)) {
+      if (typeof value === 'string' && DOCUMENT_COLOR_KEYS.has(key)) {
         if (!check(value)) return false
       } else if (value && typeof value === 'object') {
         if (!visit(value)) return false

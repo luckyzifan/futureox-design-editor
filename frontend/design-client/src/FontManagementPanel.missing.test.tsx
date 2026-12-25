@@ -151,7 +151,10 @@ test('#4500 missing font replacement updates shared text styles and honors the l
   await act(async () => root.render(<FontManagementPanel editor={editor} />))
   expect(mount.textContent).toContain('MissingShared-Regular')
   expect(mount.textContent).toContain('2 处可编辑引用')
-  expect(auditDocumentFonts(editor.state.doc).entries.find(entry => entry.family === 'MissingShared-Regular')?.layerCount).toBe(1)
+  expect(auditDocumentFonts(editor.state.doc).entries.find(entry => entry.family === 'MissingShared-Regular')).toMatchObject({
+    layerCount: 1,
+    styleCount: 1,
+  })
   const selector = () => combobox('替换 MissingShared-Regular 的字体')
   pick('替换 MissingShared-Regular 的字体', 'dejavu')
   const replaceOne = () => [...mount.querySelectorAll<HTMLButtonElement>('button')]

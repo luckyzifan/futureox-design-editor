@@ -483,8 +483,8 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
                 </div>
                 <small>
                   {locale === 'en'
-                    ? `${entry.layerCount} layer(s)${weightText ? ` · Weight ${weightText}` : ''}${entry.embedded ? ` · ${formatFontByteSize(entry.byteSize)}` : ''}`
-                    : `${entry.layerCount} 个图层${weightText ? ` · 字重 ${weightText}` : ''}${entry.embedded ? ` · ${formatFontByteSize(entry.byteSize)}` : ''}`}
+                    ? `${entry.layerCount} layer(s)${entry.styleCount > 0 ? ` · ${entry.styleCount} style(s)` : ''}${weightText ? ` · Weight ${weightText}` : ''}${entry.embedded ? ` · ${formatFontByteSize(entry.byteSize)}` : ''}`
+                    : `${entry.layerCount} 个图层${entry.styleCount > 0 ? ` · ${entry.styleCount} 个样式` : ''}${weightText ? ` · 字重 ${weightText}` : ''}${entry.embedded ? ` · ${formatFontByteSize(entry.byteSize)}` : ''}`}
                 </small>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
                   {((entry.embedded && entry.fontId) || entry.status === 'installed') && (

@@ -1643,8 +1643,11 @@ export function exportDocumentTokens(doc: DesignDocument, options: DocumentToken
     const entries = listExportVariables(system, target.collectionId, target)
     const variables = encodeVariables(doc, system, target, entries)
     for (const [id, parts] of variables.exported) {
-      mergedExported.set(id, parts)
-      variableTargets.set(id, target)
+      const isOwner = system.variables[id]?.collection === target.collectionId
+      if (isOwner || !variableTargets.has(id)) {
+        mergedExported.set(id, parts)
+        variableTargets.set(id, target)
+      }
     }
     totalVariables += entries.length
     collectionEntries.push({
