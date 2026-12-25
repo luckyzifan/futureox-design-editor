@@ -20,7 +20,7 @@ import {
   sandboxedCodePreview,
 } from './html-handoff-utils'
 import { writeClipboardPlainText } from './clipboard-plain-text'
-import { uid, type DesignDocument, type DesignNode, type Effect, type ExportSetting, type LocalReview, type Paint, type Stroke } from './model'
+import { uid, type DesignDocument, type DesignNode, type Effect, type ExportSetting, type LocalReview, type Paint, type SpatialEffects, type Stroke } from './model'
 import { AppSelect } from './AppSelect'
 import {
   DEFAULT_ANNOTATION_CATEGORIES,
@@ -313,6 +313,41 @@ function summarizeDevEffect(
   return null
 }
 
+function summarizeDevSpatial(
+  spatial: SpatialEffects,
+  en: boolean,
+  formatLength: (px: number) => string,
+  formatNumber: (n: number) => string,
+): [string, string][] {
+  const rows: [string, string][] = []
+  const pose = spatial.pose
+  if (pose) {
+    if (!pose.visible) rows.push([en ? '3D transform' : '3D 变换', en ? 'Hidden' : '已隐藏'])
+    rows.push(
+      [en ? 'Rotation X' : 'X 旋转', `${formatNumber(pose.rotateX)}°`],
+      [en ? 'Rotation Y' : 'Y 旋转', `${formatNumber(pose.rotateY)}°`],
+      [en ? 'Rotation Z' : 'Z 旋转', `${formatNumber(pose.rotateZ)}°`],
+      [en ? 'Depth' : '深度', formatLength(pose.depth)],
+      [en ? 'Origin' : '原点', `${formatNumber(pose.origin[0] * 100)}% / ${formatNumber(pose.origin[1] * 100)}%`],
+      [en ? 'Backface' : '背面', pose.backfaceVisible ? (en ? 'Visible' : '显示') : (en ? 'Hidden' : '隐藏')],
+    )
+    if (pose.extrusion && pose.extrusion.depth > 0) {
+      rows.push([en ? 'Extrusion depth' : '挤出深度', formatLength(pose.extrusion.depth)])
+      if (pose.extrusion.color) rows.push([en ? 'Side color' : '侧面颜色', pose.extrusion.color])
+      rows.push([en ? 'Lighting' : '光照', `${formatNumber((pose.extrusion.lighting ?? 0.5) * 100)}%`])
+    }
+  }
+  const perspective = spatial.perspective
+  if (perspective) {
+    const distance = formatLength(perspective.distance)
+    rows.push([en ? 'Perspective' : '透视', perspective.visible ? distance : `${distance} · ${en ? 'Hidden' : '已隐藏'}`])
+    const origin: [number, number] = perspective.origin ?? [0.5, 0.5]
+    rows.push([en ? 'Vanishing point' : '灭点', `${formatNumber(origin[0] * 100)}% / ${formatNumber(origin[1] * 100)}%`])
+  }
+  if (spatial.preserve3d) rows.push([en ? 'Preserve 3D' : '保留 3D', en ? 'Enabled' : '已启用'])
+  return rows
+}
+
 function devValueColor(value: string): string | undefined {
   const hex = /#[0-9a-f]{3,8}\b/i.exec(value)
   if (hex) return hex[0]
@@ -550,9 +585,10 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
  * workspace clipboard is a host capability: design-app:// windows deny the
  * browser clipboard API, so the desktop bridge is tried first and the web
  * fallback is kept for tabs. */
-export function DevInspector({ editor, document, page, selection, locale, syntax = 'css', onSyntaxChange }: {
+export function DevInspector({ editor, document, page, selection, locale, syntax = 'css', onSyntaxChange, onCompareChanges }: {
   editor: Editor; document: DesignDocument; page: string; selection: string[]; locale: string
   syntax?: DevSyntax; onSyntaxChange?: (syntax: DevSyntax) => void
+  onCompareChanges?: () => void
 }) {
   const { uiMode } = useInterfacePreferences()
   const [code, setCode] = useState('')
@@ -981,6 +1017,14 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         >
           {allCompleted ? (en ? 'Mark ready' : '恢复待开发') : (en ? 'Mark completed' : '标为已完成')}
         </button>
+        <button
+          type="button"
+          data-testid="dev-compare-changes"
+          title={en ? 'Compare changes against saved local versions' : '与本地已保存版本对比更改'}
+          onClick={() => onCompareChanges?.()}
+        >
+          {en ? 'Compare changes' : '对比更改'}
+        </button>
       </div>
     </section>}
     {layers.map(layer => <section key={layer.id} aria-label={layer.name}>
@@ -1047,6 +1091,10 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
                 return summary ? [summary] : []
               }),
             },
+            ...(layer.spatial ? [{
+              key: 'spatial', label: en ? '3D Transform' : '3D 变换',
+              rows: summarizeDevSpatial(layer.spatial, en, formatLength, formatNumber),
+            }] : []),
             {
               key: 'tokens', label: en ? 'Variables & Styles' : '变量与样式',
               rows: devTokenRows(document, layer).flatMap(token => [

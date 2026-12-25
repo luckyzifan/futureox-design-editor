@@ -325,7 +325,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showCatalog, setShowCatalog] = useState(false)
   const [showWorkspaceLibrary, setShowWorkspaceLibrary] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
-  const [historyCreateMilestone, setHistoryCreateMilestone] = useState(false)
+  const [historyCreateMilestone, setHistoryCreateMilestone] = useState(false); const [historyInitialCompare, setHistoryInitialCompare] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSection | undefined>(undefined)
   useEffect(() => subscribeSettingsSection((section) => {
@@ -1065,7 +1065,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setSketchInsertion(null)
     setShowSketchData(false)
     setShowHistory(false)
-    setHistoryCreateMilestone(false); setSpecification(null)
+    setHistoryCreateMilestone(false); setHistoryInitialCompare(false); setSpecification(null)
   }, [editor.sessionGeneration])
   // Body-portaled backdrops read the shell's mode attributes through <body>
   // instead of document-wide body:has(...) selectors.
@@ -1311,7 +1311,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (largeDocument || source) return
       const panel = (event as CustomEvent<{ panel?: CommandPanelTarget }>).detail?.panel
       if (panel === 'variables') { setShowTools('variables') }
-      else if (panel === 'history') { setHistoryCreateMilestone(false); setShowHistory(true) }
+      else if (panel === 'history') { setHistoryCreateMilestone(false); setHistoryInitialCompare(false); setShowHistory(true) }
       else if (panel === 'export') { setShowExport(true) }
       else if (panel === 'dev-mode') { if (uiMode === 'figma') setFigmaDevMode(!figmaDevMode()) }
       else if (panel === 'toggle-ui') {
@@ -1406,7 +1406,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       'interface-scale-out': () => changeInterfaceScale('interface-scale-out'),
       'interface-scale-reset': () => changeInterfaceScale('interface-scale-reset'),
       'figma-run-last-plugin': () => uiMode === 'figma' && !showHome && !menu && ready && !switching && !largeDocument && !source && !modalOwnsKeyboard(document.activeElement) && handleSketchPluginCommand('figma-run-last-plugin', { editor, desktop, uiMode, setMenu, setPluginPanelView, setPluginLaunch, pluginLaunchToken }),
-      'save-version-history': () => { if (showHome || largeDocument || modalOwnsKeyboard(document.activeElement)) return false; setHistoryCreateMilestone(true); setShowHistory(true); return true },
+      'save-version-history': () => { if (showHome || largeDocument || modalOwnsKeyboard(document.activeElement)) return false; setHistoryCreateMilestone(true); setHistoryInitialCompare(false); setShowHistory(true); return true },
     })
     const onKey = (event: KeyboardEvent) => {
       // Panel and interface-scale chords resolve through the selected shortcut
@@ -2458,13 +2458,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else if (name === 'recover') void desktopSession.recover()
       else if (name === 'show-version-history') {
         if (!source && !largeDocument && !modalOwnsKeyboard(document.activeElement)) {
-          setHistoryCreateMilestone(false)
+          setHistoryCreateMilestone(false); setHistoryInitialCompare(false)
           setShowHistory(true)
         }
       }
       else if (name === 'save-version-history') {
         if (!source && !largeDocument && !modalOwnsKeyboard(document.activeElement)) {
-          setHistoryCreateMilestone(true)
+          setHistoryCreateMilestone(true); setHistoryInitialCompare(false)
           setShowHistory(true)
         }
       }
@@ -3307,7 +3307,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     : figmaDev
       ? (['comments', 'annotate'].includes(s.tool) || !!s.commentDraft || !!s.commentSelection
           ? <ReviewsPanel editor={editor} />
-          : <Suspense fallback={null}><DevInspector editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} syntax={devSyntax} onSyntaxChange={setDevSyntax} /></Suspense>)
+          : <Suspense fallback={null}><DevInspector editor={editor} document={s.doc} page={s.page} selection={s.selection} locale={locale} syntax={devSyntax} onSyntaxChange={setDevSyntax} onCompareChanges={() => { setHistoryCreateMilestone(false); setHistoryInitialCompare(true); setShowHistory(true) }} /></Suspense>)
     : ['comments','annotate'].includes(s.tool) ? <ReviewsPanel editor={editor} />
     : uiMode === 'figma' && activeProperties === 'prototype' ?
       <Suspense fallback={null}><DesignTools editor={editor} initialTab="prototype" embedded onClose={() => setPropertiesTab('design')}
@@ -3739,7 +3739,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             aria-pressed={showHistory}
             disabled={!ready||!!source}
             title={menuText.historyTitle}
-            onClick={() => setShowHistory(true)}
+            onClick={() => { setHistoryCreateMilestone(false); setHistoryInitialCompare(false); setShowHistory(true) }}
           >
             {menuText.history}
           </button>
@@ -3827,7 +3827,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 {desktopSession?.supportsWorkspace && !source && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); if (savingPrefs.autoSave) void desktopSession.duplicateDocument(); else void desktopSession.save(true) }}>
                   {savingPrefs.autoSave ? menuText.duplicateDocument : menuText.saveAs} {uiMode === 'sketch' && <kbd>{formatShortcutCombo('Mod+Shift+S', shortcutContext.platform)}</kbd>}
                 </button>}
-                {desktopSession && desktopStatus.sourceName && !source && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.revert() }}>{menuText.revertToSaved}</button>}<FigmaFileHistoryItems editor={editor} locale={locale} shortcutContext={shortcutContext} disabled={!ready || switching || desktopStatus.busy || !!source || !!largeDocument} openHistory={milestone => { setMenu(false); setHistoryCreateMilestone(milestone); setShowHistory(true) }} />
+                {desktopSession && desktopStatus.sourceName && !source && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.revert() }}>{menuText.revertToSaved}</button>}<FigmaFileHistoryItems editor={editor} locale={locale} shortcutContext={shortcutContext} disabled={!ready || switching || desktopStatus.busy || !!source || !!largeDocument} openHistory={milestone => { setMenu(false); setHistoryCreateMilestone(milestone); setHistoryInitialCompare(false); setShowHistory(true) }} />
                 <button disabled={!ready || desktopStatus.busy} onClick={() => {
                   if (source) { setMenu(false); void source.exportFile() }
                   else if (desktopSession) { setMenu(false); void desktopSession.save(true) }
@@ -3979,13 +3979,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <ErrorBoundary variant="panel" label="文档历史" onClose={() => setShowHistory(false)}>
         <Suspense fallback={null}>
         <DocumentHistoryDialog
-          key={`${editor.sessionGeneration}:${s.doc.id}:${historyCreateMilestone ? 'create' : 'view'}`}
+          key={`${editor.sessionGeneration}:${s.doc.id}:${historyCreateMilestone ? 'create' : historyInitialCompare ? 'compare' : 'view'}`}
           session={desktopSession}
           documentId={s.doc.id}
           documentName={s.doc.name}
           currentDocument={s.doc} selection={s.selection}
           unsaved={desktopSession ? desktopStatus.dirty : saver.dirty}
-          initialCreateMilestone={historyCreateMilestone}
+          initialCreateMilestone={historyCreateMilestone} initialCompare={historyInitialCompare}
           beforeLocalRestore={() => {
             if (hasPendingEdits(editor) || editor.interactionActive || editor.state.busy || switchGate.current)
               throw new Error('请先完成当前输入或操作，再恢复历史版本；当前修改已保留')
@@ -4009,7 +4009,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             if (opened) setShowHistory(false)
             return opened
           }}
-          onClose={() => { setShowHistory(false); setHistoryCreateMilestone(false) }}
+          onClose={() => { setShowHistory(false); setHistoryCreateMilestone(false); setHistoryInitialCompare(false) }}
         />
         </Suspense>
         </ErrorBoundary>
@@ -4260,7 +4260,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </section>
         </div>
       )}
-      {showAutomation && !showHome && desktop?.automation && !source && !largeDocument && <NativeAutomationDialog editor={editor} desktop={desktop} onDismiss={()=>setShowAutomation(false)} onHistory={()=>setShowHistory(true)} />}
+      {showAutomation && !showHome && desktop?.automation && !source && !largeDocument && <NativeAutomationDialog editor={editor} desktop={desktop} onDismiss={()=>setShowAutomation(false)} onHistory={()=>{setHistoryCreateMilestone(false);setHistoryInitialCompare(false);setShowHistory(true)}} />}
       <EditableContextMenuHost />
       <AppStatusFooter editor={editor} uiMode={uiMode} locale={locale} figmaScreenReader={figmaScreenReader} />
       {exportAsset && (

@@ -2,7 +2,7 @@ import { cssLinearGradient, cssRadialGradient } from './automation/css-gradient'
 import { exportDevCssCode as exportDesignCode } from './automation/export'
 import { resolveDocumentFontFamily } from './font-family-resolution'
 import { focusDevCss } from './dev-handoff'
-import type { AutoLayout, DesignDocument, DesignNode, Effect, GridTrack, Paint, Stroke, TextCase, TextRun } from './model'
+import type { AutoLayout, DesignDocument, DesignNode, Effect, GridTrack, Paint, SpatialPerspective, SpatialPose, Stroke, TextCase, TextRun } from './model'
 import { convertCssLength } from './ruler-units'
 import { decomposeLayerMatrix } from './rotation-field'
 import {
@@ -611,6 +611,52 @@ function tailwindTransformClasses(node: DesignNode): string[] {
   return classes
 }
 
+/** Active 3D pose/perspective mirroring the CSS exporter: invisible effects are skipped. */
+function visibleSpatial(node: DesignNode): { pose?: SpatialPose; perspective?: SpatialPerspective; preserve3d: boolean } {
+  const spatial = node.spatial
+  if (!spatial) return { preserve3d: false }
+  const pose = spatial.pose?.visible ? spatial.pose : undefined
+  const perspective = spatial.perspective?.visible ? spatial.perspective : undefined
+  return {
+    ...(pose ? { pose } : {}),
+    ...(perspective ? { perspective } : {}),
+    preserve3d: !!spatial.preserve3d,
+  }
+}
+
+function formatSpatialOrigin(origin: readonly [number, number]): string {
+  return `${round(origin[0] * 100, 4)}%_${round(origin[1] * 100, 4)}%`
+}
+
+function tailwindSpatialClasses(node: DesignNode, fmt: (px: number) => string): { classes: string[]; comments: string[] } {
+  const spatial = node.spatial
+  const { pose, perspective, preserve3d } = visibleSpatial(node)
+  const classes: string[] = []
+  const comments: string[] = []
+  if (!spatial) return { classes, comments }
+  if (perspective) {
+    classes.push(`perspective-[${fmt(perspective.distance)}]`)
+    if (perspective.origin) classes.push(`[perspective-origin:${formatSpatialOrigin(perspective.origin)}]`)
+  }
+  if (preserve3d) classes.push('[transform-style:preserve-3d]')
+  if (pose) {
+    if (pose.depth) classes.push(`translate-z-[${fmt(pose.depth)}]`)
+    if (pose.rotateX) classes.push(`rotate-x-[${round(pose.rotateX, 2)}deg]`)
+    if (pose.rotateY) classes.push(`rotate-y-[${round(pose.rotateY, 2)}deg]`)
+    if (pose.rotateZ) classes.push(`rotate-z-[${round(pose.rotateZ, 2)}deg]`)
+    if (Math.abs(pose.origin[0] - 0.5) > 1e-6 || Math.abs(pose.origin[1] - 0.5) > 1e-6) {
+      classes.push(`[transform-origin:${formatSpatialOrigin(pose.origin)}]`)
+    }
+    if (!pose.backfaceVisible) classes.push('backface-hidden')
+    if (pose.extrusion && pose.extrusion.depth > 0) {
+      comments.push(`{/* 3D extrusion: depth=${fmt(pose.extrusion.depth)}${pose.extrusion.color ? `, side=${pose.extrusion.color}` : ''}, lighting=${round(pose.extrusion.lighting ?? 0.5, 3)} (stacked geometry or 3D renderer required) */}`)
+    }
+  }
+  if (spatial.perspective && !spatial.perspective.visible) comments.push('{/* Perspective: hidden */}')
+  if (spatial.pose && !spatial.pose.visible) comments.push('{/* 3D transform: hidden */}')
+  return { classes, comments }
+}
+
 function splitLeadingJsxComments(lines: string[]): { comments: string[]; body: string[] } {
   const comments: string[] = []
   let index = 0
@@ -651,6 +697,9 @@ function renderTailwindNode(
   // children must establish a containing block themselves.
   const absoluteChild = children.some(child => child.sizing?.absolute)
   classes.push(...tailwindTransformClasses(node))
+  const spatialClasses = tailwindSpatialClasses(node, fmt)
+  classes.push(...spatialClasses.classes)
+  comments.push(...spatialClasses.comments)
   if (children.length > 0 && (!hasAutoLayout || absoluteChild)) {
     classes.push('relative')
   }
@@ -1061,6 +1110,46 @@ function swiftBlendMode(blend: DesignNode['blend']): string | undefined {
   return map[blend]
 }
 
+/** SwiftUI 3D pose modifiers. SwiftUI has no preserve-3d or backface-visibility
+ * modifiers, so those remain explicit comments instead of being dropped. */
+function swiftSpatialModifiers(node: DesignNode, scale: number): string[] {
+  const spatial = node.spatial
+  if (!spatial) return []
+  const lines: string[] = []
+  const { pose, perspective, preserve3d } = visibleSpatial(node)
+  if (preserve3d) lines.push('  // preserve3d: SwiftUI has no direct preserve-3d modifier; compose layers inside a ZStack')
+  if (perspective?.origin) lines.push(`  // perspective origin: ${formatSpatialOrigin(perspective.origin).replace('_', ' ')}`)
+  if (pose) {
+    const [ox, oy] = pose.origin
+    const center = Math.abs(ox - 0.5) < 1e-6 && Math.abs(oy - 0.5) < 1e-6
+    const anchor = center ? '.center' : `UnitPoint(x: ${round(ox, 4)}, y: ${round(oy, 4)})`
+    const relativePerspective = perspective
+      ? round(Math.max(0.01, Math.min(1, Math.max(node.width, node.height) / Math.max(1, perspective.distance))), 3)
+      : undefined
+    const perspectiveArg = relativePerspective !== undefined ? `, perspective: ${relativePerspective}` : ''
+    const rotations: [number, number, number][] = [
+      [pose.rotateX, 1, 0],
+      [pose.rotateY, 0, 1],
+      [pose.rotateZ, 0, 0],
+    ]
+    for (const [angle, x, y] of rotations) {
+      if (!angle) continue
+      const z = x === 0 && y === 0 ? 1 : 0
+      lines.push(`  .rotation3DEffect(.degrees(${round(angle, 2)}), axis: (x: ${x}, y: ${y}, z: ${z}), anchor: ${anchor}${perspectiveArg})`)
+    }
+    if (pose.depth) lines.push(`  .offset(z: ${round(pose.depth * scale, 2)})`)
+    if (!pose.backfaceVisible) lines.push('  // backface hidden: SwiftUI has no direct backface-visibility modifier')
+    if (pose.extrusion && pose.extrusion.depth > 0) {
+      lines.push(`  // 3D extrusion: depth=${round(pose.extrusion.depth * scale, 2)}${pose.extrusion.color ? `, side=${safeComment(pose.extrusion.color)}` : ''}, lighting=${round(pose.extrusion.lighting ?? 0.5, 3)}`)
+    }
+  } else if (perspective) {
+    lines.push(`  // perspective: distance=${round(perspective.distance * scale, 2)} (apply with .rotation3DEffect perspective in SwiftUI)`)
+  }
+  if (spatial.perspective && !spatial.perspective.visible) lines.push('  // perspective: hidden')
+  if (spatial.pose && !spatial.pose.visible) lines.push('  // 3D transform: hidden')
+  return lines
+}
+
 function swiftFrameModifier(node: DesignNode, scale: number): string | undefined {
   const w = round(node.width * scale, 2)
   const h = round(node.height * scale, 2)
@@ -1408,6 +1497,7 @@ function renderSwiftUINode(
   if (transform.flipH || transform.flipV) {
     lines.push(`  .scaleEffect(x: ${transform.flipH ? -1 : 1}, y: ${transform.flipV ? -1 : 1})`)
   }
+  lines.push(...swiftSpatialModifiers(node, scale))
 
   if (parent && parent.layout && parent.layout.mode !== 'none' && node.sizing?.absolute) {
     lines.push(`  .offset(x: ${round((node.transform?.[4] ?? 0) * scale, 2)}, y: ${round((node.transform?.[5] ?? 0) * scale, 2)})`)
@@ -1561,6 +1651,44 @@ function composeAnnotatedTextExpr(
   return lines.join('\n')
 }
 
+/** Compose maps the spatial pose and perspective to a single graphicsLayer block. */
+function composeSpatial(
+  node: DesignNode,
+  scale: number,
+): { modifier?: string; notes: string[] } {
+  const spatial = node.spatial
+  if (!spatial) return { notes: [] }
+  const { pose, perspective, preserve3d } = visibleSpatial(node)
+  const props: string[] = []
+  const notes: string[] = []
+  if (preserve3d) notes.push('// preserve3d: Compose has no direct preserve-3d modifier; keep nested 3D layers in one graphicsLayer hierarchy')
+  if (pose) {
+    if (pose.rotateX) props.push(`rotationX = ${round(pose.rotateX, 2)}f`)
+    if (pose.rotateY) props.push(`rotationY = ${round(pose.rotateY, 2)}f`)
+    if (pose.rotateZ) props.push(`rotationZ = ${round(pose.rotateZ, 2)}f`)
+    if (pose.depth) props.push(`translationZ = ${round(pose.depth * scale, 2)}f`)
+    if (Math.abs(pose.origin[0] - 0.5) > 1e-6 || Math.abs(pose.origin[1] - 0.5) > 1e-6) {
+      props.push(`transformOrigin = TransformOrigin(${round(pose.origin[0], 4)}f, ${round(pose.origin[1], 4)}f)`)
+    }
+    if (!pose.backfaceVisible) notes.push('// backface hidden: Compose has no direct backfaceVisibility; cull backfacing layers in a custom draw pass')
+    if (pose.extrusion && pose.extrusion.depth > 0) {
+      notes.push(`// 3D extrusion: depth=${round(pose.extrusion.depth * scale, 2)}${pose.extrusion.color ? `, side=${safeComment(pose.extrusion.color)}` : ''}, lighting=${round(pose.extrusion.lighting ?? 0.5, 3)}`)
+    }
+  }
+  if (perspective) {
+    props.push(`cameraDistance = ${round(perspective.distance * scale, 2)}f`)
+    if (perspective.origin) notes.push(`// perspective origin: ${formatSpatialOrigin(perspective.origin).replace('_', ' ')} (Compose graphicsLayer has no direct vanishing-point property)`)
+  } else if (spatial.perspective && !spatial.perspective.visible) {
+    notes.push('// perspective: hidden')
+  }
+  if (spatial.pose && !spatial.pose.visible) notes.push('// 3D transform: hidden')
+  if (!props.length) return { notes }
+  return {
+    modifier: `.graphicsLayer {\n      ${props.join('\n      ')}\n    }`,
+    notes,
+  }
+}
+
 function renderComposeNode(
   ctx: TraversalContext,
   node: DesignNode,
@@ -1588,6 +1716,8 @@ function renderComposeNode(
   const fillLayers = composeFillLayers(document, node)
   const fill = fillLayers[fillLayers.length - 1]
   const effects = visibleEffects(node)
+  const spatial = composeSpatial(node, scale)
+  out.push(...spatial.notes)
 
   const mods: string[] = []
   if (parent && (!parentHasAutoLayout || node.sizing?.absolute)) {
@@ -1715,6 +1845,7 @@ function renderComposeNode(
   if (transform.flipH || transform.flipV) {
     mods.push(`.scale(scaleX = ${transform.flipH ? -1 : 1}f, scaleY = ${transform.flipV ? -1 : 1}f)`)
   }
+  if (spatial.modifier) mods.push(spatial.modifier)
   const modChain = `Modifier\n    ${mods.join('\n    ')}`
 
   if (node.kind === 'text') {
