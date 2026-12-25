@@ -37,11 +37,18 @@ pub fn export_sketch_report_options_json(
     let options =
         interop::SketchExportOptions::from_json(options_json).map_err(|e| JsValue::from_str(&e))?;
     let document = validated_document_json(json)?;
-    let (bytes, notes) = interop::export_sketch_report_with_options(&document, options)
+    let (bytes, notes, affected) = interop::export_sketch_report_attributed(&document, options)
         .map_err(|e| JsValue::from_str(&e.to_string()))?;
     let bytes = js_sys::Uint8Array::from(bytes.as_slice());
     let warnings: js_sys::Array = notes.iter().map(|note| JsValue::from_str(note)).collect();
-    Ok(js_sys::Array::of2(bytes.as_ref(), warnings.as_ref()))
+    let affected_json = serde_json::to_string(&affected)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    let affected = js_sys::JSON::parse(&affected_json)?;
+    let result = js_sys::Array::new();
+    result.push(bytes.as_ref());
+    result.push(warnings.as_ref());
+    result.push(&affected);
+    Ok(result)
 }
 
 /// Explicit vector-baking Sketch export: converts parametric arcs, rounded

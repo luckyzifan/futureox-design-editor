@@ -6049,7 +6049,7 @@ pub fn export_sketch_baked_report(
         baked += baked_subtree(&mut doc.nodes, orphan.as_str(), None, &mut visited);
     }
     let mut notices = BTreeSet::new(); if expanded_slots > 0 { notices.insert(super::sketch_export_bake::COMPONENT_SLOT_EXPANDED_NOTE.into()); }
-    let bytes = encode_sketch(&doc, None, Some(&mut notices), options)?;
+    let bytes = encode_sketch(&doc, None, Some(&mut notices), options, None)?;
     Ok((bytes, baked + expanded_slots, notices.into_iter().collect()))
 }
 
@@ -6122,11 +6122,11 @@ pub fn export_fig(doc: &Document) -> Result<Vec<u8>> {
 }
 
 pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
-    encode_sketch(doc, None, None, SketchExportOptions::default())
+    encode_sketch(doc, None, None, SketchExportOptions::default(), None)
 }
 
 pub fn export_sketch_with_options(doc: &Document, options: SketchExportOptions) -> Result<Vec<u8>> {
-    encode_sketch(doc, None, None, options)
+    encode_sketch(doc, None, None, options, None)
 }
 
 fn collect_sketch_object_lossy(layer: &Value, notes: &mut BTreeSet<String>) {
@@ -6175,13 +6175,8 @@ pub fn export_sketch_report(doc: &Document) -> Result<(Vec<u8>, Vec<String>)> {
     export_sketch_report_with_options(doc, SketchExportOptions::default())
 }
 
-pub fn export_sketch_report_with_options(
-    doc: &Document,
-    options: SketchExportOptions,
-) -> Result<(Vec<u8>, Vec<String>)> {
-    let mut notes = BTreeSet::new();
-    let bytes = encode_sketch(doc, None, Some(&mut notes), options)?;
-    Ok((bytes, notes.into_iter().collect()))
+pub fn export_sketch_report_with_options(doc: &Document, options: SketchExportOptions) -> Result<(Vec<u8>, Vec<String>)> {
+    super::sketch_export_compat::export_sketch_report_attributed(doc, options).map(|(bytes, notes, _)| (bytes, notes))
 }
 
 /// Encode the editable page into Sketch layer objects. An admitted link keeps
@@ -6194,6 +6189,7 @@ pub fn export_sketch_source_layers(doc: &Document, links: &SketchImageLinks) -> 
         Some(links.clone()),
         None,
         SketchExportOptions::default(),
+        None,
     )?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|error| Error::NotAZip(error.to_string()))?;
@@ -6224,14 +6220,15 @@ pub fn export_sketch_source_layers(doc: &Document, links: &SketchImageLinks) -> 
 mod prototype_variables;
 use prototype_variables::prototype_variables_payload;
 
-fn encode_sketch(
+pub(super) fn encode_sketch(
     doc: &Document,
     source_links: Option<SketchImageLinks>,
     mut notices: Option<&mut BTreeSet<String>>,
     options: SketchExportOptions,
+    mut affected: Option<&mut BTreeSet<super::sketch_export_compat::SketchExportAffectedLayer>>,
 ) -> Result<Vec<u8>> {
     let prepared =
-        super::sketch_export_compat::prepare_export_document(doc, &options, notices.as_deref_mut());
+        super::sketch_export_compat::prepare_export_document(doc, &options, notices.as_deref_mut(), affected.as_deref_mut());
     let doc = prepared.as_ref();
     if crate::spatial::has_spatial(doc) {
         return Err(Error::SketchRefusal(SketchExportRefusal::Spatial3dEffects));
@@ -6477,6 +6474,7 @@ fn encode_sketch(
         if let Some(notes) = notices.as_deref_mut() {
             collect_sketch_export_lossy(&page_json, notes);
         }
+        if let Some(affected) = affected.as_deref_mut() { super::sketch_export_compat::collect_sketch_export_affected(&page_json, affected); }
         page_entries.push((
             format!("pages/{}.json", sketch_id(&page.id)),
             serde_json::to_vec(&page_json).map_err(|e| Error::Io(e.to_string()))?,
@@ -6867,6 +6865,7 @@ fn encode_sketch(
     if let Some(notes) = notices.as_deref_mut() {
         collect_sketch_document_lossy(&document, notes);
     }
+    if let Some(affected) = affected.as_deref_mut() { super::sketch_export_compat::collect_sketch_export_document_affected(&document, affected); }
     validate_sketch_shared_style_ids(&document)?;
     let producer = json!({
         "app": "com.futureox.design-kernel",

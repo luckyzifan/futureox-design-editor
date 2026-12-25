@@ -19,7 +19,7 @@ mod text_indices;
 pub(crate) mod weight;
 pub use export::{export_fig, export_fig_page};
 #[cfg(target_arch = "wasm32")]
-pub(crate) use export::{export_fig_owned, export_fig_relaxed_owned};
+pub(crate) use export::{export_fig_relaxed_report_owned, export_fig_report_owned};
 
 /// Explicit compatibility `.fig` export: drops only the documented
 /// unrepresentable features (motion/zoom blur, color-controls effects,

@@ -613,7 +613,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [sketchImageAppearance, setSketchImageAppearance] = useState<SketchImageAppearancePrompt | null>(null)
   const [exportRefusalChoice, setExportRefusalChoice] = useState<ExportRefusalChoicePrompt | null>(null)
   const [exportRefusalChoiceBusy, setExportRefusalChoiceBusy] = useState(false)
-  const figReview = useFigExportReview(locale)
+  const figReview = useFigExportReview(locale, editor)
   const sketchReview = useSketchExportReview(locale)
   const [sketchImageAppearanceBusy, setSketchImageAppearanceBusy] = useState(false)
   const exportAsset = useSyncExternalStore(exports.subscribe, exports.getSnapshot)

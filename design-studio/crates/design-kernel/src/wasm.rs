@@ -6,6 +6,8 @@ use wasm_bindgen::prelude::*;
 mod sketch_import;
 #[path = "wasm_sketch_export.rs"]
 mod wasm_sketch_export;
+#[path = "wasm_fig_export.rs"]
+mod wasm_fig_export;
 
 /// Undo the optional native IPC encoding before interpreting any FGSC
 /// fields. The expanded pose retains the existing 32 MiB capture limit.
@@ -3009,138 +3011,6 @@ pub fn import_sketch_with_libraries_json(
 #[wasm_bindgen]
 pub fn fig_weight_slots_json(input: &str) -> Result<String, JsValue> {
     fig::weight::WeightSlots::bind_json(input).map_err(|e| JsValue::from_str(&e))
-}
-
-/// Native `.fig` archive export from an authored Futureox document.
-#[wasm_bindgen]
-pub fn export_fig_json(
-    json: &str,
-    page_id: Option<String>,
-    preview_font: Option<Vec<u8>>,
-) -> Result<Vec<u8>, JsValue> {
-    encode_fig_json(json, page_id.as_deref(), preview_font.as_deref()).map(|(bytes, _, _)| bytes)
-}
-
-/// Pair the archive with the export-preset formats omitted by its encoder
-/// and the names of authored settings the archive cannot carry.
-#[wasm_bindgen]
-pub fn export_fig_report_json(
-    json: &str,
-    page_id: Option<String>,
-    preview_font: Option<Vec<u8>>,
-) -> Result<js_sys::Array, JsValue> {
-    export_fig_report_array(json, page_id.as_deref(), preview_font.as_deref())
-}
-
-/// Same report with cooperative cancellation through a JS probe.
-#[wasm_bindgen]
-pub fn export_fig_report_json_cancellable(
-    json: &str,
-    page_id: Option<String>,
-    preview_font: Option<Vec<u8>>,
-    probe: js_sys::Function,
-) -> Result<js_sys::Array, JsValue> {
-    crate::render_cancellation::with_probe(throttled_js_probe(probe), || {
-        export_fig_report_array(json, page_id.as_deref(), preview_font.as_deref())
-    })
-}
-
-fn export_fig_report_array(
-    json: &str,
-    page_id: Option<&str>,
-    preview_font: Option<&[u8]>,
-) -> Result<js_sys::Array, JsValue> {
-    let (bytes, omitted, notes) = encode_fig_json(json, page_id, preview_font)?;
-    let formats: js_sys::Array = omitted
-        .iter()
-        .map(|format| JsValue::from_str(format))
-        .collect();
-    let fidelity: js_sys::Array = notes.iter().map(|note| JsValue::from_str(note)).collect();
-    let bytes = js_sys::Uint8Array::from(bytes.as_slice());
-    Ok(js_sys::Array::of3(
-        bytes.as_ref(),
-        formats.as_ref(),
-        fidelity.as_ref(),
-    ))
-}
-
-/// Explicit compatibility `.fig` export. Returns the archive, omitted
-/// preset formats, fidelity notes and the discarded-feature notes.
-#[wasm_bindgen]
-pub fn export_fig_relaxed_report_json(
-    json: &str,
-    page_id: Option<String>,
-    preview_font: Option<Vec<u8>>,
-) -> Result<js_sys::Array, JsValue> {
-    export_fig_relaxed_report_array(json, page_id.as_deref(), preview_font.as_deref())
-}
-
-/// Same compatibility report with cooperative cancellation through a JS probe.
-#[wasm_bindgen]
-pub fn export_fig_relaxed_report_json_cancellable(
-    json: &str,
-    page_id: Option<String>,
-    preview_font: Option<Vec<u8>>,
-    probe: js_sys::Function,
-) -> Result<js_sys::Array, JsValue> {
-    crate::render_cancellation::with_probe(throttled_js_probe(probe), || {
-        export_fig_relaxed_report_array(json, page_id.as_deref(), preview_font.as_deref())
-    })
-}
-
-fn export_fig_relaxed_report_array(
-    json: &str,
-    page_id: Option<&str>,
-    preview_font: Option<&[u8]>,
-) -> Result<js_sys::Array, JsValue> {
-    capacity::check_export_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
-    let document: scene::Document =
-        serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let limit = 32 * 1024 * 1024;
-    let font = preview_font.filter(|font| json.len() <= limit && font.len() <= limit);
-    let (bytes, omitted, notes, discarded) = fig::export_fig_relaxed_owned(document, page_id, font)
-        .map_err(|e| JsValue::from_str(&e.to_string()))?;
-    let bytes = js_sys::Uint8Array::from(bytes.as_slice());
-    let formats = js_sys::Array::new();
-    for format in &omitted {
-        formats.push(&JsValue::from_str(format));
-    }
-    let fidelity = js_sys::Array::new();
-    for note in &notes {
-        fidelity.push(&JsValue::from_str(note));
-    }
-    let discarded_array = js_sys::Array::new();
-    for note in &discarded {
-        discarded_array.push(&JsValue::from_str(note));
-    }
-    let result = js_sys::Array::new();
-    result.push(bytes.as_ref());
-    result.push(formats.as_ref());
-    result.push(fidelity.as_ref());
-    result.push(discarded_array.as_ref());
-    Ok(result)
-}
-
-fn encode_fig_json(
-    json: &str,
-    page_id: Option<&str>,
-    preview_font: Option<&[u8]>,
-) -> Result<
-    (
-        Vec<u8>,
-        std::collections::BTreeSet<String>,
-        std::collections::BTreeSet<String>,
-    ),
-    JsValue,
-> {
-    capacity::check_export_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
-    let document: scene::Document =
-        serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
-    // The archive can contain a small navigation preview. Its budget
-    // is separate from the existing limits on the actual document.
-    let limit = 32 * 1024 * 1024;
-    let font = preview_font.filter(|font| json.len() <= limit && font.len() <= limit);
-    fig::export_fig_owned(document, page_id, font).map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
 #[wasm_bindgen]

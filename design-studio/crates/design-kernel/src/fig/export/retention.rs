@@ -1,3 +1,4 @@
+use super::attribution::{insert_affected, AffectedNote};
 use super::{FigExporter, Node};
 use crate::fig::face::Name;
 use crate::font::{TextParagraph, TextStyle};
@@ -43,23 +44,24 @@ pub(super) fn predicted_entry_weight(entry: &Value) -> Option<f32> {
     predicted
 }
 
-fn note_effect_fidelity(notes: &mut BTreeSet<String>, effect: &Effect) {
+fn effect_fidelity_notes(effect: &Effect) -> Vec<&'static str> {
+    let mut out = Vec::new();
     if effect.kind != "color-controls"
         && effect
             .color_controls
             .as_ref()
             .is_some_and(|controls| !controls.is_identity())
     {
-        super::insert_fidelity_note(notes, "color-controls-not-expressible-in-fig");
+        out.push("color-controls-not-expressible-in-fig");
     }
     if effect.kind == "glass"
         && let Some(glass) = &effect.glass
     {
         if glass.material.is_some() {
-            super::insert_fidelity_note(notes, "glass-material-not-expressible-in-fig");
+            out.push("glass-material-not-expressible-in-fig");
         }
         if glass.tint_color.is_some() {
-            super::insert_fidelity_note(notes, "glass-tint-not-expressible-in-fig");
+            out.push("glass-tint-not-expressible-in-fig");
         }
     }
     if effect.kind == "texture"
@@ -68,14 +70,15 @@ fn note_effect_fidelity(notes: &mut BTreeSet<String>, effect: &Effect) {
             .as_ref()
             .is_some_and(|texture| texture.noise.is_some())
     {
-        super::insert_fidelity_note(notes, "texture-noise-not-expressible-in-fig");
+        out.push("texture-noise-not-expressible-in-fig");
     }
+    out
 }
 
-fn note_json_effect_fidelity(notes: &mut BTreeSet<String>, effect: &Value) {
-    if let Ok(parsed) = serde_json::from_value::<Effect>(effect.clone()) {
-        note_effect_fidelity(notes, &parsed);
-    }
+fn json_effect_fidelity_notes(effect: &Value) -> Vec<&'static str> {
+    serde_json::from_value::<Effect>(effect.clone())
+        .map(|parsed| effect_fidelity_notes(&parsed))
+        .unwrap_or_default()
 }
 
 impl FigExporter<'_> {
@@ -89,7 +92,7 @@ impl FigExporter<'_> {
         ) {
             Ok(Some(value)) => self.retention.variable_collections = Some(value),
             Ok(None) => {}
-            Err(()) => self.note_fidelity("variable-collection-retention-truncated"),
+            Err(()) => self.note_fidelity("variable-collection-retention-truncated", "designSystem.collections", None),
         }
     }
 
@@ -102,9 +105,9 @@ impl FigExporter<'_> {
         {
             if self.retention.local_auto_line_heights.len() < 512 {
                 self.retention.local_auto_line_heights.insert(format!("{session}:{local}"), style.line_height);
-                self.note_fidelity("text-local-auto-line-box-retained-for-futureox");
+                self.note_fidelity("text-local-auto-line-box-retained-for-futureox", "textStyle", Some(&n.id));
             } else {
-                self.note_fidelity("text-line-box-retention-truncated");
+                self.note_fidelity("text-line-box-retention-truncated", "textStyle", Some(&n.id));
             }
         }
     }
@@ -113,30 +116,48 @@ impl FigExporter<'_> {
     /// carry so they are never omitted without a fidelity note.
     pub(super) fn note_unrepresentable_export_features(&mut self) {
         let mut notes = BTreeSet::new();
-        for node in self.doc.nodes.values() {
+        let mut affected = BTreeSet::new();
+        let mut record = |note: &str, property: &str, node: &Node| {
+            super::insert_fidelity_note(&mut notes, note);
+            insert_affected(&mut affected, AffectedNote::node(note, property, &node.id, &node.name, &self.page_index));
+        };
+        let mut ids: Vec<&String> = self.doc.nodes.keys().collect();
+        ids.sort();
+        for id in ids {
+            let node = &self.doc.nodes[id];
             for effect in &node.effects {
-                note_effect_fidelity(&mut notes, effect);
+                for note in effect_fidelity_notes(effect) {
+                    record(note, "effects", node);
+                }
             }
             if let Some(instance) = &node.instance {
-                for fields in instance.overrides.values() {
+                for (path, fields) in &instance.overrides {
                     if let Some(effects) = fields.get("effects").and_then(Value::as_array) {
                         for effect in effects {
-                            note_json_effect_fidelity(&mut notes, effect);
+                            for note in json_effect_fidelity_notes(effect) {
+                                record(note, &format!("instance.overrides.{path}.effects"), node);
+                            }
                         }
                     }
                 }
             }
         }
         if let Some(system) = &self.doc.design_system {
-            for style in system.styles.values() {
+            for (id, style) in &system.styles {
                 for effect in &style.effects {
-                    note_effect_fidelity(&mut notes, effect);
+                    for note in effect_fidelity_notes(effect) {
+                        super::insert_fidelity_note(&mut notes, note);
+                        insert_affected(&mut affected, AffectedNote::document(note, &format!("designSystem.styles.{id}.effects")));
+                    }
                 }
                 if style.kind == "effect"
                     && let Some(effects) = style.value.as_array()
                 {
                     for effect in effects {
-                        note_json_effect_fidelity(&mut notes, effect);
+                        for note in json_effect_fidelity_notes(effect) {
+                            super::insert_fidelity_note(&mut notes, note);
+                            insert_affected(&mut affected, AffectedNote::document(note, &format!("designSystem.styles.{id}.value")));
+                        }
                     }
                 }
             }
@@ -149,6 +170,7 @@ impl FigExporter<'_> {
                     &mut notes,
                     "extended-variable-collection-not-expressible-in-fig",
                 );
+                insert_affected(&mut affected, AffectedNote::document("extended-variable-collection-not-expressible-in-fig", "designSystem.collections"));
             }
             if system
                 .collections
@@ -159,6 +181,7 @@ impl FigExporter<'_> {
                     &mut notes,
                     "variable-collection-overrides-not-expressible-in-fig",
                 );
+                insert_affected(&mut affected, AffectedNote::document("variable-collection-overrides-not-expressible-in-fig", "designSystem.collections"));
             }
         }
         if !self.doc.animations.is_empty() {
@@ -166,13 +189,25 @@ impl FigExporter<'_> {
                 &mut notes,
                 "document-animation-tracks-not-expressible-in-fig",
             );
+            for page in &self.doc.pages {
+                if self.doc.animations.iter().any(|clip| clip.page_id == page.id) {
+                    insert_affected(&mut affected, AffectedNote::page("document-animation-tracks-not-expressible-in-fig", "animations", &page.id, &page.name));
+                }
+            }
+            if affected.iter().all(|entry| entry.note_code != "document-animation-tracks-not-expressible-in-fig") {
+                insert_affected(&mut affected, AffectedNote::document("document-animation-tracks-not-expressible-in-fig", "animations"));
+            }
         }
         self.fidelity_notes.extend(notes);
+        for entry in affected {
+            insert_affected(&mut self.fidelity_affected, entry);
+        }
     }
 
     pub(super) fn retain_paragraph(
         &mut self,
         node_key: Option<&str>,
+        node: &Node,
         run_index: usize,
         paragraph: &TextParagraph,
         run_line_height: Option<f64>,
@@ -196,7 +231,7 @@ impl FigExporter<'_> {
                 ),
             );
         } else {
-            self.note_fidelity("text-paragraph-retention-truncated");
+            self.note_fidelity("text-paragraph-retention-truncated", "textRuns", Some(&node.id));
         }
     }
 
@@ -250,11 +285,11 @@ impl FigExporter<'_> {
                 .text_weights
                 .insert(node_key.to_owned(), values);
         } else {
-            self.note_fidelity("text-weight-retention-truncated");
+            self.note_fidelity("text-weight-retention-truncated", "textStyle", Some(&node.id));
         }
     }
 
-    pub(super) fn retain_effect_flags(&mut self, gid: (u32, u32), effects: &[Effect]) {
+    pub(super) fn retain_effect_flags(&mut self, gid: (u32, u32), node_id: &str, effects: &[Effect]) {
         for (index, effect) in effects.iter().enumerate() {
             let sketch_shadow = effect.kind == "shadow" && effect.show_shadow_behind_node.is_none();
             if !(effect.sketch_backdrop
@@ -287,7 +322,7 @@ impl FigExporter<'_> {
             {
                 self.retention.effect_flags.insert(key, flags);
             } else {
-                self.note_fidelity("effect-flag-retention-truncated");
+                self.note_fidelity("effect-flag-retention-truncated", "effects", Some(node_id));
             }
         }
     }
@@ -295,7 +330,7 @@ impl FigExporter<'_> {
     /// Retain edge handle presence that FIG's vertex-relative offsets collapse.
     /// A zero offset (or omitted handle) both encode to (0, 0); only the
     /// source presence distinction changes our single-handle quadratic path.
-    pub(super) fn retain_network_handles(&mut self, gid: (u32, u32), net: &Network) {
+    pub(super) fn retain_network_handles(&mut self, gid: (u32, u32), node_id: &str, net: &Network) {
         const LIMIT: usize = 2048;
         let vertices: HashMap<&str, Point> = net
             .vertices
@@ -326,7 +361,7 @@ impl FigExporter<'_> {
             return;
         }
         if self.retention.network_handle_count + lost.len() > LIMIT {
-            self.note_fidelity("network-handle-retention-truncated");
+            self.note_fidelity("network-handle-retention-truncated", "network", Some(node_id));
             return;
         }
         self.retention.network_handle_count += lost.len();
