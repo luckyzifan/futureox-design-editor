@@ -2684,7 +2684,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                 {visible.map(plugin => {
                   const hasWildcard = manifestDeclaresWildcardNetwork(plugin.manifestText)
                   const canQueueCommandChoice = !plugin.sketchSelectionActionOnly && declaredPluginHasCommands(plugin)
-                  const isRunningPlugin = running && runningGrant === plugin.grant
+                  const isRunningPlugin = running && (runningGrant ? runningGrant === plugin.grant : activePluginId.current === plugin.id)
                   return (
                     <li key={plugin.grant}>
                       <div className="plugin-local-meta">
