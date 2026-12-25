@@ -99,7 +99,7 @@ import { setSelectionFillRule } from './vector-fill-rule'
 import { collectVectorEditTargets } from './vector-multi-edit'
 import { applyMaskImage, canApplyMaskImage } from './sketch-mask-actions'
 import { cloneValue } from './draft'
-import { clearStyleStack } from './style-stack'
+import { clearStyleStack, hasClearableStyleStack } from './style-stack'
 import { lockedSelectionIds, sketchSelectionCommands } from './canvas-menu-model'
 import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { isNamedMaskGroup, setMaskMode } from './mask-mode'
@@ -614,7 +614,7 @@ export function fitEditorCamera(editor: Editor, size: { width: number; height: n
 
 type PaintStack = 'fills' | 'strokes'
 function nodeHasRemovablePaint(node: DesignNode | undefined, stack: PaintStack): boolean {
-  return !!node && (node[stack].length > 0 || node.styleRefs?.[stack] !== undefined)
+  return hasClearableStyleStack(node, stack)
 }
 export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 'group' | 'section') {
   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return

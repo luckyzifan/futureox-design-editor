@@ -31,11 +31,28 @@ export function setStyleValue(item: StyleItem, path: string, value: unknown) {
   return true
 }
 
+const TEXT_RUN_COLOR_BINDING_RE = /^textRuns\.\d+\.color$/
+
+export function hasClearableStyleStack(node: DesignNode | undefined, stack: StyleField): boolean {
+  if (!node) return false
+  if (node[stack].length > 0 || node.styleRefs?.[stack] !== undefined) return true
+  if (stack === 'fills' && node.kind === 'text') {
+    return (
+      !!node.textRuns?.some(run => run.color !== undefined) ||
+      Object.keys(node.bindings ?? {}).some(path => TEXT_RUN_COLOR_BINDING_RE.test(path))
+    )
+  }
+  return false
+}
+
 export function clearStyleStack(node: DesignNode, stack: StyleField) {
   node[stack] = []
   if (stack === 'fills') {
     clearWholeTextRunColor(node)
     delete node.sketchLayerStyleOverridden
+  }
+  if (stack === 'strokes') {
+    delete node.strokeWeights
   }
   if (node.styleRefs && Object.hasOwn(node.styleRefs, stack)) {
     delete node.styleRefs[stack]
@@ -43,7 +60,14 @@ export function clearStyleStack(node: DesignNode, stack: StyleField) {
   }
   if (!node.bindings) return
   for (const path of Object.keys(node.bindings)) {
-    if (path === stack || path.startsWith(stack + '.')) delete node.bindings[path]
+    if (
+      path === stack ||
+      path.startsWith(stack + '.') ||
+      (stack === 'fills' && TEXT_RUN_COLOR_BINDING_RE.test(path)) ||
+      (stack === 'strokes' && (path === 'strokeWeights' || path.startsWith('strokeWeights.')))
+    ) {
+      delete node.bindings[path]
+    }
   }
   if (!Object.keys(node.bindings).length) delete node.bindings
 }
