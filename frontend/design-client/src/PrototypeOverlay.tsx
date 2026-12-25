@@ -283,6 +283,7 @@ export function Overlay({
               radii={node.radii}
               runtime={mediaRuntime?.[e.id]}
               onRuntimeSync={onRuntimeSync}
+              settings={fill.videoSettings}
             />
           )
         })}

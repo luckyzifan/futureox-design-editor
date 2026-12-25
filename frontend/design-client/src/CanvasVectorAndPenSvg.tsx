@@ -2,6 +2,8 @@ import React, { lazy, memo, Suspense, useEffect, useMemo, useState } from 'react
 import { screenToWorld, type CanvasCamera } from './canvas-camera'
 import { SPACING_RED } from './canvas-measurements'
 import { hitPrototypeHead, jumpToNode, prototypeArrowPoints, type prototypeLinks } from './canvas-navigation'
+import { sketchNavigationIndex, sketchPrimaryInteraction } from './sketch-prototype-actions'
+import { isSketchAutoLink, nextSketchFrame } from './sketch-auto-link'
 import type { SmartGuideSegment, SmartSnapResult, SnapDistanceLine } from './canvas-smart-guides'
 import type { Drag, Pen } from './canvas-types'
 import type { ResizeDimensionMatch } from './canvas-view'
@@ -189,9 +191,26 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
   onSetHoveredLinkId: React.Dispatch<React.SetStateAction<string | null>>
   world: (event: { clientX: number; clientY: number }) => Point
 }) {
-  const { sketchMeasureColor, sketchPrototypeColor } = useInterfacePreferences()
+  const { sketchMeasureColor, sketchPrototypeColor, sketchHighlights } = useInterfacePreferences()
   const sketchMeasureInk = uiMode === 'sketch' ? sketchMeasureColor : ALIGNMENT_GUIDE
   const prototypeLinkInk = uiMode === 'sketch' ? sketchPrototypeColor : selectionColor
+  const sketchHeadLink = (() => {
+    if (uiMode !== 'sketch' || state.tool !== 'select' || state.sketchWire) return undefined
+    const usable = (id: string | null | undefined) => {
+      const node = id ? state.doc.nodes[id] : undefined
+      if (!id || !node || node.locked || node.kind === 'section' || node.kind === 'slice') return undefined
+      return id
+    }
+    const activeId = usable(sketchHighlights ? state.hover : undefined) ??
+      (state.selection.length === 1 ? usable(state.selection[0]) : undefined)
+    if (!activeId) return undefined
+    const existing = sketchPrimaryInteraction(state.doc.prototype?.interactions[activeId], activeId)
+    const action = existing?.actions[sketchNavigationIndex(existing)]
+    const targetId = isSketchAutoLink(action, activeId) ? nextSketchFrame(state.doc, activeId) : action?.target
+    const target = targetId ? state.doc.nodes[targetId] : undefined
+    if (!targetId || !target || target.visible === false || target.locked) return undefined
+    return { sourceId: activeId, targetId }
+  })()
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
   const [hoveredControl, setHoveredControl] = useState<string | null>(null)
   const selectedVertices = state.editingVertices?.length
@@ -793,12 +812,15 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
               />
             )}
             <path d={pathD} fill="none" stroke={prototypeLinkInk} strokeWidth={(activeLink ? 3 : 2) / zoom} pointerEvents="none" />
-            <polygon
-              data-testid="prototype-link-arrow"
-              points={prototypeArrowPoints(link.to, link.c2, zoom).map((point) => `${point.x},${point.y}`).join(' ')}
-              fill={prototypeLinkInk}
-              pointerEvents="none"
-            />
+            {!(uiMode === 'sketch' && !link.offPage && sketchHeadLink?.sourceId === link.sourceId &&
+                sketchHeadLink.targetId === link.targetId) && (
+              <polygon
+                data-testid="prototype-link-arrow"
+                points={prototypeArrowPoints(link.to, link.c2, zoom).map((point) => `${point.x},${point.y}`).join(' ')}
+                fill={prototypeLinkInk}
+                pointerEvents="none"
+              />
+            )}
             {link.label && (
               <text x={link.to.x + 8 / zoom} y={link.to.y - 8 / zoom} fontSize={11 / zoom} fill={prototypeLinkInk} pointerEvents="none">
                 {link.label}
