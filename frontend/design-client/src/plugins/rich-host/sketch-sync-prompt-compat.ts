@@ -12,7 +12,7 @@
  * `isPromptSuspendError` is passed in from the runtime closure.
  */
 export const SKETCH_SYNC_PROMPT_COMPAT_SOURCE = String.raw`
-function __sketchGetStringFromUserBridge(isPromptSuspendError, msg, initialValue) {
+function __sketchGetStringFromUserBridge(isPromptSuspendError, msg, initialValue, legacyContext) {
   const fallback = initialValue === undefined || initialValue === null ? '' : String(initialValue)
   let syncResult = null
   try {
@@ -24,7 +24,7 @@ function __sketchGetStringFromUserBridge(isPromptSuspendError, msg, initialValue
   if (syncResult && syncResult.resolved) {
     const outcome = syncResult.outcome
     if (outcome && outcome.ok) return String(outcome.value ?? '')
-    if (outcome && outcome.code === 'user_cancelled') return fallback
+    if (outcome && outcome.code === 'user_cancelled') return legacyContext ? null : fallback
     throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompt failed (' + ((outcome && outcome.code) || 'prompt_failed') + '); use UI.getInputFromUser')
   }
   throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompts are unavailable after unflushed host work; use UI.getInputFromUser')
