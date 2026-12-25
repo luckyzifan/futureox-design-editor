@@ -74,7 +74,8 @@ fn f32_half_ulp(value: f64) -> f64 {
 }
 
 pub use futureox_design_formats::fig::{
-    Error, FieldDef, TypeDef, decode_canvas, encode_canvas_message, rewrite_canvas,
+    Error, FieldDef, TypeDef, decode_canvas, decode_canvas_with_blobs, encode_canvas_message,
+    rewrite_canvas,
 };
 
 /// Re-encode the canvas against the file's schema and copy every other
@@ -117,12 +118,13 @@ pub fn rewrite_fig(bytes: &[u8]) -> Result<Vec<u8>, Error> {
 #[allow(clippy::type_complexity)]
 pub fn read_fig(bytes: &[u8]) -> Result<(Value, BTreeMap<String, Vec<u8>>, Vec<Vec<u8>>), Error> {
     let (tree, images, blobs, _, _, _) = parse_fig_archive(bytes)?;
-    Ok((tree, images, blobs))
+    let owned_images = images.into_iter().map(|(k, v)| (k, v.to_vec())).collect();
+    Ok((tree, owned_images, blobs))
 }
 
 type FigArchive = (
     Value,
-    BTreeMap<String, Vec<u8>>,
+    BTreeMap<String, std::sync::Arc<Vec<u8>>>,
     Vec<Vec<u8>>,
     Option<String>,
     Option<String>,
@@ -138,58 +140,35 @@ fn strip_image_ext(name: &str) -> &str {
     name
 }
 
-fn take_archive_images(files: BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
-    let mut out = BTreeMap::new();
-    for (name, data) in files {
-        let rest = if name.len() > 7 && name[..7].eq_ignore_ascii_case("images/") {
-            &name[7..]
-        } else {
-            continue;
-        };
-        if rest.is_empty() {
-            continue;
-        }
-        let lower = rest.to_ascii_lowercase();
-        let stem = strip_image_ext(&lower).to_string();
-        if stem != lower {
-            out.entry(stem).or_insert_with(|| data.clone());
-        }
-        if lower != rest {
-            out.entry(lower).or_insert_with(|| data.clone());
-        }
-        out.insert(rest.to_owned(), data);
-    }
-    out
+#[cfg(test)]
+fn take_archive_images(
+    files: BTreeMap<String, Vec<u8>>,
+) -> BTreeMap<String, std::sync::Arc<Vec<u8>>> {
+    image_cache::take_archive_images_shared(files)
 }
 
 fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
     if futureox_design_formats::fig::is_fig_canvas_header(bytes) {
-        return finish_fig_archive((
-            decode_canvas(bytes)?,
+        let (tree, kiwi_blobs) = decode_canvas_with_blobs(bytes)?;
+        return Ok((
+            tree,
             BTreeMap::new(),
+            kiwi_blobs,
             None,
             None,
             retention::FigRetention::default(),
         ));
     }
     let files = crate::interop::read_fig_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
-    finish_fig_archive(parse_fig_files(files)?)
+    parse_fig_files(files)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn parse_fig_archive_files(files: BTreeMap<String, Vec<u8>>) -> Result<FigArchive, Error> {
-    finish_fig_archive(parse_fig_files(files)?)
+    parse_fig_files(files)
 }
 
-type FigContainer = (
-    Value,
-    BTreeMap<String, Vec<u8>>,
-    Option<String>,
-    Option<String>,
-    retention::FigRetention,
-);
-
-fn parse_fig_files(files: BTreeMap<String, Vec<u8>>) -> Result<FigContainer, Error> {
+fn parse_fig_files(files: BTreeMap<String, Vec<u8>>) -> Result<FigArchive, Error> {
     let meta = files
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("meta.json"))
@@ -217,32 +196,15 @@ fn parse_fig_files(files: BTreeMap<String, Vec<u8>>) -> Result<FigContainer, Err
         .find(|(k, _)| k.eq_ignore_ascii_case("canvas.fig"))
         .map(|(_, bytes)| bytes)
         .ok_or(Error::NotAFig("canvas.fig missing".into()))?;
+    let (tree, kiwi_blobs) = decode_canvas_with_blobs(canvas)?;
     Ok((
-        decode_canvas(canvas)?,
-        take_archive_images(files),
+        tree,
+        image_cache::take_archive_images_shared(files),
+        kiwi_blobs,
         name,
         generator,
         retention,
     ))
-}
-
-fn finish_fig_archive(
-    (tree, images, name, generator, retention): FigContainer,
-) -> Result<FigArchive, Error> {
-    // kiwi blobs: {bytes: [u8]} entries carrying vector networks etc.
-    let mut kiwi_blobs = Vec::new();
-    if let Some(blobs) = tree.get("blobs").and_then(Value::as_array) {
-        for blob in blobs {
-            if let Some(arr) = blob.get("bytes").and_then(Value::as_array) {
-                kiwi_blobs.push(
-                    arr.iter()
-                        .filter_map(|v| v.as_u64().map(|b| b as u8))
-                        .collect(),
-                );
-            }
-        }
-    }
-    Ok((tree, images, kiwi_blobs, name, generator, retention))
 }
 
 // ---------------------------------------------------------------------------
@@ -270,6 +232,7 @@ mod rich_text_and_grids;
 use rich_text_and_grids::*;
 pub(crate) use rich_text_and_grids::{apply_fig_text_lists, styled_text_runs};
 mod canvas_assembly;
+mod image_cache;
 mod retention;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use canvas_assembly::import_fig_native_files;
@@ -278,7 +241,7 @@ pub use canvas_assembly::{document_from_canvas, import_fig_native};
 pub(crate) use canvas_assembly::{fig_collection_modes, reference_guid};
 struct FigImporter<'a> {
     display_p3: bool,
-    images: BTreeMap<String, Vec<u8>>,
+    images: BTreeMap<String, std::sync::Arc<Vec<u8>>>,
     kiwi_blobs: Vec<Vec<u8>>,
     records: &'a BTreeMap<String, Value>,
     /// `meta.json` author marker. A Futureox archive writes `PERCENT 100`
@@ -345,16 +308,16 @@ impl FigImporter<'_> {
         .flatten()
         {
             if let Some(bytes) = self.images.get(name) {
-                return Ok(bytes);
+                return Ok(bytes.as_ref());
             }
             let normalized = name.strip_prefix("images/").unwrap_or(name);
             let lower = normalized.to_ascii_lowercase();
             if let Some(bytes) = self.images.get(&lower) {
-                return Ok(bytes);
+                return Ok(bytes.as_ref());
             }
             let stem = strip_image_ext(&lower);
             if let Some(bytes) = self.images.get(stem) {
-                return Ok(bytes);
+                return Ok(bytes.as_ref());
             }
         }
         if let Some(index) = image.get("dataBlob").and_then(Value::as_u64) {
@@ -439,12 +402,11 @@ impl FigImporter<'_> {
                             if !in_symbol_data {
                                 match self.image_bytes(paint) {
                                     Ok(bytes) => {
-                                        crate::scene::validate_embedded_image_bytes(
+                                        image_cache::validate_embedded_cached(
                                             bytes,
                                             self.display_p3,
                                             false,
-                                        )
-                                        .map_err(Error::Unsupported)?;
+                                        )?;
                                     }
                                     Err(err) if visible => return Err(err),
                                     Err(_) => {}
@@ -511,7 +473,8 @@ impl FigImporter<'_> {
                             | "REPEAT"
                             | "SYMMETRY"
                             | "CUSTOM"
-                    ) && !crate::shader::is_fig_shader_effect(effect) {
+                    ) && !crate::shader::is_fig_shader_effect(effect)
+                    {
                         return Err(Error::Unsupported(format!("effectType={kind}")));
                     }
                 }
@@ -525,6 +488,7 @@ impl FigImporter<'_> {
     }
 
     fn image_rotation_transform(
+        &self,
         rot_deg: f64,
         node_size: Option<[f64; 2]>,
         fit: &str,
@@ -534,15 +498,7 @@ impl FigImporter<'_> {
         let (sin, cos) = theta.sin_cos();
         let inv_uv = if let Some([nw, nh]) = node_size.filter(|&[w, h]| w > 0. && h > 0.)
             && fit != "stretch"
-            && let Some((iw, ih)) = img_bytes
-                .and_then(|b| {
-                    image::ImageReader::new(std::io::Cursor::new(b))
-                        .with_guessed_format()
-                        .ok()?
-                        .into_dimensions()
-                        .ok()
-                })
-                .filter(|&(w, h)| w > 0 && h > 0)
+            && let Some((iw, ih)) = img_bytes.and_then(image_cache::image_dimensions_cached)
         {
             let (iw, ih) = (iw as f64, ih as f64);
             let rw = (iw * cos.abs() + ih * sin.abs()).max(1e-6);
@@ -642,7 +598,11 @@ impl FigImporter<'_> {
             .unwrap_or_else(|| "normal".into());
         let kind = p.get("type").and_then(Value::as_str).unwrap_or("SOLID");
         if document::has_shader_paint_metadata(p) {
-            if let Some(paint) = crate::shader::fig_shader_paint(p, self.display_p3, opacity, visible, &blend) { return Some(paint); }
+            if let Some(paint) =
+                crate::shader::fig_shader_paint(p, self.display_p3, opacity, visible, &blend)
+            {
+                return Some(paint);
+            }
             untranslated.push("unsupported_feature:figma_shader_fill".into());
             return None;
         }
@@ -716,11 +676,11 @@ impl FigImporter<'_> {
                 let mut img_bytes: Option<&[u8]> = None;
                 match self.image_bytes(p) {
                     Ok(bytes) => {
-                        let Some(uri) = crate::interop::try_image_data_uri(bytes) else {
+                        let Some(uri) = image_cache::image_data_uri_cached(bytes) else {
                             untranslated.push("unsupported embedded image format".into());
                             return None;
                         };
-                        paint.image = Some(uri.into());
+                        paint.image = Some(uri);
                         img_bytes = Some(bytes);
                     }
                     Err(_) if !visible => {
@@ -776,7 +736,7 @@ impl FigImporter<'_> {
                         && (360. - rot.rem_euclid(360.)).abs() > 1e-6
                     {
                         paint.transform =
-                            Self::image_rotation_transform(rot, node_size, &paint.fit, img_bytes);
+                            self.image_rotation_transform(rot, node_size, &paint.fit, img_bytes);
                     }
                 }
                 // Verified by plugin -> native FIG -> exported pixel centers.
@@ -1000,11 +960,18 @@ impl FigImporter<'_> {
         } else {
             kind_of(fig_type).unwrap_or("group")
         };
-        let code_layer_record = document::is_code_layer_record(change); let imported_code_layer = (kind == "frame" && code_layer_record).then(|| crate::shader::fig_code_layer_from_record(change)).flatten();
-        if code_layer_record && imported_code_layer.is_none() { untranslated.push("unsupported_feature:figma_code_layer".into()); }
+        let code_layer_record = document::is_code_layer_record(change);
+        let imported_code_layer = (kind == "frame" && code_layer_record)
+            .then(|| crate::shader::fig_code_layer_from_record(change))
+            .flatten();
+        if code_layer_record && imported_code_layer.is_none() {
+            untranslated.push("unsupported_feature:figma_code_layer".into());
+        }
         let id = guid_string(change.get("guid").unwrap_or(&Value::Null));
         let mut node = crate::facet::sample_node(&id, kind);
-        if let Some(layer) = imported_code_layer { node.code_layer = Some(Box::new(layer)); }
+        if let Some(layer) = imported_code_layer {
+            node.code_layer = Some(Box::new(layer));
+        }
         node.name = str_of(change, "name").unwrap_or_default().into();
         node.visible = bool_of(change, "visible").unwrap_or(true);
         node.locked = bool_of(change, "locked").unwrap_or(false);
@@ -1330,7 +1297,8 @@ impl FigImporter<'_> {
                     if let Some(paint) = self.paint_for_node(p, node_size, untranslated) {
                         stroke_slot_map.push(Some(node.strokes.len()));
                         node.strokes.push(Stroke {
-                            side_weights: None, stroke_side: None,
+                            side_weights: None,
+                            stroke_side: None,
                             start_marker: Default::default(),
                             end_marker: cap.1,
                             id: String::new(),
@@ -1435,7 +1403,8 @@ impl FigImporter<'_> {
                 if let Some(paint) = self.paint_for_node(p, node_size, untranslated) {
                     stroke_slot_map.push(Some(node.strokes.len()));
                     node.strokes.push(Stroke {
-                        side_weights: None, stroke_side: None,
+                        side_weights: None,
+                        stroke_side: None,
                         start_marker: Default::default(),
                         end_marker: cap.1,
                         id: String::new(),
@@ -1468,7 +1437,14 @@ impl FigImporter<'_> {
         }
         if let Some(effects) = change.get("effects").and_then(Value::as_array) {
             for e in effects {
-                if crate::shader::fig_shader_effect_into(e, self.display_p3, untranslated, &mut node.effects) { continue; }
+                if crate::shader::fig_shader_effect_into(
+                    e,
+                    self.display_p3,
+                    untranslated,
+                    &mut node.effects,
+                ) {
+                    continue;
+                }
                 let etype = str_of(e, "type").unwrap_or("");
                 if matches!(etype, "REPEAT" | "SYMMETRY" | "CUSTOM") {
                     untranslated.push(format!("effectType={etype}"));
@@ -2016,7 +1992,8 @@ impl FigImporter<'_> {
                         let mut p = blank_paint("solid");
                         p.color = "#000000".into();
                         node.strokes.push(Stroke {
-                            side_weights: None, stroke_side: None,
+                            side_weights: None,
+                            stroke_side: None,
                             start_marker: Marker::None,
                             end_marker: Marker::None,
                             id: String::new(),

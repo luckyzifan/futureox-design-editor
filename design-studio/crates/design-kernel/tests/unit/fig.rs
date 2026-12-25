@@ -3291,7 +3291,7 @@ mod conversion_tests {
         let importer = FigImporter {
             display_p3: false,
             futureox_generator: false,
-            images: BTreeMap::from([("test".into(), png_1x1)]),
+            images: BTreeMap::from([("test".into(), png_1x1.into())]),
             kiwi_blobs: vec![],
             records: &BTreeMap::new(),
         };

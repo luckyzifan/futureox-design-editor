@@ -219,6 +219,141 @@ fn path_bounds(path: &Path) -> Bounds {
     }
     bound.map_or(Bounds::Empty, Bounds::Box)
 }
+/// Conservative local bounding superset for plain horizontal text nodes,
+/// avoiding eager HarfBuzz shaping and Bezier outline extraction for offscreen
+/// text during `WorldSupport::build`. Returns `None` for curved/vertical/exotic
+/// text so those fall back to exact shaped path bounds.
+fn conservative_text_local_bounds(n: &Node) -> Option<Bounds> {
+    if n.text.is_empty() {
+        return Some(Bounds::Empty);
+    }
+    if n.text_path.is_some() {
+        return None;
+    }
+    if !n.width.is_finite()
+        || !n.height.is_finite()
+        || n.width < 0.0
+        || n.height < 0.0
+        || n.width > 1e7
+        || n.height > 1e7
+    {
+        return None;
+    }
+    let style = n.text_style.as_deref();
+    if let Some(s) = style
+        && !s.writing_mode.is_empty()
+        && s.writing_mode != "horizontal"
+    {
+        return None;
+    }
+    let mut max_fs = n.font_size;
+    let mut max_ls = style.map_or(0.0, |s| s.letter_spacing.abs());
+    let mut max_lh = style.map_or(0.0, |s| {
+        s.line_height_pixels
+            .unwrap_or(s.line_height * max_fs.max(1.0))
+            .abs()
+    });
+    let mut para_sp = style.map_or(0.0, |s| {
+        s.paragraph_spacing
+            .abs()
+            .max(s.list_spacing.unwrap_or(0.0).abs())
+    });
+    let mut indent = style.map_or(0.0, |s| s.paragraph_indent.abs());
+    let mut any_list = style.is_some_and(|s| !s.list.is_empty());
+    let mut align_start = style.is_none_or(|s| matches!(s.align.as_str(), "" | "start" | "left"));
+    for run in n.text_runs.iter() {
+        if let Some(fs) = run.font_size {
+            if !fs.is_finite() || fs <= 0.0 {
+                return None;
+            }
+            max_fs = max_fs.max(fs);
+        }
+        if let Some(ls) = run.letter_spacing {
+            if !ls.is_finite() {
+                return None;
+            }
+            max_ls = max_ls.max(ls.abs());
+        }
+        if let Some(lh) = run.line_height {
+            if !lh.is_finite() {
+                return None;
+            }
+            max_lh = max_lh.max(lh.abs() * max_fs);
+        }
+        if let Some(para) = &run.paragraph {
+            if !para.minimum_line_height.is_finite()
+                || !para.maximum_line_height.is_finite()
+                || !para.spacing.is_finite()
+                || !para.indent.is_finite()
+            {
+                return None;
+            }
+            max_lh = max_lh
+                .max(para.minimum_line_height.abs())
+                .max(para.maximum_line_height.abs());
+            para_sp = para_sp.max(para.spacing.abs());
+            indent = indent.max(para.indent.abs());
+            if !para.list.is_empty() {
+                any_list = true;
+            }
+            if !matches!(para.align.as_str(), "" | "start" | "left") {
+                align_start = false;
+            }
+        }
+    }
+    if !max_fs.is_finite()
+        || max_fs <= 0.0
+        || max_fs > 1e5
+        || !max_ls.is_finite()
+        || !max_lh.is_finite()
+        || !para_sp.is_finite()
+        || !indent.is_finite()
+    {
+        return None;
+    }
+    let char_count = n.text.chars().count();
+    if char_count > 4096 {
+        return None;
+    }
+    let newline_count = n.text.bytes().filter(|&b| b == b'\n').count() + 1;
+    let stroke_pad = n
+        .strokes
+        .iter()
+        .filter(|s| s.visible && s.width.is_finite())
+        .map(|s| s.width.abs() * 2.0)
+        .fold(0.0_f64, f64::max);
+    let list_pad = if any_list { 8.0 * max_fs } else { 0.0 };
+    let glyph_pad = 3.0 * max_fs + stroke_pad + indent + list_pad;
+    // Account for possible textCase expansion (e.g., ß -> SS, up to 3x glyphs) and
+    // wide glyph advances (CJK / emoji / wide uppercase).
+    let max_w = n
+        .width
+        .max((char_count as f64) * 3.0 * (2.5 * max_fs + max_ls));
+    let line_step = max_lh.max(3.0 * max_fs);
+    let max_h = n
+        .height
+        .max((char_count.max(1) as f64) * line_step + (newline_count as f64) * para_sp);
+    let valign_top = style.is_none_or(|s| matches!(s.vertical_align.as_str(), "" | "top"));
+    let min_x = if align_start {
+        -glyph_pad
+    } else {
+        -max_w - glyph_pad
+    };
+    let min_y = if valign_top {
+        -glyph_pad
+    } else {
+        -max_h - glyph_pad
+    };
+    let max_x = max_w + glyph_pad;
+    let max_y = max_h + glyph_pad;
+    let b = [min_x, min_y, max_x, max_y];
+    if b.iter().all(|v| v.is_finite() && v.abs() <= 1e8) {
+        Some(Bounds::Box(b))
+    } else {
+        None
+    }
+}
+
 fn local_bounds(n: &Node, fonts: &Fonts, output_only: bool) -> Bounds {
     // A mask/background blur cannot expand output beyond the union of its
     // geometry and descendants. This mode proves output only; a separate
@@ -244,6 +379,9 @@ fn local_bounds(n: &Node, fonts: &Fonts, output_only: bool) -> Bounds {
         return Bounds::Unknown;
     }
     if n.kind == "text" {
+        if let Some(bounds) = conservative_text_local_bounds(n) {
+            return bounds;
+        }
         return fonts
             .node_path_shared(n)
             .map_or(Bounds::Unknown, |p| path_bounds(&p));
@@ -2064,5 +2202,65 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn conservative_text_bounds_contain_actual_glyph_outlines_and_cull_far_offscreen_text() {
+        let doc_json = json!({
+            "schemaVersion": 38,
+            "id": "text-lazy-bounds",
+            "name": "Text Lazy Bounds",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["near", "far"]}],
+            "nodes": {
+                "near": {
+                    "id": "near",
+                    "kind": "text",
+                    "name": "Near",
+                    "width": 160,
+                    "height": 40,
+                    "text": "Hello World!",
+                    "fontSize": 18,
+                    "transform": [1, 0, 0, 1, 10, 10],
+                    "fills": [{"kind": "solid", "color": "#111111"}]
+                },
+                "far": {
+                    "id": "far",
+                    "kind": "text",
+                    "name": "Far",
+                    "width": 120,
+                    "height": 32,
+                    "text": "Offscreen Label",
+                    "fontSize": 14,
+                    "transform": [1, 0, 0, 1, 50000, 50000],
+                    "fills": [{"kind": "solid", "color": "#111111"}]
+                }
+            }
+        });
+        let doc: Document = serde_json::from_value(doc_json).unwrap();
+        let fonts = Fonts::default();
+        let near = &doc.nodes["near"];
+        let Bounds::Box(conservative) = conservative_text_local_bounds(near).unwrap() else {
+            panic!("expected conservative box for plain horizontal text");
+        };
+        if let Ok(path) = fonts.node_path_shared(near)
+            && let Bounds::Box(exact) = path_bounds(&path)
+        {
+            assert!(conservative[0] <= exact[0]);
+            assert!(conservative[1] <= exact[1]);
+            assert!(conservative[2] >= exact[2]);
+            assert!(conservative[3] >= exact[3]);
+        }
+        let support = WorldSupport::build(&doc, &doc.pages[0].children, &fonts, LIMIT)
+            .unwrap()
+            .unwrap();
+        let camera = Transform::default();
+        let viewport = Rect {
+            x: 0,
+            y: 0,
+            w: 256,
+            h: 256,
+        };
+        assert!(!support.culls("near", camera, viewport));
+        assert!(support.culls("far", camera, viewport));
     }
 }
