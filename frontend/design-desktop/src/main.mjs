@@ -1136,7 +1136,7 @@ register('set-interface-mode', value => {
     sketchFrameOrder, sketchLibrarySwap, sketchLibraryEdit,
   } = update.sketch)
   if (update.sketchPause !== undefined) sketchSmartLayoutPause = update.sketchPause
-  if (update.figmaView) figmaView = update.figmaView
+  if (update.figmaView) { figmaView = update.figmaView; session?.fromPartition?.('persist:forma-desktop')?.setSpellCheckerEnabled?.(figmaView.spellCheck !== false) }
   if (update.figmaReview) figmaReview = update.figmaReview
   if (update.editHistory) editHistory = update.editHistory
   shortcutOverrides = update.shortcutOverrides !== undefined ? update.shortcutOverrides : modeChanged ? {} : shortcutOverrides; shortcutProfile = nextProfile
@@ -1243,7 +1243,7 @@ register('set-figma-review-visibility', value => {
 register('set-figma-view-options', value => {
   const parsed = parseFigmaViewOptions(value, figmaView)
   if (parsed.changed) {
-    figmaView = parsed.state
+    figmaView = parsed.state; session?.fromPartition?.('persist:forma-desktop')?.setSpellCheckerEnabled?.(figmaView.spellCheck !== false)
     if (interfaceMode === 'figma' && !refreshFigmaViewMenu()) rebuildApplicationMenu()
   }
   return { status: 'ok' }
@@ -2998,7 +2998,7 @@ async function buildWindow() {
       shortcutProfile,
       sketchMenu,
       figmaMenu,
-      sketchView,
+      sketchView, figmaView,
       pendingFiles,
       recentItems,
       recentItemLabel: filePath => recentMenuItemLabel(filePath, recentItems, process.platform),

@@ -3317,3 +3317,12 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
   border-radius: 6px;
   background: var(--workspace-panel);
 }
+
+/* #5820: Figma View > Minimize Left Navigation Bar compacts the left sidebar rail. */
+.editor-shell[data-ui-mode="figma"][data-left-nav-minimized="true"] {
+  --workspace-layers-width: 184px;
+}
+.editor-shell[data-ui-mode="figma"][data-left-nav-minimized="true"] .layers-header-extra,
+.editor-shell[data-ui-mode="figma"][data-left-nav-minimized="true"] .layer-row-actions {
+  display: none;
+}

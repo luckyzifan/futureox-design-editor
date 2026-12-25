@@ -513,7 +513,26 @@ export type DesktopFigmaViewOptions = {
   layoutGrids: boolean
   rulers: boolean
   outlines: boolean
+  outlineHiddenLayers?: boolean
+  outlineObjectBounds?: boolean
   pixelPreview: boolean
+  minimizeLeftNav?: boolean
+  spellCheck?: boolean
+  keepToolSelected?: boolean
+  rightClickPan?: boolean
+  invertZoom?: boolean
+  keyboardZoomSelection?: boolean
+  renameDuplicates?: boolean
+  snapGeometry?: boolean
+  snapObjects?: boolean
+  flipResizing?: boolean
+  highlightHover?: boolean
+  showDimensions?: boolean
+  hideUiChanges?: boolean
+  smartQuotes?: boolean
+  numberOpacity?: boolean
+  oldOutlinesShortcut?: boolean
+  arrowRotate?: boolean
 }
 export type DesktopFigmaReviewVisibility = {
   comments: boolean

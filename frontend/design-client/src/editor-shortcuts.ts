@@ -15,6 +15,7 @@ import { applyWholeTextStyle, styleTextRange } from './text'
 import { applyCanvasBoldItalicToggle } from './font-style-toggle'
 import { commitPendingEdits } from './pending-edits'
 import { interfacePreference } from './interface-preference'
+import { useNumberKeysForOpacity } from './figma-preferences'
 import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
 import { sketchLayoutShown } from './sketch-canvas-grids'
 import { sketchPathAction } from './sketch-path-commands'
@@ -125,7 +126,8 @@ const opacityDigits = new WeakMap<Editor, {
 const OPACITY_DIGIT_INTERVAL_MS = 500
 
 export function applyOpacityDigit(editor: Editor, digit: number) {
-  if (editor.readOnly || (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode())) {
+  const prefs = interfacePreference.getSnapshot()
+  if (editor.readOnly || (prefs.uiMode === 'figma' && figmaDevMode()) || !useNumberKeysForOpacity(prefs)) {
     opacityDigits.delete(editor)
     return false
   }

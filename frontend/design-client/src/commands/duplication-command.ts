@@ -421,7 +421,7 @@ export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, beh
     const node = plan.content.nodes[id]
     return [id, { width: node.width, height: node.height }] as const
   }))
-  const created = duplicateGraph(doc, plan.content, { transforms: plan.transforms, behindSource, numberFigmaCopies: plan.figmaDefault, omitInteractions, ownedNodes: true })
+  const created = duplicateGraph(doc, plan.content, { transforms: plan.transforms, behindSource, numberFigmaCopies: plan.figmaDefault && plan.renameCopies, omitInteractions, ownedNodes: true })
   created.referenceSizes = new Map(created.roots.flatMap((id, index) => {
     const size = sourceSizes.get(created.sourceRoots[index])
     return size ? [[id, size] as const] : []

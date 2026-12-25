@@ -979,7 +979,16 @@ contextBridge.exposeInMainWorld(
           'pack-horizontal', 'pack-vertical', 'distribute-left', 'distribute-horizontal-centers', 'distribute-right', 'distribute-top', 'distribute-vertical-centers', 'distribute-bottom',
           'increase-font-weight', 'decrease-font-weight', 'increase-line-height', 'decrease-line-height', 'text-direction-ltr', 'text-direction-rtl', 'text-create-link',
           'toggle-show-slices', 'toggle-frame-outlines', 'minimize-ui', 'toggle-dev-mode',
-          'toggle-keep-tool-selected', 'toggle-right-click-pan'].includes(value) ||
+          'toggle-keep-tool-selected', 'toggle-right-click-pan',
+          'toggle-figma-invert-zoom', 'toggle-figma-keyboard-zoom-selection', 'toggle-figma-rename-duplicates',
+          'toggle-figma-snap-geometry', 'toggle-figma-snap-objects', 'toggle-figma-flip-resizing',
+          'toggle-figma-highlight-hover', 'toggle-figma-show-dimensions', 'toggle-figma-hide-ui-changes',
+          'toggle-figma-smart-quotes', 'toggle-figma-number-opacity', 'toggle-figma-old-outlines-shortcut',
+          'toggle-figma-arrow-rotate', 'toggle-minimize-left-nav', 'toggle-spell-check',
+          'toggle-outline-hidden-layers', 'toggle-outline-object-bounds',
+          'show-layers-panel', 'show-assets-panel', 'show-design-panel', 'show-prototype-panel',
+          'toggle-variables-panel', 'toggle-memory-usage', 'find-next', 'find-previous',
+          'copy-as-css-all', 'copy-as-animated-svg', 'increase-text-indentation', 'decrease-text-indentation'].includes(value) ||
           /^sketch-(?:insert|populate)-data:[^\u0000-\u001f\u007f]{1,256}$/.test(value) ||
           /^text-feature-[A-Za-z0-9_]{1,4}$/.test(value),
       ),

@@ -221,7 +221,7 @@ import {
   SketchSmartLayoutDialog, SketchSendControls, SketchDistributionDialog, SketchGridSettingsDialog,
   SketchLibraryLocate, SketchFindColor, LibraryPreview, SketchImageDialogs, SketchStyleRenameDialog,
   SketchLibraryUnlinkBanner, ReviewsPanel, SketchPrototypePopup, SketchDesktopPreview, TiffPagePickerDialog,
-  CodeConnectHost, BatchRenameDialog, TextLinkDialog, NativeSketchDialog, WorkspaceLibrary, AppDesignToolbar, preloadEditorChunks,
+  CodeConnectHost, BatchRenameDialog, TextLinkDialog, NativeSketchDialog, WorkspaceLibrary, AppDesignToolbar, MemoryUsageDialog, preloadEditorChunks,
 } from './app-lazy'
 import type { LayerDisclosures } from './Layers'
 const AnimationPanel = lazy(() => import('./AnimationPanel').then(m => ({ default: m.AnimationPanel })))
@@ -299,7 +299,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const homeSettingsFocus = useRef<HTMLElement | null>(null)
   const [findColor,setFindColor] = useState<LibrarySession['base']>()
   const [libraryPreview, setLibraryPreview] = useState<LibrarySession>()
-  const [showTools, setShowTools] = useState<DesignToolsTab | false>(false)
+  const [showTools, setShowTools] = useState<DesignToolsTab | false>(false); const [showMemoryUsage, setShowMemoryUsage] = useState(false)
   const openLibraries = useCallback(() => setShowTools('libraries'), [])
   const [showToolPanel, setShowToolPanel] = useState(false)
   const toolsRailTrigger = useRef<HTMLButtonElement>(null)
@@ -450,7 +450,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useLayoutEffect(() => {
     if (!showHome) return
     setSketchInsertion(null); setShowSketchData(false); resetHomeCanvasSessions(editor)
-    setShowHistory(false); setHistoryCreateMilestone(false); setHistoryInitialCompare(false); setShowExport(false); setExportEntry('merged'); setShowFramesPdf(false); setPrintDialogMode(null); setShowTools(false); setShowFramePresets(null); setShowShapeBuilder(false); setShowColor(false)
+    setShowHistory(false); setHistoryCreateMilestone(false); setHistoryInitialCompare(false); setShowExport(false); setExportEntry('merged'); setShowFramesPdf(false); setPrintDialogMode(null); setShowTools(false); setShowMemoryUsage(false); setShowFramePresets(null); setShowShapeBuilder(false); setShowColor(false)
   }, [editor, showHome])
   useLayoutEffect(() => {
     if (!showAnimation) return
@@ -1255,7 +1255,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     sketchCommandBar, sketchFrameOrder, sketchPause, librarySwap, libraryEdit, shortcutOverrides: effectiveShortcutOverrides(shortcutContext),
     snapPixels: !!s.snapPixels, grid: uiMode === 'sketch' && !!s.grid, rulers: !!s.rulers, showOverview: !!s.showOverview,
     pixelPreview: s.pixelPreview > 0, pixelGrid: !!s.pixelGrid, showAuthoredLayout: s.showAuthoredLayout !== false,
-    outlines: !!s.outlines, doc: s.doc, selection: s.selection,
+    outlines: !!s.outlines, outlineHiddenLayers: s.outlineHiddenLayers !== false, outlineObjectBounds: !!s.outlineObjectBounds, minimizeLeftNav: adaptivePanels.preferences.figmaMinimizeLeftNav, spellCheck: adaptivePanels.preferences.figmaSpellCheck, doc: s.doc, selection: s.selection,
     figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices,
   })
   const uiModeSwitch = useRef(uiMode)
@@ -1272,7 +1272,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setShowSketchData(false); setSketchSymbol(null); setSketchReplacement(null); setSelectionReplacement(undefined)
     setSketchMode(null); setShowPrototype(false); setSketchInsertion(null)
     setShowAnimation(false); publishLiveAnimationSample(editor, null); setShowShapeBuilder(false); setShowColor(false); setShowFramePresets(null); setShowNewFromTemplate(false); setSketchTemplateTarget(null)
-    setSpecification(null); setShowTools(false)
+    setSpecification(null); setShowTools(false); setShowMemoryUsage(false)
     exitBlurEdit()
     if (workspaceActions.current) workspaceActions.current.open = false
   }, [editor, uiMode, exitBlurEdit])
@@ -1300,14 +1300,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const onPanel = (event: Event) => {
       if (showHome || largeDocument || source) return
       const panel = (event as CustomEvent<{ panel?: CommandPanelTarget }>).detail?.panel
-      if (panel === 'variables') { setShowTools('variables') }
+      if (panel === 'variables') setShowTools('variables')
+      else if (panel === 'toggle-variables') setShowTools(current => current === 'variables' ? false : 'variables')
+      else if (panel === 'memory-usage') setShowMemoryUsage(current => !current)
       else if (panel === 'history') { setHistoryCreateMilestone(false); setHistoryInitialCompare(false); setShowHistory(true) }
-      else if (panel === 'export') { setShowExport(true) }
+      else if (panel === 'export') setShowExport(true)
       else if (panel === 'dev-mode') { if (uiMode === 'figma') setFigmaDevMode(!figmaDevMode()) }
-      else if (panel === 'toggle-ui') {
-        if (uiMode === 'figma') setUiHidden(v => !v)
-        else setUiMinimized(v => !v)
-      }
+      else if (panel === 'toggle-ui') { if (uiMode === 'figma') setUiHidden(v => !v); else setUiMinimized(v => !v) }
     }
     window.addEventListener(OPEN_PANEL_EVENT, onPanel)
     return () => window.removeEventListener(OPEN_PANEL_EVENT, onPanel)
@@ -2469,6 +2468,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           else setUiMinimized(value => !value)
         }
       }
+      else if (name === 'show-layers-panel' || name === 'show-assets-panel' || name === 'show-design-panel' || name === 'show-prototype-panel') { runChromeCommand(name) }
       else if (name === 'toggle-dev-mode') {
         if (uiMode === 'figma' && !modalOwnsKeyboard(document.activeElement) && !shortcutTargetOwnsKeyboard(document.activeElement)) setFigmaDevMode(!figmaDevMode())
       }
@@ -2730,7 +2730,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (!ready || switching || desktopStatus.busy || !editor.settleOwnedPropertyPreview('navigation') || editor.interactionActive || !commitPendingEdits(editor)) return false
     setMenu(false); setShowMove(false); setShowRegions(false); setShowShapes(false); setShowDrawing(false); setShowUtility(false)
     if(source){void source.leave();return false}
-    resetHomeCanvasSessions(editor); setShowHistory(false); setHistoryCreateMilestone(false); setHistoryInitialCompare(false); setShowExport(false); setExportEntry('merged'); setShowFramesPdf(false); setPrintDialogMode(null); setShowTools(false); setShowFramePresets(null); setShowShapeBuilder(false); setShowColor(false); setShowAnimation(false); publishLiveAnimationSample(editor, null); setHomeImportError(''); setShowHome(true); setShowAutomation(false)
+    resetHomeCanvasSessions(editor); setShowHistory(false); setHistoryCreateMilestone(false); setHistoryInitialCompare(false); setShowExport(false); setExportEntry('merged'); setShowFramesPdf(false); setPrintDialogMode(null); setShowTools(false); setShowMemoryUsage(false); setShowFramePresets(null); setShowShapeBuilder(false); setShowColor(false); setShowAnimation(false); publishLiveAnimationSample(editor, null); setHomeImportError(''); setShowHome(true); setShowAutomation(false)
     return true
   }
   function openFigmaNewTab() {
@@ -3378,7 +3378,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       data-density={adaptivePanels.density}
       data-docked-sketch-compact={adaptivePanels.dockedSketch || undefined}
       data-side-panels-docked={adaptivePanels.dockedSidePanels || undefined}
-      data-ui-mode={uiMode} data-sketch-app-icon={sketchAppIcon}
+      data-ui-mode={uiMode} data-sketch-app-icon={sketchAppIcon} data-left-nav-minimized={uiMode === 'figma' && adaptivePanels.preferences.figmaMinimizeLeftNav ? 'true' : undefined}
       data-enhanced-contrast={figmaEnhancedContrast ? 'true' : undefined}
       data-screen-reader-mode={figmaScreenReader ? 'true' : undefined}
       data-dev-mode={figmaDev ? 'on' : 'off'}
@@ -3900,7 +3900,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 onClose: () => setSketchPreview(undefined) }} />
           </ErrorBoundary>)}
       {showWorkspaceLibrary && desktopSession && <Suspense fallback={null}><WorkspaceLibrary session={desktopSession} onClose={() => setShowWorkspaceLibrary(false)} /></Suspense>}
-      {!showHome && showFramePresets && <Suspense fallback={null}><FramePresetPanel editor={editor} intent={showFramePresets} onClose={() => setShowFramePresets(null)} /></Suspense>}
+      {!showHome && showFramePresets && <Suspense fallback={null}><FramePresetPanel editor={editor} intent={showFramePresets} onClose={() => setShowFramePresets(null)} /></Suspense>}{!showHome && showMemoryUsage && <Suspense fallback={null}><MemoryUsageDialog editor={editor} onClose={() => setShowMemoryUsage(false)} onOpenSettings={openSettings} /></Suspense>}
       {uiMode === 'sketch' && showNewFromTemplate && <Suspense fallback={null}><NewFromTemplateDialog onClose={() => setShowNewFromTemplate(false)} onChoose={id => openWebDesign(() => createNewDocument(documentFromTemplate(id, interfacePreference.getSnapshot().locale)))} /></Suspense>}
       {uiMode === 'sketch' && sketchTemplateTarget && sketchTemplateTarget.generation === editor.sessionGeneration && sketchTemplateTarget.page === s.page && sketchTemplateTarget.documentId === s.doc.id && <Suspense fallback={null}><SketchTemplateReplacementDialog editor={editor} targetId={sketchTemplateTarget.targetId} onClose={() => setSketchTemplateTarget(null)} /></Suspense>}
       {uiMode === 'sketch' && selectionReplacement && <Suspense fallback={null}><SketchSelectionReplacementDialog editor={editor} target={selectionReplacement}

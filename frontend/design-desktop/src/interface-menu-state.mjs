@@ -6,7 +6,14 @@ import { record } from './security.mjs'
 import { SKETCH_MENU_CAPABILITIES } from './sketch-menu-gating.mjs'
 
 export const DEFAULT_FIGMA_VIEW = Object.freeze({
-  pixelGrid: false, layoutGrids: false, rulers: false, outlines: false, pixelPreview: false,
+  pixelGrid: false, layoutGrids: false, rulers: false, outlines: false,
+  outlineHiddenLayers: true, outlineObjectBounds: false,
+  pixelPreview: false, minimizeLeftNav: false, spellCheck: true,
+  keepToolSelected: false, rightClickPan: false, invertZoom: false,
+  keyboardZoomSelection: true, renameDuplicates: true, snapGeometry: true,
+  snapObjects: true, flipResizing: true, highlightHover: true,
+  showDimensions: true, hideUiChanges: false, smartQuotes: false,
+  numberOpacity: true, oldOutlinesShortcut: false, arrowRotate: false,
 })
 export const DEFAULT_FIGMA_REVIEW = Object.freeze({
   comments: true, annotations: true, maskOutlines: false, frameOutlines: false, showSlices: true,
@@ -120,7 +127,7 @@ export function parseSketchViewOptions(value, current) {
 export function parseFigmaViewOptions(value, current = DEFAULT_FIGMA_VIEW) {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new TypeError('Unsupported Figma view options')
-  const keys = ['pixelGrid', 'layoutGrids', 'rulers', 'outlines', 'pixelPreview']
+  const keys = Object.keys(DEFAULT_FIGMA_VIEW)
   if (Object.keys(value).some(key => !keys.includes(key)) ||
       !keys.every(key => value[key] === undefined || typeof value[key] === 'boolean'))
     throw new TypeError('Unsupported Figma view options')

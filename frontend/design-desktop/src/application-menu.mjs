@@ -186,6 +186,42 @@ function sketchAlignments(platform = 'darwin') {
   ]
 }
 
+const FIGMA_PREFERENCE_MENU_SPECS = Object.freeze([
+  ['figma-pref-keep-tool-selected', 'Keep Tool Selected After Use', 'keepToolSelected', 'toggle-keep-tool-selected', false],
+  ['figma-pref-right-click-pan', 'Right-Click and Drag to Pan', 'rightClickPan', 'toggle-right-click-pan', false],
+  ['figma-pref-invert-zoom', 'Invert Zoom Direction', 'invertZoom', 'toggle-figma-invert-zoom', false],
+  ['figma-pref-keyboard-zoom-selection', 'Keyboard Zooms into Selection', 'keyboardZoomSelection', 'toggle-figma-keyboard-zoom-selection', true],
+  null,
+  ['figma-pref-snap-geometry', 'Snap to Geometry', 'snapGeometry', 'toggle-figma-snap-geometry', true],
+  ['figma-pref-snap-objects', 'Snap to Objects', 'snapObjects', 'toggle-figma-snap-objects', true],
+  ['figma-pref-highlight-hover', 'Highlight Layers on Hover', 'highlightHover', 'toggle-figma-highlight-hover', true],
+  ['figma-pref-show-dimensions', 'Show Dimensions on Objects', 'showDimensions', 'toggle-figma-show-dimensions', true],
+  ['figma-pref-hide-ui-changes', 'Hide Canvas UI During Changes', 'hideUiChanges', 'toggle-figma-hide-ui-changes', false],
+  null,
+  ['figma-pref-rename-duplicates', 'Rename Duplicated Layers', 'renameDuplicates', 'toggle-figma-rename-duplicates', true],
+  ['figma-pref-flip-resizing', 'Flip Objects While Resizing', 'flipResizing', 'toggle-figma-flip-resizing', true],
+  ['figma-pref-smart-quotes', 'Use Smart Quotes / Symbols', 'smartQuotes', 'toggle-figma-smart-quotes', false],
+  ['figma-pref-number-opacity', 'Use Number Keys for Opacity', 'numberOpacity', 'toggle-figma-number-opacity', true],
+  ['figma-pref-old-outlines-shortcut', 'Use Old Shortcuts for Outlines', 'oldOutlinesShortcut', 'toggle-figma-old-outlines-shortcut', false],
+  ['figma-pref-arrow-rotate', 'Use ⌘⌥↑/↓ to Rotate Layers', 'arrowRotate', 'toggle-figma-arrow-rotate', false],
+])
+
+export function buildFigmaPreferencesSubmenu(figmaView = {}, sendCommand) {
+  const view = figmaView ?? {}
+  return FIGMA_PREFERENCE_MENU_SPECS.map(spec => {
+    if (!spec) return { type: 'separator' }
+    const [id, label, key, command, defaultValue] = spec
+    const checked = view[key] === undefined ? defaultValue : !!view[key]
+    return {
+      id,
+      label,
+      type: 'checkbox',
+      checked,
+      click: item => { if (item) item.checked = checked; sendCommand(command) },
+    }
+  })
+}
+
 export function applyFigmaMenuState(menu, state = {}) {
   if (!menu) return false
   const items = new Map()
@@ -204,12 +240,21 @@ export function applyFigmaMenuState(menu, state = {}) {
     'figma-view-layout-grids': !!view.layoutGrids,
     'figma-view-rulers': !!view.rulers,
     'figma-view-outlines': !!view.outlines,
+    'figma-view-outline-hidden': view.outlineHiddenLayers !== false,
+    'figma-view-outline-bounds': !!view.outlineObjectBounds,
     'figma-view-pixel-preview': !!view.pixelPreview,
+    'figma-view-minimize-left-nav': !!view.minimizeLeftNav,
+    'figma-text-spell-check': view.spellCheck !== false,
     'figma-review-comments': !!review.comments,
     'figma-review-annotations': !!review.annotations,
     'figma-review-mask-outlines': !!review.maskOutlines,
     'figma-review-frame-outlines': !!review.frameOutlines,
     'figma-review-show-slices': review.showSlices !== false,
+  }
+  for (const spec of FIGMA_PREFERENCE_MENU_SPECS) {
+    if (!spec) continue
+    const [id, , key, , defaultValue] = spec
+    checked[id] = view[key] === undefined ? defaultValue : !!view[key]
   }
   let matched = 0
   for (const [id, value] of Object.entries(checked)) {
@@ -254,13 +299,34 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
           click: item => { if (item) item.checked = review.comments; sendCommand('figma-show-comments') } },
         { id: 'figma-review-annotations', label: 'Show Annotations', type: 'checkbox', checked: review.annotations,
           click: item => { if (item) item.checked = review.annotations; sendCommand('figma-show-annotations') } },
-        { id: 'figma-view-outlines', label: 'Outlines', type: 'checkbox', checked: !!figmaState.outlines, accelerator: platform === 'darwin' ? 'Command+Y' : 'Shift+O', registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.outlines; sendCommand('toggle-outlines') } },
+        {
+          label: 'Outlines',
+          submenu: [
+            { id: 'figma-view-outlines', label: 'Show Outlines', type: 'checkbox', checked: !!figmaState.outlines, accelerator: platform === 'darwin' ? 'Command+Y' : 'Shift+O', registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.outlines; sendCommand('toggle-outlines') } },
+            { type: 'separator' },
+            { id: 'figma-view-outline-hidden', label: 'Include Hidden Layers', type: 'checkbox', checked: figmaState.outlineHiddenLayers !== false, click: item => { if (item) item.checked = figmaState.outlineHiddenLayers !== false; sendCommand('toggle-outline-hidden-layers') } },
+            { id: 'figma-view-outline-bounds', label: 'Include Object Bounds', type: 'checkbox', checked: !!figmaState.outlineObjectBounds, click: item => { if (item) item.checked = !!figmaState.outlineObjectBounds; sendCommand('toggle-outline-object-bounds') } },
+          ],
+        },
         { id: 'figma-review-mask-outlines', label: 'Mask Outlines', type: 'checkbox', checked: !!review.maskOutlines, click: item => { if (item) item.checked = !!review.maskOutlines; sendCommand('toggle-mask-outlines') } },
         { id: 'figma-review-frame-outlines', label: 'Frame Outlines', type: 'checkbox', checked: !!review.frameOutlines, click: item => { if (item) item.checked = !!review.frameOutlines; sendCommand('toggle-frame-outlines') } },
         { id: 'figma-review-show-slices', label: 'Show Slices', type: 'checkbox', checked: review.showSlices !== false, click: item => { if (item) item.checked = review.showSlices !== false; sendCommand('toggle-show-slices') } },
         { label: 'Accessibility Settings…', click: () => sendCommand('accessibility-settings') },
         { label: 'Additional labels', type: 'checkbox', checked: figmaPropertyLabels === true,
           click: item => { if (item) item.checked = figmaPropertyLabels === true; sendCommand('toggle-property-labels') } },
+        {
+          label: 'Panels',
+          submenu: [
+            { label: 'Open Layers Panel', accelerator: 'Alt+1', registerAccelerator: false, click: () => sendCommand('show-layers-panel') },
+            { label: 'Open Assets Panel', accelerator: 'Alt+2', registerAccelerator: false, click: () => sendCommand('show-assets-panel') },
+            { label: 'Open Design Panel', accelerator: 'Alt+8', registerAccelerator: false, click: () => sendCommand('show-design-panel') },
+            { label: 'Open Prototype Panel', accelerator: 'Alt+9', registerAccelerator: false, click: () => sendCommand('show-prototype-panel') },
+            { type: 'separator' },
+            { label: 'Toggle Variables', click: () => sendCommand('toggle-variables-panel') },
+          ],
+        },
+        { id: 'figma-view-minimize-left-nav', label: 'Minimize Left Navigation Bar', type: 'checkbox', checked: !!figmaState.minimizeLeftNav,
+          click: item => { if (item) item.checked = !!figmaState.minimizeLeftNav; sendCommand('toggle-minimize-left-nav') } },
         { label: 'Show/Hide Sidebar', accelerator: 'CmdOrCtrl+Shift+\\', registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
         { label: 'Show/Hide Inspector', click: () => sendCommand('toggle-right-inspector') },
         { label: 'Show Minimap', click: () => sendCommand('toggle-overview') },
@@ -270,6 +336,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
         { label: 'Minimize UI', accelerator: 'Shift+\\', registerAccelerator: false, click: () => sendCommand('minimize-ui') },
         { label: 'Switch to Dev Mode', accelerator: 'Shift+D', registerAccelerator: false, click: () => sendCommand('toggle-dev-mode') },
+        { label: 'Memory Usage', click: () => sendCommand('toggle-memory-usage') },
         { type: 'separator' },
       ] : []),
       { label: 'Center Selection', ...(sketchMenu ? { accelerator: crossPlatformAccelerator('Command+3', 'CmdOrCtrl+3', platform), registerAccelerator: false } : {}), click: () => sendCommand('center-selection') },
@@ -338,8 +405,8 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Zoom to Fit', accelerator: 'Shift+1', registerAccelerator: false, click: () => sendCommand('zoom-fit') },
         { label: 'Zoom to Selection', accelerator: 'Shift+2', registerAccelerator: false, click: () => sendCommand('zoom-selection') },
         { type: 'separator' },
-        { label: 'Previous Frame', click: () => sendCommand('zoom-previous-frame') },
-        { label: 'Next Frame', click: () => sendCommand('zoom-next-frame') },
+        { label: 'Find Previous Frame', accelerator: 'Home', registerAccelerator: false, click: () => sendCommand('zoom-previous-frame') },
+        { label: 'Find Next Frame', accelerator: 'End', registerAccelerator: false, click: () => sendCommand('zoom-next-frame') },
         { label: 'Previous Page', click: () => sendCommand('previous-page') },
         { label: 'Next Page', click: () => sendCommand('next-page') },
         { type: 'separator' },
@@ -881,7 +948,8 @@ export function buildSketchMenus({
   }]
 }
 
-export function buildFigmaSecondaryMenus(sendCommand, platform) {
+export function buildFigmaSecondaryMenus(sendCommand, platform, figmaView = {}) {
+  const spellChecked = figmaView?.spellCheck !== false
   return [{
     label: 'Text',
     submenu: [
@@ -922,12 +990,18 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
         { label: 'Kern: Use Default', click: () => sendCommand('text-kern-default') },
         { label: 'Increase Letter Spacing', click: () => sendCommand('increase-letter-spacing') },
         { label: 'Decrease Letter Spacing', click: () => sendCommand('decrease-letter-spacing') },
+        { type: 'separator' },
+        { label: 'Increase Indentation', accelerator: 'CmdOrCtrl+]', registerAccelerator: false, click: () => sendCommand('increase-text-indentation') },
+        { label: 'Decrease Indentation', accelerator: 'CmdOrCtrl+[', registerAccelerator: false, click: () => sendCommand('decrease-text-indentation') },
       ] },
       { label: 'Text Direction', submenu: [
         { label: 'Left to Right', click: () => sendCommand('text-direction-ltr') },
         { label: 'Right to Left', click: () => sendCommand('text-direction-rtl') },
       ] },
       { label: 'Reverse Writing Direction', click: () => sendCommand('toggle-text-direction') },
+      { type: 'separator' },
+      { id: 'figma-text-spell-check', label: 'Spell Check', type: 'checkbox', checked: spellChecked,
+        click: item => { if (item) item.checked = spellChecked; sendCommand('toggle-spell-check') } },
     ],
   }, {
     label: 'Arrange',

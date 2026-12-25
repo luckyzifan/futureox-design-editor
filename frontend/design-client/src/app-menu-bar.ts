@@ -19,6 +19,10 @@ export function appMenuLabel(label: Label, locale: AppMenuLocale): string {
 
 const appearanceGroup: Label = { 'zh-CN': '外观', en: 'Appearance' }
 const pinGroup: Label = { 'zh-CN': '固定', en: 'Pin' }
+const copyAsGroup: Label = { 'zh-CN': '复制为', en: 'Copy As' }
+const outlinesGroup: Label = { 'zh-CN': '轮廓模式', en: 'Outlines' }
+const panelsGroup: Label = { 'zh-CN': '面板', en: 'Panels' }
+const adjustGroup: Label = { 'zh-CN': '微调排版', en: 'Adjust' }
 
 const fileMenu = (sketch: boolean): AppMenu => ({
   id: 'file',
@@ -126,6 +130,8 @@ const editMenu = (sketch: boolean): AppMenu => ({
       cmd('paste-properties', '粘贴属性', 'Paste Properties', 'paste-properties'),
       cmd('copy-as-svg', '复制为 SVG', 'Copy as SVG', 'copy-as-svg'),
       cmd('copy-as-css', '复制为 CSS', 'Copy as CSS', 'copy-as-css'),
+      cmd('copy-as-css-all', 'CSS（全部图层）', 'CSS (all Layers)', 'copy-as-css-all', copyAsGroup),
+      cmd('copy-as-animated-svg', '复制为动态 SVG', 'Copy as Animated SVG', 'copy-as-animated-svg', copyAsGroup),
       cmd('copy-as-html', '复制为 HTML', 'Copy as HTML', 'copy-as-html'),
       cmd('copy-as-tailwind', '复制 Tailwind CSS', 'Copy Tailwind CSS', 'copy-as-tailwind'),
       cmd('copy-as-swiftui', '复制 SwiftUI 代码', 'Copy SwiftUI Code', 'copy-as-swiftui'),
@@ -136,6 +142,11 @@ const editMenu = (sketch: boolean): AppMenu => ({
       cmd('paste-in-place', '原位粘贴', 'Paste in Place', 'paste-in-place'),
       cmd('duplicate', '创建副本', 'Duplicate', 'duplicate'),
       cmd('delete', '删除', 'Delete', 'delete'),
+      sep,
+      cmd('open-layer-find', '查找…', 'Find…', 'open-layer-find'),
+      cmd('find-and-replace', '查找并替换…', 'Find and Replace…', 'find-and-replace'),
+      cmd('find-next', '查找下一个', 'Find Next', 'find-next'),
+      cmd('find-previous', '查找上一个', 'Find Previous', 'find-previous'),
       sep,
       cmd('select-matching', '选择相似图层', 'Select Matching', 'select-matching'),
       cmd('select-inverse', '反向选择', 'Select Inverse', 'select-inverse'),
@@ -215,21 +226,30 @@ const viewMenu = (sketch: boolean): AppMenu => ({
     cmd('reset-ruler-origin', '重设标尺原点', 'Reset Ruler Origin', 'reset-ruler-origin'),
     cmd('figma-show-comments', '显示评论', 'Show Comments', 'figma-show-comments'),
     cmd('figma-show-annotations', '显示标注', 'Show Annotations', 'figma-show-annotations'),
-    cmd('toggle-outlines', '轮廓模式', 'Outlines', 'toggle-outlines'),
+    cmd('toggle-outlines', '显示轮廓', 'Show Outlines', 'toggle-outlines', outlinesGroup),
+    cmd('toggle-outline-hidden-layers', '包含隐藏图层', 'Include Hidden Layers', 'toggle-outline-hidden-layers', outlinesGroup),
+    cmd('toggle-outline-object-bounds', '包含对象边界', 'Include Object Bounds', 'toggle-outline-object-bounds', outlinesGroup),
     cmd('toggle-mask-outlines', '蒙版轮廓', 'Mask Outlines', 'toggle-mask-outlines'),
     cmd('accessibility-settings', '无障碍设置…', 'Accessibility Settings…', 'accessibility-settings'),
     cmd('toggle-property-labels', '属性标签', 'Additional labels', 'toggle-property-labels'),
+    cmd('show-layers-panel', '打开图层面板', 'Open Layers Panel', 'show-layers-panel', panelsGroup),
+    cmd('show-assets-panel', '打开资源面板', 'Open Assets Panel', 'show-assets-panel', panelsGroup),
+    cmd('show-design-panel', '打开设计面板', 'Open Design Panel', 'show-design-panel', panelsGroup),
+    cmd('show-prototype-panel', '打开原型面板', 'Open Prototype Panel', 'show-prototype-panel', panelsGroup),
+    cmd('toggle-variables-panel', '切换变量面板', 'Toggle Variables', 'toggle-variables-panel', panelsGroup),
+    cmd('toggle-minimize-left-nav', '最小化左侧导航栏', 'Minimize Left Navigation Bar', 'toggle-minimize-left-nav'),
     cmd('toggle-left-sidebar', '显示/隐藏侧栏', 'Show/Hide Sidebar', 'toggle-left-sidebar'),
     cmd('toggle-right-inspector', '显示/隐藏检查器', 'Show/Hide Inspector', 'toggle-right-inspector'),
     cmd('toggle-overview', '显示迷你地图', 'Show Minimap', 'toggle-overview'),
     cmd('toggle-pixel-preview', '缩放时显示像素', 'Show Pixels on Zoom', 'toggle-pixel-preview'),
     cmd('toggle-ui', '显示/隐藏界面', 'Show/Hide UI', 'toggle-ui'),
+    cmd('toggle-memory-usage', '内存占用', 'Memory Usage', 'toggle-memory-usage'),
     sep,
     cmd('center-selection', '居中显示所选图层', 'Center Selection', 'center-selection'),
     cmd('zoom-fit', '缩放以适应画布', 'Zoom to Fit', 'zoom-fit'),
     cmd('zoom-selection', '缩放至所选内容', 'Zoom to Selection', 'zoom-selection'),
-    cmd('zoom-previous-frame', '上一画框', 'Previous Frame', 'zoom-previous-frame'),
-    cmd('zoom-next-frame', '下一画框', 'Next Frame', 'zoom-next-frame'),
+    cmd('zoom-previous-frame', '查找上一画框', 'Find Previous Frame', 'zoom-previous-frame'),
+    cmd('zoom-next-frame', '查找下一画框', 'Find Next Frame', 'zoom-next-frame'),
     cmd('previous-page', '上一页', 'Previous Page', 'previous-page'),
     cmd('next-page', '下一页', 'Next Page', 'next-page'),
     sep,
@@ -576,6 +596,8 @@ const figmaMenus: AppMenu[] = [
       cmd('text-kern-default', '字距：使用默认', 'Kern: Use Default', 'text-kern-default'),
       cmd('decrease-letter-spacing', '减小字距', 'Decrease Letter Spacing', 'decrease-letter-spacing'),
       cmd('increase-letter-spacing', '增加字距', 'Increase Letter Spacing', 'increase-letter-spacing'),
+      cmd('increase-text-indentation', '增加缩进', 'Increase Indentation', 'increase-text-indentation', adjustGroup),
+      cmd('decrease-text-indentation', '减少缩进', 'Decrease Indentation', 'decrease-text-indentation', adjustGroup),
       sep,
       cmd('text-case-none', '原始大小写', 'Original', 'text-case-none'),
       cmd('text-case-upper', '全部大写', 'Uppercase', 'text-case-upper'),
@@ -595,6 +617,8 @@ const figmaMenus: AppMenu[] = [
       cmd('text-align-bottom', '文本底部对齐', 'Text Align Bottom', 'text-align-bottom'),
       sep,
       cmd('toggle-text-direction', '反转书写方向', 'Reverse Writing Direction', 'toggle-text-direction'),
+      sep,
+      cmd('toggle-spell-check', '拼写检查', 'Spell Check', 'toggle-spell-check'),
     ],
   },
   {

@@ -48,6 +48,7 @@ export const TextLinkDialog = lazy(() => import('./TextLinkDialog').then(module 
 export const NativeSketchDialog = lazy(() => import('./NativeSketchDialog').then(module => ({ default: module.NativeSketchDialog })))
 export const WorkspaceLibrary = lazy(() => import('./WorkspaceLibrary').then(module => ({ default: module.WorkspaceLibrary })))
 export const AppDesignToolbar = lazy(() => import('./AppDesignToolbar').then(module => ({ default: module.AppDesignToolbar })))
+export const MemoryUsageDialog = lazy(() => import('./MemoryUsageDialog').then(module => ({ default: module.MemoryUsageDialog })))
 
 export function preloadEditorChunks() {
   void Promise.allSettled([

@@ -32,6 +32,7 @@ import { SketchLibrariesManager } from './SketchLibrariesManager'
 import { PluginsSettingsPanel } from './PluginsSettingsPanel'
 import { acceptedDeclaredPluginsForHost } from './plugins/catalog'
 import { SketchGeneralSettings } from './SketchGeneralSettings'
+import { FigmaCanvasPreferencesCard, FigmaEditingPreferencesCard, FigmaNavigationPreferences } from './FigmaPreferencesSettings'
 import { ColorInput } from './ColorInput'
 import { AppSelect } from './AppSelect'
 import { requestSettingsSection, subscribeSettingsSection, type SettingsSection } from './settings-section'
@@ -212,7 +213,6 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const text = useInterfaceText()
   const platform = shortcutPlatform()
   const { uiMode, locale, sketchAppearance, sketchFrameOrder, marqueeContainMode, figmaScreenReader, figmaSimplifyActionsFocus, figmaEnhancedContrast, figmaIgnoreTextShortcuts,
-    figmaKeepToolSelected, figmaRightClickDragToPan,
     sketchAnimateZoom, sketchZoomSelection, sketchZoomBack, sketchInvertScroll, sketchGuideColor,
     sketchMeasureColor, sketchPrototypeColor, sketchNewDocumentColorProfile, sketchUseCommandBarReplace } = useInterfacePreferences()
   const en = locale === 'en'
@@ -619,37 +619,9 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <label className="settings-toggle"><input type="checkbox" checked={state.scrollWheelZoom} aria-describedby={`${id}-wheel-help`}
                 onChange={event => { setMessage(''); setWheel(event.target.checked) }} /><span>{text.wheelZoom}</span></label>
               <p className="settings-help" id={`${id}-wheel-help`}>{platformModifierText(text.wheelHelp, platform)}</p>
-              {uiMode === 'figma' && <>
-                <label className="settings-toggle">
-                  <input
-                    type="checkbox"
-                    data-testid="figma-keep-tool-selected"
-                    checked={figmaKeepToolSelected}
-                    onChange={event => { setMessage(''); interfacePreference.set({ figmaKeepToolSelected: event.target.checked }) }}
-                  />
-                  <span>{locale === 'en' ? 'Keep tool selected after use' : '使用后保持创建工具选中'}</span>
-                </label>
-                <p className="settings-help">
-                  {locale === 'en'
-                    ? 'When off, drawing a shape, frame, or section automatically switches back to the Move tool.'
-                    : '关闭时，绘制矩形、画框或分区后将自动切回移动工具（V）。'}
-                </p>
-                <label className="settings-toggle">
-                  <input
-                    type="checkbox"
-                    data-testid="figma-right-click-pan"
-                    checked={figmaRightClickDragToPan}
-                    onChange={event => { setMessage(''); interfacePreference.set({ figmaRightClickDragToPan: event.target.checked }) }}
-                  />
-                  <span>{locale === 'en' ? 'Right-click and drag to pan' : '右键拖拽平移画布'}</span>
-                </label>
-                <p className="settings-help">
-                  {locale === 'en'
-                    ? 'Hold right-click and drag on the canvas to pan; a plain right-click still opens the context menu.'
-                    : '在画布上按住右键拖拽即可平移视图；单击右键仍正常打开右键菜单。'}
-                </p>
-              </>}
+              {uiMode === 'figma' && <FigmaNavigationPreferences onChanged={() => setMessage('')} />}
             </div>
+            {uiMode === 'figma' && <FigmaEditingPreferencesCard onChanged={() => setMessage('')} />}
           </section>
           {uiMode==='sketch' && <section role="tabpanel" id={`${id}-panel-layers`} aria-labelledby={`${id}-tab-layers`} hidden={section !== 'layers'}>
             <div className="settings-card">
@@ -859,6 +831,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   : '开启后，拖动框选仅选中完全落在选框内的图层（按住 Option/Alt 可临时相交选中）。'}</p>
               </div>
             </div>
+            {uiMode === 'figma' && <FigmaCanvasPreferencesCard onChanged={() => setMessage('')} />}
             {uiMode === 'sketch' && <div className="settings-card">
               <h3>{text.sketchZoomScrolling}</h3>
               {([

@@ -1,111 +1,83 @@
 import { useSyncExternalStore } from 'react'
 import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
+import { isChromeCommand, runChromeCommand } from './chrome-commands'
 import { canvasMenuItems, lockedSelectionIds } from './canvas-menu-model'
 import { selectionCommandAdmission } from './commands/selection-command'
-import { useInterfacePreferences } from './interface-preference'
+import { interfacePreference, useInterfacePreferences, type InterfaceLocale } from './interface-preference'
 import { canReverseSelectionPath } from './sketch-path-commands'
 import type { Editor } from './engine'
-import type { InterfaceLocale } from './interface-preference'
-import { requestLayerFind } from './layer-find-session'
-import { useFigmaDevMode } from './figma-dev-mode'
+import { requestLayerFind, requestLayerFindStep } from './layer-find-session'
+import { setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
 import { fileMenuText } from './file-menu-messages'
 import { commitPendingEdits } from './pending-edits'
 import { formatShortcutCombo, shortcutLabels, type ShortcutContext } from './shortcut-profiles'
 import { multiEditVariantsStatus } from './multi-edit-variants'
-
-type MenuActionCommand = EditorCommand | 'find-and-replace'
-
-type SectionDef = {
-  id: string
-  label: { en: string; 'zh-CN': string }
-  items: { command: MenuActionCommand; label: { en: string; 'zh-CN': string }; shortcut?: string; toggle?: boolean }[]
-}
-
-const FIGMA_MENU_SECTIONS: SectionDef[] = [
-  {
-    id: 'edit',
-    label: { en: 'Edit', 'zh-CN': '编辑' },
-    items: [
-      { command: 'undo', label: { en: 'Undo', 'zh-CN': '撤销' }, shortcut: 'undo' },
-      { command: 'redo', label: { en: 'Redo', 'zh-CN': '重做' }, shortcut: 'redo' },
-      { command: 'duplicate', label: { en: 'Duplicate', 'zh-CN': '再制' }, shortcut: 'duplicate' },
-      { command: 'delete', label: { en: 'Delete', 'zh-CN': '删除' }, shortcut: 'delete' },
-      { command: 'select-all', label: { en: 'Select all', 'zh-CN': '全选' }, shortcut: 'select-all' },
-      { command: 'find-and-replace', label: { en: 'Find and replace…', 'zh-CN': '查找与替换…' }, shortcut: 'open-layer-find-replace' },
-    ],
-  },
-  {
-    id: 'view',
-    label: { en: 'View', 'zh-CN': '视图' },
-    items: [
-      { command: 'toggle-pixel-grid', label: { en: 'Pixel grid', 'zh-CN': '像素网格' }, shortcut: 'toggle-pixel-grid', toggle: true },
-      { command: 'toggle-layout-grids', label: { en: 'Layout guides', 'zh-CN': '布局网格' }, shortcut: 'toggle-layout-guides', toggle: true },
-      { command: 'toggle-rulers', label: { en: 'Rulers', 'zh-CN': '标尺' }, shortcut: 'toggle-rulers', toggle: true },
-      { command: 'toggle-outlines', label: { en: 'Show outlines', 'zh-CN': '显示轮廓' }, shortcut: 'toggle-outlines', toggle: true },
-      { command: 'toggle-frame-outlines', label: { en: 'Frame outlines', 'zh-CN': '画框轮廓' }, toggle: true },
-      { command: 'toggle-show-slices', label: { en: 'Slices', 'zh-CN': '显示切片' }, toggle: true },
-      { command: 'zoom-100', label: { en: 'Zoom to 100%', 'zh-CN': '缩放到 100%' }, shortcut: 'zoom-100' },
-      { command: 'zoom-fit', label: { en: 'Zoom to fit', 'zh-CN': '缩放以适应' }, shortcut: 'zoom-fit' },
-      { command: 'zoom-selection', label: { en: 'Zoom to selection', 'zh-CN': '缩放至选区' }, shortcut: 'zoom-selection' },
-    ],
-  },
-  {
-    id: 'object',
-    label: { en: 'Object', 'zh-CN': '对象' },
-    items: [
-      { command: 'group', label: { en: 'Group selection', 'zh-CN': '编组选区' }, shortcut: 'group' },
-      { command: 'ungroup', label: { en: 'Ungroup', 'zh-CN': '取消编组' }, shortcut: 'ungroup' },
-      { command: 'frame-selection', label: { en: 'Frame selection', 'zh-CN': '将选区转为画框' }, shortcut: 'frame-selection' },
-      { command: 'auto-layout', label: { en: 'Add auto layout', 'zh-CN': '添加自动布局' }, shortcut: 'auto-layout' },
-      { command: 'create-component', label: { en: 'Create component', 'zh-CN': '创建组件' }, shortcut: 'create-component' },
-      { command: 'toggle-multi-edit-variants', label: { en: 'Multi-edit variants', 'zh-CN': '同步编辑变体' }, shortcut: 'toggle-multi-edit-variants', toggle: true },
-      { command: 'check-designs', label: { en: 'Check designs', 'zh-CN': '检查设计' } },
-      { command: 'mask-selection', label: { en: 'Use as mask', 'zh-CN': '用作蒙版' }, shortcut: 'mask-selection' },
-      { command: 'toggle-lock', label: { en: 'Lock / Unlock', 'zh-CN': '锁定 / 解锁' }, shortcut: 'toggle-lock' },
-      { command: 'toggle-visibility', label: { en: 'Show / Hide', 'zh-CN': '显示 / 隐藏' }, shortcut: 'toggle-visibility' },
-    ],
-  },
-  {
-    id: 'vector',
-    label: { en: 'Vector', 'zh-CN': '矢量' },
-    items: [
-      { command: 'flatten', label: { en: 'Flatten', 'zh-CN': '展平' }, shortcut: 'flatten' },
-      { command: 'outline-stroke', label: { en: 'Outline stroke', 'zh-CN': '轮廓化描边' }, shortcut: 'outline-stroke' },
-      { command: 'reverse-order', label: { en: 'Reverse path direction', 'zh-CN': '反转路径方向' } },
-    ],
-  },
-  {
-    id: 'text',
-    label: { en: 'Text', 'zh-CN': '文本' },
-    items: [
-      { command: 'text-bold', label: { en: 'Bold', 'zh-CN': '加粗' }, shortcut: 'toggle-text-bold' },
-      { command: 'text-italic', label: { en: 'Italic', 'zh-CN': '斜体' }, shortcut: 'toggle-text-italic' },
-      { command: 'text-underline', label: { en: 'Underline', 'zh-CN': '下划线' }, shortcut: 'toggle-text-underline' },
-      { command: 'text-strikethrough', label: { en: 'Strikethrough', 'zh-CN': '删除线' }, shortcut: 'toggle-text-strikethrough' },
-      { command: 'text-bullet-list', label: { en: 'Bulleted list', 'zh-CN': '无序列表' }, shortcut: 'text-bullet-list' },
-      { command: 'text-numbered-list', label: { en: 'Numbered list', 'zh-CN': '有序列表' }, shortcut: 'text-numbered-list' },
-    ],
-  },
-  {
-    id: 'arrange',
-    label: { en: 'Arrange', 'zh-CN': '排列' },
-    items: [
-      { command: 'bring-to-front', label: { en: 'Bring to front', 'zh-CN': '置于顶层' }, shortcut: 'bring-to-front' },
-      { command: 'bring-forward', label: { en: 'Bring forward', 'zh-CN': '向上一层' }, shortcut: 'bring-forward' },
-      { command: 'send-backward', label: { en: 'Send backward', 'zh-CN': '向下一层' }, shortcut: 'send-backward' },
-      { command: 'send-to-back', label: { en: 'Send to back', 'zh-CN': '置于底层' }, shortcut: 'send-to-back' },
-      { command: 'flip-horizontal', label: { en: 'Flip horizontal', 'zh-CN': '水平翻转' }, shortcut: 'flip-horizontal' },
-      { command: 'flip-vertical', label: { en: 'Flip vertical', 'zh-CN': '垂直翻转' }, shortcut: 'flip-vertical' },
-    ],
-  },
-]
+import { requestOpenPanel } from './command-search-copy'
+import { requestSettingsSection } from './settings-section'
+import { FIGMA_PREFERENCE_ITEMS, figmaPreferenceMeta } from './figma-preferences'
+import { FIGMA_MAIN_MENU_SECTIONS, type FigmaMainMenuCommand } from './figma-main-menu-catalog'
+import { guidesLockedPreference } from './guides-preferences'
+import { realPages } from './fig-document'
 
 const PREFS_COPY = {
-  en: { file: 'File', preferences: 'Preferences', help: 'Help & shortcuts', keyboardShortcuts: 'Keyboard shortcuts…' },
-  'zh-CN': { file: '文件', preferences: '偏好设置', help: '帮助与快捷键', keyboardShortcuts: '键盘快捷键…' },
+  en: { file: 'File', preferences: 'Preferences', openSettings: 'Preferences…', help: 'Help & shortcuts', keyboardShortcuts: 'Keyboard shortcuts…' },
+  'zh-CN': { file: '文件', preferences: '偏好设置', openSettings: '偏好设置…', help: '帮助与快捷键', keyboardShortcuts: '键盘快捷键…' },
 } as const
 
 export const figmaFileSectionLabel = (locale: InterfaceLocale) => PREFS_COPY[locale].file
+
+const TEXT_MUTATE_COMMANDS = new Set<string>([
+  'text-bold', 'text-italic', 'text-underline', 'text-strikethrough', 'text-create-link',
+  'text-list-none', 'text-bullet-list', 'text-numbered-list',
+  'text-align-left', 'text-align-center', 'text-align-right', 'text-align-justify',
+  'text-align-top', 'text-align-middle', 'text-align-bottom',
+  'text-case-none', 'text-case-upper', 'text-case-lower',
+  'increase-font-size', 'decrease-font-size', 'increase-font-weight', 'decrease-font-weight',
+  'increase-line-height', 'decrease-line-height', 'text-kern-default',
+  'increase-letter-spacing', 'decrease-letter-spacing',
+  'increase-text-indentation', 'decrease-text-indentation',
+  'text-direction-ltr', 'text-direction-rtl', 'toggle-text-direction',
+])
+
+const VIEW_ALWAYS_ENABLED = new Set<string>([
+  'toggle-pixel-grid', 'toggle-layout-grids', 'toggle-rulers', 'toggle-lock-guides', 'reset-ruler-origin',
+  'toggle-outlines', 'toggle-outline-hidden-layers', 'toggle-outline-object-bounds',
+  'toggle-mask-outlines', 'toggle-frame-outlines', 'toggle-show-slices',
+  'figma-show-comments', 'figma-show-annotations', 'toggle-property-labels', 'toggle-pixel-preview',
+  'toggle-minimize-left-nav', 'show-layers-panel', 'show-assets-panel', 'show-design-panel',
+  'show-prototype-panel', 'toggle-variables-panel', 'toggle-left-sidebar', 'toggle-right-inspector',
+  'toggle-overview', 'toggle-ui', 'minimize-ui', 'toggle-dev-mode', 'toggle-memory-usage',
+  'zoom-in', 'zoom-out', 'zoom-100', 'open-layer-find', 'find-next', 'find-previous',
+  'toggle-spell-check', 'accessibility-settings', 'set-tool-eyedropper',
+])
+
+const COPY_SELECTION_COMMANDS = new Set<string>([
+  'copy', 'copy-properties', 'copy-as-css', 'copy-as-css-all', 'copy-as-svg', 'copy-as-animated-svg',
+  'copy-as-png', 'copy-as-text', 'select-none', 'select-inverse', 'select-matching',
+  'select-children', 'select-parent', 'select-properties', 'select-fill', 'select-stroke',
+  'select-effect', 'select-text', 'select-font', 'select-instance', 'select-variant',
+])
+
+const MUTATE_SELECTION_COMMANDS = new Set<string>([
+  'cut', 'rename', 'set-default-properties', 'section-selection', 'convert-section', 'convert-frame',
+  'fit-frame-content', 'figma-width-hug', 'figma-width-fill', 'figma-height-hug', 'figma-height-fill',
+  'toggle-aspect-ratio-lock', 'combine-variants', 'detach-instance', 'go-to-main-component', 'reset-instance',
+  'hide-other-layers', 'rotate-180', 'rotate-90-left', 'rotate-90-right', 'resize-to-original-size',
+  'flatten-to-bitmap', 'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude',
+  'remove-fill', 'remove-stroke', 'swap-fills-and-strokes', 'remove-prototype-links',
+  'round-to-pixel', 'align-left', 'align-horizontal-center', 'align-right', 'align-top',
+  'align-vertical-center', 'align-bottom', 'tidy-up', 'pack-horizontal', 'pack-vertical',
+  'distribute-horizontal', 'distribute-vertical', 'distribute-left', 'distribute-horizontal-centers',
+  'distribute-right', 'distribute-top', 'distribute-vertical-centers', 'distribute-bottom',
+  'join-paths', 'smooth-join', 'delete-and-heal', 'split-vector', 'close-path', 'simplify-vector', 'offset-vector',
+])
+
+const MULTI_SELECTION_COMMANDS = new Set<string>([
+  'combine-variants', 'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude',
+  'tidy-up', 'pack-horizontal', 'pack-vertical',
+  'distribute-horizontal', 'distribute-vertical', 'distribute-left', 'distribute-horizontal-centers',
+  'distribute-right', 'distribute-top', 'distribute-vertical-centers', 'distribute-bottom',
+])
 
 export function FigmaMainMenuSections({
   editor,
@@ -125,32 +97,43 @@ export function FigmaMainMenuSections({
   const copy = PREFS_COPY[locale]
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
   const prefs = useInterfacePreferences()
+  const guidesLocked = useSyncExternalStore(guidesLockedPreference.subscribe, guidesLockedPreference.getSnapshot)
   const figmaDev = useFigmaDevMode()
   const readOnly = editor.readOnly || (prefs.uiMode === 'figma' && figmaDev)
   const doc = state.doc
   const selection = state.selection
   const nodes = selection.map(id => doc.nodes[id]).filter(Boolean)
   const page = doc.pages.find(item => item.id === state.page)
+  const pages = realPages(doc)
+  const pageIndex = pages.findIndex(item => item.id === state.page)
+  const hasFrame = !!page?.children.some(id => {
+    const item = doc.nodes[id]
+    return !!item?.visible && (item.kind === 'frame' || item.kind === 'section')
+  })
   const blocked = state.busy || editor.interactionActive
-  const mutable = !blocked && nodes.length > 0 && lockedSelectionIds(editor).length === 0
+  const mutable = !blocked && !readOnly && nodes.length > 0 && lockedSelectionIds(editor).length === 0
   const menu = new Map(canvasMenuItems(editor, shortcutContext).map(item => [item.command, item]))
   const autoLayoutActive = menu.has('remove-auto-layout')
-  const disableFor = (command: MenuActionCommand): boolean => {
-    if (command === 'find-and-replace') return blocked || readOnly
-    if (command === 'check-designs') return blocked || !page?.children.length
+
+  const disableFor = (command: FigmaMainMenuCommand): boolean => {
+    if (blocked) return true
+    if (VIEW_ALWAYS_ENABLED.has(command)) return false
+    if (command === 'find-and-replace') return readOnly
+    if (command === 'check-designs' || command === 'select-all' || command === 'zoom-fit') return !page?.children.length
+    if (command === 'zoom-selection') return selection.length === 0
+    if (command === 'zoom-previous-frame' || command === 'zoom-next-frame') return !hasFrame
+    if (command === 'previous-page') return pageIndex <= 0
+    if (command === 'next-page') return pageIndex < 0 || pageIndex >= pages.length - 1
     if (command === 'toggle-multi-edit-variants') {
       const status = multiEditVariantsStatus(editor)
-      return blocked || !status.available || status.disabled
+      return !status.available || status.disabled
     }
-    if (command === 'select-all') return blocked || !page?.children.length
-    if (command === 'undo') return blocked || !editor.canUndo
-    if (command === 'redo') return blocked || !editor.canRedo
-    if (command === 'zoom-100' || command === 'zoom-fit') return blocked || (command === 'zoom-fit' && !page?.children.length)
-    if (command === 'zoom-selection') return blocked || selection.length === 0
-    if (command.startsWith('toggle-')) return blocked
-    if (command === 'reverse-order') return blocked || !canReverseSelectionPath(editor)
-    if (['text-bold', 'text-italic', 'text-underline', 'text-strikethrough', 'text-bullet-list', 'text-numbered-list'].includes(command))
-      return blocked || !mutable || !nodes.some(node => node.kind === 'text')
+    if (command === 'undo') return readOnly || !editor.canUndo
+    if (command === 'redo') return readOnly || !editor.canRedo
+    if (command === 'paste' || command === 'paste-in-place' || command === 'paste-properties') return readOnly
+    if (command === 'paste-over-selection' || command === 'paste-to-replace') return readOnly || selection.length === 0
+    if (command === 'reverse-order') return readOnly || !canReverseSelectionPath(editor)
+    if (TEXT_MUTATE_COMMANDS.has(command)) return !mutable || !nodes.some(node => node.kind === 'text')
     if (command === 'toggle-lock') {
       const item = menu.get('lock-selection') ?? menu.get('unlock-selection')
       return !item || !!item.disabled
@@ -159,37 +142,68 @@ export function FigmaMainMenuSections({
       const item = menu.get('hide-selection') ?? menu.get('show-selection')
       return !item || !!item.disabled
     }
-    if (command === 'ungroup') {
-      return !mutable || !selectionCommandAdmission(doc, selection, 'unwrap', editor.parentMap()).ok
-    }
+    if (command === 'ungroup') return !mutable || !selectionCommandAdmission(doc, selection, 'unwrap', editor.parentMap()).ok
     if (command === 'auto-layout') {
       const item = menu.get('auto-layout')
-      if (item) return !!item.disabled
-      return autoLayoutActive ? true : !mutable
+      return item ? !!item.disabled : (autoLayoutActive ? true : !mutable)
     }
-    if (command === 'remove-auto-layout') {
-      const item = menu.get('remove-auto-layout')
-      return item ? !!item.disabled : !mutable
-    }
-    if (command === 'group' || command === 'frame-selection') {
+    if (command === 'remove-auto-layout' || command === 'group' || command === 'frame-selection') {
       const item = menu.get(command)
       return item ? !!item.disabled : !mutable
     }
-    const item = menu.get(command)
+    if (COPY_SELECTION_COMMANDS.has(command)) return selection.length === 0
+    if (MULTI_SELECTION_COMMANDS.has(command)) return !mutable || nodes.length < 2
+    if (MUTATE_SELECTION_COMMANDS.has(command)) {
+      const item = menu.get(command as EditorCommand)
+      if (item) return !!item.disabled
+      return command === 'go-to-main-component' ? nodes.length === 0 : !mutable
+    }
+    const item = menu.get(command as EditorCommand)
     return item ? !!item.disabled : true
   }
-  const checkedFor = (command: MenuActionCommand): boolean | undefined => {
+
+  const checkedFor = (command: FigmaMainMenuCommand): boolean | undefined => {
+    const prefMeta = figmaPreferenceMeta(command)
+    if (prefMeta) return prefs[prefMeta.key]
     if (command === 'toggle-multi-edit-variants') return multiEditVariantsStatus(editor).active
     if (command === 'toggle-pixel-grid') return !!state.pixelGrid
     if (command === 'toggle-layout-grids') return state.showAuthoredLayout !== false
     if (command === 'toggle-rulers') return !!state.rulers
+    if (command === 'toggle-lock-guides') return guidesLocked
     if (command === 'toggle-outlines') return !!state.outlines
+    if (command === 'toggle-outline-hidden-layers') return state.outlineHiddenLayers !== false
+    if (command === 'toggle-outline-object-bounds') return !!state.outlineObjectBounds
+    if (command === 'toggle-mask-outlines') return !!prefs.figmaMaskOutlines
     if (command === 'toggle-frame-outlines') return !!prefs.figmaFrameOutlines
     if (command === 'toggle-show-slices') return prefs.figmaShowSlices !== false
+    if (command === 'figma-show-comments') return prefs.figmaComments !== false
+    if (command === 'figma-show-annotations') return prefs.figmaAnnotations !== false
+    if (command === 'toggle-property-labels') return !!prefs.figmaPropertyLabels
+    if (command === 'toggle-pixel-preview') return state.pixelPreview > 0
+    if (command === 'toggle-overview') return !!state.showOverview
+    if (command === 'toggle-dev-mode') return figmaDev
     return undefined
   }
+
+  const runCommand = (command: FigmaMainMenuCommand) => {
+    if (command === 'open-layer-find') { requestLayerFind(null, 'find'); return }
+    if (command === 'find-and-replace') { requestLayerFind(null, readOnly ? 'find' : 'replace'); return }
+    if (command === 'find-next') { requestLayerFindStep(1); return }
+    if (command === 'find-previous') { requestLayerFindStep(-1); return }
+    if (command === 'toggle-variables-panel') { requestOpenPanel('toggle-variables'); return }
+    if (command === 'toggle-memory-usage') { requestOpenPanel('memory-usage'); return }
+    if (command === 'toggle-dev-mode') { setFigmaDevMode(!figmaDev); return }
+    if (command === 'figma-show-annotations') { interfacePreference.set({ figmaAnnotations: !prefs.figmaAnnotations }); return }
+    if (command === 'toggle-property-labels') { interfacePreference.set({ figmaPropertyLabels: !prefs.figmaPropertyLabels }); return }
+    if (command === 'accessibility-settings') { requestSettingsSection('accessibility'); openSettings(); return }
+    if (isChromeCommand(command)) { runChromeCommand(command); return }
+    void dispatchEditorCommand(editor, command as EditorCommand)
+  }
+
+  const preferenceMenuItems = FIGMA_PREFERENCE_ITEMS.filter(item => item.inPreferencesMenu)
+
   return <>
-    {FIGMA_MENU_SECTIONS.map(section => (
+    {FIGMA_MAIN_MENU_SECTIONS.map(section => (
       <details key={section.id} className="figma-menu-group" data-figma-menu-section={section.id}>
         <summary>{section.label[locale]}</summary>
         <div className="figma-menu-group-items">
@@ -203,15 +217,14 @@ export function FigmaMainMenuSections({
             const disabled = disableFor(item.command)
             const checked = item.toggle ? checkedFor(item.command) : undefined
             return (
-              <button key={item.command} type="button" disabled={disabled}
+              <button key={`${section.id}:${item.command}`} type="button" disabled={disabled}
                 role={item.toggle ? 'menuitemcheckbox' : 'menuitem'}
                 aria-checked={item.toggle ? !!checked : undefined}
                 data-menu-command={item.command}
                 onClick={() => {
                   if (disabled) return
                   close()
-                  if (item.command === 'find-and-replace') requestLayerFind(null, readOnly ? 'find' : 'replace')
-                  else void dispatchEditorCommand(editor, item.command)
+                  runCommand(item.command)
                 }}>
                 <span>{item.label[locale]}</span>
                 {keyText && <kbd>{keyText}</kbd>}
@@ -224,8 +237,24 @@ export function FigmaMainMenuSections({
     <details className="figma-menu-group" data-figma-menu-section="preferences">
       <summary>{copy.preferences}</summary>
       <div className="figma-menu-group-items">
-        <button type="button" onClick={() => { close(); openSettings() }}>{copy.preferences}</button>
-        {openShortcuts && <button type="button" onClick={() => { close(); openShortcuts() }}>{copy.keyboardShortcuts}</button>}
+        {preferenceMenuItems.map(item => (
+          <button
+            key={item.command}
+            type="button"
+            disabled={blocked}
+            role="menuitemcheckbox"
+            aria-checked={prefs[item.key]}
+            data-menu-command={item.command}
+            onClick={() => {
+              if (blocked) return
+              close()
+              void dispatchEditorCommand(editor, item.command)
+            }}>
+            <span>{item.label[locale]}</span>
+          </button>
+        ))}
+        <button type="button" data-menu-command="open-settings" onClick={() => { close(); openSettings() }}>{copy.openSettings}</button>
+        {openShortcuts && <button type="button" data-menu-command="open-shortcuts" onClick={() => { close(); openShortcuts() }}>{copy.keyboardShortcuts}</button>}
       </div>
     </details>
   </>

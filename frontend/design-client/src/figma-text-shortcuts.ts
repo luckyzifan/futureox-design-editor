@@ -262,6 +262,82 @@ export function adjustListIndent(node: DesignNode, range: readonly [number, numb
   }
   return changed
 }
+const TEXT_INDENT_STEP_PX = 16
+const TEXT_INDENT_MAX_PX = 10000
+
+/** Adjust indentation on a text node: indents/outdents list levels (0..4) for
+ * list paragraphs, or adjusts paragraphIndent by ±16px for plain paragraphs. */
+export function adjustTextIndentation(
+  node: DesignNode,
+  range: 'all' | readonly [number, number],
+  direction: 1 | -1,
+): boolean {
+  if (node.kind !== 'text' || node.locked) return false
+  const effectiveRange: readonly [number, number] = range === 'all' ? [0, node.text.length] : range
+  const spans = range === 'all' ? paragraphSpans(node.text) : paragraphsOverlapping(node, effectiveRange)
+  if (!spans.length) return false
+  if (spans.some(span => listKindAt(node, span.start) !== undefined)) {
+    return adjustListIndent(node, effectiveRange, direction)
+  }
+  const style = ensureStyle(node)
+  if (range === 'all' || coversWholeText(node, effectiveRange) || paragraphSpans(node.text).length <= 1) {
+    const currentIndent = style.paragraphIndent ?? 0
+    const nextIndent = Math.max(0, Math.min(TEXT_INDENT_MAX_PX, Math.round((currentIndent + direction * TEXT_INDENT_STEP_PX) * 100) / 100))
+    if (nextIndent === currentIndent) return false
+    style.paragraphIndent = nextIndent
+    for (const run of node.textRuns ?? []) {
+      if (run.paragraph) run.paragraph.indent = nextIndent
+    }
+    return true
+  }
+  let changed = false
+  for (const span of spans) {
+    const existing = runAt(node, span.start)?.paragraph
+    const base = paragraphBase(node, existing)
+    const nextIndent = Math.max(0, Math.min(TEXT_INDENT_MAX_PX, Math.round((base.indent + direction * TEXT_INDENT_STEP_PX) * 100) / 100))
+    if (nextIndent === base.indent) continue
+    changed = writeParagraph(node, span, { ...base, indent: nextIndent }) || changed
+  }
+  return changed
+}
+
+export function commitTextIndentation(
+  editor: Editor,
+  nodeId: string,
+  range: 'all' | readonly [number, number],
+  direction: 1 | -1,
+): boolean {
+  const { doc, version } = editor.state
+  const target = doc.nodes[nodeId]
+  if (!target || target.kind !== 'text' || isEffectivelyLocked(doc, nodeId, editor.parentMap(doc))) return false
+  const label = direction > 0 ? '增加缩进' : '减少缩进'
+  editor.update([nodeId], node => {
+    const changed = adjustTextIndentation(node, range, direction)
+    if (changed) {
+      unbindNodeProperties(node, ['textStyle.paragraphIndent'])
+    }
+  }, label)
+  return editor.state.version !== version
+}
+
+export function applySelectionTextIndentation(editor: Editor, direction: 1 | -1): boolean {
+  if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
+  const { doc, selection, version } = editor.state
+  const parents = editor.parentMap(doc)
+  const ids = selection.filter(id => {
+    const target = doc.nodes[id]
+    return !!target && target.kind === 'text' && !isEffectivelyLocked(doc, id, parents)
+  })
+  if (!ids.length) return false
+  const label = direction > 0 ? '增加缩进' : '减少缩进'
+  editor.update(ids, node => {
+    const changed = adjustTextIndentation(node, 'all', direction)
+    if (changed) {
+      unbindNodeProperties(node, ['textStyle.paragraphIndent'])
+    }
+  }, label)
+  return editor.state.version !== version
+}
 function slices(node: DesignNode, start: number, end: number) {
   const style = node.textStyle
   const base = {

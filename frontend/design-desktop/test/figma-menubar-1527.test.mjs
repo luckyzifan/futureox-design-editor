@@ -317,7 +317,7 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
       'Create Link', 'List Type: None', 'Bulleted List', 'Numbered List',
       'Text Align Left', 'Text Align Center', 'Text Align Right',
       'Text Align Justified', 'Text Align Top', 'Text Align Middle', 'Text Align Bottom',
-      'Case', 'Adjust', 'Text Direction', 'Reverse Writing Direction',
+      'Case', 'Adjust', 'Text Direction', 'Reverse Writing Direction', 'Spell Check',
     ])
 
     const arrangeLabels = top('Arrange').submenu.filter(item => item.label).map(item => item.label)
@@ -339,7 +339,7 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
 
     assert.equal(top('View').submenu.find(item => item.label === 'Layout Grids').accelerator, 'Shift+G')
     assert.equal(top('View').submenu.find(item => item.label === 'Show/Hide UI').accelerator, 'CmdOrCtrl+\\')
-    assert.equal(top('View').submenu.find(item => item.label === 'Outlines').accelerator, 'Command+Y')
+    assert.equal(top('View').submenu.find(item => item.label === 'Outlines').submenu.find(item => item.label === 'Show Outlines').accelerator, 'Command+Y')
     assert.equal(top('Object').submenu.find(item => item.label === 'Outline Stroke').accelerator, 'Shift+Command+O')
     assert.equal(top('Vector').submenu.find(item => item.label === 'Flatten').accelerator, 'CmdOrCtrl+E')
     assert.equal(top('Vector').submenu.find(item => item.label === 'Smooth Join Selection').accelerator, 'Shift+Command+J')

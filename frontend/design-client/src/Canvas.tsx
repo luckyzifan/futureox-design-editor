@@ -56,7 +56,7 @@ import { SKETCH_RULER_SIZE, sketchRevealTopMargin, sketchStatusOffset, sketchToo
 import { largeCameraRebase, rebaseMatrix, rebasePoint } from './canvas-rebase'
 import { sketchComponentAction } from './sketch-variants'
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN, canRenameFrameTitle, commitCanvasFrameTitleRename, frameTitleRenameLabel, frameTitleShown, isDarkCanvasBackground, visibleTitleEntries } from './page-frame-chrome'
-import { interfacePreference, useInterfacePreferences } from './interface-preference'
+import { interfacePreference, useInterfacePreferences } from './interface-preference'; import { isHoverHighlightSuppressed, isObjectSnapEnabled, isZoomInverted, shouldHideCanvasUiDuringChanges, shouldShowObjectDimensions } from './figma-preferences'
 import { editableInstancePath } from './sketch-instance-path'
 import { figmaDevMode, useFigmaDevMode } from './figma-dev-mode'
 import { figmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
@@ -242,7 +242,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   // other cause lays out for the real view. `state.view` is then this view.
   const view = cameraFreeFlag ? editor.state.view : (shell.state as EditorState).view
   const state = cameraFreeFlag ? { ...shell.state, view } as EditorState : shell.state
-  const { locale, uiMode, interfaceScale, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder, sketchMeasureColor, figmaMaskOutlines } = useInterfacePreferences()
+  const interfacePrefs = useInterfacePreferences(); const { locale, uiMode, interfaceScale, sketchOutlines, sketchGuides, sketchFrameOrder, sketchMeasureColor, figmaMaskOutlines } = interfacePrefs
   const shortcutProfile = useShortcutProfile(), shortcutProfileMode = useShortcutProfileMode()
   const outlineExitKey = shortcutLabels('toggle-outlines', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: shortcutProfileMode !== 'follow-layout' })
   const { paper } = useSketchAppearance()
@@ -1384,7 +1384,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   useEffect(() => () => { if (hoverTimer.current !== null) clearTimeout(hoverTimer.current) }, [])
   const [contextMenu, setContextMenu] = useState<Pick<CanvasContextMenuProps, 'x' | 'y' | 'worldPoint' | 'origin' | 'candidates' | 'layerPickerOnly' | 'vectorTarget'> | null>(null)
   const [layerMenuPreview, setLayerMenuPreview] = useState<string | null>(null)
-  const hoverSuppressed = uiMode === 'sketch' && !sketchHighlights
+  const hoverSuppressed = isHoverHighlightSuppressed(interfacePrefs)
   const hoverOverride = contextMenu ? layerMenuPreview : state.commentDraft?.nodeId
   const previousCanvasUiMode = useRef(uiMode)
   useLayoutEffect(() => { const changed = previousCanvasUiMode.current !== uiMode; previousCanvasUiMode.current = uiMode; setContextMenu(null); setLayerMenuPreview(null); if (changed && (editor.state.commentDraft || editor.state.commentSelection)) editor.set({ commentDraft: undefined, commentSelection: undefined }) }, [editor, uiMode, state.page, editor.sessionGeneration])
@@ -2158,7 +2158,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const liveTransformKind = ownedDrag
     ? (ownedDrag.kind === 'move' ? (ownedDrag.moved ? 'move' : undefined) : ownedDrag.kind)
     : activeTransformKind ?? undefined
-  const sketchMoveHideChrome = uiMode === 'sketch' && liveTransformKind === 'move'
+  const sketchMoveHideChrome = (uiMode === 'sketch' && liveTransformKind === 'move') || shouldHideCanvasUiDuringChanges(interfacePrefs, liveTransformKind, editor.propertyPreviewActive)
   const sketchRotateHideHandles = uiMode === 'sketch' && liveTransformKind === 'rotate'
   const quadState = useSyncExternalStore(subscribeQuadTransform, quadTransformSnapshot, quadTransformSnapshot)
   const quadTransformOpen = uiMode === 'sketch' && !!quadState && quadState.session === editor.sessionGeneration &&
@@ -2211,9 +2211,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&(measurementSpace||measurementBounds)?{id:measurementTarget,bounds:measurementSpace?.target ?? measurementBounds!}:null,
     measurementTransform:measurementSpace?.transform,
     directMeasurement, zoom, uiMode, devUnit, activeGesture, gestureKind: liveTransformKind, alignmentReference: state.alignmentReference,
-    nearbyText: sizePillTextBounds, measureColor: uiMode === 'sketch' ? sketchMeasureColor : undefined,
+    nearbyText: sizePillTextBounds, measureColor: uiMode === 'sketch' ? sketchMeasureColor : undefined, showDimensions: shouldShowObjectDimensions(interfacePrefs),
   }, selectionMembers), [sizePillTextBounds,interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,selectionMembers,
-    measurementTarget,measurementBounds,measurementSpace,directMeasurement,spatialOutline,selectionChromeCorners,selectionChromeBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,devUnit,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference,sketchMeasureColor])
+    measurementTarget,measurementBounds,measurementSpace,directMeasurement,spatialOutline,selectionChromeCorners,selectionChromeBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,devUnit,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference,sketchMeasureColor,interfacePrefs.figmaShowDimensionsOnObjects])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
   const measurements = overlay.commands.measurements || []
@@ -3320,7 +3320,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if(scope!==wheelScope){wheelGesture.reset();wheelScope=scope}
       const anchor = screenPoint(e)
       const zoomPrefs = interfacePreference.getSnapshot()
-      const invertZoom = zoomPrefs.uiMode === 'sketch' && zoomPrefs.sketchInvertScroll
+      const invertZoom = isZoomInverted(zoomPrefs)
       const next = wheelGesture.update(v, e, wheelSize, anchor, editor.state.scrollWheelZoom, pinch, invertZoom)
       if (drag.current?.kind === 'pan') {
         const d = drag.current
@@ -4162,7 +4162,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   } {
     const unchanged = { args, guides: {} as MoveGuides }
     const axisAligned = resizeBasisIsAxisAligned(args[0])
-    if (!editor.state.snap || e.ctrlKey || (!axisAligned && uiMode === 'sketch')) return unchanged
+    if (!isObjectSnapEnabled(editor.state.snap, interfacePreference.getSnapshot()) || e.ctrlKey || (!axisAligned && uiMode === 'sketch')) return unchanged
     const index = ensureGuideIndex(d)
     if (!index) return unchanged
     const dimensionTargets = uiMode === 'sketch' && d.kind === 'resize' && axisAligned
@@ -4184,7 +4184,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       args: [args[0], args[1], args[2], snapped.end, args[4], args[5], args[6], args[7], {
         // A rotated world guide can depend on both local dimensions.
         x: axisAligned && !snapped.snapped.x, y: axisAligned && !snapped.snapped.y,
-      }, args[9]],
+      }, args[9], args[10]],
       guides: snapped.dimensions?.length
         ? { ...placed, dimensions: snapped.dimensions.map(item => ({ ...item, box: finalBounds })) }
         : placed,
@@ -4234,7 +4234,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!moveAxes.y) dy = 0
     let guidedX = false, guidedY = false
     let snapResult: SmartSnapResult | undefined
-    if (editor.state.snap && !e.ctrlKey) {
+    if (isObjectSnapEnabled(editor.state.snap, interfacePreference.getSnapshot()) && !e.ctrlKey) {
       const index = ensureGuideIndex(d)
       const snap: SmartSnapResult = index?.snap(
         { x: d.box.x + dx, y: d.box.y + dy, width: d.box.width, height: d.box.height }, 6 / d.view.zoom,

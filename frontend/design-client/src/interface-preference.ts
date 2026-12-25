@@ -222,13 +222,18 @@ export type InterfacePreferences = Readonly<{ sketchAppearance: SketchAppearance
   figmaComments: boolean; figmaAnnotations: boolean; figmaResolved: boolean; figmaMaskOutlines: boolean;
   figmaScreenReader: boolean; figmaSimplifyActionsFocus: boolean; figmaEnhancedContrast: boolean; figmaIgnoreTextShortcuts: boolean;
   figmaKeepToolSelected: boolean; figmaRightClickDragToPan: boolean; figmaShowSlices: boolean; figmaFrameOutlines: boolean;
+  figmaInvertZoomDirection: boolean; figmaKeyboardZoomsIntoSelection: boolean; figmaRenameDuplicatedLayers: boolean;
+  figmaSnapToGeometry: boolean; figmaSnapToObjects: boolean; figmaFlipObjectsWhileResizing: boolean;
+  figmaHighlightLayersOnHover: boolean; figmaShowDimensionsOnObjects: boolean; figmaHideCanvasUiDuringChanges: boolean;
+  figmaSmartQuotes: boolean; figmaUseNumberKeysForOpacity: boolean; figmaOldShortcutsForOutlines: boolean;
+  figmaRotateLayersWithArrowKeys: boolean; figmaMinimizeLeftNav: boolean; figmaSpellCheck: boolean;
   sketchSelectionColorsAutoCollapse: boolean; sketchSelectionColorsExpanded: boolean | null; sketchSelectionColorsCombineOpacity: boolean;
   sketchComments: boolean; sketchResolved: boolean; sketchPrototyping: boolean; sketchPreserveInstanceSize: boolean; sketchUseCommandBarReplace: boolean; sketchCommandBar: string; sketchOutlines: boolean; sketchHighlights: boolean; sketchGuides: boolean; leftWidth: number; leftWidths: LayersWidths; rightWidth: number; inspectorWidths: InspectorWidths; panelVisibility: PanelVisibilityByMode; leftOpen: boolean; rightOpen: boolean; reducedMotion: boolean; rememberViewport: boolean; locale: InterfaceLocale; uiMode: UiMode; figmaKeyboardLayout: FigmaKeyboardLayout; figmaPropertyLabels: boolean;
   sketchAnimateZoom: boolean; sketchZoomSelection: boolean; sketchZoomBack: boolean; sketchInvertScroll: boolean; sketchGuideColor: string;
   sketchMeasureColor: string; sketchPrototypeColor: string; sketchNewDocumentColorProfile: SketchNewDocumentColorProfile;
   letterSpacingUnits: LetterSpacingUnits; shortcutOverrides: ShortcutOverridesByScheme }>
 export const INTERFACE_PREFERENCE_KEY = 'forma.interface-preferences.v1'
-export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, documentWindows: 'tabs', commandBarReplacesComponents: false, sketchCommandBarHideNested: false, sketchAppIcon: 'default', sketchPreserveInstanceSize: true, sketchUseCommandBarReplace: false, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, figmaKeepToolSelected: false, figmaRightClickDragToPan: false, figmaShowSlices: true, figmaFrameOutlines: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchSelectionColorsCombineOpacity: false, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR, sketchMeasureColor: DEFAULT_SKETCH_MEASURE_COLOR, sketchPrototypeColor: DEFAULT_SKETCH_PROTOTYPE_COLOR, sketchNewDocumentColorProfile: DEFAULT_SKETCH_NEW_DOCUMENT_COLOR_PROFILE, letterSpacingUnits: DEFAULT_LETTER_SPACING_UNITS, shortcutOverrides: EMPTY_SHORTCUT_OVERRIDES_BY_SCHEME })
+export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, documentWindows: 'tabs', commandBarReplacesComponents: false, sketchCommandBarHideNested: false, sketchAppIcon: 'default', sketchPreserveInstanceSize: true, sketchUseCommandBarReplace: false, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, figmaKeepToolSelected: false, figmaRightClickDragToPan: false, figmaShowSlices: true, figmaFrameOutlines: false, figmaInvertZoomDirection: false, figmaKeyboardZoomsIntoSelection: true, figmaRenameDuplicatedLayers: true, figmaSnapToGeometry: true, figmaSnapToObjects: true, figmaFlipObjectsWhileResizing: true, figmaHighlightLayersOnHover: true, figmaShowDimensionsOnObjects: true, figmaHideCanvasUiDuringChanges: false, figmaSmartQuotes: false, figmaUseNumberKeysForOpacity: true, figmaOldShortcutsForOutlines: false, figmaRotateLayersWithArrowKeys: false, figmaMinimizeLeftNav: false, figmaSpellCheck: true, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchSelectionColorsCombineOpacity: false, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR, sketchMeasureColor: DEFAULT_SKETCH_MEASURE_COLOR, sketchPrototypeColor: DEFAULT_SKETCH_PROTOTYPE_COLOR, sketchNewDocumentColorProfile: DEFAULT_SKETCH_NEW_DOCUMENT_COLOR_PROFILE, letterSpacingUnits: DEFAULT_LETTER_SPACING_UNITS, shortcutOverrides: EMPTY_SHORTCUT_OVERRIDES_BY_SCHEME })
 export function panelMinWidth(side: 'left' | 'right', mode: UiMode = 'figma') {
   if (mode === 'sketch') return side === 'left' ? SKETCH_LEFT_PANEL_MIN : SKETCH_RIGHT_PANEL_MIN
   return side === 'left' ? LEFT_PANEL_MIN : RIGHT_PANEL_MIN
@@ -308,6 +313,21 @@ export function createInterfacePreference(
       figmaRightClickDragToPan: value.figmaRightClickDragToPan === true,
       figmaShowSlices: value.figmaShowSlices !== false,
       figmaFrameOutlines: value.figmaFrameOutlines === true,
+      figmaInvertZoomDirection: value.figmaInvertZoomDirection === true,
+      figmaKeyboardZoomsIntoSelection: value.figmaKeyboardZoomsIntoSelection !== false,
+      figmaRenameDuplicatedLayers: value.figmaRenameDuplicatedLayers !== false,
+      figmaSnapToGeometry: value.figmaSnapToGeometry !== false,
+      figmaSnapToObjects: value.figmaSnapToObjects !== false,
+      figmaFlipObjectsWhileResizing: value.figmaFlipObjectsWhileResizing !== false,
+      figmaHighlightLayersOnHover: value.figmaHighlightLayersOnHover !== false,
+      figmaShowDimensionsOnObjects: value.figmaShowDimensionsOnObjects !== false,
+      figmaHideCanvasUiDuringChanges: value.figmaHideCanvasUiDuringChanges === true,
+      figmaSmartQuotes: value.figmaSmartQuotes === true,
+      figmaUseNumberKeysForOpacity: value.figmaUseNumberKeysForOpacity !== false,
+      figmaOldShortcutsForOutlines: value.figmaOldShortcutsForOutlines === true,
+      figmaRotateLayersWithArrowKeys: value.figmaRotateLayersWithArrowKeys === true,
+      figmaMinimizeLeftNav: value.figmaMinimizeLeftNav === true,
+      figmaSpellCheck: value.figmaSpellCheck !== false,
       sketchSelectionColorsAutoCollapse: value.sketchSelectionColorsAutoCollapse !== false,
       sketchSelectionColorsExpanded: typeof value.sketchSelectionColorsExpanded === 'boolean' ? value.sketchSelectionColorsExpanded : null,
       sketchSelectionColorsCombineOpacity: value.sketchSelectionColorsCombineOpacity === true,

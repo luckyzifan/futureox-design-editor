@@ -24,7 +24,7 @@ export function resetUiModeRuntime(editor: Editor, uiMode?: UiMode) {
   if (quadTransformSnapshot()) cancelQuadTransform(editor)
   releaseImageCropSession(editor)
   clearPlaceImageQueue()
-  clearMultiEditVariants(editor)
+  clearMultiEditVariants(editor, true)
   // Dev Mode's read-only gate belongs to the Figma layout; dropping the reason
   // leaves file locks and other restrictions stacked on the editor intact.
   editor.setMutationRestriction(undefined, 'figma-dev')
