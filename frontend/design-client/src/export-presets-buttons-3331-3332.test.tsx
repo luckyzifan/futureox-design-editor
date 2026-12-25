@@ -52,7 +52,7 @@ test('#3331 #3332 export preset card buttons stay on one line and preset names s
     expect(actions.style.flexShrink).toBe('0')
     expect(actions.style.flexWrap).toBe('nowrap')
     const buttons = [...actions.querySelectorAll<HTMLButtonElement>('button')]
-    expect(buttons.map(button => button.textContent)).toEqual(['应用', '编辑', '删除'])
+    expect(buttons.map(button => button.textContent)).toEqual(['应用', '复制', '编辑', '删除'])
     for (const button of buttons) {
       expect(button.style.whiteSpace).toBe('nowrap')
       expect(button.style.flexShrink).toBe('0')
@@ -63,7 +63,7 @@ test('#3331 #3332 export preset card buttons stay on one line and preset names s
     root.render(<ExportPresetsManager onApply={() => {}} />)
   })
   const firstRow = mount.querySelector<HTMLElement>('[data-testid="export-preset-row"]')!
-  expect([...firstRow.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Apply', 'Edit', 'Delete'])
+  expect([...firstRow.querySelectorAll('button')].map(button => button.textContent)).toEqual(['Apply', 'Duplicate', 'Edit', 'Delete'])
   expect(firstRow.querySelector('strong')?.style.whiteSpace).toBe('nowrap')
 })
 

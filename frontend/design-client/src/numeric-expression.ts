@@ -114,3 +114,58 @@ export function propertyUnit(label: string): NumericUnit {
   if (/^[XYWH]$|宽|高|尺寸|圆角|半径|字号|大小|间距|边距|位移|缩进|左上|右上|右下|左下|描边|粗细|模糊|\b(?:width|height|size|radius|corner|offset|spacing|gap|padding|margin|indent|blur|spread|stroke|pivot|step\s+[xy]|[xy]\s+offset|position|distance)\b/i.test(label)) return 'length'
   return 'number'
 }
+
+export type NumericAnchorAxis = 'x' | 'y' | 'width' | 'height'
+export type NumericAnchorFraction = 0 | 0.5 | 1
+export type ParsedNumericAnchor = Readonly<{
+  expression: string
+  anchor: NumericAnchorFraction
+  suffix: 'l' | 'c' | 'r' | 't' | 'm' | 'b'
+}>
+
+/** Parse Sketch directional scale/position anchor suffixes (`l`/`c`/`r` for X/W,
+ * `t`/`m`/`b` for Y/H — plus `c`/`m` center aliases on either axis) without
+ * colliding with length units such as `pt`, `cm`, `mm`, `em`, or `rem`. */
+export function parseNumericAnchorSuffix(raw: string, axis: NumericAnchorAxis): ParsedNumericAnchor | undefined {
+  const text = raw.trim()
+  const last = text.at(-1)?.toLowerCase() ?? ''
+  if (!last || !'lrtbcm'.includes(last)) return undefined
+  const beforeLast = text.slice(0, -1)
+  const hadSpace = /\s$/.test(beforeLast)
+  const expression = beforeLast.trimEnd()
+  if (!expression) return undefined
+  const endsLikeValue = /(?:[0-9.)%]|px|pt|pc|in|mm|cm|rem|em)$/i.test(expression)
+  const endsLikeVariable = hadSpace && /[a-z]$/i.test(expression)
+  if (!endsLikeValue && !endsLikeVariable) return undefined
+  const horizontal = axis === 'x' || axis === 'width'
+  if (last !== 'c' && last !== 'm' && !(horizontal ? 'lr' : 'tb').includes(last)) {
+    throw new Error('该边缘后缀不适用于此字段')
+  }
+  const anchor: NumericAnchorFraction = last === 'c' || last === 'm' ? 0.5 : 'rb'.includes(last) ? 1 : 0
+  return Object.freeze({
+    expression,
+    anchor,
+    suffix: last as ParsedNumericAnchor['suffix'],
+  })
+}
+
+/** Evaluate a width/height expression with optional Sketch directional anchor
+ * suffix (`200r`, `50%c`, `120b`, `100+20r`), returning the resolved size and
+ * anchor fraction (defaulting to `0` when no suffix is present). */
+export function anchoredPropertyExpression(
+  source: string,
+  base: number,
+  axis: 'width' | 'height',
+  options?: { parentSize?: number; variables?: NumericVariables },
+): Readonly<{ value: number; anchor: NumericAnchorFraction; hasAnchor: boolean }> {
+  const parsed = parseNumericAnchorSuffix(source, axis)
+  const expression = parsed ? parsed.expression : source
+  const parentSize = options?.parentSize
+  const useParent = parentSize !== undefined && expression.includes('%') && !isRelativeNumericExpression(expression)
+  const value = propertyExpression(expression, useParent ? parentSize : base, 'length', options?.variables)
+  return Object.freeze({
+    value,
+    anchor: parsed ? parsed.anchor : 0,
+    hasAnchor: parsed !== undefined,
+  })
+}

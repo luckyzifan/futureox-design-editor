@@ -13,6 +13,7 @@ import {
   MAX_PDF_BOOK_FRAMES,
   sortExportablePdfFrames,
   type FramePdfBlock,
+  type FramePdfColorProfile,
   type FramePdfOrder,
   type FramePdfQuality,
 } from './export-frames-pdf'
@@ -43,6 +44,11 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
   const [query, setQuery] = useState('')
   const [output, setOutput] = useState<'book' | 'separate'>('book')
   const [quality, setQuality] = useState<FramePdfQuality>('high')
+  const [colorProfile, setColorProfile] = useState<FramePdfColorProfile>(() =>
+    s.doc.colorManagement?.documentSpace === 'display-p3' || s.doc.colorManagement?.compositingSpace === 'display-p3'
+      ? 'display-p3'
+      : 'srgb',
+  )
   const [includePageBackground, setIncludePageBackground] = useState(false)
   const [includeFrameTitles, setIncludeFrameTitles] = useState(false)
   const [renderAsBitmaps, setRenderAsBitmaps] = useState(false)
@@ -213,6 +219,7 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
         renderAsBitmaps,
         includeComments,
         rasterScale: FRAME_PDF_SCALES[quality],
+        colorProfile,
         signal: controller.signal,
       }
       let delivered: string
@@ -399,6 +406,24 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
                   ]}
                   onChange={value => {
                     setQuality(value as FramePdfQuality)
+                    setStatus('')
+                  }}
+                />
+              </div>
+              <div className="dialog-field">
+                <span>{tx('色彩配置', 'Color profile')}</span>
+                <AppSelect<FramePdfColorProfile>
+                  ariaLabel={tx('色彩配置', 'Color profile')}
+                  value={colorProfile}
+                  disabled={busy}
+                  triggerTestId="export-frames-pdf-color-profile"
+                  menuTestId="export-frames-pdf-color-profile-menu"
+                  options={[
+                    { value: 'srgb', label: 'sRGB' },
+                    { value: 'display-p3', label: 'Display P3' },
+                  ]}
+                  onChange={value => {
+                    setColorProfile(value)
                     setStatus('')
                   }}
                 />

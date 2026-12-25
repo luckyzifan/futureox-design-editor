@@ -27,7 +27,7 @@ import { embeddedRasterUri } from './raster-assets'
 import { usePropertyText } from './property-interface-messages'
 import { dispatchEditorCommand } from './editor-commands'
 import { renameVariantAxisBindingPaths } from './variant-binding-paths'
-import { validVariantAxisName, validVariantValue } from './variant-names'
+import { syncVariantNameFromProperties, validVariantAxisName, validVariantValue } from './variant-names'
 import { VariantVariableBinding } from './VariantVariableBinding'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { readSketchSmartLayoutDirection, smartLayoutDirections } from './SketchSmartLayoutEditor'
@@ -1280,8 +1280,11 @@ export function ComponentPanel({
                     return
                   }
                   setVariantConflict(null)
-                  editor.updateProperties([n.id], (node) => {
-                    if (node.component) node.component.variants[axis] = trimmed
+                  editor.updateProperties([n.id], (node, draft) => {
+                    if (node.component) {
+                      node.component.variants[axis] = trimmed
+                      syncVariantNameFromProperties(draft, node.id)
+                    }
                   }, '修改变体值')
                 }}
               />
@@ -1301,8 +1304,14 @@ export function ComponentPanel({
                   if (isEffectivelyLocked(draft, n.id, draftParents) || isEffectivelyLocked(draft, rivalId, draftParents)) return
                   const selfComp = draft.nodes[n.id]?.component
                   const rivalComp = draft.nodes[rivalId]?.component
-                  if (selfComp) selfComp.variants[axis] = desired
-                  if (rivalComp) rivalComp.variants[axis] = current
+                  if (selfComp) {
+                    selfComp.variants[axis] = desired
+                    syncVariantNameFromProperties(draft, n.id, draftParents)
+                  }
+                  if (rivalComp) {
+                    rivalComp.variants[axis] = current
+                    syncVariantNameFromProperties(draft, rivalId, draftParents)
+                  }
                 })
                 setVariantConflict(null)
               }}>{copy.swap}</button>

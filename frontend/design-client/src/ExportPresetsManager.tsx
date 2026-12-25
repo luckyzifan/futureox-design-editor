@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   EXPORT_PRESET_FORMATS,
   exportPresetsPreference,
@@ -13,10 +13,25 @@ import {
 } from './export-presets'
 import { supportsAvifEncode } from './export'
 import { AppSelect } from './AppSelect'
+import { HostFileInput } from './HostFileInput'
 import { useInterfacePreferences } from './interface-preference'
+import { download } from './persistence'
 import './export-presets-manager.css'
 
 const EMPTY_ITEM = (): ExportPresetItem => ({ scale: 1, suffix: '', format: 'png', mode: 'suffix' })
+
+function duplicatePresetName(sourceName: string, existingNames: readonly string[], copyWord: string): string {
+  const taken = new Set(existingNames.map(name => name.toLocaleLowerCase()))
+  const base = sourceName.trim()
+  const maxBase = (suffix: string) => `${base.slice(0, Math.max(1, 64 - suffix.length))}${suffix}`
+  const first = maxBase(` ${copyWord}`)
+  if (!taken.has(first.toLocaleLowerCase())) return first
+  for (let index = 2; index <= 99; index += 1) {
+    const candidate = maxBase(` ${copyWord} ${index}`)
+    if (!taken.has(candidate.toLocaleLowerCase())) return candidate
+  }
+  return maxBase(` ${Date.now() % 1000}`)
+}
 
 function presetFormatLabel(format: ExportPresetFormat): string {
   if (format === 'jpeg') return 'JPG'
@@ -55,7 +70,10 @@ export function ExportPresetsManager({
   const [draftName, setDraftName] = useState('')
   const [draftItems, setDraftItems] = useState<ExportPresetItem[]>([EMPTY_ITEM()])
   const [scaleDrafts, setScaleDrafts] = useState<string[]>([String(EMPTY_ITEM().scale)])
+  const [importing, setImporting] = useState(false)
+  const [importText, setImportText] = useState('')
   const [status, setStatus] = useState('')
+  const importFileInput = useRef<HTMLInputElement>(null)
 
   const setItemsDraft = (items: ExportPresetItem[]) => {
     setDraftItems(items)
@@ -64,6 +82,7 @@ export function ExportPresetsManager({
 
   const startCreate = () => {
     setEditingId(null)
+    setImporting(false)
     setCreating(true)
     setDraftName('')
     setItemsDraft([
@@ -75,6 +94,7 @@ export function ExportPresetsManager({
 
   const startEdit = (preset: ExportPreset) => {
     setCreating(false)
+    setImporting(false)
     setEditingId(preset.id)
     setDraftName(preset.name)
     setItemsDraft(preset.items.map(item => ({ ...item })))
@@ -84,8 +104,53 @@ export function ExportPresetsManager({
   const cancelDraft = () => {
     setCreating(false)
     setEditingId(null)
+    setImporting(false)
+    setImportText('')
     setScaleDrafts([])
     setStatus('')
+  }
+
+  const runExportJson = () => {
+    try {
+      const json = exportPresetsPreference.exportJson()
+      download('export-presets.json', new Blob([json], { type: 'application/json' }))
+      setStatus(tx(`已导出 ${presets.length} 个预设 JSON`, `Exported ${presets.length} preset(s) to JSON.`))
+    } catch (error) {
+      setStatus(formatExportPresetError(error, locale))
+    }
+  }
+
+  const runImportJson = (raw: string) => {
+    try {
+      const { imported, total } = exportPresetsPreference.importJson(raw)
+      setImporting(false)
+      setImportText('')
+      setStatus(tx(`已导入 ${imported} 个预设（共 ${total} 个）`, `Imported ${imported} preset(s) (${total} total).`))
+    } catch (error) {
+      setStatus(formatExportPresetError(error, locale))
+    }
+  }
+
+  const duplicatePreset = (preset: ExportPreset) => {
+    try {
+      const copyName = duplicatePresetName(preset.name, presets.map(item => item.name), tx('副本', 'Copy'))
+      const created = exportPresetsPreference.createPreset(
+        copyName,
+        preset.items.map(item => ({ ...item })),
+      )
+      setStatus(tx(`已复制预设「${created.name}」`, `Duplicated preset "${created.name}".`))
+    } catch (error) {
+      setStatus(formatExportPresetError(error, locale))
+    }
+  }
+
+  const clearDefaultPreset = () => {
+    try {
+      exportPresetsPreference.setDefaultPreset(null)
+      setStatus(tx('已清除默认导出预设', 'Cleared default export preset.'))
+    } catch (error) {
+      setStatus(formatExportPresetError(error, locale))
+    }
   }
 
   const saveDraft = () => {
@@ -152,7 +217,7 @@ export function ExportPresetsManager({
         <strong style={{ fontSize: 12 }}>
           {tx(`自定义导出预设（${presets.length}/${MAX_EXPORT_PRESETS}）`, `Export Presets (${presets.length}/${MAX_EXPORT_PRESETS})`)}
         </strong>
-        <div style={{ display: 'flex', gap: 6 }}>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           <button
             type="button"
             className="dialog-btn"
@@ -162,6 +227,39 @@ export function ExportPresetsManager({
           >
             {tx('＋ 新建预设', '+ New preset')}
           </button>
+          <button
+            type="button"
+            className="dialog-btn"
+            data-testid="import-export-presets"
+            disabled={presets.length >= MAX_EXPORT_PRESETS}
+            onClick={() => {
+              setCreating(false)
+              setEditingId(null)
+              setImporting(value => !value)
+              setStatus('')
+            }}
+          >
+            {tx('导入 JSON', 'Import JSON')}
+          </button>
+          <button
+            type="button"
+            className="dialog-btn"
+            data-testid="export-export-presets"
+            disabled={!presets.length}
+            onClick={runExportJson}
+          >
+            {tx('导出 JSON', 'Export JSON')}
+          </button>
+          {defaultPresetId !== null && (
+            <button
+              type="button"
+              className="dialog-btn"
+              data-testid="clear-default-export-preset"
+              onClick={clearDefaultPreset}
+            >
+              {tx('清除默认预设', 'Clear default')}
+            </button>
+          )}
           <button
             type="button"
             className="dialog-btn"
@@ -176,6 +274,85 @@ export function ExportPresetsManager({
           </button>
         </div>
       </div>
+
+      {importing && (
+        <div
+          className="export-preset-editor"
+          data-testid="export-presets-import-panel"
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+            if (event.key !== 'Escape') return
+            event.preventDefault()
+            event.stopPropagation()
+            if (!event.repeat) {
+              setImporting(false)
+              setImportText('')
+            }
+          }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 10, border: '1px solid var(--workspace-border, #d5d8df)', borderRadius: 8, background: 'var(--workspace-field, #f7f8fa)' }}
+        >
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11 }}>
+            <span>{tx('粘贴导出预设 JSON 数组', 'Paste export presets JSON array')}</span>
+            <textarea
+              data-testid="export-presets-import-input"
+              aria-label={tx('导出预设 JSON', 'Export presets JSON')}
+              rows={4}
+              placeholder='[{"name":"Retina","items":[{"scale":2,"suffix":"@2x","format":"png"}]}]'
+              value={importText}
+              onChange={event => setImportText(event.target.value)}
+            />
+          </label>
+          <HostFileInput
+            ref={importFileInput}
+            accept=".json,application/json"
+            hidden
+            onFiles={files => {
+              const file = files[0]
+              if (!file) return
+              void file.text().then(
+                content => {
+                  setImportText(content)
+                  runImportJson(content)
+                },
+                error => {
+                  setStatus(formatExportPresetError(error, locale))
+                },
+              )
+            }}
+          />
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="dialog-btn"
+              data-testid="import-export-presets-file"
+              onClick={() => importFileInput.current?.click()}
+            >
+              {tx('选择 JSON 文件…', 'Choose JSON file…')}
+            </button>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className="dialog-btn"
+                onClick={() => {
+                  setImporting(false)
+                  setImportText('')
+                }}
+              >
+                {tx('取消', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                className="dialog-btn primary"
+                data-testid="confirm-import-export-presets"
+                disabled={!importText.trim()}
+                onClick={() => runImportJson(importText)}
+              >
+                {tx('确认导入', 'Import')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {(creating || editingId) && (
         <div
@@ -339,6 +516,16 @@ export function ExportPresetsManager({
                     {tx('应用', 'Apply')}
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="dialog-btn"
+                  data-testid={`duplicate-export-preset-${preset.id}`}
+                  disabled={presets.length >= MAX_EXPORT_PRESETS}
+                  style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                  onClick={() => duplicatePreset(preset)}
+                >
+                  {tx('复制', 'Duplicate')}
+                </button>
                 <button
                   type="button"
                   className="dialog-btn"

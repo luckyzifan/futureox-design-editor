@@ -1,20 +1,20 @@
-import { isRelativeNumericExpression, propertyExpression, type NumericVariables } from './numeric-expression'
+import {
+  isRelativeNumericExpression,
+  parseNumericAnchorSuffix,
+  propertyExpression,
+  type NumericAnchorAxis,
+  type NumericAnchorFraction,
+  type NumericVariables,
+} from './numeric-expression'
 
-type SketchGeometryField = 'x' | 'y' | 'width' | 'height'
-export type SketchAnchor = 0 | 0.5 | 1
+type SketchGeometryField = NumericAnchorAxis
+export type SketchAnchor = NumericAnchorFraction
 
 /** An anchor is input syntax only. The arithmetic parser still owns the number. */
 export function sketchNumericAnchor(raw: string, field: SketchGeometryField): { expression: string; anchor: SketchAnchor } | undefined {
-  const text = raw.trim()
-  const last = text.at(-1)?.toLowerCase() ?? ''
-  if (!last || !'lrtbcm'.includes(last)) return
-  const expression = text.slice(0, -1).trimEnd()
-  // A plain length ending in pt/em/rem is still an ordinary numeric expression.
-  if (!/(?:[0-9.)%]|px|pt|pc|in|mm|cm|rem|em)$/i.test(expression)) return
-  const horizontal = field === 'x' || field === 'width'
-  if (last !== 'c' && last !== 'm' && !(horizontal ? 'lr' : 'tb').includes(last))
-    throw new Error('该边缘后缀不适用于此字段')
-  return { expression, anchor: last === 'c' || last === 'm' ? 0.5 : 'rb'.includes(last) ? 1 : 0 }
+  const parsed = parseNumericAnchorSuffix(raw, field)
+  if (!parsed) return undefined
+  return { expression: parsed.expression, anchor: parsed.anchor }
 }
 
 /** Work in the displayed frame coordinates, including any group translation.

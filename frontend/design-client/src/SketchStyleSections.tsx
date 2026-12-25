@@ -1,6 +1,8 @@
 import { SketchSelect } from './SketchSelect'
 import { ChevronDown, ChevronRight, ChevronUp, Minus, Plus, RotateCcw, Trash2 } from 'lucide-react'
-import { Fragment, useState, type ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
+import { isEffectivelyLocked } from './layer-lock'
+import { sketchInspectorCollapseStore, useSketchInspectorCollapseMap } from './sketch-inspector-collapse'
 import { AppSelect } from './AppSelect'
 import { LiveBlurEffectPanel } from './inspector-live-controls'
 import { canAddSketchEffect, degToRad, isMotionZoomBlur, isSketchProgressiveBlur, radToDeg, switchSketchBlurKind } from './blur-settings'
@@ -127,18 +129,22 @@ export function SketchStyleSections({
       listLabel="效果变量" emptyLabel="没有匹配的数值变量">{child}</PropertyVariableSlot>
   )
   const reorder = useSketchStyleReorder(editor)
-  const [openSections, setOpenSections] = useState({
-    tints: true,
-    shadows: true,
-    innerShadows: true,
-    blur: true,
-    noiseTexture: true,
-    colorAdjust: n.effects.some(effect => effect.visible && !!effect.colorControls),
-  })
-  // Section disclosure is an inspector preference: keep it stable while the
-  // user moves between layers instead of reopening everything on selection.
-  const toggleSection = (key: keyof typeof openSections) =>
-    setOpenSections(current => ({ ...current, [key]: !current[key] }))
+  const layerLocked = isEffectivelyLocked(doc, n.id, editor.parentMap(doc))
+  const persistedSections = useSketchInspectorCollapseMap()
+  const defaultColorAdjustOpen = n.effects.some(effect => effect.visible && !!effect.colorControls)
+  const openSections = {
+    tints: persistedSections.tints ?? true,
+    shadows: persistedSections.shadows ?? true,
+    innerShadows: persistedSections.innerShadows ?? true,
+    blur: persistedSections.blur ?? true,
+    noiseTexture: persistedSections.noiseTexture ?? true,
+    colorAdjust: persistedSections.colorAdjust ?? defaultColorAdjustOpen,
+  }
+  // Section disclosure is an inspector preference persisted across selection
+  // changes, unmount/remount cycles, and reloads.
+  const toggleSection = (key: keyof typeof openSections) => {
+    sketchInspectorCollapseStore.setOpen(key, !openSections[key])
+  }
 
   // Sketch 2026.4.2 exposes Container Tints on frames/graphics as well as
   // plain groups and symbol instances. Only plain groups treat regular fills
@@ -271,7 +277,7 @@ export function SketchStyleSections({
         key={fx.id}
         sketch
         label={`${kindLabel} ${ordinal + 1}`}
-        drag={entries.length > 1 ? reorder(n, 'effects', fx.id, fx.kind, () => onEditBlur?.(null)) : undefined}
+        drag={!layerLocked ? reorder(n, 'effects', fx.id, fx.kind, () => onEditBlur?.(null)) : undefined}
         dragLabel={en ? `Drag to reorder ${kindLabel.toLowerCase()}` : `拖动排列${kindLabel}`}
         blendTooltip={fx.blend && fx.blend !== 'normal' ? blendModeLabel(fx.blend, locale) : undefined}
         effect
@@ -480,7 +486,7 @@ export function SketchStyleSections({
                 key={tint.id}
                 sketch
                 label={`${en ? 'Tint' : '色调'} ${i + 1}`}
-                drag={tintEntries.length > 1 ? reorder(n, 'fills', tint.id) : undefined}
+                drag={!layerLocked ? reorder(n, 'fills', tint.id) : undefined}
                 dragLabel={en ? 'Drag to reorder tint' : '拖动排列色调'}
                 blendTooltip={tint.blend && tint.blend !== 'normal' ? blendModeLabel(tint.blend, locale) : undefined}
                 check={
@@ -718,7 +724,7 @@ export function SketchStyleSections({
         />
         {openSections.blur && (
           blurs.length ? blurs.map(({ fx, index }, ordinal) => {
-            const drag = blurs.length > 1
+            const drag = !layerLocked
               ? reorder(n, 'effects', fx.id, Array.from(SKETCH_BLUR_FAMILY), () => onEditBlur?.(null))
               : undefined
             const dragLabel = en ? 'Drag to reorder blur' : '拖动排列模糊'
@@ -862,7 +868,7 @@ export function SketchStyleSections({
                     update(target => {
                       if (target.effects.length < resourceLimits().maxEffectsPerLayer) target.effects.push(effect(value))
                     }, '添加效果')
-                    setOpenSections(current => ({ ...current, noiseTexture: true }))
+                    sketchInspectorCollapseStore.setOpen('noiseTexture', true)
                   }
                 }}
               />
@@ -880,7 +886,7 @@ export function SketchStyleSections({
                 key={fx.id}
                 sketch
                 label={`${kindLabel} ${ordinal + 1}`}
-                drag={noiseAndTexture.length > 1 ? reorder(n, 'effects', fx.id, NOISE_TEXTURE_EFFECTS, () => onEditBlur?.(null)) : undefined}
+                drag={!layerLocked ? reorder(n, 'effects', fx.id, NOISE_TEXTURE_EFFECTS, () => onEditBlur?.(null)) : undefined}
                 dragLabel={en ? `Drag to reorder ${kindLabel.toLowerCase()}` : `拖动排列${kindLabel}`}
                 blendTooltip={fx.blend && fx.blend !== 'normal' ? blendModeLabel(fx.blend, locale) : undefined}
                 effect

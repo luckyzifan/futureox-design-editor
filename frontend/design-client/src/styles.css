@@ -2495,6 +2495,13 @@ footer button {
 .page-divider { flex: 1; height: 10px; padding: 0; border: 0; border-top: 1px solid var(--workspace-border); background: transparent; cursor: default; }
 .page-divider:focus-visible { outline: 2px solid var(--workspace-accent); outline-offset: 2px; }
 .page-row .page { flex:1; min-width:0; }
+.page-row .page-inline-rename { flex: 1; min-width: 0; display: flex; align-items: center; }
+.page-row .page-inline-rename input {
+  width: 100%; min-width: 0; height: 22px; padding: 0 6px; box-sizing: border-box;
+  border: 1px solid var(--workspace-accent); border-radius: 4px;
+  background: var(--workspace-panel, #fff); color: var(--workspace-text, inherit);
+  font: inherit; font-size: 11.5px; line-height: 20px; outline: none;
+}
 .page-row.selected .page { background: var(--workspace-selected); }
 .page-row[data-layer-drop-target="true"] .page { box-shadow: inset 0 0 0 2px var(--workspace-accent); }
 .page-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

@@ -55,6 +55,28 @@ export function parseVariantName(name: string): Record<string, string> | undefin
   return count > 0 && count <= 16 ? map : undefined
 }
 
+export function formatVariantName(variants: Readonly<Record<string, string>>): string {
+  const entries = Object.entries(variants).filter(([axis, value]) =>
+    validVariantAxisName(axis) && validVariantValue(value))
+  return entries.map(([axis, value]) => `${axis.trim()}=${value.trim()}`).join(', ')
+}
+
+function hasComponentSetOwner(
+  doc: DesignDocument,
+  nodeId: string,
+  parents: ReadonlyMap<string, string>,
+): boolean {
+  let current = parents.get(nodeId)
+  for (let depth = 0; current && depth < 128; depth++) {
+    const parent = doc.nodes[current]
+    if (!parent) break
+    if (parent.componentSet) return true
+    if (parent.kind !== 'section' || parent.component || parent.instance) break
+    current = parents.get(parent.id)
+  }
+  return false
+}
+
 /** Keep a Figma variant member's `component.variants` map synchronized when its
  * layer name is edited into `Axis=Value, ...` syntax. */
 export function syncVariantPropertiesFromName(
@@ -64,18 +86,25 @@ export function syncVariantPropertiesFromName(
 ): boolean {
   const node = doc.nodes[nodeId]
   if (!node?.component) return false
-  let owner = false
-  let current = parents.get(nodeId)
-  for (let depth = 0; current && depth < 128; depth++) {
-    const parent = doc.nodes[current]
-    if (!parent) break
-    if (parent.componentSet) { owner = true; break }
-    if (parent.kind !== 'section' || parent.component || parent.instance) break
-    current = parents.get(parent.id)
-  }
-  if (!owner) return false
+  if (!hasComponentSetOwner(doc, nodeId, parents)) return false
   const parsed = parseVariantName(node.name)
   if (!parsed || !validVariantMap(parsed)) return false
   node.component.variants = parsed
+  return true
+}
+
+/** Keep a Figma variant member's layer name synchronized with its
+ * `component.variants` property map (`Prop=Val, Prop2=Val2`). */
+export function syncVariantNameFromProperties(
+  doc: DesignDocument,
+  nodeId: string,
+  parents: ReadonlyMap<string, string> = allParents(doc),
+): boolean {
+  const node = doc.nodes[nodeId]
+  if (!node?.component) return false
+  if (!hasComponentSetOwner(doc, nodeId, parents)) return false
+  const formatted = formatVariantName(node.component.variants)
+  if (!formatted) return false
+  node.name = formatted
   return true
 }

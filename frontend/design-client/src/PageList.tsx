@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 import { usePanelSnapshotSlice } from './deferred-panel-release'
 import type { Page } from './model'
 import { useFigmaDevMode } from './figma-dev-mode'
@@ -158,6 +158,10 @@ const PageListView = memo(function PageListView({
   const [menu, setMenu] = useState<{ id: string; session: number; document: string; x: number; y: number } | null>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const menuReturnFocus = useRef<HTMLElement | null>(null)
+  const [renamingPage, setRenamingPage] = useState<{ id: string; session: number; document: string; draft: string } | null>(null)
+  const renameInputRef = useRef<HTMLInputElement>(null)
+  const renameComposingRef = useRef(false)
+  const renameFinishedRef = useRef(false)
   // The body portal scales the menu visually, so the room below the fixed top
   // converts into the menu's unscaled layout pixels before row fitting (#4725).
   const pageMenuScale = bodyPortalScale()
@@ -221,16 +225,26 @@ const PageListView = memo(function PageListView({
     window.addEventListener('blur', blur)
     return () => window.removeEventListener('blur', blur)
   }, [])
-  useEffect(() => { setMenu(null); dragging.current = null }, [sessionGeneration, docId])
+  useEffect(() => { setMenu(null); setRenamingPage(null); dragging.current = null }, [sessionGeneration, docId])
   useEffect(() => {
     setFilterOpen(false)
     setSearch('')
     setMenu(null)
+    setRenamingPage(null)
     setCompactOpen(false)
     setHoverPage(null)
     setPageDrop(null)
     dragging.current = null
   }, [uiMode])
+  useLayoutEffect(() => {
+    if (!renamingPage) return
+    renameFinishedRef.current = false
+    renameComposingRef.current = false
+    const input = renameInputRef.current
+    if (!input) return
+    input.focus({ preventScroll: true })
+    input.setSelectionRange(0, input.value.length)
+  }, [renamingPage?.id, renamingPage?.session, renamingPage?.document])
   useEffect(() => {
     if (open && filterOpen && uiMode === 'figma') filterInput.current?.focus()
   }, [open, filterOpen, uiMode])
@@ -275,7 +289,110 @@ const PageListView = memo(function PageListView({
   }, [open, activePage, docId, uiMode])
   // Page topology cannot change underneath a captured Canvas transaction.
   // Recheck at the action boundary: begin() may not emit a React update yet.
-  const canMutatePages = () => !devLock && !editor.interactionActive && !editor.state.busy
+  const canMutatePages = () => !devLock && !editor.readOnly && !editor.interactionActive && !editor.state.busy
+  const focusPageRowButton = (pageId: string) => {
+    const row = list.current?.querySelector<HTMLElement>(`[data-layer-drop-page="${pageId}"], [data-page-divider="${pageId}"]`)
+    const button = row?.querySelector<HTMLButtonElement>('button.page, button.page-divider')
+    button?.focus({ preventScroll: true })
+  }
+  const startInlineRename = (pageId: string): boolean => {
+    if (!canMutatePages() || !commitPendingEdits(editor) || !canMutatePages()) return false
+    const target = editor.state.doc.pages.find(candidate => candidate.id === pageId)
+    if (!target) return false
+    setMenu(null)
+    setRenamingPage({
+      id: pageId,
+      session: editor.sessionGeneration,
+      document: editor.state.doc.id,
+      draft: target.name,
+    })
+    return true
+  }
+  const cancelInlineRename = (restoreFocus = true) => {
+    const active = renamingPage
+    renameFinishedRef.current = true
+    setRenamingPage(null)
+    if (restoreFocus && active) {
+      queueMicrotask(() => focusPageRowButton(active.id))
+    }
+  }
+  const commitInlineRename = (restoreFocus = true) => {
+    if (renameFinishedRef.current) return
+    const active = renamingPage
+    if (!active) return
+    const liveValue = renameInputRef.current?.value ?? active.draft
+    renameFinishedRef.current = true
+    setRenamingPage(null)
+    const trimmed = liveValue.trim()
+    const invalidChars = /[\u0000-\u001f\u007f]/.test(trimmed)
+    const currentTarget = editor.state.doc.pages.find(candidate => candidate.id === active.id)
+    if (valid(active) && canMutatePages() && currentTarget && trimmed && trimmed.length <= 200 && !invalidChars && trimmed !== currentTarget.name) {
+      editor.renamePage(trimmed, active.id)
+    }
+    if (restoreFocus) {
+      queueMicrotask(() => focusPageRowButton(active.id))
+    }
+  }
+  const handleRowRenameShortcut = (event: ReactKeyboardEvent, pageId: string): boolean => {
+    void onRename
+    if (event.repeat || event.nativeEvent.isComposing || event.keyCode === 229 || editableOwnsKeyboard(event.target)) return false
+    const isF2 = event.key === 'F2' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+    const isModR = (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'r'
+    if (!isF2 && !isModR) return false
+    event.preventDefault()
+    event.stopPropagation()
+    startInlineRename(pageId)
+    return true
+  }
+  const renderInlineRenameForm = (page: Page) => (
+    <form
+      className="page-inline-rename"
+      aria-label={text.renamePage}
+      onSubmit={event => {
+        event.preventDefault()
+        event.stopPropagation()
+        commitInlineRename(true)
+      }}
+    >
+      <input
+        ref={renameInputRef}
+        type="text"
+        data-testid="page-inline-rename-input"
+        aria-label={text.renamePage}
+        maxLength={200}
+        value={renamingPage?.draft ?? page.name}
+        onClick={event => event.stopPropagation()}
+        onDoubleClick={event => event.stopPropagation()}
+        onMouseDown={event => event.stopPropagation()}
+        onCompositionStart={() => { renameComposingRef.current = true }}
+        onCompositionEnd={() => { renameComposingRef.current = false }}
+        onChange={event => {
+          const nextValue = event.target.value
+          setRenamingPage(current => current && current.id === page.id ? { ...current, draft: nextValue } : current)
+        }}
+        onInput={event => {
+          const nextValue = event.currentTarget.value
+          setRenamingPage(current => current && current.id === page.id ? { ...current, draft: nextValue } : current)
+        }}
+        onKeyDown={event => {
+          event.stopPropagation()
+          if (renameComposingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            cancelInlineRename(true)
+          } else if (event.key === 'Enter') {
+            event.preventDefault()
+            commitInlineRename(true)
+          }
+        }}
+        onBlur={event => {
+          const nextFocus = event.relatedTarget as HTMLElement | null
+          if (nextFocus?.closest?.('.editable-context-menu')) return
+          commitInlineRename(false)
+        }}
+      />
+    </form>
+  )
   // Splitting the page pane is local view state; it stays available in the
   // read-only Figma Dev Mode and only pauses during an active canvas gesture.
   const canResizePane = () => !editor.interactionActive && !editor.state.busy
@@ -484,6 +601,7 @@ const PageListView = memo(function PageListView({
             openRowContextMenu(page.id, event.currentTarget, 'button.page-divider', { x: event.clientX, y: event.clientY })
           }}
           onKeyDown={event => {
+            if (handleRowRenameShortcut(event, page.id)) return
             if (event.repeat || event.nativeEvent.isComposing || event.keyCode === 229 || editableOwnsKeyboard(event.target)) return
             if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
             event.preventDefault()
@@ -512,11 +630,14 @@ const PageListView = memo(function PageListView({
             const at = editor.state.doc.pages.findIndex(value => value.id === page.id)
             editor.reorderPage(payload.id, after ? editor.state.doc.pages[at + 1]?.id : page.id)
           }}>
-          <button type="button" className="page-divider" role="separator" aria-label={locale === 'en' ? 'Page divider' : '页面分隔符'}
-            title={locale === 'en' ? 'Page divider' : '页面分隔符'} onDoubleClick={() => { if (!devLock) onRename(page.id) }} />
+          {renamingPage?.id === page.id ? renderInlineRenameForm(page) : (
+            <button type="button" className="page-divider" role="separator" aria-label={locale === 'en' ? 'Page divider' : '页面分隔符'}
+              title={locale === 'en' ? 'Page divider' : '页面分隔符'} onDoubleClick={() => { startInlineRename(page.id) }} />
+          )}
         </div>
         const selectedPage = selectedPages.has(page.id)
-        return <div className={`page-row${selectedPage ? ' selected' : ''}`} key={page.id} draggable data-layer-drop-page={page.id}
+        const isRenamingRow = renamingPage?.id === page.id
+        return <div className={`page-row${selectedPage ? ' selected' : ''}${isRenamingRow ? ' renaming' : ''}`} key={page.id} draggable={!isRenamingRow} data-layer-drop-page={page.id}
           data-page-selected={selectedPage || undefined}
           data-page-drop={pageDrop?.id === page.id ? pageDrop.after ? 'after' : 'before' : undefined}
           data-layer-drop-target={layerDropPage === page.id || undefined}
@@ -527,6 +648,7 @@ const PageListView = memo(function PageListView({
             openRowContextMenu(page.id, event.currentTarget, 'button.page', { x: event.clientX, y: event.clientY })
           }}
           onKeyDown={event => {
+            if (handleRowRenameShortcut(event, page.id)) return
             if (event.repeat || event.nativeEvent.isComposing || event.keyCode === 229 || editableOwnsKeyboard(event.target)) return
             if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
             event.preventDefault()
@@ -534,7 +656,7 @@ const PageListView = memo(function PageListView({
             openRowContextMenu(page.id, event.currentTarget, 'button.page')
           }}
           onDragStart={event => {
-            if (!canMutatePages() || !commitPendingEdits(editor) || !canMutatePages()) { event.preventDefault(); return }
+            if (isRenamingRow || !canMutatePages() || !commitPendingEdits(editor) || !canMutatePages()) { event.preventDefault(); return }
             setHoverPage(null)
             dragging.current = { id: page.id, session: editor.sessionGeneration, document: editor.state.doc.id }
             event.dataTransfer.setData('application/x-forma-page', page.id); event.dataTransfer.effectAllowed = 'move'
@@ -555,10 +677,12 @@ const PageListView = memo(function PageListView({
             const at = editor.state.doc.pages.findIndex(value => value.id === page.id)
             editor.reorderPage(payload.id, after ? editor.state.doc.pages[at + 1]?.id : page.id)
           }}>
-          <button type="button" className={activePage === page.id ? 'page active' : 'page'} aria-current={activePage === page.id ? 'page' : undefined}
-            onClick={event => selectPage(page.id, event)} onDoubleClick={() => { if (!devLock) onRename(page.id) }}>
-            <span className="page-name" title={page.name}>{page.name}</span>{activePage === page.id && <span className="page-dot" />}
-          </button>
+          {isRenamingRow ? renderInlineRenameForm(page) : (
+            <button type="button" className={activePage === page.id ? 'page active' : 'page'} aria-current={activePage === page.id ? 'page' : undefined}
+              onClick={event => selectPage(page.id, event)} onDoubleClick={() => { startInlineRename(page.id) }}>
+              <span className="page-name" title={page.name}>{page.name}</span>{activePage === page.id && <span className="page-dot" />}
+            </button>
+          )}
           <button type="button" className={`page-ai${hoverPage === page.id ? ' visible' : ''}`} tabIndex={0} aria-label={`${locale === 'en' ? 'Edit with AI' : '用 AI 修改'} ${page.name}`} onMouseDown={event => event.stopPropagation()} onClick={event => {
             event.stopPropagation()
             if (!canMutatePages() || !commitPendingEdits(editor)) return
@@ -652,7 +776,7 @@ const PageListView = memo(function PageListView({
           : text.deletePage
         const run = (command: PageMenuAction) => {
           if (command === 'copy-link') action(id => { void copyPageLink(id) })
-          else if (command === 'rename') action(onRename, true)
+          else if (command === 'rename') action(id => startInlineRename(id), true)
           else if (command === 'add-divider') action(id => {
             setSearch('')
             editor.addPage({ divider: true, after: id })

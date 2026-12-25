@@ -12,6 +12,8 @@ import { PendingEditContext } from './pending-edit-context'
 import { subscribePendingEdits } from './pending-edits'
 import { cancelCanvasColorPicker, hasCanvasColorPicker, requestCanvasColor, requestScreenColor, sampledColorValue, supportsScreenEyeDropper } from './canvas-color-picker'
 import { recentColorsStore, useRecentColors } from './recent-colors'
+import { collectFrequentDocumentColors } from './frequent-colors'
+import { FrequentColorsSection } from './FrequentColorsSection'
 import type { PaintColorTarget } from './property-preview'
 import { MAX_GRADIENT_STOPS, paint, type Blend, type DesignDocument, type Matrix, type Paint } from './model'
 import { clearWholeTextRunColor } from './text'
@@ -1346,6 +1348,10 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   )
   const fileColors = useMemo(() => editor ? collectFileColors(authoredDocument ?? editor.state.doc, editor.state.page) : { styles: [], colors: [] },
     [editor, authoredDocument, editor?.state.page])
+  const frequentColors = useMemo(
+    () => editor && uiMode === 'sketch' ? collectFrequentDocumentColors(authoredDocument ?? editor.state.doc, { limit: 12 }) : [],
+    [editor, authoredDocument, uiMode],
+  )
   const recentColors = useRecentColors()
   const system = editor?.state.doc.designSystem
   const boundVariable = boundVariableId ? system?.variables[boundVariableId] : undefined
@@ -2015,8 +2021,17 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
           )}
         </div>
       )}
-      {!isMedia && (fileColors.colors.length > 0 || recentColors.length > 0) && (
+      {!isMedia && (frequentColors.length > 0 || fileColors.colors.length > 0 || recentColors.length > 0) && (
         <div className="property-color-quick-swatches" data-testid="color-popover-swatches" onMouseLeave={() => onPreviewSwatch?.(null)}>
+          {uiMode === 'sketch' && frequentColors.length > 0 && (
+            <FrequentColorsSection
+              colors={frequentColors}
+              locale={locale}
+              documentSpace={documentSpace}
+              onPreview={onPreviewSwatch}
+              onSelect={selectedColor => update({ color: selectedColor })}
+            />
+          )}
           {fileColors.colors.length > 0 && (
             <div className="property-color-swatch-section" data-testid="document-colors-grid">
               <span className="property-color-swatch-title">{tr('文档颜色')}</span>
