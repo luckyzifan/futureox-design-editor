@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Editor } from './engine'
+import { offsetVisualScale } from './floating-panel-position'
+import { useInterfacePreferences } from './interface-preference'
 import { editableOwnsKeyboard } from './modal-keyboard'
 import { commitPendingEdits } from './pending-edits'
 import { useProfessionalDialogText } from './professional-dialog-messages'
@@ -8,18 +10,55 @@ import { VariablesPanel } from './VariablesPanel'
 type ResizeAxis = 'width' | 'height' | 'both'
 type Place = { x: number; y: number; width: number; height: number }
 
-function clampPlace(place: Place): Place {
-  const roomWidth = window.innerWidth
-  const roomHeight = window.innerHeight
-  const headerBottom = typeof document === 'undefined' ? 0 : document.querySelector('.editor-header')?.getBoundingClientRect().bottom ?? 0
-  const minTop = Math.max(8, headerBottom)
-  const width = Math.min(Math.max(320, place.width), Math.max(320, roomWidth - 16))
-  const height = Math.min(Math.max(240, place.height), Math.max(240, roomHeight - 16))
+type ActiveGesture =
+  | {
+      kind: 'resize'
+      pointer: number | undefined
+      target: HTMLElement
+      x: number
+      y: number
+      width: number
+      height: number
+      scale: number
+      origin: Place
+      detach: () => void
+    }
+  | {
+      kind: 'move'
+      pointer: number | undefined
+      target: HTMLElement
+      x: number
+      y: number
+      left: number
+      top: number
+      scale: number
+      origin: Place
+      detach: () => void
+    }
+
+function pointerMatches(active: number | undefined, incoming: number | undefined) {
+  return active === undefined || incoming === undefined || active === incoming
+}
+
+function clampPlace(place: Place, rawScale = 1): Place {
+  const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1
+  const roomWidth = window.innerWidth / scale
+  const roomHeight = window.innerHeight / scale
+  const margin = 8 / scale
+  const rawHeaderBottom = typeof document === 'undefined' ? 0 : document.querySelector('.editor-header')?.getBoundingClientRect().bottom ?? 0
+  const headerBottom = Number.isFinite(rawHeaderBottom) && rawHeaderBottom > 0 ? rawHeaderBottom / scale : 0
+  const minTop = Math.max(margin, headerBottom)
+  const availWidth = Math.max(1, roomWidth - 2 * margin)
+  const availHeight = Math.max(1, roomHeight - minTop - margin)
+  const minWidth = Math.min(320, availWidth)
+  const minHeight = Math.min(240, availHeight)
+  const width = Math.min(Math.max(minWidth, place.width), availWidth)
+  const height = Math.min(Math.max(minHeight, place.height), availHeight)
   return {
     width,
     height,
-    x: Math.max(8, Math.min(place.x, Math.max(8, roomWidth - width - 8))),
-    y: Math.max(minTop, Math.min(place.y, Math.max(minTop, roomHeight - height - 8))),
+    x: Math.max(margin, Math.min(place.x, Math.max(margin, roomWidth - width - margin))),
+    y: Math.max(minTop, Math.min(place.y, Math.max(minTop, roomHeight - height - margin))),
   }
 }
 
@@ -30,7 +69,9 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
   onClose: () => void
 }) {
   const { locale, tr } = useProfessionalDialogText()
+  const { interfaceScale } = useInterfacePreferences()
   const host = useRef<HTMLElement>(null)
+  const currentScale = () => offsetVisualScale(host.current)
   // Collections need 640px to keep mode configuration above a visible table;
   // an empty new document starts compact so the empty-state card fills the window.
   // clampPlace still bounds the window to the viewport and it stays resizable.
@@ -40,22 +81,50 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
   })
   const placeRef = useRef(place)
   placeRef.current = place
-  useEffect(() => {
-    if (!floating) return
-    const onResize = () => setPlace(prev => clampPlace(prev))
-    onResize()
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [floating])
-  const drag = useRef<{ pointer: number; x: number; y: number; width: number; height: number } | null>(null)
-  const moveDrag = useRef<{ pointer: number; x: number; y: number; left: number; top: number } | null>(null)
-  const resize = (width: number, height: number) => {
+  const gesture = useRef<ActiveGesture | null>(null)
+
+  const finishGesture = (revert: boolean) => {
+    const active = gesture.current
+    if (!active) return
+    gesture.current = null
+    active.detach()
+    if (active.pointer !== undefined) {
+      try { active.target.releasePointerCapture?.(active.pointer) } catch (error) { void error }
+    }
+    if (revert) {
+      setPlace(clampPlace(active.origin, active.scale))
+    }
+  }
+  const finishGestureRef = useRef(finishGesture)
+  finishGestureRef.current = finishGesture
+
+  useLayoutEffect(() => {
+    if (!floating) {
+      finishGestureRef.current(false)
+      return
+    }
+    const clampCurrent = () => setPlace(prev => clampPlace(prev, offsetVisualScale(host.current)))
+    clampCurrent()
+    window.addEventListener('resize', clampCurrent)
+    return () => window.removeEventListener('resize', clampCurrent)
+  }, [floating, interfaceScale])
+
+  useEffect(() => () => { finishGestureRef.current(false) }, [])
+
+  const resize = (width: number, height: number, scale = currentScale()) => {
     const current = placeRef.current
-    setPlace(clampPlace({ ...current, width, height }))
+    setPlace(clampPlace({ ...current, width, height }, scale))
   }
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat || event.isComposing || event.keyCode === 229) return
+      if (gesture.current) {
+        event.preventDefault()
+        event.stopPropagation()
+        event.stopImmediatePropagation()
+        finishGestureRef.current(true)
+        return
+      }
       const otherModal = [...document.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')]
         .some(el => el !== host.current)
       if (
@@ -74,35 +143,99 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [editor, onClose])
-  const begin = (event: PointerEvent<HTMLButtonElement>) => {
+
+  const attachGestureCleanup = (pointer: number | undefined) => {
+    const onPointerUp = (raw: Event) => {
+      const active = gesture.current
+      if (!active || !pointerMatches(pointer, (raw as PointerEvent).pointerId)) return
+      finishGestureRef.current(false)
+    }
+    const onPointerCancel = (raw: Event) => {
+      const active = gesture.current
+      if (!active || !pointerMatches(pointer, (raw as PointerEvent).pointerId)) return
+      finishGestureRef.current(true)
+    }
+    const onBlur = () => {
+      if (!gesture.current) return
+      finishGestureRef.current(false)
+    }
+    window.addEventListener('pointerup', onPointerUp, true)
+    window.addEventListener('pointercancel', onPointerCancel, true)
+    window.addEventListener('blur', onBlur, true)
+    return () => {
+      window.removeEventListener('pointerup', onPointerUp, true)
+      window.removeEventListener('pointercancel', onPointerCancel, true)
+      window.removeEventListener('blur', onBlur, true)
+    }
+  }
+
+  const begin = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!floating || event.button !== 0 || event.isPrimary === false) return
     const bounds = host.current?.getBoundingClientRect()
-    if (event.button !== 0 || !bounds) return
+    if (!bounds) return
+    finishGesture(false)
     event.preventDefault()
-    event.currentTarget.setPointerCapture(event.pointerId)
-    drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, width: bounds.width, height: bounds.height }
-  }
-  const beginMove = (event: PointerEvent<HTMLElement>) => {
-    if (!floating || event.button !== 0) return
-    if ((event.target as Element).closest('button,input,textarea,select,a')) return
-    event.preventDefault()
-    event.currentTarget.setPointerCapture(event.pointerId)
+    const scale = currentScale()
     const current = placeRef.current
-    moveDrag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, left: current.x, top: current.y }
+    const startWidth = bounds.width > 0 ? bounds.width / scale : current.width
+    const startHeight = bounds.height > 0 ? bounds.height / scale : current.height
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    gesture.current = {
+      kind: 'resize',
+      pointer: event.pointerId,
+      target: event.currentTarget,
+      x: event.clientX,
+      y: event.clientY,
+      width: startWidth,
+      height: startHeight,
+      scale,
+      origin: { ...current },
+      detach: attachGestureCleanup(event.pointerId),
+    }
   }
-  const moveWindow = (event: PointerEvent<HTMLElement>) => {
-    const start = moveDrag.current
-    if (!start || start.pointer !== event.pointerId) return
+  const beginMove = (event: ReactPointerEvent<HTMLElement>) => {
+    if (!floating || event.button !== 0 || event.isPrimary === false) return
+    if ((event.target as Element).closest('button,input,textarea,select,a')) return
+    finishGesture(false)
+    event.preventDefault()
+    const scale = currentScale()
+    const current = placeRef.current
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    gesture.current = {
+      kind: 'move',
+      pointer: event.pointerId,
+      target: event.currentTarget,
+      x: event.clientX,
+      y: event.clientY,
+      left: current.x,
+      top: current.y,
+      scale,
+      origin: { ...current },
+      detach: attachGestureCleanup(event.pointerId),
+    }
+  }
+  const moveWindow = (event: ReactPointerEvent<HTMLElement>) => {
+    const start = gesture.current
+    if (!start || start.kind !== 'move' || !pointerMatches(start.pointer, event.pointerId)) return
     setPlace(clampPlace({
       ...placeRef.current,
-      x: start.left + event.clientX - start.x,
-      y: start.top + event.clientY - start.y,
-    }))
+      x: start.left + (event.clientX - start.x) / start.scale,
+      y: start.top + (event.clientY - start.y) / start.scale,
+    }, start.scale))
   }
-  const move = (event: PointerEvent<HTMLButtonElement>, axis: ResizeAxis) => {
-    const start = drag.current
-    if (!start || start.pointer !== event.pointerId) return
-    resize(start.width + (axis === 'height' ? 0 : event.clientX - start.x),
-      start.height + (axis === 'width' ? 0 : event.clientY - start.y))
+  const move = (event: ReactPointerEvent<HTMLButtonElement>, axis: ResizeAxis) => {
+    const start = gesture.current
+    if (!start || start.kind !== 'resize' || !pointerMatches(start.pointer, event.pointerId)) return
+    resize(
+      start.width + (axis === 'height' ? 0 : (event.clientX - start.x) / start.scale),
+      start.height + (axis === 'width' ? 0 : (event.clientY - start.y) / start.scale),
+      start.scale,
+    )
+  }
+  const endGestureEvent = (event: ReactPointerEvent<HTMLElement>, revert: boolean) => {
+    const start = gesture.current
+    if (!start || !pointerMatches(start.pointer, event.pointerId)) return
+    finishGesture(revert)
   }
   const resizeByKey = (event: ReactKeyboardEvent<HTMLButtonElement>, axis: ResizeAxis) => {
     const bounds = host.current?.getBoundingClientRect()
@@ -114,13 +247,20 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
+        if (gesture.current) {
+          finishGesture(true)
+          return
+        }
         if (commitPendingEdits(editor)) onClose()
       }
       return
     }
     event.preventDefault()
     event.stopPropagation()
-    resize(bounds.width + x, bounds.height + y)
+    const scale = currentScale()
+    const startWidth = bounds.width > 0 ? bounds.width / scale : placeRef.current.width
+    const startHeight = bounds.height > 0 ? bounds.height / scale : placeRef.current.height
+    resize(startWidth + x, startHeight + y, scale)
   }
   const labels = locale === 'en'
     ? { width: 'Resize variables horizontally', height: 'Resize variables vertically', both: 'Resize variables window' }
@@ -131,11 +271,20 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
     style={floating ? { left: place.x, top: place.y, width: place.width, height: place.height } : undefined}>
     <div className="variables-workspace-scroll">
       <VariablesPanel editor={editor} onReturnToCanvas={onClose} floating={floating} toggleFloating={onToggleFloating}
-        dragHandle={floating ? { onPointerDown: beginMove, onPointerMove: moveWindow, onLostPointerCapture: () => { moveDrag.current = null } } : undefined} />
+        dragHandle={floating ? {
+          onPointerDown: beginMove,
+          onPointerMove: moveWindow,
+          onPointerUp: event => endGestureEvent(event, false),
+          onPointerCancel: event => endGestureEvent(event, true),
+          onLostPointerCapture: event => endGestureEvent(event, false),
+        } : undefined} />
     </div>
     {floating && (['width', 'height', 'both'] as const).map(axis =>
       <button type="button" key={axis} className="variables-resize" data-variable-resize={axis}
         aria-label={labels[axis]} onPointerDown={begin} onPointerMove={event => move(event, axis)}
-        onLostPointerCapture={() => { drag.current = null }} onKeyDown={event => resizeByKey(event, axis)} />)}
+        onPointerUp={event => endGestureEvent(event, false)}
+        onPointerCancel={event => endGestureEvent(event, true)}
+        onLostPointerCapture={event => endGestureEvent(event, false)}
+        onKeyDown={event => resizeByKey(event, axis)} />)}
   </section>
 }

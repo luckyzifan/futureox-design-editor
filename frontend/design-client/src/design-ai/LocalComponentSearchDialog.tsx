@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor } from '../engine'
+import { useFigmaDevMode } from '../figma-dev-mode'
 import { useInterfacePreferences, type InterfaceLocale } from '../interface-preference'
 import { modalKeyDown, useModalOwnership } from '../modal-keyboard'
 import { commitPendingEdits } from '../pending-edits'
@@ -21,6 +22,8 @@ const COPY: Readonly<Record<InterfaceLocale, {
   close: string
   empty: string
   hint: string
+  readOnly: string
+  devModeReadOnly: string
 }>> = {
   'zh-CN': {
     title: '本地相似组件检索',
@@ -31,6 +34,8 @@ const COPY: Readonly<Record<InterfaceLocale, {
     close: '关闭本地组件检索',
     empty: '没有匹配的本地组件',
     hint: '例如：蓝色圆角按钮、card、#2563eb、自动布局列表',
+    readOnly: '只读文档无法修改',
+    devModeReadOnly: '开发模式只能查看，不能修改文档',
   },
   en: {
     title: 'Local visual component search',
@@ -41,6 +46,8 @@ const COPY: Readonly<Record<InterfaceLocale, {
     close: 'Close local component search',
     empty: 'No matching local components',
     hint: 'Try: blue rounded button, card, #2563eb, auto layout list',
+    readOnly: 'Read-only document cannot be modified',
+    devModeReadOnly: 'Dev Mode is view-only; documents cannot be modified',
   },
 }
 
@@ -51,7 +58,8 @@ function copyFor(locale: InterfaceLocale) {
 }
 
 export function LocalComponentSearchDialog({ editor, onClose }: { editor: Editor; onClose(): void }) {
-  const { locale } = useInterfacePreferences()
+  const { locale, uiMode } = useInterfacePreferences()
+  const figmaDev = useFigmaDevMode()
   const text = copyFor(locale)
   const modal = useRef<HTMLElement>(null)
   const input = useRef<HTMLInputElement>(null)
@@ -59,13 +67,22 @@ export function LocalComponentSearchDialog({ editor, onClose }: { editor: Editor
   const [status, setStatus] = useState('')
   useModalOwnership(modal, input)
   const revision = useSyncExternalStore(editor.subscribe, () => [
-    editor.sessionGeneration, editor.state.version, editor.state.page,
+    editor.sessionGeneration, editor.state.version, editor.state.page, editor.readOnly ? 1 : 0,
   ].join('|'), () => '')
+  const readOnlyReason = uiMode === 'figma' && figmaDev
+    ? text.devModeReadOnly
+    : editor.readOnly
+      ? text.readOnly
+      : ''
   const results = useMemo(
     () => searchLocalComponents(editor, query, locale, 30),
     [editor, query, locale, revision],
   )
   const insert = (match: LocalComponentMatch) => {
+    if (readOnlyReason) {
+      setStatus(readOnlyReason)
+      return
+    }
     const node = editor.state.doc.nodes[match.id]
     if (!node?.component || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) {
       setStatus(text.insert)

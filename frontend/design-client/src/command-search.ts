@@ -554,7 +554,7 @@ function isWriteAction(action: CommandSearchAction): boolean {
   }
   return ![
     'open-panel', 'go-to-page', 'run-plugin', 'open-plugins', 'select-all-widgets', 'sketch-action',
-    'toggle-sketch-prototyping', 'agent-open', 'annotation-queue', 'first-draft', 'local-visual-search',
+    'toggle-sketch-prototyping', 'agent-open', 'annotation-queue',
   ].includes(action.kind)
 }
 
@@ -647,10 +647,15 @@ function forms(spec: Spec, locale: InterfaceLocale, mode: UiMode, multiple: bool
   return { label, aliases: [...aliases] }
 }
 
+function busyOrInteractionBlock(editor: Editor, locale: InterfaceLocale): string | undefined {
+  if (editor.state.busy) return phrase(locale, '正在处理其他操作', 'Another operation is still running')
+  if (editor.interactionActive) return phrase(locale, '请先结束拖动，或按 Esc 取消', 'Finish the drag or press Esc')
+  return undefined
+}
+
 /** Shared admission text for rows the current menu hides or disables. */
 function explain(editor: Editor, action: CommandSearchAction, context: ShortcutContext, locale: InterfaceLocale): string | undefined {
-  const block = editor.state.busy ? phrase(locale, '正在处理其他操作', 'Another operation is still running')
-    : editor.interactionActive ? phrase(locale, '请先结束拖动，或按 Esc 取消', 'Finish the drag or press Esc') : undefined
+  const block = busyOrInteractionBlock(editor, locale)
   if (block) return block
   if (action.kind === 'agent-open' || action.kind === 'annotation-queue' || action.kind === 'first-draft' || action.kind === 'local-visual-search') return undefined
   if (action.kind === 'selection-ai') return selectionAiReason(editor, action.action, locale)
@@ -1216,6 +1221,8 @@ function availability(editor: Editor, action: CommandSearchAction, context: Shor
     return { disabled: true, reason: phrase(locale, '粘贴位置无效', 'Paste here needs a point on the canvas') }
   const readOnly = writeActionReadOnlyReason(editor, action, context, locale)
   if (readOnly) return { disabled: true, reason: readOnly }
+  const activeBlock = busyOrInteractionBlock(editor, locale)
+  if (activeBlock) return { disabled: true, reason: activeBlock }
   if (menuDisabled === false) return { disabled: false }
   const reason = explain(editor, action, context, locale)
   if (menuDisabled === true) return { disabled: true, reason: reason ?? commandSearchText[locale].unavailable }
@@ -1996,7 +2003,8 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
   const { uiMode, locale } = interfacePreference.getSnapshot()
   const layout = shortcutContextForLayout({ ...context, uiMode })
   if (writeActionReadOnlyReason(editor, action, context, locale) ||
-      writeActionReadOnlyReason(editor, action, layout, locale)) return
+      writeActionReadOnlyReason(editor, action, layout, locale) ||
+      editor.state.busy || editor.interactionActive) return
   if (action.kind==='find-color') {requestFindColor(editor);record();return}
   if (action.kind === 'run-plugin') { requestOpenPlugins(action.grant, action.command); record(); return }
   if (action.kind === 'open-plugins') {

@@ -63,7 +63,7 @@ function persistedOffsetMatches(key: string, offset: FloatingPanelOffset) {
  * Panels inside the zoomed editor shell scale those pixels visually by the
  * interface scale; body-portaled panels position in viewport pixels even when
  * their own box is CSS-scaled. */
-function offsetVisualScale(panel: HTMLElement | null) {
+export function offsetVisualScale(panel: HTMLElement | null) {
   if (!panel || typeof document === 'undefined') return 1
   const shell = panel.closest<HTMLElement>('.editor-shell')
   if (!shell) return 1

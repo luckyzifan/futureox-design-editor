@@ -91,6 +91,7 @@ test('the floating variables window drags and Escape closes it without hiding th
   await act(async () => {
     title.dispatchEvent(pointer('pointerdown', 300, 90))
     title.dispatchEvent(pointer('pointermove', 360, 140))
+    title.dispatchEvent(pointer('pointerup', 360, 140))
   })
   expect(Number.parseFloat(host.style.left)).toBe(before + 60)
   expect(Number.parseFloat(host.style.top)).toBe(72 + 50)

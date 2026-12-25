@@ -360,7 +360,24 @@ export function Timeline({
   const [internalSelectedKey, setInternalSelectedKey] = useState<SelectedKeyframe | null>(null)
   const [internalZoom, setInternalZoom] = useState(1)
   const [expandedTracks, setExpandedTracks] = useState<Record<string, boolean>>({})
-  const [scrubbing, setScrubbing] = useState<{ laneLeft: number; laneWidth: number } | null>(null)
+  const [scrubbing, setScrubbingState] = useState<{
+    pointerId: number | undefined
+    target: HTMLElement
+    laneLeft: number
+    laneWidth: number
+    initialTime: number
+  } | null>(null)
+  const scrubbingRef = useRef<{
+    pointerId: number | undefined
+    target: HTMLElement
+    laneLeft: number
+    laneWidth: number
+    initialTime: number
+  } | null>(null)
+  const setScrubbing = (next: typeof scrubbingRef.current) => {
+    scrubbingRef.current = next
+    setScrubbingState(next)
+  }
   const [hoveredKey, setHoveredKey] = useState<{
     nodeId: string
     nodeName: string
@@ -371,7 +388,9 @@ export function Timeline({
   const [contextMenu, setContextMenu] = useState<TimelineContextMenuState | null>(null)
   const [viewMode, setViewMode] = useState<'dopesheet' | 'value' | 'speed'>('dopesheet')
   const [graphChannel, setGraphChannel] = useState<NumericGraphChannel>('positionX')
-  const [drag, setDrag] = useState<{
+  const [drag, setDragState] = useState<{
+    pointerId: number | undefined
+    target: HTMLElement
     nodeId: string
     channel?: AnimationPropertyChannel
     index: number
@@ -379,8 +398,72 @@ export function Timeline({
     laneLeft: number
     laneWidth: number
   } | null>(null)
+  const dragRef = useRef<{
+    pointerId: number | undefined
+    target: HTMLElement
+    nodeId: string
+    channel?: AnimationPropertyChannel
+    index: number
+    timeMs: number
+    laneLeft: number
+    laneWidth: number
+  } | null>(null)
+  const setDrag = (next: typeof dragRef.current) => {
+    dragRef.current = next
+    setDragState(next)
+  }
   const dragMoved = useRef(false)
   const contextMenuRef = useRef<HTMLDivElement>(null)
+  const isPrimaryPointerDown = (e: { button?: number; isPrimary?: boolean }) =>
+    (e.button === undefined || e.button === 0) && e.isPrimary !== false
+  const pointerMatches = (activeId: number | undefined, eventId: number | undefined) =>
+    activeId === undefined || eventId === undefined || activeId === eventId
+  const releaseCapture = (target: HTMLElement, pointerId: number | undefined) => {
+    if (pointerId === undefined) return
+    try { target.releasePointerCapture?.(pointerId) } catch (error) { void error }
+  }
+  const cancelTimelineGestureRef = useRef<(restoreRuler?: boolean) => void>(() => {})
+  cancelTimelineGestureRef.current = (restoreRuler = false) => {
+    const activeScrub = scrubbingRef.current
+    if (activeScrub) {
+      releaseCapture(activeScrub.target, activeScrub.pointerId)
+      setScrubbing(null)
+      if (restoreRuler) {
+        onTime(activeScrub.initialTime)
+        onScrub?.(activeScrub.initialTime)
+      }
+    }
+    const activeDrag = dragRef.current
+    if (activeDrag) {
+      releaseCapture(activeDrag.target, activeDrag.pointerId)
+      dragMoved.current = false
+      setDrag(null)
+    }
+  }
+  const gestureActive = Boolean(scrubbing || drag)
+  useEffect(() => {
+    if (!gestureActive || typeof window === 'undefined') return
+    const onBlur = () => cancelTimelineGestureRef.current(false)
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return
+      ev.preventDefault()
+      ev.stopPropagation()
+      ev.stopImmediatePropagation?.()
+      cancelTimelineGestureRef.current(true)
+    }
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [gestureActive])
+  const trackStructureKey = `${clip.id}|${viewMode}|${clip.tracks
+    .map((t) => `${t.nodeId}:${semanticTrackKeyframes(t).length}:${ANIMATION_PROPERTY_CHANNELS.map((ch) => t.properties?.[ch]?.length ?? 0).join(',')}`)
+    .join(';')}`
+  useEffect(() => {
+    cancelTimelineGestureRef.current(false)
+  }, [trackStructureKey])
 
   useEffect(() => {
     if (!contextMenu || typeof window === 'undefined') return
@@ -596,19 +679,41 @@ export function Timeline({
                 onScrub?.(nextMs)
               }}
               onPointerDown={(e) => {
-                if (e.button !== undefined && e.button !== 0) return
+                if (!isPrimaryPointerDown(e)) return
                 const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
                 if (!rect || !(rect.width > 0)) return
                 e.currentTarget.setPointerCapture?.(e.pointerId)
-                setScrubbing({ laneLeft: rect.left, laneWidth: rect.width })
+                setScrubbing({
+                  pointerId: e.pointerId,
+                  target: e.currentTarget,
+                  laneLeft: rect.left,
+                  laneWidth: rect.width,
+                  initialTime: playheadLocalMs ?? time,
+                })
                 applyRulerScrub(e.clientX, rect.left, rect.width)
               }}
               onPointerMove={(e) => {
-                if (!scrubbing) return
-                applyRulerScrub(e.clientX, scrubbing.laneLeft, scrubbing.laneWidth)
+                const activeScrub = scrubbingRef.current
+                if (!activeScrub || !pointerMatches(activeScrub.pointerId, e.pointerId)) return
+                applyRulerScrub(e.clientX, activeScrub.laneLeft, activeScrub.laneWidth)
               }}
-              onPointerUp={() => setScrubbing(null)}
-              onPointerCancel={() => setScrubbing(null)}
+              onPointerUp={(e) => {
+                const activeScrub = scrubbingRef.current
+                if (!activeScrub || !pointerMatches(activeScrub.pointerId, e.pointerId)) return
+                releaseCapture(activeScrub.target, activeScrub.pointerId)
+                setScrubbing(null)
+              }}
+              onPointerCancel={(e) => {
+                const activeScrub = scrubbingRef.current
+                if (!activeScrub || !pointerMatches(activeScrub.pointerId, e.pointerId)) return
+                releaseCapture(activeScrub.target, activeScrub.pointerId)
+                setScrubbing(null)
+              }}
+              onLostPointerCapture={(e) => {
+                const activeScrub = scrubbingRef.current
+                if (!activeScrub || !pointerMatches(activeScrub.pointerId, e.pointerId)) return
+                setScrubbing(null)
+              }}
             >
               {ticks.map((ms) => (
                 <div
@@ -792,14 +897,16 @@ export function Timeline({
                             }
                           }}
                           onPointerDown={(e) => {
-                            if (e.button !== undefined && e.button !== 0) return
+                            if (!isPrimaryPointerDown(e)) return
                             const rect = (e.currentTarget as HTMLElement)
                               .closest('.animation-track-lane')
                               ?.getBoundingClientRect()
-                            if (!rect) return
+                            if (!rect || !(rect.width > 0)) return
                             e.currentTarget.setPointerCapture?.(e.pointerId)
                             dragMoved.current = false
                             setDrag({
+                              pointerId: e.pointerId,
+                              target: e.currentTarget,
                               nodeId: track.nodeId,
                               index,
                               timeMs: keyframe.timeMs,
@@ -808,36 +915,41 @@ export function Timeline({
                             })
                           }}
                           onPointerMove={(e) => {
+                            const activeDrag = dragRef.current
                             if (
-                              !drag ||
-                              drag.channel ||
-                              drag.nodeId !== track.nodeId ||
-                              drag.index !== index
+                              !activeDrag ||
+                              activeDrag.channel ||
+                              activeDrag.nodeId !== track.nodeId ||
+                              activeDrag.index !== index ||
+                              !pointerMatches(activeDrag.pointerId, e.pointerId)
                             )
                               return
                             const ms = clampKeyframeTime(
                               semanticKeyframes,
                               index,
                               timelineTimeAt(
-                                e.clientX - drag.laneLeft,
-                                drag.laneWidth,
+                                e.clientX - activeDrag.laneLeft,
+                                activeDrag.laneWidth,
                                 clip.durationMs,
                               ),
                             )
-                            if (ms !== drag.timeMs) {
+                            if (ms !== activeDrag.timeMs) {
                               dragMoved.current = true
-                              setDrag({ ...drag, timeMs: ms })
+                              setDrag({ ...activeDrag, timeMs: ms })
                             }
                           }}
-                          onPointerUp={() => {
+                          onPointerUp={(e) => {
+                            const activeDrag = dragRef.current
                             if (
-                              !drag ||
-                              drag.channel ||
-                              drag.nodeId !== track.nodeId ||
-                              drag.index !== index
+                              !activeDrag ||
+                              activeDrag.channel ||
+                              activeDrag.nodeId !== track.nodeId ||
+                              activeDrag.index !== index ||
+                              !pointerMatches(activeDrag.pointerId, e.pointerId)
                             )
                               return
-                            const ms = drag.timeMs
+                            const ms = activeDrag.timeMs
+                            releaseCapture(activeDrag.target, activeDrag.pointerId)
                             setDrag(null)
                             if (!dragMoved.current) return
                             setSelectedKey({ nodeId: track.nodeId, timeMs: ms })
@@ -849,7 +961,16 @@ export function Timeline({
                               if (target) moveTrackKeyframeTime(target, index, ms, clip.durationMs)
                             })
                           }}
-                          onPointerCancel={() => {
+                          onPointerCancel={(e) => {
+                            const activeDrag = dragRef.current
+                            if (!activeDrag || !pointerMatches(activeDrag.pointerId, e.pointerId)) return
+                            releaseCapture(activeDrag.target, activeDrag.pointerId)
+                            dragMoved.current = false
+                            setDrag(null)
+                          }}
+                          onLostPointerCapture={(e) => {
+                            const activeDrag = dragRef.current
+                            if (!activeDrag || !pointerMatches(activeDrag.pointerId, e.pointerId)) return
                             dragMoved.current = false
                             setDrag(null)
                           }}
@@ -1001,14 +1122,16 @@ export function Timeline({
                                   }
                                 }}
                                 onPointerDown={(e) => {
-                                  if (e.button !== undefined && e.button !== 0) return
+                                  if (!isPrimaryPointerDown(e)) return
                                   const rect = (e.currentTarget as HTMLElement)
                                     .closest('.animation-track-lane')
                                     ?.getBoundingClientRect()
-                                  if (!rect) return
+                                  if (!rect || !(rect.width > 0)) return
                                   e.currentTarget.setPointerCapture?.(e.pointerId)
                                   dragMoved.current = false
                                   setDrag({
+                                    pointerId: e.pointerId,
+                                    target: e.currentTarget,
                                     nodeId: track.nodeId,
                                     channel,
                                     index: idx,
@@ -1018,36 +1141,41 @@ export function Timeline({
                                   })
                                 }}
                                 onPointerMove={(e) => {
+                                  const activeDrag = dragRef.current
                                   if (
-                                    !drag ||
-                                    drag.channel !== channel ||
-                                    drag.nodeId !== track.nodeId ||
-                                    drag.index !== idx
+                                    !activeDrag ||
+                                    activeDrag.channel !== channel ||
+                                    activeDrag.nodeId !== track.nodeId ||
+                                    activeDrag.index !== idx ||
+                                    !pointerMatches(activeDrag.pointerId, e.pointerId)
                                   )
                                     return
                                   const ms = clampKeyframeTime(
                                     propKeys,
                                     idx,
                                     timelineTimeAt(
-                                      e.clientX - drag.laneLeft,
-                                      drag.laneWidth,
+                                      e.clientX - activeDrag.laneLeft,
+                                      activeDrag.laneWidth,
                                       clip.durationMs,
                                     ),
                                   )
-                                  if (ms !== drag.timeMs) {
+                                  if (ms !== activeDrag.timeMs) {
                                     dragMoved.current = true
-                                    setDrag({ ...drag, timeMs: ms })
+                                    setDrag({ ...activeDrag, timeMs: ms })
                                   }
                                 }}
-                                onPointerUp={() => {
+                                onPointerUp={(e) => {
+                                  const activeDrag = dragRef.current
                                   if (
-                                    !drag ||
-                                    drag.channel !== channel ||
-                                    drag.nodeId !== track.nodeId ||
-                                    drag.index !== idx
+                                    !activeDrag ||
+                                    activeDrag.channel !== channel ||
+                                    activeDrag.nodeId !== track.nodeId ||
+                                    activeDrag.index !== idx ||
+                                    !pointerMatches(activeDrag.pointerId, e.pointerId)
                                   )
                                     return
-                                  const ms = drag.timeMs
+                                  const ms = activeDrag.timeMs
+                                  releaseCapture(activeDrag.target, activeDrag.pointerId)
                                   setDrag(null)
                                   if (!dragMoved.current) return
                                   setSelectedKey({ nodeId: track.nodeId, timeMs: ms, channel })
@@ -1058,7 +1186,16 @@ export function Timeline({
                                     if (c && target) movePropertyKeyframeTime(target, channel, idx, ms, c.durationMs)
                                   })
                                 }}
-                                onPointerCancel={() => {
+                                onPointerCancel={(e) => {
+                                  const activeDrag = dragRef.current
+                                  if (!activeDrag || !pointerMatches(activeDrag.pointerId, e.pointerId)) return
+                                  releaseCapture(activeDrag.target, activeDrag.pointerId)
+                                  dragMoved.current = false
+                                  setDrag(null)
+                                }}
+                                onLostPointerCapture={(e) => {
+                                  const activeDrag = dragRef.current
+                                  if (!activeDrag || !pointerMatches(activeDrag.pointerId, e.pointerId)) return
                                   dragMoved.current = false
                                   setDrag(null)
                                 }}
@@ -1306,6 +1443,7 @@ export function AnimationPreview({
     setVideoFps(defaultMotionFps(exportDurationMs))
   }, [clip.id, exportDurationMs])
   const scrubRef = useRef<{
+    pointerId: number | undefined
     wasPlaying: boolean
     timeMs: number
     cleanup: () => void
@@ -1327,6 +1465,8 @@ export function AnimationPreview({
   const [epoch, setEpoch] = useState(0),
     [exporting, setExporting] = useState(false)
   const exportClient = useRef<KernelClient | null>(null)
+  const exportBusy = useRef(false)
+  const previewMounted = useRef(true)
   const videoStatus = useVideoEncodeStatus()
   const videoReady = videoStatus === 'available'
   useMotionAudio(clip, clock.current, playing, time, epoch, speed, setError)
@@ -1342,11 +1482,13 @@ export function AnimationPreview({
   }, [])
   useEffect(
     () => () => {
+      previewMounted.current = false
       scrubRef.current?.cleanup()
       scrubRef.current = null
       stopSession()
       exportClient.current?.dispose()
       exportClient.current = null
+      exportBusy.current = false
     },
     [],
   )
@@ -1445,7 +1587,8 @@ export function AnimationPreview({
     setPlaying(false)
   }
   async function exportFrame() {
-    if (exportClient.current) return
+    if (exportBusy.current || exportClient.current) return
+    exportBusy.current = true
     const client = new KernelClient()
     exportClient.current = client
     setExporting(true)
@@ -1477,6 +1620,7 @@ export function AnimationPreview({
       client.dispose()
       if (exportClient.current === client) {
         exportClient.current = null
+        exportBusy.current = false
         setExporting(false)
       }
     }
@@ -1503,6 +1647,8 @@ export function AnimationPreview({
     }
   }
   async function exportOfflineRaster(format: 'gif' | 'apng' | 'zip') {
+    if (exportBusy.current || exportClient.current) return
+    exportBusy.current = true
     const client = new KernelClient()
     exportClient.current = client
     setExporting(true)
@@ -1544,22 +1690,26 @@ export function AnimationPreview({
       client.dispose()
       if (exportClient.current === client) {
         exportClient.current = null
+        exportBusy.current = false
         setExporting(false)
       }
     }
   }
   async function exportVideo(format: 'mp4' | 'webm') {
-    if (exportClient.current) return
-    const probe = await probeDesktopVideoEncode()
-    if (!probe.ok) {
-      setError(probe.message)
-      return
-    }
-    const bridge = probe.bridge
-    const client = new KernelClient()
-    exportClient.current = client
+    if (exportBusy.current || exportClient.current) return
+    exportBusy.current = true
     setExporting(true)
+    let client: KernelClient | null = null
     try {
+      const probe = await probeDesktopVideoEncode()
+      if (!previewMounted.current) return
+      if (!probe.ok) {
+        setError(probe.message)
+        return
+      }
+      const bridge = probe.bridge
+      client = new KernelClient()
+      exportClient.current = client
       const exportSize = resolveMotionExportDimensions(resolutionPreset, size)
       const exportView = fitBounds(bounds, exportSize, { padding: 24, maxZoom: 4 })
       const rendered = await renderMotionFramesWithBlur({
@@ -1593,13 +1743,16 @@ export function AnimationPreview({
       })
       setError('')
     } catch (e) {
-      if (exportClient.current === client) setError(String(e))
+      if (client ? exportClient.current === client : previewMounted.current) setError(String(e))
     } finally {
-      client.dispose()
-      if (exportClient.current === client) {
-        exportClient.current = null
-        setExporting(false)
+      if (client) {
+        client.dispose()
+        if (exportClient.current === client) {
+          exportClient.current = null
+        }
       }
+      exportBusy.current = false
+      if (previewMounted.current) setExporting(false)
     }
   }
   return (
@@ -1696,10 +1849,12 @@ export function AnimationPreview({
             max={clip.delayMs + clip.durationMs}
             step="1"
             value={display}
-            onPointerDown={() => {
+            onPointerDown={(e) => {
+              if ((e.button !== undefined && e.button !== 0) || e.isPrimary === false) return
               // Scrubbing freezes the wall clock while dragging and keeps the
               // released timestamp instead of snapping back to 0% / 100%.
               scrubRef.current?.cleanup()
+              const pointerId = e.pointerId
               const now = performance.now()
               const wasPlaying = playing
               if (wasPlaying) {
@@ -1711,15 +1866,23 @@ export function AnimationPreview({
                 p.beginScrub()
                 p.setScrubProgress(timelineRatio(display - clip.delayMs, clip.durationMs))
               }
-              const handleWindowEnd = () => finishScrub()
+              const handleWindowEnd = (ev: Event) => {
+                const evPointerId = (ev as PointerEvent).pointerId
+                if (pointerId !== undefined && evPointerId !== undefined && evPointerId !== pointerId) return
+                finishScrub()
+              }
+              const handleWindowBlur = () => finishScrub()
               window.addEventListener('pointerup', handleWindowEnd)
               window.addEventListener('pointercancel', handleWindowEnd)
+              window.addEventListener('blur', handleWindowBlur)
               scrubRef.current = {
+                pointerId,
                 wasPlaying,
                 timeMs: display,
                 cleanup: () => {
                   window.removeEventListener('pointerup', handleWindowEnd)
                   window.removeEventListener('pointercancel', handleWindowEnd)
+                  window.removeEventListener('blur', handleWindowBlur)
                 },
               }
             }}
@@ -1736,8 +1899,21 @@ export function AnimationPreview({
                 setTime(t)
               } else seek(t)
             }}
-            onPointerUp={() => finishScrub()}
-            onPointerCancel={() => finishScrub()}
+            onPointerUp={(e) => {
+              const active = scrubRef.current
+              if (!active || (active.pointerId !== undefined && e.pointerId !== undefined && active.pointerId !== e.pointerId)) return
+              finishScrub()
+            }}
+            onPointerCancel={(e) => {
+              const active = scrubRef.current
+              if (!active || (active.pointerId !== undefined && e.pointerId !== undefined && active.pointerId !== e.pointerId)) return
+              finishScrub()
+            }}
+            onLostPointerCapture={(e) => {
+              const active = scrubRef.current
+              if (!active || (active.pointerId !== undefined && e.pointerId !== undefined && active.pointerId !== e.pointerId)) return
+              finishScrub()
+            }}
           />
           <output aria-label={tr('当前动画时间')}>{Math.round(display)} ms</output>
           <AppSelect
@@ -1883,6 +2059,8 @@ export function AnimationPanel({
   }
   emitPreviewRef.current = emitPreview
   const panelExportClient = useRef<KernelClient | null>(null)
+  const panelExportBusy = useRef(false)
+  const panelMounted = useRef(true)
   const videoStatus = useVideoEncodeStatus()
   const videoReady = videoStatus === 'available'
   const clip = clips.find((c) => c.id === selected) || clips[0]
@@ -1896,8 +2074,10 @@ export function AnimationPanel({
   }, [preview, clip?.id])
 
   useEffect(() => () => {
+    panelMounted.current = false
     panelExportClient.current?.dispose()
     panelExportClient.current = null
+    panelExportBusy.current = false
     previewOwner.current = null
     onPreviewSampleRef.current?.(null)
   }, [])
@@ -2001,19 +2181,22 @@ export function AnimationPanel({
   }
 
   async function exportPanelBinary(format: 'gif' | 'apng' | 'zip' | 'mp4' | 'webm') {
-    if (!clip) return
-    let videoBridge: Awaited<ReturnType<typeof probeDesktopVideoEncode>> | null = null
-    if (format === 'mp4' || format === 'webm') {
-      videoBridge = await probeDesktopVideoEncode()
-      if (!videoBridge.ok) {
-        editor.notify(tr(videoBridge.message))
-        return
-      }
-    }
-    const client = new KernelClient()
-    panelExportClient.current = client
+    if (!clip || panelExportBusy.current || panelExportClient.current) return
+    panelExportBusy.current = true
     setPanelExporting(true)
+    let client: KernelClient | null = null
     try {
+      let videoBridge: Awaited<ReturnType<typeof probeDesktopVideoEncode>> | null = null
+      if (format === 'mp4' || format === 'webm') {
+        videoBridge = await probeDesktopVideoEncode()
+        if (!panelMounted.current) return
+        if (!videoBridge.ok) {
+          editor.notify(tr(videoBridge.message))
+          return
+        }
+      }
+      client = new KernelClient()
+      panelExportClient.current = client
       const pageBounds = unionBounds(scene(s.doc, clip.pageId).map((e) => e.bounds))
       const baseSize = {
         width: Math.max(64, Math.min(1920, Math.round(pageBounds.width || 800))),
@@ -2039,12 +2222,14 @@ export function AnimationPanel({
       if (format === 'mp4' || format === 'webm') {
         if (!videoBridge || !videoBridge.ok) return
         const audio = await mixMotionAudio(clip, rendered.plan.durationMs)
+        if (panelExportClient.current !== client) return
         const encoded = await encodeDesktopFrames(videoBridge.bridge, {
           format,
           fps: rendered.plan.fps,
           frames: rendered.pngFrames,
           ...(audio ? { audio } : {}),
         })
+        if (panelExportClient.current !== client) return
         bytes = encoded.bytes
         mime = encoded.mime
         ext = `.${format}`
@@ -2066,13 +2251,18 @@ export function AnimationPanel({
       const name = motionFileName(clip.name, format)
       await saveMotionExportBlob(blob, name, mime, ext, bytes)
     } catch (e) {
-      if (panelExportClient.current === client) editor.notify(e instanceof Error ? tr(e.message) : tr(String(e)))
-    } finally {
-      client.dispose()
-      if (panelExportClient.current === client) {
-        panelExportClient.current = null
-        setPanelExporting(false)
+      if (client ? panelExportClient.current === client : panelMounted.current) {
+        editor.notify(e instanceof Error ? tr(e.message) : tr(String(e)))
       }
+    } finally {
+      if (client) {
+        client.dispose()
+        if (panelExportClient.current === client) {
+          panelExportClient.current = null
+        }
+      }
+      panelExportBusy.current = false
+      if (panelMounted.current) setPanelExporting(false)
     }
   }
 
