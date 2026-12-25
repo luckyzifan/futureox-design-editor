@@ -24,6 +24,25 @@ const MAX_NAME = 80
 const MAX_STARRED = homeOrgLimits.maxHomeStarred
 const MAX_MEMBERSHIPS = homeOrgLimits.maxHomeFolders * 64
 const ID = /^[0-9a-zA-Z._:-]{1,80}$/
+const STORAGE_SCOPE = /^[0-9a-zA-Z._:-]{1,128}$/
+
+/** Home metadata is browser-local for the web build and scoped to an opaque
+ * workspace ID in desktop. `undefined` keeps the legacy unscoped key for
+ * standalone/web callers; `null` or an invalid scope fails closed with no
+ * persistent storage, so one workspace can never read or delete another's data. */
+export function isValidHomeStorageScope(scope: unknown): scope is string {
+  return typeof scope === 'string' && STORAGE_SCOPE.test(scope)
+}
+
+export function homeStorageKey(baseKey: string, scope?: string | null): string | undefined {
+  if (scope === undefined) return baseKey
+  if (!isValidHomeStorageScope(scope)) return undefined
+  return `${baseKey}.workspace.${scope}`
+}
+
+export function homeOrganizationStorageKey(scope?: string | null): string | undefined {
+  return homeStorageKey(HOME_ORGANIZATION_KEY, scope)
+}
 
 export function homeFileFormat(name: string, explicit?: HomeFileFormat): HomeFileFormat {
   if (explicit) return explicit
@@ -100,14 +119,18 @@ export function parseHomeOrganization(raw: unknown): HomeOrganization {
   return pinnedFolders ? { folders, membership, starred, pinnedFolders } : { folders, membership, starred }
 }
 
-export function loadHomeOrganization(storage: Pick<Storage, 'getItem'> | null | undefined): HomeOrganization {
-  if (!storage) return { folders: [], membership: {}, starred: [] }
-  try { return parseHomeOrganization(JSON.parse(storage.getItem(HOME_ORGANIZATION_KEY) || 'null')) }
+export function loadHomeOrganization(storage: Pick<Storage, 'getItem'> | null | undefined, scope?: string | null): HomeOrganization {
+  const key = homeOrganizationStorageKey(scope)
+  if (!storage || !key) return { folders: [], membership: {}, starred: [] }
+  try { return parseHomeOrganization(JSON.parse(storage.getItem(key) || 'null')) }
   catch { return { folders: [], membership: {}, starred: [] } }
 }
 
-export function saveHomeOrganization(storage: Pick<Storage, 'setItem'>, organization: HomeOrganization) {
-  storage.setItem(HOME_ORGANIZATION_KEY, JSON.stringify(parseHomeOrganization(organization)))
+export function saveHomeOrganization(storage: Pick<Storage, 'setItem'>, organization: HomeOrganization, scope?: string | null): boolean {
+  const key = homeOrganizationStorageKey(scope)
+  if (!key) return false
+  storage.setItem(key, JSON.stringify(parseHomeOrganization(organization)))
+  return true
 }
 
 export function createHomeFolder(organization: HomeOrganization, name: string, id: string): HomeOrganization {
