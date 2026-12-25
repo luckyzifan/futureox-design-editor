@@ -762,21 +762,38 @@ describe('Issue #2246: Sketch Fade inspector header, ⌘K & shared style Fade/Mo
     // Sketch vector-edit mode (SketchPointControls) ALSO exposes Fill Rule
     await act(async () => { editor.set({ tool: 'vector' }) })
     await renderInspector()
-    const vecSelect = document.querySelector<HTMLSelectElement>('[data-testid="sketch-point-controls"] [data-testid="vector-fill-rule"] select')!
+    const vecSelect = document.querySelector<HTMLButtonElement>('[data-testid="sketch-point-controls"] [data-testid="vector-fill-rule"] button[aria-label="填充规则"]')!
     expect(vecSelect).not.toBeNull()
-    expect(vecSelect.value).toBe('evenodd')
-    await act(async () => { setNativeSelectValue(vecSelect, 'nonzero') })
+    expect(vecSelect.dataset.value).toBe('evenodd')
+    const chooseFillRule = async (trigger: HTMLButtonElement, value: string) => {
+      await act(async () => trigger.click())
+      const option = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')].find(item => item.dataset.value === value)
+      expect(option).toBeTruthy()
+      await act(async () => option!.click())
+    }
+    await chooseFillRule(vecSelect, 'nonzero')
     expect(editor.state.doc.nodes[closedA.id].network?.fillRule).toBe('nonzero')
     await act(async () => { editor.set({ tool: 'select' }) })
 
-    // Multi-selection with mixed fill rules displays 'mixed' and updates unlocked vectors atomically
+    // A locked mixed selection is disabled by the Sketch inspector scope.
+    // Verify the real user boundary before editing the unlocked pair.
     await act(async () => { editor.select([closedA.id, closedB.id, lockedClosed.id]) })
     expect(selectionFillRuleState(editor.state.doc, editor.state.selection, editor.parentMap()).value).toBe('mixed')
     await renderInspector()
-    const multiSelect = document.querySelector<HTMLSelectElement>('[data-testid="vector-fill-rule"] select')!
-    expect(multiSelect).not.toBeNull()
-    expect(multiSelect.value).toBe('mixed')
-    await act(async () => { setNativeSelectValue(multiSelect, 'evenodd') })
+    const multiTrigger = () => document.querySelector<HTMLButtonElement>('[data-testid="vector-fill-rule"] button[aria-label="填充规则"]')!
+    expect(multiTrigger()).not.toBeNull()
+    expect(multiTrigger().dataset.value).toBe('mixed')
+    expect(multiTrigger().matches(':disabled')).toBe(true)
+    const lockedSnapshot = editor.state.doc
+    await act(async () => multiTrigger().click())
+    expect(editor.state.doc).toBe(lockedSnapshot)
+    expect(document.querySelector('[role="listbox"] [role="option"][data-value="evenodd"]')).toBeNull()
+
+    await act(async () => { editor.select([closedA.id, closedB.id]) })
+    await renderInspector()
+    expect(multiTrigger().dataset.value).toBe('mixed')
+    expect(multiTrigger().matches(':disabled')).toBe(false)
+    await chooseFillRule(multiTrigger(), 'evenodd')
     expect(editor.state.doc.nodes[closedA.id].network?.fillRule).toBe('evenodd')
     expect(editor.state.doc.nodes[closedB.id].network?.fillRule).toBe('evenodd')
     // Locked vector remains untouched!
