@@ -5,7 +5,7 @@
  * changing artwork pixels or renderer semantics. */
 import { clippedEntryBounds } from './canvas-measurement-space'
 import { apply, inverse } from './geometry'
-import type { DesignDocument, Matrix, Point } from './model'
+import { uid, type DesignDocument, type Matrix, type Point } from './model'
 
 export const DEV_MEASURES_EXTENSION = 'design.futureox/dev-measures'
 export const DEV_MEASURE_LIMIT = 512
@@ -126,6 +126,38 @@ export function removeDevMeasure(document: DesignDocument, id: string): boolean 
   if (next.length === current.length) return false
   writeDevMeasures(document, next)
   return true
+}
+
+/** Drop Dev Mode measurements whose owning page no longer exists in `document`. */
+export function pruneDevMeasures(document: DesignDocument): boolean {
+  const current = readDevMeasures(document)
+  if (!current.length) return false
+  const validPages = new Set(document.pages.map(page => page.id))
+  const kept = current.filter(item => validPages.has(item.pageId))
+  if (kept.length === current.length) return false
+  writeDevMeasures(document, kept)
+  return true
+}
+
+/** Clone page-owned Dev Mode measurements from `sourcePageId` onto `targetPageId`. */
+export function clonePageDevMeasures(
+  source: DesignDocument,
+  target: DesignDocument,
+  sourcePageId: string,
+  targetPageId: string,
+): void {
+  const sourceMeasures = readDevMeasures(source).filter(item => item.pageId === sourcePageId)
+  if (!sourceMeasures.length) return
+  const current = readDevMeasures(target)
+  const usedIds = new Set(current.map(item => item.id))
+  const clones: DevMeasure[] = []
+  for (const item of sourceMeasures) {
+    let id = uid()
+    while (usedIds.has(id)) id = uid()
+    usedIds.add(id)
+    clones.push({ id, pageId: targetPageId, from: { ...item.from }, to: { ...item.to } })
+  }
+  writeDevMeasures(target, [...current, ...clones])
 }
 
 function clipBoundsForDevMeasure(

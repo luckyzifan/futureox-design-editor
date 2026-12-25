@@ -3,9 +3,11 @@ import { collectFlattenTargets } from './shape-builder'
 import { copyFlattenStyleMetadata, flattenEditableNetworks, flattenMixedOperands, flattenOperandNode } from './commands/flatten-command'
 import { runOutlineCommand } from './commands/outline-command'
 import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake'
-import { type DesignDocument, type DesignNode, type Point, container, node } from './model'
+import { type DesignDocument, type DesignNode, type Point, container, defaultSizing, localizedGeneratedName, node } from './model'
 import { cloneValue } from './draft'
 import { allParents, worldMatrix, multiply, inverse, bounds, contoursToNetwork } from './geometry'
+import { interfacePreference } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
 import { isSketchHotspot } from './sketch-hotspot'
 import type { Editor } from './engine'
 
@@ -174,7 +176,11 @@ export async function applyGeometry({ editor, disposed, runGeometry }: GeometryA
     editor.group(false, operation)
     return
   }
-  if (editor.state.busy) return
+  if (editor.state.busy || editor.interactionActive) return
+  if (editor.readOnly) {
+    editor.notify('当前文档为只读', { key: 'geometryReadOnly' })
+    return
+  }
   if (operation === 'outline') {
     await runOutlineCommand({
       doc: () => editor.state.doc,
@@ -195,21 +201,41 @@ export async function applyGeometry({ editor, disposed, runGeometry }: GeometryA
   const ids = editor.topSelection(),
     d = editor.state.doc
   if (ids.length < 2) return
-  if (ids.some((id) => container(d.nodes[id]) || d.nodes[id].kind === 'text')) {
+  const parents = allParents(d),
+    parent = parents.get(ids[0])
+  if (!parent || ids.some((id) => !parents.get(id))) return
+  if (ids.some((id) => parents.get(id) !== parent)) {
+    editor.notify('几何运算需要选择同一容器内的图层', { key: 'geometrySameParent' })
+    return
+  }
+  if (ids.some((id) => isEffectivelyLocked(d, id, parents))) {
+    editor.notify('所选图层已锁定', { key: 'geometryLocked' })
+    return
+  }
+  if (ids.some((id) => {
+    const n = d.nodes[id]
+    return !n || container(n) || n.kind === 'text' || n.kind === 'slice' ||
+      !!n.instance || !!n.instanceOrigin || !!n.component || !!n.componentSet || isSketchHotspot(d, n)
+  })) {
     editor.notify('请选择形状或矢量图层', { key: 'geometrySelection' })
     return
   }
-  const parents = allParents(d),
-    parent = parents.get(ids[0])!
-  if (ids.some((id) => !parents.get(id))) return
-  if (ids.some((id) => parents.get(id) !== parent)) {
-    editor.notify('几何运算需要选择同一容器内的图层', { key: 'geometrySameParent' })
+  if (ids.some((id) => !!d.nodes[id]?.repeat)) {
+    editor.notify('布尔操作内部的重复需先显式展开', { key: 'geometryRepeatUnsupported' })
+    return
+  }
+  if (ids.some((id) => !!d.nodes[id]?.mask || !!d.nodes[id]?.maskType)) {
+    editor.notify('请先将蒙版内容转换为独立矢量', { key: 'geometryMaskUnsupported' })
     return
   }
   const siblings = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
   ids.sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
   const position = Math.min(...ids.map((id) => siblings.indexOf(id)))
   const parentMatrix = worldMatrix(d, parent, parents)
+  const parentNode = d.nodes[parent]
+  const inLayoutParent = !!parentNode?.layout && parentNode.layout.mode !== 'none'
+  const donor = d.nodes[ids[0]]
+  const { locale } = interfacePreference.getSnapshot()
   const before = d, epoch = editor.sessionGeneration
   const current = () => !disposed() && editor.sessionGeneration === epoch
   editor.set({ busy: true, message: '正在计算几何…' })
@@ -217,7 +243,7 @@ export async function applyGeometry({ editor, disposed, runGeometry }: GeometryA
     if (!current()) return
     const payload = {
       operation,
-      nodes: ids.map((id) => ({ ...d.nodes[id], transform: worldMatrix(d, id) })),
+      nodes: ids.map((id) => ({ ...d.nodes[id], transform: worldMatrix(d, id, parents) })),
     }
     const results = await runGeometry(payload)
     if (!current()) return
@@ -227,16 +253,17 @@ export async function applyGeometry({ editor, disposed, runGeometry }: GeometryA
       if (!result.length) continue
       const box = bounds(result.flat())
       const n = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
-      n.name = operation === 'divide'
-        ? '构建区域'
-        : ({ union: '联合', subtract: '减去顶层', intersect: '交集', exclude: '排除交集' } as const)[operation]
+      n.name = localizedGeneratedName(locale, '构建区域', 'Shape')
       n.network = contoursToNetwork(result.map((ps) => ps.map((p) => ({ x: p.x - box.x, y: p.y - box.y }))))
-      n.fills = cloneValue(d.nodes[ids[0]].fills)
-      n.strokes = cloneValue(d.nodes[ids[0]].strokes)
-      n.opacity = d.nodes[ids[0]].opacity
-      n.blend = d.nodes[ids[0]].blend
-      n.effects = cloneValue(d.nodes[ids[0]].effects)
       n.transform = multiply(inverse(parentMatrix), n.transform)
+      n.fills = bakePaintsForTarget(d, parent, parents, donor, donor.fills, n)
+      n.strokes = bakeStrokesForTarget(d, parent, parents, donor, donor.strokes, n)
+      n.opacity = donor.opacity
+      n.blend = donor.blend
+      n.effects = cloneValue(donor.effects)
+      if (inLayoutParent && donor.sizing?.absolute) {
+        n.sizing = { ...defaultSizing(), absolute: true }
+      }
       replacements.push(n)
     }
     editor.change(

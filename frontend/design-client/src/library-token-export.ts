@@ -14,10 +14,12 @@ import {
   blendModes,
   defaultTextStyle,
   validColorControls,
+  validListStartOffset,
   validZoomBlur,
   type DesignDocument,
   type Stroke,
 } from './model'
+import { shaderError, type ShaderDefinition } from './shader-model'
 import { isPrototypeEasing, parseBezierEasing } from './prototype'
 import { readDtcgTokenMetadata } from './variable-tokens'
 import { utf8ByteLength } from './shared/encoding'
@@ -120,16 +122,17 @@ const unsafeKeys = new Set(['__proto__', 'constructor', 'prototype'])
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const colorInterpolationModes = new Set(['rgb', 'oklab', 'oklch'])
 const spreadMethods = new Set(['pad', 'repeat', 'reflect'])
-const paintKinds = new Set(['solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh', 'pattern'])
+const paintKinds = new Set(['solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh', 'pattern', 'shader'])
 const paintFits = new Set(['cover', 'contain', 'stretch'])
 const strokeAligns = new Set(['inside', 'center', 'outside'])
+const strokeSides = new Set(['top', 'right', 'bottom', 'left'])
 const strokeCaps = new Set(['butt', 'round', 'square'])
 const strokeJoins = new Set(['miter', 'round', 'bevel'])
 const strokeMarkers = new Set(['none', 'arrow', 'triangle', 'reversed-triangle', 'circle', 'open-circle', 'diamond', 'square', 'open-square', 'bar'])
 const blendModeSet = new Set<string>(blendModes)
 const effectKinds = new Set([
   'shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture',
-  'color-controls', 'gaussian-blur', 'motion-blur', 'zoom-blur',
+  'color-controls', 'gaussian-blur', 'motion-blur', 'zoom-blur', 'shader',
 ])
 const gridAxes = new Set(['column', 'row', 'uniform'])
 const gridAlignments = new Set(['start', 'end', 'center', 'stretch'])
@@ -141,7 +144,7 @@ const wrapStyles = new Set(['auto', 'balance', 'pretty'])
 const truncations = new Set(['none', 'ending'])
 const writingModes = new Set(['horizontal', 'vertical'])
 const leadingTrims = new Set(['standard', 'cap-height'])
-const textLists = new Set(['bullet', 'ordered'])
+const textLists = new Set(['bullet', 'ordered', 'checklist'])
 const noiseKinds = new Set(['figma', 'gabor', 'perlin'])
 const glassMaterials = new Set(['clear', 'tinted', 'custom'])
 
@@ -471,6 +474,11 @@ function encodeVariables(
 ) {
   const managed = !!doc.colorManagement
   const modes = target.collection.modes
+  const chainSet = new Set(
+    target.collection.extendsCollectionId
+      ? collectionInheritanceChain(system, target.collectionId)
+      : [target.collectionId],
+  )
   const exported = new Map<string, string[]>()
   const seenPaths = new Map<string, string>()
   for (const entry of entries) {
@@ -506,6 +514,17 @@ function encodeVariables(
           type = dtcgTypeForVariable(variable.kind, raw)
           value = `{variables.${mode}.${targetParts.join('.')}}`
           extensions['com.futureox.alias'] = { variableId: alias, collectionId: targetVar.collection }
+        } else if (chainSet.has(targetVar.collection) && targetVar.hiddenFromPublishing === true) {
+          let resolved: unknown
+          try {
+            const activeModes = { ...system.activeModes, [target.collectionId]: mode }
+            resolved = resolveVariableValue(system, alias, activeModes, new Set<string>(), target.collectionId)
+          } catch {
+            fail('variable-alias-invalid', alias)
+          }
+          const encoded = encodeVariableLiteral(variable.kind, resolved, managed, variable.name)
+          type = encoded.type
+          value = encoded.value
         } else {
           const targetCollection = system.collections?.[targetVar.collection]
           if (!targetCollection || typeof targetCollection.name !== 'string' || !targetCollection.name ||
@@ -612,7 +631,7 @@ function encodeVariableLiteral(kind: string, raw: unknown, managed: boolean, nam
 }
 
 const paintKeys = new Set([
-  'id', 'kind', 'colorInterpolation', 'spreadMethod', 'transform', 'color', 'opacity', 'visible',
+  'id', 'kind', 'shader', 'colorInterpolation', 'spreadMethod', 'transform', 'color', 'opacity', 'visible',
   'angle', 'stops', 'image', 'video', 'videoSettings', 'fit', 'blend', 'adjust', 'tile',
   'sourceNodeId', 'mesh',
 ])
@@ -627,6 +646,34 @@ const tileModes = new Set(['none', 'grid', 'stagger_horizontal', 'stagger_vertic
 const tileAlignments = new Set(['start', 'center', 'end'])
 const meshKeys = new Set(['rows', 'columns', 'points'])
 const meshPointKeys = new Set(['x', 'y', 'color', 'opacity'])
+
+function encodeShader(value: unknown, code: LibraryTokenExportErrorCode, label: string): Record<string, unknown> {
+  if (shaderError(value)) fail(code, label)
+  const shader = value as ShaderDefinition
+  const out: Record<string, unknown> = {
+    id: shader.id,
+    name: shader.name,
+    language: shader.language,
+    source: shader.source,
+  }
+  if (shader.version !== undefined) out.version = shader.version
+  if (shader.entryPoint !== undefined) out.entryPoint = shader.entryPoint
+  if (shader.uniforms !== undefined) {
+    out.uniforms = shader.uniforms.map(uniform => {
+      const entry: Record<string, unknown> = {
+        key: uniform.key,
+        type: uniform.type,
+        value: Array.isArray(uniform.value) ? [...uniform.value] : uniform.value,
+      }
+      if (uniform.label !== undefined) entry.label = uniform.label
+      if (uniform.min !== undefined) entry.min = uniform.min
+      if (uniform.max !== undefined) entry.max = uniform.max
+      if (uniform.step !== undefined) entry.step = uniform.step
+      return entry
+    })
+  }
+  return out
+}
 
 function encodePaint(value: unknown, managed: boolean, code: LibraryTokenExportErrorCode): Record<string, unknown> {
   if (!isRecord(value)) fail(code, 'paint')
@@ -741,12 +788,14 @@ function encodePaint(value: unknown, managed: boolean, code: LibraryTokenExportE
       }),
     }
   }
+  if (value.shader !== undefined) out.shader = encodeShader(value.shader, code, 'paint.shader')
+  else if (kind === 'shader') fail(code, 'paint.shader')
   if (value.sourceNodeId !== undefined) out.sourceNodeId = requiredString(value.sourceNodeId, code, 'paint.sourceNodeId')
   return out
 }
 
 const strokeKeys = new Set([
-  'sideWeights', 'startMarker', 'endMarker', 'id', 'paint', 'width', 'align', 'cap', 'startCap', 'endCap', 'join',
+  'sideWeights', 'strokeSide', 'startMarker', 'endMarker', 'id', 'paint', 'width', 'align', 'cap', 'startCap', 'endCap', 'join',
   'miterLimit', 'dash', 'dashOffset', 'centerDashes', 'widthProfile', 'visible',
 ])
 const widthPointKeys = new Set(['position', 'left', 'right'])
@@ -787,6 +836,10 @@ function encodeStroke(value: unknown, managed: boolean, code: LibraryTokenExport
   if (stroke.miterLimit !== undefined) out.miterLimit = finite(stroke.miterLimit, code, 'stroke.miterLimit')
   if (stroke.centerDashes !== undefined) out.centerDashes = optionalBoolean(stroke.centerDashes, code, 'stroke.centerDashes')
   if (stroke.sideWeights !== undefined) out.sideWeights = stroke.sideWeights.map(item => dimension(finite(item, code, 'stroke.sideWeights')))
+  if (stroke.strokeSide !== undefined) {
+    if (typeof stroke.strokeSide !== 'string' || !strokeSides.has(stroke.strokeSide)) fail(code, 'stroke.strokeSide')
+    out.strokeSide = stroke.strokeSide
+  }
   if (stroke.startMarker !== undefined) {
     if (!strokeMarkers.has(stroke.startMarker)) fail(code, 'stroke.startMarker')
     out.startMarker = stroke.startMarker
@@ -823,7 +876,7 @@ function validateStrokeShape(value: Record<string, unknown>, code: LibraryTokenE
 
 const effectKeys = new Set([
   'shadowKnockout', 'sketchShadowOffset', 'sketchBackdrop', 'zoomBlur', 'motionAngle',
-  'motionZoomOrigin', 'colorControls', 'id', 'kind', 'visible', 'radius', 'x', 'y', 'spread',
+  'motionZoomOrigin', 'colorControls', 'id', 'kind', 'shader', 'visible', 'radius', 'x', 'y', 'spread',
   'color', 'opacity', 'blend', 'amount', 'glass', 'texture', 'noise', 'gradientBlur',
   'inactiveGradientBlur', 'showShadowBehindNode',
 ])
@@ -964,6 +1017,8 @@ function encodeEffect(value: unknown, managed: boolean, code: LibraryTokenExport
       parameters: encodeGradientBlur(value.inactiveGradientBlur.parameters, code),
     }
   }
+  if (value.shader !== undefined) out.shader = encodeShader(value.shader, code, 'effect.shader')
+  else if (value.kind === 'shader') fail(code, 'effect.shader')
   return out
 }
 
@@ -993,6 +1048,7 @@ function encodeGrid(value: unknown, managed: boolean, code: LibraryTokenExportEr
 
 const textStyleKeys = new Set([
   'verticalAlign', 'textCase', 'paragraphSpacing', 'paragraphIndent', 'list', 'listLevel',
+  'listStartOffset', 'isFirstLineOfList', 'checklistChecked',
   'listSpacing', 'listStart', 'listPrefix', 'listSuffix', 'listBullet', 'listNumberStyle',
   'fontId', 'fallbacks', 'weight', 'italic', 'lineHeight', 'lineHeightPixels',
   'lineBoxBaseline', 'lineHeightAuto', 'letterSpacing', 'wrap', 'wrapStyle', 'truncation',
@@ -1070,6 +1126,16 @@ function encodeTextStyle(
       fail(code, 'textStyle.listLevel')
     extras.listLevel = value.listLevel
   }
+  if (value.listStartOffset !== undefined) {
+    if (!validListStartOffset(value.listStartOffset)) fail(code, 'textStyle.listStartOffset')
+    extras.listStartOffset = value.listStartOffset
+  }
+  if (value.isFirstLineOfList !== undefined) {
+    extras.isFirstLineOfList = optionalBoolean(value.isFirstLineOfList, code, 'textStyle.isFirstLineOfList')
+  }
+  if (value.checklistChecked !== undefined) {
+    extras.checklistChecked = optionalBoolean(value.checklistChecked, code, 'textStyle.checklistChecked')
+  }
   if (value.listSpacing !== undefined) extras.listSpacing = finite(value.listSpacing, code, 'textStyle.listSpacing')
   if (value.listStart !== undefined) {
     if (value.list !== 'ordered' || !validListStart(value.listStart)) fail(code, 'textStyle.listStart')
@@ -1085,11 +1151,11 @@ function encodeTextStyle(
     extras.listBullet = value.listBullet
   }
   if (value.listPrefix !== undefined) {
-    if ((value.list !== 'bullet' && value.list !== 'ordered') || !validListAffix(value.listPrefix)) fail(code, 'textStyle.listPrefix')
+    if ((value.list !== 'bullet' && value.list !== 'ordered' && value.list !== 'checklist') || !validListAffix(value.listPrefix)) fail(code, 'textStyle.listPrefix')
     extras.listPrefix = value.listPrefix
   }
   if (value.listSuffix !== undefined) {
-    if ((value.list !== 'bullet' && value.list !== 'ordered') || !validListAffix(value.listSuffix)) fail(code, 'textStyle.listSuffix')
+    if ((value.list !== 'bullet' && value.list !== 'ordered' && value.list !== 'checklist') || !validListAffix(value.listSuffix)) fail(code, 'textStyle.listSuffix')
     extras.listSuffix = value.listSuffix
   }
   if (value.italic !== undefined) extras.italic = optionalBoolean(value.italic, code, 'textStyle.italic')
@@ -1863,6 +1929,7 @@ function buildDocumentCss(doc: DesignDocument, scope: DocumentTokenScope, header
   }
   const cssNames = buildCssVariableNameMap(targets, entriesByTarget, multi)
   const blocks: string[] = []
+  const multiRootDeclarations: string[] = []
   for (const target of targets) {
     const entries = entriesByTarget.get(target.collectionId) ?? []
     const modes = [target.collection.defaultMode, ...target.collection.modes.filter(mode => mode !== target.collection.defaultMode)]
@@ -1877,6 +1944,9 @@ function buildDocumentCss(doc: DesignDocument, scope: DocumentTokenScope, header
         declarations.push(`  ${name}: ${value};`)
       }
       if (!declarations.length) continue
+      if (multi && mode === target.collection.defaultMode) {
+        multiRootDeclarations.push(...declarations)
+      }
       const selector = !multi && mode === target.collection.defaultMode
         ? ':root'
         : multi
@@ -1884,6 +1954,9 @@ function buildDocumentCss(doc: DesignDocument, scope: DocumentTokenScope, header
           : `[data-mode="${cssAttr(mode)}"]`
       blocks.push(`${selector} {\n${declarations.join('\n')}\n}`)
     }
+  }
+  if (multi && multiRootDeclarations.length) {
+    blocks.unshift(`:root {\n${multiRootDeclarations.join('\n')}\n}`)
   }
   const css = `${header}\n\n${blocks.join('\n\n')}${blocks.length ? '\n' : ''}`
   if (utf8ByteLength(css) > MAX_LIBRARY_TOKEN_BYTES) fail('output-too-large')

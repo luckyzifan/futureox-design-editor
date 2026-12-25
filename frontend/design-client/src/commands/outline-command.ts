@@ -16,7 +16,7 @@ import { pathNetwork } from '../path-network'
 import { applyTextOutlines, planTextOutlines, type OutlinePlan as TextOutlinePlan } from '../sketch-flatten-bitmap'
 import { strokeHasInk } from '../stroke-ink'
 import { interfacePreference } from '../interface-preference'
-import { contourVector, flattenMixedOperands } from './flatten-command'
+import { contourVector, flattenMixedOperands, isCompatibleVectorBinding } from './flatten-command'
 
 type GeometryRunner = (payload: unknown) => Promise<Point[][][]>
 
@@ -48,6 +48,26 @@ interface OutlineStyle { source: DesignNode; paint: DesignNode['strokes'][number
 
 function structuralSource(source: DesignNode): boolean {
   return ['frame', 'section', 'group'].includes(source.kind) || (!!source.booleanOperation && source.children.length > 0)
+}
+
+function copyOutlineMetadata(target: DesignNode, source: DesignNode): void {
+  if (source.styleRefs?.effects) {
+    target.styleRefs = { ...(target.styleRefs ?? {}), effects: source.styleRefs.effects }
+  }
+  if (source.bindings) {
+    const bindings: Record<string, string> = {}
+    const allowOpacity = target.opacity === source.opacity
+    for (const [key, varId] of Object.entries(source.bindings)) {
+      if ((key === 'visible' || key === 'opacity' || key.startsWith('effects.')) &&
+          isCompatibleVectorBinding(target, key, allowOpacity)) {
+        bindings[key] = varId
+      }
+    }
+    if (Object.keys(bindings).length) target.bindings = cloneValue(bindings)
+  }
+  if (source.variableModes !== undefined) {
+    target.variableModes = cloneValue(source.variableModes)
+  }
 }
 
 async function resolvedBooleanPayload(
@@ -107,6 +127,10 @@ function buildGeometryOutlinePlan(
     delete fill.styleRefs
     delete fill.sketchLayerStyleOverridden
     delete fill.booleanOperation
+    delete fill.repeat
+    delete fill.variableModes
+    delete fill.maskChain
+    delete fill.sketchFade
     fill.children = []
     parts.get(id)?.push(fill)
   }
@@ -137,6 +161,8 @@ function buildGeometryOutlinePlan(
       outline.opacity = source.opacity
       outline.blend = source.blend
       outline.visible = source.visible
+      if (source.repeat !== undefined) outline.repeat = cloneValue(source.repeat)
+      copyOutlineMetadata(outline, source)
       const parent = doc.nodes[parents.get(source.id) ?? '']
       if (parent?.layout && parent.layout.mode !== 'none') {
         outline.sizing = { ...defaultSizing(), absolute: true }
@@ -194,7 +220,8 @@ function buildGeometryOutlinePlan(
       // Outline keeps the layer's mask-chain and Sketch fade semantics (#5832).
       if (source.maskChain != null) group.maskChain = source.maskChain
       if (source.sketchFade != null) group.sketchFade = cloneValue(source.sketchFade)
-      group.variableModes = cloneValue(source.variableModes)
+      if (source.repeat !== undefined) group.repeat = cloneValue(source.repeat)
+      copyOutlineMetadata(group, source)
       group.sizing = cloneValue(source.sizing)
       group.constraints = cloneValue(source.constraints)
       group.fills = []
@@ -207,6 +234,10 @@ function buildGeometryOutlinePlan(
         child.effects = []
         child.mask = false
         delete child.maskType
+        delete child.maskChain
+        delete child.sketchFade
+        delete child.repeat
+        delete child.variableModes
         delete child.sizing
         delete child.constraints
       }
@@ -225,6 +256,8 @@ function buildGeometryOutlinePlan(
         // Single-result outlines still carry the source mask chain and fade (#5832).
         if (source.maskChain != null) child.maskChain = source.maskChain
         if (source.sketchFade != null) child.sketchFade = cloneValue(source.sketchFade)
+        if (source.repeat !== undefined) child.repeat = cloneValue(source.repeat)
+        copyOutlineMetadata(child, source)
         child.sizing = cloneValue(source.sizing)
         child.constraints = cloneValue(source.constraints)
       }

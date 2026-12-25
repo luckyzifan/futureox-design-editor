@@ -27,7 +27,9 @@ const HOTSPOT_STRIPPED_BINDING_PREFIXES = [
   'textRuns.',
   'radii.',
   'layout.',
+  'layoutGrid.',
   'layoutGrids.',
+  'sizing.',
   'componentOverrides.',
   'componentVariants.',
   'componentVariant.',
@@ -59,6 +61,21 @@ export function subtreeHasComponentSource(doc: DesignDocument, node: DesignNode)
   return false
 }
 
+/** Converting to a hotspot deletes every descendant; refuse containers that
+ * still hold any locked child so locked layers are never silently deleted. */
+export function subtreeHasLockedChild(doc: DesignDocument, node: DesignNode): boolean {
+  const queue = [...node.children]
+  while (queue.length) {
+    const id = queue.pop()
+    if (id === undefined) continue
+    const child = doc.nodes[id]
+    if (!child) continue
+    if (child.locked) return true
+    queue.push(...child.children)
+  }
+  return false
+}
+
 /** Use the same paintless rectangle layer and metadata the Sketch importer produces.
  * Preserves existing prototype flows when converting an existing layer to a hotspot (#5152). */
 export function authorSketchHotspot(doc: DesignDocument, node: DesignNode) {
@@ -82,6 +99,8 @@ export function authorSketchHotspot(doc: DesignDocument, node: DesignNode) {
     node.children = []
   }
   node.kind = 'rectangle'
+  node.width = Number.isFinite(node.width) ? Math.max(0.01, node.width) : 0.01
+  node.height = Number.isFinite(node.height) ? Math.max(0.01, node.height) : 0.01
   node.name = presentChrome('热区', interfacePreference.getSnapshot().locale)
   node.fills = []
   node.strokes = []
@@ -93,6 +112,9 @@ export function authorSketchHotspot(doc: DesignDocument, node: DesignNode) {
   node.text = ''
   node.fontSize = 16
   delete node.cornerRadius
+  delete node.autoCorners
+  delete node.cornerStyle
+  delete node.cornerStyles
   delete node.textStyle
   delete node.textRuns
   delete node.textPath
@@ -101,17 +123,33 @@ export function authorSketchHotspot(doc: DesignDocument, node: DesignNode) {
   delete node.vectorBrush
   delete node.booleanOperation
   delete node.maskType
+  delete node.maskChain
   delete node.styleRefs
+  delete node.sketchLayerStyleOverridden
+  delete node.sketchTextStyleOverridden
   delete node.layout
+  delete node.layoutGrid
   delete node.layoutGrids
+  delete node.guides
   delete node.dynamicStroke
   delete node.pathOffset
   delete node.strokeWeights
   delete node.arc
+  delete node.repeat
+  delete node.spatial
+  delete node.connector
+  delete node.board
+  delete node.codeLayer
+  delete node.exportSettings
+  delete node.variableModes
+  delete node.sketchFade
+  delete node.sketchData
+  delete node.devStatus
   delete node.prototypeOverflow
   delete node.instance
   delete node.component
   delete node.componentSet
+  delete (node as Record<string, unknown>).slot
   if (node.bindings) {
     for (const key of Object.keys(node.bindings)) {
       if (isInvalidHotspotBinding(key)) delete node.bindings[key]
@@ -122,7 +160,12 @@ export function authorSketchHotspot(doc: DesignDocument, node: DesignNode) {
   deleteSketchNodeBinding(doc, node, 'sketchSourceBitmap')
   deleteSketchNodeBinding(doc, node, 'sketchModernLayout')
   deleteSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding)
-  node.sizing = { ...defaultSizing(), absolute: true }
+  const parent = Object.values(doc.nodes).find(candidate => candidate.children.includes(node.id))
+  if (parent?.layout && parent.layout.mode !== 'none') {
+    node.sizing = { ...defaultSizing(), absolute: true }
+  } else {
+    delete node.sizing
+  }
   setSketchNodeBinding(doc, node, 'sketchSourceHotspot', 'true')
   pruneAnimations(doc)
   if (removed.size) {

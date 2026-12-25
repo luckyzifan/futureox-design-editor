@@ -8,7 +8,8 @@ export const FIG_DEV_MEASURES_META_KEY = 'futureox_dev_measures'
  * Figma wire format has no field for. Native Figma ignores this meta key. The
  * archive bytes stay untouched when no measurements exist. */
 export function injectFigDevMeasures(bytes: Uint8Array, document: DesignDocument): Uint8Array {
-  const measures = readDevMeasures(document)
+  const validPages = new Set(document.pages.map(page => page.id))
+  const measures = readDevMeasures(document).filter(item => validPages.has(item.pageId))
   if (!measures.length) return bytes
   try {
     const files = unzipSync(bytes)

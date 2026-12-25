@@ -34,6 +34,7 @@ import { allParents, seedDraftParentMap, worldMatrix } from '../geometry'
 import { authoredWorldBounds, regionCandidates } from './region-query'
 import type { Bounds } from '../model'
 import { duplicateGraph, type GraphCopy } from '../duplicate-graph'
+import { pruneDevMeasures } from '../dev-measures'
 import { canDeletePage, firstRealPageId, pageCountWithoutDividers } from '../fig-document'
 import { equalValue, produceDocumentDraft } from '../document-patch'
 import { immutableDocument } from '../immutable-document'
@@ -447,6 +448,7 @@ const coreExtensions: AutomationExtension[] = [
     if (!canDeletePage(doc, page.id)) fail('last_page', 'At least one page must remain')
     const removedIds = page.children.length ? removeNodes(doc, [...page.children]) : []
     doc.pages.splice(doc.pages.indexOf(page), 1)
+    pruneDevMeasures(doc)
     if (ctx.pageId === page.id) { ctx.pageId = firstRealPageId(doc); ctx.selection = [] }
     return { id: page.id, removedIds }
   }),
@@ -458,7 +460,7 @@ const coreExtensions: AutomationExtension[] = [
     const page = getPage(doc, p.id), content = copyGraph(doc, page.children), copy = { ...structuredClone(page), id: uniqueId(doc),
       name: p.name === undefined ? `${page.name} copy`.slice(0, 200) : text(p.name, 'name', 200), children: [] as string[] }
     doc.pages.splice(doc.pages.indexOf(page) + 1, 0, copy)
-    const result = duplicateGraph(doc, content, { page: copy.id })
+    const result = duplicateGraph(doc, content, { page: copy.id, sourcePageId: page.id })
     ctx.createdIds.push(copy.id, ...result.ids.values())
     return { id: copy.id, roots: result.roots, idMap: Object.fromEntries(result.ids) }
   }),

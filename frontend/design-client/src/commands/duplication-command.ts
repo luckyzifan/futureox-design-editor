@@ -182,6 +182,7 @@ export function copyForDuplication(doc: DesignDocument, roots: string[], mutable
   }
   if (doc.prototype) source.prototype = { ...doc.prototype, interactions: { ...doc.prototype.interactions } }
   if (doc.animations) source.animations = doc.animations.map(clip => ({ ...clip, tracks: [...clip.tracks] }))
+  if (doc.reviews) source.reviews = [...doc.reviews]
   return { nodes, roots, document: source, parents }
 }
 export function prepareDuplication(doc: DesignDocument, selected: readonly string[], intent: DuplicationIntent,

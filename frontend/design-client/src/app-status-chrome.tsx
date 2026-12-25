@@ -12,7 +12,7 @@ import type { Editor } from './engine'
 /** Structured statuses that are errors, refusals, progress or pending choices.
  * They remain visible until the user acts or the producer replaces them. */
 const PERSISTENT_STATUS_KEYS = new Set<string>([
-  'flattenSameParent', 'flattenUnsupported', 'flattenNoShapes', 'flattenNoOutline', 'geometrySelection', 'geometrySameParent', 'flattenLimit',
+  'flattenSameParent', 'flattenUnsupported', 'flattenNoShapes', 'flattenNoOutline', 'geometrySelection', 'geometrySameParent', 'geometryReadOnly', 'geometryLocked', 'geometryRepeatUnsupported', 'geometryMaskUnsupported', 'flattenLimit',
   'confirmChanged', 'readChanged', 'openHandleUnavailable', 'closePendingCalculation', 'closeChanged', 'fileOperationBusy',
   'saveDuringDrag', 'diskFileChanged', 'noDiskVersion', 'restoreDuringDrag', 'switchDuringDrag',
   'openBlockedActiveOperation', 'imageImportBlockedActiveOperation', 'finishOrCancelDrag',

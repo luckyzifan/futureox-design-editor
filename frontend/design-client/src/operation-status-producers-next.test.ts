@@ -20,7 +20,7 @@ const geometry = readFileSync(new URL('./editor-geometry-actions.ts', import.met
 const sources: Record<OperationStatus['key'], string> = {
  flattenSameParent: geometry, flattenUnsupported: geometry, flattenNoShapes: geometry,
  noCommentsToExport: persistence,
- flattenNoOutline: geometry, geometrySelection: geometry, geometrySameParent: geometry, flattenLimit: geometry,
+ flattenNoOutline: geometry, geometrySelection: geometry, geometrySameParent: geometry, geometryReadOnly: geometry, geometryLocked: geometry, geometryRepeatUnsupported: geometry, geometryMaskUnsupported: geometry, flattenLimit: geometry,
  confirmChanged: desktopSession,
  librarySaved: desktopSession,
  revisionRestoredWithChanges: desktopSession,

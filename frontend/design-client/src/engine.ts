@@ -1503,7 +1503,7 @@ export class Editor {
               if (cur && pageIds.has(cur) && r.pageId !== cur) r.pageId = cur
             }
           }
-          draft.reviews=draft.reviews.filter(r=>draft.pages.some(p=>p.id===r.pageId))
+          draft.reviews=draft.reviews.filter(r=>draft.pages.some(p=>p.id===r.pageId)&&!(r.kind==='annotation'&&r.nodeId&&!draft.nodes[r.nodeId]))
           for(const r of draft.reviews)if(r.nodeId&&!draft.nodes[r.nodeId]){if(projectedNode(before.doc,r.nodeId))r.position=apply(worldMatrix(before.doc,r.nodeId),r.position);delete r.nodeId}
         }
         if (draft.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf(authored), featureNodesOf(authored)) || hasLayerExports(featureDocOf(authored), featureNodesOf(authored)))) draft.schemaVersion = Math.max(8,draft.schemaVersion) as 8 | 9 | 10

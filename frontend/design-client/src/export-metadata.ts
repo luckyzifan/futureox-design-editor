@@ -690,16 +690,27 @@ export function rotatedFrameViewport(frame: DesignNode, matrix: Matrix): { bound
       leftM = Math.max(leftM, s.width * factor * sx)
     }
   }
-  const ux = matrix[0] / sx, uy = matrix[1] / sx
-  const vx = matrix[2] / sy, vy = matrix[3] / sy
+  let ux = matrix[0] / sx, uy = matrix[1] / sx
+  let vx = matrix[2] / sy, vy = matrix[3] / sy
+  const det = ux * vy - uy * vx
+  if (!Number.isFinite(det) || Math.abs(det) <= 1e-12) throw new Error('画框变换不可逆')
+  const width = stablePixelEdge(frame.width * sx + leftM + rightM)
+  const height = stablePixelEdge(frame.height * sy + topM + bottomM)
+  let ox = matrix[4] - ux * leftM - vx * topM
+  let oy = matrix[5] - uy * leftM - vy * topM
+  if (det < 0) {
+    if (ux > vy) {
+      ox += vx * height; oy += vy * height
+      vx = -vx; vy = -vy
+    } else {
+      ox += ux * width; oy += uy * width
+      ux = -ux; uy = -uy
+    }
+  }
+  ux = ux || 0; uy = uy || 0; vx = vx || 0; vy = vy || 0; ox = ox || 0; oy = oy || 0
   return {
-    bounds: {
-      x: 0,
-      y: 0,
-      width: stablePixelEdge(frame.width * sx + leftM + rightM),
-      height: stablePixelEdge(frame.height * sy + topM + bottomM),
-    },
-    transform: [ux, uy, vx, vy, matrix[4] - ux * leftM - vx * topM, matrix[5] - uy * leftM - vy * topM],
+    bounds: { x: 0, y: 0, width, height },
+    transform: [ux, uy, vx, vy, ox, oy],
   }
 }
 
@@ -1038,7 +1049,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
       }
     }
     if (unsupportedMaskBlend(doc,n) || paints.some(p => p.visible && p.kind === 'mesh')) dependentBlend = true
-    if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p => p.kind === 'angular' || p.kind === 'diamond'))
+    if (paints.some(p => p.visible && (p.kind === 'angular' || p.kind === 'diamond')))
       issues.add('角向/菱形渐变')
   }
   const baseIssues = new Set(issues)
@@ -1170,10 +1181,31 @@ function boundedSdr(value: string, allowP3: boolean) {
   })
 }
 
+function pushPaintColors(colors: string[], paint: DesignNode['fills'][number]): void {
+  if (!paint.visible) return
+  colors.push(paint.color)
+  for (const stop of paint.stops) colors.push(stop.color)
+  if (paint.mesh?.points) {
+    for (const point of paint.mesh.points) colors.push(point.color)
+  }
+}
+
 function nodeColors(node: DesignNode): string[] {
-  const colors = [...node.fills.flatMap((paint) => [paint.color, ...paint.stops.map((stop) => stop.color)])]
-  for (const stroke of node.strokes) colors.push(stroke.paint.color, ...stroke.paint.stops.map((stop) => stop.color))
-  for (const effect of node.effects) colors.push(effect.color)
+  const colors: string[] = []
+  for (const paint of node.fills) pushPaintColors(colors, paint)
+  for (const stroke of node.strokes) {
+    if (stroke.visible) pushPaintColors(colors, stroke.paint)
+  }
+  for (const effect of node.effects) {
+    if (!effect.visible) continue
+    colors.push(effect.color)
+    if (effect.glass?.tintColor) colors.push(effect.glass.tintColor)
+    if (effect.noise?.secondaryColor) colors.push(effect.noise.secondaryColor)
+  }
+  for (const grid of node.layoutGrids || []) {
+    if (grid.visible) colors.push(grid.color)
+  }
+  if (node.layoutGrid?.visible) colors.push(node.layoutGrid.color)
   for (const run of node.textRuns || []) if (run.color) colors.push(run.color)
   return colors
 }

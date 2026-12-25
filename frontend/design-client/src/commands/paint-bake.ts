@@ -20,7 +20,7 @@ function normalizedAngle(degrees: number): number {
  * (`targetToSource` maps target local pixels to source local pixels) so baking
  * source geometry into a new target local space keeps the rendered material. */
 export function rebasePaintGeometry(paint: Paint, source: Size, target: Size, targetToSource: Matrix): Paint {
-  if (!['linear', 'radial', 'angular', 'diamond', 'mesh'].includes(paint.kind)) return paint
+  if (!['linear', 'radial', 'angular', 'diamond', 'mesh', 'image'].includes(paint.kind)) return paint
   const sw = source.width > 0 && Number.isFinite(source.width) ? source.width : 1
   const sh = source.height > 0 && Number.isFinite(source.height) ? source.height : 1
   const tw = target.width > 0 && Number.isFinite(target.width) ? target.width : 1
@@ -89,6 +89,13 @@ export function rebasePaintGeometry(paint: Paint, source: Size, target: Size, ta
     }
     if (!validTransform(inverseUv)) return paint
     return { ...paint, transform: inverseUv }
+  }
+
+  if (paint.kind === 'image') {
+    const isIdentity = Math.abs(inverseUv[0] - 1) <= 1e-9 && Math.abs(inverseUv[1]) <= 1e-9 &&
+      Math.abs(inverseUv[2]) <= 1e-9 && Math.abs(inverseUv[3] - 1) <= 1e-9 &&
+      Math.abs(inverseUv[4]) <= 1e-9 && Math.abs(inverseUv[5]) <= 1e-9
+    return isIdentity ? paint : { ...paint, transform: inverseUv }
   }
 
   return { ...paint, transform: inverseUv }
