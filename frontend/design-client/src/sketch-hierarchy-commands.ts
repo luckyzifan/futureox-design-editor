@@ -1,8 +1,12 @@
+import { rebaseAnimationTracksForReparent } from './animation-rebase'
 import { applyChildListPlan } from './commands/apply-plan'
 import { CORE_SELECTION_PROFILE } from './commands/profiles'
 import { planChildReparent } from './commands/structure-plan'
 import type { Editor } from './engine'
 import { multiply } from './geometry'
+import { absoluteSizing, clearGridPlacement, clearNonLayoutSizing } from './layout-sizing'
+import type { Matrix } from './model'
+import { transformRepeatPivot } from './repeat-transforms'
 import { interactivePath } from './selection-hierarchy'
 import { stackOrder } from './layer-order'
 import { pageMoveRoots } from './layer-drop'
@@ -23,28 +27,57 @@ export function promoteSketchLayers(editor: Editor, toPage: boolean) {
   // The source ordering comes from the document, independent of click order.
   const byParent = new Map<string, string[]>()
   for (const id of ids) {
-    const parent = parents.get(id)!
-    if (parent === page) continue
+    const parent = parents.get(id)
+    if (!parent || parent === page) continue
     const siblings = byParent.get(parent) ?? []
     siblings.push(id)
     byParent.set(parent, siblings)
   }
   if (!byParent.size) return
   editor.change('在层级结构中上移', draft => {
+    const rebaseByNodeId = new Map<string, Matrix>()
     for (const [parent, children] of byParent) {
-      const destination = parents.get(parent)!
+      const destination = parents.get(parent)
       const source = draft.nodes[parent]
-      const list = draft.nodes[destination]?.children ?? draft.pages.find(p => p.id === destination)!.children
+      const destinationNode = destination ? draft.nodes[destination] : undefined
+      const destinationPage = destination ? draft.pages.find(p => p.id === destination) : undefined
+      const list = destinationNode?.children ?? destinationPage?.children
+      if (!destination || !source || !list) continue
       const plan = planChildReparent(CORE_SELECTION_PROFILE, children.map(id => ({ id, parent })), [
         { parent, children: source.children }, { parent: destination, children: list },
       ], destination, list.indexOf(parent) + 1)
       applyChildListPlan(draft, plan)
+      const rebase = doc.nodes[parent].transform
+      const destinationLayoutMode = destinationNode?.layout?.mode
+      const destinationAutoLayout = !!destinationLayoutMode && destinationLayoutMode !== 'none'
       for (const id of children) {
         const layer = draft.nodes[id]
-        layer.transform = multiply(doc.nodes[parent].transform, doc.nodes[id].transform)
+        if (!layer) continue
+        if (layer.repeat) layer.repeat = transformRepeatPivot(layer.repeat, rebase)
+        rebaseByNodeId.set(id, rebase)
+        layer.transform = multiply(rebase, doc.nodes[id].transform)
         if (layer.constraints) layer.constraints = { ...layer.constraints, referenceWidth: null, referenceHeight: null }
+        if (!destinationNode && layer.mask) {
+          layer.mask = false
+          delete layer.maskType
+          if (layer.maskChain === 'start') delete layer.maskChain
+        }
+        if (layer.kind === 'slice' && destinationAutoLayout) {
+          layer.sizing = absoluteSizing(layer.sizing)
+        } else if (!destinationAutoLayout && layer.sizing) {
+          const cleaned = clearNonLayoutSizing(layer.sizing)
+          if (cleaned || layer.sizing.alignSelf !== null) {
+            const nextSizing = cleaned ?? { ...layer.sizing }
+            nextSizing.alignSelf = null
+            layer.sizing = nextSizing
+          }
+        } else if (destinationAutoLayout && destinationLayoutMode !== 'grid' && layer.sizing) {
+          const nextSizing = { ...layer.sizing }
+          if (clearGridPlacement(nextSizing)) layer.sizing = nextSizing
+        }
       }
     }
+    rebaseAnimationTracksForReparent(draft, rebaseByNodeId)
   }, ids)
 }
 

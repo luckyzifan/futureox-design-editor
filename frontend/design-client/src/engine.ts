@@ -87,7 +87,7 @@ import {
 import { canActivatePage, canDeletePage, firstRealPageId, pageCountWithoutDividers, pageDivider, realPages, userPages } from './fig-document'
 import { geometry_json, inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
-import { applyScaleNodePatch, prepareSelectionScaleBake } from './selection-scale'
+import { applyScaleNodePatch, applySelectionScaleBake, prepareSelectionScaleBake } from './selection-scale'
 import { autoLayoutInsertionParent, canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, liftGeneratedCopyRoots, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { copySketchNodeMetadata, readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
@@ -4900,15 +4900,10 @@ export class Editor {
     const ids = this.state.selection
     if (!ids.length) return false
     try {
-      const { patches } = prepareSelectionScaleBake(this.state.doc, this.state.page, ids, factor, anchor)
+      const plan = prepareSelectionScaleBake(this.state.doc, this.state.page, ids, factor, anchor)
       if (factor === 1) return true
       const before = this.state.doc
-      this.change('等比缩放图层', doc => {
-        for (const [id, patch] of Object.entries(patches)) {
-          const node = doc.nodes[id]
-          if (node) applyScaleNodePatch(node, patch, doc)
-        }
-      })
+      this.change('等比缩放图层', doc => applySelectionScaleBake(doc, plan))
       return this.state.doc !== before
     } catch (error) { this.notify(String(error)); return false }
   }
