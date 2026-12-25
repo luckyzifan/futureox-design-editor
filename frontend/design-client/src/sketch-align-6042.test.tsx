@@ -89,7 +89,8 @@ const setInputValue = (input: HTMLInputElement, value: string) => {
 
 test('Sketch Settings exposes Plugins with enable, reveal, Update All and Safe Mode notice', async () => {
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
-  const manifest = JSON.stringify({ name: 'Local Plugin', id: 'local.6042', api: '1.0.0', main: 'code.js', editorType: ['figma'] })
+  const manifest = JSON.stringify({ name: 'Local Plugin', identifier: 'local.6042', version: '1.0.0', commands: [{ name: 'Run', identifier: 'run', script: 'code.js', handler: 'onRun' }] })
+  const figmaManifest = JSON.stringify({ name: 'Figma-only Plugin', id: 'figma.6042', api: '1.0.0', main: 'code.js', editorType: ['figma'] })
   const grant = '00000000-0000-4000-8000-000000000042'
   const setEnabled = vi.fn(async ({ enabled }: { grant: string; enabled: boolean }) => ({ status: 'ok' as const, disabled: !enabled }))
   const reveal = vi.fn(async () => ({ status: 'ok' as const }))
@@ -103,7 +104,7 @@ test('Sketch Settings exposes Plugins with enable, reveal, Update All and Safe M
     value: {
       version: 1,
       plugins: {
-        list: async () => ({ status: 'ok' as const, plugins: [{ grant, id: 'local.6042', name: 'Local Plugin', displayName: 'Local Plugin', manifestText: manifest }] }),
+        list: async () => ({ status: 'ok' as const, plugins: [{ grant, id: 'local.6042', name: 'Local Plugin', displayName: 'Local Plugin', manifestPath: 'Contents/Sketch/manifest.json', sketchFiles: ['code.js'], manifestText: manifest }, { grant: '00000000-0000-4000-8000-000000000043', id: 'figma.6042', name: 'Figma-only Plugin', displayName: 'Figma-only Plugin', manifestText: figmaManifest }] }),
         setEnabled, reveal,
         showFolder: async () => ({ status: 'ok' as const }),
         catalog, installCatalog,
@@ -122,6 +123,8 @@ test('Sketch Settings exposes Plugins with enable, reveal, Update All and Safe M
   const panel = document.querySelector<HTMLElement>('[data-testid="plugins-settings-panel"]')!
   expect(panel).not.toBeNull()
   expect(panel.textContent).toContain('Local Plugin')
+  expect(panel.textContent).not.toContain('Figma-only Plugin')
+  expect(panel.querySelector('[data-testid="plugin-settings-enabled-figma.6042"]')).toBeNull()
   const enabled = panel.querySelector<HTMLInputElement>(`[data-testid="plugin-settings-enabled-local.6042"]`)!
   expect(enabled.checked).toBe(true)
   await act(async () => enabled.click())
