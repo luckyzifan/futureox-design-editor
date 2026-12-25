@@ -4,6 +4,7 @@ import type { DesktopBridge, DesktopEditorMenuState } from './desktop'
 import type { Editor } from './engine'
 import type { UiMode } from './interface-preference'
 import { editableOwnsKeyboard, modalOwnsKeyboard } from './modal-keyboard'
+import { sketchMenuCapabilities } from './sketch-menu-capabilities'
 import { sketchPathAction } from './sketch-path-commands'
 
 export function useNativeEditorMenu(editor: Editor, desktop: DesktopBridge | undefined, mode: UiMode,
@@ -19,7 +20,7 @@ export function useNativeEditorMenu(editor: Editor, desktop: DesktopBridge | und
       const text = textReady && editableOwnsKeyboard(active)
       const canvas = canvasReady && !text && !modalOwnsKeyboard(active)
       const state = editor.state
-      const flags = `${text}:${canvas}:${state.busy}:${editor.interactionActive}:${editor.canUndo}:${editor.canRedo}`
+      const flags = `${text}:${canvas}:${state.page}:${editor.readOnly}:${state.busy}:${editor.interactionActive}:${editor.canUndo}:${editor.canRedo}`
       if (observed?.document === state.doc && observed.selection === state.selection && observed.flags === flags) return
       observed = { document: state.doc, selection: state.selection, flags }
       const enabled = nativeEditorMenuAvailability(editor, mode, canvas)
@@ -27,7 +28,10 @@ export function useNativeEditorMenu(editor: Editor, desktop: DesktopBridge | und
       const next: DesktopEditorMenuState = {
         mode,
         enabled,
-        ...(mode === 'sketch' && { sketchPathAction: canvas ? sketchPathAction(editor) : 'none' }),
+        ...(mode === 'sketch' && {
+          sketchPathAction: canvas ? sketchPathAction(editor) : 'none',
+          sketchCapabilities: sketchMenuCapabilities(editor, canvas),
+        }),
       }
       const serialized = JSON.stringify(next)
       if (serialized === sent.current) return

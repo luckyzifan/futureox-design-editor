@@ -1,3 +1,5 @@
+import { nativeAcceleratorFromShortcut } from './keyboard-shortcuts.mjs'
+
 /** Profile-specific accelerator overrides for the Electron native menus.
  *
  * Default `follow-layout` menus stay byte-for-byte unchanged. When an explicit
@@ -383,13 +385,22 @@ function formatAccelerator(combo) {
   return [...MODIFIER_ORDER.filter(mod => modifiers.has(mod)).map(mod => MODIFIER_NAMES[mod]), keyName].join('+')
 }
 
+function resolveCustomOverride(command, shortcutOverrides, platform) {
+  if (!shortcutOverrides || typeof shortcutOverrides !== 'object') return undefined
+  if (!Object.prototype.hasOwnProperty.call(shortcutOverrides, command)) return undefined
+  const combo = shortcutOverrides[command]
+  return typeof combo === 'string' ? nativeAcceleratorFromShortcut(combo, platform) : undefined
+}
+
 /** Mutates only existing accelerator-bearing rows; never registers a new native
- * chord for a menu item that intentionally had none. */
-export function applyProfileMenuAccelerators(items, { interfaceMode, shortcutProfile, platform = process.platform }) {
+ * chord for a menu item that intentionally had none. Explicit user overrides
+ * always take precedence over decoupled profile defaults (#5845). */
+export function applyProfileMenuAccelerators(items, { interfaceMode, shortcutProfile, platform = process.platform, shortcutOverrides = null }) {
   const layout = layoutProfile(interfaceMode)
-  if (!shortcutProfile || shortcutProfile === layout) return items
-  const table = DECOUPLED_COMBOS[`${platform === 'darwin' ? 'mac' : 'other'}:${interfaceMode}`]
-  if (!table) return items
+  const decoupled = Boolean(shortcutProfile && shortcutProfile !== layout)
+  const hasOverrides = Boolean(shortcutOverrides && typeof shortcutOverrides === 'object' && Object.keys(shortcutOverrides).length > 0)
+  if (!decoupled && !hasOverrides) return items
+  const table = decoupled ? DECOUPLED_COMBOS[`${platform === 'darwin' ? 'mac' : 'other'}:${interfaceMode}`] : null
   const visit = (list, parent) => {
     for (const item of list ?? []) {
       if (!item || typeof item !== 'object') continue
@@ -400,7 +411,13 @@ export function applyProfileMenuAccelerators(items, { interfaceMode, shortcutPro
       if (typeof item.accelerator !== 'string') continue
       const path = parent ? `${parent} > ${item.label}` : String(item.label)
       const command = PATH_COMMANDS[path]
-      if (!command || !(command in table)) continue
+      if (!command) continue
+      const custom = resolveCustomOverride(command, shortcutOverrides, platform)
+      if (custom !== undefined) {
+        item.accelerator = custom
+        continue
+      }
+      if (!table || !(command in table)) continue
       const combo = table[command]
       if (combo === null) delete item.accelerator
       else item.accelerator = formatAccelerator(combo)

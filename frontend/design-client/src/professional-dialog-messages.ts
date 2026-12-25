@@ -8,6 +8,10 @@ import { variableModeLimit } from './variable-limits'
 /** Display-only allowlist. Never translate authored names, history labels or core identifiers. */
 const english: Readonly<Record<string, string>> = Object.freeze({
   "溢出滚动": "Overflow",
+  "应用于模板中的 $n / $N。": "Used for $n / $N in the template.",
+  "无法更新组件库，请检查引用或先完成当前操作": "Could not update library. Check references or finish the current operation.",
+  "更新组件…": "Update Components…",
+  "测量线": "Measurement",
   "不滚动": "No scrolling",
   "水平滚动": "Horizontal",
   "垂直滚动": "Vertical",

@@ -59,6 +59,8 @@ export const agentEnglish: Readonly<Record<string, string>> = Object.freeze({
   "脱敏测试文本": "Redaction sample",
   "检测中…": "Checking…",
   "测试脱敏效果": "Test redaction",
+  "隐私脱敏测试失败。": "Redaction test failed.",
+  "保存配额上限失败。": "Failed to save quota limits.",
   "API 密钥": "API key",
   "PEM 私钥块": "PEM private key",
   "访问令牌 / JWT": "Access token / JWT",

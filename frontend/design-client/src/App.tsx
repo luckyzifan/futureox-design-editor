@@ -476,8 +476,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [editor, showAnimation, showHome, sketchComponentsVisible, sourceBrowsing, figmaDev])
   const requestSketchPreview = useCallback((from?: string) => {
     if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
-    const session = editor.sessionGeneration
-    setSketchPreview(current => ({ session, from, request: (current?.request ?? 0) + 1 }))
+    if (!sketchPreviewStart(editor.state.doc, editor.state.page, from ?? editor.state.selection[0])) {
+      editor.notify('当前页面没有可预览的画框', { key: 'prototypeNoFrames' }); return
+    }
+    setSketchPreview(current => ({ session: editor.sessionGeneration, from, request: (current?.request ?? 0) + 1 }))
   }, [editor])
   const {
     activity: openingActivity, begin: beginOpening, canvas: openingCanvas,
@@ -1241,7 +1243,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const libraryEdit = !selectionLibrary ? 'none'
     : librarySource(editor,selectionLibrary.library) && desktopSession?.supportsWorkspace ? 'available' : 'unavailable'
   const librarySwap = !ready || showHome || source || Object.keys(s.doc.designSystem?.libraries ?? {}).length < 1
-    ? 'none' : s.selection.length ? 'selection' : 'all'
+    ? 'none' : !sketchComponentsVisible && s.selection.length ? 'selection' : 'all'
   useEffect(() => {setLibraryPreview(undefined);setFindColor(undefined)},[uiMode,showHome,s.doc.id])
   useEffect(() => {
     if(!ready || showHome || source || uiMode!=='sketch') return
@@ -1261,7 +1263,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       assetCommand.current?.('reveal:' + request.assetId)
     })
   }, [uiMode])
-  const sketchPause = uiMode === 'sketch' && ready && !showHome && !sourceBrowsing ? !!s.sketchSmartLayoutPaused : null
+  const sketchPause = uiMode === 'sketch' && ready && !showHome && !sourceBrowsing && !sketchComponentsVisible ? !!s.sketchSmartLayoutPaused : null
   useDesktopInterfaceSync({
     desktop, editor, uiMode, shortcutProfile, locale, enabled: ownsWorkspaceShell,
     sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping,
@@ -1991,9 +1993,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setSketchInsertion,
     setSketchComponents,
     setWorkspaceSection,
-    setShowLayers,
-    setSketchCategory,
-    sketchLayersAction,
+    setShowLayers, setSketchCategory, sketchLayersAction, requestSketchPreview,
+    openSketchDocumentSettings: () => { if (!showHome) { setColorPanelTab('fonts'); setShowColor(true) } },
   })
   useEffect(() => {
     if (uiMode !== 'sketch') return
@@ -2065,11 +2066,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (event.shiftKey) return
       if (!editable && !event.altKey && !sketchComponentsVisible && canUseSketchSelectionCommand()) {
         if (primary && event.code === 'KeyP') {
-          event.preventDefault()
-          event.stopPropagation()
-          if (sketchPreviewStart(editor.state.doc, editor.state.page, editor.state.selection[0]) &&
-              commitPendingEdits(editor)) requestSketchPreview()
-          return
+          event.preventDefault(); event.stopPropagation(); requestSketchPreview(); return
         }
         if (event.key === 'Escape' && !event.metaKey && !event.ctrlKey && activeProperties === 'prototype') {
           if (switchSketchProperties('design') !== false) {
@@ -2112,8 +2109,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (digit) setSketchCategory(sketchComponentCategories[Number(digit[1]) - 1][0])
         else if (event.altKey && event.code === 'KeyF') sketchComponentSearch.current?.focus({ preventScroll: true })
         else return
-        event.preventDefault()
-        event.stopImmediatePropagation()
+        event.preventDefault(); event.stopImmediatePropagation(); return
+      }
+      if (!editable && primary && !event.altKey && (event.code === 'Digit5' || event.code === 'Digit6') && canUseSketchSelectionCommand()) {
+        if (openSketchAssetCategory(event.code === 'Digit5' ? 'frames' : 'graphics')) { event.preventDefault(); event.stopImmediatePropagation() }
         return
       }
       if (editable) return
@@ -2172,7 +2171,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     window.addEventListener('keydown', shortcut, true)
     return () => window.removeEventListener('keydown', shortcut, true)
-  }, [uiMode, canUseSketchSelectionCommand, replaceSketchTemplate, openSketchInsertion, switchSketchWorkspace, openSketchAgentsToggle, openSketchAgentsSession, sketchComponentsVisible, editor, setShowInspector, setShowLayers, showLayers, showInspector, uiMinimized, workspaceSection, activeProperties, sketchHotspotArmed, openTypographyInspector])
+  }, [uiMode, canUseSketchSelectionCommand, replaceSketchTemplate, openSketchInsertion, openSketchAssetCategory, switchSketchWorkspace, openSketchAgentsToggle, openSketchAgentsSession, requestSketchPreview, sketchComponentsVisible, editor, setShowInspector, setShowLayers, showLayers, showInspector, uiMinimized, workspaceSection, activeProperties, sketchHotspotArmed, openTypographyInspector])
   const canUseLibraryFromHome = useCallback(() =>
     ready && !switching && !largeDocument && !source?.nativeCanvas && !source?.openingPreview &&
     !desktopStatus.busy && !desktopStatus.transitioning && !editor.state.busy && !editor.interactionActive,
@@ -2268,7 +2267,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   const nativeCommandsReady = ready && !showHome && !largeDocument && !menu
   useNativeEditorMenu(editor, desktop, uiMode, !source,
-    nativeCommandsReady && !switching && !desktopStatus.busy && !desktopStatus.transitioning,
+    nativeCommandsReady && !sketchComponentsVisible && !switching && !desktopStatus.busy && !desktopStatus.transitioning,
     nativeCommandsReady)
   useEffect(() => subscribeDesktopMemoryPressure(desktop?.memory, () => {
     desktopSession?.reclaimInactiveMemory()
@@ -2340,10 +2339,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       if (name === 'preview-prototype') {
         setMenu(false)
-        if (uiMode === 'sketch') {
-          if (sketchPreviewStart(editor.state.doc, editor.state.page, editor.state.selection[0])) requestSketchPreview()
-          return
-        }
+        if (uiMode === 'sketch') { requestSketchPreview(); return }
         if (prototypePlaybackReady(editor.state.doc, editor.state.page)) setShowPrototype({ kind: 'present' })
         return
       }
@@ -2604,8 +2600,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       } else if (key === 'p' && !e.shiftKey && !showHome && !printSurfaceUnavailable(source)) {
         e.preventDefault(); setMenu(false)
         if (uiMode === 'sketch' && !printDialogOpen()) {
-          if (canUseSketchSelectionCommand() && sketchPreviewStart(editor.state.doc, editor.state.page, editor.state.selection[0]) &&
-              commitPendingEdits(editor)) requestSketchPreview()
+          if (canUseSketchSelectionCommand()) requestSketchPreview()
         } else setPrintDialogMode('print')
       }
     }

@@ -14,6 +14,8 @@ test('English file dialogs use the Futureox Design product name', () => {
   assert.equal(desktopText['zh-CN'].openDesign, '打开 Futureox Design 文件')
   assert.doesNotMatch(desktopText.en.openDesign, /desgin/)
   assert.doesNotMatch(desktopText['zh-CN'].saveDesign, /desgin/)
+  assert.doesNotMatch(desktopText.en.sketchDiscardDetail, /desgin/)
+  assert.doesNotMatch(desktopText['zh-CN'].sketchDiscardDetail, /desgin/)
 })
 
 test('workspace switch errors follow the interface locale', () => {

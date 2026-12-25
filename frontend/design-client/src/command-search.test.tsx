@@ -362,16 +362,20 @@ test('catalog follows the layout, and results from the other layout cannot execu
   const before = editor.authoredDocument, view = editor.state.view
   const figmaRows = commandSearchEntries(editor, { ...figma, profile: 'sketch-like' }, 'zh-CN')
   const sketchRows = commandSearchEntries(editor, { ...sketch, profile: 'figma-like' }, 'zh-CN')
-  for (const id of ['eraser-or-prototype', 'convert-section', 'zoom-next-frame', 'copy-fills', 'set-tool-sticky']) {
+  for (const id of ['eraser-or-prototype', 'convert-section', 'copy-fills', 'set-tool-sticky']) {
     expect(figmaRows.some(item => item.id === id), id).toBe(true)
     expect(sketchRows.some(item => item.id === id), id).toBe(false)
+  }
+  for (const id of ['zoom-next-frame', 'zoom-previous-frame']) {
+    expect(figmaRows.some(item => item.id === id), id).toBe(true)
+    expect(sketchRows.some(item => item.id === id), id).toBe(true)
   }
   for (const id of ['make-grid', 'fit-pixel-bounds', 'set-tool-graphic', 'set-tool-hotspot']) {
     expect(sketchRows.some(item => item.id === id), id).toBe(true)
     expect(figmaRows.some(item => item.id === id), id).toBe(false)
   }
   expect(sketchRows.find(item => item.id === 'frame-selection')?.label).toBe('编组画框')
-  for (const id of ['eraser-or-prototype', 'convert-section', 'zoom-next-frame', 'set-tool-sticky'])
+  for (const id of ['eraser-or-prototype', 'convert-section', 'set-tool-sticky'])
     await runCommandSearch(editor, figmaRows.find(item => item.id === id)!, figma)
   expect(editor.state.tool).toBe('select')
   expect(editor.authoredDocument).toBe(before)

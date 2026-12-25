@@ -62,6 +62,8 @@ export type UseSketchWorkspaceActionsParams = {
   setShowLayers: Dispatch<SetStateAction<boolean>>
   setSketchCategory: Dispatch<SetStateAction<SketchComponentCategory>>
   sketchLayersAction?: MutableRefObject<((action: SketchLayerAction) => void) | undefined>
+  requestSketchPreview?: (from?: string) => void
+  openSketchDocumentSettings?: () => void
 }
 
 export function useSketchWorkspaceActions({
@@ -92,6 +94,8 @@ export function useSketchWorkspaceActions({
   setShowLayers,
   setSketchCategory,
   sketchLayersAction,
+  requestSketchPreview,
+  openSketchDocumentSettings,
 }: UseSketchWorkspaceActionsParams) {
   const canUseSketchSelectionCommand = useCallback(() =>
     uiMode === 'sketch' && ready && !switching && !showHome && !largeDocument && !source?.nativeCanvas &&
@@ -307,8 +311,14 @@ export function useSketchWorkspaceActions({
       else if (action === 'manage-libraries') requestSettingsSection('libraries')
       else if (action === 'sketch-focus-layers') sketchLayersAction?.current?.('sketch-focus-layers')
       else if (action === 'sketch-collapse-layers') sketchLayersAction?.current?.('sketch-collapse-layers')
+      else if (action === 'sketch-reveal-layer') sketchLayersAction?.current?.('sketch-reveal-layer')
+      else if (action === 'sketch-find-layer') sketchLayersAction?.current?.('sketch-find-layer')
+      else if (action === 'preview-prototype') requestSketchPreview?.()
+      else if (action === 'document-settings') openSketchDocumentSettings?.()
+      else if (action === 'show-canvas') switchSketchWorkspace(false)
+      else if (action === 'show-assets') switchSketchWorkspace(true)
     })
-  }, [editor, handleSketchMcpServer, locale, openSketchAgentsSession, openSketchAgentsToggle, openSketchInsertion, replaceSketchTemplate, showSelectedInAssetsView, sketchLayersAction, uiMode, ready, switching, editorBusy, desktopBusy, desktopTransitioning, setShowNewFromTemplate])
+  }, [editor, handleSketchMcpServer, locale, openSketchAgentsSession, openSketchAgentsToggle, openSketchDocumentSettings, openSketchInsertion, replaceSketchTemplate, requestSketchPreview, showSelectedInAssetsView, sketchLayersAction, switchSketchWorkspace, uiMode, ready, switching, editorBusy, desktopBusy, desktopTransitioning, setShowNewFromTemplate])
 
   return {
     canUseSketchSelectionCommand,

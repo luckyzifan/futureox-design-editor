@@ -14,7 +14,7 @@ import { NumberField } from './fields'
 import { PendingEditContext } from './pending-edit-context'
 import { devUnitPreference, pxToRulerUnit, rulerUnitPreference, rulerUnitToPx } from './ruler-units'
 import { interfacePreference, sketchCommandBarCombo } from './interface-preference'
-import { sketchLayerPreference } from './sketch-layer-preference'
+import { DEFAULT_SKETCH_LAYER_PREFERENCES, sketchLayerPreference } from './sketch-layer-preference'
 import { formatShortcutCombo, resolveShortcut, shortcutBindings, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 import { ShortcutReference, shortcutReferenceGroup, shortcutReferenceTitle } from './ShortcutReference'
 import { closeShortcutReference, requestShortcutReference } from './shortcut-reference-session'
@@ -282,7 +282,9 @@ describe('#2688 shortcut conflicts, Settings dialog, and ShortcutReference', () 
   test('SettingsDialog Reset Defaults resets sketchLayerPreference and KeyboardProfileSettings reflects uiMode/layout', () => {
     sketchLayerPreference.set({ distributionPolicy: 'subpixels', flattenBitmapScale: 3 })
     expect(sketchLayerPreference.getSnapshot()).toEqual({
-      distributionPolicy: 'subpixels', flattenBitmapScale: 3, duplicateOffset: false, renameDuplicates: true,
+      ...DEFAULT_SKETCH_LAYER_PREFERENCES,
+      distributionPolicy: 'subpixels',
+      flattenBitmapScale: 3,
     })
 
     const ed = new Editor(blank('Settings Reset'))
@@ -294,9 +296,7 @@ describe('#2688 shortcut conflicts, Settings dialog, and ShortcutReference', () 
     const resetBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('恢复偏好默认值'))!
     expect(resetBtn).toBeDefined()
     act(() => { resetBtn.click() })
-    expect(sketchLayerPreference.getSnapshot()).toEqual({
-      distributionPolicy: 'ask', flattenBitmapScale: 2, duplicateOffset: false, renameDuplicates: true,
-    })
+    expect(sketchLayerPreference.getSnapshot()).toEqual(DEFAULT_SKETCH_LAYER_PREFERENCES)
 
     // KeyboardProfileSettings uses uiMode & figmaKeyboardLayout in context
     interfacePreference.set({ uiMode: 'figma', figmaKeyboardLayout: 'de-qwertz' })

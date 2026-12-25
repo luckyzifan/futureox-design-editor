@@ -70,6 +70,7 @@ const sources: Record<OperationStatus['key'], string> = {
  bitmapEditLayerRequired: readFileSync(new URL('./PaintEditor.tsx', import.meta.url), 'utf8'),
  imageReduceReadOnly: commands, imageReduceNoImages: commands, imageReduceSelectLayers: commands,
  groupTintConvertBlocked: figmaContainerCommands, lockedLayerEditBlocked: figmaContainerCommands,
+ prototypeNoFrames: app,
 }
 test.each(Object.keys(sources) as OperationStatus['key'][])('explicit producer %s localizes only tagged display; raw diagnostic/history APIs remain raw', key => {
  expect(sources[key]).toContain(`'${key}'`)

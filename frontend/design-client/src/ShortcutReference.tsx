@@ -190,6 +190,7 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'eraser-or-prototype': ['切换原型或橡皮擦', 'Toggle Prototype / Eraser'],
   'auto-layout': ['添加自动布局', 'Add auto layout'],
   'remove-auto-layout': ['移除自动布局', 'Remove auto layout'],
+  'export-selected': ['导出所选内容…', 'Export Selected…'],
 }
 
 /** Sketch 2026.4.2 names and commands that differ from the shared Figma catalog (#4742, #4752). */
