@@ -2904,11 +2904,6 @@ footer button {
 .menu-scroll-hint[data-direction="top"]::after { top: 2px; transform: rotate(-135deg); }
 .menu-scroll-hint[data-direction="bottom"]::after { bottom: -10px; transform: rotate(45deg); }
 .menu-scroll-hint[data-visible]::after { opacity: .9; }
-.figma-size-composite { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px; align-items: center; min-width: 0; }
-.figma-size-composite > .property-variable-slot,
-.figma-size-composite .property-variable-field { min-width: 0; }
-.figma-size-composite .menu-select-trigger { width: auto; min-width: 0; max-width: 50px; height: 27px; padding: 0 4px; gap: 1px; font-size: 10px; }
-.figma-size-composite .menu-select-trigger .menu-select-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .layout-flow .layout-flow-wrap[aria-pressed="true"] { background: var(--workspace-panel); color: var(--workspace-accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--workspace-accent) 40%, var(--workspace-border)); }
 .editor-shell[data-ui-mode="figma"] .figma-legacy-wrap-check { display: none; }
 .editor-shell .view-menu-body :is(button, label) { display: flex; align-items: center; gap: 6px; }

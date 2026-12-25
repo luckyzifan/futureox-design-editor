@@ -77,7 +77,7 @@ import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { setPageVariableMode } from './design-system'
 import { propertyExpression } from './numeric-expression'
 import { sketchAnchorPosition, sketchNumericAnchor } from './sketch-numeric-anchor'
-import { FigmaSizingModeField, LayoutPanel } from './LayoutPanel'
+import { LayoutPanel } from './LayoutPanel'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { hasClosedVectorPath, readVectorFillRule, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
@@ -841,10 +841,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
     value={n.smoothing * 100} min={0} max={100}
     sliderResetValue={0}
     onChange={value => update(node => { node.smoothing = value / 100 }, '圆角平滑 %')} /></div>
-  const sizingParent = s.doc.nodes[parents.get(n.id) ?? '']
-  const figmaSizingFlow = !!sizingParent?.layout && sizingParent.layout.mode !== 'none'
-  const showFigmaSizingMode = uiMode === 'figma' && !sizingParent?.graphic && (n.kind !== 'text' || figmaSizingFlow)
-  const figmaDimension = (axis: 'width' | 'height') => <div className="figma-size-composite" data-size-axis={axis}>
+  const figmaDimension = (axis: 'width' | 'height') =>
     <PropertyVariableSlot editor={editor} nodeId={n.id} path={axis === 'width' ? 'width' : 'height'} kinds={['number']}
       applyLabel={axis === 'width' ? '应用宽度变量' : '应用高度变量'}
       boundPrefix={axis === 'width' ? { zh: '宽度变量', en: 'Width variable' } : { zh: '高度变量', en: 'Height variable' }}
@@ -854,18 +851,16 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
       listLabel={axis === 'width' ? '宽度变量' : '高度变量'} emptyLabel="没有匹配的数值变量">
       {dimensionField(axis)}
     </PropertyVariableSlot>
-    {showFigmaSizingMode && <FigmaSizingModeField editor={editor} node={n} axis={axis} />}
+  const dimensionsRow = <div className="geometry-dimensions">
+    {uiMode === 'figma' ? figmaDimension('width') : dimensionField('width')}
+    {uiMode === 'figma' ? figmaDimension('height') : dimensionField('height')}
+    {proportion}
+    {sketchStyles && <button type="button" title={locale === 'en' ? 'Scale · K' : '缩放 · K'}
+      aria-label={locale === 'en' ? 'Scale' : '缩放'}
+      disabled={layerLocked || s.busy || editor.interactionActive}
+      onClick={() => void dispatchEditorCommand(editor, 'set-tool-scale')}><Maximize size={14}/></button>}
   </div>
-  const dimensions = <>
-    <div className="geometry-dimensions">
-      {uiMode === 'figma' ? figmaDimension('width') : dimensionField('width')}
-      {uiMode === 'figma' ? figmaDimension('height') : dimensionField('height')}
-      {proportion}
-      {sketchStyles && <button type="button" title={locale === 'en' ? 'Scale · K' : '缩放 · K'}
-        aria-label={locale === 'en' ? 'Scale' : '缩放'}
-        disabled={layerLocked || s.busy || editor.interactionActive}
-        onClick={() => void dispatchEditorCommand(editor, 'set-tool-scale')}><Maximize size={14}/></button>}
-    </div>
+  const dimensionsExtras = <>
     {primitiveShape && <div className="geometry-primitive-fields" role="group"
       aria-label={locale === 'en' ? 'Shape' : '形状'}>{primitiveCount}{primitiveRatio}{primitiveCorner}{primitiveSmoothing}</div>}
     {container(n) && n.kind === 'frame' && !(uiMode === 'sketch' && (n.layout?.mode === 'horizontal' || n.layout?.mode === 'vertical')) &&
@@ -880,6 +875,10 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
           onChange={event => update((node, doc) => setSketchFrameAdjustsContent(doc, node, event.target.checked), '调整大小时调整内容')} />
         {tr('调整大小时调整内容')}
       </label>}
+  </>
+  const dimensions = <>
+    {dimensionsRow}
+    {dimensionsExtras}
   </>
   const fieldName = (field: StyleField) => uiMode === 'sketch' && field === 'strokes' ? '边框' : stackNames[field]
   const clearStack = (field: StyleField) => {
@@ -1527,10 +1526,12 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
               )}
             </div>
           )}
-          {n.kind!=='slice' && <LayoutPanel editor={editor} node={n} ids={ids} uiMode={uiMode} embedded geometry={uiMode === 'figma' ? <>
-            {dimensions}
-            {n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} />}
-          </> : undefined} />}
+          {n.kind!=='slice' && <LayoutPanel editor={editor} node={n} ids={ids} uiMode={uiMode} embedded
+            geometry={uiMode === 'figma' ? dimensionsRow : undefined}
+            geometryExtras={uiMode === 'figma' ? <>
+              {dimensionsExtras}
+              {n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} />}
+            </> : undefined} />}
         </section>
         </>}
         {n.kind!=='slice' && <section data-property-section="appearance">
