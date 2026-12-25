@@ -415,14 +415,27 @@ export function dragBlurEffectParameter(
 
 export type GradientHandle = 'start' | 'center' | 'end'
 
-function linearTransformFromEndpoints(width: number, height: number, start: Point, end: Point): Matrix | undefined {
+function linearTransformFromEndpoints(width: number, height: number, start: Point, end: Point, pixelOrthogonal: boolean): Matrix | undefined {
   if (!(width > 0) || !(height > 0) || ![start.x, start.y, end.x, end.y].every(Number.isFinite)) return undefined
   if ([start.x, start.y, end.x, end.y].some(value => Math.abs(value) > 1e7)) return undefined
   const sx = start.x / width, sy = start.y / height
   const ex = end.x / width, ey = end.y / height
   const dx = ex - sx, dy = ey - sy
-  if (Math.hypot(dx, dy) <= 1e-9) return undefined
-  const matrix: Matrix = [dx, dy, -dy, dx, sx + dy * 0.5, sy - dx * 0.5]
+  const magnitude = Math.hypot(dx, dy)
+  if (magnitude <= 1e-9) return undefined
+  // The perpendicular to an edited endpoint axis is defined in layer pixels,
+  // not in the normalized UV rectangle. Keep the old UV cross-axis magnitude
+  // (invisible to a linear ramp) so a horizontal identity remains an identity.
+  let cx = -dy, cy = dx
+  if (pixelOrthogonal) {
+    const px = end.x - start.x, py = end.y - start.y
+    const ux = -py / width, uy = px / height
+    const length = Math.hypot(ux, uy)
+    if (!(length > 0) || !Number.isFinite(length)) return undefined
+    cx = ux / length * magnitude
+    cy = uy / length * magnitude
+  }
+  const matrix: Matrix = [dx, dy, cx, cy, sx - cx * 0.5, sy - cy * 0.5]
   if (!matrix.every(Number.isFinite)) return undefined
   return nearMatrix(matrix, identityMatrix) ? undefined : matrix
 }
@@ -442,12 +455,17 @@ export function gradientHandleTransform(
   const base = gradientTransform(paint.transform)
   const kind = paint.kind
   if (kind === 'linear') {
+    if (delta.x === 0 && delta.y === 0) return paint.transform
+    if (handle === 'center' && paint.transform) {
+      const next = multiply(translate(delta.x / width, delta.y / height), base)
+      return nearMatrix(next, identityMatrix) ? undefined : next
+    }
     const ends = gradientEndpoints(width, height, paint.angle, 'linear', paint.transform)
     let start = ends.start
     let end = ends.end
     if (handle === 'start' || handle === 'center') start = { x: start.x + delta.x, y: start.y + delta.y }
     if (handle === 'end' || handle === 'center') end = { x: end.x + delta.x, y: end.y + delta.y }
-    return linearTransformFromEndpoints(width, height, start, end)
+    return linearTransformFromEndpoints(width, height, start, end, handle !== 'center')
   }
   const center = gradientCenterPoint(width, height, paint.transform)
   if (handle !== 'end') {
