@@ -204,8 +204,7 @@ function resolveOverrideValue(
   if (kind === 'number') return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1e7 ? value : undefined
   if (kind === 'timing') return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1e7 ? value : undefined
   if (kind === 'easing') {
-    if (typeof value !== 'string' || !isPrototypeEasing(value) ||
-        value === 'gentle-spring' || value === 'custom-spring') return undefined
+    if (typeof value !== 'string' || !isPrototypeEasing(value)) return undefined
     return value
   }
   if (kind === 'boolean') return typeof value === 'boolean' ? value : undefined

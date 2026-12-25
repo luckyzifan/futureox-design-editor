@@ -656,6 +656,19 @@ function uniqueExtendingCollection(
   return candidates.slice(1).every(other => deepestSet.has(other.id)) ? deepest.id : undefined
 }
 
+/** Resolve the active collection that currently owns `id`'s effective value
+ * under `modes` (either a uniquely active extended collection or the variable's
+ * owning base collection). */
+export function activeVariableCollection(
+  s: DesignSystem,
+  id: string,
+  modes = s.activeModes,
+): string {
+  const v = s.variables[id]
+  if (!v || !Object.hasOwn(s.collections, v.collection)) throw new Error('变量或集合不存在')
+  return uniqueExtendingCollection(s, v.collection, modes) ?? v.collection
+}
+
 export function variableValue(
   s: DesignSystem,
   id: string,

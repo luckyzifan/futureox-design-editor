@@ -1573,7 +1573,7 @@ body[data-window-controls="inset"] .feature-backdrop.prototype-present-stage {
   padding: 16px 12px 22px;
   box-shadow: 0 24px 70px #000a, inset 0 0 0 2px #3c3c44;
 }
-.prototype-device-frame [data-testid="prototype-scroll"] { border-radius: 14px; background: #fff; }
+.prototype-device-frame [data-testid="prototype-scroll"] { border-radius: 14px; background: transparent; }
 .prototype-player[data-hotspot-hints="true"] .prototype-hotspot,
 .prototype-player[data-hotspot-hints="true"] button.prototype-hotspot:hover:not(:disabled),
 .prototype-player[data-hotspot-hints="true"] button.prototype-hotspot:active:not(:disabled) {

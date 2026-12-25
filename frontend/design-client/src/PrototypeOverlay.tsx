@@ -1,10 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes } from 'react'
 import { KernelSurface } from './kernel/Surface'
 import { TransparentOverlay } from './TransparentOverlay'
-import { computeEffectiveLayerOpacity, computeVideoLocalClipPath, PrototypeVideoLayer } from './PrototypeVideoLayer'
+import { findPrototypeGifFill, findPrototypeVideoFill, PrototypeGifFromFill, PrototypeVideoFromFill } from './prototype-player-media'
 import { overlayMotionFrames } from './prototype-overlay-motion'
 import { shouldUseTransparentOverlay } from './prototype-preview-layout'
-import { rasterUri } from './raster-assets'
 import { effectivePrototypeInteractions, normalizeSafePrototypeUrl, type Interaction, type PrototypeMediaRuntime, type SketchOverlayMotion } from './prototype'
 import { collectTextLinkHotspots } from './prototype-player-helpers'
 import { reducedMotionRequested } from './prototype-motion'
@@ -84,6 +83,19 @@ export function Overlay({
   const { nodes, children } = overlayData
   const transparent = useMemo(() => shouldUseTransparentOverlay(viewDoc, viewDoc.nodes[id], sketch), [viewDoc, id, sketch])
   const element = useRef<HTMLDivElement>(null)
+  const surfacePendingRef = useRef(false)
+  const [surfacePending, setSurfacePending] = useState(false)
+  const handleTransparentReadyChange = useCallback((ready: boolean) => {
+    const pending = !ready
+    surfacePendingRef.current = pending
+    setSurfacePending(previous => previous === pending ? previous : pending)
+  }, [])
+  useLayoutEffect(() => {
+    if (!transparent) {
+      surfacePendingRef.current = false
+      setSurfacePending(false)
+    }
+  }, [transparent])
   const frameNode = doc.nodes[id]
   const overflow = frameNode?.prototypeOverflow
   const scrollX = overflow === 'horizontal' || overflow === 'both'
@@ -171,6 +183,7 @@ export function Overlay({
     }
   }, [box.height, box.width, id, overlayEntryTable, view, viewEntries, zoom])
   useLayoutEffect(() => {
+    if (transparent && (surfacePendingRef.current || surfacePending)) return
     const el = element.current, host = el?.closest<HTMLElement>('[data-prototype-overlay]')
     if (!el?.animate || !host || !motion?.duration || motion.style === 'none' || reducedMotionRequested()) return
     const own = el.getBoundingClientRect(), view = host.getBoundingClientRect()
@@ -178,6 +191,7 @@ export function Overlay({
       style: motion.style,
       easing: motion.easing,
       springParams: motion.springParams,
+      durationMs: motion.duration,
       offsets: {
         left: view.left - own.right,
         right: view.right - own.left,
@@ -188,7 +202,7 @@ export function Overlay({
     if (!frames.length) return
     const animation = el.animate(frames, { duration: motion.duration })
     return () => animation.cancel()
-  }, [id, motion?.serial, motion?.style, motion?.duration, motion?.easing, motion?.springParams])
+  }, [id, transparent, surfacePending, motion?.serial, motion?.style, motion?.duration, motion?.easing, motion?.springParams])
   const dispatchRef = useRef(dispatch)
   dispatchRef.current = dispatch
   const afterDelayTimersRef = useRef<Map<string, number>>(new Map())
@@ -245,15 +259,16 @@ export function Overlay({
         background: transparent || sketch ? 'transparent' : 'white',
         boxShadow: sketch || transparent ? undefined : '0 8px 40px #0005',
         filter: !sketch && transparent ? 'drop-shadow(0 12px 32px rgba(0, 0, 0, 0.28))' : undefined,
+        opacity: transparent && surfacePending && !!motion?.duration && motion.style !== 'none' ? 0 : undefined,
       }}
     >
       <div style={{ position: 'relative', width: contentWidth, height: contentHeight }}>
-      {transparent ? <TransparentOverlay doc={viewDoc} id={id} pageId={pageId} box={box} zoom={zoom} /> :
+      {transparent ? <TransparentOverlay doc={viewDoc} id={id} pageId={pageId} box={box} zoom={zoom} onReadyStateChange={handleTransparentReadyChange} /> :
       <KernelSurface
         document={{ ...viewDoc, nodes }}
         pageId={pageId}
-        width={Math.ceil(contentWidth)}
-        height={Math.ceil(contentHeight)}
+        width={Math.max(1, Math.floor(contentWidth + 1e-6))}
+        height={Math.max(1, Math.floor(contentHeight + 1e-6))}
         view={{ x: -box.x * zoom, y: -box.y * zoom, zoom }}
         grid={false}
         suppressLoadingPlaceholder
@@ -263,68 +278,42 @@ export function Overlay({
         .filter((e) => {
           if (!children.has(e.id)) return false
           const node = viewDoc.nodes[e.id]
-          return !!node?.visible && node.fills.some((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)
+          return !!node?.visible && !!findPrototypeVideoFill(node)
         })
-        .map((e) => {
-          const node = viewDoc.nodes[e.id]
-          const fill = node.fills.find((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)
-          if (!fill?.video) return null
-          const m = e.matrix
-          return (
-            <PrototypeVideoLayer
-              key={`overlay-video-${e.id}`}
-              nodeId={e.id}
-              src={fill.video}
-              poster={fill.image}
-              fit={fill.fit}
-              width={Math.max(1, node.width)}
-              height={Math.max(1, node.height)}
-              transform={`matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - box.x) * zoom},${(m[5] - box.y) * zoom})`}
-              opacity={computeEffectiveLayerOpacity(viewDoc, e, id, fill.opacity)}
-              clipPath={computeVideoLocalClipPath(viewDoc, overlayEntryTable, e, id)}
-              radii={node.radii}
-              runtime={mediaRuntime?.[e.id]}
-              onRuntimeSync={onRuntimeSync}
-              settings={fill.videoSettings}
-            />
-          )
-        })}
+        .map((e) => (
+          <PrototypeVideoFromFill
+            key={`overlay-video-${e.id}`}
+            document={viewDoc}
+            entry={e}
+            node={viewDoc.nodes[e.id]}
+            frame={box}
+            zoom={zoom}
+            opacityRoot={id}
+            table={overlayEntryTable}
+            nestedRanges={view.ranges}
+            runtime={mediaRuntime?.[e.id]}
+            onRuntimeSync={onRuntimeSync}
+          />
+        ))}
       {viewEntries
         .filter((e) => {
           if (!children.has(e.id)) return false
           const node = viewDoc.nodes[e.id]
-          return !!node?.visible && node.fills.some((f) => f.visible && !f.video && typeof f.image === 'string' && f.image.startsWith('data:image/gif;base64,'))
+          return !!node?.visible && !!findPrototypeGifFill(node, viewDoc)
         })
-        .map((e) => {
-          const node = viewDoc.nodes[e.id]
-          const fill = node.fills.find((f) => f.visible && !f.video && typeof f.image === 'string' && f.image.startsWith('data:image/gif;base64,'))!
-          const image = fill.image
-          if (typeof image !== 'string') return null
-          const objectFit = fill.fit === 'contain' ? 'contain' : fill.fit === 'stretch' ? 'fill' : 'cover'
-          const clipPath = isAxisAlignedHotspotMatrix(e.matrix)
-            ? nestedPrototypeClip(view, overlayEntryTable, e, zoom)
-            : nestedPrototypeLocalClip(view.ranges, viewDoc, overlayEntryTable, e)
-          return (
-            <img
-              key={`overlay-gif-${e.id}`}
-              data-testid={`prototype-gif-${e.id}`}
-              src={rasterUri(viewDoc, image)}
-              alt=""
-              aria-hidden="true"
-              style={{
-                position: 'absolute',
-                left: (e.bounds.x - box.x) * zoom,
-                top: (e.bounds.y - box.y) * zoom,
-                width: Math.max(1, e.bounds.width * zoom),
-                height: Math.max(1, e.bounds.height * zoom),
-                objectFit,
-                clipPath,
-                pointerEvents: 'none',
-                zIndex: 1,
-              }}
-            />
-          )
-        })}
+        .map((e) => (
+          <PrototypeGifFromFill
+            key={`overlay-gif-${e.id}`}
+            document={viewDoc}
+            entry={e}
+            node={viewDoc.nodes[e.id]}
+            frame={box}
+            zoom={zoom}
+            opacityRoot={id}
+            table={overlayEntryTable}
+            nestedRanges={view.ranges}
+          />
+        ))}
       {collectTextLinkHotspots(viewDoc, viewEntries, children, new Set(), new Set(), id => effectivePrototypeInteractions(viewDoc, id).length > 0, normalizeSafePrototypeUrl).map(link => {
         const entry = overlayEntryTable.get(link.id)
         if (!entry) return null

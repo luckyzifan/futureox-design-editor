@@ -1,12 +1,26 @@
-import { rasterUri } from './raster-assets'
+import { embeddedRasterUri } from './raster-assets'
 import type { SceneEntry } from './geometry'
 import type { Bounds, DesignDocument, DesignNode, Paint } from './model'
 import type { PrototypeMediaRuntime } from './prototype'
-import { computeEffectiveLayerOpacity, computeVideoLocalClipPath, PrototypeVideoLayer } from './PrototypeVideoLayer'
+import { computeEffectiveLayerOpacity, computeVideoLocalClipPath, PrototypeVideoLayer, resolveVideoPosterUri } from './PrototypeVideoLayer'
 
-export function findPrototypeGifFill(node: DesignNode | undefined): Paint | undefined {
+export function resolvePrototypeGifUri(
+  doc: Pick<DesignDocument, 'designSystem'> | undefined,
+  image: string | undefined,
+): string | undefined {
+  if (typeof image !== 'string' || !image) return undefined
+  if (image.startsWith('data:image/gif;base64,')) return image
+  if (!doc) return undefined
+  const resolved = embeddedRasterUri(doc, image)
+  return resolved?.startsWith('data:image/gif;base64,') ? resolved : undefined
+}
+
+export function findPrototypeGifFill(
+  node: DesignNode | undefined,
+  doc?: Pick<DesignDocument, 'designSystem'>,
+): Paint | undefined {
   return node?.fills.find(fill =>
-    fill.visible && !fill.video && typeof fill.image === 'string' && fill.image.startsWith('data:image/gif;base64,'))
+    fill.visible && !fill.video && resolvePrototypeGifUri(doc, fill.image) !== undefined)
 }
 
 export function findPrototypeVideoFill(node: DesignNode | undefined): Paint | undefined {
@@ -32,9 +46,10 @@ export function PrototypeVideoFromFill({ document, entry, node, frame, zoom, dx 
   const m = entry.matrix
   return (
     <PrototypeVideoLayer
+      document={document}
       nodeId={entry.id}
       src={fill.video}
-      poster={fill.image}
+      poster={resolveVideoPosterUri(document, fill.image)}
       fit={fill.fit}
       width={Math.max(1, node.width)}
       height={Math.max(1, node.height)}
@@ -50,8 +65,41 @@ export function PrototypeVideoFromFill({ document, entry, node, frame, zoom, dx 
 }
 
 /** Animated GIF fills stay DOM images above the kernel surface on every
- * main, sticky, fixed and overlay layer. */
-export function PrototypeGifLayer({ document, nodeId, fill, left, top, width, height, zoom, radii }: {
+ * main, sticky, fixed and overlay layer, preserving transform, opacity and clip. */
+export function PrototypeGifFromFill({ document, entry, node, frame, zoom, dx = 0, dy = 0, opacityRoot, table, nestedRanges }: {
+  document: DesignDocument
+  entry: SceneEntry
+  node: DesignNode
+  frame: Pick<Bounds, 'x' | 'y'>
+  zoom: number
+  dx?: number
+  dy?: number
+  opacityRoot: string
+  table: ReadonlyMap<string, SceneEntry>
+  nestedRanges?: ReadonlyMap<string, unknown>
+}) {
+  const fill = findPrototypeGifFill(node, document)
+  if (!fill) return null
+  const m = entry.matrix
+  return (
+    <PrototypeGifLayer
+      document={document}
+      nodeId={entry.id}
+      fill={fill}
+      left={0}
+      top={0}
+      width={Math.max(1, node.width)}
+      height={Math.max(1, node.height)}
+      zoom={zoom}
+      transform={`matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - frame.x + dx) * zoom},${(m[5] - frame.y + dy) * zoom})`}
+      opacity={computeEffectiveLayerOpacity(document, entry, opacityRoot, fill.opacity)}
+      clipPath={computeVideoLocalClipPath(document, table, entry, opacityRoot, nestedRanges)}
+      radii={node.radii}
+    />
+  )
+}
+
+export function PrototypeGifLayer({ document, nodeId, fill, left, top, width, height, zoom, transform, opacity = 1, clipPath, radii }: {
   document: DesignDocument
   nodeId: string
   fill: Paint
@@ -60,14 +108,19 @@ export function PrototypeGifLayer({ document, nodeId, fill, left, top, width, he
   width: number
   height: number
   zoom: number
+  transform?: string
+  opacity?: number
+  clipPath?: string
   radii: readonly [number, number, number, number]
 }) {
-  if (!fill.image) return null
+  const src = resolvePrototypeGifUri(document, fill.image)
+  if (!src) return null
   const objectFit = fill.fit === 'contain' ? 'contain' : fill.fit === 'stretch' ? 'fill' : 'cover'
+  const radiusScale = transform ? 1 : zoom
   return (
     <img
       data-testid={`prototype-gif-${nodeId}`}
-      src={rasterUri(document, fill.image)}
+      src={src}
       alt=""
       aria-hidden="true"
       style={{
@@ -76,8 +129,11 @@ export function PrototypeGifLayer({ document, nodeId, fill, left, top, width, he
         top,
         width,
         height,
+        ...(transform ? { transformOrigin: '0 0', transform } : {}),
+        opacity,
+        clipPath,
         objectFit,
-        borderRadius: `${radii[0] * zoom}px ${radii[1] * zoom}px ${radii[2] * zoom}px ${radii[3] * zoom}px`,
+        borderRadius: `${radii[0] * radiusScale}px ${radii[1] * radiusScale}px ${radii[2] * radiusScale}px ${radii[3] * radiusScale}px`,
         pointerEvents: 'none',
         zIndex: 1,
       }}

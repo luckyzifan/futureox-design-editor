@@ -76,11 +76,13 @@ export function applySketchVisibilityRules(
  * references before rendering against the new document; never mutate either. */
 export function pruneDeletedPrototypeVariables(state: PrototypeState, doc: DesignDocument): PrototypeState {
   const system = doc.designSystem
-  const collectionFor = (id: string) => {
+  const collectionFor = (id: string, colId?: string) => {
     const variable = system?.variables[id]
-    return variable && system?.collections[variable.collection]
+    if (!variable || !system?.collections[variable.collection]) return undefined
+    if (colId && colId !== variable.collection) return system.collections[colId]
+    return system.collections[variable.collection]
   }
-  const validMode = (id: string, mode: string) => !!collectionFor(id)?.modes.includes(mode)
+  const validMode = (id: string, mode: string, colId?: string) => !!collectionFor(id, colId)?.modes.includes(mode)
   let changed = false
   const keep = <T,>(map: Record<string, T> | undefined, valid: (id: string, value: T) => boolean) => {
     if (!map) return map
@@ -90,9 +92,13 @@ export function pruneDeletedPrototypeVariables(state: PrototypeState, doc: Desig
     changed = true
     return Object.fromEntries(surviving)
   }
-  const values = keep(state.values, id => !!collectionFor(id) &&
-    (state.valueModes?.[id] === undefined || validMode(id, state.valueModes[id]))) ?? state.values
-  const valueModes = keep(state.valueModes, (id, mode) => Object.hasOwn(values, id) && validMode(id, mode))
+  const values = keep(state.values, id => {
+    const colId = state.valueCollections?.[id]
+    return !!collectionFor(id, colId) &&
+      (state.valueModes?.[id] === undefined || validMode(id, state.valueModes[id], colId))
+  }) ?? state.values
+  const valueModes = keep(state.valueModes, (id, mode) => Object.hasOwn(values, id) && validMode(id, mode, state.valueCollections?.[id]))
+  const valueCollections = keep(state.valueCollections, (id, colId) => Object.hasOwn(values, id) && !!collectionFor(id, colId))
   const activeModes = keep(state.activeModes, (id, mode) => !!system?.collections[id]?.modes.includes(mode))
   let modeValues = state.modeValues
   if (modeValues) {
@@ -107,7 +113,27 @@ export function pruneDeletedPrototypeVariables(state: PrototypeState, doc: Desig
     }
     if (modesChanged) { modeValues = next; changed = true }
   }
-  return changed ? { ...state, values, valueModes, activeModes, modeValues } : state
+  let collectionModeValues = state.collectionModeValues
+  if (collectionModeValues) {
+    const next: NonNullable<PrototypeState['collectionModeValues']> = {}
+    let colModesChanged = false
+    for (const [id, byCol] of Object.entries(collectionModeValues)) {
+      if (!collectionFor(id)) { colModesChanged = true; continue }
+      const nextByCol: Record<string, Record<string, string | number | boolean>> = {}
+      let varChanged = false
+      for (const [colId, modes] of Object.entries(byCol)) {
+        if (!collectionFor(id, colId)) { varChanged = true; continue }
+        const surviving = Object.entries(modes).filter(([mode]) => validMode(id, mode, colId))
+        if (surviving.length !== Object.keys(modes).length) varChanged = true
+        if (surviving.length) nextByCol[colId] = surviving.length === Object.keys(modes).length ? modes : Object.fromEntries(surviving)
+        else varChanged = true
+      }
+      if (Object.keys(nextByCol).length) next[id] = varChanged ? nextByCol : byCol
+      if (varChanged) colModesChanged = true
+    }
+    if (colModesChanged) { collectionModeValues = next; changed = true }
+  }
+  return changed ? { ...state, values, valueModes, valueCollections, activeModes, modeValues, collectionModeValues } : state
 }
 
 export function pruneDeletedOverlays(previousState: PrototypeState, doc: DesignDocument): PrototypeState {

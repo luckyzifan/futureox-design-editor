@@ -39,8 +39,9 @@ import { effectiveSketchOverlay, formatSketchBackdropCss, layoutSketchOverlay, o
 import { previewDisplayMode, previewHideHints, writePreviewPreference } from './prototype-preview-preferences'
 import { Overlay } from './PrototypeOverlay'
 import { SketchFramePicker } from './PrototypeSketchFramePicker'
-import { findPrototypeGifFill, findPrototypeVideoFill, PrototypeGifLayer, PrototypeVideoFromFill } from './prototype-player-media'
-import { releasePrototypeDragScrub, type PrototypeDragScrub } from './prototype-drag-scrub'
+import { findPrototypeGifFill, findPrototypeVideoFill, PrototypeGifFromFill, PrototypeVideoFromFill } from './prototype-player-media'
+import { releasePrototypeDragScrub, resolveDragScrubDistance, resolveSmartAnimateDragDelta, type PrototypeDragScrub } from './prototype-drag-scrub'
+import { warmTransparentOverlayClient } from './transparent-overlay-client'
 import { applyScrollHistoryTransition, type PrototypeScrollOffset } from './prototype-history-scroll'
 import { AppSelect } from './AppSelect'
 import { sketchViewport } from './sketch-prototype-viewport'
@@ -106,7 +107,7 @@ import { presentationFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
 import { useInterfacePreferences } from './interface-preference'
 import { PrototypeFrameLayer, StillFrame, usePrototypeFrameLayers, type PrototypeVisualLayer } from './prototype-frame-layers'
-import { buildChangeToBakeDocument } from './prototype-bake-document'
+import { buildChangeToBakeDocument, restoreChangeToBakeSyntheticNames } from './prototype-bake-document'
 import { elementRect, isDesignDescendant, type HoveredElementRecord, type PressedElementRecord } from './prototype-player-types'
 import { applySketchVisibilityRules, capturePrototypeScroll, collectSketchVisibilityRules, dividePrototypeScroll, hoverOverlayLeaveSource, installPrototypePointerPan, pruneDeletedOverlays, pruneDeletedPrototypeVariables, sameSketchVisibilityRules, scalePrototypeScroll, type SketchVisibilityMap } from './prototype-player-runtime'
 
@@ -271,6 +272,7 @@ export function PrototypePlayer({
       observer?.disconnect()
     }
   }, [sketch, native, inline, hideToolbar, showSidebar])
+  useEffect(() => warmTransparentOverlayClient(), [])
   const [storedState, setState] = useState(() => initialPrototype(liveDocument, openingStart, startPage, sketch)),
     [restartEpoch, setRestartEpoch] = useState(0),
     [flowStart, setFlowStart] = useState(openingStart),
@@ -399,8 +401,8 @@ export function PrototypePlayer({
     dragClockReleasePendingRef.current = false
     dragClockActiveRef.current = false
   })
-  const valuesKey = useMemo(() => JSON.stringify([viewState.values, viewState.modeValues, viewState.activeModes, viewState.instanceStates, viewState.layerVisibility]),
-    [viewState.values, viewState.modeValues, viewState.activeModes, viewState.instanceStates, viewState.layerVisibility])
+  const valuesKey = useMemo(() => JSON.stringify([viewState.values, viewState.valueModes, viewState.valueCollections, viewState.modeValues, viewState.collectionModeValues, viewState.activeModes, viewState.instanceStates, viewState.layerVisibility]),
+    [viewState.values, viewState.valueModes, viewState.valueCollections, viewState.modeValues, viewState.collectionModeValues, viewState.activeModes, viewState.instanceStates, viewState.layerVisibility])
   const settled = useMemo(() => kernelLayout(prototypeDocument(layoutSource, viewState)), [layoutSource, valuesKey])
   const beforeChangeDoc = useMemo(() => {
     if (!viewState.changeToTransition || !viewState.transitionMs) return undefined
@@ -414,9 +416,9 @@ export function PrototypePlayer({
     if (!transition || !viewState.transitionMs || lightweight) return undefined
     if (viewState.changeToTransition && beforeChangeDoc) {
       const built = buildChangeToBakeDocument(settled, beforeChangeDoc, viewState.changeToTransition.root)
-      if (built) return { document: built.document, from: built.fromRootId, to: viewState.changeToTransition.root }
+      if (built) return { document: built.document, from: built.fromRootId, to: viewState.changeToTransition.root, syntheticNameIds: built.syntheticNameIds }
     }
-    return { document: settled, from: transition.from, to: transition.to }
+    return { document: settled, from: transition.from, to: transition.to, syntheticNameIds: undefined }
   }, [settled, beforeChangeDoc, transition, viewState.changeToTransition, viewState.transitionMs, lightweight])
   // One bake per (document, from, to) transition through the kernel's stateful
   // bake session (plan cache + in-flight mutex); per-frame ticks only sample.
@@ -459,10 +461,13 @@ export function PrototypePlayer({
       if (!bakeTarget || !bakeTargetJson || progress >= 1) return { document: settled, error: '' }
       // Time remains [0,1]; eased position may overshoot. The kernel clamps
       // opacity and dimensions independently, preserving spring movement.
-      const eased = prototypeEase(viewState.transitionEasing, progress, viewState.transitionSpringParams)
-      const parsed = parseDocumentJson(bakeSession
-        ? bakeSession.sample_json(eased)
-        : animation_plan_sample_json(bakeTargetJson, bakeTarget.from, bakeTarget.to, eased)) as DesignDocument
+      const eased = prototypeEase(viewState.transitionEasing, progress, viewState.transitionSpringParams, viewState.transitionMs)
+      const parsed = restoreChangeToBakeSyntheticNames(
+        parseDocumentJson(bakeSession
+          ? bakeSession.sample_json(eased)
+          : animation_plan_sample_json(bakeTargetJson, bakeTarget.from, bakeTarget.to, eased)) as DesignDocument,
+        bakeTarget.syntheticNameIds,
+      )
       // Open interval only. Endpoints stay on the authored document so glass
       // and blur settle at their saved values. The cap is a preview composite,
       // not a document edit and not a raster-budget change.
@@ -646,13 +651,13 @@ export function PrototypePlayer({
       : Math.min(1, fitWidth, viewport.height / Math.max(1, fitHeight))
     : figmaMetrics!.zoom
   const zoomPercent = Math.max(1, Math.round(zoom * 100))
-  const width = sketch ? Math.min(viewport.width, Math.ceil(screen.width * zoom)) : figmaMetrics!.width
-  const height = sketch ? Math.min(viewport.height, Math.ceil(screen.height * zoom)) : figmaMetrics!.height
+  const width = sketch ? Math.min(viewport.width, Math.max(1, Math.floor(screen.width * zoom + 1e-6))) : figmaMetrics!.width
+  const height = sketch ? Math.min(viewport.height, Math.max(1, Math.floor(screen.height * zoom + 1e-6))) : figmaMetrics!.height
   // A device viewport can be wider/taller than the authored frame. Crop to the
   // frame rect and center it inside the screen instead of painting page canvas
   // or neighboring frames around it. Scrolling frames keep their viewport surface.
-  const frameScaledWidth = Math.max(1, Math.ceil(frame.width * zoom))
-  const frameScaledHeight = Math.max(1, Math.ceil(frame.height * zoom))
+  const frameScaledWidth = Math.max(1, Math.floor(frame.width * zoom + 1e-6))
+  const frameScaledHeight = Math.max(1, Math.floor(frame.height * zoom + 1e-6))
   const deviceFrameCrop = device.id !== 'none'
   const deviceFrameLeft = deviceFrameCrop ? clampFrameOffset(width, frameScaledWidth) : 0
   const deviceFrameTop = deviceFrameCrop ? clampFrameOffset(height, frameScaledHeight) : 0
@@ -691,9 +696,9 @@ export function PrototypePlayer({
   const contentRight = contentBounds.right
   const contentBottom = contentBounds.bottom
   const contentWidth = scrollX ? Math.max(width, Math.ceil((contentRight - frame.x) * zoom)) :
-    Math.ceil(screen.width * zoom)
+    Math.max(1, Math.floor(screen.width * zoom + 1e-6))
   const contentHeight = scrollY ? Math.max(height, Math.ceil((contentBottom - frame.y) * zoom))
-    : Math.ceil(screen.height * zoom)
+    : Math.max(1, Math.floor(screen.height * zoom + 1e-6))
   // Fixed and sticky layers sit beside the real scroll viewport, whose content
   // box is narrower/taller than its border box when a scrollbar takes space.
   const [scrollViewport, setScrollViewport] = useState({ width: 0, height: 0 })
@@ -790,7 +795,7 @@ export function PrototypePlayer({
       canDragMainX: scrollX, canDragMainY: scrollY,
       nestedOffsetsRef, setNestedOffsets, setScrollPosition })
   }, [overflow, scrollX, scrollY, blocked, nested, entries, frame.x, frame.y, zoom, deviceFrameCrop, deviceFrameLeft, deviceFrameTop])
-  const slideProgress = prototypeEase(viewState.transitionEasing, progress, viewState.transitionSpringParams)
+  const slideProgress = prototypeEase(viewState.transitionEasing, progress, viewState.transitionSpringParams, viewState.transitionMs)
   const directionalTransition = !!viewState.transitionStyle && (
     viewState.transitionStyle.startsWith('slide-') ||
     viewState.transitionStyle.startsWith('move-in-') ||
@@ -829,8 +834,8 @@ export function PrototypePlayer({
     }
     return undefined
   }, [settled, beforeChangeDoc, viewState.transitionFrom, viewState.changeToTransition, current, scrollX, scrollY])
-  const previousFrameWidth = previous?.entry ? Math.max(1, Math.ceil(previous.entry.bounds.width * zoom)) : 1
-  const previousFrameHeight = previous?.entry ? Math.max(1, Math.ceil(previous.entry.bounds.height * zoom)) : 1
+  const previousFrameWidth = previous?.entry ? Math.max(1, Math.floor(previous.entry.bounds.width * zoom + 1e-6)) : 1
+  const previousFrameHeight = previous?.entry ? Math.max(1, Math.floor(previous.entry.bounds.height * zoom + 1e-6)) : 1
   const scrollHistoryRef = useRef<PrototypeScrollOffset[]>([])
   const scrollSnapshotRef = useRef<PrototypeScrollOffset>({ left: 0, top: 0 }), scrollDesignSnapshotRef = useRef<PrototypeScrollOffset>({ left: 0, top: 0 })
   const prevNavStateRef = useRef(state)
@@ -938,13 +943,10 @@ export function PrototypePlayer({
             const firstTransitionAction = dragInteraction.actions.find((a) =>
               ['navigate', 'swap-with', 'back', 'change-to'].includes(a.kind),
             )
-            const { axis, sign } = resolveDragScrubAxis(
-              firstTransitionAction?.transitionStyle ?? targetState.transitionStyle,
-              targetState.transition?.frameDelta,
-            )
-            const distance = axis === 'y'
-              ? Math.max(80, height * 0.7)
-              : Math.max(80, width * 0.7)
+            const dragStyle = firstTransitionAction?.transitionStyle ?? targetState.transitionStyle
+            const layerDelta = dragStyle ? undefined : resolveSmartAnimateDragDelta(settledRef.current, targetState, event.id)
+            const { axis, sign } = resolveDragScrubAxis(dragStyle, layerDelta)
+            const distance = resolveDragScrubDistance(axis, layerDelta, zoom, width, height)
             dragScrubRef.current = {
               hotspotId: event.id,
               sourceState,
@@ -1388,7 +1390,7 @@ export function PrototypePlayer({
         })
       } else {
         const stopClock = startTransitionClock(state.transitionMs, t => {
-          const eased = prototypeEase(state.transitionEasing, t, state.transitionSpringParams)
+          const eased = prototypeEase(state.transitionEasing, t, state.transitionSpringParams, state.transitionMs)
           setNestedOffsets(prev => {
             const next = { ...prev }
             for (const [ancId, move] of nestedTargets) {
@@ -1547,7 +1549,7 @@ export function PrototypePlayer({
       const frames: Uint8Array[] = []
       for (const timeMs of times) {
         const progress = Math.min(1, timeMs / Math.max(1, state.transitionMs))
-        const eased = prototypeEase(state.transitionEasing, progress, state.transitionSpringParams)
+        const eased = prototypeEase(state.transitionEasing, progress, state.transitionSpringParams, state.transitionMs)
         const sampled = parseDocumentJson(animation_plan_sample_json(exportJson, exportFrom, exportTo, eased)) as DesignDocument
         const view = prototypeFrameView(sampled, exportTo)
         const rendered = await client.render(view.document, {
@@ -2266,17 +2268,12 @@ export function PrototypePlayer({
                 .filter((e) => {
                   if (!descendants.has(e.id) || fixedIds.has(e.id) || stickyIds.has(e.id)) return false
                   const node = doc.nodes[e.id]
-                  return !!node?.visible && !!findPrototypeGifFill(node)
+                  return !!node?.visible && !!findPrototypeGifFill(node, doc)
                 })
-                .map((e) => {
-                  const node = doc.nodes[e.id]
-                  const fill = findPrototypeGifFill(node)
-                  if (!fill) return null
-                  return <PrototypeGifLayer key={`gif-${e.id}`} document={doc} nodeId={e.id} fill={fill}
-                    left={(e.bounds.x - frame.x) * zoom} top={(e.bounds.y - frame.y) * zoom}
-                    width={Math.max(1, e.bounds.width * zoom)} height={Math.max(1, e.bounds.height * zoom)}
-                    zoom={zoom} radii={node.radii} />
-                })}
+                .map((e) => (
+                  <PrototypeGifFromFill key={`gif-${e.id}`} document={doc} entry={e} node={doc.nodes[e.id]} frame={frame}
+                    zoom={zoom} opacityRoot={current} table={entryTable} nestedRanges={nested.ranges} />
+                ))}
               {entries
                 .filter((e) => descendants.has(e.id) && !fixedIds.has(e.id) && !stickyIds.has(e.id) && doc.nodes[e.id]?.visible !== false && effectivePrototypeInteractions(doc, e.id).length > 0)
                 .map((e) => {
@@ -2330,16 +2327,11 @@ export function PrototypePlayer({
                     runtime={viewState.mediaRuntime?.[entry.id]} onRuntimeSync={syncVideoRuntime} />
                 })
               const stickyGifs = entries
-                .filter(entry => layer.descendantIds.has(entry.id) && !!doc.nodes[entry.id]?.visible && !!findPrototypeGifFill(doc.nodes[entry.id]))
-                .map(entry => {
-                  const node = doc.nodes[entry.id]
-                  const fill = findPrototypeGifFill(node)
-                  if (!fill) return null
-                  return <PrototypeGifLayer key={`sticky-gif-${entry.id}`} document={doc} nodeId={entry.id} fill={fill}
-                    left={(entry.bounds.x - frame.x + dx) * zoom} top={(entry.bounds.y - frame.y + dy) * zoom}
-                    width={Math.max(1, entry.bounds.width * zoom)} height={Math.max(1, entry.bounds.height * zoom)}
-                    zoom={zoom} radii={node.radii} />
-                })
+                .filter(entry => layer.descendantIds.has(entry.id) && !!doc.nodes[entry.id]?.visible && !!findPrototypeGifFill(doc.nodes[entry.id], doc))
+                .map(entry => (
+                  <PrototypeGifFromFill key={`sticky-gif-${entry.id}`} document={doc} entry={entry} node={doc.nodes[entry.id]}
+                    frame={frame} zoom={zoom} dx={dx} dy={dy} opacityRoot={current} table={entryTable} nestedRanges={nested.ranges} />
+                ))
               const stickyHotspots = entries.filter(entry => layer.descendantIds.has(entry.id) &&
                 doc.nodes[entry.id]?.visible !== false && effectivePrototypeInteractions(doc, entry.id).length > 0)
                 .map(entry => (
@@ -2372,16 +2364,11 @@ export function PrototypePlayer({
                   runtime={viewState.mediaRuntime?.[e.id]} onRuntimeSync={syncVideoRuntime} />
               })}
             {(fixedEntries ?? [])
-              .filter((e) => fixedIds.has(e.id) && !!doc.nodes[e.id]?.visible && !!findPrototypeGifFill(doc.nodes[e.id]))
-              .map((e) => {
-                const node = doc.nodes[e.id]
-                const fill = findPrototypeGifFill(node)
-                if (!fill) return null
-                return <PrototypeGifLayer key={`fixed-gif-${e.id}`} document={doc} nodeId={e.id} fill={fill}
-                  left={(e.bounds.x - frame.x) * zoom} top={(e.bounds.y - frame.y) * zoom}
-                  width={Math.max(1, e.bounds.width * zoom)} height={Math.max(1, e.bounds.height * zoom)}
-                  zoom={zoom} radii={node.radii} />
-              })}
+              .filter((e) => fixedIds.has(e.id) && !!doc.nodes[e.id]?.visible && !!findPrototypeGifFill(doc.nodes[e.id], doc))
+              .map((e) => (
+                <PrototypeGifFromFill key={`fixed-gif-${e.id}`} document={doc} entry={e} node={doc.nodes[e.id]} frame={frame}
+                  zoom={zoom} opacityRoot={current} table={fixedEntryTable ?? entryTable} nestedRanges={nested.ranges} />
+              ))}
             {(fixedEntries ?? [])
               .filter((e) => fixedIds.has(e.id) && doc.nodes[e.id]?.visible !== false && effectivePrototypeInteractions(doc, e.id).length > 0)
               .map((e) => (

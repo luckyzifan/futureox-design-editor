@@ -355,82 +355,104 @@ impl PlanTree {
             return Ok(output);
         }
         output.animations.clear();
-        let mut retired: Vec<(String, String, f64)> = Vec::new();
-        fn sample(
-            plan: &PlanNode,
+        struct RetiredChild {
+            id: String,
+            parent: String,
+            insert_before: Option<String>,
+            progress: f64,
+        }
+        let mut retired: Vec<RetiredChild> = Vec::new();
+        fn sample_children(
+            siblings: &[PlanNode],
             doc: &Document,
             output: &mut Document,
             t: f64,
             parent: &str,
-            retired: &mut Vec<(String, String, f64)>,
+            retired: &mut Vec<RetiredChild>,
         ) {
-            let Some(id) = &plan.scene_node_id else {
-                return;
-            };
-            if plan.is_matched {
-                let Some(old) = plan
-                    .old_scene_node_id
-                    .as_ref()
-                    .and_then(|id| doc.nodes.get(id))
-                else {
-                    return;
+            for (idx, child) in siblings.iter().enumerate() {
+                let Some(id) = &child.scene_node_id else {
+                    continue;
                 };
-                let Some(new) = doc.nodes.get(id) else { return };
-                let a = crate::animation::Pose::from(old);
-                let b = crate::animation::Pose::from(new);
-                let mut pose = if crate::animation::compatible(&a, &b) {
-                    crate::animation::interpolate(&a, &b, t, 0.0, doc.color_management)
-                } else {
-                    // Merge compatibility per style section: a compatible fill
-                    // or stroke still tweens even when another section changes
-                    // topology (for example a shadow is added at the same time).
-                    let mut styled_old = a.clone();
-                    styled_old.kind = b.kind.clone();
-                    if !crate::animation::paints_compatible(&a.fills, &b.fills) {
-                        styled_old.fills = b.fills.clone();
+                if child.is_matched {
+                    let Some(old) = child
+                        .old_scene_node_id
+                        .as_ref()
+                        .and_then(|id| doc.nodes.get(id))
+                    else {
+                        continue;
+                    };
+                    let Some(new) = doc.nodes.get(id) else {
+                        continue;
+                    };
+                    let a = crate::animation::Pose::from(old);
+                    let b = crate::animation::Pose::from(new);
+                    let mut pose = if crate::animation::compatible(&a, &b) {
+                        crate::animation::interpolate(&a, &b, t, 0.0, doc.color_management)
+                    } else {
+                        // Merge compatibility per style section: a compatible fill
+                        // or stroke still tweens even when another section changes
+                        // topology (for example a shadow is added at the same time).
+                        let mut styled_old = a.clone();
+                        styled_old.kind = b.kind.clone();
+                        if !crate::animation::paints_compatible(&a.fills, &b.fills) {
+                            styled_old.fills = b.fills.clone();
+                        }
+                        if !crate::animation::strokes_compatible(&a.strokes, &b.strokes) {
+                            styled_old.strokes = b.strokes.clone();
+                        }
+                        if !crate::animation::effects_compatible(&a.effects, &b.effects) {
+                            styled_old.effects = b.effects.clone();
+                        }
+                        if !crate::animation::networks_compatible(
+                            a.network.as_deref(),
+                            b.network.as_deref(),
+                        ) {
+                            styled_old.network = b.network.clone();
+                        }
+                        if a.vector_geometry != b.vector_geometry {
+                            styled_old.vector_geometry = b.vector_geometry.clone();
+                        }
+                        crate::animation::interpolate(
+                            &styled_old,
+                            &b,
+                            t,
+                            0.0,
+                            doc.color_management,
+                        )
+                    };
+                    sanitize_pose_for_target_kind(&mut pose, &new.kind);
+                    let node = output.nodes.get_mut(id).unwrap();
+                    pose.apply(node);
+                    if old.kind == "text" && new.kind == "text" && old.text == new.text {
+                        interpolate_text_node(node, old, new, t, doc.color_management);
                     }
-                    if !crate::animation::strokes_compatible(&a.strokes, &b.strokes) {
-                        styled_old.strokes = b.strokes.clone();
-                    }
-                    if !crate::animation::effects_compatible(&a.effects, &b.effects) {
-                        styled_old.effects = b.effects.clone();
-                    }
-                    if !crate::animation::networks_compatible(
-                        a.network.as_deref(),
-                        b.network.as_deref(),
-                    ) {
-                        styled_old.network = b.network.clone();
-                    }
-                    if a.vector_geometry != b.vector_geometry {
-                        styled_old.vector_geometry = b.vector_geometry.clone();
-                    }
-                    crate::animation::interpolate(&styled_old, &b, t, 0.0, doc.color_management)
-                };
-                sanitize_pose_for_target_kind(&mut pose, &new.kind);
-                let node = output.nodes.get_mut(id).unwrap();
-                pose.apply(node);
-                if old.kind == "text" && new.kind == "text" && old.text == new.text {
-                    interpolate_text_node(node, old, new, t, doc.color_management);
+                    sample_children(&child.children, doc, output, t, id, retired);
+                } else if child.old_canvas_transform.is_some() {
+                    // Preserve the retiring layer's Z-order relative to matched
+                    // siblings so exiting backgrounds never jump above matched
+                    // foreground layers.
+                    let insert_before = siblings[(idx + 1)..]
+                        .iter()
+                        .find(|next| next.is_matched)
+                        .and_then(|next| next.scene_node_id.clone());
+                    retired.push(RetiredChild {
+                        id: id.clone(),
+                        parent: parent.to_owned(),
+                        insert_before,
+                        progress: t,
+                    });
+                } else if let Some(n) = output.nodes.get_mut(id) {
+                    n.opacity *= t.clamp(0., 1.);
                 }
-                for child in &plan.children {
-                    sample(child, doc, output, t, id, retired);
-                }
-            } else if plan.old_canvas_transform.is_some() {
-                // Reparent the old unmatched subtree into the transient target;
-                // the source frame is hidden by the preview isolation layer.
-                retired.push((id.clone(), parent.to_owned(), t));
-            } else if let Some(n) = output.nodes.get_mut(id) {
-                n.opacity *= t.clamp(0., 1.);
             }
         }
-        for child in &plan.root.children {
-            sample(child, doc, &mut output, progress, to, &mut retired);
-        }
+        sample_children(&plan.root.children, doc, &mut output, progress, to, &mut retired);
         if !retired.is_empty() {
             // Apply every reparent with one pass over the node/page tables
             // instead of one full scan per unmatched layer.
             let retired_ids: std::collections::HashSet<&str> =
-                retired.iter().map(|(id, _, _)| id.as_str()).collect();
+                retired.iter().map(|entry| entry.id.as_str()).collect();
             // Touch only rows that actually contain a retired child so a shared
             // node table stays copy-on-write instead of cloning every node.
             let parents: Vec<String> = output
@@ -454,14 +476,22 @@ impl PlanTree {
                     .retain(|child| !retired_ids.contains(child.as_str()));
             }
             drop(retired_ids);
-            for (id, parent, t) in retired {
-                output
-                    .nodes
-                    .get_mut(&parent)
-                    .unwrap()
-                    .children
-                    .push(id.clone());
-                output.nodes.get_mut(&id).unwrap().opacity *= (1. - t).clamp(0., 1.);
+            for entry in retired {
+                if let Some(parent_node) = output.nodes.get_mut(&entry.parent) {
+                    if let Some(anchor) = entry.insert_before.as_deref()
+                        && let Some(pos) = parent_node
+                            .children
+                            .iter()
+                            .position(|child| child == anchor)
+                    {
+                        parent_node.children.insert(pos, entry.id.clone());
+                    } else {
+                        parent_node.children.push(entry.id.clone());
+                    }
+                }
+                if let Some(retired_node) = output.nodes.get_mut(&entry.id) {
+                    retired_node.opacity *= (1. - entry.progress).clamp(0., 1.);
+                }
             }
         }
         // Frame placement in the editor is not an animation travel distance,
@@ -1150,6 +1180,95 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .smooth
+        );
+    }
+
+    #[test]
+    fn retired_background_stays_below_matched_foreground_and_preserves_order_6664() {
+        let mut doc = Document {
+            reviews: Vec::new(),
+            design_system: None,
+            prototype: None,
+            fd_compatibility: None,
+            schema_version: 38,
+            color_management: None,
+            raster_profile: None,
+            id: "d".into(),
+            name: "d".into(),
+            pages: Vec::new(),
+            nodes: Default::default(),
+            fonts: BTreeMap::new(),
+            animations: Vec::new(),
+        };
+        let mut screen_a = sample_node("screen_a", "frame");
+        screen_a.children = vec![
+            "old_bg_1".into(),
+            "old_bg_2".into(),
+            "card_a".into(),
+            "old_top".into(),
+        ];
+        let mut screen_b = sample_node("screen_b", "frame");
+        screen_b.children = vec!["new_bg".into(), "card_b".into(), "new_top".into()];
+
+        let mut card_a = named("card_a", "frame", "Card", 20., 20.);
+        card_a.children = vec!["old_inner_bg".into(), "inner_icon_a".into()];
+        let mut card_b = named("card_b", "frame", "Card", 20., 60.);
+        card_b.children = vec!["new_inner_bg".into(), "inner_icon_b".into()];
+
+        doc.nodes.insert("screen_a".into(), screen_a);
+        doc.nodes.insert("screen_b".into(), screen_b);
+        doc.nodes
+            .insert("old_bg_1".into(), named("old_bg_1", "rectangle", "OldBg1", 0., 0.));
+        doc.nodes
+            .insert("old_bg_2".into(), named("old_bg_2", "rectangle", "OldBg2", 0., 0.));
+        doc.nodes.insert("card_a".into(), card_a);
+        doc.nodes
+            .insert("old_top".into(), named("old_top", "rectangle", "OldTop", 0., 0.));
+        doc.nodes
+            .insert("new_bg".into(), named("new_bg", "rectangle", "NewBg", 0., 0.));
+        doc.nodes.insert("card_b".into(), card_b);
+        doc.nodes
+            .insert("new_top".into(), named("new_top", "rectangle", "NewTop", 0., 0.));
+        doc.nodes.insert(
+            "old_inner_bg".into(),
+            named("old_inner_bg", "rectangle", "OldInnerBg", 0., 0.),
+        );
+        doc.nodes.insert(
+            "inner_icon_a".into(),
+            named("inner_icon_a", "rectangle", "Icon", 4., 4.),
+        );
+        doc.nodes.insert(
+            "new_inner_bg".into(),
+            named("new_inner_bg", "rectangle", "NewInnerBg", 0., 0.),
+        );
+        doc.nodes.insert(
+            "inner_icon_b".into(),
+            named("inner_icon_b", "rectangle", "Icon", 12., 4.),
+        );
+        doc.pages.push(crate::scene::Page {
+            guides: vec![],
+            id: "p".into(),
+            name: "P".into(),
+            children: vec!["screen_a".into(), "screen_b".into()],
+            background: "#ffffff".into(),
+            variable_modes: Default::default(),
+        });
+
+        let sampled = PlanTree::sample_document(&doc, "screen_a", "screen_b", 0.25).unwrap();
+        let order = &sampled.nodes["screen_b"].children;
+        let idx = |id: &str| order.iter().position(|c| c == id).unwrap();
+        assert!(idx("old_bg_1") < idx("old_bg_2"), "relative retired order preserved: {order:?}");
+        assert!(idx("old_bg_2") < idx("card_b"), "retiring backgrounds stay below matched Card: {order:?}");
+        assert!(idx("card_b") < idx("old_top"), "retiring foreground stays above matched Card: {order:?}");
+        assert!((sampled.nodes["old_bg_1"].opacity - 0.75).abs() < 1e-9);
+        assert!((sampled.nodes["new_bg"].opacity - 0.25).abs() < 1e-9);
+        assert!((sampled.nodes["card_b"].opacity - 1.0).abs() < 1e-9);
+
+        let nested_order = &sampled.nodes["card_b"].children;
+        let nidx = |id: &str| nested_order.iter().position(|c| c == id).unwrap();
+        assert!(
+            nidx("old_inner_bg") < nidx("inner_icon_b"),
+            "nested retiring background stays below matched Icon: {nested_order:?}"
         );
     }
 }

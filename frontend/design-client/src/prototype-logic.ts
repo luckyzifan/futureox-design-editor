@@ -94,7 +94,7 @@ export function evaluate(expr:Expr,read:(id:string)=>Scalar,budget:LogicBudget):
   }
 }
 const VARIABLE_EASING_NAMES = new Set([
-  'linear','ease-in','ease-out','ease-in-out','spring','quick-spring','bouncy-spring','slow-spring',
+  'linear','ease-in','ease-out','ease-in-out','spring','gentle-spring','quick-spring','bouncy-spring','slow-spring','custom-spring',
   'ease-in-sine','ease-out-sine','ease-in-out-sine','ease-in-quad','ease-out-quad','ease-in-out-quad',
   'ease-in-cubic','ease-out-cubic','ease-in-out-cubic','ease-in-quart','ease-out-quart','ease-in-out-quart',
   'ease-in-quint','ease-out-quint','ease-in-out-quint','ease-in-expo','ease-out-expo','ease-in-out-expo',
