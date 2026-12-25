@@ -102,12 +102,23 @@ export function decodePsdComposite(bytes: Uint8Array, maxPixels = 16_777_216): P
     planes = inflated.subarray(0, totalPlaneBytes)
     if (compression === 3) {
       const rowBytes = width * bytesPerSample
-      const shuffleBytes = bytesPerSample
       for (let channel = 0; channel < channels; channel++) {
         for (let row = 0; row < height; row++) {
           const start = channel * planeBytes + row * rowBytes
-          for (let index = shuffleBytes; index < rowBytes; index++) {
-            planes[start + index] = (planes[start + index] + planes[start + index - shuffleBytes]) & 0xff
+          if (bytesPerSample === 2) {
+            // 16-bit ZIP-with-prediction stores big-endian 16-bit horizontal deltas;
+            // accumulate in 16-bit arithmetic so low-byte carries propagate into the high byte.
+            let acc = (planes[start] << 8) | planes[start + 1]
+            for (let index = 2; index < rowBytes; index += 2) {
+              const delta = (planes[start + index] << 8) | planes[start + index + 1]
+              acc = (acc + delta) & 0xffff
+              planes[start + index] = acc >>> 8
+              planes[start + index + 1] = acc & 0xff
+            }
+          } else {
+            for (let index = 1; index < rowBytes; index++) {
+              planes[start + index] = (planes[start + index] + planes[start + index - 1]) & 0xff
+            }
           }
         }
       }
@@ -120,7 +131,8 @@ export function decodePsdComposite(bytes: Uint8Array, maxPixels = 16_777_216): P
     return bytesPerSample === 2 ? planes[at] : planes[at]
   }
   const rgba = new Uint8Array(width * height * 4)
-  const palette = colorMode === 2 && colorModeData.length >= 3 ? colorModeData : undefined
+  const palette = colorMode === 2 && colorModeData.length >= 768 ? colorModeData : undefined
+  if (colorMode === 2 && !palette) fail('PSD 索引调色板缺失')
   for (let pixel = 0; pixel < width * height; pixel++) {
     let r: number, g: number, b: number, a = 255
     if (colorMode === 3) {
@@ -129,18 +141,21 @@ export function decodePsdComposite(bytes: Uint8Array, maxPixels = 16_777_216): P
       if (channels >= 4) a = sample(3, pixel)
     } else if (colorMode === 4) {
       if (channels < 4) fail('PSD CMYK 通道不足')
+      // Adobe PSD encodes CMYK channels inverted: 255 = 0% ink (white), 0 = 100% ink.
       const c = sample(0, pixel), m = sample(1, pixel), y = sample(2, pixel), k = sample(3, pixel)
-      r = Math.round((255 - c) * (255 - k) / 255)
-      g = Math.round((255 - m) * (255 - k) / 255)
-      b = Math.round((255 - y) * (255 - k) / 255)
+      r = Math.round((c * k) / 255)
+      g = Math.round((m * k) / 255)
+      b = Math.round((y * k) / 255)
       if (channels >= 5) a = sample(4, pixel)
     } else if (colorMode === 1) {
       r = g = b = sample(0, pixel)
       if (channels >= 2) a = sample(1, pixel)
     } else {
       const index = sample(0, pixel)
-      if (!palette || index * 3 + 2 >= palette.length) fail('PSD 索引调色板缺失')
-      r = palette[index * 3]; g = palette[index * 3 + 1]; b = palette[index * 3 + 2]
+      if (!palette) fail('PSD 索引调色板缺失')
+      // Adobe PSD stores the 768-byte indexed color table in non-interleaved planar order
+      // (256 R bytes, 256 G bytes, 256 B bytes).
+      r = palette[index]; g = palette[256 + index]; b = palette[512 + index]
       if (channels >= 2) a = sample(1, pixel)
     }
     const at = pixel * 4

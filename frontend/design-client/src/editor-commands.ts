@@ -170,7 +170,7 @@ import {
   requestInlineTypography, requestTypographyInspector, sketchTypographyCommands, type SketchTypographyCommand,
 } from './sketch-typography'
 import { applyWholeTextStyle, compactEmptyTextRuns, styleTextRange } from './text'
-import { parseClipboardRichText, richTextRunPatch } from './rich-text-paste'
+import { parseClipboardRichText, richTextColorManagement, richTextRunPatch } from './rich-text-paste'
 import { sourceFonts, storeRemappedSourceFonts } from './font-matching'
 import { shortcutPlatform, type ShortcutProfile } from './shortcut-profiles'
 
@@ -1372,6 +1372,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       assertSize(parsed.text)
       const doc = blank('粘贴的富文本')
       doc.schemaVersion = (parsed.runs.some(run => run.italic) ? 27 : parsed.runs.length ? Math.max(doc.schemaVersion, 4) : doc.schemaVersion) as DesignDocument['schemaVersion']
+      const richColorMgmt = richTextColorManagement(parsed)
+      if (richColorMgmt) doc.colorManagement = richColorMgmt
       const n = node('text', 0, 0, 240, 32)
       n.text = parsed.text
       n.textStyle = { ...defaultTextStyle(), wrap: true }
