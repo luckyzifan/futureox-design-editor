@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { AppSelect } from './AppSelect'
 import {
   CUBIC_BEZIER_PRESETS,
@@ -21,12 +21,74 @@ const PLOT_H = CURVE_H - CURVE_PAD_Y * 2
 
 type DragState = {
   handle: 'p1' | 'p2'
+  pointerId: number | undefined
+  target: SVGCircleElement
+  yMin: number
+  yMax: number
   start: Easing
   value: Easing
 }
 
 function isCubic(easing: Easing): easing is Extract<Easing, { kind: 'cubic' }> {
   return easing.kind === 'cubic'
+}
+
+function EasingNumberInput({
+  label,
+  value,
+  min,
+  max,
+  onCommit,
+}: {
+  label: string
+  value: number
+  min: number
+  max: number
+  onCommit: (next: number) => void
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const displayed = draft ?? String(value)
+  const parsedDraft = draft !== null && draft.trim() !== '' ? Number(draft) : Number.NaN
+  const invalid = draft !== null && (!Number.isFinite(parsedDraft) || parsedDraft < min || parsedDraft > max)
+
+  const commit = (raw: string) => {
+    const trimmed = raw.trim()
+    setDraft(null)
+    if (!trimmed) return
+    const parsed = Number(trimmed)
+    if (!Number.isFinite(parsed)) return
+    const clamped = Math.min(max, Math.max(min, parsed))
+    if (clamped !== value) onCommit(clamped)
+  }
+
+  return (
+    <label>
+      {label}
+      <input
+        type="number"
+        aria-label={label}
+        aria-invalid={invalid || undefined}
+        value={displayed}
+        min={min}
+        max={max}
+        step="any"
+        onChange={(e) => setDraft(e.currentTarget.value)}
+        onBlur={(e) => {
+          if (draft !== null) commit(e.currentTarget.value)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            commit(e.currentTarget.value)
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            e.stopPropagation()
+            setDraft(null)
+          }
+        }}
+      />
+    </label>
+  )
 }
 
 export function EasingControls({
@@ -50,7 +112,7 @@ export function EasingControls({
     [active, durationMs],
   )
 
-  const { yMin, yMax } = useMemo(() => {
+  const computedRange = useMemo(() => {
     let min = 0
     let max = 1
     for (const pt of curvePoints) {
@@ -66,12 +128,17 @@ export function EasingControls({
     return { yMin: lo, yMax: hi }
   }, [curvePoints, active])
 
+  // Lock the vertical plot coordinate space while dragging so moving a handle
+  // above yMax never feeds back into fromClientPoint and spirals to the limit.
+  const yMin = dragRef.current ? dragRef.current.yMin : computedRange.yMin
+  const yMax = dragRef.current ? dragRef.current.yMax : computedRange.yMax
+
   const toSvgX = (t: number) => CURVE_PAD_X + t * PLOT_W
   const toSvgY = (y: number) => {
     const span = Math.max(0.001, yMax - yMin)
     return CURVE_PAD_Y + ((yMax - y) / span) * PLOT_H
   }
-  const fromClientPoint = (clientX: number, clientY: number) => {
+  const fromClientPoint = (clientX: number, clientY: number, rangeMin = yMin, rangeMax = yMax) => {
     const rect = svgRef.current?.getBoundingClientRect()
     const width = rect && rect.width > 0 ? rect.width : CURVE_W
     const height = rect && rect.height > 0 ? rect.height : CURVE_H
@@ -80,8 +147,8 @@ export function EasingControls({
     const localX = ((clientX - left) / width) * CURVE_W
     const localY = ((clientY - top) / height) * CURVE_H
     const x = Math.round(Math.min(1, Math.max(0, (localX - CURVE_PAD_X) / PLOT_W)) * 100) / 100
-    const span = Math.max(0.001, yMax - yMin)
-    const rawY = yMax - ((localY - CURVE_PAD_Y) / PLOT_H) * span
+    const span = Math.max(0.001, rangeMax - rangeMin)
+    const rawY = rangeMax - ((localY - CURVE_PAD_Y) / PLOT_H) * span
     const y = Math.round(Math.min(3, Math.max(-2, rawY)) * 100) / 100
     return { x, y }
   }
@@ -92,19 +159,50 @@ export function EasingControls({
     else onChange({ ...active, x2: x, y2: y })
   }
 
+  const endDrag = (commit: boolean, e?: ReactPointerEvent<SVGElement>) => {
+    const drag = dragRef.current
+    if (!drag) return
+    if (e && drag.pointerId !== undefined && e.pointerId !== undefined && drag.pointerId !== e.pointerId) return
+    e?.stopPropagation?.()
+    dragRef.current = null
+    if (drag.pointerId !== undefined) {
+      try { drag.target.releasePointerCapture?.(drag.pointerId) } catch (error) { void error }
+    }
+    setPreview(null)
+    if (!commit || !isCubic(drag.start) || !isCubic(drag.value)) return
+    const start = drag.start
+    const final = drag.value
+    if (start.x1 === final.x1 && start.y1 === final.y1 && start.x2 === final.x2 && start.y2 === final.y2) return
+    onChange(final)
+  }
+  const endDragRef = useRef(endDrag)
+  endDragRef.current = endDrag
+
   const beginDrag = (handle: 'p1' | 'p2', e: ReactPointerEvent<SVGCircleElement>) => {
     if (!isCubic(value)) return
+    if ((e.button !== undefined && e.button !== 0) || e.isPrimary === false) return
+    if (dragRef.current) endDrag(false)
+    e.preventDefault?.()
     e.stopPropagation?.()
     e.currentTarget.setPointerCapture?.(e.pointerId)
     const start: Easing = { ...value }
-    dragRef.current = { handle, start, value: start }
+    dragRef.current = {
+      handle,
+      pointerId: e.pointerId,
+      target: e.currentTarget,
+      yMin: computedRange.yMin,
+      yMax: computedRange.yMax,
+      start,
+      value: start,
+    }
     setPreview(start)
   }
 
-  const moveDrag = (clientX: number, clientY: number) => {
+  const moveDrag = (clientX: number, clientY: number, pointerId?: number) => {
     const drag = dragRef.current
     if (!drag || !isCubic(drag.value)) return
-    const { x, y } = fromClientPoint(clientX, clientY)
+    if (drag.pointerId !== undefined && pointerId !== undefined && drag.pointerId !== pointerId) return
+    const { x, y } = fromClientPoint(clientX, clientY, drag.yMin, drag.yMax)
     const next: Easing =
       drag.handle === 'p1'
         ? { ...drag.value, x1: x, y1: y }
@@ -113,18 +211,37 @@ export function EasingControls({
     setPreview(next)
   }
 
-  const endDrag = (commit: boolean, e?: ReactPointerEvent<SVGElement>) => {
-    e?.stopPropagation?.()
+  const dragging = preview !== null
+  useEffect(() => {
+    if (!dragging || typeof window === 'undefined') return
+    const onBlur = () => endDragRef.current(false)
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return
+      ev.preventDefault()
+      ev.stopPropagation()
+      ev.stopImmediatePropagation?.()
+      endDragRef.current(false)
+    }
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [dragging])
+
+  useEffect(() => {
+    if (!isCubic(value) && dragRef.current) endDragRef.current(false)
+  }, [value.kind])
+
+  useEffect(() => () => {
     const drag = dragRef.current
     if (!drag) return
     dragRef.current = null
-    setPreview(null)
-    if (!commit || !isCubic(drag.start) || !isCubic(drag.value)) return
-    const start = drag.start
-    const final = drag.value
-    if (start.x1 === final.x1 && start.y1 === final.y1 && start.x2 === final.x2 && start.y2 === final.y2) return
-    onChange(final)
-  }
+    if (drag.pointerId !== undefined) {
+      try { drag.target.releasePointerCapture?.(drag.pointerId) } catch (error) { void error }
+    }
+  }, [])
 
   const pathD = useMemo(() => {
     if (isCubic(active)) {
@@ -136,21 +253,14 @@ export function EasingControls({
   }, [curvePoints, active, yMin, yMax])
 
   const field = (key: string, label: string, v: number, min: number, max: number) => (
-    <label key={key}>
-      {label}
-      <input
-        type="number"
-        aria-label={label}
-        value={v}
-        min={min}
-        max={max}
-        step="any"
-        onChange={(e) => {
-          const n = e.currentTarget.valueAsNumber
-          if (Number.isFinite(n)) onChange({ ...active, [key]: n } as Easing)
-        }}
-      />
-    </label>
+    <EasingNumberInput
+      key={`${active.kind}:${key}`}
+      label={label}
+      value={v}
+      min={min}
+      max={max}
+      onCommit={(next) => onChange({ ...active, [key]: next } as Easing)}
+    />
   )
 
   return (
@@ -165,10 +275,11 @@ export function EasingControls({
           aria-label={active.kind === 'spring' ? tr('弹簧曲线模拟') : tr('缓动曲线')}
           onPointerMove={(e) => {
             if (!dragRef.current) return
-            moveDrag(e.clientX, e.clientY)
+            moveDrag(e.clientX, e.clientY, e.pointerId)
           }}
           onPointerUp={(e) => endDrag(true, e)}
           onPointerCancel={(e) => endDrag(false, e)}
+          onLostPointerCapture={(e) => endDrag(false, e)}
         >
           {/* Plot box [0..1] x [0..1] */}
           <rect
@@ -241,10 +352,11 @@ export function EasingControls({
                 onPointerDown={(e) => beginDrag('p1', e)}
                 onPointerMove={(e) => {
                   e.stopPropagation?.()
-                  moveDrag(e.clientX, e.clientY)
+                  moveDrag(e.clientX, e.clientY, e.pointerId)
                 }}
                 onPointerUp={(e) => endDrag(true, e)}
                 onPointerCancel={(e) => endDrag(false, e)}
+                onLostPointerCapture={(e) => endDrag(false, e)}
                 onKeyDown={(e) => {
                   const step = e.shiftKey ? 0.01 : 0.05
                   if (e.key === 'ArrowLeft') { e.preventDefault(); updateHandle('p1', Math.max(0, Math.round((active.x1 - step) * 100) / 100), active.y1) }
@@ -267,10 +379,11 @@ export function EasingControls({
                 onPointerDown={(e) => beginDrag('p2', e)}
                 onPointerMove={(e) => {
                   e.stopPropagation?.()
-                  moveDrag(e.clientX, e.clientY)
+                  moveDrag(e.clientX, e.clientY, e.pointerId)
                 }}
                 onPointerUp={(e) => endDrag(true, e)}
                 onPointerCancel={(e) => endDrag(false, e)}
+                onLostPointerCapture={(e) => endDrag(false, e)}
                 onKeyDown={(e) => {
                   const step = e.shiftKey ? 0.01 : 0.05
                   if (e.key === 'ArrowLeft') { e.preventDefault(); updateHandle('p2', Math.max(0, Math.round((active.x2 - step) * 100) / 100), active.y2) }

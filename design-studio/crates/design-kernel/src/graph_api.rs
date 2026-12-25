@@ -105,6 +105,10 @@ pub struct GraphApi {
 
 impl GraphApi {
     pub fn new(document_json: &str) -> Result<Self, Error> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut document: Document = crate::scene_store::parse_json_str(document_json)
+            .map_err(|e| Error::Json(e.to_string()))?;
+        #[cfg(target_arch = "wasm32")]
         let mut document: Document =
             serde_json::from_str(document_json).map_err(|e| Error::Json(e.to_string()))?;
         let store =
@@ -320,6 +324,10 @@ impl GraphApi {
         scope: EditScope,
     ) -> Result<(), Error> {
         let scope = self.authorize_write(self.scope_for_commit(Some(scope))?)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let node: Node = crate::scene_store::parse_json_str(node_json)
+            .map_err(|e| Error::Json(e.to_string()))?;
+        #[cfg(target_arch = "wasm32")]
         let node: Node = serde_json::from_str(node_json).map_err(|e| Error::Json(e.to_string()))?;
         if node.id.is_empty()
             || node.kind == "page"
@@ -361,6 +369,10 @@ impl GraphApi {
         explicit: Option<EditScope>,
     ) -> Result<u64, Error> {
         let scope = self.authorize_write(self.scope_for_commit(explicit)?)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut next: Document = crate::scene_store::parse_json_str(document_json)
+            .map_err(|e| Error::Json(e.to_string()))?;
+        #[cfg(target_arch = "wasm32")]
         let mut next: Document =
             serde_json::from_str(document_json).map_err(|e| Error::Json(e.to_string()))?;
         // Appends change page metadata and therefore use whole-document replace.
