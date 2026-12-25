@@ -144,6 +144,47 @@ fn issue_2637_mesh_gpu_keeps_high_res_and_hdr_colors_above_pq_ceiling() {
     );
 }
 
+#[test]
+fn resized_mesh_preserves_rgb_of_transparent_vertices() {
+    let mesh = MeshGradient {
+        rows: 2,
+        columns: 2,
+        points: vec![
+            MeshPoint {
+                x: 0.0,
+                y: 0.0,
+                color: "#ff0000".into(),
+                opacity: 0.0,
+            },
+            MeshPoint {
+                x: 1.0,
+                y: 0.0,
+                color: "#ff0000".into(),
+                opacity: 0.0,
+            },
+            MeshPoint {
+                x: 0.0,
+                y: 1.0,
+                color: "#ff0000".into(),
+                opacity: 0.0,
+            },
+            MeshPoint {
+                x: 1.0,
+                y: 1.0,
+                color: "#ff0000".into(),
+                opacity: 0.0,
+            },
+        ],
+    };
+    for settings in [Some(ColorSettings::default()), None] {
+        let resized = mesh.resized(3, 3, settings).unwrap();
+        let center = &resized.points[4];
+        assert_eq!((center.x, center.y), (0.5, 0.5));
+        assert_eq!(center.color, "color(srgb 1 0 0)");
+        assert_eq!(center.opacity, 0.0);
+    }
+}
+
 fn bits_point(p: Point) -> (u64, u64) {
     (p.x.to_bits(), p.y.to_bits())
 }
