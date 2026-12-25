@@ -28,7 +28,7 @@ export type FitTrimmed = { axis: 'width' | 'height'; remainingPixels: number }
 
 export type ExportTarget = (
   | { kind: 'page'; padding?: number; includePageBackground?: boolean }
-  | { kind: 'selection'; nodeIds: string[]; bounds?: Bounds; boundsMode?: 'layer-box' | 'text-ink'; trimTransparentPixels?: boolean; clipAncestors?: boolean }
+  | { kind: 'selection'; nodeIds: string[]; bounds?: Bounds; boundsMode?: 'layer-box' | 'text-ink'; localAxes?: boolean; trimTransparentPixels?: boolean; clipAncestors?: boolean }
   | {
       kind: 'slice'
       bounds: Bounds

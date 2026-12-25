@@ -669,7 +669,7 @@ export function LayoutPanel({
                   </span>
                   <DraftInput
                     aria-label={locale === 'en' ? 'Column tracks' : '列轨道模板'}
-                    placeholder="repeat(3, 1fr)"
+                    placeholder={Math.max(1, Math.round(layout.columns || 1)) === 1 ? '1fr' : `repeat(${Math.max(1, Math.round(layout.columns || 1))}, 1fr)`}
                     value={formatGridTrackTemplate(layout.gridColumns)}
                     validate={(text) => text.trim() === '' || parseGridTrackTemplate(text) !== null}
                     onCommit={(text) => {
@@ -689,7 +689,7 @@ export function LayoutPanel({
                   </span>
                   <DraftInput
                     aria-label={locale === 'en' ? 'Row tracks' : '行轨道模板'}
-                    placeholder="hug"
+                    placeholder={gridRowCount <= 1 ? (layout.fillRows ? '1fr' : 'hug') : `repeat(${gridRowCount}, ${layout.fillRows ? '1fr' : 'hug'})`}
                     value={formatGridTrackTemplate(layout.gridRows)}
                     validate={(text) => text.trim() === '' || parseGridTrackTemplate(text) !== null}
                     onCommit={(text) => {

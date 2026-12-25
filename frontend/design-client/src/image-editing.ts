@@ -5,15 +5,19 @@ import {
   node as createNode,
   paint as createPaint,
   type Bounds,
+  type DesignDocument,
   type DesignNode,
   type ImageAdjust,
   type Matrix,
   type Paint,
   type Point,
 } from './model'
+import { cloneValue } from './draft'
 import type { CommittedEditReceipt, Editor } from './engine'
 import { canvasDropFrame } from './canvas-drop'
 import { apply, inverse, worldMatrix } from './geometry'
+import { unbindNodePropertiesWhere } from './node-bindings'
+import { detachSharedStyleFieldInDraft } from './shared-style-apply'
 
 export type ImageFillMode = 'fill' | 'fit' | 'crop' | 'tile'
 
@@ -56,37 +60,41 @@ function centeredImageLinear(m: Paint['transform'] | undefined): CenteredImageLi
   return { a, b, c, d, sx, sy, det: a * d - b * c, diagonal, antiDiagonal }
 }
 
+function hasUnitImageAxis(linear: CenteredImageLinear): boolean {
+  return Math.abs(linear.sx - 1) < 1e-3 || Math.abs(linear.sy - 1) < 1e-3
+}
+
+function hasContainedUnitAxis(linear: CenteredImageLinear): boolean {
+  return (Math.abs(linear.sx - 1) < 1e-3 && linear.sy <= 1 + 1e-3) ||
+    (Math.abs(linear.sy - 1) < 1e-3 && linear.sx <= 1 + 1e-3)
+}
+
 /** Detect a pure centered 90°/180°/270° rotation transform (as produced by
  * Rotate 90° on an uncropped Fill/Fit image) so it does not falsely downgrade
  * the image fill mode to Crop or lock the Fit selector. Mirrors (negative
- * determinant) and single-axis crop scales are not pure rotations. */
+ * determinant) and zoomed/single-axis crop scales are not pure rotations. */
 export function isPureRotatedImageTransform(m: Paint['transform'] | undefined): boolean {
   const linear = centeredImageLinear(m)
   if (!linear || !(linear.det > 1e-9)) return false
   if (linear.antiDiagonal) {
     // Quarter turns swap the normalized axes; one axis stays 1 after a
     // uniform pixel-space cover/contain scale in a non-square frame.
-    return linear.b * linear.c < 0 &&
-      (Math.abs(linear.sx - 1) < 1e-3 || Math.abs(linear.sy - 1) < 1e-3)
+    return linear.b * linear.c < 0 && hasUnitImageAxis(linear)
   }
-  if (linear.a < 0 && linear.d < 0) return true // 180° rotation
+  if (linear.a < 0 && linear.d < 0) return hasUnitImageAxis(linear) // 180° rotation
   // An unrotated Fit placement keeps one normalized axis at 1 while the other
   // stays contained (<=1); positive single-axis enlargement is a crop/stretch.
-  return linear.a > 0 && linear.d > 0 &&
-    ((Math.abs(linear.sx - 1) < 1e-3 && linear.sy <= 1 + 1e-3) ||
-      (Math.abs(linear.sy - 1) < 1e-3 && linear.sx <= 1 + 1e-3))
+  return linear.a > 0 && linear.d > 0 && hasContainedUnitAxis(linear)
 }
 
 /** Centered quarter turns and mirrors produced by crop rotate/flip controls.
  * Unlike a pure rotation this also accepts reflections, but still excludes
- * positive-diagonal crop scaling so Fill ↔ Fit does not preserve a crop. */
+ * zoomed crop scales so switching to Fill/Fit exits Crop cleanly. */
 function preservesImageOrientation(m: Paint['transform'] | undefined): boolean {
   const linear = centeredImageLinear(m)
   if (!linear) return false
-  if (linear.antiDiagonal) return true
-  if (linear.a < 0 || linear.d < 0) return true
-  return (Math.abs(linear.sx - 1) < 1e-3 && linear.sy <= 1 + 1e-3) ||
-    (Math.abs(linear.sy - 1) < 1e-3 && linear.sx <= 1 + 1e-3)
+  if (linear.antiDiagonal || linear.a < 0 || linear.d < 0) return hasUnitImageAxis(linear)
+  return hasContainedUnitAxis(linear)
 }
 
 /** Infer canonical 4-state image fill mode from an authored Paint.
@@ -126,7 +134,7 @@ export function applyImageFillMode(p: Paint, mode: ImageFillMode): Paint {
  * authored adjustments; video-only fields are dropped for a still image. */
 export function replaceImageFill(paint: Paint, imageUri: string): Paint {
   const { video: _video, videoSettings: _videoSettings, ...rest } = paint
-  return { ...rest, image: imageUri, fit: paint.fit ?? 'cover' }
+  return { ...rest, kind: 'image', image: imageUri, fit: paint.fit ?? 'cover' }
 }
 
 /** Update one image adjustment slider in percent [-100, 100]; removes identity object. */
@@ -254,6 +262,7 @@ export function closeImageCrop() {
 
 /** True while Fill-mode Crop holds one history transaction. */
 let cropEditOwned = false
+let cropEditBaseDoc: DesignDocument | null = null
 let cropCommittedReceipts: CommittedEditReceipt[] = []
 type CropBaseline = { nodeId: string; paintId: string; fit: Paint['fit']; transform?: Matrix; tile?: Paint['tile'] }
 let cropBaseline: CropBaseline | null = null
@@ -282,7 +291,10 @@ export function imageCropEditOwned() {
 }
 
 function releaseStaleCropEdit(editor: Editor) {
-  if (cropEditOwned && !editor.interactionActive) cropEditOwned = false
+  if (cropEditOwned && !editor.interactionActive) {
+    cropEditOwned = false
+    cropEditBaseDoc = null
+  }
 }
 
 /** Open the crop transaction for the current drag. Pointer release commits it. */
@@ -290,8 +302,10 @@ export function beginImageCropEdit(editor: Editor): boolean {
   releaseStaleCropEdit(editor)
   if (cropEditOwned) return editor.interactionActive
   if (editor.interactionActive || editor.state.busy) return false
+  const baseDoc = editor.state.doc
   editor.begin('裁剪图片')
   cropEditOwned = editor.interactionActive
+  cropEditBaseDoc = cropEditOwned ? baseDoc : null
   return cropEditOwned
 }
 
@@ -303,7 +317,9 @@ function sameTransform(a: Matrix | undefined, b: Matrix) {
 export function previewImageCrop(editor: Editor, nodeId: string, paintId: string, transform: Matrix): boolean {
   if (!transform.every(Number.isFinite)) return false
   if (!beginImageCropEdit(editor)) return false
+  const baseDoc = cropEditBaseDoc ?? editor.state.doc
   const node = editor.state.doc.nodes[nodeId]
+  const baseNode = baseDoc.nodes[nodeId] ?? node
   if (!node || node.locked) return false
   const current = node.fills.find(fill => fill.id === paintId && fill.kind === 'image' && fill.image)
   if (!current) return false
@@ -317,7 +333,39 @@ export function previewImageCrop(editor: Editor, nodeId: string, paintId: string
     return next
   })
   if (!found) return false
-  return editor.preview({ [nodeId]: { fills } })
+  const patches: Record<string, Partial<DesignNode>> = { [nodeId]: { fills } }
+  if (baseNode?.styleRefs?.fills) {
+    const detachedNode = cloneValue(baseNode)
+    const ownerId = detachedNode.instanceOrigin?.owner ?? (detachedNode.instance && !detachedNode.instanceOrigin ? detachedNode.id : undefined)
+    const detachedDoc: DesignDocument = {
+      ...baseDoc,
+      nodes: {
+        ...baseDoc.nodes,
+        [nodeId]: detachedNode,
+        ...(ownerId && baseDoc.nodes[ownerId] ? { [ownerId]: cloneValue(baseDoc.nodes[ownerId]) } : {}),
+      },
+    }
+    detachSharedStyleFieldInDraft(detachedNode, 'fills', detachedDoc)
+    detachedNode.fills = fills
+    const owner = ownerId ? detachedDoc.nodes[ownerId] : undefined
+    const ownerInstance = owner?.instance
+    if (ownerId && owner && ownerInstance) {
+      const key = detachedNode.instanceOrigin?.key ?? '$root'
+      const overrides = { ...ownerInstance.overrides }
+      overrides[key] = { ...overrides[key], fills: cloneValue(fills) } as (typeof overrides)[string]
+      owner.instance = { ...ownerInstance, overrides }
+      patches[ownerId] = { instance: owner.instance }
+    }
+    patches[nodeId] = {
+      fills,
+      ...(detachedNode.strokes !== baseNode.strokes ? { strokes: detachedNode.strokes } : {}),
+      ...(detachedNode.effects !== baseNode.effects ? { effects: detachedNode.effects } : {}),
+      ...(detachedNode.bindings !== baseNode.bindings ? { bindings: detachedNode.bindings } : {}),
+      styleRefs: detachedNode.styleRefs,
+      sketchLayerStyleOverridden: undefined,
+    }
+  }
+  return editor.preview(patches)
 }
 
 /** Commit the crop transaction as one history entry. */
@@ -325,6 +373,7 @@ export function commitImageCropEdit(editor: Editor): boolean {
   releaseStaleCropEdit(editor)
   if (!cropEditOwned) return false
   cropEditOwned = false
+  cropEditBaseDoc = null
   if (!editor.interactionActive) return false
   const result = editor.commit()
   if (result?.status !== 'committed') return false
@@ -338,6 +387,7 @@ export function cancelImageCropEdit(editor: Editor) {
   releaseStaleCropEdit(editor)
   if (!cropEditOwned) return
   cropEditOwned = false
+  cropEditBaseDoc = null
   if (editor.interactionActive) editor.cancel()
 }
 
@@ -571,12 +621,15 @@ export function fillNodeWithPlacedImage(editor: Editor, nodeId: string, item: Pl
   const result = editor.change('置入图片到图层', doc => {
     const n = doc.nodes[nodeId]
     if (!canFillNodeWithPlacedImage(n)) return
+    if (n.styleRefs?.fills) detachSharedStyleFieldInDraft(n, 'fills', doc)
     // Replacement starts from a clean placement. Carrying the old crop,
     // tile, video or colour adjustments stretched the new image.
     const nextPaint: Paint = { ...createPaint('#ffffff'), kind: 'image', image: item.uri, fit: 'cover' }
     const idx = n.fills.findIndex(f => f.kind === 'image' && f.visible)
+    const targetIndex = idx >= 0 ? idx : n.fills.length
     if (idx >= 0) n.fills[idx] = { ...nextPaint, id: n.fills[idx].id }
     else n.fills = [...n.fills, nextPaint]
+    unbindNodePropertiesWhere(n, path => path.startsWith(`fills.${targetIndex}.`))
   })
   if (result.status === 'committed') {
     editor.select([nodeId])

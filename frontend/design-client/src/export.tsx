@@ -318,7 +318,8 @@ function exportSpatialScope(doc: DesignDocument, pageId: string, target: ExportT
 }
 function exportAxes(doc: DesignDocument, pageId: string, target: ExportTarget) {
   if (target.kind === 'slice') return target
-  if (target.kind !== 'selection' || target.nodeIds.length !== 1 || target.boundsMode === 'layer-box' || target.bounds) return
+  if (target.kind !== 'selection' || target.nodeIds.length !== 1) return
+  if (!target.localAxes && (target.boundsMode === 'layer-box' || target.bounds)) return
   const frame = doc.nodes[target.nodeIds[0]]
   if (frame?.kind !== 'frame') return
   const axes = rotatedFrameViewport(frame, worldMatrix(doc, frame.id))
@@ -1513,8 +1514,9 @@ function targetCacheKey(pageId: string, target: ExportTarget): string {
     return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}${pbg}${g}${bg}${transparent}`
   }
   const region = target.bounds ? `:${target.bounds.x},${target.bounds.y},${target.bounds.width},${target.bounds.height}` : ''
+  const axesMode = target.localAxes ? ':axes=1' : ''
   const clipAnc = target.clipAncestors !== undefined ? `:clip=${target.clipAncestors ? 1 : 0}` : ''
-  return `sel:${pageId}:${target.boundsMode ?? ''}:${target.nodeIds.join('\0')}${region}${clipAnc}${transparent}`
+  return `sel:${pageId}:${target.boundsMode ?? ''}:${target.nodeIds.join('\0')}${region}${axesMode}${clipAnc}${transparent}`
 }
 
 /** Shared export session for multi-task batches (such as All Assets).

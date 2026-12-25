@@ -366,6 +366,15 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
     ? ({ space: 'display-p3', toneMap: 'none' } as const)
     : undefined
 
+  const omittedFills = new Set(
+    ordered.flatMap(frame => {
+      const node = inputDoc.nodes[frame.id]
+      return node?.kind === 'frame' && node.fills.length && !isSketchFrameFillIncludedInExport(inputDoc, node)
+        ? [frame.id]
+        : []
+    }),
+  )
+
   const specs: KernelPdfBookPageSpec[] = []
   let vectorCount = 0
   let rasterFallbackCount = 0
@@ -379,8 +388,9 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
     if (options.renderAsBitmaps || fallbackIds.has(frame.id)) {
       // Unrotated frame fallbacks must rasterize at the frame's exact layer box
       // so outer drop-shadow/blur expansion is never squashed into the PDF MediaBox.
-      // Rotated frames project to their local axes; clip their bitmap to the
-      // same local box so shadow expansion cannot squash the MediaBox image.
+      // Rotated frames project to their local axes (`localAxes: true`) before
+      // clipping to the same local box so shadow expansion cannot squash the
+      // MediaBox image and the frame is never sampled at world origin.
       const rendered = await exportRasterBatch(
         visualDoc,
         frame.pageId,
@@ -389,8 +399,9 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
           kind: 'selection',
           nodeIds: [frame.id],
           ...(frame.rotated
-            ? { bounds: { x: 0, y: 0, width: frame.width, height: frame.height } }
+            ? { bounds: { x: 0, y: 0, width: frame.width, height: frame.height }, localAxes: true }
             : { boundsMode: 'layer-box' as const }),
+          ...(omittedFills.has(frame.id) ? { transparentBackground: true } : {}),
         },
         colorOutput,
         options.signal,
@@ -424,14 +435,6 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
   }
 
   options.signal?.throwIfAborted?.()
-  const omittedFills = new Set(
-    ordered.flatMap(frame => {
-      const node = inputDoc.nodes[frame.id]
-      return node?.kind === 'frame' && node.fills.length && !isSketchFrameFillIncludedInExport(inputDoc, node)
-        ? [frame.id]
-        : []
-    }),
-  )
   const vectorSpatial = omittedFills.size
     ? {
         ...spatial,

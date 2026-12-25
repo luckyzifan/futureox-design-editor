@@ -172,20 +172,34 @@ export function changeCurveModes(network: Network, ids: readonly string[], reque
       }
     } else {
       const [a, b] = handles
-      const aNeighbor = vertices.get(a.neighbor)!, bNeighbor = vertices.get(b.neighbor)!
+      const aNeighbor = vertices.get(a.neighbor)
+      const bNeighbor = vertices.get(b.neighbor)
+      if (!aNeighbor || !bNeighbor) continue
       const aControl = a.edge[a.control], bControl = b.edge[b.control]
       const aLength = aControl ? distance(anchor, aControl) : 0
       const bLength = bControl ? distance(anchor, bControl) : 0
-      const direction = aLength > 1e-10 ? { x: aControl!.x - anchor.x, y: aControl!.y - anchor.y }
-        : bLength > 1e-10 ? { x: anchor.x - bControl!.x, y: anchor.y - bControl!.y }
+      let direction = aLength > 1e-10 && aControl ? { x: aControl.x - anchor.x, y: aControl.y - anchor.y }
+        : bLength > 1e-10 && bControl ? { x: anchor.x - bControl.x, y: anchor.y - bControl.y }
           : { x: aNeighbor.x - bNeighbor.x, y: aNeighbor.y - bNeighbor.y }
-      const length = Math.hypot(direction.x, direction.y)
-      if (length > 1e-10) {
-        const shared = aLength || bLength || Math.min(distance(anchor, aNeighbor), distance(anchor, bNeighbor)) / 3
-        const move = (amount: number) => ({ x: anchor.x + direction.x * amount / length, y: anchor.y + direction.y * amount / length })
-        a.edge[a.control] = move(mode === 'mirrored' ? shared : aLength || distance(anchor, aNeighbor) / 3)
-        b.edge[b.control] = move(-(mode === 'mirrored' ? shared : bLength || distance(anchor, bNeighbor) / 3))
+      let length = Math.hypot(direction.x, direction.y)
+      if (length <= 1e-10) {
+        // Two-vertex straight loop (coincident neighbors): synthesize handles
+        // along the chord normal so symmetric edges bow outward cleanly instead
+        // of recording a phantom mirrored/asymmetric mode with zero handles.
+        const chordX = aNeighbor.x - anchor.x
+        const chordY = aNeighbor.y - anchor.y
+        const chordLen = Math.hypot(chordX, chordY)
+        if (chordLen > 1e-10) {
+          const sign = a.control === 'c1' ? 1 : -1
+          direction = { x: -sign * chordY, y: sign * chordX }
+          length = chordLen
+        }
       }
+      if (length <= 1e-10) continue
+      const shared = aLength || bLength || Math.min(distance(anchor, aNeighbor), distance(anchor, bNeighbor)) / 3
+      const move = (amount: number) => ({ x: anchor.x + direction.x * amount / length, y: anchor.y + direction.y * amount / length })
+      a.edge[a.control] = move(mode === 'mirrored' ? shared : aLength || distance(anchor, aNeighbor) / 3)
+      b.edge[b.control] = move(-(mode === 'mirrored' ? shared : bLength || distance(anchor, bNeighbor) / 3))
     }
     modes.set(id, mode)
     changed = true
@@ -232,10 +246,10 @@ export function dragBezierHandle(original: Network, edgeId: string, control: 'c1
   if (!anchor || !sourceAnchor) return next
   edge[control] = { x: point.x, y: point.y }
   const intent = explicitCurveMode(original, anchorId)
-  if (alt && (intent === 'mirrored' || intent === 'asymmetric'))
+  const opposite = explicitOppositeControl(original, anchorId, edgeId, control)
+  if (alt && (intent === 'mirrored' || intent === 'asymmetric' || (intent === undefined && !!opposite)))
     next.curveModes = { ...next.curveModes, [anchorId]: 'independent' }
   if (alt || !sourceHandle || intent === 'straight' || intent === 'independent') return next
-  const opposite = explicitOppositeControl(original, anchorId, edgeId, control)
   if (!opposite) return next
   const mode = intent === 'mirrored' ? 'full' : intent === 'asymmetric' ? 'angle' : classifyMirror(sourceAnchor, sourceHandle, opposite.point)
   if (mode === 'none') return next
@@ -398,25 +412,50 @@ function connect(draft: PenDraft, network: Network, vertexId: string) {
   return closed
 }
 
+function isClosedLoop(network: Network): boolean {
+  if (network.vertices.length < 2 || network.edges.length < 2) return false
+  const degrees = new Map<string, number>()
+  for (const vertex of network.vertices) degrees.set(vertex.id, 0)
+  for (const edge of network.edges) {
+    if (edge.from === edge.to) return false
+    degrees.set(edge.from, (degrees.get(edge.from) ?? 0) + 1)
+    degrees.set(edge.to, (degrees.get(edge.to) ?? 0) + 1)
+  }
+  return [...degrees.values()].every(degree => degree >= 2)
+}
+
 /** Place, continue, insert, or Option-delete. Shift is already applied to `point`. */
 export function penPointerDown(draft: PenDraft, point: Point, alt: boolean, hit: number, matrix?: Matrix): { draft: PenDraft; dragVertex: string | null; healed: boolean } {
-  if (draft.closed && !alt) return { healed: false, dragVertex: null, draft }
   const network = cloneNetwork(draft.network)
   const near = nearestVertex(network, point, hit, matrix)
   if (alt && near) {
     const healed = deleteAndHealVertex(network, near.id)
     const still = (id: string | null) => !!id && healed.vertices.some(vertex => vertex.id === id)
+    const stillClosed = !!draft.closed && isClosedLoop(healed)
     return {
       healed: true,
       dragVertex: null,
       draft: {
         network: healed,
-        last: still(draft.last) && draft.last !== near.id ? draft.last : null,
+        last: stillClosed ? null : (still(draft.last) && draft.last !== near.id ? draft.last : null),
         first: still(draft.first) && draft.first !== near.id ? draft.first : healed.vertices[0]?.id || null,
-        closed: false,
+        closed: stillClosed,
         outgoing: undefined,
       },
     }
+  }
+  if (draft.closed) {
+    if (near || alt) return { healed: false, dragVertex: null, draft }
+    const segment = penSegmentHit(network, point, hit * 0.75, matrix)
+    if (segment && segment.t > 0.05 && segment.t < 0.95) {
+      const vertexId = splitEdge(network, segment.edgeId, segment.t)
+      return {
+        healed: false,
+        dragVertex: vertexId,
+        draft: { network, last: draft.last, first: draft.first || vertexId, closed: true, outgoing: undefined },
+      }
+    }
+    return { healed: false, dragVertex: null, draft }
   }
   if (near) {
     if (near.id === draft.last && draft.outgoing) {
@@ -458,12 +497,20 @@ export function penPointerDown(draft: PenDraft, point: Point, alt: boolean, hit:
   const segment = penSegmentHit(network, point, hit * 0.75, matrix)
   if (segment && segment.t > 0.05 && segment.t < 0.95) {
     const vertexId = splitEdge(network, segment.edgeId, segment.t)
-    // Inserting an anchor on an existing segment must not shoot a cross edge
-    // from the previous point; the split itself preserves the path topology.
+    // Inserting an anchor on an existing segment must neither shoot a cross
+    // edge nor hijack an active open-path endpoint (`draft.last`). Only when
+    // no endpoint is active does the inserted anchor become `last`.
+    const keepLast = !!draft.last && network.vertices.some(vertex => vertex.id === draft.last)
     return {
       healed: false,
       dragVertex: vertexId,
-      draft: { network, last: vertexId, first: draft.first || vertexId, closed: draft.closed, outgoing: undefined },
+      draft: {
+        network,
+        last: keepLast ? draft.last : vertexId,
+        first: draft.first || vertexId,
+        closed: draft.closed,
+        outgoing: keepLast ? draft.outgoing : undefined,
+      },
     }
   }
   const vertex = { id: uid(), x: point.x, y: point.y }
@@ -485,7 +532,7 @@ export function penHandleMove<T extends PenDraft>(draft: T, vertexId: string, st
   if (!vertex) return draft
   const handle = { x: vertex.x + point.x - start.x, y: vertex.y + point.y - start.y }
   const placed = shift ? constrainToAngles(vertex, handle) : handle
-  next.outgoing = placed
+  if (!next.closed && vertexId === next.last) next.outgoing = placed
   const incident = next.network.edges.filter(edge => edge.from === vertexId || edge.to === vertexId)
   // On a 3+ branch hub no single sister edge owns the mirrored handle.
   if (incident.length <= 2) {
@@ -544,13 +591,17 @@ export function penAffordance(draft: PenDraft, point: Point, hit: number, alt: b
   const near = nearestVertex(draft.network, point, hit, matrix)
   if (near) {
     if (alt) return 'delete'
+    if (draft.closed) return null
     const sketchMode = interfacePreference.getSnapshot().uiMode === 'sketch'
     const closeOnEndpoints = sketchLayerPreference.getSnapshot().closePathOnEndpoints
     if (draft.last && (near.id !== draft.last ||
         (sketchMode && closeOnEndpoints && draft.first && draft.first !== draft.last && draft.network.vertices.length >= 2))) return 'close'
     return null
   }
-  if (penSegmentHit(draft.network, point, hit * 0.75, matrix)) return 'insert'
+  if (!alt) {
+    const segment = penSegmentHit(draft.network, point, hit * 0.75, matrix)
+    if (segment && segment.t > 0.05 && segment.t < 0.95) return 'insert'
+  }
   return null
 }
 
