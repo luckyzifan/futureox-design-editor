@@ -841,6 +841,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "futureox-design-native-napi"
+version = "0.1.0"
+dependencies = [
+ "futureox-design-gpu-packet",
+ "futureox-design-kernel",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "futureox-design-noise"
 version = "0.1.0"
 dependencies = [
