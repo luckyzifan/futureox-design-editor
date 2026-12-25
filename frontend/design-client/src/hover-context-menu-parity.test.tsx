@@ -668,3 +668,33 @@ test('SketchWindowTools right-click opens Customize Toolbar popover and toggles 
   })
   expect(toolbar.querySelector('[data-sketch-tools="combine"]')).toBeTruthy()
 })
+
+
+test.each([['figma','ArrowRight'],['figma','Enter'],['sketch','ArrowRight'],['sketch','Enter']] as const)('#6629 %s submenu keyboard re-entry via %s after mouse refocus',async(mode,key)=>{
+  interfacePreference.set({uiMode:mode,locale:'en'})
+  const doc=blank('Context submenu'),shape=node('rectangle',0,0,40,40)
+  doc.nodes[shape.id]=shape;doc.pages[0].children=[shape.id]
+  const editor=makeEditor(doc);editor.select([shape.id]);const close=vi.fn()
+  await act(async()=>root.render(<CanvasContextMenu editor={editor} x={120} y={120} worldPoint={{x:20,y:20}} onClose={close}/>))
+  const parent=document.querySelector<HTMLButtonElement>(`[data-menu-group="${mode==='figma'?'copy-as':'copy'}"]`)!
+  expect(parent).toBeTruthy()
+  const send=async(target:HTMLElement,k:string)=>act(async()=>target.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:k,bubbles:true,cancelable:true})))
+  await act(async()=>parent.focus())
+  await send(parent,'ArrowRight')
+  const submenu=document.querySelector<HTMLElement>('.canvas-context-submenu')!
+  const child=submenu.querySelector<HTMLButtonElement>('[role^="menuitem"]:not(:disabled)')!
+  expect(document.activeElement).toBe(child)
+  // React pointer move over the parent restores pointer focus without closing the branch.
+  await act(async()=>{
+    const e=new dom.window.MouseEvent('pointermove',{bubbles:true,clientX:20,clientY:20})
+    Object.defineProperty(e,'pointerType',{value:'mouse'});parent.dispatchEvent(e)
+  })
+  expect(document.activeElement).toBe(parent)
+  expect(document.querySelector('.canvas-context-submenu')).toBe(submenu)
+  await send(parent,key)
+  expect(document.activeElement).toBe(child)
+  await send(child,'ArrowLeft')
+  expect(document.querySelector('.canvas-context-submenu')).toBeNull()
+  expect(document.activeElement).toBe(parent)
+  expect(close).not.toHaveBeenCalled()
+})
