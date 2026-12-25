@@ -590,7 +590,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           className="text-button"
           data-testid="toggle-export-presets-manager"
           aria-expanded={managePresets}
-          disabled={busy}
+          disabled={busy || exportLocked}
           onClick={() => setManagePresets(value => !value)}
         >
           {en ? 'Manage' : '管理预设'}
@@ -623,11 +623,13 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       <div className="node-export-presets-popover" style={{ marginBottom: 8 }}>
         <ExportPresetsManager
           compact
+          applyDisabled={busy || exportLocked}
           onApply={preset => {
-            if (!commitPendingEdits(editor) || exportLocked) return
+            if (busy || exportLocked || !commitPendingEdits(editor)) return false
             editor.updateProperties([node.id], (target, doc) => {
               applyExportPresetToNode(doc, target, preset)
             }, '应用导出预设')
+            return true
           }}
         />
       </div>

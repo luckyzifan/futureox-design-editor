@@ -2140,12 +2140,12 @@ fn new_source_nodes_reject_all_six_omissions_atomically_without_schema_edits() {
         (
             "rectangle",
             "exportSettings",
-            json!([{"id":"export","format":"png","scale":2.,"suffix":"@2x"}]),
+            json!([{"id":"export","format":"avif","scale":2.,"suffix":"@2x"}]),
         ),
         (
             "slice",
             "exportSettings",
-            json!([{"id":"export","format":"pdf","scale":1.,"suffix":""}]),
+            json!([{"id":"export","format":"png","scale":1.,"suffix":"","includeBoundingBox":true}]),
         ),
     ]
     .into_iter()
@@ -2153,6 +2153,7 @@ fn new_source_nodes_reject_all_six_omissions_atomically_without_schema_edits() {
     {
         for visible in [true, false] {
             let mut document = baseline.clone();
+            document.schema_version = document.schema_version.max(10);
             let mut value_node = serde_json::to_value(ui_new_source_node(NEW_NODE, kind)).unwrap();
             value_node["clip"] = json!(false); // isolate each field, not a hidden UI default whitelist
             value_node[field] = value.clone();
@@ -4000,4 +4001,209 @@ fn stage_subtree_persists_duplicated_prototype_interactions() {
             && action.target.as_deref() == Some(OTHER)
             && action.transition_preserve_scroll == Some(true)
     }));
+}
+
+#[test]
+fn issue_6775_text_layer_default_png_and_export_settings_autosave_roundtrip_preserving_other_pages() {
+    const ARTBOARD: &str = "10000000-0000-4000-8000-000000000070";
+    const TEXT_ID: &str = "10000000-0000-4000-8000-000000000071";
+    const SECOND_PAGE: &str = "20000000-0000-4000-8000-000000000072";
+    const SECOND_RECT: &str = "20000000-0000-4000-8000-000000000073";
+
+    let page_one = json!({
+        "_class": "page",
+        "do_objectID": PAGE,
+        "name": "S7 Dual Plus",
+        "layers": [{
+            "_class": "artboard",
+            "do_objectID": ARTBOARD,
+            "name": "S7 Dual Plus",
+            "frame": {"_class": "rect", "x": 0, "y": 0, "width": 320, "height": 240},
+            "exportOptions": {"_class": "exportOptions", "exportFormats": [], "includedLayerIds": [], "layerOptions": 0, "shouldTrim": false},
+            "layers": [{
+                "_class": "text",
+                "do_objectID": TEXT_ID,
+                "name": "室外安装",
+                "frame": {"_class": "rect", "x": 20, "y": 30, "width": 120, "height": 28},
+                "exportOptions": {"_class": "exportOptions", "exportFormats": [], "includedLayerIds": [], "layerOptions": 0, "shouldTrim": false},
+                "attributedString": {
+                    "_class": "attributedString",
+                    "string": "室外安装",
+                    "attributes": [{
+                        "_class": "stringAttribute",
+                        "location": 0,
+                        "length": 4,
+                        "attributes": {
+                            "MSAttributedStringFontAttribute": {
+                                "_class": "fontDescriptor",
+                                "attributes": {"name": "Helvetica", "size": 16.0}
+                            }
+                        }
+                    }]
+                }
+            }]
+        }]
+    });
+    let page_two = json!({
+        "_class": "page",
+        "do_objectID": SECOND_PAGE,
+        "name": "Other Page",
+        "layers": [{
+            "_class": "rectangle",
+            "do_objectID": SECOND_RECT,
+            "name": "Untouched Layer",
+            "frame": {"_class": "rect", "x": 10, "y": 10, "width": 80, "height": 40}
+        }]
+    });
+    let page_two_bytes = serde_json::to_vec(&page_two).unwrap();
+    let doc_json = json!({
+        "colorSpace": 1,
+        "pages": [
+            {"_ref": format!("pages/{PAGE}")},
+            {"_ref": format!("pages/{SECOND_PAGE}")}
+        ]
+    });
+    let (fixture, status) = Fixture::with_assets(
+        &page_one.to_string(),
+        br#"{"version":136}"#,
+        BTreeMap::from([
+            ("document.json".into(), serde_json::to_vec(&doc_json).unwrap()),
+            (format!("pages/{SECOND_PAGE}.json"), page_two_bytes.clone()),
+        ]),
+    );
+    let key = fixture.key(ARTBOARD);
+    fixture.call(&status, "large.scene", json!({"key": key})).unwrap();
+
+    // Step 1: Nudge text layer once (like pressing Right arrow), autosave succeeds.
+    let nudged = fixture
+        .call(
+            &status,
+            "large.sceneCommit",
+            json!({
+                "key": key,
+                "requestId": "nudge-text",
+                "json": json!({ TEXT_ID: { "patch": { "transform": [1, 0, 0, 1, 21, 30] } } }).to_string()
+            }),
+        )
+        .unwrap();
+
+    // Step 2: Add default 1x PNG export setting on the existing text layer -> autosave succeeds!
+    let with_png = fixture
+        .call(
+            &nudged,
+            "large.sceneCommit",
+            json!({
+                "key": nudged["key"],
+                "requestId": "add-default-png",
+                "json": json!({
+                    TEXT_ID: {
+                        "patch": {
+                            "exportSettings": [{"id": "exp-1", "format": "png", "scale": 1.0, "suffix": ""}]
+                        }
+                    }
+                }).to_string()
+            }),
+        )
+        .unwrap();
+
+    // Step 3: Edit further (add SVG + JPEG + prefix/trim binding), then nudge again after export.
+    let with_multi = fixture
+        .call(
+            &with_png,
+            "large.sceneCommit",
+            json!({
+                "key": with_png["key"],
+                "requestId": "add-svg-jpg-and-trim",
+                "json": json!({
+                    TEXT_ID: {
+                        "patch": {
+                            "transform": [1, 0, 0, 1, 22, 30],
+                            "exportSettings": [
+                                {"id": "exp-1", "format": "png", "scale": 1.0, "suffix": ""},
+                                {"id": "exp-2", "format": "svg", "scale": 1.0, "suffix": ""},
+                                {"id": "exp-3", "format": "jpeg", "scale": 2.0, "suffix": "@2x"}
+                            ]
+                        },
+                        "exportBindings": {
+                            "sketchTrimTransparentPixels": "true",
+                            "sketchExportFormatFields": "[{\"index\":0,\"fields\":{\"namingScheme\":1}}]"
+                        }
+                    }
+                }).to_string()
+            }),
+        )
+        .unwrap();
+
+    // Step 4: Unsupported format (AVIF) must still fail closed atomically without corrupting state.
+    let snapshot_before_bad = fixture.snapshot();
+    let bad = fixture
+        .call(
+            &with_multi,
+            "large.sceneCommit",
+            json!({
+                "key": with_multi["key"],
+                "requestId": "reject-avif",
+                "json": json!({
+                    TEXT_ID: {
+                        "patch": {
+                            "exportSettings": [{"id": "bad", "format": "avif", "scale": 1.0, "suffix": ""}]
+                        }
+                    }
+                }).to_string()
+            }),
+        )
+        .unwrap_err();
+    assert!(
+        bad.message.contains("Source field exportSettings is not supported"),
+        "{}",
+        bad.message
+    );
+    assert_eq!(fixture.snapshot(), snapshot_before_bad);
+
+    // Step 5: Export full .sketch, reopen, verify exportFormats + other page untouched.
+    let members = fixture.export_members(&with_multi, "saved-6775.sketch");
+    assert_eq!(
+        members[&format!("pages/{SECOND_PAGE}.json")],
+        page_two_bytes,
+        "Sibling page must remain byte-for-byte untouched"
+    );
+    let exported_page: Value =
+        serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    let text_layer = &exported_page["layers"][0]["layers"][0];
+    assert_eq!(text_layer["frame"]["x"], 22.0);
+    assert_eq!(text_layer["exportOptions"]["shouldTrim"], true);
+    let formats = text_layer["exportOptions"]["exportFormats"].as_array().unwrap();
+    assert_eq!(formats.len(), 3);
+    assert_eq!(formats[0]["fileFormat"], "png");
+    assert_eq!(formats[0]["scale"], 1.0);
+    assert_eq!(formats[0]["namingScheme"], 1);
+    assert_eq!(formats[1]["fileFormat"], "svg");
+    assert_eq!(formats[2]["fileFormat"], "jpg");
+    assert_eq!(formats[2]["scale"], 2.0);
+    assert_eq!(formats[2]["name"], "@2x");
+
+    let reopened = futureox_design_kernel::interop::import_sketch_report(
+        &fs::read(fixture.root.join("saved-6775.sketch")).unwrap(),
+    )
+    .unwrap()
+    .document;
+    assert_eq!(reopened.pages.len(), 2);
+    let reopened_text = &reopened.nodes[TEXT_ID];
+    assert_eq!(reopened_text.export_settings.len(), 3);
+    assert_eq!(reopened_text.export_settings[0].format, "png");
+    assert_eq!(reopened_text.export_settings[1].format, "svg");
+    assert_eq!(reopened_text.export_settings[2].format, "jpg");
+    assert_eq!(reopened_text.export_settings[2].scale, 2.0);
+
+    // Step 6: Undo back to 1x PNG only, then redo cleanly.
+    let undone = fixture.call(&with_multi, "large.undo", json!({})).unwrap();
+    let undone_members = fixture.export_members(&undone, "undone-6775.sketch");
+    let undone_page: Value =
+        serde_json::from_slice(&undone_members[&format!("pages/{PAGE}.json")]).unwrap();
+    let undone_formats = undone_page["layers"][0]["layers"][0]["exportOptions"]["exportFormats"]
+        .as_array()
+        .unwrap();
+    assert_eq!(undone_formats.len(), 1);
+    assert_eq!(undone_formats[0]["fileFormat"], "png");
+    assert_eq!(undone_formats[0]["scale"], 1.0);
 }

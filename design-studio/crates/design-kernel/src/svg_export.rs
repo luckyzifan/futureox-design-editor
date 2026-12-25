@@ -155,10 +155,33 @@ fn parse_hex_color(color: &str) -> Option<(u8, u8, u8, u8)> {
     ))
 }
 
-/// `(#rrggbb, opacity multiplier)` for a stored color string.
+/// `(css_color, opacity multiplier)` for a stored color string.
+/// Preserves `#rrggbb` / `#rrggbbaa` as hex and CSS Color 4 `color(...)`
+/// functional colors (such as `color(display-p3 ...)` and `color(srgb ...)`)
+/// with alpha separated into the SVG opacity attribute.
 fn color_attr(color: &str) -> Option<(String, f64)> {
-    let (r, g, b, a) = parse_hex_color(color)?;
-    Some((format!("#{r:02x}{g:02x}{b:02x}"), f64::from(a) / 255.))
+    if let Some((r, g, b, a)) = parse_hex_color(color) {
+        return Some((format!("#{r:02x}{g:02x}{b:02x}"), f64::from(a) / 255.));
+    }
+    let (space, [r, g, b], a) = crate::color::parse(color, crate::color::ColorSpace::Srgb).ok()?;
+    let space_name = match space {
+        crate::color::ColorSpace::Srgb => "srgb",
+        crate::color::ColorSpace::LinearSrgb => "srgb-linear",
+        crate::color::ColorSpace::DisplayP3 => "display-p3",
+        crate::color::ColorSpace::LinearP3 => "display-p3-linear",
+        crate::color::ColorSpace::Rec2020 => "rec2020",
+        crate::color::ColorSpace::LinearRec2020 => "rec2100-linear",
+        crate::color::ColorSpace::Pq => "rec2100-pq",
+        crate::color::ColorSpace::Hlg => "rec2100-hlg",
+        crate::color::ColorSpace::A98 => "a98-rgb",
+        crate::color::ColorSpace::ProPhoto => "prophoto-rgb",
+        crate::color::ColorSpace::XyzD50 => "xyz-d50",
+        crate::color::ColorSpace::XyzD65 => "xyz-d65",
+    };
+    Some((
+        format!("color({space_name} {} {} {})", g6(r), g6(g), g6(b)),
+        a,
+    ))
 }
 
 fn transform_attr(t: &Transform) -> Option<String> {
@@ -1052,6 +1075,131 @@ pub fn export_svg(doc: &Document, page_id: &str) -> Result<String, String> {
     export_svg_with_fonts(doc, page_id, None)
 }
 
+fn extend_box_bounds(
+    min: &mut (f64, f64),
+    max: &mut (f64, f64),
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    world: Transform,
+) {
+    for p in [
+        world.point(crate::math::Point::new(x0, y0)),
+        world.point(crate::math::Point::new(x1, y0)),
+        world.point(crate::math::Point::new(x1, y1)),
+        world.point(crate::math::Point::new(x0, y1)),
+    ] {
+        if p.x.is_finite() && p.y.is_finite() {
+            min.0 = min.0.min(p.x);
+            min.1 = min.1.min(p.y);
+            max.0 = max.0.max(p.x);
+            max.1 = max.1.max(p.y);
+        }
+    }
+}
+
+fn accumulate_viewbox_bounds(
+    doc: &Document,
+    id: &str,
+    parent: Transform,
+    fonts: Option<&crate::font::Fonts>,
+    min: &mut (f64, f64),
+    max: &mut (f64, f64),
+    depth: usize,
+) {
+    if depth > 256 {
+        return;
+    }
+    let Some(node) = doc.nodes.get(id) else {
+        return;
+    };
+    if !node.visible || node.opacity <= 0. {
+        return;
+    }
+    let world = parent.concat(node.transform);
+    let mut has_clip_bounds = false;
+    if node.kind == "text" {
+        if !node.text.is_empty() {
+            let (w, h) = if node.width > 0. && node.height > 0. {
+                (node.width, node.height)
+            } else if let Some(layout) =
+                fonts.and_then(|f| f.node_layout(node, crate::font::node_wrap_limit(node)).ok())
+            {
+                let lw = if node.width > 0. {
+                    node.width
+                } else {
+                    layout.width.max(1.)
+                };
+                let lh = if node.height > 0. {
+                    node.height
+                } else {
+                    layout.height.max(node.font_size.max(1.))
+                };
+                (lw, lh)
+            } else {
+                let chars = node.text.chars().count().max(1) as f64;
+                let lw = if node.width > 0. {
+                    node.width
+                } else {
+                    (chars * node.font_size * 0.6).max(1.)
+                };
+                let lh = if node.height > 0. {
+                    node.height
+                } else {
+                    node.font_size.max(1.)
+                };
+                (lw, lh)
+            };
+            extend_box_bounds(min, max, 0., 0., w, h, world);
+        }
+    } else {
+        if let Ok((fill, line)) = node.paths()
+            && let Some(b) = bounds::paths_bounds(&fill, &line, world)
+        {
+            min.0 = min.0.min(b.x);
+            min.1 = min.1.min(b.y);
+            max.0 = max.0.max(b.x + b.width);
+            max.1 = max.1.max(b.y + b.height);
+            has_clip_bounds = true;
+        }
+        if node
+            .strokes
+            .iter()
+            .any(|s| crate::individual_stroke::weights_for(node, s).is_some())
+        {
+            for s in node
+                .strokes
+                .iter()
+                .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
+            {
+                let band = crate::individual_stroke::styled_band_path(
+                    node.width,
+                    node.height,
+                    node.radii,
+                    node.smoothing,
+                    crate::individual_stroke::weights_for(node, s).unwrap_or([s.width; 4]),
+                    &s.align,
+                    &s.join,
+                    0.,
+                    crate::individual_stroke::node_corner_styles(node),
+                );
+                if let Some(b) = bounds::path_bounds(&band, world) {
+                    min.0 = min.0.min(b.x);
+                    min.1 = min.1.min(b.y);
+                    max.0 = max.0.max(b.x + b.width);
+                    max.1 = max.1.max(b.y + b.height);
+                }
+            }
+        }
+    }
+    if !node.children.is_empty() && !(node.clip && has_clip_bounds) {
+        for child in &node.children {
+            accumulate_viewbox_bounds(doc, child, world, fonts, min, max, depth + 1);
+        }
+    }
+}
+
 /// Export one page as a standalone SVG document, optionally using loaded `Fonts`
 /// for exact typography layout metrics (`leadingTrim`, `hangingPunctuation`,
 /// `hangingList`).
@@ -1092,50 +1240,7 @@ pub fn export_svg_with_fonts(
     let mut min = (f64::MAX, f64::MAX);
     let mut max = (f64::MIN, f64::MIN);
     for id in &page.children {
-        let Some(node) = doc.nodes.get(id) else {
-            continue;
-        };
-        if !node.visible {
-            continue;
-        }
-        let Ok((fill, line)) = node.paths() else {
-            continue;
-        };
-        if let Some(b) = bounds::paths_bounds(&fill, &line, node.transform) {
-            min.0 = min.0.min(b.x);
-            min.1 = min.1.min(b.y);
-            max.0 = max.0.max(b.x + b.width);
-            max.1 = max.1.max(b.y + b.height);
-        }
-        if node
-            .strokes
-            .iter()
-            .any(|s| crate::individual_stroke::weights_for(node, s).is_some())
-        {
-            for s in node
-                .strokes
-                .iter()
-                .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
-            {
-                let band = crate::individual_stroke::styled_band_path(
-                    node.width,
-                    node.height,
-                    node.radii,
-                    node.smoothing,
-                    crate::individual_stroke::weights_for(node, s).unwrap_or([s.width; 4]),
-                    &s.align,
-                    &s.join,
-                    0.,
-                    crate::individual_stroke::node_corner_styles(node),
-                );
-                if let Some(b) = bounds::path_bounds(&band, node.transform) {
-                    min.0 = min.0.min(b.x);
-                    min.1 = min.1.min(b.y);
-                    max.0 = max.0.max(b.x + b.width);
-                    max.1 = max.1.max(b.y + b.height);
-                }
-            }
-        }
+        accumulate_viewbox_bounds(doc, id, Transform::default(), fonts, &mut min, &mut max, 0);
     }
     if min.0 > max.0 || min.1 > max.1 {
         min = (0., 0.);

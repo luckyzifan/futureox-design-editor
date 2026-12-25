@@ -24,6 +24,87 @@ struct NodeEdit {
     geometry_scale: Option<[f64; 2]>,
     #[serde(default)]
     variant_catalog: Option<variants::Catalog>,
+    #[serde(default)]
+    export_bindings: Option<BTreeMap<String, Option<String>>>,
+}
+
+fn apply_export_bindings(
+    doc: &mut Document,
+    id: &str,
+    bindings: &BTreeMap<String, Option<String>>,
+) -> Result<()> {
+    let format_fields_key = interop::SKETCH_EXPORT_PRESET_BINDINGS[0];
+    for (key, value) in bindings {
+        if !interop::SKETCH_EXPORT_PRESET_BINDINGS.contains(&key.as_str())
+            && key != "exportGroupContentsOnly"
+        {
+            return Err(issue(format!(
+                "Source export metadata {key} is not supported"
+            )));
+        }
+        if let Some(raw) = value {
+            if key == format_fields_key {
+                if raw.len() > 65536 {
+                    return Err(issue("Export format metadata exceeds size limit"));
+                }
+                let parsed: Vec<Value> = serde_json::from_str(raw).map_err(issue)?;
+                if parsed.len() > 16
+                    || parsed.iter().any(|entry| {
+                        entry.get("index").and_then(Value::as_u64).is_none()
+                            || entry.get("fields").and_then(Value::as_object).is_none()
+                    })
+                {
+                    return Err(issue("Invalid export format metadata"));
+                }
+            } else if raw != "true" && raw != "false" {
+                return Err(issue("Invalid export binding flag"));
+            }
+        }
+    }
+    for (key, value) in bindings {
+        if let Some(raw) = value {
+            let metadata = doc
+                .design_system
+                .get_or_insert_with(Default::default)
+                .sketch_containers
+                .entry("nodeMetadata".into())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()))
+                .as_object_mut()
+                .ok_or_else(|| issue("Invalid source node metadata"))?;
+            let entry = metadata
+                .entry(id.to_owned())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()))
+                .as_object_mut()
+                .ok_or_else(|| issue("Invalid source node metadata"))?;
+            let map = entry
+                .entry("bindings")
+                .or_insert_with(|| Value::Object(serde_json::Map::new()))
+                .as_object_mut()
+                .ok_or_else(|| issue("Invalid source node metadata"))?;
+            map.insert(key.clone(), json!(raw));
+        } else if let Some(system) = doc.design_system.as_mut()
+            && let Some(metadata) = system
+                .sketch_containers
+                .get_mut("nodeMetadata")
+                .and_then(Value::as_object_mut)
+        {
+            if let Some(entry) = metadata.get_mut(id).and_then(Value::as_object_mut) {
+                if let Some(map) = entry.get_mut("bindings").and_then(Value::as_object_mut) {
+                    map.remove(key);
+                    if map.is_empty() {
+                        entry.remove("bindings");
+                    }
+                }
+                if entry.is_empty() {
+                    metadata.remove(id);
+                }
+            }
+            if metadata.is_empty() {
+                system.sketch_containers.remove("nodeMetadata");
+            }
+        }
+    }
+    Ok(())
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1241,6 +1322,7 @@ pub(super) fn commit_nodes(
             lookup
         });
         let mut sets = std::collections::BTreeSet::new();
+        let mut export_binding_layers = BTreeSet::new();
         for (id, edit) in &updates {
             let old = baseline
                 .nodes
@@ -1367,6 +1449,10 @@ pub(super) fn commit_nodes(
                     hierarchy.insert(id.clone(), (before, after));
                 }
             }
+            if let Some(bindings) = &edit.export_bindings {
+                apply_export_bindings(&mut scene.document, id, bindings)?;
+                export_binding_layers.insert(id.clone());
+            }
             source_nodes.push((id.clone(), ordinal));
             scene.document.nodes.insert(id.clone(), node);
         }
@@ -1464,6 +1550,7 @@ pub(super) fn commit_nodes(
             } else {
                 if baseline.nodes[&id] == scene.document.nodes[&id]
                     && !prototype_layers.contains(&id)
+                    && !export_binding_layers.contains(&id)
                 {
                     continue;
                 }

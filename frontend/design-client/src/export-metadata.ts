@@ -679,15 +679,64 @@ export function rotatedFrameViewport(frame: DesignNode, matrix: Matrix): { bound
   }
 }
 
+/** Whether a Figma page includes its canvas background color in exports
+ * ("Show in exports" in the Page inspector). Defaults to `true` when unset. */
+export function pageShowsBackgroundInExports(doc: DesignDocument, pageId: string | undefined): boolean {
+  if (!pageId) return true
+  const pages = doc.designSystem?.sketchContainers?.sketchPageMetadata as
+    Record<string, { showInExports?: unknown }> | undefined
+  return pages?.[pageId]?.showInExports !== false
+}
+
+export function setPageShowsBackgroundInExports(doc: DesignDocument, pageId: string, show: boolean): void {
+  if (!doc.pages.some(page => page.id === pageId)) return
+  if (show) {
+    const containers = doc.designSystem?.sketchContainers
+    const pages = containers?.sketchPageMetadata as Record<string, Record<string, unknown>> | undefined
+    const existing = pages?.[pageId]
+    if (!containers || !existing || !Object.hasOwn(existing, 'showInExports')) return
+    const nextPage = { ...existing }
+    delete nextPage.showInExports
+    const nextPages = { ...pages }
+    if (Object.keys(nextPage).length) nextPages[pageId] = nextPage
+    else delete nextPages[pageId]
+    if (Object.keys(nextPages).length) containers.sketchPageMetadata = nextPages
+    else delete containers.sketchPageMetadata
+    return
+  }
+  const system = (doc.designSystem ??= emptySystem())
+  const containers = (system.sketchContainers ??= {})
+  const pages = containers.sketchPageMetadata as Record<string, Record<string, unknown>> | undefined
+  containers.sketchPageMetadata = { ...pages, [pageId]: { ...pages?.[pageId], showInExports: false } }
+  if (doc.schemaVersion < 4) doc.schemaVersion = 4
+}
+
+function pageIdForNode(doc: DesignDocument, nodeId: string): string | undefined {
+  const parents = snapshotParents(doc)
+  const pageIds = new Set(doc.pages.map(page => page.id))
+  let current = nodeId
+  const seen = new Set<string>()
+  while (!seen.has(current)) {
+    if (pageIds.has(current)) return current
+    seen.add(current)
+    const parent = parents.get(current)
+    if (!parent) break
+    current = parent
+  }
+  return doc.pages.find(page => page.children.includes(current))?.id
+}
+
 /** Figma slices capture the page canvas fill behind overlapping layers when the
  * page background is visible (hidden page backgrounds carry alpha 0 and stay
- * transparent). Sketch slices remain transparent unless explicitly filled (#2770). */
+ * transparent) and the page's "Show in exports" toggle is enabled. Sketch
+ * slices remain transparent unless explicitly filled (#2770). */
 export function figmaSliceIncludesPageBackground(
   doc: DesignDocument,
   node: DesignNode,
   figmaMode = false,
 ): boolean {
   if (node.kind !== 'slice' || sketchTrimsExport(doc, node)) return false
+  if (!pageShowsBackgroundInExports(doc, pageIdForNode(doc, node.id))) return false
   return figmaMode || figReceipt(doc)?.source === 'figma'
 }
 
@@ -911,10 +960,13 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
     if (n.fills.some(unsupportedImagePaint) ||
         n.strokes.some(s => s.visible && unsupportedImagePaint(s.paint)))
       issues.add('图片调色/平铺')
-    // Figma pattern fills reference another layer and have no vector PDF form.
+    // Figma pattern fills and WGSL shader fills have no vector PDF form.
     if (n.fills.some(p => p.visible && p.kind === 'pattern') ||
         n.strokes.some(s => s.visible && s.paint.visible && s.paint.kind === 'pattern'))
       issues.add('图案填充')
+    if (n.fills.some(p => p.visible && p.kind === 'shader') ||
+        n.strokes.some(s => s.visible && s.paint.visible && s.paint.kind === 'shader'))
+      issues.add('着色器填充')
     const mask = maskChild(doc, n)
     if (mask?.visible && !orderedSketchMask(mask)) issues.add('蒙版')
     if (n.mask && !orderedSketchMask(n) && (n.sketchFade?.enabled || (n.maskType === 'outline' && n.children.length > 0))) issues.add('蒙版')

@@ -25,7 +25,7 @@ import { maskChild, container, isIdentityImageAdjust, node as createDesignNode, 
 import { materializeRasterReferences } from './raster-assets'
 import type { ColorOutput } from './color'
 import { KernelClient } from './kernel/client'
-import { clippedSiblingBounds, figmaSliceIncludesPageBackground, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, readLayerExportOptions, rotatedFrameViewport, selectionViewport, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, sliceExportTarget, supportsLayerRasterRegion, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
+import { clippedSiblingBounds, figmaSliceIncludesPageBackground, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pageShowsBackgroundInExports, pdfVectorIssues, readLayerExportOptions, rotatedFrameViewport, selectionViewport, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, sliceExportTarget, supportsLayerRasterRegion, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
@@ -915,7 +915,7 @@ export function svgExportIssues(doc: DesignDocument, pageId: string) {
 
 function isSvgNativeEffect(n: DesignNode, e: DesignNode['effects'][number]): boolean {
   if (n.mask || e.gradientBlur) return false
-  return e.kind === 'shadow' || e.kind === 'inner-shadow' || e.kind === 'blur' || e.kind === 'gaussian-blur' || e.kind === 'shader'
+  return e.kind === 'shadow' || e.kind === 'inner-shadow' || e.kind === 'blur' || e.kind === 'gaussian-blur'
 }
 
 function svgIssues(doc:DesignDocument,pageId:string,ramps?:CompatibleRamps,sceneEntries?:readonly SceneEntry[]) {
@@ -962,7 +962,7 @@ function svgIssues(doc:DesignDocument,pageId:string,ramps?:CompatibleRamps,scene
       (n.opacity < 0.999 || n.fills.some(p => p.visible && p.opacity < 0.999)))
       issues.add('半透明阴影挖空')
     const unsupported = (p:Paint, key:string) =>
-      p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh' || p.kind === 'pattern' ||
+      p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh' || p.kind === 'pattern' || p.kind === 'shader' ||
       // A tiled image paints as an exact SVG `<pattern>` when both cell
       // periods are authored; a native-size period or an image adjustment
       // has no lossless SVG filter form and still rasterises.
@@ -1117,7 +1117,9 @@ function expandConnectorLabelsForSvg(doc: DesignDocument): DesignDocument {
     textNode.strokes = []
     nodes[textId] = textNode
     extraChildren.push(textId)
-    nodes[source.id] = { ...source, children: [...source.children, ...extraChildren] }
+    const expandedSource: DesignNode = { ...source, children: [...source.children, ...extraChildren] }
+    delete expandedSource.connector
+    nodes[source.id] = expandedSource
   }
   return { ...doc, nodes }
 }
@@ -1257,7 +1259,7 @@ function svgSourceFromAuthored(
       {fontMode === 'embed' && <defs>{svgEmbeddedFonts(embeddedFonts ?? doc.fonts, new Set(entries.filter((e) => doc.nodes[e.id].kind === 'text').flatMap((e) => ['default', doc.nodes[e.id].textStyle?.fontId || 'default', ...(doc.nodes[e.id].textStyle?.fallbacks || []), ...(doc.nodes[e.id].textRuns || []).map((r) => r.fontId || doc.nodes[e.id].textStyle?.fontId || 'default')])), fontByteLimit).map((font) => <style key={font.id} data-svg-font="1" data-font-id={font.id} data-font-family={font.family}>{font.css}</style>)}</defs>}
       {target.kind === 'slice' && <defs><clipPath id="futureox-slice-clip"><rect width={dimension(b.width)} height={dimension(b.height)} /></clipPath></defs>}
       {(() => {
-        const transparentPageBackground = target.transparentBackground === true
+        const transparentPageBackground = target.transparentBackground === true || !pageShowsBackgroundInExports(doc, pageId)
         const content = translateOrigin
           ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} simplifyStroke={simplifyStroke} exportViewport={b} svgRamps={ramps} transparentPageBackground={transparentPageBackground} markExportLayers={includeIds}/></g>
           : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} simplifyStroke={simplifyStroke} exportViewport={b} svgRamps={ramps} transparentPageBackground={transparentPageBackground} markExportLayers={includeIds}/>
@@ -1608,7 +1610,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     // would keep the old scale and double the physical page, so the PDF path
     // keeps the authored scale and trims the raster without refitting.
     const fitTrimmed = omittedFrameFill || format === 'pdf' ? undefined : target.fitTrimmed
-    const includePageBackground = !resolvedTarget.transparentBackground && (
+    const includePageBackground = pageShowsBackgroundInExports(authored, pageId) && !resolvedTarget.transparentBackground && (
       resolvedTarget.kind === 'slice'
         ? !!resolvedTarget.includePageBackground
         : resolvedTarget.kind === 'page' && !!resolvedTarget.includePageBackground

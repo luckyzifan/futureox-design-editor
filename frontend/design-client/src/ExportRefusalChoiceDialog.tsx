@@ -50,7 +50,7 @@ export function ExportRefusalChoiceDialog({ prompt, busy, onCancel, onConfirm }:
         {layers.length > 0 && <div className="sketch-refusal-layers">
           <p className="dialog-status-note">{copy.affectedLayersHeading}</p>
           <ul aria-label={bilingual(locale, '受阻图层', 'Affected layers')}>
-            {layers.map(layer => <li key={layer}>{layer}</li>)}
+            {layers.map((layer, index) => <li key={`${index}-${layer}`}>{layer}</li>)}
           </ul>
         </div>}
         <p className="dialog-status-note">{copy.note}</p>

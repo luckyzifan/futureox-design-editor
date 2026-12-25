@@ -636,6 +636,7 @@ pub(super) fn overlay_sketch_page_metadata(
                 | "style"
                 | "userInfo"
                 | "canvasColor"
+                | "showInExports"
         ) || (matches!(key.as_str(), "layout" | "grid")
             && (grid_overridden || page.contains_key(key)))
         {
