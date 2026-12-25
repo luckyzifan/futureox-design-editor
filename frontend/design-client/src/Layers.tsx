@@ -16,6 +16,8 @@ import { isImageLayer, layerExpanded, LayerRowsCache, loweredLayerName, relatedL
 import { maskCropBySibling } from './mask-crop'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { ActionContextMenu } from './ActionContextMenu'
+import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
+import { menuOverlayOwnsEscape, modalOwnsKeyboard } from './modal-keyboard'
 import { PageList, type PageLinkResolver } from './PageList'
 import { usePageNameDialog } from './PageNameDialog'
 import { AssetsPanel } from './AssetsPanel'
@@ -1252,6 +1254,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (!renaming) return
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      if (modalOwnsKeyboard(event.target) || menuOverlayOwnsEscape()) return
       editor.set({ renamingLayer: null })
     }
     window.addEventListener('keydown', onEscape, true)
@@ -2088,8 +2091,11 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 {renaming === id ? <span className="layer-name layer-rename" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
                   onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { setRenaming(null); restoreFocusAfterRename(id) } else if (event.key === 'Tab' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); renameAdjacentLayer(id, event.shiftKey ? -1 : 1) } }}
                   onBlur={(event) => {
-                    if ((event.relatedTarget as Element | null)?.closest?.('.editable-context-menu')) return
-                    if (!event.currentTarget.contains(event.relatedTarget as Node) && commitPendingEdits(editor)) { setRenaming(null); restoreFocusAfterRename(id) }
+                    const finishRename = () => {
+                      if (commitPendingEdits(editor)) { setRenaming(null); restoreFocusAfterRename(id) }
+                    }
+                    if (deferBlurForEditableContextMenu(event, finishRename)) return
+                    if (!event.currentTarget.contains(event.relatedTarget as Node)) finishRename()
                   }}>
                   <DraftInput key={`${editor.sessionGeneration}:${id}`} editor={editor} aria-label={text.renameLayer} autoFocus value={n.name}
                     selectOnMount

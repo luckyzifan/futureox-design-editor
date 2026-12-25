@@ -1,6 +1,7 @@
 import { memo, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Folder, LayoutGrid, LibraryBig, List, Search } from 'lucide-react'
 import { ActionContextMenu } from './ActionContextMenu'
+import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 import type { Editor } from './engine'
 import { componentSources, family } from './components'
 import { dispatchEditorCommand } from './editor-commands'
@@ -375,8 +376,8 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     setRenamingId(target.id)
     setRenameDraft(target.name)
   }
-  const commitRenameAsset = (id: string) => {
-    const trimmed = renameDraft.trim()
+  const commitRenameAsset = (id: string, value = renameDraft) => {
+    const trimmed = value.trim()
     setRenamingId(null)
     if (!trimmed || trimmed.length > 200 || editor.state.busy || editor.interactionActive) return
     const current = editor.state.doc.nodes[id]
@@ -425,7 +426,11 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         maxLength={200}
         onFocus={event => event.currentTarget.select()}
         onChange={event => setRenameDraft(event.currentTarget.value)}
-        onBlur={() => commitRenameAsset(id)}
+        onBlur={event => {
+          const input = event.currentTarget
+          if (deferBlurForEditableContextMenu(event, () => commitRenameAsset(id, input.value))) return
+          commitRenameAsset(id, input.value)
+        }}
         onKeyDown={event => {
           event.stopPropagation()
           if (event.key === 'Enter') {

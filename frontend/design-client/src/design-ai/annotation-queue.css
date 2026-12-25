@@ -1,7 +1,17 @@
-/* Canvas AI annotation queue markers and floating queue panel. */
-.ai-annotation-pin {
+/* Canvas AI annotation queue markers and floating queue panel.
+   Uses workspace semantic tokens directly (independent of lazy design-agent.css)
+   so both Figma and Sketch light/dark modes preserve WCAG AA contrast. */
+.ai-annotation-pin-layer {
+  --annotation-accent-fill: var(--workspace-accent, #0b74d1);
+  --annotation-accent-fill-hover: var(--workspace-accent-hover, #0a66bd);
   position: fixed;
-  z-index: 71;
+  z-index: 34;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ai-annotation-pin {
+  position: absolute;
+  pointer-events: auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -10,20 +20,26 @@
   padding: 0 5px;
   transform: translate(-50%, -100%);
   border-radius: 9999px 9999px 9999px 3px;
-  border: 1px solid var(--cd-color-accent-strong, #0d99ff);
-  background: var(--cd-color-accent, #0d99ff);
-  color: #fff;
+  border: 1px solid var(--annotation-accent-fill-hover);
+  background: var(--annotation-accent-fill);
+  color: #ffffff;
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+.ai-annotation-pin:hover {
+  background: var(--annotation-accent-fill-hover);
 }
 .ai-annotation-pin.is-active {
-  outline: 2px solid var(--cd-color-accent-soft, rgba(13, 153, 255, 0.28));
+  outline: 2px solid color-mix(in srgb, var(--annotation-accent-fill) 42%, transparent);
   outline-offset: 1px;
 }
 .ai-annotation-queue {
+  --annotation-accent-fill: var(--workspace-accent, #0b74d1);
+  --annotation-accent-fill-hover: var(--workspace-accent-hover, #0a66bd);
+  --annotation-danger: var(--workspace-danger, #c92a2a);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -31,11 +47,34 @@
   padding: 10px;
   overflow: hidden;
   border-radius: 12px;
-  border: 1px solid var(--cd-color-border, rgba(0, 0, 0, 0.12));
-  background: var(--cd-color-surface, var(--workspace-panel, #ffffff));
-  color: var(--cd-color-text, #1f2329);
+  border: 1px solid var(--workspace-border, #e6e6e6);
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1e1e1e);
   box-shadow: var(--workspace-shadow, 0 14px 36px rgba(0, 0, 0, 0.24));
   font-size: 11px;
+}
+body[data-ui-mode="figma"] .ai-annotation-queue,
+body[data-ui-mode="figma"] .ai-annotation-pin-layer,
+.ai-annotation-queue[data-ui-mode="figma"],
+.ai-annotation-pin-layer[data-ui-mode="figma"] {
+  --annotation-accent-fill: #0b74d1;
+  --annotation-accent-fill-hover: #0a66bd;
+}
+:root[data-figma-appearance="dark"] .ai-annotation-queue,
+:root[data-figma-appearance="dark"] .ai-annotation-pin-layer {
+  --annotation-accent-fill: #0b74d1;
+  --annotation-accent-fill-hover: #0a66bd;
+  --annotation-danger: #ff7b72;
+}
+:root[data-sketch-appearance="dark"] .ai-annotation-queue,
+:root[data-sketch-appearance="dark"] .ai-annotation-pin-layer {
+  --annotation-accent-fill: #595bff;
+  --annotation-accent-fill-hover: #484ae6;
+  --annotation-danger: #ff7b72;
+}
+:root[data-figma-appearance="dark"] .ai-annotation-queue,
+:root[data-sketch-appearance="dark"] .ai-annotation-queue {
+  color-scheme: dark;
 }
 .ai-annotation-queue-head {
   display: flex;
@@ -48,19 +87,20 @@
   align-items: center;
   gap: 5px;
   min-width: 0;
+  color: var(--workspace-text, #1e1e1e);
   font-size: 12px;
 }
 .ai-annotation-queue-count {
   padding: 1px 6px;
   border-radius: 9999px;
-  background: var(--cd-color-accent-soft, rgba(13, 153, 255, 0.12));
-  color: var(--cd-color-accent-strong, #0d99ff);
+  background: var(--workspace-selected, #e5f4ff);
+  color: var(--workspace-selected-ink, var(--workspace-text, #1e1e1e));
   font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
 .ai-annotation-queue-hint {
   margin: 0;
-  color: var(--cd-color-text-subtle, #616675);
+  color: var(--workspace-muted, #666666);
   font-size: 10px;
   line-height: 1.45;
 }
@@ -69,6 +109,41 @@
   align-items: center;
   gap: 4px;
   flex-wrap: wrap;
+}
+.ai-annotation-queue .ai-annotation-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--workspace-border, #e6e6e6);
+  background: var(--workspace-field, #f5f5f5);
+  color: var(--workspace-text, #1e1e1e);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.ai-annotation-queue .ai-annotation-btn:hover:not(:disabled) {
+  background: var(--workspace-hover, #ebebeb);
+  color: var(--workspace-text, #1e1e1e);
+}
+.ai-annotation-queue .ai-annotation-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ai-annotation-queue .ai-annotation-icon-btn {
+  min-width: 22px;
+  padding: 2px;
+}
+.ai-annotation-btn:focus-visible,
+.ai-annotation-queue-send:focus-visible,
+.ai-annotation-layer:focus-visible,
+.ai-annotation-pin:focus-visible {
+  outline: 2px solid var(--workspace-accent, #0b74d1);
+  outline-offset: 1px;
 }
 .ai-annotation-queue-list {
   display: flex;
@@ -86,14 +161,14 @@
   gap: 4px;
   padding: 6px;
   border-radius: 8px;
-  border: 1px solid var(--cd-color-border, rgba(0, 0, 0, 0.12));
-  background: var(--cd-color-surface-sunken, #f7f8fa);
+  border: 1px solid var(--workspace-border, #e6e6e6);
+  background: var(--workspace-field, #f5f5f5);
 }
 .ai-annotation-item.is-active {
-  border-color: var(--cd-color-accent, #0d99ff);
+  border-color: var(--workspace-accent, #0b74d1);
 }
 .ai-annotation-item.is-missing {
-  border-color: var(--cd-color-danger, #b8382f);
+  border-color: var(--annotation-danger);
 }
 .ai-annotation-item-head {
   display: flex;
@@ -109,7 +184,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--cd-color-text, #1f2329);
+  color: var(--workspace-text, #1e1e1e);
   font-size: 11px;
   cursor: pointer;
   text-align: left;
@@ -121,7 +196,7 @@
   max-width: 150px;
 }
 .ai-annotation-layer code {
-  color: var(--cd-color-text-subtle, #616675);
+  color: var(--workspace-muted, #666666);
   font-size: 10px;
   white-space: nowrap;
 }
@@ -132,27 +207,32 @@
   box-sizing: border-box;
   padding: 5px 6px;
   border-radius: 6px;
-  border: 1px solid var(--cd-color-border, rgba(0, 0, 0, 0.14));
-  background: var(--cd-color-surface, #ffffff);
-  color: var(--cd-color-text, #1f2329);
+  border: 1px solid var(--workspace-border, #e6e6e6);
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1e1e1e);
   font: inherit;
   line-height: 1.4;
 }
+.ai-annotation-item textarea::placeholder {
+  color: var(--workspace-muted, #666666);
+  opacity: 1;
+}
 .ai-annotation-missing {
-  color: var(--cd-color-danger, #b8382f);
+  color: var(--annotation-danger);
   font-size: 10px;
 }
 .ai-annotation-queue-empty {
   margin: 0;
   padding: 8px;
   border-radius: 8px;
-  background: var(--cd-color-surface-sunken, #f7f8fa);
-  color: var(--cd-color-text-subtle, #616675);
+  border: 1px solid var(--workspace-border, #e6e6e6);
+  background: var(--workspace-field, #f5f5f5);
+  color: var(--workspace-muted, #666666);
   line-height: 1.45;
 }
 .ai-annotation-queue-status {
   margin: 0;
-  color: var(--cd-color-danger, #b8382f);
+  color: var(--annotation-danger);
   font-size: 10px;
   line-height: 1.4;
 }
@@ -163,17 +243,26 @@
   gap: 6px;
   padding-top: 2px;
 }
-.ai-annotation-queue-send {
+.ai-annotation-queue .ai-annotation-queue-send {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  min-height: 24px;
   padding: 4px 10px;
   border-radius: 6px;
-  border: 1px solid transparent;
+  border: 1px solid var(--annotation-accent-fill);
+  background: var(--annotation-accent-fill);
+  color: #ffffff;
   cursor: pointer;
+  font: inherit;
   font-size: 11px;
+  font-weight: 500;
 }
-.ai-annotation-queue-send:disabled {
-  opacity: 0.5;
+.ai-annotation-queue .ai-annotation-queue-send:hover:not(:disabled) {
+  background: var(--annotation-accent-fill-hover);
+  border-color: var(--annotation-accent-fill-hover);
+}
+.ai-annotation-queue .ai-annotation-queue-send:disabled {
+  opacity: 0.45;
   cursor: default;
 }

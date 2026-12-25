@@ -1,4 +1,5 @@
 import { ownsCanvasTextEntry } from './canvas-text-entry-owner'
+import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 import { useCreationSeeds } from './use-creation-seeds'
 import type { CanvasProps } from './canvas-props'
 import { createCanvasEdgeAutoScroll, edgeAutoScrollDelta, EDGE_SCROLL_DRAG_KINDS, panCameraByDelta } from './canvas-edge-autoscroll'
@@ -6454,7 +6455,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                 cancelFrameTitleEdit(true)
               }
             }}
-            onBlur={() => commitFrameTitleEdit(false)}
+            onBlur={event => { if (!deferBlurForEditableContextMenu(event, () => commitFrameTitleEdit(false))) commitFrameTitleEdit(false) }}
           />
         )
       })()}

@@ -1,6 +1,7 @@
 import { usePropertyText } from './property-interface-messages'
 import { AppSuggestionInput } from './AppSuggestionInput'
 import { createInputDiagnostics, InputFamily, InputPhase } from './input-diagnostics'
+import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 import { modalOwnsKeyboard } from './modal-keyboard'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type InputHTMLAttributes, type MutableRefObject } from 'react'
 import type { Editor } from './engine'
@@ -139,32 +140,15 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
     onCompositionEnd={(event) => { diagnostic.event(InputPhase.compositionEnd); composing.current = false; latest.current = event.currentTarget.value; setDraft(latest.current); changed() }}
     onBlur={(event) => {
       diagnostic.event(InputPhase.blur)
-      const related = event.relatedTarget as Element | null
-      if (related?.closest?.('.editable-context-menu')) {
-        cancelMenuBlur()
-        const finishAfterMenu = (away: EventTarget | null) => {
-          const target = away as Element | null
-          if (target === input.current) { cancelMenuBlur(); return }
-          cancelMenuBlur()
-          commit.current()
-        }
-        const onPointerDown = (down: PointerEvent) => {
-          if ((down.target as Element | null)?.closest?.('.editable-context-menu')) return
-          finishAfterMenu(down.target)
-        }
-        const onFocusIn = (event: FocusEvent) => {
-          if ((event.target as Element | null)?.closest?.('.editable-context-menu')) return
-          finishAfterMenu(event.target)
-        }
-        document.addEventListener('pointerdown', onPointerDown, true)
-        document.addEventListener('focusin', onFocusIn, true)
-        menuBlurCleanup.current = () => {
-          document.removeEventListener('pointerdown', onPointerDown, true)
-          document.removeEventListener('focusin', onFocusIn, true)
-        }
+      cancelMenuBlur()
+      const cancel = deferBlurForEditableContextMenu(event, () => {
+        menuBlurCleanup.current = null
+        commit.current()
+      })
+      if (cancel) {
+        menuBlurCleanup.current = cancel
         return
       }
-      cancelMenuBlur()
       finish()
     }}
     onKeyDown={(event) => {
