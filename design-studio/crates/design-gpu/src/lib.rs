@@ -19,10 +19,11 @@ mod exact_node_witness;
 /// Opt-in (host-created) frame slot used by the FRS1 serve transport.
 pub mod frame_shm;
 mod mask_key;
-mod shadow_optics;
 pub mod serve_protocol;
+mod shadow_optics;
 pub mod tile_cache;
 pub mod tiled_host;
+pub mod zero_copy_surface;
 
 pub use device::{AdapterDescription, NativeGpu, RenderedFrame};
 pub use tile_cache::{
