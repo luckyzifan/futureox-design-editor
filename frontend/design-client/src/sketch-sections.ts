@@ -31,6 +31,21 @@ export function canChangeSketchContainer(doc: DesignDocument, node: DesignNode, 
 const right = (box: Bounds) => box.x + box.width
 const bottom = (box: Bounds) => box.y + box.height
 
+/** Freeform growth is an explicit geometry edit. Drop only bindings on
+ * axes that actually grow so the next materialization cannot shrink them back. */
+export function growSketchSection(doc: DesignDocument, section: DesignNode, width: number, height: number) {
+  const bindings = section.bindings
+  if (bindings && (width !== section.width || height !== section.height)) {
+    const next = { ...bindings }
+    if (width !== section.width) delete next.width
+    if (height !== section.height) delete next.height
+    if (Object.keys(next).length) section.bindings = next
+    else delete section.bindings
+  }
+  const patches = frameCropPatches(doc, section.id, { width, height })
+  for (const [id, patch] of Object.entries(patches)) Object.assign(doc.nodes[id], patch)
+}
+
 /** Tile new roots as a unit. Parent-local measurements preserve rotations
  * and the spacing within the pasted selection. Rebase constraint references
  * so increasing a section's bounds cannot stretch its existing contents. */
@@ -63,8 +78,7 @@ export function tileSketchSection(doc: DesignDocument, id: string, additions: re
     parents ??= allParents(doc)
     const parent: DesignNode | undefined = doc.nodes[parents.get(outer.id) || '']
     old = parent?.kind === 'section' ? unionBounds(parent.children.map(child => selectionParentBounds(doc, child))) : undefined
-    const patches = frameCropPatches(doc, outer.id, { width, height })
-    for (const [key, patch] of Object.entries(patches)) Object.assign(doc.nodes[key], patch)
+    growSketchSection(doc, outer, width, height)
     outer = parent
   }
 }
