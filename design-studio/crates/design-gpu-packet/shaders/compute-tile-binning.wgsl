@@ -1,7 +1,7 @@
 // GPU-driven 16x16 screen-space tile binning pass.
 // Projects each visible primitive's GPU-propagated world AABB through the active
 // camera and atomically bins intersecting primitive IDs into per-tile lists.
-// Any tile exceeding `max_per_tile` sets `tile_overflow[0]` (fail-closed) so
+// Any tile exceeding `max_per_tile` sets the last count word (a sticky bit) so
 // the host can fall back cleanly to the exact renderer rather than drop layers.
 
 struct BinCamera {
@@ -16,7 +16,7 @@ struct BinCamera {
     tiles_y: u32,
     prim_count: u32,
     max_per_tile: u32,
-    _pad1: u32,
+    bg_rgba_packed: u32,
     _pad2: u32,
 }
 
@@ -24,7 +24,7 @@ struct ScenePrimitive {
     // x = node_id, y = kind (0 = solid rounded rect, 1 = quadratic Bezier Slug glyph),
     // z = curve_offset, w = curve_count
     header: vec4<u32>,
-    // Straight-alpha premultiplied linear/sRGB fill color RGBA in [0, 1].
+    // Straight-alpha linear/sRGB fill color RGBA in [0, 1].
     color: vec4<f32>,
     // x = corner_radius (local units), y = opacity, z = flags (bit 0 = visible), w = unused
     style: vec4<f32>,
@@ -35,7 +35,6 @@ struct ScenePrimitive {
 @group(0) @binding(2) var<storage, read> world_bounds: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> tile_counts: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> tile_entries: array<u32>;
-@group(0) @binding(5) var<storage, read_write> tile_overflow: array<atomic<u32>>;
 
 const TILE_SIZE: f32 = 16.0;
 
@@ -72,7 +71,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (slot < cam.max_per_tile) {
                 tile_entries[tile_id * cam.max_per_tile + slot] = prim_idx;
             } else {
-                atomicAdd(&tile_overflow[0], 1u);
+                // A count of excess hits could wrap back to zero on dense scenes.
+                atomicStore(&tile_counts[cam.tiles_x * cam.tiles_y], 1u);
             }
         }
     }
