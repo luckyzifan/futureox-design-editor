@@ -48,7 +48,7 @@ typedef struct FutureoxLinuxDmaBufDescriptor {
     uint64_t modifier;
 } FutureoxLinuxDmaBufDescriptor;
 
-// Populate a validated zero-copy DMA-BUF descriptor from an imported or created
+// Populate a validated DMA-BUF descriptor from a kernel-backed imported
 // Linux frame slot. Returns 0 on success, negative error code on invalid geometry.
 int futureox_linux_dmabuf_describe(
     const void* slot_handle,

@@ -39,6 +39,19 @@ int futureox_metal_iosurface_supports_tile_memory(
     const FutureoxMetalIoSurfaceTarget* target
 );
 
+// Nonblocking interactive path. Serialize calls per target. A submitted
+// slot stays unavailable until poll returns 1 (ready) or a negative error.
+int futureox_metal_iosurface_submit_tile_blend(
+    FutureoxMetalIoSurfaceTarget* target,
+    const float dst_rgba[4],
+    const float src_rgba[4],
+    uint32_t blend_mode
+);
+int futureox_metal_iosurface_poll(FutureoxMetalIoSurfaceTarget* target);
+// Borrowed, process-local IOSurfaceRef. NULL before a successful poll.
+const void* futureox_metal_iosurface_local_ref(const FutureoxMetalIoSurfaceTarget* target);
+
+// Synchronous diagnostic path only.
 // Execute a single-pass GPU render directly into the IOSurface-backed MTLTexture:
 // clears to `dst_rgba` (straight 0..1 float RGBA) then executes an Apple Silicon
 // MSL `[[color(0)]]` Tile-Memory programmable blend pass with `src_rgba` and

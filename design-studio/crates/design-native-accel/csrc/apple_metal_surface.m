@@ -5,6 +5,7 @@
 #import <Foundation/Foundation.h>
 #import <IOSurface/IOSurfaceRef.h>
 #import <Metal/Metal.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,6 +20,8 @@ struct FutureoxMetalIoSurfaceTarget {
     id<MTLCommandQueue> queue;
     id<MTLTexture> texture;
     id<MTLRenderPipelineState> tile_blend_pso;
+    id<MTLCommandBuffer> pending;
+    int complete;
 };
 
 typedef struct {
@@ -36,7 +39,7 @@ static NSString* const kMslTileBlendSource =
      "struct TileBlendUniform {\n"
      "    float4 src_rgba;\n"
      "    uint blend_mode;\n"
-     "    uint3 _pad;\n"
+     "    uint _pad0, _pad1, _pad2;\n"
      "};\n"
      "vertex float4 futureox_tile_vs(uint vid [[vertex_id]]) {\n"
      "    float2 pos[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };\n"
@@ -68,6 +71,46 @@ static NSString* const kMslTileBlendSource =
      "    return float4(out_rgb, clamp(out_a, 0.0, 1.0));\n"
      "}\n";
 
+// Reuse the pipeline across resize and double-buffer slots. Keep only the
+// most recent device cached. Each target owns an independent reference.
+static id<MTLRenderPipelineState> acquire_blend_pipeline(id<MTLDevice> device) {
+    static id<MTLRenderPipelineState> cached = nil;
+    @synchronized ([MTLRenderPipelineDescriptor class]) {
+        id<MTLRenderPipelineState> pso = nil;
+        if (cached != nil && cached.device == device) {
+            return [cached retain];
+        }
+        {
+            NSError* err = nil;
+            id<MTLLibrary> lib = [device newLibraryWithSource:kMslTileBlendSource
+                                                      options:nil
+                                                        error:&err];
+            if (lib != nil) {
+                id<MTLFunction> vs = [lib newFunctionWithName:@"futureox_tile_vs"];
+                id<MTLFunction> fs = [lib newFunctionWithName:@"futureox_tile_fs"];
+                if (vs != nil && fs != nil) {
+                    MTLRenderPipelineDescriptor* pdesc =
+                        [[MTLRenderPipelineDescriptor alloc] init];
+                    pdesc.vertexFunction = vs;
+                    pdesc.fragmentFunction = fs;
+                    pdesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+                    pso = [device newRenderPipelineStateWithDescriptor:pdesc error:&err];
+                    [pdesc release];
+                }
+                if (vs != nil) [vs release];
+                if (fs != nil) [fs release];
+                [lib release];
+            }
+        }
+
+        if (pso != nil) {
+            [cached release];
+            cached = [pso retain];
+        }
+        return pso;
+    }
+}
+
 static size_t align64(size_t value) {
     return (value + 63u) & ~(size_t)63u;
 }
@@ -80,7 +123,8 @@ FutureoxMetalIoSurfaceTarget* futureox_metal_iosurface_create_rgba8(
     uint32_t width,
     uint32_t height
 ) {
-    if (width == 0u || height == 0u || width > 16384u || height > 16384u) {
+    if (width == 0u || height == 0u || width > 16384u || height > 16384u ||
+        align64((size_t)width * 4u) * (size_t)height > 128u * 1024u * 1024u) {
         return NULL;
     }
     @autoreleasepool {
@@ -146,7 +190,8 @@ FutureoxMetalIoSurfaceTarget* futureox_metal_iosurface_create_rgba8(
             return NULL;
         }
         const IOSurfaceID sid = IOSurfaceGetID(surface);
-        if (sid == 0u) {
+        if (sid == 0u || IOSurfaceGetAllocSize(surface) > 128u * 1024u * 1024u ||
+            IOSurfaceGetBytesPerRow(surface) < (size_t)width * 4u) {
             CFRelease(surface);
             [queue release];
             [device release];
@@ -175,29 +220,7 @@ FutureoxMetalIoSurfaceTarget* futureox_metal_iosurface_create_rgba8(
             supports_tile = 1;
         }
 
-        id<MTLRenderPipelineState> pso = nil;
-        if (supports_tile) {
-            NSError* err = nil;
-            id<MTLLibrary> lib = [device newLibraryWithSource:kMslTileBlendSource
-                                                      options:nil
-                                                        error:&err];
-            if (lib != nil) {
-                id<MTLFunction> vs = [lib newFunctionWithName:@"futureox_tile_vs"];
-                id<MTLFunction> fs = [lib newFunctionWithName:@"futureox_tile_fs"];
-                if (vs != nil && fs != nil) {
-                    MTLRenderPipelineDescriptor* pdesc =
-                        [[MTLRenderPipelineDescriptor alloc] init];
-                    pdesc.vertexFunction = vs;
-                    pdesc.fragmentFunction = fs;
-                    pdesc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-                    pso = [device newRenderPipelineStateWithDescriptor:pdesc error:&err];
-                    [pdesc release];
-                }
-                if (vs != nil) [vs release];
-                if (fs != nil) [fs release];
-                [lib release];
-            }
-        }
+        id<MTLRenderPipelineState> pso = supports_tile ? acquire_blend_pipeline(device) : nil;
 
         FutureoxMetalIoSurfaceTarget* target =
             (FutureoxMetalIoSurfaceTarget*)calloc(1, sizeof(FutureoxMetalIoSurfaceTarget));
@@ -245,7 +268,7 @@ int futureox_metal_iosurface_supports_tile_memory(
     return target == NULL ? 0 : target->supports_tile_memory;
 }
 
-int futureox_metal_iosurface_render_tile_blend(
+int futureox_metal_iosurface_submit_tile_blend(
     FutureoxMetalIoSurfaceTarget* target,
     const float dst_rgba[4],
     const float src_rgba[4],
@@ -254,6 +277,12 @@ int futureox_metal_iosurface_render_tile_blend(
     if (target == NULL || dst_rgba == NULL || src_rgba == NULL ||
         !target->supports_tile_memory || target->tile_blend_pso == nil) {
         return -1;
+    }
+    if (target->pending != nil) return -6;
+    for (int i = 0; i < 4; i++) {
+        if (!isfinite(dst_rgba[i]) || !isfinite(src_rgba[i]) ||
+            dst_rgba[i] < 0.f || dst_rgba[i] > 1.f ||
+            src_rgba[i] < 0.f || src_rgba[i] > 1.f) return -2;
     }
     if (blend_mode > FUTUREOX_TILE_BLEND_DIFFERENCE) {
         return -2;
@@ -285,10 +314,44 @@ int futureox_metal_iosurface_render_tile_blend(
         [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [enc endEncoding];
+        target->complete = 0;
+        target->pending = [cmd retain];
         [cmd commit];
-        [cmd waitUntilCompleted];
-        return (cmd.status == MTLCommandBufferStatusCompleted) ? 0 : -5;
+        return 0;
     }
+}
+
+int futureox_metal_iosurface_poll(FutureoxMetalIoSurfaceTarget* target) {
+    if (target == NULL) return -1;
+    if (target->pending == nil) return target->complete ? 1 : -1;
+    MTLCommandBufferStatus status = target->pending.status;
+    if (status != MTLCommandBufferStatusCompleted && status != MTLCommandBufferStatusError) {
+        return 0;
+    }
+    [target->pending release];
+    target->pending = nil;
+    target->complete = (status == MTLCommandBufferStatusCompleted);
+    return target->complete ? 1 : -5;
+}
+
+// This borrowed pointer stays inside the host process. The caller must own
+// the target exclusively until Electron invokes allReferencesReleased.
+const void* futureox_metal_iosurface_local_ref(
+    const FutureoxMetalIoSurfaceTarget* target
+) {
+    return target && target->complete ? target->surface : NULL;
+}
+
+int futureox_metal_iosurface_render_tile_blend(
+    FutureoxMetalIoSurfaceTarget* target,
+    const float dst_rgba[4],
+    const float src_rgba[4],
+    uint32_t blend_mode
+) {
+    int rc = futureox_metal_iosurface_submit_tile_blend(target, dst_rgba, src_rgba, blend_mode);
+    if (rc != 0) return rc;
+    [target->pending waitUntilCompleted];
+    return futureox_metal_iosurface_poll(target) == 1 ? 0 : -5;
 }
 
 int futureox_metal_iosurface_readback_rgba8(
@@ -296,7 +359,7 @@ int futureox_metal_iosurface_readback_rgba8(
     uint8_t* dst_rgba,
     size_t byte_len
 ) {
-    if (target == NULL || dst_rgba == NULL) {
+    if (target == NULL || dst_rgba == NULL || !target->complete) {
         return -1;
     }
     const size_t row_bytes = (size_t)target->width * 4u;
@@ -319,8 +382,8 @@ int futureox_metal_iosurface_readback_rgba8(
             row_bytes
         );
     }
-    IOSurfaceUnlock(target->surface, kIOSurfaceLockReadOnly, NULL);
-    return 0;
+    return IOSurfaceUnlock(target->surface, kIOSurfaceLockReadOnly, NULL)
+        == kIOReturnSuccess ? 0 : -5;
 }
 
 void futureox_metal_iosurface_destroy(FutureoxMetalIoSurfaceTarget* target) {
@@ -328,6 +391,9 @@ void futureox_metal_iosurface_destroy(FutureoxMetalIoSurfaceTarget* target) {
         return;
     }
     @autoreleasepool {
+        // A standard Metal command buffer retains referenced resources
+        // through completion, even if its owner cancels the pending frame.
+        [target->pending release];
         if (target->tile_blend_pso != nil) {
             [target->tile_blend_pso release];
             target->tile_blend_pso = nil;
