@@ -336,8 +336,8 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
     p.flows = p.flows.filter(flow => !invalidated.has(flow.startNode))
     if (!p.flows.length) delete p.flows
   }
+  if (p.startNode && (removed.has(p.startNode) || invalidated.has(p.startNode))) delete p.startNode
   if (!removed.size && !removedClips.size) return
-  if (p.startNode && removed.has(p.startNode)) delete p.startNode
   for (const [id, events] of Object.entries(p.interactions)) {
     if (removed.has(id)) {
       delete p.interactions[id]
@@ -366,6 +366,51 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
     else delete p.interactions[id]
   }
 }
+/** A demoted frame can still be a visibility/scroll target or hotspot.
+ * Only actions requiring a frame destination are removed. */
+export function pruneDemotedFrameTargets(doc: DesignDocument, ids: readonly string[]) {
+  const demoted = new Set(ids)
+  const prune = (items: PrototypeAction[]): PrototypeAction[] => {
+    const kept = items.flatMap(action => {
+      if (action.target && demoted.has(action.target) &&
+          ['navigate', 'overlay', 'swap-overlay', 'swap-with', 'change-to'].includes(action.kind)) return []
+      if (action.kind !== 'if') return [action]
+      const thenActions = action.thenActions ? prune(action.thenActions) : undefined
+      const elseActions = action.elseActions ? prune(action.elseActions) : undefined
+      return thenActions !== action.thenActions || elseActions !== action.elseActions
+        ? [{ ...action, thenActions, elseActions }] : [action]
+    })
+    return kept.length === items.length && kept.every((action, i) => action === items[i]) ? items : kept
+  }
+  const retain = (events: Interaction[]): Interaction[] => {
+    const kept = events.flatMap(event => {
+      const actions = prune(event.actions)
+      const endActions = event.endActions ? prune(event.endActions) : undefined
+      if (!actions.length && !endActions?.length && (actions !== event.actions || endActions !== event.endActions)) return []
+      if (actions === event.actions && endActions === event.endActions) return [event]
+      const next = { ...event, actions }
+      if (endActions?.length) next.endActions = endActions
+      else delete next.endActions
+      return [next]
+    })
+    return kept.length === events.length && kept.every((event, i) => event === events[i]) ? events : kept
+  }
+  if (doc.prototype) for (const [id, events] of Object.entries(doc.prototype.interactions)) {
+    const kept = retain(events)
+    if (kept === events) continue
+    if (kept.length) doc.prototype.interactions[id] = kept
+    else delete doc.prototype.interactions[id]
+  }
+  for (const node of Object.values(doc.nodes)) if (node.instance) {
+    for (const fields of Object.values(node.instance.overrides)) {
+      const events = normalizedOverrideInteractions(fields)
+      if (!events?.length) continue
+      const kept = retain(events)
+      if (kept !== events) fields.prototypeInteractions = kept
+    }
+  }
+}
+
 export type PrototypePendingLink = {
   url: string
   openInNewTab: boolean
