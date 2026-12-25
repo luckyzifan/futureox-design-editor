@@ -1,6 +1,7 @@
 import type { DesignSystem, LibraryPackage } from './design-system'
 import type { Typography } from './sketch-shared-style'
 import { applySharedCorners, type SharedCorners } from './sketch-shared-corners'
+import { clearSketchStyleBindings } from './sketch-style-variable-bindings'
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
 import { paint, uid, type DesignDocument, type DesignNode } from './model'
@@ -190,10 +191,10 @@ export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown)
     }
     if (before.italic !== after.italic && after.italic !== undefined && (n.textStyle.italic ?? false) === (before.italic ?? false)) {
       if (after.italic) n.textStyle.italic = true
-      else delete n.textStyle.italic
+      else { clearSketchStyleBindings(n, ['textStyle.italic']); delete n.textStyle.italic }
     }
     if (before.textCase !== after.textCase && after.textCase !== undefined && (n.textStyle.textCase ?? 'original') === (before.textCase ?? 'original')) {
-      if (after.textCase === 'original') delete n.textStyle.textCase
+      if (after.textCase === 'original') { clearSketchStyleBindings(n, ['textStyle.textCase']); delete n.textStyle.textCase }
       else n.textStyle.textCase = after.textCase
     }
     if (before.letterSpacing !== after.letterSpacing && after.letterSpacing !== undefined && n.textStyle.letterSpacing === (before.letterSpacing ?? 0)) {
@@ -204,7 +205,7 @@ export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown)
     }
     if (before.lineHeightPixels !== after.lineHeightPixels) {
       if (after.lineHeightPixels !== undefined) n.textStyle.lineHeightPixels = after.lineHeightPixels
-      else delete n.textStyle.lineHeightPixels
+      else { clearSketchStyleBindings(n, ['textStyle.lineHeightPixels']); delete n.textStyle.lineHeightPixels }
     }
     if (before.paragraphSpacing !== after.paragraphSpacing && after.paragraphSpacing !== undefined) {
       n.textStyle.paragraphSpacing = after.paragraphSpacing

@@ -152,9 +152,14 @@ function slots(n:DesignNode, visit:(path:string, slot:Slot, bindable:boolean)=>v
   n.strokes.forEach((s,i)=>paint(s.paint,'strokes.'+i+'.paint'))
   n.effects.forEach((e,i)=>{
     if (['shadow','inner-shadow','noise'].includes(e.kind)) visit('effects.'+i+'.color',e,true)
-    if (e.glass?.tintColor) visit('effects.'+i+'.glass.tintColor',{
-      color:e.glass.tintColor, writeColor:color=>{if(e.glass) e.glass.tintColor=color},
-    },true)
+    if (e.kind==='glass') {
+      if (e.glass?.tintColor) visit('effects.'+i+'.glass.tintColor',{
+        color:e.glass.tintColor, writeColor:color=>{if(e.glass) e.glass.tintColor=color; e.color=color},
+      },true)
+      else if (e.glass?.material!=='clear' && e.color) visit('effects.'+i+'.color',{
+        color:e.color, writeColor:color=>{e.color=color},
+      },true)
+    }
     const noise=e.noise
     if (noise?.secondaryColor) visit('effects.'+i+'.noise.secondaryColor',{
       color:noise.secondaryColor, opacity:e.opacity,
@@ -335,6 +340,8 @@ export function replaceDocumentColors(editor:Editor, snapshot:DesignDocument, op
         const bound=created || next.variable
         if(bound && bindable) (n.bindings??={})[path]=bound
         else if(n.bindings) delete n.bindings[path]
+        if(path.endsWith('.glass.tintColor') && n.bindings)
+          delete n.bindings[path.slice(0,-'.glass.tintColor'.length)+'.color']
         fields.delete(path)
       })
       if(fields.size) throw new Error('原始图层颜色已变化')

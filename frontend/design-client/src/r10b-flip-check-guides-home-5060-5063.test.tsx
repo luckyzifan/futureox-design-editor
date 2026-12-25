@@ -298,11 +298,11 @@ test('#5060.3 MixedNumberField clears dirty draft after ArrowUp/ArrowDown relati
   expect(editor.state.doc.nodes[r2.id].width).toBeCloseTo(402, 6)
 })
 
-test('#5060.4 numericExpression evaluates 50% * 200 as 100 while preserving standalone 50% of base', () => {
-  expect(propertyExpression('50% * 200', 100, 'length')).toBe(100)
+test('#5060.4 / #6915 numericExpression treats RHS % as ratio and LHS % as base percentage', () => {
+  expect(propertyExpression('50% * 2', 200, 'length')).toBe(200)
   expect(propertyExpression('200 * 50%', 100, 'length')).toBe(100)
-  expect(propertyExpression('-50% * 200', 100, 'length')).toBe(-100)
-  expect(propertyExpression('50% * 200 + 10%', 100, 'length')).toBe(110)
+  expect(propertyExpression('-50% * 2', 100, 'length')).toBe(-100)
+  expect(propertyExpression('200 * 50% + 10%', 100, 'length')).toBe(110)
   expect(propertyExpression('50%', 100, 'length')).toBe(50)
   expect(propertyExpression('100% / 4', 200, 'length')).toBe(50)
   expect(propertyExpression('200 / 50%', 100, 'length')).toBe(400)

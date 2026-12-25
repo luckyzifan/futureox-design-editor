@@ -56,7 +56,8 @@ export function formatDevColor(
   const [h, s, l] = notationChannels(`#${hex}`, 'HSL')
   const [r, g, b] = channels.map(n => +n.toFixed(6))
   const p3 = space === 'display-p3'
-  const hexAlpha = alpha === 1 ? '' : Math.round(alpha * 255).toString(16).toUpperCase().padStart(2, '0')
+  const alphaByte = Math.round(alpha * 255)
+  const hexAlpha = alphaByte >= 255 ? '' : alphaByte.toString(16).toUpperCase().padStart(2, '0')
   switch (format) {
     case 'hex':
       return `#${hex}${hexAlpha}`

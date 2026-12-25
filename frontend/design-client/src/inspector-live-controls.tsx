@@ -6,7 +6,7 @@ import { CalculatedDimension, NumberField } from './fields'
 import { UnitNumberField } from './UnitNumberField'
 import { propertyUnits, type PropertyUnits } from './property-units'
 import { canAutoPinChild } from './layout-constraints'
-import { propertyExpression, type NumericVariables } from './numeric-expression'
+import { isRelativeNumericExpression, type NumericVariables } from './numeric-expression'
 import { sketchAnchorSize, sketchNumericAnchor } from './sketch-numeric-anchor'
 import { resizeNodeDimension, selectionMetric, setNodePosition } from './selection-properties'
 import { rotateNode, rotateNodeAroundWorld, selectionLocalBounds, selectionParentBounds } from './canvas-view'
@@ -171,8 +171,8 @@ export function LiveDimensionField({
     resolveInput={uiMode === 'sketch' ? (text, original) => {
       const suffix = sketchNumericAnchor(text, field)
       if (!suffix) {
-        if (parentSize !== undefined && /^\s*(?:\d+(?:\.\d*)?|\.\d+)\s*%\s*$/.test(text)) {
-          return { value: propertyExpression(text, parentSize, 'length', variables) }
+        if (parentSize !== undefined && text.includes('%') && !isRelativeNumericExpression(text)) {
+          return { value: sketchAnchorSize(text, original, parentSize, variables) }
         }
         return
       }

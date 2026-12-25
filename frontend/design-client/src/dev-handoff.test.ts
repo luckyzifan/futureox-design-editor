@@ -245,7 +245,6 @@ Box {
             color = Color(0xFF00FF00),
             modifier = Modifier
                 .size(95.706.dp, 54.253.dp)
-                .background(Color(0xFF00FF00))
         )
         // Block
         Box(

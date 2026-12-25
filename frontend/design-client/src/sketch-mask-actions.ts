@@ -1,6 +1,7 @@
 /** Sketch image masking actions (Layer > Mask > Mask Image). */
 import type { Editor } from './engine'
 import { cloneValue } from './draft'
+import { allParents, type ParentMap } from './geometry'
 import { interfacePreference, type UiMode } from './interface-preference'
 import { node, type DesignDocument, type DesignNode } from './model'
 import { embeddedRasterUri } from './raster-assets'
@@ -56,13 +57,27 @@ function lockedInHierarchy(editor: Editor, ids: readonly string[]): boolean {
   return false
 }
 
+function inRestrictedMaskContainer(doc: DesignDocument, layer: DesignNode, parents: ParentMap): boolean {
+  if (layer.booleanOperation || layer.componentSet) return true
+  let inComponent = false
+  for (let at = parents.get(layer.id); at && doc.nodes[at]; at = parents.get(at)) {
+    const ancestor = doc.nodes[at]
+    if (ancestor.booleanOperation || ancestor.instance || ancestor.instanceOrigin) return true
+    if (ancestor.componentSet && !inComponent) return true
+    if (ancestor.component) inComponent = true
+  }
+  return false
+}
+
 export function canApplyMaskImage(editor: Editor): boolean {
   if (editor.readOnly || editor.state.busy || editor.interactionActive) return false
   const roots = editor.topSelection()
   if (roots.length !== 1 || editor.state.selection.length !== 1 || lockedInHierarchy(editor, editor.state.selection)) return false
-  const layer = editor.state.doc.nodes[roots[0]]
+  const doc = editor.state.doc
+  const layer = doc.nodes[roots[0]]
   if (!layer || layer.instance || layer.instanceOrigin || layer.mask) return false
-  return imageLayerIsOpaque(editor.state.doc, layer)
+  if (inRestrictedMaskContainer(doc, layer, editor.parentMap(doc))) return false
+  return imageLayerIsOpaque(doc, layer)
 }
 
 /** Create a rectangle mask with the image bounds and group both layers.
@@ -129,6 +144,8 @@ export function applyMaskImage(editor: Editor): boolean {
   const result = editor.change(en ? 'Mask Image' : '蒙版图像', draft => {
     const image = draft.nodes[id]
     if (!image) throw new Error('Image layer no longer exists')
+    if (inRestrictedMaskContainer(draft, image, allParents(draft)))
+      throw new Error('Cannot apply mask image inside boolean or component set container')
     const list = parentId
       ? draft.nodes[parentId]?.children ?? draft.pages.find(page => page.id === parentId)?.children
       : draft.pages.find(page => page.id === editor.state.page)?.children

@@ -184,8 +184,29 @@ function swiftShape(node: DesignNode, radii: [number, number, number, number], u
   return `UnevenRoundedRectangle(topLeadingRadius: ${convert(radii[0])}, bottomLeadingRadius: ${convert(radii[3])}, bottomTrailingRadius: ${convert(radii[2])}, topTrailingRadius: ${convert(radii[1])})`
 }
 
-function composeShape(node: DesignNode, radii: [number, number, number, number], unit: DevUnit): string {
-  if (node.kind === 'ellipse') return 'CircleShape'
+const COMPOSE_OVAL_SHAPE = 'GenericShape { size, _ -> addOval(Rect(Offset.Zero, size)) }'
+
+function swiftFontWeight(weight: number): string {
+  if (weight <= 150) return '.ultraLight'
+  if (weight <= 250) return '.thin'
+  if (weight <= 350) return '.light'
+  if (weight <= 450) return '.regular'
+  if (weight <= 550) return '.medium'
+  if (weight <= 650) return '.semibold'
+  if (weight <= 750) return '.bold'
+  if (weight <= 850) return '.heavy'
+  return '.black'
+}
+
+function isItalicText(node: DesignNode): boolean {
+  if (node.textRuns?.length) return node.textRuns.every(run => run.italic ?? node.textStyle?.italic)
+  return Boolean(node.textStyle?.italic)
+}
+
+function composeShape(node: DesignNode, radii: [number, number, number, number], unit: DevUnit, width = node.width, height = node.height): string {
+  if (node.kind === 'ellipse') {
+    return Math.abs(width - height) <= 1e-3 ? 'CircleShape' : COMPOSE_OVAL_SHAPE
+  }
   if (radii.every(radius => radius === 0)) return 'RectangleShape'
   const convert = (px: number) => num(convertDevLength(px, unit))
   return `RoundedCornerShape(topStart = ${convert(radii[0])}.dp, topEnd = ${convert(radii[1])}.dp, bottomEnd = ${convert(radii[2])}.dp, bottomStart = ${convert(radii[3])}.dp)`
@@ -262,8 +283,8 @@ function swiftSnippet(document: DesignDocument, node: DesignNode, unit: DevUnit 
     lines.push(`Text(verbatim: ${body})`, `    .font(.system(size: ${num(convert(node.fontSize * units.style))}))`)
     const color = topSolid(node)
     if (color) lines.push(`    .foregroundStyle(${swiftColor(color.rgba, color.paint.opacity)})`)
-    if ((node.textStyle?.weight ?? 400) >= 600) lines.push('    .fontWeight(.bold)')
-    if (node.textRuns?.length && node.textRuns.every(run => run.italic)) lines.push('    .italic()')
+    if (node.textStyle?.weight !== undefined && node.textStyle.weight !== 400) lines.push(`    .fontWeight(${swiftFontWeight(node.textStyle.weight)})`)
+    if (isItalicText(node)) lines.push('    .italic()')
     if (node.textStyle?.letterSpacing) lines.push(`    .tracking(${num(convert(node.textStyle.letterSpacing * units.style))})`)
     if (node.textStyle?.align === 'center') lines.push('    .multilineTextAlignment(.center)')
     else if (node.textStyle?.align === 'end') lines.push('    .multilineTextAlignment(.trailing)')
@@ -368,7 +389,7 @@ function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUni
   const units = readDevUnits(document, node, parents, unitsFor)
   const convert = (px: number) => convertDevLength(px, unit)
   const box = devBoxModel(node, document, parents, units)
-  const shape = composeShape(node, cornerRadii(node, units), unit)
+  const shape = composeShape(node, cornerRadii(node, units), unit, box.width, box.height)
   const fill = paintFill(document, node, 'compose')
   const children = composeChildren(document, node, unit, parents, depth, unitsFor)
   const container = children.length > 0
@@ -379,7 +400,7 @@ function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUni
   if (offset && (offset.x !== 0 || offset.y !== 0)) {
     modifiers.push(`offset(x = ${num(offset.x)}.dp, y = ${num(offset.y)}.dp)`)
   }
-  if (fill) {
+  if (node.kind !== 'text' && fill) {
     const background = fill.startsWith('Brush.') ? `background(${fill}, ${shape})` : `background(${fill}${shape === 'RectangleShape' ? '' : `, ${shape}`})`
     modifiers.push(background)
   }
@@ -403,8 +424,8 @@ function composeSnippet(document: DesignDocument, node: DesignNode, unit: DevUni
     const body = sourceLiteral(node.text, 'compose')
     const color = topSolid(node)
     const style = [
-      node.textStyle?.weight ? `fontWeight = FontWeight(${node.textStyle.weight})` : '',
-      node.textRuns?.length && node.textRuns.every(run => run.italic) ? 'fontStyle = FontStyle.Italic' : '',
+      node.textStyle?.weight ? `fontWeight = FontWeight(${Math.round(node.textStyle.weight)})` : '',
+      isItalicText(node) ? 'fontStyle = FontStyle.Italic' : '',
       node.textStyle?.letterSpacing ? `letterSpacing = ${num(convert(node.textStyle.letterSpacing * units.style))}.sp` : '',
       node.textStyle?.align === 'center' ? 'textAlign = TextAlign.Center' : node.textStyle?.align === 'end' ? 'textAlign = TextAlign.End' : '',
       node.textStyle?.maxLines && node.textStyle.maxLines < Number.MAX_SAFE_INTEGER ? `maxLines = ${node.textStyle.maxLines}` : '',

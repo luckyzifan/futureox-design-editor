@@ -181,7 +181,7 @@ export function SketchAssetInspector({
     if (best) chooseVariant(best.id)
   }
   const fields = items.map(v => v.color && colorFields(v.color, doc.colorManagement?.documentSpace))
-  const colors = fields.flatMap(c => (c ? [[...notationChannels('#' + c.hex, mode), c.hex, c.percent + '%']] : []))
+  const colors = fields.flatMap(c => (c ? [[...(mode === 'RGB' ? c.bytes : notationChannels('#' + c.hex, mode)), c.hex, c.percent + '%']] : []))
   const color = fields[0]
   const canEdit = editable && items.every(v => swatchMode(doc, v.id) !== undefined)
   const patch = (field: number, value: string) => !!editor && editSwatches(editor, doc, items, field, value, mode)

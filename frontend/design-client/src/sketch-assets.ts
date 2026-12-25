@@ -1,7 +1,7 @@
 import { validVariableDescription } from './variable-editing'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { allParents, type ParentMap } from './geometry'
-import { applyNotationChannel, type ColorNotation } from './color-field'
+import { applyNotationChannel, convertEncoded, type ColorNotation } from './color-field'
 import { validColor } from './color'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
@@ -92,18 +92,51 @@ export function renameAssets(
   )
 }
 
+function parseHexFields(value: string): { channels: [number, number, number]; alpha: number } | undefined {
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(value)
+  if (!match) return undefined
+  const digits = match[1]
+  const short = digits.length <= 4
+  const step = short ? 1 : 2
+  const channel = (index: number) => {
+    const part = digits.slice(index * step, index * step + step)
+    return parseInt(short ? part + part : part, 16) / 255
+  }
+  const alpha = digits.length === 4 || digits.length === 8 ? channel(3) : 1
+  return { channels: [channel(0), channel(1), channel(2)], alpha }
+}
+
+function clampUnit(value: number) {
+  return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0
+}
+
 export function colorFields(value: string, documentSpace = 'srgb') {
-  const explicit = value.startsWith('color(')
-  const parts = value.slice(6, -1).replace('/', ' ').trim().split(/\s+/)
-  const space = explicit ? parts[0] : documentSpace
-  const channels = explicit
-    ? parts.slice(1, 4).map(Number)
-    : [1, 3, 5].map(i => parseInt(value.slice(i, i + 2), 16) / 255)
-  if (!['srgb', 'display-p3'].includes(space) || channels.some(n => !(n >= 0 && n <= 1))) return
-  const alpha = explicit ? Number(parts[4] ?? 1) : 1
+  const trimmed = value.trim()
+  const explicit = trimmed.startsWith('color(') && trimmed.endsWith(')')
+  let space = documentSpace
+  let channels: [number, number, number]
+  let alpha = 1
+  if (explicit) {
+    const parts = trimmed.slice(6, -1).replace('/', ' ').trim().split(/\s+/)
+    if (parts.length < 4 || parts.length > 5) return
+    space = parts[0]
+    channels = [Number(parts[1]), Number(parts[2]), Number(parts[3])]
+    alpha = parts[4] === undefined ? 1 : Number(parts[4])
+  } else {
+    const parsed = parseHexFields(trimmed)
+    if (!parsed) return
+    channels = parsed.channels
+    alpha = parsed.alpha
+  }
+  if (!['srgb', 'display-p3'].includes(space) ||
+      channels.some(n => !Number.isFinite(n) || n < 0 || n > 1) ||
+      !Number.isFinite(alpha) || alpha < 0 || alpha > 1) return
   const bytes = channels.map(n => Math.round(n * 255))
-  const hex = bytes
-    .map(n => n.toString(16).padStart(2, '0'))
+  const srgbChannels: [number, number, number] = space === 'display-p3'
+    ? convertEncoded(channels, 'display-p3', 'srgb').map(clampUnit) as [number, number, number]
+    : channels
+  const hex = srgbChannels
+    .map(n => Math.round(n * 255).toString(16).padStart(2, '0'))
     .join('')
     .toUpperCase()
   const percent = +(alpha * 100).toFixed(4)
@@ -123,13 +156,17 @@ export function changedColor(
   if (field < 3 && (mode === 'HSB' || mode === 'HSL')) {
     const v = raw.replace(/[°%]$/, '')
     if (!/^\d+(\.\d+)?$/.test(v) || Number(v) > (field ? 100 : 360)) return
-    raw = applyNotationChannel('#' + c.hex, mode, field, Number(v))
-    field = 3
-  }
-  if (field === 3) {
+    const nextHex = applyNotationChannel('#' + c.hex, mode, field, Number(v))
+    if (nextHex.slice(1).toUpperCase() !== c.hex) {
+      const rgb = [1, 3, 5].map(i => parseInt(nextHex.slice(i, i + 2), 16) / 255) as [number, number, number]
+      c.channels = c.space === 'display-p3'
+        ? convertEncoded(rgb, 'srgb', 'display-p3').map(clampUnit) as [number, number, number]
+        : rgb
+    }
+  } else if (field === 3) {
     const hex = raw.replace(/^#/, '')
     if (!/^[0-9a-f]{6}$/i.test(hex)) return
-    c.channels = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+    c.channels = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16) / 255) as [number, number, number]
   } else if (field === 4) {
     const v = raw.replace(/%$/, '')
     if (!/^\d+(\.\d+)?$/.test(v) || Number(v) > 100) return
