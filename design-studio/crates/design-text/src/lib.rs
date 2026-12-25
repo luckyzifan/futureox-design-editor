@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod local_sources;
@@ -222,6 +222,62 @@ fn strip_sfnt_trak_tag(bytes: &[u8], face_index: u32) -> Option<Vec<u8>> {
     Some(patched)
 }
 
+struct CachedUntrackedBytes {
+    source_ptr: usize,
+    source_len: usize,
+    face_index: u32,
+    source_weak: Weak<Vec<u8>>,
+    patched: Arc<Vec<u8>>,
+}
+
+const MAX_CACHED_UNTRACKED_FONTS: usize = 32;
+
+fn strip_sfnt_trak_tag_cached(bytes: &Arc<Vec<u8>>, face_index: u32) -> Option<Arc<Vec<u8>>> {
+    static CACHE: OnceLock<RwLock<Vec<CachedUntrackedBytes>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| RwLock::new(Vec::new()));
+    let ptr = Arc::as_ptr(bytes) as usize;
+    let len = bytes.len();
+    if let Ok(guard) = cache.read() {
+        for entry in guard.iter() {
+            if entry.source_ptr == ptr
+                && entry.source_len == len
+                && entry.face_index == face_index
+                && entry
+                    .source_weak
+                    .upgrade()
+                    .is_some_and(|alive| Arc::ptr_eq(&alive, bytes))
+            {
+                return Some(Arc::clone(&entry.patched));
+            }
+        }
+    }
+    let patched = Arc::new(strip_sfnt_trak_tag(bytes, face_index)?);
+    if let Ok(mut guard) = cache.write() {
+        guard.retain(|e| e.source_weak.strong_count() > 0);
+        if let Some(existing) = guard.iter().find(|e| {
+            e.source_ptr == ptr
+                && e.source_len == len
+                && e.face_index == face_index
+                && e.source_weak
+                    .upgrade()
+                    .is_some_and(|alive| Arc::ptr_eq(&alive, bytes))
+        }) {
+            return Some(Arc::clone(&existing.patched));
+        }
+        if guard.len() >= MAX_CACHED_UNTRACKED_FONTS {
+            guard.remove(0);
+        }
+        guard.push(CachedUntrackedBytes {
+            source_ptr: ptr,
+            source_len: len,
+            face_index,
+            source_weak: Arc::downgrade(bytes),
+            patched: Arc::clone(&patched),
+        });
+    }
+    Some(patched)
+}
+
 fn parse_positioned_font(
     blob: skrifa::font::Blob,
     index: u32,
@@ -284,8 +340,8 @@ impl ShapingFace {
         let has_cpal = has_raw(b"CPAL");
         let is_variable = font.tables().fvar().is_ok_and(|fvar| fvar.axis_count() > 0);
         let untracked_shaper_font = if has_auto_trak {
-            strip_sfnt_trak_tag(&bytes, index).and_then(|patched| {
-                parse_positioned_font(skrifa::font::Blob::from(patched), index, variations)
+            strip_sfnt_trak_tag_cached(&bytes, index).and_then(|patched| {
+                parse_positioned_font(shared_blob(&patched), index, variations)
             })
         } else {
             None

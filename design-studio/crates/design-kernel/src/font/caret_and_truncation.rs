@@ -382,10 +382,14 @@ impl Fonts {
         let paragraph_rtl = match style.direction.as_str() {
             "rtl" => true,
             "ltr" => false,
-            _ => unicode_bidi::BidiInfo::new(&text[paragraph_start..paragraph_end], None)
-                .paragraphs
-                .first()
-                .is_some_and(|p| p.level.is_rtl()),
+            _ => {
+                let s = &text[paragraph_start..paragraph_end];
+                !s.is_ascii()
+                    && unicode_bidi::BidiInfo::new(s, None)
+                        .paragraphs
+                        .first()
+                        .is_some_and(|p| p.level.is_rtl())
+            }
         };
         let para_level = Some(if paragraph_rtl {
             unicode_bidi::Level::rtl()

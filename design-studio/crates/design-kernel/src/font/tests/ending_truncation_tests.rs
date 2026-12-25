@@ -151,6 +151,7 @@ fn fake_glyph(cluster: usize, byte: usize) -> Glyph {
         wrap_advance: 1.,
         vars: Vec::new(),
         skip_ink: false,
+        unsafe_to_break: false,
     }
 }
 
