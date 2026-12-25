@@ -10,7 +10,7 @@ it('keeps collection and variable enumeration deterministic across FD cold reope
   collections:{
    zSame:{name:'Shared',modes:['Night','Day'],defaultMode:'Night'},
    zAscii:{name:'Alpha',modes:['One'],defaultMode:'One'},
-   aSame:{name:'Shared',modes:['Default'],defaultMode:'Default'},
+   aSame:{name:'Shared',modes:['Default'],defaultMode:'Default',hiddenFromPublishing:true},
    cn:{name:'变量',modes:['Default'],defaultMode:'Default'},
   },
   variables:{
@@ -26,7 +26,8 @@ it('keeps collection and variable enumeration deterministic across FD cold reope
   collections:[{id:'zAscii'},{id:'aSame'},{id:'zSame'},{id:'cn'}],
   all:[{id:'alpha'},{id:'other'},{id:'vASame'},{id:'vZSame'},{id:'vZColor'}],
   numbers:[{id:'alpha'},{id:'other'},{id:'vASame'},{id:'vZSame'}],
-  group:{id:'zSame',name:'Shared',defaultModeId:'Night',modes:[{modeId:'Night',name:'Night'},{modeId:'Day',name:'Day'}],variableIds:['alpha','vASame','vZSame','vZColor']},
+  group:{id:'zSame',name:'Shared',hiddenFromPublishing:false,defaultModeId:'Night',modes:[{modeId:'Night',name:'Night'},{modeId:'Day',name:'Day'}],variableIds:['alpha','vASame','vZSame','vZColor']},
+  privateGroup:{id:'aSame',name:'Shared',hiddenFromPublishing:true,defaultModeId:'Default',modes:[{modeId:'Default',name:'Default'}],variableIds:['other']},
  }
  for(const doc of [d,decodeDocumentBinary(authored) as DesignDocument]){
   const e=new Editor(doc)
@@ -38,6 +39,7 @@ it('keeps collection and variable enumeration deterministic across FD cold reope
     all:p.call('variableList',null),
     numbers:p.call('variableList',{type:'FLOAT'}),
     group:p.call('collectionRead',{id:'zSame'}),
+    privateGroup:p.call('collectionRead',{id:'aSame'}),
    }
    expect(observed).toEqual(expected)
    expect(e.canUndo).toBe(false)
