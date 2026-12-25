@@ -4593,20 +4593,35 @@ mod wave_1217 {
         doc.nodes.insert("txt".into(), text);
 
         let archive = export_fig(&doc).unwrap();
+        let (wire, _, _) = read_fig(&archive).unwrap();
+        let text_row = wire["nodeChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["type"] == "TEXT")
+            .unwrap();
+        let table = text_row["textData"]["styleOverrideTable"].as_array().unwrap();
+        assert_eq!(table.len(), 3, "wire carries per-paragraph pixel line heights");
+        for (index, entry) in table.iter().enumerate() {
+            assert_eq!(entry["lineHeight"]["units"], "PIXELS");
+            assert!(
+                (entry["lineHeight"]["value"].as_f64().unwrap() - [24., 42., 32.][index]).abs()
+                    < 1e-6
+            );
+        }
         let reopened = import_fig_native(&archive).unwrap();
         let node = reopened.nodes.values().find(|n| n.kind == "text").unwrap();
         assert_eq!(node.text_runs.len(), 3, "one run per paragraph");
         for (index, run) in node.text_runs.iter().enumerate() {
-            // The fixed paragraph height always survives as an explicit pixel
-            // line box on the segment.
+            // Fixed paragraph line height survives on Futureox reopen via
+            // paragraph min/max retention (and as wire pixel lineHeight above).
             let pixels = run
-                .line_height
-                .map(|multiplier| multiplier * node.font_size)
+                .paragraph
+                .as_ref()
+                .and_then(|p| p.fixed_line_height())
+                .or_else(|| run.line_height.map(|multiplier| multiplier * node.font_size))
                 .expect("line height retained");
             assert!((pixels - [24., 42., 32.][index]).abs() < 1e-6, "{pixels}");
-            // Spacing, indent and alignment that differ from the layer stay on
-            // the paragraph; a paragraph equal to the layer carries nothing
-            // FIG can store and is reported by the export note instead.
             match run.paragraph.as_ref() {
                 Some(paragraph) => {
                     assert_eq!(paragraph.align, ["start", "center", "end"][index]);

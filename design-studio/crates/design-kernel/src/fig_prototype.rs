@@ -102,6 +102,7 @@ pub fn install_fig_prototype(
                 page_starts.push(Start {
                     node,
                     name: text(point, "name"),
+                    description: text(point, "description"),
                     order: format!("{index:06}"),
                 });
             }
@@ -112,6 +113,10 @@ pub fn install_fig_prototype(
                 name: record
                     .get("prototypeStartingPoint")
                     .map(|point| text(point, "name"))
+                    .unwrap_or_default(),
+                description: record
+                    .get("prototypeStartingPoint")
+                    .map(|point| text(point, "description"))
                     .unwrap_or_default(),
                 order: record
                     .get("prototypeStartingPoint")
@@ -164,11 +169,18 @@ pub fn install_fig_prototype(
             ));
             continue;
         }
+        let desc = start.description.trim();
+        let description = (!desc.is_empty()
+            && desc.len() <= 2000
+            && !desc
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')))
+        .then(|| desc.to_string());
         flows.push(Flow {
             id: format!("fig-flow-{}", start.node),
             name,
             start_node: start.node.clone(),
-            description: None,
+            description,
         });
     }
 
@@ -487,6 +499,8 @@ pub(crate) fn prototype_schema_floor(proto: &Prototype) -> u32 {
                     floor = floor.max(20);
                 }
                 if action.easing_curve.is_some()
+                    || action.spring_preset.is_some()
+                    || action.spring_params.is_some()
                     || action.overlay_position.is_some()
                     || action.has_schema_extras()
                 {
@@ -510,6 +524,7 @@ pub(crate) fn prototype_schema_floor(proto: &Prototype) -> u32 {
 struct Start {
     node: String,
     name: String,
+    description: String,
     order: String,
 }
 
@@ -997,6 +1012,7 @@ fn playable_action(
                     ..Action::default()
                 },
                 action,
+                ctx,
             );
         }
         "CLOSE" => {
@@ -1072,6 +1088,7 @@ fn playable_action(
             ..Action::default()
         },
         action,
+        ctx,
     )?;
     if let Some(raw_offset) = action
         .get("extraScrollOffset")
@@ -1104,7 +1121,7 @@ fn playable_action(
         if !x.is_finite() || !y.is_finite() || x.abs() > 1e7 || y.abs() > 1e7 {
             return Err("overlay offset out of bounds");
         }
-        mapped.overlay_position = Some(OverlayPosition {
+        let mut pos = OverlayPosition {
             origin: "manual".into(),
             x: Some(x),
             y: Some(y),
@@ -1113,7 +1130,15 @@ fn playable_action(
             background_color: None,
             background_opacity: None,
             close_on_outside_click: None,
-        });
+        };
+        if kind == "overlay"
+            && let Some(target_id) = mapped.target.as_deref()
+            && let Some(target_rec) = ctx.records.get(target_id)
+        {
+            let fields = fig_overlay_frame_fields(target_rec);
+            apply_overlay_frame_backdrop(&fields, &mut pos);
+        }
+        mapped.overlay_position = Some(pos);
     } else if kind == "overlay"
         && let Some(target_id) = mapped.target.as_deref()
         && let Some(target_rec) = ctx.records.get(target_id)
@@ -1129,43 +1154,18 @@ fn playable_action(
                 Some("BOTTOM_RIGHT") => "bottom-right",
                 _ => "center",
             };
-            let close = fields
-                .get("overlayBackgroundInteraction")
-                .and_then(Value::as_str)
-                .map(|v| v == "CLOSE_ON_CLICK_OUTSIDE");
-            let mut background = true;
-            let mut background_color = None;
-            let mut background_opacity = None;
-            if let Some(app) = fields.get("overlayBackgroundAppearance") {
-                match app.get("backgroundType").and_then(Value::as_str) {
-                    Some("NONE") => background = false,
-                    Some("SOLID_COLOR") => {
-                        background = true;
-                        if let Some(c) = app.get("backgroundColor") {
-                            let ch = |k: &str| {
-                                (c.get(k).and_then(Value::as_f64).unwrap_or(0.).clamp(0., 1.)
-                                    * 255.)
-                                    .round() as u8
-                            };
-                            background_color =
-                                Some(format!("#{:02x}{:02x}{:02x}", ch("r"), ch("g"), ch("b")));
-                            background_opacity =
-                                c.get("a").and_then(Value::as_f64).map(|a| a.clamp(0., 1.));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            mapped.overlay_position = Some(OverlayPosition {
+            let mut pos = OverlayPosition {
                 origin: origin.into(),
                 x: None,
                 y: None,
                 padding: 0.,
-                background,
-                background_color,
-                background_opacity,
-                close_on_outside_click: close,
-            });
+                background: true,
+                background_color: None,
+                background_opacity: None,
+                close_on_outside_click: None,
+            };
+            apply_overlay_frame_backdrop(&fields, &mut pos);
+            mapped.overlay_position = Some(pos);
         }
     }
     Ok(mapped)
@@ -1221,7 +1221,7 @@ fn playable_set_variable(
     }
 
     // Concrete scalar literal assignment
-    let literal = extract_literal_for_kind(data, &var_info.kind)
+    let literal = extract_literal_for_kind(data, &var_info.kind, ctx.doc.color_management)
         .ok_or("invalid or mismatched variable literal")?;
     Ok(Action {
         kind: "set-variable".into(),
@@ -1465,7 +1465,9 @@ fn map_variable_expr(
                 }
                 let (left, l_kind) = map_variable_expr(&args[0], ctx, depth + 1, nodes)?;
                 let (right, r_kind) = map_variable_expr(&args[1], ctx, depth + 1, nodes)?;
-                if l_kind != r_kind {
+                let color_string_eq = matches!(func, "EQUALS" | "NOT_EQUAL")
+                    && matches!((l_kind, r_kind), ("color", "string") | ("string", "color"));
+                if l_kind != r_kind && !color_string_eq {
                     return Err("binary expression operand type mismatch");
                 }
                 let (op, out_kind) = match func {
@@ -1520,7 +1522,7 @@ fn map_variable_expr(
         return Ok((Expr::Literal { value: json!(s) }, "string"));
     }
     if dt == Some("COLOR") || inner.get("colorValue").is_some() {
-        if let Some(color_lit) = extract_literal_for_kind(data, "color") {
+        if let Some(color_lit) = extract_literal_for_kind(data, "color", ctx.doc.color_management) {
             return Ok((Expr::Literal { value: color_lit }, "color"));
         }
     }
@@ -1547,7 +1549,58 @@ fn extract_string_value(inner: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-fn extract_literal_for_kind(data: &Value, kind: &str) -> Option<Value> {
+fn apply_overlay_frame_backdrop(
+    fields: &serde_json::Map<String, Value>,
+    pos: &mut OverlayPosition,
+) {
+    if let Some(close) = fields
+        .get("overlayBackgroundInteraction")
+        .and_then(Value::as_str)
+    {
+        pos.close_on_outside_click = Some(close == "CLOSE_ON_CLICK_OUTSIDE");
+    }
+    if let Some(app) = fields.get("overlayBackgroundAppearance") {
+        match app.get("backgroundType").and_then(Value::as_str) {
+            Some("NONE") => {
+                pos.background = false;
+                pos.background_color = None;
+                pos.background_opacity = None;
+            }
+            Some("SOLID_COLOR") => {
+                pos.background = true;
+                if let Some(c) = app.get("backgroundColor") {
+                    let ch = |k: &str| {
+                        (c.get(k).and_then(Value::as_f64).unwrap_or(0.).clamp(0., 1.) * 255.)
+                            .round() as u8
+                    };
+                    pos.background_color =
+                        Some(format!("#{:02x}{:02x}{:02x}", ch("r"), ch("g"), ch("b")));
+                    pos.background_opacity =
+                        c.get("a").and_then(Value::as_f64).map(|a| a.clamp(0., 1.));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn variable_easing_literal(curve: &str) -> Option<String> {
+    if crate::prototype::valid_variable_easing(curve) {
+        return Some(curve.to_string());
+    }
+    let mapped = easing_curve(curve)?;
+    let normalized = match mapped {
+        "gentle-spring" | "custom-spring" => "spring",
+        other => other,
+    };
+    crate::prototype::valid_variable_easing(normalized).then(|| normalized.to_string())
+}
+
+fn extract_literal_for_kind(
+    data: &Value,
+    kind: &str,
+    color_management: Option<crate::color::ColorSettings>,
+) -> Option<Value> {
     let inner = data.get("value").unwrap_or(data);
     match kind {
         "boolean" => inner
@@ -1569,33 +1622,72 @@ fn extract_literal_for_kind(data: &Value, kind: &str) -> Option<Value> {
             if !raw.is_finite() || raw < 0. {
                 return None;
             }
-            let ms = if inner.is_number() { raw } else { raw * 1000. };
+            let raw_ms = if inner.is_number() { raw } else { raw * 1000. };
+            let rounded = raw_ms.round();
+            let ms = if (raw_ms - rounded).abs() < 1e-3 {
+                rounded
+            } else {
+                raw_ms
+            };
             (0. ..=1e7).contains(&ms).then(|| json!(ms))
         }
         "easing" => {
-            let curve = inner
-                .as_str()
-                .and_then(|s| {
-                    if crate::prototype::valid_variable_easing(s) {
-                        Some(s)
-                    } else {
-                        easing_curve(s)
+            if let Some(ev) = inner.get("easingValue") {
+                if let Some(et) = ev
+                    .get("easingType")
+                    .or_else(|| ev.get("type"))
+                    .and_then(Value::as_str)
+                {
+                    if et == "CUSTOM_CUBIC" {
+                        let nested = ev.get("easingValue").unwrap_or(ev);
+                        if let Some(bez) = nested
+                            .get("bezierEasing")
+                            .or_else(|| nested.get("easingFunctionCubicBezier"))
+                        {
+                            let num = |a: &str, b: &str| {
+                                bez.get(a)
+                                    .or_else(|| bez.get(b))
+                                    .and_then(Value::as_f64)
+                                    .filter(|v| v.is_finite())
+                            };
+                            if let (Some(x1), Some(y1), Some(x2), Some(y2)) = (
+                                num("p1x", "x1"),
+                                num("p1y", "y1"),
+                                num("p2x", "x2"),
+                                num("p2y", "y2"),
+                            ) && (0. ..=1.).contains(&x1)
+                                && (0. ..=1.).contains(&x2)
+                                && (-10. ..=10.).contains(&y1)
+                                && (-10. ..=10.).contains(&y2)
+                            {
+                                let curve = format!(
+                                    "cubic-bezier({}, {}, {}, {})",
+                                    fig_float_text(x1),
+                                    fig_float_text(y1),
+                                    fig_float_text(x2),
+                                    fig_float_text(y2)
+                                );
+                                if crate::prototype::valid_variable_easing(&curve) {
+                                    return Some(Value::String(curve));
+                                }
+                            }
+                        }
                     }
-                })
-                .or_else(|| {
-                    inner
-                        .get("easingValue")
-                        .and_then(|e| e.get("easingType").or_else(|| e.get("type")))
-                        .and_then(Value::as_str)
-                        .and_then(easing_curve)
-                })?;
-            Some(Value::String(curve.to_string()))
+                    if let Some(curve) = easing_curve_for_source(et, ev)
+                        && let Some(normalized) = variable_easing_literal(&curve)
+                    {
+                        return Some(Value::String(normalized));
+                    }
+                }
+            }
+            let text = extract_string_value(inner)?;
+            variable_easing_literal(&text).map(Value::String)
         }
         "color" => {
-            if let Some(s) = inner.as_str() {
-                return crate::color::pixel(None, s, 1.)
+            if let Some(s) = extract_string_value(inner) {
+                return crate::color::pixel(color_management, &s, 1.)
                     .is_ok()
-                    .then(|| Value::String(s.to_string()));
+                    .then_some(Value::String(s));
             }
             let c = inner.get("colorValue").unwrap_or(inner);
             let r = c.get("r").and_then(Value::as_f64)?;
@@ -1608,8 +1700,12 @@ fn extract_literal_for_kind(data: &Value, kind: &str) -> Option<Value> {
             {
                 return None;
             }
-            let byte = |v: f64| (v * 255.).round() as u8;
-            let formatted = if (a - 1.).abs() < 1e-6 {
+            let display_p3 = color_management
+                .is_some_and(|cm| cm.document_space == crate::color::ColorSpace::DisplayP3);
+            let formatted = if display_p3 {
+                format!("color(display-p3 {r} {g} {b} / {a})")
+            } else if (a - 1.).abs() < 1e-6 {
+                let byte = |v: f64| (v * 255.).round() as u8;
                 format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b))
             } else {
                 format!("color(srgb {r} {g} {b} / {a})")
@@ -1622,7 +1718,58 @@ fn extract_literal_for_kind(data: &Value, kind: &str) -> Option<Value> {
     }
 }
 
-fn styled(mut action: Action, source: &Value) -> Result<Action, &'static str> {
+fn spring_preset_for_easing_type(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "GENTLE" | "GENTLE_SPRING" => "gentle",
+        "QUICK" | "SPRING_PRESET_ONE" => "quick",
+        "BOUNCY" | "SPRING_PRESET_TWO" => "bouncy",
+        "SLOW" | "SPRING_PRESET_THREE" => "slow",
+        "CUSTOM_SPRING" => "custom",
+        _ => return None,
+    })
+}
+
+fn spring_params_for_source(kind: &str, source: &Value) -> Option<crate::prototype::SpringParams> {
+    if !matches!(
+        kind,
+        "SPRING"
+            | "CUSTOM_SPRING"
+            | "GENTLE"
+            | "GENTLE_SPRING"
+            | "QUICK"
+            | "SPRING_PRESET_ONE"
+            | "BOUNCY"
+            | "SPRING_PRESET_TWO"
+            | "SLOW"
+            | "SPRING_PRESET_THREE"
+    ) {
+        return None;
+    }
+    let arr = source.get("easingFunction").and_then(Value::as_array)?;
+    if arr.len() < 3 {
+        return None;
+    }
+    let clean = |v: f64| fig_float_text(v).parse::<f64>().unwrap_or(v);
+    let mass = clean(arr[0].as_f64()?);
+    let stiffness = clean(arr[1].as_f64()?);
+    let damping = clean(arr[2].as_f64()?);
+    if !mass.is_finite()
+        || !(0.01..=100.).contains(&mass)
+        || !stiffness.is_finite()
+        || !(1. ..=10_000.).contains(&stiffness)
+        || !damping.is_finite()
+        || !(0.1..=1000.).contains(&damping)
+    {
+        return None;
+    }
+    Some(crate::prototype::SpringParams {
+        mass,
+        stiffness,
+        damping,
+    })
+}
+
+fn styled(mut action: Action, source: &Value, ctx: &MapContext<'_>) -> Result<Action, &'static str> {
     let transition = source
         .get("transitionType")
         .and_then(Value::as_str)
@@ -1672,12 +1819,9 @@ fn styled(mut action: Action, source: &Value) -> Result<Action, &'static str> {
         Some(seconds) => seconds_to_ms(seconds).ok_or("invalid transitionDuration")?,
     };
     action.transition_style = match action.kind.as_str() {
-        "navigate" | "swap-with" | "back" | "swap-overlay" | "change-to" => {
+        "navigate" | "swap-with" | "back" | "swap-overlay" | "change-to" | "overlay" => {
             style.map(str::to_string)
         }
-        "overlay" => style
-            .filter(|s| !matches!(*s, "none" | "dissolve"))
-            .map(str::to_string),
         _ => None,
     };
     action.duration_ms = if style == Some("none") {
@@ -1690,6 +1834,40 @@ fn styled(mut action: Action, source: &Value) -> Result<Action, &'static str> {
     {
         action.easing_curve =
             Some(easing_curve_for_source(kind, source).ok_or("unsupported easingType")?);
+        if let Some(preset) = spring_preset_for_easing_type(kind) {
+            action.spring_preset = Some(preset.to_string());
+        }
+        if let Some(params) = spring_params_for_source(kind, source) {
+            action.spring_params = Some(params);
+        }
+    }
+    if let Some(var_ref) = source
+        .get("transitionDurationVar")
+        .filter(|v| !v.is_null())
+    {
+        let inner = var_ref.get("value").unwrap_or(var_ref);
+        let alias = inner
+            .get("alias")
+            .or_else(|| inner.get("variableAlias"))
+            .unwrap_or(inner);
+        if let Some((var_id, info)) = ctx.catalog.resolve_variable(alias)
+            && matches!(info.kind.as_str(), "number" | "timing")
+        {
+            action.transition_duration_var = Some(var_id);
+        }
+    }
+    if let Some(var_ref) = source
+        .get("transitionEasingVar")
+        .filter(|v| !v.is_null())
+    {
+        let inner = var_ref.get("value").unwrap_or(var_ref);
+        let alias = inner
+            .get("alias")
+            .or_else(|| inner.get("variableAlias"))
+            .unwrap_or(inner);
+        if let Some((var_id, _)) = ctx.catalog.resolve_variable(alias) {
+            action.transition_easing_var = Some(var_id);
+        }
     }
     if let Some(flag) = source
         .get("transitionShouldSmartAnimate")
@@ -2022,6 +2200,18 @@ pub(crate) fn fig_easing_type(
     spring_preset: Option<&str>,
 ) -> Option<&'static str> {
     if let Some(curve) = easing_curve {
+        if curve == "spring"
+            && let Some(preset) = spring_preset
+        {
+            return Some(match preset {
+                "gentle" => "GENTLE_SPRING",
+                "quick" => "SPRING_PRESET_ONE",
+                "bouncy" => "SPRING_PRESET_TWO",
+                "slow" => "SPRING_PRESET_THREE",
+                "custom" => "CUSTOM_SPRING",
+                _ => "SPRING",
+            });
+        }
         return Some(match curve {
             "linear" | "linear()" => "LINEAR",
             "ease-in" => "IN_CUBIC",
@@ -2159,6 +2349,27 @@ fn device_preset_from_figma(device: &Value) -> Option<&'static str> {
         .unwrap_or("")
         .to_ascii_uppercase();
     if identifier.contains("WATCH") {
+        if identifier.contains("38") {
+            return Some("apple-watch-38mm");
+        }
+        if identifier.contains("40") {
+            return Some("apple-watch-40mm");
+        }
+        if identifier.contains("41") {
+            return Some("apple-watch-41mm");
+        }
+        if identifier.contains("42") {
+            return Some("apple-watch-42mm");
+        }
+        if identifier.contains("44") {
+            return Some("apple-watch-44mm");
+        }
+        if identifier.contains("45") {
+            return Some("apple-watch-45mm");
+        }
+        if identifier.contains("46") {
+            return Some("apple-watch-46mm");
+        }
         return Some("apple-watch-ultra");
     }
     if identifier.contains("IPAD") {
@@ -2197,6 +2408,33 @@ fn device_preset_from_figma(device: &Value) -> Option<&'static str> {
         if identifier.contains("_SE") {
             return Some("iphone-se");
         }
+        if identifier.contains("18")
+            && (identifier.contains("PRO_MAX") || identifier.contains("PROMAX"))
+        {
+            return Some("iphone-18-pro-max");
+        }
+        if identifier.contains("18") && identifier.contains("PRO") {
+            return Some("iphone-18-pro");
+        }
+        if identifier.contains("17") && identifier.contains("AIR") {
+            return Some("iphone-17-air");
+        }
+        if identifier.contains("17")
+            && (identifier.contains("PRO_MAX")
+                || identifier.contains("PROMAX")
+                || identifier.contains("PLUS"))
+        {
+            return Some("iphone-17-pro-max");
+        }
+        if identifier.contains("17") && identifier.contains("PRO") {
+            return Some("iphone-17-pro");
+        }
+        if identifier.contains("17") {
+            return Some("iphone-17");
+        }
+        if identifier.contains("AIR") {
+            return Some("iphone-17-air");
+        }
         if identifier.contains("PRO_MAX")
             || identifier.contains("PROMAX")
             || identifier.contains("PLUS")
@@ -2215,7 +2453,15 @@ fn device_preset_from_figma(device: &Value) -> Option<&'static str> {
     let height = size.get("y").and_then(Value::as_f64)?;
     let short = width.min(height);
     let long = width.max(height);
-    if (400. ..=460.).contains(&short) && long >= 900. {
+    if short == 420. && long == 912. {
+        Some("iphone-17-air")
+    } else if short == 393. && long == 852. {
+        Some("iphone-16")
+    } else if short == 402. && long == 874. {
+        Some("iphone-16-pro")
+    } else if short == 440. && long == 956. {
+        Some("iphone-16-pro-max")
+    } else if (400. ..=460.).contains(&short) && long >= 900. {
         Some("iphone-16-pro-max")
     } else if (360. ..=400.).contains(&short) && (780. ..=900.).contains(&long) {
         Some(if short <= 380. {
@@ -2223,6 +2469,8 @@ fn device_preset_from_figma(device: &Value) -> Option<&'static str> {
         } else {
             "iphone-16-pro"
         })
+    } else if (400. ..=430.).contains(&short) && (880. ..=940.).contains(&long) {
+        Some("iphone-16-pro")
     } else if (800. ..=860.).contains(&short) && long >= 1150. {
         Some("ipad-pro-11")
     } else if (1000. ..=1060.).contains(&short) && long >= 1300. {
@@ -2235,13 +2483,26 @@ fn device_preset_from_figma(device: &Value) -> Option<&'static str> {
 fn device_from_preset_id(id: &str) -> Option<Value> {
     let (identifier, width, height) = match id {
         "iphone-16" => ("APPLE_IPHONE_16", 393., 852.),
-        "iphone-16-pro" => ("APPLE_IPHONE_16_PRO", 393., 852.),
+        "iphone-16-pro" => ("APPLE_IPHONE_16_PRO", 402., 874.),
         "iphone-16-pro-max" => ("APPLE_IPHONE_16_PRO_MAX", 440., 956.),
+        "iphone-17" => ("APPLE_IPHONE_17", 402., 874.),
+        "iphone-17-air" => ("APPLE_IPHONE_17_AIR", 420., 912.),
+        "iphone-17-pro" => ("APPLE_IPHONE_17_PRO", 402., 874.),
+        "iphone-17-pro-max" => ("APPLE_IPHONE_17_PRO_MAX", 440., 956.),
+        "iphone-18-pro" => ("APPLE_IPHONE_18_PRO", 402., 874.),
+        "iphone-18-pro-max" => ("APPLE_IPHONE_18_PRO_MAX", 440., 956.),
         "iphone-se" => ("APPLE_IPHONE_SE", 375., 667.),
         "pixel-9" => ("GOOGLE_PIXEL_9", 412., 915.),
         "galaxy-s25" => ("SAMSUNG_GALAXY_S25", 412., 915.),
         "ipad-pro-11" => ("APPLE_IPAD_PRO_11", 834., 1194.),
         "ipad-pro-13" => ("APPLE_IPAD_PRO_13", 1032., 1376.),
+        "apple-watch-38mm" => ("APPLE_WATCH_38MM", 136., 170.),
+        "apple-watch-40mm" => ("APPLE_WATCH_40MM", 162., 197.),
+        "apple-watch-41mm" => ("APPLE_WATCH_41MM", 176., 215.),
+        "apple-watch-42mm" => ("APPLE_WATCH_42MM", 187., 223.),
+        "apple-watch-44mm" => ("APPLE_WATCH_44MM", 184., 224.),
+        "apple-watch-45mm" => ("APPLE_WATCH_45MM", 198., 242.),
+        "apple-watch-46mm" => ("APPLE_WATCH_46MM", 208., 248.),
         "apple-watch-ultra" => ("APPLE_WATCH_ULTRA", 410., 502.),
         "macbook-pro-14" => ("APPLE_MACBOOK_PRO_14", 1512., 982.),
         "macbook-pro-16" => ("APPLE_MACBOOK_PRO_16", 1728., 1117.),
@@ -2258,15 +2519,14 @@ fn device_from_preset_id(id: &str) -> Option<Value> {
 }
 
 pub(crate) fn canvas_prototype_device(doc: &Document, page: &crate::scene::Page) -> Option<Value> {
-    if let Some(stored) = doc
+    let stored = doc
         .design_system
         .as_ref()
         .and_then(|system| system.sketch_containers.get("figCanvasPrototypeDevices"))
         .and_then(|devices| devices.get(&page.id))
-        .and_then(read_canvas_prototype_device)
-    {
-        return Some(stored);
-    }
+        .and_then(read_canvas_prototype_device);
+    let stored_preset = stored.as_ref().and_then(device_preset_from_figma);
+    let mut presets: Vec<&str> = Vec::new();
     let mut stack = page.children.clone();
     while let Some(id) = stack.pop() {
         let Some(node) = doc.nodes.get(&id) else {
@@ -2275,13 +2535,23 @@ pub(crate) fn canvas_prototype_device(doc: &Document, page: &crate::scene::Page)
         if node.instance_origin.is_none()
             && node.kind == "frame"
             && let Some(preset) = crate::interop::sketch_binding(doc, node, "prototypeDevicePreset")
-            && let Some(device) = device_from_preset_id(preset)
         {
-            return Some(device);
+            presets.push(preset);
         }
         stack.extend(node.children.iter().cloned());
     }
-    None
+    if let Some(&changed) = presets.iter().find(|&&p| Some(p) != stored_preset) {
+        if let Some(device) = device_from_preset_id(changed) {
+            return Some(device);
+        }
+        if changed == "none" {
+            return None;
+        }
+    }
+    if let Some(stored) = stored {
+        return Some(stored);
+    }
+    presets.into_iter().find_map(device_from_preset_id)
 }
 
 #[cfg(test)]

@@ -118,3 +118,6 @@ mod fig_component_property_variable_alias_5687;
 
 #[path = "fig_issues_5926.rs"]
 mod fig_issues_5926;
+
+#[path = "fig_issues_6622_6667_6847.rs"]
+mod fig_issues_6622_6667_6847;

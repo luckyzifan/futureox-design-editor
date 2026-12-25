@@ -1,8 +1,10 @@
+import { validColor } from './color'
 import { MAX_DOCUMENT_VARIABLE_MODES } from './resource-budget'
 import { emptySystem } from './design-system'
 import { readFigOverlayFields } from './fig-overlay-settings'
 import type { DesignDocument } from './model'
-import { hasSchemaExtras, isPrototypeEasing, normalizeSafePrototypeUrl, type Interaction, type PrototypeAction } from './prototype'
+import { hasSchemaExtras, isPrototypeEasing, normalizeSafePrototypeUrl, type Interaction, type PrototypeAction, type SpringPreset } from './prototype'
+import { validFlowDescription } from './prototype-flows'
 import type { DeviceFramePresetId } from './prototype-device'
 import { readPrototypeDevicePreset, writePrototypeDevicePreset } from './prototype-presentation'
 import type { Expr } from './prototype-logic'
@@ -16,7 +18,7 @@ import { utf8ByteLength } from './shared/encoding'
  * `SET_VARIABLE`, `SET_VARIABLE_MODE`, `CONDITIONAL`) become live interactions
  * while unsupported/unsafe actions stay inert `prototypeFlow` receipts. */
 export type FigPrototypeStatus = 'absent' | 'playable' | 'partial' | 'unplayable'
-type Start = { node: string; name: string; order: string }
+type Start = { node: string; name: string; description: string; order: string }
 type Resolve = (value: unknown) => string | undefined
 
 type VariableInfo = { kind: string; collection: string }
@@ -217,7 +219,7 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
       points.forEach((point, index) => {
         const item = objectOf(point)
         const node = item && resolve(item.nodeID ?? item.nodeId)
-        if (node) pageStarts.push({ node, name: text(item, 'name'), order: String(index).padStart(6, '0') })
+        if (node) pageStarts.push({ node, name: text(item, 'name'), description: text(item, 'description'), order: String(index).padStart(6, '0') })
       })
     }
     if (record.prototypeStartingPoint && mappedId) {
@@ -225,6 +227,7 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
       nodeStarts.push({
         node: mappedId,
         name: text(point, 'name'),
+        description: text(point, 'description'),
         order: typeof point.position === 'string' ? point.position : '',
       })
     }
@@ -232,7 +235,7 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
   const chosen = pageStarts.length
     ? pageStarts
     : nodeStarts.sort((a, b) => a.order < b.order ? -1 : a.order > b.order ? 1 : a.node < b.node ? -1 : a.node > b.node ? 1 : 0)
-  const flows: Array<{ id: string; name: string; startNode: string }> = []
+  const flows: Array<{ id: string; name: string; startNode: string; description?: string }> = []
   const seen = new Set<string>()
   let sequence = 1
   for (const start of chosen) {
@@ -253,7 +256,13 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
       notes.push(`FIG 原型起点 ${start.node} 的名称超过 200 字，未恢复`)
       continue
     }
-    flows.push({ id: `fig-flow-${start.node}`, name, startNode: start.node })
+    const description = start.description.trim()
+    flows.push({
+      id: `fig-flow-${start.node}`,
+      name,
+      startNode: start.node,
+      ...(description && validFlowDescription(description) ? { description } : {}),
+    })
   }
 
   const catalog = new VariableCatalog(doc, records, ids)
@@ -329,6 +338,13 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
           if (a.transitionStyle !== undefined) schemaFloor = Math.max(schemaFloor, 20)
           if (a.easingCurve !== undefined || a.overlayPosition !== undefined || hasSchemaExtras(a)) {
             schemaFloor = Math.max(schemaFloor, 12)
+          }
+          if (a.overlayPosition && (
+            a.overlayPosition.backgroundColor !== undefined ||
+            a.overlayPosition.backgroundOpacity !== undefined ||
+            a.overlayPosition.closeOnOutsideClick !== undefined
+          )) {
+            schemaFloor = Math.max(schemaFloor, 39)
           }
         }
       }
@@ -518,6 +534,10 @@ function playableInteraction(
       return { reason: '延迟时间超出范围' }
     }
     result.delayMs = delay ?? 0
+  } else if (trigger === 'on-media-hit') {
+    const hitMs = mediaHitTimeMs(event)
+    if (hitMs === undefined) return { reason: '媒体命中时间超出范围' }
+    result.mediaHitTimeMs = hitMs
   }
   if (maintained && (trigger === 'while-hovering' || trigger === 'while-pressing')) {
     if (mapped.actions.some(action => action.kind === 'overlay')) result.endActions = [{ kind: 'close-overlay' }]
@@ -589,7 +609,7 @@ function playableAction(
 ): { action: PrototypeAction } | { reason: string } {
   const connection = stringOf(action.connectionType) ?? stringOf(action.connection) ?? 'INTERNAL_NODE'
   if (connection === 'BACK') {
-    const mapped = styled({ kind: 'back' }, action)
+    const mapped = styled({ kind: 'back' }, action, ctx)
     return mapped ? { action: mapped } : { reason: '不支持的返回过渡类型' }
   }
   if (connection === 'CLOSE') return { action: { kind: 'close-overlay' } }
@@ -652,7 +672,7 @@ function playableAction(
   if (kind === 'change-to' && !isComponentNode(ctx, target)) {
     return { reason: 'CHANGE_TO 目标不是主组件变体' }
   }
-  const mapped = styled({ kind, target }, action)
+  const mapped = styled({ kind, target }, action, ctx)
   if (!mapped) return { reason: '不支持的过渡动画配置' }
   if (action.extraScrollOffset != null) {
     if (kind !== 'scroll-to') return { reason: 'extraScrollOffset 仅支持滚动至动作' }
@@ -670,7 +690,29 @@ function playableAction(
       if (x === undefined || y === undefined || Math.abs(x) > 1e7 || Math.abs(y) > 1e7) {
         return { reason: '弹层坐标超出范围' }
       }
-      mapped.overlayPosition = { origin: 'manual', x, y, padding: 0, background: true }
+      const overlayPos: NonNullable<PrototypeAction['overlayPosition']> = {
+        origin: 'manual',
+        x,
+        y,
+        padding: 0,
+        background: true,
+      }
+      if (kind === 'overlay') {
+        const targetRec = ctx.recordsByNodeId.get(target)
+        const frameOverlay = targetRec ? readFigOverlayFields(targetRec) : undefined
+        if (frameOverlay?.overlayBackgroundAppearance?.backgroundType === 'NONE') {
+          overlayPos.background = false
+        } else if (frameOverlay?.overlayBackgroundAppearance?.backgroundType === 'SOLID_COLOR') {
+          const { r, g, b, a } = frameOverlay.overlayBackgroundAppearance.backgroundColor
+          overlayPos.background = true
+          overlayPos.backgroundColor = '#' + [r, g, b].map(c => Math.round(c * 255).toString(16).padStart(2, '0')).join('')
+          overlayPos.backgroundOpacity = a
+        }
+        if (frameOverlay?.overlayBackgroundInteraction !== undefined) {
+          overlayPos.closeOnOutsideClick = frameOverlay.overlayBackgroundInteraction === 'CLOSE_ON_CLICK_OUTSIDE'
+        }
+      }
+      mapped.overlayPosition = overlayPos
     }
   }
   return { action: mapped }
@@ -769,7 +811,9 @@ function playableSetVariable(
       },
     }
   }
-  const literal = extractLiteralForKind(data, resolved.info.kind)
+  const displayP3 = ctx.doc.colorManagement?.documentSpace === 'display-p3'
+  const managed = Boolean(ctx.doc.colorManagement)
+  const literal = extractLiteralForKind(data, resolved.info.kind, displayP3, managed)
   if (literal === undefined) return { reason: '变量字面量类型不匹配' }
   return {
     action: {
@@ -929,7 +973,9 @@ function mapVariableExpr(
       if ('reason' in left) return left
       const right = mapVariableExpr(args[1], ctx, depth + 1, budget)
       if ('reason' in right) return right
-      if (left.kind !== right.kind) return { reason: '二元表达式左右类型不一致' }
+      const colorStringEq = (func === 'EQUALS' || func === 'NOT_EQUAL') &&
+        ((left.kind === 'color' && right.kind === 'string') || (left.kind === 'string' && right.kind === 'color'))
+      if (left.kind !== right.kind && !colorStringEq) return { reason: '二元表达式左右类型不一致' }
       let op: Extract<Expr, { kind: 'binary' }>['op'] | undefined
       let outKind: 'number' | 'string' | 'boolean' | undefined
       if (func === 'ADDITION' && left.kind === 'string') { op = 'concat'; outKind = 'string' }
@@ -967,7 +1013,9 @@ function mapVariableExpr(
   }
 
   if (dt === 'COLOR' || innerObj?.colorValue !== undefined) {
-    const colorLit = extractLiteralForKind(data, 'color')
+    const displayP3 = ctx.doc.colorManagement?.documentSpace === 'display-p3'
+    const managed = Boolean(ctx.doc.colorManagement)
+    const colorLit = extractLiteralForKind(data, 'color', displayP3, managed)
     if (typeof colorLit === 'string') return { expr: { kind: 'literal', value: colorLit }, kind: 'color' }
   }
 
@@ -987,7 +1035,12 @@ function extractStringValue(inner: unknown): string | undefined {
   return undefined
 }
 
-function extractLiteralForKind(data: unknown, kind: string): string | number | boolean | undefined {
+function extractLiteralForKind(
+  data: unknown,
+  kind: string,
+  displayP3 = false,
+  managed = displayP3,
+): string | number | boolean | undefined {
   const outer = objectOf(data)
   const inner = outer?.value !== undefined ? outer.value : data
   const innerObj = objectOf(inner)
@@ -1003,24 +1056,49 @@ function extractLiteralForKind(data: unknown, kind: string): string | number | b
   if (kind === 'timing') {
     const raw = numberOf(inner) ?? numberOf(innerObj?.floatValue) ?? numberOf(innerObj?.numberValue) ?? numberOf(innerObj?.timingValue)
     if (raw === undefined || raw < 0) return undefined
-    const ms = typeof inner === 'number' ? raw : raw * 1000
+    const rawMs = typeof inner === 'number' ? raw : raw * 1000
+    const rounded = Math.round(rawMs)
+    const ms = Math.abs(rawMs - rounded) < 1e-3 ? rounded : rawMs
     return ms >= 0 && ms <= 1e7 ? ms : undefined
   }
   if (kind === 'easing') {
-    if (typeof inner === 'string') {
-      if (isPrototypeEasing(inner)) return inner
-      return easingCurve(inner)
-    }
     const ev = objectOf(innerObj?.easingValue)
-    return easingCurve(stringOf(ev?.easingType) ?? stringOf(ev?.type))
+    if (ev) {
+      const et = stringOf(ev.easingType) ?? stringOf(ev.type)
+      if (et === 'CUSTOM_CUBIC') {
+        const nested = objectOf(ev.easingValue) ?? ev
+        const bez = objectOf(nested.bezierEasing) ?? objectOf(nested.easingFunctionCubicBezier)
+        const p1x = numberOf(bez?.p1x ?? bez?.x1), p1y = numberOf(bez?.p1y ?? bez?.y1)
+        const p2x = numberOf(bez?.p2x ?? bez?.x2), p2y = numberOf(bez?.p2y ?? bez?.y2)
+        if (p1x !== undefined && p1y !== undefined && p2x !== undefined && p2y !== undefined &&
+            p1x >= 0 && p1x <= 1 && p2x >= 0 && p2x <= 1 && Math.abs(p1y) <= 10 && Math.abs(p2y) <= 10) {
+          const pts = [p1x, p1y, p2x, p2y].map(v => {
+            const r = Number(v.toPrecision(7))
+            return String(Object.is(r, -0) ? 0 : r)
+          })
+          return `cubic-bezier(${pts.join(', ')})`
+        }
+      }
+      const mapped = easingCurveForSource(et, ev)
+      if (mapped) return mapped === 'gentle-spring' || mapped === 'custom-spring' ? 'spring' : mapped
+    }
+    const str = extractStringValue(inner)
+    if (str !== undefined) {
+      if (isPrototypeEasing(str)) return str === 'gentle-spring' || str === 'custom-spring' ? 'spring' : str
+      const mapped = easingCurve(str)
+      if (mapped) return mapped === 'gentle-spring' || mapped === 'custom-spring' ? 'spring' : mapped
+    }
+    return undefined
   }
   if (kind === 'color') {
-    if (typeof inner === 'string' && inner) return inner
+    const str = extractStringValue(inner)
+    if (str !== undefined && str.length > 0) return validColor(str, managed) ? str : undefined
     const c = objectOf(innerObj?.colorValue) ?? innerObj
     const r = numberOf(c?.r), g = numberOf(c?.g), b = numberOf(c?.b)
     const a = c?.a === undefined ? 1 : numberOf(c.a)
     if (r === undefined || g === undefined || b === undefined || a === undefined) return undefined
     if ([r, g, b, a].some(v => v < 0 || v > 1)) return undefined
+    if (displayP3) return `color(display-p3 ${r} ${g} ${b} / ${a})`
     if (Math.abs(a - 1) < 1e-6) {
       return '#' + [r, g, b].map(v => Math.round(v * 255).toString(16).padStart(2, '0')).join('')
     }
@@ -1031,7 +1109,38 @@ function extractLiteralForKind(data: unknown, kind: string): string | number | b
   return str
 }
 
-function styled(action: PrototypeAction, source: Record<string, unknown>): PrototypeAction | undefined {
+function springPresetForEasingType(kind: string | undefined): SpringPreset | undefined {
+  switch (kind) {
+    case 'GENTLE':
+    case 'GENTLE_SPRING': return 'gentle'
+    case 'QUICK':
+    case 'SPRING_PRESET_ONE': return 'quick'
+    case 'BOUNCY':
+    case 'SPRING_PRESET_TWO': return 'bouncy'
+    case 'SLOW':
+    case 'SPRING_PRESET_THREE': return 'slow'
+    case 'CUSTOM_SPRING': return 'custom'
+    default: return undefined
+  }
+}
+
+function springParamsForSource(kind: string | undefined, source: Record<string, unknown>): PrototypeAction['springParams'] | undefined {
+  if (!kind || !['SPRING', 'CUSTOM_SPRING', 'GENTLE', 'GENTLE_SPRING', 'QUICK', 'SPRING_PRESET_ONE', 'BOUNCY', 'SPRING_PRESET_TWO', 'SLOW', 'SPRING_PRESET_THREE'].includes(kind)) {
+    return undefined
+  }
+  const fn = source.easingFunction
+  if (!Array.isArray(fn) || fn.length < 3) return undefined
+  const mass = numberOf(fn[0]), stiffness = numberOf(fn[1]), damping = numberOf(fn[2])
+  if (mass === undefined || stiffness === undefined || damping === undefined) return undefined
+  if (mass < 0.01 || mass > 100 || stiffness < 1 || stiffness > 10000 || damping < 0.1 || damping > 1000) return undefined
+  const clean = (v: number) => {
+    const r = Number(v.toPrecision(7))
+    return Object.is(r, -0) ? 0 : r
+  }
+  return { mass: clean(mass), stiffness: clean(stiffness), damping: clean(damping) }
+}
+
+function styled(action: PrototypeAction, source: Record<string, unknown>, ctx: MapContext): PrototypeAction | undefined {
   const nested = objectOf(source.transition)
   const transition = stringOf(source.transitionType) ?? (nested ? stringOf(nested.type) : undefined) ?? stringOf(source.transition)
   let style: PrototypeAction['transitionStyle']
@@ -1076,16 +1185,34 @@ function styled(action: PrototypeAction, source: Record<string, unknown>): Proto
   const durationMs = duration === undefined ? 0 : secondsToMs(duration)
   if (durationMs === undefined) return
   if (style && (
-    action.kind === 'navigate' || action.kind === 'back' || action.kind === 'swap-with' || action.kind === 'swap-overlay' || action.kind === 'change-to' ||
-    (action.kind === 'overlay' && style !== 'none' && style !== 'dissolve')
+    action.kind === 'navigate' || action.kind === 'back' || action.kind === 'swap-with' || action.kind === 'swap-overlay' || action.kind === 'change-to' || action.kind === 'overlay'
   )) {
     action.transitionStyle = style
   }
   action.durationMs = style === 'none' ? 0 : durationMs
   if (style !== 'none' && source.easingType !== undefined) {
-    const curve = easingCurveForSource(stringOf(source.easingType), source)
+    const rawEasing = stringOf(source.easingType)
+    const curve = easingCurveForSource(rawEasing, source)
     if (!curve) return
     action.easingCurve = curve
+    const preset = springPresetForEasingType(rawEasing)
+    if (preset) action.springPreset = preset
+    const params = springParamsForSource(rawEasing, source)
+    if (params) action.springParams = params
+  }
+  if (source.transitionDurationVar != null) {
+    const varRef = objectOf(source.transitionDurationVar)
+    const alias = varRef?.value !== undefined ? (objectOf(varRef.value)?.alias ?? varRef.value) : source.transitionDurationVar
+    const resolved = ctx.catalog.resolveVariable(alias)
+    if (resolved && (resolved.info.kind === 'number' || resolved.info.kind === 'timing')) {
+      action.transitionDurationVar = resolved.id
+    }
+  }
+  if (source.transitionEasingVar != null) {
+    const varRef = objectOf(source.transitionEasingVar)
+    const alias = varRef?.value !== undefined ? (objectOf(varRef.value)?.alias ?? varRef.value) : source.transitionEasingVar
+    const resolved = ctx.catalog.resolveVariable(alias)
+    if (resolved) action.transitionEasingVar = resolved.id
   }
   if (typeof source.transitionShouldSmartAnimate === 'boolean') {
     action.transitionShouldSmartAnimate = source.transitionShouldSmartAnimate
@@ -1159,6 +1286,17 @@ function easingCurveForSource(kind: string | undefined, source: Record<string, u
     return 'ease-in-out'
   }
   return undefined
+}
+
+function mediaHitTimeMs(event: Record<string, unknown>): number | undefined {
+  const direct = numberOf(event.mediaHitTimeMs)
+  if (direct !== undefined) {
+    return direct >= 0 && direct <= 3_600_000 ? Math.round(direct) : undefined
+  }
+  const raw = numberOf(event.mediaHitTime) ?? numberOf(event.mediaHitTimeSeconds)
+  if (raw === undefined || raw < 0) return undefined
+  const ms = Math.round(raw * 1000)
+  return ms >= 0 && ms <= 3_600_000 ? ms : undefined
 }
 
 function delayMs(event: Record<string, unknown>): number | undefined {

@@ -546,11 +546,28 @@ struct FigListItem {
     checklist_checked: bool,
 }
 
+fn merge_list_paragraph(
+    existing: Option<&crate::font::TextParagraph>,
+    incoming: crate::font::TextParagraph,
+) -> crate::font::TextParagraph {
+    let Some(existing) = existing else {
+        return incoming;
+    };
+    let mut merged = existing.clone();
+    merged.list = incoming.list;
+    merged.list_level = incoming.list_level;
+    merged.list_start_offset = incoming.list_start_offset;
+    merged.is_first_line_of_list = incoming.is_first_line_of_list;
+    merged.checklist_checked = incoming.checklist_checked;
+    merged
+}
+
 pub(super) fn attach_paragraph(
     runs: &mut Vec<crate::font::TextRun>,
     start: usize,
     end: usize,
     paragraph: crate::font::TextParagraph,
+    next_paragraph_start: Option<usize>,
 ) {
     if start >= end {
         return;
@@ -561,16 +578,35 @@ pub(super) fn attach_paragraph(
         .position(|run| run.start <= start && start < run.end)
     {
         if runs[index].start == start {
-            if runs[index].paragraph.is_none() {
-                runs[index].paragraph = Some(paragraph);
+            if let Some(next_start) = next_paragraph_start
+                && runs[index].end > next_start
+            {
+                let mut tail = runs[index].clone();
+                tail.start = next_start;
+                runs[index].end = next_start;
+                runs.insert(index + 1, tail);
             }
+            let merged = merge_list_paragraph(runs[index].paragraph.as_ref(), paragraph);
+            runs[index].paragraph = Some(merged);
             return;
         }
         let mut right = runs[index].clone();
+        let tail = next_paragraph_start
+            .filter(|&next_start| right.end > next_start)
+            .map(|next_start| {
+                let mut t = runs[index].clone();
+                t.start = next_start;
+                t.end = right.end;
+                right.end = next_start;
+                t
+            });
         runs[index].end = start;
         right.start = start;
-        right.paragraph = Some(paragraph);
+        right.paragraph = Some(merge_list_paragraph(right.paragraph.as_ref(), paragraph));
         runs.insert(index + 1, right);
+        if let Some(tail) = tail {
+            runs.insert(index + 2, tail);
+        }
         return;
     }
     let next = runs
@@ -731,7 +767,7 @@ pub(super) fn apply_line_lists(
         }
         let mut byte_cursor = 0usize;
         let mut utf16_cursor = 0usize;
-        for (paragraph, item) in paragraphs.iter().zip(&executable) {
+        for (para_idx, (paragraph, item)) in paragraphs.iter().zip(&executable).enumerate() {
             let Some((kind, item)) = item else { continue };
             if paragraph.start > byte_cursor {
                 utf16_cursor += characters[byte_cursor..paragraph.start]
@@ -758,6 +794,12 @@ pub(super) fn apply_line_lists(
                 push_note(notes, "an empty trailing list item was not styled");
                 continue;
             }
+            let next_paragraph_start = paragraphs.get(para_idx + 1).map(|next_para| {
+                utf16_cursor
+                    + characters[byte_cursor..next_para.start]
+                        .encode_utf16()
+                        .count()
+            });
             attach_paragraph(
                 runs,
                 start,
@@ -770,6 +812,7 @@ pub(super) fn apply_line_lists(
                     item.is_first_line_of_list,
                     Some(item.checklist_checked),
                 ),
+                next_paragraph_start,
             );
         }
         return;

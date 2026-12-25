@@ -1,12 +1,15 @@
+import { validColor } from './color'
 import { defaultSizing, type DesignNode, type Network } from './model'
 
 const guid = (g: any) => (typeof g === 'string' ? g : g ? `${g.sessionID}:${g.localID}` : '')
 const SIZE_MODES = new Set(['fixed', 'hug', 'fill', 'relative'])
+const GLASS_MATERIALS = new Set(['clear', 'tinted', 'custom'])
 const finiteRatio = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100
 
 type RetainedExtrusion = { depth: number; color?: string; lighting?: number }
 type RetainedSizing = { width?: string; widthRatio?: number; height?: string; heightRatio?: number }
+type RetainedGlassEffect = { material?: 'clear' | 'tinted' | 'custom'; tintColor?: string }
 type RetainedNodeProperties = {
   pathOffset?: number
   extrusion?: RetainedExtrusion
@@ -14,6 +17,7 @@ type RetainedNodeProperties = {
   stackingOrder?: 'first-on-top' | 'last-on-top' | null
   sizing?: RetainedSizing
   baselineOffsets?: Array<number | null>
+  glassEffects?: Record<number, RetainedGlassEffect>
 }
 
 export function setupFigRetention(futureoxMeta: Record<string, any> | undefined, futureoxArchive: boolean) {
@@ -182,6 +186,24 @@ export function setupFigRetention(futureoxMeta: Record<string, any> | undefined,
           }
           if (valid && any) parsed.baselineOffsets = offsets
         }
+        if (raw.glassEffects && typeof raw.glassEffects === 'object' && !Array.isArray(raw.glassEffects)) {
+          const glassMap: Record<number, RetainedGlassEffect> = {}
+          for (const [idxKey, entry] of Object.entries(raw.glassEffects as Record<string, unknown>).slice(0, 64)) {
+            if (!/^\d+$/.test(idxKey) || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+            const rec = entry as Record<string, unknown>
+            const item: RetainedGlassEffect = {}
+            if (typeof rec.material === 'string' && GLASS_MATERIALS.has(rec.material)) {
+              item.material = rec.material as RetainedGlassEffect['material']
+            }
+            if (typeof rec.tintColor === 'string' && validColor(rec.tintColor, true)) {
+              item.tintColor = rec.tintColor
+            }
+            if (item.material !== undefined || item.tintColor !== undefined) {
+              glassMap[Number(idxKey)] = item
+            }
+          }
+          if (Object.keys(glassMap).length) parsed.glassEffects = glassMap
+        }
         if (Object.keys(parsed).length) retainedNodeProperties.set(key, parsed)
       }
     }
@@ -297,6 +319,14 @@ export function setupFigRetention(futureoxMeta: Record<string, any> | undefined,
           const offset = fields.baselineOffsets[i]
           if (offset === null) delete n.textRuns[i].baselineOffset
           else n.textRuns[i].baselineOffset = offset
+        }
+      }
+      if (fields.glassEffects && n.effects) {
+        for (const [idxStr, entry] of Object.entries(fields.glassEffects)) {
+          const fx = n.effects[Number(idxStr)]
+          if (!fx || fx.kind !== 'glass' || !fx.glass) continue
+          if (entry.material !== undefined) fx.glass.material = entry.material
+          if (entry.tintColor !== undefined) fx.glass.tintColor = entry.tintColor
         }
       }
     }

@@ -81,7 +81,7 @@ test('#4408 FIG export preserves all directional transition types, spring preset
   expect(canvas.prototypeStartNodeID).toBeUndefined()
   expect(canvas.prototypeDevice).toEqual({
     type: 'PRESET',
-    size: { x: 393, y: 852 },
+    size: { x: 402, y: 874 },
     presetIdentifier: 'APPLE_IPHONE_16_PRO',
     rotation: 'NONE',
   })
@@ -212,7 +212,7 @@ test('#4408 instance prototypeInteractions overrides are preserved and playable'
   expect(result.notes).toEqual([])
   expect(doc.nodes[instance.id].instance!.overrides.$root.prototypeInteractions).toEqual([])
   expect(doc.nodes[instance.id].instance!.overrides[image.id].prototypeInteractions).toEqual([
-    { trigger: 'click', actions: [{ kind: 'overlay', target: overlay.id, durationMs: 300 }] },
+    { trigger: 'click', actions: [{ kind: 'overlay', target: overlay.id, transitionStyle: 'dissolve', durationMs: 300 }] },
   ])
   const materialized = {
     ...instance,
@@ -222,7 +222,7 @@ test('#4408 instance prototypeInteractions overrides are preserved and playable'
   }
   doc.nodes[materialized.id] = materialized as typeof image
   expect(effectivePrototypeInteractions(doc, materialized.id)).toEqual([
-    { trigger: 'click', actions: [{ kind: 'overlay', target: overlay.id, durationMs: 300 }] },
+    { trigger: 'click', actions: [{ kind: 'overlay', target: overlay.id, transitionStyle: 'dissolve', durationMs: 300 }] },
   ])
   expect(effectivePrototypeInteractions(doc, instance.id)).toEqual([])
 })

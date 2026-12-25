@@ -349,8 +349,12 @@ impl<'a> FigExporter<'a> {
                         }
                     }
                     "propertyValues" => {
-                        let assignments =
-                            self.encode_override_property_values(target, value, path)?;
+                        let assignments = self.encode_override_property_values(
+                            target,
+                            value,
+                            path,
+                            swaps.get(path).map(String::as_str),
+                        )?;
                         ov.insert("componentPropAssignments".into(), Value::Array(assignments));
                     }
                     "prototypeInteractions" => {
@@ -457,23 +461,8 @@ impl<'a> FigExporter<'a> {
                         };
                         ov.insert("blendMode".into(), json!(mode));
                     }
-                    "fixedToViewport" => {
-                        let fixed = value.as_bool().ok_or_else(|| unsupported(key))?;
-                        ov.insert(
-                            "scrollBehavior".into(),
-                            json!(if fixed {
-                                "FIXED_WHEN_CHILD_OF_SCROLLING_FRAME"
-                            } else {
-                                "SCROLLS"
-                            }),
-                        );
-                    }
-                    "stickyScroll" => {
-                        let sticky = value.as_bool().ok_or_else(|| unsupported(key))?;
-                        ov.insert(
-                            "scrollBehavior".into(),
-                            json!(if sticky { "STICKY_SCROLLS" } else { "SCROLLS" }),
-                        );
+                    "fixedToViewport" | "stickyScroll" => {
+                        value.as_bool().ok_or_else(|| unsupported(key))?;
                     }
                     "layoutGrids" => {
                         self.encode_override_layout_grids(&scratch, &mut ov)?;
@@ -534,6 +523,24 @@ impl<'a> FigExporter<'a> {
                     other => return Err(unsupported(other)),
                 }
             }
+            if fields.contains_key("fixedToViewport") || fields.contains_key("stickyScroll") {
+                let sticky = fields
+                    .get("stickyScroll")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(target.sticky_scroll.unwrap_or(false));
+                let fixed = fields
+                    .get("fixedToViewport")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(target.fixed_to_viewport.unwrap_or(false));
+                let scroll_behavior = if sticky {
+                    "STICKY_SCROLLS"
+                } else if fixed {
+                    "FIXED_WHEN_CHILD_OF_SCROLLING_FRAME"
+                } else {
+                    "SCROLLS"
+                };
+                ov.insert("scrollBehavior".into(), json!(scroll_behavior));
+            }
             if has_text {
                 if target.kind != "text" {
                     return Err(unsupported("textStyle"));
@@ -542,9 +549,9 @@ impl<'a> FigExporter<'a> {
                 let mut target_text = Map::new();
                 self.encode_text_fields(scratch, &mut scratch_text)?;
                 self.encode_text_fields(target, &mut target_text)?;
-                for (key, value) in scratch_text {
-                    if target_text.get(&key) != Some(&value) {
-                        ov.insert(key, value);
+                for (key, value) in &scratch_text {
+                    if target_text.get(key) != Some(value) {
+                        ov.insert(key.clone(), value.clone());
                     }
                 }
                 let scratch_style = scratch.text_style.as_deref().cloned().unwrap_or_default();
@@ -565,12 +572,28 @@ impl<'a> FigExporter<'a> {
                 }
                 // Omitting maxLines means "inherit the component cap". An
                 // explicit clear must be distinguishable from inheritance.
-                if scratch_style.max_lines.is_none()
+                let cleared_max_lines = scratch_style.max_lines.is_none()
                     && target_style.max_lines.is_some()
-                    && scratch_style.truncation == target_style.truncation
-                    && !ov.contains_key("maxLines")
-                {
+                    && scratch_style.truncation == target_style.truncation;
+                if cleared_max_lines && !ov.contains_key("maxLines") {
                     ov.insert("maxLines".into(), json!(0));
+                }
+                if scratch_style.truncation == "ending" && ov.len() > 1 {
+                    if let Some(trunc) = scratch_text.get("textTruncation") {
+                        ov.entry("textTruncation")
+                            .or_insert_with(|| trunc.clone());
+                    }
+                    if !cleared_max_lines
+                        && let Some(cap) = scratch_text.get("maxLines")
+                    {
+                        ov.entry("maxLines").or_insert_with(|| cap.clone());
+                    }
+                }
+                if (ov.contains_key("textTruncation") || ov.contains_key("maxLines"))
+                    && !ov.contains_key("textData")
+                    && let Some(td) = scratch_text.get("textData")
+                {
+                    ov.insert("textData".into(), td.clone());
                 }
             }
             if has_layout {
@@ -610,16 +633,21 @@ impl<'a> FigExporter<'a> {
         target: &Node,
         value: &Value,
         path: &str,
+        swapped_component: Option<&str>,
     ) -> Result<Vec<Value>, Error> {
         let values = value.as_object().ok_or_else(|| {
             Error::Unsupported(format!(
                 "FIG cannot preserve component override {path}.propertyValues"
             ))
         })?;
-        let component_id = target
-            .instance
-            .as_ref()
-            .map(|instance| instance.component_id.clone())
+        let component_id = swapped_component
+            .map(str::to_owned)
+            .or_else(|| {
+                target
+                    .instance
+                    .as_ref()
+                    .map(|instance| instance.component_id.clone())
+            })
             .unwrap_or_else(|| target.id.clone());
         let Some(component) = self
             .doc
@@ -631,9 +659,17 @@ impl<'a> FigExporter<'a> {
                 "FIG cannot preserve component override {path}.propertyValues"
             )));
         };
+        let fallback;
+        let effective = match self.component_properties.get(component_id.as_str()) {
+            Some(Some(properties)) => properties,
+            _ => {
+                fallback = component.properties.to_map();
+                &fallback
+            }
+        };
         let mut out = Vec::new();
         for (prop_id, literal) in values {
-            let Some(property) = component.properties.get(prop_id) else {
+            let Some(property) = effective.get(prop_id) else {
                 return Err(Error::Unsupported(format!(
                     "FIG cannot preserve component override {path}.propertyValues.{prop_id}"
                 )));

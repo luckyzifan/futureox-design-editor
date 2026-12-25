@@ -53,6 +53,7 @@ struct RetainedNodeProperties {
     width: Option<(crate::layout::SizeMode, Option<f64>)>,
     height: Option<(crate::layout::SizeMode, Option<f64>)>,
     baseline_offsets: Option<Vec<Option<f64>>>,
+    glass_effects: BTreeMap<usize, (Option<String>, Option<String>)>,
 }
 
 #[derive(Default)]
@@ -1286,6 +1287,7 @@ fn parse_node_properties(meta: &Value) -> BTreeMap<String, RetainedNodePropertie
             width: None,
             height: None,
             baseline_offsets: None,
+            glass_effects: BTreeMap::new(),
         };
         if let Some(offset) = fields
             .get("pathOffset")
@@ -1365,6 +1367,29 @@ fn parse_node_properties(meta: &Value) -> BTreeMap<String, RetainedNodePropertie
                 parsed.baseline_offsets = Some(offsets);
             }
         }
+        if let Some(glass_map) = fields.get("glassEffects").and_then(Value::as_object) {
+            for (idx_key, entry) in glass_map.iter().take(64) {
+                let Ok(index) = idx_key.parse::<usize>() else {
+                    continue;
+                };
+                let Some(obj) = entry.as_object() else {
+                    continue;
+                };
+                let material = obj
+                    .get("material")
+                    .and_then(Value::as_str)
+                    .filter(|m| matches!(*m, "clear" | "tinted" | "custom"))
+                    .map(str::to_owned);
+                let tint_color = obj
+                    .get("tintColor")
+                    .and_then(Value::as_str)
+                    .filter(|c| !c.is_empty() && c.len() <= 256 && !c.chars().any(char::is_control))
+                    .map(str::to_owned);
+                if material.is_some() || tint_color.is_some() {
+                    parsed.glass_effects.insert(index, (material, tint_color));
+                }
+            }
+        }
         if parsed.path_offset.is_some()
             || parsed.extrusion.is_some()
             || parsed.reverse_flow.is_some()
@@ -1372,6 +1397,7 @@ fn parse_node_properties(meta: &Value) -> BTreeMap<String, RetainedNodePropertie
             || parsed.width.is_some()
             || parsed.height.is_some()
             || parsed.baseline_offsets.is_some()
+            || !parsed.glass_effects.is_empty()
         {
             out.insert(key.clone(), parsed);
         }
@@ -1679,6 +1705,30 @@ pub(crate) fn apply_fig_retention(doc: &mut Document, retention: FigRetention) {
             for (index, offset) in offsets.iter().enumerate() {
                 if let Some(run) = node.text_runs.get_mut(index) {
                     run.baseline_offset = *offset;
+                }
+            }
+        }
+        if !props.glass_effects.is_empty() {
+            let color_management = doc.color_management;
+            if let Some(node) = doc.nodes.get_mut(&id) {
+                for (&index, (material, tint_color)) in &props.glass_effects {
+                    let Some(effect) = node.effects.get_mut(index) else {
+                        continue;
+                    };
+                    if effect.kind != "glass" {
+                        continue;
+                    }
+                    let Some(glass) = effect.glass.as_mut() else {
+                        continue;
+                    };
+                    if let Some(material) = material {
+                        glass.material = Some(material.clone());
+                    }
+                    if let Some(tint) = tint_color
+                        && crate::color::pixel(color_management, tint, 1.).is_ok()
+                    {
+                        glass.tint_color = Some(tint.clone());
+                    }
                 }
             }
         }

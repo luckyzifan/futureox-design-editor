@@ -578,6 +578,25 @@ impl FigExporter<'_> {
                 fields.insert("baselineOffsets".into(), Value::Array(offsets));
                 pending_notes.push(("baselineOffset-retained-for-futureox", "textRuns", Some(id.clone())));
             }
+            let mut glass_effects = Map::new();
+            for (index, effect) in node.effects.iter().enumerate().take(64) {
+                if effect.kind == "glass"
+                    && let Some(glass) = &effect.glass
+                    && (glass.material.is_some() || glass.tint_color.is_some())
+                {
+                    let mut entry = Map::new();
+                    if let Some(material) = &glass.material {
+                        entry.insert("material".into(), serde_json::json!(material));
+                    }
+                    if let Some(tint) = &glass.tint_color {
+                        entry.insert("tintColor".into(), serde_json::json!(tint));
+                    }
+                    glass_effects.insert(index.to_string(), Value::Object(entry));
+                }
+            }
+            if !glass_effects.is_empty() {
+                fields.insert("glassEffects".into(), Value::Object(glass_effects));
+            }
             if !fields.is_empty() {
                 entries.insert(format!("{}:{}", gid.0, gid.1), Value::Object(fields));
             }
