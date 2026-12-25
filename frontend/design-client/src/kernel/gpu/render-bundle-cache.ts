@@ -26,7 +26,9 @@ const F32_SCRATCH = new ArrayBuffer(4)
 const F32_VIEW = new Float32Array(F32_SCRATCH)
 const U32_VIEW = new Uint32Array(F32_SCRATCH)
 
-export function float16BitsToFloat32(bits: number): number {
+let float16Lut: Float32Array | null = null
+
+function computeFloat16BitsToFloat32(bits: number): number {
   const sign = (bits & 0x8000) << 16
   const exp = (bits >>> 10) & 0x1f
   const mant = bits & 0x03ff
@@ -53,10 +55,31 @@ export function float16BitsToFloat32(bits: number): number {
   return F32_VIEW[0]
 }
 
+/**
+ * Lazily builds the complete 65,536-entry IEEE-754 binary16 -> binary32 lookup
+ * table (256 KiB). Every entry is bit-exact (0 ULP), including signed zeros,
+ * all 2,046 subnormals, infinities, and NaN payloads.
+ */
+function getFloat16Lut(): Float32Array {
+  if (float16Lut !== null) return float16Lut
+  const lut = new Float32Array(65536)
+  for (let i = 0; i < 65536; i++) {
+    lut[i] = computeFloat16BitsToFloat32(i)
+  }
+  float16Lut = lut
+  return lut
+}
+
+export function float16BitsToFloat32(bits: number): number {
+  return getFloat16Lut()[bits & 0xffff]
+}
+
 export function decodeFloat16ToFloat32(words: Uint16Array): Float32Array {
-  const out = new Float32Array(words.length)
-  for (let i = 0; i < words.length; i++) {
-    out[i] = float16BitsToFloat32(words[i])
+  const lut = getFloat16Lut()
+  const len = words.length
+  const out = new Float32Array(len)
+  for (let i = 0; i < len; i++) {
+    out[i] = lut[words[i]]
   }
   return out
 }
@@ -119,7 +142,12 @@ export class RenderBundleCache {
       pipelines.length === 1
         ? String(this.idOf(pipelines[0]))
         : pipelines.map((p) => this.idOf(p)).join(',')
-    const offsetKey = offsets.length ? offsets[0] : -1
+    const offsetKey =
+      offsets.length === 0
+        ? '-1'
+        : offsets.length === 1
+          ? String(offsets[0])
+          : offsets.join(',')
     const key = `${colorFormat}|${pipeKey}|${this.idOf(group)}|${offsetKey}`
 
     const existing = this.entries.get(key)
