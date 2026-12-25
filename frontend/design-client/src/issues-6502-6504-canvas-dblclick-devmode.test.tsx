@@ -459,7 +459,7 @@ describe('#6504 Dev Mode & Draw Mode prototype isolation and DevInspector unit b
     expect(mount.querySelector('[data-testid="prototype-handle"]')).toBeNull()
   })
 
-  test('DevInspector .dev-unit-bar wraps cleanly at 240px width without squashing labels into vertical columns', async () => {
+  test('DevInspector .dev-unit-bar retains responsive CSS and usable units/color listboxes (#7194)', async () => {
     const doc = blank('Dev unit bar')
     const box = node('rectangle', 0, 0, 100, 50)
     box.fills = [paint('#111111')]
@@ -496,18 +496,38 @@ describe('#6504 Dev Mode & Draw Mode prototype isolation and DevInspector unit b
     })
     expect(cssDeclarations(css, '.dev-inspector .dev-unit-bar label')).toMatchObject({
       display: 'flex',
+      flex: '1 1 180px',
       'min-width': '0',
       'max-width': '100%',
     })
     expect(cssDeclarations(css, '.dev-inspector .dev-unit-bar label > span')).toMatchObject({
-      flex: '0 0 auto',
+      flex: '0 1 auto',
+      'min-width': '0',
       'white-space': 'nowrap',
     })
+    // Keep a selectable minimum instead of restoring the obsolete fixed width.
     const selectDecls = cssDeclarations(css, '.dev-inspector .dev-unit-bar .app-select')
-    expect(selectDecls.flex).not.toBe('0 0 112px')
-    expect(selectDecls['min-width']).toBe('0')
+    expect(selectDecls).toMatchObject({ flex: '0 1 112px', width: 'auto', 'min-width': '72px', 'max-width': '100%' })
     expect(cssDeclarations(css, '.dev-inspector .dev-unit-bar .app-select-trigger')).toMatchObject({
       width: '100%',
     })
+    // JSDOM verifies the mounted controls and stylesheet contract, not physical flex geometry.
+    for (const [id, value, label] of [['dev-unit-select', 'pt', 'pt'], ['dev-color-format', 'rgb', 'RGB']] as const) {
+      const trigger = unitBar!.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!
+      expect(trigger.getAttribute('role')).toBe('combobox')
+      await act(async () => trigger.click())
+      const menu = () => document.querySelector<HTMLElement>(`[role="listbox"][aria-label="${trigger.getAttribute('aria-label')}"]`)
+      const before = menu()?.querySelector('[aria-selected="true"]')?.getAttribute('data-value')
+      expect(before).toBeTruthy()
+      const opt = menu()!.querySelector<HTMLButtonElement>(`[role="option"][data-value="${value}"]`)!
+      await act(async () => opt.click())
+      expect(menu()).toBeNull()
+      expect(trigger.textContent).toContain(label)
+      if (before !== value) {
+        await act(async () => trigger.click())
+        await act(async () => menu()!.querySelector<HTMLButtonElement>(`[role="option"][data-value="${before}"]`)!.click())
+        expect(menu()).toBeNull()
+      }
+    }
   })
 })
