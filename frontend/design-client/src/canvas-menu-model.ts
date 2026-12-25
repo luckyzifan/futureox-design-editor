@@ -268,8 +268,10 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
   )
   if (context.uiMode === 'sketch') {
     const single = nodes.length === 1 ? nodes[0] : undefined
-    const editContext = !!single && (!!componentSourceId(doc, single.id, parents) || (!single.component && !!editableFrameCrop(editor)) ||
-      (!container(single) && single.kind !== 'text' && single.kind !== 'slice') || single.children.length > 0)
+    const editContext = nodes.length > 1
+      ? nodes.some(node => ['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(node.kind))
+      : !!single && (!!componentSourceId(doc, single.id, parents) || (!single.component && !!editableFrameCrop(editor)) ||
+        (!container(single) && single.kind !== 'text' && single.kind !== 'slice') || single.children.length > 0)
     items.push(
       { command: 'edit-selection', label: '进入编辑', group: 'structure', disabled: !editContext },
       { command: 'close-path', label: canOpenSelectionPath(editor) ? '开放路径' : '闭合路径', group: 'path', disabled: !canCloseSelectionPath(editor) },

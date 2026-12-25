@@ -4046,7 +4046,7 @@ export class Editor {
     const copiedSelection = !!selected.length && selected.every(id => content.roots.includes(id) || !!content.selection?.includes(id) || sourceParentPasted(id))
     const multiFrames = !replace && !inPlace && !selectedContainers && !copiedSelection
       ? multiFramePasteTargets(before, selected, parents).filter(id => !content.roots.includes(id)) : []
-    const cutParent = !replace && !inPlace && !selected.length ? restoreCutParentId(content.cutParents, content.roots, before, parents, this.state.page) : undefined
+    const cutParent = !replace && !inPlace && !selected.length && !(this.pasteRootContainer && this.activePasteContainer(content.roots, content.nodes, content.pastedRoots)) ? restoreCutParentId(content.cutParents, content.roots, before, parents, this.state.page) : undefined
     let targets=replace?selected:selectedContainers ? selected : multiFrames.length ? multiFrames : !inPlace && shared && before.nodes[shared] && !content.roots.includes(shared) ? [shared] : cutParent ? [cutParent] : []
     if(!targets.length){
       if(replace){this.notify('请选择要替换的图层');return}

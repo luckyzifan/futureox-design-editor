@@ -30,7 +30,7 @@ pub(crate) fn geometric_shadow(
         casts_glass_shadow_silhouette(n),
     )
 }
-fn geometric_shadow_gate(
+pub(crate) fn geometric_shadow_gate(
     inner: bool,
     kind: &str,
     shadow_knockout: bool,

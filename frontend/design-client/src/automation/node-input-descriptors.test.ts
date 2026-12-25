@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Editor } from '../engine'
-import { blank, paint, stroke, effect, defaultLayoutGrid } from '../model'
+import { blank, paint, stroke, effect, defaultLayoutGrid, MAX_GRADIENT_STOPS } from '../model'
 import { createEditorDesignAutomation } from './index'
 import type { AutomationResponse } from './types'
 import { OperationBackend } from '../../../design-mcp/src/operation-backend.mjs'
@@ -99,7 +99,7 @@ describe('Typed native node inputs over real MCP JSON-RPC', () => {
   expect(patch.properties.width).toMatchObject({type:'number',minimum:0.000001,maximum:10000000})
   expect(patch.properties.transform).toMatchObject({type:'array',minItems:6,maxItems:6,items:{minimum:-10000000,maximum:10000000}})
   expect(patch.properties.textStyle.anyOf[0].properties.letterSpacing).toMatchObject({minimum:-1000,maximum:1000})
-  expect(patch.properties.fills.items.properties.stops.maxItems).toBe(64)
+  expect(patch.properties.fills.items.properties.stops.maxItems).toBe(MAX_GRADIENT_STOPS)
   expect(patch.properties.layoutGrids.anyOf[0]).toMatchObject({type:'array',maxItems:16})
   expect(patch.properties.prototypeOverflow.anyOf[0].enum).toEqual(['none','horizontal','vertical','both'])
   const id = '32000000-0000-4000-8000-000000000010'

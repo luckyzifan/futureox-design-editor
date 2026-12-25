@@ -3634,7 +3634,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (e.button === 0 && e.ctrlKey && !rotationShortcut.current && /Mac|iPhone|iPad/.test(navigator.platform)) return
     const rightClickPan = e.button === 2 && uiMode === 'figma' && interfacePreference.getSnapshot().figmaRightClickDragToPan
     const navigation = e.button === 1 || rightClickPan || space.current || editor.state.tool === 'hand'
-    if (!kind && !navigation && e.button === 0 && !space.current && state.tool === 'select' && (target === host.current || target === stage.current) && !(uiMode === 'sketch' && deepSelectChord(e, shortcutPlatform()))) {
+    if (!kind && !navigation && e.button === 0 && !space.current && state.tool === 'select' && displayViewRef.current.zoom > 16 && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && (target === host.current || target === stage.current) && !(uiMode === 'sketch' && deepSelectChord(e, shortcutPlatform()))) {
       const rotateHandle = selectionRotateHandleAtPoint(selectionHandles(selectionChromeCorners, displayViewRef.current.zoom), screenToWorld(displayViewRef.current, screenPoint(e)), canRotateSelection, state.tool)
       if (rotateHandle !== null) { kind = 'rotate'; handle = rotateHandle }
     }
@@ -3971,10 +3971,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         (s.doc.nodes[hit]?.kind === 'frame' || s.doc.nodes[hit]?.kind === 'section')
       if (containerMarquee) containerMarqueeHit = hit
       const selectedNode = s.selection.length === 1 && ids.length === 1 ? s.doc.nodes[ids[0]] : null
-      const intentOptions = { inside: pointInContours(p, [selectionChromeCorners]), deep: deepChord,
-        additive: e.shiftKey || s.tool === 'multiselect',
-        readOnly: selectionFeedback.readOnly || !['select', 'scale'].includes(s.tool),
-        hitBehind: selectedHitBehind(getDisplayedIndex()?.entries, selectedNode?.id, hit), paintedHit: !!selectedNode && !!hit && hit !== selectedNode.id && !['group', 'frame', 'section', 'slice'].includes(selectedNode.kind) && kernelHitWorld(selectedNode, p, selected.find(entry => entry.id === selectedNode.id)?.matrix ?? worldMatrix(s.doc, selectedNode.id, editor.parentMap(s.doc)), capturedView.zoom, 0) }
+      const insideSelectionChrome = pointInContours(p, [selectionChromeCorners])
+      const intentOptions = { inside: insideSelectionChrome, deep: deepChord, additive: e.shiftKey || s.tool === 'multiselect', readOnly: selectionFeedback.readOnly || !['select', 'scale'].includes(s.tool), hitBehind: selectedHitBehind(getDisplayedIndex()?.entries, selectedNode?.id, hit), paintedHit: uiMode === 'sketch' && !insideSelectionChrome && !!selectedNode && !!hit && hit !== selectedNode.id && !['group', 'frame', 'section', 'slice'].includes(selectedNode.kind) && kernelHitWorld(selectedNode, p, selected.find(entry => entry.id === selectedNode.id)?.matrix ?? worldMatrix(s.doc, selectedNode.id, editor.parentMap(s.doc)), capturedView.zoom, 0) }
       const hitNode = hit ? s.doc.nodes[hit] : null
       const sectionIntent = uiMode === 'sketch' && selectedNode?.kind === 'section'
       const groupIntent = sectionIntent

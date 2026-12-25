@@ -15,7 +15,6 @@ import { beginImportDiagnostic, ImportStage, ImportFailure, type ImportDiagnosti
 import { translateProfessional } from './professional-dialog-messages'
 import { FramePresetPanel } from './FramePresetPanel'
 import type { SketchInsertionAnchor } from './SketchInsertionDialog'
-const SketchInsertionDialog = lazy(() => import('./SketchInsertionDialog').then(m => ({ default: m.SketchInsertionDialog })))
 import { SketchDetachDialog } from './SketchDetachDialog'
 import { SketchImageAppearanceDialog, type SketchImageAppearancePrompt } from './SketchImageAppearanceDialog'
 import { ExportRefusalChoiceDialog, type ExportRefusalChoicePrompt } from './ExportRefusalChoiceDialog'
@@ -118,8 +117,6 @@ import { bindFindColor, requestFindColor } from './sketch-find-color'
 import { LibraryPreview, type LibrarySession } from './SketchLibraryReplacement'
 import { type ReplaceSelection } from './sketch-replace-selection'
 import { sketchReplacementTarget, type SketchReplacementTarget } from './sketch-replacement-target'
-const SketchReplacementDialog = lazy(() => import('./SketchReplacementDialog').then(m => ({ default: m.SketchReplacementDialog })))
-const SketchSelectionReplacementDialog = lazy(() => import('./SketchReplacementDialog').then(m => ({ default: m.SketchSelectionReplacementDialog })))
 import { resetSketchLayerStyle } from './sketch-layer-style'
 import { SketchImageDialogs } from './SketchImageDialogs'
 import { resetSketchTextStyle, subscribeOpenAssetInView } from './sketch-text-style'; import { SketchStyleRenameDialog } from './SketchStyleRenameDialog'; import { SketchLibraryUnlinkBanner } from './SketchLibraryUnlinkBanner'; import { insertSketchComponents } from './sketch-insert-components'
@@ -235,7 +232,9 @@ import { currentPreparedDocumentJson, importPreparationRuntime, isPreparedDocume
 import { ErrorBoundary } from './ErrorBoundary'
 import {
   MemoizedCanvas, MemoizedLayers, Inspector, SettingsDialog, ColorPanel, DesignTools, SketchComponentsView,
-  SketchWindowTools, CommandSearch, ShortcutReference, SketchRunScriptDialog, SourceDocumentStatus, ImportNotice, preloadEditorChunks,
+  SketchWindowTools, CommandSearch, ShortcutReference, SketchRunScriptDialog, SourceDocumentStatus, ImportNotice,
+  SketchInsertionDialog, SketchReplacementDialog, SketchSelectionReplacementDialog, NewFromTemplateDialog,
+  SketchTemplateReplacementDialog, preloadEditorChunks,
 } from './app-lazy'
 import type { LayerDisclosures } from './Layers'
 const AnimationPanel = lazy(() => import('./AnimationPanel').then(m => ({ default: m.AnimationPanel })))
@@ -258,8 +257,6 @@ import { AppDesignToolbar } from './AppDesignToolbar'
 import { FigmaMainMenuSections, FigmaFileHistoryItems, figmaFileSectionLabel } from './FigmaMainMenuSections'
 import { figmaDrawPaintTools, loadAgentDock, loadCheckDesigns, loadExportPanel, loadVariablesWorkspace, toolItems, utilityToolItems } from './app-tool-catalog'
 import { useSketchWorkspaceActions, type SketchTemplateTarget } from './useSketchWorkspaceActions'; import { installBuiltinSketchLibrariesIntoDocument } from './sketch-builtin-libraries'
-const NewFromTemplateDialog = lazy(() => import('./NewFromTemplateDialog').then(m => ({ default: m.NewFromTemplateDialog })))
-const SketchTemplateReplacementDialog = lazy(() => import('./SketchTemplateReplacementDialog').then(m => ({ default: m.SketchTemplateReplacementDialog })))
 import { ExportOwner } from './export-ownership'
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
   const workspaceCanvas = useRef<HTMLDivElement>(null)

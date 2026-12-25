@@ -254,7 +254,7 @@ test('#3437 image generation operation and model selects use the in-app listbox 
   const modeMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="操作"]')!
   expect(modeMenu.className).toContain('app-select-menu')
   expect([...modeMenu.querySelectorAll('[role="option"]')].map(option => option.textContent)).toEqual([
-    '生成设计', '拆分选中原图', '修改选中原图', '按比例扩图（本机）', '位图转可编辑矢量（本机）', '对象点选局部重绘（暂不支持）',
+    '生成设计', '拆分选中原图', '分离主体（Isolate object）', '修改选中原图', '按比例扩图（本机）', '位图转可编辑矢量（本机）', '一键抠图去背景（本机离线）', '擦除对象（Erase object）', '对象点选局部重绘（暂不支持）',
   ])
   await act(async () => { modeMenu.querySelector<HTMLButtonElement>('[data-value="object-edit"]')!.click() })
   expect(document.querySelector('[data-unsupported-feature="ai_object_select_inpaint"]')).not.toBeNull()

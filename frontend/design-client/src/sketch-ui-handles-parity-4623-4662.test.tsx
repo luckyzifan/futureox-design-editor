@@ -154,7 +154,8 @@ describe('#4623 Sketch context menu stack layout, prototype actions and thumbnai
       expect(startBtn).not.toBeNull()
       expect(startBtn.textContent).toContain('将画框设为起点')
       expect(document.querySelector('[data-menu-command="convert-to-hotspot"]')).toBeNull()
-      expect(document.querySelector('[data-menu-command="remove-prototype-links"]')).toBeNull()
+      // frameA contains child btn with a prototype link, so Remove All Interactions surfaces for its subtree.
+      expect(document.querySelector('[data-menu-command="remove-prototype-links"]')).not.toBeNull()
 
       // sketch-set-thumbnail unchecked: zero SVG inside .context-label (no 19px leading gutter).
       const thumbBtn = document.querySelector<HTMLButtonElement>('[data-menu-command="sketch-set-thumbnail"]')!

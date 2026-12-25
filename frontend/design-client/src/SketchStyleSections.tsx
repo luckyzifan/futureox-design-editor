@@ -656,38 +656,23 @@ export function SketchStyleSections({
               }}
             />
           }
-          trailing={
+          trailing={removeStacks ? (
+            <button
+              type="button"
+              aria-label={en ? 'Remove blur' : '移除模糊'}
+              title={en ? 'Remove blur' : '移除模糊'}
+              disabled={!blurs.length}
+              onClick={() => {
+                onEditBlur?.(null)
+                update(target => {
+                  filterEffectRows(target, item => !SKETCH_BLUR_FAMILY.has(item.kind))
+                }, '移除模糊')
+              }}
+            >
+              <Minus size={15} />
+            </button>
+          ) : (
             <>
-              {removeStacks && (
-                <button
-                  type="button"
-                  aria-label={tr('移除全部效果')}
-                  title={tr('移除全部效果')}
-                  disabled={!n.effects.length && !n.styleRefs?.effects}
-                  onClick={() => {
-                    onEditBlur?.(null)
-                    update(target => clearStyleStack(target, 'effects'), '移除全部效果')
-                  }}
-                >
-                  <Minus size={15} />
-                </button>
-              )}
-              {removeStacks && (
-                <button
-                  type="button"
-                  aria-label={en ? 'Remove blur' : '移除模糊'}
-                  title={en ? 'Remove blur' : '移除模糊'}
-                  disabled={!blurs.length}
-                  onClick={() => {
-                    onEditBlur?.(null)
-                    update(target => {
-                      filterEffectRows(target, item => !SKETCH_BLUR_FAMILY.has(item.kind))
-                    }, '移除模糊')
-                  }}
-                >
-                  <Minus size={15} />
-                </button>
-              )}
               <AppSelect
                 ariaLabel={tr('添加效果')}
                 value=""
@@ -724,7 +709,7 @@ export function SketchStyleSections({
               />
               {cleanupDisabledEffectsButton(fx => SKETCH_BLUR_FAMILY.has(fx.kind))}
             </>
-          }
+          )}
         />
         {openSections.blur && (
           blurs.length ? blurs.map(({ fx, index }, ordinal) => {
@@ -844,40 +829,41 @@ export function SketchStyleSections({
           open={openSections.noiseTexture}
           onToggle={() => toggleSection('noiseTexture')}
           title={en ? 'Noise & Texture' : '噪声与纹理'}
-          trailing={<>
-            {removeStacks && (
-              <button
-                type="button"
-                aria-label={en ? 'Remove noise and texture' : '移除噪声与纹理'}
-                title={en ? 'Remove noise and texture' : '移除噪声与纹理'}
-                disabled={!noiseAndTexture.length}
-                onClick={() => update(target => {
-                  filterEffectRows(target, item => item.kind !== 'noise' && item.kind !== 'texture')
-                }, '移除噪声与纹理')}
-              >
-                <Minus size={15} />
-              </button>
-            )}
-            <AppSelect
-              ariaLabel={en ? 'Add Noise or Texture' : '添加噪声或纹理'}
-              value=""
-              disabled={n.effects.length >= resourceLimits().maxEffectsPerLayer}
-              options={[
-                { value: '', label: tr('＋ 添加') },
-                { value: 'noise', label: tr('噪声') },
-                { value: 'texture', label: tr('纹理') },
-              ]}
-              onChange={value => {
-                if (value === 'noise' || value === 'texture') {
-                  update(target => {
-                    if (target.effects.length < resourceLimits().maxEffectsPerLayer) target.effects.push(effect(value))
-                  }, '添加效果')
-                  setOpenSections(current => ({ ...current, noiseTexture: true }))
-                }
-              }}
-            />
-            {cleanupDisabledEffectsButton(fx => fx.kind === 'noise' || fx.kind === 'texture')}
-          </>}
+          trailing={removeStacks ? (
+            <button
+              type="button"
+              aria-label={en ? 'Remove noise and texture' : '移除噪声与纹理'}
+              title={en ? 'Remove noise and texture' : '移除噪声与纹理'}
+              disabled={!noiseAndTexture.length}
+              onClick={() => update(target => {
+                filterEffectRows(target, item => item.kind !== 'noise' && item.kind !== 'texture')
+              }, '移除噪声与纹理')}
+            >
+              <Minus size={15} />
+            </button>
+          ) : (
+            <>
+              <AppSelect
+                ariaLabel={en ? 'Add Noise or Texture' : '添加噪声或纹理'}
+                value=""
+                disabled={n.effects.length >= resourceLimits().maxEffectsPerLayer}
+                options={[
+                  { value: '', label: tr('＋ 添加') },
+                  { value: 'noise', label: tr('噪声') },
+                  { value: 'texture', label: tr('纹理') },
+                ]}
+                onChange={value => {
+                  if (value === 'noise' || value === 'texture') {
+                    update(target => {
+                      if (target.effects.length < resourceLimits().maxEffectsPerLayer) target.effects.push(effect(value))
+                    }, '添加效果')
+                    setOpenSections(current => ({ ...current, noiseTexture: true }))
+                  }
+                }}
+              />
+              {cleanupDisabledEffectsButton(fx => fx.kind === 'noise' || fx.kind === 'texture')}
+            </>
+          )}
         />
         {openSections.noiseTexture && (noiseAndTexture.length > 0 ? (() => {
           const ntGroupIds = noiseAndTexture.map(entry => entry.fx.id)

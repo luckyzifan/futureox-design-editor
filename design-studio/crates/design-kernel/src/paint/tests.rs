@@ -1,4 +1,5 @@
 use super::*;
+use base64::Engine;
 
 #[test]
 fn linear_gradient_spread_methods_wrap_and_reflect_parameters() {
@@ -501,9 +502,11 @@ fn decoded_cache_pressure_preserves_borrowed_pixels_and_the_original_allowance()
     assert_eq!(images.cache.len(), 1);
     let weak = Arc::downgrade(&held);
     drop(held);
-    assert!(images.image(&png_uri(4096, 1792)).is_err());
-    assert!(weak.upgrade().is_some());
-    assert_eq!(images.resident_pixels(), 2048 * 1024);
+    // Weak image-plane cache refs must not pin a decoded surface once all strong
+    // borrowers have dropped (#5964); the 4096x1792 decode evicts it cleanly.
+    assert!(images.image(&png_uri(4096, 1792)).is_ok());
+    assert!(weak.upgrade().is_none());
+    assert_eq!(images.resident_pixels(), 4096 * 1792);
 }
 
 #[test]

@@ -34,5 +34,5 @@ for(const mode of ['fixed','hug','empty','rich-rotated','constrained'])test('leg
 for(const mode of ['rectangle','vertical','locked','fill-height'])test('legacy text fit fails closed when unsupported or locked: '+mode,async()=>{
  const d=blank('Fit reject');const n=node(mode==='rectangle'?'rectangle':'text',0,0,50,10);if(n.kind==='text'){n.text='Long text to fit';n.textStyle={...defaultTextStyle(),...(mode==='vertical'?{writingMode:'vertical' as const}:{})}}if(mode==='locked')n.locked=true;if(mode==='fill-height')n.sizing={...defaultSizing(),height:'fill'}
  d.nodes[n.id]=n;d.pages[0].children=[n.id];const e=new Editor(d);e.select([n.id]);const before=encodeDocumentBinary(e.authoredDocument)
- try{await expect(openPlugin(e,bundle('t.adjustFrameToFit()'))).rejects.toMatchObject({code:mode==='rectangle'?'invalid_value':mode==='locked'?'locked_node':'unsupported_api'});expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before);expect(e.canUndo).toBe(false)}finally{e.dispose()}
+ try{await expect(openPlugin(e,bundle('t.adjustFrameToFit()'))).rejects.toMatchObject({code:mode==='rectangle'?'plugin_error':mode==='locked'?'locked_node':'unsupported_api'});expect(encodeDocumentBinary(e.authoredDocument)).toEqual(before);expect(e.canUndo).toBe(false)}finally{e.dispose()}
 })

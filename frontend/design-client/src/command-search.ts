@@ -1775,7 +1775,8 @@ export function commandSearchEntries(
   for (const row of componentSearchRows(editor, locale, mode, entries.length, readOnlyBlock(editor, layoutContext, locale))) entries.push(row)
   // The Sketch menu and the shared catalog can expose the same visible row
   // (for example Underline on ⌘U). Keep the first presentation only.
-  entries.push(...librarySearchRows(editor, locale, layoutContext))
+  const libraryOffset = entries.length
+  entries.push(...librarySearchRows(editor, locale, layoutContext).map(entry => ({ ...entry, order: libraryOffset + entry.order })))
   const seenRows = new Set<string>()
   const seenIds = new Set<string>()
   return entries.filter(entry => {

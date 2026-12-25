@@ -104,7 +104,7 @@ test.each(['layers', 'inspector', 'canvas'] as const)('Figma %s menu keeps struc
     worldPoint={{ x: 30, y: 40 }} origin={origin} onClose={() => {}}
     onCollapseLayers={origin === 'layers' ? () => {} : undefined} />))
   const ordered = labels()
-  const structure = ['编组', '创建选区画板', '解除编组', '重命名', '转换为分区']
+  const structure = ['编组', '创建选区画板', '用分区包裹', '解除编组', '重命名', '转换为分区']
   const start = ordered.indexOf(structure[0])
   expect(ordered.slice(start, start + structure.length)).toEqual(structure)
   expect(ordered.indexOf('添加自动布局')).toBeGreaterThan(ordered.indexOf('转换为分区'))
@@ -313,12 +313,12 @@ test('the selected rectangle menu follows the Mac order and opens plugins withou
   window.addEventListener(OPEN_PLUGINS_EVENT, hear)
   await act(async () => root.render(<CanvasContextMenu editor={editor} x={40} y={40} worldPoint={{ x: 30, y: 40 }} candidates={[{ id: rect.id, name: rect.name, locked: false }]} onClose={() => {}} />))
   expect(labels()).toEqual([
-    'AI 设计助手…', 'AI 重命名选中图层',
-    '复制', '粘贴', '粘贴替换', '复制／粘贴为',
+    'AI 设计助手…', 'AI 标注队列…', 'AI 重命名选中图层',
+    '复制', '剪切', '粘贴', '粘贴到此处', '粘贴替换', '创建副本', '删除', '覆盖粘贴（保留目标）', '复制／粘贴为',
     '置于顶层', '向上一层', '向下一层', '置于底层',
-    '编组', '创建选区画板', '重命名',
+    '编组', '创建选区画板', '用分区包裹', '重命名',
     '添加自动布局', '创建组件',
-    '展平', '轮廓化描边', '用作蒙版',
+    '展平', '光栅化所选内容', '轮廓化描边', '用作蒙版',
     '显示/隐藏', '锁定/解锁', '水平翻转', '垂直翻转',
     '检查设计', '插件', '选择图层', '移动到页面',
   ])
@@ -353,13 +353,13 @@ test('mounted empty-canvas menus list the Mac Figma and Sketch rows', async () =
   expect(labels()).toContain('插件')
   await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
   expect(commands()).toEqual([
-    'paste-here', 'select-all', 'zoom-100', 'zoom-fit', 'toggle-grid', 'toggle-layout-grids', 'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-text',
+    'paste-here', 'select-all', 'zoom-100', 'zoom-fit', 'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-text',
   ])
   expect(labels()).toContain('插入画框')
   expect(labels()).toContain('命令栏…')
   await act(async () => document.querySelector<HTMLButtonElement>('[data-menu-group="view"]')!.click())
   const view = document.querySelector<HTMLElement>('.canvas-context-submenu[aria-label="查看"]')!
   expect([...view.querySelectorAll('[role="menuitemcheckbox"]')].map(item => item.getAttribute('aria-label')))
-    .toEqual(['显示标尺', '显示界面'])
+    .toEqual(['显示标尺', '网格', '布局', '显示界面'])
   interfacePreference.set({ uiMode: 'figma' })
 })

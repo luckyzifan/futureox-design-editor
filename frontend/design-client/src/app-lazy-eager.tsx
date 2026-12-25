@@ -13,4 +13,8 @@ export { ShortcutReference } from './ShortcutReference'
 export { SketchRunScriptDialog } from './SketchRunScriptDialog'
 export { SourceDocumentStatus } from './SourceDocumentStatus'
 export { ImportNotice } from './ImportNotice'
+export { SketchInsertionDialog } from './SketchInsertionDialog'
+export { SketchReplacementDialog, SketchSelectionReplacementDialog } from './SketchReplacementDialog'
+export { NewFromTemplateDialog } from './NewFromTemplateDialog'
+export { SketchTemplateReplacementDialog } from './SketchTemplateReplacementDialog'
 export function preloadEditorChunks() {}

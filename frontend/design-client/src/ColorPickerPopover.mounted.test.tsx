@@ -373,8 +373,10 @@ test('color variable search filters by name and collection, then arrow and enter
   await click(button('变量'))
   const search = dialog()!.querySelector<HTMLInputElement>('input[aria-label="搜索颜色变量"]')!
   expect(document.activeElement).toBe(search)
-  const filter = dialog()!.querySelector<HTMLSelectElement>('select[aria-label="颜色变量集合"]')!
-  await act(async () => { filter.value = 'a'; filter.dispatchEvent(new Event('change', { bubbles: true })) })
+  const filter = dialog()!.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="颜色变量集合"]')!
+  await click(filter)
+  const accentOption = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"] [role="option"]')].find(opt => opt.textContent === 'Accent')!
+  await click(accentOption)
   await type(search, 'Accent QA 4')
   expect([...dialog()!.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(option => option.dataset.variableId)).toEqual(['a4'])
   await key(search, 'ArrowDown')

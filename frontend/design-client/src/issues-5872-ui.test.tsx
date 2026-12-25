@@ -136,7 +136,7 @@ test('#5872 Windows/Linux Sketch Layer menu includes the native Pin group and Au
   const model = buildAppMenuBarModel('sketch')
   const layer = model.find(menu => menu.id === 'layer')!
   const rows = layer.items.filter(item => item.type === 'command')
-  const pins = rows.filter(item => item.type === 'command' && item.group)
+  const pins = rows.filter(item => item.type === 'command' && item.group?.en === 'Pin')
   expect(pins.map(item => item.type === 'command' ? item.command : ''))
     .toEqual([
       'auto-pin-selection', 'auto-pin-contents',

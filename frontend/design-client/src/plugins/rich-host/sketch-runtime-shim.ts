@@ -1760,7 +1760,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       sharedStyleID: function () { return host('readSketchSharedStyle', { id: node.id })?.id || null },
       stringValue: function () { return node.type === 'TEXT' ? node.characters : '' },
-      adjustFrameToFit: function () { host('sketchAdjustTextFrameToFit', { id: node.id }) },
+      ...(node.type === 'TEXT' ? { adjustFrameToFit: function () { host('sketchAdjustTextFrameToFit', { id: node.id }); return obj } } : {}),
       isEditingText: function () { return node.type === 'TEXT' && host('sketchActiveTextRange', { id: node.id }) !== null },
       editingDelegate: function () {
         if (node.type !== 'TEXT') throw new Error('invalid_value: editingDelegate requires a text layer')
