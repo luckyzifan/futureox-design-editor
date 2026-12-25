@@ -81,8 +81,8 @@ The browser page does not listen on a port and cannot host stdio. The in-app Des
 | `get_code_connect_suggestions` | local component identity, local Code Connect store | Suggest unconfirmed mappings and report unmapped local components without inventing a source; stale references are ignored. |
 | `get_figjam` | none | Listed; every call returns `unsupported_remote_capability`. Futureox has no FigJam board model. |
 | `get_motion_context` | `animation.list`, `animation.get`, `prototype.get`, `node.find` | Authored local clips, keyframes, derived CSS, and prototype interactions for `nodeId`. Not Figma timeline playback. |
-| `get_shader` | none | Listed; every call returns `unsupported_remote_capability`. Futureox has no shader source model. |
-| `list_shaders` | none | Listed; every call returns `unsupported_remote_capability`. Futureox has no shader library. |
+| `get_shader` | local `shader.get` | Reads a bounded local authored WGSL shader definition (metadata, uniform parameters, optional source) when the session exposes `shader.get`; returns `not_found` for unknown local ids. Without `shader.get` every call returns `unsupported_remote_capability`. |
+| `list_shaders` | local `shader.list` | Lists local authored WGSL shader fills/effects when the session exposes `shader.list`. This is document data, not the Figma cloud shader library; without `shader.list` every call returns `unsupported_remote_capability`. |
 | `add_code_connect_map` | local component identity, local Code Connect store | Write scope only. Stores one mapping at the current document revision; never edits the design document. |
 | `send_code_connect_mappings` | local Code Connect store | Write scope only. Confirms stored mappings at the same document revision; stale revisions return `stale_revision` and stale references return `not_found`. |
 | `weave_list_tools`, `weave_get_tool_inputs`, `weave_run_tool`, `weave_get_tool_run_output`, `weave_cancel_tool_run`, `weave_upload_asset` | none | Listed for Figma clients. Public parameter names are advertised, including `recipeId` on `weave_upload_asset` and `numberOfRuns` 1–10 on `weave_run_tool`, and are not interpreted. Every call returns `unsupported_remote_capability`; this document session exposes no Weave account, credits, hosted recipe catalog, upload ticket, or run queue. |
@@ -124,9 +124,9 @@ These names are visible in `tools/list` with their documented input schemas. Eve
 | `get_generative_plugin` | required `id`; optional 40-hex `version`, `includeSource` | No plugin source store or resource URI. |
 | `create_generative_plugin` | required `name`, `description`, `planKey` | No plugin platform or build service. |
 | `update_generative_plugin` | required `id`, `commitMessage`; `files[].path` code.ts/ui.html; optional `metadata` | No plugin source store or build service. |
-| `list_shaders` | optional `cursor` | No shader registry. |
-| `get_shader` | required `id`; optional 40-hex `version`, `includeSource` | No shader source store or resource URI. |
-| `list_file_shaders` | required `fileKey` | Local documents have no shader fills/effects; returns a typed error, not an empty success. |
+| `list_shaders` | optional `cursor` | Local desktop/Dev Mode read uses `shader.list`; remote catalog entry accepts cursor for shape compatibility. |
+| `get_shader` | required `id`; optional `version`, `includeSource` | Local desktop/Dev Mode read uses `shader.get`; remote variant accepts 40-hex version for shape compatibility. |
+| `list_file_shaders` | required `fileKey` | No remote shader registry; returns a typed `unsupported_remote_capability` error, not an empty success. |
 | `create_shader` | required `name`, `description`, `planKey`, `kind` effect/fill | No shader platform or build service. |
 | `update_shader` | required `id`, `kind`, `commitMessage`; `files[].path` main.ts; optional `metadata` with `isAnimated`/`usesMouse` | No shader source store or build service. |
 
@@ -178,7 +178,9 @@ All four tools accept the common local `sessionId` assertion. Code Connect write
 
 ### FigJam and shaders
 
-`get_figjam`, `get_shader`, and `list_shaders` are discoverable, validate their advertised arguments, and then return `unsupported_remote_capability` with `error.details.capability` and `error.details.docs`. Futureox has no FigJam board model or connectors and no shader library or shader source model. They do not call the Design API and do not modify the document.
+`get_figjam` is discoverable, validates its advertised arguments, and returns `unsupported_remote_capability` with `error.details.capability` and `error.details.docs`; Futureox has no FigJam board model or connectors.
+
+`get_shader` and `list_shaders` read local authored WGSL shader fills/effects from the open document through `shader.get` and `shader.list` when the desktop automation session exposes those read-only methods. They validate their advertised arguments before any Design API call, never contact Figma, and never modify the document. Sessions without those methods keep returning `unsupported_remote_capability`. This is local document data, not a Figma cloud shader library or shader build service.
 
 ## Futureox extension tools
 
@@ -203,7 +205,7 @@ Remote-only capabilities (listed, typed `unsupported_remote_capability` with a c
 - `export_video` (not exposed through this MCP session; the desktop app encodes with its bundled FFmpeg outside MCP)
 - `generate_figma_design`, `generate_diagram`, `generate_image`, `generate_vector_illustration`, `html_to_figma`, `send_code_to_figma`
 - `list_generative_plugins`, `get_generative_plugin`, `create_generative_plugin`, `update_generative_plugin`
-- `list_shaders`, `get_shader`, `list_file_shaders`, `create_shader`, `update_shader`
+- `list_file_shaders`, `create_shader`, `update_shader` (remote shader registry/build only; local `list_shaders`/`get_shader` read authored document shaders when the session exposes `shader.list`/`shader.get`)
 - `get_figjam` (no FigJam board model)
 
 Still absent:
@@ -215,13 +217,14 @@ Listed but unsupported (Weave, session, branch):
 - `weave_list_tools`, `weave_get_tool_inputs`, `weave_upload_asset`, `weave_run_tool`, `weave_get_tool_run_output`, `weave_cancel_tool_run`, `weave_find_model`, `weave_run_model`, and `weave_get_model_run_output` are visible in `tools/list`. Their public parameter names are advertised and not interpreted; every call returns `unsupported_remote_capability`. This document session exposes no Weave account, credits, recipe catalog, upload store, model catalog, or job queue.
 - `weave_request_report` (connected server only) is visible and returns `unsupported_remote_capability`.
 - `create_branch` (connected server only) is visible. `fileKey`, `branchName`, and optional `sessionId` are validated, then the call returns `unsupported_remote_capability`. Futureox has no branch or merge model and creates nothing.
-- `get_figjam`, `get_shader`, and `list_shaders` are visible in `tools/list`; every call returns `unsupported_remote_capability` and does not call the Design API.
+- `get_figjam` is visible in `tools/list`; every call returns `unsupported_remote_capability` and does not call the Design API. `get_shader`/`list_shaders` are visible in `tools/list` and read local authored document shaders when `shader.get`/`shader.list` are exposed, otherwise they return `unsupported_remote_capability` without calling the Design API.
 
 Partial:
 
 - `create_session` requires the open document `fileKey` and a 1–2000 character `description`, then returns that key and the active local automation transport session. Other facade tools accept the returned `sessionId`. A different `fileKey` is `file_key_mismatch`. It does not create a Figma cloud session and is not in the public tools-and-prompts index.
 - Code Connect tools read and write the host-owned bounded local store shared with the desktop Dev Mode panel when `codeConnect.*` host methods are advertised, with a process-local fallback otherwise; mappings are keyed by the live document revision and validated against local component/instance identity. There is no Figma cloud Code Connect store and no team library. The store is not part of the design document and `send_code_connect_mappings` does not modify the document.
 - `get_motion_context` reads authored local animation and prototype data and derives CSS. It is not Figma timeline playback, Motion (motion.dev) generation, or rendered output.
+- `get_shader` and `list_shaders` read local authored WGSL shader definitions when the session exposes `shader.get`/`shader.list`. They are not the Figma cloud shader library, source store, or build service.
 - `get_selection` and `open_document` are labeled Futureox extension tools, listed by default; `FUTUREOX_FIGMA_STRICT_TOOLS=1` removes them from `tools/list` only.
 
 - `use_figma` runs Plugin API JavaScript on the editor QuickJS host. The MCP process does not eval it. `description` is at most 2000 characters and `code` at most 50000. `loadAllPagesAsync`, `setPluginData`, and `createImageAsync` are unsupported.

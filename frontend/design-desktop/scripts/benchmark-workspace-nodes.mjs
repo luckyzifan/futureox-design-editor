@@ -114,7 +114,7 @@ async function camera(page, continuous) {
   await page.reload()
   await page.waitForSelector('.app-shell[data-desktop-ready="true"]', { timeout:45000 })
   if (await page.getByTestId('home-new-design').isVisible())
-    await page.locator('.local-home-file').filter({ hasText:'Synthetic' }).click({ timeout:10000 })
+    await page.locator('.local-home-file').filter({ hasText:'Synthetic' }).dblclick({ timeout:10000 })
   await page.waitForFunction(() => [...document.querySelectorAll('input')].some(el => el.value === 'Synthetic'), null, { timeout:20000 })
   const settle = () => page.waitForFunction(() => {
     const surface = document.querySelector('.kernel-presentation')?.dataset

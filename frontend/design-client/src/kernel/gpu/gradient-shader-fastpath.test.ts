@@ -88,6 +88,37 @@ test('gradientT and sketchBlurBox only evaluate the exact geometry each selected
   expect(glslBlur).not.toContain('a.w>0.5?sqrt(')
 })
 
+test('zoom blur reads the dynamic 64/100-tap Sketch stride and reduction in both backends', () => {
+  const wgslZoom = body(wgsl, 'zoomBlurPixel')
+  const glslZoom = body(glsl, 'zoomBlurPixel')
+  const glslZoomSample = body(glsl, 'zoomSample')
+  for (const source of [wgslZoom, glslZoom]) {
+    expect(source).toContain('count!=64u&&count!=100u')
+    expect(source).toContain('zoomSample(pixel,i,count,')
+    expect(source).toContain('count==100u')
+  }
+  expect(wgslZoom).toContain('vec4<f32>(0.04)')
+  expect(glslZoom).toContain('vec4(0.04)')
+  expect(glslZoom).toContain('uint count=uint(header.x)')
+  expect(glslZoom).not.toContain('min(64u')
+  expect(glslZoom).not.toContain('*64u')
+  expect(glslZoomSample).toContain('pixel.x*count+tap')
+  expect(glslZoomSample).toContain('yBase+pixel.y*count+tap')
+  expect(glslZoomSample).not.toContain('64u')
+})
+
+test('Sketch progressive Gaussian plates use the linear first-plate ramp in both backends', () => {
+  const wgslBlur = body(wgsl, 'sketchBlurBox')
+  const glslBlur = body(glsl, 'sketchBlurBox')
+  for (const source of [wgslBlur, glslBlur]) {
+    expect(source).toContain('lower=hi*(0.7/1.5);')
+    expect(source).toContain('(sigma-lower)/(hi-lower)')
+    expect(source).not.toContain('hi*0.5')
+    expect(source).not.toContain('log2(sigma/lower)')
+  }
+  expect(glslBlur).toContain('if(lo>0.){\n    float t=clamp(log2(sigma/lo)/log2(hi/lo),0.,1.);\n    return mix(keep,upper,t);\n   }')
+})
+
 test('the shader stop lookup uses binary search in both backends', () => {
   expect(wgsl).not.toContain('for(var i=1u;i<64u;i=i+1u){if(i>=count){break;}')
   expect(glsl).not.toContain('for(int i=1;i<64;i++){if(i>=count)break;vec4 l=gradientStop')

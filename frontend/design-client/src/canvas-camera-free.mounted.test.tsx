@@ -13,6 +13,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
+import { interfacePreference } from './interface-preference'
 import { blank, node, type DesignNode } from './model'
 import { isOptInFlagEnabled } from './kernel/render-flag-policy'
 
@@ -28,7 +29,7 @@ vi.mock('./kernel/Surface', async () => {
       })
     }, [props.document, props.pageId, props.view, props.width, props.height, props.presentationEpoch, props.onPresentation])
     return <div data-testid="surface-boundary" data-view={`${props.view.x},${props.view.y},${props.view.zoom}`}
-      data-grid={String(props.grid)} data-command={String(props.commandCamera)} />
+      data-grid={String(props.grid)} data-checkerboard={String(props.checkerboard)} data-command={String(props.commandCamera)} />
   } }
 })
 
@@ -57,13 +58,15 @@ beforeEach(() => {
   errors = []; const error = console.error.bind(console)
   vi.spyOn(console, 'error').mockImplementation((...args) => { errors.push(args); error(...args) })
   localStorage.clear()
+  interfacePreference.reset()
+  interfacePreference.set({uiMode:'figma'})
   editor = new Editor(blank())
   editor.set({ view: { x: 0, y: 0, zoom: 4 }, pixelGrid: false, snap: false, snapPixels: false })
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
 })
 afterEach(async () => {
   await act(async () => root.unmount()); editor.dispose(); dom.window.close()
-  vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); expect(errors).toEqual([])
+  interfacePreference.reset(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); expect(errors).toEqual([])
 })
 
 const stage = () => mount.querySelector<SVGSVGElement>('svg.stage')!
@@ -156,13 +159,31 @@ describe('camera-free shell, flag on', () => {
     await commitView({ x: 40, y: 0, zoom: 8 })
     expect(shellZoom()).toBe('8')
     expect(worldTransform().every(transform => transform.startsWith('translate(40 0) scale(8)'))).toBe(true)
-    await act(async () => { editor.set({ grid: true }) })
+    await act(async () => { editor.set({ checkerboard: true }) })
     await settle()
-    // The shell passed the new prop down; the surface leaf alone could not.
-    expect(surface().dataset.grid).toBe('true')
+    // The shell passed a current renderer-owned setting down; grid is now separate SVG chrome.
+    expect(surface().dataset.checkerboard).toBe('true')
+    expect(surface().dataset.grid).toBe('false')
     await act(async () => { editor.setViewFromCommand({ x: 60, y: 0, zoom: 8 }) })
     await settle()
     expect(surface().dataset.command).toBe('true')
+  })
+
+  test('Sketch square grid is rendered by SVG chrome, not the kernel surface', async () => {
+    interfacePreference.set({uiMode:'sketch'})
+    await mountCanvas([node('rectangle', 0, 0, 100, 80)], [])
+    await act(async () => { editor.set({grid:false,showAuthoredLayout:false}) })
+    await settle()
+    expect(mount.querySelector('[data-sketch-regular-grid]')).toBeNull()
+    await act(async () => { editor.set({grid:true}) })
+    await settle()
+    expect(surface().dataset.grid).toBe('false')
+    const grid=mount.querySelector('[data-sketch-regular-grid]')
+    expect(grid).not.toBeNull()
+    expect(grid?.querySelector('pattern')).not.toBeNull()
+    await act(async () => { editor.set({grid:false}) })
+    await settle()
+    expect(mount.querySelector('[data-sketch-regular-grid]')).toBeNull()
   })
 
   test('a tool outside the navigation allowlist keeps the legacy per-frame render', async () => {

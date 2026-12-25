@@ -20,7 +20,8 @@ import { copyReferencedRasterAssets } from './raster-assets'
 import { effectiveComponentProperties, remapReferences } from './components'
 import { prototypeInteractionsReference } from './prototype-logic'
 import { interfacePreference } from './interface-preference'
-import { removeVariantAxisBindingPaths, renameVariantAxisBindingPaths, variantBindingAxis } from './variant-binding-paths'
+import { findComponentPage } from './component-pages'
+import { migrateVariantAxisBindings, type VariantAxisMigration } from './variant-binding-paths'
 export type VariableValue = string | number | boolean | { alias: string }
 export type VariableCodeSyntax = { WEB?: string; ANDROID?: string; iOS?: string }
 export const MOTION_VARIABLE_SCHEMA = 36
@@ -991,12 +992,50 @@ export function styleBindableSlots(style: DesignSystem['styles'][string]): Style
           { path: `effects.${i}.spread`, kind: 'number', labelZh: `阴影 ${i + 1} 扩展`, labelEn: `Shadow ${i + 1} spread` },
           { path: `effects.${i}.x`, kind: 'number', labelZh: `阴影 ${i + 1} 偏移 X`, labelEn: `Shadow ${i + 1} X` },
           { path: `effects.${i}.y`, kind: 'number', labelZh: `阴影 ${i + 1} 偏移 Y`, labelEn: `Shadow ${i + 1} Y` },
+          { path: `effects.${i}.opacity`, kind: 'number', labelZh: `阴影 ${i + 1} 不透明度`, labelEn: `Shadow ${i + 1} opacity` },
         )
       } else if (e.kind === 'blur' || e.kind === 'background-blur' || e.kind === 'gaussian-blur') {
-        slots.push({ path: `effects.${i}.radius`, kind: 'number', labelZh: `模糊 ${i + 1} 半径`, labelEn: `Blur ${i + 1} radius` })
-      }
-      if (e.kind === 'glass' && e.glass?.tintColor) {
-        slots.push({ path: `effects.${i}.glass.tintColor`, kind: 'color', labelZh: `玻璃 ${i + 1} 染色`, labelEn: `Glass ${i + 1} tint` })
+        slots.push(
+          { path: `effects.${i}.radius`, kind: 'number', labelZh: `模糊 ${i + 1} 半径`, labelEn: `Blur ${i + 1} radius` },
+          { path: `effects.${i}.opacity`, kind: 'number', labelZh: `模糊 ${i + 1} 不透明度`, labelEn: `Blur ${i + 1} opacity` },
+        )
+      } else if (e.kind === 'glass') {
+        slots.push(
+          { path: `effects.${i}.radius`, kind: 'number', labelZh: `玻璃 ${i + 1} 磨砂`, labelEn: `Glass ${i + 1} frost` },
+          { path: `effects.${i}.amount`, kind: 'number', labelZh: `玻璃 ${i + 1} 强度`, labelEn: `Glass ${i + 1} amount` },
+          { path: `effects.${i}.opacity`, kind: 'number', labelZh: `玻璃 ${i + 1} 不透明度`, labelEn: `Glass ${i + 1} opacity` },
+        )
+        if (e.glass) {
+          slots.push(
+            { path: `effects.${i}.glass.depth`, kind: 'number', labelZh: `玻璃 ${i + 1} 深度`, labelEn: `Glass ${i + 1} depth` },
+            { path: `effects.${i}.glass.splay`, kind: 'number', labelZh: `玻璃 ${i + 1} 光线扩散`, labelEn: `Glass ${i + 1} splay` },
+            { path: `effects.${i}.glass.refraction`, kind: 'number', labelZh: `玻璃 ${i + 1} 折射`, labelEn: `Glass ${i + 1} refraction` },
+            { path: `effects.${i}.glass.dispersion`, kind: 'number', labelZh: `玻璃 ${i + 1} 色散`, labelEn: `Glass ${i + 1} dispersion` },
+            { path: `effects.${i}.glass.lightAngle`, kind: 'number', labelZh: `玻璃 ${i + 1} 光线角度`, labelEn: `Glass ${i + 1} light angle` },
+            { path: `effects.${i}.glass.lightIntensity`, kind: 'number', labelZh: `玻璃 ${i + 1} 照明强度`, labelEn: `Glass ${i + 1} light intensity` },
+            { path: `effects.${i}.glass.tintColor`, kind: 'color', labelZh: `玻璃 ${i + 1} 染色`, labelEn: `Glass ${i + 1} tint` },
+          )
+        }
+      } else if (e.kind === 'noise') {
+        slots.push(
+          { path: `effects.${i}.color`, kind: 'color', labelZh: `噪点 ${i + 1} 颜色`, labelEn: `Noise ${i + 1} color` },
+          { path: `effects.${i}.amount`, kind: 'number', labelZh: `噪点 ${i + 1} 密度`, labelEn: `Noise ${i + 1} density` },
+          { path: `effects.${i}.opacity`, kind: 'number', labelZh: `噪点 ${i + 1} 不透明度`, labelEn: `Noise ${i + 1} opacity` },
+        )
+        if (e.noise) {
+          slots.push(
+            { path: `effects.${i}.noise.density`, kind: 'number', labelZh: `噪点 ${i + 1} 颗粒密度`, labelEn: `Noise ${i + 1} grain density` },
+            { path: `effects.${i}.noise.noiseSize`, kind: 'number', labelZh: `噪点 ${i + 1} 尺寸`, labelEn: `Noise ${i + 1} size` },
+          )
+        }
+      } else if (e.kind === 'texture') {
+        slots.push(
+          { path: `effects.${i}.radius`, kind: 'number', labelZh: `纹理 ${i + 1} 半径`, labelEn: `Texture ${i + 1} radius` },
+          { path: `effects.${i}.opacity`, kind: 'number', labelZh: `纹理 ${i + 1} 不透明度`, labelEn: `Texture ${i + 1} opacity` },
+        )
+        if (e.texture) {
+          slots.push({ path: `effects.${i}.texture.noiseSize`, kind: 'number', labelZh: `纹理 ${i + 1} 尺寸`, labelEn: `Texture ${i + 1} size` })
+        }
       }
     })
   } else if (style.kind === 'text') {
@@ -1046,7 +1085,7 @@ export function resolveStylePreviewColor(
     }
   }
   if (field === 'effects') {
-    const bound = resolveVar('effects.0.color')
+    const bound = resolveVar('effects.0.color') ?? resolveVar('effects.0.glass.tintColor')
     if (bound) return bound
     if (Array.isArray(style.value)) {
       const first = style.value[0] as { color?: string } | undefined
@@ -2201,58 +2240,21 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
   // instance bindings atomically so a rejected Rust validation never leaves
   // the whole release un-installable.
   if (previousAxes.size) {
-    const renameAxes = new Map<string, string>()
-    const removedAxes = new Set<string>()
+    const migrations = new Map<string, VariantAxisMigration>()
     for (const [local, oldKeys] of previousAxes) {
       const nextKeys = Object.keys(doc.nodes[local]?.component?.variants ?? {})
       const oldSet = new Set(oldKeys), nextSet = new Set(nextKeys)
-      for (const key of oldKeys) if (!nextSet.has(key)) removedAxes.add(key)
+      const renames = new Map<string, string>()
+      const removed = new Set<string>()
       const unmatchedOld = oldKeys.filter(key => !nextSet.has(key))
       const unmatchedNew = nextKeys.filter(key => !oldSet.has(key))
       if (unmatchedOld.length && unmatchedOld.length === unmatchedNew.length)
-        unmatchedOld.forEach((key, index) => renameAxes.set(key, unmatchedNew[index]))
+        unmatchedOld.forEach((key, index) => renames.set(key, unmatchedNew[index]))
+      else for (const key of unmatchedOld) removed.add(key)
+      if (renames.size || removed.size)
+        migrations.set(local, { renames, removed, validAxes: nextSet })
     }
-    const allAxes = new Set<string>()
-    for (const n of Object.values(doc.nodes)) if (n.component) for (const axis of Object.keys(n.component.variants)) allAxes.add(axis)
-    const reconcile = (bindings: Record<string, string> | undefined, valid?: Set<string>) => {
-      if (!bindings) return undefined
-      const next: Record<string, string> = {}
-      let changed = false
-      for (const [path, variable] of Object.entries(bindings)) {
-        const axis = path.startsWith('componentVariants.') ? variantBindingAxis(path) : undefined
-        if (!axis) { next[path] = variable; continue }
-        const rename = renameAxes.get(axis)
-        const candidateAxis = rename ?? axis
-        const allowed = valid ? valid.has(candidateAxis)
-          : removedAxes.has(axis) ? (!!rename && allAxes.has(candidateAxis))
-          : (allAxes.has(candidateAxis) || !!rename)
-        if (!allowed) {
-          changed = true
-          continue
-        }
-        const nextPath = `componentVariants.${candidateAxis}`
-        if (nextPath !== path) changed = true
-        next[nextPath] = variable
-      }
-      return changed ? next : bindings
-    }
-    for (const n of Object.values(doc.nodes)) {
-      if (!n.instance) continue
-      const validRoot = new Set(Object.keys(doc.nodes[n.instance.componentId]?.component?.variants ?? {}))
-      const nodeBindings = reconcile(n.bindings, validRoot)
-      if (nodeBindings) {
-        if (Object.keys(nodeBindings).length) n.bindings = nodeBindings
-        else delete n.bindings
-      }
-      for (const [path, ov] of Object.entries(n.instance.overrides)) {
-        if (!ov || typeof ov !== 'object' || Array.isArray(ov)) continue
-        const bindings = (ov as { bindings?: Record<string, string> }).bindings
-        if (!bindings) continue
-        const next = reconcile(bindings, path === '$root' ? validRoot : undefined)
-        if (next && Object.keys(next).length) (ov as { bindings?: Record<string, string> }).bindings = next
-        else delete (ov as { bindings?: Record<string, string> }).bindings
-      }
-    }
+    migrateVariantAxisBindings(doc, migrations)
   }
   // Copy only provenance for installed authored nodes, remapped to their
   // stable local identities. Document-level foreign containers are not merged.
@@ -2352,12 +2354,17 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
   }
   page.children.push(...roots)
   if (topRetainedRoots.length) {
+    const metadata = sketchMetadata(doc)
     for (const id of retainedAll) {
       const node = doc.nodes[id]
-      if (!node?.bindings) continue
-      for (const field of ['sketchForeignLibraryID','sketchForeignSymbolRaw','sketchForeignVariantSetRaw','sketchInstalledWireID','sketchLibrarySource'])
-        delete node.bindings[field]
-      if (!Object.keys(node.bindings).length) delete node.bindings
+      const entry = metadata[id]
+      for (const field of ['sketchForeignLibraryID','sketchForeignSymbolRaw','sketchForeignVariantSetRaw','sketchInstalledWireID','sketchLibrarySource']) {
+        if (node?.bindings && Object.hasOwn(node.bindings, field)) delete node.bindings[field]
+        if (entry?.bindings && Object.hasOwn(entry.bindings, field)) delete entry.bindings[field]
+      }
+      if (node?.bindings && !Object.keys(node.bindings).length) delete node.bindings
+      if (entry?.bindings && !Object.keys(entry.bindings).length) delete entry.bindings
+      if (entry && !Object.keys(entry).length) delete metadata[id]
     }
     const reserved = new Set<string>([page.id])
     for (const lib of Object.values(s.libraries)) if (lib.pageId) reserved.add(lib.pageId)
@@ -2367,7 +2374,7 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage, designSna
     const figDoc = s.sketchContainers?.figDocument as { internalPages?: string[] } | undefined
     if (Array.isArray(figDoc?.internalPages)) for (const id of figDoc.internalPages) reserved.add(id)
     const english = interfacePreference.getSnapshot().locale === 'en'
-    let localPage = doc.pages.find(candidate => ['Components', '组件'].includes(candidate.name) && !reserved.has(candidate.id))
+    let localPage = findComponentPage(doc, reserved)
     if (!localPage) {
       localPage = { id: uid(), name: english ? 'Components' : '组件', background: '#ffffff', children: [] }
       doc.pages.push(localPage)

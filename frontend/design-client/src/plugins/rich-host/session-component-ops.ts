@@ -32,6 +32,16 @@ export function operationsNeedPendingFonts(
   if (ops.some(op => {
     if (op.method === 'style.create') return op.params?.kind === 'text' && referencesUnapplied(op.params.value)
     if (op.method === 'style.update') return referencesUnapplied(op.params?.value)
+    if (op.method === 'node.create' || op.method === 'node.update') {
+      const patch = op.params?.patch
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return false
+      const node = patch as Record<string, unknown>
+      // A text geometry getter can resolve the draft immediately after these
+      // writes. Stage referenced faces first, rather than letting layout see
+      // a font ID with no bytes until the final commit.
+      return referencesUnapplied(node.textStyle) ||
+        (Array.isArray(node.textRuns) && node.textRuns.some(referencesUnapplied))
+    }
     return false
   })) return true
   const draftHasPendingTextStyle = Object.values(doc.designSystem?.styles ?? {})

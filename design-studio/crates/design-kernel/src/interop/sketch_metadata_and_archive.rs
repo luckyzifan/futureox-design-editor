@@ -2343,6 +2343,15 @@ pub(super) fn import_sketch_parts(
     if doc.nodes.values().any(|n| n.fixed_to_viewport.is_some()) || doc.requires_schema37() {
         version = version.max(37);
     }
+    if doc.nodes.values().any(|n| n.path_offset != 0.) {
+        version = version.max(10);
+    }
+    if doc.nodes.values().any(|n| n.sticky_scroll.is_some()) {
+        version = version.max(39);
+    }
+    if doc.requires_schema43() {
+        version = version.max(43);
+    }
     if doc.requires_schema38()
         || doc.nodes.values().any(|n| {
             n.layout
@@ -2362,6 +2371,7 @@ pub(super) fn import_sketch_parts(
     {
         version = version.max(38);
     }
+    if doc.requires_schema43() { version = version.max(43); }
     doc.schema_version = version;
     if promote_extended_srgb_color_management(&mut doc) {
         doc.schema_version = doc.schema_version.max(3);

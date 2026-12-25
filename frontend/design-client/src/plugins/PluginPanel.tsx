@@ -35,7 +35,8 @@ import { isNativePluginManifest, parseNativePluginManifest, type NativePluginMan
 import { createNativeDocumentTransaction } from './native-plugin-rpc'
 import { pluginEditorEvents } from './rich-host/ui-document'
 import { samplePlugin, upgradeLegacyBundledSampleFiles } from './sample-plugin'
-import { clearLastPlugin, rememberLastPlugin } from './last-plugin'
+import { clearLastPlugin, lastPluginLaunch, rememberLastPlugin } from './last-plugin'
+import type { PluginDevAction } from './open-plugins'
 import { currentSketchTheme } from '../sketch-appearance'
 import './plugin-panel.css'
 
@@ -48,6 +49,12 @@ const copy = {
     archive: '加载插件压缩包…',
     stop: '停止插件',
     finished: (name: string) => `插件已结束：${name}`,
+    console: '插件控制台',
+    consoleToggle: '显示/隐藏控制台',
+    consoleEmpty: '暂无控制台输出。',
+    clearConsole: '清除控制台',
+    hotReloadUnavailable: '找不到可热重载的本机插件。',
+    hotReloaded: (name: string) => `已重新加载插件：${name}`,
     applySketchSelection: '对新选区运行插件动作',
     chooseSketchSelection: '请先在当前页面选择目标图层。',
     startSelectionListener: '启用监听',
@@ -191,6 +198,12 @@ const copy = {
     archive: 'Load plugin archive…',
     stop: 'Stop plugin',
     finished: (name: string) => `Plugin finished: ${name}`,
+    console: 'Plugin console',
+    consoleToggle: 'Show/Hide console',
+    consoleEmpty: 'No console output yet.',
+    clearConsole: 'Clear console',
+    hotReloadUnavailable: 'No local plugin is available to hot reload.',
+    hotReloaded: (name: string) => `Reloaded plugin: ${name}`,
     applySketchSelection: 'Run plugin action on the new selection',
     chooseSketchSelection: 'Select the target layers on the current page first.',
     startSelectionListener: 'Start listening',
@@ -514,10 +527,11 @@ function pluginApiIdentifier(api: string): ReactNode[] {
   return nodes
 }
 
-export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, open = true, onClose, returnFocus = null }: {
+export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, devAction = null, open = true, onClose, returnFocus = null }: {
   editor: Editor
   desktop?: DesktopBridge
   launch?: { grant?: string; pluginId?: string; command?: string; token: number } | null
+  devAction?: { action: PluginDevAction; token: number } | null
   /** Closing hides the manager while a running plugin keeps its UI window. */
   open?: boolean
   onClose: () => void
@@ -548,6 +562,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     | { kind: 'desktop-archive' }
     | null
   >(null)
+  const [consoleOpen, setConsoleOpen] = useState(false)
+  const [consoleLogs, setConsoleLogs] = useState<string[]>([])
   const [running, setRunning] = useState(false)
   const runningRef = useRef(false)
   const [runningGrant, setRunningGrant] = useState<string | null>(null)
@@ -956,6 +972,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }, [open])
   const archive = useRef<HTMLInputElement>(null)
   const launchSeen = useRef<number | null>(null)
+  const devActionSeen = useRef<number | null>(null)
   const runListedRef = useRef<(plugin: DeclaredPlugin, launch?: PluginLaunchMode, command?: string, request?: number) => Promise<void>>(async () => {})
   const generation = useRef(0)
   // Tracks the latest user/menu launch intent across async manifest/archive
@@ -1097,6 +1114,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     setStatus('')
     setError('')
     setWarnings([])
+    setConsoleLogs([])
     setSketchContinuation(null)
     stopRef.current(true)
   }, [mode, uiMode])
@@ -1109,6 +1127,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     setStatus('')
     setError('')
     setWarnings([])
+    setConsoleLogs([])
     stopRef.current()
   }, [editor])
 
@@ -1462,6 +1481,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     setError('')
     setStatus('')
     setWarnings(initialWarnings)
+    setConsoleLogs([])
     changeRunning(true, source && 'folderGrant' in source ? source.folderGrant : null)
     const abort = new AbortController()
     runAbort.current = abort
@@ -1606,6 +1626,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           if (pending && typeof pending.then === 'function') void pending.catch(() => {})
         },
         onNotify: message => { if (token === generation.current) { notified = true; setStatus(message) } },
+        onLog: message => {
+          if (token === generation.current) setConsoleLogs(previous => previous.length >= PLUGIN_LIMITS.logLines ? previous : [...previous, message])
+        },
+        onLogClear: () => { if (token === generation.current) setConsoleLogs([]) },
         onUi: ui => {
           if (token !== generation.current) return
           const previous = uiState.current
@@ -2215,6 +2239,43 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     }
   }
 
+  async function hotReloadPlugin() {
+    const plugins = desktop?.plugins
+    if (!plugins) { setError(text.hotReloadUnavailable); return }
+    const last = lastPluginLaunch(uiMode)
+    const targetId = activePluginId.current ?? last?.pluginId
+    const targetGrant = runningGrantRef.current ?? last?.grant
+    if (!targetId && !targetGrant) { setError(text.hotReloadUnavailable); return }
+    let entries: DeclaredPlugin[] | null = null
+    if (plugins.list) {
+      try {
+        const result = await plugins.list()
+        if (result.status !== 'ok') { setError(text.hotReloadUnavailable); return }
+        entries = acceptedDeclaredPluginsForHost(result.plugins, editorType)
+        setEnabled(entries)
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause))
+        return
+      }
+    }
+    const source = entries ?? enabled
+    const plugin = (targetId ? source?.find(item => item.id === targetId) : undefined) ??
+      (targetGrant ? source?.find(item => item.grant === targetGrant) : undefined)
+    if (!plugin || plugin.disabled) { setError(text.hotReloadUnavailable); return }
+    const command = last && ((targetId && last.pluginId === targetId) || (targetGrant && last.grant === targetGrant))
+      ? last.command : undefined
+    setStatus(text.hotReloaded(plugin.name))
+    await runListed(plugin, mode, command)
+  }
+
+  useEffect(() => {
+    if (!open || !devAction || devActionSeen.current === devAction.token) return
+    devActionSeen.current = devAction.token
+    if (devAction.action === 'toggle-console') { setConsoleOpen(value => !value); return }
+    if (devAction.action === 'import-plugin') { void loadFolder(); return }
+    if (devAction.action === 'hot-reload') { void hotReloadPlugin(); return }
+  }, [devAction, open, enabled, desktop, editor, mode, uiMode])
+
   const discoverView = (
     <div id="plugin-panel-discover" role="tabpanel" aria-labelledby="plugin-tab-discover" className="plugin-tab-panel plugin-discover-view">
       <div className="plugin-catalog-toolbar">
@@ -2710,7 +2771,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                 {visible.map(plugin => {
                   const hasWildcard = manifestDeclaresWildcardNetwork(plugin.manifestText)
                   const canQueueCommandChoice = !plugin.sketchSelectionActionOnly && declaredPluginHasCommands(plugin)
-                  const isRunningPlugin = running && runningGrant === plugin.grant
+                  const isRunningPlugin = running && (runningGrant ? runningGrant === plugin.grant : activePluginId.current === plugin.id)
                   return (
                     <li key={plugin.grant}>
                       <div className="plugin-local-meta">
@@ -2871,6 +2932,15 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             </div>)}
             {codegen.every(output => !output.error && !output.sections.length) ? <p>{text.codegenEmpty}</p> : null}
           </section> : null}
+          {consoleOpen ? <section className="dialog-card plugin-console" data-testid="plugin-console" aria-label={text.console}>
+            <div className="dialog-row" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3>{text.console}</h3>
+              <button type="button" data-testid="plugin-console-clear" onClick={() => setConsoleLogs([])}>{text.clearConsole}</button>
+            </div>
+            {consoleLogs.length
+              ? <pre data-testid="plugin-console-logs">{consoleLogs.join('\n')}</pre>
+              : <p>{text.consoleEmpty}</p>}
+          </section> : null}
           <details className="dialog-details">
             <summary>{text.coverageSummary(counts.supported, counts.partial, counts.unsupported)}</summary>
             <div className="dialog-details-body">
@@ -2898,6 +2968,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             {desktop?.plugins?.showFolder ? (
               <button type="button" data-testid="plugin-show-folder" onClick={() => void openPluginsFolder()}>{text.showFolder}</button>
             ) : null}
+            <button type="button" data-testid="plugin-toggle-console" aria-expanded={consoleOpen} onClick={() => setConsoleOpen(value => !value)}>{text.consoleToggle}</button>
             <HostFileInput ref={archive} hidden accept=".zip,.figma,.sketchplugin,.nativeplugin,application/zip" data-testid="plugin-archive" onFiles={files => {
               const file = files[0]
               if (file) void loadArchive(file)

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { isSafePrototypeUrl } from './prototype'
+import { isSafePrototypeUrl, normalizeSafePrototypeUrl } from './prototype'
 
 /** Draft-first URL editor: intermediate empty or incomplete text stays local
  * and never reaches the atomic prototype validator. Blur/Enter commits only a
@@ -21,12 +21,18 @@ export function PrototypeOpenLinkEditor({ url, openInNewTab, urlLabel, newTabLab
     setError('')
   }, [url])
   const commit = () => {
-    if (!isSafePrototypeUrl(draft)) {
+    const normalized = normalizeSafePrototypeUrl(draft)
+    if (!normalized || !isSafePrototypeUrl(normalized)) {
       setError('Invalid external prototype URL or target')
       return
     }
-    const failure = onCommit(draft)
-    setError(failure ?? '')
+    const failure = onCommit(normalized)
+    if (failure) {
+      setError(failure)
+      return
+    }
+    setDraft(normalized)
+    setError('')
   }
   return (
     <div className="prototype-open-link-editor">

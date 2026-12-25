@@ -252,6 +252,13 @@ function build111LikeFixture() {
       key: '1:1',
     }
   })
+  const canvasSnapshot = vi.fn(async (req?: { expectedRevision?: number; materialKeys?: string[] }) => ({
+    status: 'ok' as const,
+    ...snapshot,
+    revision: req?.expectedRevision ?? currentStatus.revision,
+    token: `snap-111-${req?.expectedRevision ?? currentStatus.revision}-${req?.materialKeys?.join(',') ?? 'full'}`,
+    ...(req?.materialKeys ? { materialKeys: req.materialKeys, roots: req.materialKeys.length } : {}),
+  }))
   const bridge = {
     open: async () => ({ status: 'ok' as const, ...currentStatus }),
     canvasLayout: async () => ({
@@ -263,12 +270,7 @@ function build111LikeFixture() {
       boundsAreLayoutHints: true as const,
       bounds: overviewBounds,
     }),
-    canvasSnapshot: async (req?: { expectedRevision?: number }) => ({
-      status: 'ok' as const,
-      ...snapshot,
-      revision: req?.expectedRevision ?? currentStatus.revision,
-      token: `snap-111-${req?.expectedRevision ?? currentStatus.revision}`,
-    }),
+    canvasSnapshot,
     scene: sceneMock,
     sceneCommit,
     children: async () => ({ status: 'ok' as const, items: [], total: 0, hasMore: false }),
@@ -287,6 +289,7 @@ function build111LikeFixture() {
     bridge,
     sceneMock,
     sceneCommit,
+    canvasSnapshot,
   }
 }
 
@@ -407,6 +410,10 @@ test('Figma layout on source canvas keeps select tool active, rebases camera wit
   const backBtn = document.querySelector<HTMLButtonElement>('button[data-source-page-picker]')!
   await act(async () => backBtn.click())
   await settle(() => !!liveBinding.source?.nativeCanvas)
+  expect(f.sceneCommit).toHaveBeenCalledTimes(1)
+  expect(f.canvasSnapshot.mock.calls.some(([request]) =>
+    request?.expectedRevision === 1 && request.materialKeys?.join(',') === f.item.key)).toBe(true)
+  expect(liveBinding.source!.nativeCanvas!.snapshot.materialKeys).toEqual([f.item.key])
   act(() => {
     editor.set({ view: { x: -1000, y: -500, zoom: 0.5 } })
   })

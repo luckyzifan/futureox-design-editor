@@ -95,3 +95,48 @@ test('a click whose destination is missing stays a source receipt', () => {
     trigger: 'ON_CLICK', destinationId: '9:9', navigation: 'NAVIGATE', transition: 'DISSOLVE', duration: 0.3,
   }])
 })
+
+test('animation bridge actions resolve against retained clips and stay receipts when the clip is absent', () => {
+  const doc = blank('FIG motion')
+  const box = node('rectangle', 0, 0, 40, 40)
+  doc.nodes = { [box.id]: box }
+  doc.pages[0].children = [box.id]
+  doc.animations = [{
+    id: 'intro', name: 'Intro', pageId: doc.pages[0].id, durationMs: 1000, delayMs: 0,
+    repeat: 'once', tracks: [{
+      nodeId: box.id, rotationTurns: 0, keyframes: [
+        { timeMs: 0, value: {} as never, easing: { kind: 'linear' } },
+        { timeMs: 1000, value: {} as never, easing: { kind: 'linear' } },
+      ],
+    }],
+  }]
+  const records = new Map<string, unknown>([['1:2', {
+    type: 'RECTANGLE',
+    prototypeInteractions: [{
+      event: { interactionType: 'ON_CLICK' },
+      actions: [
+        { connectionType: 'OBJECT_ANIMATION', clipId: 'intro', state: 'PLAY' },
+        { connectionType: 'OBJECT_ANIMATION', clipId: 'intro', state: 'PAUSE' },
+        { connectionType: 'UPDATE_ANIMATION_TIMELINE_STATE', clipId: 'intro', timelineState: 'STOP' },
+      ],
+    }],
+  }]])
+  const imported = assembleFigPrototype(doc, records, new Map([['1:2', box.id]]))
+  expect(imported.status).toBe('playable')
+  expect(imported.receipts).toEqual([])
+  expect(doc.prototype?.interactions[box.id][0].actions).toEqual([
+    { kind: 'play-animation', clipId: 'intro' },
+    { kind: 'pause-animation', clipId: 'intro' },
+    { kind: 'stop-animation', clipId: 'intro' },
+  ])
+  doc.animations = []
+  const missing = assembleFigPrototype(doc, new Map([['1:2', {
+    type: 'RECTANGLE',
+    prototypeInteractions: [{
+      event: { interactionType: 'ON_CLICK' },
+      actions: [{ connectionType: 'OBJECT_ANIMATION', clipId: 'intro', state: 'PLAY' }],
+    }],
+  }]]), new Map([['1:2', box.id]]))
+  expect(missing.status).toBe('unplayable')
+  expect(missing.receipts).toHaveLength(1)
+})

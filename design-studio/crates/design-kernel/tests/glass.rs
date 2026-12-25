@@ -1202,3 +1202,88 @@ fn sketch_glass_2676_export_backdrop_matches_native_samples_and_controls() {
         "plain Figma glass keeps capture replay"
     );
 }
+
+fn shadow_glass_doc(shadow: Value) -> Value {
+    json!({
+        "schemaVersion": 5, "id": "glass-shadow", "name": "Glass shadow",
+        "pages": [{"id": "p", "name": "Page", "children": ["glass"], "background": "#ffffff"}],
+        "nodes": {
+            "glass": {
+                "id": "glass", "kind": "rectangle", "width": 24, "height": 18,
+                "transform": [1, 0, 0, 1, 12, 8],
+                "fills": [{"kind": "solid", "color": "#ff0000", "visible": false}],
+                "effects": [
+                    {
+                        "kind": "glass", "visible": true, "radius": 0, "amount": 0, "opacity": 1,
+                        "color": "#000000", "sketchBackdrop": true,
+                        "glass": {
+                            "depth": 8, "refraction": 0.5, "dispersion": 0,
+                            "lightAngle": 45, "lightIntensity": 0, "material": "clear"
+                        }
+                    },
+                    shadow
+                ]
+            }
+        }
+    })
+}
+
+#[test]
+fn clear_glass_shadow_casts_body_silhouette_with_light_disabled() {
+    let shadow = json!({
+        "kind": "shadow", "visible": true, "x": 0, "y": 8, "radius": 0, "spread": 0,
+        "color": "#000000", "opacity": 1, "shadowKnockout": true, "sketchShadowOffset": true
+    });
+    let doc = shadow_glass_doc(shadow);
+    for profile in ["analytic", "figmaSubpixel"] {
+        let bytes = engine(&doc).render(&options(profile, 1)).unwrap();
+        let px = |x: usize, y: usize| {
+            let i = (y * 48 + x) * 4;
+            [bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]
+        };
+        // Clear glass on a transparent backdrop leaves the lens interior
+        // transparent and knocks the outer shadow out of the body; the body
+        // silhouette still casts the full offset shadow strip below it.
+        assert_eq!(px(24, 16)[3], 0, "{profile}: lens interior must stay transparent");
+        for y in 27..33 {
+            for x in 14..34 {
+                assert_eq!(px(x, y), [0, 0, 0, 255], "{profile}: hollow shadow at ({x},{y})");
+            }
+        }
+        assert_eq!(px(5, 16)[3], 0, "{profile}: shadow leaked beside the form");
+    }
+}
+
+#[test]
+fn clear_glass_shadow_behind_node_and_spread_use_the_body_silhouette() {
+    let behind = json!({
+        "kind": "shadow", "visible": true, "x": 0, "y": 8, "radius": 0, "spread": 0,
+        "color": "#000000", "opacity": 1, "showShadowBehindNode": true
+    });
+    let doc = shadow_glass_doc(behind);
+    for profile in ["analytic", "figmaSubpixel"] {
+        let bytes = engine(&doc).render(&options(profile, 1)).unwrap();
+        let px = |x: usize, y: usize| {
+            let i = (y * 48 + x) * 4;
+            [bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]
+        };
+        // `showShadowBehindNode: true` keeps the offset shadow visible
+        // through the transparent lens body.
+        assert_eq!(px(24, 22), [0, 0, 0, 255], "{profile}: shadow missing behind glass");
+        assert_eq!(px(5, 16)[3], 0, "{profile}: shadow outside the form");
+    }
+
+    let spread = json!({
+        "kind": "shadow", "visible": true, "x": 0, "y": 0, "radius": 0, "spread": 4,
+        "color": "#000000", "opacity": 1, "shadowKnockout": true, "sketchShadowOffset": true
+    });
+    let doc = shadow_glass_doc(spread);
+    for profile in ["analytic", "figmaSubpixel"] {
+        let bytes = engine(&doc).render(&options(profile, 1)).unwrap();
+        let alpha = |x: usize, y: usize| bytes[(y * 48 + x) * 4 + 3];
+        assert_eq!(alpha(24, 16), 0, "{profile}: spread leaked inside the lens");
+        assert_eq!(alpha(10, 16), 255, "{profile}: spread contour missing beside the lens");
+        assert_eq!(alpha(24, 6), 255, "{profile}: spread contour missing above the lens");
+        assert_eq!(alpha(5, 16), 0, "{profile}: spread escaped its contour");
+    }
+}

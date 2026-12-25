@@ -6,7 +6,7 @@ import { CalculatedDimension, NumberField } from './fields'
 import { UnitNumberField } from './UnitNumberField'
 import { propertyUnits, type PropertyUnits } from './property-units'
 import { canAutoPinChild } from './layout-constraints'
-import { propertyExpression } from './numeric-expression'
+import { propertyExpression, type NumericVariables } from './numeric-expression'
 import { sketchAnchorSize, sketchNumericAnchor } from './sketch-numeric-anchor'
 import { resizeNodeDimension, selectionMetric, setNodePosition } from './selection-properties'
 import { rotateNode, rotateNodeAroundWorld, selectionLocalBounds, selectionParentBounds } from './canvas-view'
@@ -19,6 +19,7 @@ import { usePropertyText } from './property-interface-messages'
 import { BlurEffectPanel } from './BlurEffectPanel'
 
 type ResolveInput = ComponentProps<typeof NumberField>['resolveInput']
+type PositionOffset = { x: number; y: number }
 type UpdateBounds = (edit: (node: DesignNode) => void, label?: string) => void
 type LiveOverlay = { transform?: Matrix; width?: number; height?: number }
 
@@ -29,6 +30,22 @@ function overlayLiveNode(node: DesignNode, live: LiveOverlay | undefined): Desig
     ...(live.transform ? { transform: live.transform } : {}),
     ...(live.width !== undefined ? { width: live.width } : {}),
     ...(live.height !== undefined ? { height: live.height } : {}),
+  }
+}
+
+function sketchGeometryVariables(
+  doc: DesignDocument,
+  nodeId: string,
+  liveNode: DesignNode,
+  units: PropertyUnits,
+  positionOffset: PositionOffset,
+): NumericVariables {
+  const bounds = selectionParentBounds(doc, nodeId)
+  return {
+    w: selectionMetric(liveNode, 'width', doc, units),
+    h: selectionMetric(liveNode, 'height', doc, units),
+    x: (bounds.x + positionOffset.x) * units.parentX,
+    y: (bounds.y + positionOffset.y) * units.parentY,
   }
 }
 
@@ -83,12 +100,13 @@ export function LivePositionFields({
 }) {
   const live = useLiveOverlay(editor, activeNodeId, page, doc.id, doc, node, parents)
   const bounds = selectionParentBounds(live.geometryDocument, node.id)
+  const variables = sketchGeometryVariables(live.geometryDocument, node.id, live.liveNode, live.units, positionOffset)
   return <>
     <NumberField historyLabel="X" diagnosticFamily={2} unit="length" label="X" value={(bounds.x + positionOffset.x) * live.units.parentX}
-      resolveInput={sketch ? resolveX : undefined}
+      resolveInput={sketch ? resolveX : undefined} variables={sketch ? variables : undefined}
       onChange={v => updateBounds(target => setNodePosition(target, 'x', v - positionOffset.x * live.units.parentX, editor.state.doc, live.units))} />
     <NumberField historyLabel="Y" diagnosticFamily={2} unit="length" label="Y" value={(bounds.y + positionOffset.y) * live.units.parentY}
-      resolveInput={sketch ? resolveY : undefined}
+      resolveInput={sketch ? resolveY : undefined} variables={sketch ? variables : undefined}
       onChange={v => updateBounds(target => setNodePosition(target, 'y', v - positionOffset.y * live.units.parentY, editor.state.doc, live.units))} />
   </>
 }
@@ -121,7 +139,7 @@ export function LiveFrameEdgeFields({
 }
 
 export function LiveDimensionField({
-  editor, node, doc, page, activeNodeId, parents, field, uiMode, constraintParent, constraintFlow, updateBounds,
+  editor, node, doc, page, activeNodeId, parents, field, uiMode, constraintParent, constraintFlow, updateBounds, positionOffset = { x: 0, y: 0 },
 }: {
   editor: Editor
   node: DesignNode
@@ -134,30 +152,33 @@ export function LiveDimensionField({
   constraintParent?: DesignNode
   constraintFlow: boolean
   updateBounds: UpdateBounds
+  positionOffset?: PositionOffset
 }) {
   const live = useLiveOverlay(editor, activeNodeId, page, doc.id, doc, node, parents)
   const label = field === 'width' ? 'W' : 'H'
   const value = selectionMetric(live.liveNode, field, live.geometryDocument, live.units)
+  const variables = sketchGeometryVariables(live.geometryDocument, node.id, live.liveNode, live.units, positionOffset)
   if (field === 'height' && node.board?.kind === 'code-block') return <CalculatedDimension label={label} value={value} />
   if (node.sizing?.[field] === 'relative' && !node.sizing.absolute &&
       (constraintParent?.layout?.mode === 'horizontal' || constraintParent?.layout?.mode === 'vertical'))
     return <CalculatedDimension label={label} value={value} />
+  const scale = field === 'width' ? live.units.parentX : live.units.parentY
+  const parentNode = constraintParent ? live.geometryDocument.nodes[constraintParent.id] ?? constraintParent : undefined
+  const parentSize = parentNode && !constraintFlow && (parentNode.kind === 'frame' || parentNode.kind === 'group')
+    ? Math.max(parentNode[field], parentNode.kind === 'group' ? selectionLocalBounds(live.geometryDocument, parentNode.id)[field] : 0) * scale : undefined
   return <NumberField historyLabel={label} diagnosticFamily={field === 'width' ? 3 : 4} unit="length" label={label}
-    value={value} min={0.01} liveDimensionSteps={uiMode === 'sketch'}
+    value={value} min={0.01} liveDimensionSteps={uiMode === 'sketch'} variables={uiMode === 'sketch' ? variables : undefined}
     resolveInput={uiMode === 'sketch' ? (text, original) => {
       const suffix = sketchNumericAnchor(text, field)
       if (!suffix) {
-        if (constraintParent?.kind === 'frame' && !constraintFlow && /^\s*(?:\d+(?:\.\d*)?|\.\d+)\s*%\s*$/.test(text)) {
-          const scale = field === 'width' ? live.units.parentX : live.units.parentY
-          return { value: propertyExpression(text, constraintParent[field] * scale, 'length') }
+        if (parentSize !== undefined && /^\s*(?:\d+(?:\.\d*)?|\.\d+)\s*%\s*$/.test(text)) {
+          return { value: propertyExpression(text, parentSize, 'length', variables) }
         }
         return
       }
       if (suffix.anchor && constraintFlow && !node.sizing?.absolute)
         throw new Error('层叠布局控制该图层的位置')
-      const scale = field === 'width' ? live.units.parentX : live.units.parentY
-      const parentSize = constraintParent?.kind === 'frame' && !constraintFlow ? constraintParent[field] * scale : undefined
-      return { value: sketchAnchorSize(suffix.expression, original, parentSize),
+      return { value: sketchAnchorSize(suffix.expression, original, parentSize, variables),
         commit: v => updateBounds(target => resizeNodeDimension(target, field, v, editor.state.doc, undefined, suffix.anchor)) }
     } : undefined}
     onChange={v => updateBounds(target => {

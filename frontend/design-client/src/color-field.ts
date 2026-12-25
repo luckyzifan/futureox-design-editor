@@ -549,12 +549,30 @@ export function withPickerOpacity(color: string, opacityPercent: string, documen
   return formatPickerColor(parsed.space, parsed.rgb, inferChannelDepth(parsed.rgb), alpha, documentSpace)
 }
 
+const CSS_NUMBER = new RegExp(`^${UNIT}$`, 'i')
+
+function cssNumber(text: string): number | undefined {
+  if (!CSS_NUMBER.test(text)) return undefined
+  const value = Number(text)
+  return finite(value) ? value : undefined
+}
+
+function cssScaled(token: string, percentScale: number): number | undefined {
+  const percent = token.endsWith('%')
+  const value = cssNumber(percent ? token.slice(0, -1) : token)
+  if (value === undefined) return undefined
+  return percent ? value * percentScale : value
+}
+
 function cssAlpha(token: string | undefined): number | undefined {
   if (token === undefined) return undefined
   const text = token.trim()
   if (!text) return undefined
-  const value = Number(text.endsWith('%') ? Number(text.slice(0, -1)) / 100 : text)
-  return finite(value) && value >= 0 && value <= 1 ? value : undefined
+  const percent = text.endsWith('%')
+  const value = cssNumber(percent ? text.slice(0, -1) : text)
+  if (value === undefined) return undefined
+  const alpha = percent ? value / 100 : value
+  return finite(alpha) && alpha >= 0 && alpha <= 1 ? alpha : undefined
 }
 
 /** CSS Color 4 function syntax (`rgb()`, `hsl()`, `oklch()`) in both legacy
@@ -571,8 +589,9 @@ function parseCssFunctionColor(text: string): PickerColor | null {
   const tokens = main.split(/[\s,]+/).filter(Boolean)
   if (fn === 'color') {
     if (tokens.length !== 4 || !['srgb', 'display-p3'].includes(tokens[0].toLowerCase())) return null
-    const rgb = tokens.slice(1).map(Number) as [number, number, number]
-    if (rgb.some(channel => !finite(channel))) return null
+    const channels = tokens.slice(1).map(cssNumber)
+    if (channels.some(channel => channel === undefined || Math.abs(channel) > 65504)) return null
+    const rgb = channels as [number, number, number]
     return { space: tokens[0].toLowerCase() as PickerSpace, rgb, alpha, editable: rgb.every(channel => channel >= 0 && channel <= 1) }
   }
   if (fn === 'rgb' || fn === 'rgba') {
@@ -581,36 +600,47 @@ function parseCssFunctionColor(text: string): PickerColor | null {
     const legacyAlpha = tokens.length === 4 ? cssAlpha(tokens[3]) : alpha
     if (tokens.length === 4 && legacyAlpha === undefined) return null
     if (tokens.length > 4) return null
-    const rgb = channels.map(token => Number(token.endsWith('%') ? Number(token.slice(0, -1)) * 2.55 : token)) as [number, number, number]
-    if (rgb.some(channel => !finite(channel) || channel < 0 || channel > 255)) return null
-    return { space: 'srgb', rgb: rgb.map(channel => channel / 255) as [number, number, number], alpha: legacyAlpha, editable: true }
+    const rgb = channels.map(token => cssScaled(token, 2.55))
+    if (rgb.some(channel => channel === undefined || channel < 0 || channel > 255)) return null
+    return {
+      space: 'srgb',
+      rgb: (rgb as [number, number, number]).map(channel => channel / 255) as [number, number, number],
+      alpha: legacyAlpha,
+      editable: true,
+    }
   }
   if (fn === 'hsl' || fn === 'hsla') {
     if (tokens.length !== 3 && tokens.length !== 4) return null
     const legacyAlpha = tokens.length === 4 ? cssAlpha(tokens[3]) : alpha
     if (tokens.length === 4 && legacyAlpha === undefined) return null
-    const hue = Number(tokens[0].replace(/deg$/i, ''))
-    const saturation = Number(tokens[1].replace(/%$/, ''))
-    const lightness = Number(tokens[2].replace(/%$/, ''))
-    if (![hue, saturation, lightness].every(finite)) return null
+    const hue = cssNumber(tokens[0].replace(/deg$/i, ''))
+    const saturation = cssScaled(tokens[1], 1)
+    const lightness = cssScaled(tokens[2], 1)
+    if (hue === undefined || saturation === undefined || lightness === undefined) return null
     const rgb = hslToRgb(hue, saturation / 100, lightness / 100).map(channel => channel / 255) as [number, number, number]
     return { space: 'srgb', rgb, alpha: legacyAlpha, editable: true }
   }
   // oklch(L C H): L is 0..1 or a percentage, C is 0..0.4 or a percentage of
   // that reference range (CSS Color 4: 100% chroma = 0.4), H is an angle.
   if (tokens.length !== 3) return null
-  const rawLightness = tokens[0]
-  const lightness = Number(rawLightness.endsWith('%') ? Number(rawLightness.slice(0, -1)) / 100 : rawLightness)
-  const rawChroma = tokens[1]
-  const chroma = Number(rawChroma.endsWith('%') ? Number(rawChroma.slice(0, -1)) * 0.4 / 100 : rawChroma)
+  const lightness = cssScaled(tokens[0], 0.01)
+  const chroma = cssScaled(tokens[1], 0.4 / 100)
   const rawHue = tokens[2]
-  const hueText = rawHue.replace(/deg$/i, '')
   const turnMatch = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(deg|grad|rad|turn)$/i.exec(rawHue)
   const hue = turnMatch
-    ? Number(turnMatch[1]) * (turnMatch[2].toLowerCase() === 'turn' ? 360 : turnMatch[2].toLowerCase() === 'grad' ? 0.9 : turnMatch[2].toLowerCase() === 'rad' ? 180 / Math.PI : 1)
-    : Number(hueText)
-  if (![lightness, chroma, hue].every(finite) || chroma < 0) return null
-  return { ...oklchToPickerColor(lightness, chroma, hue), alpha }
+    ? (() => {
+        const value = cssNumber(turnMatch[1])
+        if (value === undefined) return undefined
+        const unit = turnMatch[2].toLowerCase()
+        return value * (unit === 'turn' ? 360 : unit === 'grad' ? 0.9 : unit === 'rad' ? 180 / Math.PI : 1)
+      })()
+    : cssNumber(rawHue.replace(/deg$/i, ''))
+  if (lightness === undefined || chroma === undefined || hue === undefined || chroma < 0) return null
+  const linear = oklchToLinearSrgb(lightness, chroma, hue)
+  if (!linear.every(finite)) return null
+  const picked = oklchToPickerColor(lightness, chroma, hue)
+  if (!picked.rgb.every(channel => finite(channel) && Math.abs(channel) <= 65504)) return null
+  return { ...picked, alpha }
 }
 
 export function parseCssColorEntry(text: string, previous: string, depth: ChannelDepth, documentSpace?: string) {

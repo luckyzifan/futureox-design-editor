@@ -12,6 +12,7 @@ import { createSketchSwatch } from './sketch-swatch'
 import { variableValue, type LibraryPackage } from './design-system'
 import { validColor } from './color'
 import { registerSketchLibrary, sketchLibrarySourceFile } from './sketch-library-registry'
+import { findComponentPage } from './component-pages'
 
 export type LinkedAsset = { library: string; category: Category; id: string; remote?: string }
 type ForeignStyle = { libraryID: string; remoteStyleID?: string; localSharedStyle?: { do_objectID: string } }
@@ -79,9 +80,26 @@ export function assetLink(doc: DesignDocument, category: Category, id: string): 
     if (entry) return ref(library, entry[0])
   }
   const node = doc.nodes[id]
-  if (!node) return
-  const library = readSketchNodeBinding(doc, node, 'sketchForeignLibraryID')
-  if (library) return ref(library.toLowerCase())
+  if (node) {
+    const library = readSketchNodeBinding(doc, node, 'sketchForeignLibraryID')
+    if (library) return ref(library.toLowerCase())
+  } else {
+    const metadata = system.sketchContainers?.nodeMetadata as
+      | Record<string, { bindings?: Record<string, unknown> }>
+      | undefined
+    const stored = metadata?.[id]?.bindings?.sketchForeignLibraryID
+    if (typeof stored === 'string' && stored) return ref(stored.toLowerCase())
+    const unresolved = system.sketchContainers?.foreignSymbolsUnresolved
+    if (Array.isArray(unresolved)) {
+      for (const row of unresolved as Array<Record<string, unknown>>) {
+        if (!row || typeof row !== 'object') continue
+        const symbolId = row.symbolID ?? row.do_objectID ??
+          (row.originalMaster as { symbolID?: unknown } | undefined)?.symbolID
+        if (symbolId === id && typeof row.libraryID === 'string' && row.libraryID)
+          return ref(row.libraryID.toLowerCase())
+      }
+    }
+  }
 }
 
 export type LibraryActions = {
@@ -89,6 +107,41 @@ export type LibraryActions = {
   visit: (source: string, instance: string) => void
 }
 const actions = new WeakMap<Editor, LibraryActions>()
+export type SketchUnlinkMoveNotice = {
+  documentId: string
+  pageId: string
+  nodeId: string
+  name: string
+  category: 'symbols' | 'frames' | 'graphics'
+  seq: number
+}
+let unlinkMoveSeq = 1
+const unlinkMoveListeners = new Set<(notice: SketchUnlinkMoveNotice) => void>()
+
+export function subscribeSketchUnlinkMove(listener: (notice: SketchUnlinkMoveNotice) => void) {
+  unlinkMoveListeners.add(listener)
+  return () => { unlinkMoveListeners.delete(listener) }
+}
+
+function publishSketchUnlinkMove(notice: SketchUnlinkMoveNotice) {
+  for (const listener of [...unlinkMoveListeners]) listener(notice)
+}
+
+function sketchNodePageId(doc: DesignDocument, nodeId: string): string | undefined {
+  for (const page of doc.pages) {
+    const stack = [...page.children]
+    const seen = new Set<string>()
+    while (stack.length) {
+      const id = stack.pop()
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      if (id === nodeId) return page.id
+      const node = doc.nodes[id]
+      if (node) stack.push(...node.children)
+    }
+  }
+}
+
 export function bindLibraryActions(editor: Editor, next: LibraryActions) {
   actions.set(editor, next)
   return () => {
@@ -132,10 +185,10 @@ function unlinkSymbol(draft: DesignDocument, link: LinkedAsset, en: boolean) {
   if (!current) throw Error('组件库来源不完整')
   const members = assetTree(draft, root.id)
   const lib = system.libraries[link.library]
-  const reserved = new Set(Object.values(system.libraries).map(l => l.pageId))
-  let destination = draft.pages.find(
-    p => ['Components', '组件'].includes(p.name) && !reserved.has(p.id) && p.id !== current.id,
-  )
+  const reserved = new Set<string>()
+  for (const library of Object.values(system.libraries)) if (library.pageId) reserved.add(library.pageId)
+  reserved.add(current.id)
+  let destination = findComponentPage(draft, reserved)
   if (!destination) {
     destination = { id: uid(), name: en ? 'Components' : '组件', background: '#ffffff', children: [] }
     draft.pages.push(destination)
@@ -186,10 +239,10 @@ function unlinkTemplate(draft: DesignDocument, link: LinkedAsset, en: boolean) {
     ])
       deleteSketchNodeBinding(draft, n, field)
   }
-  const reserved = new Set(Object.values(system.libraries).map(l => l.pageId))
-  let destination = draft.pages.find(
-    p => ['Components', '组件'].includes(p.name) && !reserved.has(p.id) && p.id !== current.id,
-  )
+  const reserved = new Set<string>()
+  for (const library of Object.values(system.libraries)) if (library.pageId) reserved.add(library.pageId)
+  reserved.add(current.id)
+  let destination = findComponentPage(draft, reserved)
   if (!destination) {
     destination = { id: uid(), name: en ? 'Components' : '组件', background: '#ffffff', children: [] }
     draft.pages.push(destination)
@@ -225,6 +278,7 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
   )
     return
   let resultId = ''
+  const originalPageId = allParents(base).get(link.id)
   const result = editor.change('与组件库取消关联', draft => {
     if (link.category === 'symbols') {
       resultId = unlinkSymbol(draft, link, en)
@@ -319,5 +373,18 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
       }
     }
   })
-  return result.status === 'committed' ? resultId : undefined
+  if (result.status !== 'committed') return
+  if (resultId && (link.category === 'symbols' || link.category === 'frames' || link.category === 'graphics')) {
+    const current = editor.authoredDocument
+    const pageId = sketchNodePageId(current, resultId)
+    if (pageId && originalPageId && pageId !== originalPageId) {
+      const name = current.nodes[resultId]?.name || link.id
+      publishSketchUnlinkMove({ documentId: current.id, pageId, nodeId: resultId, name, category: link.category, seq: unlinkMoveSeq++ })
+      editor.notify(
+        en ? `"${name}" was moved to the Components page` : `“${name}”已移至组件页面`,
+        { key: 'layersMovedToPage', pageName: en ? 'Components' : '组件', layerName: name, count: 1 },
+      )
+    }
+  }
+  return resultId
 }

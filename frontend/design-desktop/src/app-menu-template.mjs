@@ -85,9 +85,11 @@ export function buildApplicationMenuTemplate({
       label: 'File',
       submenu: [
         { label: 'New', ...nativeMenuShortcut('new', 'CmdOrCtrl+N', { platform, shortcutOverrides }), click: () => sendCommand('new') },
+        { id: 'file-rename', label: 'Rename', ...nativeMenuShortcut('rename', 'CmdOrCtrl+R', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('rename') },
         // Profile-specific page chords belong to the renderer, not a global accelerator.
         { label: 'New Page', click: () => sendCommand('new-page') },
         ...(sketchMenu ? [
+          { label: 'New from Template…', click: () => sendCommand('sketch-new-from-template') },
           { label: 'Open Workspace Document…', accelerator: crossPlatformAccelerator('Command+O', 'CmdOrCtrl+O', platform), click: () => sendCommand('sketch-open-workspace') },
           // Keep the shortcut in the native accelerator column instead of
           // embedding a tab in the label (Chromium paints tabs as an arrow and
@@ -148,6 +150,7 @@ export function buildApplicationMenuTemplate({
         ] : []),
         { label: 'Export Figma (.fig)', click: () => sendCommand('export-fig') },
         { label: 'Export Sketch (.sketch)', click: () => sendCommand('export-sketch') },
+        { label: 'Export Comments to CSV…', click: () => sendCommand('export-comments-csv') },
         { type: 'separator' },
         { label: 'Page Setup…', click: () => sendCommand('page-setup') },
         { label: 'Print…', ...nativeMenuShortcut('print-document', sketchMenu ? undefined : 'CmdOrCtrl+P', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('print-document') },
@@ -333,6 +336,8 @@ export function buildApplicationMenuTemplate({
         { type: 'separator' },
         { label: 'Create Component', accelerator: 'CmdOrCtrl+Alt+K', registerAccelerator: false, click: () => sendCommand('create-component') },
         { label: 'Create Component Set', click: () => sendCommand('combine-variants') },
+        { label: 'Multi-edit variants', accelerator: 'Q', registerAccelerator: false, click: () => sendCommand('toggle-multi-edit-variants') },
+        { label: 'Check designs', click: () => sendCommand('check-designs') },
         { id: 'editor-detach-instance', label: 'Detach Instance', accelerator: 'CmdOrCtrl+Alt+B', registerAccelerator: false, click: () => sendCommand('detach-instance') },
         { label: 'Go to Main Component', click: () => sendCommand('go-to-main-component') },
         { label: 'Reset All Changes', click: () => sendCommand('reset-instance') },

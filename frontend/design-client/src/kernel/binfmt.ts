@@ -11,6 +11,7 @@ import { kernelModuleReady } from './module'
 import { parseDocumentJson, serializeDocumentJson } from '../document-compact-json'
 import type { DesignDocument } from '../model'
 import { injectFigDevMeasures } from '../fig-dev-measures'
+import { parseFigExportAffectedLayers } from '../fig-export-attribution'
 
 export const BINARY_DOCUMENT_FORMAT = 2
 
@@ -38,10 +39,11 @@ export function decodeDocumentBinary(bytes: Uint8Array): unknown {
  * operations need no file or network access to the default font. */
 export function encodeDocumentJsonFig(json: string) {
   if (!kernelModuleReady()) throw new Error('二进制文档内核尚未就绪')
-  const [rawBytes, omittedPresetFormats, fidelityNotes] = export_fig_report_json(json, undefined, undefined)
+  const [rawBytes, omittedPresetFormats, fidelityNotes, affectedLayers] = export_fig_report_json(json, undefined, undefined)
   if (!(rawBytes instanceof Uint8Array) || !Array.isArray(omittedPresetFormats) || !Array.isArray(fidelityNotes) ||
       omittedPresetFormats.some(item => typeof item !== 'string') || fidelityNotes.some(item => typeof item !== 'string'))
     throw new Error('Invalid FIG export report')
+  const affected = affectedLayers === undefined ? [] : parseFigExportAffectedLayers(affectedLayers)
   let bytes = rawBytes
   if (json.includes('design.futureox/dev-measures')) {
     try {
@@ -51,5 +53,5 @@ export function encodeDocumentJsonFig(json: string) {
       bytes = rawBytes
     }
   }
-  return { bytes, omittedPresetFormats: omittedPresetFormats as string[], fidelityNotes: fidelityNotes as string[] }
+  return { bytes, omittedPresetFormats: omittedPresetFormats as string[], fidelityNotes: fidelityNotes as string[], affectedLayers: affected }
 }

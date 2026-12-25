@@ -7,7 +7,7 @@ import { remapMovePreviewPatchesForTarget, startCanvasWidthToolDrag } from './wi
 import { CanvasSelectionFloatingActions } from './CanvasSelectionFloatingActions'
 import { useLazyRef } from './use-lazy-ref'
 import { isLiveAnimationActive } from './live-animation-preview'
-import { blocksLockedSelectionPointer, isEffectivelyLocked } from './layer-lock'
+import { blocksLockedSelectionPointer, isEffectivelyLocked, lockedFlowMove } from './layer-lock'
 import { blurStopOffset } from './blur-settings'
 import { documentNodeCount as countDocumentNodes } from './document-node-count'
 import { SourceMaterialHover } from './SourceMaterialHover'
@@ -26,7 +26,7 @@ import { sameStackDrop, type StackDropIndicator } from './stack-drag-preview'
 import { dragFade } from './sketch-fade-geometry'
 import { MakeGridCanvasPreview, OffsetPathOriginalPreview, RotateCopiesCanvasPreview, VectorEditBar, VectorPathHover, type VectorHoverProbe } from './VectorEditOverlay'
 import { FigmaVectorOperationToolbar } from './FigmaVectorOperationToolbar'
-import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode, vectorVertexDegrees } from './vector-editing-depth'
+import { commitVectorBranch, isVectorBranchArmed, isVectorEditableNode } from './vector-editing-depth'
 import { buildTextPathPolyline, projectPointOntoTextPathPolyline, sampleTextPathAtDistance } from './typography-advanced'
 import { useSketchAppearance, authoredPageDocument, paperDocument } from './sketch-appearance'
 import { nextUniqueSketchFrameName } from './sketch-container-commands'
@@ -39,9 +39,9 @@ import { SpatialCanvasControls, spatialPoseAfterDrag, type SpatialHandle } from 
 import { perspectiveDragSpatial, perspectiveGestureState, spatialSelectionState } from './spatial-canvas-interaction'
 import { publishLiveGeometry as publishGeometry, publishLiveRotation } from './canvas-transform-gestures'
 import { kernelSpatialDocument } from './kernel/picking'
-import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
+import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationPresentationMatchesSource, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
 import { cpuGestureChromeHoldsLiveDocument, type CpuGestureChromeHold } from './cpu-gesture-chrome'
-import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } from './selection-outline'
+import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame, sketchSelectionParentOutlineVisible } from './selection-outline'
 import { normalizedPivotPoint, selectionPivotWorld, selectionRotationCenterWorld, selectionRotationFrame } from './selection-pivot'
 import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
 import { canvasOverlayCommands, canvasGpuOverlayOwnsUi } from './canvas-overlay-commands'
@@ -83,9 +83,10 @@ import { sketchFrameAdjustsContent, sketchFrameContentPatches } from './sketch-f
 import { fillFlowAxis } from './layout-sizing'
 import { selectionGesturePatches } from './selection-transform'
 import { cancelToolActivation } from './tool-activation'
-import { lineSelectionBody, selectionHandles, selectionRotation, smallSelectionInterior } from './selection-handles'
+import { selectionHandles, selectionRotateHandleAtPoint, selectionRotation, smallSelectionInterior } from './selection-handles'
+import { sketchStrokeBodyMove } from './canvas-selection-boundary'
 import { LINE_ENDPOINT_CURSOR, lineEndpointDragPatch, lineEndpointHit, lineEndpointVertices } from './line-endpoint-handles'
-import { figmaRotationDegrees, formatFigmaAngle, panelRotationAfterDrag, panelRotationDegrees } from './rotation-field'
+import { figmaRotationDegrees, formatFigmaAngle, panelRotationAfterDrag, panelRotationDragSample } from './rotation-field'
 import { scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
 import { CanvasLayoutHandles } from './CanvasLayoutHandles'
 import { CanvasSmartSelection } from './CanvasSmartSelection'
@@ -109,7 +110,7 @@ import { closeShortcutReference, recordShortcutUse, shortcutReferenceOpen } from
 import { isSketchBooleanCommand } from './sketch-boolean-commands'
 import { requestCommandSearch } from './command-search-session'
 import { closeLayerFind, layerFindSnapshot, requestLayerFind } from './layer-find-session'
-import { dispatchEditorShortcut, resolveEditorShortcut, shortcutTargetOwnsKeyboard, nativeFormControlOwnsKeyboard, observeFocusModality } from './editor-shortcuts'
+import { dispatchEditorShortcut, dispatchOwnedKeyboardDeselect, resolveEditorShortcut, shortcutTargetOwnsKeyboard, nativeFormControlOwnsKeyboard, observeFocusModality } from './editor-shortcuts'
 import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
 import { gridOverlayCells, gridOverlayPlan } from './grid-overlay'
@@ -117,7 +118,6 @@ import { canvasDropFrame, insideParentFrame, moveStructureChanged } from './canv
 import { cancelCanvasCameraAnimation, clearSketchRoundedRectangleMode, clearSketchTriangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode, isSketchTriangleMode } from './editor-commands'
 import { opensDirectLayerPicker } from './layer-lock'
 import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pendingEditsChanged } from './pending-edits'
-
 import { MemoizedViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
 import { clearLiveTextGeometry, setLiveTextGeometry } from './live-text-geometry'
@@ -127,7 +127,7 @@ import { fitBounds, fitSelectedBounds, isNativePinch, revealInView, screenToWorl
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
 import { PenPriority, TouchContacts, capturePointerIds, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
 import { desktopBridge } from './desktop'
-import { stretchPreparationInput, kernelLayout, kernelStrokeHandles, initializePicking, kernelBounds, kernelSnapPoint, kernelHitWorld, kernelFillWorld, kernelTextLayout, kernelTextVerticalMeasurement, pickingGeometryEpoch, type StrokeHandle } from './kernel/picking'
+import { stretchPreparationInput, kernelLayout, kernelStrokeHandles, initializePicking, kernelBounds, kernelSnapPoint, kernelFillWorld, kernelHitWorld, kernelTextLayout, kernelTextVerticalMeasurement, pickingGeometryEpoch, type StrokeHandle } from './kernel/picking'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import React, { lazy, memo, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor, EditorState, Tool, View } from './engine'
@@ -140,22 +140,15 @@ import type { GpuMoveControl, InteractionProps } from './kernel/interaction-laye
 import { needsDocumentRotation } from './kernel/interaction-limit'
 import { type Point, type Bounds, type Matrix, type DesignDocument, type DesignNode, type Network, type CurveMode, uid, node, identity, defaultSizing, defaultTextStyle, defaultNodeName, isDefaultNodeName } from './model'
 import { apply, inverse, translate, multiply, around, rotate, worldMatrix, scene, SpatialIndex, unionBounds, boxPoints, contains, bounds, matrixString, vertexIndex, distance, pointInContours, segmentDistance, regularShapeCornerRadiusLimit } from './geometry'
-
 import { importDroppedImages } from './canvas-drop-images'
+import { trySwitchTextEdit } from './canvas-text-click'
 
 import { currentPreparedDocumentJson } from './prepared-document'
 import { cropImageNode, flipImageTransform, imageFrameSize, imageNaturalSize, materializedImageTransform, rotateImageTransform } from './image-crop'
 import { cancelImageCropEdit, cancelImageCropSession, clearPlaceImageQueue, commitImageCropEdit, finishImageCropEdit, imageCropEditOwned, imageCropSnapshot, isPlaceQueueCurrent, placeImageSnapshot, previewImageCrop, requestImageCrop, subscribeImageCrop, subscribePlaceImage } from './image-editing'
 import { BitmapEditOverlay } from './BitmapEditOverlay'
 import { embeddedRasterUri } from './raster-assets'
-import {
-  bitmapEditSnapshot,
-  closeBitmapEdit,
-  isBitmapLayer,
-  primaryImageFill,
-  requestBitmapEdit,
-  subscribeBitmapEdit,
-} from './bitmap-pixel-edit'
+import { bitmapEditSnapshot, closeBitmapEdit, isBitmapLayer, primaryImageFill, requestBitmapEdit, subscribeBitmapEdit } from './bitmap-pixel-edit'
 import { PencilInput, freehandNode, freehandToolActionLabel, isFreehandColor, type PencilSettings, type FreehandTool } from './freehand'
 import { FreehandPreview, type FreehandPreviewHandle } from './FreehandPreview'
 import { brushPreviewSettings } from './draw-brush-style'
@@ -166,12 +159,18 @@ import { hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
 import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCenterPoint, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientHandleTransform, gradientOffsetAtLocal, gradientSupportsCrossAxis, lockVectorAngle, dragBlurEffectParameter, maxCornerRadius as maxRectCornerRadius, rectangleCornerTarget, setGradientAngle, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { endGradientCanvasEdit, gradientCanvasEdit, handleGradientCanvasKey, selectGradientCanvasStop, subscribeGradientCanvasEdit, tryDeleteActiveGradientStop } from './gradient-canvas-edit'
+import { applyRememberedColorVariableToNewText } from './last-color-variable'
 import { tryDeleteActiveMaterialStop } from './canvas-material-stop-delete'
 import { reconcilePaintRowBindings, reconcileStopPreviewPatch } from './paint-row-clipboard'
 import { clampMeshCoordinate, localToMeshPoint } from './mesh-gradient'
 import { beginArcDrag, cornerRadiusAfterDrag, dragEllipseArc, ellipseArcClosed, ellipseArcInnerRadius, ellipseHandleHit, shapeParameterCaption, starInnerRadiusAfterDrag } from './shape-control-handles'
 import { CanvasCreationGhostSvg } from './CanvasCreationGhostSvg'
-import { createDragSlot, previewVectorVertexDrag, vectorEdgeBendParameter, vectorEdgeBendPatch } from './vector-edit-gestures'
+import { applySketchNestedFrameFill, applySketchPreviewFrameTint } from './sketch-frame-defaults'
+import { ConstraintGuidesOverlay } from './constraint-guides-overlay'
+import { SketchCreationAssist, isSketchCreationHoverTool } from './sketch-creation-assist'
+import { beginVectorEdgeInsert, createDragSlot, previewVectorVertexDrag, vectorEdgeBendParameter, vectorEdgeBendPatch } from './vector-edit-gestures'
+import { applySketchAnchorMode, applyVectorMarqueeRelease, enterVectorEditForSelection, finishVectorInsertDrag, openPathMarqueeKey, previewVectorInsertStart, retractSelectedVectorHandle, selectAllVectorAnchorIds, setVectorStartSelection } from './vector-multi-edit'
+import { useVectorEditState } from './vector-edit-state'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
@@ -180,11 +179,11 @@ import { editablePointNetwork } from './editable-network'
 import { selectAllVectorAnchors, vectorEditChrome } from './figma-vector-edit'
 import { pointNetworkPatch } from './vector-point-corners'
 import { useSketchPenResume, resumePenAtBlank, prepareCommittedPenNetwork, penPresentation } from './canvas-sketch-pen-resume'
-import { PEN_HIT_PX, constrainToAngles, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, changeCurveModes, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
+import { PEN_HIT_PX, constrainToAngles, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
 import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedGroupHoverHit, selectedChildDragIntent, selectedOwnedDragIntent, selectedHitBehind, selectionPointerDown, frameTitleHit, frameTitleTargetId } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback } from './canvas-move-feedback'
-import { clampRotationHintPosition, formatRotationHint, mountGestureFollow, gestureHoldSuperseded, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
+import { clampRotationHintPosition, formatRotationHint, gestureFollowCoversIds, mountGestureFollow, gestureHoldSuperseded, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
 import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview } from './group-drag-preview'
 import { collectRotationGestureObstacles, isRotationCompositeLayer, mountRotationComposite, mountRotationSource, prepareRotationGesturePlan, rotationCompositePlan, rotationSourceCandidateBox } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
@@ -206,14 +205,14 @@ import { withPreviewNode } from './canvas-preview-document'
 import { presentChrome } from './english-chrome'
 import { CanvasOutlines, createOutlineScene, outlineHits } from './CanvasOutlines'
 import { hitOutlineTarget } from './canvas-outline-hits'
-import { createCanvasGuideIndex } from './canvas-guide-index'
+import { createCanvasGuideIndex, canvasLayoutGuidesVisible } from './canvas-guide-index'
 import { resizeGestureArgs, resizeTransformCursor, scaleGestureFactor } from './canvas-gesture-resize'
 import { ShapeBuilderCanvasOverlay } from './ShapeBuilderCanvasOverlay'
 
 const InteractiveCropBar = lazy(() => import('./ImageCropAndPlaceOverlay').then(({ InteractiveCropBar }) => ({ default: InteractiveCropBar })))
 const PlaceImageStage = lazy(() => import('./ImageCropAndPlaceOverlay').then(({ PlaceImageStage }) => ({ default: PlaceImageStage })))
 
-import { CAMERA_FREE_TOOLS, createShellSnapshotStore, DEFAULT_SELECTION_PIVOT, emptyBox, PresentedSignal, type CanvasHandleTap, type CanvasPointerInput, type CanvasTitleTap, type Drag, type FrameTitleEditState, type GradientStopKeyboardTarget, type Pen, type TextEditEntry } from './canvas-types'
+import { CAMERA_FREE_TOOLS, createShellSnapshotStore, DEFAULT_SELECTION_PIVOT, dragButtonOwner, dragOwnerButtonReleased, dragPointerButtonMask, emptyBox, noteDragPointerButtons, pointerButtonFromEvent, PresentedSignal, type CanvasHandleTap, type CanvasPointerInput, type CanvasTitleTap, type Drag, type FrameTitleEditState, type GradientStopKeyboardTarget, type Pen, type TextEditEntry } from './canvas-types'
 import { CanvasCameraLeaf, LockedSelectionChrome, MeasurementGuides, SelectionChromeChip, SelectionScaleHandles, SKETCH_MEASURE_RED } from './CanvasChromePrimitives'
 
 import { CanvasFreehandToolbar } from './CanvasFreehandToolbar'
@@ -283,7 +282,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   editSpecification.current = onEditSpecification
   const ownsTextEntry = useCallback((entry: TextEditEntry | null) =>
     ownsCanvasTextEntry(editor, entry, textEntryOwner.current), [editor])
-  const setTextEdit = useCallback((id: string | null) => {
+  const setTextEdit = useCallback((id: string | null, caret?: number) => {
     if (id && isSpecification(editor.state.doc.nodes[id])) {
       editSpecification.current?.(id)
       return
@@ -291,7 +290,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // A bubbled double-click on the active rich-text surface re-enters the same
     // node. Keep its draft/DOM; a closed or different entry still gets a token.
     if (id && textEntryOwner.current?.id === id && ownsTextEntry(textEntryOwner.current)) return
-    const entry = id ? { id, session: editor.sessionGeneration, page: editor.state.page, token: ++textEntrySequence.current } : null
+    const entry = id ? { id, session: editor.sessionGeneration, page: editor.state.page, token: ++textEntrySequence.current, ...(caret !== undefined ? { caret } : {}) } : null
     textEntryOwner.current = entry
     setTextEntry(entry)
   }, [editor, ownsTextEntry])
@@ -472,7 +471,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const gpuPreviewAvailable = !canvasFilterEdit && !outlines && !!gpuMove.current?.covers(interactionDocument, state.selection, view)
   const exactRotation = drag.current?.kind === 'rotate' && !!drag.current.renderRotationRaster
   const vectorPreviewSupport = useMemo(() => ({ document: interactionDocument, pageId: state.page,
-    supported: !canvasFilterEdit && !residentWebgpuEditSync && !gpuPreviewAvailable && !exactRotation && supportsEditPreview(interactionDocument, state.page) }),
+    supported: !canvasFilterEdit && !residentWebgpuEditSync && !gpuPreviewAvailable && !exactRotation && !(interactionDocument.colorManagement && renderExecutionPolicy.hdrCompositing) && supportsEditPreview(interactionDocument, state.page) }),
     [interactionDocument, state.page, residentWebgpuEditSync, gpuPreviewAvailable, canvasFilterEdit, exactRotation])
   const vectorPreviewSupported = vectorPreviewSupport.supported
   const domEditPreviewSupported = !outlines && !canvasFilterEdit && !residentWebgpuEditSync && !gpuPreviewAvailable &&
@@ -724,7 +723,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   if (sameStartup && startupDocument.current?.preview !== startupPreview) startupDocument.current = {
     document: state.doc, session: editor.sessionGeneration, preview: startupPreview!,
   }
-  const exactCurrent = presentationScopeMatches && presented.document === state.doc && !presented.preview && !editPreviewVisible
+  const currentPresentation = presentationScopeMatches && presented.document === state.doc && !editPreviewVisible, exactCurrent = currentPresentation && !presented.preview
   const openingFrame = onOpeningStatus && !loading && !nativeSource && !openingSource &&
     exactCurrent && !presented.interactionDocument ? presented : null
   useEffect(() => {
@@ -770,7 +769,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     timer = setTimeout(warm, 200)
     return () => { cancelled = true; clearTimeout(timer) }
   }, [exactCurrent, loading, !!nativeSource, !!openingSource, state.doc, editor, editor.sessionGeneration])
-  useEffect(() => { if (sameStartup && exactCurrent) setStartupConsumed(startupPreview) }, [sameStartup, exactCurrent, startupPreview])
+  useEffect(() => { if (sameStartup && currentPresentation) setStartupConsumed(startupPreview) }, [sameStartup, currentPresentation, startupPreview])
   const untouchedStartup = state.doc === startupOwner.current.document && state.page === startupOwner.current.pageId &&
     editor.sessionGeneration === startupOwner.current.session
   const showStartup = !screenPaper && !!startupPreview && startupConsumed !== startupPreview &&
@@ -907,7 +906,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const supported = ['move', 'resize', 'scale', 'rotate'].includes(d.kind)
     d.actionRevision = editor.state.version; d.actionSelection = editor.state.selection.length
     d.actionBefore = supported ? actionGeometry(editor.state.doc, d.ids) : undefined
-    d.actionToken = actionTrace.begin(CanvasAction[d.kind], ActionSource.pointer, {
+    d.actionToken = actionTrace.begin(d.kind === 'insert' ? CanvasAction.create : CanvasAction[d.kind], ActionSource.pointer, {
       modifiers: modifierBits(event), targetCount: d.ids.length, selectionBefore: editor.state.selection.length,
       lockedCount: d.ids.filter(id => editor.state.doc.nodes[id]?.locked).length,
       geometrySupported: !!d.actionBefore, snapEnabled: editor.state.snapPixels || editor.state.snap,
@@ -986,6 +985,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // gesture frame batching.
     if (event.pointerType === 'touch' && gesturePointerMove(event)) return
     const active = drag.current
+    if (active?.pointerId === event.pointerId) { if (active.ownerButtonReleased) return; if (((event.buttons ?? 0) & 2) !== 0 && dragButtonOwner(active) !== 2) active.secondaryRight = true; if (dragOwnerButtonReleased(active, event.buttons ?? 0)) { cancelQueuedMove(); moveCallback.current(event); return } }
     const hover = !active && !pencil.current && !utility.active()
     // These previews are functions of the captured gesture baseline and latest
     // pointer. Pen construction (vertex without a node), freehand and utility
@@ -1387,7 +1387,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const [contextMenu, setContextMenu] = useState<Pick<CanvasContextMenuProps, 'x' | 'y' | 'worldPoint' | 'origin' | 'candidates' | 'layerPickerOnly' | 'vectorTarget'> | null>(null)
   const [layerMenuPreview, setLayerMenuPreview] = useState<string | null>(null)
   const hoverSuppressed = uiMode === 'sketch' && !sketchHighlights
-  const hoverOverride = contextMenu ? layerMenuPreview : undefined
+  const hoverOverride = contextMenu ? layerMenuPreview : state.commentDraft?.nodeId
   const previousCanvasUiMode = useRef(uiMode)
   useLayoutEffect(() => { const changed = previousCanvasUiMode.current !== uiMode; previousCanvasUiMode.current = uiMode; setContextMenu(null); setLayerMenuPreview(null); if (changed && (editor.state.commentDraft || editor.state.commentSelection)) editor.set({ commentDraft: undefined, commentSelection: undefined }) }, [editor, uiMode, state.page, editor.sessionGeneration])
   const [pen, setPen] = useState<Pen | null>(null)
@@ -1456,10 +1456,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }
   const [spaceHeld, setSpaceHeld] = useState(false)
   const marqueeHeld = useRef(false)
+  const vectorMarqueeHeld = useRef(false)
   const marqueeTapCommand = useRef<'set-tool-marquee' | 'swap-fills-and-strokes' | null>(null)
   const [marqueeKeyHeld, setMarqueeKeyHeld] = useState(false)
   useLayoutEffect(() => {
-    marqueeHeld.current = false; setMarqueeKeyHeld(false)
+    marqueeHeld.current = false; vectorMarqueeHeld.current = false; setMarqueeKeyHeld(false)
   }, [editor, editor.sessionGeneration, state.page])
   const [panning, setPanning] = useState(false)
   const [wheelPanning, setWheelPanning] = useState(false)
@@ -1825,7 +1826,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       HOVER_TOOLS.has(editor.state.tool)
       ? (() => {
           const world = screenToWorld(displayedSnapshot.view, point)
-          let hit = displayedHoverHit(world, measureKeys.deep || (devInspect && state.tool === 'select'), false, true)
+          let hit = displayedHoverHit(world, measureKeys.deep || (devInspect && state.tool === 'select') || state.tool === 'comments' || state.tool === 'annotate', false, true)
           if (!hit && typeof document !== 'undefined') {
             const titleEl = document.elementFromPoint?.(client.x, client.y) ?? null
             hit = frameTitleHit(state.doc, state.page, frameTitleTargetId(titleEl)) ?? null
@@ -1915,7 +1916,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const selectionChromeBox = useMemo(() => bounds(selectionChromeCorners), [selectionChromeCorners])
   const selectionPivotFrame = () => sharedOutline
     ? { basis: sharedOutline.basis, box: sharedOutline.box }
-    : selectionScaleFrame(editor.state.doc, editor.state.page, editor.topSelection(), editor.parentMap())
+    : selectionScaleFrame(editor.state.doc, editor.state.page, editor.topSelection(true), editor.parentMap())
   /** World orbit point: the visible custom origin, else the selection centre. A hidden origin is inactive. */
   const originWorld = () => {
     const frame = selectionPivotFrame()
@@ -2631,7 +2632,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         editor.setLiveArrangement(null)
         return
       }
-      if (shortcutTargetOwnsKeyboard(e.target, e) || nativeFormControlOwnsKeyboard(e.target, e)) { nudge.finish(); return }
+      if (shortcutTargetOwnsKeyboard(e.target, e) || nativeFormControlOwnsKeyboard(e.target, e)) { nudge.finish(); dispatchOwnedKeyboardDeselect(editor, e, !!desktopBridge()); return }
       if (!['Shift', 'Alt', 'Control', 'Meta'].includes(e.key) && e.code !== 'Space') resume.clear()
       if ((e.key === ' ' || e.code === 'Space') && !e.repeat && !e.metaKey && !e.ctrlKey && !e.shiftKey && cursorPoint.current) {
         const readout = measureReadoutRef.current
@@ -2693,7 +2694,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       const shortcut = resolveEditorShortcut(editor, e, shortcutContext)
-      if (shortcut?.command === 'keyboard-box-select') {
+      if (shortcut?.command === 'keyboard-box-select' && !(drag.current && e.altKey)) {
         const canvas = host.current
         if (!canvas || e.target !== canvas || e.repeat || drag.current || penRef.current || pencil.current || space.current ||
             ownsTextEntry(textEntryOwner.current) || editor.interactionActive || editor.state.busy) return
@@ -2798,6 +2799,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         else void dispatchEditorShortcut(editor, e, shortcutContext)
         return
       }
+      if (openPathMarqueeKey(editor, e, shortcutContext.uiMode, !drag.current)) {
+        e.preventDefault(); vectorMarqueeHeld.current = true; setMarqueeKeyHeld(true)
+        return
+      }
       // A bare tap selects the Sketch Marquee tool. Holding the physical X
       // key also supports temporary marquee with Option or Shift held.
       if (shortcutContext.uiMode === 'sketch' && editor.state.tool !== 'vector' &&
@@ -2846,7 +2851,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         editor.set({ rulers: !editor.state.rulers })
         return
       }
-      if(e.altKey&&!mod&&e.code==='KeyR'&&!drag.current&&editor.topSelection().length){e.preventDefault();setOrigin(origin.point,!origin.visible);return}
+      if(e.altKey&&!mod&&e.code==='KeyR'&&!drag.current&&editor.topSelection(true).length){e.preventDefault();setOrigin(origin.point,!origin.visible);return}
       const creation = drag.current
       if (creation?.kind === 'create' && creation.creationSeed) {
         if (['Shift', 'Alt'].includes(e.key)) {
@@ -2872,9 +2877,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         cancelPencil()
         return
       }
-      if (e.code === 'Space' && !mod && (!e.altKey || drag.current?.kind === 'create' || drag.current?.kind === 'move')) {
+      if (e.code === 'Space' && !mod && (!e.altKey || drag.current?.kind === 'create' || drag.current?.kind === 'move' || drag.current?.kind === 'marquee')) {
         space.current = true
-        if (!e.altKey) setSpaceHeld(true)
+        if (!e.altKey && (!drag.current || drag.current.kind === 'pan')) setSpaceHeld(true)
         // Space before the drag is the hand tool. Space after a shape drag
         // starts repositions that shape and, on release, skips parenting.
         if (!e.repeat && drag.current?.kind === 'create') {
@@ -2888,7 +2893,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           drag.current.spaceAnchor = { ...drag.current.start }
           drag.current.spacePointer = { ...(drag.current.pointer ?? drag.current.start) }
         }
-        e.preventDefault()
+        e.preventDefault(); if (!e.repeat) replayDragModifiers(e)
       }
       if (e.key === 'Escape' && !drag.current && !pencil.current && !penRef.current && layerFindSnapshot()) {
         e.preventDefault()
@@ -3046,6 +3051,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           }
         }
         if (editor.selectChildren()) return
+        if (enterVectorEditForSelection(editor)) return
         if (editor.state.selection.length === 1) {
           const selected = editor.state.doc.nodes[editor.state.selection[0]]
           const top = editor.topSelection()
@@ -3132,7 +3138,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           (shortcutContext.platform === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
           (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
         e.preventDefault()
-        if (editor.state.busy || (editor.interactionActive && !nudge.active) || !editor.topSelection().length ||
+        if (editor.state.busy || (editor.interactionActive && !nudge.active) || !editor.topSelection(true).length ||
             !['select', 'scale'].includes(editor.state.tool)) return
         const feedback = canvasLayerFeedback(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap())
         if (feedback.readOnly || editor.selectionSplitsLocked() ||
@@ -3158,12 +3164,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         return
       }
-      if (shortcut?.command === 'select-all' && (mode === 'figma' || mode === 'sketch') && editor.state.tool === 'vector' && editor.state.selection.length === 1) {
-        const anchors = selectAllVectorAnchors(editor.state.doc.nodes[editor.state.selection[0]], mode === 'sketch')
-        if (anchors) {
+      if (shortcut?.command === 'select-all' && (mode === 'figma' || mode === 'sketch') && editor.state.tool === 'vector' && editor.state.selection.length) {
+        const anchors = selectAllVectorAnchorIds(editor.state.doc, editor.state.selection, mode === 'sketch')
+        if (anchors.length) {
           e.preventDefault()
           if (editor.state.busy || editor.interactionActive) return
-          editor.set({ editingVertex: anchors[0], editingVertices: anchors })
+          editor.set({ editingVertex: anchors[0], editingVertices: anchors, editingHandle: null })
           return
         }
       }
@@ -3172,7 +3178,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         e.preventDefault()
         return
       }
-      if (shortcut && !(shortcut.command === 'delete' && editor.state.tool === 'vector' && editor.state.editingVertex)) {
+      if (shortcut && !(shortcut.command === 'delete' && editor.state.tool === 'vector' && (editor.state.editingVertex || editor.state.editingHandle))) {
         if (shortcut.command.startsWith('set-tool-') && ownsTextEntry(textEntryOwner.current)) return
         if (shortcut.command === 'set-tool-zoom' && !e.repeat && editor.state.tool !== 'zoom' &&
             !drag.current && !pencil.current && !penRef.current && !editor.state.busy && !editor.interactionActive) {
@@ -3184,6 +3190,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       if (!mod && !e.altKey && !e.shiftKey && (e.key === 'Delete' || e.key === 'Backspace')) {
         e.preventDefault()
+        if (editor.state.tool === 'vector' && editor.state.editingHandle) { retractSelectedVectorHandle(editor); return }
         if (editor.state.tool === 'vector' && editor.state.editingVertex) {
           if (mode === 'sketch' && deleteSketchInteriorAnchor(editor)) return
           const vertices = new Set(editor.state.editingVertices?.length?editor.state.editingVertices:[editor.state.editingVertex])
@@ -3245,7 +3252,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           }, '微移矢量节点'))
         } else if (editor.selectionSplitsLocked()) {
           // A mixed locked selection stays put so unlocked layers do not leave the locked ones behind.
-        } else if (editor.topSelection().length) {
+        } else if (editor.topSelection(true).length) {
           const stackMove = sketchStackArrowPlan(editor, e.key, e.shiftKey)
           if (stackMove) {
             if (stackMove.size) {
@@ -3278,7 +3285,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       nudge.release(e.key)
       if (e.code === 'KeyX' || e.key.toLowerCase() === 'x') {
         const tapCommand = marqueeHeld.current ? marqueeTapCommand.current : null
-        marqueeHeld.current = false
+        marqueeHeld.current = false; vectorMarqueeHeld.current = false
         marqueeTapCommand.current = null
         setMarqueeKeyHeld(false)
         if (tapCommand && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 &&
@@ -3293,9 +3300,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         space.current = false
         setSpaceHeld(false)
         if (drag.current?.kind === 'create' || drag.current?.kind === 'marquee') {
-          drag.current.spaceAnchor = undefined
-          drag.current.spacePointer = undefined
+          drag.current.spaceAnchor = undefined; drag.current.spacePointer = undefined
         }
+        replayDragModifiers(e)
       }
       if (drag.current?.kind === 'create' && ['Shift', 'Alt'].includes(e.key))
         updateCreation(drag.current, { shift: e.shiftKey, alt: e.altKey })
@@ -3341,7 +3348,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     window.addEventListener('blur', blur)
     const pointerRelease = (event: PointerEvent) => { if ((event.pointerType === 'pen' || event.pointerType === 'touch') && !host.current?.hasPointerCapture?.(event.pointerId)) gesturePointerEnd(event.pointerId) }
     window.addEventListener('pointerup', pointerRelease, true); window.addEventListener('pointercancel', pointerRelease, true)
-    const releaseMarquee = () => { marqueeHeld.current = false; setMarqueeKeyHeld(false) }
+    const releaseMarquee = () => { marqueeHeld.current = false; vectorMarqueeHeld.current = false; setMarqueeKeyHeld(false) }
     const visibility = () => {
       if (!document.hidden) return
       wheelModifiers.reset()
@@ -3389,7 +3396,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         e.preventDefault()
         return
       }
-      if ((e.target as HTMLElement).closest('.canvas-controls')) return
+      if ((e.target as Element | null)?.closest?.('.canvas-controls,.comment-popover,.prototype-interaction-popover,.figma-vector-operation-tools,.bitmap-edit-overlay,.rich-text-toolbar,.rich-text-editor')) return
       e.preventDefault()
       hoverPoint.current = { x: e.clientX, y: e.clientY }
       suspendNavigationHover()
@@ -3462,24 +3469,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     d.pointer = p
   }
   function editSketchAnchors(vertices: readonly string[], mode?: CurveMode, expectedLayer?: string) {
-    if (!vertices.length || !commitCurveModeAllowed()) return
-    const { page, selection } = editor.state
-    const id = selection[0], session = editor.sessionGeneration
-    if (selection.length !== 1 || (expectedLayer !== undefined && id !== expectedLayer) ||
-        editor.topSelection()[0] !== id || !commitPendingEdits(editor) ||
-        editor.sessionGeneration !== session || editor.state.page !== page || editor.state.selection.length !== 1 ||
-        editor.topSelection()[0] !== id || !commitCurveModeAllowed()) return
-    try {
-      const network = editablePointNetwork(editor.state.doc.nodes[id], true)
-      if (changeCurveModes(network, vertices, mode))
-        editor.update([id], node => Object.assign(node, pointNetworkPatch(node, network)), '修改矢量锚点类型')
-    } catch (error) {
-      editor.notify(String(error))
-    }
-  }
-  function commitCurveModeAllowed() {
-    return interfacePreference.getSnapshot().uiMode === 'sketch' && editor.state.tool === 'vector' &&
-      !editor.state.busy && !editor.interactionActive && !drag.current && !pencil.current && !penRef.current
+    applySketchAnchorMode(editor, vertices, mode, expectedLayer, !!drag.current || !!pencil.current || !!penRef.current)
   }
   function updateCreation(d: Drag, modifiers: { shift: boolean; alt: boolean }, commit = false) {
     if (!d.creationSeed || !d.pointer) return
@@ -3502,6 +3492,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const baseName = locale === 'en' ? 'Frame' : '画框'
       result.node.name = nextUniqueSketchFrameName(editor.state.doc, editor.state.page, baseName)
       if (result.click) result.node.clip = false
+      if (!result.click) applySketchPreviewFrameTint(editor.state.doc, editor.state.page, result.node, result.bounds)
     }
     if (d.creationTool === 'hotspot') {
       const box = result.click && d.hotspotBounds ? d.hotspotBounds : result.bounds
@@ -3636,13 +3627,17 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (kind !== 'resize' && kind !== 'vertex') handleTap.current = null
     const offeredResume = resume.take(e, !kind)
     if (textEdit) {
-      actionTrace.event(CanvasAction.pointer, ActionSource.pointer, ActionOutcome.blocked, ActionReason.editingText)
-      host.current?.focus({ preventScroll: true })
+      const switched = e.button === 0 && !e.ctrlKey && !e.metaKey && !e.altKey && trySwitchTextEdit(editor, textEdit, world(e), p => displayedHit(p, true)); if (switched && commitPendingEdits(editor)) { editor.select([switched.id]); setTextEdit(switched.id, switched.caret); e.preventDefault(); return }
+      actionTrace.event(CanvasAction.pointer, ActionSource.pointer, ActionOutcome.blocked, ActionReason.editingText); host.current?.focus({ preventScroll: true })
       return
     }
     if (e.button === 0 && e.ctrlKey && !rotationShortcut.current && /Mac|iPhone|iPad/.test(navigator.platform)) return
     const rightClickPan = e.button === 2 && uiMode === 'figma' && interfacePreference.getSnapshot().figmaRightClickDragToPan
     const navigation = e.button === 1 || rightClickPan || space.current || editor.state.tool === 'hand'
+    if (!kind && !navigation && e.button === 0 && !space.current && state.tool === 'select' && displayViewRef.current.zoom > 16 && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && (target === host.current || target === stage.current) && !(uiMode === 'sketch' && deepSelectChord(e, shortcutPlatform()))) {
+      const rotateHandle = selectionRotateHandleAtPoint(selectionHandles(selectionChromeCorners, displayViewRef.current.zoom), screenToWorld(displayViewRef.current, screenPoint(e)), canRotateSelection, state.tool)
+      if (rotateHandle !== null) { kind = 'rotate'; handle = rotateHandle }
+    }
     if ((!navigation && (editor.state.busy || !geometryReady)) || (e.button !== 0 && e.button !== 1 && !rightClickPan)) {
       actionTrace.event(CanvasAction.pointer, ActionSource.pointer, ActionOutcome.blocked, editor.state.busy ? ActionReason.busy : !geometryReady ? ActionReason.notReady : ActionReason.unsupported)
       return
@@ -3721,29 +3716,23 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     actionTrace.event(CanvasAction.grab, ActionSource.pointer, ActionOutcome.observed, ActionReason.none, { modifiers: modifierBits(e), lockedCount: actionTrace.enabled ? editor.state.selection.filter(id => editor.state.doc.nodes[id]?.locked).length : 0 })
     cancelCanvasCameraAnimation(editor); const capturedView = { ...displayViewRef.current }
     const screen = screenPoint(e), p = screenToWorld(capturedView, screen), s = editor.state
-    if (!kind && !navigation && e.button === 0 && selectionFeedback.locked && (s.tool === 'select' || s.tool === 'multiselect' || s.tool === 'scale') && blocksLockedSelectionPointer(s.doc, s.selection, p, selectionChromeCorners, displayedHoverHit(p, true, true), editor.parentMap(s.doc))) { releaseCapture(); return }
+    if (!kind && !navigation && e.button === 0 && selectionFeedback.locked && (s.tool === 'select' || s.tool === 'multiselect' || s.tool === 'scale') && blocksLockedSelectionPointer(s.doc, s.selection, p, selectionChromeCorners, displayedHoverHit(p, true, true), editor.parentMap(s.doc))) { if (selectionFeedback.readOnly) { releaseCapture(); return } else kind = 'move' }
     if (rotationShortcut.current) {
-      if (!kind && e.button === 0 && !space.current && s.tool === 'select' && editor.topSelection().length > 0 &&
+      if (!kind && e.button === 0 && !space.current && s.tool === 'select' && editor.topSelection(true).length > 0 &&
           !pointInContours(p, [selectionChromeCorners])) kind = 'rotate'
       setRotationShortcut(false)
     }
     if (!navigation && uiMode === 'sketch' && s.tool === 'select' && e.button === 0 &&
         !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !selectionFeedback.readOnly &&
         (!kind || kind === 'resize' || kind === 'rotate') && s.selection.length === 1 && displayedSnapshot) {
-      const id = s.selection[0], document = displayedSnapshot.document
-      const node = document.nodes[id], entry = getDisplayedScene()?.entry(id)
-      if (entry && node && ['line', 'arrow', 'vector'].includes(node.kind) &&
-          node.strokes.some(stroke => stroke.visible && stroke.paint.visible && stroke.width > 0)) {
-        const corners = selectionMemberCorners(document, id, entry.matrix)
-        if (corners && lineSelectionBody(corners, capturedView.zoom, p) &&
-            kernelHitWorld(node, p, entry.matrix, capturedView.zoom, 0)) kind = 'move'
-      }
+      const id = s.selection[0], entry = getDisplayedScene()?.entry(id)
+      if (entry && sketchStrokeBodyMove(displayedSnapshot.document, id, entry.matrix, p, capturedView.zoom, kind, handle)) kind = 'move'
     }
     if (navigation) {
       // Navigation needs no selection bounds, hierarchy walk or editable
       // snapshot. Keep it responsive while geometry/refinement is pending.
       if (rightClickPan) allowRightClickMenu.current = false
-      drag.current = { pointerId: e.pointerId, pointerButton: e.button === 1 ? 1 : e.button === 2 ? 2 : 0, rightClickPan: rightClickPan || undefined, session: editor.sessionGeneration, page: s.page,
+      drag.current = { pointerId: e.pointerId, pointerButton: pointerButtonFromEvent(e.button), rightClickPan: rightClickPan || undefined, session: editor.sessionGeneration, page: s.page,
         kind: 'pan', sourceTap:!!onSelectSourcePoint && e.button===0 && !space.current, start: p, screen, view: editor.flushPendingView(), ids: [], matrices: {}, box: emptyBox, originSelection: s.selection }
       beginDragTrace(drag.current, e)
       if (!rightClickPan) setPanning(true)
@@ -3860,7 +3849,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       drag.current = {
-        pointerId: e.pointerId,
+        pointerId: e.pointerId, pointerButton: pointerButtonFromEvent(e.button),
         session: editor.sessionGeneration, page: s.page,
         kind: 'vertex',
         start: local,
@@ -3907,7 +3896,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       drag.current = {
-        pointerId: e.pointerId,
+        pointerId: e.pointerId, pointerButton: pointerButtonFromEvent(e.button),
         session: editor.sessionGeneration, page: s.page,
         kind: 'crop',
         start: p,
@@ -3930,7 +3919,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return
     }
     let dragKind = kind === 'resize' && s.tool === 'scale' ? 'scale' as const : kind || 'move',
-      ids = editor.topSelection()
+      ids = editor.topSelection(true)
     const moveFromAnywhere = !kind && uiMode === 'sketch' && shortcutPlatform() === 'mac' &&
       s.tool === 'select' && e.altKey && e.metaKey && ids.length > 0 && selected.length > 0 && !selectionFeedback.readOnly
     let clickSelection: string[] | null = null
@@ -3939,6 +3928,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     let containerMarquee = false
     let containerMarqueeHit: string | null = null
     let marqueeFrameScope: string | undefined
+    let vectorMarquee = false
     if (e.button === 1 || space.current || s.tool === 'hand') { dragKind = 'pan'; setPanning(true); editor.hoverLayer(null, 'canvas') }
     else if (kind === 'marquee') {
       ids = []
@@ -3961,6 +3951,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       dragKind = 'create'
       ids = []
       setRubber({ ...p, width: 0, height: 0 })
+    } else if (!kind && s.tool === 'vector' && s.selection.some(id => isVectorEditableNode(s.doc.nodes[id])) &&
+        (vectorMarqueeHeld.current || !displayedHoverHit(p, true))) {
+      dragKind = 'marquee'; ids = []; vectorMarquee = true; setRubber({ ...p, width: 0, height: 0 })
     } else if (!kind && !moveFromAnywhere) {
       const titleId = ['select','multiselect','scale'].includes(s.tool)
         ? frameTitleTargetId(target) : null
@@ -3978,10 +3971,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         (s.doc.nodes[hit]?.kind === 'frame' || s.doc.nodes[hit]?.kind === 'section')
       if (containerMarquee) containerMarqueeHit = hit
       const selectedNode = s.selection.length === 1 && ids.length === 1 ? s.doc.nodes[ids[0]] : null
-      const intentOptions = { inside: pointInContours(p, [selectionChromeCorners]), deep: deepChord,
-        additive: e.shiftKey || s.tool === 'multiselect',
-        readOnly: selectionFeedback.readOnly || !['select', 'scale'].includes(s.tool),
-        hitBehind: selectedHitBehind(getDisplayedIndex()?.entries, selectedNode?.id, hit) }
+      const insideSelectionChrome = pointInContours(p, [selectionChromeCorners])
+      const intentOptions = { inside: insideSelectionChrome, deep: deepChord, additive: e.shiftKey || s.tool === 'multiselect', readOnly: selectionFeedback.readOnly || !['select', 'scale'].includes(s.tool), hitBehind: selectedHitBehind(getDisplayedIndex()?.entries, selectedNode?.id, hit), paintedHit: uiMode === 'sketch' && !insideSelectionChrome && !!selectedNode && !!hit && hit !== selectedNode.id && !['group', 'frame', 'section', 'slice'].includes(selectedNode.kind) && kernelHitWorld(selectedNode, p, selected.find(entry => entry.id === selectedNode.id)?.matrix ?? worldMatrix(s.doc, selectedNode.id, editor.parentMap(s.doc)), capturedView.zoom, 0) }
       const hitNode = hit ? s.doc.nodes[hit] : null
       const sectionIntent = uiMode === 'sketch' && selectedNode?.kind === 'section'
       const groupIntent = sectionIntent
@@ -4031,7 +4022,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           !selectionFeedback.readOnly && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey)
         alignmentReferenceClick = clickSelection[0]
       if (hit || groupIntent || (gap&&!e.shiftKey)) {
-        ids = editor.topSelection()
+        ids = editor.topSelection(true)
         if (containerMarquee || frameBackgroundMarquee) {
           dragKind = 'marquee'
           ids = []
@@ -4043,12 +4034,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
     }
     const sourceDocument = editor.state.doc, sourceParents = editor.parentMap(sourceDocument)
-    if (['move', 'resize', 'scale', 'rotate'].includes(dragKind) && (!ids.length || editor.selectionSplitsLocked() || ids.some(id => isEffectivelyLocked(sourceDocument, id, sourceParents)))) {
+    if (['move', 'resize', 'scale', 'rotate'].includes(dragKind) && (!ids.length || editor.selectionSplitsLocked() || (ids.some(id => isEffectivelyLocked(sourceDocument, id, sourceParents)) && !ids.every(id => isEffectivelyLocked(sourceDocument, id, sourceParents))) || dragKind === 'move' && lockedFlowMove(sourceDocument, ids, sourceParents))) {
       if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
       return
     }
     const sourceEntries=sourceDocument===state.doc?entries:scene(sourceDocument,s.page)
     const matrices = Object.fromEntries(ids.map((id) => [id, worldMatrix(sourceDocument, id,sourceParents)]))
+    const insertSetup = dragKind === 'insert' && nodeId && edgeId && matrices[nodeId] && s.doc.nodes[nodeId]
+      ? beginVectorEdgeInsert(s.doc.nodes[nodeId], edgeId, apply(inverse(matrices[nodeId]), p), uiMode === 'sketch')
+      : null
     const currentBox = ids.length === 0 ? emptyBox
       : sourceEntries === entries
         ? unionBounds(ids.map(id => currentScene.entry(id)?.bounds).filter((b): b is Bounds => !!b))
@@ -4073,7 +4067,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const dragLocal = sameSelection && ids.length === 1 && canOrient ? localSelection || undefined
       : sameSelection && ids.length > 1 && sharedOutline ? sharedOutline.box : undefined
     drag.current = {
-      pointerId: e.pointerId,
+      pointerId: e.pointerId, pointerButton: pointerButtonFromEvent(e.button),
       session: editor.sessionGeneration, page: s.page,
       kind: dragKind,
       moveFromAnywhere,
@@ -4108,7 +4102,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       handle,
       ...(['rotate','pivot'].includes(dragKind)?{rotationCenter:originWorld(),originalPivot:{...origin.point}}:{}),
       ...(dragKind === 'rotate' && ids.length > 1 && dragBasis ? { initialRotation: figmaRotationDegrees(dragBasis) } : {}),
-      node: nodeId ? { ...structuredClone(s.doc.nodes[nodeId]), ...(['vertex', 'handle'].includes(dragKind) ? { network: editablePointNetwork(s.doc.nodes[nodeId], uiMode === 'sketch') } : {}) } : undefined,
+      node: nodeId ? { ...structuredClone(s.doc.nodes[nodeId]), ...(['vertex', 'handle', 'insert'].includes(dragKind) ? { network: editablePointNetwork(s.doc.nodes[nodeId], uiMode === 'sketch') } : {}) } : undefined,
+      ...(insertSetup ? { insertSplit: insertSetup.network, insertNetwork: insertSetup.network, insertVertex: insertSetup.vertexId } : {}),
       vertex,
       vertices:vertex?(s.editingVertices?.includes(vertex)?[...s.editingVertices]:e.shiftKey?[...new Set([...(s.editingVertices||[]),vertex])]:[vertex]):undefined,
       edge: edgeId,
@@ -4123,6 +4118,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         // nested content without requiring an additional deep-select chord.
         marqueeIgnoreId: kind === 'marquee' && s.tool !== 'marquee' ? displayedHit(p, true) : containerMarquee ? containerMarqueeHit : null,
         marqueeFrameScope,
+        vectorMarquee, vertexOrigin: vectorMarquee ? [...(s.editingVertices?.length ? s.editingVertices : s.editingVertex ? [s.editingVertex] : [])] : undefined,
       } : {}),
       originSelection: [...s.selection],
       clickSelection, moved: false, lastSpace: space.current,
@@ -4166,7 +4162,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // A later move past the threshold replaces it with the drag span.
       updateCreation(drag.current, { shift: e.shiftKey, alt: e.altKey })
     }
-    if (['move', 'resize', 'scale', 'rotate', 'vertex', 'handle', 'bend'].includes(dragKind))
+    if (['move', 'resize', 'scale', 'rotate', 'vertex', 'handle', 'insert', 'bend'].includes(dragKind))
       editor.begin(
         {
           move: '移动图层',
@@ -4175,11 +4171,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           rotate: '旋转图层',
           vertex: '移动矢量节点',
           handle: '调整贝塞尔曲线',
+          insert: '插入矢量节点',
           bend: '弯折路径线段',
         }[dragKind as 'move'],
         dragKind === 'move' ? drag.current.originSelection : undefined,
       )
-    if (vertex) editor.set({ editingVertex: vertex, editingVertices:drag.current?.vertices||[vertex] })
+    previewVectorInsertStart(editor, drag.current, nodeId)
+    setVectorStartSelection(editor, kind, vertex, drag.current?.vertices, nodeId, edgeId, control)
   }
   function startSpatialGesture(event: React.PointerEvent<SVGGElement>, handle: SpatialHandle) {
     if (space.current || editor.state.tool === 'hand' || event.button !== 0) return
@@ -4214,8 +4212,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (host.current?.style) host.current.style.cursor = cursor
   }
   function ensureGuideIndex(d: Drag) {
-    const spacing = d.kind === 'move', peerOnly = uiMode === 'sketch'
-    const layoutGuides = editor.state.showAuthoredLayout !== false
+    const spacing = d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale', peerOnly = uiMode === 'sketch'
+    const layoutGuides = canvasLayoutGuidesVisible(editor, uiMode)
     if (!guideIndex.current || guideIndex.current.drag !== d ||
         guideIndex.current.rulers !== editor.state.rulers || guideIndex.current.ids !== d.ids ||
         guideIndex.current.spacing !== spacing || guideIndex.current.peerOnly !== peerOnly ||
@@ -4281,14 +4279,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (snapLocal) matrix = snapLocalClockwise(parent, worldStart, matrix, center, single)
       const samples = d.ids.flatMap(id => {
         const owner = d.parentMatrices?.[id], base = d.matrices[id]
-        if (!owner || !base) return []
-        const local = localClockwiseAfter(owner, base, matrix, id)
-        return local === null ? [] : [local]
+        const sample = owner && base ? panelRotationDragSample(id, owner, base, matrix, uiMode) : null
+        return sample ? [sample] : []
       })
-      const cwDegrees = samples.length === d.ids.length && samples.every(value => Math.abs(value - samples[0]) < 1e-4)
-        ? samples[0]
-        : rotation.degrees
-      return { matrix, guides: {}, degrees: panelRotationAfterDrag(cwDegrees, uiMode, matrix, parent, worldStart, single) }
+      const shared = (key: 'clockwise' | 'panel') => samples.length === d.ids.length &&
+        samples.every(sample => Math.abs(sample[key] - samples[0][key]) < 1e-4) ? samples[0][key] : undefined
+      const cwDegrees = shared('clockwise') ?? rotation.degrees
+      return { matrix, guides: {}, degrees: shared('panel') ?? panelRotationAfterDrag(cwDegrees, uiMode, matrix, parent, worldStart, single) }
     }
     if (d.kind === 'resize' || d.kind === 'scale') {
       const args = resizeGestureArgs(editor, d, e, p)
@@ -4388,15 +4385,17 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       dropGestureFollow()
       return
     }
-    if (gestureFollow.current?.holding) dropGestureFollow()
-    if (isRotationCompositeLayer(gestureFollow.current)) {
-      gestureFollow.current.place(matrix, screen, degrees)
-      return
+    const source = d.sourceDocument || state.doc, held = gestureFollow.current
+    const presentedRotationSource = rotationPresentationMatchesSource(presentedSignal.getSnapshot().frame, source, editor.sessionGeneration, state.page)
+    if (held?.rotatable && !held.rotationSource && gestureFollowCoversIds(held, d.ids)) { held.reclaim?.(); held.place(matrix, screen, degrees); return }
+    if (held?.holding) {
+      if (held.rotationSource && gestureFollowCoversIds(held, d.ids)) held.reclaim?.()
+      else { if (!presentedRotationSource && gestureFollowCoversIds(held, d.ids)) return; dropGestureFollow() }
     }
+    if (!presentedRotationSource && !(gestureFollow.current?.rotationSource && gestureFollowCoversIds(gestureFollow.current, d.ids))) { d.rotationSourceRejected = true; d.rotationCompositePlan = null; return }
     const trySource = !d.rotationSourceRejected && d.ids.length === 1
     if (trySource) {
       const id = d.ids[0]
-      const source = d.sourceDocument || state.doc
       const node = source.nodes[id]
       const world = d.matrices[id]
       const documentSpace = source.colorManagement?.documentSpace ?? 'srgb'
@@ -4673,6 +4672,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     if (drag.current && drag.current.pointerId !== e.pointerId) return
     if (drag.current && (drag.current.session !== editor.sessionGeneration || drag.current.page !== editor.state.page)) return
+    if (drag.current?.ownerButtonReleased) return; if (drag.current) noteDragPointerButtons(drag.current, e.buttons ?? 0)
     const p = drag.current && drag.current.kind !== 'pan' ? screenToWorld(drag.current.view, pointerScreen) : pointerWorld
     hoverPoint.current = { x: e.clientX, y: e.clientY }
     cursorPoint.current = p
@@ -4680,7 +4680,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // that draw a pointer-position overlay need a React coordinate update.
     // Rotation used to republish the whole canvas on every sample so the degree
     // label could move. The follow layer writes that label directly.
-    if (!gestureFollow.current && (penRef.current || resume.draft || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || drag.current?.kind === 'rotate' || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
+    if (!gestureFollow.current && (penRef.current || resume.draft || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || drag.current?.kind === 'rotate' || (uiMode === 'sketch' && !drag.current && isSketchCreationHoverTool(editor.state.tool)) || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
       setCursor(previous => previous?.x === p.x && previous.y === p.y ? previous : p)
     if (editor.state.tool === 'pen' || penRef.current || resume.draft) rememberPenKeys(e.shiftKey, e.altKey)
     const d = drag.current
@@ -4695,7 +4695,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       editor.hoverLayer(performance.now() >= navigationUntil.current && !textEdit && !space.current && HOVER_TOOLS.has(editor.state.tool)
         // Inspect and vector edit use the leaf. Design selection follows the
         // click unless Command or Ctrl is held.
-        ? selectedHandleHover(p) ?? retainSmartHandleHover(displayedHoverHit(p, deep || editor.state.tool === 'vector' || (devInspect && editor.state.tool === 'select'), false, true), p) : null, 'canvas')
+        ? selectedHandleHover(p) ?? retainSmartHandleHover(displayedHoverHit(p, deep || editor.state.tool === 'vector' || (devInspect && editor.state.tool === 'select') || editor.state.tool === 'comments' || editor.state.tool === 'annotate', false, true), p) : null, 'canvas')
       return
     }
     d.lastInput = e
@@ -4788,8 +4788,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (d.parameter === 'rectangleCorner' && d.handle !== undefined) {
         const local = apply(inverse(d.matrices[d.node.id]), p)
         const from = apply(inverse(d.matrices[d.node.id]), d.start)
-        const primaryRadii = uiMode === 'sketch'
-          ? sketchRadiiAfterDrag(d.node, d.handle as CornerIndex, local, from, e.metaKey || e.ctrlKey, e.altKey)
+        const primaryRadii = d.node.booleanOperation ? cornerRadiiAfterDrag(d.node.width, d.node.height, d.node.radii, d.handle as CornerIndex, local, true, from)
+          : uiMode === 'sketch' ? sketchRadiiAfterDrag(d.node, d.handle as CornerIndex, local, from, e.metaKey || e.ctrlKey, e.altKey)
           : cornerRadiiAfterDrag(d.node.width, d.node.height, d.node.radii, d.handle as CornerIndex, local, !e.altKey, from)
         const patches: Record<string, Partial<DesignNode>> = { [d.node.id]: { radii: primaryRadii, ...(uiMode !== 'sketch' && d.node.autoCorners ? { autoCorners: undefined } : {}) } }
         if (d.ids.length > 1) {
@@ -4801,7 +4801,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             const peer = d.sourceDocument?.nodes[peerId] ?? editor.authoredDocument.nodes[peerId]
             if (!peer || peer.locked || !rectangleCornerTarget(peer) || (uiMode === 'sketch' && peer.autoCorners)) continue
             const limit = maxRectCornerRadius(peer.width, peer.height), detach = uiMode !== 'sketch' && peer.autoCorners ? { autoCorners: undefined } : {}
-            if (uniform) {
+            if (uniform || peer.booleanOperation || d.node.booleanOperation) {
               const nextVal = Math.max(0, Math.min(limit, primaryRadii[handleIndex]))
               patches[peerId] = { radii: [nextVal, nextVal, nextVal, nextVal], ...detach }
             } else {
@@ -5022,7 +5022,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           const passed = dragThresholdPassed(d.screen, pointerScreen, !!d.moved)
           if (passed) d.moved = true
           if (!passed) setMarqueePreview(null)
-          else {
+          else if (!d.vectorMarquee) {
             const deep = d.forcedMarquee || deepSelectChord(e, shortcutPlatform())
             const plan = marqueeReleasePlan({
               sketch: !!d.sketchMarquee, shift: e.shiftKey, alt: e.altKey, deep: !!deep,
@@ -5309,10 +5309,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     recoveringMouseCapture.current = controller
     const options = { capture: true, signal: controller.signal }
     const pointerId = draft.pointerId
-    // Space and the hand tool press the left button. Middle-button pan uses bit 4; right-button pan uses bit 2.
-    // Move, rotate and resize stay on the left button.
-    const pressedButtons = draft.kind === 'pan' && draft.pointerButton === 1 ? 4 : draft.kind === 'pan' && draft.pointerButton === 2 ? 2 : 1
-    const releaseButton = draft.pointerButton === 1 ? 1 : draft.pointerButton === 2 ? 2 : 0
+    const pressedButtons = dragPointerButtonMask(draft), releaseButton = dragButtonOwner(draft)
     const current = (event: PointerEvent) => {
       if (event.pointerId !== pointerId) return false
       if (drag.current === draft && draft.session === editor.sessionGeneration && draft.page === editor.state.page &&
@@ -5403,6 +5400,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return
     }
     if (e.pointerId !== d.pointerId) return
+    const ownerButton = dragButtonOwner(d), buttons = e.buttons ?? 0; if (e.button !== ownerButton && (buttons & dragPointerButtonMask(d)) !== 0) return
     clearMouseCaptureRecovery()
     if (d.session !== editor.sessionGeneration || d.page !== editor.state.page) {
       cancelQueuedMove(); if (d.gestureCursor && host.current?.style) host.current.style.cursor = ''; drag.current = null; pendingBoardMove.current = null
@@ -5411,7 +5409,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return
     }
     cancelQueuedMove()
-    const release = screenPoint(e), last = d.lastScreen || d.screen, modifiers = d.lastModifiers
+    const release = d.ownerButtonReleased ? (d.lastScreen || d.screen) : screenPoint(e), last = d.lastScreen || d.screen, modifiers = d.lastModifiers
     const suppressReleaseRepaint = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && d.kind === 'move' && !!d.moved
     if (suppressReleaseRepaint) gpuMove.current?.setReleasingForCommit?.(true)
     let committedPointerEdit = false
@@ -5419,11 +5417,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     measureCpuStage(CpuStage.releaseFlush, () => {
       // Every gesture must consume the release position when a final move was
       // coalesced or absent. A no-motion handle click must remain a no-op.
-      const changedModifiers = (modifiers && (modifiers.shift !== e.shiftKey || modifiers.alt !== e.altKey ||
-        modifiers.ctrl !== e.ctrlKey || modifiers.meta !== e.metaKey)) || d.kind === 'move' && (!!d.lastSpace) !== space.current
+      const changedModifiers = !d.ownerButtonReleased && ((modifiers && (modifiers.shift !== e.shiftKey || modifiers.alt !== e.altKey ||
+        modifiers.ctrl !== e.ctrlKey || modifiers.meta !== e.metaKey)) || d.kind === 'move' && (!!d.lastSpace) !== space.current)
       const skipUnchangedMove = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
         d.kind === 'move' && !!d.moved && release.x === last.x && release.y === last.y && !changedModifiers
-      if (d.kind !== 'create' && !skipUnchangedMove && (d.kind === 'move' || release.x !== last.x || release.y !== last.y ||
+      if (d.kind !== 'create' && !d.ownerButtonReleased && !skipUnchangedMove && (d.kind === 'move' || release.x !== last.x || release.y !== last.y ||
         (changedModifiers && d.sampledMovement))) move(e)
       if (d.kind==='move' && import.meta.env.VITE_DESIGN_CLIPPED_EARLY_RELEASE === '1')
         gpuMove.current?.prioritizeClippedRelease?.()
@@ -5463,13 +5461,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     setPanning(false)
     if (host.current?.hasPointerCapture(e.pointerId))
       host.current.releasePointerCapture(e.pointerId)
+    if (d.rightClickPan || d.secondaryRight || e.button === 2) { suppressContextMenuUntil.current = performance.now() + 250; allowRightClickMenu.current = false }
     if (penRef.current && d.kind === 'vertex' && !d.node) {
       finishDragTrace(d, ActionOutcome.observed, ActionReason.unobserved)
       if (penRef.current.closed) finishPen('select')
       return
     }
     if (d.kind === 'pan' && d.rightClickPan) {
-      suppressContextMenuUntil.current = performance.now() + 250
       finishDragTrace(d, ActionOutcome.observed, ActionReason.none)
       if (!d.moved && host.current) {
         allowRightClickMenu.current = true
@@ -5515,9 +5513,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       const source = editor.state.doc
       // Figma's Section tool also wraps every layer enclosed by the drawn box.
-      const wrapEnclosed = (d.creationTool === 'section' || (uiMode === 'sketch' && d.creationTool === 'frame')) &&
+      const wrapEnclosed = (d.creationTool === 'section' || (uiMode === 'sketch' && (d.creationTool === 'frame' || d.creationTool === 'graphic'))) &&
         !d.creationClick && !space.current
       const created = editor.change(`创建${n.name}`, document => {
+        if (n.kind === 'text') applyRememberedColorVariableToNewText(document, n)
         if (d.creationTool === 'text' && d.creationClick) {
           n.sizing = { ...defaultSizing(), ...n.sizing, width: 'hug', height: 'hug' }
           applyWholeTextStyle(n, { wrap: false })
@@ -5541,6 +5540,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             page.children.splice(page.children.indexOf(n.id),1)
             document.nodes[parent].children.push(n.id)
             document.nodes[n.id].transform=multiply(inverse(worldMatrix(document,parent)),n.transform)
+            if (uiMode === 'sketch' && n.kind === 'frame' && !n.graphic && document.nodes[parent]?.kind === 'frame') applySketchNestedFrameFill(document, n.id, parent)
             const parentLayout = document.nodes[parent].layout
             if (n.kind === 'slice' && parentLayout && parentLayout.mode !== 'none') {
               document.nodes[n.id].sizing = { ...defaultSizing(), ...document.nodes[n.id].sizing, absolute: true }
@@ -5592,25 +5592,30 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const restoreTool = d.restoreToolAfterZoom
       editor.set(restoreTool && editor.state.tool === 'zoom' ? { view: nextView, tool: restoreTool } : { view: nextView })
     } else if (d.kind === 'marquee') {
-      // A click on empty canvas already applied its selection on pointerdown.
-      // Figma only commits a marquee after the same drag threshold as a move.
-      const deep = d.forcedMarquee || deepSelectChord(e, shortcutPlatform())
-      const plan = marqueeReleasePlan({
-        sketch: !!d.sketchMarquee, shift: e.shiftKey, alt: e.altKey, deep: !!deep,
-        multiselect: d.creationTool === 'multiselect', startedAdditive: !!d.additive,
-        passedThreshold: dragThresholdPassed(d.screen, release, !!d.moved),
-        containByDefault: interfacePreference.getSnapshot().marqueeContainMode === 'contain',
-      })
-      if (plan.apply) {
-        // React's rubber-band state may still describe the previous move. The
-        // committed selection uses the owner's actual final coordinates.
+      if (d.vectorMarquee) {
         const area = createBox(d.start, screenToWorld(d.view, release), false)
-        const { doc, page } = editor.state
-        editor.select(canvasMarqueeSelection(doc, page, d.originSelection,
-          (d.pickIndex || index).query(area), area, { deep: plan.deep, contained: plan.contained,
-            additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId, sketch: d.sketchMarquee, topLevel: d.creationTool === 'marquee',
-            scope: d.marqueeFrameScope,
-            matching: marqueeUsesMatchingSelection({ sketch: !!d.sketchMarquee, deep: plan.deep, shift: e.shiftKey, startedWithShift: !!d.shiftMarquee }) }, editor.parentMap(doc)))
+        applyVectorMarqueeRelease(editor, area, { sketch: uiMode === 'sketch', toggle: e.shiftKey, origin: d.vertexOrigin ?? [], passed: dragThresholdPassed(d.screen, release, !!d.moved) })
+      } else {
+        // A click on empty canvas already applied its selection on pointerdown.
+        // Figma only commits a marquee after the same drag threshold as a move.
+        const deep = d.forcedMarquee || deepSelectChord(e, shortcutPlatform())
+        const plan = marqueeReleasePlan({
+          sketch: !!d.sketchMarquee, shift: e.shiftKey, alt: e.altKey, deep: !!deep,
+          multiselect: d.creationTool === 'multiselect', startedAdditive: !!d.additive,
+          passedThreshold: dragThresholdPassed(d.screen, release, !!d.moved),
+          containByDefault: interfacePreference.getSnapshot().marqueeContainMode === 'contain',
+        })
+        if (plan.apply) {
+          // React's rubber-band state may still describe the previous move. The
+          // committed selection uses the owner's actual final coordinates.
+          const area = createBox(d.start, screenToWorld(d.view, release), false)
+          const { doc, page } = editor.state
+          editor.select(canvasMarqueeSelection(doc, page, d.originSelection,
+            (d.pickIndex || index).query(area), area, { deep: plan.deep, contained: plan.contained,
+              additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId, sketch: d.sketchMarquee, topLevel: d.creationTool === 'marquee',
+              scope: d.marqueeFrameScope,
+              matching: marqueeUsesMatchingSelection({ sketch: !!d.sketchMarquee, deep: plan.deep, shift: e.shiftKey, startedWithShift: !!d.shiftMarquee }) }, editor.parentMap(doc)))
+        }
       }
     } else if(d.kind==='pivot') {
       // The origin is an editing handle, not document geometry or undo state.
@@ -5652,6 +5657,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (rect.width >= 1 && rect.height >= 1) void applyCrop(target.id, rect)
         else editor.notify('裁切区域过小，未应用')
       }
+    } else if (d.kind === 'insert' && d.node) {
+      committedPointerEdit = finishVectorInsertDrag(editor, d)
     } else {
       // Keep the pointer preview up across the commit notification. Exact
       // pixels of this document replace it; cancel paths are not holding.
@@ -5767,19 +5774,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       editor.notify(error instanceof Error ? error.message : String(error))
     }
   }
-  const vectorNode = useMemo(() => {
-    const show = state.tool === 'vector' || (state.tool === 'pen' && !!state.vectorEditLatched && !pen)
-    const n = show && state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : null
-    try{return n && editor.topSelection().includes(n.id) && !['frame', 'section', 'group', 'text'].includes(n.kind) ? { ...n, network: editablePointNetwork(n,uiMode === 'sketch') } : null}catch{return null}
-  }, [state.tool, state.vectorEditLatched, pen, state.selection, state.doc, uiMode])
-  const vectorVertices = useMemo(() => vectorNode?.network ? vertexIndex(vectorNode.network) : undefined, [vectorNode?.network])
-  const vectorDegrees = useMemo(() => vectorNode?.network ? vectorVertexDegrees(vectorNode.network) : undefined, [vectorNode?.network])
-  const vectorBarNode = useMemo(() => {
-    const active = ['vector', 'bend', 'cut', 'paint-bucket'].includes(state.tool) || (state.tool === 'pen' && !!state.vectorEditLatched)
-    if (!active || state.selection.length !== 1) return null
-    const candidate = state.doc.nodes[state.selection[0]]
-    return isVectorEditableNode(candidate) ? candidate : null
-  }, [state.tool, state.vectorEditLatched, state.selection, state.doc])
+  const { overlays: vectorOverlays, node: vectorNode, vertices: vectorVertices, degrees: vectorDegrees, barNode: vectorBarNode } = useVectorEditState(editor, state, pen, uiMode)
   const hoverProbe = useRef<VectorHoverProbe>({
     zoom: 1,
     worldFromClient: () => null,
@@ -5811,7 +5806,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const selectedSet = new Set(ids)
         const currentBox = unionBounds(sourceEntries.filter((v) => selectedSet.has(v.id)).map((v) => v.bounds))
         drag.current = {
-          pointerId: pending.pointerId,
+          pointerId: pending.pointerId, pointerButton: 0,
           session: editor.sessionGeneration,
           page: s.page,
           kind: 'move',
@@ -5855,7 +5850,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       if (ids.length === 0) {
         drag.current = {
-          pointerId: pending.pointerId,
+          pointerId: pending.pointerId, pointerButton: 0,
           session: editor.sessionGeneration,
           page: s.page,
           kind: 'marquee',
@@ -5885,7 +5880,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     if (!['vector', 'width', 'shape-builder', 'hand', 'zoom', 'pen', 'pencil', 'brush', 'marker', 'washi-tape', 'crop', 'eraser'].includes(s.tool)) {
       drag.current = {
-        pointerId: pending.pointerId,
+        pointerId: pending.pointerId, pointerButton: 0,
         session: editor.sessionGeneration,
         page: s.page,
         kind: 'create',
@@ -5940,7 +5935,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   )
   function replayDragModifiers(event: KeyboardEvent) {
     const active = drag.current
-    if (!active || !['move', 'resize', 'scale', 'rotate', 'parameter', 'width', 'handle', 'vertex', 'bend', 'zoom', 'marquee'].includes(active.kind)) return false
+    if (!active || active.ownerButtonReleased || !['move', 'resize', 'scale', 'rotate', 'parameter', 'width', 'handle', 'vertex', 'bend', 'zoom', 'marquee'].includes(active.kind)) return false
     // A key can arrive before the first animation frame. Consume that latest
     // owner sample now, so an older queued modifier state cannot overwrite it.
     const input = queuedMove.current?.event || active.lastInput
@@ -5961,7 +5956,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     actionTrace.event(CanvasAction.grab, ActionSource.pointer, ActionOutcome.observed, ActionReason.none, { modifiers: modifierBits(e) })
     editor.begin('调整描边宽度')
     drag.current = {
-      pointerId: e.pointerId,
+      pointerId: e.pointerId, pointerButton: pointerButtonFromEvent(e.button),
       session: editor.sessionGeneration, page: state.page,
       kind: 'width',
       start: world(e),
@@ -5995,7 +5990,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const files = Array.from(e.dataTransfer.files)
       const offered = offerLocalPngDrop(editor, files, p, current)
       if (offered && await offered) return
-      await importDroppedImages(editor, files, p, maxPixels, current)
+      await importDroppedImages(editor, files, p, maxPixels, current, { dropOntoExisting: e.metaKey })
     } catch (error) {
       if (current()) editor.notify(String(error))
     } finally {
@@ -6531,7 +6526,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         onClose={() => { setContextMenu(null); setLayerMenuPreview(null) }} />}
       {textEdit && state.doc.nodes[textEdit] && (
         <CanvasTextEditor
-          viewport={size}
+          viewport={size} initialCaret={textEntry!.caret}
           onPreview={previewText}
           key={`${textEntry!.session}:${textEntry!.token}:${textEdit}`}
           isCurrent={() => ownsTextEntry(textEntry)}
@@ -6779,6 +6774,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             Keep it above tiles and responsive while that result refines. */}
         <g data-canvas-camera-pan={panMarker} transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
           <ArrangementPreview editor={editor} entries={entries} zoom={zoom} enabled={uiMode === 'sketch' && !hidePanChrome && !ownedDrag} />
+          <SketchCreationAssist uiMode={uiMode} doc={state.doc} page={state.page} tool={state.tool} drag={drag.current} shapePreview={shapePreview} cursor={cursor} space={space.current} textEdit={!!textEdit} lastFrame={sketchSizes.current.frame} hidePanChrome={hidePanChrome} selectionColor={selectionColor} zoom={zoom} />
           {componentDrop && componentDrag?.point && <g data-testid="component-drop-preview" pointerEvents="none" transform={`translate(${componentDrag.point.x} ${componentDrag.point.y})`}>
             <rect width={componentDrop.width} height={componentDrop.height} fill={`color-mix(in srgb, ${COMPONENT_PURPLE} 10%, transparent)`}
               stroke={COMPONENT_PURPLE} strokeWidth={1 / zoom} strokeDasharray={`${4 / zoom} ${3 / zoom}`} vectorEffect="non-scaling-stroke" />
@@ -6792,7 +6788,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           })}
           {selectionChromeOn && (
             <g className="selection" data-selection-readonly={selectionFeedback.readOnly} data-selection-locked={selectionFeedback.locked || undefined}
-              data-selection-count={chromeSelected.length} data-selection-accent={chromeComponentSelection ? 'component' : undefined}>
+              data-selection-count={chromeSelected.length} data-selection-accent={chromeComponentSelection ? 'component' : undefined} data-selection-graphic={uiMode === 'sketch' && !!soleChrome?.graphic ? 'true' : undefined}>
               {chromeDocument === state.doc && state.sketchColorHover?.map(id => {
                 const entry = chromeScene.entry(id)
                 const corners = entry && selectionMemberCorners(chromeDocument, id, entry.matrix)
@@ -6801,38 +6797,17 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                   fill={selectionColor} fillOpacity={0.12} stroke={selectionColor} strokeWidth={2}
                   vectorEffect="non-scaling-stroke" pointerEvents="none"/> : null
               })}
-              {uiMode === 'figma' && showSelectionChrome && chromeSelected.length === 1 && (() => {
-                const entry = chromeSelected[0]
-                const parents = chromeParents
-                const parentId = parents.get(entry.id)
-                const parent = parentId ? chromeDocument.nodes[parentId] : undefined
-                if (!parent || parent.kind !== 'frame') return null
-                const parentEntry = chromeScene.entry(parent.id)
-                if (!parentEntry) return null
-                const segments = figmaConstraintGuideSegments(
-                  { width: parent.width, height: parent.height, matrix: parentEntry.matrix },
-                  selectionParentBounds(chromeDocument, entry.id),
-                  chromeDocument.nodes[entry.id]?.constraints,
-                )
-                if (!segments.length) return null
-                return <g data-testid="figma-constraint-guides" pointerEvents="none" fill="none">
-                  {segments.map(seg => (
-                    <line key={seg.key} data-testid="figma-constraint-guide" data-constraint-edge={seg.key} data-constraint-mode={seg.axis}
-                      x1={seg.x1} y1={seg.y1} x2={seg.x2} y2={seg.y2}
-                      stroke="#0d99ff" strokeDasharray="3 3" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-                  ))}
-                </g>
-              })()}
+              <ConstraintGuidesOverlay uiMode={uiMode} visible={showSelectionChrome} selected={chromeSelected} parents={chromeParents} document={chromeDocument} selectionColor={selectionColor} />
               {uiMode === 'sketch' && showSelectionChrome && (() => {
                 const parents = chromeParents
                 const ids = new Set(chromeSelected.map(entry => entry.id))
                 const containers = new Set(chromeSelected.map(entry => parents.get(entry.id)))
                 return [...containers].map(id => {
-                  if (!id || ids.has(id) || !chromeDocument.nodes[id]) return null
+                  const parent = id ? chromeDocument.nodes[id] : undefined
+                  if (!id || !parent || ids.has(id) || !sketchSelectionParentOutlineVisible(chromeDocument, parent)) return null
                   const entry = chromeScene.entry(id)
                   const corners = entry && selectionMemberCorners(chromeDocument, id, entry.matrix)
                   if (!corners?.length) return null
-                  const parent = chromeDocument.nodes[id]
                   const layout = parent.layout
                   const stack = layout?.mode === 'horizontal' || layout?.mode === 'vertical'
                   const [top, right, bottom, left] = layout?.padding ?? [0, 0, 0, 0]
@@ -6892,7 +6867,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                   style={{cursor:h.rotateCursor}} onPointerDown={e=>{e.stopPropagation();start(e,'rotate',h.index)}} />
               </g>)}
               {zoom <= 16 && showTransformHandles && <SelectionScaleHandles handles={drawnHandles}
-                figma={uiMode === 'figma'} zoom={zoom} opacity={documentChromeOpacity}
+                figma={uiMode === 'figma'} zoom={zoom} opacity={documentChromeOpacity} graphic={uiMode === 'sketch' && !!soleChrome?.graphic}
                 accent={selectionDash || chromeComponentSelection ? selectionAccent : undefined}
                 onResize={(event, index) => {
                   event.stopPropagation()
@@ -6993,7 +6968,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           showSelectionChrome={showSelectionChrome}
           heldRotationMembers={heldRotationMembers}
           chromeSelectionMembers={chromeSelectionMembers}
-          uiMode={uiMode}
+          uiMode={uiMode} graphicSelection={uiMode === 'sketch' && !!soleChrome?.graphic}
           state={state}
           size={size}
           documentChromeOpacity={documentChromeOpacity}
@@ -7030,6 +7005,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           vectorNode={vectorNode?.network ? (vectorNode as DesignNode & { network: Network }) : null}
           vectorVertices={vectorVertices}
           vectorDegrees={vectorDegrees}
+          vectorNodes={vectorOverlays}
           displayedSnapshotPresent={!!displayedSnapshot}
           dragRef={drag}
           pencilActive={!!pencil.current}
@@ -7058,6 +7034,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             start(e, kind, undefined, nodeId, vertex, edge, control)
           }
           onStartEdgeBend={(e, nodeId, edgeId) => start(e, 'bend', undefined, nodeId, undefined, edgeId)}
+          onStartEdgeInsert={(e, nodeId, edgeId) => start(e, 'insert', undefined, nodeId, undefined, edgeId)}
           activeCropNode={activeCropNode}
           cropFill={cropFill}
           cropImageTransform={cropImageTransform}

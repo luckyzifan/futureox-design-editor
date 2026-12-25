@@ -115,11 +115,11 @@ export const canvasCommandEnglish: Readonly<Record<string, string>> = {
   'copy-properties': 'Copy properties', 'paste-properties': 'Paste properties', 'copy-fills': 'Copy fills', 'copy-strokes': 'Copy strokes', 'copy-effects': 'Copy effects',
   'copy-as-png': 'Copy as PNG', 'copy-as-svg': 'Copy as SVG', 'copy-as-html': 'Copy as HTML',
   'copy-as-css': 'Copy as CSS', 'copy-as-tailwind': 'Copy Tailwind CSS', 'copy-as-swiftui': 'Copy SwiftUI Code',
-  'copy-as-compose': 'Copy Jetpack Compose Code', copy: 'Copy', cut: 'Cut', 'paste-here': 'Paste here', 'paste-in-place': 'Paste in place',
+  'copy-as-compose': 'Copy Jetpack Compose Code', 'copy-as-design-layers': 'Copy as Design Layers', copy: 'Copy', cut: 'Cut', 'paste-here': 'Paste here', 'paste-in-place': 'Paste in place',
   'select-matching': 'Select matching layers', 'select-properties': 'Select same properties', 'select-fill': 'Select same fill', 'select-stroke': 'Select same stroke', 'select-effect': 'Select same effects', 'select-text': 'Select same text properties', 'select-font': 'Select same font', 'select-instance': 'Select instances of the same component', 'select-inverse': 'Invert selection',
   rename: 'Rename', duplicate: 'Duplicate', 'flip-horizontal': 'Flip horizontal', 'flip-vertical': 'Flip vertical',
   'bring-to-front': 'Bring to front', 'bring-forward': 'Bring forward', 'send-backward': 'Send backward', 'send-to-back': 'Send to back',
-  group: 'Group selection', 'frame-selection': 'Frame selection', flatten: 'Flatten', 'create-component': 'Create component', 'detach-instance': 'Detach instance', 'mask-selection': 'Use as mask',
+  group: 'Group selection', 'frame-selection': 'Frame selection', flatten: 'Flatten', 'create-component': 'Create component', 'detach-instance': 'Detach instance', 'mask-selection': 'Use as mask', 'mask-image': 'Mask Image',
   'auto-layout': 'Add auto layout', 'remove-auto-layout': 'Remove auto layout', 'convert-section': 'Convert to section', ungroup: 'Ungroup', 'convert-vector': 'Convert to vector', 'outline-stroke': 'Outline stroke', 'flatten-to-bitmap': 'Flatten Selection to Bitmap',
   'unlock-selection': 'Unlock layers', 'lock-selection': 'Lock layers', 'hide-selection': 'Hide layers', 'show-selection': 'Show layers', 'zoom-selection': 'Zoom to selection', 'zoom-next-frame': 'Zoom to next frame', 'zoom-previous-frame': 'Zoom to previous frame', 'next-page': 'Next page', 'previous-page': 'Previous page', 'center-selection': 'Center selection', delete: 'Delete', 'select-all': 'Select all', 'zoom-fit': 'Zoom to all content',
 }
@@ -127,6 +127,7 @@ export const canvasCommandEnglish: Readonly<Record<string, string>> = {
 const figmaCommandEnglish: Readonly<Record<string, string>> = {
   'flatten-to-bitmap': 'Rasterize Selection',
   'select-matching': 'Select all with…',
+  'toggle-multi-edit-variants': 'Multi-edit variants',
   'select-properties': 'Select all with same properties',
   'select-fill': 'Select all with same fill',
   'select-stroke': 'Select all with same stroke',

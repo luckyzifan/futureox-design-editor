@@ -1,7 +1,7 @@
 import { usePropertyText } from './property-interface-messages'
 import { createInputDiagnostics, dimensionExpectation, numericInputFamily, InputPhase } from './input-diagnostics'
-import { isRelativeNumericExpression, propertyExpression, propertyUnit, type NumericUnit } from './numeric-expression'
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { isRelativeNumericExpression, propertyExpression, propertyUnit, type NumericUnit, type NumericVariables } from './numeric-expression'
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react'
 import { PendingEditContext } from './pending-edit-context'
 import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import { modalOwnsKeyboard } from './modal-keyboard'
@@ -93,7 +93,7 @@ function fieldTarget(editor: { state: { doc: { id: string }; page: string; selec
   return target
 }
 
-export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampMaximum = false, clampRelative = false, rejectInvalidOnSubmit = false, step = 1, unit = propertyUnit(label), unitSuffix, hideUnitSuffix = false, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, displayText, testId, onSubmit, onCancel }: {
+export function NumberField({ label, value, onChange, resolveInput, variables, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampMaximum = false, clampRelative = false, rejectInvalidOnSubmit = false, step = 1, unit = propertyUnit(label), unitSuffix, hideUnitSuffix = false, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, sliderMarks, placeholder, displayText, testId, onSubmit, onCancel }: {
   label: string
   value: number
   onChange: (v: number) => void
@@ -102,6 +102,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   autoFocus?: boolean
   commitEqualValue?: boolean
   resolveInput?: (text: string, original: number) => { value: number; unitChanged?: boolean; commit?: (value: number) => void } | undefined
+  variables?: NumericVariables
   min?: number
   max?: number
   clampMinimum?: boolean
@@ -130,6 +131,8 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   sliderScale?: number
   /** Double-click reset in the displayed slider's units. */
   sliderResetValue?: number
+  /** Optional authored detents displayed along the slider (display units). */
+  sliderMarks?: readonly number[]
   placeholder?: string
   /** Presentation text shown while the authored numeric value is unchanged (e.g. Auto). */
   displayText?: string
@@ -140,6 +143,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   onCancel?: () => void
 }) {
   const { locale, tr } = usePropertyText()
+  const marksBaseId = useId()
   const editor = useContext(PendingEditContext)
   const family = diagnosticFamily ?? numericInputFamily(label)
   const diagnostic = useMemo(() => createInputDiagnostics(editor, family), [editor, family])
@@ -188,7 +192,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     let resolved: ReturnType<NonNullable<typeof resolveInput>>, reason = ''
     try {
       resolved = resolveInput?.(draft.current, original.current)
-      v = resolved?.value ?? propertyExpression(draft.current, original.current, unit)
+      v = resolved?.value ?? propertyExpression(draft.current, original.current, unit, variables)
     } catch (error) {
       v = NaN
       if (resolveInput && error instanceof Error) reason = error.message
@@ -201,7 +205,10 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       else if (v < min) v = min
     }
     const stale = editor && (!ownsDraft() || value !== original.current)
-    if (!draft.current.trim() || !finite || !Number.isFinite(v) || v < min || v > max || stale) {
+    // A resolver may explicitly own the empty draft (for example clearing a
+    // line-height field to restore Auto); otherwise empty stays invalid.
+    const emptyOwned = !draft.current.trim() && !!resolved?.commit && !!resolved.unitChanged
+    if ((!draft.current.trim() && !emptyOwned) || !finite || !Number.isFinite(v) || v < min || v > max || stale) {
       diagnostic.valid(false)
       if (revertInvalid && !(keepResolverError && !stale && reason)) {
         diagnostic.cancel()
@@ -571,7 +578,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
           draftRevision.current++
           try {
             const fineStep = e.altKey
-            const base = draft.current.trim() ? propertyExpression(draft.current, original.current, unit) : original.current
+            const base = draft.current.trim() ? propertyExpression(draft.current, original.current, unit, variables) : original.current
             const next = Math.min(max, Math.max(min, base + (e.key === 'ArrowUp' ? 1 : -1) * stepDelta(e.shiftKey, fineStep)))
             draft.current = String(next); dirty.current = true; e.currentTarget.value = shown(next); changed()
             if (publishStep) finish()
@@ -612,8 +619,9 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   const sliderStepValue = typeof sliderStep === 'number' && sliderScale !== 1
     ? Number((sliderStep * sliderScale).toPrecision(12))
     : sliderStep
+  const marksId = sliderMarks?.length ? `${marksBaseId}-marks` : undefined
   return <div className="number-field-with-slider">
-    <input ref={rangeInput} type="range" disabled={disabled} aria-label={tr(sliderLabel)} min={sliderValue(min)} max={sliderValue(max)} step={sliderStepValue} value={sliderValue(value)}
+    <input ref={rangeInput} type="range" disabled={disabled} aria-label={tr(sliderLabel)} min={sliderValue(min)} max={sliderValue(max)} step={sliderStepValue} value={sliderValue(value)} list={marksId}
       onPointerDown={event => {
         if (disabled || event.button !== 0 || !event.isPrimary || editor?.interactionActive || editor?.state.busy || !finish()) { event.preventDefault(); return }
         event.stopPropagation()
@@ -642,6 +650,13 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
         if (event.key === 'Escape' && range.current) { event.preventDefault(); event.stopPropagation(); finishRange(true) }
       }}
     />
+    {sliderMarks?.length ? <datalist id={marksId}>{sliderMarks.map(mark => <option key={mark} value={sliderValue(mark)} />)}</datalist> : null}
+    {sliderMarks?.length ? <span className="number-slider-ticks" aria-hidden="true">
+      {sliderMarks.map(mark => {
+        const at = ((sliderValue(mark) - sliderValue(min)) / Math.max(1e-9, sliderValue(max) - sliderValue(min))) * 100
+        return <span key={mark} data-mark={String(mark)} style={{ left: `${Math.max(0, Math.min(100, at))}%` }} />
+      })}
+    </span> : null}
     {field}
   </div>
 }

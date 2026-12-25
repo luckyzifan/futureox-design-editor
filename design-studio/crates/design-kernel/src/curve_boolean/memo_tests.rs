@@ -603,3 +603,105 @@ fn nested_group_subtract_preserves_nonzero_hole_and_transform() {
     );
     assert!(filled(2., 2.) && filled(55., 35.), "plate remainder stays");
 }
+
+#[test]
+fn stroke_only_union_keeps_open_l_strokes_without_synthetic_closures() {
+    let stroke = serde_json::json!({
+        "paint": {"kind": "solid", "color": "#2b74ff", "opacity": 1, "visible": true},
+        "width": 2, "align": "center", "cap": "butt", "join": "miter", "miterLimit": 10,
+        "dash": "", "visible": true
+    });
+    let open_l = |id: &str, transform: [f64; 6]| {
+        serde_json::json!({
+            "id": id, "kind": "vector", "width": 10, "height": 10,
+            "transform": transform,
+            "fills": [], "strokes": [stroke.clone()],
+            "network": {
+                "vertices": [
+                    {"id": "v0", "x": 10., "y": 0.},
+                    {"id": "v1", "x": 0., "y": 0.},
+                    {"id": "v2", "x": 0., "y": 10.}
+                ],
+                "edges": [
+                    {"id": "e0", "from": "v0", "to": "v1"},
+                    {"id": "e1", "from": "v1", "to": "v2"}
+                ],
+                "fillRule": "evenodd"
+            }
+        })
+    };
+    for (fills, expect_fill, expect_edges) in [
+        (serde_json::json!([]), false, 4),
+        (
+            serde_json::json!([{"kind": "solid", "color": "#2b74ff", "opacity": 1, "visible": true}]),
+            true,
+            10,
+        ),
+    ] {
+        let doc_value = serde_json::json!({
+            "schemaVersion": 28, "id": "open-union", "name": "open-union",
+            "designSystem": {
+                "collections": {}, "variables": {}, "activeModes": {}, "styles": {}, "libraries": {},
+                "sketchContainers": {"nodeMetadata": {
+                    "v1": {"bindings": {"sketchOpenPath": "true"}},
+                    "v2": {"bindings": {"sketchOpenPath": "true"}}
+                }}
+            },
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["union"]}],
+            "nodes": {
+                "union": {
+                    "id": "union", "kind": "vector", "width": 18.6644, "height": 124.726739,
+                    "booleanOperation": "union", "children": ["v1", "v2"],
+                    "fills": fills, "strokes": [stroke.clone()]
+                },
+                "v1": open_l("v1", [1., 0., 0., 1., 0., 0.]),
+                "v2": open_l("v2", [0.9998, -0.0206, -0.0206, -0.9998, 8.6664, 124.72673896484372])
+            }
+        });
+        let mut doc: Document = serde_json::from_value(doc_value).unwrap();
+        doc.validate().unwrap();
+        resolve(&mut doc).unwrap();
+        doc.validate().unwrap();
+        let out = &doc.nodes["union"];
+        let network = out.network.as_ref().unwrap();
+        assert_eq!(
+            (network.vertices.len(), network.edges.len()),
+            if expect_fill {
+                (12, expect_edges)
+            } else {
+                (6, expect_edges)
+            },
+            "fill={expect_fill}"
+        );
+        let (fill, stroke_path) = out.paths().unwrap();
+        assert_eq!(!fill.commands.is_empty(), expect_fill);
+        let stroke_contours = stroke_path
+            .commands
+            .chunk_by(|_, next| !matches!(next, Command::Move(_)))
+            .count();
+        if expect_fill {
+            // An active fill still receives the implicit closure for the Boolean solver.
+            assert!(stroke_contours >= 2);
+        } else {
+            // Stroke-only union must retain the two authored open L centerlines,
+            // never the synthetic closure chords.
+            assert_eq!(stroke_contours, 2);
+            assert!(
+                stroke_path
+                    .commands
+                    .iter()
+                    .all(|command| !matches!(command, Command::Close)),
+                "open L strokes stay open"
+            );
+            assert_eq!(
+                stroke_path
+                    .commands
+                    .iter()
+                    .filter(|command| matches!(command, Command::Move(_)))
+                    .count(),
+                2
+            );
+            assert_eq!(network.vertices.len(), 6, "no synthetic closure vertices");
+        }
+    }
+}

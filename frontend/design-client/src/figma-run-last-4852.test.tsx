@@ -48,6 +48,9 @@ test('#4852 Figma app menu carries Run Last Plugin without changing Sketch', () 
     ['figma-run-last-plugin', 'Run Last Plugin', '运行上一个插件'],
     ['figma-show-plugins-folder', 'Show Plugins Folder', '显示插件文件夹'],
     ['figma-code-connect', 'Code Connect…', 'Code Connect…'],
+    ['figma-import-plugin', 'Import plugin from manifest…', '从清单导入插件…'],
+    ['figma-hot-reload-plugin', 'Hot reload plugin', '热重载插件'],
+    ['figma-toggle-plugin-console', 'Show/Hide console', '显示/隐藏控制台'],
   ])
   const sketch = buildAppMenuBarModel('sketch').find(menu => menu.id === 'plugins')!
   const sketchCommands = sketch.items.flatMap(item => item.type === 'command' ? [item.command] : [])

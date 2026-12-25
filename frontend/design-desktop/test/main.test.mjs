@@ -23,6 +23,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
   const key = `__formaHost_${randomUUID()}`
   const state = {
     root,
+    paths: new Map(),
     gpuWorkingBudget,
     gpuStartupMemory,
     gpuPreference,
@@ -73,9 +74,10 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       },
     },
     setName() {},
-    setPath() {},
+    setPath(name, value) { if (name === 'userData' || name === 'sessionData') state.paths?.set(name, value) },
     setAppUserModelId() {},
     setUserTasks(tasks) { state.userTasks = tasks },
+    disableHardwareAcceleration() {},
     enableSandbox() {},
     isPackaged: false,
     requestSingleInstanceLock: () => {
@@ -86,7 +88,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       for (const filePath of startupFiles) app.emit('open-file', { preventDefault() {} }, filePath)
       return Promise.resolve()
     },
-    getPath: () => root,
+    getPath: name => state.paths?.get(name) ?? root,
     getAppPath: () => root,
     addRecentDocument: value => state.recent.push(value),
     quit() { state.quitCalls++ },
@@ -564,6 +566,32 @@ test('host forwards only the window display capability Electron actually reporte
     const arguments_ = unreported.window.options.webPreferences.additionalArguments
     assert.equal(arguments_.some(value => value.startsWith('--desktop-display-')), false)
   } finally { await unreported.dispose() }
+})
+
+test('#5886 separate prototype preview window receives the host display capability and render policy', async () => {
+  const state = await host({
+    displays: [{ id: 1, colorSpace: 'display-p3', depthPerComponent: 10, colorDepth: 30,
+      workArea: { x: 0, y: 25, width: 1728, height: 1092 } }],
+  })
+  try {
+    await state.invoke('set-interface-mode', 'sketch')
+    const parent = state.window
+    const owner = randomUUID()
+    const opened = await state.invoke('prototype-open', {
+      owner, revision: 1, locale: 'en', start: 'a', page: 'p', selection: 'a',
+      snapshot: '{}', follow: true, floating: false,
+    })
+    assert.equal(opened.status, 'ok')
+    const child = state.windows[1]
+    assert.ok(child, 'prototype preview window was created')
+    const args = child.options.webPreferences.additionalArguments
+    assert.ok(args.includes('--desktop-display-color-space=display-p3'))
+    assert.ok(args.includes('--desktop-display-depth-per-component=10'))
+    assert.ok(args.includes('--desktop-display-color-depth=30'))
+    assert.equal(args.some(value => value.startsWith('--core-interface-locale=') || value.startsWith('--core-document-memory-bytes=')), false)
+    await state.invoke('prototype-close', owner, { sender: parent.webContents, senderFrame: parent.webContents.mainFrame })
+    assert.equal(child.isDestroyed(), true)
+  } finally { await state.dispose() }
 })
 
 test('host forwards the launch display frequency and a validated tile frame budget', async () => {
@@ -2259,6 +2287,60 @@ test('startup workspace backend error detail follows the saved interface locale'
   }
 })
 
+test('#5975 peer windows keep user AI/MCP/skill/memory/knowledge, appearance, locale, recents and fonts in the shared primary profile', async () => {
+  const previousArgv = process.argv
+  const envKeys = ['FORMA_LOCAL_WORKSPACE_ROOT', 'FORMA_LOCAL_PRIMARY_PROFILE', 'FORMA_LOCAL_DOCUMENT_ID', 'FORMA_LOCAL_SOURCE_BINDING']
+  const previousEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]))
+  let state, primary, peerProfile
+  try {
+    process.argv = [...previousArgv, '--local-peer=33333333-3333-4333-8333-333333333333']
+    state = await host({
+      prepare: async root => {
+        primary = path.join(root, 'primary-profile')
+        await mkdir(primary, { recursive: true })
+        process.env.FORMA_LOCAL_WORKSPACE_ROOT = root
+        process.env.FORMA_LOCAL_PRIMARY_PROFILE = primary
+        process.env.FORMA_LOCAL_DOCUMENT_ID = '44444444-4444-4444-8444-444444444444'
+      },
+    })
+    peerProfile = state.paths.get('userData')
+    assert.equal(path.dirname(peerProfile), state.root)
+    assert.match(path.basename(peerProfile), /^local-window-/)
+    assert.notEqual(peerProfile, primary)
+
+    assert.equal((await state.invoke('appearance-set', 'dark')).status, 'ok')
+    assert.equal((await state.invoke('set-interface-locale', 'en')).status, 'ok')
+    assert.equal((await state.invoke('design-memory-add', { content: 'Remember shared memory', category: 'preference' })).status, 'ok')
+    assert.equal((await state.invoke('design-knowledge-add', { title: 'Guide', content: 'Use 8px spacing.' })).status, 'ok')
+    assert.equal((await state.invoke('design-skills-save', { name: 'custom-skill', title: 'Custom', description: 'Test skill', body: '# Body' })).status, 'ok')
+    assert.equal((await state.invoke('external-mcp-upsert', { name: 'local-demo', command: process.execPath, args: ['-e', ''] })).status, 'ok')
+
+    for (const name of [
+      'interface-appearance-v1.json', 'interface-locale-v1.json', 'interface-locale.txt',
+      'design-memory.json', 'design-knowledge.json', 'design-skills/custom-skill/SKILL.md', 'mcp.json',
+    ]) {
+      assert.ok((await stat(path.join(primary, name))).isFile(), `${name} must live in the shared primary profile`)
+      await assert.rejects(stat(path.join(peerProfile, name.split('/')[0])), { code: 'ENOENT' }, `${name} must not be written into the disposable local-window profile`)
+    }
+
+    const main = await readFile(new URL('../src/main.mjs', import.meta.url), 'utf8')
+    for (const [filename, pattern] of [
+      ['design-agent-providers.json', /storePath: \(\) => path\.join\(sharedProfileRoot, 'design-agent-providers\.json'\)/],
+      ['offline-font-pack', /offlineFontPackRoot: \(\) => path\.join\(sharedProfileRoot, 'offline-font-pack'\)/],
+      ['recent-documents-v1.json', /filePath: process\.platform === 'darwin' \? undefined : path\.join\(sharedProfileRoot, 'recent-documents-v1\.json'\)/],
+    ]) {
+      assert.match(main, pattern, `${filename} must resolve under sharedProfileRoot`)
+    }
+  } finally {
+    await state?.dispose()
+    process.argv = previousArgv
+    for (const key of envKeys) {
+      if (previousEnv[key] === undefined) delete process.env[key]
+      else process.env[key] = previousEnv[key]
+    }
+  }
+})
+
 test('native workspace stage and cancelled close never change the active or saved root', async () => {
   const state = await host()
   try {
@@ -3005,7 +3087,7 @@ test('startup enables declared plugins in the menu without exposing filesystem p
     assert.equal(encoded.includes('secret'), false)
     assert.equal(encoded.includes('FigJam only'), true)
     const menu = state.menu.find(item => item.label === '插件')
-    assert.deepEqual(menu.submenu.map(item => item.label ?? item.type), ['打开插件宿主…', '运行上一个插件', '显示插件文件夹', 'Code Connect…', 'separator', 'FigJam only', 'Save'])
+    assert.deepEqual(menu.submenu.map(item => item.label ?? item.type), ['打开插件宿主…', '运行上一个插件', '显示插件文件夹', 'Code Connect…', 'separator', 'FigJam only', 'Save', 'separator', '开发'])
     const saveItem = menu.submenu.find(item => item.label === 'Save')
     assert.equal(saveItem.preserveLabel, undefined)
     state.sent = []

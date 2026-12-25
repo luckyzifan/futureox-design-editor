@@ -118,9 +118,10 @@ export function operationsMayNeedLayout(operations: readonly { method: string; p
         Object.hasOwn(patch, 'bindings')))) return true
       continue
     }
-    // Selection and plugin storage writes never change authored geometry.
+    // Selection, plugin storage and the requested Sketch font-family metadata
+    // do not change the renderable font identity or authored geometry.
     if (operation.method === 'selection.set' || operation.method === 'page.setCurrent' ||
-        operation.method === 'plugin.data.replace') continue
+        operation.method === 'plugin.data.replace' || operation.method === SKETCH_FONT_FAMILY_EXTENSION) continue
     if (operation.method === 'variable.bind' || operation.method === 'variable.unbind' ||
         operation.method === 'style.apply' || operation.method === 'style.unapply' ||
         operation.method === 'style.update') return true

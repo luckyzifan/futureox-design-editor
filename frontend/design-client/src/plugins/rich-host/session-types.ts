@@ -11,6 +11,9 @@ export type PluginDraft = {
 }
 export type Hooks = {
   onNotify?: (message: string) => void
+  /** One bounded guest console line from figma/plugin console.log & friends. */
+  onLog?: (message: string) => void
+  onLogClear?: () => void
   onUi?: (ui: PluginUiState) => void
   onPostMessage?: (message: unknown) => void
   /** The guest finished itself with closePlugin. Host-initiated stop does not fire it. */

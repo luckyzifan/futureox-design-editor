@@ -1469,3 +1469,226 @@ fn component_set_modes_feed_component_override_binding_resolution() {
         json!(false)
     );
 }
+
+#[test]
+fn glass_noise_texture_variable_bindings_validate_scope_and_resolve() {
+    let numeric = [
+        "effects.0.glass.depth",
+        "effects.0.glass.splay",
+        "effects.0.glass.refraction",
+        "effects.0.glass.dispersion",
+        "effects.0.glass.lightAngle",
+        "effects.0.glass.lightIntensity",
+        "effects.0.amount",
+        "effects.0.opacity",
+        "effects.0.noise.density",
+        "effects.0.noise.noiseSize",
+        "effects.0.texture.noiseSize",
+    ];
+    for path in numeric {
+        assert!(valid_property(path), "{path}");
+        assert_eq!(binding_kind(path), Some("number"), "{path}");
+        assert!(binding_accepts(path, "number"), "{path}");
+        assert!(!binding_accepts(path, "color"), "{path}");
+        assert!(scope_allows(
+            Some(&vec!["EFFECT_FLOAT".into()]),
+            path
+        ));
+    }
+    let tint = "effects.0.glass.tintColor";
+    assert!(valid_property(tint));
+    assert_eq!(binding_kind(tint), Some("color"));
+    assert!(binding_accepts(tint, "color"));
+    assert!(!binding_accepts(tint, "number"));
+    assert!(scope_allows(Some(&vec!["EFFECT_COLOR".into()]), tint));
+    assert!(!valid_property("effects.0.glass.bevelSize"));
+    assert!(!valid_property("effects.0.noise.amount"));
+    assert!(!valid_property("effects.16.glass.depth"));
+    assert!(!valid_property("effects.0.glass.tintColor.extra"));
+
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 39, "id": "issue-5859", "name": "Effect material variables",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["glass", "noise", "texture", "styled"]}],
+        "designSystem": {
+            "collections": {"theme": {"name": "Theme", "modes": ["Light", "Dark"], "defaultMode": "Light"}},
+            "activeModes": {"theme": "Light"},
+            "variables": {
+                "tint": {"name": "Tint", "collection": "theme", "kind": "color", "scopes": ["EFFECT_COLOR"], "values": {"Light": "#112233", "Dark": "#445566"}},
+                "depth": {"name": "Depth", "collection": "theme", "kind": "number", "scopes": ["EFFECT_FLOAT"], "values": {"Light": 24, "Dark": 30}},
+                "splay": {"name": "Splay", "collection": "theme", "kind": "number", "values": {"Light": 0.25, "Dark": 0.5}},
+                "refraction": {"name": "Refraction", "collection": "theme", "kind": "number", "values": {"Light": 0.7, "Dark": 0.8}},
+                "dispersion": {"name": "Dispersion", "collection": "theme", "kind": "number", "values": {"Light": 0.2, "Dark": 0.3}},
+                "angle": {"name": "Light angle", "collection": "theme", "kind": "number", "values": {"Light": 30, "Dark": 60}},
+                "intensity": {"name": "Light intensity", "collection": "theme", "kind": "number", "values": {"Light": 0.8, "Dark": 0.9}},
+                "amount": {"name": "Amount", "collection": "theme", "kind": "number", "values": {"Light": 18, "Dark": 20}},
+                "density": {"name": "Density", "collection": "theme", "kind": "number", "values": {"Light": 0.6, "Dark": 0.4}},
+                "noiseSize": {"name": "Noise size", "collection": "theme", "kind": "number", "values": {"Light": 9, "Dark": 11}},
+                "textureSize": {"name": "Texture size", "collection": "theme", "kind": "number", "values": {"Light": 12, "Dark": 16}},
+                "opacity": {"name": "Effect opacity", "collection": "theme", "kind": "number", "values": {"Light": 0.4, "Dark": 0.6}}
+            },
+            "styles": {
+                "glassStyle": {
+                    "name": "Glass style", "kind": "effect",
+                    "value": [{
+                        "id": "style-glass", "kind": "glass", "visible": true, "radius": 4,
+                        "color": "#000000", "opacity": 1, "amount": 0,
+                        "glass": {"depth": 8, "refraction": 0.5, "dispersion": 0.3, "lightAngle": 45, "lightIntensity": 0.5}
+                    }],
+                    "bindings": {
+                        "effects.0.glass.depth": "depth",
+                        "effects.0.glass.splay": "splay",
+                        "effects.0.glass.tintColor": "tint"
+                    }
+                }
+            }
+        },
+        "nodes": {
+            "glass": {
+                "id": "glass", "kind": "rectangle", "width": 100, "height": 80,
+                "effects": [{
+                    "id": "fx-glass", "kind": "glass", "visible": true, "radius": 6,
+                    "color": "#000000", "opacity": 1, "amount": 0,
+                    "glass": {"depth": 8, "refraction": 0.5, "dispersion": 0.3, "lightAngle": 45, "lightIntensity": 0.5}
+                }],
+                "bindings": {
+                    "effects.0.glass.depth": "depth",
+                    "effects.0.glass.splay": "splay",
+                    "effects.0.glass.refraction": "refraction",
+                    "effects.0.glass.dispersion": "dispersion",
+                    "effects.0.glass.lightAngle": "angle",
+                    "effects.0.glass.lightIntensity": "intensity",
+                    "effects.0.glass.tintColor": "tint",
+                    "effects.0.amount": "amount",
+                    "effects.0.opacity": "opacity"
+                }
+            },
+            "noise": {
+                "id": "noise", "kind": "rectangle", "width": 100, "height": 80,
+                "effects": [{
+                    "id": "fx-noise", "kind": "noise", "visible": true, "radius": 0,
+                    "color": "#172033", "opacity": 0.5, "amount": 0.5,
+                    "noise": {"mode": "monotone", "density": 0.5, "noiseSize": [4, 4], "seed": 1}
+                }],
+                "bindings": {
+                    "effects.0.noise.density": "density",
+                    "effects.0.noise.noiseSize": "noiseSize",
+                    "effects.0.opacity": "opacity"
+                }
+            },
+            "texture": {
+                "id": "texture", "kind": "rectangle", "width": 100, "height": 80,
+                "effects": [{
+                    "id": "fx-texture", "kind": "texture", "visible": true, "radius": 2,
+                    "color": "#000000", "opacity": 1, "amount": 0,
+                    "texture": {"noiseSize": [8, 8], "clipToShape": true}
+                }],
+                "bindings": {
+                    "effects.0.texture.noiseSize": "textureSize",
+                    "effects.0.opacity": "opacity"
+                }
+            },
+            "styled": {
+                "id": "styled", "kind": "rectangle", "width": 100, "height": 80,
+                "styleRefs": {"effects": "glassStyle"}, "effects": []
+            }
+        }
+    }))
+    .unwrap();
+    validate(&doc).unwrap();
+    resolve(&mut doc).unwrap();
+    let glass = doc.nodes["glass"].effects[0].glass.as_ref().unwrap();
+    assert_eq!(glass.depth, 24.);
+    assert_eq!(glass.splay, Some(0.25));
+    assert_eq!(glass.refraction, 0.7);
+    assert_eq!(glass.dispersion, 0.2);
+    assert_eq!(glass.light_angle, 30.);
+    assert_eq!(glass.light_intensity, 0.8);
+    assert_eq!(glass.tint_color.as_deref(), Some("#112233"));
+    assert_eq!(doc.nodes["glass"].effects[0].amount, 18.);
+    assert_eq!(doc.nodes["glass"].effects[0].opacity, 0.4);
+    assert_eq!(doc.nodes["glass"].effects[0].color, "#112233");
+    let noise = doc.nodes["noise"].effects[0].noise.as_ref().unwrap();
+    assert_eq!(noise.density, 0.6);
+    assert_eq!(noise.noise_size, [9., 9.]);
+    assert_eq!(doc.nodes["noise"].effects[0].amount, 0.6);
+    assert_eq!(doc.nodes["noise"].effects[0].opacity, 0.4);
+    let texture = doc.nodes["texture"].effects[0].texture.as_ref().unwrap();
+    assert_eq!(texture.noise_size, [12., 12.]);
+    assert_eq!(doc.nodes["texture"].effects[0].opacity, 0.4);
+    let styled = doc.nodes["styled"].effects[0].glass.as_ref().unwrap();
+    assert_eq!(styled.depth, 24.);
+    assert_eq!(styled.splay, Some(0.25));
+    assert_eq!(styled.tint_color.as_deref(), Some("#112233"));
+
+    let archive = crate::fig::export_fig(&doc).unwrap();
+    let mut reopened = crate::fig::import_fig_native(&archive).unwrap();
+    reopened.validate().unwrap();
+    resolve(&mut reopened).unwrap();
+    let reopened_system = reopened.design_system.as_ref().unwrap();
+    let variable_name = |id: &str| reopened_system.variables[id].name.as_str();
+    let reopened_glass_node = reopened
+        .nodes
+        .values()
+        .find(|node| node.bindings.contains_key("effects.0.glass.lightAngle"))
+        .expect("glass node with restored bindings");
+    assert_eq!(
+        variable_name(&reopened_glass_node.bindings["effects.0.glass.lightAngle"]),
+        "Light angle"
+    );
+    assert_eq!(
+        variable_name(&reopened_glass_node.bindings["effects.0.glass.depth"]),
+        "Depth"
+    );
+    assert_eq!(
+        variable_name(&reopened_glass_node.bindings["effects.0.glass.tintColor"]),
+        "Tint"
+    );
+    let reopened_noise_node = reopened
+        .nodes
+        .values()
+        .find(|node| node.bindings.contains_key("effects.0.noise.noiseSize"))
+        .expect("noise node with restored bindings");
+    assert_eq!(
+        variable_name(&reopened_noise_node.bindings["effects.0.noise.noiseSize"]),
+        "Noise size"
+    );
+    let reopened_texture_node = reopened
+        .nodes
+        .values()
+        .find(|node| node.bindings.contains_key("effects.0.texture.noiseSize"))
+        .expect("texture node with restored bindings");
+    assert_eq!(
+        variable_name(&reopened_texture_node.bindings["effects.0.texture.noiseSize"]),
+        "Texture size"
+    );
+    let reopened_glass = reopened_glass_node.effects[0]
+        .glass
+        .as_ref()
+        .expect("glass parameters");
+    assert!((reopened_glass.depth - 24.).abs() < 1e-6);
+    assert!((reopened_glass.splay.unwrap_or(0.) - 0.25).abs() < 1e-6);
+    assert!((reopened_glass.light_angle - 30.).abs() < 1e-6);
+    assert_eq!(reopened_glass.tint_color.as_deref(), Some("#112233"));
+    assert!((reopened_glass_node.effects[0].amount - 18.).abs() < 1e-6);
+    assert!((reopened_glass_node.effects[0].opacity - 0.4).abs() < 1e-6);
+    let reopened_noise = reopened_noise_node.effects[0]
+        .noise
+        .as_ref()
+        .expect("noise parameters");
+    assert!((reopened_noise.density - 0.6).abs() < 1e-6);
+    assert_eq!(reopened_noise.noise_size, [9., 9.]);
+    let reopened_texture = reopened_texture_node.effects[0]
+        .texture
+        .as_ref()
+        .expect("texture parameters");
+    assert_eq!(reopened_texture.noise_size, [12., 12.]);
+    let reopened_style = reopened_system
+        .styles
+        .values()
+        .find(|style| style.name == "Glass style")
+        .expect("glass effect style");
+    assert_eq!(
+        variable_name(&reopened_style.bindings["effects.0.glass.depth"]),
+        "Depth"
+    );
+}

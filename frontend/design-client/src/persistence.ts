@@ -6,6 +6,9 @@ import { exportFdInWorker, importFileInWorker } from './import-file-worker'
 import type { StructuredImportFormat } from './import-design-bytes'
 import { serializeDocumentJson } from './document-compact-json'
 import type { DesignDocument } from './model'
+import type { Editor } from './engine'
+import { filename } from './export-names'
+import { exportReviewsToCsv, loadReviewEditedMap } from './review-export'
 import { sketchLayerPreference } from './sketch-layer-preference'
 export { localSave } from './local-store'
 export const download = (name: string, blob: Blob) => {
@@ -72,3 +75,16 @@ export async function readDesignFile(file:File, signal?:AbortSignal, diagnostic?
   return result
 }
 export { imageData } from './image-import'
+
+/** File > Export > Comments to CSV. Exports every review thread of the live
+ * document, independent of the Reviews panel's current page/filter view. */
+export function exportDocumentCommentsCsv(editor: Editor): void {
+  const doc = editor.state.doc
+  const reviews = doc.reviews ?? []
+  if (!reviews.length) {
+    editor.notify('没有可导出的评论', { key: 'noCommentsToExport' })
+    return
+  }
+  const csv = exportReviewsToCsv(doc, reviews, loadReviewEditedMap())
+  download(`${filename(doc.name)}-comments.csv`, new Blob([csv], { type: 'text/csv;charset=utf-8' }))
+}

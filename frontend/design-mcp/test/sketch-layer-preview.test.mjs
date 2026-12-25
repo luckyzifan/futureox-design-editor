@@ -75,3 +75,50 @@ test('checks exact pixels dimensions, actual PNG CRC/trailer, and complete inlin
   }
 })
 function damageAt() { return 41 }
+
+
+test('screenshot without layerID captures the active page and targetDocumentID defaults to the granted document', async () => {
+  const pagePreview = { ...preview, result: { ...preview.result, target: 'page', nodeIds: ['root-a', 'root-b'], contentsOnly: true } }
+  const { facade, calls } = setup(native, pagePreview)
+  const value = await facade.callTool('get_screenshot', {})
+  assert.equal(value.ok, true)
+  assert.equal(value.result.target, 'page')
+  assert.equal(value.result.source, 'futureox-cpu-page-preview')
+  assert.deepEqual(value.result.nodeIds, ['root-a', 'root-b'])
+  assert.deepEqual(calls, [
+    ['design_preview_capture', { params: { format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 } }],
+  ])
+  const fenced = await setup(native, pagePreview)
+  const withRevision = await fenced.facade.callTool('get_screenshot', { targetDocumentID: 'authorized', expectedRevision: 2, expectedSession: 7 })
+  assert.equal(withRevision.ok, true)
+  assert.deepEqual(fenced.calls, [
+    ['design_preview_capture', { params: { format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 }, expectedRevision: 2 }],
+  ])
+  const stale = await setup(native, pagePreview).facade.callTool('get_screenshot', { expectedRevision: 1 })
+  assert.equal(stale.error.code, 'revision_mismatch')
+  const wrong = await setup(native, pagePreview).facade.callTool('get_screenshot', { targetDocumentID: 'other' })
+  assert.equal(wrong.error.code, 'document_mismatch')
+  for (const bad of [
+    { ...pagePreview, result: { ...pagePreview.result, target: 'selection' } },
+    { ...pagePreview, result: { ...pagePreview.result, pageId: '' } },
+    { ...pagePreview, result: { ...pagePreview.result, nodeIds: 'bad' } },
+    { ...pagePreview, revision: 3 },
+    { ...pagePreview, session: 8 },
+  ]) {
+    const result = await setup(native, bad).facade.callTool('get_screenshot', {})
+    assert.equal(result.ok, false)
+    assert.equal(result.result, undefined)
+  }
+  const invalid = await setup(native, pagePreview).facade.callTool('get_screenshot', { layerID: '' })
+  assert.equal(invalid.error.code, 'invalid_params')
+})
+
+test('layer screenshot still accepts an omitted targetDocumentID and rejects invalid page target shapes', async () => {
+  const { facade, calls } = setup()
+  const value = await facade.callTool('get_screenshot', { layerID: 'exact', expectedSession: 7 })
+  assert.equal(value.ok, true)
+  assert.deepEqual(calls, [
+    ['design_node_get', { params: { id: 'exact' } }],
+    ['design_preview_capture', { params: { pageId: 'second-page', nodeIds: ['exact'], format: 'png', contentsOnly: true, scale: 1, maxDimension: 1024 }, expectedRevision: 2 }],
+  ])
+})

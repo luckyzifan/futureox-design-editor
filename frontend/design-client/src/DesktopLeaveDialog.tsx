@@ -1,4 +1,5 @@
 import { useRef } from 'react'
+import { createPortal } from 'react-dom'
 import type { LeaveDecision, LeaveReason } from './desktop-session'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { historyRestoreDialogText, leaveBody, useProfessionalDialogText } from './professional-dialog-messages'
@@ -19,7 +20,12 @@ export function DesktopLeaveDialog({ name, reason, targetRevision, historyRestor
   const restoreRevision = targetRevision ?? historyRestoreRevision ?? revision
   const restoresHistory = reason === 'history' || restoreRevision !== undefined
   const historyText = restoresHistory ? historyRestoreDialogText(name, restoreRevision, locale) : null
-  return <div ref={backdrop} className="modal-backdrop" data-desktop-dialog="true" role="presentation"
+  if (typeof document === 'undefined') return null
+  // Always render the close confirmation as its own top-level body portal.
+  // A body-portaled modal (CommandSearch, history, etc.) makes #root inert;
+  // placing this dialog inside #root while inerting that modal's backdrop would
+  // leave every body child inert and deadlock keyboard/pointer input.
+  return createPortal(<div ref={backdrop} className="modal-backdrop" data-desktop-dialog="true" role="presentation"
     onPointerDown={(event) => {
       event.stopPropagation()
       if (event.target === event.currentTarget) {
@@ -43,5 +49,5 @@ export function DesktopLeaveDialog({ name, reason, targetRevision, historyRestor
         </>}
       </div>
     </section>
-  </div>
+  </div>, document.body)
 }

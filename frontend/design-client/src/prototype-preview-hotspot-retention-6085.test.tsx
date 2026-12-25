@@ -238,6 +238,19 @@ async function mountPreview() {
   return { host, doc, cart, order, hotspot }
 }
 
+async function mountFigmaPlayer() {
+  const { host } = mountDom(800, 680)
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const { doc, cart, order, hotspot } = cartOrderDocument()
+  const { PrototypePlayer } = await import('./PrototypePlayer')
+  await act(async () => {
+    root!.render(<PrototypePlayer sketch={false} document={doc} pageId={doc.pages[0].id} startNode={cart.id} onClose={() => {}} />)
+  })
+  await vi.waitFor(() => expect(host.querySelector('.prototype-player')).not.toBeNull(), { timeout: 10_000 })
+  await vi.waitFor(() => expectCenterColor(visibleCanvasFrame(), { r: 41, g: 41, b: 172 }), { timeout: 10_000 })
+  return { host, doc, cart, order, hotspot }
+}
+
 afterEach(async () => {
   if (root) await act(async () => root?.unmount())
   root = undefined
@@ -295,5 +308,21 @@ test('standalone Sketch preview keeps the painted Order frame until returning to
   heldRender!.release()
   heldRender = undefined
   await vi.waitFor(() => expectCenterColor(visibleCanvasFrame(), { r: 41, g: 41, b: 172 }), { timeout: 10_000 })
+  expect(host.querySelector('[data-testid="prototype-retained-frame"]')).toBeNull()
+}, 90_000)
+
+test('#6193 Figma prototype player keeps the painted Cart frame instead of flashing blank until Order presents', async () => {
+  const { host, order } = await mountFigmaPlayer()
+  holdNextRender = true
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>('.prototype-hotspot')!.click()
+  })
+  await vi.waitFor(() => expect(heldRender).toBeDefined(), { timeout: 10_000 })
+  expect(host.querySelector('[data-testid="prototype-retained-frame"]')).not.toBeNull()
+  expectCenterColor(visibleCanvasFrame(), { r: 41, g: 41, b: 172 })
+
+  heldRender!.release()
+  heldRender = undefined
+  await vi.waitFor(() => expectCenterColor(visibleCanvasFrame(), { r: 58, g: 42, b: 172 }), { timeout: 10_000 })
   expect(host.querySelector('[data-testid="prototype-retained-frame"]')).toBeNull()
 }, 90_000)

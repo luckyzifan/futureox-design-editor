@@ -16,6 +16,11 @@ export const ShortcutReference = lazy(() => import('./ShortcutReference').then(m
 export const SketchRunScriptDialog = lazy(() => import('./SketchRunScriptDialog').then(module => ({ default: module.SketchRunScriptDialog })))
 export const SourceDocumentStatus = lazy(() => import('./SourceDocumentStatus').then(module => ({ default: module.SourceDocumentStatus })))
 export const ImportNotice = lazy(() => import('./ImportNotice').then(module => ({ default: module.ImportNotice })))
+export const SketchInsertionDialog = lazy(() => import('./SketchInsertionDialog').then(module => ({ default: module.SketchInsertionDialog })))
+export const SketchReplacementDialog = lazy(() => import('./SketchReplacementDialog').then(module => ({ default: module.SketchReplacementDialog })))
+export const SketchSelectionReplacementDialog = lazy(() => import('./SketchReplacementDialog').then(module => ({ default: module.SketchSelectionReplacementDialog })))
+export const NewFromTemplateDialog = lazy(() => import('./NewFromTemplateDialog').then(module => ({ default: module.NewFromTemplateDialog })))
+export const SketchTemplateReplacementDialog = lazy(() => import('./SketchTemplateReplacementDialog').then(module => ({ default: module.SketchTemplateReplacementDialog })))
 
 export function preloadEditorChunks() {
   void Promise.allSettled([
@@ -32,5 +37,9 @@ export function preloadEditorChunks() {
     import('./SketchRunScriptDialog'),
     import('./SourceDocumentStatus'),
     import('./ImportNotice'),
+    import('./SketchInsertionDialog'),
+    import('./SketchReplacementDialog'),
+    import('./NewFromTemplateDialog'),
+    import('./SketchTemplateReplacementDialog'),
   ])
 }

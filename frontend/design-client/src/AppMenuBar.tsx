@@ -154,6 +154,19 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
     }
   }, [openId])
 
+  useEffect(() => {
+    if (!openId) return
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      event.preventDefault()
+      event.stopPropagation()
+      setOpenId(null)
+      triggers.current.get(openId)?.focus({ preventScroll: true })
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [openId])
+
   const triggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, menuId: string) => {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === ' ') {
@@ -190,7 +203,11 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
       const label = appMenuLabel(menu.label, locale)
       const dropdownId = `${idPrefix}-${menu.id}-menu`
       return <div key={menu.id} className="app-menu-item"
-        onPointerEnter={() => { if (openId && openId !== menu.id && !disabled) setOpenId(menu.id) }}>
+        onPointerEnter={() => {
+          if (!openId || openId === menu.id || disabled) return
+          setOpenId(menu.id)
+          triggers.current.get(menu.id)?.focus({ preventScroll: true })
+        }}>
         <button
           ref={node => { if (node) triggers.current.set(menu.id, node); else triggers.current.delete(menu.id) }}
           type="button" role="menuitem" className="app-menu-trigger"

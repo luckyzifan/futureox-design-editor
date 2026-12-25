@@ -418,7 +418,7 @@ test('ordinary Figma Duplicate steps 10px; Sketch top-level layers still step an
   interfacePreference.set({ uiMode: 'sketch' })
   editor.select([parent.id]); const parentBefore = worldMatrix(editor.state.doc, parent.id)
   editor.duplicate()
-  expect(editor.state.doc.nodes[editor.state.selection[0]].name).toBe('画板备份')
+  expect(editor.state.doc.nodes[editor.state.selection[0]].name).toBe('画板 2')
   const stepped = worldMatrix(editor.state.doc, editor.state.selection[0])
   expect(stepped[4] - parentBefore[4]).toBeCloseTo(10, 8)
   expect(stepped[5] - parentBefore[5]).toBeCloseTo(10, 8)
@@ -534,7 +534,7 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
   expect(items.find(item => item.command === 'delete')).toMatchObject({ label: '删除', shortcut: '⌫' })
   editor.select([])
   expect(canvasContextItems(editor, { profile: 'figma-like', platform: 'mac', desktop: true }).map(item => item.command))
-    .toEqual(['paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'figma-show-comments', 'zoom-fit', 'zoom-100'])
+    .toEqual(['paste-here', 'select-all', 'check-designs', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'figma-show-comments', 'zoom-fit', 'zoom-100'])
   editor.dispose()
 })
 
@@ -549,7 +549,7 @@ test('context origin and layout choose the menu while the shortcut preference su
   expect(layers).toContain('convert-section')
   expect(layers.indexOf('rename')).toBeGreaterThan(layers.indexOf('ungroup'))
   expect(canvasContextItems(editor, keys, 'figma', 'empty-canvas').map(item => item.command)).toEqual([
-    'paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'figma-show-comments', 'zoom-fit', 'zoom-100',
+    'paste-here', 'select-all', 'check-designs', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'figma-show-comments', 'zoom-fit', 'zoom-100',
   ])
   expect(editor.state.selection).toEqual([parent.id])
   expect(sketchSelectionCommands(editor)).toMatchObject({ canBringForward: false, canSendBackward: false, canCombine: false })
@@ -568,6 +568,8 @@ test('context origin and layout choose the menu while the shortcut preference su
   editor.select([a.id, b.id])
   expect(sketchSelectionCommands(editor)).toMatchObject({ canBringForward: false, canSendBackward: false, canCombine: true })
   editor.update([b.id], { kind: 'text' }, 'text')
+  expect(sketchSelectionCommands(editor).canCombine).toBe(true)
+  editor.update([b.id], { locked: true }, 'lock')
   expect(sketchSelectionCommands(editor).canCombine).toBe(false)
   editor.clearSelection()
   expect(sketchSelectionCommands(editor)).toMatchObject({ canGroup: false, canUngroup: false, canCombine: false })
@@ -700,7 +702,7 @@ test('blank canvas menus follow Mac Figma and Sketch and view toggles do not edi
   try {
     const figma = canvasContextItems(editor, mac, 'figma', 'empty-canvas')
     expect(figma.map(item => item.command)).toEqual([
-      'paste-here', 'select-all', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'figma-show-comments', 'zoom-fit', 'zoom-100',
+      'paste-here', 'select-all', 'check-designs', 'toggle-rulers', 'toggle-layout-grids', 'toggle-pixel-grid', 'toggle-outlines', 'toggle-pixel-snapping', 'figma-show-comments', 'zoom-fit', 'zoom-100',
     ])
     expect(figma.find(item => item.command === 'toggle-rulers')).toMatchObject({ label: '标尺', checked: false, shortcut: '⇧R' })
     expect(figma.find(item => item.command === 'toggle-layout-grids')).toMatchObject({ label: '布局参考线', checked: true, shortcut: '⇧G' })

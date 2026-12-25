@@ -172,13 +172,13 @@ const variationCache = new WeakMap<object, { data: string; index: number; table:
 /** Parse `fvar` axes and named instances from an embedded base64 font resource. */
 export function parseEmbeddedFontVariations(
   font: { data: string; index?: number } | undefined,
-): FontVariationTable {
-  if (!font?.data) return EMPTY_VARIATIONS
+): FontVariationTable | null {
+  if (!font?.data) return null
   const { data, index = 0 } = font
   const cached = variationCache.get(font)
   if (cached?.data === data && cached.index === index) return cached.table
   const bytes = decodeBase64ToBytes(data)
-  if (!bytes) return EMPTY_VARIATIONS
+  if (!bytes) return null
   let result = parseFvarBytes(bytes, index)
   if (!result.axes.length) {
     try {

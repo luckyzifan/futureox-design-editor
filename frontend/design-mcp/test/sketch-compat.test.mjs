@@ -546,3 +546,48 @@ test('get_symbol_overrides reads more than 12 text children plus image, style, v
   assert.equal(result.result.rows.find(row => row.templateKey === 'nested' && row.property === 'symbolID').storedValue, 'swapped-component')
   assert.equal(result.result.rows.find(row => row.templateKey === 'nested/inner').storedText, 'Nested changed')
 })
+
+
+test('get_comments filters local review threads by frameID and sectionID and rejects unsupported unread state', async () => {
+  const tree = {
+    id: doc.id, name: 'Comments tree', nodeCount: 4,
+    pages: [{ id: 'page', name: 'Page', children: ['section', 'outside'] }],
+    nodes: {
+      section: { id: 'section', name: 'HeroSection', kind: 'section', children: ['frame'] },
+      frame: { id: 'frame', name: 'Card', kind: 'frame', children: ['text'] },
+      text: { id: 'text', name: 'Label', kind: 'text', children: [] },
+      outside: { id: 'outside', name: 'Outside', kind: 'frame', children: [] },
+    },
+  }
+  const review = (id, nodeId) => ({ id, pageId: 'page', ...(nodeId === undefined ? {} : { nodeId }), kind: 'comment',
+    resolved: false, position: { x: 1, y: 2 }, messages: [{ id: `${id}-m1`, author: 'Automation', text: id, createdAt: 1 }] })
+  const reviews = [review('on-section', 'section'), review('on-frame', 'frame'), review('on-text', 'text'),
+    review('on-outside', 'outside'), review('on-page')]
+  const descriptors = [{ name: 'review.list', description: 'list', mutates: false, inputSchema: { type: 'object' } },
+    { name: 'document.get', description: 'doc', mutates: false, inputSchema: { type: 'object' } }]
+  const backend = new OperationBackend({ capabilities: { version: 1, methods: descriptors }, scope: 'read',
+    target: { documentId: doc.id, session: 5 }, execute: async request => {
+      if (request.method === 'review.list') {
+        return { ok: true, method: request.method, documentId: doc.id, session: 5, revision: 9,
+          result: { items: reviews, total: reviews.length, nextOffset: null } }
+      }
+      if (request.method === 'document.get') {
+        return { ok: true, method: request.method, documentId: doc.id, session: 5, revision: 9, result: tree }
+      }
+      return { ok: false, error: { code: 'unsupported_method' } }
+    } })
+  const facade = new SketchCompatibilityBackend({ connect: async () => backend })
+  const frame = await facade.callTool('get_comments', { frameID: 'frame' })
+  assert.equal(frame.ok, true)
+  assert.deepEqual(frame.result.threads.map(thread => thread.id), ['on-frame', 'on-text'])
+  const section = await facade.callTool('get_comments', { sectionID: 'section' })
+  assert.equal(section.ok, true)
+  assert.deepEqual(section.result.threads.map(thread => thread.id), ['on-section', 'on-frame', 'on-text'])
+  const combined = await facade.callTool('get_comments', { sectionID: 'section', resolved: true })
+  assert.equal(combined.ok, true)
+  assert.deepEqual(combined.result.threads, [])
+  assert.equal((await facade.callTool('get_comments', { frameID: 'missing' })).error.code, 'not_found')
+  assert.equal((await facade.callTool('get_comments', { frameID: '' })).error.code, 'invalid_params')
+  assert.equal((await facade.callTool('get_comments', { unread: true })).error.code, 'unsupported_filter')
+  assert.equal((await facade.callTool('get_comments', { unread: 'yes' })).error.code, 'invalid_params')
+})

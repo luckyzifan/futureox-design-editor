@@ -1549,6 +1549,7 @@ pub fn resolve_layers(doc: &mut crate::scene::Document) -> Result<(), String> {
                 spread_method: None,
                 source_node_id: None,
                 mesh: None,
+                shader: None,
             }];
             child.strokes = if node.brush_width_profile().is_empty() {
                 Vec::new()

@@ -6,7 +6,7 @@ import { VariantPropertyButton } from './SketchVariantProperty'
 import { EditVariants } from './SketchVariantEditor'
 import { readVariantDraft, type VariantDraft } from './sketch-variant-draft'
 import { commitPendingEdits } from './pending-edits'
-import { setSketchVariantValue, sketchVariantChoices, variantAxisOrder, variantMembers } from './sketch-variants'
+import { renameSketchVariantValue, sketchVariantChoices, variantAxisOrder, variantMembers } from './sketch-variants'
 import './sketch-variants.css'
 
 type PillProps = {
@@ -80,7 +80,7 @@ export function SketchVariantPills(pill: PillProps) {
             const input = event.currentTarget
             const next = input.value.trim()
             if (event.key === 'Enter' && next !== value) {
-              if (!next || !setSketchVariantValue(editor, node.id, name, next)) {
+              if (!next || !renameSketchVariantValue(editor, owner.id, name, value, next)) {
                 input.setCustomValidity(english ? 'Choose a unique variant value.' : '请选择不冲突的变体值。')
                 input.reportValidity()
                 return

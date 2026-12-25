@@ -107,8 +107,9 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
   const componentSelection = showSelection && componentChromeSelection(uiMode, selected.map(entry => document.nodes[entry.id]))
   const selectionChrome = uiMode !== 'sketch' && single?.componentSet ? 'component-set'
     : uiMode !== 'sketch' && single?.mask && !componentSelection ? 'mask' : undefined
+  const graphicSelection = uiMode === 'sketch' && !!single?.graphic
   const selectionIdentity = showSelection
-    ? [owners, input.canTransform, uiMode, selectionChrome ?? '', componentSelection ? 'component' : 'shape',
+    ? [owners, input.canTransform, uiMode, selectionChrome ?? '', componentSelection ? 'component' : graphicSelection ? 'graphic' : 'shape',
       ...(selected.length > 1 && input.alignmentReference ? [input.alignmentReference] : [])]
     : null
   const selectionName = single?.name ?? ''
@@ -190,7 +191,7 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
     commands:{pixelGrid:input.pixelGrid,labels,measurements,...(measureColor ? { measureColor } : {}),...(crispMeasurements ? { crispMeasurements } : {}),
     transforms:Object.fromEntries(owners.map(id=>[id,document.nodes[id].transform])),
     selection:showSelection?{corners:selectionCorners,handles:input.canTransform,owners,uiMode,
-      ...(selectionChrome?{chrome:selectionChrome}:{}),...(componentSelection?{accent:'component' as const}:{}),...(members?.length?{members}:{})}:undefined}}
+      ...(selectionChrome?{chrome:selectionChrome}:{}),...(componentSelection?{accent:'component' as const}:{}),...(graphicSelection?{graphic:true}:{}),...(members?.length?{members}:{})}:undefined}}
 }
 
 /** A late ACK for the same document must not hide a newer UI state. */

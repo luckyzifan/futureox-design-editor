@@ -47,8 +47,8 @@ fn select_dx12_compiler(raw: &str, static_dxc: bool) -> (wgpu::Dx12Compiler, &'s
 }
 
 #[cfg(any(windows, test))]
-fn static_dxc_available_for(feature: bool, windows: bool, msvc: bool, aarch64: bool) -> bool {
-    feature && windows && msvc && !aarch64
+fn static_dxc_available_for(feature: bool, windows: bool, msvc: bool, x86_64: bool) -> bool {
+    feature && windows && msvc && x86_64
 }
 
 #[cfg(windows)]
@@ -58,7 +58,7 @@ pub(super) fn compiler_from_env() -> (wgpu::Dx12Compiler, &'static str) {
         cfg!(feature = "static-dxc"),
         cfg!(target_os = "windows"),
         cfg!(target_env = "msvc"),
-        cfg!(target_arch = "aarch64"),
+        cfg!(target_arch = "x86_64"),
     );
     select_dx12_compiler(&raw, static_dxc)
 }
@@ -83,11 +83,11 @@ mod tests {
 
     #[test]
     fn static_dxc_matches_wgpu_hal_target_support() {
-        assert!(static_dxc_available_for(true, true, true, false));
-        assert!(!static_dxc_available_for(false, true, true, false));
-        assert!(!static_dxc_available_for(true, false, true, false));
-        assert!(!static_dxc_available_for(true, true, false, false));
-        assert!(!static_dxc_available_for(true, true, true, true));
+        assert!(static_dxc_available_for(true, true, true, true));
+        assert!(!static_dxc_available_for(false, true, true, true));
+        assert!(!static_dxc_available_for(true, false, true, true));
+        assert!(!static_dxc_available_for(true, true, false, true));
+        assert!(!static_dxc_available_for(true, true, true, false));
     }
 
     #[test]

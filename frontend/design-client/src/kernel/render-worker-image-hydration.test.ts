@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   readGate: undefined as undefined | Promise<unknown>, keyGate: undefined as undefined | Promise<void>,
   renderGate: undefined as undefined | Promise<void>, renderBlocked: false, bitmaps: [] as any[],
   font: undefined as Uint8Array | undefined,
+  failNextCreate: false,
   disposed: [] as number[], createCount: 0, onPost: undefined as undefined | ((value: any) => void),
   captureCommit: false, recordFrames: false, capturedViewports: [] as any[], presentedViewports: [] as any[],
 }))
@@ -32,6 +33,10 @@ vi.mock('./gpu/factory', async () => {
     straightAlpha: (bytes: Uint8Array) => bytes,
     createGpu: async (backend: string, _optimized: boolean, _batch: boolean, _color: unknown, loader: any,
       _hdr: boolean, floating: boolean, _mips: boolean, _atlas: boolean, displayMath: boolean) => {
+      if (state.failNextCreate) {
+        state.failNextCreate = false
+        throw Error('WebGL 2 不可用')
+      }
       const identity = ++state.createCount
       const upload = (data: Uint8Array | Float32Array, width: number, height: number) => ({ width, height,
         bytes: data.byteLength, resource: { image: data.slice() } })
@@ -98,7 +103,7 @@ function fixture(count = 1000) {
 }
 async function worker(desktopFullMath = false, withPreparation = false, desktopDisplay = false) {
   vi.resetModules()
-  Object.assign(state, { poseTiles: false, replacements: [], failAttach: false, failBudgetOnce: false, renders: [], transfers: [], keys: [], reads: [], scenes: [], loads: [], keyGate: undefined, readGate: undefined, renderGate: undefined, renderBlocked: false, bitmaps: [], disposed: [], createCount: 0, onPost: undefined, captureCommit: false, recordFrames: false, capturedViewports: [], presentedViewports: [] })
+  Object.assign(state, { poseTiles: false, replacements: [], failAttach: false, failBudgetOnce: false, failNextCreate: false, renders: [], transfers: [], keys: [], reads: [], scenes: [], loads: [], keyGate: undefined, readGate: undefined, renderGate: undefined, renderBlocked: false, bitmaps: [], disposed: [], createCount: 0, onPost: undefined, captureCommit: false, recordFrames: false, capturedViewports: [], presentedViewports: [] })
   state.font = withPreparation ? new Uint8Array(readFileSync(new URL('../../public/fonts/NotoSansSC.ttf', import.meta.url))) : undefined
   const kernel = await import('../generated/design-kernel/design_kernel')
   await (await import('./module')).initializeKernelModule(wasm)
@@ -277,14 +282,41 @@ test('canceling a pending store read stops later reads and decoding; same-id reo
 
 test('multiple exact tiles hydrate each newly compiled dependency once in the actual worker route', async () => {
   const f = fixture(12), w = await worker()
-  const tileViewport = [0, 24].map((x, i) => ({ key: `tile-${i}`, x, y: 0, width: 24, height: 16, zoom: 1 }))
-  w.send({ id: 1, document: JSON.stringify(f.doc), documentRevision: 1,
-    options: { ...f.options, tileViewport }, readback: true })
-  const result = await w.finish(1)
-  expect(result.backend).toBe('webgpu')
-  expect(state.reads).toHaveLength(4)
-  expect(state.scenes).toHaveLength(2)
-  expect(w.messages.filter(value => value.id === 1 && value.tile)).toHaveLength(2)
+  const createBitmap = vi.fn(async () => ({ close: vi.fn() }))
+  const previousBitmap = Object.getOwnPropertyDescriptor(globalThis, 'createImageBitmap')
+  Object.defineProperty(globalThis, 'createImageBitmap', { value: createBitmap, configurable: true, writable: true })
+  try {
+    const tileViewport = [0, 24].map((x, i) => ({ key: `tile-${i}`, x, y: 0, width: 24, height: 16, zoom: 1 }))
+    w.send({ id: 1, document: JSON.stringify(f.doc), documentRevision: 1,
+      options: { ...f.options, tileViewport }, readback: true })
+    const result = await w.finish(1)
+    expect(result.backend).toBe('webgpu')
+    expect(state.reads).toHaveLength(4)
+    expect(state.scenes).toHaveLength(2)
+    const tiles = w.messages.filter(value => value.id === 1 && value.tile)
+    expect(tiles).toHaveLength(2)
+    for (const tile of tiles) {
+      expect(tile.buffer).toBeInstanceOf(ArrayBuffer)
+      expect(tile.buffer.byteLength).toBe(24 * 16 * 4)
+      expect(tile.tileBitmap).toBeUndefined()
+    }
+    expect(createBitmap).not.toHaveBeenCalled()
+  } finally {
+    if (previousBitmap) Object.defineProperty(globalThis, 'createImageBitmap', previousBitmap)
+    else delete (globalThis as { createImageBitmap?: unknown }).createImageBitmap
+  }
+})
+
+test('a transient WebGL2 creation failure is retried instead of cached permanently', async () => {
+  const f = fixture(1), w = await worker()
+  const source = JSON.stringify(f.doc)
+  state.failNextCreate = true
+  w.send({ id: 1, backend: 'webgl2', document: source, documentRevision: 1, options: f.options, readback: true })
+  expect((await w.finish(1)).error).toContain('WebGL 2 不可用')
+  w.send({ id: 2, backend: 'webgl2', documentRevision: 1, options: f.options, readback: true })
+  const recovered = await w.finish(2)
+  expect(recovered.error).toBeUndefined()
+  expect(recovered.backend).toBe('webgl2')
 })
 
 for (const reverse of [false, true]) test(`resumed canvas tiles invalidate real image textures after repeated color-lane switches (reverse=${reverse})`, async () => {

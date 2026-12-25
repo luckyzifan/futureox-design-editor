@@ -24,6 +24,7 @@ import { pluginLaunchGrant, requestOpenPlugins, requestOpenWidgetCatalog } from 
 import { commandSearchCopy } from './command-search-copy'
 import { requestCommandSearch } from './command-search-session'
 import { designImageAiMenuLabel, imageAiMenuReason, runDesignImageAiMenu, type DesignImageAiMenuAction } from './design-ai/image-ai-actions'
+import { annotationQueueActionLabel, openAnnotationQueue } from './design-ai/annotation-queue'
 import { autoLayoutContentContext, requestOpenDesignAssistant, requestSelectionAi, selectionAiLabel, selectionAiNeedsOptions, selectionAiReason, type SelectionAiAction } from './design-ai/selection-ai-actions'
 import { SelectionAiOptionsDialog } from './design-ai/SelectionAiOptionsDialog'
 import { selectedDesignAiImage } from './design-ai/import-layers'
@@ -31,6 +32,7 @@ import { sketchSelectivePasteCommandIds } from './sketch-selective-paste'
 import { bodyPortalScale } from './menu-placement-scale'
 import { useBodyOverlayPresence } from './workspace-body-state'
 import type { CanvasLayerCandidate } from './canvas-layer-candidates'
+import { applySketchDataMenu, listSketchDatasets } from './sketch-data'
 
 export type { CanvasLayerCandidate } from './canvas-layer-candidates'
 export type VectorContextTarget = { nodeId: string; vertexId?: string; edgeId?: string }
@@ -82,7 +84,7 @@ export function isPointInSafeTriangle(
 
 const sketchBranches = {
   layers: ['select-all', 'select-matching', 'select-children', 'select-parent', 'select-containing-symbol'],
-  copy: ['copy-properties', 'sketch-copy-css', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'copy-as-svg', 'copy-as-png'],
+  copy: ['copy-properties', 'sketch-copy-css', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'copy-as-design-layers', 'copy-as-svg', 'copy-as-png'],
   paste: [
     'paste-over-selection', 'paste-as-rich-text', 'paste-in-place',
     'paste-properties', 'paste-properties-no-corners',
@@ -99,6 +101,7 @@ const sketchBranches = {
     'sketch-image-replace', 'sketch-image-remove-bg-people', 'sketch-image-remove-bg-object',
     'sketch-image-trim-transparency', 'sketch-image-reduce-size', 'sketch-image-replace-with-fill',
   ],
+  data: [],
 } satisfies Record<string, EditorCommand[]>
 type SketchBranch = keyof typeof sketchBranches
 type MenuBranch = SketchBranch | 'more' | 'pages' | 'plugins' | 'widgets' | 'copy-as' | 'selection' | 'order' | 'transform' | 'geometry' | 'view'
@@ -107,7 +110,7 @@ const sketchDirect: EditorCommand[] = [
   'auto-layout', 'remove-auto-layout',
   'rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack', 'sketch-set-thumbnail',
   'sketch-replace-layer-style', 'create-component', 'sketch-replace-with-component', 'detach-instance', 'sketch-detach-all-contents',
-  'mask-selection', 'ignore-underlying-mask', 'swap-fills-and-strokes',
+  'mask-selection', 'mask-image', 'ignore-underlying-mask', 'swap-fills-and-strokes',
   'edit-selection', 'flatten-to-bitmap', 'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'make-grid',
   'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links',
   'export-selected',
@@ -205,6 +208,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   const profile = useShortcutProfile()
   const profileMode = useShortcutProfileMode()
   const figma = uiMode === 'figma', empty = origin === 'empty-canvas', figmaDevReadOnly = figma && figmaDevMode()
+  const enLocale = locale === 'en'
   const toggleUiShortcut = shortcutLabel('toggle-ui', { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: profileMode !== 'follow-layout' }) ?? formatShortcutCombo(figma ? 'Mod+\\' : 'Mod+.', shortcutPlatform())
   const primaryBranch = layerPickerOnly ? 'layers' : null
   const flyout = !layerPickerOnly ? branch : null
@@ -218,6 +222,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     align: locale === 'en' ? 'Align' : '对齐', transform: locale === 'en' ? 'Transform' : '变换',
     path: locale === 'en' ? 'Path' : '路径',
     image: locale === 'en' ? 'Image' : '图像',
+    data: enLocale ? 'Data' : '数据',
     more: locale === 'en' ? 'More' : '更多',
     order: locale === 'en' ? 'Arrange' : '排列',
     geometry: locale === 'en' ? 'Geometry' : '几何',
@@ -452,6 +457,38 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
         <kbd>{toggleUiShortcut}</kbd>
       </button>}
     </>
+    if (name === 'data') {
+      const datasets = listSketchDatasets(state.doc, locale)
+      const applyDataset = (datasetId: string) => {
+        restoreFocus.current = true
+        close.current()
+        try {
+          const result = applySketchDataMenu(editor, datasetId, { locale: enLocale ? 'en' : 'zh-CN' })
+          editor.notify(
+            result.mode === 'inserted'
+              ? (enLocale ? `Inserted data layer from ${result.dataset.name}.` : `已从「${result.dataset.name}」插入数据图层`)
+              : (enLocale ? `Populated ${result.populated} layer(s) from ${result.dataset.name}.` : `已向 ${result.populated} 个图层填充「${result.dataset.name}」`),
+            { key: 'sketchDataApplied', inserted: result.mode === 'inserted' ? 1 : 0, populated: result.mode === 'populated' ? result.populated : 0 },
+          )
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          editor.notify(message, { key: 'sketchDataFailed', error: message })
+        }
+      }
+      return <>
+        {datasets.map(dataset => <button key={dataset.id} type="button" role="menuitem"
+          data-menu-command={`sketch-data:${dataset.id}`}
+          onClick={() => applyDataset(dataset.id)}>
+          <span className="context-label">{dataset.name}</span>
+        </button>)}
+        <div role="separator" />
+        <button type="button" role="menuitem" data-menu-command="sketch-refresh-data"
+          onClick={() => action('sketch-refresh-data')}><span className="context-label">{enLocale ? 'Refresh Data' : '刷新数据'}</span></button>
+        <button type="button" role="menuitem" data-menu-command="sketch-detach-data"
+          disabled={!state.selection.length} onClick={() => action('sketch-detach-data')}>
+          <span className="context-label">{enLocale ? 'Disconnect from Data Source' : '断开数据源'}</span></button>
+      </>
+    }
     return <>
       {name === 'layers' ? pickerRows.map(candidate => <button type="button" role="menuitem" key={candidate.id}
         data-layer-candidate={candidate.id} style={{ paddingLeft: 6 + 14 * Math.min(candidate.depth, 8) }}
@@ -522,6 +559,10 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     <button type="button" role="menuitem" data-menu-command="ai-open-assistant"
       onClick={() => closeForAi(() => { requestOpenDesignAssistant(editor) })}>
       <span className="context-label">{locale === 'en' ? 'AI assistant…' : 'AI 设计助手…'}</span>
+    </button>
+    <button type="button" role="menuitem" data-menu-command="ai-annotation-queue"
+      onClick={() => closeForAi(() => { openAnnotationQueue(editor) })}>
+      <span className="context-label">{annotationQueueActionLabel(locale)}</span>
     </button>
     {aiSelectionActions.map(action => {
       const reason = selectionAiReason(editor, action, locale)
@@ -689,13 +730,13 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           {branchButton('copy')}{branchButton('paste')}
           <div role="separator"/>
           {branchButton('group')}{byCommand.has('boolean-union') && branchButton('boolean')}{branchButton('move')}{branchButton('align')}{branchButton('transform')}{branchButton('path')}
-          {byCommand.has('sketch-image-replace') && branchButton('image')}
+          {byCommand.has('sketch-image-replace') && branchButton('image')}{branchButton('data')}
           {commandRows(['auto-layout', 'remove-auto-layout'])}
           <div role="separator"/>
           {commandRows(['rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack', 'sketch-set-thumbnail'])}
           <div role="separator"/>
           {commandRows(['sketch-replace-layer-style', 'create-component', 'sketch-replace-with-component', 'detach-instance', 'sketch-detach-all-contents'])}
-          {commandRows(['mask-selection', 'ignore-underlying-mask', 'swap-fills-and-strokes'])}
+          {commandRows(['mask-selection', ...(uiMode === 'sketch' ? ['mask-image' as const] : []), 'ignore-underlying-mask', 'swap-fills-and-strokes'])}
           <div role="separator"/>
           {commandRows(['edit-selection', 'flatten-to-bitmap', 'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'make-grid'])}
           {(byCommand.has('set-prototype-start') || byCommand.has('convert-to-hotspot') || byCommand.has('remove-prototype-links')) && <>
@@ -707,7 +748,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           {pagePicker(!byCommand.get('move-to-page') || !!byCommand.get('move-to-page')?.disabled)}
           {pluginPicker}
           {commandRows(['export-selected'])}
-        </> : <>{aiMenu}{visibleItems.map((item, index) => {
+        </> : <>{!figma && empty && <>{branchButton('data')}<div role="separator" /></>}{aiMenu}{visibleItems.map((item, index) => {
           if (empty && !figma && (item.command === 'toggle-grid' || item.command === 'toggle-layout-grids')) return null
           const separator = previousGroup && previousGroup !== item.group
           previousGroup = item.group

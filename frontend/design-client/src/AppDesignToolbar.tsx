@@ -41,6 +41,7 @@ import { cancelToolActivation } from './tool-activation'
 import { localizedToolLabel } from './tool-registry'
 import { utilityToolNames } from './utility-tools'
 import { VectorEditBar } from './VectorEditOverlay'
+import { MultiEditVariantsButton } from './MultiEditVariantsButton'
 
 export type ToolbarToolItem = { id: Tool; label: string; key: string; icon: GlyphIcon }
 export type ToolbarMenuName = 'move' | 'regions' | 'shapes' | 'drawing' | 'utility' | 'commands'
@@ -285,6 +286,7 @@ export function AppDesignToolbar({
             <FileText size={16} aria-hidden="true" />
           </button>
           <button type="button" data-tooltip={`${localizedToolLabel('comments', locale, '评论')}${toolShortcutLabel('comments', shortcutContext) ? ` (${toolShortcutLabel('comments', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('comments', locale, '评论')} aria-pressed={s.tool === 'comments'} className={s.tool === 'comments' ? 'active' : ''} onClick={() => chooseTool('comments')}><toolGlyph.comments size={16} /></button>
+          {figmaDesignTools && !figmaDev && <MultiEditVariantsButton editor={editor} locale={locale} />}
         </div>
         <i />
         <div className="tool-group">

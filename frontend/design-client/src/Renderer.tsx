@@ -2,6 +2,7 @@ import { color_controls_matrix, extract_tiff_page_json } from './generated/desig
 import {plainGradientBorder, type CompatibleRamp, type CompatibleRamps} from './svg-perceptual'
 import { expandRepeats } from './repeat-transforms'
 import { EditableSvgText } from './svg-editable-text'
+import { xmlSafeText } from './svg-xml'
 import { kernelTextLayout, kernelStrokePaths, kernelSvgPaths } from './kernel/picking'
 import React, { useMemo, useRef } from 'react'
 import { maskChild } from './model'
@@ -11,6 +12,7 @@ import { shadowFilterOffset } from './shadow-offset'
 import { outlineMaskForRendering, sketchMaskScene } from './render-outline-mask'
 import { svgImageTile } from './svg-image-tile'
 import type { DesignDocument, DesignNode, Paint, Effect, Matrix, Bounds, Stroke } from './model'
+import { shaderPreviewDataUrl } from './shader-eval'
 import {
   shapeD as approximateShapeD,
   matrixString,
@@ -79,6 +81,15 @@ function svgImageHref(source: string | undefined): string | undefined {
 }
 
 function Color({ paint: p, id, n, compatible, exporting }: { paint: Paint; id: string; n: DesignNode; compatible?:CompatibleRamp; exporting?: boolean }) {
+  if (p.kind === 'shader') {
+    const href = p.shader ? shaderPreviewDataUrl(p.shader, n.width, n.height) : null
+    if (!href) return null
+    return (
+      <pattern id={id} patternUnits="userSpaceOnUse" width={n.width} height={n.height}>
+        <image href={href} x={0} y={0} width={n.width} height={n.height} preserveAspectRatio="none" />
+      </pattern>
+    )
+  }
   const stops=()=>{
     // SVG requires non-decreasing offsets. Authored stops may be stored in
     // any order; emitting them verbatim clamps the first offset and collapses
@@ -200,11 +211,13 @@ function svgP3Node(node: DesignNode): DesignNode {
     effects:node.effects.map(effect => ({...effect, color: color(effect.color)})),
   }
 }
-const hasSvgPaintDef = (p: Paint) => p.kind === 'linear' || p.kind === 'radial' || p.kind === 'image'
+const hasSvgPaintDef = (p: Paint, n?: DesignNode) =>
+  p.kind === 'linear' || p.kind === 'radial' || p.kind === 'image' ||
+  (p.kind === 'shader' && !!p.shader && !!n && shaderPreviewDataUrl(p.shader, n.width, n.height) !== null)
 const paintFallbackColor = (p: Paint) =>
   svgColor(p.stops[0]?.color || p.mesh?.points?.[0]?.color || p.color || '#000000')
-const color = (p: Paint, id: string) =>
-  p.kind === 'solid' ? svgColor(p.color) : hasSvgPaintDef(p) ? `url(#${id})` : paintFallbackColor(p)
+const color = (p: Paint, id: string, n?: DesignNode) =>
+  p.kind === 'solid' ? svgColor(p.color) : hasSvgPaintDef(p, n) ? `url(#${id})` : paintFallbackColor(p)
 function colorControlValues(controls: NonNullable<Effect['colorControls']>) {
   const m = color_controls_matrix(JSON.stringify(controls))
   return [m[0],m[1],m[2],0,m[3],m[4],m[5],m[6],0,m[7],m[8],m[9],m[10],0,m[11],0,0,0,1,0].join(' ')
@@ -348,6 +361,22 @@ function Filter({ id, effects, x = 0, y = 0, width, height, matrix }: { id: stri
         />,
         <feBlend key={i} in={`${out}masked`} in2={input} mode="soft-light" result={out} />,
       )
+    else if (e.kind === 'shader' && e.shader) {
+      const href = shaderPreviewDataUrl(e.shader, width, height)
+      if (href) {
+        children.push(
+          <feImage key={`${i}sh`} href={href} x={x} y={y} width={width} height={height} preserveAspectRatio="none" result={`${out}shader`} />,
+          <feComposite key={`${i}sc`} in={`${out}shader`} in2={input} operator="in" result={`${out}shaderMasked`} />,
+          <feComponentTransfer key={`${i}so`} in={`${out}shaderMasked`} result={`${out}shaderOpacity`}>
+            <feFuncA type="linear" slope={Math.max(0, Math.min(1, e.opacity))} />
+          </feComponentTransfer>,
+          <feMerge key={`${i}sm`} result={out}>
+            <feMergeNode in={input} />
+            {e.opacity > 0 && <feMergeNode in={`${out}shaderOpacity`} />}
+          </feMerge>,
+        )
+      }
+    }
     else if (e.kind === 'texture')
       children.push(
         <feTurbulence
@@ -445,7 +474,7 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
       >
         {n.text.split('\n').map((line, i) => (
           <tspan key={i} x={0} y={i * (n.textStyle?.lineHeightPixels ?? n.fontSize * (n.textStyle?.lineHeight || 1.35))}>
-            {line || ' '}
+            {xmlSafeText(line) || ' '}
           </tspan>
         ))}
       </text>
@@ -459,7 +488,7 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
         .map((p, i) =>
           shape(
             {
-              fill: color(p, `paint-${n.id}-${i}`),
+              fill: color(p, `paint-${n.id}-${i}`, n),
               fillOpacity: p.opacity,
               fillRule: n.kind === 'text' || n.vectorBrush ? 'nonzero' : n.vectorGeometry?.fillRule || n.network?.fillRule || 'evenodd',
               style: { mixBlendMode: cssBlend(p.blend) },
@@ -480,7 +509,7 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
               <path
                 key={s.id}
                 d={expandedPath}
-                fill={color(s.paint, `stroke-${n.id}-${i}`)}
+                fill={color(s.paint, `stroke-${n.id}-${i}`, n)}
                 fillOpacity={s.paint.opacity}
                 fillRule="nonzero"
                 clipPath={!hasIndividualStroke(s) && effectiveAlign === 'inside' ? `url(#clip-${n.id})` : undefined}
@@ -492,7 +521,7 @@ export const SvgShapeSurface = React.memo(function SvgShapeSurface({ n, fonts, t
             shape(
               {
                 fill: 'none',
-                stroke: color(s.paint, `stroke-${n.id}-${i}`),
+                stroke: color(s.paint, `stroke-${n.id}-${i}`, n),
                 strokeOpacity: s.paint.opacity,
                 strokeWidth: s.width * (effectiveAlign === 'center' ? 1 : 2),
                 strokeLinecap: s.cap,
@@ -811,7 +840,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                 data-edit-node={id}
                 mask={fadeBox ? `url(#fade-${id})` : undefined}
                 transform={matrixString(n.transform)}
-                opacity={fadeBox ? 1 : n.opacity}
+                opacity={n.opacity}
                 style={{
                   mixBlendMode: cssBlend(n.blend),
                   isolation: n.blend === 'pass-through' ? 'auto' : 'isolate',

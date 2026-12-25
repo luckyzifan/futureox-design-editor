@@ -9,7 +9,7 @@ type FailedRenderer = { driver: { lost?: boolean; abortFrameAndReleaseFilterScra
 export async function recoverFailedTileRenderer(error:unknown, renderer:FailedRenderer|undefined,
   invalidate:()=>void, hasResidentDisplay:boolean):Promise<boolean> {
   const message=String(error)
-  const lost=renderer?.driver.lost||/device lost|GPU device|has been lost|设备已丢失/i.test(message)
+  const lost=renderer?.driver.lost||/device lost|GPU device|has been lost|设备已丢失|上下文已丢失/i.test(message)
   if (!lost && isCompilerSpatialBudget(error)) return true
   const allocation=/^(?:Error: )?(?:GPU (?:表面内存预算超限|浮点图片内存预算超限)|GPU surface budget exceeded)(?:$|\s|\()/.test(message)
   if(hasResidentDisplay&&renderer?.driver.abortFrameAndReleaseFilterScratch&&!lost&&allocation){
@@ -30,7 +30,7 @@ export function retireFailedTileRenderer(
   invalidate: () => void,
 ) {
   const message = String(error)
-  const deviceLost = renderer?.driver.lost || /device lost|GPU device|has been lost|设备已丢失/i.test(message)
+  const deviceLost = renderer?.driver.lost || /device lost|GPU device|has been lost|设备已丢失|上下文已丢失/i.test(message)
   const compilerBudget = isCompilerSpatialBudget(error)
   const allocation = /^(?:Error: )?(?:GPU 表面内存预算超限|GPU surface budget exceeded)(?:$|\s|\()/.test(message)
   if (!deviceLost && compilerBudget) return

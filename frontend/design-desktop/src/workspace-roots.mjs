@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, realpath, unlink } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { renameWithRetry } from './atomic-replace.mjs'
 import { desktopText } from './native-locale.mjs'
 import { createHostMessageBox } from './dialog-box.mjs'
@@ -15,6 +15,9 @@ const identity = stat => ({ dev: String(stat.dev), ino: String(stat.ino), birth:
 const sameIdentity = (left, right) => ['dev', 'ino', 'birth'].every(key => left?.[key] === right?.[key])
 const textFor = locale => desktopText[locale] ?? desktopText['zh-CN']
 const publicRoot = (root, locale = 'zh-CN') => ({ displayName: root.kind === 'default' ? textFor(locale).workspaceDefaultName : path.basename(root.rootPath), isDefault: root.kind === 'default' })
+// Opaque, stable workspace scope for renderer-side local metadata. It is a
+// hash of the canonical storage directory, never a renderer-visible path.
+const workspaceScopeId = root => createHash('sha256').update(root.storagePath).digest('hex')
 
 async function directory(filename) {
   const stat = await lstat(filename, { bigint: true })
@@ -310,7 +313,7 @@ export class WorkspaceRoots {
       }
     }
   }
-  status() { return { status: 'ok', ...publicRoot(this.current, this.#locale()), canSwitch: this.canSwitch() } }
+  status() { return { status: 'ok', ...publicRoot(this.current, this.#locale()), canSwitch: this.canSwitch(), workspaceId: workspaceScopeId(this.current) } }
   async stage(useDefault = false) {
     this.pending = undefined
     if (!this.canSwitch()) throw failure('WORKSPACE_ROOT_PEERS')

@@ -5,10 +5,8 @@ use crate::scene::{Document, Node};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub(super) fn is_fig_source_text_path(doc: &Document, node: &Node) -> bool {
-    node.text_path.as_deref().is_some_and(|tp| tp.normal == 0.0)
-        && is_fig_source_doc(doc)
-        && has_fig_node_binding(doc, node, "figTextPathStart")
+pub(super) fn is_fig_source_text_path(_doc: &Document, node: &Node) -> bool {
+    super::draw_features::text_path_exportable(node)
 }
 
 pub(super) fn is_fig_source_repeat(doc: &Document, node: &Node) -> bool {

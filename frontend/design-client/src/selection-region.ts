@@ -12,6 +12,7 @@ import {
 } from './geometry'
 import { owningSiblingMask } from './mask-chain'
 import { isEmptyLeafAlphaMask } from './mask-coverage'
+import { selectionLocalBounds } from './canvas-view'
 import { type Bounds, type DesignDocument, type Point } from './model'
 
 export type SelectionFillRule = 'evenodd' | 'nonzero'
@@ -104,14 +105,20 @@ export function entryOutline(document: DesignDocument, entry: SceneEntry): Selec
   const node = document.nodes[entry.id]
   if (!node) return null
   const fillRule: SelectionFillRule = (node.network?.fillRule ?? node.vectorGeometry?.fillRule) === 'nonzero' ? 'nonzero' : 'evenodd'
+  if (node.booleanOperation) {
+    const loops = contours(node).map(points => ({ points: points.map(point => apply(entry.matrix, point)), closed: true }))
+    if (!loops.length) return null
+    return { loops, filled: true, fillRule }
+  }
   const container = node.kind === 'group' || node.kind === 'frame' || node.kind === 'section' ||
-    node.booleanOperation || node.component || node.instance || node.componentSet
+    node.component || node.instance || node.componentSet
   if (container) {
     // Unrotated containers keep the cheaper axis-aligned bounds path.
     if (entry.matrix[1] === 0 && entry.matrix[2] === 0) return null
+    const box = node.kind === 'group' ? selectionLocalBounds(document, entry.id) : { x: 0, y: 0, width: node.width, height: node.height }
     const corners = [
-      { x: 0, y: 0 }, { x: node.width, y: 0 },
-      { x: node.width, y: node.height }, { x: 0, y: node.height },
+      { x: box.x, y: box.y }, { x: box.x + box.width, y: box.y },
+      { x: box.x + box.width, y: box.y + box.height }, { x: box.x, y: box.y + box.height },
     ].map(point => apply(entry.matrix, point))
     return { loops: [{ points: corners, closed: true }], filled: true, fillRule }
   }

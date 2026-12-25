@@ -9,6 +9,8 @@ import {
   INDIVIDUAL_STROKE_SIDE_LABELS,
   individualStrokePresetWeights,
   individualStrokeSideOf,
+  syncExplicitStrokeSide,
+  syncExplicitStrokeSideFromWeights,
   type IndividualStrokeSide,
 } from './StrokeProfilePanel'
 import './sketch-border-controls.css'
@@ -24,7 +26,7 @@ function mode(n: DesignNode, index: number): IndividualStrokeSide {
   // An explicit uniform row masks a layer-wide Figma setting. Leave the
   // other rows and any bound Figma variables alone.
   if (n.strokeWeights && s.sideWeights?.every(w => w === s.width)) return 'all'
-  return individualStrokeSideOf(individualStrokeWeights(n, s))
+  return individualStrokeSideOf(individualStrokeWeights(n, s), s.strokeSide)
 }
 
 function setPreset(n: DesignNode, s: Stroke, side: IndividualStrokeSide, width: number) {
@@ -32,6 +34,7 @@ function setPreset(n: DesignNode, s: Stroke, side: IndividualStrokeSide, width: 
   if (weights) s.sideWeights = weights
   else if (n.strokeWeights) s.sideWeights = [width, width, width, width]
   else delete s.sideWeights
+  syncExplicitStrokeSide(s, side)
   s.width = width
 }
 
@@ -108,6 +111,7 @@ export function SketchBorderControls({ nodes, index, update, scale, widthField, 
               const next = individualStrokePresetWeights('custom', stroke.width, individualStrokeWeights(n, stroke))!
               next[side] = value / scale(n)
               stroke.sideWeights = next
+              syncExplicitStrokeSideFromWeights(stroke, next)
               stroke.width = Math.max(...next)
             }, key)} />
         })}

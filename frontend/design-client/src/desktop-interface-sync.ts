@@ -9,7 +9,7 @@ import type {
 } from './desktop'
 import type { Editor } from './engine'
 import type { InterfaceLocale, SketchFrameOrder, UiMode } from './interface-preference'
-import { DEFAULT_SKETCH_COMMAND_BAR, sketchCommandBarCombo } from './interface-preference'
+import { sketchCommandBarCombo } from './interface-preference'
 import { shortcutPlatform, shortcutProfileForUiMode, type ShortcutProfile } from './shortcut-profiles'
 
 import { batchRenameFormatRevision, lastBatchRenameFormat, subscribeBatchRenameFormat } from './batch-rename-session'
@@ -18,6 +18,8 @@ import { sketchLayoutShown } from './sketch-canvas-grids'
 import { sketchSharedStyleMenuState } from './sketch-text-style'
 import { sketchStackMenuState } from './sketch-stack-commands'
 import { isSelectionSketchThumbnail } from './sketch-thumbnail'
+import { sketchTextFeaturesForMenu } from './sketch-text-features'
+import { listSketchDatasets, sketchDataRegistrySnapshot, subscribeSketchDataRegistry } from './sketch-data'
 
 type DesktopEditHistory = NonNullable<DesktopInterfaceLayoutState['editHistory']>
 
@@ -80,6 +82,7 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
   } = input
   const shortcutProfile = input.shortcutProfile ?? shortcutProfileForUiMode(uiMode)
   const renameFormatRevision = useSyncExternalStore(subscribeBatchRenameFormat, batchRenameFormatRevision, () => 0)
+  const dataRegistry = useSyncExternalStore(subscribeSketchDataRegistry, sketchDataRegistrySnapshot, sketchDataRegistrySnapshot)
   const sketchDynamicOptions = useMemo(() => {
     if (uiMode !== 'sketch') return ''
     return JSON.stringify({
@@ -87,8 +90,12 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
       thumbnail: isSelectionSketchThumbnail(editor),
       stack: sketchStackMenuState(editor),
       sharedStyle: sketchSharedStyleMenuState(editor),
+      textFeatures: sketchTextFeaturesForMenu(doc, selection),
+      dataSources: listSketchDatasets(doc, locale).slice(0, 128).map(dataset => ({
+        id: dataset.id, name: dataset.name, kind: dataset.kind, ...(dataset.builtin ? { builtin: true } : {}),
+      })),
     })
-  }, [uiMode, editor, snapPixels, doc, selection])
+  }, [uiMode, editor, snapPixels, doc, selection, locale, dataRegistry])
   const sketchLayoutVisibility = uiMode === 'sketch' && sketchLayoutShown(editor)
   const sketchView = useMemo<DesktopSketchViewOptions>(() => {
     const extra = sketchDynamicOptions ? JSON.parse(sketchDynamicOptions) as Partial<DesktopSketchViewOptions> : {}
@@ -96,7 +103,7 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
       librarySwap, libraryEdit,
       selection: sketchOutlines, highlight: sketchHighlights, guides: sketchGuides,
       comments: sketchComments, resolved: sketchResolved, prototyping: sketchPrototyping,
-      commandBar: shortcutPlatform() === 'mac' ? sketchCommandBarCombo(shortcutOverrides['open-command-search'] ?? sketchCommandBar) : DEFAULT_SKETCH_COMMAND_BAR,
+      commandBar: sketchCommandBarCombo(shortcutOverrides['open-command-search'] ?? sketchCommandBar),
       grid, rulers, layout: sketchLayoutVisibility, minimap: showOverview, pixelPreview,
       frameOrder: sketchFrameOrder, renameFormat: !!lastBatchRenameFormat(editor), ...extra,
     }

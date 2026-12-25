@@ -109,7 +109,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
     if (event.data.format === 'sketch-export-report') {
       await initializeKernelModule()
       const kernel = await import('./generated/design-kernel/design_kernel') as typeof import('./generated/design-kernel/design_kernel') & {
-        export_sketch_report_options_json?: (json: string, options: string) => [Uint8Array, string[]]
+        export_sketch_report_options_json?: (json: string, options: string) => [Uint8Array, string[], unknown]
       }
       const source = serializeDocumentJson(event.data.document)
       const meshRasterSize = event.data.meshRasterSize
@@ -117,11 +117,11 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
         ...(meshRasterSize === undefined ? {} : { meshRasterSize }),
         ...(event.data.discardProprietary ? { discardProprietary: true } : {}),
       })
-      const [archive, notices] = typeof kernel.export_sketch_report_options_json === 'function'
+      const [archive, notices, affectedLayers] = typeof kernel.export_sketch_report_options_json === 'function'
         ? kernel.export_sketch_report_options_json(source, options)
         : kernel.export_sketch_report_json(source)
       const bytes = archive.buffer
-      self.postMessage({ bytes, notices }, { transfer: [bytes] })
+      self.postMessage({ bytes, notices, affectedLayers }, { transfer: [bytes] })
       return
     }
     if (event.data.format === 'sketch-export-baked') {
@@ -180,15 +180,15 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const font = await resolveFigPreviewFont(doc, source.length)
       const probe = cancellationProbe(event.data.cancellation)
       const cancellable = kernel as typeof kernel & {
-        export_fig_report_json_cancellable?: (json: string, pageId: string | undefined, font: Uint8Array | undefined, probe: () => boolean) => [Uint8Array, string[], string[]]
+        export_fig_report_json_cancellable?: (json: string, pageId: string | undefined, font: Uint8Array | undefined, probe: () => boolean) => [Uint8Array, string[], string[], unknown]
       }
-      const [archive, omittedPresetFormats, fidelityNotes] = probe && typeof cancellable.export_fig_report_json_cancellable === 'function'
+      const [archive, omittedPresetFormats, fidelityNotes, affectedLayers] = probe && typeof cancellable.export_fig_report_json_cancellable === 'function'
         ? cancellable.export_fig_report_json_cancellable(source, event.data.pageId, font, probe)
         : kernel.export_fig_report_json(source, event.data.pageId, font)
       const injected = injectFigDevMeasures(new Uint8Array(archive.buffer, archive.byteOffset, archive.byteLength), doc)
       const bytes = injected.byteOffset === 0 && injected.byteLength === injected.buffer.byteLength
         ? injected.buffer : injected.slice().buffer
-      self.postMessage({ bytes, omittedPresetFormats, fidelityNotes }, { transfer: [bytes] })
+      self.postMessage({ bytes, omittedPresetFormats, fidelityNotes, affectedLayers }, { transfer: [bytes] })
       return
     }
     if (event.data.format === 'fig-export-relaxed') {
@@ -199,16 +199,16 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const font = await resolveFigPreviewFont(doc, source.length)
       const probe = cancellationProbe(event.data.cancellation)
       const cancellable = kernel as typeof kernel & {
-        export_fig_relaxed_report_json_cancellable?: (json: string, pageId: string | undefined, font: Uint8Array | undefined, probe: () => boolean) => [Uint8Array, string[], string[], string[]]
+        export_fig_relaxed_report_json_cancellable?: (json: string, pageId: string | undefined, font: Uint8Array | undefined, probe: () => boolean) => [Uint8Array, string[], string[], string[], unknown]
       }
-      const [archive, omittedPresetFormats, fidelityNotes, discardedFeatures] =
+      const [archive, omittedPresetFormats, fidelityNotes, discardedFeatures, affectedLayers] =
         probe && typeof cancellable.export_fig_relaxed_report_json_cancellable === 'function'
           ? cancellable.export_fig_relaxed_report_json_cancellable(source, event.data.pageId, font, probe)
           : kernel.export_fig_relaxed_report_json(source, event.data.pageId, font)
       const injected = injectFigDevMeasures(new Uint8Array(archive.buffer, archive.byteOffset, archive.byteLength), doc)
       const bytes = injected.byteOffset === 0 && injected.byteLength === injected.buffer.byteLength
         ? injected.buffer : injected.slice().buffer
-      self.postMessage({ bytes, omittedPresetFormats, fidelityNotes, discardedFeatures }, { transfer: [bytes] })
+      self.postMessage({ bytes, omittedPresetFormats, fidelityNotes, discardedFeatures, affectedLayers }, { transfer: [bytes] })
       return
     }
     let source: ArrayBuffer

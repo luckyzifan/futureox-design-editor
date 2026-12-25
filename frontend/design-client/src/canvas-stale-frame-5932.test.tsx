@@ -271,6 +271,9 @@ test('Sketch CPU drag/rotate/drag/undo keeps live preview pixels and selection c
   expect(painted?.getAttribute('transform')).toBe(matrixString(rotated))
   await act(async () => pointer('pointerup', hx + 40, hy + 30))
   await flushFrames()
+  // #6022: a plain Sketch group parent must not draw its dashed outline around
+  // the child's previous corner after rotating or moving the child.
+  expect(mount.querySelector('[data-testid="sketch-selection-parent"]')).toBeNull()
   await act(async () => surface.present!(editor.state.doc))
 
   // Drag 2 then undo without waiting for exact CPU frames: both the held move
@@ -283,6 +286,7 @@ test('Sketch CPU drag/rotate/drag/undo keeps live preview pixels and selection c
   await act(async () => pointer('pointerup', c2.x + 30, c2.y + 20))
   await flushFrames()
   expect(outline().style.visibility).toBe('')
+  expect(mount.querySelector('[data-testid="sketch-selection-parent"]')).toBeNull()
   await act(async () => surface.present!(editor.state.doc))
 
   await act(async () => {
@@ -296,4 +300,5 @@ test('Sketch CPU drag/rotate/drag/undo keeps live preview pixels and selection c
   expect(preview().querySelector<SVGElement>(`[data-edit-node="${target.id}"]`)?.getAttribute('transform'))
     .toBe(matrixString(undone.nodes[target.id].transform))
   expect(outline().style.visibility).toBe('')
+  expect(mount.querySelector('[data-testid="sketch-selection-parent"]')).toBeNull()
 })

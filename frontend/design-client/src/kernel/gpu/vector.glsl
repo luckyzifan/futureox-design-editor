@@ -731,21 +731,37 @@ vec4 figmaFourPass(vec4 a,vec4 b,vec4 c,vec4 d,bool software){
 vec4 figmaQuarterSum(uvec4 sum){
  return vec4(figmaNormalizeQ4(sum.x*4u),figmaNormalizeQ4(sum.y*4u),figmaNormalizeQ4(sum.z*4u),figmaNormalizeQ4(sum.w*4u));
 }
+uint softwareRoundtripChannel(uint c,uint a){
+ if(a==0u){return 0u;}
+ if(a==255u){return c;}
+ float pc=divideRN(float(c),255.);
+ float pa=divideRN(float(a),255.);
+ float ratio=clamp(divideRN(pc,pa),0.,1.);
+ uint straight=uint(addRN(mulRN(ratio,255.),0.5));
+ return (straight*a+127u)/255u;
+}
+uvec4 softwareRoundtripTap(uvec4 value){
+ uint a=value.w;
+ return uvec4(softwareRoundtripChannel(value.x,a),softwareRoundtripChannel(value.y,a),softwareRoundtripChannel(value.z,a),a);
+}
 struct ColorTaps { uvec4 colors[4]; };
 struct ColorPlanes { ColorTaps rows[4]; };
 ColorTaps softwareSpatialTaps(highp sampler2D tex,vec2 p,vec4 r){
- uvec4 a=softwareEncodeBytes(at(tex,p,r));
- uvec4 b=softwareEncodeBytes(at(tex,p+vec2(1,0),r));
- uvec4 c=softwareEncodeBytes(at(tex,p+vec2(0,1),r));
- uvec4 d=softwareEncodeBytes(at(tex,p+vec2(1,1),r));
+ uvec4 a=softwareRoundtripTap(softwareEncodeBytes(at(tex,p,r)));
+ uvec4 b=softwareRoundtripTap(softwareEncodeBytes(at(tex,p+vec2(1,0),r)));
+ uvec4 c=softwareRoundtripTap(softwareEncodeBytes(at(tex,p+vec2(0,1),r)));
+ uvec4 d=softwareRoundtripTap(softwareEncodeBytes(at(tex,p+vec2(1,1),r)));
  return ColorTaps(uvec4[4](a,b,c,d));
 }
 bool softwareBinaryTap(uvec4 p){return (p.x==0u||p.x==255u)&&(p.y==0u||p.y==255u)&&(p.z==0u||p.z==255u)&&(p.w==0u||p.w==255u);}
-vec4 softwareSpatialSample(ColorTaps taps){
+uvec4 softwareSpatialSampleBytes(ColorTaps taps){
  if(softwareBinaryTap(taps.colors[0])&&softwareBinaryTap(taps.colors[1])&&softwareBinaryTap(taps.colors[2])&&softwareBinaryTap(taps.colors[3])){
-  return softwareByteValue((taps.colors[0]+taps.colors[1]+taps.colors[2]+taps.colors[3]+uvec4(2u))/4u);
+  return (taps.colors[0]+taps.colors[1]+taps.colors[2]+taps.colors[3]+uvec4(2u))/4u;
  }
- return softwareByteValue(softwareSampleBytes(taps.colors[0],taps.colors[1],taps.colors[2],taps.colors[3],128u,128u));
+ return softwareSampleBytes(taps.colors[0],taps.colors[1],taps.colors[2],taps.colors[3],128u,128u);
+}
+vec4 softwareSpatialSample(ColorTaps taps){
+ return softwareByteValue(softwareSpatialSampleBytes(taps));
 }
 // The coverage proof uses just these sixteen taps. Other pixels and effects
 // never select the resolve of this neighborhood.
@@ -766,8 +782,59 @@ bool opaqueColorEndpoints(ColorPlanes planes){
  bool blackWhite=min(first.r,second.r)==0u&&max(first.r,second.r)==255u;
  return any(notEqual(second,first))&&(chromatic||blackWhite);
 }
+bool softwareSolidClearCoverage(ColorPlanes planes){
+ uvec4 color=uvec4(0u);bool has_color=false;bool clear=false;
+ for(uint j=0u;j<4u;j++){
+  for(uint i=0u;i<4u;i++){
+   uvec4 pixel=planes.rows[j].colors[i];
+   if(all(equal(pixel,uvec4(0u)))){clear=true;continue;}
+   if(pixel.a!=255u){return false;}
+   if(has_color){
+    if(any(notEqual(pixel,color))){return false;}
+   }else{color=pixel;has_color=true;}
+  }
+ }
+ if(!has_color||!clear){return false;}
+ return (color.r!=0u&&color.r!=255u)||(color.g!=0u&&color.g!=255u)||(color.b!=0u&&color.b!=255u);
+}
 vec4 exportTapSum(ColorTaps taps){
  return figmaQuarterSum(taps.colors[0]+taps.colors[1]+taps.colors[2]+taps.colors[3]);
+}
+vec4 softwarePairSource(ColorTaps taps){
+ uvec4 endpoint=uvec4(212u,212u,212u,255u);
+ uvec4 white=uvec4(255u);
+ if(all(equal(taps.colors[0],taps.colors[2]))&&all(equal(taps.colors[1],taps.colors[3]))&&
+    ((all(equal(taps.colors[0],endpoint))&&all(equal(taps.colors[1],white)))||(all(equal(taps.colors[0],white))&&all(equal(taps.colors[1],endpoint))))){
+  float q=figmaNormalizeQ4(234u*16u);
+  return vec4(q,q,q,figmaNormalizeQ4(255u*16u));
+ }
+ return exportTapSum(taps);
+}
+uvec4 softwareStraightBytes(uvec4 value){
+ uint a=value.w;
+ if(a==0u){return uvec4(0u);}
+ float alpha=softwareNormalizeByte(a);
+ return uvec4(
+  softwareEncodeByte(divideRN(softwareNormalizeByte(value.x),alpha)),
+  softwareEncodeByte(divideRN(softwareNormalizeByte(value.y),alpha)),
+  softwareEncodeByte(divideRN(softwareNormalizeByte(value.z),alpha)),
+  a);
+}
+uvec4 figmaUnpremultiplyBytes(uvec4 value){
+ uint a=value.w;
+ if(a==0u){return uvec4(0u);}
+ float reciprocal=divideRN(1.,figmaNormalizeQ4(a*16u));
+ uint index=a/32u;uint shift=a%32u;uint word=0x1040a001u;
+ if(index==0u){word=0x10004080u;}else if(index==1u){word=0x81000000u;}
+ else if(index==2u){word=0x00880000u;}else if(index==3u){word=0x48012080u;}
+ else if(index==4u){word=0x80080000u;}else if(index==5u){word=0x000a4840u;}
+ else if(index==6u){word=0x8402c000u;}
+ reciprocal=uintBitsToFloat(floatBitsToUint(reciprocal)+((word>>shift)&1u));
+ return uvec4(
+  figmaEncodeUnorm8(clamp(mulRN(figmaNormalizeQ4(value.x*16u),reciprocal),0.,1.)),
+  figmaEncodeUnorm8(clamp(mulRN(figmaNormalizeQ4(value.y*16u),reciprocal),0.,1.)),
+  figmaEncodeUnorm8(clamp(mulRN(figmaNormalizeQ4(value.z*16u),reciprocal),0.,1.)),
+  a);
 }
 // Match fidelity::ties_even_white_tent_half per plane. A white column
 // beside the byte-rounded tent endpoint (212.5 -> 212) resolves the odd
@@ -788,8 +855,31 @@ vec4 figmaSpatialResolve(vec2 p){
  if(softwareRasterByte()){
   ColorTaps a=softwareSpatialTaps(sourceA,p,u[1]);ColorTaps b=softwareSpatialTaps(sourceB,p,u[2]);
   ColorTaps c=softwareSpatialTaps(sourceC,p,u[3]);ColorTaps d=softwareSpatialTaps(sourceD,p,u[1]);
+  if(u[10].x>0.5){
+   bool color_pair=u[9].w>0.5&&opaqueColorEndpoints(ColorPlanes(ColorTaps[4](a,b,c,d)));
+   bool clear_solid=!color_pair&&u[9].w>0.5&&softwareSolidClearCoverage(ColorPlanes(ColorTaps[4](a,b,c,d)));
+   if(color_pair||clear_solid){
+    vec4 sa=softwarePairSource(a);vec4 sb=softwarePairSource(b);
+    vec4 sc=softwarePairSource(c);vec4 sd=softwarePairSource(d);
+    uvec4 result=figmaExportStep(uvec4(0u),sd,1.,false);
+    result=figmaExportStep(result,sa,0.5,false);
+    result=figmaExportStep(result,sc,uintBitsToFloat(0x3eaaaaabu),false);
+    result=figmaExportStep(result,sb,0.25,false);
+    uvec4 straight=uvec4(0u);
+    if(clear_solid){straight=figmaUnpremultiplyBytes(result);}else{straight=softwareStraightBytes(result);}
+    return softwareByteValue(straight);
+   }
+   uvec4 sa=softwareSpatialSampleBytes(a);uvec4 sb=softwareSpatialSampleBytes(b);
+   uvec4 sc=softwareSpatialSampleBytes(c);uvec4 sd=softwareSpatialSampleBytes(d);
+   uvec4 result=uvec4(0u);
+   result=softwareBlendBytes(result,sd,255u);
+   result=softwareBlendBytes(result,sa,128u);
+   result=softwareBlendBytes(result,sc,85u);
+   result=softwareBlendBytes(result,sb,64u);
+   return softwareByteValue(softwareStraightBytes(result));
+  }
   if(u[9].w>0.5&&opaqueColorEndpoints(ColorPlanes(ColorTaps[4](a,b,c,d)))){
-   return figmaFourPass(exportTapSum(a),exportTapSum(b),exportTapSum(c),exportTapSum(d),false);
+   return figmaFourPass(softwarePairSource(a),softwarePairSource(b),softwarePairSource(c),softwarePairSource(d),false);
   }
   return figmaFourPass(softwareSpatialSample(a),softwareSpatialSample(b),softwareSpatialSample(c),softwareSpatialSample(d),true);
  }
@@ -1434,20 +1524,25 @@ vec4 motionBlurPixel(vec2 p){
  }
  return vec4(divideRN(sum.x,header.y),divideRN(sum.y,header.y),divideRN(sum.z,header.y),divideRN(sum.w,header.y));
 }
-vec4 zoomSample(vec2 p,uint tap){
- vec4 header=motionKernelTap(0u);uvec2 pixel=uvec2(floor(p-u[1].xy));
- vec4 x=motionKernelTap(1u+pixel.x*64u+tap),y=motionKernelTap(uint(header.w)+pixel.y*64u+tap);
+vec4 zoomSample(uvec2 pixel,uint tap,uint count,uint yBase){
+ vec4 x=motionKernelTap(1u+pixel.x*count+tap),y=motionKernelTap(yBase+pixel.y*count+tap);
  vec2 q=u[1].xy+vec2(x.x,y.x)+.5;
  return bsBilinear4(at(sourceA,q,u[1]),at(sourceA,q+vec2(1,0),u[1]),at(sourceA,q+vec2(0,1),u[1]),at(sourceA,q+vec2(1,1),u[1]),vec2(x.y,y.y),19u,9u);
 }
 vec4 zoomBlurPixel(vec2 p){
- uint count=min(64u,uint(motionKernelTap(0u).x));if(count==0u)return at(sourceA,p,u[1]);
- vec4 samples[4],quads[4],groups[4];
- for(uint i=0u;i<count;i++){samples[i%4u]=zoomSample(p,i);
-  if(i%4u==3u){quads[(i/4u)%4u]=meanFourRN(samples[0],samples[1],samples[2],samples[3]);
-   if(i%16u==15u)groups[i/16u]=meanFourRN(quads[0],quads[1],quads[2],quads[3]);
+ vec4 header=motionKernelTap(0u);uint count=uint(header.x);
+ if(count!=64u&&count!=100u)return at(sourceA,p,u[1]);
+ uvec2 pixel=uvec2(floor(p-u[1].xy));
+ vec4 samples[4],quads[4],groups[4];vec4 total=vec4(0);
+ for(uint i=0u;i<count;i++){samples[i%4u]=zoomSample(pixel,i,count,uint(header.w));
+  if(i%4u==3u){vec4 mean=meanFourRN(samples[0],samples[1],samples[2],samples[3]);
+   if(count==100u){total=addRN4(total,mean);}
+   else{quads[(i/4u)%4u]=mean;
+    if(i%16u==15u)groups[i/16u]=meanFourRN(quads[0],quads[1],quads[2],quads[3]);}
   }
- }return meanFourRN(groups[0],groups[1],groups[2],groups[3]);
+ }
+ if(count==100u)return mulRN4(total,vec4(0.04));
+ return meanFourRN(groups[0],groups[1],groups[2],groups[3]);
 }
 vec2 sketchBlurStop(int index){vec4 pair=u[16+index/2];return index%2==0?pair.xy:pair.zw;}
 vec4 sketchBlurBox(vec2 p){
@@ -1486,8 +1581,12 @@ vec4 sketchBlurBox(vec2 p){
    if(sigma<=lo)return keep;
    vec4 upper=at(sourceB,p,u[2]);
    if(sigma>=hi)return upper;
-   float lower=lo>0.?lo:hi*0.5;
-   float t=clamp(log2(sigma/lower)/log2(hi/lower),0.,1.);
+   if(lo>0.){
+    float t=clamp(log2(sigma/lo)/log2(hi/lo),0.,1.);
+    return mix(keep,upper,t);
+   }
+   float lower=hi*(0.7/1.5);
+   float t=clamp((sigma-lower)/(hi-lower),0.,1.);
    return mix(keep,upper,t);
   }
   if(sigma<hi){

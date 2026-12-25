@@ -16,7 +16,7 @@ import {
 type Filter = SketchLayerFilter
 type Row = { id: string; depth: number; context: boolean }
 
-const ALL_FILTERS: readonly Filter[] = ['frame', 'text', 'shape', 'image', 'group', 'symbol', 'prototyping', 'exportable']
+const ALL_FILTERS: readonly Filter[] = ['frame', 'text', 'shape', 'image', 'group', 'symbol', 'prototyping', 'exportable', 'slice', 'section']
 const filterSet = (...filters: Filter[]) => new Set<Filter>(filters)
 
 /** Verbatim pre-optimization traversal from Layers.tsx, for differential checks. */
@@ -40,6 +40,10 @@ function oldMatchesSketchLayerFilter(doc: DesignDocument, node: DesignNode, filt
       return !!doc.prototype?.interactions?.[node.id]?.length || isSketchHotspot(doc, node) || !!node.fixedToViewport
     case 'exportable':
       return node.kind === 'slice' || (node.exportSettings?.length ?? 0) > 0
+    case 'slice':
+      return node.kind === 'slice'
+    case 'section':
+      return node.kind === 'section'
   }
 }
 

@@ -1,5 +1,6 @@
 import type { DesignDocument, DesignNode } from './model'
 import { parseColorInput, parseHex, parsePickerColor } from './color-field'
+import { effectiveVariableModesForNode, variableValue } from './design-system'
 
 const CANONICAL_UNIT = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`
 const CANONICAL_COLOR_FN = new RegExp(
@@ -68,13 +69,27 @@ export type SelectionColorsOptions = {
 /** Layers that contribute to one existing color entry, first reference first.
  * The entry is the authored color string already shown in the row. Hidden
  * and locked layers stay included. This does not read or write document state. */
-export function selectionColorLayerIds(group: SelectionColor): string[] {
+export function selectionColorLayerIds(group: SelectionColor, document?: DesignDocument): string[] {
   const ids: string[] = []
   const seen = new Set<string>()
   for (const use of group.uses) {
-    if (seen.has(use.id)) continue
-    seen.add(use.id)
-    ids.push(use.id)
+    let id = use.id
+    if (document) {
+      // Materialized instance descendants are internal implementation nodes.
+      // Selecting/hovering a color resolves them to the owning SymbolInstance(s)
+      // instead of leaking generated descendants into the selection.
+      const node = document.nodes[id]
+      let cursor = node
+      for (let guard = 0; cursor?.instanceOrigin && guard < 32; guard++) {
+        const owner = document.nodes[cursor.instanceOrigin.owner]
+        if (!owner) break
+        id = owner.id
+        cursor = owner
+      }
+    }
+    if (seen.has(id)) continue
+    seen.add(id)
+    ids.push(id)
   }
   return ids
 }
@@ -180,7 +195,9 @@ export function selectionColors(
       }
     })
     n.textRuns?.forEach((run, i) => add(run.color, `textRuns.${i}.color`, 'textRuns', 1))
-    n.children.forEach(visit)
+    // Boolean compound operands are geometry, not separately painted layers:
+    // never leak their internal colors into Selection Colors.
+    if (!n.booleanOperation) n.children.forEach(visit)
   }
   selection.forEach(visit)
   return [...colors.values()]
@@ -206,8 +223,13 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
 // A text run has no independent opacity field. Never change a variable or
 // shared style on behalf of one swatch. Gradients opt in via `includeGradients`
 // (for Sketch Selection Colors Combine Opacity).
-function opacityTarget(node: DesignNode, use: ColorUse, includeGradients = false): { opacity: number; color?: string } | undefined {
-  if (use.linked || node.bindings?.[use.path.replace(/color$/, 'opacity')]) return
+function opacityTarget(
+  node: DesignNode,
+  use: ColorUse,
+  includeGradients = false,
+  allowLinkedVariable = false,
+): { opacity: number; color?: string } | undefined {
+  if ((use.linked && !allowLinkedVariable) || node.bindings?.[use.path.replace(/color$/, 'opacity')]) return
   const parts = use.path.split('.')
   const [channel, index, tail] = parts
   if (channel === 'effects' && tail === 'color') return node.effects[Number(index)]
@@ -235,11 +257,12 @@ function useMatchesGroupColor(node: DesignNode, use: ColorUse, groupColor: strin
 }
 
 export function selectionColorOpacity(doc: DesignDocument, group: SelectionColor, includeGradients = false): number | 'mixed' | undefined {
+  const allowLinkedVariable = !!group.variable
   let value: number | 'mixed' | undefined
   for (const use of group.uses) {
     const node = doc.nodes[use.id]
     if (!node) continue
-    const target = opacityTarget(node, use, includeGradients)
+    const target = opacityTarget(node, use, includeGradients, allowLinkedVariable)
     if (!target) continue
     value = value === undefined || (typeof value === 'number' && Math.abs(value - target.opacity) <= 1e-6) ? target.opacity : 'mixed'
   }
@@ -248,12 +271,13 @@ export function selectionColorOpacity(doc: DesignDocument, group: SelectionColor
 
 export function selectionColorOpacityAverage(doc: DesignDocument, group: SelectionColor, includeGradients = false): number | undefined {
   const seen = new Set<object>()
+  const allowLinkedVariable = !!group.variable
   let sum = 0
   let count = 0
   for (const use of group.uses) {
     const node = doc.nodes[use.id]
     if (!node) continue
-    const target = opacityTarget(node, use, includeGradients)
+    const target = opacityTarget(node, use, includeGradients, allowLinkedVariable)
     if (!target || seen.has(target)) continue
     seen.add(target)
     sum += target.opacity
@@ -264,10 +288,11 @@ export function selectionColorOpacityAverage(doc: DesignDocument, group: Selecti
 
 export function captureSelectionColorOpacities(doc: DesignDocument, group: SelectionColor, includeGradients = false): Map<string, number> {
   const out = new Map<string, number>()
+  const allowLinkedVariable = !!group.variable
   for (const use of group.uses) {
     const node = doc.nodes[use.id]
     if (!node) continue
-    const target = opacityTarget(node, use, includeGradients)
+    const target = opacityTarget(node, use, includeGradients, allowLinkedVariable)
     if (target) out.set(`${use.id}\0${use.path}`, target.opacity)
   }
   return out
@@ -276,9 +301,10 @@ export function captureSelectionColorOpacities(doc: DesignDocument, group: Selec
 export function updateSelectionColorOpacity(node: DesignNode, group: SelectionColor, value: number, includeGradients = false) {
   if (!Number.isFinite(value) || value < 0 || value > 1) throw new Error('Invalid opacity')
   const updated = new Set<object>()
+  const allowLinkedVariable = !!group.variable
   for (const use of group.uses) {
     if (use.id !== node.id) continue
-    const target = opacityTarget(node, use, includeGradients)
+    const target = opacityTarget(node, use, includeGradients, allowLinkedVariable)
     if (!target || !useMatchesGroupColor(node, use, group.color)) throw new Error('选区颜色位置已变化')
     if (updated.has(target)) continue
     updated.add(target)
@@ -297,13 +323,135 @@ export function shiftSelectionColorOpacity(
 ) {
   if (!Number.isFinite(delta)) throw new Error('Invalid opacity delta')
   const updated = new Set<object>()
+  const allowLinkedVariable = !!group.variable
   for (const use of group.uses) {
     if (use.id !== node.id) continue
-    const target = opacityTarget(node, use, includeGradients)
+    const target = opacityTarget(node, use, includeGradients, allowLinkedVariable)
     if (!target || !useMatchesGroupColor(node, use, group.color)) throw new Error('选区颜色位置已变化')
     if (updated.has(target)) continue
     updated.add(target)
     const base = baseline?.get(`${use.id}\0${use.path}`) ?? target.opacity
     target.opacity = Math.max(0, Math.min(1, Number((base + delta).toFixed(4))))
+  }
+}
+
+
+/** Gradient paint rows for Selection Colors: Sketch shows one row with the
+ * gradient kind and a stop preview instead of splitting each stop into a solid
+ * color swatch. */
+export type SelectionGradient = {
+  key: string
+  kind: 'linear' | 'radial' | 'angular' | 'diamond'
+  angle: number
+  stops: { offset: number; color: string }[]
+  uses: ColorUse[]
+  color: string
+}
+
+export function selectionGradients(
+  document: DesignDocument,
+  selection: readonly string[],
+  options: { visibleOnly?: boolean } = {},
+): SelectionGradient[] {
+  const visibleOnly = !!options.visibleOnly
+  const seen = new Set<string>()
+  const rows = new Map<string, SelectionGradient>()
+  const visit = (id: string) => {
+    const n = document.nodes[id]
+    if (!n || seen.has(id) || (visibleOnly && !n.visible)) return
+    seen.add(id)
+    const addPaint = (paint: DesignNode['fills'][number], path: string, field: string) => {
+      if (paint.visible === false) return
+      if (!['linear', 'radial', 'angular', 'diamond'].includes(paint.kind) || !paint.stops?.length) return
+      const kind = paint.kind as SelectionGradient['kind']
+      const angle = Number.isFinite(paint.angle) ? paint.angle : 0
+      const stops = paint.stops.map(stop => ({ offset: stop.offset, color: stop.color }))
+      const signature = `${kind}|${angle}|${stops.map(stop => `${stop.offset}:${stop.color}`).join(',')}|${paint.opacity ?? 1}`
+      let row = rows.get(signature)
+      if (!row) {
+        row = {
+          key: `gradient:${kind}:${rows.size}:${signature.slice(0, 64)}`,
+          kind, angle, stops, color: stops[0]?.color ?? paint.color,
+          uses: [],
+        }
+        rows.set(signature, row)
+      }
+      row.uses.push({ id, path, field, linked: !!n.bindings?.[`${path}.color`] || !!n.styleRefs?.[field === 'textRuns' ? 'textStyle' : field] })
+    }
+    let runsCoverTextWithColors = false
+    if (n.kind === 'text' && n.text.length > 0 && n.textRuns?.length) {
+      let cursor = 0
+      runsCoverTextWithColors = true
+      for (const run of [...n.textRuns].sort((a, b) => a.start - b.start)) {
+        if (run.end <= cursor) continue
+        if (run.start > cursor || !run.color) { runsCoverTextWithColors = false; break }
+        cursor = Math.min(n.text.length, run.end)
+        if (cursor >= n.text.length) break
+      }
+      runsCoverTextWithColors &&= cursor >= n.text.length
+    }
+    if (!runsCoverTextWithColors) n.fills.forEach((paint, i) => addPaint(paint, `fills.${i}`, 'fills'))
+    n.strokes.forEach((stroke, i) => { if (stroke.visible !== false) addPaint(stroke.paint, `strokes.${i}.paint`, 'strokes') })
+    if (!n.booleanOperation) n.children.forEach(visit)
+  }
+  selection.forEach(visit)
+  return [...rows.values()]
+}
+
+/** Resolve the authored color supplied by a Color Variable or shared style for
+ * one linked use, then restore it as the local value while keeping the link. */
+export function resetSelectionColorOverrides(document: DesignDocument, node: DesignNode, uses: ColorUse[]) {
+  for (const use of uses) {
+    if (use.id !== node.id || !use.linked) continue
+    const path = use.path
+    const at = (() => {
+      const parts = path.split('.')
+      const last = parts.pop()
+      if (!last) return undefined
+      let cursor: any = node
+      for (const part of parts) cursor = cursor?.[part]
+      return cursor ? { cursor, last } : undefined
+    })()
+    if (!at) continue
+    let color: string | undefined
+    const binding = node.bindings?.[path] ?? node.bindings?.[path.replace(/\.color$/, '')]
+    const variable = binding ? document.designSystem?.variables[binding] : undefined
+    const system = document.designSystem
+    if (binding && system && variable?.kind === 'color') {
+      try {
+        const resolved = variableValue(system, binding,
+          effectiveVariableModesForNode(document, node.id), new Set(), variable.collection)
+        if (typeof resolved === 'string' && resolved) color = resolved
+      } catch (error) { void error; color = undefined }
+    }
+    if (!color) {
+      const styleField = use.field === 'textRuns' ? 'textStyle' : use.field
+      const styleId = node.styleRefs?.[styleField]
+      const style = styleId ? document.designSystem?.styles[styleId] : undefined
+      if (style) {
+        const parts = path.split('.')
+        if (use.field === 'fills') {
+          const index = Number(parts[1])
+          const stops = parts[2] === 'stops'
+          const value = Array.isArray(style.value) ? (style.value as any[])[index] : style.value as any
+          color = stops ? value?.stops?.[Number(parts[3])]?.color : value?.color
+        } else if (use.field === 'strokes') {
+          const index = Number(parts[1])
+          const paint = style.strokes?.[index]?.paint as any
+          color = parts[3] === 'stops' ? paint?.stops?.[Number(parts[4])]?.color : paint?.color
+        } else if (use.field === 'effects') {
+          const index = Number(parts[1])
+          const effect = style.effects?.[index] as any
+          color = parts[2] === 'glass' ? effect?.glass?.tintColor : effect?.color
+        }
+      }
+    }
+    if (typeof color === 'string' && color) {
+      at.cursor[at.last] = color
+      if (path.endsWith('.glass.tintColor')) {
+        const effect = node.effects[Number(path.split('.')[1])]
+        if (effect) effect.color = color
+      }
+    }
   }
 }

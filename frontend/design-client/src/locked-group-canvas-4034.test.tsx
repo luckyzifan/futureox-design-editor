@@ -57,7 +57,7 @@ function pointer(type: string, x: number, y: number, options: MouseEventInit = {
   Object.defineProperties(event, { pointerId: { value: 7 }, isPrimary: { value: true }, pointerType: { value: 'mouse' } })
   host().dispatchEvent(event)
 }
-test('#4034 a locked group child cannot be selected or transformed from the canvas', async () => {
+test('#4034 a locked group child cannot be selected from the canvas but transforms after layer-tree selection', async () => {
   const group = node('group', 200, 100, 251, 421); group.name = '编组'
   const child = node('rectangle', 0, 0, 251, 421); child.name = '矩形'
   group.children = [child.id]
@@ -73,14 +73,51 @@ test('#4034 a locked group child cannot be selected or transformed from the canv
     pointer('pointerup', 400, 350)
   })
   expect(editor.state.doc).toBe(doc)
-  // Layer-list selection still shows the inherited lock without handles or edits.
+  // Layer-list selection shows the inherited lock and still transforms on canvas.
   await act(async () => { editor.select([child.id]); await Promise.resolve() })
+  expect(mount.querySelector('[data-testid^="resize"]')).not.toBeNull()
   const selectedDoc = editor.state.doc
-  expect(mount.querySelector('[data-testid^="resize"]')).toBeNull()
   await act(async () => {
     pointer('pointerdown', 325, 300)
     pointer('pointermove', 380, 340)
     pointer('pointerup', 380, 340)
   })
-  expect(editor.state.doc).toBe(selectedDoc)
+  expect(editor.state.doc).not.toBe(selectedDoc)
+  expect(editor.state.doc.nodes[child.id].transform[4]).toBeCloseTo(selectedDoc.nodes[child.id].transform[4] + 55, 4)
+  expect(editor.state.doc.nodes[child.id].transform[5]).toBeCloseTo(selectedDoc.nodes[child.id].transform[5] + 40, 4)
+  expect(editor.state.doc.nodes[group.id]).toEqual(selectedDoc.nodes[group.id])
+})
+
+test('#6035 a locked layer selected in the layer list also resizes and rotates on canvas', async () => {
+  const rect = node('rectangle', 100, 120, 100, 80); rect.name = '锁定矩形'; rect.locked = true
+  await render([rect])
+  await act(async () => { editor.select([rect.id]); await Promise.resolve() })
+  const handleFor = (testId: string) => {
+    const element = mount.querySelector<SVGElement>(`[data-testid="${testId}"]`)
+    expect(element).not.toBeNull()
+    return element
+  }
+  const at = (element: Element, type: string, x: number, y: number) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 })
+    Object.defineProperties(event, { pointerId: { value: 7 }, isPrimary: { value: true }, pointerType: { value: 'mouse' } })
+    element.dispatchEvent(event)
+  }
+  const resize = handleFor('resize-2')!
+  const cx = Number(resize.getAttribute('cx')), cy = Number(resize.getAttribute('cy'))
+  await act(async () => {
+    at(resize, 'pointerdown', cx, cy)
+    at(host(), 'pointermove', cx + 40, cy + 30)
+    at(host(), 'pointerup', cx + 40, cy + 30)
+  })
+  expect(editor.state.doc.nodes[rect.id].width).toBeGreaterThan(120)
+  expect(editor.state.doc.nodes[rect.id].height).toBeGreaterThan(95)
+  const rotate = handleFor('rotate-corner-2')!
+  const ax = Number(rotate.getAttribute('data-anchor-x')), ay = Number(rotate.getAttribute('data-anchor-y'))
+  await act(async () => {
+    at(rotate, 'pointerdown', ax, ay)
+    at(host(), 'pointermove', ax + 50, ay + 60)
+    at(host(), 'pointerup', ax + 50, ay + 60)
+  })
+  expect(Math.abs(editor.state.doc.nodes[rect.id].transform[1]) + Math.abs(editor.state.doc.nodes[rect.id].transform[2])).toBeGreaterThan(1e-4)
+  expect(editor.state.doc.nodes[rect.id].locked).toBe(true)
 })

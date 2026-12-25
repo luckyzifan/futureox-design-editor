@@ -1,6 +1,6 @@
 import { cloneValue } from './draft'
 import { adoptDuplicatedVariant, insertInstance, remapReferences, stripCopiedComponentKeys } from './components'
-import { allParents, apply, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
+import { allParents, apply, clampConnectorPoint, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
 import { defaultNodeNames, identity, node, uid, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
 import { allActions } from './prototype-logic'
@@ -327,7 +327,8 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       const deltaWorld = multiply(afterWorld, inverse(beforeWorld))
       for (const endpoint of [copy.connector.from, copy.connector.to]) {
         if (!endpoint.nodeId) {
-          endpoint.point = apply(deltaWorld, endpoint.point)
+          const point = clampConnectorPoint(apply(deltaWorld, endpoint.point))
+          if (point) endpoint.point = point
         }
       }
     }

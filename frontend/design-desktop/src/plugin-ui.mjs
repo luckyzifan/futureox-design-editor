@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
-import { copyFile, lstat, rename, stat, unlink } from 'node:fs/promises'
+import { copyFile, lstat, rename, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { canonicalBase64DecodedLength } from './canonical-base64.mjs'
 import { desktopText } from './native-locale.mjs'
@@ -652,7 +652,17 @@ export function createPluginUiHost({
               defaultPath: safeFile.filename,
               filters: [{ name: `${extName.toUpperCase()} (${safeFile.ext})`, extensions: [extName] }],
             }
-            const parentWin = getParent?.()
+            // Attach the host Save dialog to the live plugin window that
+            // initiated the download. On Linux the app-owned dialog embeds a
+            // WebContentsView in its parent; using the main window leaves it
+            // hidden behind the focused child plugin window (#6378). If the
+            // plugin closed itself after starting the download (#4629), fall
+            // back to the visible app window instead of a destroyed owner.
+            let parentWin = owner && !owner.isDestroyed?.() &&
+                !closingDownloads.has(owner) && owner.isVisible?.() !== false
+              ? owner
+              : getParent?.()
+            if (!parentWin || parentWin.isDestroyed?.()) parentWin = getParent?.()
             const chosen = parentWin && !parentWin.isDestroyed?.()
               ? await dialog.showSaveDialog(parentWin, saveOptions)
               : await dialog.showSaveDialog(saveOptions)
@@ -674,8 +684,8 @@ export function createPluginUiHost({
               }
             }
             await moveFileAcrossDevices(stagingPath, targetPath)
-            const savedStat = await stat(targetPath)
-            if (!savedStat.isFile()) {
+            const savedStat = await lstat(targetPath)
+            if (!savedStat.isFile() || savedStat.isSymbolicLink() || savedStat.size !== stagedStat.size) {
               send('design-desktop:plugin-ui-notice', { kind: 'download-rejected' })
               return
             }

@@ -5,9 +5,8 @@
 //   instead of an OS-drawn native <select>, and choosing a kind adds that
 //   effect while the menu returns to 「＋ 添加」.
 // - #3522: the Sketch 噪声与纹理 row 「＋ 添加」 menu is an in-app listbox and
-//   adds noise or texture; it stays disabled at the 16-effect cap.
-// - #3523: the Sketch 变换效果 row 「＋ 添加」 menu is an in-app listbox and
-//   adds 3D transform / perspective with the existing disabled rules.
+//   adds noise or texture; it stays disabled at the trusted resource effect cap.
+// - #3523 / #6064: Sketch must not expose Figma-only 3D transform or perspective controls.
 // - #3631: the Sketch 模糊类型 dropdown is an in-app listbox that switches the
 //   blur kind and keeps the 图层模糊 / Layer blur naming.
 // DOM contracts only: jsdom has no OS popup or layout engine, and no Linux
@@ -20,6 +19,7 @@ import { Inspector } from './Inspector'
 import { interfacePreference } from './interface-preference'
 import { blank, effect, node, type DesignNode } from './model'
 import { PendingEditContext } from './pending-edit-context'
+import { resourceLimits } from './resource-budget'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -152,14 +152,16 @@ test('#3519 Sketch blur add menu is an app listbox and adds the selected effect'
   expect(ed.state.doc.nodes[shape.id].effects).toMatchObject([{ kind: 'motion-blur', radius: 10 }])
   expect(trigger().textContent).toContain('＋ 添加')
 
-  // A second blur-family option is disabled; fade remains selectable.
+  // Current Sketch behavior allows multiple blur rows. Exercise actual addition
+  // instead of treating the legacy single-blur limitation as an invariant.
   const afterBlur = trigger()
   const afterMenu = await openSelect(afterBlur)
   for (const value of ['gaussian-blur', 'motion-blur', 'background-blur', 'glass']) {
-    expect(afterMenu.querySelector<HTMLButtonElement>(`[role="option"][data-value="${value}"]`)!.disabled, value).toBe(true)
+    expect(afterMenu.querySelector<HTMLButtonElement>(`[role="option"][data-value="${value}"]`)!.disabled, value).toBe(false)
   }
-  expect(afterMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="fade"]')!.disabled).toBe(false)
-  await act(async () => { afterMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="fade"]')!.click() })
+  await act(async () => { afterMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="gaussian-blur"]')!.click() })
+  expect(ed.state.doc.nodes[shape.id].effects.map(fx => fx.kind)).toEqual(['motion-blur', 'gaussian-blur'])
+  await choose(trigger(), 'fade')
   expect(ed.state.doc.nodes[shape.id].sketchFade?.enabled).toBe(true)
 
   const fadeMenu = await openSelect(trigger())
@@ -207,9 +209,10 @@ test('#3522 Sketch noise and texture add menu is an app listbox and adds both ef
   expect(trigger().textContent).toContain('＋ 添加')
 })
 
-test('#3522 Sketch noise and texture add menu stays disabled at the 16 effect cap', async () => {
+test('#3522 Sketch noise and texture add menu stays disabled at the trusted resource effect cap', async () => {
   const shape = node('rectangle', 0, 0, 120, 80)
-  shape.effects = Array.from({ length: 16 }, () => effect('shadow'))
+  const cap=resourceLimits().maxEffectsPerLayer
+  shape.effects = Array.from({ length: cap }, () => effect('shadow'))
   const { host } = await mountInspector(shape)
   const trigger = appTrigger(host.querySelector('[data-property-section="noise-texture"]')!, '添加噪声或纹理')
   expect(trigger.disabled).toBe(true)
@@ -217,55 +220,22 @@ test('#3522 Sketch noise and texture add menu stays disabled at the 16 effect ca
   expect(document.querySelector('[role="listbox"][aria-label="添加噪声或纹理"]')).toBeNull()
 })
 
-test('#3523 Sketch transform effects add menu is an app listbox and adds 3D transform', async () => {
+test('#3523 / #6064 Sketch hides Figma-only 3D transform creation for shapes', async () => {
   const shape = node('rectangle', 0, 0, 120, 80)
   const { editor: ed, host } = await mountInspector(shape)
-  expect(document.querySelector('select[aria-label="添加 3D 效果"]')).toBeNull()
-  const section = host.querySelector('[data-property-section="spatial-effects"]')!
-  expect(section.querySelector('.app-select.sketch-effects-add-select > button.app-select-trigger')).not.toBeNull()
-  const trigger = () => appTrigger(section, '添加 3D 效果')
-  expect(trigger().textContent).toContain('＋ 添加')
-
-  const first = trigger()
-  const menu = await openSelect(first)
-  expect(optionPairs(menu)).toEqual([['', '＋ 添加'], ['pose', '3D 变换'], ['perspective', '透视']])
-  expect(menu.querySelector<HTMLButtonElement>('[role="option"][data-value="pose"]')!.disabled).toBe(false)
-  expect(menu.querySelector<HTMLButtonElement>('[role="option"][data-value="perspective"]')!.disabled).toBe(true)
-
-  const escaped = await pressEscape(section, '添加 3D 效果')
-  expect(document.querySelector('[role="listbox"][aria-label="添加 3D 效果"]')).toBeNull()
-  expect(document.activeElement).toBe(escaped)
+  expect(host.querySelector('[data-property-section="spatial-effects"]')).toBeNull()
+  expect(host.querySelector('[aria-label="添加 3D 效果"]')).toBeNull()
   expect(ed.state.doc.nodes[shape.id].spatial).toBeUndefined()
   expect(ed.state.version).toBe(0)
-
-  const second = trigger()
-  await openSelect(second)
-  await act(async () => { second.click() })
-  expect(document.querySelector('[role="listbox"][aria-label="添加 3D 效果"]')).toBeNull()
-  expect(ed.state.doc.nodes[shape.id].spatial).toBeUndefined()
-  expect(ed.state.version).toBe(0)
-
-  await choose(trigger(), 'pose')
-  expect(ed.state.doc.nodes[shape.id].spatial?.pose).toMatchObject({
-    rotateX: 0, rotateY: 0, rotateZ: 0, visible: true,
-  })
-  expect(trigger().textContent).toContain('＋ 添加')
-
-  const afterMenu = await openSelect(trigger())
-  expect(afterMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="pose"]')!.disabled).toBe(true)
-  expect(afterMenu.querySelector<HTMLButtonElement>('[role="option"][data-value="perspective"]')!.disabled).toBe(true)
-  await pressEscape(section, '添加 3D 效果')
 })
 
-test('#3523 Sketch transform effects perspective stays available for frames', async () => {
+test('#3523 / #6064 Sketch hides Figma-only perspective creation for frames', async () => {
   const frame = node('frame', 0, 0, 160, 120)
   const { editor: ed, host } = await mountInspector(frame)
-  const trigger = () => appTrigger(host.querySelector('[data-property-section="spatial-effects"]')!, '添加 3D 效果')
-  const t = trigger()
-  const menu = await openSelect(t)
-  expect(menu.querySelector<HTMLButtonElement>('[role="option"][data-value="perspective"]')!.disabled).toBe(false)
-  await act(async () => { menu.querySelector<HTMLButtonElement>('[role="option"][data-value="perspective"]')!.click() })
-  expect(ed.state.doc.nodes[frame.id].spatial?.perspective).toMatchObject({ visible: true })
+  expect(host.querySelector('[data-property-section="spatial-effects"]')).toBeNull()
+  expect(host.querySelector('[aria-label="添加 3D 效果"]')).toBeNull()
+  expect(ed.state.doc.nodes[frame.id].spatial).toBeUndefined()
+  expect(ed.state.version).toBe(0)
 })
 
 test('#3631 Sketch blur type dropdown is an app listbox and switches the blur kind', async () => {
@@ -349,10 +319,7 @@ test('#3519 #3522 #3523 #3631 en locale keeps English labels for the Sketch effe
   await pressEscape(noiseSection, 'Add Noise or Texture')
   expect(document.querySelector('[role="listbox"][aria-label="Add Noise or Texture"]')).toBeNull()
 
-  const spatialSection = host.querySelector('[data-property-section="spatial-effects"]')!
-  const spatialTrigger = appTrigger(spatialSection, 'Add 3D effect')
-  const spatialMenu = await openSelect(spatialTrigger)
-  expect(optionPairs(spatialMenu)).toEqual([['', '＋ Add'], ['pose', '3D transform'], ['perspective', 'Perspective']])
-  await pressEscape(spatialSection, 'Add 3D effect')
-  expect(document.querySelector('[role="listbox"][aria-label="Add 3D effect"]')).toBeNull()
+  expect(host.querySelector('[data-property-section="spatial-effects"]')).toBeNull()
+  expect(host.querySelector('[aria-label="Add 3D effect"]')).toBeNull()
+
 })

@@ -207,7 +207,9 @@ export function ensureSketchOverlayTarget(doc: DesignDocument, action: Prototype
 }
 
 export const sketchNavigationIndex = (event: Interaction | undefined) =>
-  event?.actions.findIndex(action => action.kind === 'navigate' || action.kind === 'overlay' || action.kind === 'back') ?? -1
+  event?.actions.findIndex(action =>
+    action.kind === 'navigate' || action.kind === 'overlay' || action.kind === 'back' ||
+    action.kind === 'swap-with' || action.kind === 'swap-overlay' || action.kind === 'close-overlay') ?? -1
 
 export function sketchPrimaryInteraction(all: Interaction[] | undefined, id: string) {
   const events = all?.filter(event => !isSketchVisibility(id, event))
@@ -256,7 +258,7 @@ export function sketchPreviewStart(doc: DesignDocument, page: string, selected?:
 }
 
 /** Empty target disables navigation. Null links back to the previous frame. */
-export function setSketchNavigation(doc: DesignDocument, ids: readonly string[], target: string | null, automatic = false) {
+export function setSketchNavigation(doc: DesignDocument, ids: readonly string[], target: string | null, automatic = false, eventOverride?: Interaction) {
   const prototype = doc.prototype ??= { interactions: {} }
   let targetId = target
   if (target && doc.nodes[target]?.kind !== 'frame') {
@@ -266,7 +268,7 @@ export function setSketchNavigation(doc: DesignDocument, ids: readonly string[],
   }
   for (const id of ids) {
     const events = prototype.interactions[id] ??= []
-    let event = sketchPrimaryInteraction(events, id)
+    let event = eventOverride && events.includes(eventOverride) ? eventOverride : sketchPrimaryInteraction(events, id)
     if (!event) {
       event = { trigger: 'click', actions: [] }
       events.push(event)
