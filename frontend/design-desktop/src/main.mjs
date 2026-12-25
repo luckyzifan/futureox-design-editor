@@ -24,7 +24,7 @@ import { createExternalMcpHost } from './external-mcp-host.mjs'
 import { formatDesktopWindowTitle, sanitizeWindowDocumentTitle } from './window-title.mjs'
 import { createDesignSkillsHost } from './skills-host.mjs'; import { createSpeechToTextHost } from './speech-host.mjs'
 import { createDesignMemoryHost } from './memory-host.mjs'
-import { createDesignKnowledgeHost } from './knowledge-host.mjs'
+import { createDesignKnowledgeHost } from './knowledge-host.mjs'; import { registerContextHosts } from './context-hosts.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
 import { createPetHost } from './pet/host.mjs'
 import { writeDiagnosticExport } from './diagnostic-file.mjs'
@@ -1093,7 +1093,7 @@ registerMethods('design-memory', designMemory, [
 const designKnowledge = createDesignKnowledgeHost({
   storePath: () => path.join(sharedProfileRoot, 'design-knowledge.json'),
 })
-registerMethods('design-knowledge', designKnowledge, [['list', 'list', true], 'add', 'update', 'remove', 'search'])
+registerMethods('design-knowledge', designKnowledge, [['list', 'list', true], 'add', 'update', 'remove', 'search']); registerContextHosts({ registerMethods, showOpenDialog: dialog.showOpenDialog.bind(dialog), getWindow: () => window, chooseFolderTitle: () => desktopText[interfaceLocale].chooseFolderTitle, userDataPath: () => app.getPath('userData'), resourcesRoot: () => app.isPackaged ? process.resourcesPath : assets, env: process.env, platform: process.platform })
 let activeDocumentTitle = ''
 function applyInterfaceLocale(locale) {
   interfaceLocale = locale

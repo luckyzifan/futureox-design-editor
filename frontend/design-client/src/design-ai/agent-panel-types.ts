@@ -1,5 +1,6 @@
 import type { AgentToolRecord, ContextCompactionInfo, LlmMessage, StreamUsage } from './agent-loop'
 import type { ToolExecutionImage } from './mcp-tool-bridge'
+import type { PromptAttachment, PromptAttachmentMeta } from './prompt-attachments'
 
 export type SystemCardData = {
   title: string
@@ -15,6 +16,8 @@ export type Row = {
   reasoning?: string
   tools?: AgentToolRecord[]
   images?: ToolExecutionImage[]
+  attachmentMeta?: PromptAttachmentMeta[]
+  kitNames?: string[]
   systemCard?: SystemCardData
   compaction?: ContextCompactionInfo
   status?: string
@@ -33,6 +36,7 @@ export type QueuedMessage = {
   text: string
   pageId: string
   images?: ToolExecutionImage[]
+  attachments?: PromptAttachment[]
   selection: string[]
   skillNote?: string
 }

@@ -369,6 +369,20 @@ contextBridge.exposeInMainWorld(
       remove: value => invoke('design-knowledge-remove', value),
       search: value => invoke('design-knowledge-search', value),
     }),
+    makeKits: Object.freeze({
+      list: () => invoke('make-kits-list'),
+      save: value => invoke('make-kits-save', value),
+      remove: value => invoke('make-kits-remove', value),
+    }),
+    localCodebase: Object.freeze({
+      open: () => invoke('local-codebase-open'),
+      write: value => invoke('local-codebase-write', value),
+      close: value => invoke('local-codebase-close', value),
+    }),
+    designAttachments: Object.freeze({
+      status: () => invoke('design-attachments-status'),
+      transcribeAudio: value => invoke('design-attachments-transcribe-audio', value),
+    }),
     codeConnect: Object.freeze({
       list: value => invoke('code-connect-list', value),
       save: value => invoke('code-connect-save', value),

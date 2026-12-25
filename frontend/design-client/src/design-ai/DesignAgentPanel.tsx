@@ -112,16 +112,12 @@ import { truncateLlmMessagesBeforeUser, truncateLlmMessagesThroughRow } from './
 import { ContextUsageRing } from './ContextUsageRing'
 import { AgentSettings, type AgentSettingsSectionId } from './AgentSettings'
 import { ImageAssistantDialog } from './ImageAssistantDialog'
-import {
-  createUnsupportedFeatureDiagnostic,
-  imageAttachmentLimitNotice,
-  imageAttachmentReadError,
-  isSupportedImageAttachmentFile,
-  isVideoReferenceFile,
-  MAX_IMAGE_ATTACHMENTS,
-  selectImageAttachmentFiles,
-  type UnsupportedFeatureDiagnostic,
-} from './unsupported-features'
+import type { UnsupportedFeatureDiagnostic } from './unsupported-features'
+import { attachmentLocaleFor, attachmentToToolImages, buildAttachmentContext, promptAttachmentMeta, type PromptAttachment, type PromptAttachmentMeta } from './prompt-attachments'
+import { PromptAttachmentFileInput, PromptContextTray } from './PromptAttachmentTray'
+import { usePromptAttachments } from './usePromptAttachments'
+import { buildMakeKitContextForIds, type MakeKit } from './make-kits'
+import { listMakeKits, MAKE_KITS_CHANGED } from './make-kits-store'
 import {
   captureCanvasSnapshot,
   diffCanvasSnapshots,
@@ -147,8 +143,8 @@ import {
 import './design-agent.css'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
 
-type FailurePrompt = { message: string; pageId: string; selection?: readonly string[]; images?: ToolExecutionImage[]; skillNote?: string }
-
+export type { SavedSession } from './agent-panel-types'
+type FailurePrompt = { message: string; pageId: string; selection?: readonly string[]; images?: ToolExecutionImage[]; attachments?: PromptAttachment[]; skillNote?: string }
 function rowsFrom(turn: AgentTurn, previous: Row[]): Row[] {
   const next = [...previous]
   for (const item of turn.items) {
@@ -212,8 +208,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [kbDocCount, setKbDocCount] = useState(0)
   const [pendingPermission, setPendingPermission] = useState<PermissionPrompt | null>(null)
   const [pendingQueue, setPendingQueue] = useState<QueuedMessage[]>([])
-  const [attachments, setAttachments] = useState<ToolExecutionImage[]>([])
   const [unsupportedDiagnostic, setUnsupportedDiagnostic] = useState<UnsupportedFeatureDiagnostic | null>(null)
+  const { attachments, addFiles, appendToolImages, removeAttachment, clearAttachments } = usePromptAttachments({
+    locale: attachmentLocaleFor(locale), desktop, setError, setUnsupportedDiagnostic,
+  })
+  const [kits, setKits] = useState<MakeKit[]>([])
+  const [attachedKitIds, setAttachedKitIds] = useState<string[]>([])
   const [dragOver, setDragOver] = useState(false)
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const [poppedOut, setPoppedOut] = useState(false)
@@ -351,6 +351,25 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       }
     }).catch(() => {})
   }, [editor, desktop])
+
+  useEffect(() => {
+    let live = true
+    const reload = () => {
+      void listMakeKits(desktop).then(next => {
+        if (!live) return
+        setKits(next)
+        setAttachedKitIds(prev => prev.filter(id => next.some(kit => kit.id === id && kit.enabled)).slice(0, 4))
+      }).catch(() => { if (live) setKits([]) })
+    }
+    reload()
+    window.addEventListener(MAKE_KITS_CHANGED, reload)
+    window.addEventListener(AI_STORE_CHANGED, reload)
+    return () => {
+      live = false
+      window.removeEventListener(MAKE_KITS_CHANGED, reload)
+      window.removeEventListener(AI_STORE_CHANGED, reload)
+    }
+  }, [desktop])
 
   // Selection quick actions may ask the dock to surface one settings section
   // (e.g. the image generator); consume the pending request on mount and on
@@ -496,7 +515,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setFailurePrompt(null)
     setPendingPermission(null)
     setPendingQueue([])
-    setAttachments([])
+    clearAttachments()
     setUnsupportedDiagnostic(null)
     setGaps([])
     setGapLabel('')
@@ -614,43 +633,13 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const bridge = getBridge()
     const res = await bridge.executeTool('get_screenshot', { scale: 1 }, gateRef.current)
     if (res.ok && res.images?.length) {
-      const room = Math.max(0, MAX_IMAGE_ATTACHMENTS - attachments.length)
-      if (!room) { setError(imageAttachmentLimitNotice(locale, 0, 1)); return false }
-      const accepted = res.images.slice(0, room)
-      if (res.images.length > room) setError(imageAttachmentLimitNotice(locale, 0, res.images.length - room))
-      setAttachments(prev => prev.length >= MAX_IMAGE_ATTACHMENTS ? prev : [...prev, ...accepted].slice(0, MAX_IMAGE_ATTACHMENTS))
-      return true
+      const { accepted, overflow } = appendToolImages(res.images)
+      if (!accepted && overflow) return false
+      return accepted > 0
     }
     setError(res.error || '当前无法截取画布预览')
     return false
-  }, [attachments.length, getBridge, locale])
-
-  const addImageFiles = useCallback((files: FileList | File[]) => {
-    const incoming = Array.from(files)
-    const videoFiles = incoming.filter(file => isVideoReferenceFile(file))
-    if (videoFiles.length > 0) {
-      setUnsupportedDiagnostic(createUnsupportedFeatureDiagnostic('ai_video_reference'))
-    }
-    const validImages = incoming.filter(file => !isVideoReferenceFile(file) && isSupportedImageAttachmentFile(file))
-    if (validImages.length > 0 && videoFiles.length === 0) {
-      setUnsupportedDiagnostic(null)
-    }
-    const { accepted, tooLarge, overflow } = selectImageAttachmentFiles(validImages, attachments.length)
-    const notice = imageAttachmentLimitNotice(locale, tooLarge, overflow)
-    if (notice) setError(notice)
-    else if (accepted.length) setError('')
-    for (const f of accepted) {
-      const reader = new FileReader()
-      reader.onload = () => {
-        const data = reader.result
-        if (typeof data === 'string') {
-          setAttachments(prev => prev.length >= MAX_IMAGE_ATTACHMENTS ? prev : [...prev, { mimeType: f.type || 'image/png', data }])
-        }
-      }
-      reader.onerror = () => setError(imageAttachmentReadError(locale))
-      reader.readAsDataURL(f)
-    }
-  }, [attachments.length, locale])
+  }, [appendToolImages, getBridge, setError])
 
   const pushSystemCard = useCallback((card: SystemCardData) => {
     setRows(current => [
@@ -689,7 +678,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setFailurePrompt(null)
     setPendingPermission(null)
     setPendingQueue([])
-    setAttachments([])
+    clearAttachments()
     setUnsupportedDiagnostic(null)
     setGaps([])
     setGapLabel('')
@@ -1202,6 +1191,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     options?: {
       useLocalRules?: boolean
       images?: ToolExecutionImage[]
+      attachments?: PromptAttachment[]
       editCut?: { rows: Row[]; llmMessages: LlmMessage[] }
       selection?: readonly string[]
       skillNote?: string
@@ -1213,7 +1203,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     // Nomi Pending Message Queue: if already generating, queue this follow-up instead of dropping it
     if (busy) {
       if (text.startsWith('/')) return
-      const queuedImages = options?.images ?? [...attachments]
+      const queuedAttachments = options?.attachments ?? [...attachments]
+      const queuedImages = options?.images ?? attachmentToToolImages(queuedAttachments)
       const queuedSelection = (options?.selection ?? editor.state.selection).slice()
       const queuedSkillNote = options?.skillNote ?? (activeSkillNote || undefined)
       setPendingQueue(prev => [
@@ -1224,11 +1215,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           pageId,
           selection: queuedSelection,
           ...(queuedImages.length ? { images: queuedImages } : {}),
+          ...(queuedAttachments.length ? { attachments: queuedAttachments } : {}),
           ...(queuedSkillNote ? { skillNote: queuedSkillNote } : {}),
         },
       ])
       setInput('')
-      setAttachments([])
+      clearAttachments()
       setExcludedSelection([])
       if (!options?.skillNote && activeSkillNote) setActiveSkillNote('')
       return
@@ -1255,21 +1247,27 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     if (!options?.useLocalRules) {
       const quotaViolation = await checkProviderQuota(activeProvider?.id, desktop)
       if (quotaViolation) {
-        setError(providerQuotaMessage(quotaViolation, locale === 'en' ? 'en' : 'zh-CN'))
+        setError(providerQuotaMessage(quotaViolation, attachmentLocaleFor(locale)))
         return
       }
     }
 
     const ticket = generation.current
     const sessionId = session.current
-    const pendingImages = options?.images ?? [...attachments]
+    const pendingAttachments = options?.attachments ?? [...attachments]
+    const pendingImages = options?.images ?? attachmentToToolImages(pendingAttachments)
+    const attachmentContext = buildAttachmentContext(pendingAttachments)
+    const kitContext = buildMakeKitContextForIds(kits, attachedKitIds)
+    const pendingAttachmentMeta = pendingAttachments.map(attachment => promptAttachmentMeta(attachment, attachmentLocaleFor(locale)))
+    const pendingKitNames = kits.filter(kit => attachedKitIds.includes(kit.id)).map(kit => kit.name)
+    const extraContext = [kitContext, attachmentContext].filter(Boolean).join('\n')
     const effectiveSkillNote = options?.skillNote ?? activeSkillNote
     const skillPrefix = effectiveSkillNote ? `[请先调用 design_skill_load 加载并遵循技能 "${effectiveSkillNote}"]\n` : ''
     const referencedIds = parseLayerRefs(text).map(ref => ref.id)
     const requestedSelection = options?.selection ?? editor.state.selection
     const layerContext = buildLayerContextBlock(editor.state.doc, requestedSelection, referencedIds, uiMode)
     const contextPrefix = layerContext ? `${layerContext}\n` : ''
-    const effectiveMessage = `${skillPrefix}${contextPrefix}${text}`
+    const effectiveMessage = `${skillPrefix}${extraContext ? `${extraContext}\n` : ''}${contextPrefix}${text}`
     const editCut = options?.editCut
 
     if (editCut) {
@@ -1287,7 +1285,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setFailurePrompt(null)
     setInput('')
     setCursorPos(0)
-    setAttachments([])
+    clearAttachments()
     setExcludedSelection([])
     setTurnChangeIds([])
     if (!options?.skillNote && activeSkillNote) setActiveSkillNote('')
@@ -1301,7 +1299,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
       setRows(current => [
         ...(editCut ? editCut.rows : current),
-        { id: userRowId, role: 'user', text, ...(pendingImages.length ? { images: pendingImages } : {}) },
+        { id: userRowId, role: 'user', text, ...(pendingImages.length ? { images: pendingImages } : {}), ...(pendingAttachmentMeta.length ? { attachmentMeta: pendingAttachmentMeta } : {}), ...(pendingKitNames.length ? { kitNames: pendingKitNames } : {}) },
         { id: agentRowId, role: 'agent', text: '', reasoning: '', tools: [], streaming: true },
       ])
 
@@ -1418,7 +1416,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         if (!result.ok && result.error && !result.cancelled) {
           setError(result.error.message)
           setActor(assistantStatus(result.provider || 'api', result.error))
-          setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingImages.length ? { images: pendingImages } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
+          setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingImages.length ? { images: pendingImages } : {}), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
         }
 
         const turnCheckpoint = checkpointChanges.length > 0
@@ -1447,7 +1445,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         if (ticket !== generation.current) return
         const msg = failure instanceof Error ? failure.message : '设计助手失败'
         setError(msg)
-        setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingImages.length ? { images: pendingImages } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
+        setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingImages.length ? { images: pendingImages } : {}), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
         updateAgentRow(row => ({ ...row, text: row.text || msg, streaming: false }))
       } finally {
         if (abortRef.current === controller) abortRef.current = null
@@ -1460,9 +1458,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const context = snapshotContext(editor, pageId, text, requestedSelection)
     const fence: AgentFence = { documentId: context.document_id, session: context.session, revision: context.revision }
     const baseRows = editCut?.rows
+    const withPromptMeta = (items: Row[]) => {
+      if (!pendingAttachmentMeta.length && !pendingKitNames.length) return items
+      const index = items.map(row => row.role).lastIndexOf('user')
+      if (index < 0) return items
+      return items.map((row, i) => i === index ? { ...row, ...(pendingAttachmentMeta.length ? { attachmentMeta: pendingAttachmentMeta } : {}), ...(pendingKitNames.length ? { kitNames: pendingKitNames } : {}) } : row)
+    }
     const finishLocalRows = (turn: AgentTurn, extra?: Row[]) => {
       setRows(current => {
-        const updated = rowsFrom(turn, baseRows ?? current)
+        const updated = withPromptMeta(rowsFrom(turn, baseRows ?? current))
         const withExtra = extra?.length ? [...updated, ...extra] : updated
         persistCurrentSession(withExtra, sessionUsage)
         return withExtra
@@ -1474,7 +1478,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     try {
       const turn = await requestTurn(desktop, endpoint, {
         session_id: sessionId,
-        message: text,
+        message: extraContext ? `${extraContext}\n${text}` : text,
         history: history.current,
         context,
         use_local_rules: options?.useLocalRules === true,
@@ -1484,9 +1488,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       if (turn.failure) {
         setActor(assistantStatus(turn.assistant, turn.failure))
         setError(turn.failure.message)
-        setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
+        setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
         setRows(current => {
-          const updated = rowsFrom(turn, baseRows ?? current)
+          const updated = withPromptMeta(rowsFrom(turn, baseRows ?? current))
           persistCurrentSession(updated, sessionUsage)
           return updated
         })
@@ -1511,7 +1515,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           if (!allowed) {
             setActor(assistantStatus(turn.assistant, null))
             setRows(current => {
-              const updated = rowsFrom(turn, baseRows ?? current)
+              const updated = withPromptMeta(rowsFrom(turn, baseRows ?? current))
               const cancelled: Row[] = [
                 ...updated,
                 { id: `cancelled-${crypto.randomUUID()}`, role: 'agent', text: tr('已取消写入，画布保持不变。') },
@@ -1530,7 +1534,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           setError(reason)
           setActor('')
           setRows(current => {
-            const updated = [...(baseRows ?? current), { id: `user-${crypto.randomUUID()}`, role: 'user' as const, text }, { id: `conflict-${crypto.randomUUID()}`, role: 'agent' as const, text: reason }]
+            const updated = withPromptMeta([...(baseRows ?? current), { id: `user-${crypto.randomUUID()}`, role: 'user' as const, text }, { id: `conflict-${crypto.randomUUID()}`, role: 'agent' as const, text: reason }])
             persistCurrentSession(updated, sessionUsage)
             return updated
           })
@@ -1546,7 +1550,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       if (ticket !== generation.current || localController.signal.aborted) return
       setActor(assistantStatus(turn.assistant, null))
       setRows(current => {
-        const updated = attachCheckpointToRows(rowsFrom(turn, baseRows ?? current), localCheckpointId)
+        const updated = attachCheckpointToRows(withPromptMeta(rowsFrom(turn, baseRows ?? current)), localCheckpointId)
         persistCurrentSession(updated, sessionUsage)
         return updated
       })
@@ -1560,12 +1564,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       if (ticket !== generation.current || localController.signal.aborted) return
       const message = failure instanceof Error ? failure.message : '设计助手失败'
       setError(message)
-      setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
+      setFailurePrompt({ message: text, pageId, selection: requestedSelection.slice(), ...(pendingAttachments.length ? { attachments: pendingAttachments } : {}), ...(effectiveSkillNote ? { skillNote: effectiveSkillNote } : {}) })
     } finally {
       if (localAbortRef.current === localController) localAbortRef.current = null
       if (ticket === generation.current) setBusy(false)
     }
-  }, [activeModel, activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, autoCompactTokens, busy, canUseStreamingMcp, recordCheckpoint, desktop, editor, endpoint, executeSlashCommand, getBridge, locale, page?.name, permissionMode, persistCurrentSession, requestLocalWriteConfirmation, sessionUsage, target, uiMode, useKnowledgeBase])
+  }, [activeModel, activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, attachedKitIds, autoCompactTokens, busy, canUseStreamingMcp, clearAttachments, desktop, editor, endpoint, executeSlashCommand, getBridge, kits, locale, page?.name, permissionMode, persistCurrentSession, recordCheckpoint, requestLocalWriteConfirmation, sessionUsage, target, uiMode, useKnowledgeBase])
 
   const contextSelection = useMemo(
     () => snapshot.selection.filter(id => !excludedSelection.includes(id)),
@@ -1601,7 +1605,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     return { canUndo: true, undoToken: current.token }
   }
   const assistantSnapshot = () => ({
-    locale: (locale === 'en' ? 'en' : 'zh-CN') as 'en' | 'zh-CN',
+    locale: (attachmentLocaleFor(locale)) as 'en' | 'zh-CN',
     title: tr('设计助手'),
     appearance: sketchAppearance,
     context: [editor.state.doc.name, page?.name,
@@ -1664,6 +1668,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setPendingQueue(rest)
     void send(next.text, next.pageId, {
       images: next.images,
+      ...(next.attachments?.length ? { attachments: next.attachments } : {}),
       selection: next.selection,
       ...(next.skillNote ? { skillNote: next.skillNote } : {}),
     })
@@ -2196,6 +2201,14 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                       ))}
                     </div>
                   )}
+                  {(row.attachmentMeta?.some(item => item.kind !== 'image') || (row.kitNames && row.kitNames.length > 0)) && (
+                    <div className="nomi-attach-row is-history">
+                      {(row.kitNames ?? []).map(name => <span key={`kit-${name}`} className="nomi-kit-pill is-active" data-kit-history={name}>Make Kit · {name}</span>)}
+                      {(row.attachmentMeta ?? []).filter(item => item.kind !== 'image').map(item => (
+                        <span key={item.id} className="nomi-attach-history-chip" data-attachment-kind={item.kind} title={item.name}>{item.label} · {item.name}</span>
+                      ))}
+                    </div>
+                  )}
                   <div className="nomi-user-bubble">
                     <LayerRichText text={row.text} knownNodeIds={knownNodeIds} onSelectNode={selectCanvasNode} />
                   </div>
@@ -2424,7 +2437,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           onDrop={event => {
             event.preventDefault()
             setDragOver(false)
-            if (event.dataTransfer?.files?.length) addImageFiles(event.dataTransfer.files)
+            if (event.dataTransfer?.files?.length) void addFiles(event.dataTransfer.files)
           }}
         >
           {active && slashMatches.length > 0 && !busy && (
@@ -2548,33 +2561,17 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             </div>
           )}
 
-          {attachments.length > 0 && (
-            <div className="nomi-attach-row">
-              {attachments.map((img, idx) => (
-                <div key={idx} className="nomi-attach-item">
-                  <img src={img.data} alt={locale === 'en' ? `Attachment ${idx + 1}` : `附件 ${idx + 1}`} className="nomi-attach-thumb" onClick={() => setLightboxSrc(img.data)} />
-                  <button
-                    type="button"
-                    className="nomi-attach-remove"
-                    aria-label={locale === 'en' ? 'Remove image' : '移除图片'}
-                    onClick={() => setAttachments(prev => prev.filter((_, i) => i !== idx))}
-                  >
-                    <X size={10} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <HostFileInput
-            ref={imageInput}
-            accept="image/png,image/jpeg,image/webp,image/gif"
-            multiple
-            hidden
-            onFiles={files => {
-              if (files.length) addImageFiles(files)
-            }}
+          <PromptContextTray
+            locale={attachmentLocaleFor(locale)}
+            attachments={attachments}
+            kits={kits}
+            attachedKitIds={attachedKitIds}
+            onToggleKit={id => setAttachedKitIds(prev => prev.includes(id) ? prev.filter(item => item !== id) : prev.length >= 4 ? prev : [...prev, id])}
+            onRemoveAttachment={removeAttachment}
+            onPreviewImage={src => setLightboxSrc(src)}
+            onOpenKitsSettings={() => setSettingsOpen('makeKits')}
           />
+          <PromptAttachmentFileInput ref={imageInput} onFiles={files => { void addFiles(files) }} />
 
           <textarea
             ref={composerRef}
@@ -2596,7 +2593,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             onKeyUp={event => setCursorPos(event.currentTarget.selectionStart ?? input.length)}
             onPaste={event => {
               const items = event.clipboardData?.files
-              if (items && items.length > 0) addImageFiles(items)
+              if (items && items.length > 0) void addFiles(items)
             }}
             onKeyDown={event => {
               if (event.key === 'Escape' && slashMatches.length === 0 && mentionMatches.length === 0) {
@@ -2704,8 +2701,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               <button
                 type="button"
                 className="nomi-icon-btn"
-                title={locale === 'en' ? 'Upload reference image' : '上传参考图'}
-                aria-label={locale === 'en' ? 'Upload reference image' : '上传参考图'}
+                title={locale === 'en' ? 'Attach images, PDF, text/code, audio or video' : '添加图片、PDF、文本/代码、音频或视频附件'}
+                aria-label={locale === 'en' ? 'Attach files' : '添加附件'}
                 onClick={() => imageInput.current?.click()}
               >
                 <ImagePlus size={14} />
@@ -2847,6 +2844,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           <div className="design-ai-actions">
             <button type="button" disabled={busy} onClick={() => void send(failurePrompt.message, failurePrompt.pageId, {
               ...(failurePrompt.selection ? { selection: failurePrompt.selection } : {}), ...(failurePrompt.images?.length ? { images: failurePrompt.images } : {}),
+              ...(failurePrompt.attachments?.length ? { attachments: failurePrompt.attachments } : {}),
               ...(failurePrompt.skillNote ? { skillNote: failurePrompt.skillNote } : {}),
             })}>{tr('重试')}</button>
             <button type="button" disabled={busy} onClick={() => void send(failurePrompt.message, failurePrompt.pageId, {

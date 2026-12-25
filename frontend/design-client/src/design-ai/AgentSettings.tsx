@@ -44,6 +44,7 @@ import {
   type SkillView,
 } from './SettingsSections'
 import { DesignImageAssistant } from './DesignImageAssistant'
+import { MakeKitsSection } from './MakeKitsSection'
 import './design-agent.css'
 import { AppSelect } from '../AppSelect'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
@@ -61,6 +62,7 @@ export type AgentSettingsSectionId =
   | 'image'
   | 'memory'
   | 'knowledge'
+  | 'makeKits'
 
 function refused(result: Exclude<DesktopResult, { status: 'ok' }>, en: boolean) {
   return result.status === 'cancelled' ? (en ? 'Cancelled' : '已取消') : result.message
@@ -420,6 +422,7 @@ export function AgentSettings({
       items: [
         { id: 'memory', label: en ? 'Design Memory' : '设计记忆', icon: Brain },
         { id: 'knowledge', label: en ? 'Knowledge Base' : '规范知识库', icon: BookOpen },
+        { id: 'makeKits', label: en ? 'Make Kits' : 'Make Kits 套件', icon: BookOpen },
       ],
     },
   ]
@@ -763,6 +766,10 @@ export function AgentSettings({
 
         {section === 'knowledge' && (
           <KnowledgeSection editor={editor} onNotify={notify} />
+        )}
+
+        {section === 'makeKits' && (
+          <MakeKitsSection editor={editor} onNotify={notify} />
         )}
       </div>
     </div>

@@ -2225,3 +2225,6 @@ export function KnowledgeSection({
     </div>
   )
 }
+
+// Local Make Kits settings panel (canvas library + Markdown specs + local codebase).
+export { MakeKitsSection } from './MakeKitsSection'
