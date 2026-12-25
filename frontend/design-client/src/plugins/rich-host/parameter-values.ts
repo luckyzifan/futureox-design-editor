@@ -51,3 +51,32 @@ export function submittedPluginParameters(
   }
   return { ok: true, values: result }
 }
+
+export type PluginParameterSuggestions = { suggestions: Array<{ name: string; data: PluginParameterValue; icon?: string }>; error: string | null }
+
+/** Resolve an exact typed label to its guest value, in manifest order. Never
+ * silently choose between equally named suggestions carrying distinct data. */
+export async function resolveTypedPluginParameters(
+  definitions: readonly PluginParameter[], values: Record<string, PluginParameterValue>,
+  selectedLabels: Readonly<Record<string, string>>,
+  suggest: (key: string, query: string, preceding: Readonly<Record<string, PluginParameterValue>>) => Promise<PluginParameterSuggestions>,
+  isCurrent: () => boolean,
+): Promise<{ ok: true; values: Record<string, PluginParameterValue> } | { ok: false; invalid: PluginParameter; choices: PluginParameterSuggestions } | null> {
+  const resolved: Record<string, PluginParameterValue> = {}
+  for (const param of definitions) {
+    if (!isCurrent()) return null
+    if (!Object.hasOwn(values, param.key)) continue
+    const value = values[param.key]
+    if (param.type === 'boolean' || Object.hasOwn(selectedLabels, param.key) || param.allowFreeform) {
+      resolved[param.key] = value
+      continue
+    }
+    const choices = await suggest(param.key, String(value), { ...resolved })
+    if (!isCurrent()) return null
+    const exact = choices.suggestions.filter(item => item.name === value)
+    if (choices.error || !exact.length || exact.some(item => JSON.stringify(item.data) !== JSON.stringify(exact[0].data)))
+      return { ok: false, invalid: param, choices }
+    resolved[param.key] = exact[0].data
+  }
+  return { ok: true, values: resolved }
+}
