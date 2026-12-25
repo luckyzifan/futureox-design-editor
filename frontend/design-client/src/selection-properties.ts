@@ -9,6 +9,7 @@ import type { Editor } from './engine'
 import { interactivePath } from './selection-hierarchy'
 import type { SketchAnchor } from './sketch-numeric-anchor'
 import { readSketchNodeBinding } from './sketch-node-bindings'
+import { relativeBase } from './layout-sizing'
 import { unbindBindingsPatch, unbindNodeBindings } from './node-binding-unbind'
 export { figmaPositionOffset } from './sketch-frame-distance'
 
@@ -224,23 +225,34 @@ export function frameCropPatches(doc: DesignDocument, id: string, patch: Partial
       }
     }
   }
-  const stack = frame.layout?.mode === 'horizontal' || frame.layout?.mode === 'vertical'
-  const padding = frame.layout?.padding
-  const capacityX = stack && padding ? width - padding[1] - padding[3] : width
-  const capacityY = stack && padding ? height - padding[0] - padding[2] : height
+  const croppedFrame: DesignNode = resized
+    ? {
+        ...frame,
+        width,
+        height,
+        ...(patch.layout ? { layout: patch.layout } : {}),
+        ...(patch.bindings ? { bindings: patch.bindings } : {}),
+      }
+    : frame
   for (const childId of frame.children) {
     const child = doc.nodes[childId]
     if (!child) continue
     let sizing: DesignNode['sizing'] | undefined
     if (resized && child.sizing) {
       const nextSizing = { ...child.sizing }
-      if (child.sizing.width === 'relative' && width !== frame.width && capacityX > 0) {
-        const ratio = child.width / capacityX
-        if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 100) nextSizing.widthRatio = ratio
+      if (child.sizing.width === 'relative' && width !== frame.width) {
+        const baseX = relativeBase(doc, croppedFrame, child, 'width')
+        if (baseX > 0 && Number.isFinite(baseX)) {
+          const ratio = child.width / baseX
+          if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 100) nextSizing.widthRatio = ratio
+        }
       }
-      if (child.sizing.height === 'relative' && height !== frame.height && capacityY > 0) {
-        const ratio = child.height / capacityY
-        if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 100) nextSizing.heightRatio = ratio
+      if (child.sizing.height === 'relative' && height !== frame.height) {
+        const baseY = relativeBase(doc, croppedFrame, child, 'height')
+        if (baseY > 0 && Number.isFinite(baseY)) {
+          const ratio = child.height / baseY
+          if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 100) nextSizing.heightRatio = ratio
+        }
       }
       if (nextSizing.widthRatio !== child.sizing.widthRatio || nextSizing.heightRatio !== child.sizing.heightRatio) {
         sizing = nextSizing

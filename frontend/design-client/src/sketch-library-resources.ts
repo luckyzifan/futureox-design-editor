@@ -1,7 +1,7 @@
 import type { DesignSystem, LibraryPackage } from './design-system'
 import type { Typography } from './sketch-shared-style'
 import { applySharedCorners, type SharedCorners } from './sketch-shared-corners'
-import { clearSketchStyleBindings } from './sketch-style-variable-bindings'
+import { clearSketchStyleBindings, clearSketchTextRunFields } from './sketch-style-variable-bindings'
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
 import { paint, uid, type DesignDocument, type DesignNode } from './model'
@@ -154,10 +154,20 @@ export function inheritLibraryTextSize(node: DesignNode, from: unknown, to: unkn
   const before=(from as {fontSize?:number})?.fontSize
   const after=(to as {fontSize?:number})?.fontSize
   if (node.kind !== 'text' || typeof before !== 'number' ||
-      typeof after !== 'number' || !Number.isFinite(after) || after < 1 || after > 4096 ||
-      node.fontSize !== before || node.bindings?.fontSize) return
+      typeof after !== 'number' || !Number.isFinite(after) || after < 1 || after > 4096) return
+  const boundSize = !!node.bindings?.fontSize
+  if (node.fontSize !== before && !boundSize) return
+  if (boundSize) clearSketchStyleBindings(node, ['fontSize'])
   node.fontSize=after
-  for (const run of node.textRuns ?? []) if (run.fontSize===before) run.fontSize=after
+  let clearedRunSize = false
+  for (const [index, run] of (node.textRuns ?? []).entries()) {
+    const boundRun = !!node.bindings?.[`textRuns.${index}.fontSize`]
+    if (run.fontSize === before || boundRun) {
+      run.fontSize = after
+      if (boundRun) clearedRunSize = true
+    }
+  }
+  if (clearedRunSize) clearSketchTextRunFields(node, ['fontSize'])
 }
 
 // Library and local style changes must carry the same inherited attributes.
@@ -170,69 +180,114 @@ export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown)
   const colorIncluded = includeColor && (forcedColor || before.color !== after.color)
   const forcedAlignment = before.includeAlignment === false && includeAlignment
   const alignmentIncluded = includeAlignment && (forcedAlignment || before.align !== after.align)
+  const hasBinding = (path: string) => !!n.bindings && Object.hasOwn(n.bindings, path)
+  const hasBindingPrefix = (prefix: string) =>
+    !!n.bindings && Object.keys(n.bindings).some(key => key === prefix || key.startsWith(`${prefix}.`))
   if (before.fontSize !== after.fontSize)
     inheritLibraryTextSize(n, { fontSize: before.fontSize ?? 16 }, after)
-  if (colorIncluded && after.color && !n.styleRefs?.fills && !n.bindings?.['fills.0.color']) {
+  if (colorIncluded && after.color && !n.styleRefs?.fills) {
+    const hadFillBinding = hasBindingPrefix('fills')
+    const boundRunColors = new Set<number>()
+    for (const index of (n.textRuns ?? []).keys()) {
+      if (hasBinding(`textRuns.${index}.color`)) boundRunColors.add(index)
+    }
     const base = n.fills[0], previous = before.color ?? base?.color
-    if (base?.kind === 'solid' && (forcedColor || base.color === previous)) base.color = after.color
-    if (!base) n.fills.push(paint(after.color))
-    for (const run of n.textRuns ?? []) if (run.color && (forcedColor || run.color === previous)) run.color = after.color
+    if (forcedColor || hadFillBinding) {
+      clearSketchStyleBindings(n, ['fills'])
+      n.fills = [paint(after.color)]
+    } else {
+      if (base?.kind === 'solid' && base.color === previous) base.color = after.color
+      if (!base) n.fills.push(paint(after.color))
+    }
+    if (forcedColor || boundRunColors.size > 0) clearSketchTextRunFields(n, ['color'])
+    for (const [index, run] of (n.textRuns ?? []).entries()) {
+      if (run.color && (forcedColor || run.color === previous || boundRunColors.has(index))) run.color = after.color
+    }
   }
   const previousHeight = before.lineHeightAuto ? 0 :
     before.lineHeightPixels ?? (before.lineHeight ?? 1.35) * (before.fontSize ?? 16)
   const lineHeightChanged = before.lineHeightPixels !== after.lineHeightPixels || before.lineHeightAuto !== after.lineHeightAuto
   if (n.textStyle) {
     if (lineHeightChanged) n.textStyle.lineHeightAuto = after.lineHeightAuto
-    if (before.fontId !== after.fontId && after.fontId && n.textStyle.fontId === (before.fontId ?? 'default')) {
+    if (before.fontId !== after.fontId && after.fontId &&
+        (n.textStyle.fontId === (before.fontId ?? 'default') || hasBinding('textStyle.fontId'))) {
+      clearSketchStyleBindings(n, ['textStyle.fontId'])
       n.textStyle.fontId = after.fontId
     }
-    if (before.weight !== after.weight && after.weight !== undefined && n.textStyle.weight === (before.weight ?? 400)) {
+    if (before.weight !== after.weight && after.weight !== undefined &&
+        (n.textStyle.weight === (before.weight ?? 400) || hasBinding('textStyle.weight'))) {
+      clearSketchStyleBindings(n, ['textStyle.weight'])
       n.textStyle.weight = after.weight
     }
-    if (before.italic !== after.italic && after.italic !== undefined && (n.textStyle.italic ?? false) === (before.italic ?? false)) {
+    if (before.italic !== after.italic && after.italic !== undefined &&
+        ((n.textStyle.italic ?? false) === (before.italic ?? false) || hasBinding('textStyle.italic'))) {
+      clearSketchStyleBindings(n, ['textStyle.italic'])
       if (after.italic) n.textStyle.italic = true
-      else { clearSketchStyleBindings(n, ['textStyle.italic']); delete n.textStyle.italic }
+      else delete n.textStyle.italic
     }
-    if (before.textCase !== after.textCase && after.textCase !== undefined && (n.textStyle.textCase ?? 'original') === (before.textCase ?? 'original')) {
-      if (after.textCase === 'original') { clearSketchStyleBindings(n, ['textStyle.textCase']); delete n.textStyle.textCase }
+    if (before.textCase !== after.textCase && after.textCase !== undefined &&
+        ((n.textStyle.textCase ?? 'original') === (before.textCase ?? 'original') || hasBinding('textStyle.textCase'))) {
+      clearSketchStyleBindings(n, ['textStyle.textCase'])
+      if (after.textCase === 'original') delete n.textStyle.textCase
       else n.textStyle.textCase = after.textCase
     }
-    if (before.letterSpacing !== after.letterSpacing && after.letterSpacing !== undefined && n.textStyle.letterSpacing === (before.letterSpacing ?? 0)) {
+    if (before.letterSpacing !== after.letterSpacing && after.letterSpacing !== undefined &&
+        (n.textStyle.letterSpacing === (before.letterSpacing ?? 0) || hasBinding('textStyle.letterSpacing'))) {
+      clearSketchStyleBindings(n, ['textStyle.letterSpacing'])
       n.textStyle.letterSpacing = after.letterSpacing
     }
-    if (before.lineHeight !== after.lineHeight && after.lineHeight !== undefined && n.textStyle.lineHeight === (before.lineHeight ?? 1.35)) {
+    if (before.lineHeight !== after.lineHeight && after.lineHeight !== undefined &&
+        (n.textStyle.lineHeight === (before.lineHeight ?? 1.35) || hasBinding('textStyle.lineHeight'))) {
+      clearSketchStyleBindings(n, ['textStyle.lineHeight'])
       n.textStyle.lineHeight = after.lineHeight
     }
     if (before.lineHeightPixels !== after.lineHeightPixels) {
+      clearSketchStyleBindings(n, ['textStyle.lineHeightPixels'])
       if (after.lineHeightPixels !== undefined) n.textStyle.lineHeightPixels = after.lineHeightPixels
-      else { clearSketchStyleBindings(n, ['textStyle.lineHeightPixels']); delete n.textStyle.lineHeightPixels }
+      else delete n.textStyle.lineHeightPixels
     }
     if (before.paragraphSpacing !== after.paragraphSpacing && after.paragraphSpacing !== undefined) {
+      clearSketchStyleBindings(n, ['textStyle.paragraphSpacing'])
       n.textStyle.paragraphSpacing = after.paragraphSpacing
     }
     if (before.paragraphIndent !== after.paragraphIndent && after.paragraphIndent !== undefined) {
+      clearSketchStyleBindings(n, ['textStyle.paragraphIndent'])
       n.textStyle.paragraphIndent = after.paragraphIndent
     }
-    if (alignmentIncluded && after.align && (forcedAlignment || n.textStyle.align === (before.align ?? 'start'))) {
+    if (alignmentIncluded && after.align &&
+        (forcedAlignment || n.textStyle.align === (before.align ?? 'start') || hasBinding('textStyle.align'))) {
+      clearSketchStyleBindings(n, ['textStyle.align'])
       n.textStyle.align = after.align
     }
     if (includeAlignment && before.verticalAlign !== after.verticalAlign && after.verticalAlign &&
-        (n.textStyle.verticalAlign ?? 'top') === (before.verticalAlign ?? 'top')) {
+        ((n.textStyle.verticalAlign ?? 'top') === (before.verticalAlign ?? 'top') || hasBinding('textStyle.verticalAlign'))) {
+      clearSketchStyleBindings(n, ['textStyle.verticalAlign'])
       n.textStyle.verticalAlign = after.verticalAlign
     }
   }
-  for (const run of n.textRuns ?? []) {
-    if (before.weight !== after.weight && run.weight === before.weight) run.weight = after.weight
-    if (before.italic !== after.italic && after.italic !== undefined && (run.italic ?? before.italic ?? false) === (before.italic ?? false)) {
+  const clearedRunFields = new Set<string>()
+  for (const [index, run] of (n.textRuns ?? []).entries()) {
+    if (before.weight !== after.weight && (run.weight === before.weight || hasBinding(`textRuns.${index}.weight`))) {
+      run.weight = after.weight
+      clearedRunFields.add('weight')
+    }
+    if (before.italic !== after.italic && after.italic !== undefined &&
+        ((run.italic ?? before.italic ?? false) === (before.italic ?? false) || hasBinding(`textRuns.${index}.italic`))) {
       if (after.italic) run.italic = true
       else delete run.italic
+      clearedRunFields.add('italic')
     }
-    if (before.textCase !== after.textCase && after.textCase !== undefined && (run.textCase ?? before.textCase ?? 'original') === (before.textCase ?? 'original')) {
+    if (before.textCase !== after.textCase && after.textCase !== undefined &&
+        ((run.textCase ?? before.textCase ?? 'original') === (before.textCase ?? 'original') || hasBinding(`textRuns.${index}.textCase`))) {
       if (after.textCase === 'original') delete run.textCase
       else run.textCase = after.textCase
+      clearedRunFields.add('textCase')
     }
-    if (before.letterSpacing !== after.letterSpacing && run.letterSpacing === before.letterSpacing)
+    if (before.letterSpacing !== after.letterSpacing &&
+        (run.letterSpacing === before.letterSpacing || hasBinding(`textRuns.${index}.letterSpacing`))) {
       run.letterSpacing = after.letterSpacing
+      clearedRunFields.add('letterSpacing')
+    }
     const p = run.paragraph
     if (!p) continue
     if (alignmentIncluded && after.align && (forcedAlignment || p.align === before.align)) p.align = after.align
@@ -244,6 +299,7 @@ export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown)
   for (const field of ['underline', 'strikethrough'] as const) {
     if (before[field] === after[field]) continue
     const next = after[field] === true
+    clearedRunFields.add(field)
     if (next && n.text.length > 0 && !(n.textRuns?.length)) {
       n.textRuns = [{ start: 0, end: n.text.length, [field]: true }]
     } else for (const run of n.textRuns ?? []) {
@@ -251,6 +307,7 @@ export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown)
       else delete run[field]
     }
   }
+  if (clearedRunFields.size) clearSketchTextRunFields(n, [...clearedRunFields])
 }
 
 function resolveInstanceOverrideTarget(doc: DesignDocument, owner: DesignNode, key: string): DesignNode | undefined {
@@ -298,19 +355,24 @@ export function syncInstanceOverrideTextStyle(doc: DesignDocument, owner: Design
     textStyle: ov.textStyle && typeof ov.textStyle === 'object' ? cloneValue(ov.textStyle) : base?.textStyle ? cloneValue(base.textStyle) : undefined,
     textRuns: Array.isArray(ov.textRuns) ? cloneValue(ov.textRuns) : base?.textRuns ? cloneValue(base.textRuns) : undefined,
     styleRefs: ov.styleRefs ?? base?.styleRefs,
-    bindings: ov.bindings ?? base?.bindings,
+    bindings: ov.bindings && typeof ov.bindings === 'object' ? cloneValue(ov.bindings) : base?.bindings ? cloneValue(base.bindings) : undefined,
   } as DesignNode
   const before = {
     fontSize: scratch.fontSize,
     fills: cloneValue(scratch.fills),
     textStyle: cloneValue(scratch.textStyle),
     textRuns: cloneValue(scratch.textRuns),
+    bindings: cloneValue(scratch.bindings),
   }
   inheritSketchTypography(scratch, from, to)
   if (scratch.fontSize !== before.fontSize) ov.fontSize = scratch.fontSize
   if (!equalValue(scratch.fills, before.fills)) ov.fills = scratch.fills
   if (!equalValue(scratch.textStyle, before.textStyle) && scratch.textStyle) ov.textStyle = scratch.textStyle
   if (!equalValue(scratch.textRuns, before.textRuns) && scratch.textRuns) ov.textRuns = scratch.textRuns
+  if (ov.bindings && !equalValue(scratch.bindings, before.bindings)) {
+    if (scratch.bindings && Object.keys(scratch.bindings).length) ov.bindings = scratch.bindings
+    else delete ov.bindings
+  }
 }
 
 /** Sync shared corners into an instance override record when its linked
