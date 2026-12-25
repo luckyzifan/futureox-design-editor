@@ -129,8 +129,25 @@ export function applyPasteReplaceSemantics(doc: DesignDocument, oldId: string, n
     }
   }
 
-  // 4. Remap pattern fill/stroke `sourceNodeId` references without creating cycles.
+  // 4. Remap pattern fill/stroke `sourceNodeId` references (nodes, instance overrides, shared styles) without creating cycles.
   if (newNode.kind !== 'slice') {
+    const remapPatternPaints = (value: unknown) => {
+      if (!Array.isArray(value)) return
+      for (const item of value) {
+        if (item && typeof item === 'object' && item.kind === 'pattern' && item.sourceNodeId === oldId) {
+          item.sourceNodeId = newId
+        }
+      }
+    }
+    const remapPatternStrokes = (value: unknown) => {
+      if (!Array.isArray(value)) return
+      for (const item of value) {
+        if (item && typeof item === 'object' && item.paint && typeof item.paint === 'object' &&
+            item.paint.kind === 'pattern' && item.paint.sourceNodeId === oldId) {
+          item.paint.sourceNodeId = newId
+        }
+      }
+    }
     const blocked = new Set<string>([oldId, newId])
     const stack = [...newNode.children]
     while (stack.length) {
@@ -144,12 +161,33 @@ export function applyPasteReplaceSemantics(doc: DesignDocument, oldId: string, n
     for (let at = parents.get(newId); at && doc.nodes[at]; at = parents.get(at)) blocked.add(at)
     for (const candidate of Object.values(doc.nodes)) {
       if (blocked.has(candidate.id)) continue
-      for (const fill of candidate.fills) {
-        if (fill.kind === 'pattern' && fill.sourceNodeId === oldId) fill.sourceNodeId = newId
+      remapPatternPaints(candidate.fills)
+      remapPatternStrokes(candidate.strokes)
+      for (const fields of Object.values(candidate.instance?.overrides ?? {})) {
+        remapPatternPaints(fields.fills)
+        remapPatternStrokes(fields.strokes)
       }
-      for (const stroke of candidate.strokes) {
-        if (stroke.paint.kind === 'pattern' && stroke.paint.sourceNodeId === oldId) stroke.paint.sourceNodeId = newId
+    }
+    const blockedStyles = new Set<string>()
+    const recordStyleRefs = (refs: unknown) => {
+      if (!refs || typeof refs !== 'object') return
+      const record = refs as Record<string, unknown>
+      if (typeof record.fills === 'string') blockedStyles.add(record.fills)
+      if (typeof record.strokes === 'string') blockedStyles.add(record.strokes)
+    }
+    for (const id of blocked) {
+      if (id === oldId) continue
+      const blockedNode = doc.nodes[id]
+      if (!blockedNode) continue
+      recordStyleRefs(blockedNode.styleRefs)
+      for (const fields of Object.values(blockedNode.instance?.overrides ?? {})) {
+        recordStyleRefs(fields.styleRefs)
       }
+    }
+    for (const [styleId, style] of Object.entries(doc.designSystem?.styles ?? {})) {
+      if (blockedStyles.has(styleId)) continue
+      if (style.kind === 'paint') remapPatternPaints(style.value)
+      remapPatternStrokes(style.strokes)
     }
   }
 }
@@ -354,8 +392,10 @@ export function dropUnavailableClipboardTargets(semantics: ClipboardSemantics): 
   const prune = (actions: PrototypeAction[]): PrototypeAction[] => actions.flatMap(action => {
     if (nodeActions.has(action.kind) && action.target && semantics.retainedTargets.has(action.target)) return []
     const next: PrototypeAction = { ...action }
+    const hadBranches = !!action.thenActions?.length || !!action.elseActions?.length
     if (action.thenActions) next.thenActions = prune(action.thenActions)
     if (action.elseActions) next.elseActions = prune(action.elseActions)
+    if (next.kind === 'if' && hadBranches && !next.thenActions?.length && !next.elseActions?.length) return []
     return [next]
   })
   const pruneEvents = (events: Interaction[]) => events.flatMap(event => {

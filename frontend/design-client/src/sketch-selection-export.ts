@@ -1,10 +1,11 @@
 import { selectedDocument } from './clipboard-core'
+import { normalizedClipboardOverrideInteractions } from './clipboard-semantics'
 import { emptySystem, effectiveVariableModesForNode, type DesignSystem, type VariableValue } from './design-system'
 import { cloneValue } from './draft'
-import { blank, uid, validateDocument, type DesignDocument, type DesignNode, type Page } from './model'
-import { allParents } from './geometry'
+import { blank, uid, validateDocument, type Bounds, type DesignDocument, type DesignNode, type Page } from './model'
+import { allParents, apply, bounds as pointBounds, boxPoints, scene, worldMatrix } from './geometry'
 import { filename } from './export-names'
-import type { PrototypeAction } from './prototype'
+import type { Interaction, PrototypeAction } from './prototype'
 
 const layerBindings = [
   'sketchExportFormatFields', 'sketchExportLayerOptions', 'sketchExportIncludedLayerIds',
@@ -19,9 +20,9 @@ const textBindings = [...layerBindings, 'sketchSourceFonts', 'sketchSourceStyleF
 const symbolBindings = [...layerBindings, 'sketchIncludeBackgroundInInstance', 'sketchOverrideProperties'] as const
 type SketchNodeMetadata = Record<string, { bindings?: Record<string, unknown> }>
 
-/** Project the native fields needed to export the selected layers and their component definitions. */
+/** Project the native fields needed to export the selected layers, their component definitions, and pattern sources. */
 export function selectedSketchDocument(source: DesignDocument, nodeIds: string[], name: string, pageId?: string) {
-  return selectedLayerDocument(source, nodeIds, name, pageId).document
+  return validateDocument(selectedWithPatternSources(source, nodeIds, name, pageId).document)
 }
 
 /** Project the native fields needed for one page, including its background,
@@ -41,10 +42,9 @@ const nodeTargetActions = new Set([
 ])
 
 /** A page-scoped export owns only the active page's layers. Drop prototype
- * actions and animation references that would leave that page instead of
- * failing or retaining an unresolvable cross-page link. */
+ * actions (including instance override interactions) and animation references
+ * that would leave that page instead of failing or retaining cross-page links. */
 function pageScopedSource(source: DesignDocument, page: Page): DesignDocument {
-  if (!source.prototype) return source
   const allowed = new Set<string>()
   const pending = [...page.children]
   while (pending.length) {
@@ -69,27 +69,63 @@ function pageScopedSource(source: DesignDocument, page: Page): DesignDocument {
     if (next.kind === 'if' && hadBranches && !next.thenActions?.length && !next.elseActions?.length) return []
     return [next]
   })
+  const pruneEvents = (events: readonly Interaction[]): Interaction[] => events.flatMap(event => {
+    const actions = prune(event.actions)
+    const endActions = event.endActions ? prune(event.endActions) : undefined
+    if (!actions.length && !endActions?.length) return []
+    const next = { ...cloneValue(event), actions }
+    if (endActions?.length) next.endActions = endActions
+    else delete next.endActions
+    return [next]
+  })
+
+  let nextNodes: Record<string, DesignNode> | undefined
+  for (const candidate of Object.values(source.nodes)) {
+    const instance = candidate.instance
+    const overrides = instance?.overrides
+    if (!instance || !overrides) continue
+    let nextOverrides: Record<string, Record<string, unknown>> | undefined
+    const inPage = allowed.has(candidate.id)
+    for (const [path, fields] of Object.entries(overrides)) {
+      const events = normalizedClipboardOverrideInteractions(fields.prototypeInteractions)
+      if (!events) continue
+      const kept = inPage ? pruneEvents(events) : []
+      if (inPage && JSON.stringify(kept) === JSON.stringify(events)) continue
+      nextOverrides ??= { ...overrides }
+      const nextFields = { ...fields }
+      if (kept.length) {
+        nextFields.prototypeInteractions = kept
+        nextOverrides[path] = nextFields
+      } else {
+        delete nextFields.prototypeInteractions
+        if (Object.keys(nextFields).length) nextOverrides[path] = nextFields
+        else delete nextOverrides[path]
+      }
+    }
+    if (nextOverrides) {
+      nextNodes ??= { ...source.nodes }
+      nextNodes[candidate.id] = { ...candidate, instance: { ...instance, overrides: nextOverrides } }
+    }
+  }
+
+  const base = nextNodes ? { ...source, nodes: nextNodes } : source
+  if (!base.prototype) return base
   const interactions: NonNullable<DesignDocument['prototype']>['interactions'] = {}
-  for (const [id, events] of Object.entries(source.prototype.interactions)) {
+  for (const [id, events] of Object.entries(base.prototype.interactions)) {
     if (!allowed.has(id)) continue
-    const kept = events.flatMap(event => {
-      const actions = prune(event.actions)
-      const endActions = event.endActions ? prune(event.endActions) : undefined
-      if (!actions.length && !endActions?.length) return []
-      return [{ ...cloneValue(event), actions, ...(endActions?.length ? { endActions } : {}) }]
-    })
+    const kept = pruneEvents(events)
     if (kept.length) interactions[id] = kept
   }
-  const startNode = source.prototype.startNode && allowed.has(source.prototype.startNode)
-    ? source.prototype.startNode : undefined
-  const flows = source.prototype.flows?.filter(flow => allowed.has(flow.startNode))
+  const startNode = base.prototype.startNode && allowed.has(base.prototype.startNode)
+    ? base.prototype.startNode : undefined
+  const flows = base.prototype.flows?.filter(flow => allowed.has(flow.startNode))
   if (!startNode && !flows?.length && !Object.keys(interactions).length) {
-    const rest = { ...source }
+    const rest = { ...base }
     delete rest.prototype
     return rest
   }
   return {
-    ...source,
+    ...base,
     prototype: {
       ...(startNode ? { startNode } : {}),
       interactions,
@@ -145,7 +181,7 @@ function patternSourceRefs(document: DesignDocument): Set<string> {
 
 /** A hidden dependency changes the pattern pixels. Keep required sources on
  * a separate page, leaving the user-selected page's roots unchanged. */
-function selectedFigWithPatternSources(source: DesignDocument, nodeIds: string[], name: string, pageId?: string) {
+function selectedWithPatternSources(source: DesignDocument, nodeIds: string[], name: string, pageId?: string) {
   const initial = selectedLayerDocument(source, nodeIds, name, pageId)
   const originalNodes = new Set(Object.keys(initial.document.nodes))
   const originalRoots = new Set(initial.document.pages[0].children)
@@ -187,11 +223,35 @@ function selectedFigWithPatternSources(source: DesignDocument, nodeIds: string[]
   return { ...result, originalNodes }
 }
 
-/** Selected layers for a native .fig copy: keep every FIG source receipt,
- * text layout, annotation/comment and page-owned FIG setting instead of the
- * Sketch-only binding whitelist. */
-export function selectedFigDocument(source: DesignDocument, nodeIds: string[], name: string, pageId?: string) {
-  const { document, remappedSources, originalNodes, sourcePage } = selectedFigWithPatternSources(source, nodeIds, name, pageId)
+function selectionWorldBoxes(source: DesignDocument, pageId: string, rootIds: readonly string[]): Bounds[] {
+  const byId = new Map(scene(source, pageId).map(entry => [entry.id, entry.bounds]))
+  const parents = allParents(source)
+  const boxes: Bounds[] = []
+  for (const id of rootIds) {
+    const fromScene = byId.get(id)
+    if (fromScene) {
+      boxes.push(fromScene)
+      continue
+    }
+    const n = source.nodes[id]
+    if (!n) continue
+    const m = worldMatrix(source, id, parents)
+    boxes.push(pointBounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(p => apply(m, p))))
+  }
+  return boxes
+}
+
+const pointInBounds = (p: { x: number; y: number }, box: Bounds) =>
+  p.x >= box.x && p.x <= box.x + box.width && p.y >= box.y && p.y <= box.y + box.height
+
+function projectFigDocument(
+  source: DesignDocument,
+  nodeIds: string[],
+  name: string,
+  pageId: string | undefined,
+  includeAllPageReviews: boolean,
+) {
+  const { document, remappedSources, originalNodes, sourcePage } = selectedWithPatternSources(source, nodeIds, name, pageId)
   const page = document.pages[0]
   if (sourcePage) {
     if (sourcePage.guides?.length) page.guides = cloneValue(sourcePage.guides)
@@ -199,9 +259,14 @@ export function selectedFigDocument(source: DesignDocument, nodeIds: string[], n
   }
   let retainedReviews: DesignDocument['reviews']
   if (source.reviews?.length) {
+    const selectedBoxes = !includeAllPageReviews && sourcePage
+      ? selectionWorldBoxes(source, sourcePage.id, page.children)
+      : undefined
     const reviews = source.reviews.flatMap(review => {
       if (review.nodeId) return originalNodes.has(review.nodeId) ? [{ ...cloneValue(review), pageId: page.id }] : []
-      return sourcePage && review.pageId === sourcePage.id ? [{ ...cloneValue(review), pageId: page.id }] : []
+      if (!sourcePage || review.pageId !== sourcePage.id) return []
+      if (!includeAllPageReviews && !selectedBoxes?.some(box => pointInBounds(review.position, box))) return []
+      return [{ ...cloneValue(review), pageId: page.id }]
     })
     if (reviews.length) retainedReviews = document.reviews = reviews
   }
@@ -252,9 +317,16 @@ export function selectedFigDocument(source: DesignDocument, nodeIds: string[], n
   return validateDocument(document)
 }
 
+/** Selected layers for a native .fig copy: keep every FIG source receipt,
+ * text layout, annotation/comment and page-owned FIG setting instead of the
+ * Sketch-only binding whitelist. */
+export function selectedFigDocument(source: DesignDocument, nodeIds: string[], name: string, pageId?: string) {
+  return projectFigDocument(source, nodeIds, name, pageId, false)
+}
+
 /** Selected layers for a lossless .fd copy. */
 export function selectedFdDocument(source: DesignDocument, nodeIds: string[], name: string, pageId?: string) {
-  return selectedFigDocument(source, nodeIds, name, pageId)
+  return projectFigDocument(source, nodeIds, name, pageId, false)
 }
 
 /** One page for a lossless .fd copy. */
@@ -262,7 +334,7 @@ export function pageFdDocument(source: DesignDocument, pageId: string, name: str
   const page = source.pages.find(candidate => candidate.id === pageId)
   if (!page) throw new Error('页面已不存在')
   if (!page.children.length) return emptyPageDocument(source, page, name)
-  const document = selectedFigDocument(pageScopedSource(source, page), page.children, name, pageId)
+  const document = projectFigDocument(pageScopedSource(source, page), page.children, name, pageId, true)
   document.pages[0].name = page.name
   return validateDocument(document)
 }

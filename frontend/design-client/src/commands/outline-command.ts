@@ -1,7 +1,9 @@
 import { cloneValue } from '../draft'
+import { editableNetwork } from '../editable-network'
 import { allParents, bounds, contoursToNetwork, inverse, multiply, worldMatrix, type ParentMap } from '../geometry'
 import { kernelSvgPaths } from '../kernel/picking'
 import {
+  container,
   defaultSizing,
   fillLayerName,
   node,
@@ -430,7 +432,10 @@ export function applyOutlinePlan(draft: DesignDocument, plan: OutlineBuildPlan):
   }
 }
 
-export async function runOutlineCommand(host: OutlineHost): Promise<void> {
+export async function runOutlineCommand(
+  host: OutlineHost,
+  options: { convertPrimitives?: boolean } = {},
+): Promise<void> {
   if (host.disposed()) return
   const doc = host.doc()
   const allIds = host.selection()
@@ -478,21 +483,32 @@ export async function runOutlineCommand(host: OutlineHost): Promise<void> {
       payloadIds.push(id)
       continue
     }
-    if (!source.vectorBrush) continue
-    const paint = source.fills.find(fill => fill.visible)
-    if (!paint || source.vectorBrush.width <= 0) continue
-    brushOutlines.set(id, {
-      id: 'outline-brush',
-      paint: cloneValue(paint),
-      width: source.vectorBrush.width,
-      align: 'center',
-      cap: 'round',
-      join: 'round',
-      dash: '',
-      visible: true,
-    })
-    styles.push({ source, paint })
-    payloadIds.push(id)
+    if (source.vectorBrush) {
+      const paint = source.fills.find(fill => fill.visible)
+      if (!paint || source.vectorBrush.width <= 0) continue
+      brushOutlines.set(id, {
+        id: 'outline-brush',
+        paint: cloneValue(paint),
+        width: source.vectorBrush.width,
+        align: 'center',
+        cap: 'round',
+        join: 'round',
+        dash: '',
+        visible: true,
+      })
+      styles.push({ source, paint })
+      payloadIds.push(id)
+      continue
+    }
+    if (options.convertPrimitives && !container(source) && source.kind !== 'slice' &&
+        source.kind !== 'vector' && !source.booleanOperation) {
+      textPlans.set(id, [{
+        network: editableNetwork(source),
+        width: source.width,
+        height: source.height,
+        transform: [...source.transform] as Matrix,
+      }])
+    }
   }
   if (!styles.length && !textPlans.size) {
     host.notify('所选图层没有可轮廓化的描边')
@@ -558,7 +574,16 @@ export async function runOutlineCommand(host: OutlineHost): Promise<void> {
       host.notify('所选图层没有可轮廓化的描边')
       return
     }
-    const selection = [...(textPlans.size ? [...textPlans.keys()] : []), ...plan.selection]
+    const planIdsBySource = new Map<string, string[]>()
+    for (const mutation of plan.mutations) {
+      planIdsBySource.set(
+        mutation.sourceId,
+        mutation.kind === 'replace'
+          ? mutation.roots.map(root => root.id)
+          : mutation.outlines.map(outline => outline.id),
+      )
+    }
+    const selection = ids.flatMap(id => textPlans.has(id) ? [id] : (planIdsBySource.get(id) ?? []))
     host.commit('矢量几何运算', draft => applyOutlinePlan(draft, plan), selection)
   } catch (error) {
     if (current()) host.notify(error instanceof Error ? error.message : String(error))

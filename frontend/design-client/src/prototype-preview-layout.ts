@@ -241,7 +241,7 @@ export function orderedPageFrames(
       if (seen.has(id)) continue
       const n = doc.nodes[id]
       if (!n || n.visible === false) continue
-      if (n.kind === 'frame' && !n.instanceOrigin) {
+      if (n.kind === 'frame' && !n.instanceOrigin && !n.componentSet) {
         if (excludeSketchOverlays && sketchOverlay(doc, n)) continue
         seen.add(id)
         ids.push(id)
@@ -283,14 +283,33 @@ export function orderedSteppablePreviewFrames(
 
   const allIds = new Set(all.map(item => item.id))
   const parents = allParents(doc)
+  const firstPlayableSectionFrame = (sectionId: string, depth = 0, seenSections = new Set<string>()): string | undefined => {
+    if (depth > 64 || seenSections.has(sectionId)) return undefined
+    seenSections.add(sectionId)
+    const section = doc.nodes[sectionId]
+    if (!section || section.visible === false || section.componentSet) return undefined
+    for (const cid of section.children) {
+      const child = doc.nodes[cid]
+      if (!child || child.visible === false) continue
+      if (child.kind === 'frame' && !child.instanceOrigin && !child.componentSet && allIds.has(cid)) return cid
+    }
+    for (const cid of section.children) {
+      const child = doc.nodes[cid]
+      if (!child || child.visible === false || child.componentSet) continue
+      if (child.kind === 'section') {
+        const nested = firstPlayableSectionFrame(cid, depth + 1, seenSections)
+        if (nested) return nested
+      }
+    }
+    return undefined
+  }
   const resolveTargetFrame = (targetId: string | undefined): string | undefined => {
     if (!targetId) return undefined
     const targetNode = doc.nodes[targetId]
-    if (!targetNode) return undefined
-    if (targetNode.kind === 'section') {
-      return targetNode.children.find(cid => doc.nodes[cid]?.kind === 'frame')
-    }
-    return outerPrototypeFrame(doc, targetId, parents)
+    if (!targetNode || targetNode.visible === false || targetNode.componentSet) return undefined
+    if (targetNode.kind === 'section') return firstPlayableSectionFrame(targetId)
+    const outer = outerPrototypeFrame(doc, targetId, parents)
+    return outer && allIds.has(outer) ? outer : undefined
   }
 
   const overlayOnlyCandidates = new Set<string>()
@@ -449,18 +468,28 @@ export function resolveInitialFigmaStartNode(
   explicitStart?: string,
   preferSelection = false,
 ): string | undefined {
-  if (explicitStart && doc.nodes[explicitStart]) return explicitStart
   const parents = allParents(doc)
   const ownerPage = (id: string) => {
     let cur: string | undefined = id
     while (cur && doc.nodes[cur]) cur = parents.get(cur)
     return cur
   }
+  const isPlayableStart = (id: string): boolean => {
+    const target = doc.nodes[id]
+    if (!target || target.visible === false || target.componentSet || target.instanceOrigin) return false
+    for (let cur = parents.get(id); cur && doc.nodes[cur]; cur = parents.get(cur)) {
+      const ancestor = doc.nodes[cur]
+      if (ancestor.visible === false || ancestor.componentSet) return false
+    }
+    return true
+  }
+  if (explicitStart && isPlayableStart(explicitStart)) return explicitStart
   const selectedFrame = selection.length ? outerPrototypeFrame(doc, selection[0], parents) : undefined
-  const validSelected = selectedFrame && ownerPage(selectedFrame) === pageId ? selectedFrame : undefined
-  const flows = prototypeFlowsOnPage(doc, pageId)
+  const validSelected = selectedFrame && ownerPage(selectedFrame) === pageId && isPlayableStart(selectedFrame)
+    ? selectedFrame : undefined
+  const flows = prototypeFlowsOnPage(doc, pageId).filter(flow => isPlayableStart(flow.startNode))
   if (validSelected && flows.some(flow => flow.startNode === validSelected)) return validSelected
   if (validSelected && (preferSelection || flows.length === 0)) return validSelected
-  if (flows.length === 0) return orderedPageFrames(doc, pageId, false)[0]?.id
-  return undefined
+  if (flows.length > 0) return flows[0].startNode
+  return orderedPageFrames(doc, pageId, false)[0]?.id
 }
