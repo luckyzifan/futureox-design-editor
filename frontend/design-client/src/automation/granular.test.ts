@@ -81,9 +81,9 @@ describe('explicit text replacement through native Editor transactions', () => {
     const original = [[0, 131, 'Menlo-Regular'], [131, 3, 'Menlo-Bold']]
     expect(exportedRanges()).toEqual(original)
     call('text.replaceRange', { nodeId: id, start: 128, end: 130, text: 'X', expectedText: '😀' })
-    const replaced = [[0, 128, 'Menlo-Regular'], [128, 1, 'Menlo-Regular'], [129, 1, 'Menlo-Regular'], [130, 3, 'Menlo-Bold']]
+    const replaced = [[0, 130, 'Menlo-Regular'], [130, 3, 'Menlo-Bold']]
     expect(exportedRanges()).toEqual(replaced)
-    expect(sourceFonts(editor.state.doc, editor.state.doc.nodes[id]).runs).toMatchObject({ 2: 'Menlo-Regular', 3: 'Menlo-Bold' })
+    expect(sourceFonts(editor.state.doc, editor.state.doc.nodes[id]).runs).toMatchObject({ 0: 'Menlo-Regular', 1: 'Menlo-Bold' })
     call('text.styleRange', { nodeId: id, start: 131, end: 132, patch: { color: '#006600' } })
     expect(exportedRanges().slice(-3)).toEqual([[130, 1, 'Menlo-Bold'], [131, 1, 'Menlo-Bold'], [132, 1, 'Menlo-Bold']])
     call('history.undo')
@@ -116,14 +116,13 @@ describe('explicit text replacement through native Editor transactions', () => {
     expect(f.editor.state.doc).toBe(before); expect(f.editor.state.version).toBe(revision); expect(f.editor.canUndo).toBe(false)
     ok(f.call('text.replaceRange', { nodeId: f.target.id, start: 2, end: 2, text: 'XY', expectedText: '' }))
     expect(f.editor.state.doc.nodes[f.target.id].textRuns).toEqual([
-      { start: 0, end: 2, weight: 700, underline: true }, { start: 2, end: 4, color: '#123456' },
-      { start: 4, end: 6, color: '#123456' }, { start: 6, end: 8, link: 'https://example.com' },
+      { start: 0, end: 2, weight: 700, underline: true }, { start: 2, end: 6, color: '#123456' }, { start: 6, end: 8, link: 'https://example.com' },
     ])
     ok(f.call('history.undo')); expect(f.editor.state.doc).toEqual(before)
     ok(f.call('text.replaceRange', { nodeId: f.target.id, start: 1, end: 5, text: '👩‍💻', expectedText: 'bcde' }))
     expect(f.editor.state.doc.nodes[f.target.id].text).toBe('a👩‍💻f')
     expect(f.editor.state.doc.nodes[f.target.id].textRuns).toEqual([
-      { start: 0, end: 1, weight: 700, underline: true }, { start: 1, end: 6, weight: 700, underline: true }, { start: 6, end: 7, link: 'https://example.com' },
+      { start: 0, end: 6, weight: 700, underline: true }, { start: 6, end: 7, link: 'https://example.com' },
     ])
   })
   it('rejects conflicting text, missing guards, malformed UTF-16, grapheme joins and unsafe batches before publication', () => {
