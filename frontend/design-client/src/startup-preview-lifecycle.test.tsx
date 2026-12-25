@@ -73,6 +73,31 @@ test('untouched bootstrap may show saved pixels before restore without waiting f
   expect(find(tree, StartupPreview)).toBeUndefined()
 })
 
+test('a current-document preview frame retires stale saved pixels before the exact pass', () => {
+  const saved = blank(), editor = new Editor(saved), h = harness(), startupPreview = preview(saved)
+  let tree = h.render(() => Canvas({ editor, startupPreview, loading: false }))
+  expect(find(tree, StartupPreview)).toBeDefined()
+  const surface = find(tree, KernelSurface)
+  surface.props.onPresentation({ ...surface.props, epoch: editor.sessionGeneration, pixelRatio: 1, managed: false, preview: true })
+  h.render(() => Canvas({ editor, startupPreview, loading: false }))
+  h.effects(fn => String(fn).includes('setStartupConsumed'))
+  tree = h.render(() => Canvas({ editor, startupPreview, loading: false }))
+  expect(find(tree, StartupPreview)).toBeUndefined()
+})
+
+test('a preview frame for a different document never retires saved pixels', () => {
+  const saved = blank(), other = blank('Other'), editor = new Editor(saved), h = harness(), startupPreview = preview(saved)
+  let tree = h.render(() => Canvas({ editor, startupPreview, loading: false }))
+  expect(find(tree, StartupPreview)).toBeDefined()
+  const surface = find(tree, KernelSurface)
+  surface.props.onPresentation({ ...surface.props, document: other, pageId: other.pages[0].id,
+    epoch: editor.sessionGeneration, pixelRatio: 1, managed: false, preview: true })
+  h.render(() => Canvas({ editor, startupPreview, loading: false }))
+  h.effects(fn => String(fn).includes('setStartupConsumed'))
+  tree = h.render(() => Canvas({ editor, startupPreview, loading: false }))
+  expect(find(tree, StartupPreview)).toBeDefined()
+})
+
 test.each(['edit', 'document', 'page', 'session'] as const)('loading cannot show saved pixels after bootstrap %s ownership changes', boundary => {
   const editor = new Editor(blank()), h = harness(), startupPreview = preview()
   h.render(() => Canvas({ editor, startupPreview, loading: true }))
