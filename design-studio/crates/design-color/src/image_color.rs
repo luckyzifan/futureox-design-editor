@@ -579,6 +579,33 @@ pub fn decode_cmyk_icc_jpeg<F>(
 where
     F: FnOnce(u32, u32) -> Result<(), String>,
 {
+    let Some((mut rgba, orientation)) =
+        decode_cmyk_icc_jpeg_raw(bytes, settings, max_width, max_height, max_alloc, admit)?
+    else {
+        return Ok(None);
+    };
+    if orientation != image::metadata::Orientation::NoTransforms {
+        let mut dyn_img = image::DynamicImage::ImageRgba32F(rgba);
+        dyn_img.apply_orientation(orientation);
+        rgba = dyn_img.into_rgba32f();
+    }
+    Ok(Some(rgba))
+}
+
+/// Decode a CMYK/YCCK ICC-tagged JPEG in stored DCT pixel order without
+/// applying EXIF orientation, returning its parsed EXIF orientation separately.
+/// Used by PDF `/DCTDecode` import (ISO 32000-1 ignores EXIF orientation).
+pub fn decode_cmyk_icc_jpeg_raw<F>(
+    bytes: &[u8],
+    settings: ColorSettings,
+    max_width: u32,
+    max_height: u32,
+    max_alloc: u64,
+    admit: F,
+) -> Result<Option<(Rgba32FImage, image::metadata::Orientation)>, String>
+where
+    F: FnOnce(u32, u32) -> Result<(), String>,
+{
     use zune_core::bytestream::ZCursor;
     use zune_core::colorspace::ColorSpace as ZuneColorSpace;
     use zune_core::options::DecoderOptions;
@@ -666,13 +693,8 @@ where
         }
         _ => unreachable!(),
     }
-    let mut rgba = cmyk8_icc_to_working(&raw, width, height, settings, &icc)?;
-    if orientation != image::metadata::Orientation::NoTransforms {
-        let mut dyn_img = image::DynamicImage::ImageRgba32F(rgba);
-        dyn_img.apply_orientation(orientation);
-        rgba = dyn_img.into_rgba32f();
-    }
-    Ok(Some(rgba))
+    let rgba = cmyk8_icc_to_working(&raw, width, height, settings, &icc)?;
+    Ok(Some((rgba, orientation)))
 }
 
 #[cfg(test)]

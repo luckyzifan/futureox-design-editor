@@ -1,12 +1,29 @@
 import { svgFraction } from './svg-values.ts'
 
-type SvgAttributes = { getAttribute(name: string): string | null; localName?: string }
+type SvgAttributes = {
+  getAttribute(name: string): string | null
+  localName?: string
+  readonly parentElement?: SvgAttributes | null
+}
 export type SvgStyle = Record<string, string>
+
+export type SvgSimpleSelector = {
+  readonly tag?: string
+  readonly id?: string
+  readonly classes: readonly string[]
+  readonly specificity: number
+}
+
+export type SvgAncestorStep = {
+  readonly combinator: ' ' | '>'
+  readonly selector: SvgSimpleSelector
+}
 
 export type SvgStyleRule = {
   readonly tag?: string
   readonly id?: string
   readonly classes: readonly string[]
+  readonly ancestors?: readonly SvgAncestorStep[]
   readonly specificity: number
   readonly order: number
   readonly declarations: Readonly<SvgStyle>
@@ -42,16 +59,23 @@ const renderingHintValues = new Map<string, ReadonlySet<string>>([
   ['text-rendering', new Set(['auto', 'optimizespeed', 'optimizelegibility', 'geometricprecision'])],
   ['image-rendering', new Set(['auto', 'optimizespeed', 'optimizequality', 'crisp-edges', 'pixelated'])],
 ])
+const ENABLE_BACKGROUND_BOX_RE = /^new(?:\s+[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?){4}$/i
+function isValidRenderingHint(prop: string, value: string): boolean {
+  const lower = value.trim().toLowerCase()
+  if (prop === 'enable-background' && ENABLE_BACKGROUND_BOX_RE.test(lower)) return true
+  return renderingHintValues.get(prop)?.has(lower) ?? false
+}
 const LOCAL_URL_OR_NONE_PROPS = new Set(['clip-path', 'mask', 'filter', 'marker', 'marker-start', 'marker-mid', 'marker-end'])
 const MAX_SVG_STYLE_BYTES = 256 * 1024
 const MAX_SVG_STYLE_RULES = 2048
+const MAX_SELECTOR_CHAIN = 8
 const SIMPLE_SELECTOR_TOKEN = /(?:^[A-Za-z][A-Za-z0-9_-]*|[.#][A-Za-z_-][A-Za-z0-9_-]*)/g
 
 export function createSvgStylesheet(): SvgStylesheet {
   return { rules: [], byTag: new Map(), byClass: new Map(), byId: new Map(), totalBytes: 0, totalRules: 0 }
 }
 
-function parseSimpleSelector(raw: string): { tag?: string; id?: string; classes: string[]; specificity: number } | null {
+function parseSimpleSelector(raw: string): SvgSimpleSelector | null {
   const source = raw.trim()
   if (!source || /[\s>+~:*[\](),"']/.test(source)) return null
   let consumed = 0
@@ -79,6 +103,92 @@ function parseSimpleSelector(raw: string): { tag?: string; id?: string; classes:
   if (consumed !== source.length || parts === 0) return null
   const specificity = (id ? 1_000_000 : 0) + classes.length * 1_000 + (tag ? 1 : 0)
   return { tag, id, classes, specificity }
+}
+
+/** Parse a simple compound selector or a bounded descendant/child selector
+ * chain (e.g. `svg path`, `.icon path`, `#hero > g .stroke`). Rejects universal,
+ * sibling, attribute, and pseudo selectors fail-closed. */
+function parseSelectorChain(
+  raw: string,
+): { subject: SvgSimpleSelector; ancestors: SvgAncestorStep[]; specificity: number } | null {
+  const source = raw.trim()
+  if (!source || /[+~:*[\](),"']/.test(source)) return null
+  const tokens: Array<{ combinator: ' ' | '>' | null; text: string }> = []
+  let i = 0
+  let pendingCombinator: ' ' | '>' | null = null
+  while (i < source.length) {
+    let sawSpace = false
+    let sawChild = false
+    while (i < source.length && (/\s/.test(source[i]) || source[i] === '>')) {
+      if (source[i] === '>') {
+        if (sawChild) return null
+        sawChild = true
+      } else {
+        sawSpace = true
+      }
+      i++
+    }
+    if (i >= source.length) {
+      if (sawChild) return null
+      break
+    }
+    if (tokens.length > 0) {
+      pendingCombinator = sawChild ? '>' : sawSpace ? ' ' : null
+      if (!pendingCombinator) return null
+    } else if (sawChild) {
+      return null
+    }
+    const start = i
+    while (i < source.length && !/\s/.test(source[i]) && source[i] !== '>') i++
+    tokens.push({ combinator: pendingCombinator, text: source.slice(start, i) })
+    if (tokens.length > MAX_SELECTOR_CHAIN) return null
+  }
+  if (!tokens.length) return null
+  const parsed = tokens.map(t => parseSimpleSelector(t.text))
+  if (parsed.some(item => item === null)) return null
+  const selectors = parsed as SvgSimpleSelector[]
+  const subject = selectors[selectors.length - 1]
+  const ancestors: SvgAncestorStep[] = []
+  for (let idx = 0; idx < selectors.length - 1; idx++) {
+    ancestors.push({ combinator: tokens[idx + 1].combinator ?? ' ', selector: selectors[idx] })
+  }
+  const specificity = selectors.reduce((sum, sel) => sum + sel.specificity, 0)
+  return { subject, ancestors, specificity }
+}
+
+function matchesSimpleSelector(element: SvgAttributes, sel: SvgSimpleSelector): boolean {
+  if (sel.tag !== undefined && element.localName?.toLowerCase() !== sel.tag) return false
+  if (sel.id !== undefined && (element.getAttribute('id') || undefined) !== sel.id) return false
+  if (sel.classes.length > 0) {
+    const rawClasses = (element.getAttribute('class') || '').trim()
+    if (!rawClasses) return false
+    const classSet = new Set(rawClasses.split(/\s+/))
+    if (sel.classes.some(cls => !classSet.has(cls))) return false
+  }
+  return true
+}
+
+function matchesAncestorChain(element: SvgAttributes, ancestors: readonly SvgAncestorStep[]): boolean {
+  let cur: SvgAttributes | null | undefined = element
+  let steps = 0
+  for (let idx = ancestors.length - 1; idx >= 0; idx--) {
+    const step = ancestors[idx]
+    if (step.combinator === '>') {
+      cur = cur?.parentElement
+      if (!cur || ++steps > 64 || !matchesSimpleSelector(cur, step.selector)) return false
+    } else {
+      let matched = false
+      while ((cur = cur?.parentElement)) {
+        if (++steps > 64) return false
+        if (matchesSimpleSelector(cur, step.selector)) {
+          matched = true
+          break
+        }
+      }
+      if (!matched) return false
+    }
+  }
+  return true
 }
 
 function validateStylesheetDeclaration(prop: string, value: string): void {
@@ -145,9 +255,9 @@ export function parseSvgStylesheet(css: string, target: SvgStylesheet = createSv
     }
     cursor = ruleRe.lastIndex
     const rawSelectors = match[1].split(',').map(s => s.trim()).filter(Boolean)
-    const parsedSelectors = rawSelectors.map(parseSimpleSelector)
+    const parsedSelectors = rawSelectors.map(parseSelectorChain)
     if (!rawSelectors.length || parsedSelectors.some(sel => sel === null)) {
-      throw new Error('SVG style 仅支持简单标签、类或 ID 选择器（如 rect、.cls-1、#hero）；请在 Illustrator 中选择「样式：表现属性」重新导出')
+      throw new Error('SVG style 仅支持简单标签、类、ID 及后代选择器（如 rect、.cls-1、#hero、svg path）；请在 Illustrator 中选择「样式：表现属性」重新导出')
     }
     const decls: SvgStyle = {}
     for (const part of match[2].split(';')) {
@@ -159,16 +269,17 @@ export function parseSvgStylesheet(css: string, target: SvgStylesheet = createSv
       }
       const prop = trimmed.slice(0, colon).trim().toLowerCase()
       const value = trimmed.slice(colon + 1).trim()
-      if (ignoredHints && renderingHintValues.get(prop)?.has(value.toLowerCase())) { ignoredHints.add(prop); continue }
+      if (ignoredHints && isValidRenderingHint(prop, value)) { ignoredHints.add(prop); continue }
       validateStylesheetDeclaration(prop, value)
       decls[prop] = value
     }
-    for (const selector of parsedSelectors as Array<{ tag?: string; id?: string; classes: string[]; specificity: number }>) {
+    for (const parsed of parsedSelectors as Array<{ subject: SvgSimpleSelector; ancestors: SvgAncestorStep[]; specificity: number }>) {
       const rule: SvgStyleRule = {
-        tag: selector.tag,
-        id: selector.id,
-        classes: selector.classes,
-        specificity: selector.specificity,
+        tag: parsed.subject.tag,
+        id: parsed.subject.id,
+        classes: parsed.subject.classes,
+        ...(parsed.ancestors.length ? { ancestors: parsed.ancestors } : {}),
+        specificity: parsed.specificity,
         order: target.rules.length,
         declarations: decls,
       }
@@ -229,6 +340,7 @@ function resolveStylesheetProps(
       if (rule.tag !== undefined && rule.tag !== tag) continue
       if (rule.id !== undefined && rule.id !== id) continue
       if (rule.classes.length > 0 && (!classSet || rule.classes.some(cls => !classSet.has(cls)))) continue
+      if (rule.ancestors?.length && !matchesAncestorChain(element, rule.ancestors)) continue
       seen.add(rule)
       candidates.push(rule)
     }

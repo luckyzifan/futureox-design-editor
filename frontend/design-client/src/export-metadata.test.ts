@@ -44,14 +44,18 @@ function compareMetadata(doc: DesignDocument, target: ExportTarget = { kind: 'pa
 function taggedSrgb(source: string) {
   return source.replace(/^<svg[^>]+/, root => root + ' color-interpolation="sRGB"')
 }
-function localSelectionReference(source: string): string {
+function localSelectionReference(source: string, expectedTitle?: string): string {
   const box = /\bviewBox="([^"]+)"/.exec(source)?.[1].split(' ').map(Number)
   if (!box || box.length !== 4) throw new Error('The frozen SVG is missing its viewBox')
   const [x, y, width, height] = box
   const rounded = (value: number) => Number(value.toPrecision(10))
-  const normalized = source.replace(/^<svg[^>]+>/, opening => opening
+  let normalized = source.replace(/^<svg[^>]+>/, opening => opening
     .replace(/\b(width|height)="([^"]+)"/g, (_, key, value) => `${key}="${rounded(Number(value))}"`)
     .replace(/\bviewBox="[^"]+"/, `viewBox="0 0 ${rounded(width)} ${rounded(height)}"`))
+  if (expectedTitle !== undefined) {
+    const escaped = expectedTitle.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    normalized = normalized.replace(/<title>[^<]*<\/title>/, `<title>${escaped}</title>`)
+  }
   return x || y ? normalized.replace('</title>', `</title><g transform="translate(${-x} ${-y})">`)
     .replace(/<\/svg>$/, '</g></svg>') : normalized
 }
@@ -75,7 +79,10 @@ function compareSvg(doc: DesignDocument, target: ExportTarget = { kind: 'page' }
     expected.value.source = taggedSrgb(expected.value.source)
     // Selection files are rebased. Geometry, effects, masks, and page/slice
     // SVGs still compare against the complete frozen serializer output.
-    if (target.kind === 'selection') expected.value.source = localSelectionReference(expected.value.source)
+    if (target.kind === 'selection') {
+      const selectedTitle = target.nodeIds.length === 1 ? doc.nodes[target.nodeIds[0]]?.name?.trim() || doc.name : undefined
+      expected.value.source = localSelectionReference(expected.value.source, selectedTitle)
+    }
     const hasNonSvgEffect = Object.values(doc.nodes).some(n =>
       n.visible && n.opacity > 0 && n.effects.some(e =>
         e.visible && (n.mask || e.gradientBlur || !['shadow', 'inner-shadow', 'blur', 'gaussian-blur'].includes(e.kind)),

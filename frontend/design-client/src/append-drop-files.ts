@@ -162,7 +162,7 @@ export async function appendDroppedFiles(
       for (const warning of imported.warnings) warningSet.add(warning)
       items.push({ kind: 'svg', document: prepareDocumentForEditing(imported.document) })
     } else {
-      const decoded = await (decode === readImportImage ? readImportImage(file, diagnostic) : decode(file))
+      const decoded = await (decode === readImportImage ? readImportImage(file, diagnostic, document.colorManagement) : decode(file))
       if (decoded.animation === 'first-frame' && !isGifImportFile(file)) animatedWebp = true
       const { uri, width, height } = decoded
       items.push({ kind: 'image', name: droppedLayerName(file.name), uri, width, height })

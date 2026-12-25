@@ -868,3 +868,77 @@ fn group_and_text_roots_produce_non_zero_viewbox() {
         "{text_svg}"
     );
 }
+
+#[test]
+fn issue_6625_stroke_gradients_use_user_space_on_use_for_lines_and_individual_strokes() {
+    let hline = node(
+        "line",
+        "HGradLine",
+        json!({
+            "width": 100., "height": 0.,
+            "strokes": [{
+                "paint": {
+                    "kind": "linear", "color": "#ff0000", "angle": 0.,
+                    "stops": [
+                        {"offset": 0., "color": "#ff0000"},
+                        {"offset": 1., "color": "#0000ff"}
+                    ]
+                },
+                "width": 8.
+            }]
+        }),
+    );
+    let hsvg = export_svg(&doc_with_page(vec![hline]), "page").unwrap();
+    assert!(
+        hsvg.contains("gradientUnits=\"userSpaceOnUse\" gradientTransform=\"matrix(100 0 0 1 0 0)\""),
+        "{hsvg}"
+    );
+
+    let vline = node(
+        "line",
+        "VRadialLine",
+        json!({
+            "width": 0., "height": 80.,
+            "strokes": [{
+                "paint": {
+                    "kind": "radial", "color": "#ff0000",
+                    "stops": [
+                        {"offset": 0., "color": "#ff0000"},
+                        {"offset": 1., "color": "#0000ff"}
+                    ]
+                },
+                "width": 6.
+            }]
+        }),
+    );
+    let vsvg = export_svg(&doc_with_page(vec![vline]), "page").unwrap();
+    assert!(
+        vsvg.contains("<radialGradient id=\"gradient0\" cx=\"0.5\" cy=\"0.5\" r=\"0.5\" gradientUnits=\"userSpaceOnUse\" gradientTransform=\"matrix(1 0 0 80 0 0)\""),
+        "{vsvg}"
+    );
+
+    let rect = node(
+        "rectangle",
+        "SideStrokeRect",
+        json!({
+            "width": 40., "height": 40.,
+            "strokes": [{
+                "paint": {
+                    "kind": "linear", "color": "#ff0000", "angle": 0.,
+                    "stops": [
+                        {"offset": 0., "color": "#ff0000"},
+                        {"offset": 1., "color": "#0000ff"}
+                    ]
+                },
+                "width": 10.,
+                "align": "outside",
+                "sideWeights": [10., 10., 10., 10.]
+            }]
+        }),
+    );
+    let rsvg = export_svg(&doc_with_page(vec![rect]), "page").unwrap();
+    assert!(
+        rsvg.contains("gradientUnits=\"userSpaceOnUse\" gradientTransform=\"matrix(40 0 0 40 0 0)\""),
+        "{rsvg}"
+    );
+}

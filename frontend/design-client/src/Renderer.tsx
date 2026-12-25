@@ -18,6 +18,7 @@ import {
   matrixString,
   worldMatrix,
   inverse,
+  multiply,
   scene, apply, bounds, boxPoints, unionBounds,
   intersects,
   allParents,
@@ -80,7 +81,7 @@ function svgImageHref(source: string | undefined): string | undefined {
   }
 }
 
-function Color({ paint: p, id, n, compatible, exporting }: { paint: Paint; id: string; n: DesignNode; compatible?:CompatibleRamp; exporting?: boolean }) {
+function Color({ paint: p, id, n, compatible, exporting, userSpace }: { paint: Paint; id: string; n: DesignNode; compatible?:CompatibleRamp; exporting?: boolean; userSpace?: boolean }) {
   if (p.kind === 'shader') {
     const href = p.shader ? shaderPreviewDataUrl(p.shader, n.width, n.height) : null
     if (!href) return null
@@ -99,9 +100,20 @@ function Color({ paint: p, id, n, compatible, exporting }: { paint: Paint; id: s
       ? compatible.stops.map((s,i)=><stop key={i} {...s}/>)
       : sorted.map((s,i)=><stop key={i} offset={s.offset} {...svgStop(s.color)}/>)
   }
+  const gw = Number.isFinite(n.width) && n.width > 1e-6 ? n.width : 1
+  const gh = Number.isFinite(n.height) && n.height > 1e-6 ? n.height : 1
+  const boxMatrix: Matrix = [gw, 0, 0, gh, 0, 0]
+  const gradTransform = userSpace
+    ? (p.transform ? multiply(boxMatrix, p.transform) : boxMatrix)
+    : p.transform
   const geometry={
-    ...(p.kind==='linear' ? (p.transform?{x1:0,y1:0,x2:1,y2:0}:gradientLine(p.angle)) : {}),
-    gradientTransform:p.transform?matrixString(p.transform):undefined,
+    ...(userSpace ? { gradientUnits: 'userSpaceOnUse' as const } : {}),
+    ...(p.kind==='linear'
+      ? (p.transform?{x1:0,y1:0,x2:1,y2:0}:gradientLine(p.angle))
+      : userSpace
+        ? { cx: 0.5, cy: 0.5, r: 0.5 }
+        : {}),
+    gradientTransform:gradTransform?matrixString(gradTransform):undefined,
     ...(p.kind==='linear' && p.spreadMethod && p.spreadMethod!=='pad' ? {spreadMethod:p.spreadMethod} : {}),
   }
   const receipt=compatible ? JSON.stringify({...compatible.source,kind:p.kind,opacity:p.opacity,geometry}) : undefined
@@ -768,7 +780,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
               {n.strokes
                 .filter((s) => s.visible)
                 .map((s, i) => (
-                  <Color key={s.id} paint={s.paint} id={`stroke-${id}-${i}`} n={n} exporting={exporting}
+                  <Color key={s.id} paint={s.paint} id={`stroke-${id}-${i}`} n={n} exporting={exporting} userSpace
                     compatible={exporting ? svgRamps?.get(`stroke-${id}-${i}`) : undefined} />
                 ))}
               {(n.clip || background || (!openPath && n.strokes.some(s => s.visible && s.align === 'inside'))) && <clipPath id={`clip-${id}`}>
@@ -875,18 +887,22 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                 >
                   {background && backdrop(n, background)}
                   <use href={`#surface-${id}`} />
-                  <g
-                    clipPath={n.clip ? `url(#clip-${id})` : undefined}
-                    mask={mask ? `url(#mask-${id})` : undefined}
-                  >
-                    {n.children
-                      .filter(
-                        (c) => !n.booleanOperation && doc.nodes[c].visible && !doc.nodes[c].mask && visibleRoots.has(c),
-                      )
-                      .map((c) => (
-                        <use key={c} href={`#visual-${c}`} {...(markExportLayers ? { 'data-export-node': c } : {})} />
-                      ))}
-                  </g>
+                  {(() => {
+                    const renderedChildren = n.children.filter(
+                      (c) => !n.booleanOperation && doc.nodes[c].visible && !doc.nodes[c].mask && visibleRoots.has(c),
+                    )
+                    if (!renderedChildren.length) return null
+                    return (
+                      <g
+                        clipPath={n.clip ? `url(#clip-${id})` : undefined}
+                        mask={mask ? `url(#mask-${id})` : undefined}
+                      >
+                        {renderedChildren.map((c) => (
+                          <use key={c} href={`#visual-${c}`} {...(markExportLayers ? { 'data-export-node': c } : {})} />
+                        ))}
+                      </g>
+                    )
+                  })()}
                   {splitContainerStrokes && <use href={`#surface-strokes-${id}`} />}
                 </g>
               </g>
