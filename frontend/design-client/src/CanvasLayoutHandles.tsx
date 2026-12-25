@@ -482,7 +482,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     return [band,{x:band.x+band.width,y:band.y},{x:band.x+band.width,y:band.y+band.height},{x:band.x,y:band.y+band.height}]
       .map(corner=>{const p=screen(corner);return `${p.x},${p.y}`}).join(' ')
   }
-  return <div ref={host} className={selectedGridChild ? 'canvas-layout-handles canvas-grid-child-handles' : 'canvas-layout-handles'} data-ui-mode={uiMode} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current||activeGridDrag.current)cancel()}}>
+  return <div ref={host} className={selectedGridChild ? 'canvas-layout-handles canvas-grid-child-handles' : 'canvas-layout-handles'} data-ui-mode={uiMode} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current||activeGridDrag.current||activeGridSpanDrag.current)cancel()}}>
     <svg width={size.width} height={size.height} style={{visibility:visible?'visible':'hidden'}}>
       <defs><pattern id="layout-band-hatch" width="8" height="8" patternUnits="userSpaceOnUse">
         <rect width="8" height="8" fill={uiMode==='sketch'?'rgba(89,91,255,0.14)':'rgba(242,78,170,0.14)'}/>
