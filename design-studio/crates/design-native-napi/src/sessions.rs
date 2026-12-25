@@ -130,6 +130,18 @@ fn with_session<T>(
     f(engine)
 }
 
+/// Install the host-selected fallback font in this session only.
+pub fn load_default_font(handle: u32, data: &[u8]) -> Result<(), BridgeError> {
+    if data.is_empty() || data.len() > futureox_design_kernel::capacity::host_font_bytes_limit() {
+        return Err(BridgeError::InvalidArgument(
+            "Default font exceeds host byte allowance",
+        ));
+    }
+    with_session(handle, |engine| {
+        engine.load_font(data).map_err(BridgeError::KernelRejected)
+    })
+}
+
 pub fn load_document(handle: u32, json: &str) -> Result<String, BridgeError> {
     with_session(handle, |engine| {
         let summary = engine
