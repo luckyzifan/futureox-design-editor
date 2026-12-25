@@ -237,7 +237,8 @@ describe('issue #5156 UI hot-path regressions', () => {
     expect(guard).toBeLessThan(tools.indexOf('for (const command of canvasMenuItems(editor))'))
     const layers = read('./Layers.tsx')
     expect(layers).toContain('usePanelSnapshotSlice(')
-    expect(layers).toContain('sketchGlyph={sketchLayerGlyph(n) ?? undefined}')
+    expect(layers).toMatch(/sketchGlyph=\{overlayFrame \? 'overlay' : startFrame \? 'start' : smartGlyph \?\? sketchLayerGlyph\(n\) \?\? undefined\}/)
+    expect(layers).toMatch(/sketchGlyph\?: Parameters<typeof SketchIcon>\[0\]\['name'\]/)
     expect(layers).not.toContain('fallback={sketchLayerGlyph')
   })
 
