@@ -1506,6 +1506,11 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
           return !detachedLegacyNodes.has(child.id)
         })
       },
+      // Read-only legacy export preset collection used by Sketch commands.
+      // Reuse the same safe snapshot projection as the modern JS API.
+      exportOptions: function () {
+        return { exportFormats: function () { return legacyList(wrapLayer(node).exportFormats || []) } }
+      },
       sharedStyleID: function () { return host('readSketchSharedStyle', { id: node.id })?.id || null },
       stringValue: function () { return node.type === 'TEXT' ? node.characters : '' },
       adjustFrameToFit: function () { host('sketchAdjustTextFrameToFit', { id: node.id }) },
