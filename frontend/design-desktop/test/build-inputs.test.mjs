@@ -413,7 +413,7 @@ test('drag control switches pass through to Vite untouched by the opt-in switch 
 
 test('the presentation switches used for stale checks match the exact Vite environment', () => {
   const defaults = rendererSwitchEnvironment(renderExperiments({}))
-  for (const key of ['ADAPTIVE_PAN_TILES', 'RESIDENT_VERTEX_BANKS']) {
+  for (const key of ['ADAPTIVE_PAN_TILES', 'RESIDENT_VERTEX_BANKS', 'WORKER_OFFSCREEN_PRESENT']) {
     const name = 'VITE_DESIGN_' + key
     assert.equal(defaults[name], '0')
     assert.deepEqual(renderExperiments({ [name]: 'true' }), [])
@@ -429,7 +429,6 @@ test('the presentation switches used for stale checks match the exact Vite envir
     'GPU_ZOOM',
     'PRESENTER_TEXTURE_POOL',
     'SOURCE_TILE_BYTES',
-    'WORKER_OFFSCREEN_PRESENT',
   ]) {
     const name = 'VITE_DESIGN_' + key
     assert.equal(defaults[name], '1')

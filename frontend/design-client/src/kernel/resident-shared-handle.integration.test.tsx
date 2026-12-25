@@ -149,7 +149,7 @@ test.each([undefined, '0', '1'])('the resident surface chooses exactly one canva
   const { presenter } = descriptorPresenter(() => {})
   const camera = await import('./camera-reprojection')
   const bitmap = vi.spyOn(camera, 'atomicPresentationContext').mockReturnValue({ transferFromImageBitmap: vi.fn() } as unknown as ImageBitmapRenderingContext)
-  const direct = flag !== '0'
+  const direct = flag === '1'
   try {
     const h = harness()
     await h.render([item(1, 77)])
