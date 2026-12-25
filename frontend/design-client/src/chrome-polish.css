@@ -824,13 +824,24 @@ html[data-reduced-motion="true"] .editor-shell[data-layout-transition] .editor-w
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  flex: 1 1 160px;
+  flex: 1 1 180px;
   min-width: 0;
   max-width: 100%;
 }
-.dev-inspector .dev-unit-bar label > span { flex: 0 0 auto; white-space: nowrap; }
-.dev-inspector .dev-unit-bar .app-select { flex: 1 1 88px; min-width: 0; max-width: 120px; }
+.dev-inspector .dev-unit-bar label > span { flex: 0 1 auto; min-width: 0; white-space: nowrap; }
+.dev-inspector .dev-unit-bar .app-select { flex: 0 1 112px; width: auto; min-width: 72px; max-width: 100%; }
 .dev-inspector .dev-unit-bar .app-select-trigger { width: 100%; }
+.dev-inspector .dev-motion-keyframes { display: flex; flex-direction: column; gap: 4px; }
+.dev-inspector .dev-motion-keyframe {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  min-width: 0;
+}
+.dev-inspector .dev-motion-keyframe > span:first-child { flex: none; white-space: nowrap; }
+.dev-inspector .dev-motion-keyframe > span:last-child { min-width: 0; overflow-wrap: anywhere; text-align: right; color: var(--workspace-muted); }
 .dev-inspector .dev-codegen-controls .app-select { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .dev-inspector .app-select-trigger { min-height: 28px; padding: 4px 8px; font-size: 12px; }
 .dev-status-toggle { display: flex; align-items: center; gap: 8px; font-size: 12px; }

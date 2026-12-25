@@ -863,7 +863,7 @@ function sameComponentFamily(doc: DesignDocument, aId: string, bId: string, pare
 /** Effective prototype reactions for a rendered layer: direct reactions on the
  * node itself, reactions on its template placement (`instanceOrigin.source`),
  * and reactions on its active variant main component (`instance.componentId`). */
-function normalizedOverrideInteractions(fields: Record<string, unknown> | undefined): Interaction[] | undefined {
+export function normalizedOverrideInteractions(fields: Record<string, unknown> | undefined): Interaction[] | undefined {
   if (!fields || !Object.hasOwn(fields, 'prototypeInteractions')) return undefined
   const raw = fields.prototypeInteractions
   if (!Array.isArray(raw)) return undefined
@@ -2398,10 +2398,14 @@ export function prototypeEvent(
           next.transitionTarget = insideOverlay ? 'overlay' : 'screen'
           if (resolved.previousVariantId !== targetVariant && next.transitionMs > 0) {
             next.changeToTransition = { root: activeRoot, fromStates: beforeStates, serial: next.transitionSerial }
-            if (!style && a.transitionShouldSmartAnimate !== false) {
+            const wantsSmartAnimate = style !== 'none' && (
+              a.transitionShouldSmartAnimate === true ||
+              (!style && a.transitionShouldSmartAnimate !== false)
+            )
+            if (wantsSmartAnimate) {
               const planned = planTransitionPair(beforeDoc, afterDoc, resolved.previousVariantId, targetVariant)
               next.transition = planned
-              if (!planned) next.transitionFallback = 'opacity'
+              if (!planned && !style && a.transitionShouldSmartAnimate !== false) next.transitionFallback = 'opacity'
             } else {
               next.transition = undefined
             }
@@ -2537,17 +2541,35 @@ function planTransitionPair(beforeDoc: DesignDocument, afterDoc: DesignDocument,
   try {
     // One document on both sides is encoded once: the kernel reads the same bytes either way.
     const beforeJson = serializeDocumentJson(beforeDoc)
-    const plan = JSON.parse(animation_plan_json(beforeJson, afterDoc === beforeDoc ? beforeJson : serializeDocumentJson(afterDoc), from, to))
-    if (!plan || !Array.isArray(plan.magicMove) || !Array.isArray(plan.dissolveStart) || !Array.isArray(plan.dissolveEnd)) return undefined
-    return {
-      from, to,
-      magicMove: (plan.magicMove as [string,number[],number[]][]).map(([id,from,to])=>({id,from,to})),
-      dissolveStart: plan.dissolveStart as string[],
-      dissolveEnd: plan.dissolveEnd as string[],
-      frameDelta: plan.framePairDragTranslationDelta as [number,number],
-    }
-  } catch {
+    return parseAnimationPlanJson(beforeJson, afterDoc === beforeDoc ? beforeJson : serializeDocumentJson(afterDoc), from, to)
+  } catch (err) {
+    void err
     // A failed smart-animate plan must not cancel the navigation itself.
+    return undefined
+  }
+}
+
+function parseAnimationPlanJson(beforeJson: string, afterJson: string, from: string, to: string): PrototypeState['transition'] {
+  const plan = JSON.parse(animation_plan_json(beforeJson, afterJson, from, to))
+  if (!plan || !Array.isArray(plan.magicMove) || !Array.isArray(plan.dissolveStart) || !Array.isArray(plan.dissolveEnd)) return undefined
+  return {
+    from, to,
+    magicMove: (plan.magicMove as [string,number[],number[]][]).map(([id,fromMat,toMat])=>({id,from:fromMat,to:toMat})),
+    dissolveStart: plan.dissolveStart as string[],
+    dissolveEnd: plan.dissolveEnd as string[],
+    frameDelta: plan.framePairDragTranslationDelta as [number,number],
+  }
+}
+
+/** Plan a Smart Animate / hybrid directional transition directly against a baked
+ * document JSON (such as `buildChangeToBakeDocument`), so `dissolveStart` and
+ * `dissolveEnd` carry the baked node IDs present in that document. */
+export function planBakedTransition(bakeDocJson: string, from: string, to: string): PrototypeState['transition'] {
+  if (from === to) return undefined
+  try {
+    return parseAnimationPlanJson(bakeDocJson, bakeDocJson, from, to)
+  } catch (err) {
+    void err
     return undefined
   }
 }

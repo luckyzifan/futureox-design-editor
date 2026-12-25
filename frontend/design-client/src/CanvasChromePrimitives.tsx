@@ -23,15 +23,24 @@ import { SELECTION_BLUE, selectionStroke, SKETCH_HANDLE_BORDER } from './selecti
 export const SKETCH_MEASURE_RED = ALIGNMENT_GUIDE
 import type { selectionHandles } from './selection-handles'
 
+const noopCameraSubscribe = () => () => {}
+const noopCameraSnapshot = () => null
+
 /** A camera-following canvas child. It subscribes to the committed camera
- * itself, so under VITE_DESIGN_CANVAS_CAMERA_FREE the Canvas shell can stay
- * unrendered while this child still receives every view write. */
-export function CanvasCameraLeaf({ editor, display, children }: {
+ * (and optional presented frame signal), so under VITE_DESIGN_CANVAS_CAMERA_FREE
+ * the Canvas shell can stay unrendered while this child still receives every
+ * view write and presented-camera update in lockstep. */
+export function CanvasCameraLeaf({ editor, display, presented, children }: {
   editor: Editor
   display: (live: View) => CanvasCamera
+  presented?: { subscribe(listener: () => void): () => void; getSnapshot(): unknown }
   children: (view: View, displayView: CanvasCamera) => React.ReactNode
 }) {
   const view = useSyncExternalStore(editor.subscribe, editor.viewSnapshot)
+  useSyncExternalStore(
+    presented ? presented.subscribe : noopCameraSubscribe,
+    presented ? presented.getSnapshot : noopCameraSnapshot,
+  )
   return <>{children(view, display(view))}</>
 }
 

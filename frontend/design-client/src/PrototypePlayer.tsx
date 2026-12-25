@@ -6,6 +6,7 @@ import {
   effectivePrototypeInteractions,
   endPrototypeMaintainedTrigger,
   initialPrototype,
+  planBakedTransition,
   normalizeSafePrototypeUrl,
   prototypeDocument,
   prototypeEase,
@@ -415,9 +416,9 @@ export function PrototypePlayer({
     if (!transition || !viewState.transitionMs || lightweight) return undefined
     if (viewState.changeToTransition && beforeChangeDoc) {
       const built = buildChangeToBakeDocument(settled, beforeChangeDoc, viewState.changeToTransition.root)
-      if (built) return { document: built.document, from: built.fromRootId, to: viewState.changeToTransition.root, syntheticNameIds: built.syntheticNameIds }
+      if (built) return { document: built.document, from: built.fromRootId, to: viewState.changeToTransition.root, syntheticNameIds: built.syntheticNameIds, changeTo: true }
     }
-    return { document: settled, from: transition.from, to: transition.to, syntheticNameIds: undefined }
+    return { document: settled, from: transition.from, to: transition.to, syntheticNameIds: undefined, changeTo: false }
   }, [settled, beforeChangeDoc, transition, viewState.changeToTransition, viewState.transitionMs, lightweight])
   // One bake per (document, from, to) transition through the kernel's stateful
   // bake session (plan cache + in-flight mutex); per-frame ticks only sample.
@@ -455,6 +456,10 @@ export function PrototypePlayer({
     // free() drops the session's guard, releasing the frame pair.
     return () => session.free()
   }, [bakeTarget, bakeTargetJson])
+  const bakeTransition = useMemo(() => {
+    if (!bakeTarget || !bakeTargetJson || !bakeTarget.changeTo || !isDirectionalTransitionStyle(viewState.transitionStyle)) return transition
+    return planBakedTransition(bakeTargetJson, bakeTarget.from, bakeTarget.to) ?? transition
+  }, [bakeTarget, bakeTargetJson, transition, viewState.transitionStyle])
   const sampled = useMemo(() => {
     try {
       if (!bakeTarget || !bakeTargetJson || progress >= 1) return { document: settled, error: '' }
@@ -467,7 +472,7 @@ export function PrototypePlayer({
           : animation_plan_sample_json(bakeTargetJson, bakeTarget.from, bakeTarget.to, eased)) as DesignDocument,
         bakeTarget.syntheticNameIds,
       )
-      const hybrid = applyHybridDirectionalTransition(parsed, settled, transition, viewState.transitionStyle, eased)
+      const hybrid = applyHybridDirectionalTransition(parsed, bakeTarget.document, bakeTransition, viewState.transitionStyle, eased)
       // Open interval only. Endpoints stay on the authored document so glass
       // and blur settle at their saved values. The cap is a preview composite,
       // not a document edit and not a raster-budget change.
@@ -475,7 +480,7 @@ export function PrototypePlayer({
       return { document, error: '' }
     }
     catch { return { document: settled, error: '' } }
-  }, [settled, bakeTarget, bakeTargetJson, progress, bakeSession, transition, viewState.transitionStyle, viewState.transitionEasing, viewState.transitionSpringParams, viewState.transitionMs])
+  }, [settled, bakeTarget, bakeTargetJson, bakeTransition, progress, bakeSession, viewState.transitionStyle, viewState.transitionEasing, viewState.transitionSpringParams, viewState.transitionMs])
   const [nestedOffsets, setNestedOffsets] = useState<Record<string, { x: number; y: number }>>({})
   const nestedOffsetsRef = useRef(nestedOffsets)
   nestedOffsetsRef.current = nestedOffsets
@@ -1494,12 +1499,15 @@ export function PrototypePlayer({
       const height = Math.max(2, Math.ceil(box.height * fitted))
       const camera = { x: -box.x * fitted, y: -box.y * fitted, zoom: fitted }
       const exportJson = serializeDocumentJson(exportDoc)
+      const exportHybridTransition = changeToExport && isDirectionalTransitionStyle(state.transitionStyle)
+        ? planBakedTransition(exportJson, exportFrom, exportTo) ?? transition
+        : transition
       const frames: Uint8Array[] = []
       for (const timeMs of times) {
         const progress = Math.min(1, timeMs / Math.max(1, state.transitionMs))
         const eased = prototypeEase(state.transitionEasing, progress, state.transitionSpringParams, state.transitionMs)
         const rawSampled = parseDocumentJson(animation_plan_sample_json(exportJson, exportFrom, exportTo, eased)) as DesignDocument
-        const sampled = applyHybridDirectionalTransition(rawSampled, settled, transition, state.transitionStyle, eased)
+        const sampled = applyHybridDirectionalTransition(rawSampled, exportDoc, exportHybridTransition, state.transitionStyle, eased)
         const view = prototypeFrameView(sampled, exportTo)
         const rendered = await client.render(view.document, {
           pageId: view.pageId,
