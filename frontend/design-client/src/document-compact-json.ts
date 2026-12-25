@@ -242,6 +242,7 @@ function hydratePatch(patch: unknown): unknown {
   if ('layout' in record) record.layout = hydrateLayout(record.layout)
   if ('constraints' in record) record.constraints = hydrateConstraints(record.constraints)
   if ('textStyle' in record) record.textStyle = hydrateTextStyle(record.textStyle)
+  if (Array.isArray(record.strokes)) record.strokes = record.strokes.map(hydrateStroke)
   return record
 }
 function hydrateNodeMap(nodes: RecordValue): void {
