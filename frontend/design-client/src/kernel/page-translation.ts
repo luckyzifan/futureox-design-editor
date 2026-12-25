@@ -80,6 +80,7 @@ export class PageTranslation {
   private active = false
   private phaseRevoked = false
   private clippedInputClosed = false
+  private handoffCommitted = false
   private releaseCamera?: BoardViewport
   private boardCommit?: { document: DesignDocument; camera: BoardViewport }
   private fractional = false
@@ -294,6 +295,14 @@ if (this.clippedInputClosed) return null
       : null
   }
   readonly control: GpuMoveControl = {
+    applyHistoryDocument: () => {
+      // A history command supersedes a revoked fractional preview. No old
+      // sprite may cover the native frame that the editor just restored.
+      if (this.phaseRevoked && this.handoffSnap) {
+        this.clear()
+        this.changed()
+      }
+    },
     releaseInput: (gesture) => {
       if (this.srgbBoard?.clipped || (this.phaseRevoked && this.canShowHandoff)) this.clippedInputClosed = true
       if (gesture === 'move' && this.active && !this.phaseRevoked) {
@@ -390,6 +399,8 @@ if (this.clippedInputClosed) return null
       const camera = clipped?.camera ?? this.releaseCamera
       this.releaseCamera = undefined
       if (clipped) this.clippedInputClosed = true
+      if (this.phaseRevoked && this.plan && document !== this.plan.document)
+        this.handoffCommitted = true
       if (!this.active || this.phaseRevoked) return
       const offset = this.delta(document)
       if (offset && (!this.clippedPoseCovered(offset) || !this.reusableOffset(offset))) {
@@ -423,6 +434,12 @@ if (this.clippedInputClosed) return null
     // clipped pose must not become the source of that new gesture.
     if (this.clippedInputClosed && props?.active && this.props?.active === false) this.clear()
     if (props?.active && this.props?.active === false) this.boardCommit = undefined
+    if (this.phaseRevoked && this.handoffCommitted && props?.active === false &&
+        source === this.plan?.document && settled === source && props.document === source) {
+      // The restored authored scene is also the settled source. If the
+      // history callback was routed to the native owner, retire our snap here.
+      this.clear()
+    }
     if (this.phaseRevoked) {
       // React refreshes during imperative input still refer to the old
       // authored document. Do not rebind its invalid pixel fast path.
@@ -646,6 +663,7 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
     this.active = false
     this.phaseRevoked = false
     this.clippedInputClosed = false
+    this.handoffCommitted = false
     this.releaseCamera = undefined
     this.boardCommit = undefined
     this.pendingPose = undefined
