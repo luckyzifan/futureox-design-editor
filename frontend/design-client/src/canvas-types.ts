@@ -14,7 +14,7 @@ import type { RotationCompositePlan, RotationGesturePlan } from './rotation-sour
 import type { ArcDragState } from './shape-control-handles'
 import type { ShapeCreationSeed } from './shape-creation'
 import type { FadeHandle } from './sketch-fade-geometry'
-import type { SpatialHandle } from './spatial-canvas-controls'
+import type { SpatialHandle, SpatialZRotationDrag } from './spatial-canvas-controls'
 import type { TextPathPolyline } from './typography-advanced'
 import type { AutoLayoutDropPreview } from './auto-layout-drop'
 
@@ -148,7 +148,7 @@ export type Drag = {
   creationTool?: Tool
   hotspotBounds?: Bounds
   parameter?: FadeHandle | 'points' | 'innerRadius' | 'arcStart' | 'arcSweep' | 'arcInner' | 'cornerRadius' | 'rectangleCorner' | 'glassLight' | 'gradientAngle' | 'gradientStart' | 'gradientCenter' | 'gradientEnd' | 'gradientStop' | 'gradientCross' | 'meshPoint' | 'blurEndpoint' | 'blurStop' | 'blurAspect' | 'zoomBlurCenter' | 'lineStart' | 'lineEnd'
-  spatial?: { handle: SpatialHandle; plane: SpatialPivotPlane; pivot: Point }
+  spatial?: { handle: SpatialHandle; plane: SpatialPivotPlane; pivot: Point; zRotation?: SpatialZRotationDrag }
   perspective?: { origin: [number, number]; startLocal: Point; width: number; height: number; matrix: Matrix }
   textPath?: { mode: 'offset' | 'normal'; polyline: TextPathPolyline; inverse: Matrix; normal: Point }
   materialFill?: number

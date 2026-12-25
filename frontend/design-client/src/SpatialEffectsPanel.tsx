@@ -1,5 +1,5 @@
 import { SketchSelect } from './SketchSelect'
-import { useId, useLayoutEffect, useRef } from 'react'
+import { useId, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { Box, Eye, EyeOff, Minus, RotateCcw, Scan, Trash2, X } from 'lucide-react'
 import type { Editor } from './engine'
 import { ColorInput } from './ColorInput'
@@ -73,8 +73,11 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
   const name = kind === 'pose' ? label('3D 变换', '3D transform') : label('透视', 'Perspective')
   const settings = `${name} · ${label('设置', 'Settings')}`
   const effect = layer.spatial?.[kind]
-  const pose = kind === 'pose' ? layer.spatial?.pose : undefined
-  const perspective = kind === 'perspective' ? layer.spatial?.perspective : undefined
+  // Inspector props intentionally use committed documents; numeric readouts
+  // subscribe only to this layer's live spatial object, not the entire canvas.
+  const liveSpatial = useSyncExternalStore(editor.subscribe, () => editor.state.doc.nodes[layer.id]?.spatial ?? layer.spatial)
+  const pose = kind === 'pose' ? liveSpatial?.pose : undefined
+  const perspective = kind === 'perspective' ? liveSpatial?.perspective : undefined
   const origin = pose?.origin.join(',')
   const hasOriginPreset = originPresets.some(([, , x, y]) => `${x},${y}` === origin)
   const perspOrigin: [number, number] = perspective?.origin ?? [0.5, 0.5]

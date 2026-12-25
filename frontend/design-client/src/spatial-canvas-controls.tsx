@@ -71,6 +71,17 @@ function spatialPivotOrigin([origin, x, y]: SpatialPivotPlane, point: Point): Sp
   return [Math.max(0, Math.min(1, u)), Math.max(0, Math.min(1, v))]
 }
 
+export type SpatialZRotationDrag = { lastAngle: number | undefined; delta: number }
+function spatialPointerAngle(pivot: Point, point: Point, zoom: number) {
+  const x = point.x - pivot.x, y = point.y - pivot.y
+  // At the pivot the angle is undefined. Do not manufacture a turn from
+  // a sub-pixel movement across the singular point.
+  return Math.hypot(x, y) * zoom >= 1 ? Math.atan2(y, x) : undefined
+}
+export function beginSpatialZRotation(pivot: Point, start: Point, zoom: number): SpatialZRotationDrag {
+  return { lastAngle: spatialPointerAngle(pivot, start, zoom), delta: 0 }
+}
+
 export function spatialPoseAfterDrag(
   pose: SpatialPose,
   handle: SpatialHandle,
@@ -80,6 +91,7 @@ export function spatialPoseAfterDrag(
   pointer: Point,
   zoom: number,
   snap: boolean,
+  zRotation?: SpatialZRotationDrag,
 ): SpatialPose | null {
   if (handle === 'origin') {
     const origin = spatialPivotOrigin(plane, { x: pointer.x - start.x + pivot.x, y: pointer.y - start.y + pivot.y })
@@ -96,9 +108,14 @@ export function spatialPoseAfterDrag(
   }
   let delta = handle === 'rotateX' ? (pointer.y - start.y) * zoom : (pointer.x - start.x) * zoom
   if (handle === 'rotateZ') {
-    const before = Math.atan2(start.y - pivot.y, start.x - pivot.x)
-    const after = Math.atan2(pointer.y - pivot.y, pointer.x - pivot.x)
-    delta = Math.atan2(Math.sin(after - before), Math.cos(after - before)) * 180 / Math.PI
+    const before = zRotation ? zRotation.lastAngle : spatialPointerAngle(pivot, start, zoom)
+    const after = spatialPointerAngle(pivot, pointer, zoom)
+    const step = before !== undefined && after !== undefined
+      ? Math.atan2(Math.sin(after - before), Math.cos(after - before)) * 180 / Math.PI : 0
+    if (zRotation) {
+      if (after !== undefined) { zRotation.delta += step; zRotation.lastAngle = after }
+      delta = zRotation.delta
+    } else delta = step
   }
   const next = pose[handle] + delta
   const rounded = snap ? Math.round(next / 15) * 15 : next
