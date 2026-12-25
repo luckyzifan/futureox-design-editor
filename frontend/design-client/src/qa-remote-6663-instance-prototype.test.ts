@@ -1,7 +1,7 @@
 import {expect,it} from 'vitest'
 import {insertInstance,stampKeys} from './components'
 import {Editor} from './engine'
-import {blank,node} from './model'
+import {blank,node,type DesignDocument} from './model'
 import {decodeDocumentBinary,encodeDocumentBinary} from './kernel/binfmt'
 import {effectivePrototypeInteractions,type Interaction} from './prototype'
 import {export_fig_json,export_fig_relaxed_report_json} from './generated/design-kernel/design_kernel'
@@ -75,7 +75,7 @@ it.each(['root','child'] as const)('#6663 %s prunes nested branches and end acti
   const actual=ed.authoredDocument.nodes[owner].instance!.overrides[key].prototypeInteractions
   expect(actual).toEqual([{trigger:'while-hovering',actions:[{kind:'if',expression:{kind:'literal',value:true},thenActions:[{kind:'navigate',target:kept.id}],elseActions:[]}],endActions:[{kind:'back'}]}])
   expect(()=>export_fig_relaxed_report_json(JSON.stringify(ed.authoredDocument))).toThrow(/cannot preserve this prototype end action/)
-  const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(ed.authoredDocument)))
+  const cold=new Editor(decodeDocumentBinary(encodeDocumentBinary(ed.authoredDocument)) as DesignDocument)
   try{expect(cold.authoredDocument.nodes[owner].instance!.overrides[key].prototypeInteractions).toEqual(actual)}finally{cold.dispose()}
   ed.undo();expect(encodeDocumentBinary(ed.authoredDocument)).toEqual(before)
  }finally{ed.dispose()}

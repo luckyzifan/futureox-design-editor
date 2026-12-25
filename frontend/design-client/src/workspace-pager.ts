@@ -3,7 +3,8 @@ import { createDeflateDocumentText, validZlibEnvelope, type DocumentText } from 
 
 export type WorkspaceSwapSource =
   | { kind: 'json'; json: string }
-  | { kind: 'zlib' | 'deflate'; bytes: Uint8Array }
+  | { kind: 'zlib'; bytes: Uint8Array }
+  | { kind: 'deflate'; bytes: Uint8Array }
   | { kind: 'raw-deflate'; bytes: Uint8Array; uncompressedBytes: number }
 
 export type WorkspacePageText = {

@@ -3942,8 +3942,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <DocumentHistoryDialog
           key={`${editor.sessionGeneration}:${s.doc.id}:${historyCreateMilestone ? 'create' : historyInitialCompare ? 'compare' : 'view'}`}
           session={desktopSession}
-          documentId={s.doc.id}
-          documentName={s.doc.name}
+          documentId={s.doc.id} documentName={s.doc.name}
           currentDocument={s.doc} selection={s.selection}
           unsaved={desktopSession ? desktopStatus.dirty : saver.dirty}
           initialCreateMilestone={historyCreateMilestone} initialCompare={historyInitialCompare}
