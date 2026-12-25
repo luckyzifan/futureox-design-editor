@@ -86,7 +86,7 @@ import { cancelToolActivation } from './tool-activation'
 import { selectionHandles, selectionRotation, smallSelectionInterior } from './selection-handles'
 import { selectionRotateHandleAtPoint, sketchStrokeBodyMove } from './canvas-selection-boundary'
 import { LINE_ENDPOINT_CURSOR, lineEndpointDragPatch, lineEndpointHit, lineEndpointVertices } from './line-endpoint-handles'
-import { figmaRotationDegrees, formatFigmaAngle, panelRotationAfterDrag, panelRotationDegrees } from './rotation-field'
+import { figmaRotationDegrees, formatFigmaAngle, panelRotationAfterDrag, panelRotationDragSample } from './rotation-field'
 import { scaleSubtreePatches, selectionScaleFrame } from './selection-scale'
 import { CanvasLayoutHandles } from './CanvasLayoutHandles'
 import { CanvasSmartSelection } from './CanvasSmartSelection'
@@ -122,7 +122,7 @@ import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pending
 import { MemoizedViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
 import { clearLiveTextGeometry, setLiveTextGeometry } from './live-text-geometry'
-import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, SKETCH_POINT_SNAP_STEPS, snapLocalClockwise, snapMove, selectionLocalBounds, selectionParentBounds, selectionChromeLocalBounds, vectorPointSnaps, type LiveGeometryPatch, type ResizeDimensionMatch } from './canvas-view'
+import { createBox, resizeAnchorPoint, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, SKETCH_POINT_SNAP_STEPS, snapLocalClockwise, snapMove, selectionLocalBounds, selectionParentBounds, selectionChromeLocalBounds, vectorPointSnaps, type LiveGeometryPatch, type ResizeDimensionMatch } from './canvas-view'
 import { figmaConstraintGuideSegments } from './figma-constraint-guides'
 import { fitBounds, fitSelectedBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
@@ -4281,14 +4281,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (snapLocal) matrix = snapLocalClockwise(parent, worldStart, matrix, center, single)
       const samples = d.ids.flatMap(id => {
         const owner = d.parentMatrices?.[id], base = d.matrices[id]
-        if (!owner || !base) return []
-        const local = localClockwiseAfter(owner, base, matrix, id)
-        return local === null ? [] : [local]
+        const sample = owner && base ? panelRotationDragSample(id, owner, base, matrix, uiMode) : null
+        return sample ? [sample] : []
       })
-      const cwDegrees = samples.length === d.ids.length && samples.every(value => Math.abs(value - samples[0]) < 1e-4)
-        ? samples[0]
-        : rotation.degrees
-      return { matrix, guides: {}, degrees: panelRotationAfterDrag(cwDegrees, uiMode, matrix, parent, worldStart, single) }
+      const shared = (key: 'clockwise' | 'panel') => samples.length === d.ids.length &&
+        samples.every(sample => Math.abs(sample[key] - samples[0][key]) < 1e-4) ? samples[0][key] : undefined
+      const cwDegrees = shared('clockwise') ?? rotation.degrees
+      return { matrix, guides: {}, degrees: shared('panel') ?? panelRotationAfterDrag(cwDegrees, uiMode, matrix, parent, worldStart, single) }
     }
     if (d.kind === 'resize' || d.kind === 'scale') {
       const args = resizeGestureArgs(editor, d, e, p)

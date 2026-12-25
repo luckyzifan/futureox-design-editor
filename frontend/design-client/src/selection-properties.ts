@@ -26,6 +26,48 @@ export function resizeGestureAxes(handle: number, proportional: boolean, world?:
   if (Math.abs(world[component + 2]) > 1e-10 * Math.hypot(world[2], world[3])) axes.push('height')
   return axes
 }
+type FlipAxis = 'x' | 'y'
+function multiplyLinear2(a: readonly number[], b: readonly number[]) {
+  return [
+    a[0] * b[0] + a[2] * b[1],
+    a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3],
+    a[1] * b[2] + a[3] * b[3],
+  ]
+}
+/** Which local axis the current reflected scaling reverses. When the resize
+ * basis follows the layer's own axes, D = source⁻¹·transform is diagonal;
+ * when it is fixed in parent space, transform·source⁻¹ carries the scaling
+ * independently of the layer's rotation, so its reflection axis is stable
+ * across 45°. */
+function flippedLocalAxis(sourceLinear: Matrix, transform: Matrix, detSource: number): FlipAxis {
+  if (!Number.isFinite(detSource) || Math.abs(detSource) <= 1e-12) return 'x'
+  const s = [sourceLinear[0], sourceLinear[1], sourceLinear[2], sourceLinear[3]]
+  const t = [transform[0], transform[1], transform[2], transform[3]]
+  const inverseSource = [s[3] / detSource, -s[1] / detSource, -s[2] / detSource, s[0] / detSource]
+  const H = multiplyLinear2(t, inverseSource)
+  const D = multiplyLinear2(inverseSource, t)
+  const diagonal = (m: number[]) => {
+    const scale = Math.hypot(m[0], m[1], m[2], m[3])
+    return scale > 0 && Math.abs(m[1]) <= 1e-8 * scale && Math.abs(m[2]) <= 1e-8 * scale
+  }
+  if (diagonal(H)) {
+    if (H[0] < 0 && H[3] >= 0) return 'x'
+    if (H[3] < 0 && H[0] >= 0) return 'y'
+  }
+  if (diagonal(D)) {
+    if (D[0] < 0 && D[3] >= 0) return 'x'
+    if (D[3] < 0 && D[0] >= 0) return 'y'
+  }
+  const b = (H[1] + H[2]) / 2
+  const tr = H[0] + H[3], det = H[0] * H[3] - b * b
+  const disc = Math.sqrt(Math.max(0, tr * tr - 4 * det))
+  const lambda = (tr - disc) / 2
+  let vx = b, vy = lambda - H[0]
+  if (Math.hypot(vx, vy) <= 1e-12) { vx = lambda - H[3]; vy = b }
+  if (Math.hypot(vx, vy) <= 1e-12) return 'x'
+  return Math.abs(vx) >= Math.abs(vy) ? 'x' : 'y'
+}
 export type SelectionMetric = 'x' | 'y' | 'width' | 'height' | 'rotation' | 'opacity'
 export function selectionMetric(node: DesignNode, field: SelectionMetric, doc?: DesignDocument, resolvedUnits?: PropertyUnits): number {
   if (field === 'rotation') return figmaRotationDegrees(node.transform, node.id)
@@ -200,7 +242,7 @@ export function frameCropPatches(doc: DesignDocument, id: string, patch: Partial
 /** One resize contract for canvas handles and Inspector dimensions. Groups
  * derive their bounds from children, so their transform owns the resize.
  * Text changes its fixed layout box; only the Scale tool stretches glyphs. */
-export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: readonly ('width' | 'height')[], exactPixelFit = false): Partial<DesignNode> {
+export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: readonly ('width' | 'height')[], exactPixelFit = false, flipAxis?: 'x' | 'y'): Partial<DesignNode> {
   if (source.kind === 'group') return { transform }
   const sourceLinear = source.transform
   if (exactPixelFit) {
@@ -300,10 +342,10 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
       const corners = (matrix: Matrix) => boxPoints({ x: 0, y: 0, width: source.width * scaleX, height: source.height * scaleY }).map(point => apply(matrix, point))
       const signed = bounds(corners([bx0, bx1, by0, by1, translateX, translateY]))
       // Flip back to source orientation so text/frame never mirrors its glyphs or child coordinate space.
-      // Undo the axis the reflection reversed: an X axis that still follows the source X axis means
-      // a vertical crossing reversed Y, and negating X there turned the layer 180° (#5377).
-      if (bx0 * sourceLinear[0] + bx1 * sourceLinear[1] > 0) { by0 = -by0; by1 = -by1 }
-      else { bx0 = -bx0; bx1 = -bx1 }
+      // Undo the axis the reflected scaling actually reversed instead of a source-axis dot product whose
+      // sign changes at 45° (#5377, #6272).
+      if ((flipAxis ?? flippedLocalAxis(sourceLinear, transform, detSource)) === 'x') { bx0 = -bx0; bx1 = -bx1 }
+      else { by0 = -by0; by1 = -by1 }
       const positive = bounds(corners([bx0, bx1, by0, by1, translateX, translateY]))
       translateX += signed.x - positive.x
       translateY += signed.y - positive.y

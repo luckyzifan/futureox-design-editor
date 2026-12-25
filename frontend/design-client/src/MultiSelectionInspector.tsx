@@ -290,9 +290,11 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       const anchored = typeof input === 'string' && resolved ? resolveAnchor(node, field, input, base, editor.state.doc, resolved) : undefined
       const value = anchored?.value ?? (typeof input === 'string' ? propertyExpression(input, base, field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length') : input)
       if (field === 'x' || field === 'y') setNodePosition(node, field, value - offset, editor.state.doc, resolved)
-      else if (field === 'rotation') anglePivot
-        ? rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForPanelAngle(value, uiMode), anglePivot, editor.parentMap())
-        : rotateNode(node, nodeDegreesForPanelAngle(value, uiMode), selectionLocalBounds(editor.state.doc, node.id))
+      else if (field === 'rotation') {
+        const flipV = nodeFlipVertical(node.transform, node.id)
+        if (anglePivot) rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForPanelAngle(value, uiMode, flipV), anglePivot, editor.parentMap())
+        else rotateNode(node, nodeDegreesForPanelAngle(value, uiMode, flipV), selectionLocalBounds(editor.state.doc, node.id))
+      }
       else if (field === 'opacity') node.opacity = Math.max(0, Math.min(1, value / 100))
       else {
         const doc = editor.state.doc
