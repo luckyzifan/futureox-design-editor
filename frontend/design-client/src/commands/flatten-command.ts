@@ -1,4 +1,3 @@
-import { selectionLocalBounds } from '../canvas-view'
 import { cloneValue } from '../draft'
 import { editableNetwork } from '../editable-network'
 import {
@@ -103,35 +102,137 @@ function textOutlineNetwork(doc: DesignDocument, source: DesignNode): NonNullabl
   return net.vertices.length && net.edges.length ? net : null
 }
 
-function networkBounds(net: {
-  vertices: readonly Point[]
-  edges: readonly { c1?: Point; c2?: Point }[]
-}): { x: number; y: number; width: number; height: number } {
-  const pts: Point[] = [...net.vertices]
-  for (const edge of net.edges) {
-    if (edge.c1) pts.push(edge.c1)
-    if (edge.c2) pts.push(edge.c2)
+function cubicAxisExtrema(p0: number, p1: number, p2: number, p3: number): [number, number] {
+  let min = Math.min(p0, p3)
+  let max = Math.max(p0, p3)
+  const a = -p0 + 3 * p1 - 3 * p2 + p3
+  const b = p0 - 2 * p1 + p2
+  const c = p1 - p0
+  const sample = (t: number) => {
+    if (!(t > 0 && t < 1)) return
+    const s = 1 - t
+    const value = s * s * s * p0 + 3 * s * s * t * p1 + 3 * s * t * t * p2 + t * t * t * p3
+    if (value < min) min = value
+    if (value > max) max = value
   }
-  return bounds(pts)
+  if (Math.abs(a) <= 1e-12) {
+    if (Math.abs(b) > 1e-12) sample(-c / (2 * b))
+  } else {
+    const disc = b * b - a * c
+    if (disc >= 0) {
+      const root = Math.sqrt(disc)
+      sample((-b + root) / a)
+      sample((-b - root) / a)
+    }
+  }
+  return [min, max]
 }
 
-export function copyFlattenStyleMetadata(target: DesignNode, source: DesignNode): void {
+function exactNetworkBounds(net: {
+  vertices: readonly { id: string; x: number; y: number }[]
+  edges: readonly { from: string; to: string; c1?: Point; c2?: Point }[]
+}): { x: number; y: number; width: number; height: number } {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  const include = (x: number, y: number) => {
+    if (x < minX) minX = x
+    if (y < minY) minY = y
+    if (x > maxX) maxX = x
+    if (y > maxY) maxY = y
+  }
+  const byId = new Map<string, { x: number; y: number }>()
+  for (const v of net.vertices) {
+    byId.set(v.id, v)
+    include(v.x, v.y)
+  }
+  for (const edge of net.edges) {
+    if (!edge.c1 && !edge.c2) continue
+    const a = byId.get(edge.from), d = byId.get(edge.to)
+    if (!a || !d) continue
+    const c1 = edge.c1 ?? a, c2 = edge.c2 ?? d
+    const [x0, x1] = cubicAxisExtrema(a.x, c1.x, c2.x, d.x)
+    const [y0, y1] = cubicAxisExtrema(a.y, c1.y, c2.y, d.y)
+    include(x0, y0)
+    include(x1, y1)
+  }
+  if (!Number.isFinite(minX)) return { x: 0, y: 0, width: 0, height: 0 }
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+}
+
+export function isCompatibleVectorBinding(target: DesignNode, key: string, allowOpacity = true): boolean {
+  if (key === 'visible') return true
+  if (key === 'opacity') return allowOpacity
+  const fillMatch = /^fills\.(\d+)\.(color|opacity|stops\.(\d+)\.color)$/.exec(key)
+  if (fillMatch) {
+    const idx = Number(fillMatch[1])
+    if (idx < target.fills.length) {
+      if (fillMatch[3] === undefined) return true
+      return Number(fillMatch[3]) < (target.fills[idx].stops?.length ?? 0)
+    }
+    return !!target.styleRefs?.fills
+  }
+  const strokeMatch = /^strokes\.(\d+)\.(width|paint\.color|paint\.opacity|paint\.stops\.(\d+)\.color)$/.exec(key)
+  if (strokeMatch) {
+    const idx = Number(strokeMatch[1])
+    if (idx < target.strokes.length) {
+      if (strokeMatch[3] === undefined) return true
+      return Number(strokeMatch[3]) < (target.strokes[idx].paint.stops?.length ?? 0)
+    }
+    return !!target.styleRefs?.strokes
+  }
+  const effectMatch = /^effects\.(\d+)\..+$/.exec(key)
+  if (effectMatch) {
+    const idx = Number(effectMatch[1])
+    return idx < target.effects.length || !!target.styleRefs?.effects
+  }
+  return false
+}
+
+export function copyFlattenStyleMetadata(
+  target: DesignNode,
+  source: DesignNode,
+  fillDonor: DesignNode = source,
+  strokeDonor: DesignNode = source,
+): void {
+  const styleRefs: Record<string, string> = {}
+  if (fillDonor.styleRefs?.fills) styleRefs.fills = fillDonor.styleRefs.fills
+  if (strokeDonor.styleRefs?.strokes) styleRefs.strokes = strokeDonor.styleRefs.strokes
+  if (source.styleRefs?.effects) styleRefs.effects = source.styleRefs.effects
+  if (Object.keys(styleRefs).length) target.styleRefs = styleRefs
+
+  const bindings: Record<string, string> = {}
+  const allowOpacity = target.opacity === source.opacity
   if (source.bindings) {
-    const bindings = Object.fromEntries(Object.entries(source.bindings).filter(([key]) => {
-      const field = key.split('.')[0]
-      return field !== 'text' && field !== 'fontSize' && field !== 'textStyle'
-    }))
-    if (Object.keys(bindings).length) target.bindings = cloneValue(bindings)
+    for (const [key, varId] of Object.entries(source.bindings)) {
+      if ((key === 'visible' || key === 'opacity' || key.startsWith('effects.')) &&
+          isCompatibleVectorBinding(target, key, allowOpacity)) {
+        bindings[key] = varId
+      }
+    }
   }
-  if (source.styleRefs) {
-    const styleRefs = Object.fromEntries(Object.entries(source.styleRefs).filter(([key]) => key !== 'textStyle'))
-    if (Object.keys(styleRefs).length) target.styleRefs = cloneValue(styleRefs)
+  if (fillDonor.bindings) {
+    for (const [key, varId] of Object.entries(fillDonor.bindings)) {
+      if (key.startsWith('fills.') && isCompatibleVectorBinding(target, key, allowOpacity)) {
+        bindings[key] = varId
+      }
+    }
   }
-  if (source.variableModes && Object.keys(source.variableModes).length) {
-    target.variableModes = cloneValue(source.variableModes)
+  if (strokeDonor.bindings) {
+    for (const [key, varId] of Object.entries(strokeDonor.bindings)) {
+      if (key.startsWith('strokes.') && isCompatibleVectorBinding(target, key, allowOpacity)) {
+        bindings[key] = varId
+      }
+    }
   }
+  if (Object.keys(bindings).length) target.bindings = cloneValue(bindings)
+
+  const variableModes = {
+    ...(fillDonor.variableModes ? cloneValue(fillDonor.variableModes) : {}),
+    ...(strokeDonor.variableModes ? cloneValue(strokeDonor.variableModes) : {}),
+    ...(source.variableModes ? cloneValue(source.variableModes) : {}),
+  }
+  if (Object.keys(variableModes).length) target.variableModes = variableModes
   if (source.sketchFade !== undefined) target.sketchFade = cloneValue(source.sketchFade)
-  if (source.sketchLayerStyleOverridden) target.sketchLayerStyleOverridden = true
+  if (fillDonor.sketchLayerStyleOverridden && target.styleRefs?.fills) target.sketchLayerStyleOverridden = true
   // Flatten keeps the flattened layer's own mask scope (#5834, matching
   // desktop Sketch); lower layers' mask flags are ignored, so only `source`
   // — the top-most named layer — may donate mask metadata.
@@ -204,12 +305,7 @@ export function flattenEditableNetworks(
   if (!networks.every(net => net.vertices.length && net.edges.length)) {
     return { message: '没有可展平的形状' }
   }
-  const boxes = sources.map((id, idx) => {
-    if (networks[idx].isText) return networkBounds(networks[idx])
-    const local = selectionLocalBounds(doc, id)
-    const matrix = multiply(parentInverse, worldMatrix(doc, id, parents))
-    return bounds(boxPoints(local).map(point => apply(matrix, point)))
-  })
+  const boxes = networks.map(exactNetworkBounds)
   const box = bounds(boxes.flatMap(item => boxPoints(item)))
   // A horizontal or vertical open line has a zero height or width, but its
   // endpoint network is still valid geometry. Only reject non-finite or
@@ -245,7 +341,7 @@ export function flattenEditableNetworks(
   vector.opacity = effectiveOpacity
   vector.blend = named.blend
   vector.effects = cloneValue(named.effects)
-  copyFlattenStyleMetadata(vector, named)
+  copyFlattenStyleMetadata(vector, named, fillDonor, strokeDonor)
   return { vector }
 }
 

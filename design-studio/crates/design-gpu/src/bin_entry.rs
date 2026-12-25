@@ -431,7 +431,8 @@ pub fn main_with_args(argv: impl Iterator<Item = String>) -> Result<(), String> 
     let cpu_tiled = a.cpu_tiled;
     let pan_step = a.pan_step;
     let (png, rgba, linear, report, passed) = (move || -> Result<_, String> {
-        let input: Input = serde_json::from_slice(&input).map_err(|e| e.to_string())?;
+        let input: Input = futureox_design_kernel::scene_store::parse_json_slice(&input)
+            .map_err(|e| e.to_string())?;
         let mut engine = Engine::new();
         engine.fonts.enable_local_sketch_ui();
         engine.fonts.enable_local_source_fonts();
@@ -885,26 +886,27 @@ fn serve_loop(
         if line.is_empty() {
             continue;
         }
-        let message: serde_json::Value = match serde_json::from_str(line) {
-            Ok(message) => message,
-            Err(e) => {
-                upload.clear();
-                if protocol == Protocol::Frb1 {
-                    return Err(format!("Invalid command line: {e}"));
+        let message: serde_json::Value =
+            match futureox_design_kernel::scene_store::parse_json_str(line) {
+                Ok(message) => message,
+                Err(e) => {
+                    upload.clear();
+                    if protocol == Protocol::Frb1 {
+                        return Err(format!("Invalid command line: {e}"));
+                    }
+                    if serve_protocol::emit(
+                        &mut out,
+                        protocol,
+                        Reply::error(format!("Invalid command line: {e}")),
+                        None,
+                    )
+                    .is_err()
+                    {
+                        break;
+                    }
+                    continue;
                 }
-                if serve_protocol::emit(
-                    &mut out,
-                    protocol,
-                    Reply::error(format!("Invalid command line: {e}")),
-                    None,
-                )
-                .is_err()
-                {
-                    break;
-                }
-                continue;
-            }
-        };
+            };
         if protocol == Protocol::Frb1 {
             correlation = Some(Correlation::read(&message, correlation.as_ref())?);
         }

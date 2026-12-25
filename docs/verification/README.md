@@ -140,7 +140,6 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 - [2026-12-11 Rust 编译设置与休眠高性能特性优化](RUST_COMPILE_AND_FEATURE_OPTIMIZATION_20261211.zh-CN.md)（panic=abort、快速链接器、target-cpu、sonic/rkyv/thin-vec 转默认、持久扫描线池、现代 wasm-opt）
 - [2026-12-11 全栈火焰图 profiling 基础设施与构建 profile](FULL_STACK_FLAMEGRAPH_PROFILING_20261211.zh-CN.md)（`[profile.profiling]`、`scripts/profile-flame.mjs` 四目标入口、CDP tracing 默认关闭开关；基础设施记录，非实测结论）
 - [拖拽帧预算门禁（阈值与变体说明）](DRAG_FRAME_BUDGET_GATES.zh-CN.md)（基准脚本指标定义、§8 阈值表、变体运行方式；实测记录见文内引用）
-- [2026-12-08 #131 覆盖对账](ISSUE_131_COVERAGE_20261208.zh-CN.md)（对照当时的 main 与开放 Issue；不替代更早记录）
 - [2026-12-04 CPU 叶子拖拽跟手](CPU_LEAF_DRAG_FOLLOW_20261204.zh-CN.md)
 - [2026-12-04 组与多图层拖拽预览](GROUP_DRAG_PREVIEW_20261204.zh-CN.md)
 - [2026-12-04 FIG 透视与 3D 变换导入](FIG_SPATIAL_IMPORT_1772_20261204.zh-CN.md)
@@ -153,8 +152,6 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 - [2026-12-05 Windows Electron 画布 GPU 冷启动与首帧回退](WINDOWS_GPU_COLD_START_20261205.zh-CN.md)
 - [2026-12-07 整视口原子精修、PNG 分带缓存、直连编译端口与 GPU 表面回收](FAST_ATOMIC_REFINEMENT_20261207.zh-CN.md)
 - [2026-12-07 交互缩放、平移、拖拽跟手与超大 PNG 性能验收](INTERACTIVE_5X_DRAG_PAN_ZOOM_20261207.zh-CN.md)
-- [2026-12-08 索引 #91 与 main 的对照](ISSUE_INDEX_91_20261208.zh-CN.md)
-- [2026-12-08 #1696 勾选与当前提交对照](SKETCH_1696_INDEX_20261208.zh-CN.md)
 - [2026-12-11 原生 C/C++ 加速库、共享 LUT mmap 与多模式二进制](NATIVE_CPP_LIBS_AND_LUT_MMAP_20261211.zh-CN.md)
 - [2026-12-11 Electron 冷启动瀑布消除与 V8/WASM 缓存](ELECTRON_STARTUP_AND_CACHING_OPTIMIZATION_20261211.zh-CN.md)
 - [2026-12-12 验收基础设施、质量门禁与发布清单对照](INFRA_TRACKING_20261212.zh-CN.md)

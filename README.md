@@ -59,25 +59,25 @@ Futureox Design is an open-source **Rust vector editor** and **UI design tool** 
 
 A **Rust kernel** owns the document, geometry, layout, history, and file meaning. **WebAssembly** brings that kernel to the shared **React** renderer. Electron adds the local window, files, and SQLite workspace. The canvas can render through **WebGPU or a CPU path**. A local **Model Context Protocol (MCP)** adapter calls the same editing transactions the interface uses.
 
-In the [native acceleration layer](design-studio/crates/design-native-accel/build.rs), **C11** handles byte scanning and platform interfaces. **C++17** accelerates [pixel compositing](design-studio/crates/design-native-accel/csrc/pixel_simd.cpp) and [GPU buffer comparisons](design-studio/crates/design-native-accel/csrc/gpu_buffer_simd.cpp). The WebAssembly build uses separate Rust paths. See the [cross-platform and frame pacing plan](doc/futureox-next-steps.zh-CN.md) for tested configurations, mobile bindings and remaining work.
+In the [native acceleration layer](design-studio/crates/design-native-accel/build.rs), **C11** handles byte scanning and platform interfaces. **C++17** accelerates [pixel compositing](design-studio/crates/design-native-accel/csrc/pixel_simd.cpp) and [GPU buffer comparisons](design-studio/crates/design-native-accel/csrc/gpu_buffer_simd.cpp). The WebAssembly build uses separate Rust paths. See [language and shader boundaries](docs/LANGUAGE_BOUNDARIES.zh-CN.md) and [standardized acceptance flow](docs/testing/STANDARD_ACCEPTANCE_FLOW.md) for cross-platform boundaries, mobile FFI checks, and acceptance gates.
 
 ## What you can explore
 
 | Area | What is in the tree today | Read next |
 | --- | --- | --- |
-| **Vector and interface design** | Shapes, pen and path editing, layers, text, fills, strokes, and masks | Capability review (Chinese) |
-| **Layout and reuse** | Auto layout, components and instances, variants, local variables, and styles | [Feature index](docs/README.md) |
+| **Vector and interface design** | Shapes, pen and path editing, layers, text, fills, strokes, and masks | [Usage guide (Chinese)](docs/USAGE.zh-CN.md) |
+| **Layout and reuse** | Auto layout, components and instances, variants, local variables, and styles | [Documentation index](docs/README.md) |
 | **Local workspace** | Rust and SQLite on disk, save, and recovery | [Desktop development](frontend/design-desktop/README.md) |
-| **Design files** | Native `.fd` documents. Import entry points for FIG, Sketch, SVG, and PDF, plus the export paths those notes actually describe | File contract |
+| **Design files** | Native `.fd` documents. Import entry points for FIG, Sketch, SVG, and PDF, plus the export paths those notes actually describe | [Desktop backend](design-studio/crates/design-desktop-backend/README.md) |
 | **Automation** | A local MCP adapter for query, edit, and export through the shared transaction | [MCP guide](frontend/design-mcp/README.md) |
 
-The capability review is a map of modules and entry points. It is not a claim that every edge, pixel, or operating system has been accepted.
+The documentation index maps modules, entry points, and executable contracts. It is not a claim that every edge, pixel, or operating system has been accepted.
 
 ## Developer Alpha
 
 Build it, try it, and tell us where the real work breaks. Continuous zoom, large documents, heavy effects, format fidelity, and cross-platform desktop behavior are still open work. What a feature covers is written in its own note and in the verification records, not in a slogan.
 
-Current direction: [roadmap](docs/ROADMAP.md#english). The 2026-11-09 index is reread against current main in the [8 Dec 2026 reconciliation](docs/verification/ISSUE_INDEX_91_20261208.zh-CN.md) of [issue #91](https://github.com/luckyzifan/futureox-design-editor/issues/91).
+Current direction: [roadmap](docs/ROADMAP.md#english). Current tracker reconciliation for [#91](https://github.com/luckyzifan/futureox-design-editor/issues/91), [#131](https://github.com/luckyzifan/futureox-design-editor/issues/131), and [#1696](https://github.com/luckyzifan/futureox-design-editor/issues/1696) lives in the [2026-12-23 tracker audit](docs/verification/TRACKER_AUDIT_1696_91_131_20261223.zh-CN.md).
 
 ## Download
 
@@ -102,7 +102,7 @@ real hardware by this change.
 
 ## Quick start
 
-Prepare Git, [the Rust toolchain](rust-toolchain.toml), Bun 1.4+, Node.js 26+, and Python 3.
+Prepare Git, [the Rust toolchain](rust-toolchain.toml), Bun 1.5.0 (pinned in `.bun-version`), Node.js 26+, and Python 3.
 
 Native builds also need the platform toolchain. Use Xcode Command Line Tools on macOS, MSVC with the Windows SDK on Windows, or GCC/Clang with development headers on Linux. Native builds require C++17 support. Zig is optional for cross-compilation checks.
 
@@ -161,10 +161,16 @@ design-studio/
 ├── crates/design-raster/           Rasterization, coverage, area fills and drag profiles
 ├── crates/design-runtime/          Host capacity admission, streaming large-JSON, bounded telemetry, workers
 ├── crates/design-formats/          Sketch archives and history, FIG Kiwi streams, PDF objects
+├── crates/design-gpu-packet/       Shared GPU scene packets and WGSL shader source
+├── crates/design-model/            Document schema, paged node storage, and hot SoA projections
+├── crates/design-text/             Text shaping, font fallback, and layout measurement
 ├── crates/design-kernel/           Documents, layout, history, formats, scene graph, CPU/WASM rendering
 ├── crates/design-gpu/              Native GPU devices, resources, rendering (tokio-free production binary)
 ├── crates/design-desktop-backend/  Local files, SQLite, recovery
 ├── crates/design-agent/            Local agent process and tool adapters
+├── crates/design-display-probe/    Native display capability & refresh probe
+├── crates/design-mobile-ffi/       C ABI + Swift/Kotlin mobile bindings
+├── crates/design-native-napi/      Native Node-API acceleration bridge
 ├── crates/splash-glyph/            Bundled FreeType glyph rasterization and hinting
 └── scripts/                        Kernel builds and verification tools
 scripts/                            Local test isolation and engineering tools
@@ -172,7 +178,7 @@ docs/                               Architecture, guides, feature contracts, tes
 testing/                            Test commands and regression fixtures
 ```
 
-Interface actions and automation share one editing transaction. Desktop capabilities attach through host adapters. Architecture (Chinese) · [How to run tests](testing/README.md) · [Documentation index](docs/README.md)
+Interface actions and automation share one editing transaction. Desktop capabilities attach through host adapters. [Architecture & data flow (Chinese)](docs/ARCHITECTURE.zh-CN.md) · [Dev workflow & verification (Chinese)](docs/DEV_WORKFLOW.zh-CN.md) · [Language & shader boundaries](docs/LANGUAGE_BOUNDARIES.zh-CN.md) · [How to run tests](testing/README.md) · [Documentation index](docs/README.md)
 
 ## Help shape it
 
@@ -182,7 +188,7 @@ A useful change can be small: a reproduction, a clearer sentence, a translation,
 - **Have a workflow in mind?** Describe it in a [feature request](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=feature_request.yml).
 - **Ready to change the code?** Read [CONTRIBUTING.md](CONTRIBUTING.md#english), keep the diff focused, and open a [pull request](https://github.com/luckyzifan/futureox-design-editor/pulls).
 
-Talk through a large feature or an architecture change in an issue first. Rendering work follows the rendering-first engineering contract (Chinese). Real interaction problems come before new art tools.
+Talk through a large feature or an architecture change in an issue first. Rendering work follows [AGENTS.md](AGENTS.md) and the [rendering skill](.agents/skills/futureox-rendering-first/SKILL.md). Real interaction problems come before new art tools.
 
 ## Contributors
 

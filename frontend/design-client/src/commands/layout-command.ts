@@ -25,7 +25,7 @@ const active = (n: DesignNode) => !!n.layout && n.layout.mode !== 'none'
  * executable geometry sources; `sketchNormalizedCoordinates` only changes how
  * a later resize writes the authored transform. */
 function geometryBinding(path: string, _intent: 'add' | 'remove' = 'add') {
-  if (/^(fills|strokes|effects)(\.|$)/.test(path) || path === 'opacity') return false
+  if (/^(fills|strokes|strokeWeights|effects)(\.|$)/.test(path) || path === 'opacity') return false
   if (path.startsWith('fig') || path.startsWith('sketch')) return false
   // Layout spacing and padding bindings (layout.gap, layout.lineGap,
   // layout.padding.*) remain valid across mode/direction switches and are

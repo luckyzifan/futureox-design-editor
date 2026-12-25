@@ -14,6 +14,7 @@ import {
 } from './all-assets-plan'
 import { createExportSession, exportImage, layerExportTarget, type ExportSession } from './export'
 import { exportPdfQualityScale, fitSketchExport, layerExportColorOutput, layerPresetTarget, readLayerExportOptions } from './export-metadata'
+import { layerExportEncoder } from './layer-export-choices'
 import {
   needsCustomJpegTranscode,
   needsCustomPngTranscode,
@@ -109,7 +110,7 @@ export async function encodeAllAssetTask(
   const node = document.nodes[task.nodeId]
   if (!node) throw new Error('图层不存在')
   if (task.scale === 0) throw new Error(task.blockReason || '该预设不能导出')
-  const format = (task.format === 'jpg' ? 'jpeg' : task.format) as 'png' | 'svg' | 'eps' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
+  const format = layerExportEncoder(task.format, task.figmaMode === true) as 'png' | 'svg' | 'eps' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
   const isVector = format === 'svg' || format === 'eps' || format === 'pdf-vector'
   const exportScale = task.scale
   const settingIndex = node.exportSettings?.findIndex(s => s.id === task.settingId) ?? -1

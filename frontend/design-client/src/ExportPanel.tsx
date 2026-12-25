@@ -1505,7 +1505,14 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                         type="number"
                         step="any"
                         value={region[key]}
-                        onChange={(event) => setRegion({ ...region, [key]: event.target.value })}
+                        onChange={(event) => {
+                          setRegion({ ...region, [key]: event.target.value })
+                          if (selectedSliceId) {
+                            setSelectedSliceId('')
+                            setSliceGroupOnly(false)
+                            setSliceUseBg(false)
+                          }
+                        }}
                       />
                     </label>
                   ))}

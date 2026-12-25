@@ -26,11 +26,11 @@ Rust 文档与编辑内核、共享网页／桌面客户端、本地工作区、
 ## 明确边界与非目标（AI 图像与文档分支）
 
 - **AI 图像工作流（#2175）**：已支持最多 4 张静态图片附件（PNG/JPEG/WebP/GIF）、已挂载于助手设置与面板入口的 `DesignImageAssistant`（生成、整图修改、图层分解），以及由宿主强制上限的 `1..=4` 单提示多图变体生成与单步撤销原子写入。**MP4 / 视频视觉参考**（`ai_video_reference`）与**对象点选局部重绘 / 生成式填充**（`ai_object_select_inpaint`）当前不在支持范围内，触发时返回结构化 `unsupported_feature` 诊断，不静默忽略，也不影响精确导出与软件参考渲染基线。
-- **分支、合并与冲突解决（#2176）**：本项目定位为**本地优先**编辑器，云端文档分支、合并审查与自动冲突解决为明确**非目标**（能力清单固定声明 `branching: false`、`conflictMerge: false`）。任意分支/合并请求均以结构化 `unsupported_feature`（`document_branching_merge`）显式拒绝，绝不静默丢弃或猜测冲突胜者。多人并行修改请使用独立 `.fd` 副本或外部 Git 工作流；可选云端同步仍由独立维护的协作服务承担。
+- **分支、合并与冲突解决（#2176）**：本项目定位为**纯本地离线**桌面编辑器，云端文档分支、合并审查与自动冲突解决为明确**非目标**（能力清单固定声明 `branching: false`、`conflictMerge: false`）。任意分支/合并请求均以结构化 `unsupported_feature`（`document_branching_merge`）显式拒绝，绝不静默丢弃或猜测冲突胜者。多人并行修改请使用独立 `.fd` 副本或外部 Git 工作流；Web 编辑器与协作服务位于独立的 `futureox-design-web` 仓库，不在本仓库范围内。
 
 ## 怎样参与
 
-33 项在当前 main 上的开闭见 [2026-12-08 对照](verification/ISSUE_INDEX_91_20261208.zh-CN.md)，讨论集中在[索引 #91](https://github.com/luckyzifan/futureox-design-editor/issues/91)。你可以提交一个最小复现、核对该对照里仍开放的条目，或提出能改善真实设计工作流的方案。准备开发时先读[贡献指南](../CONTRIBUTING.md)，较大调整先在 Issue 中讨论。
+[#91](https://github.com/luckyzifan/futureox-design-editor/issues/91)、[#131](https://github.com/luckyzifan/futureox-design-editor/issues/131) 与 [#1696](https://github.com/luckyzifan/futureox-design-editor/issues/1696) 在主线上的最新开闭见[2026-12-23 跟踪单核对](verification/TRACKER_AUDIT_1696_91_131_20261223.zh-CN.md)。你可以提交一个最小复现、核对其中仍开放的条目，或提出能改善真实设计工作流的方案。准备开发时先读[贡献指南](../CONTRIBUTING.md)，较大调整先在 Issue 中讨论。
 
 渲染目标与验收方法见[渲染开关与精度不变量](../frontend/design-client/src/kernel/render-flag-policy.ts)与[本地回归流程](verification/LOCAL_REGRESSION_FLOW.zh-CN.md)。单个修复合入后，仅更新它已经证明的范围；完整连续交互、固定规模矩阵和性能目标仍分别验收。
 
@@ -51,7 +51,7 @@ The Rust kernel, shared web/desktop client, local workspaces, format adapters, a
 - **AI image workflows (#2175):** supports up to 4 static image attachments (PNG/JPEG/WebP/GIF), the mounted `DesignImageAssistant` UI (generate, edit, decompose), and host-bounded `1..=4` multi-image variant generation with single-undo atomic canvas insertion. **MP4/video visual references** (`ai_video_reference`) and **object-selection local inpainting / generative fill** (`ai_object_select_inpaint`) are explicitly unsupported and fail closed with structured `unsupported_feature` diagnostics without affecting exact export or software reference rendering baselines.
 - **Document branching, merge & conflict resolution (#2176):** Futureox Design is **local-first**; cloud branching, merge reviews, and automatic conflict resolution are explicit **non-goals** (`branching: false`, `conflictMerge: false`). Unsupported branching/merge requests fail closed with structured `unsupported_feature` (`document_branching_merge`) and never guess conflict winners. Coordinate parallel work with independent `.fd` copies or external Git workflows.
 
-The 33-item index is reread against current main in the [8 Dec 2026 reconciliation](verification/ISSUE_INDEX_91_20261208.zh-CN.md). Discussion stays on [issue #91](https://github.com/luckyzifan/futureox-design-editor/issues/91). See [CONTRIBUTING.md](../CONTRIBUTING.md#english) before a larger change. Rendering acceptance follows the engineering contract; individual fixes do not establish complete interaction, scale, or performance acceptance.
+Current tracker status for [#91](https://github.com/luckyzifan/futureox-design-editor/issues/91), [#131](https://github.com/luckyzifan/futureox-design-editor/issues/131), and [#1696](https://github.com/luckyzifan/futureox-design-editor/issues/1696) is summarized in the [2026-12-23 tracker audit](verification/TRACKER_AUDIT_1696_91_131_20261223.zh-CN.md). See [CONTRIBUTING.md](../CONTRIBUTING.md#english) before a larger change. Rendering acceptance follows [AGENTS.md](../AGENTS.md) and the [rendering skill](../.agents/skills/futureox-rendering-first/SKILL.md); individual fixes do not establish complete interaction, scale, or performance acceptance.
 
 ### Current Non-Goals & Future Prerequisites
 
