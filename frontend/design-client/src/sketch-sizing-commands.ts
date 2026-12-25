@@ -2,7 +2,7 @@
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
 import { allParents, multiply } from './geometry'
-import { container, defaultSizing, type DesignDocument, type DesignNode, type Matrix } from './model'
+import { container, defaultSizing, type Bounds, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { resizedNode } from './selection-properties'
 import { unbindNodeBindings } from './node-binding-unbind'
 import { applyWholeTextStyle } from './text'
@@ -21,8 +21,8 @@ export function isSketchSizingCommand(command: string): command is SketchSizingC
   return (sketchSizingCommandIds as readonly string[]).includes(command)
 }
 
-function isStackContainer(node: DesignNode | undefined): boolean {
-  return node?.layout?.mode === 'horizontal' || node?.layout?.mode === 'vertical'
+function isActiveLayoutContainer(node: DesignNode | undefined): boolean {
+  return !!node?.layout && node.layout.mode !== 'none'
 }
 
 function projectLocalScales(sourceLinear: Matrix, transform: Matrix): [number, number] {
@@ -51,6 +51,8 @@ function resizeGroupWithoutShear(
   axes: readonly ('width' | 'height')[],
   fillWidth: boolean,
   fillHeight: boolean,
+  targetX: number,
+  targetY: number,
   targetW: number,
   targetH: number,
 ) {
@@ -96,10 +98,10 @@ function resizeGroupWithoutShear(
   ]
   const afterBox = selectionParentBounds(draft, group.id, group.transform)
   if (fillWidth && Number.isFinite(afterBox.x) && Number.isFinite(afterBox.width)) {
-    group.transform[4] += (targetW - afterBox.width) / 2 - afterBox.x
+    group.transform[4] += targetX + (targetW - afterBox.width) / 2 - afterBox.x
   }
   if (fillHeight && Number.isFinite(afterBox.y) && Number.isFinite(afterBox.height)) {
-    group.transform[5] += (targetH - afterBox.height) / 2 - afterBox.y
+    group.transform[5] += targetY + (targetH - afterBox.height) / 2 - afterBox.y
   }
 }
 
@@ -140,6 +142,16 @@ export function sizeSelectionToFill(
 
   const res = editor.change(label, draft => {
     const currentParents = allParents(draft)
+    // Snapshot non-layout group content bounds before mutating selected siblings
+    // so multi-selection inside one group fills the same original bounding box.
+    const groupParentBounds = new Map<string, Bounds>()
+    for (const id of ids) {
+      const parentId = currentParents.get(id)
+      const parent = parentId ? draft.nodes[parentId] : undefined
+      if (parent && parent.kind === 'group' && !isActiveLayoutContainer(parent) && !groupParentBounds.has(parent.id)) {
+        groupParentBounds.set(parent.id, selectionLocalBounds(draft, parent.id))
+      }
+    }
     for (const id of ids) {
       const target = draft.nodes[id]
       const parentId = currentParents.get(id)
@@ -152,13 +164,13 @@ export function sizeSelectionToFill(
       }
       if (locked) continue
 
-      const inActiveStack = isStackContainer(parent) && !target.sizing?.absolute
-      if (inActiveStack) {
+      const inActiveLayout = isActiveLayoutContainer(parent) && !target.sizing?.absolute
+      if (inActiveLayout) {
         const nextSizing = { ...defaultSizing(), ...target.sizing }
         if (fillWidth) { nextSizing.width = 'fill'; delete nextSizing.widthRatio }
         if (fillHeight) { nextSizing.height = 'fill'; delete nextSizing.heightRatio }
         target.sizing = nextSizing
-        // A stack width that is no longer auto-width must wrap the text box,
+        // A layout width that is no longer auto-width must wrap the text box,
         // exactly like the `sketch-width-*` menu commands do (#5431, #5840).
         if (fillWidth) applyWholeTextStyle(target, { wrap: nextSizing.width !== 'hug' })
         else if (target.kind === 'text' && (nextSizing.width === 'fill' || nextSizing.width === 'relative') &&
@@ -168,19 +180,24 @@ export function sizeSelectionToFill(
         continue
       }
 
-      // Non-Stack container (Frame / Graphic / Group / Section) or Ignore-Stack child:
+      // Non-layout container (Frame / Graphic / Group / Section) or Ignore-Layout child:
       // expand coordinates & size to fill parent inner bounds atomically.
-      const targetW = Math.max(0.01, parent.width)
-      const targetH = Math.max(0.01, parent.height)
+      const parentBox = parent.kind === 'group' && !isActiveLayoutContainer(parent)
+        ? (groupParentBounds.get(parent.id) ?? selectionLocalBounds(draft, parent.id))
+        : { x: 0, y: 0, width: parent.width, height: parent.height }
+      const targetX = parentBox.x
+      const targetY = parentBox.y
+      const targetW = Math.max(0.01, parentBox.width)
+      const targetH = Math.max(0.01, parentBox.height)
       const box = selectionParentBounds(draft, target.id, target.transform)
       const sx = fillWidth && box.width > 1e-9 ? targetW / box.width : 1
       const sy = fillHeight && box.height > 1e-9 ? targetH / box.height : 1
       if (!(sx > 0) || !(sy > 0) || !Number.isFinite(sx) || !Number.isFinite(sy)) continue
-      const dx = fillWidth ? -box.x * sx : 0
-      const dy = fillHeight ? -box.y * sy : 0
+      const dx = fillWidth ? targetX - box.x * sx : 0
+      const dy = fillHeight ? targetY - box.y * sy : 0
       const nextTransform = multiply([sx, 0, 0, sy, dx, dy], target.transform)
       if (target.kind === 'group') {
-        resizeGroupWithoutShear(draft, target, nextTransform, axes, fillWidth, fillHeight, targetW, targetH)
+        resizeGroupWithoutShear(draft, target, nextTransform, axes, fillWidth, fillHeight, targetX, targetY, targetW, targetH)
       } else {
         Object.assign(target, resizedNode(target, nextTransform, axes))
       }

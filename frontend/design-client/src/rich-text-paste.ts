@@ -136,9 +136,16 @@ function parseStyleAttribute(style: string, state: StyleState) {
     } else if (key === 'font-style') {
       state.italic = value === 'italic' || value === 'oblique' || value.startsWith('oblique ')
     } else if (key === 'text-decoration' || key === 'text-decoration-line') {
-      if (value.includes('underline')) state.underline = true
-      if (value.includes('line-through')) state.strike = true
-      if (value === 'none') { state.underline = false; state.strike = false }
+      const tokens = value.split(/\s+/)
+      const hasUnderline = tokens.includes('underline')
+      const hasLineThrough = tokens.includes('line-through')
+      if (tokens.includes('none') && !hasUnderline && !hasLineThrough) {
+        state.underline = false
+        state.strike = false
+      } else {
+        if (hasUnderline) state.underline = true
+        if (hasLineThrough) state.strike = true
+      }
     } else if (key === 'color') {
       const parsed = normalizeColor(rawValue)
       if (parsed) state.color = parsed
@@ -152,8 +159,54 @@ function parseStyleAttribute(style: string, state: StyleState) {
   }
 }
 
-const blockTags = new Set(['p', 'div', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'section', 'article'])
-const formattingTags = new Set(['b', 'strong', 'i', 'em', 'u', 'ins', 's', 'strike', 'del', 'span', 'font', 'a', 'code'])
+const blockTags = new Set(['p', 'div', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'pre', 'section', 'article', 'header', 'footer', 'main', 'nav', 'aside'])
+const formattingTags = new Set(['b', 'strong', 'i', 'em', 'u', 'ins', 's', 'strike', 'del', 'span', 'font', 'a', 'code', 'td', 'th', 'mark', 'label', 'small', 'sub', 'sup', 'abbr', 'cite', 'q', 'time', 'kbd', 'samp', 'var'])
+const tableCellTags = new Set(['td', 'th'])
+
+function nextHtmlTag(input: string, from: number): { start: number; end: number; raw: string } | null {
+  let start = input.indexOf('<', from)
+  while (start >= 0) {
+    const lead = input[start + 1]
+    if (lead && /[a-zA-Z/?!]/.test(lead)) {
+      let quote = ''
+      for (let i = start + 1; i < input.length; i++) {
+        const ch = input[i]
+        if (quote) {
+          if (ch === quote) quote = ''
+        } else if (ch === '"' || ch === "'") {
+          quote = ch
+        } else if (ch === '>') {
+          return { start, end: i + 1, raw: input.slice(start + 1, i) }
+        }
+      }
+      return null
+    }
+    start = input.indexOf('<', start + 1)
+  }
+  return null
+}
+
+function parseHtmlAttributes(attrs: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  const re = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+  for (let match: RegExpExecArray | null; (match = re.exec(attrs));) {
+    const attrName = match[1].toLowerCase()
+    const attrValue = match[2] ?? match[3] ?? match[4] ?? ''
+    if (!Object.hasOwn(out, attrName)) out[attrName] = attrValue
+  }
+  return out
+}
+
+function preservesWhitespaceStyle(style: string): boolean {
+  for (const declaration of style.split(';')) {
+    const colon = declaration.indexOf(':')
+    if (colon < 0) continue
+    if (declaration.slice(0, colon).trim().toLowerCase() !== 'white-space') continue
+    const val = declaration.slice(colon + 1).trim().replace(/\s*!important\s*$/i, '').trim().toLowerCase()
+    return val === 'pre' || val === 'pre-wrap' || val === 'break-spaces'
+  }
+  return false
+}
 
 export function parseRichTextHtml(input: string): ParsedRichText | null {
   if (typeof input !== 'string' || !input) return null
@@ -161,83 +214,134 @@ export function parseRichTextHtml(input: string): ParsedRichText | null {
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<(?:script|style|head|title)\b[^>]*>[\s\S]*?<\/(?:script|style|head|title)>/gi, '')
   const pieces: { text: string; style: StyleState }[] = []
-  const stack: { tag: string; prev: StyleState }[] = []
+  const stack: { tag: string; prev: StyleState; prevPre: boolean }[] = []
+  const rowCellCounts: number[] = []
   let state = emptyStyle()
+  let preformatted = false
   let text = ''
-  let lastWasNewline = true
-  const append = (chunk: string, current: StyleState) => {
+  let atLineStart = true
+  let pendingSpace: StyleState | null = null
+
+  const pushChar = (char: string, style: StyleState) => {
+    text += char
+    pieces.push({ text: char, style: copyStyle(style) })
+  }
+  const emitLineBreak = (current: StyleState, explicit: boolean) => {
+    pendingSpace = null
+    if (explicit) {
+      if (text.length > 0) pushChar('\n', current)
+      atLineStart = true
+      return
+    }
+    if (text.length > 0 && !atLineStart) {
+      pushChar('\n', current)
+      atLineStart = true
+    }
+  }
+  const emitTab = (current: StyleState) => {
+    pendingSpace = null
+    pushChar('\t', current)
+    atLineStart = true
+  }
+  const appendText = (chunk: string, current: StyleState) => {
     if (!chunk) return
     const normalized = chunk.replace(/\r\n?/g, '\n')
+    if (preformatted) {
+      if (pendingSpace) {
+        pushChar(' ', pendingSpace)
+        pendingSpace = null
+      }
+      for (let index = 0; index < normalized.length; index++) {
+        const char = normalized[index]
+        pushChar(char, current)
+        atLineStart = char === '\n'
+      }
+      return
+    }
     for (let index = 0; index < normalized.length; index++) {
       const char = normalized[index]
-      if (char === '\n') {
-        if (!text.length || text.endsWith('\n')) { lastWasNewline = true; continue }
-        text += '\n'
-        pieces.push({ text: '\n', style: copyStyle(current) })
-        lastWasNewline = true
+      if (char === ' ' || char === '\t' || char === '\n' || char === '\f') {
+        if (!atLineStart && !pendingSpace) pendingSpace = copyStyle(current)
       } else {
-        text += char
-        pieces.push({ text: char, style: copyStyle(current) })
-        lastWasNewline = false
+        if (pendingSpace) {
+          pushChar(' ', pendingSpace)
+          pendingSpace = null
+        }
+        pushChar(char, current)
+        atLineStart = false
       }
     }
   }
   let at = 0
-  const tokens = /<[^>]*>/g
-  for (let match: RegExpExecArray | null; (match = tokens.exec(cleaned));) {
-    if (match.index > at) append(decodeEntities(cleaned.slice(at, match.index)), state)
-    at = tokens.lastIndex
-    const raw = match[0].slice(1, -1).trim()
+  for (let tagToken = nextHtmlTag(cleaned, at); tagToken; tagToken = nextHtmlTag(cleaned, at)) {
+    if (tagToken.start > at) appendText(decodeEntities(cleaned.slice(at, tagToken.start)), state)
+    at = tagToken.end
+    const raw = tagToken.raw.trim()
     if (!raw || raw.startsWith('!') || raw.startsWith('?')) continue
     const closing = raw.startsWith('/')
     const body = closing ? raw.slice(1).trim() : raw
     const selfClosing = body.endsWith('/')
-    const tagMatch = /^([a-zA-Z][a-zA-Z0-9:-]*)/.exec(body)
+    const cleanBody = selfClosing ? body.slice(0, -1).trim() : body
+    const tagMatch = /^([a-zA-Z][a-zA-Z0-9:-]*)/.exec(cleanBody)
     if (!tagMatch) continue
     const tag = tagMatch[1].toLowerCase()
     if (!closing) {
-      if (tag === 'br') { append('\n', state); continue }
-      if (blockTags.has(tag) && text.length && !lastWasNewline) append('\n', state)
-      const attrs = body.slice(tagMatch[0].length)
+      if (tag === 'br') { emitLineBreak(state, true); continue }
+      if (tag === 'tr') {
+        emitLineBreak(state, false)
+        if (!selfClosing) rowCellCounts.push(0)
+      } else if (tableCellTags.has(tag)) {
+        if (!rowCellCounts.length) rowCellCounts.push(0)
+        const currentCount = rowCellCounts[rowCellCounts.length - 1]
+        if (currentCount > 0) emitTab(state)
+        rowCellCounts[rowCellCounts.length - 1] = currentCount + 1
+      } else if (blockTags.has(tag)) {
+        emitLineBreak(state, false)
+      }
+      const attrs = parseHtmlAttributes(cleanBody.slice(tagMatch[0].length))
       const next = copyStyle(state)
-      if (tag === 'b' || tag === 'strong') next.weight = 700
+      if (tag === 'b' || tag === 'strong' || tag === 'th') next.weight = 700
       else if (tag === 'i' || tag === 'em') next.italic = true
       else if (tag === 'u' || tag === 'ins') next.underline = true
       else if (tag === 's' || tag === 'strike' || tag === 'del') next.strike = true
-      else if (tag === 'a') {
-        const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs)
-        const rawHref = hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3]
-        if (rawHref) {
-          const safeUrl = normalizeSafePrototypeUrl(decodeEntities(rawHref))
-          if (safeUrl && validTextLinkUrl(safeUrl)) next.link = safeUrl
-        }
+      else if (tag === 'a' && attrs.href) {
+        const safeUrl = normalizeSafePrototypeUrl(decodeEntities(attrs.href))
+        if (safeUrl && validTextLinkUrl(safeUrl)) next.link = safeUrl
       }
-      const styleAttr = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)
-      if (styleAttr) parseStyleAttribute(styleAttr[1] ?? styleAttr[2] ?? '', next)
-      if (tag === 'font') {
-        const color = /\bcolor\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs)
-        const parsed = normalizeColor(color?.[1] ?? color?.[2])
+      const decodedStyle = attrs.style ? decodeEntities(attrs.style) : ''
+      if (decodedStyle) parseStyleAttribute(decodedStyle, next)
+      if (tag === 'font' && attrs.color) {
+        const parsed = normalizeColor(decodeEntities(attrs.color))
         if (parsed) next.color = parsed
       }
+      const nextPre: boolean = preformatted || tag === 'pre' || (decodedStyle ? preservesWhitespaceStyle(decodedStyle) : false)
       if (tag === 'span' || formattingTags.has(tag) || blockTags.has(tag)) {
-        if (!selfClosing) stack.push({ tag, prev: state })
-        state = next
-        if (formattingTags.has(tag) && !styleAttr && tag === 'span') state = next
+        if (!selfClosing) {
+          stack.push({ tag, prev: state, prevPre: preformatted })
+          state = next
+          preformatted = nextPre
+        }
       }
-      if (blockTags.has(tag) && selfClosing) append('\n', state)
+      if (blockTags.has(tag) && selfClosing) emitLineBreak(state, false)
       continue
     }
     if (tag === 'br') continue
+    if (tag === 'tr' && rowCellCounts.length) rowCellCounts.pop()
     const entry = [...stack].reverse().find(item => item.tag === tag)
     if (entry) {
       while (stack.length) {
-        const popped = stack.pop()!
-        if (popped.tag === tag) { state = popped.prev; break }
+        const popped = stack.pop()
+        if (!popped) break
+        if (popped.tag === tag) {
+          state = popped.prev
+          preformatted = popped.prevPre
+          break
+        }
       }
     }
-    if (blockTags.has(tag) && text.length && !text.endsWith('\n')) append('\n', state)
+    if (blockTags.has(tag)) emitLineBreak(state, false)
   }
-  if (at < cleaned.length) append(decodeEntities(cleaned.slice(at)), state)
+  if (at < cleaned.length) appendText(decodeEntities(cleaned.slice(at)), state)
   while (text.endsWith('\n')) { text = text.slice(0, -1); pieces.pop() }
   if (!text.length) return null
   const chars = pieces.slice(0, text.length)
@@ -333,10 +437,149 @@ function skipRtfGroup(rtf: string, start: number): number {
   return rtf.length
 }
 
+const WIN1252_80_9F: readonly string[] = [
+  '\u20ac', '\u0081', '\u201a', '\u0192', '\u201e', '\u2026', '\u2020', '\u2021',
+  '\u02c6', '\u2030', '\u0160', '\u2039', '\u0152', '\u008d', '\u017d', '\u008f',
+  '\u0090', '\u2018', '\u2019', '\u201c', '\u201d', '\u2022', '\u2013', '\u2014',
+  '\u02dc', '\u2122', '\u0161', '\u203a', '\u0153', '\u009d', '\u017e', '\u0178',
+]
+
+const MAC_ROMAN_80_FF =
+  '\u00c4\u00c5\u00c7\u00c9\u00d1\u00d6\u00dc\u00e1\u00e0\u00e2\u00e4\u00e3\u00e5\u00e7\u00e9\u00e8' +
+  '\u00ea\u00eb\u00ed\u00ec\u00ee\u00ef\u00f1\u00f3\u00f2\u00f4\u00f6\u00f5\u00fa\u00f9\u00fb\u00fc' +
+  '\u2020\u00b0\u00a2\u00a3\u00a7\u2022\u00b6\u00df\u00ae\u00a9\u2122\u00b4\u00a8\u2260\u00c6\u00d8' +
+  '\u221e\u00b1\u2264\u2265\u00a5\u00b5\u2202\u2211\u220f\u03c0\u222b\u00aa\u00ba\u03a9\u00e6\u00f8' +
+  '\u00bf\u00a1\u00ac\u221a\u0192\u2248\u2206\u00ab\u00bb\u2026\u00a0\u00c0\u00c3\u00d5\u0152\u0153' +
+  '\u2013\u2014\u201c\u201d\u2018\u2019\u00f7\u25ca\u00ff\u0178\u2044\u20ac\u2039\u203a\ufb01\ufb02' +
+  '\u2021\u00b7\u201a\u201e\u2030\u00c2\u00ca\u00c1\u00cb\u00c8\u00cd\u00ce\u00cf\u00cc\u00d3\u00d4' +
+  '\uf8ff\u00d2\u00da\u00db\u00d9\u0131\u02c6\u02dc\u00af\u02d8\u02d9\u02da\u00b8\u02dd\u02db\u02c7'
+
+const RTF_CODEPAGE_ENCODINGS: Readonly<Record<number, string>> = {
+  874: 'windows-874',
+  932: 'shift_jis',
+  936: 'gbk',
+  949: 'euc-kr',
+  950: 'big5',
+  1250: 'windows-1250',
+  1251: 'windows-1251',
+  1252: 'windows-1252',
+  1253: 'windows-1253',
+  1254: 'windows-1254',
+  1255: 'windows-1255',
+  1256: 'windows-1256',
+  1257: 'windows-1257',
+  1258: 'windows-1258',
+  10000: 'macintosh',
+  65001: 'utf-8',
+}
+
+const RTF_SKIPPED_DESTINATIONS = new Set([
+  'fonttbl', 'colortbl', 'stylesheet', 'info', 'pict', 'header', 'footer',
+  'headerl', 'headerr', 'headerf', 'footerl', 'footerr', 'footerf',
+  'listtable', 'listoverridetable', 'fldinst', 'xmlnstbl', 'rsidtbl', 'generator',
+])
+
+const RTF_TYPOGRAPHY_SYMBOLS: Readonly<Record<string, string>> = {
+  lquote: '\u2018',
+  rquote: '\u2019',
+  ldblquote: '\u201c',
+  rdblquote: '\u201d',
+  endash: '\u2013',
+  emdash: '\u2014',
+  bullet: '\u2022',
+}
+
+function decodeWin1252Bytes(bytes: readonly number[]): string {
+  let out = ''
+  for (const code of bytes) {
+    out += code >= 0x80 && code <= 0x9f ? WIN1252_80_9F[code - 0x80] : String.fromCharCode(code)
+  }
+  return out
+}
+
+function decodeRtfBytes(bytes: readonly number[], encoding: string): string {
+  if (!bytes.length) return ''
+  if (encoding === 'windows-1252') return decodeWin1252Bytes(bytes)
+  if (encoding === 'macintosh') {
+    let out = ''
+    for (const code of bytes) {
+      out += code >= 0x80 && code <= 0xff ? MAC_ROMAN_80_FF[code - 0x80] : String.fromCharCode(code)
+    }
+    return out
+  }
+  if (typeof TextDecoder === 'function') {
+    try {
+      return new TextDecoder(encoding).decode(Uint8Array.from(bytes))
+    } catch {
+      return decodeWin1252Bytes(bytes)
+    }
+  }
+  return decodeWin1252Bytes(bytes)
+}
+
+function extractRtfFieldHyperlink(rtf: string, fieldGroupStart: number, encoding: string): string | undefined {
+  const fieldEnd = skipRtfGroup(rtf, fieldGroupStart)
+  const slice = rtf.slice(fieldGroupStart, fieldEnd)
+  const instMatch = /\{(?:\\\*\\fldinst|\\fldinst)\b/i.exec(slice)
+  if (!instMatch) return undefined
+  const instStart = fieldGroupStart + instMatch.index
+  const instEnd = skipRtfGroup(rtf, instStart)
+  let raw = ''
+  const hexBytes: number[] = []
+  const flushHex = () => {
+    if (!hexBytes.length) return
+    raw += decodeRtfBytes(hexBytes, encoding)
+    hexBytes.length = 0
+  }
+  for (let i = instStart + instMatch[0].length; i < instEnd - 1;) {
+    const ch = rtf[i]
+    if (ch === '{' || ch === '}' || ch === '\r' || ch === '\n') {
+      flushHex()
+      i++
+      continue
+    }
+    if (ch !== '\\') {
+      flushHex()
+      raw += ch
+      i++
+      continue
+    }
+    const next = rtf[i + 1]
+    if (next === undefined) break
+    if (next === '\\' || next === '{' || next === '}') {
+      flushHex()
+      raw += next
+      i += 2
+      continue
+    }
+    if (next === "'") {
+      const code = parseInt(rtf.slice(i + 2, i + 4), 16)
+      if (Number.isFinite(code)) hexBytes.push(code)
+      i += 4
+      continue
+    }
+    flushHex()
+    const word = /^\\([a-zA-Z]+)(-?\d+)? ?/.exec(rtf.slice(i))
+    if (!word) { i += 2; continue }
+    const name = word[1].toLowerCase(), param = word[2] ? Number(word[2]) : undefined
+    i += word[0].length
+    if (name === 'u' && param !== undefined) {
+      raw += String.fromCharCode(param < 0 ? param + 65536 : param)
+    }
+  }
+  flushHex()
+  const match = /\bHYPERLINK\s+(?:"([^"]+)"|'([^']+)'|([^\s]+))/i.exec(raw)
+  const candidate = match?.[1] ?? match?.[2] ?? match?.[3]
+  if (!candidate) return undefined
+  const safeUrl = normalizeSafePrototypeUrl(candidate)
+  return safeUrl && validTextLinkUrl(safeUrl) ? safeUrl : undefined
+}
+
 export function parseRichTextRtf(input: string): ParsedRichText | null {
   if (typeof input !== 'string' || !input.trimStart().startsWith('{\\rtf')) return null
   const colors = rtfColorTable(input)
   let state = emptyStyle()
+  let encoding = 'windows-1252'
   const stack: StyleState[] = []
   const groupStarts: number[] = []
   let text = ''
@@ -367,19 +610,35 @@ export function parseRichTextRtf(input: string): ParsedRichText | null {
       continue
     }
     if (next === "'") {
-      const hex = input.slice(i + 2, i + 4)
-      const code = parseInt(hex, 16)
-      if (Number.isFinite(code)) append(String.fromCharCode(code))
-      i += 4
+      const bytes: number[] = []
+      while (input[i] === '\\' && input[i + 1] === "'") {
+        const hex = input.slice(i + 2, i + 4)
+        const code = parseInt(hex, 16)
+        if (Number.isFinite(code)) bytes.push(code)
+        i += 4
+      }
+      if (bytes.length) append(decodeRtfBytes(bytes, encoding))
       continue
     }
     const word = /^\\([a-zA-Z]+)(-?\d+)? ?/.exec(input.slice(i))
     if (!word) { i += 2; continue }
     const name = word[1].toLowerCase(), param = word[2] ? Number(word[2]) : undefined
     i += word[0].length
-    if (name === 'fonttbl' || name === 'stylesheet' || name === 'info' || name === 'pict' || name === 'header' || name === 'footer' || name === 'listtable' || name === 'listoverridetable') {
-      if (i > 0 && input[i - 1] === '{') { /* current group skip */ }
-      // Skip the contents of this group up to its closing brace.
+    if (name === 'mac') { encoding = 'macintosh'; continue }
+    if (name === 'ansi') { encoding = 'windows-1252'; continue }
+    if (name === 'ansicpg' && param !== undefined && Object.hasOwn(RTF_CODEPAGE_ENCODINGS, param)) {
+      encoding = RTF_CODEPAGE_ENCODINGS[param]
+      continue
+    }
+    if (name === 'field') {
+      const fieldStart = groupStarts[groupStarts.length - 1]
+      if (fieldStart !== undefined) {
+        const link = extractRtfFieldHyperlink(input, fieldStart, encoding)
+        if (link) state.link = link
+      }
+      continue
+    }
+    if (RTF_SKIPPED_DESTINATIONS.has(name)) {
       let depth = 1
       while (i < input.length && depth > 0) {
         if (input[i] === '{') depth++
@@ -387,20 +646,12 @@ export function parseRichTextRtf(input: string): ParsedRichText | null {
         else if (input[i] === '\\') i++
         i++
       }
-      stack.pop()
+      state = stack.pop() ?? emptyStyle()
       groupStarts.pop()
       continue
     }
-    if (name === 'colortbl') {
-      let depth = 1
-      while (i < input.length && depth > 0) {
-        if (input[i] === '{') depth++
-        else if (input[i] === '}') depth--
-        else if (input[i] === '\\') i++
-        i++
-      }
-      stack.pop()
-      groupStarts.pop()
+    if (Object.hasOwn(RTF_TYPOGRAPHY_SYMBOLS, name)) {
+      append(RTF_TYPOGRAPHY_SYMBOLS[name])
       continue
     }
     if (name === 'uc') { ucSkip = Math.max(0, Math.min(4, param ?? 1)); continue }

@@ -1,7 +1,9 @@
 import { cloneValue } from './draft'
+import { COMPONENT_PROPERTY_BINDING_PREFIX } from './component-property-variables'
 import { componentLibraryOwners } from './design-system'
 import { allParents } from './geometry'
 import { TEXT_PATH_SOURCE_BINDING } from './text-path-link'
+import { VARIANT_BINDING_PREFIX } from './variant-binding-paths'
 import type { ComponentProperty, DesignDocument, DesignNode } from './model'
 
 /** Instance-local placement and structure fields that must never be pushed from
@@ -17,6 +19,33 @@ export const SKIPPED_ROOT_PUSH_FIELDS: ReadonlySet<string> = new Set([
   'propertyValues',
   'name',
 ])
+
+const isSkippedRootBindingPath = (path: string) =>
+  path === 'visible' ||
+  path.startsWith('sizing.') ||
+  path.startsWith(VARIANT_BINDING_PREFIX) ||
+  path.startsWith(COMPONENT_PROPERTY_BINDING_PREFIX)
+
+/** Separate pushable root bindings (fills/strokes/opacity/radii/size/etc.) from
+ * instance-only (`variant.*`/`componentOverrides.*`) and skipped-root (`visible`/`sizing.*`)
+ * bindings when pushing instance root overrides onto a main component. */
+export function splitPushableRootBindings(
+  mainBindings: Record<string, string> | undefined,
+  overrideBindings: Record<string, string>,
+): { push: Record<string, string>; keepOverride: boolean } {
+  const push: Record<string, string> = {}
+  let keepOverride = false
+  if (mainBindings) {
+    for (const [path, varId] of Object.entries(mainBindings)) {
+      if (isSkippedRootBindingPath(path)) push[path] = varId
+    }
+  }
+  for (const [path, varId] of Object.entries(overrideBindings)) {
+    if (isSkippedRootBindingPath(path)) keepOverride = true
+    else push[path] = varId
+  }
+  return { push, keepOverride }
+}
 
 /** Whether `componentId` belongs to a read-only installed external library. */
 export function isExternalLibraryComponent(d: DesignDocument, componentId: string): boolean {

@@ -67,13 +67,19 @@ export function normalizeFamilyKey(value: string): string {
 }
 
 const STYLE_TRAILING_TOKENS = [
+  'Extra Black Italic', 'Ultra Black Italic', 'Extra Bold Italic', 'Ultra Bold Italic',
+  'Semi Bold Italic', 'Demi Bold Italic', 'Extra Light Italic', 'Ultra Light Italic',
   'ExtraBlack Italic', 'UltraBlack Italic', 'ExtraBold Italic', 'UltraBold Italic',
   'SemiBold Italic', 'DemiBold Italic', 'ExtraLight Italic', 'UltraLight Italic',
   'Medium Italic', 'Light Italic', 'Thin Italic', 'Hairline Italic', 'Bold Italic', 'Black Italic', 'Heavy Italic',
   'Regular Italic', 'Book Italic',
+  'Extra Black Oblique', 'Ultra Black Oblique', 'Extra Bold Oblique', 'Ultra Bold Oblique',
+  'Semi Bold Oblique', 'Demi Bold Oblique', 'Extra Light Oblique', 'Ultra Light Oblique',
   'ExtraBlack Oblique', 'UltraBlack Oblique', 'ExtraBold Oblique', 'UltraBold Oblique',
   'SemiBold Oblique', 'DemiBold Oblique', 'ExtraLight Oblique', 'UltraLight Oblique',
   'Medium Oblique', 'Light Oblique', 'Thin Oblique', 'Bold Oblique', 'Black Oblique',
+  'Extra Black', 'Ultra Black', 'Extra Bold', 'Ultra Bold', 'Semi Bold', 'Demi Bold',
+  'Extra Light', 'Ultra Light',
   'ExtraBlack', 'UltraBlack', 'ExtraBold', 'UltraBold', 'SemiBold', 'DemiBold',
   'ExtraLight', 'UltraLight', 'Hairline', 'Medium', 'Regular', 'Normal', 'Roman',
   'Book', 'Black', 'Heavy', 'Bold', 'Light', 'Thin', 'Italic', 'Oblique',
@@ -94,7 +100,12 @@ export function splitFamilyAndStyle(
   }
   const catalog = catalogEntryFor(trimmed)
   if (catalog && recognizedFontStyle(catalog.style)) {
-    const styleLabel = catalog.style.trim() || 'Regular'
+    let styleLabel = catalog.style.trim()
+    if (!styleLabel && postscript && postscript.includes('-')) {
+      const psTail = postscript.slice(postscript.lastIndexOf('-') + 1).trim()
+      if (psTail && recognizedFontStyle(psTail)) styleLabel = psTail
+    }
+    styleLabel = styleLabel || 'Regular'
     const parsed = parseFontStyle(styleLabel)
     return {
       family: catalog.entry.family,

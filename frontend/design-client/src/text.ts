@@ -692,6 +692,13 @@ export function styleTextRange(
     const edited = a >= start && b <= end
     if (!old && !edited) continue
     const next = { ...old, ...(edited ? patch : {}), start: a, end: b }
+    if (edited) {
+      for (const key of patchedProps) {
+        if ((patch as Record<string, unknown>)[key] === undefined) {
+          delete (next as Record<string, unknown>)[key]
+        }
+      }
+    }
     if (edited && setsFont && !Object.hasOwn(patch, 'variations')) delete next.variations
     runs.push(next)
     bindingOrigins.push(origin)

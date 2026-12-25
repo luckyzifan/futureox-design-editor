@@ -1,6 +1,7 @@
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { applyWholeTextStyle, compactEmptyTextRuns, styleTextRange } from './text'
+import { parseFontStyle, recognizedFontStyle } from './font-catalog'
 import { splitFamilyAndStyle, normalizeFamilyKey } from './font-family-groups'
 import { bundledImportFonts, loadBundledTypeface, peekVerifiedBundledFont } from './bundled-import-fonts'
 import { sourceFonts, storeRemappedSourceFonts, type FontResource } from './font-matching'
@@ -35,17 +36,17 @@ function resolveFaceInfo(doc: DesignDocument, fontId: string | undefined): Resol
   }
   if (!embedded) return undefined
   const rawFamily = (embedded.family || '').trim()
-  const psDash = embedded.postscript?.indexOf('-') ?? -1
-  const psSuffix = psDash >= 0 ? embedded.postscript!.slice(psDash + 1).replace(/([a-z])([A-Z])/g, '$1 $2').trim() : ''
-  const combined = psSuffix && !rawFamily.toLowerCase().endsWith(psSuffix.toLowerCase())
-    ? `${rawFamily} ${psSuffix}`.trim()
-    : rawFamily || embedded.postscript || ''
-  const parsed = splitFamilyAndStyle(combined, embedded.postscript)
+  const rawStyle = ((embedded as { style?: string }).style || '').trim()
+  const ps = (embedded.postscript || '').trim()
+  const psDash = ps.lastIndexOf('-')
+  const fallbackFamily = !rawFamily && psDash > 0 ? ps.slice(0, psDash).trim() : rawFamily || ps
+  const parsed = splitFamilyAndStyle(fallbackFamily, ps || undefined)
+  const styleParsed = rawStyle && recognizedFontStyle(rawStyle) ? parseFontStyle(rawStyle) : undefined
   return {
     familyKey: normalizeFamilyKey(parsed.family),
     family: parsed.family,
-    weight: parsed.weight,
-    italic: parsed.italic,
+    weight: styleParsed?.weight ?? parsed.weight,
+    italic: styleParsed ? styleParsed.italic : parsed.italic,
     variable: false,
   }
 }
@@ -155,10 +156,13 @@ export function applyCanvasBoldItalicToggle(
   const nextActive = !allActive
   const uiMode = interfacePreference.getSnapshot().uiMode
 
-  const pendingLoads = new Map<string, { nodeId: string; fontId: string; weight: number; italic: boolean }[]>()
+  const pendingLoads = new Map<
+    string,
+    { nodeId: string; fontId: string; expectedFontId: string; weight: number; italic: boolean }[]
+  >()
   const session = editor.sessionGeneration
 
-  editor.change(label, draft => {
+  const changeResult = editor.change(label, draft => {
     if (kind === 'italic' && nextActive && draft.schemaVersion < 27) draft.schemaVersion = 27
     const draftParents = editor.parentMap(draft)
     for (const id of editableIds) {
@@ -173,17 +177,26 @@ export function applyCanvasBoldItalicToggle(
       const previousFontId = node.textStyle?.fontId ?? 'default'
 
       if (kind === 'bold') {
-        const patch: { weight: number; fontId?: string } = { weight: targetWeight }
+        const matchesBoldSide = sibling !== undefined &&
+          (targetWeight >= 600 ? sibling.weight >= 600 : sibling.weight < 600)
+        const resolvedWeight = matchesBoldSide ? sibling.weight : targetWeight
+        const patch: { weight: number; fontId?: string } = { weight: resolvedWeight }
         if (sibling && !sibling.needsLoad) {
           if (sibling.resource) draft.fonts = withFontResource(draft.fonts, sibling.fontId, sibling.resource)
           patch.fontId = sibling.fontId
         } else if (sibling?.needsLoad) {
           const list = pendingLoads.get(sibling.fontId) ?? []
-          list.push({ nodeId: id, fontId: sibling.fontId, weight: targetWeight, italic: targetItalic })
+          list.push({
+            nodeId: id,
+            fontId: sibling.fontId,
+            expectedFontId: previousFontId,
+            weight: resolvedWeight,
+            italic: targetItalic,
+          })
           pendingLoads.set(sibling.fontId, list)
         }
         const fontChanged = patch.fontId !== undefined && patch.fontId !== previousFontId
-        const weightChanged = currentWeight !== targetWeight ||
+        const weightChanged = currentWeight !== resolvedWeight ||
           Boolean(node.bindings?.['textStyle.weight']) ||
           Boolean(node.textRuns?.some(run => run.weight !== undefined))
         if (!weightChanged && !fontChanged) continue
@@ -201,7 +214,13 @@ export function applyCanvasBoldItalicToggle(
           patch.fontId = sibling.fontId
         } else if (sibling?.needsLoad) {
           const list = pendingLoads.get(sibling.fontId) ?? []
-          list.push({ nodeId: id, fontId: sibling.fontId, weight: targetWeight, italic: targetItalic })
+          list.push({
+            nodeId: id,
+            fontId: sibling.fontId,
+            expectedFontId: previousFontId,
+            weight: targetWeight,
+            italic: targetItalic,
+          })
           pendingLoads.set(sibling.fontId, list)
         }
         const fontChanged = patch.fontId !== undefined && patch.fontId !== previousFontId
@@ -225,7 +244,22 @@ export function applyCanvasBoldItalicToggle(
   })
 
   if (pendingLoads.size > 0) {
+    const receipt = editor.committedEditReceipt(changeResult)
     const signal = new AbortController().signal
+    const stillMatchesPendingTarget = (
+      currentDoc: DesignDocument,
+      currentParents: ReadonlyMap<string, string>,
+      target: { nodeId: string; fontId: string; expectedFontId: string; weight: number; italic: boolean },
+    ): boolean => {
+      const node = currentDoc.nodes[target.nodeId]
+      if (!node || node.kind !== 'text' || isEffectivelyLocked(currentDoc, target.nodeId, currentParents)) return false
+      if ((node.textStyle?.fontId ?? 'default') !== target.expectedFontId) return false
+      if (kind === 'bold') {
+        const currentWeight = node.textStyle?.weight ?? resolveFaceInfo(currentDoc, node.textStyle?.fontId)?.weight ?? 400
+        return currentWeight === target.weight && isNodeBold(currentDoc, node) === nextActive
+      }
+      return (node.textStyle?.italic ?? false) === nextActive && isNodeItalic(currentDoc, node) === nextActive
+    }
     void Promise.all(
       Array.from(pendingLoads.entries()).map(async ([fontId, targets]) => {
         try {
@@ -236,22 +270,39 @@ export function applyCanvasBoldItalicToggle(
         }
       }),
     ).then(results => {
-      if (editor.sessionGeneration !== session) return
+      if (editor.sessionGeneration !== session || editor.readOnly || editor.state.busy || editor.interactionActive) return
       const loaded = results.filter((item): item is NonNullable<typeof item> => !!item)
       if (!loaded.length) return
+      const currentDoc = editor.state.doc
+      const currentParents = editor.parentMap(currentDoc)
+      const eligible = loaded
+        .map(item => ({
+          ...item,
+          targets: item.targets.filter(target => stillMatchesPendingTarget(currentDoc, currentParents, target)),
+        }))
+        .filter(item => item.targets.length > 0)
+      if (!eligible.length) return
+      const currentUiMode = interfacePreference.getSnapshot().uiMode
       editor.change(label, draft => {
-        for (const { fontId, resource, targets } of loaded) {
+        const draftParents = editor.parentMap(draft)
+        for (const { fontId, resource, targets } of eligible) {
+          const applicable = targets.filter(target => stillMatchesPendingTarget(draft, draftParents, target))
+          if (!applicable.length) continue
           draft.fonts = withFontResource(draft.fonts, fontId, resource)
-          for (const target of targets) {
+          for (const target of applicable) {
             const node = draft.nodes[target.nodeId]
-            if (!node || node.kind !== 'text' || node.locked) continue
+            const beforeNode = currentDoc.nodes[target.nodeId]
+            if (currentUiMode === 'figma' && node.styleRefs?.textStyle) {
+              detachSharedStyleFieldInDraft(node, 'textStyle', draft)
+            }
             if ((node.textStyle?.fontId ?? 'default') !== fontId) {
               unbindNodeProperties(node, ['textStyle.fontId'])
             }
             applyWholeTextStyle(node, { fontId })
+            if (currentUiMode === 'sketch') keepSketchTextStyleEdit(draft, node, beforeNode)
           }
         }
-      }, undefined, undefined, 'user', 'other', undefined, true)
+      }, undefined, undefined, 'user', 'other', undefined, receipt ?? false)
     })
   }
 
