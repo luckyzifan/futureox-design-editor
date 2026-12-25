@@ -1,4 +1,5 @@
 import { memo, useSyncExternalStore } from 'react'
+import { rebaseMatrix } from './canvas-rebase'
 import type { Editor } from './engine'
 import { matrixString } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
@@ -45,18 +46,20 @@ function spanRects(node: DesignNode, start: number, end: number): LocalRect[] {
 
 /** Figma-layout find highlights: yellow boxes for every matching layer on the
  * page and an orange text-fragment overlay on the current hit. */
-export const LayerFindHighlightOverlay = memo(function LayerFindHighlightOverlay({ editor, doc, pageId, scene, zoom }: {
+export const LayerFindHighlightOverlay = memo(function LayerFindHighlightOverlay({ editor, doc, pageId, scene, zoom, origin }: {
   editor: Editor
   doc: DesignDocument
   pageId: string
   scene: SceneLookup
   zoom: number
+  origin?: { x: number; y: number }
 }) {
   const highlight = useSyncExternalStore(
     listener => subscribeLayerFindHighlight(editor, listener),
     () => layerFindHighlightSnapshot(editor),
   )
   if (!highlight || highlight.pageId !== pageId || !highlight.query) return null
+  const ox = origin?.x ?? 0, oy = origin?.y ?? 0
   const currentId = highlight.current?.pageId === pageId ? highlight.current.id : undefined
   const visibleResults = highlight.results.filter(result => result.pageId === pageId && doc.nodes[result.id])
   const currentNode = currentId ? doc.nodes[currentId] : undefined
@@ -79,7 +82,7 @@ export const LayerFindHighlightOverlay = memo(function LayerFindHighlightOverlay
         data-find-highlight={current ? 'current' : 'match'}
         data-find-id={result.id}
         data-node-id={result.id}
-        points={corners.map(point => `${point.x},${point.y}`).join(' ')}
+        points={corners.map(point => `${point.x - ox},${point.y - oy}`).join(' ')}
         fill={current ? CURRENT_FILL : MATCH_FILL}
         fillOpacity={current ? 0.08 : 0.12}
         stroke={current ? CURRENT_STROKE : MATCH_STROKE}
@@ -94,7 +97,7 @@ export const LayerFindHighlightOverlay = memo(function LayerFindHighlightOverlay
       const entry = scene.entry(nodeId)
       if (!entry) return null
       const local = selectionLocalBounds(doc, nodeId)
-      const transform = matrixString(entry.matrix)
+      const transform = matrixString(rebaseMatrix(entry.matrix, ox, oy))
       return <g data-testid="layer-find-text-highlights" data-node-id={currentId} transform={transform}>
         {spans.map(([start, end], index) => {
           const current = index === (currentSpanIndex >= 0 ? currentSpanIndex : 0)

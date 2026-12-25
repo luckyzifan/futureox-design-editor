@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Editor, Tool } from './engine'
 import { editablePointNetwork } from './editable-network'
+import { rebaseMatrix } from './canvas-rebase'
 import { add, matrixString, sub, worldMatrix } from './geometry'
 import { kernelSvgPaths } from './kernel/picking'
 import type { DesignNode, Matrix, Point } from './model'
@@ -185,12 +186,15 @@ export function VectorPathHover({
   hostRef,
   probeRef,
   zoom,
+  origin,
 }: {
   editor: Editor
   hostRef: { readonly current: HTMLElement | null }
   probeRef: { readonly current: VectorHoverProbe }
   zoom: number
+  origin?: Point
 }) {
+  const ox = origin?.x ?? 0, oy = origin?.y ?? 0
   const [scissors, setScissors] = useState<ScissorsHit | null>(null)
   const [bucket, setBucket] = useState<PaintBucketHover | null>(null)
   const [bendHover, setBendHover] = useState<ScissorsHoverHit | null>(null)
@@ -285,22 +289,22 @@ export function VectorPathHover({
       {scissors && (
         <g data-testid={'edgeId' in scissors ? 'scissors-hover-edge' : 'scissors-hover-anchor'}
           data-node-id={scissors.nodeId} data-edge-id={'edgeId' in scissors ? scissors.edgeId : undefined} pointerEvents="none">
-          {'edgeId' in scissors && <g transform={matrixString(scissors.matrix)}>
+          {'edgeId' in scissors && <g transform={matrixString(rebaseMatrix(scissors.matrix, ox, oy))}>
             <path d={scissors.d} fill="none" stroke="#ef4444" strokeWidth={3 / zoom} strokeLinecap="round" />
           </g>}
-          <circle data-testid="scissors-cut-marker" cx={scissors.cutPointWorld.x} cy={scissors.cutPointWorld.y} r={5 / zoom} fill="#ffffff" stroke="#ef4444" strokeWidth={1.75 / zoom} />
+          <circle data-testid="scissors-cut-marker" cx={scissors.cutPointWorld.x - ox} cy={scissors.cutPointWorld.y - oy} r={5 / zoom} fill="#ffffff" stroke="#ef4444" strokeWidth={1.75 / zoom} />
         </g>
       )}
       {bendHover && (
         <g data-testid="bend-hover-edge" data-node-id={bendHover.nodeId} data-edge-id={bendHover.edgeId} pointerEvents="none">
-          <g transform={matrixString(bendHover.matrix)}>
+          <g transform={matrixString(rebaseMatrix(bendHover.matrix, ox, oy))}>
             <path d={bendHover.d} fill="none" stroke="#0d99ff" strokeWidth={2.5 / zoom} strokeLinecap="round" />
           </g>
-          <circle data-testid="bend-midpoint-preview" cx={bendHover.cutPointWorld.x} cy={bendHover.cutPointWorld.y} r={4 / zoom} fill="#ffffff" stroke="#0d99ff" strokeWidth={1.5 / zoom} />
+          <circle data-testid="bend-midpoint-preview" cx={bendHover.cutPointWorld.x - ox} cy={bendHover.cutPointWorld.y - oy} r={4 / zoom} fill="#ffffff" stroke="#0d99ff" strokeWidth={1.5 / zoom} />
         </g>
       )}
       {bucket && (
-        <g data-testid="paint-bucket-hover" data-node-id={bucket.nodeId} pointerEvents="none" transform={matrixString(bucket.matrix)}>
+        <g data-testid="paint-bucket-hover" data-node-id={bucket.nodeId} pointerEvents="none" transform={matrixString(rebaseMatrix(bucket.matrix, ox, oy))}>
           <path d={bucket.d} fill="#0d99ff33" stroke="#0d99ff" strokeWidth={1.5 / zoom} />
         </g>
       )}
@@ -311,7 +315,8 @@ export function VectorPathHover({
 /** Offset Path keeps the source contour visible while the inspected layer
  * previews the offset result: a dashed overlay of the geometry without
  * `pathOffset`, in the same place and transform as the live layer. */
-export function OffsetPathOriginalPreview({ editor, zoom }: { editor: Editor; zoom: number }) {
+export function OffsetPathOriginalPreview({ editor, zoom, origin }: { editor: Editor; zoom: number; origin?: Point }) {
+  const ox = origin?.x ?? 0, oy = origin?.y ?? 0
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
   const node = state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : undefined
   const original = useMemo(() => {
@@ -328,18 +333,20 @@ export function OffsetPathOriginalPreview({ editor, zoom }: { editor: Editor; zo
   try { matrix = worldMatrix(state.doc, node.id) } catch { return null }
   if (!matrix.every(Number.isFinite)) return null
   return (
-    <g data-testid="offset-path-original-preview" transform={matrixString(matrix)} pointerEvents="none">
+    <g data-testid="offset-path-original-preview" transform={matrixString(rebaseMatrix(matrix, ox, oy))} pointerEvents="none">
       <path d={d} fill="none" stroke="#0d99ff" strokeOpacity={0.7}
         strokeWidth={1 / zoom} strokeDasharray={`${3 / zoom} ${3 / zoom}`} />
     </g>
   )
 }
 
-export function MakeGridCanvasPreview({ editor, zoom, locale }: {
+export function MakeGridCanvasPreview({ editor, zoom, locale, origin }: {
   editor: Editor
   zoom: number
   locale: 'zh-CN' | 'en'
+  origin?: Point
 }) {
+  const ox = origin?.x ?? 0, oy = origin?.y ?? 0
   const preview = useMakeGridPreview(editor)
   const current = !!preview && makeGridTargetIsCurrent(editor, preview.target)
   const rects = useMemo(
@@ -417,25 +424,25 @@ export function MakeGridCanvasPreview({ editor, zoom, locale }: {
     </g>
   return (
     <g data-testid="make-grid-preview-overlay" data-added-copies={added} pointerEvents="none">
-      <g transform={pureTranslation ? undefined : matrixString(matrix)}>
+      <g transform={pureTranslation ? undefined : matrixString(rebaseMatrix(matrix, ox, oy))}>
         {rects.map(rect => rect.existing ? (
           <rect key={`${rect.row}:${rect.column}`} data-testid="make-grid-existing" data-row={rect.row} data-column={rect.column}
-            x={pureTranslation ? rect.x : rect.localX} y={pureTranslation ? rect.y : rect.localY}
+            x={pureTranslation ? rect.x - ox : rect.localX} y={pureTranslation ? rect.y - oy : rect.localY}
             width={pureTranslation ? rect.width : rect.localWidth} height={pureTranslation ? rect.height : rect.localHeight}
             fill="none" stroke="#0d99ff88" strokeWidth={1 / strokeScale} />
         ) : (
           <rect key={`${rect.row}:${rect.column}`} data-testid="make-grid-ghost" data-row={rect.row} data-column={rect.column}
-            x={pureTranslation ? rect.x : rect.localX} y={pureTranslation ? rect.y : rect.localY}
+            x={pureTranslation ? rect.x - ox : rect.localX} y={pureTranslation ? rect.y - oy : rect.localY}
             width={pureTranslation ? rect.width : rect.localWidth} height={pureTranslation ? rect.height : rect.localHeight}
             fill="#0d99ff14" stroke="#0d99ff" strokeWidth={1.25 / strokeScale} strokeDasharray={`${4 / strokeScale} ${2.5 / strokeScale}`} />
         ))}
       </g>
-      <text x={rects[0].x} y={rects[0].y - 6 / zoom} fontSize={11 / zoom} fill="#0d99ff">
+      <text x={rects[0].x - ox} y={rects[0].y - oy - 6 / zoom} fontSize={11 / zoom} fill="#0d99ff">
         {locale === 'en' ? `${preview.options.rows} × ${preview.options.columns} · ${added} new` : `${preview.options.rows} × ${preview.options.columns} · 新增 ${added}`}
       </text>
-      {handle('columns', maxX, (minY + maxY) / 2, 'ew-resize', 'make-grid-handle-columns')}
-      {handle('rows', (minX + maxX) / 2, maxY, 'ns-resize', 'make-grid-handle-rows')}
-      {handle('corner', maxX, maxY, 'nwse-resize', 'make-grid-handle-corner')}
+      {handle('columns', maxX - ox, (minY + maxY) / 2 - oy, 'ew-resize', 'make-grid-handle-columns')}
+      {handle('rows', (minX + maxX) / 2 - ox, maxY - oy, 'ns-resize', 'make-grid-handle-rows')}
+      {handle('corner', maxX - ox, maxY - oy, 'nwse-resize', 'make-grid-handle-corner')}
     </g>
   )
 }
@@ -445,12 +452,15 @@ export function RotateCopiesCanvasPreview({
   zoom,
   worldFromEvent,
   locale,
+  origin,
 }: {
   editor: Editor
   zoom: number
   worldFromEvent: (event: { clientX: number; clientY: number }) => Point
   locale: 'zh-CN' | 'en'
+  origin?: Point
 }) {
+  const ox = origin?.x ?? 0, oy = origin?.y ?? 0
   const preview = useRotateCopiesPreview(editor)
   const pivotDrag = useRef<{ pointer: number; center: Point; grab: Point } | null>(null)
   const pendingDragPoint = useRef<{ clientX: number; clientY: number } | null>(null)
@@ -503,15 +513,15 @@ export function RotateCopiesCanvasPreview({
     <g data-testid="rotate-copies-preview-overlay">
       {items.map(item => (
         <g key={item.copyIndex} data-testid="rotate-copies-ghost" data-copy-index={item.copyIndex} pointerEvents="none">
-          <line x1={center.x} y1={center.y} x2={item.centroid.x} y2={item.centroid.y} stroke="#0d99ff" strokeWidth={1 / zoom} strokeDasharray={`${3 / zoom} ${3 / zoom}`} />
+          <line x1={center.x - ox} y1={center.y - oy} x2={item.centroid.x - ox} y2={item.centroid.y - oy} stroke="#0d99ff" strokeWidth={1 / zoom} strokeDasharray={`${3 / zoom} ${3 / zoom}`} />
           {item.polygons.map((poly, index) => (
-            <polygon key={index} points={poly.map(point => `${point.x},${point.y}`).join(' ')} fill="#0d99ff18" stroke="#0d99ff" strokeWidth={1.25 / zoom} strokeDasharray={`${4 / zoom} ${2.5 / zoom}`} />
+            <polygon key={index} points={poly.map(point => `${point.x - ox},${point.y - oy}`).join(' ')} fill="#0d99ff18" stroke="#0d99ff" strokeWidth={1.25 / zoom} strokeDasharray={`${4 / zoom} ${2.5 / zoom}`} />
           ))}
         </g>
       ))}
       <g
         data-testid="rotate-copies-pivot"
-        transform={`translate(${center.x} ${center.y})`}
+        transform={`translate(${center.x - ox} ${center.y - oy})`}
         style={{ cursor: 'move' }}
         onPointerDown={event => {
           event.stopPropagation()

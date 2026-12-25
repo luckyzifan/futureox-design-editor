@@ -1,4 +1,5 @@
 import React, { memo } from 'react'
+import { rebaseMatrix } from './canvas-rebase'
 import { presentChrome } from './english-chrome'
 import { blurStopOffset, insertBlurStop } from './blur-settings'
 import type { canvasText } from './canvas-interface-messages'
@@ -66,6 +67,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
   gradientKeyboardTarget,
   world,
   onStartParameter,
+  origin,
 }: {
   showTransformHandles: boolean
   /** The selected layer is a two-point line/arrow: show its free endpoints
@@ -95,7 +97,10 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
   gradientKeyboardTarget: GradientStopKeyboardTarget | null
   world: (event: { clientX: number; clientY: number }) => Point
   onStartParameter: (e: React.PointerEvent, handle: number | undefined, nodeId: string) => void
+  origin?: Point
 }) {
+  const ox = origin?.x ?? 0, oy = origin?.y ?? 0
+  const displayMatrix = (m: Matrix) => rebaseMatrix(m, ox, oy)
   // One parent index per render, however many layers draw the guide; the editor
   // keeps it with the published snapshot.
   let chromeParents: ParentMap | undefined
@@ -108,7 +113,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
   const concentricReference = (entry: { id: string; matrix: Matrix }, node: DesignNode, keyPrefix = '') => {
     const radius = Math.min(concentricParentRadius(chromeDocument, node.id, chromeParents ??= editor.parentMap(chromeDocument)) ?? 0, Math.min(node.width, node.height) / 2)
     return <g key={`${keyPrefix}concentric-parent-reference-${node.id}`} data-testid="concentric-parent-reference" data-node-id={node.id} data-parent-radius={radius}
-      transform={matrixString(entry.matrix)}>
+      transform={matrixString(displayMatrix(entry.matrix))}>
       <rect x={0} y={0} width={Math.max(1, node.width)} height={Math.max(1, node.height)}
         rx={radius} ry={radius} fill="none" stroke={selectionColor} strokeWidth={1 / zoom}
         strokeDasharray={`${4 / zoom} ${3 / zoom}`} opacity={0.72} pointerEvents="none" />
@@ -135,7 +140,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
           ['start', 'Start', endpoints.start, 'lineStart', chromeCopy.lineEndpointStart, '拖动调整直线起点'],
           ['end', 'End', endpoints.end, 'lineEnd', chromeCopy.lineEndpointEnd, '拖动调整直线终点'],
         ] as const).map(([endpoint, field, vertex, parameter, title, history]) => {
-          const p = apply(chromeSelected[0].matrix, vertex)
+          const p = apply(displayMatrix(chromeSelected[0].matrix), vertex)
           return <g key={endpoint} data-line-endpoint={endpoint} data-node-id={n.id}>
             <circle data-testid={`shape-line${field}-hit`} cx={p.x} cy={p.y} r={11 / zoom}
               fill="transparent" stroke="none" style={{ cursor: LINE_ENDPOINT_CURSOR }}
@@ -209,7 +214,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
           }
           if (!handles.length) return null
           return handles.map(({ field, point, history, title }) => {
-            const p = apply(chromeSelected[0].matrix, point)
+            const p = apply(displayMatrix(chromeSelected[0].matrix), point)
             const cursor = field === 'points' ? rotatedResizeCursor(0, 1, chromeSelected[0].matrix) : 'crosshair'
             const beginShapeDrag = (e: React.PointerEvent) => {
               e.stopPropagation()
@@ -250,7 +255,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
         (() => {
           const n = chromeDocument.nodes[chromeSelected[0].id]
           if (!n) return null
-          const worldPoint = (local: { x: number; y: number }) => apply(chromeSelected[0].matrix, local)
+          const worldPoint = (local: { x: number; y: number }) => apply(displayMatrix(chromeSelected[0].matrix), local)
           const beginMaterial = (
             event: React.PointerEvent,
             parameter: NonNullable<Drag['parameter']>,
@@ -281,6 +286,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                 selected={state.sketchFadeEdit.stop}
                 world={world}
                 begin={(event, handle, index) => beginMaterial(event, handle, index, '调整渐隐')}
+                origin={origin}
               />
             )
           const activeBlur = blurEffectIndex === undefined ? undefined : n.effects[blurEffectIndex]
@@ -506,10 +512,10 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
           }
           const glass = uiMode === 'sketch' ? null : firstGlass(n)
           if (glass) {
-            const { origin, handle: p } = glassHandleWorld(chromeSelected[0].matrix, n.width, n.height, glass.angle, 22 / zoom)
+            const { origin: glassOrigin, handle: p } = glassHandleWorld(displayMatrix(chromeSelected[0].matrix), n.width, n.height, glass.angle, 22 / zoom)
             marks.push(
               <g key="glass-light">
-                <line data-testid="glass-light-ray" x1={origin.x} y1={origin.y} x2={p.x} y2={p.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />
+                <line data-testid="glass-light-ray" x1={glassOrigin.x} y1={glassOrigin.y} x2={p.x} y2={p.y} stroke={selectionColor} strokeWidth={1 / zoom} pointerEvents="none" />
                 <circle
                   data-testid="glass-light-handle"
                   cx={p.x}
@@ -810,7 +816,7 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
             const node = chromeDocument.nodes[entry.id]
             const corners = rectangleCornerIndices(uiMode, node.radii, anyHovered || hover === node.id, activeMultiCornerDrag)
             for (const index of corners) {
-              const p = apply(entry.matrix, cornerHandlePoint(node.width, node.height, cornerDisplayRadii(node), index, 14 / zoom))
+              const p = apply(displayMatrix(entry.matrix), cornerHandlePoint(node.width, node.height, cornerDisplayRadii(node), index, 14 / zoom))
               marks.push(
                 <circle
                   key={`multi-corner-${node.id}-${index}`}

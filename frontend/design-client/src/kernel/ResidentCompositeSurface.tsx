@@ -156,20 +156,22 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
   const projectLivePan=(live: CanvasCamera)=>{
     const p = latest.current, committed = p.view, backing = acceptedCamera.current, projection = cameraProjection.current
     const sameZoom = coalescedSameZoomPan(live, committed)
-    if (!canProject(p, backing) || !projection || !backing) return
+    const visualAllowed = canProjectVisual(p, backing)
+    if (!visualAllowed || !projection || !backing) return
+    const sameDoc = backing.source.document === p.sourceDocument
     projection.history.bind(currentHistoryScope.current)
-    if (!sameZoom && !canProjectCoalescedZoom(
+    if (!sameZoom && (!sameDoc || !canProjectCoalescedZoom(
       backing.actual, live, committed, p.width, p.height,
       live.zoom < backing.actual.view.zoom && !!p.overview && projection.history.canProject(backing.actual, { view: live, width: p.width, height: p.height }, p.overview),
-    )) return
+    ))) return
     // DOM only. A GPU submit still belongs to the committed frame, so the
     // present queue is not filled with samples the browser will coalesce.
-    const commandJump = !!panOwner?.isCommandView?.(live) && !p.panGestureActive
-    const projected = projection.update(backing.actual, live, p.width, p.height, true, p.overview, false, commandJump, pageGapColor(p))
-    const nativePanCovers = !p.overlay?.commands.measurements?.length &&
+    const commandJump = sameDoc && !!panOwner?.isCommandView?.(live) && !p.panGestureActive
+    const projected = projection.update(backing.actual, live, p.width, p.height, true, sameDoc ? p.overview : undefined, false, commandJump, pageGapColor(p))
+    const nativePanCovers = sameDoc && !p.overlay?.commands.measurements?.length &&
       backing.source.gpuOverlayIdentity === p.overlay?.uiIdentity &&
       nativePanBackingCovers(backing.actual, live, p.width, p.height, p.dpr)
-    if (p.panGestureActive && projected.active && projected.changed && !nativePanCovers) {
+    if (sameDoc && p.panGestureActive && projected.active && projected.changed && !nativePanCovers) {
       lastPublishedProjection.current = { backing: backing.actual, x: projected.view.x, y: projected.view.y, zoom: projected.view.zoom }
       const actual = { ...backing.actual, view: projected.view, width: p.width, height: p.height, dpr: p.dpr, preview: true }
       publishCameraFrame(actual, { ...backing.source, view: projected.view, width: p.width, height: p.height, pixelRatio: p.dpr, preview: true }, backing.device)
@@ -200,19 +202,27 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     cancelPanDelivery()
     p.onPresented?.(frame,source,device)
   }
-  const canProject = (p: typeof props, backing: typeof acceptedCamera.current) =>
+  const sameBackingContract = (p: typeof props, backing: typeof acceptedCamera.current): backing is NonNullable<typeof acceptedCamera.current> =>
     atomicCanvas.current && p.allowPanPreview === true && !!backing &&
-    backing.client === p.client && backing.source.document === p.sourceDocument && backing.source.pageId === p.pageId &&
-    backing.source.epoch === p.presentation?.epoch && backing.source.rasterProfile === p.rasterProfile &&
+    backing.client === p.client && backing.source.pageId === p.pageId &&
+    backing.source.epoch === (p.presentation?.epoch ?? p.presentationEpoch) && backing.source.rasterProfile === p.rasterProfile &&
     (backing.actual.dpr === p.dpr || backing.actual.preview === true) && backing.source.displayCapability === p.presentation?.displayCapability &&
     !p.presentation?.managed && !p.presentation?.grid && !p.presentation?.checkerboard && !p.presentation?.pixelPreview &&
     backing.source.animation === p.presentation?.animation &&
     !backing.actual.interaction && !p.interaction?.active && !backing.source.managed && !backing.source.grid && !backing.source.checkerboard && !backing.source.pixelPreview
+  const canProject = (p: typeof props, backing: typeof acceptedCamera.current) =>
+    sameBackingContract(p, backing) && backing.source.document === p.sourceDocument
+  // Visual-only CSS camera reprojection may follow live zoom/pan on the
+  // still-visible pre-edit bitmap (same document id) while the edited revision
+  // renders, without claiming content authority or deferring the new revision (#6751).
+  const canProjectVisual = (p: typeof props, backing: typeof acceptedCamera.current) =>
+    sameBackingContract(p, backing) && backing.source.document.id === p.sourceDocument.id
   const projectCamera=(newBacking=false)=>{
     const p=latest.current,backing=acceptedCamera.current
     const live = p.panGestureActive && p.livePanCamera?.effectiveView()
     const view = live && live.zoom === p.view.zoom ? live : p.view
     const allowed=canProject(p,backing)
+    const visualAllowed=allowed || canProjectVisual(p,backing)
     // Starting an edit must not suddenly undo a projection of the still-visible
     // backing. Freeze that projection until a worker receipt replaces its basis;
     // never publish new camera/content authority across this boundary.
@@ -220,14 +230,14 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     projection?.history.bind(currentHistoryScope.current)
     if (canvas.current && (p.livePanCamera || p.zoomInputActive)) {
       const safeCssScale = !backing || p.view.zoom <= backing.actual.view.zoom * 16
-      const willChange = (p.panGestureActive || p.zoomInputActive) && allowed && safeCssScale ? 'transform' : ''
+      const willChange = (p.panGestureActive || p.zoomInputActive) && visualAllowed && safeCssScale ? 'transform' : ''
       if (canvas.current.style.willChange !== willChange) canvas.current.style.willChange = willChange
     }
     if (p.overviewPresentation) p.overviewPresentation.current = undefined
-    if(!allowed&&!newBacking)return
-    const commandJump = !!p.commandCamera && !p.panGestureActive
+    if(!visualAllowed&&!newBacking)return
+    const commandJump = allowed && !!p.commandCamera && !p.panGestureActive
     const gapColor = pageGapColor(p)
-    const projected = projection?.update(backing?.actual,view,p.width,p.height,allowed,p.overview,false,commandJump,gapColor)
+    const projected = projection?.update(backing?.actual,view,p.width,p.height,visualAllowed,allowed ? p.overview : undefined,false,commandJump,gapColor)
     const shown = projected?.view ?? view
     if (p.overviewPresentation && allowed && projected?.active && p.overview && allowsReducedSampling(shown.zoom) &&
         projection?.history.canProject(backing!.actual, p, p.overview)) {
@@ -237,13 +247,13 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     // A render of the committed camera must not pull the picture back over a
     // newer same-zoom sample that has not reached this snapshot yet.
     const followed = !p.livePanCamera ? panOwner?.effectiveView?.() : undefined
-    if (followed && projection && backing && allowed &&
+    if (followed && projection && backing && visualAllowed &&
         (coalescedSameZoomPan(followed, p.view) ||
-          canProjectCoalescedZoom(backing.actual, followed, p.view, p.width, p.height,
+          (allowed && canProjectCoalescedZoom(backing.actual, followed, p.view, p.width, p.height,
             followed.zoom !== p.view.zoom && followed.zoom < backing.actual.view.zoom && !!p.overview &&
-            projection.history.canProject(backing.actual, { view: followed, width: p.width, height: p.height }, p.overview)))) {
-      const followedCommandJump = (!!panOwner?.isCommandView?.(followed) || !!p.commandCamera) && !p.panGestureActive
-      projection.update(backing.actual, followed, p.width, p.height, true, p.overview, false, followedCommandJump, gapColor)
+            projection.history.canProject(backing.actual, { view: followed, width: p.width, height: p.height }, p.overview))))) {
+      const followedCommandJump = allowed && (!!panOwner?.isCommandView?.(followed) || !!p.commandCamera) && !p.panGestureActive
+      projection.update(backing.actual, followed, p.width, p.height, true, allowed ? p.overview : undefined, false, followedCommandJump, gapColor)
     }
     return { ...projected, allowed, view: shown }
   }
@@ -313,7 +323,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       !p.overlay?.commands.measurements?.length &&
       camera.source.gpuOverlayIdentity === p.overlay?.uiIdentity &&
       nativePanBackingCovers(camera.actual, p.view, p.width, p.height, p.dpr)
-    if (projected?.active && camera && !moved && !nativePan) {
+    if (projected?.active && projected.allowed && camera && !moved && !nativePan) {
       const prev = lastPublishedProjection.current
       const viewChanged = projected.changed || !prev || prev.backing !== camera.actual ||
         prev.x !== projected.view.x || prev.y !== projected.view.y || prev.zoom !== projected.view.zoom
@@ -392,7 +402,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     }
     const deferNarrowFrame = !moved && p.preserveZoomBasis && p.zoomInputActive && projected?.active && projected.allowed &&
       !overlay?.measurements?.length &&
-      camera && camera.source.gpuSelectionIdentity === (overlay?.selection ? scopedOverlay?.selectionIdentity : undefined) &&
+      camera && camera.source.document === p.sourceDocument &&
+      camera.source.gpuSelectionIdentity === (overlay?.selection ? scopedOverlay?.selectionIdentity : undefined) &&
       keepReversibleZoomBasis(camera.actual, narrowCandidate, p,
         cameraProjection.current?.history.reversibleBasis(camera.actual, narrowCandidate, p.overview))
     // Past the 2× preview ratio during active zoom-in, CameraReprojection already

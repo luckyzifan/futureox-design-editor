@@ -5,16 +5,22 @@ import { commitPendingEdits } from './pending-edits'
 import type { DesignNode, Matrix, Point } from './model'
 import { fadeGeometry, insertFadeStop, type FadeHandle } from './sketch-fade-geometry'
 
-export function SketchFadeHandles({ editor, node, matrix, zoom, selected, world, begin }: {
+export function SketchFadeHandles({ editor, node, matrix, zoom, selected, world, begin, origin }: {
   editor: Editor; node: DesignNode; matrix: Matrix; zoom: number; selected: number
   world: (e: PointerEvent) => Point
   begin: (e: PointerEvent, handle: FadeHandle, index: number) => void
+  origin?: Point
 }) {
+  const ox = origin?.x ?? 0, oy = origin?.y ?? 0
   const fade = node.sketchFade!
   const geometry = fadeGeometry(fade, node)
-  const point = (t: number) => apply(matrix, geometry.point(t))
+  const point = (t: number) => {
+    const p = apply(matrix, geometry.point(t))
+    return ox || oy ? { x: p.x - ox, y: p.y - oy } : p
+  }
   const a = point(0), b = point(1)
-  const c = apply(matrix, geometry.normal(fade.ellipse || 1))
+  const rawC = apply(matrix, geometry.normal(fade.ellipse || 1))
+  const c = ox || oy ? { x: rawC.x - ox, y: rawC.y - oy } : rawC
   const angle = Math.atan2(b.y-a.y, b.x-a.x)
   const activate = (stop: number) => editor.set({sketchFadeEdit: {id:node.id, stop}})
   const handle = (key: FadeHandle, p: Point) =>

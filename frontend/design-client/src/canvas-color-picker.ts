@@ -7,7 +7,7 @@ import { displayColorHex, validColor } from './color'
 import { commitPendingEdits } from './pending-edits'
 import { desktopBridge } from './desktop'
 import { clearWholeTextRunColor } from './text'
-import { eyedropperReadout, formatPickerColor, parsePickerColor } from './color-field'
+import { convertEncoded, eyedropperReadout, formatPickerColor, parsePickerColor } from './color-field'
 import { rememberedGradientStop, rememberedPaintChannel, sampledPaintChannel, type GradientStopContext, type PaintChannel } from './eyedropper-target'
 import { interfacePreference } from './interface-preference'
 import { recentColorsStore } from './recent-colors'
@@ -521,7 +521,10 @@ function compositeHex(pixel: ArrayLike<number>, layers: readonly Backdrop[], off
 function pixelColor(pixel: ArrayLike<number>, canvas: HTMLCanvasElement, documentSpace?: string) {
   if (documentSpace === 'display-p3') {
     const rgb = compositeRgb(pixel, backdropLayers(canvas))
-    return formatPickerColor('display-p3', [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255], 8, undefined, 'display-p3')
+    // 2D presentation and readback buffers hold sRGB-encoded bytes; convert to
+    // Display P3 primaries instead of mislabeling sRGB bytes as P3 (#6757).
+    const p3 = convertEncoded([rgb[0] / 255, rgb[1] / 255, rgb[2] / 255], 'srgb', 'display-p3')
+    return formatPickerColor('display-p3', p3, 'full', undefined, 'display-p3')
   }
   return compositeHex(pixel, backdropLayers(canvas))
 }
@@ -1250,7 +1253,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       const delta = event.deltaY || event.deltaX
       if (!delta) return
       event.preventDefault(); event.stopPropagation()
-      applyLoupeSpan(spanRef.current + (delta < 0 ? 1 : -1))
+      applyLoupeSpan(spanRef.current + (delta < 0 ? 2 : -2))
     }
     const contextmenu=(event:MouseEvent)=>{
       if (editor.state.tool !== 'eyedropper') return

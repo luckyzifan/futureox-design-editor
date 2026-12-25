@@ -9,6 +9,8 @@ import { normalizePrototypeKey } from './prototype-triggers'
 import { parseBezierEasing, prototypeNeedsSchema12, prototypeNeedsSchema39, SPRING_PRESETS } from './prototype'
 import { prototypeNeedsSchema38 } from './schema-features'
 import { worldToScreen, type CanvasCamera } from './canvas-camera'
+import { useInterfacePreferences } from './interface-preference'
+import { SKETCH_RULER_SIZE, sketchToolbarBottom } from './sketch-layout-metrics'
 import type { PrototypeLink } from './canvas-navigation'
 import type { Editor } from './engine'
 import {
@@ -344,6 +346,7 @@ export function CanvasPrototypeInteractionPopover({
   onClose: () => void
 }) {
   const en = locale === 'en'
+  const { interfaceScale } = useInterfacePreferences()
   const [, bumpRevision] = useState(0)
   const document = editor.state.doc ?? documentProp
   const liveInteractions = prototypeCanvasInteractions(document, sourceId, uiMode === 'figma')
@@ -359,7 +362,7 @@ export function CanvasPrototypeInteractionPopover({
   const midWorld = { x: (link.from.x + link.to.x) / 2, y: (link.from.y + link.to.y) / 2 }
   const midScreen = worldToScreen(displayView, midWorld)
   const popW = 264
-  const minTop = (uiMode === 'sketch' ? 52 : 8) + (rulers ? 20 : 0)
+  const minTop = (uiMode === 'sketch' ? sketchToolbarBottom(interfaceScale) : 8) + (rulers ? SKETCH_RULER_SIZE : 0)
   const safeBottom = uiMode === 'figma' ? 64 : 16
   const availableHeight = Math.max(120, size.height - minTop - safeBottom)
   const popH = Math.max(120, Math.min(measuredHeight, availableHeight))

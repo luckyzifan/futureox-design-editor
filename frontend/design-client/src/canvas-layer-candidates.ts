@@ -82,7 +82,7 @@ export function canvasLayerCandidates(input: CanvasLayerCandidateInput): CanvasL
         id: entry.id, name: orderDocument.nodes[entry.id].name, locked: entry.locked, hidden: entry.hidden,
       }))
     : displayedIndex.query({
-        x: point.x - 3 / zoom, y: point.y - 3 / zoom, width: 6 / zoom, height: 6 / zoom,
+        x: point.x - 5 / zoom, y: point.y - 5 / zoom, width: 10 / zoom, height: 10 / zoom,
       }).reverse().filter(entry => {
         if (!pathAllowed(entry.id, true)) return false
         const node = shown.nodes[entry.id]

@@ -1,5 +1,6 @@
 import React, { lazy, memo, Suspense, useEffect, useMemo, useState } from 'react'
 import { screenToWorld, type CanvasCamera } from './canvas-camera'
+import { largeCameraRebase, rebaseBounds, rebaseMatrix, rebasePoint } from './canvas-rebase'
 import { SPACING_RED } from './canvas-measurements'
 import { hitPrototypeHead, jumpToNode, prototypeArrowPoints, type prototypeLinks } from './canvas-navigation'
 import { sketchNavigationIndex, sketchPrimaryInteraction } from './sketch-prototype-actions'
@@ -226,11 +227,23 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
     setHoveredEdgeId(null)
     setHoveredControl(null)
   }, [vectorNode?.id, state.tool])
-  const rebaseLarge = zoom > 0 && (Math.abs(displayView.x) > 1e5 || Math.abs(displayView.y) > 1e5)
-  const ox = rebaseLarge ? Math.floor(-displayView.x / zoom) : 0
-  const oy = rebaseLarge ? Math.floor(-displayView.y / zoom) : 0
-  const rebasedViewX = displayView.x + ox * zoom
-  const rebasedViewY = displayView.y + oy * zoom
+  const { ox, oy, viewX: rebasedViewX, viewY: rebasedViewY } = largeCameraRebase({ x: displayView.x, y: displayView.y, zoom })
+  const rebasedView: CanvasCamera = ox || oy ? { x: rebasedViewX, y: rebasedViewY, zoom } : displayView
+  const origin: Point | undefined = ox || oy ? { x: ox, y: oy } : undefined
+  const shiftMatrix = (m: Matrix) => rebaseMatrix(m, ox, oy)
+  const shiftPoint = (p: Point) => rebasePoint(p, ox, oy)
+  const shiftNetwork = (net: Network): Network =>
+    ox || oy
+      ? {
+          ...net,
+          vertices: net.vertices.map((v) => ({ ...v, x: v.x - ox, y: v.y - oy })),
+          edges: net.edges.map((e) => ({
+            ...e,
+            ...(e.c1 ? { c1: { x: e.c1.x - ox, y: e.c1.y - oy } } : {}),
+            ...(e.c2 ? { c2: { x: e.c2.x - ox, y: e.c2.y - oy } } : {}),
+          })),
+        }
+      : net
   const overlays: readonly VectorOverlayEntry[] = vectorNodes?.length
     ? vectorNodes
     : vectorNode?.network
@@ -495,13 +508,13 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
         <Suspense fallback={null}>
           <InteractiveCropSvg
             node={activeCropNode}
-            world={worldMatrix(state.doc, activeCropNode.id)}
+            world={shiftMatrix(worldMatrix(state.doc, activeCropNode.id))}
             zoom={zoom}
             imageHref={embeddedRasterUri(state.doc, cropFill.image) ?? cropFill.image}
             transform={cropImageTransform}
             viewport={{
-              x: -displayView.x / zoom,
-              y: -displayView.y / zoom,
+              x: -rebasedViewX / zoom,
+              y: -rebasedViewY / zoom,
               width: size.width / zoom,
               height: size.height / zoom,
             }}
@@ -519,7 +532,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
             onApply={() => finishImageCropEdit(editor)}
             screenToWorldPoint={(clientX, clientY) => {
               const r = hostRef.current?.getBoundingClientRect()
-              return screenToWorld(displayView, { x: clientX - (r?.left ?? 0), y: clientY - (r?.top ?? 0) })
+              return screenToWorld(rebasedView, { x: clientX - (r?.left ?? 0), y: clientY - (r?.top ?? 0) })
             }}
           />
         </Suspense>
@@ -527,7 +540,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
       {cropRect && dragRef.current?.kind === 'crop' && dragRef.current.node && state.doc.nodes[dragRef.current.node.id] && (
         <g
           data-testid="crop-overlay"
-          transform={matrixString(worldMatrix(state.doc, dragRef.current.node.id))}
+          transform={matrixString(shiftMatrix(worldMatrix(state.doc, dragRef.current.node.id)))}
           pointerEvents="none"
         >
           <path
@@ -544,7 +557,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
             marqueeChrome.chosen.map((entry, index) => {
               const corners = marqueeChrome.memberPoints[index]
               if (!corners?.length) return null
-              const points = corners.map((point) => `${point.x},${point.y}`).join(' ')
+              const points = corners.map((point) => `${point.x - ox},${point.y - oy}`).join(' ')
               return (
                 <polygon
                   key={entry.id}
@@ -562,7 +575,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
           <polygon
             data-testid="canvas-selection-outline"
             data-selection-role={marqueeChrome.chosen.length > 1 ? 'union' : 'object'}
-            points={marqueeChrome.corners.map((point) => `${point.x},${point.y}`).join(' ')}
+            points={marqueeChrome.corners.map((point) => `${point.x - ox},${point.y - oy}`).join(' ')}
             fill="none"
             stroke={selectionColor}
             strokeWidth={SELECTION_UNION_STROKE_PX}
@@ -571,15 +584,15 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
             shapeRendering="crispEdges"
           />
           {marqueeChrome.handles.map((handle) => (
-            <SelectionResizeHandle key={handle.index} handle={handle} zoom={zoom} figma={uiMode === 'figma'} />
+            <SelectionResizeHandle key={handle.index} handle={handle} zoom={zoom} figma={uiMode === 'figma'} origin={origin} />
           ))}
           <SelectionChromeChip
             testId="canvas-selection-size"
             centered
             tone="accent"
             opacity={1}
-            x={marqueeChrome.box.x + marqueeChrome.box.width / 2}
-            y={marqueeChrome.box.y + marqueeChrome.box.height + 21 / zoom}
+            x={marqueeChrome.box.x - ox + marqueeChrome.box.width / 2}
+            y={marqueeChrome.box.y - oy + marqueeChrome.box.height + 21 / zoom}
             text={marqueeChrome.size}
             size={10}
             zoom={zoom}
@@ -587,12 +600,14 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
           />
         </g>
       )}
-      {rubber && (
+      {rubber && (() => {
+        const rebasedRubber = rebaseBounds(rubber, ox, oy)
+        return (
         <g>
           {creationGhost ? null : (
             <>
               <rect
-                {...rubber}
+                {...rebasedRubber}
                 data-testid={dragRef.current?.kind === 'marquee' ? 'canvas-marquee' : undefined}
                 fill={dragRef.current?.kind === 'marquee' ? MARQUEE_FILL : 'none'}
                 stroke={dragRef.current?.kind === 'marquee' ? 'none' : SELECTION_BLUE}
@@ -607,7 +622,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
               {dragRef.current?.kind === 'marquee' && (
                 <path
                   data-testid="canvas-marquee-border"
-                  d={crispOutlinePath(boxPoints(rubber), displayView, SELECTION_UNION_STROKE_PX)}
+                  d={crispOutlinePath(boxPoints(rebasedRubber), rebasedView, SELECTION_UNION_STROKE_PX)}
                   fill={SELECTION_BLUE}
                   stroke="none"
                   shapeRendering="crispEdges"
@@ -621,15 +636,15 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
               const labelText = `${Number(rubber.width.toFixed(2))} × ${Number(rubber.height.toFixed(2))}`
               const pillW = (labelText.length * 6.8 + 14) / zoom
               const pillH = 20 / zoom
-              const viewMinX = (-displayView.x + 8) / zoom
-              const viewMaxX = (size.width - displayView.x - 8) / zoom
-              const viewMinY = (-displayView.y + 8) / zoom
-              const viewMaxY = (size.height - displayView.y - 8) / zoom
-              const rawCx = rubber.x + rubber.width / 2
+              const viewMinX = (-rebasedViewX + 8) / zoom
+              const viewMaxX = (size.width - rebasedViewX - 8) / zoom
+              const viewMinY = (-rebasedViewY + 8) / zoom
+              const viewMaxY = (size.height - rebasedViewY - 8) / zoom
+              const rawCx = rebasedRubber.x + rebasedRubber.width / 2
               const cx = viewMaxX - viewMinX > pillW ? Math.max(viewMinX + pillW / 2, Math.min(rawCx, viewMaxX - pillW / 2)) : rawCx
-              const belowY = rubber.y + rubber.height + 18 / zoom
+              const belowY = rebasedRubber.y + rebasedRubber.height + 18 / zoom
               const topY =
-                belowY + 5 / zoom > viewMaxY ? Math.max(viewMinY + pillH / 2, rubber.y - 10 / zoom) : belowY
+                belowY + 5 / zoom > viewMaxY ? Math.max(viewMinY + pillH / 2, rebasedRubber.y - 10 / zoom) : belowY
               return (
                 <g pointerEvents="none">
                   <rect x={cx - pillW / 2} y={topY - pillH * 0.72} width={pillW} height={pillH} rx={4 / zoom} fill={selectionColor} />
@@ -650,15 +665,16 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
               )
             })()}
         </g>
-      )}
+        )
+      })()}
       {!guides.surface &&
         (['x', 'y'] as const).map((axis) => {
           const guide = guides[axis]
           if (!guide) return null
           const d = crispSegmentPath(
-            axis === 'x' ? { x: guide.position, y: guide.start } : { x: guide.start, y: guide.position },
-            axis === 'x' ? { x: guide.position, y: guide.end } : { x: guide.end, y: guide.position },
-            displayView,
+            axis === 'x' ? { x: guide.position - ox, y: guide.start - oy } : { x: guide.start - ox, y: guide.position - oy },
+            axis === 'x' ? { x: guide.position - ox, y: guide.end - oy } : { x: guide.end - ox, y: guide.position - oy },
+            rebasedView,
             1,
           )
           if (!d) return null
@@ -682,10 +698,11 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
           zoom={zoom}
           crisp={uiMode === 'figma'}
           color={uiMode === 'sketch' ? sketchMeasureInk : SPACING_RED}
+          origin={origin}
         />
       )}
       {guides.distances && (
-        <MoveDistanceGuides distances={guides.distances} zoom={zoom} crisp={uiMode === 'figma'} color={sketchMeasureInk} />
+        <MoveDistanceGuides distances={guides.distances} zoom={zoom} crisp={uiMode === 'figma'} color={sketchMeasureInk} origin={origin} />
       )}
       {guides.dimensions && (
         <ResizeDimensionGuides
@@ -693,16 +710,22 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
           zoom={zoom}
           crisp={uiMode === 'figma'}
           color={sketchMeasureInk}
+          origin={origin}
         />
       )}
-      {pen && (
+      {pen && (() => {
+        const worldPen = !pen.id
+        const penNet = worldPen ? shiftNetwork(pen.network) : pen.network
+        const localCursor = penLocalCursor ? (worldPen ? shiftPoint(penLocalCursor) : penLocalCursor) : null
+        const outgoing = pen.outgoing ? (worldPen ? shiftPoint(pen.outgoing) : pen.outgoing) : undefined
+        return (
         <g
-          transform={pen.id ? matrixString(worldMatrix(state.doc, pen.id)) : undefined}
+          transform={pen.id ? matrixString(shiftMatrix(worldMatrix(state.doc, pen.id))) : undefined}
           pointerEvents="none"
           data-testid="pen-overlay"
         >
-          <path d={networkD(pen.network)} fill="none" stroke={PEN_BLUE} strokeWidth={1.5 / zoom} />
-          {pen.network.vertices.map((v) => (
+          <path d={networkD(penNet)} fill="none" stroke={PEN_BLUE} strokeWidth={1.5 / zoom} />
+          {penNet.vertices.map((v) => (
             <rect
               key={v.id}
               data-testid="pen-anchor"
@@ -716,34 +739,38 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
               strokeWidth={1 / zoom}
             />
           ))}
-          {affordance === 'close' && penLocalCursor && (
-            <circle cx={penLocalCursor.x} cy={penLocalCursor.y} r={7 / zoom} fill="none" stroke={PEN_BLUE} strokeWidth={1 / zoom} />
+          {affordance === 'close' && localCursor && (
+            <circle cx={localCursor.x} cy={localCursor.y} r={7 / zoom} fill="none" stroke={PEN_BLUE} strokeWidth={1 / zoom} />
           )}
-          {pen.outgoing &&
+          {outgoing &&
             pen.last &&
             (() => {
-              const from = pen.network.vertices.find((vertex) => vertex.id === pen.last)
+              const from = penNet.vertices.find((vertex) => vertex.id === pen.last)
               if (!from) return null
               return (
                 <g data-testid="pen-handle">
-                  <line x1={from.x} y1={from.y} x2={pen.outgoing.x} y2={pen.outgoing.y} stroke={PEN_BLUE} strokeWidth={1 / zoom} />
-                  <circle cx={pen.outgoing.x} cy={pen.outgoing.y} r={3.5 / zoom} fill="white" stroke={PEN_BLUE} strokeWidth={1 / zoom} />
+                  <line x1={from.x} y1={from.y} x2={outgoing.x} y2={outgoing.y} stroke={PEN_BLUE} strokeWidth={1 / zoom} />
+                  <circle cx={outgoing.x} cy={outgoing.y} r={3.5 / zoom} fill="white" stroke={PEN_BLUE} strokeWidth={1 / zoom} />
                 </g>
               )
             })()}
           {pen.last &&
             penLocalCursor &&
             (() => {
-              const from = pen.network.vertices.find((v) => v.id === pen.last)!
-              const aim = penShift ? apply(inverse(penMatrix), constrainToAngles(apply(penMatrix, from), cursor!)) : penLocalCursor
-              return <path d={penCurvePath(from, pen.outgoing, aim)} fill="none" stroke={PEN_BLUE} strokeWidth={1 / zoom} />
+              const rawFrom = pen.network.vertices.find((v) => v.id === pen.last)
+              const from = penNet.vertices.find((v) => v.id === pen.last)
+              if (!rawFrom || !from) return null
+              const rawAim = penShift && cursor ? apply(inverse(penMatrix), constrainToAngles(apply(penMatrix, rawFrom), cursor)) : penLocalCursor
+              const aim = worldPen ? shiftPoint(rawAim) : rawAim
+              return <path d={penCurvePath(from, outgoing, aim)} fill="none" stroke={PEN_BLUE} strokeWidth={1 / zoom} />
             })()}
         </g>
-      )}
+        )
+      })()}
       {textPathNode && (
         <TextPathHandlesSvg
           node={textPathNode}
-          matrix={worldMatrix(state.doc, textPathNode.id)}
+          matrix={shiftMatrix(worldMatrix(state.doc, textPathNode.id))}
           zoom={zoom}
           locale={locale}
           onDragStartOffset={(e) => onStartTextPathHandleDrag(textPathNode.id, 'offset', e)}
@@ -764,7 +791,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
         <rect
           key={entry.id}
           data-testid="prototype-hotspot"
-          transform={matrixString(entry.matrix)}
+          transform={matrixString(shiftMatrix(entry.matrix))}
           width={state.doc.nodes[entry.id].width}
           height={state.doc.nodes[entry.id].height}
           fill="none"
@@ -777,7 +804,8 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
       {links.map((link) => {
         const interactiveLink = !spaceHeld && state.tool === 'select' && (figmaPrototype || sketchInteraction)
         const activeLink = selectedLinkId === link.id || hoveredLinkId === link.id
-        const pathD = `M${link.from.x} ${link.from.y} C${link.c1.x} ${link.c1.y} ${link.c2.x} ${link.c2.y} ${link.to.x} ${link.to.y}`
+        const from = shiftPoint(link.from), c1 = shiftPoint(link.c1), c2 = shiftPoint(link.c2), to = shiftPoint(link.to)
+        const pathD = `M${from.x} ${from.y} C${c1.x} ${c1.y} ${c2.x} ${c2.y} ${to.x} ${to.y}`
         return (
           <g
             key={link.id}
@@ -816,13 +844,13 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
                 sketchHeadLink.targetId === link.targetId) && (
               <polygon
                 data-testid="prototype-link-arrow"
-                points={prototypeArrowPoints(link.to, link.c2, zoom).map((point) => `${point.x},${point.y}`).join(' ')}
+                points={prototypeArrowPoints(to, c2, zoom).map((point) => `${point.x},${point.y}`).join(' ')}
                 fill={prototypeLinkInk}
                 pointerEvents="none"
               />
             )}
             {link.label && (
-              <text x={link.to.x + 8 / zoom} y={link.to.y - 8 / zoom} fontSize={11 / zoom} fill={prototypeLinkInk} pointerEvents="none">
+              <text x={to.x + 8 / zoom} y={to.y - 8 / zoom} fontSize={11 / zoom} fill={prototypeLinkInk} pointerEvents="none">
                 {link.label}
               </text>
             )}

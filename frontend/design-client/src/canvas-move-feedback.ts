@@ -3,7 +3,10 @@ import type { InteractionPoseFeedback } from './kernel/interaction-layers'
 /** Compute the CSS transform string for an overlay element. Elements inside
  * `.selection-screen-chrome` (`zoom > 16`) live in pre-projected CSS screen
  * pixels rather than world coordinates, so world translations/matrices are
- * conjugated by the screen camera `S(p) = (p.x * z + vx, p.y * z + vy)`. */
+ * conjugated by the screen camera `S(p) = (p.x * z + vx, p.y * z + vy)`.
+ * Elements inside a large-coordinate rebased `<g>` (`data-canvas-pan-ox/oy`)
+ * live in shifted world space `p' = p - o`, so world matrices are conjugated
+ * by `T(-o) * M * T(o)` (#6749). */
 export function feedbackTransformForElement(
   element: Element,
   offset: { x: number; y: number },
@@ -29,6 +32,19 @@ export function feedbackTransformForElement(
         return `matrix(${a},${b},${c},${d},${sx},${sy})`
       }
       return `translate(${offset.x * z}px,${offset.y * z}px)`
+    }
+  }
+  const rebasedGroup = matrix && typeof element.closest === 'function'
+    ? element.closest<SVGElement>('[data-canvas-pan-ox],[data-canvas-pan-oy]')
+    : null
+  if (rebasedGroup && matrix) {
+    const ox = Number(rebasedGroup.getAttribute('data-canvas-pan-ox') || 0)
+    const oy = Number(rebasedGroup.getAttribute('data-canvas-pan-oy') || 0)
+    if ((ox || oy) && Number.isFinite(ox) && Number.isFinite(oy)) {
+      const [a, b, c, d, tx, ty] = matrix
+      const rx = tx + (a - 1) * ox + c * oy
+      const ry = ty + b * ox + (d - 1) * oy
+      return `matrix(${a},${b},${c},${d},${rx},${ry})`
     }
   }
   return matrix ? `matrix(${matrix.join(',')})` : `translate(${offset.x}px,${offset.y}px)`

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { AppSelect } from './AppSelect'
 import { useEditorPanelSlice } from './editor-selectors'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
+import { SKETCH_RULER_SIZE, sketchToolbarBottom } from './sketch-layout-metrics'
 import type { Editor } from './engine'
 import { changeAnnotation, changeComment } from './editor-mutation-policy'
 import { translateProfessional, useProfessionalDialogText } from './professional-dialog-messages'
@@ -713,7 +714,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
   viewport: { width: number; height: number }
 }) {
   const { tr } = useProfessionalDialogText()
-  const { uiMode, locale } = useInterfacePreferences()
+  const { uiMode, locale, interfaceScale } = useInterfacePreferences()
   const en = locale === 'en'
   const [text, setText] = useState('')
   const [categoryId, setCategoryId] = useState('')
@@ -814,7 +815,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
       </div>
     )
   }
-  const minTop = uiMode === 'sketch' ? 60 : 8
+  const minTop = uiMode === 'sketch' ? sketchToolbarBottom(interfaceScale) + 8 + (editor.state.rulers ? SKETCH_RULER_SIZE : 0) : 8
   const bottomMargin = uiMode === 'figma' ? 76 : 12
   const left = Math.max(8, Math.min(screen.x + 18, Math.max(8, viewport.width - COMMENT_POPOVER_WIDTH - 8)))
   const top = Math.max(minTop, Math.min(screen.y - 12, Math.max(minTop, viewport.height - COMMENT_POPOVER_HEIGHT - bottomMargin)))
@@ -946,7 +947,7 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
   viewport: { width: number; height: number }
 }) {
   const { tr } = useProfessionalDialogText()
-  const { uiMode } = useInterfacePreferences()
+  const { uiMode, interfaceScale } = useInterfacePreferences()
   const [text, setText] = useState('')
   const dirty = useRef(''), submitting = useRef(false), composing = useRef(false), offViewportRef = useRef(false)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -1035,7 +1036,7 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
   }
   const width = 264, height = 260
   const rulers = !!editor.state.rulers
-  const minTop = (uiMode === 'sketch' ? 52 : 8) + (rulers ? 20 : 0)
+  const minTop = (uiMode === 'sketch' ? sketchToolbarBottom(interfaceScale) : 8) + (rulers ? SKETCH_RULER_SIZE : 0)
   const bottomMargin = uiMode === 'figma' ? 76 : 16
   const left = Math.max(8, Math.min(screen.x + 18, Math.max(8, viewport.width - width - 8)))
   const top = Math.max(minTop, Math.min(screen.y - 12, Math.max(minTop, viewport.height - height - bottomMargin)))

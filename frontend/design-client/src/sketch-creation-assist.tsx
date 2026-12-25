@@ -1,4 +1,5 @@
 import { canvasDropFrame } from './canvas-drop'
+import { rebaseMatrix } from './canvas-rebase'
 import type { Drag } from './canvas-types'
 import { matrixString, worldMatrix } from './geometry'
 import type { UiMode } from './interface-preference'
@@ -32,7 +33,7 @@ function sketchTargetParent(doc: DesignDocument, page: string, tool: string, dra
 /** Sketch creation assist overlays: the highlighted target parent Frame plus
  * the F-tool's dashed preview of the last top-level Frame size. */
 export function SketchCreationAssist({
-  uiMode, doc, page, tool, drag, shapePreview, cursor, space, textEdit, lastFrame, hidePanChrome, selectionColor, zoom,
+  uiMode, doc, page, tool, drag, shapePreview, cursor, space, textEdit, lastFrame, hidePanChrome, selectionColor, zoom, origin,
 }: {
   uiMode: UiMode
   doc: DesignDocument
@@ -47,19 +48,21 @@ export function SketchCreationAssist({
   hidePanChrome: boolean
   selectionColor: string
   zoom: number
+  origin?: Point
 }) {
   if (hidePanChrome || uiMode !== 'sketch') return null
+  const ox = origin?.x ?? 0, oy = origin?.y ?? 0
   const parent = sketchTargetParent(doc, page, tool, drag, shapePreview, cursor, space, textEdit)
   const lastSize = tool === 'frame' && !drag && !space && !textEdit && cursor && lastFrame ? { ...cursor, ...lastFrame } : null
   if (!parent && !lastSize) return null
   return <>
     {parent && <rect data-testid="sketch-target-parent" data-node-id={parent.id} data-frame-id={parent.id}
       x={0} y={0} width={parent.width} height={parent.height}
-      transform={matrixString(parent.matrix)}
+      transform={matrixString(rebaseMatrix(parent.matrix, ox, oy))}
       fill={selectionColor} fillOpacity={0.06} stroke={selectionColor} strokeWidth={1}
       strokeDasharray={`${4 / zoom} ${3 / zoom}`} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
     {lastSize && <rect data-testid="sketch-frame-size-preview"
-      x={lastSize.x} y={lastSize.y} width={lastSize.width} height={lastSize.height}
+      x={lastSize.x - ox} y={lastSize.y - oy} width={lastSize.width} height={lastSize.height}
       fill="none" stroke={selectionColor} strokeWidth={1}
       strokeDasharray={`${4 / zoom} ${3 / zoom}`} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
   </>

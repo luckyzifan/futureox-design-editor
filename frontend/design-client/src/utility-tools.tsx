@@ -147,7 +147,10 @@ export function useUtilityTools(
   cutMatrix?: (id: string) => Matrix | null,
   onBoardPlaced?: (placement: BoardPlacement) => void,
   onTextPlaced?: (id: string) => void,
+  origin?: { x?: number; y?: number },
 ) {
+  const ox = origin?.x ?? 0
+  const oy = origin?.y ?? 0
   const { tr } = useProfessionalDialogText()
   const { uiMode, locale, sketchComments, sketchResolved, figmaComments, figmaAnnotations, figmaResolved } = useInterfacePreferences()
   const devMode = useFigmaDevMode()
@@ -825,13 +828,13 @@ export function useUtilityTools(
     drawing && drawing.points.length > 1 ? (
       <g pointerEvents="none" data-testid="utility-gesture">
         <polyline
-          points={drawing.points.map((p) => `${p.x},${p.y}`).join(' ')}
+          points={drawing.points.map((p) => `${p.x - ox},${p.y - oy}`).join(' ')}
           fill={drawing.tool === 'vector-lasso' ? '#0d99ff16' : 'none'}
           stroke={drawing.tool === 'measure' ? '#f24822' : drawing.tool === 'eraser' ? 'none' : PEN_BLUE}
           strokeWidth={1 / displayZoom}
         />
         {drawing.tool === 'eraser' && drawing.points.length > 0 && (
-          <circle data-testid="eraser-brush" cx={drawing.points.at(-1)!.x} cy={drawing.points.at(-1)!.y} r={ERASER_SCREEN_PX / displayZoom} fill="#0d99ff18" stroke={PEN_BLUE} strokeWidth={1 / displayZoom} />
+          <circle data-testid="eraser-brush" cx={drawing.points.at(-1)!.x - ox} cy={drawing.points.at(-1)!.y - oy} r={ERASER_SCREEN_PX / displayZoom} fill="#0d99ff18" stroke={PEN_BLUE} strokeWidth={1 / displayZoom} />
         )}
         {drawing.tool === 'measure' &&
           (() => {
@@ -839,8 +842,8 @@ export function useUtilityTools(
               b = drawing.points.at(-1)!
             return (
               <text
-                x={b.x + 8 / displayZoom}
-                y={b.y - 8 / displayZoom}
+                x={b.x - ox + 8 / displayZoom}
+                y={b.y - oy - 8 / displayZoom}
                 fontSize={12 / displayZoom}
                 fill="#d53613"
               >
@@ -872,8 +875,8 @@ export function useUtilityTools(
               data-testid="connector-port-dot"
               data-port-side={side}
               data-port-active={active ? 'true' : undefined}
-              cx={worldPt.x}
-              cy={worldPt.y}
+              cx={worldPt.x - ox}
+              cy={worldPt.y - oy}
               r={(active ? 5 : 4) / displayZoom}
               fill={active ? PEN_BLUE : '#ffffff'}
               stroke={PEN_BLUE}
@@ -888,6 +891,7 @@ export function useUtilityTools(
     <g data-testid="dev-measures">
       {devMeasures.map(measure => {
         const a = measure.from, b = measure.to
+        const ax = a.x - ox, ay = a.y - oy, bx = b.x - ox, by = b.y - oy
         const dx = b.x - a.x, dy = b.y - a.y
         const selected = selectedMeasure === measure.id
         const distance = Math.hypot(dx, dy)
@@ -904,14 +908,14 @@ export function useUtilityTools(
               // selects the line for Delete/Backspace.
               if (editor.state.tool !== 'measure') event.stopPropagation()
             }}>
-            <polyline points={`${a.x},${a.y} ${b.x},${b.y}`} fill="none" stroke="transparent"
+            <polyline points={`${ax},${ay} ${bx},${by}`} fill="none" stroke="transparent"
               strokeWidth={(selected ? 12 : 8) / Math.max(1e-6, displayZoom)} pointerEvents="stroke" />
-            <polyline points={`${a.x},${a.y} ${b.x},${b.y}`} fill="none"
+            <polyline points={`${ax},${ay} ${bx},${by}`} fill="none"
               stroke={selected ? '#d53613' : '#f24822'} strokeWidth={(selected ? 2 : 1) / Math.max(1e-6, displayZoom)}
               pointerEvents="none" />
-            <circle cx={a.x} cy={a.y} r={(selected ? 3 : 2) / Math.max(1e-6, displayZoom)} fill="#f24822" pointerEvents="none" />
-            <circle cx={b.x} cy={b.y} r={(selected ? 3 : 2) / Math.max(1e-6, displayZoom)} fill="#f24822" pointerEvents="none" />
-            <text x={b.x + 8 / displayZoom} y={b.y - 8 / displayZoom} fontSize={12 / displayZoom}
+            <circle cx={ax} cy={ay} r={(selected ? 3 : 2) / Math.max(1e-6, displayZoom)} fill="#f24822" pointerEvents="none" />
+            <circle cx={bx} cy={by} r={(selected ? 3 : 2) / Math.max(1e-6, displayZoom)} fill="#f24822" pointerEvents="none" />
+            <text x={bx + 8 / displayZoom} y={by - 8 / displayZoom} fontSize={12 / displayZoom}
               fill="#d53613" pointerEvents="none">{label}</text>
           </g>
         </g>
@@ -942,7 +946,7 @@ export function useUtilityTools(
             <g
               key={r.id}
               data-review-resolved={r.resolved || undefined}
-              transform={`translate(${p.x} ${p.y}) scale(${1 / zoom})`}
+              transform={`translate(${p.x - ox} ${p.y - oy}) scale(${1 / zoom})`}
               role="button"
               aria-label={`${tr(r.kind === 'annotation' ? '标注' : '评论')} ${i + 1}`}
               tabIndex={0}
