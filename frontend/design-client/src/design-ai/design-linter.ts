@@ -276,6 +276,11 @@ function resolvedNodeFills(node: DesignNode, system: DesignSystem | undefined): 
   return node.fills
 }
 
+function effectiveNodeOpacity(node: DesignNode, system: DesignSystem | undefined, modes: Record<string, string>): number {
+  const value = safeVariableValue(system, node.bindings?.opacity, modes)
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : node.opacity ?? 1
+}
+
 function topVisibleSolidFill(
   node: DesignNode,
   system: DesignSystem | undefined,
@@ -283,10 +288,7 @@ function topVisibleSolidFill(
 ): Rgba | null {
   const fills = resolvedNodeFills(node, system)
   if (!Array.isArray(fills) || fills.length === 0) return null
-  const boundNodeOpacity = safeVariableValue(system, node.bindings?.opacity, modes)
-  const nodeOpacity = typeof boundNodeOpacity === 'number' && Number.isFinite(boundNodeOpacity)
-    ? Math.max(0, Math.min(1, boundNodeOpacity))
-    : (node.opacity ?? 1)
+  const nodeOpacity = effectiveNodeOpacity(node, system, modes)
   for (let i = fills.length - 1; i >= 0; i--) {
     const p = fills[i]
     if (!p || !p.visible || p.kind !== 'solid') continue
@@ -303,6 +305,40 @@ function topVisibleSolidFill(
     return { r: base.r, g: base.g, b: base.b, a: alpha, ...(alpha === 1 && base.y !== undefined ? { y: base.y } : {}) }
   }
   return null
+}
+
+/** The kernel materializes explicit run colors as their own solid paints,
+ * except when a non-solid layer fill supplies the text appearance. */
+function worstTextContrast(
+  node: DesignNode, own: Rgba | null, bg: Rgba, system: DesignSystem | undefined,
+  modes: Record<string, string>, fontSize: number, weight: number, contrast: 'AA' | 'AAA' | undefined,
+): { ratio: number; minRatio: number; severity: LintSeverity } | undefined {
+  let worst: { ratio: number; minRatio: number; severity: LintSeverity } | undefined
+  const consider = (color: Rgba | null, size: number, w: number) => {
+    if (!color || color.a <= 0.01) return
+    const isLarge = size >= 24 || (size >= 56 / 3 && w >= 700)
+    const minRatio = contrast === 'AAA' ? (isLarge ? 4.5 : 7) : (isLarge ? 3 : 4.5)
+    const ratio = wcagContrastRatio(color, bg)
+    if (ratio < minRatio && (!worst || ratio < worst.ratio))
+      worst = { ratio, minRatio, severity: ratio < (isLarge ? 2.5 : 3.0) ? 'P0' : 'P1' }
+  }
+  const runs = node.textRuns
+  if (!runs?.length) { consider(own, fontSize, weight); return worst }
+  const text = node.text || ''
+  const nonSolid = resolvedNodeFills(node, system)?.some(p => p.visible && p.opacity > 0 && p.kind !== 'solid')
+  const opacity = effectiveNodeOpacity(node, system, modes)
+  let end = 0
+  for (const [index, run] of runs.entries()) {
+    if (/\S/.test(text.slice(end, run.start))) consider(own, fontSize, weight)
+    end = run.end
+    if (!/\S/.test(text.slice(run.start, run.end))) continue
+    const boundColor = safeVariableValue(system, node.bindings?.[`textRuns.${index}.color`], modes)
+    const override = nonSolid ? null : parseCssColor(typeof boundColor === 'string' ? boundColor : run.color)
+    const color = override ? { ...override, a: override.a * opacity } : own
+    consider(color, run.fontSize ?? fontSize, run.weight ?? weight)
+  }
+  if (/\S/.test(text.slice(end))) consider(own, fontSize, weight)
+  return worst
 }
 
 function isMultipleOf4(value: number): boolean {
@@ -422,22 +458,17 @@ export function lintDesignDocument(
           })
         }
 
-        if (ownSolid) {
-          // WCAG large text is 24px regular or 18.67px (56/3) bold in CSS px.
-          const isLarge = fontSize >= 24 || (fontSize >= 56 / 3 && weight >= 700)
-          const minRatio = options.contrast === 'AAA' ? (isLarge ? 4.5 : 7) : (isLarge ? 3 : 4.5)
-          const ratio = wcagContrastRatio(ownSolid, inheritedBg)
-          if (ratio < minRatio) {
-            const severity: LintSeverity = ratio < (isLarge ? 2.5 : 3.0) ? 'P0' : 'P1'
-            push({
-              rule: 'wcag-contrast',
-              severity,
-              nodeId: node.id,
-              nodeName: node.name,
-              message: `Contrast ratio ${ratio.toFixed(2)}:1 fails WCAG ${options.contrast ?? 'AA'} (${minRatio.toFixed(1)}:1 required).`,
-              suggestion: 'Darken the text fill or increase background contrast to meet WCAG AA.',
-            })
-          }
+        const failure = worstTextContrast(node, ownSolid, inheritedBg, doc.designSystem, modes, fontSize, weight, options.contrast)
+        if (failure) {
+          const { ratio, minRatio, severity } = failure
+          push({
+            rule: 'wcag-contrast',
+            severity,
+            nodeId: node.id,
+            nodeName: node.name,
+            message: `Contrast ratio ${ratio.toFixed(2)}:1 fails WCAG ${options.contrast ?? 'AA'} (${minRatio.toFixed(1)}:1 required).`,
+            suggestion: 'Darken the text fill or increase background contrast to meet WCAG AA.',
+          })
         }
 
         const text = (node.text || '').trim()
