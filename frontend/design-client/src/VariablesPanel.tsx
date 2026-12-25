@@ -192,7 +192,7 @@ const VariableCell = memo(function VariableCell({
             run('修改变量值', doc => writeValue(doc, resolved))
           }}
         />
-        {!easingPresets.some(([key]) => key === value) && <DraftInput editor={editor}
+        {!easingPresets.some(([key]) => key === value) && <DraftInput editor={editor} revertOnBlur={false}
           disabled={readOnly}
           aria-label={locale === 'en' ? `${variable.name} ${mode} curve` : `${variable.name} ${mode} 曲线`}
           value={String(value)} normalize={text => text.trim()} validate={literalValid}
@@ -211,7 +211,7 @@ const VariableCell = memo(function VariableCell({
             />
           </PendingEditContext.Provider>
         })()}
-        <DraftInput editor={editor} disabled={readOnly} aria-label={`${variable.name} ${mode}`} value={variable.kind === 'timing' ? `${value}ms` : variable.kind === 'color' && typeof value === 'string' && !gamutMark(value) && /^color\(/i.test(value.trim()) ? `#${paintReadout(value).toLowerCase()}` : String(value ?? '')} validate={literalValid}
+        <DraftInput editor={editor} revertOnBlur={false} disabled={readOnly} aria-label={`${variable.name} ${mode}`} value={variable.kind === 'timing' ? `${value}ms` : variable.kind === 'color' && typeof value === 'string' && !gamutMark(value) && /^color\(/i.test(value.trim()) ? `#${paintReadout(value).toLowerCase()}` : String(value ?? '')} validate={literalValid}
           normalize={text => { if (variable.kind !== 'number') return text; try { return String(parseVariableLiteral('number', text)) } catch { return text } }}
           title={tr(variable.kind === 'number' ? '支持有限小数与科学计数法；Enter 或失焦保存，Esc 取消' : variable.kind === 'color' ? '#RRGGBB 或受支持的 color()；Enter 或失焦保存，Esc 取消' : 'Enter 或失焦保存，Esc 取消')}
           onCommit={text => change('修改变量值', doc => writeValue(doc, parseVariableLiteral(variable.kind, text, managed)))} />

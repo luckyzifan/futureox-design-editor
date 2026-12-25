@@ -198,8 +198,13 @@ test('IME and invalid pending fields survive collection, filter and pagination a
   act(() => field.dispatchEvent(new dom.window.CompositionEvent('compositionend', { bubbles: true, data: '32' })))
   key(field, 'Enter'); expect(e.state.doc.designSystem!.variables.v0.values.Light).toBe(32)
   type(label('Spacing/0000 Light'), 'invalid')
+  const beforeInvalid=e.authoredDocument
   type(label('搜索变量'), '0041')
   expect(label('搜索变量').value).toBe(''); expect(label('Spacing/0000 Light').value).toBe('invalid')
+  expect(e.authoredDocument).toBe(beforeInvalid)
+  click(label('下一页变量'))
+  expect(label('Spacing/0000 Light').value).toBe('invalid')
+  expect(e.authoredDocument).toBe(beforeInvalid)
   key(label('Spacing/0000 Light'), 'Escape')
   type(label('搜索变量'), '0041')
   expect(mount.querySelectorAll('[data-variable-id]')).toHaveLength(1)
