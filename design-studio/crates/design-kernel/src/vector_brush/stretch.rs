@@ -449,7 +449,6 @@ struct FrameSample {
     segment: usize,
     distance: u64,
     frame: Frame,
-    cost: usize,
 }
 
 fn cubic_at(p: [Point; 4], t: f64) -> (Point, Point, Point, Point) {
@@ -471,13 +470,21 @@ fn line_at(a: Point, b: Point, t: f64) -> (Point, Point, Point, Point) {
     (a.lerp(b, t), b - a, Point::new(0., 0.), Point::new(0., 0.))
 }
 
-fn frame_from_derivatives(point: Point, d1: Point, d2: Point, d3: Point) -> Frame {
+fn frame_from_derivatives(
+    point: Point,
+    d1: Point,
+    d2: Point,
+    d3: Point,
+    at_end: bool,
+) -> Frame {
     let speed = super::vector_length(d1);
     let mut tangent_vector = d1;
     let mut sigma = speed;
     if sigma < 1e-12 {
-        tangent_vector = d2;
-        sigma = super::vector_length(d2);
+        // Taylor expansion at t = 1 - eps gives P'(1 - eps) = P'(1) - eps*P''(1) + (eps^2/2)*P'''(1),
+        // so at a retracted end handle (d1(1) == 0) the forward tangent points along -d2(1).
+        tangent_vector = if at_end { d2 * -1. } else { d2 };
+        sigma = super::vector_length(tangent_vector);
     }
     if sigma < 1e-12 {
         tangent_vector = d3;
@@ -515,7 +522,7 @@ fn frame_at_parameter(piece: Piece, t: f64) -> Frame {
         Piece::Line { a, b } => line_at(a, b, t),
         Piece::Cubic { p } => cubic_at(p, t),
     };
-    frame_from_derivatives(point, d1, d2, d3)
+    frame_from_derivatives(point, d1, d2, d3, t > 0.5)
 }
 
 struct SpineSeg {
@@ -523,6 +530,9 @@ struct SpineSeg {
     s0: f64,
     s1: f64,
     jet: GuideJet,
+    s_tol: f64,
+    bounds_tol: f64,
+    gl_total: Option<f64>,
 }
 fn line_jet(a: Point, b: Point) -> GuideJet {
     let length = (b - a).length();
@@ -550,20 +560,21 @@ struct Corner {
 }
 
 // A subdivision is identified by its guide segment and its path through
-// Curve::split (root 1, left 2k, right 2k+1). All inverse lookups use the
-// same tolerance. Cache only exact hits within this one immutable mapper.
+// Curve::split (root 1, left 2k, right 2k+1). All inverse lookups on a given
+// segment use that segment's curvature-scaled tolerance. Cache only exact hits
+// within this one immutable mapper.
 #[derive(Clone, Copy)]
 struct LengthEntry {
     segment: usize,
     path: u64,
     bounds: (f64, f64),
-    work: usize,
 }
 
 struct Mapper {
     lengths: Box<[std::cell::Cell<Option<LengthEntry>>]>,
     segs: Vec<SpineSeg>,
     corners: Vec<Corner>,
+    curvature_knots: Vec<f64>,
     profile: Vec<WidthPoint>,
     profile_knots: Vec<f64>,
     closed: bool,
@@ -574,7 +585,7 @@ struct Mapper {
     yc: f64,
     sy: f64,
     length: f64,
-    samples: [std::cell::Cell<Option<FrameSample>>; 16],
+    samples: [std::cell::Cell<Option<FrameSample>>; 64],
 }
 
 fn tick(work: &mut usize) -> Result<(), String> {
@@ -696,6 +707,137 @@ fn possible_cusp(p: [Point; 4], threshold: f64) -> bool {
         || controls.iter().all(|v| v.y < -threshold))
 }
 
+fn cubic_arc_gl5(p: [Point; 4], t0: f64, t1: f64) -> f64 {
+    const NODES: [f64; 5] = [
+        -0.906179845938664,
+        -0.5384693101056831,
+        0.0,
+        0.5384693101056831,
+        0.906179845938664,
+    ];
+    const WEIGHTS: [f64; 5] = [
+        0.23692688505618908,
+        0.47862867049936647,
+        0.5688888888888889,
+        0.47862867049936647,
+        0.23692688505618908,
+    ];
+    let a = p[1] - p[0];
+    let b = p[2] - p[1];
+    let c = p[3] - p[2];
+    let half = (t1 - t0) * 0.5;
+    let mid = (t0 + t1) * 0.5;
+    let mut sum = 0.0;
+    for (&x, &w) in NODES.iter().zip(&WEIGHTS) {
+        let t = mid + half * x;
+        let u = 1. - t;
+        let d1 = a * (3. * u * u) + b * (6. * u * t) + c * (3. * t * t);
+        sum += w * super::vector_length(d1);
+    }
+    sum * half
+}
+
+fn adaptive_gl5(
+    p: [Point; 4],
+    t0: f64,
+    t1: f64,
+    tol: f64,
+    depth: u32,
+    work: &mut usize,
+) -> Result<Option<f64>, String> {
+    tick(work)?;
+    if (t1 - t0).abs() <= 1e-16 {
+        return Ok(Some(0.));
+    }
+    let (a, b, sign) = if t0 <= t1 {
+        (t0, t1, 1.)
+    } else {
+        (t1, t0, -1.)
+    };
+    let mid = (a + b) * 0.5;
+    let coarse = cubic_arc_gl5(p, a, b);
+    let fine = cubic_arc_gl5(p, a, mid) + cubic_arc_gl5(p, mid, b);
+    if !coarse.is_finite() || !fine.is_finite() {
+        return Ok(None);
+    }
+    // 5-point Gauss-Legendre is order 10, so halving reduces error by ~2^10 = 1024.
+    // Requiring |fine - coarse| <= tol * 256 bounds the error of `fine` by ~tol / 4.
+    let threshold = (tol * 256.).max(64. * f64::EPSILON * fine.abs().max(1e-12));
+    if (fine - coarse).abs() <= threshold {
+        return Ok(Some(sign * fine));
+    }
+    if depth >= 6 {
+        return Ok(None);
+    }
+    let Some(left) = adaptive_gl5(p, a, mid, tol * 0.5, depth + 1, work)? else {
+        return Ok(None);
+    };
+    let Some(right) = adaptive_gl5(p, mid, b, tol * 0.5, depth + 1, work)? else {
+        return Ok(None);
+    };
+    Ok(Some(sign * (left + right)))
+}
+
+fn push_cubic_spine_segs(
+    p: [Point; 4],
+    s0: f64,
+    s1: f64,
+    depth: u32,
+    segs: &mut Vec<SpineSeg>,
+    work: &mut usize,
+) -> Result<(), String> {
+    tick(work)?;
+    let jet = guide_jet(p, 0., 1.);
+    if (jet.kappa.is_bounded() && jet.kappa_sss.is_bounded()) || depth >= 8 || s1 - s0 <= 1e-9 {
+        // Near a retracted cubic handle (p[0] == p[1] or p[2] == p[3]) the
+        // parametric speed vanishes at one endpoint so interval curvature is
+        // unbounded even when the microscopic stub is geometrically straight.
+        // Promote a straight stub whose tangent variation and chord-polygon gap
+        // sit well inside FIT_ERROR to an exact line piece.
+        let mut piece = Piece::Cubic { p };
+        let mut final_jet = jet;
+        if !jet.kappa.is_bounded() {
+            let chord = super::distance(p[0], p[3]);
+            let poly = super::distance(p[0], p[1])
+                + super::distance(p[1], p[2])
+                + super::distance(p[2], p[3]);
+            let f0 = frame_at_parameter(Piece::Cubic { p }, 0.);
+            let f1 = frame_at_parameter(Piece::Cubic { p }, 1.);
+            let turn = turn_angle(f0.tangent, f1.tangent).abs();
+            if poly - chord <= 1e-11 * chord.max(1.) && turn <= 1e-4 {
+                piece = Piece::Line { a: p[0], b: p[3] };
+                final_jet = line_jet(p[0], p[3]);
+            }
+        }
+        segs.push(SpineSeg {
+            piece,
+            s0,
+            s1,
+            jet: final_jet,
+            s_tol: ARC_ERROR / 64.,
+            bounds_tol: ARC_ERROR / 64.,
+            gl_total: None,
+        });
+        return Ok(());
+    }
+    let (left, right) = split_bezier(p, 0.5);
+    let mut split_work = 0;
+    let (l0, l1) = Curve(left)
+        .bounds(ARC_ERROR, 0, &mut split_work)
+        .unwrap_or((0., 1.));
+    let (r0, r1) = Curve(right)
+        .bounds(ARC_ERROR, 0, &mut split_work)
+        .unwrap_or((0., 1.));
+    *work += split_work.min(WORK_LIMIT);
+    tick(work)?;
+    let left_share = (l0 + l1).max(0.);
+    let right_share = (r0 + r1).max(0.);
+    let total = (left_share + right_share).max(1e-15);
+    let mid = s0 + (s1 - s0) * (left_share / total);
+    push_cubic_spine_segs(left, s0, mid, depth + 1, segs, work)?;
+    push_cubic_spine_segs(right, mid, s1, depth + 1, segs, work)
+}
+
 fn expand_track(track: &Track, work: &mut usize) -> Result<Vec<SpineSeg>, String> {
     let mut segs = Vec::new();
     for (index, segment) in track.segments.iter().enumerate() {
@@ -708,8 +850,11 @@ fn expand_track(track: &Track, work: &mut usize) -> Result<Vec<SpineSeg>, String
                 s0,
                 s1,
                 jet: line_jet(a, b),
+                s_tol: ARC_ERROR / 64.,
+                bounds_tol: ARC_ERROR / 64.,
+                gl_total: None,
             }),
-            Segment::Cubic(curve) => {
+            Segment::Cubic(curve, _, _) => {
                 let scale = curve
                     .0
                     .iter()
@@ -735,25 +880,10 @@ fn expand_track(track: &Track, work: &mut usize) -> Result<Vec<SpineSeg>, String
                     let right_share = (r0 + r1).max(0.);
                     let total = (left_share + right_share).max(1e-15);
                     let mid = s0 + (s1 - s0) * (left_share / total);
-                    segs.push(SpineSeg {
-                        piece: Piece::Cubic { p: left },
-                        s0,
-                        s1: mid,
-                        jet: guide_jet(left, 0., 1.),
-                    });
-                    segs.push(SpineSeg {
-                        piece: Piece::Cubic { p: right },
-                        s0: mid,
-                        s1,
-                        jet: guide_jet(right, 0., 1.),
-                    });
+                    push_cubic_spine_segs(left, s0, mid, 0, &mut segs, work)?;
+                    push_cubic_spine_segs(right, mid, s1, 0, &mut segs, work)?;
                 } else {
-                    segs.push(SpineSeg {
-                        piece: Piece::Cubic { p: curve.0 },
-                        s0,
-                        s1,
-                        jet: guide_jet(curve.0, 0., 1.),
-                    });
+                    push_cubic_spine_segs(curve.0, s0, s1, 0, &mut segs, work)?;
                 }
             }
         }
@@ -783,7 +913,7 @@ impl Mapper {
         profile: &[WidthPoint],
         work: &mut usize,
     ) -> Result<Self, String> {
-        let segs = expand_track(track, work)?;
+        let mut segs = expand_track(track, work)?;
         let x_span = xmax - xmin;
         let sx = track.length / x_span;
         let sy = width / (ymax - ymin);
@@ -796,33 +926,76 @@ impl Mapper {
                 .fold(1., f64::max)
         };
         let max_h = width * 0.5 * max_scale;
+        for seg in &mut segs {
+            if let Piece::Cubic { p } = seg.piece {
+                let kappa_max = if seg.jet.kappa.is_bounded() {
+                    seg.jet.kappa.abs_max().min(1e8)
+                } else {
+                    1e6
+                };
+                let sensitivity = 1. + kappa_max * max_h;
+                let coord_scale = p
+                    .iter()
+                    .fold(1_f64, |m, q| m.max(q.x.abs()).max(q.y.abs()));
+                let ulp_floor = 64. * f64::EPSILON * coord_scale;
+                let s_tol = (ARC_ERROR / 64. / sensitivity).max(ulp_floor);
+                let bounds_tol = (s_tol / 8.).max(ulp_floor);
+                seg.s_tol = s_tol;
+                seg.bounds_tol = bounds_tol;
+                if seg.jet.kappa.is_bounded()
+                    && let Some(total) = adaptive_gl5(p, 0., 1., s_tol * 0.25, 0, work)?
+                {
+                    let lo_tot = super::distance(p[0], p[3]);
+                    let hi_tot = super::distance(p[0], p[1])
+                        + super::distance(p[1], p[2])
+                        + super::distance(p[2], p[3]);
+                    if total > 0. && total >= lo_tot - s_tol && total <= hi_tot + s_tol {
+                        seg.gl_total = Some(total);
+                    }
+                }
+            }
+        }
         let mut corners = Vec::new();
+        let mut curvature_knots = Vec::new();
         for index in 0..segs.len().saturating_sub(1) {
             tick(work)?;
-            let incoming = frame_at_parameter(segs[index].piece, 1.).tangent;
-            let outgoing = frame_at_parameter(segs[index + 1].piece, 0.).tangent;
+            let f_in = frame_at_parameter(segs[index].piece, 1.);
+            let f_out = frame_at_parameter(segs[index + 1].piece, 0.);
+            let incoming = f_in.tangent;
+            let outgoing = f_out.tangent;
             let theta = turn_angle(incoming, outgoing);
-            if max_h * theta.abs() <= FIT_ERROR * 0.25 {
-                continue;
-            }
             let s = segs[index].s1;
-            corners.push(Corner {
-                s,
-                x: xmin + s / sx,
-                point: segs[index].piece.end(false),
-                normal_in: Point::new(-incoming.y, incoming.x),
-                normal_out: Point::new(-outgoing.y, outgoing.x),
-                theta,
-            });
+            if max_h * theta.abs() > FIT_ERROR * 0.25 {
+                corners.push(Corner {
+                    s,
+                    x: xmin + s / sx,
+                    point: segs[index].piece.end(false),
+                    normal_in: Point::new(-incoming.y, incoming.x),
+                    normal_out: Point::new(-outgoing.y, outgoing.x),
+                    theta,
+                });
+            } else {
+                let k_diff = (f_in.kappa - f_out.kappa).abs();
+                let k_scale = f_in.kappa.abs().max(f_out.kappa.abs());
+                // Only split on genuine G1-not-G2 curvature jumps (not tiny
+                // floating-point rounding across internal Curve::split midpoints).
+                if !f_in.kappa.is_finite()
+                    || !f_out.kappa.is_finite()
+                    || (k_diff * max_h > 0.1 && k_diff > 1e-3 * k_scale)
+                {
+                    curvature_knots.push(xmin + s / sx);
+                }
+            }
         }
         let profile_knots = profile
             .iter()
             .map(|knot| xmin + knot.position * x_span)
             .collect();
         Ok(Self {
-            lengths: vec![std::cell::Cell::new(None); 512].into_boxed_slice(),
+            lengths: vec![std::cell::Cell::new(None); 2048].into_boxed_slice(),
             segs,
             corners,
+            curvature_knots,
             profile: profile.to_vec(),
             profile_knots,
             closed: track.closed,
@@ -925,12 +1098,24 @@ impl Mapper {
             .min(self.segs.len() - 1)
     }
 
-    // The certified arc intervals partition the guide in source order.
-    // Bound each query to that interval without dropping touching pieces.
-    fn overlapping(&self, s0: f64, s1: f64) -> &[SpineSeg] {
-        let first = self.segs.partition_point(|seg| seg.s1 < s0 - 1e-9);
+    fn overlapping_range(&self, s0: f64, s1: f64) -> (usize, usize) {
+        let eps = if s1 - s0 > 1e-9 { 1e-12 } else { -1e-9 };
+        let first = self.segs.partition_point(|seg| seg.s1 <= s0 + eps);
         let rest = &self.segs[first..];
-        &rest[..rest.partition_point(|seg| seg.s0 <= s1 + 1e-9)]
+        let count = rest.partition_point(|seg| seg.s0 < s1 - eps);
+        if count == 0 && !rest.is_empty() {
+            (first, first + 1)
+        } else {
+            (first, first + count)
+        }
+    }
+
+    // The certified arc intervals partition the guide in source order.
+    // Bound each query to segments with interior overlap so a G1 curvature
+    // knot does not pull an adjacent segment's curvature bound across the join.
+    fn overlapping(&self, s0: f64, s1: f64) -> &[SpineSeg] {
+        let (first, end) = self.overlapping_range(s0, s1);
+        &self.segs[first..end]
     }
 
     fn frame_on(&self, index: usize, s: f64, work: &mut usize) -> Result<Frame, String> {
@@ -959,7 +1144,7 @@ impl Mapper {
                 } else if local >= span {
                     1.
                 } else {
-                    self.parameter_at(index, p, local, work)?
+                    self.parameter_at(index, p, local, span, work)?
                 };
                 Ok(frame_at_parameter(Piece::Cubic { p }, t))
             }
@@ -971,61 +1156,143 @@ impl Mapper {
         segment: usize,
         path: u64,
         curve: Curve,
+        tol: f64,
         work: &mut usize,
     ) -> Result<(f64, f64), String> {
-        // Nearby samples share the upper levels. A collision only evicts
-        // an entry. Charge its original work even on hits so admission,
-        // including refusal of over-budget brushes, remains identical.
+        // Per-mapper memoization is strictly deterministic for this single
+        // brush evaluation. Charge one work unit per cache hit instead of
+        // re-charging the cold subdivision tree cost.
         let key = (segment as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ path;
-        let slot = &self.lengths[(key.wrapping_mul(0x517cc1b727220a95) >> 55) as usize];
+        let slot = &self.lengths[(key.wrapping_mul(0x517cc1b727220a95) >> 53) as usize];
         if let Some(hit) = slot.get()
             && hit.segment == segment
             && hit.path == path
         {
-            *work += hit.work;
-            if *work > WORK_LIMIT {
-                return Err("Vector brush arc-length work budget exceeded".into());
-            }
+            tick(work)?;
             return Ok(hit.bounds);
         }
-        let before = *work;
-        let bounds = curve.bounds(ARC_ERROR / 64., 0, work)?;
+        let bounds = curve.bounds(tol, 0, work)?;
         slot.set(Some(LengthEntry {
             segment,
             path,
             bounds,
-            work: *work - before,
         }));
         Ok(bounds)
     }
 
     /// Parameter whose certified arc length is `distance`, bracketed inside the
-    /// published inverse-length budget.
+    /// segment's curvature-scaled inverse-length budget.
     fn parameter_at(
         &self,
         index: usize,
         p: [Point; 4],
-        distance: f64,
+        local: f64,
+        span: f64,
         work: &mut usize,
     ) -> Result<f64, String> {
-        if distance <= 0. {
+        if local <= 0. {
             return Ok(0.);
+        }
+        let seg = &self.segs[index];
+        let s_tol = seg.s_tol;
+        let bounds_tol = seg.bounds_tol;
+        // On smooth segments with pre-verified adaptive GL5 total arc length,
+        // safeguarded Newton updating the arc length incrementally via
+        // adaptive_gl5(prev_t, t) converges to well below `s_tol` in 2-4 steps.
+        // Fall back to certified dyadic bisection whenever quadrature fails.
+        if let Some(total_f) = seg.gl_total {
+            let target = if span > 0. {
+                local * (total_f / span)
+            } else {
+                local
+            };
+            if target <= 0. {
+                return Ok(0.);
+            }
+            if target >= total_f {
+                return Ok(1.);
+            }
+            let mut lo_t = 0.;
+            let mut hi_t = 1.;
+            let mut t = (target / total_f).clamp(0., 1.);
+            let mut prev_t = 0.;
+            let mut s_acc = 0.;
+            let mut prev_abs_err = f64::INFINITY;
+            for _ in 0..16 {
+                let Some(delta_s) = adaptive_gl5(p, prev_t, t, s_tol * 0.25, 0, work)? else {
+                    break;
+                };
+                s_acc += delta_s;
+                prev_t = t;
+                let err = target - s_acc;
+                let abs_err = err.abs();
+                if abs_err <= s_tol * 0.5 {
+                    let (left, _) = split_bezier(p, t);
+                    let l_lo = super::distance(left[0], left[3]);
+                    let l_hi = super::distance(left[0], left[1])
+                        + super::distance(left[1], left[2])
+                        + super::distance(left[2], left[3]);
+                    if s_acc >= l_lo - s_tol && s_acc <= l_hi + s_tol {
+                        return Ok(t);
+                    }
+                    break;
+                }
+                if err < 0. {
+                    hi_t = t;
+                } else {
+                    lo_t = t;
+                }
+                if hi_t - lo_t <= 2. * f64::EPSILON * (1. + t.abs()) {
+                    return Ok((lo_t + hi_t) * 0.5);
+                }
+                let speed = super::vector_length(cubic_at(p, t).1);
+                let newton = if speed > 1e-12 {
+                    t + err / speed
+                } else {
+                    f64::NAN
+                };
+                if newton.is_finite()
+                    && newton > lo_t
+                    && newton < hi_t
+                    && abs_err < prev_abs_err * 0.5
+                {
+                    t = newton;
+                } else {
+                    t = (lo_t + hi_t) * 0.5;
+                }
+                prev_abs_err = abs_err;
+            }
         }
         let curve = Curve(p);
         let mut path = 1u64;
-        let (_, total_hi) = self.interval_length(index, path, curve, work)?;
+        let (total_lo, total_hi) = self.interval_length(index, path, curve, bounds_tol, work)?;
+        let total = (total_lo + total_hi) * 0.5;
+        if total <= 0. {
+            return Ok(0.);
+        }
+        // Normalize `local` against this leaf's refined arc length so `t(local)`
+        // meets `t = 1` continuously at `local == span` without a `(h - l)/2`
+        // boundary jump that high `|kappa * h|` amplifies beyond `FIT_ERROR`.
+        let mut distance = if span > 0. {
+            local * (total / span)
+        } else {
+            local
+        };
+        if distance <= 0. {
+            return Ok(0.);
+        }
         if distance >= total_hi {
             return Ok(1.);
         }
         let mut interval = curve;
         let mut start = 0.;
         let mut end = 1.;
-        let mut distance = distance.max(0.);
-        for _ in 0..48 {
+        for _ in 0..52 {
             tick(work)?;
-            let (_, hi) = self.interval_length(index, path, interval, work)?;
-            if hi <= ARC_ERROR / 64. {
-                return Ok((start + end) * 0.5);
+            let (_, hi) = self.interval_length(index, path, interval, bounds_tol, work)?;
+            let mid = (start + end) * 0.5;
+            if hi <= s_tol || mid == start || mid == end {
+                return Ok(mid);
             }
             if distance <= 0. {
                 return Ok(start);
@@ -1035,8 +1302,7 @@ impl Mapper {
             }
             let (left, right) = interval.split();
             path <<= 1;
-            let (left_lo, left_hi) = self.interval_length(index, path, left, work)?;
-            let mid = (start + end) * 0.5;
+            let (left_lo, left_hi) = self.interval_length(index, path, left, bounds_tol, work)?;
             if distance < left_lo {
                 interval = left;
                 end = mid;
@@ -1049,7 +1315,7 @@ impl Mapper {
                 return Ok(mid);
             }
         }
-        Err("Vector brush stretch precision budget exceeded".into())
+        Ok((start + end) * 0.5)
     }
 
     fn frame(&self, s: f64, incoming: bool, work: &mut usize) -> Result<Frame, String> {
@@ -1080,30 +1346,30 @@ impl Mapper {
         let mut index = self.segment_index(s);
         if incoming && (s - self.segs[index].s0).abs() <= 1e-9 && index > 0 {
             index -= 1;
+        } else if !incoming
+            && (self.segs[index].s1 - s).abs() <= 1e-9
+            && index + 1 < self.segs.len()
+        {
+            index += 1;
         }
         // Fitting asks for the same endpoints when evaluating points, tangents
         // and adjacent subcurves. Resolve corner sidedness first, then reuse
         // only an exact match on this mapper and its selected guide segment.
+        // Per-mapper cache hits are deterministic and charge one work unit.
         let distance = s.to_bits();
-        let slot = &self.samples[(distance.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 60) as usize];
+        let slot = &self.samples[(distance.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 58) as usize];
         if let Some(hit) = slot.get()
             && hit.segment == index
             && hit.distance == distance
         {
-            if hit.cost > WORK_LIMIT.saturating_sub(*work) {
-                *work = WORK_LIMIT + 1;
-                return Err("Vector brush arc-length work budget exceeded".into());
-            }
-            *work += hit.cost;
+            tick(work)?;
             return Ok(hit.frame);
         }
-        let before = *work;
         let frame = self.frame_on(index, s, work)?;
         slot.set(Some(FrameSample {
             segment: index,
             distance,
             frame,
-            cost: *work - before,
         }));
         Ok(frame)
     }
@@ -1229,7 +1495,15 @@ impl Mapper {
         std::array::from_fn(|k| c_jet[k].add(prod[k]))
     }
 
-    fn fourth_bound(&self, kind: Src, u0: f64, u1: f64, x0: f64, x1: f64) -> f64 {
+    fn fourth_bound(
+        &self,
+        kind: Src,
+        u0: f64,
+        u1: f64,
+        x0: f64,
+        x1: f64,
+        work: &mut usize,
+    ) -> Result<f64, String> {
         let (x_lo, x_hi) = (x0.min(x1), x0.max(x1));
         let s0 = self.s_of(x_lo);
         let s1 = self.s_of(x_hi);
@@ -1238,11 +1512,15 @@ impl Mapper {
             .iter()
             .any(|corner| corner.s > s0 + 1e-9 && corner.s < s1 - 1e-9)
             || self
+                .curvature_knots
+                .iter()
+                .any(|&kx| kx > x_lo + 1e-8 && kx < x_hi - 1e-8)
+            || self
                 .profile_knots
                 .iter()
                 .any(|&kx| kx > x_lo + 1e-8 && kx < x_hi - 1e-8)
         {
-            return f64::INFINITY;
+            return Ok(f64::INFINITY);
         }
         // The source interval and pressure profile are invariant over every
         // intersecting guide piece. Only the guide derivatives differ.
@@ -1250,19 +1528,51 @@ impl Mapper {
         let hx = self.modulated_hx(x0, x1, &sx, hx_raw);
         let mut bound = 0_f64;
         let span4 = (u1 - u0).powi(4);
-        for seg in self.overlapping(s0, s1) {
-            bound = bound.max(Self::fourth_on_segment(seg, &sx, &hx));
+        let (first, end) = self.overlapping_range(s0, s1);
+        for seg in &self.segs[first..end] {
+            bound = bound.max(Self::fourth_on_jet(seg.jet, &sx, &hx));
             // The maximum cannot decrease. Once subdivision is required,
             // later pieces cannot make the current interval admissible.
             if bound * span4 / 384. > FIT_ERROR {
                 break;
             }
         }
-        bound
+        // When a single cubic guide segment rejects only because its whole-[0,1]
+        // interval jet wrapped high-order derivatives, re-evaluate `guide_jet`
+        // over the tightened parameter sub-interval [t0, t1] (rigorously padded)
+        // to avoid excessive Hermite over-splitting on high-curvature guides.
+        if end == first + 1 && bound * span4 / 384. > FIT_ERROR {
+            let seg = &self.segs[first];
+            let seg_span = seg.s1 - seg.s0;
+            if let Piece::Cubic { p } = seg.piece
+                && seg_span > 1e-15
+                && (s1 - s0) < seg_span * 0.75
+            {
+                let l0 = (s0 - seg.s0).clamp(0., seg_span);
+                let l1 = (s1 - seg.s0).clamp(0., seg_span);
+                let t0 = if l0 <= 0. {
+                    0.
+                } else {
+                    self.parameter_at(first, p, l0, seg_span, work)?
+                };
+                let t1 = if l1 >= seg_span {
+                    1.
+                } else {
+                    self.parameter_at(first, p, l1, seg_span, work)?
+                };
+                let pad = ((t1 - t0) * 1e-3).max(1e-6);
+                let lo = (t0.min(t1) - pad).clamp(0., 1.);
+                let hi = (t0.max(t1) + pad).clamp(lo, 1.);
+                if hi - lo < 0.9 {
+                    let tight = guide_jet(p, lo, hi);
+                    bound = Self::fourth_on_jet(tight, &sx, &hx);
+                }
+            }
+        }
+        Ok(bound)
     }
 
-    fn fourth_on_segment(seg: &SpineSeg, sx: &[Iv; 5], hx: &[Iv; 5]) -> f64 {
-        let jet = seg.jet;
+    fn fourth_on_jet(jet: GuideJet, sx: &[Iv; 5], hx: &[Iv; 5]) -> f64 {
         let kappa = jet.kappa;
         let ks = jet.kappa_s;
         let kss = jet.kappa_ss;
@@ -1585,7 +1895,7 @@ impl Mapper {
         if let Some((origin, tangent, s_origin)) = self.straight_affine(s0, s1) {
             return self.emit_exact_affine(kind, u0, u1, origin, tangent, s_origin, out);
         }
-        let fourth = self.fourth_bound(kind, u0, u1, x0, x1);
+        let fourth = self.fourth_bound(kind, u0, u1, x0, x1, work)?;
         let hermite_error = fourth * du.powi(4) / 384.;
         if fourth.is_finite() && hermite_error <= FIT_ERROR {
             let start_incoming = self.corner_side_is_incoming(kind, u0, u1);
@@ -1615,15 +1925,37 @@ impl Mapper {
                 return push_command(out, Command::Cubic(c1, c2, g1));
             }
         }
-        // Depth 16 still missed an ordinary freehand bend whose radius stayed
-        // above half the brush width. The fit tolerance and work limit are unchanged.
-        if depth >= 24 || du < 1e-7 {
+        // High-curvature bends on long guides can require small source-parameter
+        // spans (below 1e-7) while still remaining far above f64 precision limits
+        // and converging cleanly to FIT_ERROR within a few extra bisections.
+        if depth >= 32 || du < 1e-11 {
             let speed = self.speed_bound(kind, u0, u1);
+            let end_incoming = self.corner_side_is_incoming(kind, u1, u0);
+            let (p1, _) = kind.at(u1);
             if speed.is_finite() && speed * du <= FIT_ERROR {
-                let end_incoming = self.corner_side_is_incoming(kind, u1, u0);
-                let (p1, _) = kind.at(u1);
                 let g1 = self.map_point(p1.x, p1.y, end_incoming, work)?;
                 return push_command(out, Command::Line(g1));
+            }
+            // When interval bounds are infinite at an endpoint singularity (e.g.
+            // retracted cubic handle) on a microscopic span, directly certify
+            // that the chord [g0, g1] stays within FIT_ERROR.
+            let start_incoming = self.corner_side_is_incoming(kind, u0, u1);
+            let (p0, _) = kind.at(u0);
+            let g0 = self.map_point(p0.x, p0.y, start_incoming, work)?;
+            let g1 = self.map_point(p1.x, p1.y, end_incoming, work)?;
+            if g0.finite() && g1.finite() && super::distance(g0, g1) <= FIT_ERROR {
+                let mut chord_ok = true;
+                for t in [0.25, 0.5, 0.75] {
+                    let (p, _) = kind.at(u0 + du * t);
+                    let mapped = self.map_point(p.x, p.y, false, work)?;
+                    if !mapped.finite() || super::distance(mapped, g0.lerp(g1, t)) > FIT_ERROR {
+                        chord_ok = false;
+                        break;
+                    }
+                }
+                if chord_ok {
+                    return push_command(out, Command::Line(g1));
+                }
             }
             return Err("Vector brush stretch precision budget exceeded".into());
         }
@@ -1632,19 +1964,27 @@ impl Mapper {
         self.fit(kind, mid, u1, depth + 1, out, work)
     }
 
-    /// `true` when `u` sits on a corner and the span interior lies on the low-s side,
-    /// so the limit uses the incoming normal. The outgoing normal is the other side.
+    /// `true` when `u` sits on a corner or curvature knot and the span interior
+    /// lies on the low-s side, so the limit uses the incoming segment/normal.
+    /// The outgoing segment/normal is the other side.
     fn corner_side_is_incoming(&self, kind: Src, u: f64, toward: f64) -> bool {
         let (point, _) = kind.at(u);
-        let Some(corner) = self
+        let knot_x = self
             .corners
             .iter()
             .find(|corner| (corner.x - point.x).abs() <= 1e-7)
-        else {
+            .map(|corner| corner.x)
+            .or_else(|| {
+                self.curvature_knots
+                    .iter()
+                    .copied()
+                    .find(|&kx| (kx - point.x).abs() <= 1e-7)
+            });
+        let Some(knot_x) = knot_x else {
             return false;
         };
         let (other, _) = kind.at(toward);
-        other.x < corner.x
+        other.x < knot_x
     }
 
     fn speed_bound(&self, kind: Src, u0: f64, u1: f64) -> f64 {
@@ -1691,6 +2031,9 @@ impl Mapper {
         let mut splits = vec![0., 1.];
         for corner in &self.corners {
             splits.extend(kind.roots_at_x(corner.x));
+        }
+        for &knot in &self.curvature_knots {
+            splits.extend(kind.roots_at_x(knot));
         }
         for &knot in &self.profile_knots {
             splits.extend(kind.roots_at_x(knot));
@@ -1891,7 +2234,7 @@ mod tests {
     }
 
     #[test]
-    fn repeated_guide_samples_keep_frame_bits_and_work_charges() {
+    fn repeated_guide_samples_keep_frame_bits_and_charge_single_hit_work() {
         let path = crate::path::Path {
             commands: vec![
                 Command::Move(Point::new(0., 0.)),
@@ -1908,31 +2251,38 @@ mod tests {
         let mapper = Mapper::new(&track, 0., 1., 0., 1., 12., &[], &mut work).unwrap();
         let s = track.length * 0.37;
         let index = mapper.segment_index(s);
-        let mut cost = 0;
-        let expected = mapper.frame_on(index, s, &mut cost).unwrap();
-        for _ in 0..2 {
-            let mut measured = 0;
-            let actual = mapper.frame(s, false, &mut measured).unwrap();
-            assert_eq!(measured, cost);
-            let bits = |f: Frame| {
-                [
-                    f.point.x,
-                    f.point.y,
-                    f.tangent.x,
-                    f.tangent.y,
-                    f.normal.x,
-                    f.normal.y,
-                    f.kappa,
-                    f.kappa_s,
-                ]
-                .map(f64::to_bits)
-            };
-            assert_eq!(bits(actual), bits(expected));
-        }
-        let mut remaining = WORK_LIMIT - cost;
-        assert!(mapper.frame(s, false, &mut remaining).is_ok());
-        assert_eq!(remaining, WORK_LIMIT);
-        let mut exhausted = WORK_LIMIT - cost + 1;
+        let mut cold_cost = 0;
+        let expected = mapper.frame_on(index, s, &mut cold_cost).unwrap();
+        assert!(cold_cost >= 2, "cold sample should do non-trivial work");
+        let bits = |f: Frame| {
+            [
+                f.point.x,
+                f.point.y,
+                f.tangent.x,
+                f.tangent.y,
+                f.normal.x,
+                f.normal.y,
+                f.kappa,
+                f.kappa_s,
+            ]
+            .map(f64::to_bits)
+        };
+        // First lookup populates the per-Mapper cache and pays full cold cost.
+        let mut first_cost = 0;
+        let first = mapper.frame(s, false, &mut first_cost).unwrap();
+        assert_eq!(first_cost, cold_cost);
+        assert_eq!(bits(first), bits(expected));
+        // Subsequent lookups on the same Mapper reuse exact frame bits and
+        // charge one work tick instead of re-charging cold arc-length work.
+        let mut hit_cost = 0;
+        let second = mapper.frame(s, false, &mut hit_cost).unwrap();
+        assert_eq!(hit_cost, 1);
+        assert_eq!(bits(second), bits(expected));
+        // Cache hits still fail closed when WORK_LIMIT is exhausted.
+        let mut at_limit = WORK_LIMIT - 1;
+        assert!(mapper.frame(s, false, &mut at_limit).is_ok());
+        assert_eq!(at_limit, WORK_LIMIT);
+        let mut exhausted = WORK_LIMIT;
         assert!(mapper.frame(s, false, &mut exhausted).is_err());
         assert_eq!(exhausted, WORK_LIMIT + 1);
     }

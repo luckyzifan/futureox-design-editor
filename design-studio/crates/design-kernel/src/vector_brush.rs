@@ -10,7 +10,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-const LIMIT: usize = 100_000;
+const LIMIT: usize = 250_000;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -378,30 +378,40 @@ impl Curve {
         let (b0, b1) = b.measure_bounds(tol / 2., depth + 1, work)?;
         Ok((a0 + b0, a1 + b1))
     }
-    fn leaves(
+    /// Subdivide a cubic into bounded guide segments while certifying each
+    /// segment's exact arc-length bracket `(lo, hi)` within `length_tol`.
+    /// Capping per-edge leaf depth prevents 100k+ microscopic quadrature leaves
+    /// on long multi-edge guides while keeping the summed bracket width `<= ARC_ERROR`.
+    fn track_segments(
         self,
-        tol: f64,
+        length_tol: f64,
+        max_depth: u32,
         depth: u32,
         out: &mut Vec<Segment>,
         work: &mut usize,
     ) -> Result<(), String> {
         *work += 1;
-        if *work > WORK_LIMIT || out.len() >= 100000 {
+        if *work > WORK_LIMIT || out.len() >= 100_000 {
             return Err("Vector brush arc-length work budget exceeded".into());
         }
         let p = self.0;
         let lo = distance(p[0], p[3]);
         let hi = distance(p[0], p[1]) + distance(p[1], p[2]) + distance(p[2], p[3]);
-        if hi - lo <= tol {
-            out.push(Segment::Cubic(self));
+        if hi - lo <= length_tol {
+            out.push(Segment::Cubic(self, lo, hi));
+            return Ok(());
+        }
+        if depth >= max_depth {
+            let (l, h) = self.measure_bounds(length_tol, depth, work)?;
+            out.push(Segment::Cubic(self, l, h));
             return Ok(());
         }
         if depth >= 32 {
             return Err("Vector brush arc-length precision budget exceeded".into());
         }
         let (a, b) = self.split();
-        a.leaves(tol / 2., depth + 1, out, work)?;
-        b.leaves(tol / 2., depth + 1, out, work)
+        a.track_segments(length_tol / 2., max_depth, depth + 1, out, work)?;
+        b.track_segments(length_tol / 2., max_depth, depth + 1, out, work)
     }
     fn frame(self, u: f64) -> (Point, Point) {
         let p = self.0;
@@ -466,7 +476,7 @@ impl Curve {
 #[derive(Clone, Copy)]
 enum Segment {
     Line(Point, Point),
-    Cubic(Curve),
+    Cubic(Curve, f64, f64),
 }
 
 struct Track {
@@ -500,11 +510,15 @@ impl Track {
                 Command::Quad(ctrl, p) => {
                     let a = pen.lerp(ctrl, 2. / 3.);
                     let b = p.lerp(ctrl, 2. / 3.);
-                    segments.push(Segment::Cubic(Curve([pen, a, b, p])));
+                    if distance(pen, a) + distance(a, b) + distance(b, p) > 1e-12 {
+                        segments.push(Segment::Cubic(Curve([pen, a, b, p]), 0., 0.));
+                    }
                     pen = p;
                 }
                 Command::Cubic(a, b, p) => {
-                    segments.push(Segment::Cubic(Curve([pen, a, b, p])));
+                    if distance(pen, a) + distance(a, b) + distance(b, p) > 1e-12 {
+                        segments.push(Segment::Cubic(Curve([pen, a, b, p]), 0., 0.));
+                    }
                     pen = p;
                 }
                 Command::Close => {
@@ -549,10 +563,17 @@ impl Track {
             return Err("Vector brush requires one nondegenerate connected guide contour".into());
         }
         let tol = error / segments.len() as f64;
+        // Budget at most ~16k structural guide segments across the whole contour
+        // so long multi-edge paths never exceed the 100k segment ceiling while
+        // short/medium paths keep exact tight quadrature leaves.
+        let max_leaves_per_seg = (16_384 / segments.len().max(1)).clamp(8, 1024);
+        let max_depth = max_leaves_per_seg.ilog2();
         let mut refined = Vec::new();
         for s in segments {
             match s {
-                Segment::Cubic(c) => c.leaves(tol, 0, &mut refined, work)?,
+                Segment::Cubic(c, _, _) => {
+                    c.track_segments(tol, max_depth, 0, &mut refined, work)?
+                }
                 s => refined.push(s),
             }
         }
@@ -562,17 +583,12 @@ impl Track {
         let mut lower = 0.;
         let mut upper = 0.;
         for s in &segments {
-            let (l, h) = match s {
+            let (l, h) = match *s {
                 Segment::Line(a, b) => {
-                    let d = distance(*a, *b);
+                    let d = distance(a, b);
                     (d, d)
                 }
-                Segment::Cubic(c) => {
-                    let p = c.0;
-                    let l = distance(p[0], p[3]);
-                    let h = distance(p[0], p[1]) + distance(p[1], p[2]) + distance(p[2], p[3]);
-                    (l, h)
-                }
+                Segment::Cubic(_, l, h) => (l, h),
             };
             lower += l;
             upper += h;
@@ -605,7 +621,7 @@ impl Track {
                 let t = (b - a) * (1. / len);
                 Ok((a + t * delta, t))
             }
-            Segment::Cubic(c) => c.at_distance(delta, work),
+            Segment::Cubic(c, _, _) => c.at_distance(delta, work),
         }
     }
 }
@@ -1709,5 +1725,218 @@ mod tests {
             track.segments.len()
         );
         assert!(work < WORK_LIMIT);
+    }
+
+    fn test_network(points: &[(f64, f64)], closed: bool) -> Network {
+        serde_json::from_value(serde_json::json!({
+            "vertices": points.iter().enumerate().map(|(i, (x, y))| {
+                serde_json::json!({"id": i.to_string(), "x": x, "y": y})
+            }).collect::<Vec<_>>(),
+            "edges": (0..points.len() - usize::from(!closed)).map(|i| {
+                serde_json::json!({"id": format!("e{i}"), "from": i.to_string(), "to": ((i + 1) % points.len()).to_string()})
+            }).collect::<Vec<_>>(),
+            "fillRule": "nonzero"
+        }))
+        .unwrap()
+    }
+
+    fn test_stretch_brush(source: Network, width: f64) -> VectorBrush {
+        VectorBrush {
+            source,
+            mode: "stretch".into(),
+            direction: None,
+            width,
+            spacing: 10.,
+            seed: 0,
+            rotation: 0.,
+            rotation_variance: 0.,
+            scale_variance: 0.,
+            scatter: 0.,
+            follow_tangent: true,
+            source_bounds: None,
+            layers: vec![],
+            tilt_angle: 0.,
+            tilt_scale: 0.,
+            tilt_samples: vec![],
+        }
+    }
+
+    fn min_distance_to_contour(path: &Path, point: Point) -> f64 {
+        let flat = path.flatten(Transform::default(), 1e-6).unwrap();
+        let mut best = f64::MAX;
+        for contour in flat {
+            for window in contour.points.windows(2) {
+                let (a, b) = (window[0], window[1]);
+                let chord = b - a;
+                let denom = chord.dot(chord).max(1e-30);
+                let t = ((point - a).dot(chord) / denom).clamp(0., 1.);
+                best = best.min((point - a.lerp(b, t)).length());
+            }
+        }
+        best
+    }
+
+    #[test]
+    fn high_curvature_tight_stretch_stays_certified_and_renders() {
+        // Regression for #6844 (Vector 3743 / Vector 7500 / Vector 3811):
+        // High |kappa * h| on a tight cubic bend must scale arc-length inversion
+        // tolerance by 1 / (1 + |kappa| * max_h) so mapped samples stay within
+        // FIT_ERROR instead of failing `samples_ok` and exhausting fit depth.
+        let mut guide = test_network(&[(0., 0.), (12., 12.)], false);
+        guide.edges[0].c1 = Some(Point::new(0.02, 12.0));
+        guide.edges[0].c2 = Some(Point::new(0.08, 0.02));
+        let source = test_network(
+            &[
+                (0., -1.),
+                (25., -3.),
+                (50., -2.),
+                (75., -3.),
+                (100., -1.),
+                (100., 1.),
+                (75., 3.),
+                (50., 2.),
+                (25., 3.),
+                (0., 1.),
+            ],
+            true,
+        );
+        let brush = test_stretch_brush(source, 12.);
+        let mapped = paths(&guide, &brush).expect("high-curvature stretch must succeed");
+        assert!(mapped.commands.iter().any(|c| matches!(c, Command::Cubic(..))));
+
+        let doc: crate::scene::Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 15,
+            "id": "d",
+            "name": "HighCurvatureBrush",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["n"]}],
+            "nodes": {
+                "n": {
+                    "id": "n", "kind": "vector", "width": 40, "height": 40,
+                    "transform": [1, 0, 0, 1, 16, 16],
+                    "fills": [{"kind": "solid", "color": "#426bdf"}],
+                    "network": guide,
+                    "vectorBrush": brush
+                }
+            }
+        }))
+        .unwrap();
+        doc.validate().expect("document validation must pass");
+        let mut engine = crate::Engine::new();
+        engine
+            .load_document(&serde_json::to_string(&doc).unwrap())
+            .unwrap();
+        let opts = crate::RenderOptions {
+            page_id: "p".into(),
+            width: 64,
+            height: 64,
+            view: crate::View {
+                x: 0.,
+                y: 0.,
+                zoom: 1.,
+            },
+            transparent: true,
+            grid: false,
+            pixel_preview: None,
+            animation: None,
+            raster_profile: crate::fidelity::RasterProfile::FigmaSoftware,
+            interactive_effects: false,
+            checkerboard: false,
+        };
+        let rgba = engine.render(&opts).unwrap();
+        assert!(
+            rgba.chunks_exact(4).any(|p| p[3] > 0),
+            "rendered pixels must be non-empty"
+        );
+        assert!(!engine.compile_gpu(&opts).unwrap().curves.is_empty());
+    }
+
+    #[test]
+    fn g1_curvature_jump_and_long_multi_edge_guide_stay_within_budgets() {
+        // Regression for #6844 (Simplify / Hello):
+        // 1. G1-continuous / G2-discontinuous curvature jumps split at curvature knots
+        //    instead of straddling a derivative discontinuity in M(s).
+        // 2. A 128-edge curved guide with a 200-edge textured brush source stays
+        //    within Track leaf, work, and output budgets.
+        let mut pts = Vec::with_capacity(129);
+        for i in 0..=128 {
+            let x = i as f64 * 4.8;
+            let y = 80. + (i as f64 * 0.45).sin() * 42.;
+            pts.push((x, y));
+        }
+        let mut guide = test_network(&pts, false);
+        for (i, edge) in guide.edges.iter_mut().enumerate() {
+            let (x0, y0) = pts[i];
+            let (x1, y1) = pts[i + 1];
+            if i == 10 {
+                // High-curvature incoming bend (kappa ~ 450, matching Simplify's
+                // real G1-not-G2 join) meeting a flat G1-continuous outgoing edge.
+                edge.c1 = Some(Point::new(x0 + 1.5, y0));
+                edge.c2 = Some(Point::new(x1 - 0.15, y1));
+            } else if i == 11 {
+                edge.c1 = Some(Point::new(x0 + 2.0, y0));
+                edge.c2 = Some(Point::new(x1 - 2.0, y1));
+            } else {
+                let amp = if i % 2 == 0 { 18. } else { -18. };
+                edge.c1 = Some(Point::new(x0 + (x1 - x0) * 0.35, y0 + amp));
+                edge.c2 = Some(Point::new(x0 + (x1 - x0) * 0.65, y1 - amp));
+            }
+        }
+        let mut src_pts = Vec::with_capacity(200);
+        for i in 0..100 {
+            src_pts.push((i as f64, -4. - ((i % 7) as f64) * 0.25));
+        }
+        for i in (0..100).rev() {
+            src_pts.push((i as f64, 4. + ((i % 5) as f64) * 0.3));
+        }
+        let brush = test_stretch_brush(test_network(&src_pts, true), 16.);
+        let mapped = paths(&guide, &brush).expect("128-edge G1-jump brush must succeed");
+        assert!(mapped.commands.len() > 200);
+        assert!(mapped.commands.iter().any(|c| matches!(c, Command::Cubic(..))));
+    }
+
+    #[test]
+    fn retracted_bezier_handles_at_start_and_end_preserve_forward_tangent() {
+        // Regression for #6844 (Vector subpaths with p[0]==p[1] or p[2]==p[3]):
+        // At t=1 with d1(1)==0, forward tangent follows -d2(1) rather than +d2(1),
+        // avoiding a bogus 180-degree reversal arc and infinite-curvature stalls.
+        let mut guide = test_network(&[(0., 0.), (30., 12.), (60., 24.)], false);
+        guide.edges[0].c1 = Some(Point::new(10., 4.));
+        guide.edges[0].c2 = Some(Point::new(30., 12.));
+        guide.edges[1].c1 = Some(Point::new(30., 12.));
+        guide.edges[1].c2 = Some(Point::new(50., 20.));
+        let source = test_network(&[(-2., -1.), (2., -1.), (2., 1.), (-2., 1.)], true);
+        let brush = test_stretch_brush(source, 4.);
+        let mapped = paths(&guide, &brush).expect("retracted-handle stretch must succeed");
+        assert!(
+            !mapped.commands.iter().any(|c| matches!(
+                c,
+                Command::Arc { sweep, .. } if (sweep.abs() - std::f64::consts::PI).abs() < 0.1
+            )),
+            "collinear retracted handles must not emit a bogus 180-degree reversal arc"
+        );
+        let dir = Point::new(30., 12.) * (1. / 30_f64.hypot(12.));
+        let normal = Point::new(-dir.y, dir.x);
+        let expected = Point::new(30., 12.) + normal * 2.;
+        assert!(
+            min_distance_to_contour(&mapped, expected) < 1e-4,
+            "retracted-handle offset drifted from expected normal"
+        );
+    }
+
+    #[test]
+    fn zero_length_cubic_edge_is_skipped_while_all_degenerate_fails_closed() {
+        let mut guide = test_network(&[(0., 0.), (0., 0.), (40., 10.)], false);
+        guide.edges[0].c1 = Some(Point::new(0., 0.));
+        guide.edges[0].c2 = Some(Point::new(0., 0.));
+        guide.edges[1].c1 = Some(Point::new(15., 20.));
+        guide.edges[1].c2 = Some(Point::new(30., 20.));
+        let source = test_network(&[(-2., -1.), (2., -1.), (2., 1.), (-2., 1.)], true);
+        let brush = test_stretch_brush(source, 6.);
+        assert!(paths(&guide, &brush).is_ok());
+
+        let mut all_zero = test_network(&[(5., 5.), (5., 5.)], false);
+        all_zero.edges[0].c1 = Some(Point::new(5., 5.));
+        all_zero.edges[0].c2 = Some(Point::new(5., 5.));
+        assert!(paths(&all_zero, &brush).is_err());
     }
 }
