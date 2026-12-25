@@ -846,6 +846,7 @@ export class KernelClient {
   private interactionPoseMutated = false
   private interactionScope = 0
   private interactionRevision = 0
+  private cancelledPreviewIds = new Set<number>()
   private pending = new Map<
     number,
     {
@@ -1053,6 +1054,15 @@ export class KernelClient {
         if (e.data.gpuTile || e.data.tile?.gpuTile) this.releasePresented([e.data.gpuTile || e.data.tile.gpuTile])
         e.data.bitmap?.close()
         e.data.tileBitmap?.close()
+        // One-shot liveness renewal when a client-cancelled predecessor exits
+        // the serialized worker queue so the queued replacement keeps its full
+        // silence window; duplicate or unknown IDs never renew.
+        const terminalReply = !e.data.tile && e.data.gpuBuild === undefined &&
+          e.data.rasterProgress === undefined && e.data.workProgress === undefined &&
+          (e.data.error !== undefined || e.data.buffer !== undefined || e.data.backend !== undefined)
+        if (terminalReply && this.cancelledPreviewIds.delete(e.data.id)) {
+          this.renewPreviewWatchdogs()
+        }
         return
       }
       if (e.data.gpuBuild !== undefined) {
@@ -1233,7 +1243,15 @@ export class KernelClient {
     this.interactionSnapshot = undefined
     this.interactionPoseMutated = false
     this.sourceSnapshotToken = undefined
+    this.cancelledPreviewIds.clear()
     this.fail(effectiveError)
+  }
+  private trackCancelledPreview(id: number) {
+    if (this.cancelledPreviewIds.size >= 256) {
+      const oldest = this.cancelledPreviewIds.values().next().value
+      if (oldest !== undefined) this.cancelledPreviewIds.delete(oldest)
+    }
+    this.cancelledPreviewIds.add(id)
   }
   private renewPreviewWatchdogs(buildOwner?: number) {
     // One worker serializes viewport requests and can yield to interaction.
@@ -1790,6 +1808,7 @@ export class KernelClient {
       this.terminalDiagnostics.record('cancel',{requestId:id,reasonCode:2,channel:channel==='interaction'?1:0,generation:this.previewEpochs[channel],fillGeneration:this.tileFillEpoch})
       clearTimeout(pending.timer)
       this.pending.delete(id)
+      this.trackCancelledPreview(id)
       pending.reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))
     }
     this.worker?.postMessage({ command: 'cancel-preview', channel, executionPolicy: renderExecutionPolicy })
@@ -1840,6 +1859,7 @@ export class KernelClient {
           const pending = this.pending.get(id)
           if (!pending) return
           clearTimeout(pending.timer); this.pending.delete(id)
+          if (pending.preview) this.trackCancelledPreview(id)
           this.terminalDiagnostics.record('cancel', { requestId: id, reasonCode: 3 })
           this.worker?.postMessage({ command: 'cancel-request', requestId: id, executionPolicy: renderExecutionPolicy })
           reject(new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED))

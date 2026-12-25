@@ -2528,8 +2528,8 @@ self.onmessage = (e) => {
         }
         poseSession?.controller.abort();poseSession=undefined;pendingPose=undefined
       }
-      const kernel = await engine(),
-        start = performance.now()
+      const kernel = await engine(), start = performance.now()
+      if (backend === 'cpu' && !request.png && !request.readback && (request.options?.livePreview === true || !!request.options?.tileViewport)) reportWorkProgress(1)
       const retainInteraction = request.options?.retainInteractionGraph === true && request.options?.renderIntent === 'preview' && request.options?.livePreview === true &&
         !request.options?.tileViewport && allowsResidentSdr(executionPolicy) && !request.png &&
         !request.options?.exportFormat && !request.options?.exportRegion && !request.options?.pixelPreview
@@ -4921,9 +4921,9 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
           return
         }
       }
-      rendererCode=1
-      const t = performance.now()
+      rendererCode=1; const t = performance.now()
       await synchronizeDeferred()
+      if (!request.png && !request.readback && livePreview) reportWorkProgress(1)
       // PNG uses the standalone CPU API, including tagged 16-bit color output.
       // Do not materialize and transfer an unused full linear framebuffer.
       const linear = color && !request.png && (request.readback || executionPolicy.hdrCompositing)
