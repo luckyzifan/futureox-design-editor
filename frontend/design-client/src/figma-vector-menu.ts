@@ -7,6 +7,7 @@ import { splitVectorPaths } from './vector-split-paths'
 import { kernelPrepareVectorOffset } from './kernel/picking'
 import { editableNetwork, editablePointNetwork } from './editable-network'
 import { pointNetworkPatch } from './vector-point-corners'
+import { selectedVectorVertexEntries, vertexIdsForNode } from './vector-vertex-key'
 import { uid, type DesignDocument, type DesignNode, type Edge, type Network, type Point } from './model'
 
 /** Commands in Figma's Vector menu that operate on the selected path. The
@@ -39,9 +40,10 @@ function vectorNode(editor: Editor): DesignNode | undefined {
   return node && node.kind === 'vector' ? node : undefined
 }
 
-function selectedVertices(editor: Editor): string[] {
+function selectedVertices(editor: Editor, nodeId?: string): string[] {
   const state = editor.state
-  const ids = state.editingVertices?.length ? state.editingVertices : state.editingVertex ? [state.editingVertex] : []
+  const entries = selectedVectorVertexEntries(state.editingVertices, state.editingVertex)
+  const ids = nodeId ? vertexIdsForNode(entries, nodeId) : entries
   return [...new Set(ids)].filter(Boolean).slice(0, MAX_SELECTED_VERTICES)
 }
 
@@ -59,7 +61,7 @@ export function joinFigmaVectorEndpoints(editor: Editor): boolean {
   if (editor.state.tool !== 'vector') return false
   const node = vectorNode(editor)
   if (!node || (!node.network && !node.vectorGeometry?.cornerSource)) return false
-  const selection = selectedVertices(editor)
+  const selection = selectedVertices(editor, node.id)
   if (selection.length !== 2) return false
   const [first, second] = selection
   let network: Network
@@ -97,8 +99,8 @@ export function joinFigmaVectorEndpoints(editor: Editor): boolean {
   return editor.updatePointNetwork(node.id, joined, selection, '连接所选路径')
 }
 
-function smoothTargets(editor: Editor, network: Network): string[] {
-  const chosen = selectedVertices(editor).filter(id => network.vertices.some(vertex => vertex.id === id))
+function smoothTargets(editor: Editor, network: Network, nodeId?: string): string[] {
+  const chosen = selectedVertices(editor, nodeId).filter(id => network.vertices.some(vertex => vertex.id === id))
   if (chosen.length) return chosen
   const degrees = degree(network)
   return network.vertices.filter(vertex => degrees.get(vertex.id) === 2).map(vertex => vertex.id)
@@ -145,12 +147,12 @@ export function smoothJoinSelection(editor: Editor): boolean {
   if (!node || (!node.network && !node.vectorGeometry?.cornerSource)) return false
   let source: Network
   try { source = editablePointNetwork(node, false) } catch { return false }
-  const chosen = selectedVertices(editor)
+  const chosen = selectedVertices(editor, node.id)
   const network = structuredClone(source)
   if (chosen.length === 2 && joinEndpoints(network, chosen[0], chosen[1])) {
     return editor.updatePointNetwork(node.id, network, [], '平滑连接')
   }
-  const targets = smoothTargets(editor, network)
+  const targets = smoothTargets(editor, network, node.id)
   if (!targets.length || !changeCurveModes(network, targets, 'mirrored')) return false
   if (editor.state.tool === 'vector') return editor.updatePointNetwork(node.id, network, chosen, '平滑连接')
   const before = editor.state.doc
@@ -180,7 +182,7 @@ export function canDeleteAndHealSelection(editor: Editor): boolean {
   if (editor.state.tool !== 'vector') return false
   const entry = editableVectorEntry(editor)
   if (!entry) return false
-  return selectedVertices(editor).some(id => entry.network.vertices.some(vertex => vertex.id === id))
+  return selectedVertices(editor, entry.node.id).some(id => entry.network.vertices.some(vertex => vertex.id === id))
 }
 
 export function deleteAndHealSelection(editor: Editor): boolean {
@@ -188,7 +190,7 @@ export function deleteAndHealSelection(editor: Editor): boolean {
   const entry = editableVectorEntry(editor)
   if (!entry) return false
   const { node, network: sourceNetwork } = entry
-  const ids = selectedVertices(editor).filter(id => sourceNetwork.vertices.some(vertex => vertex.id === id))
+  const ids = selectedVertices(editor, node.id).filter(id => sourceNetwork.vertices.some(vertex => vertex.id === id))
   if (!ids.length) return false
   // pen-geometry works on a plain graph; an Immer draft Proxy cannot be
   // structured-cloned. Compute the healed graph first, then assign it once.

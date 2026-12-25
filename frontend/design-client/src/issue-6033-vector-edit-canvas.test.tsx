@@ -10,6 +10,7 @@ import { shortcutPreference } from './shortcut-preference'
 import { apply, worldMatrix } from './geometry'
 import { constrainToDirection } from './pen-geometry'
 import { endQuadTransform, requestQuadTransform } from './quad-transform-session'
+import { vectorVertexKey } from './vector-multi-edit'
 
 const bootstrap = await vi.hoisted(async () => {
   const { installDom } = await import('./test-dom')
@@ -291,7 +292,10 @@ test('group vector editing shows every shape, vertex marquee selects anchors, an
   await act(async () => pointer('pointermove', 450, 250))
   await runFrames()
   await act(async () => pointer('pointerup', 450, 250))
-  expect(new Set(editor.state.editingVertices ?? [])).toEqual(new Set(['a0', 'a1', 'a2', 'a3', 'b0', 'b1', 'b2', 'b3']))
+  expect(new Set(editor.state.editingVertices ?? [])).toEqual(new Set([
+    vectorVertexKey(a.id, 'a0'), vectorVertexKey(a.id, 'a1'), vectorVertexKey(a.id, 'a2'), vectorVertexKey(a.id, 'a3'),
+    vectorVertexKey(b.id, 'b0'), vectorVertexKey(b.id, 'b1'), vectorVertexKey(b.id, 'b2'), vectorVertexKey(b.id, 'b3'),
+  ]))
 
   const open = lineDocument()
   await render(open.doc)

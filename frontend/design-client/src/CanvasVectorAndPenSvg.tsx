@@ -14,6 +14,7 @@ import {
   SelectionChromeChip,
   SelectionResizeHandle,
 } from './CanvasChromePrimitives'
+import { safeInverseMatrix } from './canvas-sketch-pen-resume'
 import { editablePointNetwork } from './editable-network'
 import { embeddedRasterUri } from './raster-assets'
 import { useInterfacePreferences } from './interface-preference'
@@ -21,7 +22,7 @@ import type { Editor, EditorState } from './engine'
 import { apply, boxPoints, cubicAt, edgeD, inverse, matrixString, networkD, type vertexIndex, worldMatrix } from './geometry'
 import { cancelImageCropEdit, commitImageCropEdit, finishImageCropEdit, previewImageCrop } from './image-editing'
 import { ALIGNMENT_GUIDE, crispOutlinePath, crispSegmentPath } from './kernel/gpu/canvas-overlay'
-import type { Bounds, CurveMode, DesignNode, Matrix, Network, Paint, Point } from './model'
+import { identity, type Bounds, type CurveMode, type DesignNode, type Matrix, type Network, type Paint, type Point } from './model'
 import { toggleFigmaAnchorSmoothing } from './canvas-handle-double-click'
 import {
   anchorModeLabels,
@@ -44,6 +45,7 @@ import { TextPathHandlesSvg } from './TextPathOverlay'
 import { splitEdge } from './vector'
 import type { VectorOverlayEntry } from './vector-multi-edit'
 import { pointNetworkPatch } from './vector-point-corners'
+import { selectedVectorVertexEntries, vectorVertexKey, vertexIdsForNode } from './vector-vertex-key'
 
 const InteractiveCropSvg = lazy(() =>
   import('./ImageCropAndPlaceOverlay').then(({ InteractiveCropSvg }) => ({ default: InteractiveCropSvg })),
@@ -215,15 +217,11 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
   })()
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
   const [hoveredControl, setHoveredControl] = useState<string | null>(null)
-  const selectedVertices = state.editingVertices?.length
-    ? state.editingVertices
-    : state.editingVertex
-      ? [state.editingVertex]
-      : null
-  const selectedVertexSet = useMemo(
-    () => new Set(selectedVertices ?? []),
+  const selectedVertexEntries = useMemo(
+    () => selectedVectorVertexEntries(state.editingVertices, state.editingVertex),
     [state.editingVertices, state.editingVertex],
   )
+  const hasSelectedVertices = selectedVertexEntries.length > 0
   useEffect(() => {
     setHoveredEdgeId(null)
     setHoveredControl(null)
@@ -255,6 +253,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
           ? [matrix[0], matrix[1], matrix[2], matrix[3], matrix[4] - ox, matrix[5] - oy]
           : matrix
         const vertices = entry.vertices ?? vectorVertices
+        const nodeSelectedSet = hasSelectedVertices ? new Set(vertexIdsForNode(selectedVertexEntries, node.id)) : null
         return (
         <g key={node.id} transform={matrixString(displayMatrix)} pointerEvents={state.tool === 'pen' ? 'none' : undefined}>
           {network.edges.map((edge) => {
@@ -371,7 +370,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
               />
               {(['c1', 'c2'] as const).map((control) => {
                 const anchorId = control === 'c1' ? edge.from : edge.to
-                if (selectedVertexSet.size > 0 && !selectedVertexSet.has(anchorId) && !(uiMode === 'sketch' && measureAlt))
+                if (hasSelectedVertices && !nodeSelectedSet?.has(anchorId) && !(uiMode === 'sketch' && measureAlt))
                   return null
                 const p = edge[control]
                 if (!p) return null
@@ -417,8 +416,9 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
             const mode = explicitCurveMode(network, v.id)
             const degree = entry.degrees?.get(v.id) ?? vectorDegrees?.get(v.id) ?? 0
             const accent = selectionColor
-            const isSelected = selectedVertexSet.has(v.id)
-            const isHovered = vectorAnchorHover === v.id
+            const isSelected = !!nodeSelectedSet?.has(v.id)
+            const hoverKey = overlays.length > 1 ? vectorVertexKey(node.id, v.id) : v.id
+            const isHovered = vectorAnchorHover === hoverKey || (overlays.length === 1 && vectorAnchorHover === v.id)
             const half = (isHovered ? 5 : 4) / zoom
             return (
               <React.Fragment key={v.id}>
@@ -452,8 +452,8 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
                   strokeWidth={(isHovered ? 1.5 : 1) / zoom}
                   shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined}
                   style={{ cursor: 'move' }}
-                  onPointerEnter={() => onSetVectorAnchorHover(v.id)}
-                  onPointerLeave={() => onSetVectorAnchorHover((current) => (current === v.id ? null : current))}
+                  onPointerEnter={() => onSetVectorAnchorHover(hoverKey)}
+                  onPointerLeave={() => onSetVectorAnchorHover((current) => (current === hoverKey ? null : current))}
                   onContextMenu={onVectorContextMenu ? (e) => onVectorContextMenu(e, { nodeId: node.id, vertexId: v.id }) : undefined}
                   onPointerDown={(e) => {
                     e.stopPropagation()
@@ -693,9 +693,9 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
           color={sketchMeasureInk}
         />
       )}
-      {pen && (
+      {pen && (!pen.id || penMatrix.every(Number.isFinite)) && (
         <g
-          transform={pen.id ? matrixString(worldMatrix(state.doc, pen.id)) : undefined}
+          transform={pen.id ? matrixString(penMatrix) : undefined}
           pointerEvents="none"
           data-testid="pen-overlay"
         >
@@ -732,8 +732,10 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
           {pen.last &&
             penLocalCursor &&
             (() => {
-              const from = pen.network.vertices.find((v) => v.id === pen.last)!
-              const aim = penShift ? apply(inverse(penMatrix), constrainToAngles(apply(penMatrix, from), cursor!)) : penLocalCursor
+              const from = pen.network.vertices.find((v) => v.id === pen.last)
+              if (!from) return null
+              const inv = penShift && cursor ? (pen.id ? safeInverseMatrix(penMatrix) : identity()) : null
+              const aim = penShift && cursor && inv ? apply(inv, constrainToAngles(apply(penMatrix, from), cursor)) : penLocalCursor
               return <path d={penCurvePath(from, pen.outgoing, aim)} fill="none" stroke={PEN_BLUE} strokeWidth={1 / zoom} />
             })()}
         </g>

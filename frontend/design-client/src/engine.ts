@@ -105,6 +105,7 @@ import { remapCopiedConnector } from './clipboard-core'
 import { captureClipboardSourceParents, hasRestorableCutParent, restoreCutParentId } from './clipboard-cut-parents'
 import { applyEditableNetwork, editableNetwork, editablePointNetwork } from './editable-network'
 import { nextVectorEditLatch } from './figma-vector-edit'
+import { filterPointHistoryEntries } from './vector-vertex-key'
 import { defaultPencil, defaultBrush, defaultMarker, defaultTape, freehandToolActionLabel, DARK_PENCIL_COLOR, SKETCH_PENCIL_COLOR, type FreehandTool, type PencilSettings } from './freehand'
 import { drawBrushPresetId, reconcileDrawBrush } from './draw-brush-style'
 import { wrappedInsertion } from './layout-order'
@@ -2098,17 +2099,16 @@ export class Editor {
       selection[index] === id && doc.nodes[id]?.kind === 'vector' && doc.nodes[id].visible && !doc.nodes[id].locked))
       return { tool: activeVectorTool ?? 'vector', editingVertex: null, editingVertices: [] }
     const saved = !sketch && edit && edit.layer === id ? (redo ? edit.after : edit.before) : undefined
-    const current = activeVectorTool !== null && state.page === page &&
-      state.selection.length === 1 && id === state.selection[0]
-    if ((!saved && !current) || selection.length !== 1 || !doc.nodes[id]?.visible || doc.nodes[id].locked ||
-        !['vector','rectangle','ellipse','line','polygon','star'].includes(doc.nodes[id].kind)) return {}
-    let valid: Set<string>
-    try { valid = new Set(editablePointNetwork(doc.nodes[id],sketch).vertices.map(p => p.id)) }
-    catch { return {} } // An unsupported source stays selected outside point edit.
-    const points = edit && edit.layer === id ? (redo ? edit.after : edit.before) : state
-    const editingVertices = (points.editingVertices ?? []).filter(id => valid.has(id))
-    const editingVertex = points.editingVertex && valid.has(points.editingVertex) ? points.editingVertex : editingVertices[0] ?? null
-    return { tool: activeVectorTool ?? 'vector', editingVertices, editingVertex }
+    const sameSelection = state.selection.length === selection.length && selection.every((item, i) => state.selection[i] === item)
+    if ((!saved && !(activeVectorTool !== null && state.page === page && sameSelection)) || !selection.length) return {}
+    const validByNode = new Map<string, Set<string>>()
+    for (const nodeId of selection) {
+      const target = doc.nodes[nodeId]
+      if (!target?.visible || target.locked || !['vector','rectangle','ellipse','line','polygon','star'].includes(target.kind)) return {}
+      try { validByNode.set(nodeId, new Set(editablePointNetwork(target, sketch).vertices.map(p => p.id))) }
+      catch { return {} } // An unsupported source stays selected outside point edit.
+    }
+    return { tool: activeVectorTool ?? 'vector', ...filterPointHistoryEntries(validByNode, selection, edit && edit.layer === id ? (redo ? edit.after : edit.before) : state) }
   }
   private historyTool(source: EditorEditEvent['source']): Tool {
     const { tool } = this.state
@@ -2891,11 +2891,8 @@ export class Editor {
       selection,
     )
     if (this.state.tool === 'vector' || this.state.tool === 'bend' || this.state.tool === 'paint-bucket' || this.state.tool === 'cut') {
-      const target = this.state.selection.length === 1 ? this.state.doc.nodes[this.state.selection[0]] : undefined
-      if (!target || !target.visible || target.locked ||
-          !['vector', 'rectangle', 'ellipse', 'line', 'polygon', 'star'].includes(target.kind)) {
-        this.set({ tool: 'select', editingVertex: null, editingVertices: [] })
-      }
+      const validVector = this.state.selection.length > 0 && this.state.selection.every(id => { const t = this.state.doc.nodes[id]; return !!t && t.visible && !t.locked && ['vector', 'rectangle', 'ellipse', 'line', 'polygon', 'star'].includes(t.kind) })
+      if (!validVector) this.set({ tool: 'select', editingVertex: null, editingVertices: [] })
     }
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }

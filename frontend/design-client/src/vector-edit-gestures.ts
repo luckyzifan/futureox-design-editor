@@ -1,7 +1,8 @@
 import type { Drag } from './canvas-types'
+import { safeInverseMatrix } from './canvas-sketch-pen-resume'
 import type { Editor } from './engine'
 import { editablePointNetwork, materializeEditableNetwork } from './editable-network'
-import { apply, inverse, worldMatrix } from './geometry'
+import { apply, worldMatrix } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
 import { constrainToAngles, constrainToDirection, dragBezierHandle } from './pen-geometry'
 import type { DesignNode, Matrix, Network, Point } from './model'
@@ -10,6 +11,7 @@ import { nearestGeometrySnap } from './snap-to-geometry'
 import { beginVertexDrag, vectorTool } from './utility-tools'
 import { pointNetworkPatch } from './vector-point-corners'
 import { splitEdge } from './vector'
+import { vertexIdsForNode } from './vector-vertex-key'
 
 export type VectorVertexDragOptions = {
   shift: boolean
@@ -43,7 +45,9 @@ export function vectorVertexDragDelta(
         : Math.round(value / options.step) * options.step
     targetWorld = { x: snap(targetWorld.x), y: snap(targetWorld.y) }
   }
-  const target = apply(inverse(matrix), targetWorld)
+  const inv = safeInverseMatrix(matrix)
+  if (!inv) return { x: 0, y: 0 }
+  const target = apply(inv, targetWorld)
   return { x: target.x - anchor.x, y: target.y - anchor.y }
 }
 
@@ -81,7 +85,8 @@ export function previewVectorVertexDrag(
     const vertexId = drag.insertVertex
     if (!split || !vertexId) return true
     const matrix = worldMatrix(editor.state.doc, node.id, editor.parentMap())
-    const localFromWorld = inverse(matrix)
+    const localFromWorld = safeInverseMatrix(matrix)
+    if (!localFromWorld) return true
     const local = apply(localFromWorld, pointerWorld)
     const next = structuredClone(split)
     const anchor = next.vertices.find(vertex => vertex.id === vertexId)
@@ -128,7 +133,8 @@ export function previewVectorVertexDrag(
   const pointer = geometrySnap?.point ??
     (drag.kind === 'vertex' && vectorPointSnaps(editor.state.snapPixels, modifiers.ctrlKey, editor.state.view.zoom) ? kernelSnapPoint(pointerWorld) : pointerWorld)
   const matrix = worldMatrix(editor.state.doc, node.id, editor.parentMap())
-  const localFromWorld = inverse(matrix)
+  const localFromWorld = safeInverseMatrix(matrix)
+  if (!localFromWorld) return true
   const local = apply(localFromWorld, pointer)
   if (drag.kind === 'vertex') {
     const anchorId = drag.vertex
@@ -155,7 +161,8 @@ export function previewVectorVertexDrag(
       drag.vertexZeroOffset = true
       return true
     }
-    const ids = drag.vertices || (anchorId ? [anchorId] : [])
+    const scopedIds = drag.vertices ? vertexIdsForNode(drag.vertices, node.id) : []
+    const ids = scopedIds.length ? scopedIds : (anchorId ? [anchorId] : [])
     let plan = vertexPlans.get(drag)
     if (!plan) {
       plan = beginVertexDrag(network, ids)
