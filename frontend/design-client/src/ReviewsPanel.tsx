@@ -82,12 +82,11 @@ import {
   loadReviewEditedMap,
   recordReviewEditedAt,
   reviewEditKey,
+  reviewWorldPosition,
   saveReviewAuthorName,
 } from './review-export'
 export function reviewPoint(editor: Editor, review: LocalReview): Point {
-  return review.nodeId && editor.state.doc.nodes[review.nodeId]
-    ? apply(worldMatrix(editor.state.doc, review.nodeId), review.position)
-    : review.position
+  return reviewWorldPosition(editor.state.doc, review)
 }
 
 function saveLocalReview(
@@ -297,13 +296,13 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
     }
   }
   function exportCsv() {
-    const rows = filteredReviews.length ? filteredReviews : (s.doc.reviews || [])
-    const csv = exportReviewsToCsv(s.doc, rows, editedMap)
+    if (!filteredReviews.length) return
+    const csv = exportReviewsToCsv(s.doc, filteredReviews, editedMap)
     download(`${filename(s.doc.name)}-comments.csv`, new Blob([csv], { type: 'text/csv;charset=utf-8' }))
   }
   function exportMarkdown() {
-    const rows = filteredReviews.length ? filteredReviews : (s.doc.reviews || [])
-    const md = exportReviewsToMarkdown(s.doc, rows, editedMap, locale)
+    if (!filteredReviews.length) return
+    const md = exportReviewsToMarkdown(s.doc, filteredReviews, editedMap, locale)
     download(`${filename(s.doc.name)}-comments.md`, new Blob([md], { type: 'text/markdown;charset=utf-8' }))
   }
   return (
@@ -427,14 +426,14 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
           <button
             type="button"
-            disabled={!(s.doc.reviews?.length)}
+            disabled={!filteredReviews.length}
             onClick={exportCsv}
           >
             {tx('将评论导出为 CSV 格式…', 'Export comments as CSV…')}
           </button>
           <button
             type="button"
-            disabled={!(s.doc.reviews?.length)}
+            disabled={!filteredReviews.length}
             onClick={exportMarkdown}
           >
             {tx('导出 Markdown', 'Export Markdown')}

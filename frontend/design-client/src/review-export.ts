@@ -1,4 +1,6 @@
-import type { DesignDocument, LocalReview } from './model'
+import type { DesignDocument, LocalReview, Point } from './model'
+import { formatReviewCategoryLabel } from './annotation-constants'
+import { allParents, apply, worldMatrix } from './geometry'
 import { getDateTimeFormat } from './intl-text'
 
 const AUTHOR_STORAGE_KEY = 'futureox-review-author-name'
@@ -109,6 +111,58 @@ export function recordReviewEditedAt(
   return next
 }
 
+/** Resolve a review pin's canvas world coordinates. Layer-anchored reviews
+ * store node-local offsets; unanchored pins already store world coordinates. */
+export function reviewWorldPosition(
+  doc: DesignDocument,
+  review: Pick<LocalReview, 'nodeId' | 'position'>,
+  parents?: ReadonlyMap<string, string>,
+): Point {
+  if (review.nodeId && doc.nodes[review.nodeId]) {
+    return apply(worldMatrix(doc, review.nodeId, parents), review.position)
+  }
+  return review.position
+}
+
+function csvNumericCell(value: number): string {
+  if (!Number.isFinite(value)) return '0'
+  return String(Object.is(value, -0) ? 0 : value)
+}
+
+function reviewLocation(
+  doc: DesignDocument,
+  review: LocalReview,
+  parents: ReadonlyMap<string, string>,
+): { section: string; frame: string; layer: string } {
+  let section = ''
+  let frame = ''
+  let layer = ''
+  if (review.nodeId && doc.nodes[review.nodeId]) {
+    layer = doc.nodes[review.nodeId].name
+    for (let at: string | undefined = review.nodeId; at; at = parents.get(at)) {
+      const node = doc.nodes[at]
+      if (!node) break
+      if (!frame && node.kind === 'frame') frame = node.name
+      if (!section && node.kind === 'section') section = node.name
+      if (frame && section) break
+    }
+  }
+  return { section, frame, layer }
+}
+
+function reviewCategoryCsv(doc: DesignDocument, review: LocalReview): string {
+  if (!review.category) return ''
+  if (typeof review.category === 'string') {
+    const custom = doc.designSystem?.annotationCategories?.find(cat => cat.id === review.category)
+    return custom?.label ?? review.category
+  }
+  return review.category.label || review.category.id
+}
+
+function reviewPinnedProperties(review: LocalReview): readonly string[] {
+  return review.pinnedProperties ?? review.properties ?? []
+}
+
 /**
  * Export local comments & annotations to RFC 4180 CSV with formula-injection safety.
  */
@@ -118,24 +172,7 @@ export function exportReviewsToCsv(
   editedMap: Readonly<Record<string, number>> = {},
 ): string {
   const pageNames = new Map(doc.pages.map(p => [p.id, p.name]))
-  const parents = new Map<string, string>()
-  for (const node of Object.values(doc.nodes)) {
-    for (const child of node.children) parents.set(child, node.id)
-  }
-  const location = (review: LocalReview) => {
-    let section = ''
-    let frame = ''
-    if (review.nodeId && doc.nodes[review.nodeId]) {
-      for (let at: string | undefined = review.nodeId; at; at = parents.get(at)) {
-        const node = doc.nodes[at]
-        if (!node) break
-        if (!frame && node.kind === 'frame') frame = node.name
-        if (!section && node.kind === 'section') section = node.name
-        if (frame && section) break
-      }
-    }
-    return { section, frame }
-  }
+  const parents = allParents(doc)
   const header = [
     'Thread ID',
     'Page',
@@ -150,34 +187,43 @@ export function exportReviewsToCsv(
     'Created At',
     'Edited At',
     'Message',
+    'Layer',
+    'Category',
+    'Pinned Properties',
   ].map(csvEscapeCell).join(',')
 
   const lines: string[] = [header]
   for (const review of reviews) {
     const pageName = pageNames.get(review.pageId) || review.pageId
-    const { section, frame } = location(review)
+    const { section, frame, layer } = reviewLocation(doc, review, parents)
     const kindLabel = review.kind === 'annotation' ? 'Annotation' : 'Comment'
     const statusLabel = review.resolved ? 'Resolved' : 'Open'
-    const x = Math.round(review.position.x * 100) / 100
-    const y = Math.round(review.position.y * 100) / 100
+    const pos = reviewWorldPosition(doc, review, parents)
+    const x = Math.round(pos.x * 100) / 100
+    const y = Math.round(pos.y * 100) / 100
+    const category = reviewCategoryCsv(doc, review)
+    const pinnedProps = reviewPinnedProperties(review).join(', ')
     review.messages.forEach((m, index) => {
       const editedAt = editedMap[reviewEditKey(doc.id, review.id, m.id)]
-      const row = [
-        review.id,
-        pageName,
-        section,
-        frame,
-        kindLabel,
-        statusLabel,
-        String(x),
-        String(y),
-        String(index + 1),
-        m.author,
-        new Date(m.createdAt).toISOString(),
-        editedAt ? new Date(editedAt).toISOString() : '',
-        m.text,
+      const cells = [
+        csvEscapeCell(review.id),
+        csvEscapeCell(pageName),
+        csvEscapeCell(section),
+        csvEscapeCell(frame),
+        csvEscapeCell(kindLabel),
+        csvEscapeCell(statusLabel),
+        csvNumericCell(x),
+        csvNumericCell(y),
+        csvNumericCell(index + 1),
+        csvEscapeCell(m.author),
+        csvEscapeCell(new Date(m.createdAt).toISOString()),
+        csvEscapeCell(editedAt ? new Date(editedAt).toISOString() : ''),
+        csvEscapeCell(m.text),
+        csvEscapeCell(layer),
+        csvEscapeCell(category),
+        csvEscapeCell(pinnedProps),
       ]
-      lines.push(row.map(csvEscapeCell).join(','))
+      lines.push(cells.join(','))
     })
   }
   return `${lines.join('\r\n')}\r\n`
@@ -194,6 +240,7 @@ export function exportReviewsToMarkdown(
 ): string {
   const en = locale === 'en'
   const pageNames = new Map(doc.pages.map(p => [p.id, p.name]))
+  const parents = allParents(doc)
   const lines: string[] = [
     `# ${doc.name} — ${en ? 'Comments & Annotations' : '评论与标注'}`,
     '',
@@ -204,12 +251,27 @@ export function exportReviewsToMarkdown(
   ]
   for (const [idx, review] of reviews.entries()) {
     const pageName = pageNames.get(review.pageId) || review.pageId
+    const { section, frame, layer } = reviewLocation(doc, review, parents)
+    const breadcrumbParts = [section, frame, layer].filter((part, i, arr) => part && part !== arr[i - 1])
+    const breadcrumb = breadcrumbParts.length ? ` · ${breadcrumbParts.join(' / ')}` : ''
     const kind = review.kind === 'annotation' ? (en ? 'Annotation' : '标注') : (en ? 'Comment' : '评论')
     const status = review.resolved ? (en ? 'Resolved' : '已解决') : (en ? 'Open' : '未解决')
     const check = review.resolved ? 'x' : ' '
+    const pos = reviewWorldPosition(doc, review, parents)
+    const rx = Object.is(Math.round(pos.x), -0) ? 0 : Math.round(pos.x)
+    const ry = Object.is(Math.round(pos.y), -0) ? 0 : Math.round(pos.y)
     lines.push(
-      `## [${check}] #${idx + 1} · ${kind} (${status}) — ${pageName} (${Math.round(review.position.x)}, ${Math.round(review.position.y)})`,
+      `## [${check}] #${idx + 1} · ${kind} (${status}) — ${pageName}${breadcrumb} (${rx}, ${ry})`,
     )
+    const categoryLabel = review.category
+      ? formatReviewCategoryLabel(review.category, en, doc.designSystem?.annotationCategories)
+      : ''
+    const pinnedProps = reviewPinnedProperties(review)
+    if (categoryLabel || pinnedProps.length) {
+      lines.push('')
+      if (categoryLabel) lines.push(`- **${en ? 'Category' : '分类'}**: ${categoryLabel}`)
+      if (pinnedProps.length) lines.push(`- **${en ? 'Pinned properties' : '钉选属性'}**: ${pinnedProps.join(', ')}`)
+    }
     lines.push('')
     for (const m of review.messages) {
       const created = formatReviewTimestamp(m.createdAt, locale)

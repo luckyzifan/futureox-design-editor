@@ -58,7 +58,7 @@ export function SketchOverlayOptions({ editor, frame: frameProp, frames, source,
   const effective = effectiveSketchOverlay(doc, frame, source) ?? options
   const alignment = (document: DesignDocument) => overlayAlignment(
     effectiveSketchOverlay(document, document.nodes[frame.id], source ? document.nodes[source.id] : undefined)?.settings)
-  const align = alignment(doc), backdrop = sketchBackdrop(effective.backdrop, doc)
+  const align = alignment(doc), backdrop = sketchBackdrop(effective.backdrop, doc, frame.id)
   const editable = sketchWireSources(editor)
   const disabled = source ? !editable.includes(source.id) : !targets.every(target => editable.includes(target.id))
   const update = (write: (doc: DesignDocument, target: DesignNode) => void) =>

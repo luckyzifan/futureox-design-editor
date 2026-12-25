@@ -819,17 +819,19 @@ function pinFixedToViewport(
     const topMargin = Math.max(0, area.top - authored.top)
     const rightMargin = Math.max(0, authored.right - area.right)
     const leftMargin = Math.max(0, area.left - authored.left)
+    const resizedY = Math.abs((view.bottom - view.top) - (authored.bottom - authored.top)) > 1e-9
+    const resizedX = Math.abs((view.right - view.left) - (authored.right - authored.left)) > 1e-9
     let dy = 0
-    if (vertical === 'end' && area.bottom > view.bottom) dy = view.bottom - bottomMargin - area.bottom
+    if (vertical === 'end' && (resizedY || area.bottom > view.bottom)) dy = view.bottom - bottomMargin - area.bottom
     else if (vertical === 'start' && area.top < view.top) dy = view.top + topMargin - area.top
-    else if (vertical === 'center' && (area.top < view.top || area.bottom > view.bottom))
+    else if (vertical === 'center' && (resizedY || area.top < view.top || area.bottom > view.bottom))
       dy = view.top + (view.bottom - view.top) / 2 - (area.top + area.bottom) / 2
     else if (area.bottom <= view.top) dy = view.top - area.top
     else if (area.top >= view.bottom) dy = view.bottom - bottomMargin - area.bottom
     let dx = 0
-    if (horizontal === 'end' && area.right > view.right) dx = view.right - rightMargin - area.right
+    if (horizontal === 'end' && (resizedX || area.right > view.right)) dx = view.right - rightMargin - area.right
     else if (horizontal === 'start' && area.left < view.left) dx = view.left + leftMargin - area.left
-    else if (horizontal === 'center' && (area.left < view.left || area.right > view.right))
+    else if (horizontal === 'center' && (resizedX || area.left < view.left || area.right > view.right))
       dx = view.left + (view.right - view.left) / 2 - (area.left + area.right) / 2
     else if (area.right <= view.left) dx = view.left - area.left
     else if (area.left >= view.right) dx = view.right - rightMargin - area.right

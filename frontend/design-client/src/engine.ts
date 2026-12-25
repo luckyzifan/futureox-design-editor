@@ -31,7 +31,7 @@ import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemov
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { clipboardRenderSnapshot, type ClipboardRenderSnapshot } from './clipboard-render-snapshot'
 import { SelectionCommandError, assertStructuralParent, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
-import { absoluteSizing, clearNonLayoutSizing, reconcileWrappedSizing, restoreCanvasDropSizing } from './layout-sizing'
+import { absoluteSizing, clearNonLayoutSizing, reconcilePastedRoots, reconcileWrappedSizing, restoreCanvasDropSizing } from './layout-sizing'
 import { setLayoutProperties, switchToGridLayout } from './layout-properties'
 import { uprightTransformPatches } from './text-transform'
 import { hasFlippedFrameChanges, mirrorFlippedFrameNode } from './figma-flip'
@@ -4320,13 +4320,7 @@ export class Editor {
             breakOpenPageMaskChain(d, page.children, placedNode)
           }
         }
-        if (!deferSizingCleanup) {
-          const destinationNode = placeIn ? d.nodes[placeIn] : undefined
-          if (!(destinationNode?.layout && destinationNode.layout.mode !== 'none') && d.nodes[created].sizing) {
-            const sizing = clearNonLayoutSizing(d.nodes[created].sizing)
-            if (sizing) d.nodes[created].sizing = sizing
-          }
-        }
+        reconcilePastedRoots(d as DesignDocument, [created], placeIn ? d.nodes[placeIn] : undefined, !deferSizingCleanup)
         if (!d.colorManagement) sanitizeDocumentColorsForUnmanaged(d, false)
       })
       if (this.state.doc.nodes[created]?.instance) this.select([created])
@@ -4384,16 +4378,8 @@ export class Editor {
             breakOpenPageMaskChain(d, page.children, first)
           }
         }
+        reconcilePastedRoots(d as DesignDocument, placed, placeIn ? d.nodes[placeIn] : undefined, !deferSizingCleanup)
         if (!deferSizingCleanup) {
-          const destinationNode = placeIn ? d.nodes[placeIn] : undefined
-          const destinationHasLayout = !!destinationNode?.layout && destinationNode.layout.mode !== 'none'
-          if (!destinationHasLayout) for (const id of placed) {
-            const n = d.nodes[id]
-            if (n?.sizing) {
-              const sizing = clearNonLayoutSizing(n.sizing)
-              if (sizing) n.sizing = sizing
-            }
-          }
           if (placeIn) {
             const draftParents = allParents(d as DesignDocument)
             let insideComponent = false

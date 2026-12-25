@@ -264,6 +264,33 @@ export function absoluteSizing(sizing: DesignNode['sizing']): Sizing {
   return next
 }
 
+/** Rebase stale constraint reference frames and strip incompatible layout/grid
+ * placement fields when pasted roots enter a destination container (#7094). */
+export function reconcilePastedRoots(
+  doc: DesignDocument,
+  placed: readonly string[],
+  destinationNode: DesignNode | undefined,
+  cleanSizing: boolean,
+): void {
+  const layoutMode = destinationNode?.layout?.mode
+  const destinationHasLayout = !!layoutMode && layoutMode !== 'none'
+  for (const id of placed) {
+    const n = doc.nodes[id]
+    if (!n) continue
+    if (n.constraints) {
+      n.constraints = { ...n.constraints, referenceWidth: null, referenceHeight: null }
+    }
+    if (!cleanSizing || !n.sizing) continue
+    if (!destinationHasLayout) {
+      const sizing = clearNonLayoutSizing(n.sizing)
+      if (sizing) n.sizing = sizing
+    } else if (layoutMode !== 'grid') {
+      const next: Sizing = { ...n.sizing }
+      if (clearGridPlacement(next)) n.sizing = next
+    }
+  }
+}
+
 /** Transfer parent-level layout sizing from combined component variants onto
  * the new non-layout component set section, and strip non-layout sizing from
  * the reparented member variants (#7018). */

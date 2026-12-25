@@ -36,6 +36,18 @@ function isStickyNode(doc: DesignDocument, node: DesignNode) {
     readSketchNodeBinding(doc, node, PROTOTYPE_SCROLL_BEHAVIOR_KEY) === 'sticky'
 }
 
+function safeInverse(matrix: Matrix): Matrix | undefined {
+  const det = matrix[0] * matrix[3] - matrix[1] * matrix[2]
+  if (!Number.isFinite(det) || Math.abs(det) <= 1e-12) return undefined
+  try {
+    const inv = inverse(matrix)
+    return inv.every(Number.isFinite) ? inv : undefined
+  } catch (error) {
+    void error
+    return undefined
+  }
+}
+
 /** Pin a fixed child back onto the viewport edge its authored margins name.
  * Local coordinates match the scrolling frame's authored geometry. */
 function pinFixedChild(layer: DesignNode, rect: { x: number; y: number; width: number; height: number }, frameWidth: number, frameHeight: number, viewWidth: number, viewHeight: number) {
@@ -48,21 +60,33 @@ function pinFixedChild(layer: DesignNode, rect: { x: number; y: number; width: n
   const leftMargin = Math.max(0, area.left - authored.left)
   const vertical = layer.constraints?.vertical
   const horizontal = layer.constraints?.horizontal
+  const resizedY = Math.abs(viewHeight - frameHeight) > 1e-9
+  const resizedX = Math.abs(viewWidth - frameWidth) > 1e-9
   let dy = 0
-  if (vertical === 'end' && area.bottom > view.bottom) dy = view.bottom - bottomMargin - area.bottom
+  let targetHeight: number | undefined
+  if (vertical === 'end' && (resizedY || area.bottom > view.bottom)) dy = view.bottom - bottomMargin - area.bottom
   else if (vertical === 'start' && area.top < view.top) dy = view.top + topMargin - area.top
-  else if (vertical === 'center' && (area.top < view.top || area.bottom > view.bottom))
+  else if (vertical === 'center' && (resizedY || area.top < view.top || area.bottom > view.bottom))
     dy = view.top + (view.bottom - view.top) / 2 - (area.top + area.bottom) / 2
+  else if (vertical === 'stretch' && resizedY) {
+    dy = view.top + topMargin - area.top
+    targetHeight = Math.max(1, view.bottom - bottomMargin - (view.top + topMargin))
+  }
   else if (area.bottom <= view.top) dy = view.top - area.top
   else if (area.top >= view.bottom) dy = view.bottom - bottomMargin - area.bottom
   let dx = 0
-  if (horizontal === 'end' && area.right > view.right) dx = view.right - rightMargin - area.right
+  let targetWidth: number | undefined
+  if (horizontal === 'end' && (resizedX || area.right > view.right)) dx = view.right - rightMargin - area.right
   else if (horizontal === 'start' && area.left < view.left) dx = view.left + leftMargin - area.left
-  else if (horizontal === 'center' && (area.left < view.left || area.right > view.right))
+  else if (horizontal === 'center' && (resizedX || area.left < view.left || area.right > view.right))
     dx = view.left + (view.right - view.left) / 2 - (area.left + area.right) / 2
+  else if (horizontal === 'stretch' && resizedX) {
+    dx = view.left + leftMargin - area.left
+    targetWidth = Math.max(1, view.right - rightMargin - (view.left + leftMargin))
+  }
   else if (area.right <= view.left) dx = view.left - area.left
   else if (area.left >= view.right) dx = view.right - rightMargin - area.right
-  return { dx, dy }
+  return { dx, dy, targetWidth, targetHeight }
 }
 
 /** Sticky layers inside a nested scrolling viewport pin to that viewport's
@@ -195,12 +219,31 @@ export function nestedPrototypeView(
         const layer = nodes[child]
         if (!layer) continue
         if (layer.fixedToViewport) {
-          const { dx, dy } = pinFixedChild(layer, selectionParentBounds(doc, child), frame.width, frame.height, viewWidth, viewHeight)
-          if (dx || dy) {
+          const { dx, dy, targetWidth, targetHeight } = pinFixedChild(layer, selectionParentBounds(doc, child), frame.width, frame.height, viewWidth, viewHeight)
+          const axisAligned = layer.kind !== 'group' && Math.abs(layer.transform[1]) < 1e-9 && Math.abs(layer.transform[2]) < 1e-9
+          const scaleX = Math.abs(layer.transform[0])
+          const scaleY = Math.abs(layer.transform[3])
+          const nextWidth = targetWidth !== undefined && axisAligned && scaleX > 1e-9 ? targetWidth / scaleX : undefined
+          const nextHeight = targetHeight !== undefined && axisAligned && scaleY > 1e-9 ? targetHeight / scaleY : undefined
+          const resizedWidth = nextWidth !== undefined && Math.abs(nextWidth - layer.width) > 1e-9
+          const resizedHeight = nextHeight !== undefined && Math.abs(nextHeight - layer.height) > 1e-9
+          if (dx || dy || resizedWidth || resizedHeight) {
             const transform = layer.transform.slice() as DesignNode['transform']
             transform[4] += dx
             transform[5] += dy
-            shifted.set(child, { ...layer, transform })
+            const nextLayer: DesignNode = {
+              ...layer,
+              transform,
+              ...(resizedWidth ? { width: nextWidth } : {}),
+              ...(resizedHeight ? { height: nextHeight } : {}),
+            }
+            if ((resizedWidth || resizedHeight) && nextLayer.sizing) {
+              const nextSizing = { ...nextLayer.sizing }
+              if (resizedWidth && nextSizing.width === 'hug') nextSizing.width = 'fixed'
+              if (resizedHeight && nextSizing.height === 'hug') nextSizing.height = 'fixed'
+              nextLayer.sizing = nextSizing
+            }
+            shifted.set(child, nextLayer)
           }
           continue
         }
@@ -252,12 +295,10 @@ export function nestedPrototypeView(
         for (const ancId of item.ancestors) freezeAncestors.add(ancId)
         return [{ id: item.id, localDx, localDy }]
       })
-      if (!frame.clip || shifted.size || offset.x || offset.y || stickyDeltas.length || nestedFixedDeltas.length) {
+      const displaced = !!(shifted.size || offset.x || offset.y || stickyDeltas.length || nestedFixedDeltas.length)
+      if (!frame.clip || displaced) {
         if (nodes === doc.nodes) nodes = { ...nodes }
-        if (!frame.clip || offset.x || offset.y) {
-          const nextFrame = offset.x || offset.y ? freezeProjectedLayout({ ...frame, clip: true }) : { ...frame, clip: true }
-          nodes[id] = nextFrame
-        }
+        nodes[id] = displaced ? freezeProjectedLayout({ ...frame, clip: true }) : { ...frame, clip: true }
         for (const [child, node] of shifted) nodes[child] = node
         for (const ancId of freezeAncestors) {
           const anc = nodes[ancId]
@@ -290,8 +331,13 @@ type View = ReturnType<typeof nestedPrototypeView>
  * reached its edge. Convert screen deltas to the local axes of each layer. */
 export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[], point: Point, delta: Point, offsets: Offsets) {
   const table = new Map(entries.map(entry => [entry.id, entry]))
-  const inside = (entry: SceneEntry) => {
-    const layer = view.doc.nodes[entry.id], p = apply(inverse(entry.matrix), point)
+  const inside = (entry: SceneEntry | undefined) => {
+    if (!entry) return false
+    const layer = view.doc.nodes[entry.id]
+    if (!layer) return false
+    const inv = safeInverse(entry.matrix)
+    if (!inv) return false
+    const p = apply(inv, point)
     const range = view.ranges.get(entry.id)
     const width = range?.viewport?.width ?? range?.width ?? layer.width, height = range?.viewport?.height ?? range?.height ?? layer.height
     return p.x >= 0 && p.y >= 0 && p.x <= width && p.y <= height
@@ -301,9 +347,10 @@ export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[]
     const entry = entries[index], range = view.ranges.get(entry.id)
     if (!range || parentChain && !parentChain.includes(entry.id) || !inside(entry)) continue
     const ancestors = entry.id === view.root ? [] : entry.ancestors.slice(entry.ancestors.indexOf(view.root) + 1)
-    if (ancestors.some(id => view.doc.nodes[id].clip && !inside(table.get(id)!))) continue
+    if (ancestors.some(id => view.doc.nodes[id]?.clip && !inside(table.get(id)))) continue
+    const inv = safeInverse(entry.matrix)
+    if (!inv) continue
     parentChain = ancestors
-    const inv = inverse(entry.matrix)
     const rawDx = inv[0] * delta.x + inv[2] * delta.y
     const rawDy = inv[1] * delta.x + inv[3] * delta.y
     const mode = view.doc.nodes[entry.id].prototypeOverflow
@@ -334,7 +381,10 @@ export function nestedPrototypeClip(view: View, table: ReadonlyMap<string, Scene
   for (const id of entry.ancestors) {
     const range = view.ranges.get(id)
     if (!range) continue
-    const matrix = inverse(table.get(id)!.matrix)
+    const ancestor = table.get(id)
+    if (!ancestor) continue
+    const matrix = safeInverse(ancestor.matrix)
+    if (!matrix) return 'inset(100%)'
     polygon ??= boxPoints(entry.bounds)
     for (const distance of [
       (p: Point) => p.x, (p: Point) => range.width - p.x,

@@ -239,7 +239,7 @@ export function selectionColors(
 export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color: string, detach = false, doc?: DesignDocument) {
   const detachedFields = new Set<string>()
   let detachedBinding = false
-  let detachedOverriddenStyleRefs = false
+  let detachedStyleRefs = false
   for (const use of uses.filter(use => use.id === node.id)) {
     if (use.linked && !detach) throw new Error('请先将引用颜色转为本地颜色')
     if (detach) {
@@ -256,13 +256,15 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
           delete node.styleRefs.fills
           delete node.sketchLayerStyleOverridden
           if (!Object.keys(node.styleRefs).length) delete node.styleRefs
-          detachedOverriddenStyleRefs = true
+          detachedStyleRefs = true
           detachedFields.add('fills')
           if (styleField) detachedFields.add(styleField)
           if (layerStyle?.strokes?.length) detachedFields.add('strokes')
           if (layerStyle?.effects?.length) detachedFields.add('effects')
         } else {
-          detachSharedStyleFieldInDraft(node, resolvedStyle.styleField, doc)
+          if (detachSharedStyleFieldInDraft(node, resolvedStyle.styleField, doc)) {
+            detachedStyleRefs = true
+          }
           detachedFields.add(resolvedStyle.styleField)
           if (styleField) detachedFields.add(styleField)
           if (resolvedStyle.styleField === 'fills') {
@@ -303,8 +305,9 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
         else if (field === 'effects') nextFields.effects = cloneValue(node.effects)
         else if (field === 'textRuns' && node.textRuns) nextFields.textRuns = cloneValue(node.textRuns)
       }
-      if (detachedOverriddenStyleRefs) {
+      if (detachedStyleRefs) {
         nextFields.styleRefs = node.styleRefs && Object.keys(node.styleRefs).length ? { ...node.styleRefs } : {}
+        if (detachedFields.has('fills')) delete nextFields.sketchLayerStyleOverridden
       }
       if (detachedBinding) {
         nextFields.bindings = node.bindings && Object.keys(node.bindings).length ? { ...node.bindings } : {}
@@ -327,7 +330,10 @@ function opacityTarget(
   if ((use.linked && !allowLinkedVariable) || node.bindings?.[use.path.replace(/color$/, 'opacity')]) return
   const parts = use.path.split('.')
   const [channel, index, tail] = parts
-  if (channel === 'effects' && tail === 'color') return node.effects[Number(index)]
+  if (channel === 'effects' && (tail === 'color' || (tail === 'noise' && parts[3] === 'secondaryColor'))) {
+    if (node.bindings?.[`effects.${index}.opacity`]) return
+    return node.effects[Number(index)]
+  }
   const paint = channel === 'fills' ? node.fills[Number(index)]
     : channel === 'strokes' ? node.strokes[Number(index)]?.paint : undefined
   if (paint?.kind === 'solid') return paint
@@ -461,7 +467,7 @@ export function selectionGradients(
       const kind = paint.kind as SelectionGradient['kind']
       const angle = Number.isFinite(paint.angle) ? paint.angle : 0
       const stops = paint.stops.map(stop => ({ offset: stop.offset, color: stop.color }))
-      const signature = `${kind}|${angle}|${stops.map(stop => `${stop.offset}:${stop.color}`).join(',')}|${paint.opacity ?? 1}`
+      const signature = `${kind}|${angle}|${stops.map(stop => `${stop.offset}:${canonicalSelectionColor(stop.color)}`).join(',')}|${paint.opacity ?? 1}`
       let row = rows.get(signature)
       if (!row) {
         row = {
@@ -471,8 +477,9 @@ export function selectionGradients(
         }
         rows.set(signature, row)
       }
+      const stopBound = paint.stops.some((_, stopIndex) => !!n.bindings?.[`${path}.stops.${stopIndex}.color`])
       const resolvedStyle = resolvedSelectionStyleRef(document, n, field)
-      row.uses.push({ id, path, field, linked: !!n.bindings?.[`${path}.color`] || !!resolvedStyle })
+      row.uses.push({ id, path, field, linked: !!n.bindings?.[`${path}.color`] || stopBound || !!resolvedStyle })
     }
     let runsCoverTextWithColors = false
     if (n.kind === 'text' && n.text.length > 0 && n.textRuns?.length) {
@@ -492,6 +499,16 @@ export function selectionGradients(
   }
   selection.forEach(visit)
   return [...rows.values()]
+}
+
+function stylePaintColorAt(paint: any, parts: readonly string[], offset: number): string | undefined {
+  if (!paint || typeof paint !== 'object') return undefined
+  if (parts[offset] === 'stops') return paint.stops?.[Number(parts[offset + 1])]?.color
+  if (parts[offset] === 'mesh' && parts[offset + 1] === 'points') {
+    return paint.mesh?.points?.[Number(parts[offset + 2])]?.color
+  }
+  if (parts[offset] === 'color') return paint.color
+  return undefined
 }
 
 /** Resolve the authored color supplied by a Color Variable or shared style for
@@ -527,17 +544,26 @@ export function resetSelectionColorOverrides(document: DesignDocument, node: Des
         const parts = path.split('.')
         if (use.field === 'fills') {
           const index = Number(parts[1])
-          const stops = parts[2] === 'stops'
           const value = Array.isArray(style.value) ? (style.value as any[])[index] : style.value as any
-          color = stops ? value?.stops?.[Number(parts[3])]?.color : value?.color
+          color = stylePaintColorAt(value, parts, 2)
         } else if (use.field === 'strokes') {
           const index = Number(parts[1])
-          const paint = style.strokes?.[index]?.paint as any
-          color = parts[3] === 'stops' ? paint?.stops?.[Number(parts[4])]?.color : paint?.color
+          const paint = style.strokes?.length
+            ? (style.strokes[index]?.paint as any)
+            : style.kind === 'paint'
+              ? (Array.isArray(style.value) ? (style.value as any[])[index] : style.value as any)
+              : undefined
+          color = stylePaintColorAt(paint, parts, 3)
         } else if (use.field === 'effects') {
           const index = Number(parts[1])
-          const effect = style.effects?.[index] as any
-          color = parts[2] === 'glass' ? effect?.glass?.tintColor : effect?.color
+          const effect = style.effects?.length
+            ? (style.effects[index] as any)
+            : style.kind === 'effect'
+              ? (Array.isArray(style.value) ? (style.value as any[])[index] : style.value as any)
+              : undefined
+          if (parts[2] === 'glass' && parts[3] === 'tintColor') color = effect?.glass?.tintColor
+          else if (parts[2] === 'noise' && parts[3] === 'secondaryColor') color = effect?.noise?.secondaryColor
+          else if (parts[2] === 'color') color = effect?.color
         }
       }
     }

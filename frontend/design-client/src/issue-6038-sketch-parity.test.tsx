@@ -130,8 +130,8 @@ test('#6038 comments CSV includes nearest Section and Frame names', () => {
     position: { x: 1, y: 2 }, messages: [{ id: 'm1', author: 'A', createdAt: 1, text: 'Hi' }],
   }]
   const csv = exportReviewsToCsv(doc, doc.reviews!)
-  expect(csv.split('\r\n')[0]).toBe('Thread ID,Page,Section,Frame,Type,Status,X,Y,Message #,Author,Created At,Edited At,Message')
-  expect(csv).toContain(`r1,${doc.pages[0].name},Marketing,Hero,Comment,Open,1,2,1,A,`)
+  expect(csv.split('\r\n')[0]).toBe('Thread ID,Page,Section,Frame,Type,Status,X,Y,Message #,Author,Created At,Edited At,Message,Layer,Category,Pinned Properties')
+  expect(csv).toContain(`r1,${doc.pages[0].name},Marketing,Hero,Comment,Open,51,52,1,A,`)
 })
 
 test('#6038 style-add-fill uses white for unstyled frames and sections', async () => {
