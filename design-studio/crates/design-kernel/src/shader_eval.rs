@@ -33,11 +33,18 @@ enum Expr {
 }
 
 #[derive(Clone, Debug)]
+enum AssignTarget {
+    Var(String),
+    Swizzle(String, String),
+    Index(String, Expr),
+}
+
+#[derive(Clone, Debug)]
 enum Stmt {
     Let(String, Expr),
     Return(Option<Expr>),
     If(Expr, Vec<Stmt>, Option<Vec<Stmt>>),
-    Assign(String, String, Expr),
+    Assign(AssignTarget, String, Expr),
     Expr(Expr),
 }
 
@@ -150,8 +157,11 @@ fn tokenize(source: &str) -> Option<Vec<Tok>> {
             continue;
         }
         let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
-        if ["==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "->", "++", "--", "<<", ">>"]
-            .contains(&two.as_str())
+        if [
+            "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "->", "++", "--",
+            "<<", ">>",
+        ]
+        .contains(&two.as_str())
         {
             out.push(Tok::Sym(two));
             i += 2;
@@ -214,8 +224,14 @@ impl Parser {
         }
         Some(())
     }
-    fn parse_type(&mut self) -> Option<()> {
-        self.expect_ident()?;
+    fn parse_type(&mut self) -> Option<usize> {
+        let name = self.expect_ident()?;
+        let vector_size = match name.as_str() {
+            "vec2" | "vec2f" => 2,
+            "vec3" | "vec3f" => 3,
+            "vec4" | "vec4f" => 4,
+            _ => 0,
+        };
         if self.sym("<") {
             let mut depth = 1;
             while depth > 0 {
@@ -226,7 +242,7 @@ impl Parser {
                 }
             }
         }
-        Some(())
+        Some(vector_size)
     }
     fn parse(&mut self) -> Option<()> {
         while self.peek().is_some() {
@@ -284,16 +300,18 @@ impl Parser {
             if matches!(word.as_str(), "let" | "var" | "const") {
                 self.at += 1;
                 let name = self.expect_ident()?;
-                if self.sym(":") {
-                    self.parse_type()?;
-                }
+                let vector_size = if self.sym(":") { self.parse_type()? } else { 0 };
                 let expr = if self.sym("=") {
                     let value = self.parse_expr()?;
                     self.expect_sym(";")?;
                     value
                 } else {
                     self.expect_sym(";")?;
-                    Expr::Num(0.)
+                    if vector_size > 0 {
+                        Expr::VecCtor(vector_size, Vec::new())
+                    } else {
+                        Expr::Num(0.)
+                    }
                 };
                 return Some(Stmt::Let(name, expr));
             }
@@ -331,19 +349,30 @@ impl Parser {
             if matches!(word.as_str(), "for" | "while" | "loop" | "switch") {
                 return None;
             }
-            if let Some(Tok::Sym(op)) = self.toks.get(self.at + 1).cloned()
-                && matches!(op.as_str(), "=" | "+=" | "-=" | "*=" | "/=")
-            {
-                let name = word;
-                self.at += 2;
-                let expr = self.parse_expr()?;
-                self.expect_sym(";")?;
-                return Some(Stmt::Assign(name, op, expr));
-            }
         }
-        let expr = self.parse_expr()?;
+        let lhs = self.parse_expr()?;
+        if let Some(Tok::Sym(op)) = self.peek().cloned()
+            && matches!(op.as_str(), "=" | "+=" | "-=" | "*=" | "/=" | "%=")
+        {
+            self.at += 1;
+            let target = match lhs {
+                Expr::Ident(name) if name != "futureox" => AssignTarget::Var(name),
+                Expr::Member(base, swizzle) => match *base {
+                    Expr::Ident(name) if name != "futureox" => AssignTarget::Swizzle(name, swizzle),
+                    _ => return None,
+                },
+                Expr::Index(base, index) => match *base {
+                    Expr::Ident(name) if name != "futureox" => AssignTarget::Index(name, *index),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            let expr = self.parse_expr()?;
+            self.expect_sym(";")?;
+            return Some(Stmt::Assign(target, op, expr));
+        }
         self.expect_sym(";")?;
-        Some(Stmt::Expr(expr))
+        Some(Stmt::Expr(lhs))
     }
     fn parse_expr(&mut self) -> Option<Expr> { self.parse_binary(1) }
     fn precedence(op: &str) -> u8 {
@@ -593,11 +622,73 @@ fn exec_stmts(
                 }
                 env.insert(name.clone(), value);
             }
-            Stmt::Assign(name, op, expr) => {
+            Stmt::Assign(target, op, expr) => {
                 let next = eval_expr(expr, env, ctx, depth, state)?;
-                let current = env.get(name).cloned().unwrap_or(Value::Num(0.));
-                let value = if op == "=" { next } else { binary_numeric(&op[..1], &current, &next)? };
-                env.insert(name.clone(), value);
+                match target {
+                    AssignTarget::Var(name) => {
+                        let current = env.get(name).cloned().unwrap_or(Value::Num(0.));
+                        let value = if op == "=" { next } else { binary_numeric(&op[..1], &current, &next)? };
+                        env.insert(name.clone(), value);
+                    }
+                    AssignTarget::Swizzle(name, swizzle) => {
+                        let Some(Value::Vec(mut vec)) = env.get(name).cloned() else {
+                            return None;
+                        };
+                        let indices = swizzle_write_indices(swizzle, vec.len())?;
+                        if indices.len() == 1 {
+                            let idx = indices[0];
+                            let updated = if op == "=" {
+                                next
+                            } else {
+                                binary_numeric(&op[..1], &Value::Num(vec[idx]), &next)?
+                            };
+                            let Value::Num(scalar_val) = updated else {
+                                return None;
+                            };
+                            vec[idx] = scalar_val;
+                        } else {
+                            let current = Value::Vec(indices.iter().map(|&idx| vec[idx]).collect());
+                            let updated = if op == "=" {
+                                next
+                            } else {
+                                binary_numeric(&op[..1], &current, &next)?
+                            };
+                            let Value::Vec(values) = updated else {
+                                return None;
+                            };
+                            if values.len() != indices.len() {
+                                return None;
+                            }
+                            for (&idx, value) in indices.iter().zip(values) {
+                                vec[idx] = value;
+                            }
+                        }
+                        env.insert(name.clone(), Value::Vec(vec));
+                    }
+                    AssignTarget::Index(name, index_expr) => {
+                        let index = scalar(&eval_expr(index_expr, env, ctx, depth, state)?)?.trunc();
+                        if !index.is_finite() || index < 0. {
+                            return None;
+                        }
+                        let idx = index as usize;
+                        let Some(Value::Vec(mut vec)) = env.get(name).cloned() else {
+                            return None;
+                        };
+                        if idx >= vec.len() {
+                            return None;
+                        }
+                        let updated = if op == "=" {
+                            next
+                        } else {
+                            binary_numeric(&op[..1], &Value::Num(vec[idx]), &next)?
+                        };
+                        let Value::Num(scalar_val) = updated else {
+                            return None;
+                        };
+                        vec[idx] = scalar_val;
+                        env.insert(name.clone(), Value::Vec(vec));
+                    }
+                }
             }
             Stmt::Return(expr) => {
                 return match expr {
@@ -609,11 +700,9 @@ fn exec_stmts(
                 let cond = eval_expr(test, env, ctx, depth, state)?;
                 let branch = if truthy(&cond) { Some(then) } else { otherwise.as_ref() };
                 if let Some(branch) = branch {
-                    let returned = exec_block(branch, env, ctx, depth, state);
-                    if let Some(value) = returned {
-                        if !matches!(value, Value::Bool(false)) {
-                            return Some(value);
-                        }
+                    let value = exec_block(branch, env, ctx, depth, state)?;
+                    if !matches!(value, Value::Bool(false)) {
+                        return Some(value);
                     }
                 }
             }
@@ -650,6 +739,27 @@ fn components(value: &Value) -> Option<Vec<f64>> {
     }
 }
 
+fn swizzle_write_indices(swizzle: &str, vec_len: usize) -> Option<Vec<usize>> {
+    if swizzle.is_empty() || swizzle.len() > 4 {
+        return None;
+    }
+    let mut indices = Vec::with_capacity(swizzle.len());
+    for ch in swizzle.chars() {
+        let index = match ch {
+            'x' | 'r' => 0,
+            'y' | 'g' => 1,
+            'z' | 'b' => 2,
+            'w' | 'a' => 3,
+            _ => return None,
+        };
+        if index >= vec_len || indices.contains(&index) {
+            return None;
+        }
+        indices.push(index);
+    }
+    Some(indices)
+}
+
 fn binary_numeric(op: &str, a: &Value, b: &Value) -> Option<Value> {
     let av = components(a)?;
     let bv = components(b)?;
@@ -666,7 +776,7 @@ fn binary_numeric(op: &str, a: &Value, b: &Value) -> Option<Value> {
                 "-" => Some(x - y),
                 "*" => Some(x * y),
                 "/" => Some(x / y),
-                "%" => Some(x - y * (x / y).floor()),
+                "%" => Some(x - y * (x / y).trunc()),
                 "<" => Some(if x < y { 1. } else { 0. }),
                 ">" => Some(if x > y { 1. } else { 0. }),
                 "<=" => Some(if x <= y { 1. } else { 0. }),
@@ -857,14 +967,24 @@ fn eval_expr(expr: &Expr, env: &Env, ctx: &EvalContext, depth: usize, state: &mu
             binary_numeric(op, &a, &b)
         }
         Expr::VecCtor(size, args) => {
+            if args.is_empty() {
+                return Some(Value::Vec(vec![0.; *size]));
+            }
             let mut out = Vec::new();
+            let mut single_scalar = args.len() == 1;
             for arg in args {
                 let value = eval_expr(arg, env, ctx, depth, state)?;
                 match value {
-                    Value::Vec(values) => out.extend(values),
+                    Value::Vec(values) => {
+                        single_scalar = false;
+                        out.extend(values);
+                    }
                     Value::Num(value) => out.push(value),
                     _ => return None,
                 }
+            }
+            if single_scalar && out.len() == 1 {
+                return Some(Value::Vec(vec![out[0]; *size]));
             }
             (out.len() == *size).then_some(Value::Vec(out))
         }
@@ -972,4 +1092,128 @@ pub fn apply_effect(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shader::ShaderDefinition;
+
+    fn make_shader(source: &str) -> ShaderDefinition {
+        ShaderDefinition {
+            id: "test-6859".into(),
+            name: "Test 6859".into(),
+            version: None,
+            language: "wgsl".into(),
+            entry_point: Some("main".into()),
+            source: source.into(),
+            uniforms: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn issue_6859_scalar_broadcast_vector_constructors() {
+        let broadcast_vec3 = make_shader(
+            "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { let c = vec3f(0.5); return vec4f(c, 1.0); }",
+        );
+        let px = sample(&broadcast_vec3, [0.5, 0.5], [16., 16.], 0.).expect("vec3f(0.5)");
+        assert_eq!(px, [0.5, 0.5, 0.5, 1.0]);
+
+        let broadcast_all = make_shader(
+            "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { let a = vec2f(0.25); let b = vec4<f32>(0.75); return vec4<f32>(a.x, a.y, b.z, 1.0); }",
+        );
+        let px = sample(&broadcast_all, [0.5, 0.5], [16., 16.], 0.).expect("vec2f/vec4<f32>");
+        assert_eq!(px, [0.25, 0.25, 0.75, 1.0]);
+
+        let zero_ctor = make_shader(
+            "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { var c = vec4f(); c.w = 1.0; return c; }",
+        );
+        assert_eq!(
+            sample(&zero_ctor, [0.5, 0.5], [16., 16.], 0.),
+            Some([0.0, 0.0, 0.0, 1.0])
+        );
+
+        // Non-scalar arity mismatch must still fail closed.
+        let bad_vec = make_shader(
+            "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { let c = vec3f(vec2f(0.5, 0.5)); return vec4f(c, 1.0); }",
+        );
+        assert!(sample(&bad_vec, [0.5, 0.5], [16., 16.], 0.).is_none());
+
+        let bad_arity = make_shader(
+            "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { let c = vec3f(0.5, 0.5); return vec4f(c, 1.0); }",
+        );
+        assert!(sample(&bad_arity, [0.5, 0.5], [16., 16.], 0.).is_none());
+    }
+
+    #[test]
+    fn issue_6859_component_swizzle_and_index_assignments() {
+        let single = make_shader(
+            "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { var c = vec4f(0.0, 0.0, 0.0, 1.0); c.x = 1.0; return c; }",
+        );
+        assert_eq!(
+            sample(&single, [0.5, 0.5], [16., 16.], 0.),
+            Some([1.0, 0.0, 0.0, 1.0])
+        );
+
+        let multi_and_compound = make_shader(
+            "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { var c: vec4<f32>; c.rg = vec2f(0.2, 0.4); c.b = 0.8; c.a = 1.0; c.rg += vec2f(0.3, 0.1); c.rgb *= 0.5; c[0] += 0.25; return c; }",
+        );
+        let px = sample(&multi_and_compound, [0.5, 0.5], [16., 16.], 0.).expect("compound");
+        assert!((px[0] - 0.5).abs() < 1e-6);
+        assert!((px[1] - 0.25).abs() < 1e-6);
+        assert!((px[2] - 0.4).abs() < 1e-6);
+        assert!((px[3] - 1.0).abs() < 1e-6);
+
+        let reordered = make_shader(
+            "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { var c = vec4f(0.0, 0.0, 0.0, 1.0); c.bgr = vec3f(0.1, 0.2, 0.3); return c; }",
+        );
+        let px = sample(&reordered, [0.5, 0.5], [16., 16.], 0.).expect("reordered");
+        assert!((px[0] - 0.3).abs() < 1e-6);
+        assert!((px[1] - 0.2).abs() < 1e-6);
+        assert!((px[2] - 0.1).abs() < 1e-6);
+        assert!((px[3] - 1.0).abs() < 1e-6);
+
+        // Value semantics: mutating a copy must not mutate the source vector.
+        let value_copy = make_shader(
+            "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { var a = vec4f(0.0, 0.0, 0.0, 1.0); var b = a; b.x = 1.0; return a; }",
+        );
+        assert_eq!(
+            sample(&value_copy, [0.5, 0.5], [16., 16.], 0.),
+            Some([0.0, 0.0, 0.0, 1.0])
+        );
+
+        // Fail closed on duplicate swizzle channels, out-of-range swizzle, wrong arity, and host uniform writes.
+        for bad in [
+            "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { var c = vec4f(0.0); c.xx = vec2f(1.0, 0.5); return c; }",
+            "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { var v = vec3f(0.0); v.w = 1.0; return vec4f(v, 1.0); }",
+            "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { var c = vec4f(0.0); c.rg = 0.5; return c; }",
+            "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { futureox.time = 1.0; return vec4f(1.0); }",
+        ] {
+            assert!(
+                sample(&make_shader(bad), [0.5, 0.5], [16., 16.], 0.).is_none(),
+                "expected failure for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn issue_6859_wgsl_8_5_truncated_remainder_for_negative_operands() {
+        let neg_mod = make_shader(
+            "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { let r = -1.0 % 2.0; return vec4f(r + 1.0, 0.0, 0.0, 1.0); }",
+        );
+        assert_eq!(
+            sample(&neg_mod, [0.5, 0.5], [16., 16.], 0.),
+            Some([0.0, 0.0, 0.0, 1.0])
+        );
+
+        // Verify all sign combinations: -5%2 = -1, 5%-2 = 1, -5%-2 = -1, vector % and %=
+        let signs = make_shader(
+            "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> { var v = vec2f(-5.0, 5.0); v %= vec2f(2.0, -2.0); let both_neg = -5.0 % -2.0; return vec4f((v.x + 1.0) * 0.5, v.y * 0.5, (both_neg + 1.0) * 0.5, 1.0); }",
+        );
+        let px = sample(&signs, [0.5, 0.5], [16., 16.], 0.).expect("signs");
+        assert!((px[0] - 0.0).abs() < 1e-6);
+        assert!((px[1] - 0.5).abs() < 1e-6);
+        assert!((px[2] - 0.0).abs() < 1e-6);
+        assert!((px[3] - 1.0).abs() < 1e-6);
+    }
 }

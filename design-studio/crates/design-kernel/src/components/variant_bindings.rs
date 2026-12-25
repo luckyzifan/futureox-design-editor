@@ -178,10 +178,37 @@ pub(super) fn validate_variant_bindings(
     }
     Ok(())
 }
+const BOOLEAN_VARIANT_PAIRS: [(&str, &str); 3] = [
+    ("true", "false"),
+    ("on", "off"),
+    ("yes", "no"),
+];
+
+fn boolean_variant_pair(axis_values: &[&str]) -> Option<(&'static str, &'static str)> {
+    let unique: BTreeSet<&str> = axis_values.iter().copied().collect();
+    if unique.len() != 2 {
+        return None;
+    }
+    let normalized: Vec<String> = unique
+        .into_iter()
+        .map(|value| value.trim().to_ascii_lowercase())
+        .collect();
+    BOOLEAN_VARIANT_PAIRS
+        .iter()
+        .copied()
+        .find(|(on, off)| normalized.iter().any(|v| v == on) && normalized.iter().any(|v| v == off))
+}
+
 /// Whether a resolved variable value names a variant axis value. String values
 /// match exactly; numbers compare numerically (and canonical decimals); booleans
-/// match case-insensitive `true`/`false` axis values.
-fn variant_value_matches(axis_value: &str, kind: &str, value: &Value) -> bool {
+/// match case-insensitive standard Figma/Sketch 2-value toggle pairs
+/// (`True`/`False`, `On`/`Off`, `Yes`/`No`).
+fn variant_value_matches(
+    axis_value: &str,
+    kind: &str,
+    value: &Value,
+    axis_values: Option<&[&str]>,
+) -> bool {
     match kind {
         "string" => value.as_str().is_some_and(|text| text == axis_value),
         "number" => value.as_f64().filter(|n| n.is_finite()).is_some_and(|n| {
@@ -195,9 +222,22 @@ fn variant_value_matches(axis_value: &str, kind: &str, value: &Value) -> bool {
                     || crate::design_system::number_variable_text(n) == axis_value)
         }),
         "boolean" => value.as_bool().is_some_and(|flag| {
-            axis_value
-                .trim()
-                .eq_ignore_ascii_case(if flag { "true" } else { "false" })
+            let trimmed = axis_value.trim();
+            if let Some(choices) = axis_values {
+                let Some((on, off)) = boolean_variant_pair(choices) else {
+                    return false;
+                };
+                return trimmed.eq_ignore_ascii_case(if flag { on } else { off });
+            }
+            if flag {
+                trimmed.eq_ignore_ascii_case("true")
+                    || trimmed.eq_ignore_ascii_case("on")
+                    || trimmed.eq_ignore_ascii_case("yes")
+            } else {
+                trimmed.eq_ignore_ascii_case("false")
+                    || trimmed.eq_ignore_ascii_case("off")
+                    || trimmed.eq_ignore_ascii_case("no")
+            }
         }),
         _ => false,
     }
@@ -238,15 +278,27 @@ pub(super) fn resolve_variant_target_component(
             .and_then(|node| node.component.as_ref())
             .map(|component| component.variants.clone())
             .unwrap_or_default();
+        let members = variant_members(doc, set)?;
+        let axis_values: Vec<&str> = members
+            .iter()
+            .filter_map(|member| {
+                member
+                    .component
+                    .as_ref()?
+                    .variants
+                    .get(axis)
+                    .map(String::as_str)
+            })
+            .collect();
         let mut best: Option<(String, usize)> = None;
-        for member in variant_members(doc, set)? {
+        for member in members {
             let Some(component) = member.component.as_ref() else {
                 continue;
             };
             let Some(axis_value) = component.variants.get(axis) else {
                 continue;
             };
-            if !variant_value_matches(axis_value, &variable.kind, &value) {
+            if !variant_value_matches(axis_value, &variable.kind, &value, Some(&axis_values)) {
                 continue;
             }
             let score = component
@@ -411,4 +463,176 @@ pub(super) fn remap_outer_override_keys(
         out.entry(mapped).or_default().extend(fields.clone());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::resolve;
+    use serde_json::json;
+
+    #[test]
+    fn issue_6978_variant_value_matches_standard_boolean_pairs_strictly() {
+        for (pair, on, off) in [
+            (["True", "False"], "True", "False"),
+            (["true", "false"], "true", "false"),
+            (["On", "Off"], "On", "Off"),
+            (["ON", "off"], "ON", "off"),
+            (["Yes", "No"], "Yes", "No"),
+            ([" yes ", " no "], " yes ", " no "),
+        ] {
+            assert!(variant_value_matches(on, "boolean", &json!(true), Some(&pair)));
+            assert!(!variant_value_matches(on, "boolean", &json!(false), Some(&pair)));
+            assert!(variant_value_matches(off, "boolean", &json!(false), Some(&pair)));
+            assert!(!variant_value_matches(off, "boolean", &json!(true), Some(&pair)));
+        }
+
+        // Direct calls without axis choices match standard Figma/Sketch boolean tokens.
+        assert!(variant_value_matches("On", "boolean", &json!(true), None));
+        assert!(variant_value_matches("Off", "boolean", &json!(false), None));
+        assert!(variant_value_matches("Yes", "boolean", &json!(true), None));
+        assert!(variant_value_matches("No", "boolean", &json!(false), None));
+        assert!(!variant_value_matches("On", "boolean", &json!(false), None));
+
+        // Strictly reject non-2-value or non-boolean axes when axis choices are provided.
+        for bad_choices in [
+            vec!["On", "Off", "Auto"],
+            vec!["Yes", "No", "Maybe"],
+            vec!["True", "False", "Mixed"],
+            vec!["On", "Idle"],
+            vec!["On", "False"],
+            vec!["On"],
+            vec!["On", "on", "Off"],
+        ] {
+            assert!(
+                !variant_value_matches("On", "boolean", &json!(true), Some(&bad_choices)),
+                "unexpected match for {bad_choices:?}"
+            );
+            assert!(
+                !variant_value_matches("Yes", "boolean", &json!(true), Some(&bad_choices)),
+                "unexpected match for {bad_choices:?}"
+            );
+            assert!(
+                !variant_value_matches("True", "boolean", &json!(true), Some(&bad_choices)),
+                "unexpected match for {bad_choices:?}"
+            );
+        }
+    }
+
+    fn boolean_variant_doc(axis: &str, values: &[(&str, &str)], active_flag: bool) -> Document {
+        let mut nodes = serde_json::Map::new();
+        let mut set_children = Vec::new();
+        for (idx, (val, color)) in values.iter().enumerate() {
+            let member_id = format!("m{idx}");
+            let chip_id = format!("c{idx}");
+            nodes.insert(
+                chip_id.clone(),
+                json!({
+                    "id": chip_id,
+                    "kind": "rectangle",
+                    "name": "Chip",
+                    "componentKey": "chip",
+                    "width": 40,
+                    "height": 20,
+                    "fills": [{"id": format!("f{idx}"), "kind": "solid", "color": color, "opacity": 1, "visible": true, "angle": 90, "stops": [], "fit": "cover", "blend": "normal"}]
+                }),
+            );
+            nodes.insert(
+                member_id.clone(),
+                json!({
+                    "id": member_id,
+                    "kind": "frame",
+                    "name": format!("{axis}={val}"),
+                    "width": 60,
+                    "height": 30,
+                    "children": [chip_id],
+                    "component": {"variants": {axis: val}, "properties": {}}
+                }),
+            );
+            set_children.push(member_id);
+        }
+        nodes.insert(
+            "set".into(),
+            json!({
+                "id": "set",
+                "kind": "section",
+                "name": "Switch",
+                "width": 200,
+                "height": 100,
+                "componentSet": true,
+                "children": set_children
+            }),
+        );
+        nodes.insert(
+            "inst".into(),
+            json!({
+                "id": "inst",
+                "kind": "frame",
+                "name": "Switch Instance",
+                "width": 60,
+                "height": 30,
+                "bindings": {format!("componentVariants.{axis}"): "flag"},
+                "instance": {"componentId": "m0", "overrides": {}, "propertyValues": {}}
+            }),
+        );
+        serde_json::from_value(json!({
+            "schemaVersion": 39,
+            "id": "doc-6978",
+            "name": "Boolean Variant Binding",
+            "designSystem": {
+                "collections": {"modes": {"name": "Modes", "modes": ["Default"], "defaultMode": "Default"}},
+                "activeModes": {"modes": "Default"},
+                "variables": {"flag": {"name": "isActive", "collection": "modes", "kind": "boolean", "values": {"Default": active_flag}}}
+            },
+            "pages": [{"id": "p1", "name": "Page 1", "children": ["set", "inst"], "background": "#ffffff"}],
+            "nodes": nodes
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn issue_6978_resolve_switches_on_off_yes_no_true_false_and_skips_3_value_axes() {
+        for (axis, off, on) in [
+            ("Active", "Off", "On"),
+            ("Selected", "No", "Yes"),
+            ("Enabled", "False", "True"),
+        ] {
+            let mut doc = boolean_variant_doc(axis, &[(off, "#9ca3af"), (on, "#22c55e")], true);
+            doc.validate().unwrap();
+            resolve(&mut doc).unwrap();
+            assert_eq!(
+                doc.nodes["inst"].instance.as_ref().unwrap().component_id,
+                "m1",
+                "expected {axis}={on} for true"
+            );
+            let child = doc
+                .nodes
+                .values()
+                .find(|n| n.instance_origin.as_ref().is_some_and(|o| o.owner == "inst"))
+                .expect("materialized chip");
+            assert_eq!(child.fills[0].color, "#22c55e");
+
+            let mut off_doc =
+                boolean_variant_doc(axis, &[(off, "#9ca3af"), (on, "#22c55e")], false);
+            resolve(&mut off_doc).unwrap();
+            assert_eq!(
+                off_doc.nodes["inst"].instance.as_ref().unwrap().component_id,
+                "m0",
+                "expected {axis}={off} for false"
+            );
+        }
+
+        // 3-value axis ("Off", "On", "Auto") is NOT a boolean toggle pair and must stay unchanged.
+        let mut three_val = boolean_variant_doc(
+            "State",
+            &[("Off", "#9ca3af"), ("On", "#22c55e"), ("Auto", "#3b82f6")],
+            true,
+        );
+        three_val.validate().unwrap();
+        resolve(&mut three_val).unwrap();
+        assert_eq!(
+            three_val.nodes["inst"].instance.as_ref().unwrap().component_id,
+            "m0"
+        );
+    }
 }

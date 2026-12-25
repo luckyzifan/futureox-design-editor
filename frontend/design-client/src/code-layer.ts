@@ -3,6 +3,8 @@
  * contains inert document validation, import extraction and command checks
  * shared by the inspector preview and canvas drawing helper. */
 
+import { CSS_NAMED_COLORS } from './css-color-names'
+
 export const CODE_LAYER_MAX_SOURCE_CHARS = 32768
 export const CODE_LAYER_MAX_COMMANDS = 1024
 export const CODE_LAYER_MAX_PATH_POINTS = 512
@@ -46,8 +48,97 @@ export type CodeLayerLimits = {
 }
 
 const CODE_LAYER_KEYS = new Set(['language', 'source', 'entry', 'autoplay', 'revision'])
-const COLOR_PATTERN = /^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla)\(\s*[0-9.,%+\-\s]+\)|[a-zA-Z]{1,24})$/
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/
+const CSS_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i
+const CSS_PERCENT_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%$/i
+const CSS_ANGLE_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?:deg|rad|grad|turn)?$/i
+const CSS_COLOR4_SPACES = new Set([
+  'srgb', 'srgb-linear', 'display-p3', 'a98-rgb', 'prophoto-rgb', 'rec2020', 'xyz', 'xyz-d50', 'xyz-d65',
+])
 const PATH_COMMANDS = new Set(['clear', 'fillRect', 'strokeRect', 'fillText', 'line', 'circle', 'path'])
+
+const isFiniteCssNumber = (token: string) => CSS_NUMBER_RE.test(token) && Number.isFinite(Number(token))
+const isFiniteCssPercent = (token: string) => CSS_PERCENT_RE.test(token) && Number.isFinite(Number(token.slice(0, -1)))
+const isFiniteCssNumOrPct = (token: string) => isFiniteCssNumber(token) || isFiniteCssPercent(token)
+const isFiniteCssAngle = (token: string) => {
+  if (!CSS_ANGLE_RE.test(token)) return false
+  const num = token.replace(/(?:deg|rad|grad|turn)$/i, '')
+  return Number.isFinite(Number(num))
+}
+
+function parseCssFunctionalParts(body: string): { channels: string[]; alpha?: string; legacy: boolean } | null {
+  const trimmed = body.trim()
+  if (!trimmed) return null
+  if (trimmed.includes(',')) {
+    if (trimmed.includes('/')) return null
+    const parts = trimmed.split(',').map(part => part.trim())
+    if (parts.some(part => !part) || (parts.length !== 3 && parts.length !== 4)) return null
+    return { channels: parts.slice(0, 3), alpha: parts[3], legacy: true }
+  }
+  const slashParts = trimmed.split('/')
+  if (slashParts.length > 2) return null
+  const channels = slashParts[0].trim().split(/\s+/).filter(Boolean)
+  if (channels.length !== 3) return null
+  if (slashParts.length === 2) {
+    const alpha = slashParts[1].trim()
+    if (!alpha || /\s/.test(alpha)) return null
+    return { channels, alpha, legacy: false }
+  }
+  return { channels, legacy: false }
+}
+
+function validFunctionalCssColor(trimmed: string): boolean {
+  const match = /^([a-z]+)\(([^()]+)\)$/i.exec(trimmed)
+  if (!match) return false
+  const fn = match[1].toLowerCase()
+  const body = match[2].trim()
+  if (fn === 'rgb' || fn === 'rgba') {
+    const parts = parseCssFunctionalParts(body)
+    if (!parts || !parts.channels.every(isFiniteCssNumOrPct)) return false
+    if (parts.legacy && new Set(parts.channels.map(ch => ch.endsWith('%'))).size > 1) return false
+    return parts.alpha === undefined || isFiniteCssNumOrPct(parts.alpha)
+  }
+  if (fn === 'hsl' || fn === 'hsla') {
+    const parts = parseCssFunctionalParts(body)
+    if (!parts || !isFiniteCssAngle(parts.channels[0])) return false
+    const checkSL = parts.legacy ? isFiniteCssPercent : isFiniteCssNumOrPct
+    if (!checkSL(parts.channels[1]) || !checkSL(parts.channels[2])) return false
+    return parts.alpha === undefined || isFiniteCssNumOrPct(parts.alpha)
+  }
+  if (fn === 'hwb') {
+    const parts = parseCssFunctionalParts(body)
+    if (!parts || parts.legacy) return false
+    if (!isFiniteCssAngle(parts.channels[0]) || !isFiniteCssNumOrPct(parts.channels[1]) || !isFiniteCssNumOrPct(parts.channels[2]))
+      return false
+    return parts.alpha === undefined || isFiniteCssNumOrPct(parts.alpha)
+  }
+  if (fn === 'lab' || fn === 'oklab') {
+    const parts = parseCssFunctionalParts(body)
+    if (!parts || parts.legacy || !parts.channels.every(isFiniteCssNumOrPct)) return false
+    return parts.alpha === undefined || isFiniteCssNumOrPct(parts.alpha)
+  }
+  if (fn === 'lch' || fn === 'oklch') {
+    const parts = parseCssFunctionalParts(body)
+    if (!parts || parts.legacy) return false
+    if (!isFiniteCssNumOrPct(parts.channels[0]) || !isFiniteCssNumOrPct(parts.channels[1]) || !isFiniteCssAngle(parts.channels[2]))
+      return false
+    return parts.alpha === undefined || isFiniteCssNumOrPct(parts.alpha)
+  }
+  if (fn === 'color') {
+    if (body.includes(',')) return false
+    const slashParts = body.split('/')
+    if (slashParts.length > 2) return false
+    const tokens = slashParts[0].trim().split(/\s+/).filter(Boolean)
+    if (tokens.length !== 4 || !CSS_COLOR4_SPACES.has(tokens[0].toLowerCase())) return false
+    if (!tokens.slice(1).every(isFiniteCssNumOrPct)) return false
+    if (slashParts.length === 2) {
+      const alpha = slashParts[1].trim()
+      if (!alpha || /\s/.test(alpha) || !isFiniteCssNumOrPct(alpha)) return false
+    }
+    return true
+  }
+  return false
+}
 
 const wellFormed = (value: string) => {
   for (let i = 0; i < value.length; i++) {
@@ -61,8 +152,15 @@ const wellFormed = (value: string) => {
 }
 
 export function validCodeLayerColor(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 64 &&
-    COLOR_PATTERN.test(value) && !/url\s*\(|expression\s*\(|javascript:/i.test(value)
+  if (typeof value !== 'string' || value.length === 0 || value.length > 128) return false
+  if (/[\u0000-\u001f\u007f]/.test(value)) return false
+  if (/url\s*\(|expression\s*\(|javascript:|var\s*\(|calc\s*\(/i.test(value)) return false
+  const trimmed = value.trim()
+  if (!trimmed) return false
+  if (HEX_COLOR_RE.test(trimmed)) return true
+  const lower = trimmed.toLowerCase()
+  if (lower === 'transparent' || Object.hasOwn(CSS_NAMED_COLORS, lower)) return true
+  return validFunctionalCssColor(trimmed)
 }
 
 export function codeLayerError(value: unknown): string | undefined {
@@ -162,12 +260,29 @@ function validCommand(raw: unknown, maxPoints: number, maxText: number): raw is 
       return Object.keys(c).every(k => ['op', 'x', 'y', 'radius', 'fill', 'stroke', 'lineWidth'].includes(k)) &&
         finiteNumber(c.x, -1e5, 1e5) && finiteNumber(c.y, -1e5, 1e5) && finiteNumber(c.radius, 0, 1e5) &&
         color(c.fill) && color(c.stroke) && (c.lineWidth === undefined || finiteNumber(c.lineWidth, 0, 1024))
-    case 'path':
+    case 'path': {
+      const validPoints = (pts: unknown): pts is [number, number][] =>
+        Array.isArray(pts) &&
+        pts.every(point => Array.isArray(point) && point.length === 2 && point.every(v => finiteNumber(v, -1e5, 1e5)))
+      if (!color(c.fill) || !color(c.stroke) || (c.lineWidth !== undefined && !finiteNumber(c.lineWidth, 0, 1024)))
+        return false
+      if (c.subpaths !== undefined) {
+        if (!Object.keys(c).every(k => ['op', 'subpaths', 'fill', 'stroke', 'lineWidth'].includes(k))) return false
+        if (!Array.isArray(c.subpaths) || c.subpaths.length === 0 || c.subpaths.length > maxPoints) return false
+        let totalPoints = 0
+        for (const sub of c.subpaths) {
+          if (!sub || typeof sub !== 'object' || Array.isArray(sub)) return false
+          const s = sub as Record<string, unknown>
+          if (!Object.keys(s).every(k => k === 'points' || k === 'close')) return false
+          if (typeof s.close !== 'boolean' || !validPoints(s.points)) return false
+          totalPoints += s.points.length
+          if (totalPoints > maxPoints) return false
+        }
+        return true
+      }
       return Object.keys(c).every(k => ['op', 'points', 'close', 'fill', 'stroke', 'lineWidth'].includes(k)) &&
-        Array.isArray(c.points) && c.points.length <= maxPoints &&
-        c.points.every(point => Array.isArray(point) && point.length === 2 && point.every(v => finiteNumber(v, -1e5, 1e5))) &&
-        typeof c.close === 'boolean' && color(c.fill) && color(c.stroke) &&
-        (c.lineWidth === undefined || finiteNumber(c.lineWidth, 0, 1024))
+        validPoints(c.points) && c.points.length <= maxPoints && typeof c.close === 'boolean'
+    }
     default: return false
   }
 }
@@ -253,11 +368,20 @@ export function drawCodeLayerCommands(context: Canvas2DLike, commands: readonly 
       context.arc(c.x, c.y, c.radius, 0, Math.PI * 2)
       if (c.fill) { context.fillStyle = c.fill; context.fill() }
       if (c.stroke) { context.strokeStyle = c.stroke; context.lineWidth = c.lineWidth ?? 1; context.stroke() }
-    } else if (c.op === 'path' && c.points.length) {
+    } else if (c.op === 'path') {
+      const subpaths: Array<{ points: [number, number][]; close: boolean }> = Array.isArray(c.subpaths)
+        ? c.subpaths
+        : Array.isArray(c.points) && c.points.length
+          ? [{ points: c.points, close: Boolean(c.close) }]
+          : []
+      if (!subpaths.some(sub => sub.points.length)) continue
       context.beginPath()
-      context.moveTo(c.points[0][0], c.points[0][1])
-      for (let i = 1; i < c.points.length; i++) context.lineTo(c.points[i][0], c.points[i][1])
-      if (c.close) context.closePath()
+      for (const sub of subpaths) {
+        if (!sub.points.length) continue
+        context.moveTo(sub.points[0][0], sub.points[0][1])
+        for (let i = 1; i < sub.points.length; i++) context.lineTo(sub.points[i][0], sub.points[i][1])
+        if (sub.close) context.closePath()
+      }
       if (c.fill) { context.fillStyle = c.fill; context.fill() }
       if (c.stroke) { context.strokeStyle = c.stroke; context.lineWidth = c.lineWidth ?? 1; context.stroke() }
     }

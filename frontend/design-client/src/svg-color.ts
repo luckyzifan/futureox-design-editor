@@ -31,10 +31,15 @@ export function assignSvgProfile(doc:DesignDocument) {
   for(const p of paints){
     p.color=tagged(p.color)
     if(p.kind==='linear' || p.kind==='radial'){
-      if(!p.stops.every(s=>p3(s.color)))
-        throw Error('SVG 同时使用 P3 图层和其他色彩空间的渐变。无法无损确定插值方式。')
+      const hasP3=p.stops.some(s=>p3(s.color))
+      const allP3=p.stops.every(s=>p3(s.color))
+      if(hasP3 && !allP3)
+        throw Error('SVG 单个渐变同时混用 Display P3 与其他色彩空间的色标。无法无损确定插值方式。')
+      if(!hasP3){
+        for(const s of p.stops) s.color=tagged(s.color)
+      }
       // SVG stop-opacity is independent of straight RGB interpolation.
-      p.colorInterpolation='rgb'
+      p.colorInterpolation??='rgb'
       if(doc.schemaVersion<38) doc.schemaVersion=38
     }
   }
@@ -189,6 +194,51 @@ function parseHslFunction(body: string): ParsedSvgColor | null {
   return { color: hslToRgbHex(h, s, l), alpha }
 }
 
+function formatNormalizedUnit(value: number): string {
+  const rounded = Number(value.toPrecision(12))
+  return String(Object.is(rounded, -0) ? 0 : rounded)
+}
+
+function normalizeColorFunctionToken(raw: string): { text: string; value: number } | null {
+  const trimmed = raw.trim()
+  const pct = PERCENT_RE.exec(trimmed)
+  if (pct) {
+    const n = Number(pct[1])
+    if (!Number.isFinite(n)) return null
+    const normalized = n / 100
+    return { text: formatNormalizedUnit(normalized), value: normalized }
+  }
+  if (NUMBER_RE.test(trimmed)) {
+    const n = Number(trimmed)
+    if (!Number.isFinite(n)) return null
+    return { text: trimmed.toLowerCase(), value: n }
+  }
+  return null
+}
+
+function canonicalizeColorFunction(source: string, space: 'display-p3' | 'srgb'): string | null {
+  const match = new RegExp(`^color\\(\\s*${space}\\s+([^()]+)\\)$`, 'i').exec(source)
+  if (!match) return null
+  const body = match[1].trim()
+  if (!body || body.includes(',')) return null
+  const slashParts = body.split('/')
+  if (slashParts.length > 2) return null
+  const rawChannels = slashParts[0].trim().split(/\s+/).filter(Boolean)
+  if (rawChannels.length !== 3) return null
+  const channels = rawChannels.map(normalizeColorFunctionToken)
+  if (channels.some(ch => ch === null)) return null
+  const parsedChannels = channels as Array<{ text: string; value: number }>
+  if (parsedChannels.some(ch => ch.value < 0 || ch.value > 1)) return null
+  if (slashParts.length === 2) {
+    const rawAlpha = slashParts[1].trim()
+    if (!rawAlpha || /\s/.test(rawAlpha)) return null
+    const alpha = normalizeColorFunctionToken(rawAlpha)
+    if (!alpha || alpha.value < 0 || alpha.value > 1) return null
+    return `color(${space} ${parsedChannels.map(ch => ch.text).join(' ')} / ${alpha.text})`
+  }
+  return `color(${space} ${parsedChannels.map(ch => ch.text).join(' ')})`
+}
+
 /** Pure-CPU CSS color parser with alpha support: zero Canvas2D dependency so
  * Worker, Node, and Chromium environments produce identical results. */
 export function svgColorWithAlphaParser(): (value: string) => ParsedSvgColor {
@@ -210,13 +260,12 @@ export function svgColorWithAlphaParser(): (value: string) => ParsedSvgColor {
       const a = source[4] + source[4]
       result = { color: hex, alpha: parseInt(a, 16) / 255 }
     } else if (/^color\(\s*display-p3\b/i.test(source)) {
-      const canonical = source.toLowerCase().replace(/^color\(\s*display-p3\s+/, 'color(display-p3 ')
-      if (!validColor(canonical, true) || canonical.slice(17, -1).split('/')[0].trim().split(/\s+/)
-        .some(c => Number(c) < 0 || Number(c) > 1)) throw Error('无效的 Display P3 SVG 颜色或超出 SDR 范围')
+      const canonical = canonicalizeColorFunction(source, 'display-p3')
+      if (!canonical || !validColor(canonical, true)) throw Error('无效的 Display P3 SVG 颜色或超出 SDR 范围')
       result = { color: canonical, alpha: 1 }
     } else if (/^color\(\s*srgb\b/i.test(source)) {
-      const canonical = source.toLowerCase().replace(/^color\(\s*srgb\s+/, 'color(srgb ')
-      if (!validColor(canonical, false)) throw Error(`不支持的 SVG 颜色 ${value}`)
+      const canonical = canonicalizeColorFunction(source, 'srgb')
+      if (!canonical || !validColor(canonical, false)) throw Error(`不支持的 SVG 颜色 ${value}`)
       result = { color: canonical, alpha: 1 }
     } else {
       const keyword = source.toLowerCase()

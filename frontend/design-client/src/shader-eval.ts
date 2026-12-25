@@ -78,7 +78,7 @@ function tokenize(source: string): Token[] {
       continue
     }
     const two = source.slice(i, i + 2)
-    if (['==', '!=', '<=', '>=', '&&', '||', '+=', '-=', '*=', '/=', '->', '++', '--', '<<', '>>'].includes(two)) {
+    if (['==', '!=', '<=', '>=', '&&', '||', '+=', '-=', '*=', '/=', '%=', '->', '++', '--', '<<', '>>'].includes(two)) {
       tokens.push({ kind: 'op', value: two })
       i += 2
       continue
@@ -101,11 +101,16 @@ type Expr =
   | { kind: 'index'; target: Expr; index: Expr }
   | { kind: 'vectorCtor'; size: number; args: Expr[] }
 
+type AssignTarget =
+  | { kind: 'var'; name: string }
+  | { kind: 'swizzle'; name: string; swizzle: string }
+  | { kind: 'index'; name: string; index: Expr }
+
 type Stmt =
   | { kind: 'let'; name: string; expr: Expr }
   | { kind: 'return'; expr?: Expr }
   | { kind: 'if'; test: Expr; then: Stmt[]; else?: Stmt[] }
-  | { kind: 'assign'; name: string; op: string; expr: Expr }
+  | { kind: 'assign'; target: AssignTarget; op: string; expr: Expr }
   | { kind: 'expr'; expr: Expr }
 
 type FunctionDef = { name: string; params: string[]; body: Stmt[] }
@@ -151,13 +156,18 @@ class Parser {
 
   allFunctions(): Map<string, FunctionDef> { return this.functions }
 
-  private parseType(): void {
+  private parseType(): number {
     const name = this.expectIdent()
     if (!TYPE_CONSTRUCTORS.has(name) && name !== 'array' && !/^mat\d/.test(name) && !/^vec\d/.test(name)) {
       // User-defined struct types are not supported by the CPU reference.
       if (!this.functions.has(name)) throw new Error(`Unsupported shader type ${name}`)
     }
+    const vectorSize = name === 'vec2' || name === 'vec2f' ? 2
+      : name === 'vec3' || name === 'vec3f' ? 3
+      : name === 'vec4' || name === 'vec4f' ? 4
+      : 0
     if (this.peekOp('<')) this.skipGenerics()
+    return vectorSize
   }
 
   private skipGenerics(): void {
@@ -202,10 +212,14 @@ class Parser {
     if (word === 'let' || word === 'var' || word === 'const') {
       this.advance()
       const name = this.expectIdent()
-      if (this.peek(':')) { this.advance(); this.parseType() }
+      const vectorSize = this.peek(':') ? (this.advance(), this.parseType()) : 0
       if (this.peek('=')) { this.advance(); const expr = this.parseExpression(); this.expect(';'); return { kind: 'let', name, expr } }
       this.expect(';')
-      return { kind: 'let', name, expr: { kind: 'number', value: 0 } }
+      return {
+        kind: 'let',
+        name,
+        expr: vectorSize > 0 ? { kind: 'vectorCtor', size: vectorSize, args: [] } : { kind: 'number', value: 0 },
+      }
     }
     if (word === 'return') {
       this.advance()
@@ -231,17 +245,26 @@ class Parser {
       throw new Error(`Unsupported shader statement ${word}`)
     }
     // Assignment or expression statement.
-    if (this.peekIdent() && (this.peekAt(1)?.value === '=' || this.peekAt(1)?.value === '+=' || this.peekAt(1)?.value === '-=' ||
-        this.peekAt(1)?.value === '*=' || this.peekAt(1)?.value === '/=')) {
-      const name = this.expectIdent()
+    const lhs = this.parseExpression()
+    const nextOp = this.peekToken()?.value
+    if (nextOp === '=' || nextOp === '+=' || nextOp === '-=' || nextOp === '*=' || nextOp === '/=' || nextOp === '%=') {
       const op = this.advance().value
+      let target: AssignTarget
+      if (lhs.kind === 'ident' && lhs.name !== 'futureox') {
+        target = { kind: 'var', name: lhs.name }
+      } else if (lhs.kind === 'member' && lhs.target.kind === 'ident' && lhs.target.name !== 'futureox') {
+        target = { kind: 'swizzle', name: lhs.target.name, swizzle: lhs.name }
+      } else if (lhs.kind === 'index' && lhs.target.kind === 'ident' && lhs.target.name !== 'futureox') {
+        target = { kind: 'index', name: lhs.target.name, index: lhs.index }
+      } else {
+        throw new Error('Invalid shader assignment target')
+      }
       const expr = this.parseExpression()
       this.expect(';')
-      return { kind: 'assign', name, op, expr }
+      return { kind: 'assign', target, op, expr }
     }
-    const expr = this.parseExpression()
     this.expect(';')
-    return { kind: 'expr', expr }
+    return { kind: 'expr', expr: lhs }
   }
 
   private parseExpression(): Expr { return this.parseBinary(1) }
@@ -432,12 +455,24 @@ function mapCompare(a: Value, b: Value, fn: (x: number, y: number) => boolean): 
   return out
 }
 
+function swizzleWriteIndices(swizzle: string, vecLen: number): number[] {
+  if (!swizzle.length || swizzle.length > MAX_VECTOR) throw new Error(`Invalid shader swizzle ${swizzle}`)
+  const indices: number[] = []
+  for (const ch of swizzle) {
+    const index = SWIZZLE.get(ch)
+    if (index === undefined || index >= vecLen || indices.includes(index))
+      throw new Error(`Invalid shader swizzle ${swizzle}`)
+    indices.push(index)
+  }
+  return indices
+}
+
 const binaryNumeric = (op: string, a: Value, b: Value): Value => {
   if (op === '+') return mapBinary(a, b, (x, y) => x + y)
   if (op === '-') return mapBinary(a, b, (x, y) => x - y)
   if (op === '*') return mapBinary(a, b, (x, y) => x * y)
   if (op === '/') return mapBinary(a, b, (x, y) => x / y)
-  if (op === '%') return mapBinary(a, b, (x, y) => x - y * Math.floor(x / y))
+  if (op === '%') return mapBinary(a, b, (x, y) => x - y * Math.trunc(x / y))
   if (op === '<') return mapCompare(a, b, (x, y) => x < y)
   if (op === '>') return mapCompare(a, b, (x, y) => x > y)
   if (op === '<=') return mapCompare(a, b, (x, y) => x <= y)
@@ -591,14 +626,48 @@ class Evaluator {
         if (++this.steps > SHADER_EVAL_MAX_STEPS) throw new Error('Shader evaluation budget exceeded')
         if (stmt.kind === 'let') declare(stmt.name, this.evalExpr(stmt.expr, env, functions, depth))
         else if (stmt.kind === 'assign') {
-          const current = env.get(stmt.name)
           const next = this.evalExpr(stmt.expr, env, functions, depth)
-          if (stmt.op === '=') env.set(stmt.name, next)
-          else if (stmt.op === '+=') env.set(stmt.name, binaryNumeric('+', current ?? 0, next))
-          else if (stmt.op === '-=') env.set(stmt.name, binaryNumeric('-', current ?? 0, next))
-          else if (stmt.op === '*=') env.set(stmt.name, binaryNumeric('*', current ?? 0, next))
-          else if (stmt.op === '/=') env.set(stmt.name, binaryNumeric('/', current ?? 0, next))
-          else throw new Error(`Unsupported shader assignment ${stmt.op}`)
+          const applyOp = (current: Value, rhs: Value): Value => {
+            if (stmt.op === '=') return rhs
+            if (stmt.op === '+=') return binaryNumeric('+', current, rhs)
+            if (stmt.op === '-=') return binaryNumeric('-', current, rhs)
+            if (stmt.op === '*=') return binaryNumeric('*', current, rhs)
+            if (stmt.op === '/=') return binaryNumeric('/', current, rhs)
+            if (stmt.op === '%=') return binaryNumeric('%', current, rhs)
+            throw new Error(`Unsupported shader assignment ${stmt.op}`)
+          }
+          if (stmt.target.kind === 'var') {
+            const current = env.get(stmt.target.name)
+            env.set(stmt.target.name, applyOp(current ?? 0, next))
+          } else if (stmt.target.kind === 'swizzle') {
+            const current = env.get(stmt.target.name)
+            if (!isNumberArray(current)) throw new Error(`Invalid shader swizzle target ${stmt.target.name}`)
+            const indices = swizzleWriteIndices(stmt.target.swizzle, current.length)
+            const copy = [...current]
+            if (indices.length === 1) {
+              const updated = applyOp(copy[indices[0]], next)
+              if (typeof updated !== 'number') throw new Error('Invalid shader component assignment value')
+              copy[indices[0]] = updated
+            } else {
+              const slice = indices.map(index => copy[index])
+              const updated = applyOp(slice, next)
+              if (!isNumberArray(updated) || updated.length !== indices.length)
+                throw new Error('Invalid shader swizzle assignment arity')
+              for (let i = 0; i < indices.length; i++) copy[indices[i]] = updated[i]
+            }
+            env.set(stmt.target.name, copy)
+          } else {
+            const current = env.get(stmt.target.name)
+            if (!isNumberArray(current)) throw new Error(`Invalid shader index target ${stmt.target.name}`)
+            const idx = Math.trunc(Number(scalarize(this.evalExpr(stmt.target.index, env, functions, depth))[0]))
+            if (!Number.isInteger(idx) || idx < 0 || idx >= current.length)
+              throw new Error('Shader vector index out of range')
+            const copy = [...current]
+            const updated = applyOp(copy[idx], next)
+            if (typeof updated !== 'number') throw new Error('Invalid shader component assignment value')
+            copy[idx] = updated
+            env.set(stmt.target.name, copy)
+          }
         } else if (stmt.kind === 'return') return stmt.expr ? this.evalExpr(stmt.expr, env, functions, depth) : undefined
         else if (stmt.kind === 'if') {
           const test = this.evalExpr(stmt.test, env, functions, depth)
@@ -658,12 +727,16 @@ class Evaluator {
         return binaryNumeric(expr.op, a, b)
       }
       case 'vectorCtor': {
+        if (expr.args.length === 0) return Array(expr.size).fill(0)
         const out: number[] = []
+        let singleScalar = expr.args.length === 1
         for (const arg of expr.args) {
           const value = this.evalExpr(arg, env, functions, depth)
-          if (isNumberArray(value)) out.push(...value)
-          else out.push(Number(value))
+          if (isNumberArray(value)) { singleScalar = false; out.push(...value) }
+          else if (typeof value === 'number') out.push(value)
+          else throw new Error('Invalid shader vector constructor argument')
         }
+        if (singleScalar && out.length === 1) return Array(expr.size).fill(out[0])
         if (out.length !== expr.size) throw new Error('Invalid shader vector constructor arity')
         return out
       }

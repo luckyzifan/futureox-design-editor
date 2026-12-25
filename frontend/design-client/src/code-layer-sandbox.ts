@@ -68,7 +68,7 @@ function __num(value, fallback) {
 }
 function __color(value, fallback) {
   if (value === undefined) return fallback;
-  if (typeof value !== 'string' || value.length < 1 || value.length > 64) return __fail('code_layer_limit: invalid color');
+  if (typeof value !== 'string' || value.length < 1 || value.length > 128) return __fail('code_layer_limit: invalid color');
   if (value.indexOf('url(') >= 0 || value.indexOf('expression(') >= 0 || value.indexOf('javascript:') >= 0)
     return __fail('code_layer_limit: invalid color');
   return value;
@@ -85,13 +85,25 @@ let __fillStyle = '#000000';
 let __strokeStyle = '#000000';
 let __lineWidth = 1;
 let __font = 'sans-serif';
-let __path = [];
-let __closed = false;
-function __flushPath() {
-  if (!__path.length) return;
-  __push({ op: 'path', points: __path, close: __closed });
-  __path = [];
-  __closed = false;
+let __subpaths = [];
+let __pointCount = 0;
+function __snapshotPath(forceClose) {
+  if (!__subpaths.length) return null;
+  if (__subpaths.length === 1) {
+    const sub = __subpaths[0];
+    return {
+      points: sub.points.map(function (pt) { return [pt[0], pt[1]]; }),
+      close: forceClose ? true : sub.close,
+    };
+  }
+  return {
+    subpaths: __subpaths.map(function (sub) {
+      return {
+        points: sub.points.map(function (pt) { return [pt[0], pt[1]]; }),
+        close: forceClose ? true : sub.close,
+      };
+    }),
+  };
 }
 const ctx = {};
 Object.defineProperties(ctx, {
@@ -146,25 +158,52 @@ Object.defineProperties(ctx, {
     if (opt.lineWidth !== undefined) op.lineWidth = Math.max(0, Math.min(1024, __num(opt.lineWidth, __lineWidth)));
     __push(op);
   } },
-  beginPath: { value: function () { __path = []; __closed = false; } },
+  beginPath: { value: function () { __subpaths = []; __pointCount = 0; } },
   moveTo: { value: function (x, y) {
-    if (__path.length >= __maxPoints) return __fail('code_layer_limit: path too long');
-    __path.push([__num(x, 0), __num(y, 0)]);
+    if (__pointCount >= __maxPoints) return __fail('code_layer_limit: path too long');
+    __subpaths.push({ points: [[__num(x, 0), __num(y, 0)]], close: false });
+    __pointCount++;
   } },
   lineTo: { value: function (x, y) {
-    if (__path.length >= __maxPoints) return __fail('code_layer_limit: path too long');
-    __path.push([__num(x, 0), __num(y, 0)]);
+    const px = __num(x, 0);
+    const py = __num(y, 0);
+    if (!__subpaths.length) {
+      if (__pointCount >= __maxPoints) return __fail('code_layer_limit: path too long');
+      __subpaths.push({ points: [[px, py]], close: false });
+      __pointCount++;
+      return;
+    }
+    const current = __subpaths[__subpaths.length - 1];
+    if (current.close) {
+      const start = current.points[0];
+      if (__pointCount + 2 > __maxPoints) return __fail('code_layer_limit: path too long');
+      __subpaths.push({ points: [[start[0], start[1]], [px, py]], close: false });
+      __pointCount += 2;
+      return;
+    }
+    if (__pointCount >= __maxPoints) return __fail('code_layer_limit: path too long');
+    current.points.push([px, py]);
+    __pointCount++;
   } },
-  closePath: { value: function () { __closed = true; } },
+  closePath: { value: function () {
+    if (!__subpaths.length) return;
+    __subpaths[__subpaths.length - 1].close = true;
+  } },
   fill: { value: function (color) {
-    if (!__path.length) return;
-    __push({ op: 'path', points: __path, close: true, fill: __color(color, __fillStyle) });
-    __path = [];
+    const snap = __snapshotPath(true);
+    if (!snap) return;
+    const op = { op: 'path', fill: __color(color, __fillStyle) };
+    if (snap.subpaths) op.subpaths = snap.subpaths;
+    else { op.points = snap.points; op.close = snap.close; }
+    __push(op);
   } },
   stroke: { value: function (color, lineWidth) {
-    if (!__path.length) return;
-    __push({ op: 'path', points: __path, close: __closed, stroke: __color(color, __strokeStyle), lineWidth: Math.max(0, Math.min(1024, __num(lineWidth, __lineWidth))) });
-    __path = [];
+    const snap = __snapshotPath(false);
+    if (!snap) return;
+    const op = { op: 'path', stroke: __color(color, __strokeStyle), lineWidth: Math.max(0, Math.min(1024, __num(lineWidth, __lineWidth))) };
+    if (snap.subpaths) op.subpaths = snap.subpaths;
+    else { op.points = snap.points; op.close = snap.close; }
+    __push(op);
   } },
 });
 Object.freeze(ctx);
@@ -173,7 +212,6 @@ if (typeof render === 'function') {
   const result = render(ctx, { width: __width, height: __height });
   if (result && typeof result.then === 'function') throw new Error('async render is not supported');
 }
-__flushPath();
 return JSON.stringify(__ops);
 })()`
 }

@@ -43,7 +43,25 @@ function numberVariableText(value: number): string {
   return value.toFixed(10).replace(/0+$/, '').replace(/\.$/, '')
 }
 
-export function variantAxisValueMatches(axisValue: string, kind: string, value: unknown): boolean {
+const BOOLEAN_VARIANT_PAIRS: readonly (readonly [string, string])[] = [
+  ['true', 'false'],
+  ['on', 'off'],
+  ['yes', 'no'],
+]
+
+function booleanVariantPair(axisValues: readonly string[]): readonly [string, string] | undefined {
+  const unique = [...new Set(axisValues)]
+  if (unique.length !== 2) return undefined
+  const normalized = unique.map(value => value.trim().toLowerCase())
+  return BOOLEAN_VARIANT_PAIRS.find(([on, off]) => normalized.includes(on) && normalized.includes(off))
+}
+
+export function variantAxisValueMatches(
+  axisValue: string,
+  kind: string,
+  value: unknown,
+  axisValues?: readonly string[],
+): boolean {
   if (kind === 'string') return typeof value === 'string' && value === axisValue
   if (kind === 'number') {
     if (typeof value !== 'number' || !Number.isFinite(value)) return false
@@ -54,7 +72,15 @@ export function variantAxisValueMatches(axisValue: string, kind: string, value: 
   }
   if (kind === 'boolean') {
     if (typeof value !== 'boolean') return false
-    return axisValue.trim().toLowerCase() === (value ? 'true' : 'false')
+    const normalized = axisValue.trim().toLowerCase()
+    if (axisValues !== undefined) {
+      const pair = booleanVariantPair(axisValues)
+      if (!pair) return false
+      return normalized === (value ? pair[0] : pair[1])
+    }
+    return value
+      ? normalized === 'true' || normalized === 'on' || normalized === 'yes'
+      : normalized === 'false' || normalized === 'off' || normalized === 'no'
   }
   return false
 }
@@ -137,6 +163,9 @@ export function resolveVariantAxisBinding(
   }
   const set = variantOwner(doc, source.id)
   const members = set ? variantMembers(doc, set) : [source.id]
+  const axisValues = members
+    .map(memberId => doc.nodes[memberId]?.component?.variants[axis])
+    .filter((candidate): candidate is string => candidate !== undefined)
   let targetId: string | undefined
   let bestScore = -1
   for (const memberId of members) {
@@ -144,7 +173,7 @@ export function resolveVariantAxisBinding(
     const component = member?.component
     if (!component) continue
     const candidateAxis = component.variants[axis]
-    if (candidateAxis === undefined || !variantAxisValueMatches(candidateAxis, variable.kind, value)) continue
+    if (candidateAxis === undefined || !variantAxisValueMatches(candidateAxis, variable.kind, value, axisValues)) continue
     let score = 0
     for (const [key, previous] of Object.entries(source.component.variants)) {
       if (key === axis) continue
