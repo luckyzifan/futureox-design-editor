@@ -120,8 +120,8 @@ pub use futureox_design_color::scanline_parallel;
 mod derived_invalidation;
 mod display_cull;
 mod geometry_support;
-mod glass_shadow;
 pub mod glass_capture;
+mod glass_shadow;
 pub mod gpu;
 pub mod gradient_blur;
 pub mod graph_api;
@@ -746,6 +746,7 @@ fn build_page_two_level_lbvh_from_document(
     doc: &crate::scene::Document,
     page_id: &str,
     fonts: &crate::font::Fonts,
+    cached: Option<&world_support::WorldSupport>,
 ) -> Result<scene_hot_soa::TwoLevelLbvh, String> {
     use scene_hot_soa::{
         ArtboardClusterBlas, FlatLbvh, HotNodeInput, NodeId, NodeInterner, SceneHotSoA,
@@ -757,11 +758,32 @@ fn build_page_two_level_lbvh_from_document(
         .iter()
         .find(|p| p.id == page_id)
         .ok_or_else(|| "Unknown page id for spatial index".to_string())?;
-    let support = world_support::WorldSupport::build(doc, &page.children, fonts, 64 * 1024 * 1024)?;
+    let built;
+    let support = match cached {
+        Some(index) => Some(index),
+        None => {
+            built = world_support::WorldSupport::build(
+                doc,
+                &page.children,
+                fonts,
+                world_support::DEFAULT_SPATIAL_BUDGET,
+            )?;
+            built.as_ref()
+        }
+    };
 
-    let mut interner = NodeInterner::with_capacity(doc.nodes.len().min(65536));
+    // Limit initial allocation to this page, even when the document holds
+    // thousands of other pages. Descendants grow the table on demand.
+    let mut interner = NodeInterner::with_capacity(
+        page.children
+            .len()
+            .saturating_mul(4)
+            .min(65536)
+            .min(doc.nodes.len()),
+    );
     let mut clusters = Vec::with_capacity(page.children.len());
     let mut painter_rank = 0_u32;
+    let mut child_ids = Vec::new();
 
     for root_raw in &page.children {
         crate::render_cancellation::checkpoint()?;
@@ -787,13 +809,16 @@ fn build_page_two_level_lbvh_from_document(
             math::Transform::default(),
         )];
         while let Some((raw_id, parent_id, next_sib, parent_m)) = stack.pop() {
+            if painter_rank % 1024 == 0 {
+                crate::render_cancellation::checkpoint()?;
+            }
             let Some(n) = doc.nodes.get(raw_id) else {
                 continue;
             };
             let nid = interner.intern(raw_id)?;
             let world_m = parent_m.concat(n.transform);
             let children = n.render_children();
-            let mut child_ids = Vec::with_capacity(children.len());
+            child_ids.clear();
             for c in children {
                 child_ids.push(interner.intern(c)?);
             }
@@ -816,10 +841,7 @@ fn build_page_two_level_lbvh_from_document(
             let world_bounds = if !n.visible {
                 Some([0.0, 0.0, 0.0, 0.0])
             } else {
-                match support
-                    .as_ref()
-                    .and_then(|ws| ws.paint_bounds(raw_id, math::Transform::default()))
-                {
+                match support.and_then(|ws| ws.paint_bounds(raw_id, math::Transform::default())) {
                     Some(Some(b)) => {
                         has_finite = true;
                         env[0] = env[0].min(b[0]);
@@ -890,14 +912,14 @@ pub fn build_page_two_level_lbvh(
             .doc
             .as_deref()
             .ok_or_else(|| "Load document before building spatial index".to_string())?;
-        return build_page_two_level_lbvh_from_document(doc, page_id, &projection.fonts);
+        return build_page_two_level_lbvh_from_document(doc, page_id, &projection.fonts, None);
     }
     engine.resolve_layout()?;
     let doc = engine
         .doc
         .as_deref()
         .ok_or_else(|| "Load document before building spatial index".to_string())?;
-    build_page_two_level_lbvh_from_document(doc, page_id, &engine.fonts)
+    build_page_two_level_lbvh_from_document(doc, page_id, &engine.fonts, None)
 }
 
 /// Query painter-ordered node IDs intersecting world rectangle `[min_x, min_y, max_x, max_y]`
@@ -907,18 +929,9 @@ pub fn query_page_viewport_nodes(
     page_id: &str,
     world_rect: [f64; 4],
 ) -> Result<Vec<String>, String> {
-    if world_rect.iter().any(|v| !v.is_finite())
-        || world_rect[0] > world_rect[2]
-        || world_rect[1] > world_rect[3]
-    {
-        return Err("Invalid spatial query rectangle".into());
-    }
-    let lbvh = build_page_two_level_lbvh(engine, page_id)?;
-    let hits = lbvh.query_painter_ordered(world_rect);
-    Ok(hits
-        .into_iter()
-        .filter_map(|id| lbvh.interner.resolve(id).map(str::to_owned))
-        .collect())
+    // The existing WASM viewport API and native engine share the same
+    // per-revision TLAS. Keep the owned builder for independent snapshots.
+    engine.query_visible_nodes(page_id, world_rect)
 }
 
 pub fn geometry(json: &str) -> Result<String, String> {
@@ -1102,6 +1115,8 @@ pub fn stroke_geometry(json: &str) -> Result<String, String> {
         .collect::<Result<Vec<_>, String>>()?;
     serde_json::to_string(&result).map_err(|e| e.to_string())
 }
+
+pub mod spatial_pick;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;

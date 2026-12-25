@@ -725,7 +725,9 @@ dependencies = [
  "base64 0.22.1",
  "foldhash",
  "futureox-design-foundation",
+ "futureox-design-gpu-packet",
  "futureox-design-kernel",
+ "futureox-design-native-accel",
  "mimalloc",
  "naga",
  "png",
@@ -838,6 +840,16 @@ dependencies = [
  "sha1",
  "sha2",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "futureox-design-native-napi"
+version = "0.1.0"
+dependencies = [
+ "futureox-design-gpu-packet",
+ "futureox-design-kernel",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -5,6 +5,7 @@ import { Check, Crosshair, X } from 'lucide-react'
 import type { DesignCheckScope, DesignCheckVisual } from './check-designs-request'
 import type { Editor } from './engine'
 import { AppSelect } from './AppSelect'
+import { useFigmaDevMode } from './figma-dev-mode'
 import { kernelLayout } from './kernel/picking'
 import { useInterfacePreferences } from './interface-preference'
 import { hasPendingEdits } from './pending-edits'
@@ -70,7 +71,9 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
   close: () => void
   onVisual: (value: DesignCheckVisual | undefined) => void
 }) {
-  const { locale } = useInterfacePreferences()
+  const { locale, uiMode } = useInterfacePreferences()
+  const devMode = useFigmaDevMode()
+  const readOnly = editor.readOnly || (uiMode === 'figma' && devMode)
   const language = locale === 'en' ? 1 : 0
   const en = language === 1
   const title = en ? 'Check designs' : '检查设计'
@@ -131,6 +134,10 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
   }
   const apply = (items: readonly DesignCheckRow[]) => {
     clearVisual()
+    if (readOnly || editor.readOnly) {
+      setError(en ? 'Read-only mode cannot apply changes.' : '只读模式下无法应用更改。')
+      return
+    }
     if (!current()) {
       setError(en ? 'The document changed. Refresh the check and try again.' : '文档已更改，请重新检查后重试。')
       return
@@ -169,7 +176,7 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
     clearVisual(); setChosen(undefined); setError(''); setMore(1); setTab(undefined)
     setRoots([...editor.state.selection])
   }
-  const appliedRows = rows.filter(row => row.editable && row.choices.length > 0)
+  const appliedRows = readOnly ? [] : rows.filter(row => row.editable && row.choices.length > 0)
   const libraryList = Object.entries(doc.designSystem?.libraries ?? {})
   return createPortal(<div className="check-designs-backdrop">
     <section className="check-designs-panel" ref={dialog} role="dialog" aria-modal="false" aria-labelledby={uid}
@@ -179,7 +186,9 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
             event.key.toLowerCase() === 'z' && !event.nativeEvent.isComposing) {
           event.preventDefault()
           clearVisual()
-          if (event.shiftKey) editor.redo(); else editor.undo()
+          if (!readOnly && !editor.readOnly) {
+            if (event.shiftKey) editor.redo(); else editor.undo()
+          }
           return
         }
         if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
@@ -261,7 +270,7 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
                 <button type="button" disabled={!row.editable} aria-label={previewLabel}
                   onPointerEnter={() => showRow(row, choice)} onPointerLeave={() => showRow(row)}
                   onFocus={() => showRow(row, choice)} onBlur={clearVisual}>{en ? 'Preview' : '预览'}</button>
-                <button type="button" disabled={!row.editable} onClick={() => apply([row])}>{en ? 'Apply' : '应用'}</button>
+                <button type="button" disabled={readOnly || !row.editable} onClick={() => apply([row])}>{en ? 'Apply' : '应用'}</button>
               </div>}
             </article>
           })}
@@ -271,7 +280,7 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
         <footer>
           <small>{en ? (report.scanned === 1 ? '1 layer checked' : `${report.scanned.toLocaleString(locale)} layers checked`)
             : `已检查 ${report.scanned.toLocaleString(locale)} 个图层`}</small>
-          <button type="button" className="primary" disabled={!appliedRows.length} onClick={() => apply(appliedRows)}>{en ? 'Apply all' : '全部应用'}</button>
+          <button type="button" className="primary" disabled={readOnly || !appliedRows.length} onClick={() => apply(appliedRows)}>{en ? 'Apply all' : '全部应用'}</button>
         </footer>
       </> : <p className="check-designs-status" role="alert">{report.status === 'too-many-layers'
         ? (en ? 'Select 25,000 layers or fewer.' : '请选择不超过 25,000 个图层。')
