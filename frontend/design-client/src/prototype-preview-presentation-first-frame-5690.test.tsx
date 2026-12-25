@@ -283,7 +283,12 @@ test('cancelled in-flight CPU layout renders do not block the first mounted prev
     await act(async () => { dom.window.dispatchEvent(new dom.window.Event('resize')) })
     await vi.waitFor(() => expect(pixels.length).toBeGreaterThan(0), { timeout: 5_000 })
     expect(heldRender).toBeUndefined()
-    expect(pixels.at(-1)).toMatchObject({ width: 356, height: 201 })
+    // Fit must floor both backing dimensions from the same authored aspect ratio,
+    // not use a rounded-up height that would extend past the scaled frame.
+    const resizedInlineWidth = 356
+    const resizedInlineHeight = Math.floor(resizedInlineWidth * frame.height / frame.width + 1e-6)
+    expect(resizedInlineHeight).toBe(200)
+    expect(pixels.at(-1)).toMatchObject({ width: resizedInlineWidth, height: resizedInlineHeight })
     expectFrame117Pixels(pixels.at(-1))
 
     pixels.length = 0
@@ -303,7 +308,10 @@ test('cancelled in-flight CPU layout renders do not block the first mounted prev
     await act(async () => { dom.window.dispatchEvent(new dom.window.Event('resize')) })
     await vi.waitFor(() => expect(pixels.length).toBeGreaterThan(0), { timeout: 5_000 })
     expect(heldRender).toBeUndefined()
-    expect(pixels.at(-1)).toMatchObject({ width: 1104, height: 620 })
+    const resizedPresentationHeight = 620
+    const resizedPresentationWidth = Math.floor(resizedPresentationHeight * frame.width / frame.height + 1e-6)
+    expect(resizedPresentationWidth).toBe(1103)
+    expect(pixels.at(-1)).toMatchObject({ width: resizedPresentationWidth, height: resizedPresentationHeight })
     expectFrame117Pixels(pixels.at(-1))
   } finally {
     editor.dispose()
