@@ -135,7 +135,19 @@ enum Storage {
     Shared {
         index: Arc<FrozenKeyIndex>,
         slots: Vector<Arc<Node>>,
+        /// Cached `(spatial_count, repeat_count)` maintained in O(1) across
+        /// `share`, `from_shared_subset`, `insert`, `set`, and `set_transform`.
+        /// Cleared (`None`) on arbitrary `&mut Node` escapes.
+        feature_counts: Option<(usize, usize)>,
     },
+}
+
+#[inline]
+fn node_feature_flags(node: &Node) -> (usize, usize) {
+    (
+        usize::from(node.spatial.is_some()),
+        usize::from(node.repeat.is_some()),
+    )
 }
 
 impl DocumentNodes {
@@ -148,7 +160,11 @@ impl DocumentNodes {
         }
         let mut keys = Vec::with_capacity(nodes.len());
         let mut slots = Vector::new();
+        let (mut spatial, mut repeat) = (0usize, 0usize);
         for (key, node) in std::mem::take(nodes) {
+            let (s, r) = node_feature_flags(&node);
+            spatial += s;
+            repeat += r;
             keys.push(key);
             slots.push_back(Arc::new(node));
         }
@@ -158,6 +174,7 @@ impl DocumentNodes {
         self.0 = Storage::Shared {
             index: Arc::new(index),
             slots,
+            feature_counts: Some((spatial, repeat)),
         };
     }
 
@@ -168,10 +185,52 @@ impl DocumentNodes {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn shared_node(&self, id: &str) -> Option<&Arc<Node>> {
-        let Storage::Shared { index, slots } = &self.0 else {
+        let Storage::Shared { index, slots, .. } = &self.0 else {
             return None;
         };
         Some(&slots[index.get(id)?])
+    }
+
+    /// O(1) check for whether any node in the map carries `spatial` or `repeat`
+    /// features when the storage is shared and counts are valid, avoiding a full
+    /// O(N) scan on every local property edit validation.
+    pub(crate) fn has_spatial_and_repeat(&self) -> (bool, bool) {
+        if let Storage::Shared {
+            feature_counts: Some((spatial, repeat)),
+            ..
+        } = &self.0
+        {
+            return (*spatial > 0, *repeat > 0);
+        }
+        let (mut any_spatial, mut any_repeat) = (false, false);
+        for node in self.values() {
+            any_spatial |= node.spatial.is_some();
+            any_repeat |= node.repeat.is_some();
+            if any_spatial && any_repeat {
+                break;
+            }
+        }
+        (any_spatial, any_repeat)
+    }
+
+    /// Transform-only update that preserves the O(1) `feature_counts` cache.
+    pub(crate) fn set_transform(&mut self, id: &str, transform: crate::math::Transform) -> bool {
+        match &mut self.0 {
+            Storage::Owned(map) => {
+                let Some(node) = map.get_mut(id) else {
+                    return false;
+                };
+                node.transform = transform;
+                true
+            }
+            Storage::Shared { index, slots, .. } => {
+                let Some(slot) = index.get(id) else {
+                    return false;
+                };
+                Arc::make_mut(&mut slots[slot]).transform = transform;
+                true
+            }
+        }
     }
 
     /// Rebuild the editor's ordered index only when the set of keys changes.
@@ -181,7 +240,7 @@ impl DocumentNodes {
         &self,
         changes: &BTreeMap<String, Option<Node>>,
     ) -> Option<Self> {
-        let Storage::Shared { index, slots } = &self.0 else {
+        let Storage::Shared { index, slots, .. } = &self.0 else {
             return None;
         };
         if !changes
@@ -217,7 +276,11 @@ impl DocumentNodes {
         }
         let mut keys = Vec::with_capacity(nodes.len());
         let mut slots = Vector::new();
+        let (mut spatial, mut repeat) = (0usize, 0usize);
         for (id, node) in nodes {
+            let (s, r) = node_feature_flags(&node);
+            spatial += s;
+            repeat += r;
             keys.push(id.to_owned());
             slots.push_back(node);
         }
@@ -225,13 +288,14 @@ impl DocumentNodes {
         Self(Storage::Shared {
             index: Arc::new(index),
             slots,
+            feature_counts: Some((spatial, repeat)),
         })
     }
 
     pub fn into_map(self) -> BTreeMap<String, Node> {
         match self.0 {
             Storage::Owned(nodes) => nodes,
-            Storage::Shared { index, slots } => {
+            Storage::Shared { index, slots, .. } => {
                 let values = slots.into_iter().map(Arc::unwrap_or_clone);
                 match Arc::try_unwrap(index) {
                     Ok(keys) => keys.into_keys().zip(values).collect(),
@@ -288,7 +352,14 @@ impl DocumentNodes {
     pub fn values_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut Node> + ExactSizeIterator {
         match &mut self.0 {
             Storage::Owned(map) => EitherIter::Left(map.values_mut()),
-            Storage::Shared { slots, .. } => EitherIter::Right(slots.iter_mut().map(Arc::make_mut)),
+            Storage::Shared {
+                slots,
+                feature_counts,
+                ..
+            } => {
+                *feature_counts = None;
+                EitherIter::Right(slots.iter_mut().map(Arc::make_mut))
+            }
         }
     }
     pub fn iter(&self) -> <&Self as IntoIterator>::IntoIter {
@@ -297,13 +368,13 @@ impl DocumentNodes {
     pub fn get(&self, id: &str) -> Option<&Node> {
         match &self.0 {
             Storage::Owned(map) => map.get(id),
-            Storage::Shared { index, slots } => Some(slots[index.get(id)?].as_ref()),
+            Storage::Shared { index, slots, .. } => Some(slots[index.get(id)?].as_ref()),
         }
     }
     pub fn get_key_value(&self, id: &str) -> Option<(&String, &Node)> {
         match &self.0 {
             Storage::Owned(map) => map.get_key_value(id),
-            Storage::Shared { index, slots } => {
+            Storage::Shared { index, slots, .. } => {
                 let (key, slot) = index.get_key_value(id)?;
                 Some((key, slots[slot].as_ref()))
             }
@@ -312,7 +383,15 @@ impl DocumentNodes {
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Node> {
         match &mut self.0 {
             Storage::Owned(map) => map.get_mut(id),
-            Storage::Shared { index, slots } => Some(Arc::make_mut(&mut slots[index.get(id)?])),
+            Storage::Shared {
+                index,
+                slots,
+                feature_counts,
+            } => {
+                let slot = index.get(id)?;
+                *feature_counts = None;
+                Some(Arc::make_mut(&mut slots[slot]))
+            }
         }
     }
     pub fn contains_key(&self, id: &str) -> bool {
@@ -322,22 +401,40 @@ impl DocumentNodes {
         }
     }
     pub fn insert(&mut self, id: String, node: Node) -> Option<Node> {
-        if let Storage::Shared { index, slots } = &mut self.0
+        if let Storage::Shared {
+            index,
+            slots,
+            feature_counts,
+        } = &mut self.0
             && let Some(slot) = index.get(&id)
         {
-            return Some(Arc::unwrap_or_clone(std::mem::replace(
-                &mut slots[slot],
-                Arc::new(node),
-            )));
+            let (new_s, new_r) = node_feature_flags(&node);
+            let prev = std::mem::replace(&mut slots[slot], Arc::new(node));
+            if let Some((spatial, repeat)) = feature_counts {
+                let (old_s, old_r) = node_feature_flags(&prev);
+                *spatial = *spatial + new_s - old_s;
+                *repeat = *repeat + new_r - old_r;
+            }
+            return Some(Arc::unwrap_or_clone(prev));
         }
         self.structural().insert(id, node)
     }
     /// A patch already owns the prior snapshot. Never unwrap or clone the
     /// replaced payload just to return it to a caller that will discard it.
     pub(crate) fn set(&mut self, id: &str, node: Node) {
-        if let Storage::Shared { index, slots } = &mut self.0
+        if let Storage::Shared {
+            index,
+            slots,
+            feature_counts,
+        } = &mut self.0
             && let Some(slot) = index.get(id)
         {
+            if let Some((spatial, repeat)) = feature_counts {
+                let (old_s, old_r) = node_feature_flags(&slots[slot]);
+                let (new_s, new_r) = node_feature_flags(&node);
+                *spatial = *spatial + new_s - old_s;
+                *repeat = *repeat + new_r - old_r;
+            }
             slots[slot] = Arc::new(node);
             return;
         }
@@ -361,10 +458,12 @@ impl DocumentNodes {
             Storage::Shared {
                 index: before_index,
                 slots: before_slots,
+                ..
             },
             Storage::Shared {
                 index: after_index,
                 slots: after_slots,
+                ..
             },
         ) = (&self.0, &after.0)
             && Arc::ptr_eq(before_index, after_index)
@@ -445,7 +544,7 @@ impl<'a> IntoIterator for &'a DocumentNodes {
     fn into_iter(self) -> Self::IntoIter {
         match &self.0 {
             Storage::Owned(map) => EitherIter::Left(map.iter()),
-            Storage::Shared { index, slots } => EitherIter::Right(
+            Storage::Shared { index, slots, .. } => EitherIter::Right(
                 index
                     .keys()
                     .zip(slots.iter().map(Arc::as_ref as fn(&Arc<Node>) -> &Node)),
@@ -468,13 +567,20 @@ impl<'a> IntoIterator for &'a mut DocumentNodes {
     fn into_iter(self) -> Self::IntoIter {
         match &mut self.0 {
             Storage::Owned(map) => EitherIter::Left(map.iter_mut()),
-            Storage::Shared { index, slots } => EitherIter::Right(
-                index.keys().zip(
-                    slots
-                        .iter_mut()
-                        .map(Arc::make_mut as fn(&mut Arc<Node>) -> &mut Node),
-                ),
-            ),
+            Storage::Shared {
+                index,
+                slots,
+                feature_counts,
+            } => {
+                *feature_counts = None;
+                EitherIter::Right(
+                    index.keys().zip(
+                        slots
+                            .iter_mut()
+                            .map(Arc::make_mut as fn(&mut Arc<Node>) -> &mut Node),
+                    ),
+                )
+            }
         }
     }
 }
@@ -487,10 +593,12 @@ impl PartialEq for DocumentNodes {
             Storage::Shared {
                 index: a_idx,
                 slots: a_slots,
+                ..
             },
             Storage::Shared {
                 index: b_idx,
                 slots: b_slots,
+                ..
             },
         ) = (&self.0, &other.0)
             && Arc::ptr_eq(a_idx, b_idx)
@@ -579,5 +687,53 @@ mod tests {
         assert_eq!(patched.get("c").unwrap().width, 7.0);
         assert!(patched.get("z").is_none());
         assert_eq!(patched.clone().into_map().len(), 4);
+    }
+
+    #[test]
+    fn shared_feature_counts_match_full_scan_across_mutations() {
+        let mut nodes = DocumentNodes::default();
+        nodes.insert("a".into(), rect("a", 10.0));
+        nodes.insert("b".into(), rect("b", 20.0));
+        nodes.share();
+        assert_eq!(nodes.has_spatial_and_repeat(), (false, false));
+
+        // set_transform preserves the cached counts without invalidation.
+        assert!(nodes.set_transform("a", crate::math::Transform([1., 0., 0., 1., 5., 7.])));
+        assert_eq!(nodes.has_spatial_and_repeat(), (false, false));
+        assert!(matches!(
+            nodes.0,
+            Storage::Shared {
+                feature_counts: Some((0, 0)),
+                ..
+            }
+        ));
+
+        let mut spatial_node = rect("a", 10.0);
+        spatial_node.spatial = Some(Box::new(crate::spatial::SpatialEffects {
+            pose: None,
+            perspective: None,
+            preserve3d: true,
+        }));
+        nodes.set("a", spatial_node);
+        assert_eq!(nodes.has_spatial_and_repeat(), (true, false));
+
+        let mut repeat_node = rect("b", 20.0);
+        repeat_node.repeat = Some(Box::new(crate::repeat::Repeat {
+            count: 2,
+            translation: crate::math::Point::new(10.0, 0.0),
+            pivot: crate::math::Point::new(0.0, 0.0),
+            rotation: 0.0,
+            scale: crate::math::Point::new(1.0, 1.0),
+        }));
+        nodes.insert("b".into(), repeat_node);
+        assert_eq!(nodes.has_spatial_and_repeat(), (true, true));
+
+        // Removing spatial via set decrements count accurately back to 0.
+        nodes.set("a", rect("a", 10.0));
+        assert_eq!(nodes.has_spatial_and_repeat(), (false, true));
+
+        // Arbitrary get_mut clears cache and falls back accurately to scan.
+        nodes.get_mut("b").unwrap().repeat = None;
+        assert_eq!(nodes.has_spatial_and_repeat(), (false, false));
     }
 }
