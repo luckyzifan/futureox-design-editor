@@ -5,7 +5,7 @@ import type {Editor} from './engine'
 import { LAYOUT_GAP_LIMIT, defaultSizing, type AutoLayout, type Matrix, type Point, type Sizing } from './model'
 import { layoutGapMinimum } from './interface-layout'
 import type { UiMode } from './interface-preference'
-import {apply,inverse,worldMatrix} from './geometry'
+import {apply,boxPoints,inverse,worldMatrix} from './geometry'
 import type {CanvasCamera,CanvasSize} from './canvas-camera'
 import {screenToWorld} from './canvas-camera'
 import {adjustLayoutHandle,cycleGridTrack,formatGridTrackPill,formatGridTrackReadout,gridChildSpanForDrag,gridLayoutOverlay,gridTrackIndexAt,insertGridTrack,layoutHandleForPair,mutateGridTrackCount,layoutHandles,removeGridTrack,resizeGridTrack,setGridChildSpan,updateGridChildSpan,type GridOverlay,type GridTrackDivider,type LayoutHandle} from './canvas-layout-handles'
@@ -82,21 +82,17 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     }
     const emptyCells = childGridGeometry.parentOverlay.cells.filter(c => !c.occupied)
     return emptyCells.map(cell => {
-      const tl = parentScreen({ x: cell.x, y: cell.y })
-      const br = parentScreen({ x: cell.x + cell.width, y: cell.y + cell.height })
+      const points = boxPoints(cell).map(parentScreen).map(p => `${p.x},${p.y}`).join(' ')
       const activeTarget = (dropTargetCell?.columnStart === cell.col + 1 && dropTargetCell?.rowStart === cell.row + 1)
         || (hoverEmptyCell?.col === cell.col && hoverEmptyCell?.row === cell.row)
       return (
-        <rect
+        <polygon
           key={`child-grid-empty-${cell.row}-${cell.col}`}
           data-testid="grid-empty-cell"
           data-col={cell.col + 1}
           data-row={cell.row + 1}
           data-drop-target={activeTarget ? 'true' : undefined}
-          x={Math.min(tl.x, br.x)}
-          y={Math.min(tl.y, br.y)}
-          width={Math.max(1, Math.abs(br.x - tl.x))}
-          height={Math.max(1, Math.abs(br.y - tl.y))}
+          points={points}
           fill={activeTarget ? 'rgba(12, 140, 233, 0.2)' : 'rgba(12, 140, 233, 0.06)'}
           stroke={activeTarget ? '#0c8ce9' : 'rgba(12, 140, 233, 0.45)'}
           strokeDasharray={activeTarget ? undefined : '4 3'}
@@ -495,18 +491,14 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
           fill={uiMode==='sketch'?'url(#layout-band-hatch)':'rgba(242,78,170,0.28)'}/>
       })}
       {layoutGeometry.grid && layoutGeometry.grid.cells.map((cell) => {
-        const tl = screen({ x: cell.x, y: cell.y })
-        const br = screen({ x: cell.x + cell.width, y: cell.y + cell.height })
+        const points = boxPoints(cell).map(screen).map(p => `${p.x},${p.y}`).join(' ')
         const isEmpty = !cell.occupied
         const isDropTarget = isEmpty && dropTargetCell?.columnStart === cell.col + 1 && dropTargetCell?.rowStart === cell.row + 1
         return (
           <g key={`grid-cell-${cell.row}-${cell.col}`}>
-            <rect
+            <polygon
               data-testid="grid-cell-outline"
-              x={Math.min(tl.x, br.x)}
-              y={Math.min(tl.y, br.y)}
-              width={Math.max(1, Math.abs(br.x - tl.x))}
-              height={Math.max(1, Math.abs(br.y - tl.y))}
+              points={points}
               fill={isDropTarget ? 'rgba(12, 140, 233, 0.2)' : isEmpty ? 'rgba(12, 140, 233, 0.05)' : 'none'}
               stroke={isDropTarget ? '#0c8ce9' : 'rgba(12, 140, 233, 0.45)'}
               strokeDasharray={isDropTarget ? undefined : '3 2'}
@@ -514,15 +506,12 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
               pointerEvents="none"
             />
             {isEmpty && (
-              <rect
+              <polygon
                 data-testid="grid-empty-cell"
                 data-col={cell.col + 1}
                 data-row={cell.row + 1}
                 data-drop-target={isDropTarget ? 'true' : undefined}
-                x={Math.min(tl.x, br.x)}
-                y={Math.min(tl.y, br.y)}
-                width={Math.max(1, Math.abs(br.x - tl.x))}
-                height={Math.max(1, Math.abs(br.y - tl.y))}
+                points={points}
                 fill="transparent"
                 pointerEvents="none"
               />
