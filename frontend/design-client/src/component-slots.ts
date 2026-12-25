@@ -3,14 +3,15 @@ import { container, uid, type DesignDocument } from './model'
 import { cloneValue } from './draft'
 import { allParents, worldMatrix, multiply, inverse } from './geometry'
 import { definitionOwner, templateMap } from './components'
+import { localizedRuntimeError } from './runtime-error-i18n'
 
 const safe = (s: string) => !!s.trim() && s.length <= 128 && !['__proto__', 'prototype', 'constructor'].includes(s) && !/[\x00-\x1f\x7f]/.test(s)
 function unlocked(d: DesignDocument, id: string, parents = allParents(d)) {
   const seen = new Set<string>()
   for (let at: string | undefined = id; at && d.nodes[at]; at = parents.get(at)) {
-    if (seen.has(at)) throw new Error('Cyclic slot ancestry')
+    if (seen.has(at)) throw localizedRuntimeError('插槽层级存在循环引用')
     seen.add(at)
-    if (d.nodes[at].locked) throw new Error('Slot content or ancestor is locked')
+    if (d.nodes[at].locked) throw localizedRuntimeError('插槽内容或其父级已锁定')
   }
 }
 export function slotContentIds(d: DesignDocument): Set<string> {
@@ -80,7 +81,7 @@ export function assignSlot(d: DesignDocument, instanceId: string, slotId: string
       if (depth > 64 || visited.has(child)) throw new Error('Cyclic or oversized slot content')
       visited.add(child)
       const node = d.nodes[child]
-      if (!node || node.locked || node.component || node.componentSet) throw new Error('Missing, locked, or component-definition content')
+      if (!node || node.locked || node.component || node.componentSet) throw localizedRuntimeError('插槽内容缺失、已锁定或包含主组件定义')
       node.children.forEach(c => inspect(c, depth + 1))
     }
     inspect(id, 0)

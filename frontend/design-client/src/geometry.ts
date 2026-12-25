@@ -25,7 +25,7 @@ export const cross = (a: Point, b: Point) => a.x * b.y - a.y * b.x
 export const dot = (a: Point, b: Point) => a.x * b.x + a.y * b.y
 export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
 export const lerp = (a: Point, b: Point, t: number) => add(a, scale(sub(b, a), t))
-export { multiply, inverse, apply, translate, rotate, around, matrixString, boxPoints, bounds, unionBounds } from './commands/affine'
+export { multiply, inverse, tryInverse, apply, translate, rotate, around, matrixString, boxPoints, bounds, unionBounds } from './commands/affine'
 /** Keep connector endpoint writeback inside the kernel's admitted world range. */
 export function clampConnectorPoint(point: Point): Point | null {
   if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return null

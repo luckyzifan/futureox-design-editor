@@ -24,7 +24,7 @@ let code = 0
 try {
   app = await _electron.launch({
     executablePath: electronBinary,
-    args: [desktopDir, '--desktop-gui-test', '--core-cpu-only', '--force-device-scale-factor=1'],
+    args: [desktopDir, '--desktop-gui-test', '--core-cpu-only', ...(process.platform === 'linux' ? ['--force-device-scale-factor=1'] : [])],
     cwd: desktopDir,
     env: { ...env, TMPDIR: profile, TEMP: profile, TMP: profile },
     chromiumSandbox: true,

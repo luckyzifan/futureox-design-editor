@@ -3942,11 +3942,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <DocumentHistoryDialog
           key={`${editor.sessionGeneration}:${s.doc.id}:${historyCreateMilestone ? 'create' : historyInitialCompare ? 'compare' : 'view'}`}
           session={desktopSession}
-          documentId={s.doc.id}
-          documentName={s.doc.name}
+          documentId={s.doc.id} documentName={s.doc.name}
           currentDocument={s.doc} selection={s.selection}
           unsaved={desktopSession ? desktopStatus.dirty : saver.dirty}
           initialCreateMilestone={historyCreateMilestone} initialCompare={historyInitialCompare}
+          readOnly={figmaDev || desktopStatus.workspaceObserver || desktopStatus.fileReadonly || editor.readOnly}
           beforeLocalRestore={() => {
             if (hasPendingEdits(editor) || editor.interactionActive || editor.state.busy || switchGate.current)
               throw new Error('请先完成当前输入或操作，再恢复历史版本；当前修改已保留')
