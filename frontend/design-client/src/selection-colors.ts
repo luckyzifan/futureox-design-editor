@@ -287,7 +287,7 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
           delete node.styleRefs.textStyle
           delete node.sketchTextStyleOverridden
           if (!Object.keys(node.styleRefs).length) delete node.styleRefs
-          detachedOverriddenStyleRefs = true
+          detachedStyleRefs = true
           detachedFields.add('textStyle')
           detachedFields.add(use.field)
         } else {
@@ -332,6 +332,7 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
       if (detachedStyleRefs) {
         nextFields.styleRefs = node.styleRefs && Object.keys(node.styleRefs).length ? { ...node.styleRefs } : {}
         if (detachedFields.has('fills')) delete nextFields.sketchLayerStyleOverridden
+        if (detachedFields.has('textStyle')) delete nextFields.sketchTextStyleOverridden
       }
       if (detachedBinding) {
         nextFields.bindings = node.bindings && Object.keys(node.bindings).length ? { ...node.bindings } : {}
