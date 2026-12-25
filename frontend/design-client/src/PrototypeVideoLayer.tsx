@@ -3,6 +3,9 @@ import { apply, inverse, type SceneEntry } from './geometry'
 import { isLocalVideoData, localVideoObjectUrl } from './local-video-fill'
 import type { DesignDocument, VideoPlaybackSettings } from './model'
 import type { PrototypeMediaRuntime } from './prototype'
+import { embeddedRasterUri, RASTER_REF } from './raster-assets'
+
+type ClipRangeLike = { width?: number; height?: number; viewport?: { width: number; height: number } }
 
 export function computeEffectiveLayerOpacity(
   doc: DesignDocument,
@@ -21,8 +24,9 @@ export function computeEffectiveLayerOpacity(
   return Math.max(0, Math.min(1, opacity))
 }
 
-/** Intersect the video node's transformed box against every clipping ancestor
- * inside `rootId` and return a CSS `clip-path` polygon in the video node's local space. */
+/** Intersect the video/GIF node's transformed box against every clipping
+ * ancestor (including Sketch custom scroll viewports in `nestedRanges`) and
+ * return a CSS `clip-path` polygon in the node's local space. */
 export function computeVideoLocalClipPath(
   doc: DesignDocument,
   table: ReadonlyMap<string, SceneEntry>,
@@ -33,13 +37,18 @@ export function computeVideoLocalClipPath(
   const node = doc.nodes[entry.id]
   if (!node) return undefined
   const rootIndex = entry.ancestors.indexOf(rootId)
-  const start = rootIndex >= 0 ? rootIndex + 1 : 0
+  const includeRootRange = rootIndex >= 0 && !!nestedRanges?.has(rootId)
+  const start = rootIndex >= 0 ? (includeRootRange ? rootIndex : rootIndex + 1) : 0
   let polygon: Array<{ x: number; y: number }> | undefined
   for (let i = start; i < entry.ancestors.length; i++) {
     const ancId = entry.ancestors[i]
     const anc = doc.nodes[ancId]
     const ancEntry = table.get(ancId)
-    if (!anc || !ancEntry || (!anc.clip && !nestedRanges?.has(ancId))) continue
+    const range = nestedRanges?.get(ancId) as ClipRangeLike | undefined
+    const isRootStep = rootIndex >= 0 && i === rootIndex
+    if (!anc || !ancEntry || (isRootStep ? !range : (!anc.clip && !range))) continue
+    const clipWidth = range?.viewport?.width ?? (typeof range?.width === 'number' ? range.width : anc.width)
+    const clipHeight = range?.viewport?.height ?? (typeof range?.height === 'number' ? range.height : anc.height)
     const m = entry.matrix
     polygon ??= [
       apply(m, { x: 0, y: 0 }),
@@ -50,9 +59,9 @@ export function computeVideoLocalClipPath(
     const invAnc = inverse(ancEntry.matrix)
     for (const distance of [
       (p: { x: number; y: number }) => p.x,
-      (p: { x: number; y: number }) => anc.width - p.x,
+      (p: { x: number; y: number }) => clipWidth - p.x,
       (p: { x: number; y: number }) => p.y,
-      (p: { x: number; y: number }) => anc.height - p.y,
+      (p: { x: number; y: number }) => clipHeight - p.y,
     ]) {
       const kept: Array<{ x: number; y: number }> = []
       for (let k = 0; k < polygon.length; k++) {
@@ -76,7 +85,17 @@ export function computeVideoLocalClipPath(
   }).join(',') + ')'
 }
 
+export function resolveVideoPosterUri(
+  doc: Pick<DesignDocument, 'designSystem'> | undefined,
+  poster: string | undefined,
+): string | undefined {
+  if (typeof poster !== 'string' || !poster) return undefined
+  if (!poster.startsWith(RASTER_REF)) return poster
+  return doc ? embeddedRasterUri(doc, poster) : undefined
+}
+
 export function PrototypeVideoLayer({
+  document,
   nodeId,
   src,
   poster,
@@ -91,6 +110,7 @@ export function PrototypeVideoLayer({
   onRuntimeSync,
   settings,
 }: {
+  document?: Pick<DesignDocument, 'designSystem'>
   nodeId: string
   src: string
   poster?: string
@@ -209,6 +229,7 @@ export function PrototypeVideoLayer({
   }, [src, effectivePlaying])
 
   const objectFit = fit === 'contain' ? 'contain' : fit === 'stretch' ? 'fill' : 'cover'
+  const resolvedPoster = resolveVideoPosterUri(document, poster)
   return (
     <video
       ref={ref}
@@ -217,7 +238,7 @@ export function PrototypeVideoLayer({
       data-current-time={String(runtime?.currentTime ?? trimStart)}
       data-muted={String(effectiveMuted)}
       data-loop={String(effectiveLoop)}
-      poster={poster}
+      poster={resolvedPoster}
       autoPlay={!!settings?.autoplay}
       loop={effectiveLoop}
       muted={effectiveMuted}

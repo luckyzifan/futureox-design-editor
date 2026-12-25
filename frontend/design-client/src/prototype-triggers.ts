@@ -110,7 +110,7 @@ export type DragScrubAxis = 'x' | 'y' | 'free'
 
 export function resolveDragScrubAxis(
   transitionStyle?: string,
-  frameDelta?: readonly [number, number],
+  layerDelta?: readonly [number, number],
 ): { axis: DragScrubAxis; sign: 1 | -1 } {
   if (transitionStyle) {
     const isSlideIn = transitionStyle.startsWith('slide-') && !transitionStyle.startsWith('slide-out-')
@@ -119,11 +119,11 @@ export function resolveDragScrubAxis(
     if (transitionStyle.endsWith('-top')) return { axis: 'y', sign: isSlideIn ? 1 : -1 }
     if (transitionStyle.endsWith('-bottom')) return { axis: 'y', sign: isSlideIn ? -1 : 1 }
   }
-  if (frameDelta && (Math.abs(frameDelta[0]) > 1 || Math.abs(frameDelta[1]) > 1)) {
-    if (Math.abs(frameDelta[0]) >= Math.abs(frameDelta[1])) {
-      return { axis: 'x', sign: frameDelta[0] >= 0 ? 1 : -1 }
+  if (layerDelta && (Math.abs(layerDelta[0]) > 1 || Math.abs(layerDelta[1]) > 1)) {
+    if (Math.abs(layerDelta[0]) >= Math.abs(layerDelta[1])) {
+      return { axis: 'x', sign: layerDelta[0] >= 0 ? 1 : -1 }
     }
-    return { axis: 'y', sign: frameDelta[1] >= 0 ? 1 : -1 }
+    return { axis: 'y', sign: layerDelta[1] >= 0 ? 1 : -1 }
   }
   return { axis: 'free', sign: 1 }
 }

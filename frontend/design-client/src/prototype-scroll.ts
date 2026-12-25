@@ -26,7 +26,7 @@ export function animatePrototypeScroll(element: ScrollTarget, point: {left:numbe
   const from={left:element.scrollLeft,top:element.scrollTop},start=clock.now()
   const sample:FrameRequestCallback=now=>{
     if(!live)return
-    const t=Math.max(0,Math.min(1,(now-start)/duration)),p=prototypeEase(easing,t,springParams)
+    const t=Math.max(0,Math.min(1,(now-start)/duration)),p=prototypeEase(easing,t,springParams,duration)
     element.scrollTo({left:from.left+(target.left-from.left)*p,top:from.top+(target.top-from.top)*p,behavior:'instant'})
     if(t<1)request=clock.request(sample)
   }

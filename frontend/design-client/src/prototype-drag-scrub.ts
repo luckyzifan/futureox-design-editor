@@ -1,8 +1,194 @@
-import type { DesignDocument } from './model'
+import { allParents, apply, bounds, boxPoints, multiply } from './geometry'
+import type { Bounds, DesignDocument, Matrix } from './model'
 import type { PrototypeScrollOffset } from './prototype-history-scroll'
 import { kernelLayout } from './kernel/picking'
 import { endPrototypeMaintainedTrigger, prototypeDocument, prototypeEase, type PrototypeState } from './prototype'
 import { startTransitionClock } from './prototype-motion'
+import type { DragScrubAxis } from './prototype-triggers'
+
+function collectRootLocalBoxes(doc: DesignDocument, rootId: string): Map<string, Bounds> {
+  const map = new Map<string, Bounds>()
+  const walk = (id: string, parentMatrix: Matrix) => {
+    const node = doc.nodes[id]
+    if (!node) return
+    const matrix: Matrix = id === rootId ? [1, 0, 0, 1, 0, 0] : multiply(parentMatrix, node.transform)
+    const box = bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(matrix, point)))
+    map.set(id, box)
+    for (const childId of node.children) walk(childId, matrix)
+  }
+  walk(rootId, [1, 0, 0, 1, 0, 0])
+  return map
+}
+
+function buildSmartAnimateMatchMap(
+  oldDoc: DesignDocument,
+  newDoc: DesignDocument,
+  oldRoot: string,
+  newRoot: string,
+): Map<string, string> {
+  const matches = new Map<string, string>()
+  const matchPair = (oldId: string, newId: string) => {
+    matches.set(oldId, newId)
+    const oldNode = oldDoc.nodes[oldId]
+    const newNode = newDoc.nodes[newId]
+    if (!oldNode || !newNode) return
+    const remaining = new Set(newNode.children.filter(cid => !!newDoc.nodes[cid]))
+    const matchedOld = new Set<number>()
+    const pairs: Array<[string, string]> = []
+    oldNode.children.forEach((cid, index) => {
+      if (remaining.has(cid)) {
+        remaining.delete(cid)
+        matchedOld.add(index)
+        pairs.push([cid, cid])
+      }
+    })
+    const oldGroups = new Map<string, string[]>()
+    oldNode.children.forEach((cid, index) => {
+      if (matchedOld.has(index)) return
+      const child = oldDoc.nodes[cid]
+      if (!child || !child.name) return
+      const key = `${child.kind}\0${child.name}`
+      const list = oldGroups.get(key)
+      if (list) list.push(cid)
+      else oldGroups.set(key, [cid])
+    })
+    const newGroups = new Map<string, string[]>()
+    for (const cid of newNode.children) {
+      if (!remaining.has(cid)) continue
+      const child = newDoc.nodes[cid]
+      if (!child || !child.name) continue
+      const key = `${child.kind}\0${child.name}`
+      const list = newGroups.get(key)
+      if (list) list.push(cid)
+      else newGroups.set(key, [cid])
+    }
+    for (const [key, oldList] of oldGroups) {
+      const newList = newGroups.get(key)
+      if (!newList) continue
+      const count = Math.min(oldList.length, newList.length)
+      for (let i = 0; i < count; i++) pairs.push([oldList[i], newList[i]])
+    }
+    for (const [a, b] of pairs) matchPair(a, b)
+  }
+  matchPair(oldRoot, newRoot)
+  return matches
+}
+
+/** Resolve the dragged layer's own displacement `[dx, dy]` in frame-local
+ * design coordinates between source and target frames/variants for On drag +
+ * Smart Animate, rather than locking to canvas artboard or variant `frameDelta`. */
+export function resolveSmartAnimateDragDelta(
+  sourceDoc: DesignDocument,
+  targetState: PrototypeState,
+  hotspotId: string,
+): [number, number] | undefined {
+  const transition = targetState.transition
+  if (!transition) return undefined
+  const { from: fromRoot, to: toRoot } = transition
+  if (!sourceDoc.nodes[fromRoot]) return undefined
+  let targetDoc = sourceDoc
+  try {
+    targetDoc = kernelLayout(prototypeDocument(sourceDoc, targetState))
+  } catch {
+    targetDoc = sourceDoc
+  }
+  if (!targetDoc.nodes[toRoot]) return undefined
+
+  const fromBoxes = collectRootLocalBoxes(sourceDoc, fromRoot)
+  const toBoxes = collectRootLocalBoxes(targetDoc, toRoot)
+  const matches = buildSmartAnimateMatchMap(sourceDoc, targetDoc, fromRoot, toRoot)
+  const parents = allParents(sourceDoc)
+
+  let sourceNodeId: string | undefined
+  if (fromBoxes.has(hotspotId)) {
+    sourceNodeId = hotspotId
+  } else {
+    let at: string | undefined = hotspotId
+    while (at && sourceDoc.nodes[at]) {
+      const candidate = sourceDoc.nodes[at]
+      if (candidate.instanceOrigin?.source && fromBoxes.has(candidate.instanceOrigin.source)) {
+        sourceNodeId = candidate.instanceOrigin.source
+        break
+      }
+      if (candidate.instance?.componentId === fromRoot) {
+        sourceNodeId = fromRoot
+        break
+      }
+      at = parents.get(at)
+    }
+    sourceNodeId ??= fromRoot
+  }
+
+  const deltaFor = (oldId: string): [number, number] | undefined => {
+    if (oldId === fromRoot) return undefined
+    const newId = matches.get(oldId)
+    if (!newId) return undefined
+    const a = fromBoxes.get(oldId)
+    const b = toBoxes.get(newId)
+    if (!a || !b) return undefined
+    const dx = b.x - a.x
+    const dy = b.y - a.y
+    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) return [dx, dy]
+    const cdx = (b.x + b.width / 2) - (a.x + a.width / 2)
+    const cdy = (b.y + b.height / 2) - (a.y + a.height / 2)
+    if (Math.abs(cdx) > 1 || Math.abs(cdy) > 1) return [cdx, cdy]
+    return undefined
+  }
+
+  const own = deltaFor(sourceNodeId)
+  if (own) return own
+
+  const largestDescendantDelta = (root: string): [number, number] | undefined => {
+    let best: [number, number] | undefined
+    let bestDist = 1
+    const stack = [...(sourceDoc.nodes[root]?.children ?? [])]
+    const seen = new Set<string>()
+    while (stack.length) {
+      const cur = stack.pop()
+      if (!cur || seen.has(cur)) continue
+      seen.add(cur)
+      const delta = deltaFor(cur)
+      if (delta) {
+        const dist = Math.hypot(delta[0], delta[1])
+        if (dist > bestDist) {
+          bestDist = dist
+          best = delta
+        }
+      }
+      const curNode = sourceDoc.nodes[cur]
+      if (curNode?.children.length) stack.push(...curNode.children)
+    }
+    return best
+  }
+
+  const childDelta = largestDescendantDelta(sourceNodeId)
+  if (childDelta) return childDelta
+
+  let ancestor = parents.get(sourceNodeId)
+  while (ancestor && ancestor !== fromRoot) {
+    const ancDelta = deltaFor(ancestor)
+    if (ancDelta) return ancDelta
+    ancestor = parents.get(ancestor)
+  }
+
+  return sourceNodeId !== fromRoot ? largestDescendantDelta(fromRoot) : undefined
+}
+
+export function resolveDragScrubDistance(
+  axis: DragScrubAxis,
+  layerDelta: readonly [number, number] | undefined,
+  zoom: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): number {
+  const viewportFallback = axis === 'y'
+    ? Math.max(80, viewportHeight * 0.7)
+    : Math.max(80, viewportWidth * 0.7)
+  if (!layerDelta || axis === 'free') return viewportFallback
+  const travel = (axis === 'x' ? Math.abs(layerDelta[0]) : Math.abs(layerDelta[1])) * (zoom || 1)
+  if (!Number.isFinite(travel) || travel < 16) return viewportFallback
+  return Math.min(Math.max(24, travel), Math.max(80, (axis === 'y' ? viewportHeight : viewportWidth) * 0.85))
+}
 
 export type PrototypeDragScrub = {
   hotspotId: string
@@ -170,7 +356,7 @@ export function releasePrototypeDragScrub(options: PrototypeDragReleaseOptions) 
     // A newer navigation cancels the rebound so this stale clock can never
     // pull the preview back to the pre-drag frame.
     if (!options.isCurrentCancel(cancel)) return
-    const eased = prototypeEase('spring', t)
+    const eased = prototypeEase('spring', t, undefined, revertMs)
     options.setProgress(Math.max(0, startP * (1 - eased)))
     if (t >= 1) {
       options.setCancel(null)

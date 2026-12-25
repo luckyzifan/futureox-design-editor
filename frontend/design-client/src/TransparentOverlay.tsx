@@ -1,7 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
-import { KernelClient } from './kernel/client'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Bounds, DesignDocument } from './model'
 import { useProfessionalDialogText } from './professional-dialog-messages'
+import {
+  getSharedOverlayClient,
+  invalidateSharedOverlayClient,
+  retainSharedOverlayClient,
+} from './transparent-overlay-client'
 
 type RenderRequest = {
   doc: DesignDocument
@@ -14,22 +18,33 @@ type RenderRequest = {
 /** The live editor surface composites against an opaque page. For overlays
  * with transparent regions use the existing transparent frame export in the
  * kernel, so the underlying screen shows through holes and rounded corners.
- * Keep one worker alive across document/zoom frames and coalesce to the latest
- * request so 60 Hz Smart Animate transitions do not cancel every render. */
-export function TransparentOverlay({ doc, pageId, id, box, zoom }: {
-  doc: DesignDocument; pageId: string; id: string; box: Bounds; zoom: number
+ * Reuse one warm shared worker across overlay mounts/swaps and coalesce to the
+ * latest request so enter animations never starve behind a cold worker boot. */
+export function TransparentOverlay({ doc, pageId, id, box, zoom, onReadyStateChange }: {
+  doc: DesignDocument
+  pageId: string
+  id: string
+  box: Bounds
+  zoom: number
+  onReadyStateChange?: (ready: boolean) => void
 }) {
-  const [image, setImage] = useState<string>()
+  const [rendered, setRendered] = useState<{ id: string; url: string } | null>(null)
   const [error, setError] = useState('')
   const { tr } = useProfessionalDialogText()
-  const clientRef = useRef<KernelClient | null>(null)
   const mountedRef = useRef(true)
   const latestRef = useRef<RenderRequest | null>(null)
   const generationRef = useRef(0)
   const runningRef = useRef(false)
   const urlRef = useRef<string | undefined>(undefined)
+  const readyCallbackRef = useRef(onReadyStateChange)
+  readyCallbackRef.current = onReadyStateChange
 
-  if (!clientRef.current) clientRef.current = new KernelClient()
+  const image = rendered && rendered.id === id ? rendered.url : undefined
+  const ready = !!error || !!image
+
+  useLayoutEffect(() => {
+    readyCallbackRef.current?.(ready)
+  }, [ready, id])
 
   const pump = async () => {
     if (runningRef.current) return
@@ -39,8 +54,7 @@ export function TransparentOverlay({ doc, pageId, id, box, zoom }: {
         const request = latestRef.current
         latestRef.current = null
         const generation = generationRef.current
-        const client = clientRef.current
-        if (!client) break
+        const client = getSharedOverlayClient()
         const scale = Math.min(request.zoom * devicePixelRatio, 4096 / Math.max(1, request.box.width, request.box.height))
         const width = Math.max(1, Math.ceil(request.box.width * scale))
         const height = Math.max(1, Math.ceil(request.box.height * scale))
@@ -63,9 +77,12 @@ export function TransparentOverlay({ doc, pageId, id, box, zoom }: {
           const url = URL.createObjectURL(new Blob([bytes.slice()], { type: 'image/png' }))
           if (urlRef.current) URL.revokeObjectURL(urlRef.current)
           urlRef.current = url
-          setImage(url)
+          setRendered({ id: request.id, url })
           setError('')
         } catch (reason) {
+          if (client.fatalError || String(reason).includes('渲染器已关闭')) {
+            invalidateSharedOverlayClient(client)
+          }
           if (mountedRef.current && generation === generationRef.current) setError(String(reason))
         }
       }
@@ -76,7 +93,6 @@ export function TransparentOverlay({ doc, pageId, id, box, zoom }: {
 
   useEffect(() => {
     mountedRef.current = true
-    if (!clientRef.current) clientRef.current = new KernelClient()
     generationRef.current += 1
     latestRef.current = { doc, pageId, id, box, zoom }
     void pump()
@@ -84,14 +100,14 @@ export function TransparentOverlay({ doc, pageId, id, box, zoom }: {
 
   useEffect(() => {
     mountedRef.current = true
+    const release = retainSharedOverlayClient()
     return () => {
       mountedRef.current = false
       generationRef.current += 1
       latestRef.current = null
       if (urlRef.current) URL.revokeObjectURL(urlRef.current)
       urlRef.current = undefined
-      clientRef.current?.dispose()
-      clientRef.current = null
+      release()
     }
   }, [])
 

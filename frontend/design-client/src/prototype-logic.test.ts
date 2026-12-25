@@ -30,7 +30,7 @@ test('set-variable rejects malformed targets, values, variable data and mode swi
   invalid({kind:'set-variable',target:'color',value:'not-a-color'})
   invalid({kind:'set-variable',target:'timing',value:-1})
   invalid({kind:'set-variable',target:'timing',value:1e8})
-  invalid({kind:'set-variable',target:'easing',value:'custom-spring'})
+  invalid({kind:'set-variable',target:'easing',value:'custom-cubic'})
   invalid({kind:'set-variable',target:'count',value:1,expression:lit(1)})
   invalid({kind:'set-variable',target:'count',targetVariableData:'bad',value:1})
   invalid({kind:'set-variable',target:'count',targetVariableData:{id:''},value:1})
@@ -54,6 +54,8 @@ test('set-variable accepts valid literal, expression, mode switch and color/stri
     {kind:'set-variable',target:'color',expression:lit('#112233')},
     {kind:'set-variable',target:'timing',value:500},
     {kind:'set-variable',target:'easing',value:'ease-out-cubic'},
+    {kind:'set-variable',target:'easing',value:'gentle-spring'},
+    {kind:'set-variable',target:'easing',value:'custom-spring'},
     {kind:'set-variable',target:'count',expression:{kind:'binary',op:'add',left:{kind:'variable',id:'count'},right:lit(1)}},
     {kind:'set-variable',targetVariable:'count',targetVariableData:{id:'ignored',modeId:'m',future:1},expression:lit(2)},
     {kind:'set-variable',targetVariableSetId:'c',targetVariableModeId:'m'},

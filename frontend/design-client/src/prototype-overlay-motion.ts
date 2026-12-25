@@ -23,15 +23,16 @@ export function overlayMotionFrames(input: {
   style: PrototypeTransitionStyle | undefined
   easing?: PrototypeEasing
   springParams?: SpringParams
+  durationMs?: number
   offsets: OverlayMotionOffsets
   samples?: number
 }): OverlayMotionFrame[] {
-  const { style, easing, springParams, offsets } = input
+  const { style, easing, springParams, durationMs, offsets } = input
   if (!style || style === 'none') return []
   const samples = Math.max(1, Math.min(240, input.samples ?? OVERLAY_MOTION_SAMPLES))
   if (style === 'dissolve') {
     return Array.from({ length: samples + 1 }, (_, index) => {
-      const progress = prototypeEase(easing, index / samples, springParams)
+      const progress = prototypeEase(easing, index / samples, springParams, durationMs)
       return { opacity: Math.max(0, Math.min(1, progress)) }
     })
   }
@@ -42,7 +43,7 @@ export function overlayMotionFrames(input: {
     : undefined
   if (!direction) {
     return Array.from({ length: samples + 1 }, (_, index) => {
-      const progress = prototypeEase(easing, index / samples, springParams)
+      const progress = prototypeEase(easing, index / samples, springParams, durationMs)
       return { opacity: Math.max(0, Math.min(1, progress)) }
     })
   }
@@ -53,7 +54,7 @@ export function overlayMotionFrames(input: {
   const x = from === 'left' ? offsets.left : from === 'right' ? offsets.right : 0
   const y = from === 'top' ? offsets.top : from === 'bottom' ? offsets.bottom : 0
   return Array.from({ length: samples + 1 }, (_, index) => {
-    const progress = prototypeEase(easing, index / samples, springParams)
+    const progress = prototypeEase(easing, index / samples, springParams, durationMs)
     return { transform: `translate(${x * (1 - progress)}px, ${y * (1 - progress)}px)` }
   })
 }

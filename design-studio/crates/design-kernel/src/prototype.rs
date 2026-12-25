@@ -391,7 +391,7 @@ fn valid_bezier_easing(curve: &str) -> bool {
     components.next().is_none()
 }
 pub fn valid_variable_easing(curve: &str) -> bool {
-    valid_easing(curve) && !matches!(curve, "gentle-spring" | "custom-spring" | "custom-cubic")
+    valid_easing(curve) && curve != "custom-cubic"
 }
 pub fn valid_easing(curve: &str) -> bool {
     matches!(
@@ -1612,6 +1612,88 @@ mod tests {
             .get_mut("a")
             .unwrap()[0]
             .actions[0] = act;
+        assert!(validate(&d).is_err());
+    }
+
+    #[test]
+    fn valid_variable_easing_accepts_gentle_and_custom_spring_6665() {
+        for curve in [
+            "linear",
+            "spring",
+            "gentle-spring",
+            "quick-spring",
+            "bouncy-spring",
+            "slow-spring",
+            "custom-spring",
+            "cubic-bezier(0.2, 0, 0.8, 1)",
+        ] {
+            assert!(
+                valid_variable_easing(curve),
+                "expected valid easing variable value: {curve}"
+            );
+        }
+        assert!(!valid_variable_easing("custom-cubic"));
+        assert!(!valid_variable_easing("unknown-curve"));
+
+        let mut d = doc(39);
+        d.design_system = Some(
+            serde_json::from_value(json!({
+                "collections": {
+                    "motion": { "name": "Motion", "modes": ["Default"], "defaultMode": "Default" }
+                },
+                "variables": {
+                    "curve": {
+                        "name": "Curve",
+                        "collection": "motion",
+                        "kind": "easing",
+                        "values": { "Default": "gentle-spring" }
+                    }
+                },
+                "activeModes": { "motion": "Default" },
+                "styles": {},
+                "libraries": {}
+            }))
+            .unwrap(),
+        );
+        d.prototype = Some(Prototype {
+            start_node: Some("a".into()),
+            interactions: [(
+                "a".into(),
+                vec![Interaction {
+                    trigger: "click".into(),
+                    actions: vec![
+                        serde_json::from_value(json!({
+                            "kind": "set-variable",
+                            "target": "curve",
+                            "value": "gentle-spring"
+                        }))
+                        .unwrap(),
+                        serde_json::from_value(json!({
+                            "kind": "set-variable",
+                            "target": "curve",
+                            "value": "custom-spring"
+                        }))
+                        .unwrap(),
+                    ],
+                    delay_ms: 0,
+                    condition: None,
+                    key: None,
+                    end_actions: None,
+                }],
+            )]
+            .into(),
+            flows: None,
+        });
+        assert!(validate(&d).is_ok());
+
+        d.prototype
+            .as_mut()
+            .unwrap()
+            .interactions
+            .get_mut("a")
+            .unwrap()[0]
+            .actions[0]
+            .value = Some(json!("custom-cubic"));
         assert!(validate(&d).is_err());
     }
 }

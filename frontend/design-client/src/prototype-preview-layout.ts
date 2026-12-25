@@ -49,8 +49,8 @@ export function computeFigmaPreviewMetrics(input: {
   }
 
   const clampedZoom = Math.max(0.05, Math.min(8, zoom))
-  const width = Math.max(1, Math.min(Math.floor(sw), Math.ceil(fw * clampedZoom)))
-  const height = Math.max(1, Math.min(Math.floor(sh), Math.ceil(fh * clampedZoom)))
+  const width = Math.max(1, Math.min(Math.floor(sw), Math.floor(fw * clampedZoom + 1e-6)))
+  const height = Math.max(1, Math.min(Math.floor(sh), Math.floor(fh * clampedZoom + 1e-6)))
   return { zoom: clampedZoom, width, height, percent: Math.max(1, Math.round(clampedZoom * 100)) }
 }
 
@@ -114,7 +114,7 @@ export function computeInitialInlineSize(
   const chromeW = 24
   const chromeH = 68
   const maxW = Math.max(300, Math.min(620, Math.floor(windowWidth - 44)))
-  const maxH = Math.max(240, Math.min(660, Math.floor(windowHeight - 130)))
+  const maxH = Math.max(240, Math.min(660, Math.floor(windowHeight - 166)))
   const availW = Math.max(240, maxW - chromeW)
   const availH = Math.max(160, maxH - chromeH)
   const aspect = fw / fh
@@ -162,15 +162,16 @@ export function computeInlinePreviewArea(width: number, height: number, canvas?:
   // The default dock keeps the window above the bottom canvas chrome (zoom
   // pill at bottom 48px, floating toolbar below it) instead of covering the
   // pill outright (#4719). Dragging and resizing still use the full area.
-  return { left, top, right, bottom, defaultBottom: Math.min(bottom, height - 112) }
+  return { left, top, right, bottom, defaultBottom: Math.min(bottom, (usable?.bottom ?? height) - 112) }
 }
 
 export function fitInlinePreviewWindow(area: InlinePreviewArea, preferred: { width: number; height: number },
   position: { left: number; top: number } | null) {
   const width = Math.max(1, Math.min(preferred.width, area.right - area.left))
-  const height = Math.max(1, Math.min(preferred.height, area.bottom - area.top))
+  const dockBottom = position === null && area.defaultBottom > area.top ? area.defaultBottom : area.bottom
+  const height = Math.max(1, Math.min(preferred.height, dockBottom - area.top))
   const left = Math.max(area.left, Math.min(area.right - width, position?.left ?? area.right - width))
-  const top = Math.max(area.top, Math.min(area.bottom - height, position?.top ?? area.defaultBottom - height))
+  const top = Math.max(area.top, Math.min(dockBottom - height, position?.top ?? area.defaultBottom - height))
   return { left, top, width, height }
 }
 

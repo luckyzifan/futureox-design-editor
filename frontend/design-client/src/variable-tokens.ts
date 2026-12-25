@@ -706,7 +706,7 @@ function tokenValue(
   if (token.kind === 'timing' && typeof token.value === 'number' && Number.isFinite(token.value) && token.value >= 0 && token.value <= 600000) return token.value
   if (token.kind === 'easing' && typeof token.value === 'string') {
     const easing = token.value.trim()
-    if (isPrototypeEasing(easing) && !['gentle-spring', 'custom-spring'].includes(easing)) return easing
+    if (isPrototypeEasing(easing)) return easing
   }
   if (token.kind === 'color') return resolveColorString(doc, token.name, token.value, options)
   if (token.kind === 'string' && typeof token.value === 'string' && utf8ByteLength(token.value) <= 100000) return token.value

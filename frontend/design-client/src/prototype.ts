@@ -9,10 +9,10 @@ import { animation_plan_json } from './generated/design-kernel/design_kernel'
 import { kernelLayout } from './kernel/picking'
 import { resolvePrototypeMotion } from './prototype-motion'
 import type { Bounds, ComponentInstance, DesignDocument, DesignNode } from './model'
-import { variableValue } from './design-system'
+import { activeVariableCollection, variableValue } from './design-system'
 import { evaluate, tick, validateLogicActions, type Expr } from './prototype-logic'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
-import { interactionMatches, type PrototypeTrigger } from './prototype-triggers'
+import { interactionMatches, normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
 import { validColor } from './color'
 import { normalizeSafePrototypeUrl } from './safe-url'
 export { normalizeSafePrototypeUrl, isSafePrototypeUrl } from './safe-url'
@@ -141,6 +141,14 @@ export const PROTOTYPE_TRANSITION_STYLES: readonly PrototypeTransitionStyle[] = 
   'push-top',
   'push-bottom',
 ] as const
+const REVERSE_TRANSITION_STYLE: Partial<Record<PrototypeTransitionStyle, PrototypeTransitionStyle>> = {
+  'slide-left': 'slide-right', 'slide-right': 'slide-left', 'slide-top': 'slide-bottom', 'slide-bottom': 'slide-top',
+  'slide-out-left': 'slide-left', 'slide-out-right': 'slide-right', 'slide-out-top': 'slide-top', 'slide-out-bottom': 'slide-bottom',
+  'move-in-left': 'move-out-right', 'move-in-right': 'move-out-left', 'move-in-top': 'move-out-bottom', 'move-in-bottom': 'move-out-top',
+  'move-out-left': 'move-in-right', 'move-out-right': 'move-in-left', 'move-out-top': 'move-in-bottom', 'move-out-bottom': 'move-in-top',
+  'push-left': 'push-right', 'push-right': 'push-left', 'push-top': 'push-bottom', 'push-bottom': 'push-top',
+  none: 'none', dissolve: 'dissolve',
+}
 export type PrototypeAction = {
   transitionStyle?: PrototypeTransitionStyle
   kind:
@@ -411,7 +419,11 @@ export type PrototypeState = {
   /** Collection mode active when each `values` entry was written. Without it,
    * switching modes re-applied an old value to the new mode. */
   valueModes?: Record<string, string>
+  /** Collection (base or extended) that was resolving each `values` entry when written. */
+  valueCollections?: Record<string, string>
   modeValues?: Record<string, Record<string, string | number | boolean>>
+  /** Per-extended-collection runtime overrides (`variableId -> collectionId -> mode -> value`). */
+  collectionModeValues?: Record<string, Record<string, Record<string, string | number | boolean>>>
   /** Runtime collection mode overrides set by `SET_VARIABLE_MODE` (`set-variable`). */
   activeModes?: Record<string, string>
   /** Runtime interactive component variant table: `ownerId` -> `variantComponentId`
@@ -501,7 +513,12 @@ function springParamsForEasing(kind: PrototypeEasing, override?: SpringParams): 
     Number.isFinite(override.stiffness) && override.stiffness > 0 &&
     Number.isFinite(override.damping) && override.damping > 0 ? override : fallback
 }
-export function prototypeEase(kind: PrototypeEasing | undefined, t: number, springParams?: SpringParams): number {
+export function prototypeEase(
+  kind: PrototypeEasing | undefined,
+  t: number,
+  springParams?: SpringParams,
+  durationMs = 1000,
+): number {
   if (!Number.isFinite(t) || t <= 0) return 0
   if (t >= 1) return 1
   if (!kind || kind === 'linear') return t
@@ -523,23 +540,30 @@ export function prototypeEase(kind: PrototypeEasing | undefined, t: number, spri
   }
   const sp = springParamsForEasing(kind, springParams)
   if (sp) {
-    // m*x'' + c*x' + k*(x-1) = 0
+    // Match `animation.rs::Easing::Spring::sample`: evaluate over the authored
+    // transition duration and add linear endpoint convergence so slow or heavy
+    // springs stay continuous through t = 1 without snapping on the last frame.
+    const seconds = Number.isFinite(durationMs) && durationMs > 0 ? durationMs / 1000 : 1
     const mass = Math.max(0.01, sp.mass)
     const omega = Math.sqrt(sp.stiffness / mass)
     const zeta = sp.damping / (2 * Math.sqrt(sp.stiffness * mass))
-    const time = t
-    if (Math.abs(zeta - 1) < 1e-7) return 1 - (1 + omega * time) * Math.exp(-omega * time)
-    if (zeta < 1) {
-      const wo = omega * Math.sqrt(1 - zeta * zeta)
-      return (
-        1 -
-        Math.exp(-zeta * omega * time) *
-          (Math.cos(wo * time) + (zeta * omega * Math.sin(wo * time)) / wo)
-      )
+    const evalSpring = (time: number) => {
+      if (Math.abs(zeta - 1) < 1e-7) return 1 - (1 + omega * time) * Math.exp(-omega * time)
+      if (zeta < 1) {
+        const wo = omega * Math.sqrt(1 - zeta * zeta)
+        return (
+          1 -
+          Math.exp(-zeta * omega * time) *
+            (Math.cos(wo * time) + (zeta * omega * Math.sin(wo * time)) / wo)
+        )
+      }
+      const q = Math.sqrt(zeta * zeta - 1)
+      const r1 = -omega / (zeta + q)
+      const r2 = -omega * (zeta + q)
+      return 1 - (r2 * Math.exp(r1 * time) - r1 * Math.exp(r2 * time)) / (r2 - r1)
     }
-    const r1 = -omega * (zeta - Math.sqrt(zeta * zeta - 1)),
-      r2 = -omega * (zeta + Math.sqrt(zeta * zeta - 1))
-    return 1 - (r2 * Math.exp(r1 * time) - r1 * Math.exp(r2 * time)) / (r2 - r1)
+    const end = evalSpring(seconds)
+    return evalSpring(t * seconds) + t * (1 - end)
   }
   const bezier = (a: number, b: number, x: number) => {
     const q = 1 - x
@@ -856,9 +880,25 @@ export function effectivePrototypeInteractions(doc: DesignDocument, id: string):
   if (node.instance?.componentId && !sources.includes(node.instance.componentId))
     sources.push(node.instance.componentId)
   const out: Interaction[] = []
+  const claimedTriggers = new Set<string>()
+  const triggerKey = (item: Interaction) =>
+    item.trigger === 'key'
+      ? `key:${normalizePrototypeKey(item.key) ?? item.key ?? ''}`
+      : item.trigger === 'on-media-hit'
+        ? `on-media-hit:${item.mediaHitTimeMs ?? item.delayMs ?? 0}`
+        : item.trigger
   for (const sourceId of sources) {
     const list = doc.prototype.interactions[sourceId]
-    if (list?.length) out.push(...resolveSketchAutoLinks(doc, list, sourceId, id))
+    if (!list?.length) continue
+    const resolved = resolveSketchAutoLinks(doc, list, sourceId, id)
+    const sourceClaimed: string[] = []
+    for (const item of resolved) {
+      const key = triggerKey(item)
+      if (claimedTriggers.has(key)) continue
+      out.push(item)
+      sourceClaimed.push(key)
+    }
+    for (const key of sourceClaimed) claimedTriggers.add(key)
   }
   return out
 }
@@ -951,12 +991,19 @@ function remapVariantInstance(doc: DesignDocument, spec: ComponentInstance, targ
   return next
 }
 
-function templateSubtreeNode(doc: DesignDocument, componentId: string, keyPath: string): DesignNode | undefined {
+function templateSubtreeNode(
+  doc: DesignDocument,
+  componentId: string,
+  keyPath: string,
+  overrides?: Record<string, Record<string, unknown>>,
+): DesignNode | undefined {
   let currentComponent = componentId
   const segments = keyPath.split('/')
   let found: DesignNode | undefined
+  let prefix = ''
   for (let idx = 0; idx < segments.length; idx++) {
     const segment = segments[idx]
+    prefix = idx === 0 ? segment : `${prefix}/${segment}`
     const root = doc.nodes[currentComponent]
     if (!root) return undefined
     let matched: DesignNode | undefined
@@ -977,7 +1024,10 @@ function templateSubtreeNode(doc: DesignDocument, componentId: string, keyPath: 
     found = matched
     if (idx + 1 < segments.length) {
       if (!matched.instance) return undefined
-      currentComponent = matched.instance.componentId
+      const swapped = overrides?.[prefix]?.swapComponent
+      currentComponent = typeof swapped === 'string' && doc.nodes[swapped]?.component
+        ? swapped
+        : matched.instance.componentId
     }
   }
   return found
@@ -1143,9 +1193,9 @@ function resetPrototypeVideoNodes(
     const defaults = defaultPrototypeMediaRuntime(node)
     const prev = runtime[id]
     runtime[id] = {
-      playing: prev?.playing ?? defaults.playing,
-      currentTime: 0,
-      muted: prev?.muted ?? defaults.muted,
+      playing: defaults.playing,
+      currentTime: defaults.currentTime,
+      muted: defaults.muted,
       serial: (prev?.serial ?? 0) + 1,
       seekSerial: (prev?.seekSerial ?? 0) + 1,
     }
@@ -1160,8 +1210,7 @@ function resetPrototypeVideoState(doc: DesignDocument, state: PrototypeState, ro
 function resetFrameInteractiveStates(doc: DesignDocument, state: PrototypeState, roots: string[]) {
   const hasInstances = !!state.instanceStates && Object.keys(state.instanceStates).length > 0
   const hasVisibility = !!state.layerVisibility && Object.keys(state.layerVisibility).length > 0
-  const hasMedia = !!state.mediaRuntime && Object.keys(state.mediaRuntime).length > 0
-  if (!hasInstances && !hasVisibility && !hasMedia) return
+  if (!hasInstances && !hasVisibility) return
   const descendants = new Set<string>()
   const visit = (id: string) => {
     if (!id || descendants.has(id) || !doc.nodes[id]) return
@@ -1179,15 +1228,22 @@ function resetFrameInteractiveStates(doc: DesignDocument, state: PrototypeState,
   }
   if (state.layerVisibility) {
     for (const key of Object.keys(state.layerVisibility)) {
-      if (descendants.has(key)) delete state.layerVisibility[key]
+      if (!descendants.has(key)) continue
+      if (state.sketchSelfVisibility?.[key]) {
+        const node = doc.nodes[key]
+        const rule = node
+          ? (sketchVisibility(doc, key) ??
+            (node.instanceOrigin && sketchVisibility(doc, node.instanceOrigin.source)) ??
+            (node.instance && sketchVisibility(doc, node.instance.componentId)))
+          : undefined
+        if (rule && node) {
+          state.layerVisibility[key] = rule.mode === 'show' ? false : node.visible
+          continue
+        }
+      }
+      delete state.layerVisibility[key]
     }
     if (!Object.keys(state.layerVisibility).length) delete state.layerVisibility
-  }
-  if (state.mediaRuntime) {
-    for (const key of Object.keys(state.mediaRuntime)) {
-      if (descendants.has(key)) delete state.mediaRuntime[key]
-    }
-    if (!Object.keys(state.mediaRuntime).length) delete state.mediaRuntime
   }
 }
 
@@ -1581,7 +1637,9 @@ export function stepPrototypeFrameState(
     ...fresh,
     values: structuredClone(base.values),
     ...(base.valueModes ? { valueModes: structuredClone(base.valueModes) } : {}),
+    ...(base.valueCollections ? { valueCollections: structuredClone(base.valueCollections) } : {}),
     ...(base.modeValues ? { modeValues: structuredClone(base.modeValues) } : {}),
+    ...(base.collectionModeValues ? { collectionModeValues: structuredClone(base.collectionModeValues) } : {}),
     ...(base.activeModes ? { activeModes: structuredClone(base.activeModes) } : {}),
     ...(base.instanceStates ? { instanceStates: structuredClone(base.instanceStates) } : {}),
     ...(base.layerVisibility ? { layerVisibility: structuredClone(base.layerVisibility) } : {}),
@@ -1652,23 +1710,11 @@ export function prototypeEvent(
     const execute = (actions: PrototypeAction[]) => { for (const authored of actions) {
       tick(budget)
       const read = (id: string) => {
-        // Resolve expressions against the active collection mode. An unscoped
-        // SET_VARIABLE records the mode it was written in; switching modes
-        // must read that mode's own value instead of the stale override.
+        // Evaluate directly against the materialized prototype design system so
+        // expressions, conditions, extended collections, and rendered layers
+        // always observe the exact same active-mode value.
         const system = prototypeDocument(doc, next).designSystem
         if (!system) throw new Error('条件变量不存在')
-        const variable = system.variables[id]
-        const activeMode = variable
-          ? (next.activeModes?.[variable.collection] ?? system.activeModes[variable.collection] ??
-            system.collections[variable.collection]?.defaultMode)
-          : undefined
-        const direct = next.values[id]
-        if (direct !== undefined) {
-          const writtenMode = next.valueModes?.[id]
-          if (writtenMode === undefined || writtenMode === activeMode) return direct
-        }
-        const modes = next.modeValues?.[id]
-        if (activeMode && modes?.[activeMode] !== undefined) return modes[activeMode]
         return variableValue(system, id)
       }
       if (authored.kind === 'if') {
@@ -1900,10 +1946,26 @@ export function prototypeEvent(
           }
           break
         }
-        case 'swap-with':
+        case 'swap-with': {
           // Replace the current screen in place without pushing onto the back history stack.
-          navigate(a.target!)
+          const departing = next.current
+          const resolvedTarget = a.target ? resolveSectionTarget(a.target) : departing
+          if (a.target) navigate(a.target)
+          if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length && departing !== resolvedTarget) {
+            const reverseStyle = a.transitionStyle ? (REVERSE_TRANSITION_STYLE[a.transitionStyle] ?? a.transitionStyle) : undefined
+            synthesizedEndActions.push({
+              kind: 'swap-with',
+              target: departing,
+              ...(reverseStyle ? { transitionStyle: reverseStyle } : {}),
+              ...(a.durationMs !== undefined ? { durationMs: a.durationMs } : {}),
+              ...(a.easingCurve ? { easingCurve: a.easingCurve } : {}),
+              ...(a.springPreset ? { springPreset: a.springPreset } : {}),
+              ...(a.springParams ? { springParams: a.springParams } : {}),
+              ...(a.transitionShouldSmartAnimate !== undefined ? { transitionShouldSmartAnimate: a.transitionShouldSmartAnimate } : {}),
+            })
+          }
           break
+        }
         case 'play-animation':
         case 'pause-animation':
         case 'stop-animation': {
@@ -1955,10 +2017,10 @@ export function prototypeEvent(
           next.history.push(next.current)
           navigate(a.target!)
           // #3153: `while-hovering` and `while-pressing` return to the original frame when the gesture ends.
+          // Omit `transitionStyle` so `back` reverses `previous.style` instead of replaying the forward direction.
           if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length) {
             synthesizedEndActions.push({
               kind: 'back',
-              ...(a.transitionStyle ? { transitionStyle: a.transitionStyle } : {}),
               ...(a.durationMs !== undefined ? { durationMs: a.durationMs } : {}),
               ...(a.easingCurve ? { easingCurve: a.easingCurve } : {}),
               ...(a.transitionShouldSmartAnimate !== undefined ? { transitionShouldSmartAnimate: a.transitionShouldSmartAnimate } : {}),
@@ -1983,21 +2045,13 @@ export function prototypeEvent(
               }
             }
             if (target) {
-              const reverse: Partial<Record<PrototypeTransitionStyle,PrototypeTransitionStyle>> = {
-                'slide-left': 'slide-right', 'slide-right': 'slide-left', 'slide-top': 'slide-bottom', 'slide-bottom': 'slide-top',
-                'slide-out-left': 'slide-left', 'slide-out-right': 'slide-right', 'slide-out-top': 'slide-top', 'slide-out-bottom': 'slide-bottom',
-                'move-in-left': 'move-out-right', 'move-in-right': 'move-out-left', 'move-in-top': 'move-out-bottom', 'move-in-bottom': 'move-out-top',
-                'move-out-left': 'move-in-right', 'move-out-right': 'move-in-left', 'move-out-top': 'move-in-bottom', 'move-out-bottom': 'move-in-top',
-                'push-left': 'push-right', 'push-right': 'push-left', 'push-top': 'push-bottom', 'push-bottom': 'push-top',
-                none: 'none', dissolve: 'dissolve',
-              }
               if (previous && a.durationMs === undefined && !a.transitionDurationVar) next.transitionMs=previous.duration
               if (previous && a.easingCurve === undefined && !a.transitionEasingVar) next.transitionEasing=previous.easing
               // Back is a return, not a fresh screen: keep the prior scroll.
               // An explicit Smart Animate back link must not be replaced by the
               // reverse of the incoming slide/dissolve transition.
               const backStyle = a.transitionStyle ??
-                (a.transitionShouldSmartAnimate === true ? undefined : previous?.style ? reverse[previous.style] : undefined)
+                (a.transitionShouldSmartAnimate === true ? undefined : previous?.style ? REVERSE_TRANSITION_STYLE[previous.style] : undefined)
               navigate(target, backStyle, true)
               if (previous && a.springParams === undefined && a.springPreset === undefined && !a.transitionEasingVar)
                 next.transitionSpringParams = previous.springParams
@@ -2132,11 +2186,19 @@ export function prototypeEvent(
           const beforeStates = next.instanceStates ? structuredClone(next.instanceStates) : undefined
           const beforeDoc = prototypeDocument(doc, next)
           const resolved = resolveChangeToTargetInstance(beforeDoc, id, targetVariant)
+          const liveOwnerId = prototypeOwnerNodeId(beforeDoc, resolved.stateKey)
           const states = (next.instanceStates ??= {})
-          // Migrate nested interactive states owned by this outer instance across variant key maps.
-          if (!resolved.originKey && resolved.previousVariantId !== targetVariant) {
+          if (a.transitionResetInteractiveComponents === true) {
+            const nestedPrefix = resolved.originKey ? `${resolved.stateKey}/` : `${resolved.ownerId}::`
+            for (const key of Object.keys(states)) {
+              if (key.startsWith(nestedPrefix)) delete states[key]
+            }
+            const liveChildren = liveOwnerId ? beforeDoc.nodes[liveOwnerId]?.children : undefined
+            if (liveChildren?.length) resetFrameInteractiveStates(beforeDoc, next, liveChildren)
+          } else if (resolved.previousVariantId !== targetVariant) {
+            // Migrate nested interactive states owned by this instance across variant key maps.
             const keyMap = semanticKeyRemap(doc, resolved.previousVariantId, targetVariant)
-            const prefix = `${resolved.ownerId}::`
+            const prefix = resolved.originKey ? `${resolved.stateKey}/` : `${resolved.ownerId}::`
             const moves: Array<[string, string, string]> = []
             for (const [k, val] of Object.entries(states)) {
               if (!k.startsWith(prefix)) continue
@@ -2153,7 +2215,7 @@ export function prototypeEvent(
           states[resolved.stateKey] = targetVariant
           const afterDoc = prototypeDocument(doc, next)
           if (a.transitionResetVideoPosition === true) {
-            const beforeInstanceRoot = prototypeOwnerNodeId(beforeDoc, resolved.stateKey) ?? resolved.ownerId
+            const beforeInstanceRoot = liveOwnerId ?? resolved.ownerId
             let laidOutAfterDoc = afterDoc
             try {
               laidOutAfterDoc = kernelLayout(afterDoc)
@@ -2162,17 +2224,20 @@ export function prototypeEvent(
             }
             const afterInstanceRoot = prototypeOwnerNodeId(laidOutAfterDoc, resolved.stateKey) ?? resolved.ownerId
             resetPrototypeVideoNodes(next, [
-              { doc: beforeDoc, roots: [beforeInstanceRoot] },
+              { doc: beforeDoc, roots: [targetVariant, beforeInstanceRoot] },
               { doc: laidOutAfterDoc, roots: [afterInstanceRoot] },
             ])
           }
           if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length && resolved.previousVariantId !== targetVariant) {
+            const reverseStyle = a.transitionStyle ? (REVERSE_TRANSITION_STYLE[a.transitionStyle] ?? a.transitionStyle) : undefined
             synthesizedEndActions.push({
               kind: 'change-to',
               target: resolved.previousVariantId,
-              ...(a.transitionStyle ? { transitionStyle: a.transitionStyle } : {}),
+              ...(reverseStyle ? { transitionStyle: reverseStyle } : {}),
               ...(a.durationMs !== undefined ? { durationMs: a.durationMs } : {}),
               ...(a.easingCurve ? { easingCurve: a.easingCurve } : {}),
+              ...(a.springPreset ? { springPreset: a.springPreset } : {}),
+              ...(a.springParams ? { springParams: a.springParams } : {}),
               ...(a.transitionShouldSmartAnimate !== undefined ? { transitionShouldSmartAnimate: a.transitionShouldSmartAnimate } : {}),
             })
             synthesizedChangeToReverts.push({ stateKey: resolved.stateKey, revertTo: resolved.previousVariantId })
@@ -2243,9 +2308,10 @@ export function prototypeEvent(
             ;(next.activeModes ??= {})[collectionId] = mode
             break
           }
-          const target = varTarget!
-          const v = doc.designSystem?.variables[target]
-          if (!v || a.value === undefined)
+          const system = doc.designSystem
+          const target = varTarget
+          const v = target ? system?.variables[target] : undefined
+          if (!system || !target || !v || a.value === undefined)
             throw new Error('原型变量无效')
           if ((v.kind === 'number' && (typeof a.value !== 'number' || !Number.isFinite(a.value))) ||
             (v.kind === 'timing' && (typeof a.value !== 'number' || !Number.isFinite(a.value) || a.value < 0 || a.value > 1e7)) ||
@@ -2254,24 +2320,43 @@ export function prototypeEvent(
             (v.kind === 'string' && typeof a.value !== 'string') ||
             (v.kind === 'color' && (typeof a.value !== 'string' || !validColor(a.value, !!doc.colorManagement)))) throw new Error('原型变量值类型不匹配')
           if (mode) {
-            if (!doc.designSystem!.collections[v.collection].modes.includes(mode)) throw new Error('原型变量模式不存在')
-            const modes = (next.modeValues ??= {})
-            ;(modes[target] ??= {})[mode] = a.value
+            const targetCol = collectionId && system.collections[collectionId]?.modes.includes(mode)
+              ? collectionId
+              : v.collection
+            if (!system.collections[targetCol]?.modes.includes(mode)) throw new Error('原型变量模式不存在')
+            if (targetCol === v.collection) {
+              const modes = (next.modeValues ??= {})
+              ;(modes[target] ??= {})[mode] = a.value
+            } else {
+              const byCol = ((next.collectionModeValues ??= {})[target] ??= {})
+              ;(byCol[targetCol] ??= {})[mode] = a.value
+            }
             // An explicit mode write must win over an earlier unscoped override
-            // recorded for that same mode.
-            if (next.valueModes?.[target] === mode && next.values[target] !== undefined) {
+            // recorded for that same collection and mode.
+            const recordedCol = next.valueCollections?.[target] ?? v.collection
+            if (next.valueModes?.[target] === mode && recordedCol === targetCol && next.values[target] !== undefined) {
               delete next.values[target]
               delete next.valueModes[target]
+              if (next.valueCollections) delete next.valueCollections[target]
             }
           } else {
-            // Remember the mode that was active for this write. A later mode
-            // switch must show that mode's own value, not re-apply this one.
-            const activeMode = next.activeModes?.[v.collection] ?? doc.designSystem?.activeModes[v.collection] ??
-              doc.designSystem!.collections[v.collection].defaultMode
+            // Remember both the resolving collection (base or active extended
+            // collection) and its active mode so switching modes on either
+            // collection restores that mode's value instead of leaking.
+            const effectiveModes = { ...system.activeModes, ...(next.activeModes ?? {}) }
+            const activeCol = activeVariableCollection(system, target, effectiveModes)
+            const activeMode = effectiveModes[activeCol] ?? system.collections[activeCol].defaultMode
             const previousMode = next.valueModes?.[target]
-            if (previousMode && previousMode !== activeMode && next.values[target] !== undefined)
-              ((next.modeValues ??= {})[target] ??= {})[previousMode] = next.values[target]
+            const previousCol = next.valueCollections?.[target] ?? v.collection
+            if (previousMode && (previousMode !== activeMode || previousCol !== activeCol) && next.values[target] !== undefined) {
+              if (previousCol === v.collection) {
+                ((next.modeValues ??= {})[target] ??= {})[previousMode] = next.values[target]
+              } else {
+                (((next.collectionModeValues ??= {})[target] ??= {})[previousCol] ??= {})[previousMode] = next.values[target]
+              }
+            }
             ;(next.valueModes ??= {})[target] = activeMode
+            ;(next.valueCollections ??= {})[target] = activeCol
             next.values[target] = a.value
           }
           break
@@ -2339,6 +2424,7 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
   const hasVarOverrides = !!doc.designSystem && (
     Object.keys(state.values).length > 0 ||
     Object.keys(state.modeValues || {}).length > 0 ||
+    Object.keys(state.collectionModeValues || {}).length > 0 ||
     Object.keys(state.activeModes || {}).length > 0
   )
   const instanceEntries = Object.entries(state.instanceStates || {})
@@ -2349,20 +2435,36 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
   if (hasVarOverrides && designSystem) {
     designSystem = structuredClone(designSystem)
     if (state.activeModes) Object.assign(designSystem.activeModes, state.activeModes)
-    // Mode-specific writes first; a later unscoped write targets only the mode
-    // it was recorded in and therefore wins for that mode without freezing.
+    // Mode-specific writes first; a later unscoped write targets only the
+    // collection and mode it was recorded in and therefore wins without
+    // freezing extended collections or other modes.
     for (const [id, modes] of Object.entries(state.modeValues || {})) {
       const variable = designSystem.variables[id]
       if (!variable) throw new Error('原型变量不存在')
       Object.assign(variable.values, modes)
     }
+    for (const [id, byCol] of Object.entries(state.collectionModeValues || {})) {
+      if (!designSystem.variables[id]) throw new Error('原型变量不存在')
+      for (const [colId, modes] of Object.entries(byCol)) {
+        const col = designSystem.collections[colId]
+        if (!col) throw new Error('原型变量模式不存在')
+        const targetMap = ((col.overrides ??= {})[id] ??= {})
+        Object.assign(targetMap, modes)
+      }
+    }
     for (const [id, value] of Object.entries(state.values)) {
       const v = designSystem.variables[id]
       if (!v) throw new Error('原型变量不存在')
-      const c = designSystem.collections[v.collection]
-      const mode = state.valueModes?.[id] ?? designSystem.activeModes[v.collection] ?? c.defaultMode
+      const colId = state.valueCollections?.[id] ?? activeVariableCollection(designSystem, id)
+      const c = designSystem.collections[colId]
+      if (!c) throw new Error('原型变量模式不存在')
+      const mode = state.valueModes?.[id] ?? designSystem.activeModes[colId] ?? c.defaultMode
       if (!c.modes.includes(mode)) throw new Error('原型变量模式不存在')
-      v.values[mode] = value
+      if (colId === v.collection) {
+        v.values[mode] = value
+      } else {
+        ((c.overrides ??= {})[id] ??= {})[mode] = value
+      }
     }
   }
   if (instanceEntries.length) {
@@ -2397,16 +2499,20 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
         instance: remapped,
       }
     }
-    // 2. Apply nested instance variant switches (`ownerId::originKey` -> `targetVariantId`).
-    for (const [key, targetVariantId] of instanceEntries) {
+    // 2. Apply nested instance variant switches (`ownerId::originKey` -> `targetVariantId`)
+    // shallowest-first so middle-layer swaps update `overrides[prefix].swapComponent`
+    // before deeper nested slots resolve through `templateSubtreeNode`.
+    const nestedEntries = instanceEntries
+      .filter(([key]) => key.includes('::'))
+      .sort(([a], [b]) => a.slice(a.indexOf('::') + 2).split('/').length - b.slice(b.indexOf('::') + 2).split('/').length)
+    for (const [key, targetVariantId] of nestedEntries) {
       const sep = key.indexOf('::')
-      if (sep === -1) continue
       const ownerId = key.slice(0, sep)
       const originKey = key.slice(sep + 2)
       const owner = nodes[ownerId]
       const targetComp = nodes[targetVariantId]
       if (!owner?.instance || owner.instanceOrigin || !targetComp?.component || !originKey) continue
-      const templateSlot = templateSubtreeNode({ ...doc, nodes }, owner.instance.componentId, originKey)
+      const templateSlot = templateSubtreeNode({ ...doc, nodes }, owner.instance.componentId, originKey, owner.instance.overrides)
       if (!templateSlot?.instance) continue
       const currentNestedId =
         typeof owner.instance.overrides[originKey]?.swapComponent === 'string'
