@@ -26,7 +26,7 @@ for(const count of [1,2])for(const linked of [false,true])for(const includeColor
   try{
    if(linked)expect(resetSketchTextStyle(e)).toBe(true)
    else expect(e.change('Apply Caption',d=>{applySketchTextStyle(d,d.nodes[id],'caption',d.designSystem!.styles.caption)}).status).toBe('committed')
-   const n=e.state.doc.nodes[id];expect(n.fontSize).toBe(12);expect(n.textStyle.weight).toBe(400)
+   const n=e.state.doc.nodes[id];expect(n.fontSize).toBe(12);expect(n.textStyle?.weight).toBe(400)
    expect(n.fills.map(x=>x.color)).toEqual(includeColor?[dark]:Array(count).fill(red))
    expect(n.bindings).toEqual({width:'w',...(!includeColor?{[`fills.${count-1}.color`]:'red','textRuns.0.color':'red'}:{})})
    if(includeColor)expect(n.textRuns?.some(run=>run.color===red)).not.toBe(true)
