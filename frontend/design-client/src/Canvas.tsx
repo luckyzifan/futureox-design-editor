@@ -183,8 +183,8 @@ import { PEN_HIT_PX, constrainToAngles, penHandleMove, penHitsNetwork, penPointe
 import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedGroupHoverHit, selectedChildDragIntent, selectedOwnedDragIntent, selectedHitBehind, selectionPointerDown, frameTitleHit, frameTitleTargetId } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
 import { moveCanvasFeedback } from './canvas-move-feedback'
-import { clampRotationHintPosition, formatRotationHint, gestureFollowCoversIds, mountGestureFollow, gestureHoldSuperseded, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
-import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview } from './group-drag-preview'
+import { clampRotationHintPosition, formatRotationHint, gestureFollowCoversIds, gestureFollowMatchesView, mountGestureFollow, gestureHoldSuperseded, isolatedGestureCrop, cpuLeafTranslationPlan, reclaimRotationFollowLayer, syncGestureFollowChrome, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
+import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview, reclaimGroupDragLayer } from './group-drag-preview'
 import { collectRotationGestureObstacles, isRotationCompositeLayer, mountRotationComposite, mountRotationSource, prepareRotationGesturePlan, rotationCompositePlan, rotationSourceCandidateBox } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
 import { interactivePath, navigateSelection, selectionFamilyIds, sketchCanvasEscapeClearsSelection } from './selection-hierarchy'
@@ -390,7 +390,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }
   const keepGpuGesture = (gesture: Drag | null) => {
     if (gesture?.kind === 'rotate') { gesture.rotationSourceRejected = true; gesture.rotationCompositePlan = null }
-    else if (gesture) { gesture.followPlan = null; gesture.leafFollow = null }
+    else if (gesture) { gesture.followPlan = null; gesture.leafFollow = null; gesture.groupFollow = null }
     dropGestureFollow()
   }
   const [gpuReadyRevision, gpuReadyChanged] = useState(0)
@@ -618,11 +618,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     syncHeldGpuRelease()
   }, [state.doc, state.selection, state.page, editor.sessionGeneration, presented, paper])
   useLayoutEffect(() => {
-    // A render can recreate selection nodes and drop the hidden flag. Keep the
-    // stale outline from painting above the snapshot that is already following.
-    if (gestureFollow.current && host.current)
-      gestureFollow.current.reconceal(host.current)
+    syncGestureFollowChrome(gestureFollow.current, host.current, state.selection, editor.effectiveView(), dropGestureFollow)
   })
+  useEffect(() => editor.subscribeCamera(() => {
+    if (gestureFollow.current && !gestureFollowMatchesView(gestureFollow.current, editor.effectiveView())) dropGestureFollow()
+  }), [editor])
   useEffect(() => {
     let wasActive = editor.interactionActive
     return editor.subscribe(() => {
@@ -956,25 +956,24 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       setActiveTransformKind(null)
     }
   }), [editor])
-  useEffect(() => editor.subscribeEdits(event => {
-    if ((event.kind === 'undo' || event.kind === 'redo') && gestureFollow.current && isGroupDragLayer(gestureFollow.current))
-      dropGestureFollow()
-  }), [editor])
-  const canvasUiMode = useRef(uiMode)
+  const canvasScope = useRef({ session: editor.sessionGeneration, page: state.page, uiMode })
   useLayoutEffect(() => {
+    const prev = canvasScope.current
+    const sessionOrPageChanged = prev.session !== editor.sessionGeneration || prev.page !== state.page
+    const layoutChanged = prev.uiMode !== uiMode
+    canvasScope.current = { session: editor.sessionGeneration, page: state.page, uiMode }
+    if (sessionOrPageChanged || layoutChanged) {
+      dropGestureFollow(); setStackDrop(null)
+      if (sessionOrPageChanged) setHeldCreation(null)
+    }
     const previous = drag.current
-    const layoutChanged = canvasUiMode.current !== uiMode
-    canvasUiMode.current = uiMode
     if (previous && (previous.session !== editor.sessionGeneration || previous.page !== state.page || layoutChanged)) {
-      // The replacement document/layout owns its own transaction. Retire only
-      // the obsolete pointer/preview owner, never cancel a newer editor state.
-      // Cancel the old gesture only if the document session still owns it.
       if (previous.session === editor.sessionGeneration) editor.cancel()
       cancelQueuedMove(); if (previous.gestureCursor && host.current?.style) host.current.style.cursor = ''
       finishDragTrace(previous, ActionOutcome.cancelled, layoutChanged ? ActionReason.none : ActionReason.staleSession)
       drag.current = null; pendingBoardMove.current = null; pendingSourceDrag.current = null
       setActiveTransformKind(null); setShapePreview(null); setHeldCreation(null)
-      dropGestureFollow(); restoreGpuOverlays(); retainedMove.current?.restore(); setPanning(false); setRubber(null); clearMoveGuides(); setStackDrop(null)
+      dropGestureFollow(); restoreGpuOverlays(); retainedMove.current?.restore(); setPanning(false); setRubber(null); clearMoveGuides(); setStackDrop(null); edgeAutoScroll.current.stop()
       if (host.current?.hasPointerCapture(previous.pointerId)) host.current.releasePointerCapture(previous.pointerId)
     }
     return () => { cancelQueuedMove(); clearMouseCaptureRecovery() }
@@ -1347,24 +1346,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return parent === draft.page
     }))
   }
-  useLayoutEffect(() => {
-    const previous = drag.current
-    if (!previous || (previous.session === editor.sessionGeneration && previous.page === state.page)) return
-    // Loading another document resets the engine transaction. Never restore the
-    // old snapshot over that new document. A same-session page switch cancels it.
-    if (previous.session === editor.sessionGeneration) editor.cancel()
-    finishDragTrace(drag.current, ActionOutcome.cancelled, ActionReason.staleSession)
-    if (previous.gestureCursor && host.current?.style) host.current.style.cursor = ''
-    drag.current = null
-    setActiveTransformKind(null)
-    dropGestureFollow()
-    if (host.current?.hasPointerCapture(previous.pointerId)) host.current.releasePointerCapture(previous.pointerId)
-    edgeAutoScroll.current.stop()
-    setRubber(null)
-    clearMoveGuides()
-    setShapePreview(null)
-    setHeldCreation(null)
-  }, [editor, editor.sessionGeneration, state.page])
   // Client coordinates survive sidebar resizing; convert against the current
   // canvas rectangle when a new presented snapshot becomes pickable.
   const hoverPoint = useRef<Point | null>(null)
@@ -2971,8 +2952,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         finishDragTrace(cancelledDraft, ActionOutcome.cancelled, ActionReason.escape)
         if (cancelledDraft?.gestureCursor && host.current?.style) host.current.style.cursor = ''
         drag.current = null
-        if (cancelledDraft) { dropGestureFollow(); restoreGpuOverlays() }
-        setActiveTransformKind(null)
+        if (cancelledDraft || gestureFollow.current) { dropGestureFollow(); restoreGpuOverlays() }
+        setActiveTransformKind(null); setStackDrop(null)
         setPanning(false)
         setRubber(null)
         clearMoveGuides()
@@ -3329,7 +3310,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (cancelledDraft && host.current?.hasPointerCapture(cancelledDraft.pointerId)) host.current.releasePointerCapture(cancelledDraft.pointerId)
       flushView()
       cancelPencil()
-      setShapePreview(null); setCropRect(null)
+      setShapePreview(null); setCropRect(null); setHeldCreation(null)
       space.current = false
       marqueeHeld.current = false; setMarqueeKeyHeld(false)
       setSpaceHeld(false); setPanning(false)
@@ -3337,6 +3318,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       finishDragTrace(cancelledDraft, ActionOutcome.cancelled, ActionReason.sessionEnd)
       if (cancelledDraft?.gestureCursor && host.current?.style) host.current.style.cursor = ''
       drag.current = null
+      if (cancelledDraft || gestureFollow.current) { dropGestureFollow(); restoreGpuOverlays() }
+      setActiveTransformKind(null); setStackDrop(null)
       setRubber(null); clearMoveGuides()
       hoverPoint.current = null
       setGradientKeyboardTarget(null)
@@ -4331,8 +4314,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const source = d.sourceDocument || state.doc
     const listed = d.sourceEntries || entries
     if (d.rotationCompositePlan === undefined) {
+      const center = d.rotationCenter || { x: d.box.x + d.box.width / 2, y: d.box.y + d.box.height / 2 }
       const plan = rotationCompositePlan({
-        document: paperDocument(source, state.page, paper), pageId: state.page, ids: d.ids, entries: listed,
+        document: paperDocument(source, state.page, paper), pageId: state.page, ids: d.ids, entries: listed, center, matrix,
       })
       if (!plan) {
         d.rotationCompositePlan = null
@@ -4386,14 +4370,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       dropGestureFollow()
       return
     }
-    const source = d.sourceDocument || state.doc, held = gestureFollow.current
+    const source = d.sourceDocument || state.doc
     const presentedRotationSource = rotationPresentationMatchesSource(presentedSignal.getSnapshot().frame, source, editor.sessionGeneration, state.page)
-    if (held?.rotatable && !held.rotationSource && gestureFollowCoversIds(held, d.ids)) { held.reclaim?.(); held.place(matrix, screen, degrees); return }
-    if (held?.holding) {
-      if (held.rotationSource && gestureFollowCoversIds(held, d.ids)) held.reclaim?.()
-      else { if (!presentedRotationSource && gestureFollowCoversIds(held, d.ids)) return; dropGestureFollow() }
-    }
-    if (!presentedRotationSource && !(gestureFollow.current?.rotationSource && gestureFollowCoversIds(gestureFollow.current, d.ids))) { d.rotationSourceRejected = true; d.rotationCompositePlan = null; return }
+    const reused = reclaimRotationFollowLayer(gestureFollow.current, d.ids, d.view, matrix, screen, degrees, dropGestureFollow, noteSourceRotation)
+    if (reused === 'placed') return
+    if (reused === 'rejected' || !presentedRotationSource) { d.rotationSourceRejected = true; d.rotationCompositePlan = null; return }
     const trySource = !d.rotationSourceRejected && d.ids.length === 1
     if (trySource) {
       const id = d.ids[0]
@@ -4419,6 +4400,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           else {
             ancestors = d.rotationSourceAncestors = collected.ancestors
             others = d.rotationSourceOthers = collected.others
+            d.rotationSourceSafeBounds = collected.safeBounds
+            d.rotationSourceCulled = collected.hasCulledObstacles
           }
         }
         if (!d.rotationSourceRejected && ancestors && others) {
@@ -4446,6 +4429,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                 sizeLabel: uiMode === 'figma' ? selectionSizeLabel(localSelection, selectionBox, selected[0]?.matrix) : undefined,
                 sizePillFill: selectionAccent,
                 ids: d.ids,
+                obstacles: d.rotationSourceSafeBounds ? { others, safeBounds: d.rotationSourceSafeBounds, hasCulledObstacles: Boolean(d.rotationSourceCulled) } : undefined,
                 onRotationHint: updateRotationHint,
                 onPaintError: () => { d.rotationSourceRejected = true },
                 onDestroy: () => {
@@ -4475,14 +4459,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }
   function placeGroupDrag(d: Drag, matrix: Matrix, _screen: Point) {
     if (outlines || !host.current || d.groupFollow === null || d.followPlan) return false
-    if (gestureFollow.current && !isGroupDragLayer(gestureFollow.current)) { d.groupFollow = null; return false }
     const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
-    if (!groupDragDeviceOffset(matrix, d.view.zoom, dpr)) {
-      dropGestureFollow()
-      d.groupFollow = null
-      return false
-    }
     const margin = 2 / (d.view.zoom * dpr)
+    const reused = reclaimGroupDragLayer(gestureFollow.current, d.ids, d.view, matrix, margin, dropGestureFollow)
+    if (reused === 'blocked') { d.groupFollow = null; return false }
+    if (reused === 'reclaimed' && gestureFollow.current && isGroupDragLayer(gestureFollow.current)) d.groupFollow = gestureFollow.current.plan
+    if (!groupDragDeviceOffset(matrix, d.view.zoom, dpr)) { dropGestureFollow(); d.groupFollow = null; return false }
     if (d.groupFollow === undefined) {
       const frame = presentedSignal.getSnapshot().frame
       const source = d.sourceDocument || state.doc
@@ -4494,6 +4476,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         !source.colorManagement && !sketchSquareGrid && !state.checkerboard && !state.pixelPreview
       const plan = ready ? groupDragPreviewPlan(source, state.page, d.ids, listed) : null
       if (!ready || !plan || !groupDragFits(plan, matrix, margin) || !host.current) {
+        if (gestureFollow.current?.holding) dropGestureFollow()
         d.groupFollow = null
         if (host.current) host.current.dataset.groupDragReject = !ready ? 'frame' : 'plan'
         return false
@@ -4515,7 +4498,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     const layer = gestureFollow.current
     if (!layer || !isGroupDragLayer(layer)) { d.groupFollow = null; return false }
-    if (!groupDragFits(d.groupFollow, matrix, margin)) { dropGestureFollow(); return false }
+    if (!layer.canPlace(matrix, margin)) { dropGestureFollow(); d.groupFollow = null; return false }
     layer.place(matrix, _screen)
     return true
   }
@@ -4556,7 +4539,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return
     }
     if (d.duplicating || !host.current) { dropGestureFollow(); return }
-    if (gestureFollow.current?.holding) dropGestureFollow()
+    if (gestureFollow.current?.holding) {
+      if (d.kind === 'move' && isGroupDragLayer(gestureFollow.current) &&
+          gestureFollowCoversIds(gestureFollow.current, d.ids) && gestureFollowMatchesView(gestureFollow.current, d.view)) return
+      dropGestureFollow()
+    }
     let layer = gestureFollow.current
     if (d.followPlan === undefined) {
       const isolatedRoot = d.ids.length === 1 && editor.parentMap().get(d.ids[0]) === state.page
@@ -4593,7 +4580,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             drawSelection: !(uiMode === 'sketch' && d.kind === 'move'), selectionColor, ids: d.ids,
             onDestroy: () => {
               if (gestureFollow.current === mounted) gestureFollow.current = null
-              restoreGpuOverlays()
+              noteSourceRotation(false); restoreGpuOverlays()
             },
           })
           if (!mounted && host.current.dataset.boardCapture !== 'not-ready') d.leafFollow = null
@@ -4612,7 +4599,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         drawSelection: !(uiMode === 'sketch' && d.kind === 'move'), selectionColor, ids: d.ids,
         onDestroy: () => {
           if (gestureFollow.current === mounted) gestureFollow.current = null
-          restoreGpuOverlays()
+          noteSourceRotation(false); restoreGpuOverlays()
         },
       })
       if (!mounted) return
@@ -5203,13 +5190,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         d.kind === 'rotate' || d.kind === 'scale') && patches) {
       // Own paint is already on the pointer. A native capture here would
       // convert, upload and redraw the same image on every sample.
-      if (d.kind === 'rotate' && gestureFollow.current && !gestureFollow.current.holding) {
+      if (d.kind === 'rotate' && gestureFollow.current && !gestureFollow.current.holding && gestureFollow.current.drawsSelection !== false) {
         pendingBoardMove.current = [patches, placement]
         return
       }
       const offset = gpuMove.current?.apply(paperDocument(editor.state.doc, editor.state.page, paper), retainsParents ? (movePreview?.patches||patches) : patches, d.actionToken ? actionTrace.token(d.actionToken) : undefined,
         [moveGuides.x,moveGuides.y].filter((guide):guide is SmartGuideSegment=>!!guide), d.kind === 'rotate' ? transform : undefined)
       if (offset) {
+        if (gestureFollow.current?.holding) dropGestureFollow()
         retainedMove.current?.restore()
         moveGuides = { ...moveGuides, surface:gpuMove.current?.guidesInSurface?.() === true }
         if (gpuMove.current?.feedbackPending?.()) {
@@ -5243,6 +5231,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     if (!outlines && !residentWebgpuEditSync && !d.cropFrame && d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove && d.ids.length === 1 &&
       retainedMove.current?.apply(editor.state.doc, d.ids[0], (movePreview?.patches||patches)[d.ids[0]].transform!)) {
+      if (gestureFollow.current?.holding) dropGestureFollow()
       endGpuMove(); restoreGpuOverlays()
       guidePoses.current.clear(); showMoveGuides(moveGuides)
       if(d.actionToken)actionTrace.sample(d.actionToken,{renderRouteCode:4})
@@ -5265,6 +5254,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return
     }
     if (d.leafFollow) { d.leafFollow = null; dropGestureFollow() }
+    if (gestureFollow.current?.holding) dropGestureFollow()
     if (pendingBoardMove.current) { pendingBoardMove.current = null; retainedMove.current?.restore() }
     editor.preview(patches,placement)
     if (d.kind === 'move' && placement && uiMode === 'figma' && !space.current && !d.duplicating && d.ids.length === 1) d.autoLayoutDrop = autoLayoutDropPreview(editor.state.doc, d.ids[0], placement.point); guidePoses.current.clear()
@@ -5279,7 +5269,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const active = drag.current, delta = active && EDGE_SCROLL_DRAG_KINDS.has(active.kind) && active.lastScreen && active.lastInput ? edgeAutoScrollDelta(active.lastScreen, sizeRef.current) : null
     if (!active || !delta || !active.lastInput) return false
     const nextView = panCameraByDelta(displayViewRef.current, delta), i = active.lastInput
-    active.view = nextView; displayViewRef.current = nextView; scheduleView(nextView)
+    active.view = nextView; displayViewRef.current = nextView; if (gestureFollow.current) keepGpuGesture(active); scheduleView(nextView)
     moveCallback.current({ pointerId: i.pointerId, clientX: i.clientX, clientY: i.clientY, button: i.button, buttons: i.buttons, pointerType: i.pointerType, shiftKey: i.shiftKey, altKey: i.altKey, ctrlKey: i.ctrlKey, metaKey: i.metaKey } as React.PointerEvent); return true
   }))
   useEffect(() => () => edgeAutoScroll.current.stop(), [])
@@ -5517,7 +5507,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const wrapEnclosed = (d.creationTool === 'section' || (uiMode === 'sketch' && (d.creationTool === 'frame' || d.creationTool === 'graphic'))) &&
         !d.creationClick && !space.current
       const created = editor.change(`创建${n.name}`, document => {
-        if (n.kind === 'text') applyRememberedColorVariableToNewText(document, n)
         if (d.creationTool === 'text' && d.creationClick) {
           n.sizing = { ...defaultSizing(), ...n.sizing, width: 'hug', height: 'hug' }
           applyWholeTextStyle(n, { wrap: false })
@@ -5548,6 +5537,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             }
           }
         }
+        if (uiMode === 'sketch' && n.kind === 'text') applyRememberedColorVariableToNewText(document, document.nodes[n.id], uiMode)
         if (wrapEnclosed) {
           const frame = document.nodes[n.id]
           const frameWorld = worldMatrix(document, n.id)
@@ -6172,7 +6162,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         editor.pointerScreen = null
         editor.hoverLayer(null, 'canvas', true)
         drag.current = null
-        setActiveTransformKind(null); dropGestureFollow(); restoreGpuOverlays()
+        setActiveTransformKind(null); setStackDrop(null); dropGestureFollow(); restoreGpuOverlays()
         setPanning(false)
         setRubber(null); clearMoveGuides()
         if (cancelledDraft?.kind === 'vertex' && !cancelledDraft.node && penRef.current?.closed) finishPen('select')

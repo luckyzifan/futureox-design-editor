@@ -184,6 +184,8 @@ export type Drag = {
   rotationGesturePlan?: RotationGesturePlan | null
   rotationSourceOthers?: Float64Array
   rotationSourceAncestors?: { node: DesignNode; matrix: Matrix }[]
+  rotationSourceSafeBounds?: Bounds
+  rotationSourceCulled?: boolean
   renderRotationRaster?: boolean
   rotationCenter?: Point
   originalPivot?: Point

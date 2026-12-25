@@ -284,8 +284,11 @@ export type GestureFollowLayer = {
   readonly ids?: readonly string[]
   readonly rotatable?: boolean
   readonly rotationSource?: boolean
+  readonly drawsSelection?: boolean
+  readonly view?: FollowCamera
   holding: boolean
   waiting?: DesignDocument
+  canPlace?(worldDelta: Matrix, margin?: number): boolean
   place(worldDelta: Matrix, screen: Point, degrees?: number): void
   reconceal(host: HTMLElement): void
   holdForCommit(): void
@@ -298,6 +301,54 @@ export type GestureFollowLayer = {
 /** Whether a held preview still carries exactly this selection's pixels. */
 export function gestureFollowCoversIds(layer: GestureFollowLayer | null | undefined, ids: readonly string[]): boolean {
   return !!layer?.ids && layer.ids.length === ids.length && layer.ids.every((id, index) => id === ids[index])
+}
+
+/** Whether a mounted preview snapshot still matches the active camera. */
+export function gestureFollowMatchesView(layer: GestureFollowLayer | null | undefined, view: FollowCamera): boolean {
+  const captured = layer?.view
+  return !captured || (captured.x === view.x && captured.y === view.y && captured.zoom === view.zoom)
+}
+
+/** Keep mounted gesture feedback aligned with selection and camera changes:
+ * retire snapshots whose camera moved or whose held selection changed, and
+ * reconceal active-drag chrome otherwise. */
+export function syncGestureFollowChrome(
+  layer: GestureFollowLayer | null,
+  host: HTMLElement | null,
+  selection: readonly string[],
+  view: FollowCamera,
+  drop: () => void,
+): void {
+  if (!layer || !host) return
+  if (!gestureFollowMatchesView(layer, view) || (layer.holding && !gestureFollowCoversIds(layer, selection))) {
+    drop()
+    return
+  }
+  layer.reconceal(host)
+}
+
+/** Reuse a live or held rotatable follow layer when the same selection keeps
+ * rotating at the same camera; fail closed when the next angle collides or a
+ * non-rotatable held snapshot (e.g. group-drag) would cover the rotation. */
+export function reclaimRotationFollowLayer(
+  held: GestureFollowLayer | null,
+  ids: readonly string[],
+  view: FollowCamera,
+  matrix: Matrix,
+  screen: Point,
+  degrees: number | undefined,
+  drop: () => void,
+  onSourceRotation: (active: boolean) => void,
+): 'placed' | 'rejected' | 'none' {
+  if (held && held.rotatable && gestureFollowCoversIds(held, ids) && gestureFollowMatchesView(held, view)) {
+    if (held.canPlace && !held.canPlace(matrix)) { drop(); return 'rejected' }
+    if (held.holding) held.reclaim?.()
+    if (held.drawsSelection !== false) onSourceRotation(true)
+    held.place(matrix, screen, degrees)
+    return 'placed'
+  }
+  if (held?.holding) drop()
+  return 'none'
 }
 
 // A later authored edit supersedes the exact frame awaited by a held
@@ -413,8 +464,10 @@ export function mountGestureFollow(host: HTMLElement, options: {
   hint.style.display = 'none'
   root.append(hint)
   host.append(root)
+  const capturedView: FollowCamera = { x: options.view.x, y: options.view.y, zoom: options.view.zoom }
   let destroyed = false
   let holding = false
+  let reclaimed = false
   let waiting: DesignDocument | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let baseDelta: Matrix | undefined
@@ -424,21 +477,23 @@ export function mountGestureFollow(host: HTMLElement, options: {
   // geometry. When the active-drag polygon is replaced on hold, hide it so the
   // restored authored chrome is not drawn twice.
   const layer: GestureFollowLayer = {
-    leaf: options.leaf === true, ids: options.ids, rotatable: true,
+    leaf: options.leaf === true, ids: options.ids, rotatable: true, drawsSelection: Boolean(polygon), view: capturedView,
     get holding() { return holding },
     get waiting() { return waiting },
-    reconceal(host) { if (!destroyed && !holding) concealCanvasFeedback(host, options.ids, hidden) },
+    reconceal(target) {
+      if (!destroyed && !holding && (!reclaimed || Boolean(polygon))) concealCanvasFeedback(target, options.ids, hidden)
+    },
     place(worldDelta, screen, degrees) {
       if (destroyed) return
       const started = import.meta.env.DEV ? performance.now() : 0
       const effective = baseDelta ? multiply(worldDelta, baseDelta) : worldDelta
-      const warp = screenWarp(options.view, effective)
+      const warp = screenWarp(capturedView, effective)
       if (!warp) return
       lastDelta = effective
       const matrix = elementMatrix(warp, crop)
       foreground.style.transform = `matrix(${matrix.join(',')})`
       if (polygon) {
-        const camera = followCamera(options.view)
+        const camera = followCamera(capturedView)
         polygon.setAttribute('points', options.corners.map(corner => {
           const at = apply(camera, apply(effective, corner))
           return `${at.x},${at.y}`
@@ -469,6 +524,12 @@ export function mountGestureFollow(host: HTMLElement, options: {
       clearTimeout(timer)
       timer = undefined
       waiting = undefined
+      holding = false
+      reclaimed = true
+      if (polygon) {
+        polygon.style.display = ''
+        if (!destroyed) concealCanvasFeedback(host, options.ids, hidden)
+      }
     },
     waitFor(document) {
       holding = true

@@ -81,7 +81,10 @@ export function applyMaskImage(editor: Editor): boolean {
   if (!layer || !parentList || at < 0) return false
   const { locale } = interfacePreference.getSnapshot()
   const en = locale === 'en'
-  const mask = node(layer.kind === 'ellipse' ? 'ellipse' : 'rectangle', 0, 0, layer.width, layer.height)
+  const maskKind = layer.kind === 'ellipse' || layer.kind === 'polygon' || layer.kind === 'star' || layer.kind === 'vector'
+    ? layer.kind
+    : 'rectangle'
+  const mask = node(maskKind, 0, 0, layer.width, layer.height)
   mask.name = en ? 'Mask' : '蒙版'
   mask.fills = []
   mask.strokes = []
@@ -89,16 +92,39 @@ export function applyMaskImage(editor: Editor): boolean {
   mask.mask = true
   mask.maskType = 'shape'
   mask.maskChain = 'start'
-  if (layer.kind !== 'ellipse') {
-    mask.radii = [...layer.radii] as DesignNode['radii']
+  if (maskKind === 'ellipse') {
+    if (layer.arc) {
+      mask.arc = cloneValue(layer.arc)
+      if (layer.cornerRadius !== undefined) mask.cornerRadius = layer.cornerRadius
+    }
+  } else if (maskKind === 'polygon' || maskKind === 'star') {
+    mask.points = layer.points
+    if (maskKind === 'star') mask.innerRadius = layer.innerRadius
+    if (layer.cornerRadius !== undefined) mask.cornerRadius = layer.cornerRadius
     mask.smoothing = layer.smoothing
-  } else if (layer.arc) {
-    mask.arc = cloneValue(layer.arc)
+    if (layer.cornerStyle) mask.cornerStyle = layer.cornerStyle
+  } else if (maskKind === 'vector') {
+    if (layer.cornerRadius !== undefined) mask.cornerRadius = layer.cornerRadius
+    mask.smoothing = layer.smoothing
+    if (layer.cornerStyle) mask.cornerStyle = layer.cornerStyle
+  } else {
+    mask.radii = [...layer.radii] as DesignNode['radii']
+    if (layer.cornerRadius !== undefined) mask.cornerRadius = layer.cornerRadius
+    mask.smoothing = layer.smoothing
+    if (layer.autoCorners !== undefined) mask.autoCorners = layer.autoCorners
+    if (layer.cornerStyle) mask.cornerStyle = layer.cornerStyle
+    if (layer.cornerStyles) mask.cornerStyles = cloneValue(layer.cornerStyles)
   }
+  if (layer.network) mask.network = cloneValue(layer.network)
+  if (layer.vectorGeometry) mask.vectorGeometry = cloneValue(layer.vectorGeometry)
+  if (layer.pathOffset !== undefined) mask.pathOffset = layer.pathOffset
   const group = node('group', 0, 0, layer.width, layer.height)
   group.name = en ? 'Mask group' : '蒙版组'
   group.transform = cloneValue(layer.transform)
   if (layer.sizing) group.sizing = cloneValue(layer.sizing)
+  if (layer.constraints) group.constraints = cloneValue(layer.constraints)
+  const fixedUnpinnedAxes = layer.bindings?.sketchFixedUnpinnedAxes
+  if (fixedUnpinnedAxes !== undefined) group.bindings = { sketchFixedUnpinnedAxes: fixedUnpinnedAxes }
   group.children = [mask.id, layer.id]
   const result = editor.change(en ? 'Mask Image' : '蒙版图像', draft => {
     const image = draft.nodes[id]
@@ -111,11 +137,15 @@ export function applyMaskImage(editor: Editor): boolean {
     if (index < 0) throw new Error('Image layer parent changed')
     const sibling = cloneValue(mask)
     draft.nodes[sibling.id] = sibling
-    draft.nodes[group.id] = group
+    draft.nodes[group.id] = cloneValue(group)
     list.splice(index, 1, group.id)
     image.transform = [1, 0, 0, 1, 0, 0]
     delete image.constraints
     delete image.sizing
+    if (image.bindings && Object.hasOwn(image.bindings, 'sketchFixedUnpinnedAxes')) {
+      delete image.bindings.sketchFixedUnpinnedAxes
+      if (!Object.keys(image.bindings).length) delete image.bindings
+    }
     image.mask = false
     delete image.maskType
     delete image.maskChain

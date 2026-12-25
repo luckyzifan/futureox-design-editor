@@ -78,7 +78,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
   }
   const scrollArea = uiMode === 'sketch' && n.kind === 'frame' && !n.instanceOrigin && !!n.prototypeOverflow && n.prototypeOverflow !== 'none' &&
     !!sketchScrollViewportSize(panel.doc, n)
-  if (!layoutGeometry && (!selectedGridChild || !childGridGeometry?.parentOverlay) && !scrollArea) return null
+  if (!layoutGeometry && (!selectedGridChild || !childGridGeometry?.parentOverlay) && !scrollArea && !stackDrop) return null
   const renderChildGridEmptyCells = () => {
     if (!selectedGridChild || !childGridGeometry?.parentOverlay) return null
     const colSpan = n.sizing?.columnSpan ?? 1
@@ -297,7 +297,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     )
   }
   const stackDropMarkup = (() => {
-    if (!stackDrop || !visible) return null
+    if (!stackDrop || !visible || !panel.doc.nodes[stackDrop.frameId]) return null
     const wm = worldMatrix(panel.doc, stackDrop.frameId, parentMap ?? editor.parentMap(panel.doc))
     const toScreen = (x: number, y: number) => { const w = apply(wm, { x, y }); return { x: w.x * view.zoom + view.x, y: w.y * view.zoom + view.y } }
     const a = toScreen(stackDrop.x1, stackDrop.y1), b = toScreen(stackDrop.x2, stackDrop.y2)

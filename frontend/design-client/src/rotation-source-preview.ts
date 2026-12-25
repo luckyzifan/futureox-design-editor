@@ -2,7 +2,7 @@ import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import type { ColorSpace } from './color'
 import { isIdentityImageAdjust } from './model'
 import { apply, bounds, boxPoints, multiply } from './commands/affine'
-import { intersects, unionBounds, type SceneEntry } from './geometry'
+import { around, intersects, rotate, unionBounds, type SceneEntry } from './geometry'
 import { color_fully_opaque, rotation_source_preview_allowed } from './generated/design-kernel/design_kernel'
 import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { selectionChromeChipWidth } from './canvas-measurements'
@@ -240,6 +240,8 @@ export function rotationSourceCandidateBox(
 export type RotationGestureObstacles = {
   ancestors: RotationAncestor[]
   others: Float64Array
+  safeBounds: Bounds
+  hasCulledObstacles: boolean
 }
 
 /** Capture ancestor transforms and nearby non-moving obstacle bounds once per
@@ -274,14 +276,23 @@ export function collectRotationGestureObstacles(
   const minX = center.x - maxCornerRadius, maxX = center.x + maxCornerRadius
   const minY = center.y - maxCornerRadius, maxY = center.y + maxCornerRadius
   const nearby: Bounds[] = []
+  let hasCulledObstacles = false
   for (let i = 0; i < listed.length; i++) {
     const entry = listed[i]
     if (entry.id === id || ancestorIds.has(entry.id) || entry.ancestors.some(ancestor => moving.has(ancestor))) continue
     const b = entry.bounds
-    if (b.x + b.width < minX || b.x > maxX || b.y + b.height < minY || b.y > maxY) continue
+    if (b.x + b.width < minX || b.x > maxX || b.y + b.height < minY || b.y > maxY) {
+      if (b.width > 0 && b.height > 0) hasCulledObstacles = true
+      continue
+    }
     nearby.push(b)
   }
-  return { ancestors, others: flatRects(nearby) }
+  return {
+    ancestors,
+    others: flatRects(nearby),
+    safeBounds: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
+    hasCulledObstacles,
+  }
 }
 
 /** Static proof result shared across pointer samples for one rotation source.
@@ -727,6 +738,66 @@ export function prepareRotationGesturePlan(input: RotationSourceInput): Rotation
   }
 }
 
+function pointInBounds(point: Point, rect: Bounds): boolean {
+  return point.x >= rect.x && point.y >= rect.y && point.x <= rect.x + rect.width && point.y <= rect.y + rect.height
+}
+
+function edgesCross(a: Point, b: Point, c: Point, d: Point): boolean {
+  const cross = (p: Point, q: Point, r: Point) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+  const abC = cross(a, b, c), abD = cross(a, b, d)
+  const cdA = cross(c, d, a), cdB = cross(c, d, b)
+  return abC * abD < 0 && cdA * cdB < 0
+}
+
+function pointInQuad(point: Point, quad: readonly Point[]): boolean {
+  let winding = 0
+  for (let i = 0; i < 4; i++) {
+    const a = quad[i], b = quad[(i + 1) % 4]
+    if (a.y <= point.y && b.y > point.y && (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x) > 0) winding += 1
+    else if (a.y > point.y && b.y <= point.y && (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x) < 0) winding -= 1
+  }
+  return winding !== 0
+}
+
+/** Exact convex quad vs axis-aligned rectangle hit test matching Rust's
+ * `design_geometry::rotation_preview::quad_hits_rect`. */
+function quadHitsRect(quad: readonly Point[], rect: Bounds): boolean {
+  if (!(rect.width > 0) || !(rect.height > 0)) return false
+  if (quad.some(point => pointInBounds(point, rect))) return true
+  const other = boxPoints(rect)
+  if (other.some(point => pointInQuad(point, quad))) return true
+  for (let i = 0; i < 4; i++) {
+    const a = quad[i], b = quad[(i + 1) % 4]
+    for (let j = 0; j < 4; j++) {
+      if (edgesCross(a, b, other[j], other[(j + 1) % 4])) return true
+    }
+  }
+  return false
+}
+
+function transformedQuad(box: Bounds, delta: Matrix): Point[] | null {
+  if (delta.length !== 6 || !delta.every(Number.isFinite)) return null
+  const quad = boxPoints(box).map(point => apply(delta, point))
+  return quad.every(point => Number.isFinite(point.x) && Number.isFinite(point.y)) ? quad : null
+}
+
+function rotationBoxAllowsDelta(
+  box: Bounds,
+  delta: Matrix,
+  others: Float64Array,
+  safeBounds?: Bounds,
+): boolean {
+  const quad = transformedQuad(box, delta)
+  if (!quad) return false
+  if (safeBounds && quad.some(point => !pointInBounds(point, safeBounds))) return false
+  for (let index = 0; index + 3 < others.length; index += 4) {
+    const obstacle: Bounds = { x: others[index], y: others[index + 1], width: others[index + 2], height: others[index + 3] }
+    if (!(obstacle.width > 0) || !(obstacle.height > 0)) continue
+    if (quadHitsRect(quad, obstacle)) return false
+  }
+  return true
+}
+
 function pointInConvex(point: Point, corners: readonly Point[]): boolean {
   let sign = 0
   for (let index = 0; index < corners.length; index++) {
@@ -769,13 +840,15 @@ export function mountRotationSource(host: HTMLElement, options: {
   sizeLabel?: string
   sizePillFill?: string
   ids: readonly string[]
+  obstacles?: Pick<RotationGestureObstacles, 'others' | 'safeBounds' | 'hasCulledObstacles'>
   onRotationHint?: (screen: Point, degrees: number) => void
   onDestroy?: () => void
   onPaintError?: () => void
 }): GestureFollowLayer | null {
   const { plan, view } = options
   if (!(view.zoom > 0) || !(options.viewport.width > 0) || !(options.viewport.height > 0)) return null
-  const warp0 = screenWarp(view, [1, 0, 0, 1, 0, 0])
+  const capturedView: FollowCamera = { x: view.x, y: view.y, zoom: view.zoom }
+  const warp0 = screenWarp(capturedView, [1, 0, 0, 1, 0, 0])
   if (!warp0) return null
   const rect = screenRect(plan.box, view)
   const root = document.createElement('div')
@@ -908,19 +981,29 @@ export function mountRotationSource(host: HTMLElement, options: {
   let baseDelta: Matrix | undefined
   let lastDelta: Matrix | undefined
   const layer: GestureFollowLayer = {
-    ids: options.ids, rotatable: true, rotationSource: true,
+    ids: options.ids, rotatable: true, rotationSource: true, drawsSelection: Boolean(polygon), view: capturedView,
     get holding() { return holding },
     get waiting() { return waiting },
-    reconceal(next) { if (!destroyed) concealCanvasFeedback(next, options.ids, hidden) },
+    reconceal(next) { if (!destroyed && !holding) concealCanvasFeedback(next, options.ids, hidden) },
+    canPlace(worldDelta) {
+      if (destroyed) return false
+      const effective = baseDelta ? multiply(worldDelta, baseDelta) : worldDelta
+      if (!screenWarp(capturedView, effective)) return false
+      if (!options.obstacles) return true
+      return rotationBoxAllowsDelta(
+        plan.box, effective, options.obstacles.others,
+        options.obstacles.hasCulledObstacles ? options.obstacles.safeBounds : undefined,
+      )
+    },
     place(worldDelta, screen, degrees) {
       if (destroyed) return
       const effective = baseDelta ? multiply(worldDelta, baseDelta) : worldDelta
-      const warp = screenWarp(view, effective)
+      const warp = screenWarp(capturedView, effective)
       if (!warp) return
       lastDelta = effective
       source.style.transform = `matrix(${elementMatrix(warp, rect).join(',')})`
       if (polygon) {
-        const camera = followCamera(view)
+        const camera = followCamera(capturedView)
         const rotatedWorld = options.corners.map(corner => apply(effective, corner))
         polygon.setAttribute('points', rotatedWorld.map(corner => {
           const at = apply(camera, corner)
@@ -964,16 +1047,26 @@ export function mountRotationSource(host: HTMLElement, options: {
       holding = true
       baseDelta = lastDelta
       if (ownedHint) ownedHint.style.display = 'none'
+      if (polygon) polygon.style.display = 'none'
+      if (pillGroup) pillGroup.style.display = 'none'
+      restoreCanvasFeedbackVisibility(hidden)
     },
     reclaim() {
       clearTimeout(timer)
       timer = undefined
       waiting = undefined
       holding = false
+      if (polygon) polygon.style.display = ''
+      if (pillGroup) pillGroup.style.display = ''
+      if (!destroyed) concealCanvasFeedback(host, options.ids, hidden)
     },
     waitFor(next) {
       holding = true
       waiting = next
+      if (ownedHint) ownedHint.style.display = 'none'
+      if (polygon) polygon.style.display = 'none'
+      if (pillGroup) pillGroup.style.display = 'none'
+      restoreCanvasFeedbackVisibility(hidden)
       clearTimeout(timer)
       timer = setTimeout(() => layer.destroy(), 1500)
     },
@@ -1119,18 +1212,60 @@ function sameOptionalBounds(a: Bounds | undefined, b: Bounds | undefined): boole
     Math.abs(a.width - b.width) <= AREA_EPS && Math.abs(a.height - b.height) <= AREA_EPS
 }
 
+type CompositePlanMeta = {
+  obstacles: readonly Bounds[]
+  safeBounds: Bounds
+  hasCulledObstacles: boolean
+}
+
+const compositePlanMeta = new WeakMap<RotationCompositePlan, CompositePlanMeta>()
+
+function spritesHitObstacle(sprites: readonly RotationCompositeSprite[], delta: Matrix, obstacle: Bounds): boolean {
+  for (const sprite of sprites) {
+    const target = sprite.clip ? intersectArea(obstacle, sprite.clip) : obstacle
+    if (!target) continue
+    const quad = transformedQuad(sprite.box, delta)
+    if (!quad || quadHitsRect(quad, target)) return true
+  }
+  return false
+}
+
+/** Whether rotating `plan`'s captured sprites by `delta` stays clear of every
+ * stationary unselected sibling (both above and below in paint order). */
+export function rotationCompositeFits(plan: RotationCompositePlan, delta: Matrix): boolean {
+  const meta = compositePlanMeta.get(plan)
+  if (!meta) return delta.length === 6 && delta.every(Number.isFinite)
+  for (const sprite of plan.sprites) {
+    const quad = transformedQuad(sprite.box, delta)
+    if (!quad) return false
+    if (meta.hasCulledObstacles && quad.some(point => !pointInBounds(point, meta.safeBounds))) return false
+    for (const obstacle of meta.obstacles) {
+      const target = sprite.clip ? intersectArea(obstacle, sprite.clip) : obstacle
+      if (target && quadHitsRect(quad, target)) return false
+    }
+  }
+  return true
+}
+
 /** Plan live captured-bitmap rotation for any general single layer (ellipse,
  * text, vector, group, frame with children, rounded rect, strokes, drop/inner
  * shadow, layer blur, opacity < 1, wide-gamut, Figma/Sketch) or multi-selection.
  * Rejects optical backdrop-sampling effects (background-blur/glass) and cases
- * where a stationary sibling already overlaps the initial capture footprint. */
+ * where a stationary sibling overlaps either the initial capture footprint or
+ * the rotated sprite footprint at `matrix` / `degrees`. */
 export function rotationCompositePlan(input: {
   document: DesignDocument
   pageId: string
   ids: readonly string[]
   entries: readonly RotationCompositeEntry[]
+  center?: Point
+  degrees?: number
+  matrix?: Matrix
 }): RotationCompositePlan | null {
   const { document, pageId, ids, entries } = input
+  if (input.center && (!Number.isFinite(input.center.x) || !Number.isFinite(input.center.y))) return null
+  if (input.degrees !== undefined && !Number.isFinite(input.degrees)) return null
+  if (input.matrix && (input.matrix.length !== 6 || !input.matrix.every(Number.isFinite))) return null
   const page = document.pages.find(item => item.id === pageId)
   if (!page || ids.length < 1 || ids.length > MAX_COMPOSITE_ROOTS || new Set(ids).size !== ids.length) return null
   const selected = new Set(ids)
@@ -1278,9 +1413,44 @@ export function rotationCompositePlan(input: {
     merged.push(current)
   }
 
+  const union = unionBounds(merged.map(sprite => sprite.box))
+  const pivot = input.center ?? { x: union.x + union.width / 2, y: union.y + union.height / 2 }
+  const delta = input.matrix ?? (input.degrees !== undefined ? around(pivot, rotate(input.degrees)) : undefined)
+  let sweepLeft = union.x, sweepTop = union.y
+  let sweepRight = union.x + union.width, sweepBottom = union.y + union.height
+  for (const sprite of merged) {
+    const b = sprite.box
+    const r = Math.max(
+      Math.hypot(b.x - pivot.x, b.y - pivot.y),
+      Math.hypot(b.x + b.width - pivot.x, b.y - pivot.y),
+      Math.hypot(b.x - pivot.x, b.y + b.height - pivot.y),
+      Math.hypot(b.x + b.width - pivot.x, b.y + b.height - pivot.y),
+    ) + 2
+    sweepLeft = Math.min(sweepLeft, pivot.x - r)
+    sweepTop = Math.min(sweepTop, pivot.y - r)
+    sweepRight = Math.max(sweepRight, pivot.x + r)
+    sweepBottom = Math.max(sweepBottom, pivot.y + r)
+    if (delta) {
+      const quad = transformedQuad(b, delta)
+      if (!quad) return null
+      for (const corner of quad) {
+        sweepLeft = Math.min(sweepLeft, corner.x - 2)
+        sweepTop = Math.min(sweepTop, corner.y - 2)
+        sweepRight = Math.max(sweepRight, corner.x + 2)
+        sweepBottom = Math.max(sweepBottom, corner.y + 2)
+      }
+    }
+  }
+  const safeBounds: Bounds = {
+    x: sweepLeft, y: sweepTop, width: sweepRight - sweepLeft, height: sweepBottom - sweepTop,
+  }
+
   // Never capture pixels belonging to a stationary unselected sibling sitting
-  // inside any sprite's initial bounding box.
+  // inside any sprite's initial or rotated bounding box, and keep nearby
+  // obstacles so live angle changes drop cleanly before z-order/corner overlap.
   const STATIONARY_REACH = 4098
+  const obstacles: Bounds[] = []
+  let hasCulledObstacles = false
   for (const entry of entries) {
     if (rootSet.has(entry.id) || ancestorIds.has(entry.id)) continue
     if (entry.ancestors.some(ancestor => rootSet.has(ancestor))) continue
@@ -1291,19 +1461,30 @@ export function rotationCompositePlan(input: {
         base.width < 0 || base.height < 0) continue
     // rotationPaintPad is bounded to 4096 world px, and the minimum-span
     // expansion can add at most 1 px on each side. A stationary entry whose
-    // base cannot reach any sprite within this margin cannot overlap after
-    // padding; otherwise keep the exact padded intersection decision.
+    // base cannot reach the rotation sweep within this margin cannot overlap
+    // after padding; otherwise keep the exact padded intersection decision.
     const reach = {
       x: base.x - STATIONARY_REACH, y: base.y - STATIONARY_REACH,
       width: base.width + STATIONARY_REACH * 2, height: base.height + STATIONARY_REACH * 2,
     }
-    if (!merged.some(sprite => intersects(sprite.box, reach))) continue
+    if (!intersects(safeBounds, reach)) {
+      hasCulledObstacles = true
+      continue
+    }
     const bounds = paddedCompositeBounds(entry, stationary)
     if (!bounds) continue
     if (merged.some(sprite => intersects(sprite.box, bounds))) return null
+    if (intersects(safeBounds, bounds)) {
+      if (delta && spritesHitObstacle(merged, delta, bounds)) return null
+      obstacles.push(bounds)
+    } else {
+      hasCulledObstacles = true
+    }
   }
 
-  return { sprites: merged, ids: [...roots] }
+  const plan: RotationCompositePlan = { sprites: merged, ids: [...roots] }
+  compositePlanMeta.set(plan, { obstacles, safeBounds, hasCulledObstacles })
+  return plan
 }
 
 export type CapturedPresentationSnapshot = {
@@ -1421,7 +1602,8 @@ export function mountRotationComposite(host: HTMLElement, options: {
 }): RotationCompositeLayer | null {
   const { plan, view } = options
   if (!(view.zoom > 0) || !(options.viewport.width > 0) || !(options.viewport.height > 0) || !plan.sprites.length) return null
-  const warp0 = screenWarp(view, [1, 0, 0, 1, 0, 0])
+  const capturedView: FollowCamera = { x: view.x, y: view.y, zoom: view.zoom }
+  const warp0 = screenWarp(capturedView, [1, 0, 0, 1, 0, 0])
   if (!warp0) return null
   let shot: CapturedPresentationSnapshot | null = null
   let geometries: RetainedCaptureGeometry[] | undefined
@@ -1627,20 +1809,25 @@ export function mountRotationComposite(host: HTMLElement, options: {
   const layer: RotationCompositeLayer = {
     composite: true,
     spriteCount: placed.length,
-    ids: options.ids, rotatable: true,
+    ids: options.ids, rotatable: true, drawsSelection: Boolean(polygon), view: capturedView,
     get holding() { return holding },
     get waiting() { return waiting },
-    reconceal(next) { if (!destroyed) concealCanvasFeedback(next, options.ids, hidden) },
+    reconceal(next) { if (!destroyed && !holding) concealCanvasFeedback(next, options.ids, hidden) },
+    canPlace(worldDelta) {
+      if (destroyed) return false
+      const effective = baseDelta ? multiply(worldDelta, baseDelta) : worldDelta
+      return !!screenWarp(capturedView, effective) && rotationCompositeFits(plan, effective)
+    },
     place(worldDelta, screen, degrees) {
       if (destroyed) return
       const effective = baseDelta ? multiply(worldDelta, baseDelta) : worldDelta
-      const warp = screenWarp(view, effective)
+      const warp = screenWarp(capturedView, effective)
       if (!warp) return
       lastDelta = effective
       for (const sprite of placed) {
         sprite.element.style.transform = `matrix(${elementMatrix(warp, sprite.origin).join(',')})`
       }
-      const camera = followCamera(view)
+      const camera = followCamera(capturedView)
       if (polygon) {
         const rotatedWorld = options.corners.map(corner => apply(effective, corner))
         polygon.setAttribute('points', rotatedWorld.map(corner => {
@@ -1691,16 +1878,29 @@ export function mountRotationComposite(host: HTMLElement, options: {
       holding = true
       baseDelta = lastDelta
       if (ownedHint) ownedHint.style.display = 'none'
+      if (polygon) polygon.style.display = 'none'
+      if (pillGroup) pillGroup.style.display = 'none'
+      for (const member of memberPolygons) member.element.style.display = 'none'
+      restoreCanvasFeedbackVisibility(hidden)
     },
     reclaim() {
       clearTimeout(timer)
       timer = undefined
       waiting = undefined
       holding = false
+      if (polygon) polygon.style.display = ''
+      if (pillGroup) pillGroup.style.display = ''
+      for (const member of memberPolygons) member.element.style.display = ''
+      if (!destroyed) concealCanvasFeedback(host, options.ids, hidden)
     },
     waitFor(next) {
       holding = true
       waiting = next
+      if (ownedHint) ownedHint.style.display = 'none'
+      if (polygon) polygon.style.display = 'none'
+      if (pillGroup) pillGroup.style.display = 'none'
+      for (const member of memberPolygons) member.element.style.display = 'none'
+      restoreCanvasFeedbackVisibility(hidden)
       clearTimeout(timer)
       timer = setTimeout(() => layer.destroy(), 1500)
     },
