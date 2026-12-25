@@ -610,6 +610,7 @@ export class DesktopSession {
           ])
           this.assertWorkspace(document, result, request.id)
         } catch (error) {
+          // Only a confirmed local cache may be discarded. The host remains authoritative.
           if (this.tabRequest !== request || !this.authorized(approved)) return false
           recordLocalError('desktop', error)
           this.forgetWorkspaceSnapshot(request.id)
@@ -620,6 +621,8 @@ export class DesktopSession {
             if (fallback.code === 'WORKSPACE_NOT_FOUND') this.unavailableTabId = request.id
             return this.workspaceReadBusy(fallback) ? this.armTabWait(request) : this.failed(fallback)
           }
+          if (fallback.revision < confirmed.revision || (fallback.revision === confirmed.revision &&
+              (fallback.hash !== confirmed.hash || fallback.name !== confirmed.name))) throw Error('本机快照校验回执无效')
           result = fallback
           documentJson = fallback.documentJson
           confirmed = undefined
