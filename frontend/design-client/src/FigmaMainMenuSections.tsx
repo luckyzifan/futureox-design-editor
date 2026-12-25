@@ -12,6 +12,20 @@ import { fileMenuText } from './file-menu-messages'
 import { commitPendingEdits } from './pending-edits'
 import { formatShortcutCombo, shortcutLabels, type ShortcutContext } from './shortcut-profiles'
 import { multiEditVariantsStatus } from './multi-edit-variants'
+import { componentSourceId } from './component-navigation'
+import {
+  canConvertSlotToFrame,
+  canConvertToSlot,
+  canResetSlot,
+  canWrapInNewSlot,
+} from './component-slot-commands'
+import {
+  canDeleteContents,
+  canPushChangesToMainComponent,
+  canRemoveAllAutoLayout,
+  canRestoreMainComponent,
+  canSuggestAutoLayout,
+} from './figma-object-commands'
 
 type MenuActionCommand = EditorCommand | 'find-and-replace'
 
@@ -57,10 +71,20 @@ const FIGMA_MENU_SECTIONS: SectionDef[] = [
       { command: 'ungroup', label: { en: 'Ungroup', 'zh-CN': '取消编组' }, shortcut: 'ungroup' },
       { command: 'frame-selection', label: { en: 'Frame selection', 'zh-CN': '将选区转为画框' }, shortcut: 'frame-selection' },
       { command: 'auto-layout', label: { en: 'Add auto layout', 'zh-CN': '添加自动布局' }, shortcut: 'auto-layout' },
+      { command: 'suggest-auto-layout', label: { en: 'Suggest auto layout', 'zh-CN': '建议自动布局' }, shortcut: 'suggest-auto-layout' },
+      { command: 'remove-all-auto-layout', label: { en: 'Remove all auto layout', 'zh-CN': '移除全部自动布局' } },
+      { command: 'convert-to-slot', label: { en: 'Convert to slot', 'zh-CN': '转换为插槽' }, shortcut: 'convert-to-slot' },
+      { command: 'convert-slot-to-frame', label: { en: 'Convert slot to frame', 'zh-CN': '将插槽转换为画框' } },
+      { command: 'wrap-in-new-slot', label: { en: 'Wrap in new slot', 'zh-CN': '包裹到新插槽' } },
+      { command: 'reset-slot', label: { en: 'Reset slot', 'zh-CN': '重置插槽' } },
       { command: 'create-component', label: { en: 'Create component', 'zh-CN': '创建组件' }, shortcut: 'create-component' },
+      { command: 'go-to-main-component', label: { en: 'Go to main component', 'zh-CN': '转到主组件' }, shortcut: 'go-to-main-component' },
+      { command: 'push-instance-changes', label: { en: 'Push changes to main component', 'zh-CN': '将更改推送到主组件' } },
+      { command: 'restore-main-component', label: { en: 'Restore main component', 'zh-CN': '恢复主组件' } },
       { command: 'toggle-multi-edit-variants', label: { en: 'Multi-edit variants', 'zh-CN': '同步编辑变体' }, shortcut: 'toggle-multi-edit-variants', toggle: true },
       { command: 'check-designs', label: { en: 'Check designs', 'zh-CN': '检查设计' } },
       { command: 'mask-selection', label: { en: 'Use as mask', 'zh-CN': '用作蒙版' }, shortcut: 'mask-selection' },
+      { command: 'delete-contents', label: { en: 'Delete contents', 'zh-CN': '删除内容' } },
       { command: 'toggle-lock', label: { en: 'Lock / Unlock', 'zh-CN': '锁定 / 解锁' }, shortcut: 'toggle-lock' },
       { command: 'toggle-visibility', label: { en: 'Show / Hide', 'zh-CN': '显示 / 隐藏' }, shortcut: 'toggle-visibility' },
     ],
@@ -171,6 +195,16 @@ export function FigmaMainMenuSections({
       const item = menu.get('remove-auto-layout')
       return item ? !!item.disabled : !mutable
     }
+    if (command === 'convert-to-slot') return blocked || readOnly || !canConvertToSlot(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'convert-slot-to-frame') return blocked || readOnly || !canConvertSlotToFrame(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'wrap-in-new-slot') return blocked || readOnly || !canWrapInNewSlot(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'reset-slot') return blocked || readOnly || !canResetSlot(doc, selection, editor.parentMap()).ok
+    if (command === 'go-to-main-component') return blocked || selection.length !== 1 || !componentSourceId(doc, selection[0], editor.parentMap())
+    if (command === 'push-instance-changes') return blocked || readOnly || !canPushChangesToMainComponent(doc, selection, editor.parentMap()).ok
+    if (command === 'restore-main-component') return blocked || readOnly || !canRestoreMainComponent(doc, selection, editor.parentMap()).ok
+    if (command === 'suggest-auto-layout') return blocked || readOnly || !canSuggestAutoLayout(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'remove-all-auto-layout') return blocked || readOnly || !canRemoveAllAutoLayout(doc, editor.topSelection(), editor.parentMap()).ok
+    if (command === 'delete-contents') return blocked || readOnly || !canDeleteContents(doc, editor.topSelection(), editor.parentMap()).ok
     if (command === 'group' || command === 'frame-selection') {
       const item = menu.get(command)
       return item ? !!item.disabled : !mutable

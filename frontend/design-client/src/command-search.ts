@@ -91,6 +91,8 @@ import { appMenuLabel, buildAppMenuBarModel } from './app-menu-bar'
 import { assetDescription } from './sketch-assets'
 import type { SketchComponentCategory } from './sketch-component-categories'
 import { hasActiveCodePreview } from './code-preview-session'
+import { slotCommandReason, type SlotCommandId } from './component-slot-commands'
+import { figmaObjectCommandReason, type FigmaObjectCommandId } from './figma-object-commands'
 
 export { OPEN_PANEL_EVENT, requestOpenPanel, commandSearchText, commandSearchCopy, type CommandPanelTarget } from './command-search-copy'
 import { commandSearchText, requestOpenPanel, type CommandPanelTarget } from './command-search-copy'
@@ -371,8 +373,17 @@ const catalog: readonly Spec[] = [
   { command: 'edit-bitmap', zh: '编辑位图', en: 'Edit Bitmap', group: 'geometry', aliases: ['pixel edit', 'magic wand', 'marquee', '魔棒', '像素选区', '编辑图像'] },
   { command: 'auto-layout', zh: '添加自动布局', en: 'Add auto layout', group: 'layout' },
   { command: 'remove-auto-layout', zh: '移除自动布局', en: 'Remove auto layout', group: 'layout' },
+  { command: 'suggest-auto-layout', layout: 'figma', zh: '建议自动布局', en: 'Suggest auto layout', group: 'layout', aliases: ['suggest auto layout', 'auto layout', '推荐自动布局', '智能自动布局', '自动布局'] },
+  { command: 'remove-all-auto-layout', layout: 'figma', zh: '移除全部自动布局', en: 'Remove all auto layout', group: 'layout', aliases: ['remove all auto layout', 'strip auto layout', 'clear auto layout', '清除全部自动布局', '自动布局'] },
+  { command: 'delete-contents', layout: 'figma', zh: '删除内容', en: 'Delete contents', group: 'structure', aliases: ['delete contents', 'clear contents', 'empty frame', '清空内容', '清空容器', '删除子图层'] },
+  { command: 'convert-to-slot', layout: 'figma', zh: '转换为插槽', en: 'Convert to slot', group: 'component', aliases: ['convert to slot', 'slot', 'component slot', '插槽', '组件插槽'] },
+  { command: 'convert-slot-to-frame', layout: 'figma', zh: '将插槽转换为画框', en: 'Convert slot to frame', group: 'component', aliases: ['convert to frame', 'remove slot', 'slot', '转换为画框', '移除插槽', '插槽'] },
+  { command: 'wrap-in-new-slot', layout: 'figma', zh: '包裹到新插槽', en: 'Wrap in new slot', group: 'component', aliases: ['wrap in new slot', 'wrap slot', 'new slot', 'slot', '包裹插槽', '新建插槽', '插槽'] },
+  { command: 'reset-slot', layout: 'figma', zh: '重置插槽', en: 'Reset slot', group: 'component', aliases: ['reset slot', 'clear slot', 'restore slot', 'slot', '恢复插槽', '清空插槽', '插槽'] },
   { command: 'create-component', zh: '创建组件', en: 'Create component', group: 'component' },
   { command: 'go-to-main-component', zh: '前往主组件', en: 'Go to main component', group: 'component', aliases: ['main component', '主组件'] },
+  { command: 'push-instance-changes', layout: 'figma', zh: '将更改推送到主组件', en: 'Push changes to main component', group: 'component', aliases: ['push changes', 'push to main component', 'main component', '推送更改', '推送到主组件', '主组件'] },
+  { command: 'restore-main-component', layout: 'figma', zh: '恢复主组件', en: 'Restore main component', group: 'component', aliases: ['restore main component', 'restore component', 'main component', '恢复组件', '主组件'] },
   { command: 'sketch-detach-all-contents', layout:'sketch', zh: '分离全部内容', en: 'Detach All Contents', group: 'component' },
   { command: 'detach-instance', zh: '分离实例', en: 'Detach instance', group: 'component' },
   { command: 'check-designs', layout: 'figma', zh: '检查设计', en: 'Check designs', group: 'component', aliases: ['设计系统检查', 'design system lint'] },
@@ -911,6 +922,13 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (lockedSelectionIds(editor).length || nodes.some(node => node.instanceOrigin))
       return phrase(locale, '当前选择不能批量重命名', 'This selection cannot be batch renamed')
     return undefined
+  }
+  if (command === 'convert-to-slot' || command === 'convert-slot-to-frame' || command === 'wrap-in-new-slot' || command === 'reset-slot') {
+    return slotCommandReason(command as SlotCommandId, editor, locale)
+  }
+  if (command === 'push-instance-changes' || command === 'restore-main-component' ||
+      command === 'suggest-auto-layout' || command === 'remove-all-auto-layout' || command === 'delete-contents') {
+    return figmaObjectCommandReason(command as FigmaObjectCommandId, editor, locale)
   }
   if (command === 'remove-auto-layout') {
     const owned = mutable()

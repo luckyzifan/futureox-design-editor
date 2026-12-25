@@ -1,6 +1,19 @@
 import { requestSettingsSection } from './settings-section'
 import { convertFigmaContainerType } from './figma-container-commands'
 export { convertFigmaContainerType }
+import {
+  convertSelectionToSlot,
+  convertSlotToFrame,
+  resetSelectionSlot,
+  wrapSelectionInNewSlot,
+} from './component-slot-commands'
+import {
+  deleteSelectionContents,
+  pushSelectionChangesToMainComponent,
+  removeAllAutoLayoutForSelection,
+  restoreSelectionMainComponent,
+  suggestAutoLayoutForSelection,
+} from './figma-object-commands'
 import { addSketchEffectCommand } from './sketch-effect-command'
 import { executeFitFrameContent } from './editor-fit-frame-content'
 import { copySketchLayerIds } from './sketch-plugin-actions'
@@ -72,13 +85,12 @@ import { requestSketchSymbolDialog } from './sketch-symbol'
 import { requestMakeGrid } from './sketch-make-grid'
 import { markSketchSvgGraphic } from './sketch-graphic'
 import { readSketchNodeBinding } from './sketch-node-bindings'
-import { requestLayoutSuggestion } from './layout-suggestion-request'
 import { requestExportSelected } from './export-request'
 import { requestCheckDesigns } from './check-designs-request'
 import { toggleMultiEditVariants } from './multi-edit-variants'
 import { rememberDetachedLibraryComponents } from './design-system'
 import { requestSketchGridDialog, sketchLayoutShown } from './sketch-canvas-grids'
-import { detach, pushInstanceChanges, resetInstance } from './components'
+import { detach, resetInstance } from './components'
 import { requestRotateCopies } from './sketch-rotate-copies'
 import { finishImageCropEdit, requestPlaceImagePicker } from './image-editing'
 import { readPngDensityScaleFromDataUrl } from './image-import'
@@ -228,6 +240,8 @@ type FigmaDesktopMenuCommand = 'figma-show-comments' | 'toggle-mask-outlines' | 
   | 'text-direction-ltr' | 'text-direction-rtl' | 'text-create-link'
   | 'toggle-show-slices' | 'toggle-frame-outlines'
   | 'toggle-keep-tool-selected' | 'toggle-right-click-pan'
+  | 'convert-to-slot' | 'convert-slot-to-frame' | 'wrap-in-new-slot' | 'reset-slot'
+  | 'restore-main-component' | 'remove-all-auto-layout' | 'delete-contents'
 const sketchMenuCommands = [
   'edit-parent-component',
   'decrease-font-size',
@@ -294,7 +308,9 @@ export const editorCommands: readonly EditorCommand[] = [...sketchStyleCommandId
   'toggle-aspect-ratio-lock', 'hide-other-layers',
   'text-direction-ltr', 'text-direction-rtl', 'text-create-link',
   'toggle-show-slices', 'toggle-frame-outlines',
-  'toggle-keep-tool-selected', 'toggle-right-click-pan']
+  'toggle-keep-tool-selected', 'toggle-right-click-pan',
+  'convert-to-slot', 'convert-slot-to-frame', 'wrap-in-new-slot', 'reset-slot',
+  'restore-main-component', 'remove-all-auto-layout', 'delete-contents']
 /** Normalize the native menu/accelerator bridge at one renderer boundary.
  * Focus ownership remains in dispatchEditorCommand, not in the native host. */
 export function resolveDesktopEditorCommand(name: string): EditorCommand | undefined {
@@ -1817,7 +1833,25 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       }
       case 'suggest-auto-layout':
-        if (interfacePreference.getSnapshot().uiMode === 'figma') requestLayoutSuggestion(editor)
+        if (interfacePreference.getSnapshot().uiMode === 'figma') suggestAutoLayoutForSelection(editor)
+        break
+      case 'remove-all-auto-layout':
+        if (interfacePreference.getSnapshot().uiMode === 'figma') removeAllAutoLayoutForSelection(editor)
+        break
+      case 'delete-contents':
+        if (interfacePreference.getSnapshot().uiMode === 'figma') deleteSelectionContents(editor)
+        break
+      case 'convert-to-slot':
+        if (interfacePreference.getSnapshot().uiMode === 'figma') convertSelectionToSlot(editor)
+        break
+      case 'convert-slot-to-frame':
+        if (interfacePreference.getSnapshot().uiMode === 'figma') convertSlotToFrame(editor)
+        break
+      case 'wrap-in-new-slot':
+        if (interfacePreference.getSnapshot().uiMode === 'figma') wrapSelectionInNewSlot(editor)
+        break
+      case 'reset-slot':
+        if (interfacePreference.getSnapshot().uiMode === 'figma') resetSelectionSlot(editor)
         break
       case 'export-selected':
         if (interfacePreference.getSnapshot().uiMode === 'sketch' && editor.state.selection.length) requestExportSelected(editor)
@@ -1829,9 +1863,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       }
       case 'push-instance-changes': {
-        if (interfacePreference.getSnapshot().uiMode !== 'figma' || lockedSelectionIds(editor).length) break
-        const ids = editor.topSelection().filter(id => editor.state.doc.nodes[id]?.instance)
-        if (ids.length === 1) editor.change('将更改推送到主组件', draft => { pushInstanceChanges(draft, ids[0]) })
+        if (interfacePreference.getSnapshot().uiMode === 'figma') pushSelectionChangesToMainComponent(editor)
+        break
+      }
+      case 'restore-main-component': {
+        if (interfacePreference.getSnapshot().uiMode === 'figma') restoreSelectionMainComponent(editor)
         break
       }
       case 'combine-variants':

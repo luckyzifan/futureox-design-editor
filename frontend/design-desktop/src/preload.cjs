@@ -979,7 +979,9 @@ contextBridge.exposeInMainWorld(
           'pack-horizontal', 'pack-vertical', 'distribute-left', 'distribute-horizontal-centers', 'distribute-right', 'distribute-top', 'distribute-vertical-centers', 'distribute-bottom',
           'increase-font-weight', 'decrease-font-weight', 'increase-line-height', 'decrease-line-height', 'text-direction-ltr', 'text-direction-rtl', 'text-create-link',
           'toggle-show-slices', 'toggle-frame-outlines', 'minimize-ui', 'toggle-dev-mode',
-          'toggle-keep-tool-selected', 'toggle-right-click-pan'].includes(value) ||
+          'toggle-keep-tool-selected', 'toggle-right-click-pan',
+          'convert-to-slot', 'convert-slot-to-frame', 'wrap-in-new-slot', 'reset-slot',
+          'push-instance-changes', 'restore-main-component', 'suggest-auto-layout', 'remove-all-auto-layout', 'delete-contents'].includes(value) ||
           /^sketch-(?:insert|populate)-data:[^\u0000-\u001f\u007f]{1,256}$/.test(value) ||
           /^text-feature-[A-Za-z0-9_]{1,4}$/.test(value),
       ),

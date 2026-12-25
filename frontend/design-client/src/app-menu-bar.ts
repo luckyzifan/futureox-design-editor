@@ -527,6 +527,10 @@ const sketchMenus: AppMenu[] = [
   },
 ]
 
+const figmaSlotsGroup: Label = { 'zh-CN': '插槽', en: 'Slots' }
+const figmaMainComponentGroup: Label = { 'zh-CN': '主组件', en: 'Main Component' }
+const figmaMoreLayoutGroup: Label = { 'zh-CN': '更多布局选项', en: 'More Layout Options' }
+
 const figmaMenus: AppMenu[] = [
   {
     id: 'object',
@@ -537,14 +541,23 @@ const figmaMenus: AppMenu[] = [
       cmd('ungroup', '取消编组', 'Ungroup', 'ungroup'),
       sep,
       cmd('auto-layout', '添加自动布局', 'Add Auto Layout', 'auto-layout'),
+      cmd('suggest-auto-layout', '建议自动布局', 'Suggest Auto Layout', 'suggest-auto-layout', figmaMoreLayoutGroup),
+      cmd('remove-all-auto-layout', '移除全部自动布局', 'Remove All Auto Layout', 'remove-all-auto-layout', figmaMoreLayoutGroup),
+      cmd('convert-to-slot', '转换为插槽', 'Convert to Slot', 'convert-to-slot', figmaSlotsGroup),
+      cmd('convert-slot-to-frame', '转换为画框', 'Convert to Frame', 'convert-slot-to-frame', figmaSlotsGroup),
+      cmd('wrap-in-new-slot', '包裹到新插槽', 'Wrap in New Slot', 'wrap-in-new-slot', figmaSlotsGroup),
+      cmd('reset-slot', '重置插槽', 'Reset Slot', 'reset-slot', figmaSlotsGroup),
       cmd('create-component', '创建组件', 'Create Component', 'create-component'),
       cmd('combine-variants', '创建组件集', 'Create Component Set', 'combine-variants'),
       cmd('toggle-multi-edit-variants', '同步编辑变体', 'Multi-edit variants', 'toggle-multi-edit-variants'),
       cmd('check-designs', '检查设计', 'Check designs', 'check-designs'),
       cmd('detach-instance', '分离实例', 'Detach Instance', 'detach-instance'),
-      cmd('go-to-main-component', '转到主组件', 'Go to Main Component', 'go-to-main-component'),
+      cmd('go-to-main-component', '转到主组件', 'Go to Main Component', 'go-to-main-component', figmaMainComponentGroup),
+      cmd('push-instance-changes', '将更改推送到主组件', 'Push Changes to Main Component', 'push-instance-changes', figmaMainComponentGroup),
+      cmd('restore-main-component', '恢复主组件', 'Restore Main Component', 'restore-main-component', figmaMainComponentGroup),
       cmd('reset-instance', '重置所有更改', 'Reset All Changes', 'reset-instance'),
       cmd('mask-selection', '用作蒙版', 'Use as Mask', 'mask-selection'),
+      cmd('delete-contents', '删除内容', 'Delete Contents', 'delete-contents'),
       sep,
       cmd('toggle-visibility', '显示/隐藏所选图层', 'Show/Hide Selection', 'toggle-visibility'),
       cmd('toggle-lock', '锁定/解锁所选图层', 'Lock/Unlock Selection', 'toggle-lock'),
