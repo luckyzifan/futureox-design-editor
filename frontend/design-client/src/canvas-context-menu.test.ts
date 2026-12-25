@@ -568,6 +568,8 @@ test('context origin and layout choose the menu while the shortcut preference su
   editor.select([a.id, b.id])
   expect(sketchSelectionCommands(editor)).toMatchObject({ canBringForward: false, canSendBackward: false, canCombine: true })
   editor.update([b.id], { kind: 'text' }, 'text')
+  expect(sketchSelectionCommands(editor).canCombine).toBe(true)
+  editor.update([b.id], { locked: true }, 'lock')
   expect(sketchSelectionCommands(editor).canCombine).toBe(false)
   editor.clearSelection()
   expect(sketchSelectionCommands(editor)).toMatchObject({ canGroup: false, canUngroup: false, canCombine: false })

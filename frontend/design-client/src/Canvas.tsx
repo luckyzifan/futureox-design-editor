@@ -4786,8 +4786,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (d.parameter === 'rectangleCorner' && d.handle !== undefined) {
         const local = apply(inverse(d.matrices[d.node.id]), p)
         const from = apply(inverse(d.matrices[d.node.id]), d.start)
-        const primaryRadii = uiMode === 'sketch'
-          ? sketchRadiiAfterDrag(d.node, d.handle as CornerIndex, local, from, e.metaKey || e.ctrlKey, e.altKey)
+        const primaryRadii = d.node.booleanOperation ? cornerRadiiAfterDrag(d.node.width, d.node.height, d.node.radii, d.handle as CornerIndex, local, true, from)
+          : uiMode === 'sketch' ? sketchRadiiAfterDrag(d.node, d.handle as CornerIndex, local, from, e.metaKey || e.ctrlKey, e.altKey)
           : cornerRadiiAfterDrag(d.node.width, d.node.height, d.node.radii, d.handle as CornerIndex, local, !e.altKey, from)
         const patches: Record<string, Partial<DesignNode>> = { [d.node.id]: { radii: primaryRadii, ...(uiMode !== 'sketch' && d.node.autoCorners ? { autoCorners: undefined } : {}) } }
         if (d.ids.length > 1) {
@@ -4799,7 +4799,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             const peer = d.sourceDocument?.nodes[peerId] ?? editor.authoredDocument.nodes[peerId]
             if (!peer || peer.locked || !rectangleCornerTarget(peer) || (uiMode === 'sketch' && peer.autoCorners)) continue
             const limit = maxRectCornerRadius(peer.width, peer.height), detach = uiMode !== 'sketch' && peer.autoCorners ? { autoCorners: undefined } : {}
-            if (uniform) {
+            if (uniform || peer.booleanOperation || d.node.booleanOperation) {
               const nextVal = Math.max(0, Math.min(limit, primaryRadii[handleIndex]))
               patches[peerId] = { radii: [nextVal, nextVal, nextVal, nextVal], ...detach }
             } else {

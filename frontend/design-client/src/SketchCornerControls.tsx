@@ -66,11 +66,13 @@ function changeCornerStyle(node: DesignNode, corner: number, next: CornerStyle |
   }
 }
 
-export function SketchCornerControls({ node, update, unitDescription, unitScale }: {
+export function SketchCornerControls({ node, update, unitDescription, unitScale, uniformOnly = false }: {
   node: DesignNode
   update: (fn: (target: DesignNode) => void, label: string) => void
   unitDescription?: string
   unitScale: number
+  /** Combined shapes expose one outer-contour radius, not per-corner styles. */
+  uniformOnly?: boolean
 }) {
   const { locale, tr } = usePropertyText()
   const en = locale === 'en'
@@ -87,13 +89,14 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
     setFocused(index)
   }
   const uniform = radiiAreUniform(node.radii)
-  const separate = !node.autoCorners && (showCorners ?? !uniform)
+  const resultUniformOnly = uniformOnly || !!node.booleanOperation
+  const separate = !resultUniformOnly && !node.autoCorners && (showCorners ?? !uniform)
   const style = node.autoCorners ? 'auto' : node.cornerStyles ? 'mixed' : node.cornerStyle ?? (node.smoothing > 0 || settings ? 'smooth' : 'rounded')
   // Mixed corner styles can still own smooth corners (null entries are smooth
   // once smoothing > 0, or become smooth when smoothing is raised from zero).
   const hasSmoothSettings = style === 'smooth' ||
     (style === 'mixed' && !!node.cornerStyles?.some(corner => corner === null))
-  const canChangePoint = separate && (node.kind === 'rectangle' || node.kind === 'frame') && !node.network && !node.vectorGeometry
+  const canChangePoint = !resultUniformOnly && separate && (node.kind === 'rectangle' || node.kind === 'frame') && !node.network && !node.vectorGeometry
   const activeMenu = canChangePoint && menu?.source === node ? menu : undefined
   const cornerMenuHint = en ? 'Right-click to change this corner style' : '右键更改此角的样式'
   const maxLabel = en ? 'Toggle maximum corner radius' : '切换最大圆角'
@@ -107,7 +110,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
     ...styles.map(([value, english, chinese]) => ({ value, label: en ? english : chinese })),
   ]
   return (
-    <div className="sketch-corner-controls" onKeyDown={event => {
+    <div className="sketch-corner-controls" data-uniform-only={resultUniformOnly || undefined} onKeyDown={event => {
       if (settings && event.key === 'Escape') {
         setSettings(false)
         event.stopPropagation()
@@ -115,19 +118,19 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
     }}>
       <div className="sketch-corner-heading">
         <h4>{en ? 'Corners' : '角'}</h4>
-        <button type="button" disabled={!hasSmoothSettings} title={settingsLabel} aria-label={settingsLabel}
-          aria-expanded={settings} onClick={() => setSettings(!settings)}><Settings size={14} /></button>
+        {!resultUniformOnly && <button type="button" disabled={!hasSmoothSettings} title={settingsLabel} aria-label={settingsLabel}
+          aria-expanded={settings} onClick={() => setSettings(!settings)}><Settings size={14} /></button>}
         <button type="button" title={maxLabel} aria-label={maxLabel} aria-pressed={max}
           onPointerDown={event => event.preventDefault()}
           onClick={() => {
             const index = separate ? focusedNow.current : undefined
             update(target => toggleSketchMaxRadius(target, index), '最大圆角')
           }}><SquareRoundCorner size={15} /></button>
-        <button type="button" disabled={node.autoCorners} title={tr('独立圆角')} aria-label={tr('独立圆角')} aria-pressed={separate}
-          onClick={() => setShowCorners(!separate)}><Maximize size={14} /></button>
+        {!resultUniformOnly && <button type="button" disabled={node.autoCorners} title={tr('独立圆角')} aria-label={tr('独立圆角')} aria-pressed={separate}
+          onClick={() => setShowCorners(!separate)}><Maximize size={14} /></button>}
       </div>
       <div className="sketch-corner-main">
-        <AppSelect<Style | 'mixed'>
+        {!resultUniformOnly && <AppSelect<Style | 'mixed'>
           ariaLabel={en ? 'Corner style' : '圆角样式'}
           value={style}
           minMenuWidth={140}
@@ -147,7 +150,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
               target.smoothing = next === 'smooth' ? target.smoothing || 0.6 : 0
             }, '圆角样式')
           }}
-        />
+        />}
         {node.autoCorners && <UnitNumberField key="auto" label={tr('圆角')} caption="⌜" historyLabel="圆角"
           min={0} max={MAX_SKETCH_RADIUS} unitScale={unitScale} value={node.radii[0]} commitEqualValue
           unitDescription={unitDescription} unit="length" diagnosticFamily={2}
@@ -211,7 +214,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
           </button>
         })}
       </ActionContextMenu>}
-      {settings && hasSmoothSettings && <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
+      {!resultUniformOnly && settings && hasSmoothSettings && <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2}
         unit="percent" label={tr('圆角平滑 %')} caption="%" min={0} max={100}
         sliderLabel={en ? 'Smoothing' : '平滑度'} sliderResetValue={0} value={node.smoothing * 100}
         onChange={v => update(target => { target.smoothing = v / 100 }, '圆角平滑 %')} />}

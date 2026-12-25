@@ -48,6 +48,7 @@ import {
   canTrimImageTransparency,
   isImageLayer,
 } from './sketch-image-commands'
+import { canApplyMaskImage } from './sketch-mask-actions'
 
 export type CanvasMenuItem = { command: EditorCommand; label: string; group: string; disabled?: boolean; shortcut?: string; danger?: boolean; checked?: boolean }
 export type ContextMenuOrigin = 'canvas' | 'empty-canvas' | 'layers' | 'inspector'
@@ -103,6 +104,7 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
     ungroup: mutable && canUngroupMenuNodes(nodes),
     'detach-instance': mode === 'sketch' ? sketchDetach : mutable && canDetachFigmaMenuNodes(nodes),
     'sketch-detach-all-contents': sketchDetach,
+    'mask-image': mode === 'sketch' && canApplyMaskImage(editor),
     'copy-as-png': !!nodes.length,
     'copy-as-svg': !!nodes.length,
     'copy-as-css': !!nodes.length,
@@ -208,6 +210,8 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     disabled: !mutable || !maskable || (roots.length < 2 && !singleMask),
   })
   if (context.uiMode === 'sketch' && nodes.length) {
+    items.push({ command: 'mask-image', label: '蒙版图像', group: 'geometry',
+      disabled: !mutable || !canApplyMaskImage(editor) })
     items.push({ command: 'fit-frame-content', label: '调整尺寸以适应内容', group: 'geometry',
       disabled: !mutable || roots.length !== 1 || !canFitFrameContents(doc, doc.nodes[roots[0]], true) })
     items.push({ command: 'sketch-move-to-frame', label: '移到画框', group: 'order',
@@ -337,7 +341,9 @@ export function sketchSelectionCommands(editor: Editor) {
     canCombine: mutable && roots.length >= 2 && roots.length <= 64 &&
       roots.every(id => {
         const node = doc.nodes[id]
-        return (!container(node) || !!node.booleanOperation) && node.kind !== 'text' && node.kind !== 'slice'
+        if (!node || node.component || node.componentSet || node.kind === 'slice' || node.kind === 'section') return false
+        if (node.kind === 'group' && !node.booleanOperation) return false
+        return node.kind !== 'group' || !!node.booleanOperation
       }) && selectionCommandAdmission(doc, selection, 'boolean-wrap', parents).ok,
   }
 }
@@ -377,7 +383,7 @@ const sketchContextOrder: EditorCommand[] = [
   'make-grid', 'close-path', 'join-paths', 'reverse-order', 'rotate-copies',
   'set-tool-scale', 'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
   'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude',
-  'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'resize-to-original-size', 'edit-bitmap', 'mask-selection', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
+  'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'resize-to-original-size', 'edit-bitmap', 'mask-selection', 'mask-image', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
   'sketch-image-replace', 'sketch-image-remove-bg-people', 'sketch-image-remove-bg-object', 'sketch-image-trim-transparency', 'sketch-image-reduce-size', 'sketch-image-replace-with-fill',
   'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links',
   'export-selected',
@@ -435,6 +441,7 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'boolean-subtract': ['减去', 'Subtract'],
   'boolean-intersect': ['交集', 'Intersect'],
   'boolean-exclude': ['差集', 'Exclude'],
+  'mask-image': ['蒙版图像', 'Mask Image'],
 }
 export function sketchCommandLabel(command: EditorCommand, locale: 'zh-CN' | 'en') {
   return sketchActionCommandLabel(command, locale) ?? sketchLabels[command]?.[locale === 'en' ? 1 : 0]

@@ -107,7 +107,7 @@ import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
 import { layerSelection } from './layer-selection'
 import { selectionFamilyIds } from './selection-hierarchy'
-import { layerDropPlan, layerDropPosition, orderedLayerRoots, orderedLayerRootsForTarget, pageMoveRoots, type LayerDropPosition } from './layer-drop'
+import { layerDropPlan, layerDropPosition, orderedLayerRoots, orderedLayerRootsForTarget, pageMoveRoots, sketchUnionDropOperands, type LayerDropPosition } from './layer-drop'
 import { usesFigmaLayerFlow } from './layer-order'
 import type { WorkspaceSection } from './EditorChrome'
 import { interfacePreference, type UiMode, useInterfacePreferences, useInterfaceText } from './interface-preference'
@@ -129,6 +129,7 @@ export type LayerDisclosures = {
   documents?: Map<string, Record<UiMode, ReadonlyMap<string, boolean>>>
 }
 type DisclosureState = { session: number; document: string; byLayout: LayerDisclosures['byLayout'] }
+type LayerDropTarget = LayerDropPosition | 'union'
 function emptyDisclosures(): LayerDisclosures['byLayout'] {
   return { figma: new Map<string, boolean>(), sketch: new Map<string, boolean>() }
 }
@@ -519,7 +520,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const [context, setContext] = useState<{ x: number; y: number; id: string } | null>(null)
   const [emptyContext, setEmptyContext] = useState<{ x: number; y: number } | null>(null)
   const [focused, setFocused] = useState<string | null>(null)
-  const [drop, setDrop] = useState<{ id: string | null; position: LayerDropPosition } | null>(null)
+  const [drop, setDrop] = useState<{ id: string | null; position: LayerDropTarget } | null>(null)
   const [dragRow, setDragRow] = useState<string | null>(null)
   const sweep = useRef<{ pointer: number; kind: 'locked' | 'visible'; value: boolean; ids: string[]; session: number; page: string; document: string; revision: number } | null>(null)
   const [sweepView, setSweepView] = useState<typeof sweep.current>(null)
@@ -545,7 +546,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   }, [editor])
   const pointerDrag = useRef<{ pointer: number; target: HTMLElement; x: number; y: number; id: string; moved: boolean;
     range?: { initial: string[]; rows: string[] };
-    plan?: {parent:string;before?:string}; targetPage?: string } | null>(null)
+    plan?: {parent:string;before?:string}; unionTarget?: string; targetPage?: string } | null>(null)
   const suppressClick = useRef(false), clickReset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const trailingClickCleanup = useRef<(() => void) | null>(null)
   const clearTrailingClickSuppression = () => {
@@ -637,7 +638,14 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     const row = index === undefined ? undefined : rowsRef.current[index]
     return (uiMode === 'sketch' && !!layerQuery.trim()) || layerExpanded(node, row?.depth ?? 0, expansion)
   }
-  const resolvePointerRowDrop = (host: HTMLDivElement, bounds: DOMRect, clientX: number, clientY: number) => {
+  const rowDropPosition = (target: string, node: DesignNode, fraction: number, expanded: boolean, draggedIds: readonly string[]): LayerDropTarget => {
+    const insideContainer = !activeTypeFilters && container(node)
+    const position = layerDropPosition(insideContainer, fraction, expanded)
+    if (uiMode === 'sketch' && !insideContainer && fraction >= 0.25 && fraction <= 0.75 &&
+        sketchUnionDropOperands(editor.state.doc, editor.state.page, draggedIds, target, editor.parentMap())) return 'union'
+    return position
+  }
+  const resolvePointerRowDrop = (host: HTMLDivElement, bounds: DOMRect, clientX: number, clientY: number, draggedIds: readonly string[]) => {
     const underPointer = document.elementFromPoint?.(clientX, clientY)
     const hitRow = underPointer?.closest<HTMLElement>('[data-layer-id]')
     if (hitRow && host.contains(hitRow)) {
@@ -646,28 +654,45 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       const node = projectedNode(editor.state.doc, target)
       if (node && rect.height > 0) {
         const fraction = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height))
-        return { target, position: layerDropPosition(!activeTypeFilters && container(node), fraction, rowExpandedNow(target)) }
+        return { target, position: rowDropPosition(target, node, fraction, rowExpandedNow(target), draggedIds) }
       }
     }
     const currentRows = rowsRef.current
     if (currentRows.length > 0 && rowHeight > 0) {
       const contentTop = innerList.current ? innerList.current.getBoundingClientRect().top : bounds.top - host.scrollTop
       const relY = clientY - contentTop
-      if (relY < 0) return { target: currentRows[0].id, position: 'above' as LayerDropPosition }
+      if (relY < 0) return { target: currentRows[0].id, position: 'above' as LayerDropTarget }
       const idx = Math.floor(relY / rowHeight)
       if (idx >= 0 && idx < currentRows.length) {
         const target = currentRows[idx].id
         const node = projectedNode(editor.state.doc, target)
         const fraction = Math.max(0, Math.min(1, (relY - idx * rowHeight) / rowHeight))
-        return { target, position: node ? layerDropPosition(!activeTypeFilters && container(node), fraction, rowExpandedNow(target)) : ('below' as LayerDropPosition) }
+        return { target, position: node ? rowDropPosition(target, node, fraction, rowExpandedNow(target), draggedIds) : ('below' as LayerDropTarget) }
       }
     }
-    return { target: null as string | null, position: 'below' as LayerDropPosition }
+    return { target: null as string | null, position: 'below' as LayerDropTarget }
+  }
+  const applySketchUnionDrop = (draggedIds: readonly string[], target: string) => {
+    if (uiMode !== 'sketch' || devMode) return false
+    const operands = sketchUnionDropOperands(editor.state.doc, editor.state.page, draggedIds, target, editor.parentMap())
+    if (!operands) return false
+    const previous = [...editor.state.selection]
+    editor.select(operands)
+    const result = editor.group(false, 'union')
+    if (result?.status !== 'committed' && result?.status !== 'unchanged') editor.select(previous)
+    return result?.status === 'committed'
   }
   const syncDragDropAtPoint = (host: HTMLDivElement, bounds: DOMRect, clientX: number, clientY: number) => {
     const active = pointerDrag.current, payload = dragged.current
     if (!active || !payload || active.range) return
-    const { target, position } = resolvePointerRowDrop(host, bounds, clientX, clientY)
+    const { target, position } = resolvePointerRowDrop(host, bounds, clientX, clientY, payload.ids)
+    if (position === 'union' && target) {
+      active.plan = undefined
+      active.unionTarget = target
+      setDrop({ id: target, position })
+      return
+    }
+    active.unionTarget = undefined
     active.plan = layerDropPlan(editor.state.doc, editor.state.page, payload.ids, target, position, editor.parentMap(), visualFlow)
     setDrop(active.plan ? { id: target, position } : null)
   }
@@ -805,6 +830,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       stopAutoScroll()
       const target = pageRow.dataset.layerDropPage
       active.plan = undefined
+      active.unionTarget = undefined
       if (target && target !== payload.page && payload.pageSelection && payload.revision === editor.state.version &&
           !editor.interactionActive && !editor.state.busy &&
           pageMoveRoots(editor.state.doc, payload.page, payload.pageSelection, editor.parentMap()))
@@ -818,7 +844,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     let bounds = host.getBoundingClientRect()
     const dragPoint = clampLayerDragPoint(bounds, clientX, clientY)
     if (!dragPoint) {
-      stopAutoScroll(); active.plan = undefined; setDrop(null); return
+      stopAutoScroll(); active.plan = undefined; active.unionTarget = undefined; setDrop(null); return
     }
     lastPointerPos.current = dragPoint
     if (allowScroll) {
@@ -853,6 +879,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       suppressClick.current = true
       if (active.range) selectionAnchor.current = active.id
       else if (active.targetPage && payload.pageSelection) editor.moveLayersToPage(active.targetPage, payload.pageSelection)
+      else if (!devMode && active.unionTarget && payload.session === editor.sessionGeneration && payload.page === editor.state.page && commitPendingEdits(editor)) {
+        applySketchUnionDrop(payload.ids, active.unionTarget)
+      }
       else if (!devMode && plan && payload.session === editor.sessionGeneration && payload.page === editor.state.page && commitPendingEdits(editor))
         editor.reparentMany(orderedLayerRootsForTarget(editor.state.doc, editor.state.page, payload.ids, plan.parent, usesFigmaLayerFlow(editor.state.doc, uiMode === 'figma')), plan.parent, plan.before)
       else if (!active.range) notifyLockedDrag(payload.ids)
@@ -1868,7 +1897,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   right: 0,
                   paddingLeft: padLeft,
                   ['--layer-indent' as string]: `${padLeft}px`,
-                  boxShadow: drop?.id === id && drop.position === 'inside' ? 'inset 0 0 0 2px var(--workspace-accent)' : undefined,
+                  boxShadow: drop?.id === id && (drop.position === 'inside' || drop.position === 'union') ? 'inset 0 0 0 2px var(--workspace-accent)' : undefined,
                   // The gap under an expanded container draws the child-level
                   // insertion line indented one step past its header row.
                   backgroundImage: firstChildDrop ? 'linear-gradient(var(--workspace-accent), var(--workspace-accent))' : undefined,
@@ -1939,9 +1968,11 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 }}
                 onDragEnd={() => { releaseNativeDrag(); dragged.current = null; setDrop(null); setDragRow(null) }}
                 onDragOver={(event) => {
-                  const bounds = event.currentTarget.getBoundingClientRect(), position = layerDropPosition(!activeTypeFilters && container(n), (event.clientY - bounds.top) / bounds.height, !activeTypeFilters && (expanded || !!layerQuery.trim()))
+                  const bounds = event.currentTarget.getBoundingClientRect()
+                  const fraction = Math.max(0, Math.min(1, (event.clientY - bounds.top) / Math.max(1, bounds.height)))
+                  const position = rowDropPosition(id, n, fraction, !activeTypeFilters && (expanded || !!layerQuery.trim()), dragged.current?.ids ?? [])
                   event.preventDefault(); event.stopPropagation()
-                  if (!dropPlan(id, position)) { event.dataTransfer.dropEffect = 'none'; setDrop(null); return }
+                  if (position !== 'union' && !dropPlan(id, position)) { event.dataTransfer.dropEffect = 'none'; setDrop(null); return }
                   event.dataTransfer.dropEffect = 'move'; setDrop({ id, position })
                 }}
                 onDragLeave={(event) => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDrop(null) }}
@@ -1950,8 +1981,12 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   e.stopPropagation()
                   if (devMode || !commitPendingEdits(editor)) return
                   const source = e.dataTransfer.getData('application/x-forma-layer'), payload = dragged.current
-                  const bounds = e.currentTarget.getBoundingClientRect(), position = layerDropPosition(!activeTypeFilters && container(n), (e.clientY - bounds.top) / bounds.height, !activeTypeFilters && (expanded || !!layerQuery.trim())), plan = dropPlan(id, position)
-                  if (source && payload && plan) editor.reparentMany(orderedLayerRootsForTarget(editor.state.doc, editor.state.page, payload.ids, plan.parent, usesFigmaLayerFlow(editor.state.doc, uiMode === 'figma')), plan.parent, plan.before)
+                  const bounds = e.currentTarget.getBoundingClientRect()
+                  const fraction = Math.max(0, Math.min(1, (e.clientY - bounds.top) / Math.max(1, bounds.height)))
+                  const position = rowDropPosition(id, n, fraction, !activeTypeFilters && (expanded || !!layerQuery.trim()), payload?.ids ?? [])
+                  const plan = position === 'union' ? undefined : dropPlan(id, position)
+                  if (source && payload && position === 'union') applySketchUnionDrop(payload.ids, id)
+                  else if (source && payload && plan) editor.reparentMany(orderedLayerRootsForTarget(editor.state.doc, editor.state.page, payload.ids, plan.parent, usesFigmaLayerFlow(editor.state.doc, uiMode === 'figma')), plan.parent, plan.before)
                   else if (payload && !plan) notifyLockedDrag(payload.ids)
                   dragged.current = null; setDrop(null)
                 }}

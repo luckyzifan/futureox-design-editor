@@ -64,6 +64,7 @@ const PATH_COMMANDS = {
   "Layer > Combine > Exclude": "boolean-exclude",
   "Layer > Combine > Flatten": "flatten",
   "Layer > Mask > Use as Mask": "mask-selection",
+  "Layer > Mask > Mask Image": "mask-image",
   "Layer > Rasterize & Convert > Convert to Outlines": "outline-stroke",
   "Layer > Create Component": "create-component",
   "Layer > Data > Refresh Data": "sketch-refresh-data",
