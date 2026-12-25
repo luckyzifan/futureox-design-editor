@@ -1,4 +1,5 @@
 import { around, inverse, multiply, rotate } from './geometry'
+import { projectedIds, projectedNode } from './immutable-document'
 import type { UiMode } from './interface-preference'
 import type { DesignDocument, Matrix, Point } from './model'
 import { formatAngleDegrees, normalizeDegrees } from './selection-handles'

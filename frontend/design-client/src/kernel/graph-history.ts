@@ -12,3 +12,17 @@ export const createEditingHistory = createGraphHistory
 export function createGraphHistory(document: DesignDocument) {
   return createGraphHistoryState(document, Graph.open(augmentedDocumentJson(document, currentPreparedDocumentJson(document))))
 }
+
+export function undoHistoryDocument(core: ReturnType<typeof createGraphHistoryState>): DesignDocument {
+  const before = core.revision
+  const result = core.undo()
+  if (result.revision === before) throw Error('编辑历史与内核撤销记录不一致')
+  return result.document
+}
+
+export function redoHistoryDocument(core: ReturnType<typeof createGraphHistoryState>): DesignDocument {
+  const before = core.revision
+  const result = core.redo()
+  if (result.revision === before) throw Error('编辑历史与内核重做记录不一致')
+  return result.document
+}
