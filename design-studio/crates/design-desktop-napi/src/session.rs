@@ -68,11 +68,35 @@ pub struct SharedTextureOutput {
     pub stats: serde_json::Value,
 }
 
+pub struct PatchOutput {
+    pub full: bool,
+    pub translation_only: Option<bool>,
+    pub bounds: Option<[f64; 4]>,
+    pub rects: Option<Vec<[f64; 4]>>,
+}
+
 enum Command {
     Load {
         document_json: String,
         extra_font: Option<Vec<u8>>,
         reply: mpsc::SyncSender<Result<(), NapiError>>,
+    },
+    ApplyDocumentPatch {
+        patch_json: String,
+        reply: mpsc::SyncSender<Result<PatchOutput, NapiError>>,
+    },
+    ApplyInteractionTransforms {
+        transforms_json: String,
+        reply: mpsc::SyncSender<Result<bool, NapiError>>,
+    },
+    ApplyInteractionTransformsBinary {
+        node_ids_newline: String,
+        matrices: Vec<f64>,
+        reply: mpsc::SyncSender<Result<bool, NapiError>>,
+    },
+    CompileGpuPacket {
+        options_json: String,
+        reply: mpsc::SyncSender<Result<Vec<u8>, NapiError>>,
     },
     RenderFrame {
         options_json: String,
@@ -249,6 +273,111 @@ impl WorkerState {
         };
         self.engine = Some(engine);
         Ok(())
+    }
+
+    fn handle_apply_document_patch(&mut self, patch_json: &str) -> Result<PatchOutput, NapiError> {
+        let engine = self.engine.as_mut().ok_or_else(|| {
+            NapiError::with_code("NO_DOCUMENT", "Patch requested before a document was loaded")
+        })?;
+        let patch: futureox_design_kernel::editing::DocumentPatch =
+            futureox_design_kernel::scene_store::parse_json_str(patch_json).map_err(|e| {
+                NapiError::with_code("INVALID_ARGUMENT", format!("Invalid document patch JSON: {e}"))
+            })?;
+        let damage = engine
+            .apply_document_patch_with_damage(&patch)
+            .map_err(NapiError::new)?;
+        let changed = damage.full
+            || damage.bounds.is_some()
+            || damage.rects.as_ref().is_some_and(|r| !r.is_empty());
+        if changed {
+            self.tile_cache.clear();
+            if let Some(host) = self.host.as_mut() {
+                *host = TiledFrameHost::new();
+            }
+        }
+        Ok(PatchOutput {
+            full: damage.full,
+            translation_only: damage.translation_only,
+            bounds: damage.bounds,
+            rects: damage.rects,
+        })
+    }
+
+    fn handle_apply_interaction_transforms(
+        &mut self,
+        transforms_json: &str,
+    ) -> Result<bool, NapiError> {
+        let engine = self.engine.as_mut().ok_or_else(|| {
+            NapiError::with_code(
+                "NO_DOCUMENT",
+                "Interaction transforms requested before a document was loaded",
+            )
+        })?;
+        let raw: std::collections::BTreeMap<String, [f64; 6]> =
+            futureox_design_kernel::scene_store::parse_json_str(transforms_json).map_err(|e| {
+                NapiError::with_code(
+                    "INVALID_ARGUMENT",
+                    format!("Invalid interaction transforms JSON: {e}"),
+                )
+            })?;
+        let mut map = std::collections::BTreeMap::new();
+        for (id, m) in raw {
+            if m.iter().any(|v| !v.is_finite()) {
+                return Err(NapiError::with_code(
+                    "INVALID_ARGUMENT",
+                    "Non-finite interaction transform value",
+                ));
+            }
+            map.insert(id, futureox_design_kernel::math::Transform(m));
+        }
+        let applied = engine
+            .apply_interaction_transforms(&map)
+            .map_err(NapiError::new)?;
+        if applied {
+            self.tile_cache.clear();
+            if let Some(host) = self.host.as_mut() {
+                *host = TiledFrameHost::new();
+            }
+        }
+        Ok(applied)
+    }
+
+    fn handle_apply_interaction_transforms_binary(
+        &mut self,
+        node_ids_newline: &str,
+        matrices: &[f64],
+    ) -> Result<bool, NapiError> {
+        let engine = self.engine.as_mut().ok_or_else(|| {
+            NapiError::with_code(
+                "NO_DOCUMENT",
+                "Interaction transforms requested before a document was loaded",
+            )
+        })?;
+        let applied = futureox_design_kernel::apply_interaction_transforms_slice(
+            engine,
+            node_ids_newline,
+            matrices,
+        )
+        .map_err(NapiError::new)?;
+        if applied {
+            self.tile_cache.clear();
+            if let Some(host) = self.host.as_mut() {
+                *host = TiledFrameHost::new();
+            }
+        }
+        Ok(applied)
+    }
+
+    fn handle_compile_gpu_packet(&mut self, options_json: &str) -> Result<Vec<u8>, NapiError> {
+        let engine = self.engine.as_mut().ok_or_else(|| {
+            NapiError::with_code(
+                "NO_DOCUMENT",
+                "GPU packet compile requested before a document was loaded",
+            )
+        })?;
+        engine
+            .compile_gpu_packet_request(options_json)
+            .map_err(NapiError::new)
     }
 
     fn parse_frame_request(
@@ -476,6 +605,8 @@ impl WorkerState {
         })?;
         let gpu_memory = serde_json::to_value(engine.gpu_memory_breakdown())
             .map_err(|e| NapiError::new(e.to_string()))?;
+        let (surface_handle_kind, surface_probe_ready) =
+            crate::dxgi_stub::platform_shared_surface_probe();
         Ok(json!({
             "backend": self.backend_name,
             "frames": self.frames,
@@ -485,6 +616,10 @@ impl WorkerState {
             "tiles_cached": self.tiles_cached,
             "render_ms": self.total_render_ms,
             "gpu_memory": gpu_memory,
+            "direct_surface_enabled": crate::dxgi_stub::direct_surface_env_enabled(),
+            "msl_tile_blend_enabled": crate::dxgi_stub::msl_tile_blend_env_enabled(),
+            "shared_surface_handle_kind": surface_handle_kind,
+            "shared_surface_probe_ready": surface_probe_ready,
         }))
     }
 }
@@ -607,6 +742,35 @@ pub fn create_session(options_json: Option<String>) -> Result<CreatedSessionInfo
                         let res = state.handle_load(&document_json, extra_font.as_deref());
                         let _ = reply.send(res);
                     }
+                    Command::ApplyDocumentPatch { patch_json, reply } => {
+                        let res = state.handle_apply_document_patch(&patch_json);
+                        let _ = reply.send(res);
+                    }
+                    Command::ApplyInteractionTransforms {
+                        transforms_json,
+                        reply,
+                    } => {
+                        let res = state.handle_apply_interaction_transforms(&transforms_json);
+                        let _ = reply.send(res);
+                    }
+                    Command::ApplyInteractionTransformsBinary {
+                        node_ids_newline,
+                        matrices,
+                        reply,
+                    } => {
+                        let res = state.handle_apply_interaction_transforms_binary(
+                            &node_ids_newline,
+                            &matrices,
+                        );
+                        let _ = reply.send(res);
+                    }
+                    Command::CompileGpuPacket {
+                        options_json,
+                        reply,
+                    } => {
+                        let res = state.handle_compile_gpu_packet(&options_json);
+                        let _ = reply.send(res);
+                    }
                     Command::RenderFrame {
                         options_json,
                         pan,
@@ -688,6 +852,72 @@ pub fn load_document(
     tx.send(Command::Load {
         document_json,
         extra_font,
+        reply: reply_tx,
+    })
+    .map_err(|_| NapiError::with_code("SESSION_CLOSED", "Native render session closed"))?;
+    reply_rx
+        .recv()
+        .map_err(|_| NapiError::with_code("SESSION_CLOSED", "Native render session closed"))?
+}
+
+pub fn apply_document_patch(
+    session_id: u64,
+    patch_json: String,
+) -> Result<PatchOutput, NapiError> {
+    let tx = sender_for(session_id)?;
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    tx.send(Command::ApplyDocumentPatch {
+        patch_json,
+        reply: reply_tx,
+    })
+    .map_err(|_| NapiError::with_code("SESSION_CLOSED", "Native render session closed"))?;
+    reply_rx
+        .recv()
+        .map_err(|_| NapiError::with_code("SESSION_CLOSED", "Native render session closed"))?
+}
+
+pub fn apply_interaction_transforms(
+    session_id: u64,
+    transforms_json: String,
+) -> Result<bool, NapiError> {
+    let tx = sender_for(session_id)?;
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    tx.send(Command::ApplyInteractionTransforms {
+        transforms_json,
+        reply: reply_tx,
+    })
+    .map_err(|_| NapiError::with_code("SESSION_CLOSED", "Native render session closed"))?;
+    reply_rx
+        .recv()
+        .map_err(|_| NapiError::with_code("SESSION_CLOSED", "Native render session closed"))?
+}
+
+pub fn apply_interaction_transforms_binary(
+    session_id: u64,
+    node_ids_newline: String,
+    matrices: Vec<f64>,
+) -> Result<bool, NapiError> {
+    let tx = sender_for(session_id)?;
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    tx.send(Command::ApplyInteractionTransformsBinary {
+        node_ids_newline,
+        matrices,
+        reply: reply_tx,
+    })
+    .map_err(|_| NapiError::with_code("SESSION_CLOSED", "Native render session closed"))?;
+    reply_rx
+        .recv()
+        .map_err(|_| NapiError::with_code("SESSION_CLOSED", "Native render session closed"))?
+}
+
+pub fn compile_gpu_packet(
+    session_id: u64,
+    options_json: String,
+) -> Result<Vec<u8>, NapiError> {
+    let tx = sender_for(session_id)?;
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    tx.send(Command::CompileGpuPacket {
+        options_json,
         reply: reply_tx,
     })
     .map_err(|_| NapiError::with_code("SESSION_CLOSED", "Native render session closed"))?;

@@ -25,6 +25,7 @@ unsafe extern "C" fn env_cleanup(_arg: *mut c_void) {
 unsafe extern "C" fn js_addon_info(env: napi_env, _info: napi_callback_info) -> napi_value {
     let res = (|| -> Result<napi_value, NapiError> {
         let obj = unsafe { create_object(env) }?;
+        let (handle_kind, probe_ready) = crate::dxgi_stub::platform_shared_surface_probe();
         unsafe {
             set_named_property(env, obj, "abi", create_string(env, "napi-v8")?)?;
             set_named_property(env, obj, "platform", create_string(env, std::env::consts::OS)?)?;
@@ -34,6 +35,30 @@ unsafe extern "C" fn js_addon_info(env: napi_env, _info: napi_callback_info) -> 
                 obj,
                 "sharedTextureSupported",
                 create_bool(env, cfg!(target_os = "macos"))?,
+            )?;
+            set_named_property(
+                env,
+                obj,
+                "sharedSurfaceHandleKind",
+                create_string(env, handle_kind)?,
+            )?;
+            set_named_property(
+                env,
+                obj,
+                "sharedSurfaceProbeReady",
+                create_bool(env, probe_ready)?,
+            )?;
+            set_named_property(
+                env,
+                obj,
+                "directSurfaceEnabled",
+                create_bool(env, crate::dxgi_stub::direct_surface_env_enabled())?,
+            )?;
+            set_named_property(
+                env,
+                obj,
+                "mslTileBlendEnabled",
+                create_bool(env, crate::dxgi_stub::msl_tile_blend_env_enabled())?,
             )?;
         }
         Ok(obj)
@@ -368,6 +393,166 @@ unsafe extern "C" fn js_render_cpu_rgba(env: napi_env, info: napi_callback_info)
     }
 }
 
+unsafe extern "C" fn js_apply_document_patch(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let res = (|| -> Result<napi_value, NapiError> {
+        let (argc, argv) = unsafe { get_cb_args::<2>(env, info) }?;
+        if argc < 2 {
+            return Err(NapiError::with_code(
+                "INVALID_ARGUMENT",
+                "applyDocumentPatch requires (sessionId, patchJson)",
+            ));
+        }
+        let session_id = unsafe { get_u64_id(env, argv[0], "sessionId") }?;
+        let patch_json = unsafe { get_string(env, argv[1]) }?;
+        unsafe {
+            queue_async_promise(
+                env,
+                "futureox:applyDocumentPatch",
+                move || session::apply_document_patch(session_id, patch_json),
+                |env, out| {
+                    let obj = create_object(env)?;
+                    set_named_property(env, obj, "ok", create_bool(env, true)?)?;
+                    set_named_property(env, obj, "full", create_bool(env, out.full)?)?;
+                    if let Some(t) = out.translation_only {
+                        set_named_property(env, obj, "translationOnly", create_bool(env, t)?)?;
+                    }
+                    if let Some(bounds) = out.bounds {
+                        set_named_property(
+                            env,
+                            obj,
+                            "bounds",
+                            json_to_napi(env, &serde_json::json!(bounds))?,
+                        )?;
+                    }
+                    if let Some(rects) = out.rects {
+                        set_named_property(
+                            env,
+                            obj,
+                            "rects",
+                            json_to_napi(env, &serde_json::json!(rects))?,
+                        )?;
+                    }
+                    Ok(obj)
+                },
+            )
+        }
+    })();
+    match res {
+        Ok(v) => v,
+        Err(err) => unsafe { throw_error(env, &err) },
+    }
+}
+
+unsafe extern "C" fn js_apply_interaction_transforms(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let res = (|| -> Result<napi_value, NapiError> {
+        let (argc, argv) = unsafe { get_cb_args::<2>(env, info) }?;
+        if argc < 2 {
+            return Err(NapiError::with_code(
+                "INVALID_ARGUMENT",
+                "applyInteractionTransforms requires (sessionId, transformsJson)",
+            ));
+        }
+        let session_id = unsafe { get_u64_id(env, argv[0], "sessionId") }?;
+        let transforms_json = unsafe { get_string(env, argv[1]) }?;
+        unsafe {
+            queue_async_promise(
+                env,
+                "futureox:applyInteractionTransforms",
+                move || session::apply_interaction_transforms(session_id, transforms_json),
+                |env, retained| {
+                    let obj = create_object(env)?;
+                    set_named_property(env, obj, "ok", create_bool(env, true)?)?;
+                    set_named_property(env, obj, "retained", create_bool(env, retained)?)?;
+                    Ok(obj)
+                },
+            )
+        }
+    })();
+    match res {
+        Ok(v) => v,
+        Err(err) => unsafe { throw_error(env, &err) },
+    }
+}
+
+unsafe extern "C" fn js_apply_interaction_transforms_binary(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let res = (|| -> Result<napi_value, NapiError> {
+        let (argc, argv) = unsafe { get_cb_args::<3>(env, info) }?;
+        if argc < 3 {
+            return Err(NapiError::with_code(
+                "INVALID_ARGUMENT",
+                "applyInteractionTransformsBinary requires (sessionId, nodeIds, matricesFloat64)",
+            ));
+        }
+        let session_id = unsafe { get_u64_id(env, argv[0], "sessionId") }?;
+        let node_ids_newline = match unsafe { value_type(env, argv[1]) }? {
+            NAPI_STRING => unsafe { get_string(env, argv[1]) }?,
+            _ => unsafe { get_string_array(env, argv[1], 4096) }?.join("\n"),
+        };
+        let matrices = unsafe { get_f64_typedarray(env, argv[2], 4096 * 6) }?;
+        unsafe {
+            queue_async_promise(
+                env,
+                "futureox:applyInteractionTransformsBinary",
+                move || {
+                    session::apply_interaction_transforms_binary(
+                        session_id,
+                        node_ids_newline,
+                        matrices,
+                    )
+                },
+                |env, retained| {
+                    let obj = create_object(env)?;
+                    set_named_property(env, obj, "ok", create_bool(env, true)?)?;
+                    set_named_property(env, obj, "retained", create_bool(env, retained)?)?;
+                    Ok(obj)
+                },
+            )
+        }
+    })();
+    match res {
+        Ok(v) => v,
+        Err(err) => unsafe { throw_error(env, &err) },
+    }
+}
+
+unsafe extern "C" fn js_compile_gpu_packet(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let res = (|| -> Result<napi_value, NapiError> {
+        let (argc, argv) = unsafe { get_cb_args::<2>(env, info) }?;
+        if argc < 2 {
+            return Err(NapiError::with_code(
+                "INVALID_ARGUMENT",
+                "compileGpuPacket requires (sessionId, optionsJson)",
+            ));
+        }
+        let session_id = unsafe { get_u64_id(env, argv[0], "sessionId") }?;
+        let options_json = unsafe { get_string(env, argv[1]) }?;
+        unsafe {
+            queue_async_promise(
+                env,
+                "futureox:compileGpuPacket",
+                move || session::compile_gpu_packet(session_id, options_json),
+                |env, packet| create_owned_buffer(env, packet),
+            )
+        }
+    })();
+    match res {
+        Ok(v) => v,
+        Err(err) => unsafe { throw_error(env, &err) },
+    }
+}
+
 /// Standard Node-API v8 module initializer resolved by Node 24 and Electron 44.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn napi_register_module_v1(
@@ -380,6 +565,20 @@ pub unsafe extern "C" fn napi_register_module_v1(
             export_function(env, exports, "addonInfo", js_addon_info)?;
             export_function(env, exports, "createSession", js_create_session)?;
             export_function(env, exports, "loadDocument", js_load_document)?;
+            export_function(env, exports, "applyDocumentPatch", js_apply_document_patch)?;
+            export_function(
+                env,
+                exports,
+                "applyInteractionTransforms",
+                js_apply_interaction_transforms,
+            )?;
+            export_function(
+                env,
+                exports,
+                "applyInteractionTransformsBinary",
+                js_apply_interaction_transforms_binary,
+            )?;
+            export_function(env, exports, "compileGpuPacket", js_compile_gpu_packet)?;
             export_function(env, exports, "renderFrame", js_render_frame)?;
             export_function(env, exports, "renderSharedTexture", js_render_shared_texture)?;
             export_function(
@@ -455,6 +654,109 @@ mod tests {
         let stats = session::session_stats(created.session_id).unwrap();
         assert_eq!(stats["frames"], 1);
         session::destroy_session(created.session_id).unwrap();
+    }
+
+    #[test]
+    fn incremental_patch_binary_transforms_and_gpu_packet_match_full_reload_and_accelerate() {
+        let n = 1500usize;
+        let mut children = Vec::with_capacity(n);
+        let mut nodes = serde_json::Map::new();
+        for i in 0..n {
+            let id = format!("n{i}");
+            let x = ((i % 50) * 12) as f64;
+            let y = ((i / 50) * 12) as f64;
+            children.push(json!(id));
+            nodes.insert(
+                id.clone(),
+                json!({
+                    "id": id,
+                    "kind": "rectangle",
+                    "width": 10,
+                    "height": 10,
+                    "transform": [1, 0, 0, 1, x, y],
+                    "fills": [{"kind": "solid", "color": if i == 0 { "#ff3300" } else { "#3777e8" }}]
+                }),
+            );
+        }
+        let mut doc_val = json!({
+            "schemaVersion": 1,
+            "id": "napi-bench",
+            "name": "napi-bench",
+            "pages": [{"id": "p", "name": "Page", "children": children, "background": "#ffffff"}],
+            "nodes": nodes
+        });
+        let initial_json = doc_val.to_string();
+        let opts = json!({
+            "pageId": "p",
+            "width": 64,
+            "height": 64,
+            "view": {"x": 0, "y": 0, "zoom": 1}
+        })
+        .to_string();
+
+        let inc_sess = session::create_session(Some(r#"{"cpuOnly":true}"#.into())).unwrap();
+        let full_sess = session::create_session(Some(r#"{"cpuOnly":true}"#.into())).unwrap();
+        session::load_document(inc_sess.session_id, initial_json.clone(), None).unwrap();
+        session::load_document(full_sess.session_id, initial_json, None).unwrap();
+
+        // Warm GPU packet compilation works in-process on session worker thread.
+        let packet = session::compile_gpu_packet(inc_sess.session_id, opts.clone()).unwrap();
+        assert!(!packet.is_empty());
+
+        let steps = 20usize;
+        let t_full = std::time::Instant::now();
+        for step in 1..=steps {
+            doc_val["nodes"]["n0"]["transform"] = json!([1, 0, 0, 1, (step * 2) as f64, 4.0]);
+            session::load_document(full_sess.session_id, doc_val.to_string(), None).unwrap();
+        }
+        let full_ms = t_full.elapsed().as_secs_f64() * 1000.0;
+
+        let t_inc = std::time::Instant::now();
+        for step in 1..=steps {
+            let retained = session::apply_interaction_transforms_binary(
+                inc_sess.session_id,
+                "n0".into(),
+                vec![1.0, 0.0, 0.0, 1.0, (step * 2) as f64, 4.0],
+            )
+            .unwrap();
+            assert!(retained, "leaf drag must stay on retained pose path");
+        }
+        let inc_ms = t_inc.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "BENCH_NAPI_INCREMENTAL_PATCH_VS_RELOAD nodes={n} steps={steps} full_reload_ms={full_ms:.3} inc_binary_ms={inc_ms:.3} speedup={:.2}x",
+            full_ms / inc_ms.max(0.001)
+        );
+
+        let full_frame = session::render_frame(full_sess.session_id, opts.clone(), 0.0).unwrap();
+        let inc_frame = session::render_frame(inc_sess.session_id, opts.clone(), 0.0).unwrap();
+        assert_eq!(full_frame.rgba, inc_frame.rgba, "binary interaction transforms must match full reload pixel-for-pixel");
+
+        // Also verify JSON document patch updates fill color pixel-identically!
+        let mut patched_node = doc_val["nodes"]["n0"].clone();
+        patched_node["fills"] = json!([{"kind": "solid", "color": "#00cc44"}]);
+        doc_val["nodes"]["n0"] = patched_node.clone();
+        let patch_out = session::apply_document_patch(
+            inc_sess.session_id,
+            json!({"nodes": {"n0": patched_node}}).to_string(),
+        )
+        .unwrap();
+        assert!(!patch_out.full || patch_out.bounds.is_some());
+        session::load_document(full_sess.session_id, doc_val.to_string(), None).unwrap();
+        let full_after = session::render_frame(full_sess.session_id, opts.clone(), 0.0).unwrap();
+        let inc_after = session::render_frame(inc_sess.session_id, opts, 0.0).unwrap();
+        assert_eq!(full_after.rgba, inc_after.rgba, "incremental patch must match full reload pixel-for-pixel");
+
+        // Verify JSON interaction transforms helper works too.
+        assert!(
+            session::apply_interaction_transforms(
+                inc_sess.session_id,
+                json!({"n0": [1, 0, 0, 1, 22, 6]}).to_string(),
+            )
+            .unwrap()
+        );
+
+        session::destroy_session(inc_sess.session_id).unwrap();
+        session::destroy_session(full_sess.session_id).unwrap();
     }
 
     #[test]

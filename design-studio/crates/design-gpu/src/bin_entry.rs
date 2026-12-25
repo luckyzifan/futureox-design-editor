@@ -1011,6 +1011,10 @@ fn serve_loop(
                         }
                     }
                 }
+                Some("patch") => serve_patch(&message, engine.as_mut(), &mut host, &mut native_tiles),
+                Some("interactionTransforms") => {
+                    serve_interaction_transforms(&message, engine.as_mut(), &mut host, &mut native_tiles)
+                }
                 Some("stats") => match &engine {
                     Some(engine) => serde_json::to_value(engine.gpu_memory_breakdown())
                         .map(|gpu_memory| {
@@ -1022,7 +1026,7 @@ fn serve_loop(
                     None => Err("Stats requested before a document was loaded".into()),
                 },
                 Some("stop") => break,
-                _ => Err("Unknown command; expected load, loadChunk, frame, stats or stop".into()),
+                _ => Err("Unknown command; expected load, loadChunk, patch, interactionTransforms, frame, stats or stop".into()),
             }
         };
         let written = match result {
@@ -1121,6 +1125,70 @@ fn serve_load_document(
     };
     *engine_slot = Some(engine);
     Ok(())
+}
+
+fn serve_patch(
+    message: &serde_json::Value,
+    engine: Option<&mut Engine>,
+    host: &mut Option<TiledFrameHost>,
+    native_tiles: &mut NativeServeTiles,
+) -> Result<Reply, String> {
+    let engine = engine.ok_or("Patch requested before a document was loaded")?;
+    let patch_str = message
+        .get("patch")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("Patch command requires a patch JSON string")?;
+    let patch: futureox_design_kernel::editing::DocumentPatch =
+        futureox_design_kernel::scene_store::parse_json_str(patch_str)
+            .map_err(|e| format!("Invalid document patch JSON: {e}"))?;
+    let damage = engine.apply_document_patch_with_damage(&patch)?;
+    let changed =
+        damage.full || damage.bounds.is_some() || damage.rects.as_ref().is_some_and(|r| !r.is_empty());
+    if changed {
+        native_tiles.cache.clear();
+        if host.is_some() {
+            *host = Some(TiledFrameHost::new());
+        }
+    }
+    Ok(Reply::control(json!({
+        "type": "patched",
+        "full": damage.full,
+        "bounds": damage.bounds,
+        "rects": damage.rects,
+        "translationOnly": damage.translation_only,
+    })))
+}
+
+fn serve_interaction_transforms(
+    message: &serde_json::Value,
+    engine: Option<&mut Engine>,
+    host: &mut Option<TiledFrameHost>,
+    native_tiles: &mut NativeServeTiles,
+) -> Result<Reply, String> {
+    let engine = engine.ok_or("Interaction transforms requested before a document was loaded")?;
+    let raw = message
+        .get("transforms")
+        .ok_or("interactionTransforms command requires transforms map")?;
+    let parsed: std::collections::BTreeMap<String, [f64; 6]> =
+        serde_json::from_value(raw.clone()).map_err(|e| format!("Invalid transforms map: {e}"))?;
+    let mut map = std::collections::BTreeMap::new();
+    for (id, m) in parsed {
+        if m.iter().any(|v| !v.is_finite()) {
+            return Err("Non-finite interaction transform value".into());
+        }
+        map.insert(id, futureox_design_kernel::math::Transform(m));
+    }
+    let retained = engine.apply_interaction_transforms(&map)?;
+    if retained {
+        native_tiles.cache.clear();
+        if host.is_some() {
+            *host = Some(TiledFrameHost::new());
+        }
+    }
+    Ok(Reply::control(json!({
+        "type": "interactionTransformsApplied",
+        "retained": retained,
+    })))
 }
 
 fn serve_frame(
@@ -1338,4 +1406,60 @@ fn serve_frame_reports_exact_viewport_reuse_and_rasterised_stats() {
     assert_eq!(third.metadata["stats"]["exact_viewport_reused_frames"], 1);
     assert_eq!(third.metadata["stats"]["unchanged_frames"], 1);
     assert_eq!(third.rgba, first.rgba);
+
+    let mut host_opt = Some(host);
+    let moved = serve_interaction_transforms(
+        &json!({"cmd": "interactionTransforms", "transforms": {"r": [1, 0, 0, 1, 24, 14]}}),
+        Some(&mut engine),
+        &mut host_opt,
+        &mut native_tiles,
+    )
+    .unwrap();
+    assert_eq!(moved.metadata["retained"], true);
+    let after_move = serve_frame(
+        Protocol::Json,
+        &request,
+        Some(&mut engine),
+        host_opt.as_mut(),
+        None,
+        None,
+        &mut native_tiles,
+        &mut frames,
+        &mut total_render_ms,
+    )
+    .unwrap();
+    assert_ne!(after_move.rgba, first.rgba);
+
+    let patched = serve_patch(
+        &json!({
+            "cmd": "patch",
+            "patch": json!({
+                "nodes": {
+                    "r": {
+                        "id": "r", "kind": "rectangle", "width": 48, "height": 36,
+                        "transform": [1, 0, 0, 1, 24, 14],
+                        "fills": [{"kind": "solid", "color": "#11cc44"}]
+                    }
+                }
+            }).to_string()
+        }),
+        Some(&mut engine),
+        &mut host_opt,
+        &mut native_tiles,
+    )
+    .unwrap();
+    assert_eq!(patched.metadata["type"], "patched");
+    let after_patch = serve_frame(
+        Protocol::Json,
+        &request,
+        Some(&mut engine),
+        host_opt.as_mut(),
+        None,
+        None,
+        &mut native_tiles,
+        &mut frames,
+        &mut total_render_ms,
+    )
+    .unwrap();
+    assert_ne!(after_patch.rgba, after_move.rgba);
 }

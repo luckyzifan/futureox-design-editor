@@ -1,19 +1,63 @@
-//! Windows DXGI `ntHandle` shared-texture contract & non-macOS fail-closed stub.
+//! Cross-platform zero-copy direct surface policy & Windows DXGI / Linux
+//! DMA-BUF shared-texture descriptor layer.
 //!
-//! ## Windows DXGI `ntHandle` Contract (Future PR)
-//! Electron 44 `sharedTexture.importSharedTexture` on Windows accepts:
-//! - `handle: { ntHandle: Buffer }` (8-byte `HANDLE` pointer on x64/arm64,
-//!   process-local `ID3D11Texture2D` / `ID3D12Resource` shared NT handle created
-//!   with `D3D12_HEAP_FLAG_SHARED` + `CreateSharedHandle`)
-//! - `pixelFormat: 'bgra' | 'rgba' | 'rgbaf16'` (no keyed mutex required for
-//!   RGBA/BGRA/RGBAF16; the native GPU queue must signal a fence and complete
-//!   the copy before handing the `ntHandle` to Electron)
-//! - Lifetime: the native ring pool retains the `ID3D12Resource` + `HANDLE`
-//!   until JS invokes `releaseSharedTexture(sessionId, handleId)` from
-//!   `allReferencesReleased` / `finally`, calling `CloseHandle` only on drop.
+//! Host-owned launch bits (`AGENTS.md` Rule 3):
+//! - `DESIGN_GPU_DIRECT_SURFACE=1`: enables cross-platform direct shared-texture
+//!   transport probing alongside Electron 44 `sharedTexture`.
+//! - `DESIGN_GPU_MSL_TILE_BLEND=1`: enables Apple Silicon TBDR MSL `[[color(0)]]`
+//!   tile-memory blend capability reporting on macOS.
 //!
-//! Non-macOS targets currently fail closed with `SHARED_TEXTURE_UNSUPPORTED`
-//! so hosts never silently substitute degraded pixels or compile unsound stubs.
+//! On Windows, `WinD3D12SharedTexture` (`futureox_design_kernel::native_accel`)
+//! allocates a `D3D12_HEAP_FLAG_SHARED` RGBA8 texture with a real NT handle;
+//! on Linux, `vulkan_loader_available()` probes `libvulkan.so.1` for DMA-BUF
+//! capability. Until direct wgpu→DXGI/Vulkan cross-device blit synchronization
+//! is active on the current driver, `SharedTexturePool::present` fails closed
+//! with `SHARED_TEXTURE_UNSUPPORTED` rather than degrading pixels or leaking
+//! non-kernel memfd handles.
+
+/// Trusted host env opt-in for cross-platform direct shared-texture presentation.
+pub fn direct_surface_env_enabled() -> bool {
+    std::env::var("DESIGN_GPU_DIRECT_SURFACE").ok().as_deref() == Some("1")
+}
+
+/// Trusted host env opt-in for Apple Silicon TBDR MSL tile-memory blending.
+pub fn msl_tile_blend_env_enabled() -> bool {
+    cfg!(target_os = "macos")
+        && std::env::var("DESIGN_GPU_MSL_TILE_BLEND").ok().as_deref() == Some("1")
+}
+
+/// Probe whether the current OS runtime advertises kernel-backed GPU surface
+/// sharing (`IOSurface` on macOS, D3D12 shared handle on Windows, Vulkan
+/// DMA-BUF loader on Linux).
+pub fn platform_shared_surface_probe() -> (&'static str, bool) {
+    #[cfg(target_os = "macos")]
+    {
+        ("ioSurface", true)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let probe = futureox_design_kernel::native_accel::zero_copy_surface::WinD3D12SharedTexture::create_rgba8(
+            16, 16, None,
+        )
+        .is_ok();
+        ("ntHandle", probe)
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let probe =
+            futureox_design_kernel::native_accel::zero_copy_surface::vulkan_loader_available();
+        ("nativePixmap", probe)
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    {
+        ("unsupported", false)
+    }
+}
 
 #[cfg(not(target_os = "macos"))]
 use futureox_design_gpu::SurfaceRenderInfo;
@@ -48,10 +92,12 @@ impl SharedTexturePool {
         _source: &wgpu::Texture,
         _info: SurfaceRenderInfo,
     ) -> Result<PresentedSharedTexture, (String, String)> {
+        let (kind, available) = platform_shared_surface_probe();
         Err((
             SHARED_TEXTURE_UNSUPPORTED_CODE.to_owned(),
-            "Zero-readback sharedTexture presentation is currently implemented on macOS Metal only"
-                .to_owned(),
+            format!(
+                "Direct wgpu->OS shared-texture blit unavailable for {kind} (probe={available}); using exact RGBA8 transport"
+            ),
         ))
     }
 
