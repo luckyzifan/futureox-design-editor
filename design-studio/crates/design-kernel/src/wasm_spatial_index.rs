@@ -13,16 +13,20 @@ pub struct WasmSpatialIndex {
 impl WasmSpatialIndex {
     #[wasm_bindgen(constructor)]
     pub fn new(document_json: &str, page_id: &str) -> Result<WasmSpatialIndex, JsValue> {
-        // Use normal document admission, font resolution and page projection.
+        // For a self-contained document. Use from_engine for host-loaded fonts.
         // Raw JSON cannot bypass node/graph validation and enter the walker.
         let mut engine = Engine::new();
         engine
             .load_document(document_json)
             .map_err(|e| JsValue::from_str(&e))?;
-        let tlas = crate::build_page_two_level_lbvh(&mut engine, page_id)
-            .map_err(|e| JsValue::from_str(&e))?;
-        let inner = SpatialPickIndex::from_tlas(tlas, None);
-        Ok(WasmSpatialIndex { inner })
+        Self::snapshot(&mut engine, page_id)
+    }
+
+    /// Snapshot the admitted document with its loaded fonts and resolved page
+    /// layout. The returned geometry stays independent across edits or engine
+    /// disposal. Rebuild the snapshot after document or font changes.
+    pub fn from_engine(engine: &mut super::VectorEngine, page_id: &str) -> Result<Self, JsValue> {
+        Self::snapshot(&mut engine.inner, page_id)
     }
 
     pub fn node_count(&self) -> u32 {
@@ -65,5 +69,14 @@ impl WasmSpatialIndex {
         self.inner
             .translate_root(root_id, dx, dy)
             .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+}
+
+impl WasmSpatialIndex {
+    fn snapshot(engine: &mut Engine, page_id: &str) -> Result<Self, JsValue> {
+        let tlas =
+            crate::build_page_two_level_lbvh(engine, page_id).map_err(|e| JsValue::from_str(&e))?;
+        let inner = SpatialPickIndex::from_tlas(tlas, None);
+        Ok(WasmSpatialIndex { inner })
     }
 }
