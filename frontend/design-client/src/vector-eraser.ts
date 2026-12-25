@@ -1,4 +1,5 @@
 import { editableNetwork, materializeEditableNetwork } from './editable-network'
+import { unbindNodeBindings } from './node-binding-unbind'
 import {
   allParents,
   apply,
@@ -905,6 +906,10 @@ function compactNetworkBounds(node: DesignNode) {
     if (edge.c1) { edge.c1.x -= minX; edge.c1.y -= minY }
     if (edge.c2) { edge.c2.x -= minX; edge.c2.y -= minY }
   }
+  const changedAxes: ('width' | 'height')[] = []
+  if (width !== node.width) changedAxes.push('width')
+  if (height !== node.height) changedAxes.push('height')
+  if (changedAxes.length) unbindNodeBindings(node, changedAxes)
   node.width = width
   node.height = height
 }

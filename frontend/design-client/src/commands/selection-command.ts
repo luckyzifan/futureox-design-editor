@@ -9,6 +9,7 @@ import { applyChildListPlan, applyTransformPlan } from './apply-plan'
 import { CORE_SELECTION_PROFILE } from './profiles'
 import type { AlignCommand } from '../align-engine'
 import { isMultiFrameSelection, multiFrameAlignPatches } from '../multi-edit'
+import { parentRebaseMatrix, rebaseAnimationTracksForReparent, rebaseNodeAnimations } from '../animation-rebase'
 import { absoluteSizing, clearNonLayoutSizing } from '../layout-sizing'
 import { isSketchHotspot } from '../sketch-hotspot'
 
@@ -330,12 +331,24 @@ function resetReparentedConstraints(doc: DesignDocument, ids: readonly string[])
 }
 export function applySelectionWrap(doc: DesignDocument, plan: SelectionWrap, wrapper: DesignNode) {
   if (Object.hasOwn(doc.nodes, wrapper.id) || doc.pages.some(page => page.id === wrapper.id)) reject('duplicate_id', 'Container identifier already exists')
+  const moving = plan.sources ?? plan.ids.map(id => ({ id, parent: plan.parent }))
+  let animationRebase: Map<string, Matrix> | undefined
+  if (doc.animations?.length) {
+    const parents = allParents(doc)
+    const parentWorld = worldMatrix(doc, plan.parent, parents)
+    const newParentWorld = multiply(parentWorld, wrapper.transform)
+    animationRebase = new Map<string, Matrix>()
+    for (const entry of moving) {
+      const oldParentWorld = worldMatrix(doc, entry.parent, parents)
+      const rebase = parentRebaseMatrix(oldParentWorld, newParentWorld)
+      if (rebase) animationRebase.set(entry.id, rebase)
+    }
+  }
   const parentNode = doc.nodes[plan.parent]
   const parentFlows = activeLayout(parentNode)
   const allAbsolute = parentFlows && plan.ids.length > 0 && plan.ids.every(id => !!doc.nodes[id].sizing?.absolute)
   const siblings = parentNode?.children ?? doc.pages.find(page => page.id === plan.parent)!.children
   siblings.splice(plan.index, 0, wrapper.id); doc.nodes[wrapper.id] = wrapper
-  const moving = plan.sources ?? plan.ids.map(id => ({ id, parent: plan.parent }))
   const affectedParents = new Set<string>([plan.parent, ...moving.map(entry => entry.parent)])
   const lists = [...affectedParents].map(parent => ({
     parent,
@@ -344,6 +357,7 @@ export function applySelectionWrap(doc: DesignDocument, plan: SelectionWrap, wra
   lists.push({ parent: wrapper.id, children: [] })
   applyChildListPlan(doc, planChildReparent(CORE_SELECTION_PROFILE, moving, lists, wrapper.id))
   applyTransformPlan(doc, plan.transforms)
+  if (animationRebase?.size) rebaseAnimationTracksForReparent(doc, animationRebase)
   resetReparentedConstraints(doc, plan.ids)
   if (!activeLayout(wrapper)) {
     for (const id of plan.ids) {
@@ -376,7 +390,9 @@ export function applySelectionUnwrap(doc: DesignDocument, plan: SelectionUnwrap)
   // Rewrite each affected sibling list once, not once per selected wrapper.
   applyChildListPlan(doc, { profile: CORE_SELECTION_PROFILE, lists })
   for (const entry of plan.entries) {
+    const wrapperTransform = doc.nodes[entry.id]?.transform
     applyTransformPlan(doc, entry.transforms)
+    if (wrapperTransform) rebaseNodeAnimations(doc, entry.children, wrapperTransform)
     resetReparentedConstraints(doc, entry.children)
     const parentNode = doc.nodes[entry.parent]
     const parentFlows = activeLayout(parentNode)

@@ -984,6 +984,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "移除蒙版": "Remove mask",
   "烘焙为独立图层": "Bake into separate layers",
   "烘焙重复变换": "Bake repeat",
+  "实例内部结构由主组件控制，请先分离实例再编辑或烘焙重复变换。": "Instance structure is controlled by its main component. Detach the instance to edit or bake repeats.",
   "建议自动布局": "Suggest auto layout",
   "画布": "Canvas",
   "水平内边距": "Horizontal padding",

@@ -58,6 +58,7 @@ const sources: Record<OperationStatus['key'], string> = {
  saveBlockedObserver: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
  saveBlockedReadonlyFile: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
  instanceDetachHint: readFileSync(new URL('./Canvas.tsx', import.meta.url), 'utf8'),
+ repeatInstanceProtected: readFileSync(new URL('./repeat-transforms.ts', import.meta.url), 'utf8'),
  sketchLibrarySourceUnavailable: libraryWorkspace, sketchLibraryWorkspaceUnavailable: libraryWorkspace,
  sketchLibraryImported: libraryOperations, sketchLibraryUpdated: libraryOperations,
  sketchLibraryImportFailed: libraryOperations, sketchLibraryUninstallFailed: libraryOperations,

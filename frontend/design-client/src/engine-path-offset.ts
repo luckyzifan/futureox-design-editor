@@ -1,4 +1,4 @@
-import { clearReplacedVectorBindings } from './vector-geometry-bindings'
+import { clearPrimitiveVectorProperties } from './vector-geometry-bindings'
 import { cloneValue } from './draft'
 import { multiply, translate } from './geometry'
 import { interfacePreference } from './interface-preference'
@@ -53,27 +53,18 @@ export function executeBakePathOffset(
       context.setSelectTool()
       return { ok: true }
     }
-    if (source.repeat || source.strokeWeights || source.strokes.some(stroke => stroke.sideWeights) ||
+    if (source.repeat ||
         createNewLayer && (source.mask || source.maskChain)) return { ok: false }
     const { bounds: box, geometry } = kernelPrepareVectorOffset(source, offset, 'round')
     const baked = cloneValue(source)
-    baked.kind = 'vector'
-    clearReplacedVectorBindings(baked, { extent: true, primitive: true })
+    clearPrimitiveVectorProperties(baked, { extent: true })
     // A horizontal or vertical line offsets to a zero-extent axis; the
     // document validator requires strictly positive frame extents.
     baked.width = Math.max(box.width, 1e-6)
     baked.height = Math.max(box.height, 1e-6)
     baked.transform = multiply(source.transform, translate(box.x, box.y))
     baked.vectorGeometry = withEditableCornerSource(geometry) // #5833 keep the contour point-editable
-    baked.radii = [0, 0, 0, 0]
-    baked.smoothing = 0
-    delete baked.arc
-    delete baked.cornerRadius
-    delete baked.cornerStyle
-    delete baked.cornerStyles
-    delete baked.autoCorners
     delete baked.network
-    delete baked.pathOffset
     if (createNewLayer) {
       baked.id = uid()
       baked.name = copyName(source.name, copy.suffix)

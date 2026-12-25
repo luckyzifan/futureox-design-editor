@@ -1,6 +1,8 @@
 import { cloneValue } from './draft'
+import { rebaseNodeAnimations } from './animation-rebase'
 import { utf8ByteLength } from './shared/encoding'
 import { node as createSceneNode, uid, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
+import type { OperationStatus } from './operation-status-messages'
 import { scenePoseSource } from './pose-document'
 /** Total appearances includes the source. Transform = (T(delta) T(pivot)
  * R(radians) S(scale) T(-pivot))^i × source transform, in parent coordinates. */
@@ -115,9 +117,33 @@ function subtreeHasRepeat(d: DesignDocument, id: string, seen = new Set<string>(
   if (seen.has(id)) return false
   seen.add(id)
   const n = d.nodes[id]
+  if (!n || n.instanceOrigin) return false
+  if (n.repeat !== undefined) return true
+  if (n.instance) return false
+  return n.children.some(childId => subtreeHasRepeat(d, childId, seen))
+}
+
+function rawSubtreeHasRepeat(d: DesignDocument, id: string, seen = new Set<string>()): boolean {
+  if (seen.has(id)) return false
+  seen.add(id)
+  const n = d.nodes[id]
   if (!n) return false
   if (n.repeat !== undefined) return true
-  return n.children.some(childId => subtreeHasRepeat(d, childId, seen))
+  return n.children.some(childId => rawSubtreeHasRepeat(d, childId, seen))
+}
+
+/** True when any requested target carries or encloses a repeat exclusively
+ * inside instance-generated (`instanceOrigin`) internals that cannot be baked
+ * without detaching the instance first (#6889). */
+export function hasBlockedInstanceRepeatTarget(d: DesignDocument, targetIds: readonly string[]): boolean {
+  for (const id of new Set(targetIds)) {
+    const n = d.nodes[id]
+    if (!n) continue
+    if (n.instanceOrigin && rawSubtreeHasRepeat(d, id)) return true
+    if (n.instance && n.repeat === undefined && rawSubtreeHasRepeat(d, id)) return true
+    if (!n.instance && !n.instanceOrigin && !subtreeHasRepeat(d, id) && rawSubtreeHasRepeat(d, id)) return true
+  }
+  return false
 }
 
 function collectSubtreeSnap(d: DesignDocument, id: string, out: Record<string, DesignNode>) {
@@ -157,7 +183,7 @@ export function bakeRepeatsInDocument(
   const bakedSelection: string[] = []
   const uniqueTargets = [...new Set(targetIds)].filter(id => {
     const n = d.nodes[id]
-    return !!n && !effectivelyLocked(id) && parentChildren.has(id) && subtreeHasRepeat(d, id)
+    return !!n && !n.instanceOrigin && !effectivelyLocked(id) && parentChildren.has(id) && subtreeHasRepeat(d, id)
   })
 
   for (const rootId of uniqueTargets) {
@@ -170,11 +196,14 @@ export function bakeRepeatsInDocument(
     collectSubtreeSnap(d, rootId, snap)
     for (const oldId of Object.keys(snap)) delete d.nodes[oldId]
 
-    const expandNode = (srcId: string, keepOriginalId: boolean): string[] => {
+    const expandNode = (srcId: string, keepOriginalId: boolean, instanceOwnerId?: string): string[] => {
       const source = snap[srcId]
       if (!source) return []
-      const count = source.repeat?.count ?? 1
-      const step = source.repeat ? repeatStep(source.repeat) : identity()
+      // Generated instance children belong to their component master; never
+      // expand repeats inside an instance subtree.
+      const freezeInstanceChild = Boolean(source.instanceOrigin)
+      const count = freezeInstanceChild ? 1 : (source.repeat?.count ?? 1)
+      const step = !freezeInstanceChild && source.repeat ? repeatStep(source.repeat) : identity()
       let power = identity()
       const produced: string[] = []
       for (let i = 0; i < count; i++) {
@@ -183,18 +212,23 @@ export function bakeRepeatsInDocument(
         while (!useOrig && (d.nodes[newId] || snap[newId])) newId = makeId()
         const transform = mul(power, source.transform)
         checkTransform(transform)
-        const children = source.children.flatMap(cid => expandNode(cid, useOrig))
+        const nextOwner = !useOrig && source.instance ? newId : instanceOwnerId
+        const children = source.children.flatMap(cid => expandNode(cid, useOrig, nextOwner))
         const copy = cloneValue(source)
         copy.id = newId
         copy.transform = transform
         copy.children = children
-        delete copy.repeat
+        if (!freezeInstanceChild) delete copy.repeat
         if (!useOrig) {
           copy.name = `${source.name || '图层'} ${i + 1}`
           delete copy.component
           delete copy.componentKey
           delete copy.componentSet
-          delete copy.instanceOrigin
+          if (copy.instanceOrigin && instanceOwnerId) {
+            copy.instanceOrigin = { ...copy.instanceOrigin, owner: instanceOwnerId }
+          } else {
+            delete copy.instanceOrigin
+          }
         }
         d.nodes[newId] = copy
         for (const cid of children) parentChildren.set(cid, copy.children)
@@ -263,6 +297,7 @@ export function bakeRepeatsInDocument(
         ]
       }
       grp.children = expandedRoots
+      rebaseNodeAnimations(d, expandedRoots, [1, 0, 0, 1, -ux, -uy])
       d.nodes[groupId] = grp
       for (const cid of expandedRoots) parentChildren.set(cid, grp.children)
       siblings.splice(at, 1, groupId)
@@ -276,4 +311,41 @@ export function bakeRepeatsInDocument(
   }
 
   return bakedSelection
+}
+
+/** Shared editor command entrypoint for baking repeat transforms with fail-closed
+ * instance protection and localized user notices (#6889). */
+export function executeBakeSelectionRepeats(
+  editor: {
+    state: { doc: DesignDocument; version: number }
+    topSelection: () => string[]
+    change: (label: string, fn: (doc: DesignDocument) => void, selection?: string[]) => { status: string; message?: string; revision: number }
+    notify: (message: string, status?: OperationStatus) => void
+  },
+  selected?: readonly string[],
+) {
+  const ids = [...(selected ?? editor.topSelection())]
+  if (!ids.length) return
+  const probe = cloneValue(editor.state.doc)
+  const nextSelection = bakeRepeatsInDocument(probe, ids)
+  if (!nextSelection.length) {
+    if (hasBlockedInstanceRepeatTarget(editor.state.doc, ids)) {
+      editor.notify('实例内部结构由主组件控制，请先分离实例', { key: 'repeatInstanceProtected' })
+      return { status: 'rejected' as const, revision: editor.state.version }
+    }
+    return
+  }
+  const seededIds = Object.keys(probe.nodes).filter(k => !editor.state.doc.nodes[k])
+  let cursor = 0
+  const result = editor.change(
+    '烘焙重复变换',
+    doc => {
+      bakeRepeatsInDocument(doc, ids, () => seededIds[cursor++] ?? uid())
+    },
+    nextSelection,
+  )
+  if (result.status === 'rejected' && result.message) {
+    editor.notify(result.message, { key: 'operationFailedCanvasRetained', error: result.message })
+  }
+  return result
 }

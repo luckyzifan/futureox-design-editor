@@ -55,7 +55,8 @@ import { CanvasAction, ActionSource, ActionOutcome, ActionReason, closeCanvasAct
 import { gestureCategory, patchCategory, type OperationCategory } from './canvas-operation-diagnostics'
 import { createCanvasOperationDiagnostics } from './canvas-operation-terminal'
 import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema41Features, hasSchema42Features, hasSchema43Features, hasSchema44Features, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, SHADER_CODE_LAYER_SCHEMA, TEXT_BASELINE_OFFSET_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
-import { bakeRepeatsInDocument, expandRepeats, repeatAfterLocalTransform, repeatSourceId, transformRepeatPivot } from './repeat-transforms'
+import { executeBakeSelectionRepeats, expandRepeats, repeatAfterLocalTransform, repeatSourceId, transformRepeatPivot } from './repeat-transforms'
+import { parentRebaseMatrix, rebaseAnimationTracksForReparent, rebaseNodeAnimations } from './animation-rebase'
 import * as ComponentSlots from './component-slots'
 import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPreview } from './layout-suggestions'
 import { syncCodeBlockHeight } from './board-tools'
@@ -2912,23 +2913,7 @@ export class Editor {
   }
   bakeSelectionRepeats(selected?: readonly string[]) {
     if (!commitPendingEdits(this) || !this.settleOwnedPropertyPreview('edit')) return
-    const ids = [...(selected ?? this.topSelection())]
-    if (!ids.length) return
-    let nextSelection: string[] = []
-    const probe = cloneValue(this.state.doc)
-    nextSelection = bakeRepeatsInDocument(probe, ids)
-    if (!nextSelection.length) return
-    const seededIds = Object.keys(probe.nodes).filter(k => !this.state.doc.nodes[k])
-    let cursor = 0
-    const result = this.change(
-      '烘焙重复变换',
-      doc => {
-        bakeRepeatsInDocument(doc, ids, () => seededIds[cursor++] ?? uid())
-      },
-      nextSelection,
-    )
-    if (result.status === 'rejected') throw new Error(result.message)
-    return result
+    return executeBakeSelectionRepeats(this, selected)
   }
   autoLayout(requestedMode?: AutoLayout['mode'], selected?: readonly string[]) {
     const originalDocument = this.state.doc.id, originalSession = this.sessionGeneration
@@ -3013,14 +2998,21 @@ export class Editor {
         frame.children = [...roots].sort((a, b) => localX.get(a)! - localX.get(b)!)
         doc.nodes[frame.id] = frame
         siblings.splice(at, 0, frame.id)
+        const animRebase = doc.animations?.length ? new Map<string, Matrix>() : undefined
         for (const id of roots) {
           doc.nodes[id].transform = multiply(inverse(world), worldById.get(id)!)
+          if (animRebase) {
+            const oldParent = docParents.get(id)
+            const rebase = parentRebaseMatrix(oldParent ? worldMatrix(doc, oldParent, docParents) : identity(), world)
+            if (rebase) animRebase.set(id, rebase)
+          }
           if (doc.nodes[id].constraints)
             doc.nodes[id].constraints = { ...doc.nodes[id].constraints!, referenceWidth: null, referenceHeight: null }
           const srcParent = docParents.get(id)!
           const srcList = doc.nodes[srcParent]?.children || doc.pages.find(page => page.id === srcParent)!.children
           const index = srcList.indexOf(id); if (index >= 0) srcList.splice(index, 1)
         }
+        if (animRebase?.size) rebaseAnimationTracksForReparent(doc, animRebase)
         const inferred = JSON.parse(inferred_layout_json(serializeDocumentJson(doc), frame.id))
         if (!applyInferredFrame(doc, frame.id, inferred) && roots.length >= 2) {
           const tree = JSON.parse(
@@ -3261,18 +3253,12 @@ export class Editor {
   }
   setSketchTextOverride(childId: string, value: string, options?: { explicitBlank?: boolean }) {
     if (this.isInstanceLocked(childId)) return
-    const { uiMode, locale } = interfacePreference.getSnapshot()
-    this.change(
+    const { locale } = interfacePreference.getSnapshot()
+    return this.change(
       !options?.explicitBlank && value === '' ? '重置实例文字覆盖' : '覆盖实例文字',
       (d) => {
-        if (uiMode === 'sketch') {
-          const child = d.nodes[childId]
-          const owner = child?.instanceOrigin ? d.nodes[child.instanceOrigin.owner] : undefined
-          const source = owner?.instance ? d.nodes[owner.instance.componentId] : undefined
-          const sourceChild = child?.instanceOrigin ? Components.instanceDescendantSource(d, childId) : undefined
-          if (source && sourceChild && sketchSourceDisabledFields(d, source, sourceChild.id).has('stringValue')) {
-            throw new Error(locale === 'en' ? 'This text override is disabled' : '此文本已禁用覆盖')
-          }
+        if (disabledOverrideFields(d, childId)?.has('stringValue')) {
+          throw new Error(locale === 'en' ? 'This text override is disabled' : '此文本已禁用覆盖')
         }
         Components.applySketchTextOverride(d, childId, value, options)
       },
@@ -3744,7 +3730,9 @@ export class Editor {
       const targetAutoLayout = !!targetNode?.layout && targetNode.layout.mode !== 'none'
       for (const id of roots) {
         const moved = next.nodes[id], old = parents.get(id)
-        if (moved.repeat && old && old !== parent) moved.repeat = transformRepeatPivot(moved.repeat, multiply(pm, worldMatrix(d, old)))
+        const rebase = old && old !== parent ? multiply(pm, worldMatrix(d, old)) : undefined
+        if (moved.repeat && rebase) moved.repeat = transformRepeatPivot(moved.repeat, rebase)
+        if (rebase) rebaseNodeAnimations(next, [id], rebase)
         moved.transform = multiply(pm, transforms.get(id)!)
         if (moved.constraints) moved.constraints = { ...moved.constraints, referenceWidth: null, referenceHeight: null }
         if (!targetNode && moved.mask) {
