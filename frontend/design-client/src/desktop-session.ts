@@ -1,5 +1,5 @@
 import { recordLocalError } from './local-diagnostics'
-import { assertDocumentJson, utf8Bytes } from './document-capacity'
+import { assertDocumentJson } from './document-capacity'
 import { hydrateDocumentValue, parseDocumentJson, serializeDocumentJson } from './document-compact-json'
 import { truncateCodePoints } from './shared/encoding'
 import { KERNEL_ERROR_CODES } from './kernel/error-codes'
@@ -8,7 +8,6 @@ import {
   documentEncodedByteHint,
   hasMaterializedDocumentJson,
   materializeDocumentJson,
-  retainDocumentText,
   sameDocumentText,
   type DocumentText,
 } from './resident-document-encoder'
@@ -35,6 +34,14 @@ import { ensureKernelLayoutEngine, kernelLayoutReady } from './kernel/picking'
 import { BufferedAutosave } from './buffered-autosave'
 import { currentAutoSaveEnabled, currentAutosaveIdleMs } from './saving-preferences'
 import { WorkspacePager, type WorkspacePageEntry, type WorkspacePageText } from './workspace-pager'
+import {
+  WORKSPACE_CACHE_BYTES,
+  WORKSPACE_CACHE_ENTRIES,
+  WORKSPACE_PREVIEW_ENTRIES,
+  WORKSPACE_SWAP_BYTES,
+  WORKSPACE_SWAP_ENTRIES,
+  buildWorkspacePageEntry,
+} from './desktop-workspace-cache'
 import type { DesktopBridge, DesktopDelegatedOpenResult, DesktopFile, DesktopOpenDialogFileResult, DesktopOpenDialogResult, DesktopResult, WindowSourceBinding, WindowSourceReference, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 import { MAX_WINDOW_MERGE_DOCUMENTS, normalizeWindowSourceBinding, type WorkspaceMergeDocument } from './window-transfer'
 import { notifySaveChanged, runWindowClose, type WindowCloseHost } from './desktop-session-close'
@@ -69,7 +76,7 @@ export type DesktopStatus = {
   /** The canvas has edits that were not written back to `sourceName`. */
   sourceDirty?: boolean
 }
-type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'interactionActive' | 'sessionGeneration' | 'preservedViewSession' | 'requestInitialFit' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause' | 'forgetDocumentHistory' | 'forgetWorkspaceTabView' | 'setMutationRestriction' | 'reclaimInactiveTabHistories' | 'subscribeEdits'>>
+type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & Partial<Pick<Editor, 'readOnly' | 'interactionActive' | 'sessionGeneration' | 'preservedViewSession' | 'requestInitialFit' | 'authoredDocument' | 'propertyPreviewActive' | 'settleOwnedPropertyPreview' | 'forgetSketchSmartLayoutPause' | 'forgetDocumentHistory' | 'forgetWorkspaceTabView' | 'setMutationRestriction' | 'reclaimInactiveTabHistories' | 'subscribeEdits'>>
 // These backend responses prove this request was rejected, rather than leaving
 // an uncertain write. INVALID_REQUEST validation precedes commit/transaction
 // completion. A reported full disk, read-only/write failure, or failed upgrade
@@ -82,54 +89,6 @@ type WorkspaceText = WorkspacePageText
 type WorkspaceCacheEntry = WorkspacePageEntry<ReturnType<typeof retainPreparedDocument>>
 type TabRequest = { id: string; waiters: Array<(opened: boolean) => void> }
 type OpeningProgress = { adopted: () => void; finish: (opened: boolean) => void }
-const WORKSPACE_CACHE_BYTES = 32 * 1024 * 1024
-const WORKSPACE_CACHE_ENTRIES = 8
-const WORKSPACE_SWAP_BYTES = 16 * 1024 * 1024
-const WORKSPACE_SWAP_ENTRIES = 24
-// A tab switch may revisit any of several open tabs. Keep the same bounded
-// entry count as the disk startup-artifact cache (each preview is <= 1 MiB).
-const WORKSPACE_PREVIEW_ENTRIES = 8
-/** A Blob owns its bytes outside the JS string; decoding is asynchronous
- * and the expanded text belongs only to the active admission. */
-function readOnlyWorkspaceBlob(blob: Blob, swapSource?: WorkspacePageText['swapSource']): WorkspaceText {
-  return { bytes: blob.size, read: async () => ({ json: await blob.text() }), swapSource }
-}
-function immutableDocumentMemoryBytes(document: DesignDocument, utf8Limit?: number): number {
-  let bytes = Math.max(1024, Object.keys(document.nodes).length * 512)
-  if (document.fonts) {
-    for (const font of Object.values(document.fonts)) {
-      if (typeof font?.data === 'string') bytes += font.data.length
-    }
-  }
-  const addPaints = (paints: readonly { image?: unknown }[] | undefined) => {
-    if (!Array.isArray(paints)) return
-    for (const paint of paints) {
-      if (typeof paint?.image === 'string') bytes += paint.image.length
-    }
-  }
-  for (const node of Object.values(document.nodes)) {
-    addPaints((node as { fills?: readonly { image?: unknown }[] }).fills)
-    const strokes = (node as { strokes?: readonly { paint?: { image?: unknown } }[] }).strokes
-    if (Array.isArray(strokes)) {
-      for (const stroke of strokes) {
-        if (typeof stroke?.paint?.image === 'string') bytes += stroke.paint.image.length
-      }
-    }
-  }
-  if (utf8Limit !== undefined && utf8Limit > 0) return Math.min(bytes, utf8Limit)
-  return bytes
-}
-
-function compactWorkspaceSize(text: DocumentText, plainBytes: number): number | undefined {
-  // Eight small entries fit without another copy. UTF-8 takes at least one
-  // byte per UTF-16 code unit. Do not allocate a losing or oversized Blob.
-  if (text.documentDeflate || plainBytes <= WORKSPACE_CACHE_BYTES / WORKSPACE_CACHE_ENTRIES ||
-      plainBytes > WORKSPACE_CACHE_BYTES * 2 || typeof Blob === 'undefined' || !Blob.prototype.text) return
-  const json = text.json
-  if (json.charCodeAt(0) === 0xfeff || /[\uD800-\uDFFF]/u.test(json)) return
-  const bytes = utf8Bytes(json)
-  if (bytes < plainBytes && bytes <= WORKSPACE_CACHE_BYTES) return bytes
-}
 type WorkspaceCopy = { document: DesignDocument; documentJson: string; mutationId: string }
 /** Tab switches during an open/import must not surface the host file lock as
  * a hard failure. A cached snapshot can replace the canvas immediately; a
@@ -327,8 +286,24 @@ export class DesktopSession {
   private applyReadonly(id: string, message: string | undefined) {
     if (message) this.sourceReadonly.set(id, message); else this.sourceReadonly.delete(id); if (id === this.currentDocument.id) { this.fileReadonly = !!message; this.editor.setMutationRestriction?.(message, 'file-readonly') }
   }
-  isReadOnlyDocument(id = this.currentDocument.id) { return this.sourceReadonly.has(id) || (id === this.currentDocument.id && this.fileReadonly) }
-  private rejectReadOnly(id: string, message: string) { if (!this.isReadOnlyDocument(id)) return false; this.failed({ status: 'error', code: 'READ_ONLY', message }); return true }
+  private historyWriteBlockCode(id = this.currentDocument.id): 'READ_ONLY' | 'WORKSPACE_LOCKED' | 'EDITOR_READ_ONLY' | undefined {
+    if (this.sourceReadonly.has(id) || (id === this.currentDocument.id && this.fileReadonly)) return 'READ_ONLY'
+    if (id === this.currentDocument.id && !this.portableFile && (this.workspaceWritable === false || this.workspaceWriteBlocked)) return 'WORKSPACE_LOCKED'
+    if (this.editor.readOnly) return 'EDITOR_READ_ONLY'
+    return undefined
+  }
+  isReadOnlyDocument(id = this.currentDocument.id) {
+    return this.sourceReadonly.has(id)
+      || (id === this.currentDocument.id && this.fileReadonly)
+      || (id === this.currentDocument.id && !this.portableFile && this.workspaceWritable === false)
+      || Boolean(this.editor.readOnly)
+  }
+  private rejectReadOnly(id: string, message: string) {
+    const code = this.historyWriteBlockCode(id)
+    if (!code) return false
+    this.failed({ status: 'error', code, message })
+    return true
+  }
   private bindSource(id: string, handle: string, displayName: string, sourceKey: string | undefined, readonlyMessage: string | undefined, generation: number, savedText: DocumentText) {
     this.releaseSourceBinding(id, handle)
     this.sourceBindings.set(id, { handle, displayName, ...(sourceKey ? { sourceKey } : {}) })
@@ -605,7 +580,7 @@ export class DesktopSession {
       // reopening the very document whose revision the flush just advanced.
       const cached = this.compatibleCache(request.id)
       const warm = store.openCurrent && cached && /^[0-9a-f]{64}$/.test(cached.hash) ? cached : undefined
-      const result = await documentStageAsync(DocumentStage.read, () => warm
+      let result = await documentStageAsync(DocumentStage.read, () => warm
         ? store.openCurrent!({ id: request.id, revision: warm.revision, hash: warm.hash }) : store.open({ id: request.id }))
       if (this.tabRequest !== request || !this.authorized(approved)) return false
       if (result.status !== 'ok') {
@@ -616,7 +591,9 @@ export class DesktopSession {
       // A newer revision can arrive through another window even for an open tab.
       if (!this.hasWorkspaceFrame(request.id, result.revision)) progress ??= begin()
       let documentJson = result.documentJson
-      const confirmed = documentJson === undefined ? warm : undefined
+      let confirmed = documentJson === undefined ? warm : undefined
+      let document: PreparedDocument | undefined
+      let diskPreview: StartupPreview | undefined
       if (documentJson === undefined) {
         if (!confirmed || result.id !== request.id || result.revision !== confirmed.revision || result.hash !== confirmed.hash ||
             result.name !== confirmed.name || result.deleted) throw Error('本机快照校验回执无效')
@@ -624,19 +601,44 @@ export class DesktopSession {
           const cachedJson = confirmed.prepared.validatedJson ?? ''
           return finishAdoption(this.adoptWorkspace(confirmed.prepared.restore(), { ...result, documentJson: cachedJson }, false, true, true, confirmed.snapshot, true))
         }
-        documentJson = await materializeDocumentJson(await confirmed.snapshot.read())
-        if (this.tabRequest !== request || !this.authorized(approved)) return false
+        try {
+          documentJson = await materializeDocumentJson(await confirmed.snapshot.read())
+          if (this.tabRequest !== request || !this.authorized(approved)) return false
+          ;[document, diskPreview] = await Promise.all([
+            this.parse(documentJson),
+            this.workspacePreviews.get(result.id)?.revision === result.revision ? undefined : readDesktopWorkspacePreview(result),
+          ])
+          this.assertWorkspace(document, result, request.id)
+        } catch (error) {
+          if (this.tabRequest !== request || !this.authorized(approved)) return false
+          recordLocalError('desktop', error)
+          this.forgetWorkspaceSnapshot(request.id)
+          const fallback = await documentStageAsync(DocumentStage.read, () => store.open({ id: request.id }))
+          if (this.tabRequest !== request || !this.authorized(approved)) return false
+          if (fallback.status !== 'ok') {
+            if (fallback.status === 'cancelled') return false
+            if (fallback.code === 'WORKSPACE_NOT_FOUND') this.unavailableTabId = request.id
+            return this.workspaceReadBusy(fallback) ? this.armTabWait(request) : this.failed(fallback)
+          }
+          result = fallback
+          documentJson = fallback.documentJson
+          confirmed = undefined
+          document = undefined
+          diskPreview = undefined
+        }
       }
-      const [document, diskPreview] = await Promise.all([
-        this.parse(documentJson),
-        this.workspacePreviews.get(result.id)?.revision === result.revision ? undefined : readDesktopWorkspacePreview(result),
-      ])
-      this.assertWorkspace(document, result, request.id)
+      if (!document) {
+        ;[document, diskPreview] = await Promise.all([
+          this.parse(documentJson ?? ''),
+          this.workspacePreviews.get(result.id)?.revision === result.revision ? undefined : readDesktopWorkspacePreview(result),
+        ])
+        this.assertWorkspace(document, result, request.id)
+      }
       if (this.tabRequest !== request || !this.authorized(approved)) return false
       if (diskPreview) this.rememberWorkspacePreview(diskPreview)
       // Retain a cached swap snapshot only when it certifies this same revision.
       const retained = confirmed && result.revision === confirmed.revision ? confirmed.snapshot : undefined
-      return finishAdoption(this.adoptWorkspace(document, { ...result, documentJson }, false, true, true, retained))
+      return finishAdoption(this.adoptWorkspace(document, { ...result, documentJson: documentJson ?? '' }, false, true, true, retained))
     }).then(opened => {
       if (this.pendingTab !== request) this.settleTabRequest(request, Boolean(opened))
       return opened
@@ -644,7 +646,9 @@ export class DesktopSession {
   }
   clearHistoryConflict() {
     if (this.operation !== 'idle' || !this.conflict || this.conflictSource !== 'workspace') return
-    this.error = undefined; this.conflict = false; this.conflictSource = undefined; this.workspaceWriteBlocked = false; this.publish()
+    this.error = undefined; this.conflict = false; this.conflictSource = undefined
+    if (this.workspaceWritable !== false) this.workspaceWriteBlocked = false
+    this.publish()
   }
   restoreWorkspace(id: string, revision: number, expectedRevision: number): Promise<false | { document: DesignDocument; revision: number }> {
     if (this.rejectReadOnly(id, READONLY_HISTORY_MESSAGES.restore)) return Promise.resolve(false)
@@ -686,6 +690,7 @@ export class DesktopSession {
         if (!this.authorized(approved)) return false
         fence = this.generation
       }
+      if (this.rejectReadOnly(id, READONLY_HISTORY_MESSAGES.restore)) return false
       const progress = begin()
       const result = await workspace.restore({ id, revision, expectedRevision: Math.max(expectedRevision, this.workspaceHeads.get(id) || 0), mutationId: crypto.randomUUID() })
       if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
@@ -736,6 +741,7 @@ export class DesktopSession {
     if (this.rejectReadOnly(id, READONLY_HISTORY_MESSAGES.label)) throw new Error(READONLY_HISTORY_MESSAGES.label)
     if (this.disposed || this.closeSnapshot !== undefined) throw new Error('另一个文件操作正在进行中，请稍后重试')
     const outcome = await this.run('save', async () => {
+      if (this.rejectReadOnly(id, READONLY_HISTORY_MESSAGES.label)) return null
       const result = await label.call(store, { id, revision, title, note })
       if (result.status !== 'ok') {
         if (result.status !== 'cancelled') this.failed(result)
@@ -768,6 +774,7 @@ export class DesktopSession {
       if (this.workspacePending || this.workspaceDeltaPending) throw new Error('本机库存在未完成的保存，请稍后重试')
       const snapshot = await this.captureSnapshot()
       if (this.disposed || this.currentDocument.id !== snapshot.document.id) return null
+      if (this.rejectReadOnly(snapshot.document.id, READONLY_HISTORY_MESSAGES.milestone)) return null
       const expected = expectedRevision !== null
         ? Math.max(expectedRevision, this.workspaceHeads.get(snapshot.document.id) || 0)
         : (this.workspaceHeads.get(snapshot.document.id) ?? null)
@@ -797,7 +804,7 @@ export class DesktopSession {
         this.error = undefined
         this.conflict = false
         this.conflictSource = undefined
-        this.workspaceWriteBlocked = false
+        if (this.workspaceWritable !== false) this.workspaceWriteBlocked = false
       }
       this.localDrafts.delete(result.id)
       this.editedDocuments.delete(result.id)
@@ -886,7 +893,6 @@ export class DesktopSession {
     const result = await this.bridge.workspace.open({ id: this.currentDocument.id })
     if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
     const document = await this.parse(result.documentJson)
-    this.workspaceWriteBlocked = false
     return this.adoptWorkspace(document, result, true)
   }
   async reloadOpenFile() {
@@ -999,70 +1005,8 @@ export class DesktopSession {
     this.forgetWorkspaceSnapshot(opened.id)
     if (opened.deleted) return
     if (opened.id === this.currentDocument.id) this.previewHead = opened
-    const encodedSwapSource: WorkspacePageText['swapSource'] = encoding.documentDeflate
-      ? { kind: 'deflate', bytes: encoding.documentDeflate }
-      : encoding.json
-        ? { kind: 'json', json: encoding.json }
-        : undefined
-    const retainedSnapshot: WorkspaceText | undefined = retained
-      ? (retained.swapSource || !encodedSwapSource ? retained : { ...retained, swapSource: encodedSwapSource })
-      : undefined
-    if (prepared && immutableDocument(prepared.document)) {
-      const jsonText = prepared.validatedJson ?? (hasMaterializedDocumentJson(encoding) ? (encoding.json || undefined) : undefined)
-      const utf8Size = jsonText ? utf8Bytes(jsonText) : undefined
-      const smallTextBudget = WORKSPACE_CACHE_BYTES / WORKSPACE_CACHE_ENTRIES
-      const keptJson = prepared.validatedJson && prepared.validatedJson.length * 2 <= smallTextBudget
-        ? prepared.validatedJson
-        : undefined
-      const modelBytes = immutableDocumentMemoryBytes(prepared.document, utf8Size)
-      const effectivePrepared = keptJson !== undefined
-        ? prepared
-        : retainImmutableDocument(prepared.document, undefined, modelBytes)
-      if (effectivePrepared) {
-        const retainedDeflate = encoding.documentDeflate ? retainDocumentText(encoding) : undefined
-        const deflateBytes = retainedDeflate && retainedDeflate.bytes <= smallTextBudget ? retainedDeflate.bytes : 0
-        const extraJsonBytes = keptJson !== undefined ? keptJson.length * 2 : 0
-        const bytes = modelBytes + extraJsonBytes + deflateBytes
-        if (bytes > 0 && bytes <= WORKSPACE_CACHE_BYTES) {
-          const fallbackSnapshot: WorkspaceText = {
-            bytes: 0,
-            read: () => this.encodeText(effectivePrepared.document),
-            ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}),
-          }
-          const snapshot: WorkspaceText = retainedDeflate && deflateBytes > 0
-            ? { ...retainedDeflate, ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}) }
-            : keptJson !== undefined
-              ? { bytes: extraJsonBytes, read: () => ({ json: keptJson }), ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}) }
-              : retainedSnapshot ?? fallbackSnapshot
-          this.workspacePager.put(opened.id, {
-            revision: opened.revision,
-            name: opened.name,
-            hash: opened.hash,
-            updatedAt: opened.updatedAt,
-            snapshot,
-            prepared: effectivePrepared,
-            bytes,
-          }, this.currentDocument.id)
-          return
-        }
-      }
-      prepared = undefined
-    }
-    let snapshot: WorkspaceText = retainedSnapshot
-      ?? { ...retainDocumentText(encoding), ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}) }
-    if (snapshot.bytes + (prepared?.bytes || 0) > WORKSPACE_CACHE_BYTES) prepared = undefined
-    const compactBytes = !prepared && !retained ? compactWorkspaceSize(encoding, snapshot.bytes) : undefined
-    const bytes = (compactBytes ?? snapshot.bytes) + (prepared?.bytes || 0)
-    if (!bytes || bytes > WORKSPACE_CACHE_BYTES) return
-    // Blob compaction exists specifically to release the UTF-16 JS string; never pin encoding.json alongside it.
-    if (compactBytes !== undefined) snapshot = readOnlyWorkspaceBlob(new Blob([encoding.json]))
-    this.workspacePager.put(opened.id, {
-      revision: opened.revision,
-      name: opened.name,
-      hash: opened.hash,
-      updatedAt: opened.updatedAt,
-      snapshot, prepared, bytes,
-    }, this.currentDocument.id)
+    const entry = buildWorkspacePageEntry(opened, encoding, doc => this.encodeText(doc), prepared, retained)
+    if (entry) this.workspacePager.put(opened.id, entry, this.currentDocument.id)
   }
   retainWorkspacePreview(document: DesignDocument, version: number, pixels: PreviewPixels) {
     const revision = this.workspaceHeads.get(document.id)
@@ -1091,14 +1035,24 @@ export class DesktopSession {
     const { id } = request
     const cached = this.compatibleCache(id)
     if (!cached) return this.armTabWait(request)
-    const restored = cached.prepared?.restore()
-    const documentJson = restored
-      ? (cached.prepared?.validatedJson ?? '')
-      : await materializeDocumentJson(await cached.snapshot.read())
-    if (this.tabRequest !== request || !this.authorized(approved)) return false
-    const prepared = restored ?? await this.parse(documentJson)
-    const opened = { id, name: cached.name, revision: cached.revision, hash: cached.hash, updatedAt: cached.updatedAt, deleted: false, documentJson }
-    this.assertWorkspace(prepared, opened, id)
+    let documentJson: string
+    let prepared: PreparedDocument
+    let opened: WorkspaceOpened
+    try {
+      const restored = cached.prepared?.restore()
+      documentJson = restored
+        ? (cached.prepared?.validatedJson ?? '')
+        : await materializeDocumentJson(await cached.snapshot.read())
+      if (this.tabRequest !== request || !this.authorized(approved)) return false
+      prepared = restored ?? await this.parse(documentJson)
+      opened = { id, name: cached.name, revision: cached.revision, hash: cached.hash, updatedAt: cached.updatedAt, deleted: false, documentJson }
+      this.assertWorkspace(prepared, opened, id)
+    } catch (error) {
+      if (this.tabRequest !== request || !this.authorized(approved)) return false
+      recordLocalError('desktop', error)
+      this.forgetWorkspaceSnapshot(id)
+      return this.armTabWait(request)
+    }
     if (this.tabRequest !== request || !this.authorized(approved) || !this.adoptWorkspace(prepared, opened, false, false, false)) return false
     this.editor.notify(this.tabMessage('cached'))
     const generation = this.generation, revision = cached.revision
@@ -1567,6 +1521,10 @@ export class DesktopSession {
       if (hasPendingEdits(this.editor)) fail('PENDING_EDITS', 'Finish pending input first; the draft is preserved')
       if (this.editor.interactionActive) fail('INTERACTION_ACTIVE', 'Finish or cancel the current gesture')
       if (method !== 'workspace.save' && this.dirty) fail('DIRTY_DOCUMENT', 'Save the current document before navigation or restoration')
+      if (method === 'workspace.save' || method === 'workspace.restore') {
+        const block = this.historyWriteBlockCode(method === 'workspace.save' ? guard.documentId : params.id as string)
+        if (block) fail(block, method === 'workspace.restore' ? READONLY_HISTORY_MESSAGES.restore : '当前文档为只读或已锁定，不能保存。')
+      }
     }
     try { check() } catch (error) { return Promise.reject(error) }
     this.recoverySave.cancel()
@@ -2310,13 +2268,21 @@ export class DesktopSession {
       this.fileReadonly = false
       this.editor.setMutationRestriction?.(undefined, 'file-readonly')
     }
+    const hadConflict = this.conflict
     this.displayName = name
     this.warning = undefined
     this.error = undefined
     this.conflict = false; this.conflictSource = undefined
-    this.workspaceWritable = undefined
-    this.workspaceWriteBlocked = false
-    this.editor.setMutationRestriction?.(undefined, 'workspace-observer')
+    if (this.portableFile || adoptedId !== previousId) {
+      this.workspaceWritable = undefined
+      this.workspaceWriteBlocked = false
+      this.editor.setMutationRestriction?.(undefined, 'workspace-observer')
+    } else if (this.workspaceWritable === false) {
+      this.workspaceWriteBlocked = true
+      this.editor.setMutationRestriction?.('另一个窗口正在编辑此设计。当前为只读，可重新加载或接管编辑。', 'workspace-observer')
+    } else if (hadConflict) {
+      this.workspaceWriteBlocked = false
+    }
     // A tab switch reloads the SQLite working copy. It is not evidence that
     // the bound disk file was written, so source dirtiness and the last disk
     // snapshot survive adoption unless an explicit disk open/save/revert clears
