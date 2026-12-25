@@ -18,6 +18,19 @@ const variableTarget = (action: { target?: string; targetVariable?: string; targ
 const actionLists = (event: { actions: PrototypeAction[]; endActions?: PrototypeAction[] }) =>
   event.endActions?.length ? [event.actions, event.endActions] : [event.actions]
 
+/** A one-to-one paste replacement has an unambiguous root successor. Only
+ * authored node targets and flow starts are remapped. Unknown descendant
+ * references are still protected by the ordinary removal guard. */
+export function remapPasteReplacePrototypeTarget(doc: DesignDocument, oldId: string, newId: string) {
+  const p = doc.prototype
+  if (!p || !doc.nodes[oldId] || doc.nodes[oldId].kind !== doc.nodes[newId]?.kind) return
+  if (p.startNode === oldId) p.startNode = newId
+  for (const flow of p.flows ?? []) if (flow.startNode === oldId) flow.startNode = newId
+  for (const events of Object.values(p.interactions)) for (const event of events)
+    for (const list of actionLists(event)) for (const action of allActions(list))
+      if (nodeActions.has(action.kind) && action.target === oldId) action.target = newId
+}
+
 /** Mirrors the authored component dependency closure used by importDependencies,
  * without copying unrelated pages or resource dictionaries to the clipboard. */
 function componentDependencies(source: DesignDocument, selected: DesignNode[]) {
@@ -53,8 +66,8 @@ function componentDependencies(source: DesignDocument, selected: DesignNode[]) {
  * This must execute before a system clipboard write (and before Cut removes it). */
 export function captureClipboardSemantics(
   source: DesignDocument, nodes: DesignNode[], roots: string[],
-  { cut = false, external = true, rejectExternalTargets = external }:
-    { cut?: boolean; external?: boolean; rejectExternalTargets?: boolean } = {},
+  { cut = false, external = true, rejectExternalTargets = external, replaceRootTargets }:
+    { cut?: boolean; external?: boolean; rejectExternalTargets?: boolean; replaceRootTargets?: ReadonlySet<string> } = {},
 ): ClipboardSemantics {
   const selected = new Set(nodes.map(n => n.id)), variables = new Set<string>(), collectionModes = new Map<string, string>(), retainedTargets = new Set<string>()
   if (cut) for (const n of Object.values(source.nodes)) if (!selected.has(n.id) && instanceReferences(source,n).some(id => selected.has(id)))
@@ -85,7 +98,7 @@ export function captureClipboardSemantics(
       }
       interactions[id] = cloneValue(events)
     } else if (cut && events.some(event => actionLists(event).some(list =>
-      allActions(list).some(action => nodeActions.has(action.kind) && !!action.target && selected.has(action.target))))) {
+      allActions(list).some(action => nodeActions.has(action.kind) && !!action.target && selected.has(action.target) && !replaceRootTargets?.has(action.target))))) {
       throw new Error('选区外的原型交互仍指向这些图层，剪切会破坏原型；请一并选择关联图层或改用复制')
     }
   }
