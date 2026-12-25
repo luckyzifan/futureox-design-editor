@@ -8,7 +8,8 @@
  * compatible local design variables and restores component instances from
  * local Code Connect mappings. Nothing here contacts a network service.
  */
-import { parseCssColorEntry } from './color-field'
+import { validColor } from './color'
+import { downgradeColorForDocument, parseCssColorEntry } from './color-field'
 import {
   codeConnectMappingReferenceStatus,
   listCodeConnectMappings,
@@ -39,7 +40,7 @@ import {
   type Stroke,
 } from './model'
 import { pathNetwork } from './path-network'
-import { bindingKindsForProperty } from './variable-editing'
+import { bindingKindsForProperty, variableVisibleForBinding } from './variable-editing'
 import {
   CODE_PREVIEW_LIMITS,
   snapshotFromPreviewSource,
@@ -128,14 +129,19 @@ function parsePx(value: string | undefined): number | null {
   return null
 }
 
-function parseColor(raw: string | undefined): { color: string; alpha: number } | null {
+function parseColor(raw: string | undefined, managed = false): { color: string; alpha: number } | null {
   const text = raw?.trim()
-  if (!text || text === 'transparent' || text === 'none' || text === 'initial' || text === 'inherit') return null
-  if (/^rgba?\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(text)) return null
+  if (!text) return null
+  const lower = text.toLowerCase()
+  if (lower === 'transparent' || lower === 'none' || lower === 'initial' || lower === 'inherit') return null
+  if (
+    /^rgba?\(\s*[^,)]+,\s*[^,)]+,\s*[^,)]+,\s*0+(?:\.0+)?%?\s*\)$/i.test(text) ||
+    /^rgba?\([^/)]+\/\s*0+(?:\.0+)?%?\s*\)$/i.test(text)
+  ) return null
   if (/^color-mix\(/i.test(text)) {
     const mix = /^color-mix\(\s*in srgb\s*,\s*(.+?)\s+([\d.]+)%\s*,\s*transparent\s*\)$/i.exec(text)
     if (!mix) return null
-    const inner = parseColor(mix[1])
+    const inner = parseColor(mix[1], managed)
     if (!inner) return null
     const alpha = inner.alpha * clampNumber(Number(mix[2]) / 100, 0, 1)
     return alpha > 0 ? { color: inner.color, alpha } : null
@@ -145,7 +151,12 @@ function parseColor(raw: string | undefined): { color: string; alpha: number } |
   const rawAlpha = entry.opacity === undefined ? 1 : Number(entry.opacity) / 100
   const alpha = Number.isFinite(rawAlpha) ? clampNumber(rawAlpha, 0, 1) : 1
   if (alpha <= 0) return null
-  return { color: entry.color, alpha }
+  const baseColor = entry.opacity !== undefined && /^color\(/i.test(entry.color)
+    ? entry.color.replace(/\s*\/[^)]+\)$/, ')')
+    : entry.color
+  const color = downgradeColorForDocument(baseColor, managed)
+  if (!validColor(color, managed)) return null
+  return { color, alpha }
 }
 
 function colorKey(color: string): string {
@@ -167,7 +178,7 @@ function imagePaint(image: string): Paint | null {
   return value
 }
 
-function parseShadowList(raw: string | undefined): Effect[] {
+function parseShadowList(raw: string | undefined, managed = false): Effect[] {
   if (!raw || raw === 'none') return []
   const parts: string[] = []
   let start = 0
@@ -190,13 +201,13 @@ function parseShadowList(raw: string | undefined): Effect[] {
     if (!colorText) {
       for (const token of part.split(/\s+/)) {
         if (!/^[a-zA-Z]+$/.test(token) || /^(?:inset|px|pt|rem|em)$/i.test(token)) continue
-        if (parseColor(token)) {
+        if (parseColor(token, managed)) {
           colorText = token
           break
         }
       }
     }
-    const parsedColor = parseColor(colorText) ?? { color: '#000000', alpha: 0.25 }
+    const parsedColor = parseColor(colorText, managed) ?? { color: '#000000', alpha: 0.25 }
     const withoutColor = colorText ? part.replace(colorText, ' ') : part
     const lengths = withoutColor
       .replace(/\binset\b/gi, ' ')
@@ -351,13 +362,13 @@ function parseRadii(style: PreviewSnapshotStyle, width: number, height: number):
   return { radii: [tl, tr, br, bl], ellipse: fullPercent }
 }
 
-function borderStrokeFromStyle(style: PreviewSnapshotStyle): Stroke | null {
+function borderStrokeFromStyle(style: PreviewSnapshotStyle, managed = false): Stroke | null {
   const widths = ['border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width']
     .map((key) => parsePx(style[key]))
     .filter((value): value is number => value !== null && value > 0)
   const width = widths.length ? Math.max(...widths) : parsePx(style['border-width']) ?? 0
   if (!(width > 0)) return null
-  const color = parseColor(style['border-color'] ?? style.border)
+  const color = parseColor(style['border-color'] ?? style.border, managed)
   if (!color) return null
   const value = stroke(color.color, clampNumber(width, 0, 1000))
   value.paint.opacity = color.alpha
@@ -365,8 +376,8 @@ function borderStrokeFromStyle(style: PreviewSnapshotStyle): Stroke | null {
   return value
 }
 
-function pickBackground(style: PreviewSnapshotStyle): { fills: Paint[]; parsed?: { color: string; alpha: number } } {
-  const parsed = parseColor(style['background-color'])
+function pickBackground(style: PreviewSnapshotStyle, managed = false): { fills: Paint[]; parsed?: { color: string; alpha: number } } {
+  const parsed = parseColor(style['background-color'], managed)
   const fills: Paint[] = []
   if (parsed) fills.push(solidPaint(parsed))
   return { fills, ...(parsed ? { parsed } : {}) }
@@ -549,6 +560,7 @@ function matchCodeConnect(
 
 type InsertContext = {
   doc: DesignDocument
+  managed: boolean
   pageId: string
   report: BuildReport
   maxNodes: number
@@ -579,19 +591,31 @@ function createVectorNode(
   n.transform = transformFor(rect, parentRect)
   n.fills = []
   n.strokes = []
-  const fill = path.fill && path.fill !== 'none' ? parseColor(path.fill) : null
+  const rawFill = path.fill?.trim()
+  const fillLower = rawFill?.toLowerCase()
+  const fill = !rawFill
+    ? parseColor(outerStyle['color'], ctx.managed)
+    : fillLower === 'none' || fillLower === 'transparent'
+      ? null
+      : fillLower === 'currentcolor'
+        ? parseColor(outerStyle['color'], ctx.managed)
+        : parseColor(rawFill, ctx.managed)
   if (fill) n.fills = [solidPaint(fill)]
-  else {
-    const fallback = parseColor(outerStyle['color'])
-    if (fallback) n.fills = [solidPaint(fallback)]
-  }
-  const strokeColor = path.stroke && path.stroke !== 'none' ? parseColor(path.stroke) : parseColor(outerStyle['border-color'])
+  const rawStroke = path.stroke?.trim()
+  const strokeLower = rawStroke?.toLowerCase()
+  const strokeColor = !rawStroke || strokeLower === 'none' || strokeLower === 'transparent'
+    ? null
+    : strokeLower === 'currentcolor'
+      ? parseColor(outerStyle['color'], ctx.managed)
+      : parseColor(rawStroke, ctx.managed)
   if (strokeColor) {
     const parsedWidth = parsePx(path.strokeWidth)
-    const widthValue = parsedWidth !== null ? parsedWidth : path.strokeWidth === 'thick' ? 2 : 1
-    const value = stroke(strokeColor.color, clampNumber(widthValue, 0.01, 1000))
-    value.paint.opacity = strokeColor.alpha
-    n.strokes = [value]
+    if (parsedWidth === null || parsedWidth > 0) {
+      const widthValue = parsedWidth !== null ? parsedWidth : path.strokeWidth === 'thick' ? 2 : 1
+      const value = stroke(strokeColor.color, clampNumber(widthValue, 0.01, 1000))
+      value.paint.opacity = strokeColor.alpha
+      n.strokes = [value]
+    }
   }
   try {
     const network = pathNetwork(path.d)
@@ -676,11 +700,11 @@ function buildTextNode(
     wrap: true,
     align,
   }
-  const color = parseColor(style.color)
+  const color = parseColor(style.color, ctx.managed)
   n.fills = color ? [solidPaint(color)] : [paint('#111827')]
-  const strokes = borderStrokeFromStyle(style)
+  const strokes = borderStrokeFromStyle(style, ctx.managed)
   if (strokes) n.strokes = [strokes]
-  const effects = parseShadowList(style['box-shadow'])
+  const effects = parseShadowList(style['box-shadow'], ctx.managed)
   if (effects.length) {
     n.effects = effects
     ctx.report.shadowCount += effects.length
@@ -707,16 +731,16 @@ function buildShapeNode(
   const n = node(kind, 0, 0, width, height)
   n.name = name
   n.transform = transformFor(rect, parentRect)
-  const background = pickBackground(style)
+  const background = pickBackground(style, ctx.managed)
   n.fills = background.fills
   if (snapshotNode.image) {
     const image = imagePaint(snapshotNode.image)
     if (image) n.fills = [image]
   }
-  const border = borderStrokeFromStyle(style)
+  const border = borderStrokeFromStyle(style, ctx.managed)
   n.strokes = border ? [border] : []
   n.radii = kind === 'ellipse' ? [0, 0, 0, 0] : radiiInfo.radii
-  const effects = parseShadowList(style['box-shadow'])
+  const effects = parseShadowList(style['box-shadow'], ctx.managed)
   if (effects.length) {
     n.effects = effects
     ctx.report.shadowCount += effects.length
@@ -741,18 +765,18 @@ function buildFrameNode(
   const n = node('frame', 0, 0, width, height)
   n.name = name
   n.transform = transformFor(rect, parentRect)
-  const background = pickBackground(style)
+  const background = pickBackground(style, ctx.managed)
   n.fills = background.fills
   if (snapshotNode.image) {
     const image = imagePaint(snapshotNode.image)
     if (image) n.fills = [image]
   }
-  const border = borderStrokeFromStyle(style)
+  const border = borderStrokeFromStyle(style, ctx.managed)
   n.strokes = border ? [border] : []
   const radiiInfo = parseRadii(style, width, height)
   n.radii = radiiInfo.radii
   n.clip = (style.overflow ?? '').trim().toLowerCase() === 'hidden' || (style.overflow ?? '').trim().toLowerCase() === 'clip' || options.root === true
-  const effects = parseShadowList(style['box-shadow'])
+  const effects = parseShadowList(style['box-shadow'], ctx.managed)
   if (effects.length) {
     n.effects = effects
     ctx.report.shadowCount += effects.length
@@ -842,9 +866,9 @@ function convertSnapshotNode(
       }
       return created[0]
     }
-    const outerBackground = pickBackground(style)
-    const outerBorder = borderStrokeFromStyle(style)
-    const outerEffects = parseShadowList(style['box-shadow'])
+    const outerBackground = pickBackground(style, ctx.managed)
+    const outerBorder = borderStrokeFromStyle(style, ctx.managed)
+    const outerEffects = parseShadowList(style['box-shadow'], ctx.managed)
     const hasOuterSurface = outerBackground.fills.length > 0 || Boolean(outerBorder) || outerEffects.length > 0 || snapshotNode.image !== undefined
     if (!hasOuterSurface) {
       const created: DesignNode[] = []
@@ -867,9 +891,9 @@ function convertSnapshotNode(
   }
 
   const childNodes = snapshotNode.children.filter((child) => child.tag !== 'svg' || !svgNode)
-  const background = pickBackground(style)
-  const border = borderStrokeFromStyle(style)
-  const effects = parseShadowList(style['box-shadow'])
+  const background = pickBackground(style, ctx.managed)
+  const border = borderStrokeFromStyle(style, ctx.managed)
+  const effects = parseShadowList(style['box-shadow'], ctx.managed)
   const radiiInfo = parseRadii(style, rect.width, rect.height)
   const hasSurface = background.fills.length > 0 || Boolean(border) || effects.length > 0 || radiiInfo.radii.some((value) => value > 0) || snapshotNode.image !== undefined || (style.overflow ?? '').trim().toLowerCase() === 'hidden'
 
@@ -914,7 +938,13 @@ function applyVariableBindings(ctx: InsertContext, pageParents: ReturnType<typeo
   const system = ctx.doc.designSystem
   if (!system || !Object.keys(system.variables).length) return
   const variables = Object.entries(system.variables).sort(([aId, a], [bId, b]) => a.name.localeCompare(b.name) || aId.localeCompare(bId))
-  const findVariable = (path: string, value: string | number, modes: Record<string, string>, kindFilter?: 'color' | 'number') => {
+  const findVariable = (
+    path: string,
+    nodeKind: DesignNode['kind'],
+    value: string | number,
+    modes: Record<string, string>,
+    kindFilter?: 'color' | 'number',
+  ) => {
     let kinds: ReturnType<typeof bindingKindsForProperty>
     try {
       kinds = bindingKindsForProperty(path)
@@ -925,6 +955,7 @@ function applyVariableBindings(ctx: InsertContext, pageParents: ReturnType<typeo
       if (variable.kind !== 'color' && variable.kind !== 'number') continue
       if (kindFilter && variable.kind !== kindFilter) continue
       if (!kinds.includes(variable.kind)) continue
+      if (!variableVisibleForBinding(variable, path, nodeKind)) continue
       let resolved: string | number | boolean
       try {
         resolved = variableValue(system, id, modes, new Set<string>(), variable.collection)
@@ -946,7 +977,7 @@ function applyVariableBindings(ctx: InsertContext, pageParents: ReturnType<typeo
     const bindings: Record<string, string> = { ...(node.bindings ?? {}) }
     const bind = (path: string, value: string | number, kind?: 'color' | 'number') => {
       if (Object.hasOwn(bindings, path)) return
-      const variableId = findVariable(path, value, modes, kind)
+      const variableId = findVariable(path, node.kind, value, modes, kind)
       if (!variableId) return
       bindings[path] = variableId
       ctx.report.boundVariables += 1
@@ -1046,17 +1077,18 @@ function buildPreviewLayers(
       }
     }
   }
+  const managed = Boolean(doc.colorManagement)
   const root = node('frame', origin.x, origin.y, width, height)
   const defaultName = PREVIEW_LAYER_TEXT[locale].defaultName
   root.name = cleanName(options.name, defaultName)
   const rootStyle = snapshot.root.style
-  const rootBackground = pickBackground(rootStyle)
+  const rootBackground = pickBackground(rootStyle, managed)
   if (rootBackground.fills.length) root.fills = rootBackground.fills
   else if (snapshot.background) {
-    const parsed = parseColor(snapshot.background)
+    const parsed = parseColor(snapshot.background, managed)
     root.fills = parsed ? [solidPaint(parsed)] : []
   } else root.fills = []
-  const rootBorder = borderStrokeFromStyle(rootStyle)
+  const rootBorder = borderStrokeFromStyle(rootStyle, managed)
   root.strokes = rootBorder ? [rootBorder] : []
   root.radii = parseRadii(rootStyle, width, height).radii
   const rootLayout = layoutFromStyle(rootStyle)
@@ -1072,6 +1104,7 @@ function buildPreviewLayers(
   report.layers.push(root.id)
   const ctx: InsertContext = {
     doc,
+    managed,
     pageId,
     report,
     maxNodes,

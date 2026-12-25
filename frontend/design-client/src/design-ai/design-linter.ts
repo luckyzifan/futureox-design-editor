@@ -305,18 +305,109 @@ function safeVariableValue(
   }
 }
 
-function resolvedNodeFills(node: DesignNode, system: DesignSystem | undefined): readonly Paint[] {
-  const styleId = node.styleRefs?.fills
-  if (styleId && system) {
-    const style = system.styles[styleId]
-    if (style?.kind === 'paint' && Array.isArray(style.value)) return style.value as Paint[]
+function resolveBoundString(
+  system: DesignSystem | undefined,
+  modes: Record<string, string>,
+  ...ids: (string | undefined)[]
+): string | undefined {
+  for (const id of ids) {
+    const value = safeVariableValue(system, id, modes)
+    if (typeof value === 'string') return value
   }
-  return node.fills
+  return undefined
+}
+
+function resolveBoundNumber(
+  system: DesignSystem | undefined,
+  modes: Record<string, string>,
+  ...ids: (string | undefined)[]
+): number | undefined {
+  for (const id of ids) {
+    const value = safeVariableValue(system, id, modes)
+    if (typeof value === 'number' && Number.isFinite(value)) return value
+  }
+  return undefined
+}
+
+function activeSharedStyle(
+  node: DesignNode,
+  system: DesignSystem | undefined,
+  refKey: 'fills' | 'textStyle',
+  expectedKind: 'paint' | 'text',
+): DesignSystem['styles'][string] | undefined {
+  if (!system) return undefined
+  if (refKey === 'fills' && node.sketchLayerStyleOverridden) return undefined
+  if (refKey === 'textStyle' && node.sketchTextStyleOverridden) return undefined
+  const styleId = node.styleRefs?.[refKey]
+  if (!styleId) return undefined
+  const style = system.styles[styleId]
+  return style?.kind === expectedKind ? style : undefined
+}
+
+function sharedStyleValueObject(
+  style: DesignSystem['styles'][string] | undefined,
+): Record<string, unknown> | undefined {
+  if (!style || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) return undefined
+  return style.value as Record<string, unknown>
+}
+
+function resolvedNodeFills(
+  node: DesignNode,
+  system: DesignSystem | undefined,
+): { fills: readonly Pick<Paint, 'kind' | 'visible' | 'color' | 'opacity'>[]; styleBindings?: Record<string, string> } {
+  const paintStyle = activeSharedStyle(node, system, 'fills', 'paint')
+  const textStyle = node.kind === 'text' ? activeSharedStyle(node, system, 'textStyle', 'text') : undefined
+  const textVal = sharedStyleValueObject(textStyle)
+  if (textVal && textVal.includeColor !== false && typeof textVal.color === 'string' && textVal.color.length > 0) {
+    return {
+      fills: [{ kind: 'solid', color: textVal.color, opacity: 1, visible: true }],
+      styleBindings: paintStyle?.bindings,
+    }
+  }
+  if (paintStyle && Array.isArray(paintStyle.value)) {
+    return { fills: paintStyle.value as Paint[], styleBindings: paintStyle.bindings }
+  }
+  return { fills: node.fills }
 }
 
 function effectiveNodeOpacity(node: DesignNode, system: DesignSystem | undefined, modes: Record<string, string>): number {
-  const value = safeVariableValue(system, node.bindings?.opacity, modes)
-  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : node.opacity ?? 1
+  const textStyle = node.kind === 'text' ? activeSharedStyle(node, system, 'textStyle', 'text') : undefined
+  const bound = resolveBoundNumber(system, modes, node.bindings?.opacity, textStyle?.bindings?.opacity)
+  if (bound !== undefined) return Math.max(0, Math.min(1, bound))
+  const fillStyleId = !node.sketchLayerStyleOverridden ? node.styleRefs?.fills : undefined
+  const sharedCtx = fillStyleId
+    ? (system?.sketchContainers?.sharedStyleContext as Record<string, { opacity?: unknown }> | undefined)?.[fillStyleId]
+    : undefined
+  if (typeof sharedCtx?.opacity === 'number' && Number.isFinite(sharedCtx.opacity) && sharedCtx.opacity >= 0 && sharedCtx.opacity <= 1) {
+    return sharedCtx.opacity
+  }
+  return node.opacity ?? 1
+}
+
+function effectiveTextTypography(
+  node: DesignNode,
+  system: DesignSystem | undefined,
+  modes: Record<string, string>,
+): { fontSize: number; weight: number } {
+  const textStyle = activeSharedStyle(node, system, 'textStyle', 'text')
+  const styleVal = sharedStyleValueObject(textStyle)
+  const boundFontSize = resolveBoundNumber(system, modes, node.bindings?.fontSize, textStyle?.bindings?.fontSize)
+  const styleFontSize =
+    typeof styleVal?.fontSize === 'number' && Number.isFinite(styleVal.fontSize) && styleVal.fontSize > 0 && styleVal.fontSize <= 1e7
+      ? styleVal.fontSize
+      : undefined
+  const fontSize = boundFontSize !== undefined
+    ? Math.max(1, Math.min(4096, boundFontSize))
+    : (styleFontSize ?? (Number.isFinite(node.fontSize) ? node.fontSize : 14))
+  const boundWeight = resolveBoundNumber(
+    system,
+    modes,
+    node.bindings?.['textStyle.weight'],
+    textStyle?.bindings?.['textStyle.weight'],
+  )
+  const styleWeight = typeof styleVal?.weight === 'number' && Number.isFinite(styleVal.weight) ? styleVal.weight : undefined
+  const weight = boundWeight ?? styleWeight ?? (typeof node.textStyle?.weight === 'number' && Number.isFinite(node.textStyle.weight) ? node.textStyle.weight : 400)
+  return { fontSize, weight }
 }
 
 function topVisibleSolidFill(
@@ -325,18 +416,23 @@ function topVisibleSolidFill(
   modes: Record<string, string>,
   settings: ColorSettings | undefined,
 ): Rgba | null {
-  const fills = resolvedNodeFills(node, system)
+  const { fills, styleBindings } = resolvedNodeFills(node, system)
   if (!Array.isArray(fills) || fills.length === 0) return null
   const nodeOpacity = effectiveNodeOpacity(node, system, modes)
   for (let i = fills.length - 1; i >= 0; i--) {
     const p = fills[i]
     if (!p || !p.visible || p.kind !== 'solid') continue
-    const boundColor = safeVariableValue(system, node.bindings?.[`fills.${i}.color`], modes)
-    const effectiveColor = typeof boundColor === 'string' ? boundColor : p.color
+    const effectiveColor =
+      resolveBoundString(system, modes, node.bindings?.[`fills.${i}.color`], styleBindings?.[`fills.${i}.color`]) ?? p.color
     const base = parseContrastColor(effectiveColor, settings)
     if (!base) continue
-    const boundFillOpacity = safeVariableValue(system, node.bindings?.[`fills.${i}.opacity`], modes)
-    const fillOpacity = typeof boundFillOpacity === 'number' && Number.isFinite(boundFillOpacity)
+    const boundFillOpacity = resolveBoundNumber(
+      system,
+      modes,
+      node.bindings?.[`fills.${i}.opacity`],
+      styleBindings?.[`fills.${i}.opacity`],
+    )
+    const fillOpacity = boundFillOpacity !== undefined
       ? Math.max(0, Math.min(1, boundFillOpacity))
       : (p.opacity ?? 1)
     const alpha = Math.max(0, Math.min(1, base.a * fillOpacity * nodeOpacity))
@@ -365,7 +461,7 @@ function worstTextContrast(
   const runs = node.textRuns
   if (!runs?.length) { consider(own, fontSize, weight); return worst }
   const text = node.text || ''
-  const nonSolid = resolvedNodeFills(node, system)?.some(p => p.visible && p.opacity > 0 && p.kind !== 'solid')
+  const nonSolid = resolvedNodeFills(node, system).fills?.some(p => p.visible && p.opacity > 0 && p.kind !== 'solid')
   const opacity = effectiveNodeOpacity(node, system, modes)
   let end = 0
   for (const [index, run] of runs.entries()) {
@@ -486,8 +582,7 @@ export function lintDesignDocument(
 
       // 1. Text typography, contrast, placeholder copy, and emoji overuse.
       if (node.kind === 'text') {
-        const fontSize = Number.isFinite(node.fontSize) ? node.fontSize : 14
-        const weight = node.textStyle?.weight ?? 400
+        const { fontSize, weight } = effectiveTextTypography(node, doc.designSystem, modes)
         if (fontSize < 12) {
           push({
             rule: 'min-font-size',
@@ -553,11 +648,15 @@ export function lintDesignDocument(
       // 3. Auto-layout 4px rhythm grid check.
       if (node.layout && node.layout.mode !== 'none') {
         const offValues: string[] = []
-        if (!isMultipleOf4(node.layout.gap)) offValues.push(`gap=${node.layout.gap}`)
-        if (!isMultipleOf4(node.layout.lineGap)) offValues.push(`lineGap=${node.layout.lineGap}`)
+        const effectiveGap = resolveBoundNumber(doc.designSystem, modes, node.bindings?.['layout.gap']) ?? node.layout.gap
+        const effectiveLineGap = resolveBoundNumber(doc.designSystem, modes, node.bindings?.['layout.lineGap']) ?? node.layout.lineGap
+        if (!isMultipleOf4(effectiveGap)) offValues.push(`gap=${effectiveGap}`)
+        if (!isMultipleOf4(effectiveLineGap)) offValues.push(`lineGap=${effectiveLineGap}`)
         if (Array.isArray(node.layout.padding)) {
           node.layout.padding.forEach((p, idx) => {
-            if (!isMultipleOf4(p)) offValues.push(`padding[${idx}]=${p}`)
+            const effectivePadding =
+              resolveBoundNumber(doc.designSystem, modes, node.bindings?.[`layout.padding.${idx}`]) ?? p
+            if (!isMultipleOf4(effectivePadding)) offValues.push(`padding[${idx}]=${effectivePadding}`)
           })
         }
         if (offValues.length > 0) {
@@ -623,10 +722,11 @@ export function lintDesignDocument(
     if (budgetExhausted) break
     const pageColor = parseContrastColor(page.background, doc.colorManagement) ?? DEFAULT_CANVAS_BG
     const pageBg = composition !== 'legacy-srgb' && pageColor.a < 1 ? compositeOver(pageColor, DEFAULT_CANVAS_BG, composition) : pageColor
+    const pageModes = doc.designSystem && page.variableModes ? { ...baseModes, ...page.variableModes } : baseModes
     for (const rootId of page.children || []) {
       if (budgetExhausted) break
       const root = doc.nodes[rootId]
-      if (root) inspectNode(root, pageBg, baseModes, filterSet === null)
+      if (root) inspectNode(root, pageBg, pageModes, filterSet === null)
     }
   }
 

@@ -820,8 +820,10 @@ export function commitEditedBitmapToLayer(
 ): boolean {
   if (!nextDataUrl.startsWith('data:image/png;base64,')) return false
   if (editor.state.busy || editor.interactionActive || editor.readOnly || !commitPendingEdits(editor)) return false
-  const existing = editor.state.doc.nodes[target.nodeId]
-  if (!existing || !primaryImageFill(existing, target.paintId)) return false
+  const doc = editor.state.doc
+  const existing = doc.nodes[target.nodeId]
+  if (!isBitmapLayer(existing) || !primaryImageFill(existing, target.paintId)) return false
+  if (isEffectivelyLocked(doc, target.nodeId, editor.parentMap(doc))) return false
 
   const result = editor.change(
     crop ? '裁剪位图选区' : '编辑位图像素',
