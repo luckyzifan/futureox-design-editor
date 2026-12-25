@@ -540,6 +540,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     : ['copy-as', 'selection', 'boolean']
   const visibleItems = items.filter((item, index) =>
     !foldedGroups.includes(item.group) || !state.selection.length || items.findIndex(other => other.group === item.group) === index)
+  const hasTransformGroup = state.selection.length > 0 && visibleItems.some(item => foldedGroups.includes(item.group) && item.group === 'transform')
   const commands = visibleItems.map(item => item.command)
   const menuLabel = origin === 'layers' ? text.layerMenu : origin === 'inspector' ? text.layerActions : text.menu
   // Context AI rows (Figma 126 selection parity): rename, rewrite/shorten/
@@ -774,7 +775,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
             {separator && <div role="separator" />}
             {item.command === 'move-to-page' ? pagePicker(!!item.disabled) : menuCommand(item)}
           </div>
-        })}</>}
+        })}{figma && origin === 'layers' && !hasTransformGroup && layerTreeButtons && <><div role="separator" />{layerTreeButtons}</>}</>}
         {figma && !empty && moveToPageIndex(commands) >= commands.length && pluginsMenuIndex(commands) >= commands.length && <>
           <div role="separator" />
           {pluginPicker}

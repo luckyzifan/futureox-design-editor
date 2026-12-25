@@ -4,7 +4,7 @@ import { node, uid, type DesignDocument, type DesignNode, type Matrix, type Poin
 import { allParents, multiply, translate, worldMatrix } from './geometry'
 import { instanceReferences } from './components'
 import type { DesignDependencyMap } from './design-system'
-import type { Interaction, Prototype, PrototypeAction } from './prototype'
+import { normalizedOverrideInteractions, type Interaction, type Prototype, type PrototypeAction } from './prototype'
 import type { AnimationClip } from './animation'
 import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
 import { remapPrototypeClipIds } from './prototype-clip-remap'
@@ -18,17 +18,39 @@ const variableTarget = (action: { target?: string; targetVariable?: string; targ
 const actionLists = (event: { actions: PrototypeAction[]; endActions?: PrototypeAction[] }) =>
   event.endActions?.length ? [event.actions, event.endActions] : [event.actions]
 
-/** A one-to-one paste replacement has an unambiguous root successor. Only
- * authored node targets and flow starts are remapped. Unknown descendant
- * references are still protected by the ordinary removal guard. */
+/** Actions that target any layer kind (unlike frame/screen/variant targets). */
+const anyKindTargetActions = new Set<PrototypeAction['kind']>(['scroll-to', 'set-visibility', 'media'])
+
+function pasteReplaceActionCompatible(action: PrototypeAction, oldNode: DesignNode, newNode: DesignNode): boolean {
+  return oldNode.kind === newNode.kind || anyKindTargetActions.has(action.kind)
+}
+
+/** A one-to-one paste replacement has an unambiguous root successor. Both
+ * top-level interactions and component-instance prototype overrides are
+ * remapped; cross-kind replacements remap generic layer targets (scroll-to,
+ * set-visibility, media) while keeping screen/variant targets kind-matched. */
 export function remapPasteReplacePrototypeTarget(doc: DesignDocument, oldId: string, newId: string) {
+  const oldNode = doc.nodes[oldId], newNode = doc.nodes[newId]
+  if (!oldNode || !newNode) return
+  const sameKind = oldNode.kind === newNode.kind
+  const remapEvents = (events: Interaction[]) => {
+    for (const event of events) for (const list of actionLists(event)) for (const action of allActions(list))
+      if (nodeActions.has(action.kind) && action.target === oldId && pasteReplaceActionCompatible(action, oldNode, newNode))
+        action.target = newId
+  }
   const p = doc.prototype
-  if (!p || !doc.nodes[oldId] || doc.nodes[oldId].kind !== doc.nodes[newId]?.kind) return
-  if (p.startNode === oldId) p.startNode = newId
-  for (const flow of p.flows ?? []) if (flow.startNode === oldId) flow.startNode = newId
-  for (const events of Object.values(p.interactions)) for (const event of events)
-    for (const list of actionLists(event)) for (const action of allActions(list))
-      if (nodeActions.has(action.kind) && action.target === oldId) action.target = newId
+  if (p) {
+    if (sameKind && p.startNode === oldId) p.startNode = newId
+    if (sameKind) for (const flow of p.flows ?? []) if (flow.startNode === oldId) flow.startNode = newId
+    for (const events of Object.values(p.interactions)) remapEvents(events)
+  }
+  for (const candidate of Object.values(doc.nodes)) {
+    if (!candidate.instance) continue
+    for (const fields of Object.values(candidate.instance.overrides)) {
+      const events = normalizedOverrideInteractions(fields)
+      if (events?.length) remapEvents(events)
+    }
+  }
 }
 
 /** Mirrors the authored component dependency closure used by importDependencies,
@@ -67,11 +89,29 @@ function componentDependencies(source: DesignDocument, selected: DesignNode[]) {
 export function captureClipboardSemantics(
   source: DesignDocument, nodes: DesignNode[], roots: string[],
   { cut = false, external = true, rejectExternalTargets = external, replaceRootTargets }:
-    { cut?: boolean; external?: boolean; rejectExternalTargets?: boolean; replaceRootTargets?: ReadonlySet<string> } = {},
+    { cut?: boolean; external?: boolean; rejectExternalTargets?: boolean; replaceRootTargets?: ReadonlySet<string> | ReadonlyMap<string, DesignNode> } = {},
 ): ClipboardSemantics {
   const selected = new Set(nodes.map(n => n.id)), variables = new Set<string>(), collectionModes = new Map<string, string>(), retainedTargets = new Set<string>()
-  if (cut) for (const n of Object.values(source.nodes)) if (!selected.has(n.id) && instanceReferences(source,n).some(id => selected.has(id)))
-    throw new Error('仍有选区外实例依赖所选主组件，剪切会断开组件关系；请一并选择实例或改用复制')
+  const canReplaceTarget = (targetId: string, action?: PrototypeAction): boolean => {
+    if (!replaceRootTargets) return false
+    if (!('get' in replaceRootTargets)) return replaceRootTargets.has(targetId)
+    const replacement = replaceRootTargets.get(targetId), oldNode = source.nodes[targetId]
+    if (!replacement || !oldNode) return false
+    return action ? pasteReplaceActionCompatible(action, oldNode, replacement) : oldNode.kind === replacement.kind
+  }
+  if (cut) {
+    for (const n of Object.values(source.nodes)) if (!selected.has(n.id) && instanceReferences(source,n).some(id => selected.has(id)))
+      throw new Error('仍有选区外实例依赖所选主组件，剪切会断开组件关系；请一并选择实例或改用复制')
+    if (replaceRootTargets) {
+      const start = source.prototype?.startNode
+      if (start && selected.has(start) && !canReplaceTarget(start))
+        throw new Error('选区外的原型交互仍指向这些图层，剪切会破坏原型；请一并选择关联图层或改用复制')
+      if (source.prototype?.flows?.some(flow => selected.has(flow.startNode) && !canReplaceTarget(flow.startNode)))
+        throw new Error('选区外的原型交互仍指向这些图层，剪切会破坏原型；请一并选择关联图层或改用复制')
+    }
+  }
+  const hasBlockedExternalTarget = (events: readonly Interaction[]) => events.some(event => actionLists(event).some(list =>
+    allActions(list).some(action => nodeActions.has(action.kind) && !!action.target && selected.has(action.target) && !canReplaceTarget(action.target, action))))
   const interactions: NonNullable<DesignDocument['prototype']>['interactions'] = {}
   for (const [id, events] of Object.entries(source.prototype?.interactions || {})) {
     if (selected.has(id)) {
@@ -97,9 +137,18 @@ export function captureClipboardSemantics(
         }
       }
       interactions[id] = cloneValue(events)
-    } else if (cut && events.some(event => actionLists(event).some(list =>
-      allActions(list).some(action => nodeActions.has(action.kind) && !!action.target && selected.has(action.target) && !replaceRootTargets?.has(action.target))))) {
+    } else if (cut && hasBlockedExternalTarget(events)) {
       throw new Error('选区外的原型交互仍指向这些图层，剪切会破坏原型；请一并选择关联图层或改用复制')
+    }
+  }
+  if (cut) {
+    for (const candidate of Object.values(source.nodes)) {
+      if (selected.has(candidate.id) || !candidate.instance) continue
+      for (const fields of Object.values(candidate.instance.overrides)) {
+        const events = normalizedOverrideInteractions(fields)
+        if (events?.length && hasBlockedExternalTarget(events))
+          throw new Error('选区外的原型交互仍指向这些图层，剪切会破坏原型；请一并选择关联图层或改用复制')
+      }
     }
   }
   // An internal duplicate does not create or replace a document-wide start.

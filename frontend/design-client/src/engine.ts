@@ -101,6 +101,7 @@ import { hasInvalidMotionPathTrim } from './motion-tracks'
 import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema39 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics, remapPasteReplacePrototypeTarget } from './clipboard-semantics'
+import { buildPasteStructureProbe, canPasteIntoContainer } from './paste-structure-probe'
 import { remapCopiedConnector } from './clipboard-core'
 import { captureClipboardSourceParents, hasRestorableCutParent, restoreCutParentId } from './clipboard-cut-parents'
 import { applyEditableNetwork, editableNetwork, editablePointNetwork } from './editable-network'
@@ -3972,55 +3973,6 @@ export class Editor {
       this.duplicateOffset = 10
     } finally { activateDocumentFonts(this.state.doc) }
   }
-  /** Build a detached structural probe of the clipboard roots so paste targets
-   * reuse canReparentRoots without mutating authored documents. A single main
-   * component root is inserted as an instance (matching paste's component
-   * branch), so a component set still rejects it as a non-component child. */
-  private pasteStructureProbe(before: DesignDocument, content: {
-    nodes: Record<string, DesignNode>
-    roots: string[]
-    document: DesignDocument
-  }) {
-    const firstRoot = content.roots.length === 1 ? content.nodes[content.roots[0]] : undefined
-    const promoteComponent = !!firstRoot?.component && !firstRoot.componentSet
-    const used = new Set<string>()
-    let next = 0
-    const fresh = (tag: string) => {
-      let id = ''
-      do { id = `__paste_probe_${tag}_${++next}` } while (Object.hasOwn(before.nodes, id) || used.has(id))
-      used.add(id)
-      return id
-    }
-    const nodes: Record<string, DesignNode> = { ...before.nodes }
-    const build = (sourceId: string): string => {
-      const source = content.nodes[sourceId] ?? content.document.nodes[sourceId]
-      if (!source) return sourceId
-      const id = fresh('n')
-      const children = source.children.map(child => content.nodes[child] || content.document.nodes[child] ? build(child) : child)
-      nodes[id] = { ...source, id, children }
-      return id
-    }
-    const roots: string[] = []
-    for (const root of content.roots) {
-      const id = build(root)
-      if (promoteComponent && root === content.roots[0]) {
-        const definition = nodes[id]
-        const instanceId = fresh('inst')
-        nodes[instanceId] = {
-          ...definition,
-          id: instanceId,
-          component: undefined,
-          componentSet: undefined,
-          componentKey: undefined,
-          children: [],
-          instance: { componentId: id, overrides: {}, propertyValues: {} },
-        }
-        roots.push(instanceId)
-      } else roots.push(id)
-    }
-    const doc = { ...before, nodes } as DesignDocument
-    return { doc, roots, parents: allParents(doc) }
-  }
   pasteToSelection(replace = false, inPlace = false) {
     const action = beginEditorAction(this, CanvasAction.paste, ActionSource.unknown, 225)
     try {
@@ -4061,7 +4013,7 @@ export class Editor {
         if(n.locked || n.instanceOrigin || (n.instance && (!replace || id!==target))){this.notify('不能向锁定图层或组件实例内部粘贴新结构');return}
       }
     }
-    const structure = this.pasteStructureProbe(before, content)
+    const structure = buildPasteStructureProbe(before, content)
     if (replace) {
       for (const target of targets) {
         const destination = parents.get(target)
@@ -4080,7 +4032,8 @@ export class Editor {
         targets = allowed
       }
     }
-    const replaceRootTargets = new Set(replace && structure.roots.length === 1 ? targets.filter(id => before.nodes[id]?.kind === structure.doc.nodes[structure.roots[0]]?.kind) : [])
+    const probeReplacement = structure.roots.length === 1 ? structure.doc.nodes[structure.roots[0]] : undefined
+    const replaceRootTargets = new Map(replace && probeReplacement ? targets.map(id => [id, probeReplacement] as const) : [])
     if(replace) {
       const removed:DesignNode[]=[]
       const visit=(id:string)=>{removed.push(before.nodes[id]);before.nodes[id].children.forEach(visit)}
@@ -4127,7 +4080,7 @@ export class Editor {
             return (n.network?kernelBounds(n,matrix):null) || bounds(boxPoints({x:0,y:0,width:n.width,height:n.height}).map(p=>apply(matrix,p)))
           }
           const localBounds=unionBounds(roots.map(id=>measure(id,identity())))
-          const targetBounds=replace?bounds(boxPoints({x:0,y:0,width:box.width,height:box.height}).map(p=>apply(box.transform,p))):null
+          const targetBounds=replace?measure(target,identity()):null
           const outsideX=content.roots.some(id=>content.placements?.[id]?.outsideX),outsideY=content.roots.some(id=>content.placements?.[id]?.outsideY)
           const { dx, dy } = pastePlacementOffset({ centerBox, replace, targetBounds, outsideX, outsideY, localBounds, box, step })
           const destinationNode = before.nodes[destination]
@@ -4169,7 +4122,7 @@ export class Editor {
           if (insideComponent) Components.stripCopiedComponentKeys(d.nodes, roots)
           if (sketch && !replace && !inPlace) tileSketchSection(d, destination, roots, parents)
           if (!replace && !sketch) numberFigmaSiblingCopies(d, content.roots, roots)
-          if (replaceRootTargets.has(target)) { if (roots.length !== 1 || d.nodes[target]?.kind !== d.nodes[roots[0]]?.kind) throw new Error('粘贴替换无法确认原型目标'); remapPasteReplacePrototypeTarget(d, target, roots[0]) }
+          if (replaceRootTargets.has(target)) { if (roots.length !== 1 || d.nodes[roots[0]]?.kind !== replaceRootTargets.get(target)?.kind) throw new Error('粘贴替换无法确认原型目标'); remapPasteReplacePrototypeTarget(d, target, roots[0]) }
         },roots)
         if(!roots.every(id=>this.parentMap().get(id)===destination))throw new Error(this.state.message)
         selection.push(...roots)
@@ -4356,9 +4309,15 @@ export class Editor {
       this.notify('粘贴位置无效'); return
     }
     const content = this.clipboard
+    const internal = content.sourceSession === this.sessionEpoch && content.document.id === this.state.doc.id
+    let semantics: ReturnType<typeof captureClipboardSemantics>
+    try { semantics = captureClipboardSemantics(content.document, Object.values(content.nodes), content.roots, { external: !internal }) }
+    catch (error) { this.notify(error instanceof Error ? error.message : String(error)); return }
+    const promoteComponent = content.roots.length === 1 && !!content.nodes[content.roots[0]]?.component && !content.nodes[content.roots[0]].componentSet && !hasClipboardSemantics(semantics)
     const pastedRoots = content.pastedRoots
     const openContainer = this.openContainerSelection()
-    const placeIn = position && nestInSelection && interfacePreference.getSnapshot().uiMode === 'figma'
+    const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+    let placeIn = position && nestInSelection && !sketch
       ? this.figmaPasteFrame(position)
       : inPlace && !position && nestInSelection
         ? ((openContainer && !pastedRoots?.has(openContainer) ? openContainer : undefined) ??
@@ -4366,6 +4325,7 @@ export class Editor {
         : !inPlace && !position && nestInSelection
           ? this.activePasteContainer(content.roots, content.nodes, pastedRoots)
           : undefined
+    if (placeIn && !canPasteIntoContainer(this.state.doc, placeIn, content, promoteComponent, sketch)) placeIn = undefined
     // Mac Paste Over Selection / paste-in-place keeps a multi-parent copy
     // under each source frame. A single selected container still receives it.
     if (inPlace && !position && nestInSelection && !placeIn && this.pasteUnderSourceParents(content, this.state.doc, 0, false)) return
@@ -4381,10 +4341,6 @@ export class Editor {
       }))
       delta = { x: position.x - box.x, y: position.y - box.y }
     }
-    const internal = content.sourceSession === this.sessionEpoch && content.document.id === this.state.doc.id
-    let semantics: ReturnType<typeof captureClipboardSemantics>
-    try { semantics = captureClipboardSemantics(content.document, Object.values(content.nodes), content.roots, { external: !internal }) }
-    catch (error) { this.notify(error instanceof Error ? error.message : String(error)); return }
     if (content.roots.length === 1 && content.nodes[content.roots[0]].component && !hasClipboardSemantics(semantics)) {
       const source = content.nodes[content.roots[0]], componentDelta = !placeIn && !position && !inPlace && content.document === this.state.doc ? componentInstancePasteDelta(content.document, source, delta) : delta
       let created = ''

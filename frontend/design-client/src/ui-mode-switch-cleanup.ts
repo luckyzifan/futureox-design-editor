@@ -21,14 +21,16 @@ export function resetUiModeRuntime(editor: Editor, uiMode?: UiMode) {
   // Dev Mode's read-only gate belongs to the Figma layout; dropping the reason
   // leaves file locks and other restrictions stacked on the editor intact.
   editor.setMutationRestriction(undefined, 'figma-dev')
+  if (editor.selectionPivot) editor.setSelectionPivot(null)
   const state = editor.state
   if (state.commentDraft !== undefined || state.commentSelection !== undefined ||
       state.sketchFadeEdit !== undefined || state.alignmentReference !== undefined ||
-      (uiMode === 'figma' && state.grid) ||
+      (uiMode === 'figma' && state.grid) || state.showOverview ||
       state.message || state.messagePresentation !== undefined)
     editor.set({
       commentDraft: undefined, commentSelection: undefined, sketchFadeEdit: undefined,
       alignmentReference: undefined, ...(uiMode === 'figma' ? { grid: false } : {}),
+      ...(state.showOverview ? { showOverview: false } : {}),
       message: '', messagePresentation: undefined,
     })
 }

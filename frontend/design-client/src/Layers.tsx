@@ -545,6 +545,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const [focused, setFocused] = useState<string | null>(null)
   const [drop, setDrop] = useState<{ id: string | null; position: LayerDropTarget } | null>(null)
   const [dragRow, setDragRow] = useState<string | null>(null)
+  const [dragFocusSelection, setDragFocusSelection] = useState<readonly string[] | null>(null)
   const sweep = useRef<{ pointer: number; kind: 'locked' | 'visible'; value: boolean; ids: string[]; session: number; page: string; document: string; revision: number } | null>(null)
   const [sweepView, setSweepView] = useState<typeof sweep.current>(null)
   const [layerDropPage, setLayerDropPage] = useState<string>()
@@ -561,7 +562,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (!selectionAnchor.current || !s.selection.includes(selectionAnchor.current))
       selectionAnchor.current = s.selection.at(-1) ?? null
   }, [s.selection, s.doc.id, s.page])
-  const dragged = useRef<{ session: number; page: string; document: string; ids: string[]; pageSelection?: string[]; revision?: number } | null>(null)
+  const dragged = useRef<{ session: number; page: string; document: string; ids: string[]; pageSelection?: string[]; focusSelection?: string[]; revision?: number } | null>(null)
   useEffect(() => {
     const clear = () => { if (editor.state.hoverSource === 'layers') editor.hoverLayer(null, 'layers') }
     window.addEventListener('blur', clear)
@@ -629,7 +630,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const cancelPointerDrag = (keepRange = false) => {
     stopAutoScroll()
     const active = pointerDrag.current, payload = dragged.current
-    pointerDrag.current = null; dragged.current = null; setDrop(null); setDragRow(null)
+    pointerDrag.current = null; dragged.current = null; setDrop(null); setDragRow(null); setDragFocusSelection(null)
     setLayerDropPage(undefined)
     try {
       if (active?.target.hasPointerCapture?.(active.pointer)) active.target.releasePointerCapture?.(active.pointer)
@@ -653,19 +654,27 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   useEffect(() => () => { stopAutoScroll(); clearTrailingClickSuppression() }, [])
   // Window pointer/blur/escape listeners are owned alongside sweep & drag handlers below.
   const rowIndexRef = useRef<Map<string, number>>(new Map())
+  const rowHasVisibleChildren = (index: number | undefined, currentRows: readonly { id: string; depth: number }[]) => {
+    if (index === undefined || index < 0 || index >= currentRows.length) return false
+    const next = currentRows[index + 1]
+    return !!next && next.depth > currentRows[index].depth
+  }
   const rowExpandedNow = (target: string) => {
     if (activeTypeFilters) return false
     const node = projectedNode(editor.state.doc, target)
     if (!node) return false
     const index = rowIndexRef.current.get(target)
     const row = index === undefined ? undefined : rowsRef.current[index]
-    return (uiMode === 'sketch' && !!layerQuery.trim()) || layerExpanded(node, row?.depth ?? 0, expansion)
+    if (layerQuery.trim()) return rowHasVisibleChildren(index, rowsRef.current)
+    return layerExpanded(node, row?.depth ?? 0, expansion)
   }
   const rowDropPosition = (target: string, node: DesignNode, fraction: number, expanded: boolean, draggedIds: readonly string[]): LayerDropTarget => {
     const insideContainer = !activeTypeFilters && container(node)
     const position = layerDropPosition(insideContainer, fraction, expanded)
-    if (uiMode === 'sketch' && !insideContainer && fraction >= 0.25 && fraction <= 0.75 &&
-        sketchUnionDropOperands(editor.state.doc, editor.state.page, draggedIds, target, editor.parentMap())) return 'union'
+    const parents = editor.parentMap()
+    const unionCrossParentBlocked = activeTypeFilters && draggedIds.some(id => parents.get(id) !== parents.get(target))
+    if (uiMode === 'sketch' && !insideContainer && !unionCrossParentBlocked && fraction >= 0.25 && fraction <= 0.75 &&
+        sketchUnionDropOperands(editor.state.doc, editor.state.page, draggedIds, target, parents)) return 'union'
     return position
   }
   const resolvePointerRowDrop = (host: HTMLDivElement, bounds: DOMRect, clientX: number, clientY: number, draggedIds: readonly string[]) => {
@@ -716,7 +725,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       return
     }
     active.unionTarget = undefined
-    active.plan = layerDropPlan(editor.state.doc, editor.state.page, payload.ids, target, position, editor.parentMap(), visualFlow)
+    active.plan = dropPlan(target, position)
     setDrop(active.plan ? { id: target, position } : null)
   }
   const dragEdgeZone = 24
@@ -824,7 +833,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       return
     }
     const wasMoved = active.moved
-    if (!wasMoved) editor.select(payload.pageSelection ?? payload.ids)
+    if (!wasMoved) {
+      setDragFocusSelection(payload.focusSelection ?? [...editor.state.selection])
+      editor.select(payload.pageSelection ?? payload.ids)
+    }
     active.moved = true
     // Sketch external drag-out: dragging an exportable layer (or holding ⌥ for PDF)
     // outside the window hands off to Electron's native `startDrag` instead of
@@ -1096,11 +1108,12 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   )
   const allRows = activeTypeFilters ? filteredRows : unfilteredRows
   const rows = useMemo(() => {
-    if (!filterRelated || !s.selection.length) return allRows
+    const focusSelection = dragFocusSelection ?? s.selection
+    if (!filterRelated || !focusSelection.length) return allRows
     // Focus applies inside an enclosing frame (or section). Selecting the frame
     // itself keeps its siblings available in the list.
-    return relatedLayerRows(s.doc, allRows, s.selection, editor.parentMap(s.doc), activeTypeFilters)
-  }, [activeTypeFilters, allRows, editor, filterRelated, s.doc, s.selection])
+    return relatedLayerRows(s.doc, allRows, focusSelection, editor.parentMap(s.doc), activeTypeFilters)
+  }, [activeTypeFilters, allRows, dragFocusSelection, editor, filterRelated, s.doc, s.selection])
   rowsRef.current = rows
   const maxLayerDepth = useMemo(() => rows.reduce((max, row) => Math.max(max, row.depth), 0), [rows])
   const sketchBreadcrumb = useMemo(() => {
@@ -1209,8 +1222,19 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   // input actually mounts instead of leaving renamingLayer stuck (#5022).
   const renamingRevealPending = useRef<string | null>(null)
   useEffect(() => {
+    if (!devMode) return
+    if (editor.state.renamingLayer) editor.set({ renamingLayer: null })
+    cancelPointerDragRef.current()
+    cancelSweepRef.current()
+  }, [devMode, editor])
+  useEffect(() => {
     if (!renaming) {
       renamingRevealPending.current = null
+      return
+    }
+    if (devMode) {
+      renamingRevealPending.current = null
+      editor.set({ renamingLayer: null })
       return
     }
     const parents = editor.parentMap(s.doc)
@@ -1334,7 +1358,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     // Figma and Sketch chain Tab through the visible rows: commit the open
     // name, select the adjacent layer and open its rename field. The sibling
     // hover toggles never take focus.
-    if (editor.interactionActive || editor.state.busy) return
+    if (devMode || editor.interactionActive || editor.state.busy) return
     const at = rowIndex.get(from) ?? -1
     if (at < 0) return
     if (!commitPendingEdits(editor)) return
@@ -1364,7 +1388,13 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   function dropPlan(id: string | null, position: LayerDropPosition) {
     const payload = dragged.current
     if (!payload || payload.session !== editor.sessionGeneration || payload.page !== editor.state.page || payload.document !== editor.state.doc.id) return
-    return layerDropPlan(editor.state.doc, editor.state.page, payload.ids, id, position, editor.parentMap(), visualFlow)
+    const parents = editor.parentMap()
+    const plan = layerDropPlan(editor.state.doc, editor.state.page, payload.ids, id, position, parents, visualFlow)
+    // Type-filtered views flatten layers from hidden containers to depth 0.
+    // Allow same-parent reordering, but never silently reparent across
+    // hidden/invisible containers (#6628).
+    if (plan && activeTypeFilters && payload.ids.some(rootId => parents.get(rootId) !== plan.parent)) return
+    return plan
   }
   function notifyLockedDrag(ids: readonly string[]) {
     const doc = editor.state.doc, map = editor.parentMap()
@@ -1823,6 +1853,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
               shownHidden = !ownVisible || inheritedHidden,
               selected = selectionSet.has(id),
               expanded = layerExpanded(n, depth, expansion),
+              visibleExpanded = !activeTypeFilters && (layerQuery.trim() ? rowHasVisibleChildren(start + offset, rows) : expanded),
               sketchSet = uiMode === 'sketch' && (n.componentSet || dormantVariantSet(s.doc,n)),
               startFrame = uiMode === 'sketch' && isSketchStartFrame(s.doc, id),
               overlayFrame = uiMode === 'sketch' && n.kind === 'frame' && !!sketchOverlay(s.doc, n),
@@ -1846,7 +1877,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 aria-label={n.name}
                 aria-selected={selected}
                 aria-level={depth + 1}
-                aria-expanded={n.children.length && !activeTypeFilters ? !!layerQuery.trim() || expanded : undefined}
+                aria-expanded={n.children.length && !activeTypeFilters ? visibleExpanded : undefined}
                 onKeyDown={(e) => {
                   if (e.target !== e.currentTarget) return
                   const plainKey = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
@@ -1955,7 +1986,8 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   const selected = editor.state.selection.includes(id)
                   dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id,
                     ids: orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id)), revision: editor.state.version,
-                    pageSelection: selected ? [...editor.state.selection] : [id] }
+                    pageSelection: selected ? [...editor.state.selection] : [id],
+                    focusSelection: [...editor.state.selection] }
                   const fromName = uiMode === 'sketch' && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey &&
                     (event.target as Element).closest('.layer-name:not(.layer-rename)')
                   const capture = list.current ?? event.currentTarget
@@ -1966,6 +1998,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 onDragStart={(e) => {
                   if (devMode || renaming || !commitPendingEdits(editor)) { e.preventDefault(); return }
                   if (pointerDrag.current && !(uiMode === 'sketch' && (e.altKey || optionActiveRef.current))) { e.preventDefault(); return }
+                  const focusSelection = [...editor.state.selection]
                   if (!editor.state.selection.includes(id)) editor.select([id])
                   const rootIds = orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id))
                   // Sketch external drag-out (#3145): ⌥ drag exports PDF; dragging an
@@ -1974,6 +2007,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                     e.preventDefault()
                     dragged.current = null
                     setDragRow(null)
+                    setDragFocusSelection(null)
                     void startLayerDragOut(editor, rootIds, { pdf: true, figmaMode: false, dataTransfer: e.dataTransfer }).catch(error => {
                       editor.notify(error instanceof Error ? error.message : String(error))
                     })
@@ -1983,21 +2017,23 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                     e.preventDefault()
                     dragged.current = null
                     setDragRow(null)
+                    setDragFocusSelection(null)
                     void startLayerDragOut(editor, rootIds, { pdf: false, figmaMode: false, dataTransfer: e.dataTransfer }).catch(error => {
                       editor.notify(error instanceof Error ? error.message : String(error))
                     })
                     return
                   }
-                  dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id, ids: rootIds }
+                  dragged.current = { session: editor.sessionGeneration, page: editor.state.page, document: editor.state.doc.id, ids: rootIds, focusSelection }
+                  setDragFocusSelection(focusSelection)
                   setDragRow(id)
                   e.dataTransfer.setData('application/x-forma-layer', id)
                   e.dataTransfer.effectAllowed = 'move'
                 }}
-                onDragEnd={() => { releaseNativeDrag(); dragged.current = null; setDrop(null); setDragRow(null) }}
+                onDragEnd={() => { releaseNativeDrag(); dragged.current = null; setDrop(null); setDragRow(null); setDragFocusSelection(null) }}
                 onDragOver={(event) => {
                   const bounds = event.currentTarget.getBoundingClientRect()
                   const fraction = Math.max(0, Math.min(1, (event.clientY - bounds.top) / Math.max(1, bounds.height)))
-                  const position = rowDropPosition(id, n, fraction, !activeTypeFilters && (expanded || !!layerQuery.trim()), dragged.current?.ids ?? [])
+                  const position = rowDropPosition(id, n, fraction, visibleExpanded, dragged.current?.ids ?? [])
                   event.preventDefault(); event.stopPropagation()
                   if (position !== 'union' && !dropPlan(id, position)) { event.dataTransfer.dropEffect = 'none'; setDrop(null); return }
                   event.dataTransfer.dropEffect = 'move'; setDrop({ id, position })
@@ -2010,12 +2046,12 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   const source = e.dataTransfer.getData('application/x-forma-layer'), payload = dragged.current
                   const bounds = e.currentTarget.getBoundingClientRect()
                   const fraction = Math.max(0, Math.min(1, (e.clientY - bounds.top) / Math.max(1, bounds.height)))
-                  const position = rowDropPosition(id, n, fraction, !activeTypeFilters && (expanded || !!layerQuery.trim()), payload?.ids ?? [])
+                  const position = rowDropPosition(id, n, fraction, visibleExpanded, payload?.ids ?? [])
                   const plan = position === 'union' ? undefined : dropPlan(id, position)
                   if (source && payload && position === 'union') applySketchUnionDrop(payload.ids, id)
                   else if (source && payload && plan) editor.reparentMany(orderedLayerRootsForTarget(editor.state.doc, editor.state.page, payload.ids, plan.parent, usesFigmaLayerFlow(editor.state.doc, uiMode === 'figma')), plan.parent, plan.before)
                   else if (payload && !plan) notifyLockedDrag(payload.ids)
-                  dragged.current = null; setDrop(null)
+                  dragged.current = null; setDrop(null); setDragRow(null); setDragFocusSelection(null)
                 }}
                 onClick={(e) => { if (suppressClick.current) { e.preventDefault(); e.stopPropagation(); return }; choose(id, e.shiftKey, e.metaKey || e.ctrlKey) }}
                 onDoubleClick={event => {
@@ -2047,7 +2083,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 <button
                   type="button"
                   className="disclosure"
-                  aria-label={`${expanded ? text.collapseLayer : text.expandLayer} ${n.name}`}
+                  aria-label={`${visibleExpanded ? text.collapseLayer : text.expandLayer} ${n.name}`}
                   disabled={!n.children.length || !!layerQuery.trim() || activeTypeFilters}
                   tabIndex={-1}
                   onClick={(e) => {
@@ -2057,7 +2093,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   }}
                 >
                   {n.children.length && !activeTypeFilters ? (
-                    !expanded && !layerQuery.trim() ? (
+                    !visibleExpanded ? (
                       <ChevronRight size={12} />
                     ) : (
                       <ChevronDown size={12} />
@@ -2088,7 +2124,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   <svg viewBox="0 0 8 8" width="8" height="8" aria-hidden="true"><path d="M2 1.1v5.8L6.6 4z" fill="currentColor" /></svg>
                 </span>}
                 {crop && <span className="mask-crop-arrow" data-testid="mask-crop-arrow" title={locale === 'en' ? 'Clipped by the mask below' : '受下方蒙版裁切'} aria-hidden="true">↑</span>}
-                {renaming === id ? <span className="layer-name layer-rename" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
+                {!devMode && renaming === id ? <span className="layer-name layer-rename" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()}
                   onKeyDown={(event) => { event.stopPropagation(); if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { setRenaming(null); restoreFocusAfterRename(id) } else if (event.key === 'Tab' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); renameAdjacentLayer(id, event.shiftKey ? -1 : 1) } }}
                   onBlur={(event) => {
                     const finishRename = () => {
@@ -2100,7 +2136,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   <DraftInput key={`${editor.sessionGeneration}:${id}`} editor={editor} aria-label={text.renameLayer} autoFocus value={n.name}
                     selectOnMount
                     normalize={(value) => value.trim()} validate={(value) => !!value && !hasControlCharacters(value)}
-                    onCommit={(value) => { editor.update([id], { name: value }, '重命名图层'); setRenaming(null); restoreFocusAfterRename(id) }} />
+                    onCommit={(value) => { if (devMode) { setRenaming(null); return } editor.update([id], { name: value }, '重命名图层'); setRenaming(null); restoreFocusAfterRename(id) }} />
                 </span> : <span className="layer-name" title={n.name}>
                   {n.mask ? '◐ ' : ''}
                   {renderHighlightedLayerName(n.name, layerQuery, loweredLayerName(n))}

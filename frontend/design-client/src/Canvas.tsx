@@ -1060,7 +1060,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const setOrigin = (point: Point, visible = origin.visible) => {
     editor.setSelectionPivot({ point: { x: point.x, y: point.y }, visible })
   }
-  useLayoutEffect(() => { editor.setSelectionPivot(null) }, [editor.sessionGeneration, state.page, state.selection.join(',')])
+  const prevUiMode = useRef(uiMode)
+  useLayoutEffect(() => { editor.setSelectionPivot(null); if (prevUiMode.current !== uiMode) { prevUiMode.current = uiMode; if (editor.state.showOverview) editor.set({ showOverview: false }) } }, [editor, editor.sessionGeneration, state.page, state.selection.join(','), uiMode])
   const pencil = useRef<{
     actionToken?: number
     actionRevision?: number
@@ -6048,18 +6049,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     matrix: id => currentScene.entry(id)?.matrix ?? null,
     cutMatrix,
   }
-  // The camera-free shell serves navigation tools only. Anything that places
-  // itself from the camera in render scope — text and title editing, placing,
-  // comments, keyboard placement, crop, prototype badges, source reading, the
-  // startup preview, a rotation readout, the Sketch variant button — keeps the
-  // legacy render on every camera frame.
-  const sketchVariantNode = uiMode === 'sketch' && state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : undefined
+  // Camera-free shell serves navigation tools; overlays outside cameraLeaf keep
+  // legacy per-frame renders.
   const cameraFreeActive = cameraFreeFlag && CAMERA_FREE_TOOLS.includes(state.tool) &&
     !openingSource && !nativeSource && !prepareSourceDisplay && !showStartup &&
     !textEdit && !frameTitleEdit && !state.commentDraft && !(!inspectorVisible && state.commentSelection) && !isPlaceQueueCurrent(editor, placeImageState) &&
     !keyboardTarget && !keyboardMark && !editPreviewVisible && !activeCropNode && drag.current?.kind !== 'rotate' &&
-    !figmaPrototype && !sketchInteraction && !selectedMaterialBox && !pickSourceMaterial &&
-    !(sketchVariantNode && (sketchVariantNode.component || sketchVariantNode.componentSet))
+    !figmaPrototype && !sketchInteraction && !selectedMaterialBox && !pickSourceMaterial
   cameraFreeActiveRef.current = cameraFreeActive
   shellStore.active.current = cameraFreeActive
   // Camera-following leaves. With the flag off a leaf is an ordinary element of this
@@ -6067,7 +6063,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   // subscription (CanvasCameraLeaf) and follows the camera without a shell render.
   const cameraLeaf = cameraFreeFlag
     ? (children: (camera: View, display: CanvasCamera) => React.ReactNode) =>
-        <CanvasCameraLeaf editor={editor} display={overlayCamera}>{children}</CanvasCameraLeaf>
+        <CanvasCameraLeaf editor={editor} display={overlayCamera} presented={presentedSignal}>{children}</CanvasCameraLeaf>
     : (children: (camera: View, display: CanvasCamera) => React.ReactNode) => children(view, displayView)
   return (
     <div
@@ -6384,18 +6380,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     >
       {(uiMode === 'sketch' || uiMode === 'figma') && state.tool === 'select' && selected.length === 1 && state.selection.length === 1 &&
         !selected[0].locked && !state.busy && !editor.interactionActive && !hidePanChrome && !activeGesture &&
-        !textEdit && !frameTitleEdit && state.doc.nodes[selected[0].id] && (
+        !textEdit && !frameTitleEdit && state.doc.nodes[selected[0].id] && cameraLeaf((_, display) => (
           <CanvasSelectionFloatingActions
             editor={editor}
             node={state.doc.nodes[selected[0].id]}
             matrix={selected[0].matrix}
             uiMode={uiMode}
             locale={locale}
-            displayView={displayView}
+            displayView={display}
             size={size}
             onRestoreFocus={focusCanvasHost}
           />
-        )}
+        ))}
       {ownsFrameTitleEdit(frameTitleEdit) && (() => {
         const entry = currentScene.entry(frameTitleEdit.id)
         const label = frameTitleLabels.get(frameTitleEdit.id)
@@ -6587,10 +6583,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           <span className="sr-only" role="status">{keyboardMark.pick ? (locale === 'en' ? 'Keyboard pick selection' : '键盘点选') : (locale === 'en' ? 'Keyboard box selection' : '键盘框选')}</span>
         </>
       })()}
-      <CanvasAdjacentFrameButtons editor={editor} displayView={displayView} locale={locale}
+      {cameraLeaf((camera, display) => <>
+      <CanvasAdjacentFrameButtons editor={editor} displayView={display} locale={locale}
         enabled={frameHoverActive() && !hidePanChrome && !keyboardMark && exactOverlayMatches && !ownedDrag && !editor.interactionActive}
         onFocusCanvas={focusCanvasHost} />
-      {cameraLeaf((camera, display) => <>
       <CanvasLayoutHandles editor={editor} view={display} size={size} visible={exactOverlayMatches && !hidePanChrome && !hideSelection} uiMode={uiMode} stackDrop={stackDrop}/>
       <CanvasQuadTransform editor={editor} view={display}/>
       <CanvasSmartSelection editor={editor} view={display} size={size} entries={entries} visible={exactOverlayMatches && !hidePanChrome && !hideSelection}/>
@@ -7086,7 +7082,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       {uiMode === 'figma' && !devMode && cameraLeaf((_, display) =>
         <FigmaVectorOperationToolbar editor={editor} view={display} locale={locale}
           focusCanvas={() => host.current?.focus({ preventScroll: true })} />)}
-      {selectedPrototypeInteraction && (
+      {selectedPrototypeInteraction && cameraLeaf((_, display) => (
         <CanvasPrototypeInteractionPopover
           editor={editor}
           link={selectedPrototypeInteraction.link}
@@ -7096,24 +7092,24 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           eventIdx={selectedPrototypeInteraction.eventIdx}
           actionIdx={selectedPrototypeInteraction.actionIdx}
           document={state.doc}
-          displayView={displayView}
+          displayView={display}
           size={size}
           uiMode={uiMode}
           rulers={state.rulers === true}
           locale={locale}
           onClose={() => setSelectedLinkId(null)}
         />
-      )}
+      ))}
       {(figmaPrototype || sketchInteraction || sketchDesignWire) && state.tool === 'select' && !drag.current && !textEdit && !devInspect &&
-        displayedSnapshot?.document === state.doc && <>
+        displayedSnapshot?.document === state.doc && cameraLeaf((_, display) => <>
           {((figmaPrototype) || (uiMode === 'sketch' && sketchPrototype && !state.selection.length)) && onPreviewFlow &&
             <PrototypeFlowBadges document={state.doc} page={state.page} entries={entries} entryById={entryById}
-              view={displayView} size={size} locale={locale} onPreview={onPreviewFlow} sketch={uiMode === 'sketch'} />}
+              view={display} size={size} locale={locale} onPreview={onPreviewFlow} sketch={uiMode === 'sketch'} />}
           <PrototypeWireLive sketch={uiMode === 'sketch'} overlayPreview={sketchPrototype} editor={editor} entries={entries}
-            entryById={entryById} view={displayView} locale={locale} hoverSuppressed={hoverSuppressed} hoverOverride={hoverOverride}
+            entryById={entryById} view={display} locale={locale} hoverSuppressed={hoverSuppressed} hoverOverride={hoverOverride}
             selection={state.selection} sketchWire={!!state.sketchWire}
             onWireLinked={(sourceId, eventIndex, actionIndex) => setSelectedLinkId(`${sourceId}:${eventIndex}:${actionIndex}`)} />
-        </>}
+        </>)}
       {selectionFeedback.message && !renderPaused && <div role="status" data-testid="canvas-selection-reason"
         style={{
           position: 'absolute',

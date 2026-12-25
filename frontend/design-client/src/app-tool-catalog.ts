@@ -46,11 +46,14 @@ export function figmaDrawDocksFreehandOptions(
 }
 export const figmaDrawUtilityTools = ['shape-builder', 'bend', 'cut', 'vector-lasso', 'eraser', 'paint-bucket', 'offset-path', 'text-path', 'multiselect'] as const
 export const figmaCommandTools = ['eyedropper', 'measure', 'comments', 'annotate'] as const
+/** Tools that belong exclusively to Sketch, Figma Draw, Figma Dev Mode, or
+ * active vector/crop sub-sessions and must return to Select when entering
+ * standard Figma Design (#6614). */
+const figmaDesignExcludedTools = new Set<Tool>(['eraser', 'paint-bucket', 'crop', 'measure', 'annotate'])
 export const figmaToolbarTools = new Set<Tool>([
   ...toolItems.filter(({ id }) => !figmaDrawPaintTools.has(id)).map(({ id }) => id),
-  // A destructive eraser must be explicitly reactivated on entry to standard Design.
-  ...utilityToolItems.filter(({ id }) => id !== 'eraser').map(({ id }) => id),
-  ...figmaCommandTools,
+  ...utilityToolItems.filter(({ id }) => !figmaDesignExcludedTools.has(id)).map(({ id }) => id),
+  ...figmaCommandTools.filter(id => !figmaDesignExcludedTools.has(id)),
   ...(Object.keys(boardToolNames) as BoardTool[]),
 ])
 export const figmaDrawExtraTools = new Set<Tool>([...figmaDrawPaintTools, ...figmaDrawUtilityTools, 'vector', 'width'])

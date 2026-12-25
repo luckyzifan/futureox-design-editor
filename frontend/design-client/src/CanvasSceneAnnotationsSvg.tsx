@@ -703,35 +703,40 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
                 ? 'auto-layout'
                 : null
             : null
-          if (hoverContainerKind) {
+          const content = hoverContainerKind ? (
+            <polygon
+              data-testid="canvas-hover-outline"
+              data-chrome="hover"
+              data-hover-container={hoverContainerKind}
+              data-node-id={hover}
+              points={points.map(point => `${point.x * zoom + displayView.x},${point.y * zoom + displayView.y}`).join(' ')}
+              fill="none"
+              stroke={color}
+              strokeWidth={HOVER_STROKE_PX}
+              strokeDasharray={hoverContainerKind === 'group' ? '4 3' : '6 3'}
+              pointerEvents="none"
+            />
+          ) : (() => {
+            const d = crispScreenOutlinePath(points, displayView, size.width, size.height, HOVER_STROKE_PX)
+            if (!d) return null
             return (
-              <polygon
+              <path
                 data-testid="canvas-hover-outline"
                 data-chrome="hover"
-                data-hover-container={hoverContainerKind}
                 data-node-id={hover}
-                points={points.map(point => `${point.x * zoom + displayView.x},${point.y * zoom + displayView.y}`).join(' ')}
-                fill="none"
-                stroke={color}
-                strokeWidth={HOVER_STROKE_PX}
-                strokeDasharray={hoverContainerKind === 'group' ? '4 3' : '6 3'}
+                d={d}
+                fill={color}
+                stroke="none"
+                shapeRendering="crispEdges"
                 pointerEvents="none"
               />
             )
-          }
-          const d = crispScreenOutlinePath(points, displayView, size.width, size.height, HOVER_STROKE_PX)
-          if (!d) return null
+          })()
+          if (!content) return null
           return (
-            <path
-              data-testid="canvas-hover-outline"
-              data-chrome="hover"
-              data-node-id={hover}
-              d={d}
-              fill={color}
-              stroke="none"
-              shapeRendering="crispEdges"
-              pointerEvents="none"
-            />
+            <g data-canvas-camera-pan={panMarker ? 'screen' : undefined}>
+              {content}
+            </g>
           )
         })()}
     </>

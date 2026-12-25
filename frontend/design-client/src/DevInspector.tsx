@@ -755,8 +755,7 @@ function DevMotionSection({ document, page, selection, en, locale, onCopy }: {
         const easing = devEasingText(keyframe.easing, format)
         return <div key={`${keyframe.timeMs}:${index}`} className="dev-motion-keyframe" data-testid="dev-motion-keyframe"
           data-time-ms={keyframe.timeMs} data-easing={easing}>
-          <span>{formatMs(keyframe.timeMs)}</span>
-          <span>{easing}</span>
+          <span>{formatMs(keyframe.timeMs)}</span>{' '}<span>{easing}</span>
         </div>
       })}
       {keyframes.length > shown.length && <div className="muted">+{keyframes.length - shown.length} {en ? 'more keyframes' : '个关键帧'}</div>}
@@ -771,8 +770,7 @@ function DevMotionSection({ document, page, selection, en, locale, onCopy }: {
             const easing = devEasingText(key.easing, format)
             return <div key={`${key.timeMs}:${index}`} className="dev-motion-keyframe" data-testid="dev-motion-keyframe"
               data-channel={channel} data-time-ms={key.timeMs} data-easing={easing}>
-              <span>{formatMs(key.timeMs)}</span>
-              <span>{easing}</span>
+              <span>{formatMs(key.timeMs)}</span>{' '}<span>{easing}</span>
             </div>
           })}
           {keys.length > limited.length && <div className="muted">+{keys.length - limited.length} {en ? 'more' : '项'}</div>}

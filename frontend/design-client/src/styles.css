@@ -2187,6 +2187,11 @@ footer button {
   display: none;
 }
 .canvas-overview { position: absolute; z-index: 10; right: 56px; bottom: 24px; border-radius: 7px; background: var(--workspace-panel); border: 1px solid var(--workspace-border); box-shadow: 0 2px 10px #0002; cursor: crosshair; }
+/* #6744: keep the Sketch overview minimap clear of the bottom-right .kernel-status badge (bottom: 78px). */
+.editor-shell[data-ui-mode="sketch"] .canvas-overview {
+  right: 16px;
+  bottom: calc(112px + var(--editor-bottom-chrome, 0px));
+}
 /* #4774: keep the Figma minimap above the bottom tool pill and right-hand
    view capsule instead of covering them in the lower-right canvas corner. */
 .editor-shell[data-ui-mode="figma"] .canvas-overview {

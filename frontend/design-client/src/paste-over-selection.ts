@@ -2,7 +2,8 @@ import { assertDocumentStructure } from './document-capacity'
 import { cloneValue, produceDraft } from './draft'
 import { defaultSizing, node, uid, validateDocument, validateStructure, type DesignDocument, type DesignNode } from './model'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, unionBounds, worldMatrix } from './geometry'
-import { parentBounds, selectionLocalBounds } from './canvas-view'
+import { selectionLocalBounds } from './canvas-view'
+import { canReparentRoots } from './layer-drop'
 import { interactivePath } from './selection-hierarchy'
 import { activateDocumentFonts, prepareDocumentForEditing } from './kernel/picking'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, hasClipboardSemantics } from './clipboard-semantics'
@@ -50,14 +51,15 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
   const includedIds = new Set(copied.map(n => n.id))
   // A lower bound before any target expansion, followed by exact validation below.
   assertDocumentStructure(Object.keys(before.nodes).length + copied.length * targets.length, before.pages.length)
-  const semantics = captureClipboardSemantics(source, copied, roots)
+  const sameDocument = source.id === before.id
+  const semantics = captureClipboardSemantics(source, copied, roots, { external: !sameDocument, rejectExternalTargets: true })
   const animated = new Set(semantics.animations.flatMap(clip => clip.tracks.map(track => track.nodeId)))
   const inserted: string[] = []
   const planned = produceDraft(before, draft => {
     const d = draft as DesignDocument, page = d.pages.find(page => page.id === pageId)
     if (!page) throw Error('粘贴页面不存在')
     d.schemaVersion = Math.max(d.schemaVersion, source.schemaVersion) as DesignDocument['schemaVersion']
-    for (const target of targets) {
+    for (const [targetIndex, target] of targets.entries()) {
       let output: string[]
       let connectorIds: Map<string, string> | undefined
       if (roots.length === 1 && source.nodes[roots[0]].component && !hasClipboardSemantics(semantics)) {
@@ -79,7 +81,18 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
           d.nodes[n.id] = n
         }
         page.children.push(...roots.map(id => ids.get(id)!))
-        const semanticRoots = applyClipboardSemantics(d, source, roots, dependencies.nodeIds, dependencies.designSystem, semantics, pageId, 0)
+        const targetSemantics = targetIndex === 0 || !semantics.prototype?.startNode
+          ? semantics
+          : {
+            ...semantics,
+            prototype: semantics.prototype.flows?.length || Object.keys(semantics.prototype.interactions).length
+              ? {
+                ...(semantics.prototype.flows?.length ? { flows: semantics.prototype.flows } : {}),
+                interactions: semantics.prototype.interactions,
+              }
+              : undefined,
+          }
+        const semanticRoots = applyClipboardSemantics(d, source, roots, dependencies.nodeIds, dependencies.designSystem, targetSemantics, pageId, 0)
         output = roots.map(root => {
           const id = semanticRoots.get(root)!
           // Even identity source placement needs a static wrapper before moving
@@ -93,10 +106,21 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
         })
       }
       const targetNode = before.nodes[target]
-      const pasteIntoFrame = _profile === 'figma-like' &&
+      const draftParents = allParents(d)
+      let pasteIntoFrame = _profile === 'figma-like' &&
         targetNode.kind === 'frame' && !targetNode.instance && !targetNode.instanceOrigin &&
         !targetNode.component && !targetNode.componentSet && !targetNode.locked
-      const destination = pasteIntoFrame ? target : parents.get(target)!
+      const targetParent = parents.get(target) ?? pageId
+      let destination = pasteIntoFrame ? target : targetParent
+      if (!canReparentRoots(d, destination, output, draftParents)) {
+        if (pasteIntoFrame && canReparentRoots(d, targetParent, output, draftParents)) {
+          pasteIntoFrame = false
+          destination = targetParent
+        } else {
+          pasteIntoFrame = false
+          destination = pageId
+        }
+      }
       const parent = before.nodes[destination]
       const basis = parent ? inverse(worldMatrix(before, destination, parents)) : [1, 0, 0, 1, 0, 0] as const
       let enclosingComponent = false
@@ -106,7 +130,12 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
       for (const id of output) d.nodes[id].transform = multiply([...basis], d.nodes[id].transform)
       activateDocumentFonts(d)
       const sourceBox = unionBounds(output.map(id => bounds(boxPoints(selectionLocalBounds(d, id)).map(point => apply(d.nodes[id].transform, point)))))
-      const targetBox = pasteIntoFrame ? { x: 0, y: 0, width: targetNode.width, height: targetNode.height } : parentBounds(targetNode)
+      const targetMatrix = destination === targetParent
+        ? targetNode.transform
+        : multiply([...basis], worldMatrix(before, target, parents))
+      const targetBox = pasteIntoFrame
+        ? { x: 0, y: 0, width: targetNode.width, height: targetNode.height }
+        : bounds(boxPoints(selectionLocalBounds(before, target)).map(point => apply(targetMatrix, point)))
       const dx = targetBox.x - sourceBox.x, dy = targetBox.y - sourceBox.y
       for (const id of output) {
         const n = d.nodes[id]; n.transform[4] += dx; n.transform[5] += dy
@@ -143,7 +172,13 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
       }
       const siblings = parent ? d.nodes[destination].children : page.children
       if (pasteIntoFrame) siblings.push(...output)
-      else siblings.splice(siblings.indexOf(target) + 1, 0, ...output)
+      else {
+        let anchor = target
+        while (anchor && !siblings.includes(anchor)) anchor = parents.get(anchor) ?? ''
+        const anchorIndex = anchor ? siblings.indexOf(anchor) : -1
+        if (anchorIndex >= 0) siblings.splice(anchorIndex + 1, 0, ...output)
+        else siblings.push(...output)
+      }
       inserted.push(...output)
     }
     assertDocumentStructure(Object.keys(d.nodes).length, d.pages.length)
