@@ -192,7 +192,9 @@ export function exportPdfQualityScale(quality: ExportPdfQuality): number {
 }
 
 export function supportsLayerRasterRegion(format: string) {
-  return format === 'png' || format === 'jpeg' || format === 'jpg'
+  return format === 'png' || format === 'jpeg' || format === 'jpg' ||
+    format === 'webp' || format === 'avif' || format === 'tiff' || format === 'heic' ||
+    format === 'pdf' || format === 'pdf-vector' || format === 'svg' || format === 'eps'
 }
 
 export type LayerExportFormatOptions = {
@@ -494,7 +496,11 @@ export function readSliceExportGroupContentsOnly(doc: DesignDocument, node: Desi
 }
 
 export function setSliceExportGroupContentsOnly(doc: DesignDocument, node: DesignNode, enabled: boolean) {
+  const existingLayerOptions = node.bindings?.sketchExportLayerOptions ?? readNodeMetadataBindings(doc, node.id)?.sketchExportLayerOptions
   writeNodeMetadataBinding(doc, node, 'exportGroupContentsOnly', enabled ? 'true' : undefined)
+  if (enabled ? existingLayerOptions !== undefined : existingLayerOptions === '1') {
+    writeNodeMetadataBinding(doc, node, 'sketchExportLayerOptions', undefined)
+  }
 }
 
 export function readSliceBackgroundColor(doc: DesignDocument, node: DesignNode): string | undefined {
@@ -590,20 +596,38 @@ export function sketchGroupPngBounds(doc: DesignDocument, target: ExportTarget, 
 }
 
 /** An authored slice exports in its own axes; an AABB would change its
- * dimensions and include unwanted pixels after rotation. */
+ * dimensions and include unwanted pixels after rotation. Reflected slices
+ * normalize to a positive-determinant frame over the identical region so
+ * exported canvas pixels are never mirrored. */
 export function sliceExportTarget(doc: DesignDocument, id: string): Extract<ExportTarget, { kind: 'slice' }> {
-  const n=doc.nodes[id]
-  if(!n||n.kind!=='slice')throw new Error('切片不存在')
-  const m=worldMatrix(doc,id,snapshotParents(doc)),sx=Math.hypot(m[0],m[1]),sy=Math.hypot(m[2],m[3])
-  if(!sx||!sy)throw new Error('切片变换不可逆')
+  const n = doc.nodes[id]
+  if (!n || n.kind !== 'slice') throw new Error('切片不存在')
+  const m = worldMatrix(doc, id, snapshotParents(doc))
+  const sx = Math.hypot(m[0], m[1]), sy = Math.hypot(m[2], m[3])
+  if (!sx || !sy) throw new Error('切片变换不可逆')
+  let ux = m[0] / sx, uy = m[1] / sx, vx = m[2] / sy, vy = m[3] / sy
+  const det = ux * vy - uy * vx
+  if (!Number.isFinite(det) || Math.abs(det) <= 1e-12) throw new Error('切片变换不可逆')
+  const width = n.width * sx, height = n.height * sy
+  let ox = m[4], oy = m[5]
+  if (det < 0) {
+    if (ux > vy) {
+      ox += vx * height; oy += vy * height
+      vx = -vx; vy = -vy
+    } else {
+      ox += ux * width; oy += uy * width
+      ux = -ux; uy = -uy
+    }
+  }
+  ux = ux || 0; uy = uy || 0; vx = vx || 0; vy = vy || 0; ox = ox || 0; oy = oy || 0
   const trim = sketchTrimsExport(doc, n) ? { trimTransparentPixels: true } : {}
   const groupNodeId = readSliceExportGroupContentsOnly(doc, n) ? sliceParentContainerId(doc, id) : undefined
   const groupOnly = groupNodeId ? { exportGroupContentsOnly: true, groupNodeId } : {}
   const sliceBg = readSliceBackgroundColor(doc, n)
   const bg = sliceBg ? { backgroundColor: sliceBg } : {}
-  if(m[1]===0&&m[2]===0&&m[0]>0&&m[3]>0)
-    return {kind:'slice', ...trim, ...groupOnly, ...bg, bounds:{x:m[4],y:m[5],width:n.width*sx,height:n.height*sy}}
-  return {kind:'slice', ...trim, ...groupOnly, ...bg, bounds:{x:0,y:0,width:n.width*sx,height:n.height*sy},transform:[m[0]/sx,m[1]/sx,m[2]/sy,m[3]/sy,m[4],m[5]]}
+  if (uy === 0 && vx === 0 && ux > 0 && vy > 0)
+    return { kind: 'slice', ...trim, ...groupOnly, ...bg, bounds: { x: ox, y: oy, width, height } }
+  return { kind: 'slice', ...trim, ...groupOnly, ...bg, bounds: { x: 0, y: 0, width, height }, transform: [ux, uy, vx, vy, ox, oy] }
 }
 
 /** Build the slice target from the dialog's editable region fields. Canvas
@@ -1104,6 +1128,65 @@ function nodeColors(node: DesignNode): string[] {
 
 export function boundedVectorColors(node: DesignNode) {
   return nodeColors(node).every(color=>boundedSdr(color,true))
+}
+
+/** True when any layer participating in `selected` carries HDR, extended sRGB,
+ * or non-sRGB/P3 channels. Slices inspect every visible intersecting layer on
+ * `pageId` (respecting group-contents-only scope) instead of only the empty
+ * slice marker node itself. */
+export function selectionHasUnboundedColor(
+  doc: DesignDocument,
+  pageId: string,
+  selected: readonly string[],
+  includeHidden = false,
+): boolean {
+  const seen = new Set<string>()
+  const pending = [...selected]
+  let pageEntries: SceneEntry[] | undefined
+  while (pending.length) {
+    const id = pending.pop()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const node = doc.nodes[id]
+    if (!node || (!includeHidden && !node.visible)) continue
+    if (node.kind === 'slice') {
+      let slice: Extract<ExportTarget, { kind: 'slice' }>
+      try {
+        slice = sliceExportTarget(doc, id)
+      } catch {
+        return true
+      }
+      const sliceTransform = slice.transform
+      const sliceBounds = sliceTransform
+        ? bounds(boxPoints(slice.bounds).map(point => apply(sliceTransform, point)))
+        : slice.bounds
+      const groupId = slice.exportGroupContentsOnly && slice.groupNodeId ? slice.groupNodeId : undefined
+      pageEntries ??= scene(doc, pageId)
+      for (const entry of pageEntries) {
+        const candidate = doc.nodes[entry.id]
+        if (!candidate || candidate.kind === 'slice') continue
+        if (groupId && entry.id !== groupId && !entry.ancestors.includes(groupId)) continue
+        const base = entry.hitBounds || entry.bounds
+        const scale = Math.max(Math.hypot(entry.matrix[0], entry.matrix[1]), Math.hypot(entry.matrix[2], entry.matrix[3]))
+        const effectPad = candidate.effects.reduce((sum, fx) =>
+          fx.visible && fx.kind !== 'background-blur' && fx.kind !== 'inner-shadow' && fx.kind !== 'glass' && fx.kind !== 'noise'
+            ? sum + fx.radius * 3 + Math.abs(fx.spread) + Math.abs(fx.x) + Math.abs(fx.y) + 2 : sum, 0) * scale
+        const ink = effectPad > 0
+          ? { x: base.x - effectPad, y: base.y - effectPad, width: base.width + effectPad * 2, height: base.height + effectPad * 2 }
+          : base
+        if (intersectBounds(ink, sliceBounds) === null) continue
+        if (!boundedVectorColors(candidate) || hasExtendedSketchPreview(doc, candidate)) return true
+        for (const ancestorId of entry.ancestors) {
+          const ancestor = doc.nodes[ancestorId]
+          if (ancestor && (!boundedVectorColors(ancestor) || hasExtendedSketchPreview(doc, ancestor))) return true
+        }
+      }
+      continue
+    }
+    if (!boundedVectorColors(node) || hasExtendedSketchPreview(doc, node)) return true
+    for (const child of node.children) pending.push(child)
+  }
+  return false
 }
 
 /** The native source keeps extended channels separately from a bounded

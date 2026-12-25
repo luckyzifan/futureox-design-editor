@@ -168,7 +168,9 @@ function disambiguateDocumentPaths(tasks: AllAssetTask[]) {
   for (const group of groups.values()) {
     if (new Set(group.map(task => task.pageId)).size <= 1) continue
     for (const task of group) {
-      const base = `${filename(task.pageName)}-${task.path}`
+      const base = task.path.includes('/')
+        ? `${filename(task.pageName)}/${task.path}`
+        : `${filename(task.pageName)}-${task.path}`
       let candidate = base
       const extension = /\.[^./]+$/.exec(base)?.[0] ?? ''
       const stem = extension ? base.slice(0, -extension.length) : base

@@ -11,6 +11,7 @@ import { devStatusApplies, devStatusLocked, setDevStatus } from './dev-status'
 import type { Editor } from './engine'
 import { changeAnnotation } from './editor-mutation-policy'
 import { saveSingleExport } from './export-delivery'
+import type { LayerExportColorProfile } from './export-metadata'
 import { ensureExportExtension, exportFileName } from './export-names'
 import { allParents, type ParentMap } from './geometry'
 import {
@@ -866,12 +867,16 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const [exportingKey, setExportingKey] = useState<string | null>(null)
   const [exportStatus, setExportStatus] = useState<{ kind: 'status' | 'alert'; text: string } | null>(null)
   const [adHocDrafts, setAdHocDrafts] = useState<Record<string, DevAdHocDraft>>({})
+  const [devExportColorProfile, setDevExportColorProfile] = useState<LayerExportColorProfile>('DOCUMENT')
   const mounted = useRef(true)
   const lastEmittedSyntax = useRef<DevSyntax>(syntax)
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
+  useEffect(() => {
+    setDevExportColorProfile('DOCUMENT')
+  }, [document.id])
   const devUnit = useDevUnit()
   const en = locale === 'en'
   const documentSpace = document.colorManagement?.documentSpace ?? 'srgb'
@@ -1057,6 +1062,21 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     settingIndex: index,
   })))
   const autoAssets = useMemo(() => discoverDevAssets(document, selection), [document, selection])
+  const resolveDevEncoding = (
+    rowProfile: LayerExportColorProfile,
+    layerId: string,
+    selectionHasUnbounded: (doc: DesignDocument, pageId: string, selected: readonly string[], includeHidden?: boolean) => boolean,
+    fallbackManagedSrgb = false,
+  ): 'srgb' | 'display-p3' | '' => {
+    if (rowProfile === 'DISPLAY_P3') return 'display-p3'
+    if (rowProfile === 'SRGB') return 'srgb'
+    if (devExportColorProfile === 'DISPLAY_P3') return 'display-p3'
+    if (devExportColorProfile === 'SRGB') return 'srgb'
+    if (document.colorManagement?.documentSpace === 'display-p3' && !selectionHasUnbounded(document, page, [layerId], true)) {
+      return 'display-p3'
+    }
+    return fallbackManagedSrgb ? 'srgb' : ''
+  }
   const exportAutoAsset = async (asset: DevAutoAsset) => {
     const layer = document.nodes[asset.nodeId]
     if (!layer || exportingKey !== null) return
@@ -1064,13 +1084,14 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     setExportingKey(key)
     setExportStatus(null)
     try {
-      const [{ exportImage }, { layerPresetTarget, layerExportColorOutput }] = await Promise.all([
+      const [{ exportImage }, { layerPresetTarget, layerExportColorOutput, selectionHasUnboundedColor }] = await Promise.all([
         import('./export'),
         import('./export-metadata'),
       ])
       const format: 'png' | 'svg' = asset.kind === 'image' ? 'png' : 'svg'
       const target = layerPresetTarget(document, layer, {}, true)
-      const colorOutput = layerExportColorOutput(document, layer.id, 'srgb')
+      const encoding = resolveDevEncoding('DOCUMENT', layer.id, selectionHasUnboundedColor, true)
+      const colorOutput = layerExportColorOutput(document, layer.id, encoding)
       const result = await exportImage(document, page, format, 1, colorOutput, undefined, target,
         format === 'svg' ? { svgOutlineText: false } : undefined)
       const outName = exportFileName(layer.name || asset.nodeId, format)
@@ -1096,12 +1117,15 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     try {
       const [{ exportImage, filename, layerExportTarget, rasterExportBounds }, {
         fitSketchExport, formatLayerExportStem, layerExportColorOutput, readLayerExportOptions, exportPdfQualityScale,
-        readSketchExportAffixMode, readSketchExportSize, sketchExportScale,
-      }, { layerExportEncoder, layerExportNamingSetting }] =
+        readSketchExportAffixMode, readSketchExportSize, selectionHasUnboundedColor, sketchExportScale,
+      }, { layerExportEncoder, layerExportNamingSetting }, {
+        needsCustomJpegTranscode, needsCustomPngTranscode, needsLossyWebpTranscode, transcodePngBlob,
+      }] =
         await Promise.all([
           import('./export'),
           import('./export-metadata'),
           import('./layer-export-choices'),
+          import('./export-transcode'),
         ])
       const encoder = layerExportEncoder(row.setting.format, true)
       const isVector = encoder === 'svg' || encoder === 'eps' || encoder === 'pdf-vector'
@@ -1112,9 +1136,20 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       const scale = sketchExportScale(size, bounds)
       if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
       const target = isVector ? presetTarget : fitSketchExport(presetTarget, size, 64_000_000)
-      const encoding = rowOptions.colorProfile === 'DISPLAY_P3' ? 'display-p3'
-        : rowOptions.colorProfile === 'SRGB' ? 'srgb' : ''
+      const encoding = resolveDevEncoding(rowOptions.colorProfile, row.layer.id, selectionHasUnboundedColor)
       const colorOutput = layerExportColorOutput(document, row.layer.id, encoding)
+      const rasterOpts = {
+        jpegQuality: rowOptions.jpegQuality,
+        webpLossless: rowOptions.webpLossless,
+        webpQuality: rowOptions.webpQuality,
+        saveForWeb: rowOptions.saveForWeb,
+        interlacePng: rowOptions.interlacePng,
+        progressiveJpeg: rowOptions.progressiveJpeg,
+      }
+      const customPng = encoder === 'png' && needsCustomPngTranscode(rasterOpts)
+      const customJpeg = encoder === 'jpeg' && needsCustomJpegTranscode(rasterOpts)
+      const customWebp = encoder === 'webp' && needsLossyWebpTranscode(rasterOpts)
+      const renderFormat = customJpeg || customWebp ? 'png' : encoder
       const runOptions = {
         jpegQuality: encoder === 'jpeg' ? rowOptions.jpegQuality : undefined,
         svgIncludeId: encoder === 'svg' ? rowOptions.svgIncludeId : undefined,
@@ -1123,9 +1158,16 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         svgCompression: encoder === 'svg' ? rowOptions.svgCompression : undefined,
         pdfRasterScale: encoder === 'pdf-vector' ? exportPdfQualityScale(rowOptions.pdfQuality) : undefined,
       }
-      const asset = await exportImage(document, page, encoder, scale, colorOutput, undefined, target, runOptions)
+      const asset = await exportImage(document, page, renderFormat, scale, colorOutput, undefined, target, runOptions)
       const svgGzip = encoder === 'svg' && rowOptions.svgCompression === 'gzip'
-      const blob = asset.blob
+      let blob = asset.blob
+      if ((customPng || customJpeg || customWebp) && (encoder === 'png' || encoder === 'jpeg' || encoder === 'webp')) {
+        const transcoded = await transcodePngBlob(asset.blob, encoder, scale, {
+          ...rasterOpts,
+          ...(colorOutput?.space === 'display-p3' ? { colorSpace: 'display-p3' as const } : {}),
+        })
+        blob = transcoded.blob
+      }
       const affixMode = readSketchExportAffixMode(document, row.layer, row.settingIndex)
       const naming = layerExportNamingSetting(row.setting, size, true, encoder, affixMode)
       const ext = row.setting.format === 'jpeg' ? 'jpg' : row.setting.format === 'pdf-vector' ? 'pdf' : svgGzip ? 'svgz' : row.setting.format
@@ -1160,7 +1202,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       if (!parsedSize) throw new Error('导出倍率必须为 0.001–128 倍或有效的像素宽高')
       const [{ exportImage, filename, layerExportTarget, rasterExportBounds }, {
         fitSketchExport, formatLayerExportStem, layerExportColorOutput, readLayerExportOptions,
-        sketchExportScale,
+        selectionHasUnboundedColor, sketchExportScale,
       }, { layerExportEncoder, layerExportNamingSetting }] =
         await Promise.all([
           import('./export'),
@@ -1176,8 +1218,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       const isVector = encoder === 'svg' || encoder === 'eps' || encoder === 'pdf-vector'
       const fitted = isVector ? target : fitSketchExport(target, parsedSize, 64_000_000)
       const rowOptions = readLayerExportOptions(document, layer, 0)
-      const encoding = rowOptions.colorProfile === 'DISPLAY_P3' ? 'display-p3'
-        : rowOptions.colorProfile === 'SRGB' ? 'srgb' : ''
+      const encoding = resolveDevEncoding(rowOptions.colorProfile, layer.id, selectionHasUnboundedColor)
       const colorOutput = layerExportColorOutput(document, layer.id, encoding)
       const runOptions = {
         jpegQuality: encoder === 'jpeg' ? rowOptions.jpegQuality : undefined,
@@ -1608,6 +1649,21 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     </section>
     <section aria-label={en ? 'Export' : '切图'} className="dev-export">
       <h3>{en ? 'Export' : '切图'}</h3>
+      {document.colorManagement && <label className="dev-export-row">
+        <span>{en ? 'Color profile' : '色彩配置'}</span>
+        <AppSelect<LayerExportColorProfile>
+          ariaLabel={en ? 'Export color profile' : '导出色彩配置'}
+          triggerTestId="dev-export-color-profile"
+          value={devExportColorProfile}
+          disabled={exportingKey !== null}
+          options={[
+            { value: 'DOCUMENT', label: en ? 'Document default' : '与文档一致' },
+            { value: 'DISPLAY_P3', label: 'Display P3' },
+            { value: 'SRGB', label: 'sRGB' },
+          ]}
+          onChange={profile => setDevExportColorProfile(profile)}
+        />
+      </label>}
       {exports.length > 0 && <ul>{exports.map(row => <li key={row.key} className="dev-export-row">
         <span>{row.name} · {row.format} @{row.scale}x{row.suffix ? ' ' + row.suffix : ''}</span>
         <button

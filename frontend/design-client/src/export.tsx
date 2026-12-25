@@ -25,7 +25,8 @@ import { maskChild, container, isIdentityImageAdjust, node as createDesignNode, 
 import { materializeRasterReferences } from './raster-assets'
 import type { ColorOutput } from './color'
 import { KernelClient } from './kernel/client'
-import { clippedSiblingBounds, figmaSliceIncludesPageBackground, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, readLayerExportOptions, rotatedFrameViewport, selectionViewport, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, sliceExportTarget, supportsLayerRasterRegion, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
+import { isActiveSiblingMask } from './mask-crop'
+import { clippedSiblingBounds, figmaSliceIncludesPageBackground, isSketchFrameFillIncludedInExport, layerPresetTarget, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, readLayerExportOptions, rotatedFrameViewport, selectionViewport, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, sliceExportTarget, supportsLayerRasterRegion, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
@@ -316,7 +317,7 @@ function exportSpatialScope(doc: DesignDocument, pageId: string, target: ExportT
 }
 function exportAxes(doc: DesignDocument, pageId: string, target: ExportTarget) {
   if (target.kind === 'slice') return target
-  if (target.kind !== 'selection' || target.nodeIds.length !== 1 || target.boundsMode === 'layer-box') return
+  if (target.kind !== 'selection' || target.nodeIds.length !== 1 || target.boundsMode === 'layer-box' || target.bounds) return
   const frame = doc.nodes[target.nodeIds[0]]
   if (frame?.kind !== 'frame') return
   const axes = rotatedFrameViewport(frame, worldMatrix(doc, frame.id))
@@ -658,6 +659,14 @@ function strokeMargin(node: DesignNode, matrix: Matrix): number {
  * full-page exporter already does. */
 const grow = (bounds: Bounds, margin: number): Bounds => ({ x: bounds.x - margin, y: bounds.y - margin, width: bounds.width + margin * 2, height: bounds.height + margin * 2 })
 
+function maskHasZeroCoverage(mask: DesignNode): boolean {
+  if (mask.maskType === 'shape' || mask.sketchFade?.enabled || mask.opacity > 0) return false
+  const hasFill = mask.fills.some(p => p.visible && p.opacity > 0)
+  const hasStroke = mask.strokes.some(s => s.visible && s.width > 0 && s.paint.visible && s.paint.opacity > 0)
+  const bareOutline = mask.maskType === 'outline' && !hasFill && !hasStroke && mask.children.length === 0
+  return !bareOutline
+}
+
 function nodeInkBounds(
   doc: DesignDocument,
   node: DesignNode,
@@ -671,8 +680,56 @@ function nodeInkBounds(
   const hasStrokeInk = node.strokes.some(s => s.visible && s.paint.visible &&
     (individualStrokeWeights(node, s)?.some(w => w > 0) ?? s.width > 0))
   const baseBounds = entryBounds ?? byId?.get(node.id)?.bounds
-  let value = baseBounds
+  const ownFallback = baseBounds
     ?? pointBounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map((point) => apply(matrix, point)))
+  const isPlainGroup = node.kind === 'group' && !node.booleanOperation
+  const childParts: Bounds[] = []
+  let fallbackMask: Bounds | null = null
+  if (node.clip === false) {
+    let activeMask: Bounds | 'empty' | null = null
+    for (const childId of node.children) {
+      const child = doc.nodes[childId]
+      if (!child) continue
+      const childEntry = byId?.get(childId)
+      if (isActiveSiblingMask(child)) {
+        const childMatrix = childEntry?.matrix ?? multiply(matrix, child.transform)
+        const maskBounds = child.visible
+          ? nodeInkBounds(doc, child, childMatrix, cache, byId, childEntry?.bounds)
+          : (kernelBounds(child, childMatrix) ?? pointBounds(boxPoints({ x: 0, y: 0, width: child.width, height: child.height }).map(point => apply(childMatrix, point))))
+        if (maskHasZeroCoverage(child)) {
+          activeMask = 'empty'
+        } else {
+          activeMask = maskBounds
+          fallbackMask ??= maskBounds
+        }
+        if (child.maskType === 'shape' && child.visible && (child.opacity > 0 || !!child.sketchFade?.enabled)) {
+          childParts.push(maskBounds)
+        }
+        continue
+      }
+      if (!child.visible) continue
+      if (byId && !childEntry) continue
+      if (child.maskChain === 'break') activeMask = null
+      if (activeMask === 'empty') continue
+      const childBounds = nodeInkBounds(
+        doc,
+        child,
+        childEntry?.matrix ?? multiply(matrix, child.transform),
+        cache,
+        byId,
+        childEntry?.bounds,
+      )
+      if (activeMask) {
+        const clipped = intersectBounds(childBounds, activeMask)
+        if (clipped) childParts.push(clipped)
+      } else {
+        childParts.push(childBounds)
+      }
+    }
+  }
+  let value = isPlainGroup
+    ? (childParts.length ? unionBounds(childParts) : (fallbackMask ?? ownFallback))
+    : ownFallback
   if (hasStrokeInk && !container(node)) {
     const paths = kernelStrokeContours(node)
     const points = paths.flatMap((segments, index) =>
@@ -684,22 +741,8 @@ function nodeInkBounds(
   }
   const effects = effectMargin(doc, node, matrix)
   if (effects > 0) value = grow(value, effects)
-  if (node.clip === false) {
-    for (const childId of node.children) {
-      const child = doc.nodes[childId]
-      if (!child?.visible) continue
-      const childEntry = byId?.get(childId)
-      if (byId && !childEntry) continue
-      const childBounds = nodeInkBounds(
-        doc,
-        child,
-        childEntry?.matrix ?? multiply(matrix, child.transform),
-        cache,
-        byId,
-        childEntry?.bounds,
-      )
-      value = unionBounds([value, childBounds])
-    }
+  if (!isPlainGroup && childParts.length) {
+    value = unionBounds([value, ...childParts])
   }
   cache.set(node.id, value)
   return value
@@ -875,7 +918,7 @@ export function rasterExportBounds(doc: DesignDocument, pageId: string, target: 
   return format === 'png' && !(target.kind === 'selection' && target.bounds) ? sketchGroupPngBounds(doc, target, bounds) : bounds
 }
 
-/** Keep the selection isolated unless the raster preset opts into a page crop. */
+/** Keep the selection isolated unless the layer preset opts into a page crop. */
 export function layerExportTarget(doc: DesignDocument, pageId: string, layer: DesignNode, index: number, figmaMode = false): ExportTarget {
   if (layer.kind === 'slice') {
     const slice = sliceExportTarget(doc, layer.id)
@@ -885,19 +928,27 @@ export function layerExportTarget(doc: DesignDocument, pageId: string, layer: De
     }
     return slice
   }
-  const target = { kind: 'selection' as const, nodeIds: [layer.id] }
   const setting = layer.exportSettings?.[index]
-  if (!setting || !supportsLayerRasterRegion(setting.format)) return target
+  const baseTarget = setting
+    ? layerPresetTarget(doc, layer, setting, figmaMode)
+    : { kind: 'selection' as const, nodeIds: [layer.id] }
+  if (!setting || !supportsLayerRasterRegion(setting.format)) return baseTarget
   const options = readLayerExportOptions(doc, layer, index)
-  if (options.contentsOnly && !options.useAbsoluteBounds) return target
+  if (options.contentsOnly && !options.useAbsoluteBounds) return baseTarget
   const layout = resolveExportLayout(doc, pageId)
   const laidOut = layout.nodes[layer.id]
+  const target = { kind: 'selection' as const, nodeIds: [layer.id] }
   const resolved = options.useAbsoluteBounds && laidOut
     ? { ...target, bounds: pointBounds(boxPoints({ x: 0, y: 0, width: laidOut.width, height: laidOut.height })
       .map(point => apply(worldMatrix(layout, layer.id), point))) }
     : target
-  return options.contentsOnly ? resolved
-    : { kind: 'slice', bounds: rasterExportBounds(layout, pageId, resolved, setting.format) }
+  if (options.contentsOnly) return resolved
+  const axes = !options.useAbsoluteBounds ? exportAxes(layout, pageId, resolved) : undefined
+  const measuredDoc = axes?.transform ? projectExportAxes(layout, pageId, axes.transform) : layout
+  const bounds = rasterExportBounds(measuredDoc, pageId, resolved, setting.format)
+  return axes?.transform
+    ? { kind: 'slice', bounds, transform: axes.transform }
+    : { kind: 'slice', bounds }
 }
 
 function targetName(doc: DesignDocument, target: ExportTarget) {

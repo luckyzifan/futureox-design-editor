@@ -26,13 +26,14 @@ export function numericExpression(source: string, base: number, unit: NumericUni
   const shorthand = relative !== null && relative[0][1] !== '='
   const input = relative ? (shorthand ? `${base}${relative[1]}${relative[2]}` : relative[2]) : text
   const explicitRatio = !shorthand && relative !== null && ['*', '/'].includes(relative[1])
+  const shorthandRatio = shorthand && relative !== null && ['*', '/'].includes(relative[1])
   let at = 0, depth = 0, tokens = 0
   const factors: Record<string, number> = unit === 'length' ? { px: 1, pt: 96 / 72, pc: 16, in: 96, mm: 96 / 25.4, cm: 96 / 2.54 }
     : unit === 'angle' ? { deg: 1, '°': 1, 'º': 1, '˚': 1, rad: 180 / Math.PI, turn: 360 }
       : unit === 'time' ? { ms: 1, s: 1000 } : {}
   const skip = () => { while (/\s/.test(input[at] || '') && at < input.length) at++ }
   const finite = (value: number) => { if (!Number.isFinite(value)) throw new Error('数值不能为无限值'); return value }
-  function primary(productOperand = false): number {
+  function primary(productOperand = false, leadingRatio = false): number {
     let value: number
     let fromVariable = false
     if (input[at] === '(') { at++; value = sum(); skip(); if (input[at++] !== ')') throw new Error('括号不匹配') }
@@ -53,7 +54,10 @@ export function numericExpression(source: string, base: number, unit: NumericUni
     if (input[at] === '%') {
       at++
       skip()
-      value *= (explicitRatio || productOperand || input[at] === '*' ? 1 : unit === 'percent' ? 100 : base) / 100
+      const asRatio = unit === 'percent'
+        ? (explicitRatio || (leadingRatio && productOperand))
+        : (explicitRatio || productOperand || input[at] === '*')
+      value *= (asRatio ? 1 : unit === 'percent' ? 100 : base) / 100
     } else if (fromVariable) {
       // Unit suffixes only apply to numeric literals; a following identifier is
       // left for the outer parser so malformed expressions still fail closed.
@@ -67,12 +71,12 @@ export function numericExpression(source: string, base: number, unit: NumericUni
     }
     return finite(value)
   }
-  function unary(productOperand = false): number {
+  function unary(productOperand = false, leadingRatio = false): number {
     skip()
     if (++tokens > 96 || ++depth > 16) throw new Error('数值表达式过长')
     try {
-      if (input[at] === '+' || input[at] === '-') return finite((input[at++] === '-' ? -1 : 1) * unary(productOperand))
-      const value = primary(productOperand)
+      if (input[at] === '+' || input[at] === '-') return finite((input[at++] === '-' ? -1 : 1) * unary(productOperand, leadingRatio))
+      const value = primary(productOperand, leadingRatio)
       skip()
       if (input[at] !== '^') return value
       at++
@@ -83,13 +87,17 @@ export function numericExpression(source: string, base: number, unit: NumericUni
       depth--
     }
   }
-  function product(): number {
+  function product(leadingRatio = false): number {
     let value = unary(); skip()
-    while (input[at] === '*' || input[at] === '/') { const op = input[at++], right = unary(true); value = finite(op === '*' ? value * right : value / right); skip() }
+    while (input[at] === '*' || input[at] === '/') {
+      const op = input[at++], right = unary(true, leadingRatio)
+      leadingRatio = false
+      value = finite(op === '*' ? value * right : value / right); skip()
+    }
     return value
   }
   function sum(): number {
-    let value = product(); skip()
+    let value = product(shorthandRatio); skip()
     while (input[at] === '+' || input[at] === '-') { const op = input[at++], right = product(); value = finite(op === '+' ? value + right : value - right); skip() }
     return value
   }

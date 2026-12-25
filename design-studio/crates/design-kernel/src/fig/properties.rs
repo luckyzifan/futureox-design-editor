@@ -117,9 +117,30 @@ fn export_settings_impl(value: &Value, allow_absolute: bool) -> (Vec<ExportSetti
                 None => "",
                 Some(suffix) => suffix.as_str()?,
             };
-            if suffix.encode_utf16().count() > 80 ||
-                suffix.chars().any(|c| c.is_control() || "\\/:*?\"<>|".contains(c))
-            {
+            let suffix_has_forbidden = |value: &str| -> bool {
+                if value
+                    .chars()
+                    .any(|c| c.is_control() || "\\:*?\"<>|".contains(c))
+                {
+                    return true;
+                }
+                if value.contains('/') {
+                    if value.starts_with('/') || value.contains("//") {
+                        return true;
+                    }
+                    let segments: Vec<&str> = value.split('/').collect();
+                    for (idx, segment) in segments.iter().enumerate() {
+                        if *segment == "." || *segment == ".." {
+                            return true;
+                        }
+                        if segment.is_empty() && idx + 1 < segments.len() {
+                            return true;
+                        }
+                    }
+                }
+                false
+            };
+            if suffix.encode_utf16().count() > 80 || suffix_has_forbidden(suffix) {
                 return None;
             }
             Some((
@@ -286,6 +307,32 @@ pub(super) fn export_proportion_override(
             Ok(())
         }
         _ => Err(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::export_settings;
+    use serde_json::json;
+
+    #[test]
+    fn fig_export_settings_admit_relative_folder_suffixes_and_reject_traversal() {
+        let (ok, _, incomplete) = export_settings(&json!([
+            { "imageType": "PNG", "suffix": "mdpi/", "constraint": { "type": "CONTENT_SCALE", "value": 1 } },
+            { "imageType": "PNG", "suffix": "drawable/xhdpi/", "constraint": { "type": "CONTENT_SCALE", "value": 2 } }
+        ]));
+        assert!(!incomplete);
+        assert_eq!(ok.len(), 2);
+        assert_eq!(ok[0].suffix, "mdpi/");
+        assert_eq!(ok[1].suffix, "drawable/xhdpi/");
+
+        for bad in ["/abs", "a//b", "../escape", "a/./b", "a\\b", "x:y"] {
+            let (parsed, _, bad_incomplete) = export_settings(&json!([
+                { "imageType": "PNG", "suffix": bad, "constraint": { "type": "CONTENT_SCALE", "value": 1 } }
+            ]));
+            assert!(parsed.is_empty(), "suffix {bad:?} should be rejected");
+            assert!(bad_incomplete);
+        }
     }
 }
 

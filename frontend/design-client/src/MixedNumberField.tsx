@@ -4,12 +4,12 @@ import type { Editor } from './engine'
 import { modalOwnsKeyboard } from './modal-keyboard'
 import { usePropertyText } from './property-interface-messages'
 import { InputFamily } from './input-diagnostics'
-import { isRelativeNumericExpression, propertyExpression, propertyUnit, type NumericUnit } from './numeric-expression'
+import { isRelativeNumericExpression, propertyExpression, propertyUnit, type NumericUnit, type NumericVariables } from './numeric-expression'
 import { DraftInput } from './DraftInput'
 import { fieldStepDelta, NumberField } from './fields'
 
 /** Mixed values are intentionally blank. A new value is an explicit batch edit. */
-export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6, step = 1, clampMinimum = false, clampRelative = false, bases, onExpression, onList, resolveExpression, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, displayText }: {
+export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6, step = 1, clampMinimum = false, clampRelative = false, bases, variables, onExpression, onList, resolveExpression, unit = propertyUnit(label), unitSuffix, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, displayText }: {
   unitDescription?: string
   unit?: NumericUnit
   unitSuffix?: string
@@ -28,6 +28,7 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
   clampMinimum?: boolean
   clampRelative?: boolean
   bases?: number[]
+  variables?: NumericVariables | readonly (NumericVariables | undefined)[]
   onExpression?: (expression: string) => void
   /** Four semicolon-separated corner values (for example `10;20;30;40`). */
   onList?: (values: number[]) => void
@@ -69,21 +70,38 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
     if (!values.every(v => Number.isFinite(v) && v >= min && v <= max)) return undefined
     return values
   }
-  if (value !== undefined && !scrub.current) return <NumberField resolveInput={(resolveExpression && onExpression) || onList ? (text, original) => {
+  const isVarsList = (v: typeof variables): v is readonly (NumericVariables | undefined)[] => Array.isArray(v)
+  const varsAt = (index: number): NumericVariables | undefined => isVarsList(variables) ? variables[index] : variables
+  const hasVariableReference = (text: string): boolean => {
+    if (!variables) return false
+    const sample = isVarsList(variables) ? variables.find(Boolean) : variables
+    if (!sample) return false
+    const matches = text.match(/[a-z]+/gi)
+    return !!matches && matches.some(token => Object.prototype.hasOwnProperty.call(sample, token.toLowerCase()))
+  }
+  if (value !== undefined && !scrub.current) return <NumberField resolveInput={(resolveExpression && onExpression) || (variables && onExpression) || onList ? (text, original) => {
     const list = listValues(text, original)
     if (list) return { value: list[0], unitChanged: true, commit: () => onList?.(list) }
-    if (!(resolveExpression && onExpression)) return undefined
-    const result = resolveExpression(text, original, 0)
-    if (result === undefined) return
-    // A shared displayed value can represent different parent dimensions.
-    // Validate every target before submitting the expression once.
+    if (!onExpression) return undefined
+    const resolvedFirst = resolveExpression?.(text, original, 0)
+    const useVars = resolvedFirst === undefined && hasVariableReference(text)
+    if (resolvedFirst === undefined && !useVars) return undefined
+    // A shared displayed value can represent different parent dimensions or
+    // per-layer variables (for example `h*2`). Validate every target before
+    // submitting the expression once.
+    let firstResult: number | undefined
     for (const [i, base] of (bases ?? [original]).entries()) {
-      const v = resolveExpression(text, base, i)
-      if (v === undefined || !Number.isFinite(v) || v < min || v > max) throw Error('输入值超出范围')
+      const v = resolveExpression?.(text, base, i) ?? (useVars ? propertyExpression(text, base, unit, varsAt(i)) : undefined)
+      if (v === undefined || !Number.isFinite(v) || (!clampMinimum && v < min) || v > max) throw Error('输入值超出范围')
+      if (i === 0) firstResult = clampMinimum ? Math.max(min, v) : v
     }
-    return { value: result, unitChanged: true, commit: () => onExpression(text) }
+    if (firstResult === undefined) return undefined
+    return { value: firstResult, unitChanged: true, commit: () => onExpression(text) }
   } : undefined} unitDescription={unitDescription} historyLabel={historyLabel} unit={unit} unitSuffix={unitSuffix} diagnosticFamily={diagnosticFamily} label={label} caption={caption} formatValue={formatValue} displayText={displayText} value={value} min={min} max={max} step={step} clampMinimum={clampMinimum} clampRelative={clampRelative} onChange={onChange} />
-  const parsed = (text: string, base = 0, index = 0) => { try { return resolveExpression?.(text, base, index) ?? propertyExpression(text, base, unit) } catch { return NaN } }
+  const parsed = (text: string, base = 0, index = 0) => {
+    try { return resolveExpression?.(text, base, index) ?? propertyExpression(text, base, unit, varsAt(index)) }
+    catch { return NaN }
+  }
   const valid = (text: string) => {
     if (onList && /[;；]/.test(text)) return listValues(text, bases?.[0] ?? 0) !== undefined
     if (!onExpression && (isRelativeNumericExpression(text) || unit !== 'percent' && text.includes('%'))) return false
@@ -110,19 +128,33 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
     if (!Number.isFinite(delta)) return
     owner.accumulated += delta
     const rounded = Math.round(owner.accumulated * 10000) / 10000
-    // Relative expressions operate on the current document, so apply only
-    // newly travelled distance, including reversals to zero.
-    const increment = Math.round((rounded - owner.applied) * 10000) / 10000
-    if (!increment) return
-    const before = editor?.state.doc
-    if (onExpression) onExpression(`${increment > 0 ? '+' : '-'}=${Math.abs(increment)}`)
-    else onChange(Math.max(min, Math.min(max, owner.base + rounded)))
-    if (!editor || editor.state.doc !== before) owner.applied = rounded
+    if (rounded === owner.applied) return
+    if (onExpression) {
+      if (editor) {
+        const before = editor.state.doc
+        if (rounded === 0) editor.previewFromTransactionBase()
+        else editor.previewFromTransactionBase(() => onExpression(`${rounded > 0 ? '+' : '-'}=${Math.abs(rounded)}`))
+        if (editor.state.doc !== before || editor.lastChangeOutcome === 'unchanged' || rounded === 0) owner.applied = rounded
+      } else {
+        const increment = Math.round((rounded - owner.applied) * 10000) / 10000
+        if (!increment) return
+        onExpression(`${increment > 0 ? '+' : '-'}=${Math.abs(increment)}`)
+        owner.applied = rounded
+      }
+    } else {
+      const before = editor?.state.doc
+      onChange(Math.max(min, Math.min(max, owner.base + rounded)))
+      if (!editor || editor.state.doc !== before || editor.lastChangeOutcome === 'unchanged') owner.applied = rounded
+    }
     resetDraft.current?.()
   }
   const scrubProps = {
     onPointerDown: (event: React.PointerEvent<HTMLSpanElement>) => {
       if (event.button !== 0 || event.isPrimary === false || scrub.current || editor?.interactionActive || editor?.state.busy) return
+      // Mixed values have no shared numeric origin without either relative
+      // expression support or explicit per-target bases; fail closed instead
+      // of inventing 0 and collapsing mixed values to 1 on drag.
+      if (!onExpression && !(bases && bases.length)) return
       event.preventDefault(); event.stopPropagation()
       const baseList = bases && bases.length ? bases : [0]
       const target = event.currentTarget

@@ -202,7 +202,6 @@ export function NumberField({ label, value, onChange, resolveInput, variables, l
       if (clampMinimum && v < min) v = min
       if (clampMaximum && v > max) v = max
       if (clampRelative && isRelativeNumericExpression(draft.current)) v = Math.max(min, Math.min(max, v))
-      else if (v < min) v = min
     }
     const stale = editor && (!ownsDraft() || value !== original.current)
     // A resolver may explicitly own the empty draft (for example clearing a

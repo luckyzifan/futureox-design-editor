@@ -1,4 +1,4 @@
-import {boundedVectorColors, figmaSliceIncludesPageBackground, hasExtendedSketchPreview, sliceExportTarget} from './export-metadata'
+import {figmaSliceIncludesPageBackground, selectionHasUnboundedColor, sliceExportTarget} from './export-metadata'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import {interfacePreference} from './interface-preference'
@@ -8,21 +8,10 @@ import { commitExportEdits, ExportOwner } from './export-ownership'
 import { sketchCssAttributes } from './automation/export'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 const active = new WeakMap<Editor, ExportOwner>()
-function allowsSdrClipboard(doc: DesignDocument, selected: readonly string[]) {
+function allowsSdrClipboard(doc: DesignDocument, pageId: string, selected: readonly string[]) {
   if (!doc.colorManagement) return true
   if (doc.colorManagement.documentSpace !== 'srgb' && doc.colorManagement.documentSpace !== 'display-p3') return false
-  const seen = new Set<string>()
-  const pending = [...selected]
-  while (pending.length) {
-    const id = pending.pop()!
-    if (seen.has(id)) continue
-    seen.add(id)
-    const node = doc.nodes[id]
-    if (!node?.visible) continue
-    if (!boundedVectorColors(node) || hasExtendedSketchPreview(doc, node)) return false
-    for (const child of node.children) pending.push(child)
-  }
-  return true
+  return !selectionHasUnboundedColor(doc, pageId, selected)
 }
 
 export function cancelClipboardAsset(editor: Editor) {
@@ -38,7 +27,7 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
   if (!editor.state.selection.length) throw new Error('请选择要复制的图层')
   const { locale, uiMode } = interfacePreference.getSnapshot()
   const en = locale === 'en'
-  if (format === 'png' && !allowsSdrClipboard(editor.state.doc, editor.state.selection))
+  if (format === 'png' && !allowsSdrClipboard(editor.state.doc, editor.state.page, editor.state.selection))
     throw new Error(en ? 'Use color-managed PNG export to keep the original HDR or extended values.'
       : '请使用保留色彩配置的 PNG 导出，以保留原始 HDR 或扩展色值。')
   cancelClipboardAsset(editor)
@@ -279,7 +268,7 @@ export async function renderSketchClipboardRepresentations(
         }
       } catch { /* SVG is best-effort alongside internal forma */ }
       if (signal?.aborted) return {}
-      if (allowsSdrClipboard(doc, selection)) {
+      if (allowsSdrClipboard(doc, pageId, selection)) {
         try {
           if (signal?.aborted) return {}
           const managedPng = !!doc.colorManagement
