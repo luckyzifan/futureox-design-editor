@@ -3,7 +3,7 @@ import { displayedLayerChildren, stackOrder } from './layer-order'
 import { lockedSelectionIds } from './canvas-menu-model'
 import type { Editor } from './engine'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
-import type { AutoLayout, DesignDocument, DesignNode, StackingOrder } from './model'
+import { defaultSizing, type AutoLayout, type DesignDocument, type DesignNode, type Sizing, type StackingOrder } from './model'
 
 const stackEdits = {
   'sketch-stack-horizontal': { mode: 'horizontal' },
@@ -103,7 +103,10 @@ export function editSketchStack(editor: Editor, command: SketchStackCommand) {
   if (!ids.length || lockedSelectionIds(editor).length || ids.some(id => doc.nodes[id].instanceOrigin)) return
   if (command === 'sketch-ignore-stack') {
     const parents = editor.parentMap()
-    if (!ids.every(id => isStack(doc.nodes[parents.get(id)!]))) return
+    if (!ids.every(id => {
+      const parentId = parents.get(id)
+      return parentId !== undefined && isArrowLayout(doc.nodes[parentId])
+    })) return
     const ignore = ids.some(id => !doc.nodes[id].sizing?.absolute)
     editor.updateProperties(ids, node => setAbsolutePositioning(node, ignore), '切换忽略层叠')
     return
@@ -187,13 +190,208 @@ export function editSketchStack(editor: Editor, command: SketchStackCommand) {
   }, '修改层叠布局')
 }
 
-function gridArrowChildren(
+export type GridPlacementPatch = { columnStart?: number; rowStart?: number }
+export type SketchStackArrowPlan = Map<string, string[]> & {
+  placements?: Map<string, GridPlacementPatch>
+}
+
+type GridCell = {
+  id: string
+  row: number
+  col: number
+  rowSpan: number
+  colSpan: number
+}
+
+function solveGridCells(
+  doc: DesignDocument,
+  cols: number,
+  order: readonly string[],
+  overrides?: ReadonlyMap<string, GridPlacementPatch>,
+): GridCell[] {
+  const placed: Array<GridCell | undefined> = new Array(order.length)
+  const occupied: bigint[] = []
+  const ensureRows = (end: number) => {
+    while (occupied.length < end) occupied.push(0n)
+  }
+  const colMask = (col: number, span: number) => ((1n << BigInt(span)) - 1n) << BigInt(col)
+  const isFree = (row: number, col: number, rows: number, span: number) => {
+    if (col < 0 || col + span > cols) return false
+    const mask = colMask(col, span)
+    for (let r = row; r < row + rows; r++) {
+      if (((occupied[r] ?? 0n) & mask) !== 0n) return false
+    }
+    return true
+  }
+  const mark = (row: number, col: number, rows: number, span: number) => {
+    ensureRows(row + rows)
+    const mask = colMask(col, span)
+    for (let r = row; r < row + rows; r++) occupied[r] |= mask
+  }
+  const placementOf = (id: string) => {
+    const s = doc.nodes[id]?.sizing
+    const patch = overrides?.get(id)
+    const colSpan = Math.max(1, Math.min(cols, s?.columnSpan ?? 1))
+    const rowSpan = Math.max(1, Math.min(64, s?.rowSpan ?? 1))
+    const columnStart = patch ? patch.columnStart : s?.columnStart
+    const rowStart = patch ? patch.rowStart : s?.rowStart
+    return { colSpan, rowSpan, columnStart, rowStart }
+  }
+
+  for (let idx = 0; idx < order.length; idx++) {
+    const id = order[idx]
+    const { colSpan, rowSpan, columnStart, rowStart } = placementOf(id)
+    if (rowStart !== undefined && columnStart !== undefined) {
+      const row = Math.max(0, rowStart - 1)
+      const col = Math.min(Math.max(0, columnStart - 1), cols - colSpan)
+      mark(row, col, rowSpan, colSpan)
+      placed[idx] = { id, row, col, rowSpan, colSpan }
+    }
+  }
+  for (let idx = 0; idx < order.length; idx++) {
+    if (placed[idx]) continue
+    const id = order[idx]
+    const { colSpan, rowSpan, columnStart, rowStart } = placementOf(id)
+    if (rowStart !== undefined && columnStart === undefined) {
+      let row = Math.max(0, rowStart - 1)
+      let col = 0
+      while (row + rowSpan <= 256) {
+        if (isFree(row, col, rowSpan, colSpan)) {
+          mark(row, col, rowSpan, colSpan)
+          placed[idx] = { id, row, col, rowSpan, colSpan }
+          break
+        }
+        col++
+        if (col + colSpan > cols) {
+          col = 0
+          row++
+        }
+      }
+    }
+  }
+  let cursor = 0
+  for (let idx = 0; idx < order.length; idx++) {
+    if (placed[idx]) continue
+    const id = order[idx]
+    const { colSpan, rowSpan, columnStart } = placementOf(id)
+    if (columnStart !== undefined) {
+      const col = Math.min(Math.max(0, columnStart - 1), cols - colSpan)
+      let row = Math.floor(cursor / cols) + (cursor % cols > col ? 1 : 0)
+      while (row + rowSpan <= 256) {
+        if (isFree(row, col, rowSpan, colSpan)) {
+          mark(row, col, rowSpan, colSpan)
+          placed[idx] = { id, row, col, rowSpan, colSpan }
+          cursor = row * cols + col + colSpan
+          break
+        }
+        row++
+      }
+    } else {
+      while (Math.floor(cursor / cols) + rowSpan <= 256) {
+        const row = Math.floor(cursor / cols)
+        const col = cursor % cols
+        if (isFree(row, col, rowSpan, colSpan)) {
+          mark(row, col, rowSpan, colSpan)
+          placed[idx] = { id, row, col, rowSpan, colSpan }
+          cursor += colSpan
+          break
+        }
+        cursor++
+      }
+    }
+  }
+  return placed.filter((cell): cell is GridCell => cell !== undefined)
+}
+
+function cellsOverlap(a: GridCell, b: GridCell): boolean {
+  return a.col < b.col + b.colSpan && b.col < a.col + a.colSpan &&
+    a.row < b.row + b.rowSpan && b.row < a.row + a.rowSpan
+}
+
+function hasAnyCellOverlap(cells: readonly GridCell[]): boolean {
+  for (let i = 0; i < cells.length; i++) {
+    for (let j = i + 1; j < cells.length; j++) {
+      if (cellsOverlap(cells[i], cells[j])) return true
+    }
+  }
+  return false
+}
+
+function stepGridCells(
+  cells: readonly GridCell[],
+  selected: ReadonlySet<string>,
+  cols: number,
+  maxRows: number,
+  dx: number,
+  dy: number,
+): GridCell[] | null {
+  const working = cells.map(cell => ({ ...cell }))
+  const byId = new Map(working.map(cell => [cell.id, cell]))
+  const moving = working
+    .filter(cell => selected.has(cell.id))
+    .sort((a, b) => {
+      if (dx !== 0) return dx > 0 ? b.col - a.col || a.row - b.row : a.col - b.col || a.row - b.row
+      return dy > 0 ? b.row - a.row || a.col - b.col : a.row - b.row || a.col - b.col
+    })
+  if (!moving.length) return null
+
+  for (const item of moving) {
+    const nextCol = item.col + dx
+    const nextRow = item.row + dy
+    if (nextCol < 0 || nextCol + item.colSpan > cols || nextRow < 0 || nextRow + item.rowSpan > maxRows) {
+      return null
+    }
+    const probe: GridCell = { ...item, col: nextCol, row: nextRow }
+    const blockers = working.filter(other => other.id !== item.id && cellsOverlap(probe, other))
+    if (!blockers.length) {
+      item.col = nextCol
+      item.row = nextRow
+      continue
+    }
+    if (blockers.some(blocker => selected.has(blocker.id))) return null
+    if (dx > 0) {
+      if (blockers.some(blocker => blocker.col < item.col + item.colSpan)) return null
+      const blockerMaxEnd = Math.max(...blockers.map(blocker => blocker.col + blocker.colSpan))
+      const targetCol = item.col + (blockerMaxEnd - (item.col + item.colSpan))
+      if (targetCol + item.colSpan > cols || blockers.some(blocker => blocker.col - item.colSpan < 0)) return null
+      item.col = targetCol
+      for (const blocker of blockers) blocker.col -= item.colSpan
+    } else if (dx < 0) {
+      if (blockers.some(blocker => blocker.col + blocker.colSpan > item.col)) return null
+      const targetCol = Math.min(...blockers.map(blocker => blocker.col))
+      if (targetCol < 0 || blockers.some(blocker => blocker.col + item.colSpan + blocker.colSpan > cols)) return null
+      item.col = targetCol
+      for (const blocker of blockers) blocker.col += item.colSpan
+    } else if (dy > 0) {
+      if (blockers.some(blocker => blocker.row < item.row + item.rowSpan)) return null
+      const blockerMaxEnd = Math.max(...blockers.map(blocker => blocker.row + blocker.rowSpan))
+      const targetRow = item.row + (blockerMaxEnd - (item.row + item.rowSpan))
+      if (targetRow + item.rowSpan > maxRows || blockers.some(blocker => blocker.row - item.rowSpan < 0)) return null
+      item.row = targetRow
+      for (const blocker of blockers) blocker.row -= item.rowSpan
+    } else {
+      if (blockers.some(blocker => blocker.row + blocker.rowSpan > item.row)) return null
+      const targetRow = Math.min(...blockers.map(blocker => blocker.row))
+      if (targetRow < 0 || blockers.some(blocker => blocker.row + item.rowSpan + blocker.rowSpan > maxRows)) return null
+      item.row = targetRow
+      for (const blocker of blockers) blocker.row += item.rowSpan
+    }
+    if (hasAnyCellOverlap(working)) return null
+  }
+  const changed = cells.some(before => {
+    const after = byId.get(before.id)
+    return !!after && (after.row !== before.row || after.col !== before.col)
+  })
+  return changed ? working : null
+}
+
+function gridArrowMove(
   doc: DesignDocument,
   parent: DesignNode,
   selected: ReadonlySet<string>,
   key: string,
   edge: boolean,
-): string[] | null {
+): { children: string[]; placements?: Map<string, GridPlacementPatch> } | null {
   const layout = parent.layout
   if (!layout || layout.mode !== 'grid') return null
   const items = parent.children.filter(child => !doc.nodes[child].sizing?.absolute &&
@@ -202,38 +400,141 @@ function gridArrowChildren(
   const reverses = layout.stackingOrder === 'first-on-top' ||
     (layout.stackingOrder === undefined && layout.reverseFlow === true)
   const order = reverses ? [...items].reverse() : [...items]
-  const towardEnd = key === 'ArrowRight' || key === 'ArrowDown'
-  if (edge) {
-    const moving = order.filter(child => selected.has(child))
-    const rest = order.filter(child => !selected.has(child))
-    order.splice(0, order.length, ...(towardEnd ? [...rest, ...moving] : [...moving, ...rest]))
-  } else {
-    const dx = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0
-    const dy = key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : 0
-    if (!dx && !dy) return null
-    const cols = Math.max(1, layout.columns)
-    const step = dx + dy * cols
-    const indices = order.flatMap((child, index) => selected.has(child) ? [index] : [])
-    const valid = (from: number, to: number) => to >= 0 && to < order.length &&
-      (!dx || Math.floor(from / cols) === Math.floor(to / cols))
-    if (indices.some(index => !valid(index, index + step))) return null
-    const visit = indices.map(index => index + step)
-    if (step > 0) {
-      for (let at = indices.length - 1; at >= 0; at--) {
-        const [from, to] = [indices[at], visit[at]]
-        ;[order[from], order[to]] = [order[to], order[from]]
-      }
+  const cols = Math.max(1, Math.min(64, layout.columns))
+  const dx = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0
+  const dy = key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : 0
+  if (!dx && !dy) return null
+
+  const hasExplicitOrSpanned = order.some(child => {
+    const s = doc.nodes[child]?.sizing
+    return s?.columnStart !== undefined || s?.rowStart !== undefined ||
+      (s?.columnSpan ?? 1) > 1 || (s?.rowSpan ?? 1) > 1
+  })
+  const hasExtraGridRows = (layout.gridRows?.length ?? 0) > Math.ceil(order.length / cols)
+  const isSparseSingleRow = order.length < cols && dx !== 0 && !edge
+
+  if (!hasExplicitOrSpanned && !hasExtraGridRows && !isSparseSingleRow) {
+    const towardEnd = key === 'ArrowRight' || key === 'ArrowDown'
+    if (edge) {
+      const moving = order.filter(child => selected.has(child))
+      const rest = order.filter(child => !selected.has(child))
+      order.splice(0, order.length, ...(towardEnd ? [...rest, ...moving] : [...moving, ...rest]))
     } else {
-      for (let at = 0; at < indices.length; at++) {
-        const [from, to] = [indices[at], visit[at]]
-        ;[order[from], order[to]] = [order[to], order[from]]
+      const step = dx + dy * cols
+      const indices = order.flatMap((child, index) => selected.has(child) ? [index] : [])
+      const valid = (from: number, to: number) => to >= 0 && to < order.length &&
+        (!dx || Math.floor(from / cols) === Math.floor(to / cols))
+      if (indices.some(index => !valid(index, index + step))) return null
+      const visit = indices.map(index => index + step)
+      if (step > 0) {
+        for (let at = indices.length - 1; at >= 0; at--) {
+          const [from, to] = [indices[at], visit[at]]
+          ;[order[from], order[to]] = [order[to], order[from]]
+        }
+      } else {
+        for (let at = 0; at < indices.length; at++) {
+          const [from, to] = [indices[at], visit[at]]
+          ;[order[from], order[to]] = [order[to], order[from]]
+        }
+      }
+    }
+    const storage = reverses ? [...order].reverse() : order
+    const slots = new Set(items)
+    let cursor = 0
+    return { children: parent.children.map(child => slots.has(child) ? storage[cursor++] : child) }
+  }
+
+  const initial = solveGridCells(doc, cols, order)
+  if (!initial.length) return null
+  const maxOccupiedRow = Math.max(...initial.map(cell => cell.row + cell.rowSpan))
+  const maxRows = Math.min(256, Math.max(layout.gridRows?.length ?? 0, maxOccupiedRow, 1))
+
+  let current = initial
+  let moved = false
+  const limit = edge ? cols + maxRows : 1
+  for (let step = 0; step < limit; step++) {
+    const next = stepGridCells(current, selected, cols, maxRows, dx, dy)
+    if (!next) break
+    current = next
+    moved = true
+  }
+  if (!moved) return null
+
+  const initialById = new Map(initial.map(cell => [cell.id, cell]))
+  const finalById = new Map(current.map(cell => [cell.id, cell]))
+  const nextOrder = [...current]
+    .sort((a, b) => a.row - b.row || a.col - b.col)
+    .map(cell => cell.id)
+
+  const placements = new Map<string, GridPlacementPatch>()
+  for (const cell of current) {
+    const before = initialById.get(cell.id)
+    const sizing = doc.nodes[cell.id]?.sizing
+    const hadExplicit = sizing?.columnStart !== undefined || sizing?.rowStart !== undefined
+    if (hadExplicit && before && (cell.row !== before.row || cell.col !== before.col)) {
+      placements.set(cell.id, { columnStart: cell.col + 1, rowStart: cell.row + 1 })
+    }
+  }
+  const matchesTarget = (sim: readonly GridCell[]) => sim.every(cell => {
+    const target = finalById.get(cell.id)
+    return !!target && cell.row === target.row && cell.col === target.col
+  })
+  let simulated = solveGridCells(doc, cols, nextOrder, placements)
+  if (!matchesTarget(simulated)) {
+    for (const cell of current) {
+      const before = initialById.get(cell.id)
+      if (before && (cell.row !== before.row || cell.col !== before.col)) {
+        placements.set(cell.id, { columnStart: cell.col + 1, rowStart: cell.row + 1 })
+      }
+    }
+    simulated = solveGridCells(doc, cols, nextOrder, placements)
+    if (!matchesTarget(simulated)) {
+      for (const cell of simulated) {
+        const target = finalById.get(cell.id)
+        if (target && (cell.row !== target.row || cell.col !== target.col)) {
+          placements.set(cell.id, { columnStart: target.col + 1, rowStart: target.row + 1 })
+        }
       }
     }
   }
-  const storage = reverses ? [...order].reverse() : order
+
+  const storage = reverses ? [...nextOrder].reverse() : nextOrder
   const slots = new Set(items)
   let cursor = 0
-  return parent.children.map(child => slots.has(child) ? storage[cursor++] : child)
+  const children = parent.children.map(child => slots.has(child) ? storage[cursor++] : child)
+  return {
+    children,
+    ...(placements.size ? { placements } : {}),
+  }
+}
+
+export function applySketchStackArrowPlan(draft: DesignDocument, plan: SketchStackArrowPlan) {
+  for (const [id, children] of plan) {
+    const parent = draft.nodes[id]
+    if (parent) parent.children = children
+  }
+  if (plan.placements?.size) {
+    let needsSchema38 = false
+    for (const [id, placement] of plan.placements) {
+      const child = draft.nodes[id]
+      if (!child) continue
+      const nextSizing: Sizing = { ...defaultSizing(), ...child.sizing }
+      if (placement.columnStart !== undefined) {
+        nextSizing.columnStart = placement.columnStart
+        needsSchema38 = true
+      } else {
+        delete nextSizing.columnStart
+      }
+      if (placement.rowStart !== undefined) {
+        nextSizing.rowStart = placement.rowStart
+        needsSchema38 = true
+      } else {
+        delete nextSizing.rowStart
+      }
+      child.sizing = nextSizing
+    }
+    if (needsSchema38 && draft.schemaVersion < 38) draft.schemaVersion = 38
+  }
 }
 
 type WrapBox = { x: number; y: number; width: number; height: number; cx: number; cy: number }
@@ -332,7 +633,7 @@ function wrapStackArrowChildren(
 /** Move through the layout in visual order, keeping independent and hidden
  * children in their storage slots. undefined delegates to ordinary movement.
  * Empty plans (including a cross-axis key) must not unpin a stack item. */
-export function sketchStackArrowPlan(editor: Editor, key: string, edge: boolean): Map<string, string[]> | undefined {
+export function sketchStackArrowPlan(editor: Editor, key: string, edge: boolean): SketchStackArrowPlan | undefined {
   const { doc } = editor.state
   const parents = editor.parentMap()
   const selected = new Set(editor.topSelection())
@@ -342,7 +643,7 @@ export function sketchStackArrowPlan(editor: Editor, key: string, edge: boolean)
     if (!parent || !isArrowLayout(doc.nodes[parent]) || doc.nodes[id].sizing?.absolute) return
     stacks.add(parent)
   }
-  const plans = new Map<string, string[]>()
+  const plans: SketchStackArrowPlan = new Map<string, string[]>()
   if (lockedSelectionIds(editor).length || [...selected].some(id => doc.nodes[id].instanceOrigin)) return plans
   const horizontal = key === 'ArrowLeft' || key === 'ArrowRight'
   const towardEnd = key === 'ArrowRight' || key === 'ArrowDown'
@@ -351,8 +652,14 @@ export function sketchStackArrowPlan(editor: Editor, key: string, edge: boolean)
     if (parent.instance || parent.instanceOrigin) continue
     if (!parent.layout) continue
     if (parent.layout.mode === 'grid') {
-      const children = gridArrowChildren(doc, parent, selected, key, edge)
-      if (children && !children.every((child, at) => child === parent.children[at])) plans.set(id, children)
+      const move = gridArrowMove(doc, parent, selected, key, edge)
+      if (move) {
+        if (!move.children.every((child, at) => child === parent.children[at])) plans.set(id, move.children)
+        if (move.placements?.size) {
+          const placements = plans.placements ?? (plans.placements = new Map())
+          for (const [childId, patch] of move.placements) placements.set(childId, patch)
+        }
+      }
       continue
     }
     const items = parent.children.filter(child => !doc.nodes[child].sizing?.absolute &&

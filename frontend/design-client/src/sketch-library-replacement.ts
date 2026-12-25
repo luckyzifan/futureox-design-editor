@@ -1,13 +1,16 @@
 import { cloneValue } from './draft'
 import { inheritSketchTypography, syncInstanceOverrideTextStyle, syncInstanceOverrideSharedCorners } from './sketch-library-resources'
-import { applySketchLayerStyle } from './sketch-layer-style'
+import { bumpStyleEffectsSchema, type LayerStyle } from './sketch-layer-style'
+import { applySharedCorners } from './sketch-shared-corners'
+import { applySharedFade, readSharedStyleFade } from './sketch-shared-fade'
+import { clearSketchStyleBindings, clearSketchStyleCornerBindings } from './sketch-style-variable-bindings'
 import { remapInstance, swapInstance } from './components'
 import { equalValue } from './document-patch'
-import { installLibrary, uninstallLibrary, type LibraryPackage } from './design-system'
+import { installLibrary, isSketchLayoutReceiptBinding, uninstallLibrary, type LibraryPackage } from './design-system'
 import type { Editor } from './engine'
 import { allParents, type ParentMap } from './geometry'
 import { interfacePreference } from './interface-preference'
-import type { ComponentInstance, DesignDocument, DesignNode } from './model'
+import { stroke, type ComponentInstance, type DesignDocument, type DesignNode, type Effect, type LayoutGrid, type Paint } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { interactivePath } from './selection-hierarchy'
 import { readSketchNodeBinding } from './sketch-node-bindings'
@@ -150,7 +153,19 @@ export function previewLibrarySwaps(doc:DesignDocument,from:string,to:string,sel
 }
 
 export type LibraryKind = 'all' | 'symbol' | 'layer' | 'text' | 'color'
-type AssetRow = LibrarySwapRow & { kind?: Exclude<LibraryKind,'all'|'symbol'>; field?:string }
+type ResourceKind = 'layer' | 'effect' | 'text' | 'color' | 'variable'
+type AssetRow = LibrarySwapRow & { kind?: ResourceKind; field?:string }
+
+function paintStyleOwnsChannel(style: LayerStyle | undefined, channel: 'strokes' | 'effects'): boolean {
+  if (style?.kind !== 'paint') return false
+  return ((channel === 'strokes' ? style.strokes?.length : style.effects?.length) ?? 0) > 0
+}
+
+function matchesResourceFilter(filter: LibraryKind, type: ResourceKind): boolean {
+  if (filter === 'all') return true
+  if (filter === 'layer') return type === 'layer' || type === 'effect'
+  return type === filter
+}
 
 export function libraryRowKey(row: AssetRow) {
   return JSON.stringify([
@@ -163,24 +178,30 @@ export function libraryRowKey(row: AssetRow) {
 }
 
 function resourceIndex(doc: DesignDocument, library:string) {
-  const system=doc.designSystem!
-  const byId=new Map<string,{key:string;label:string;kind:AssetRow['kind']}>()
+  const system=doc.designSystem
+  const byId=new Map<string,{key:string;label:string;kind:ResourceKind}>()
   const byPath=new Map<string,string[]>()
-  function add(id:string, kind: NonNullable<AssetRow['kind']>, label:string, location='') {
+  if (!system) return {byId,byPath}
+  function add(id:string, kind: ResourceKind, label:string, location='') {
     if (!id.startsWith(library+'/') || !label.trim()) return
     const key=JSON.stringify([kind,location,label])
     byId.set(kind+':'+id,{key,label,kind})
     byPath.set(key,[...byPath.get(key)??[],id])
   }
   for (const [id,style] of Object.entries(system.styles)) {
-    if (style.kind==='paint' || style.kind==='text') add(id, style.kind==='paint'?'layer':'text',style.name)
+    if (style.kind==='paint') add(id,'layer',style.name,'paint')
+    else if (style.kind==='effect') add(id,'effect',style.name,'effect')
+    else if (style.kind==='grid') add(id,'layer',style.name,'grid')
+    else if (style.kind==='text') add(id,'text',style.name,'text')
   }
   for (const [id,variable] of Object.entries(system.variables)) {
     const collection = system.collections[variable.collection]
+    if (!collection) continue
     // Native swatch collections display the library's name. Only the group's
     // path (part of the swatch name) is intrinsic to the color being replaced.
-    if (variable.kind==='color' && collection) add(id,'color',variable.name,
+    if (variable.kind==='color') add(id,'color',variable.name,
       variable.collection===library+'/SketchColors'?'':collection.name)
+    else add(id,'variable',variable.name,`${variable.kind}:${collection.name}`)
   }
   return {byId,byPath}
 }
@@ -234,10 +255,15 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
       const n=working.nodes[id]
       if (!n || n.instanceOrigin || libraryNodes.has(id)) return
       const included=within||!!roots?.has(id)
-      const check=(type:NonNullable<AssetRow['kind']>, field:string, source:string,
-        targetRecord:{styleRefs?:Record<string,string>; bindings?:Record<string,string>; sketchLayerStyleOverridden?:boolean},
+      const check=(type:ResourceKind, field:string, source:string,
+        targetRecord:{
+          styleRefs?:Record<string,string>
+          bindings?:Record<string,string>
+          sketchLayerStyleOverridden?:boolean
+          sketchTextStyleOverridden?:boolean
+        },
         overrideKey?:string) => {
-        if (kind!=='all' && type!==kind) return
+        if (!matchesResourceFilter(kind, type)) return
         const entry=a.byId.get(type+':'+source)
         if (!entry) return
         const targets=b.byPath.get(entry.key) ?? []
@@ -245,21 +271,63 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
           id,page:page.id,from:source,kind:type,field,label:entry.label,
           ...(overrideKey!==undefined ? {overrideKey} : {}),
         }
+        const sourceMatches = a.byPath.get(entry.key)?.length ?? 0
+        const bindingKeys = Object.keys(targetRecord.bindings || {})
         if (!interactivePath(working,page.id,id,false,parent).length) row.problem='unavailable'
-        else if (targets.length>1 || a.byPath.get(entry.key)!.length>1) row.problem='ambiguous'
+        else if (targets.length>1 || sourceMatches>1) row.problem='ambiguous'
         else if (!targets.length) row.problem='missing'
-        else if (type==='layer' && (targetRecord.sketchLayerStyleOverridden || targetRecord.styleRefs?.strokes || targetRecord.styleRefs?.effects ||
-            Object.keys(targetRecord.bindings||{}).some(key=>/^(fills|strokes|effects)\./.test(key)))) row.problem='incompatible'
-        else row.to=targets[0]
+        else if (type==='layer' && field==='fills') {
+          const oldStyle = working.designSystem?.styles[source]
+          const newStyle = working.designSystem?.styles[targets[0]]
+          const ownsStrokes = paintStyleOwnsChannel(oldStyle, 'strokes') || paintStyleOwnsChannel(newStyle, 'strokes')
+          const ownsEffects = paintStyleOwnsChannel(oldStyle, 'effects') || paintStyleOwnsChannel(newStyle, 'effects')
+          const conflictingBinding = bindingKeys.some(key =>
+            key.startsWith('fills.') ||
+            (ownsStrokes && key.startsWith('strokes.')) ||
+            (ownsEffects && key.startsWith('effects.')))
+          if (targetRecord.sketchLayerStyleOverridden ||
+              (ownsStrokes && targetRecord.styleRefs?.strokes) ||
+              (ownsEffects && targetRecord.styleRefs?.effects) ||
+              conflictingBinding) {
+            row.problem='incompatible'
+          } else {
+            row.to=targets[0]
+          }
+        } else if (type==='layer' && field==='strokes') {
+          if (bindingKeys.some(key => key.startsWith('strokes.'))) row.problem='incompatible'
+          else row.to=targets[0]
+        } else if (type==='effect' && field==='effects') {
+          if (bindingKeys.some(key => key.startsWith('effects.'))) row.problem='incompatible'
+          else row.to=targets[0]
+        } else if (type==='text' && targetRecord.sketchTextStyleOverridden) {
+          row.problem='incompatible'
+        } else {
+          row.to=targets[0]
+        }
         rows.push(row)
       }
-      if (included) {
-        if(n.styleRefs?.fills) check('layer','fills',n.styleRefs.fills,n)
-        if(n.styleRefs?.textStyle) check('text','textStyle',n.styleRefs.textStyle,n)
-        for (const [field,key] of Object.entries(n.bindings??{})) {
-          if (/^(fills\.\d+|strokes\.\d+\.paint)\.color$/.test(field) || a.byId.has('color:'+key)) check('color',field,key,n)
+      const inspectRecord=(
+        targetRecord:{
+          styleRefs?:Record<string,string>
+          bindings?:Record<string,string>
+          sketchLayerStyleOverridden?:boolean
+          sketchTextStyleOverridden?:boolean
+        },
+        overrideKey?:string,
+      ) => {
+        const styleRefs = targetRecord.styleRefs
+        if (styleRefs?.fills) check('layer','fills',styleRefs.fills,targetRecord,overrideKey)
+        if (styleRefs?.strokes) check('layer','strokes',styleRefs.strokes,targetRecord,overrideKey)
+        if (styleRefs?.effects) check('effect','effects',styleRefs.effects,targetRecord,overrideKey)
+        if (styleRefs?.layoutGrids) check('layer','layoutGrids',styleRefs.layoutGrids,targetRecord,overrideKey)
+        if (styleRefs?.textStyle) check('text','textStyle',styleRefs.textStyle,targetRecord,overrideKey)
+        for (const [field,key] of Object.entries(targetRecord.bindings??{})) {
+          if (isSketchLayoutReceiptBinding(field)) continue
+          if (a.byId.has('color:'+key)) check('color',field,key,targetRecord,overrideKey)
+          else if (a.byId.has('variable:'+key)) check('variable',field,key,targetRecord,overrideKey)
         }
       }
+      if (included) inspectRecord(n)
       if (n.instance) {
         const derived=included ? undefined : selectedDerivedKeys(n.id)
         if (included || derived?.size) {
@@ -267,12 +335,9 @@ export function previewLibraryResources(doc:DesignDocument, from:string, to:stri
             if (!included && !derived?.has(overrideKey)) continue
             const styleRefs = ov.styleRefs as Record<string, string> | undefined
             const bindings = ov.bindings as Record<string, string> | undefined
-            const targetRecord = { styleRefs, bindings }
-            if (styleRefs?.fills) check('layer','fills',styleRefs.fills,targetRecord,overrideKey)
-            if (styleRefs?.textStyle) check('text','textStyle',styleRefs.textStyle,targetRecord,overrideKey)
-            for (const [field,key] of Object.entries(bindings??{})) {
-              if (/^(fills\.\d+|strokes\.\d+\.paint)\.color$/.test(field) || a.byId.has('color:'+key)) check('color',field,key,targetRecord,overrideKey)
-            }
+            const sketchLayerStyleOverridden = ov.sketchLayerStyleOverridden === true ? true : undefined
+            const sketchTextStyleOverridden = ov.sketchTextStyleOverridden === true ? true : undefined
+            inspectRecord({ styleRefs, bindings, sketchLayerStyleOverridden, sketchTextStyleOverridden }, overrideKey)
           }
         }
       }
@@ -300,12 +365,13 @@ function orderReplacementRows(rows: readonly AssetRow[]): AssetRow[] {
 }
 
 function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[], locale: 'zh-CN' | 'en', keepSize: boolean) {
-  for (const {id,to,kind,field,overrideKey,propertyKey} of ordered) {
+  const styles = doc.designSystem?.styles
+  for (const {id,from,to,kind,field,overrideKey,propertyKey} of ordered) {
     const n=doc.nodes[id]
-    if (!n) continue
+    if (!n || !to) continue
     if (propertyKey!==undefined) {
       if (!n.instance) continue
-      n.instance.propertyValues[propertyKey]=to!
+      n.instance.propertyValues[propertyKey]=to
       continue
     }
     if (overrideKey!==undefined) {
@@ -314,24 +380,35 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
       if (!ov) continue
       const bindings=ov.bindings as Record<string,string>|undefined
       const styleRefs=ov.styleRefs as Record<string,string>|undefined
-      if (kind==='color') {
+      if (kind==='color' || kind==='variable') {
         if (!bindings || typeof field!=='string') continue
-        bindings[field]=to!
+        bindings[field]=to
         continue
       }
       if (kind==='text') {
-        if (!styleRefs?.textStyle || typeof field!=='string') continue
-        const styles=doc.designSystem!.styles
-        syncInstanceOverrideTextStyle(doc,n,overrideKey,styles[styleRefs.textStyle]?.value,styles[to!]?.value)
-        styleRefs.textStyle=to!
+        if (!styleRefs?.textStyle || typeof field!=='string' || !styles) continue
+        syncInstanceOverrideTextStyle(doc,n,overrideKey,styles[styleRefs.textStyle]?.value,styles[to]?.value)
+        styleRefs.textStyle=to
+        delete ov.sketchTextStyleOverridden
         continue
       }
-      if (kind==='layer') {
+      if (kind==='layer' || kind==='effect') {
         if (!styleRefs || typeof field!=='string') continue
-        ov.styleRefs={...styleRefs,[field]:to!}
+        const oldStyle = styles?.[from]
+        const newStyle = styles?.[to]
+        ov.styleRefs={...styleRefs,[field]:to}
         if (field==='fills') {
-          delete ov.fills; delete ov.strokes; delete ov.effects
-          syncInstanceOverrideSharedCorners(doc,n,overrideKey,doc.designSystem!.styles[to!]?.sketchCorners)
+          delete ov.fills
+          if (paintStyleOwnsChannel(oldStyle, 'strokes') || paintStyleOwnsChannel(newStyle, 'strokes')) delete ov.strokes
+          if (paintStyleOwnsChannel(oldStyle, 'effects') || paintStyleOwnsChannel(newStyle, 'effects')) delete ov.effects
+          delete ov.sketchLayerStyleOverridden
+          syncInstanceOverrideSharedCorners(doc,n,overrideKey,newStyle?.sketchCorners)
+        } else if (field==='strokes') {
+          delete ov.strokes
+        } else if (field==='effects') {
+          delete ov.effects
+        } else if (field==='layoutGrids') {
+          delete ov.layoutGrids
         }
         continue
       }
@@ -340,31 +417,82 @@ function applyReplacementRows(doc: DesignDocument, ordered: readonly AssetRow[],
       for(const [k,v] of Object.entries(n.instance.overrides))
         if(k.startsWith(head)) sub[k.slice(head.length)]=cloneValue(v)
       if(Object.keys(sub).length && typeof ov.swapComponent==='string') {
-        const remapped=remapInstance(doc,{componentId:ov.swapComponent,overrides:sub,propertyValues:{}},to!,locale)
+        const remapped=remapInstance(doc,{componentId:ov.swapComponent,overrides:sub,propertyValues:{}},to,locale)
         for(const k of Object.keys(n.instance.overrides)) if(k.startsWith(head)) delete n.instance.overrides[k]
         for(const [k,v] of Object.entries(remapped.overrides)) n.instance.overrides[head+k]=v
       }
-      ov.swapComponent=to!
+      ov.swapComponent=to
       continue
     }
-    if (kind==='color') {
+    if (kind==='color' || kind==='variable') {
       if (!n.bindings || typeof field!=='string') continue
-      n.bindings[field]=to!
+      n.bindings[field]=to
       continue
     }
     if (kind==='text') {
-      if (!n.styleRefs?.textStyle || typeof field!=='string') continue
-      const styles=doc.designSystem!.styles
-      inheritSketchTypography(n,styles[n.styleRefs.textStyle].value,styles[to!].value)
-      n.styleRefs.textStyle=to!
+      if (!n.styleRefs?.textStyle || typeof field!=='string' || !styles) continue
+      const prevStyle = styles[n.styleRefs.textStyle]
+      const nextStyle = styles[to]
+      if (prevStyle && nextStyle) inheritSketchTypography(n, prevStyle.value, nextStyle.value)
+      n.styleRefs.textStyle=to
+      delete n.sketchTextStyleOverridden
+      continue
+    }
+    if (kind==='effect') {
+      const nextStyle = styles?.[to]
+      if (!nextStyle || nextStyle.kind!=='effect') continue
+      clearSketchStyleBindings(n, ['effects'])
+      n.effects = cloneValue(nextStyle.value as Effect[])
+      n.styleRefs = { ...n.styleRefs, effects: to }
+      bumpStyleEffectsSchema(doc, n.effects)
       continue
     }
     if (kind==='layer') {
-      n.strokes=[];n.effects=[]
-      applySketchLayerStyle(n,to!,doc.designSystem!.styles[to!],doc)
+      const oldStyle = styles?.[from]
+      const nextStyle = styles?.[to]
+      if (!nextStyle) continue
+      if (field==='strokes') {
+        clearSketchStyleBindings(n, ['strokes'])
+        if (nextStyle.strokes?.length) {
+          n.strokes = cloneValue(nextStyle.strokes)
+        } else {
+          const paints = cloneValue(nextStyle.value as Paint[])
+          for (let i = 0; i < paints.length; i++) {
+            if (n.strokes[i]) n.strokes[i] = { ...n.strokes[i], paint: paints[i] }
+            else n.strokes.push({ ...stroke('#000000', 1), paint: paints[i] })
+          }
+          n.strokes.length = paints.length
+        }
+        n.styleRefs = { ...n.styleRefs, strokes: to }
+        continue
+      }
+      if (field==='layoutGrids') {
+        n.layoutGrids = cloneValue(nextStyle.value as LayoutGrid[])
+        n.styleRefs = { ...n.styleRefs, layoutGrids: to }
+        if (doc.schemaVersion < 14) doc.schemaVersion = 14
+        continue
+      }
+      clearSketchStyleCornerBindings(n, nextStyle.sketchCorners)
+      clearSketchStyleBindings(n, ['fills'])
+      applySharedCorners(n, nextStyle.sketchCorners)
+      n.fills = cloneValue(nextStyle.value as Paint[])
+      if (!n.styleRefs?.strokes && (paintStyleOwnsChannel(oldStyle, 'strokes') || paintStyleOwnsChannel(nextStyle, 'strokes'))) {
+        clearSketchStyleBindings(n, ['strokes'])
+        n.strokes = cloneValue(nextStyle.strokes ?? [])
+      }
+      if (!n.styleRefs?.effects && (paintStyleOwnsChannel(oldStyle, 'effects') || paintStyleOwnsChannel(nextStyle, 'effects'))) {
+        clearSketchStyleBindings(n, ['effects'])
+        n.effects = cloneValue(nextStyle.effects ?? [])
+      }
+      const prevFade = readSharedStyleFade(doc, from)
+      const nextFade = readSharedStyleFade(doc, to)
+      if (prevFade !== undefined || nextFade !== undefined) applySharedFade(n, nextFade, doc)
+      n.styleRefs = { ...n.styleRefs, fills: to }
+      delete n.sketchLayerStyleOverridden
+      bumpStyleEffectsSchema(doc, nextStyle.effects, nextFade)
       continue
     }
-    swapInstance(doc,id,to!,locale,keepSize)
+    swapInstance(doc,id,to,locale,keepSize)
   }
 }
 

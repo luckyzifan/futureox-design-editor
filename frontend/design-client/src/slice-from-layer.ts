@@ -1,8 +1,10 @@
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
 import {
+  readLayerExportOptions,
   readSketchExportAffixMode,
   readSketchExportSize,
+  setLayerExportOptions,
   setSketchExportAffixMode,
   setSketchExportSize,
   sketchTrimsExport,
@@ -12,7 +14,7 @@ import { apply, bounds, boxPoints, allParents, worldMatrix, type ParentMap } fro
 import { isEffectivelyLocked } from './layer-lock'
 import { container, defaultLayerExportSetting, node as createNode, uid, type DesignDocument, type DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
-import { breakOpenPageMaskChain } from './shape-creation'
+import { breakOpenPageMaskChain, hasOpenSiblingMaskChain } from './shape-creation'
 
 /** Slices cannot live inside component instances or component sets. */
 export function slicePlacementBlocked(
@@ -46,7 +48,17 @@ export function createSliceFromLayer(editor: Editor, nodeId: string): string | u
       const box = selectionParentBounds(draft, current.id)
       slice = createNode('slice', box.x, box.y, Math.max(1, box.width), Math.max(1, box.height))
       const at = parentNode.children.indexOf(current.id)
-      parentNode.children.splice(at < 0 ? parentNode.children.length : at + 1, 0, slice.id)
+      let insertAt = at < 0 ? parentNode.children.length : at + 1
+      if (hasOpenSiblingMaskChain(draft, parentNode.children.slice(0, insertAt))) {
+        while (insertAt < parentNode.children.length) {
+          const next = draft.nodes[parentNode.children[insertAt]]
+          if (!next || (next.mask && (next.maskType === 'shape' || next.visible || !!next.sketchFade?.enabled)) ||
+              next.maskChain === 'break') break
+          insertAt++
+        }
+      }
+      parentNode.children.splice(insertAt, 0, slice.id)
+      breakOpenPageMaskChain(draft, parentNode.children, slice)
     } else {
       const matrix = worldMatrix(draft, current.id, parents)
       const box = bounds(boxPoints(selectionLocalBounds(draft, current.id)).map(point => apply(matrix, point)))
@@ -62,11 +74,14 @@ export function createSliceFromLayer(editor: Editor, nodeId: string): string | u
       : [defaultLayerExportSetting()]
     draft.nodes[slice.id] = slice
     if (sketchTrimsExport(draft, current)) setSketchExportTrim(draft, slice, true)
-    slice.exportSettings.forEach((_, i) => {
-      const size = readSketchExportSize(draft, current, i)
-      if (size.unit !== 'x') setSketchExportSize(draft, slice, i, size)
-      if (readSketchExportAffixMode(draft, current, i) === 'prefix') setSketchExportAffixMode(draft, slice, i, 'prefix')
-    })
+    if (current.exportSettings?.length) {
+      slice.exportSettings.forEach((_, i) => {
+        const size = readSketchExportSize(draft, current, i)
+        if (size.unit !== 'x') setSketchExportSize(draft, slice, i, size)
+        if (readSketchExportAffixMode(draft, current, i) === 'prefix') setSketchExportAffixMode(draft, slice, i, 'prefix')
+        setLayerExportOptions(draft, slice, i, readLayerExportOptions(draft, current, i))
+      })
+    }
     if (draft.schemaVersion < 10) draft.schemaVersion = 10
     sliceId = slice.id
   })

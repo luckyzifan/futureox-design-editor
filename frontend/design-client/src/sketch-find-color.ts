@@ -177,6 +177,7 @@ type ProjectedSlot = {
   now: ParsedRgba
   before: number
   slotOpacity: number | undefined
+  hasOpacityChannel: boolean
   locked: boolean
   shared: string | undefined
   bindingValue: string | undefined
@@ -195,13 +196,22 @@ type PlanEvent =
 type ColorPlanProjection = { events: PlanEvent[] }
 const colorPlanProjections = new WeakMap<DesignDocument, ColorPlanProjection>()
 
-function projectSlot(node: DesignNode, path: string, slot: Slot, bindable: boolean, locked: boolean, space: string) {
+function projectSlot(doc: DesignDocument, node: DesignNode, path: string, slot: Slot, bindable: boolean, locked: boolean, space: string) {
   if (!slot.color) return undefined
   const now = rgba(slot.color, space)
   const channel = path.split('.')[0]
   let shared: string | undefined = node.styleRefs?.[channel]
-  if (!shared && (channel === 'strokes' || channel === 'effects')) shared = node.styleRefs?.fills
-  if (!shared && channel === 'textRuns') shared = node.styleRefs?.textStyle
+  if (channel === 'fills' && node.sketchLayerStyleOverridden) shared = undefined
+  if (!shared && (channel === 'strokes' || channel === 'effects') && node.styleRefs?.fills && !node.sketchLayerStyleOverridden) {
+    const fillStyle = doc.designSystem?.styles[node.styleRefs.fills]
+    if (fillStyle?.kind === 'paint') {
+      const ownsChannel = channel === 'strokes'
+        ? (fillStyle.strokes?.length ?? 0) > 0
+        : (fillStyle.effects?.length ?? 0) > 0
+      if (ownsChannel) shared = node.styleRefs.fills
+    }
+  }
+  if (!shared && channel === 'textRuns' && !node.sketchTextStyleOverridden) shared = node.styleRefs?.textStyle
   return {
     id: node.id,
     path,
@@ -209,6 +219,7 @@ function projectSlot(node: DesignNode, path: string, slot: Slot, bindable: boole
     now,
     before: now.alpha * (slot.opacity ?? 1),
     slotOpacity: slot.opacity,
+    hasOpacityChannel: slot.opacity !== undefined && !slot.writeColor,
     locked,
     shared,
     bindingValue: node.bindings?.[path],
@@ -253,7 +264,7 @@ function buildColorPlanProjection(doc: DesignDocument, space: string): ColorPlan
     }
     const locked = protectedParent || n.locked
     slots(n, (path, slot, bindable) => {
-      const projected = projectSlot(n, path, slot, bindable, locked, space)
+      const projected = projectSlot(doc, n, path, slot, bindable, locked, space)
       if (projected) events.push({ kind: 'slot', slot: projected })
     })
     n.children.forEach(child => visit(child, locked))
@@ -300,8 +311,10 @@ export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
     const slot = event.slot
     if (!matchesSlot(slot.bindingValue, slot.now, slot.before)) continue
     const targetOpacity = preserveOpacity ? slot.before : dst.alpha * replace.opacity
+    const needsOpacityChannel = Math.abs(dst.alpha - targetOpacity) > 1e-8
     if (slot.locked || slot.shared || slot.opacityBinding ||
-        (makeBinding && (!slot.bindable || dst.alpha < targetOpacity))) { skipped++; continue }
+        (makeBinding && (!slot.bindable || dst.alpha < targetOpacity ||
+          (needsOpacityChannel && !slot.hasOpacityChannel)))) { skipped++; continue }
     if (!options.create && find.variable === replace.variable && slot.now.space === dst.space &&
         dst.channels.every((v, i) => Math.abs(v - slot.now.channels[i]) <= 1e-8) &&
         Math.abs(targetOpacity - slot.before) <= 1e-8) continue

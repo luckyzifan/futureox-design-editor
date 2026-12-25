@@ -419,7 +419,8 @@ export function SketchAssetPreview({
   const { locale } = useInterfacePreferences()
   const english = locale === 'en'
   let resolvedColor = item.color
-  if (!resolvedColor && category === 'color' && doc.designSystem) {
+  if (!resolvedColor && category === 'color' && doc.designSystem &&
+      doc.designSystem.variables[item.id]?.kind === 'color') {
     try {
       const value = variableValue(doc.designSystem, item.id)
       if (typeof value === 'string') resolvedColor = value

@@ -191,9 +191,11 @@ export function styleSpecimen(doc: DesignDocument, id: string) {
     shape.effects = style.effects ?? []
     const fade = readSharedStyleFade(doc, id)
     if (fade) shape.sketchFade = cloneValue(fade)
-  } else {
+  } else if (style.kind === 'effect') {
     shape.fills = [paint('#ffffff')]
     shape.effects = style.value as Effect[]
+  } else {
+    shape.fills = [paint('#ffffff')]
   }
   out.pages[0].children = [shape.id]
   out.nodes[shape.id] = shape
