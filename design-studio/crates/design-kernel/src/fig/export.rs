@@ -7,7 +7,7 @@ use super::Error;
 use super::blend::blend_enum;
 use crate::boolean::Operation as BooleanOp;
 use crate::components::PropertyKind;
-use crate::layout::{Align, Anchor, Flow, GridTrack, SizeMode, StackingOrder};
+use crate::layout::{Align, Anchor, Flow, GridTrack, SizeMode};
 use crate::math::{Point, Transform};
 use crate::path::{Command, Path};
 use crate::prototype::{Action, Interaction};
@@ -280,7 +280,7 @@ fn encode_stroke_data_entries(
     strokes: &[crate::scene::Stroke],
     stroke_paints: &[Value],
     has_endpoint_styles: bool,
-) -> Value {
+) -> Result<Value, Error> {
     let mut entries = Vec::with_capacity(strokes.len());
     for (si, (st, paint_val)) in strokes.iter().zip(stroke_paints.iter()).enumerate() {
         let mut entry = Map::new();
@@ -297,7 +297,7 @@ fn encode_stroke_data_entries(
                 } else {
                     st.end_marker
                 },
-            )),
+            )?),
         );
         entry.insert("strokeJoin".into(), json!(stroke_join_enum(&st.join)));
         entry.insert("miterLimit".into(), json!(st.miter_limit));
@@ -310,10 +310,10 @@ fn encode_stroke_data_entries(
         }
         entries.push(Value::Object(entry));
     }
-    json!({
+    Ok(json!({
         "strokes": entries,
         "version": 1,
-    })
+    }))
 }
 
 fn figma_scope_name(scope: &str) -> Result<&'static str, Error> {
@@ -534,19 +534,16 @@ fn size_mode_enum(mode: SizeMode) -> &'static str {
     }
 }
 
-fn stroke_cap_enum(cap: &str, marker: crate::stroke::Marker) -> &'static str {
+fn stroke_cap_enum(cap: &str, marker: crate::stroke::Marker) -> Result<&'static str, Error> {
     use crate::stroke::Marker;
-    if let Some(name) = marker.fig_cap_name() {
-        return name;
-    }
     match marker {
-        Marker::Square => "SQUARE",
-        Marker::None | Marker::Bar => match cap {
-            "round" => "ROUND",
-            "square" => "SQUARE",
-            _ => "NONE",
-        },
-        _ => "NONE",
+        Marker::None => Ok(match cap { "round" => "ROUND", "square" => "SQUARE", _ => "NONE" }),
+        Marker::Arrow => Ok("ARROW_LINES"),
+        Marker::Triangle => Ok("ARROW_EQUILATERAL"),
+        Marker::Diamond => Ok("DIAMOND_FILLED"),
+        Marker::Circle => Ok("CIRCLE_FILLED"),
+        Marker::Square | Marker::Bar | Marker::ReversedTriangle | Marker::OpenCircle | Marker::OpenSquare =>
+            Err(unsupported(format!("FIG export cannot preserve endpoint marker {marker:?}"))),
     }
 }
 
@@ -575,7 +572,6 @@ fn marker_style_enum(marker: crate::stroke::Marker, cap: &str) -> &'static str {
 fn endpoint_cap_styles(
     net: &Network,
     stroke: &crate::scene::Stroke,
-    archive_custom_markers: bool,
 ) -> Result<Option<(Vec<u32>, Vec<Value>)>, Error> {
     use crate::stroke::Marker;
     if stroke.start_marker == Marker::None && stroke.end_marker == Marker::None {
@@ -593,13 +589,11 @@ fn endpoint_cap_styles(
         ));
     }
     let endpoint_style = |marker: Marker| match marker {
-        Marker::Square if archive_custom_markers => ("NONE", Some("SQUARE_FILLED")),
-        Marker::Bar if archive_custom_markers => ("NONE", Some("BAR")),
-        Marker::ReversedTriangle if archive_custom_markers => {
-            ("TRIANGLE_FILLED", Some("REVERSED_TRIANGLE"))
-        }
-        Marker::ReversedTriangle => ("TRIANGLE_FILLED", None),
-        Marker::Square | Marker::Bar => ("NONE", None),
+        Marker::Square => ("NONE", Some("SQUARE_FILLED")),
+        Marker::Bar => ("NONE", Some("BAR")),
+        Marker::ReversedTriangle => ("TRIANGLE_FILLED", Some("REVERSED_TRIANGLE")),
+        Marker::OpenCircle => ("NONE", Some("CIRCLE_OPEN")),
+        Marker::OpenSquare => ("NONE", Some("SQUARE_OPEN")),
         other => (marker_style_enum(other, &stroke.cap), None),
     };
     let style_json = |id: u32, (cap, marker): (&'static str, Option<&'static str>)| {
@@ -1206,6 +1200,7 @@ struct FigExporter<'a> {
 
 const FIDELITY_NOTE_CAP: usize = 256;
 
+fn unsupported(message: String) -> Error { Error::Unsupported(message) }
 fn insert_fidelity_note(notes: &mut BTreeSet<String>, note: &str) {
     if notes.len() < FIDELITY_NOTE_CAP {
         notes.insert(note.to_owned());
@@ -2362,7 +2357,7 @@ impl<'a> FigExporter<'a> {
         if needs_stroke_data {
             node.insert(
                 "strokeData".into(),
-                encode_stroke_data_entries(strokes, &paints, false),
+                encode_stroke_data_entries(strokes, &paints, false)?,
             );
         } else if first.dash_offset != 0. {
             node.insert("dashOffset".into(), json!(first.dash_offset));
@@ -2372,7 +2367,7 @@ impl<'a> FigExporter<'a> {
         node.insert("strokeAlign".into(), json!(stroke_align_enum(&first.align)));
         node.insert(
             "strokeCap".into(),
-            json!(stroke_cap_enum(&first.cap, first.end_marker)),
+            json!(stroke_cap_enum(&first.cap, first.end_marker)?),
         );
         node.insert("strokeJoin".into(), json!(stroke_join_enum(&first.join)));
         node.insert("miterLimit".into(), json!(first.miter_limit));
@@ -2651,7 +2646,7 @@ impl<'a> FigExporter<'a> {
             if needs_stroke_data {
                 m.insert(
                     "strokeData".into(),
-                    encode_stroke_data_entries(&n.strokes, &stroke_paints, has_endpoint_styles),
+                    encode_stroke_data_entries(&n.strokes, &stroke_paints, has_endpoint_styles)?,
                 );
             } else if first.dash_offset != 0. {
                 m.insert("dashOffset".into(), json!(first.dash_offset));
@@ -2668,7 +2663,7 @@ impl<'a> FigExporter<'a> {
                     } else {
                         first.end_marker
                     },
-                )),
+                )?),
             );
             m.insert("strokeJoin".into(), json!(stroke_join_enum(&first.join)));
             m.insert("miterLimit".into(), json!(first.miter_limit));
@@ -3152,7 +3147,7 @@ impl<'a> FigExporter<'a> {
                                 | crate::stroke::Marker::OpenSquare
                         ))
                 {
-                    endpoint_styles = endpoint_cap_styles(net, first, !self.legacy_sketch_lines)?;
+                    endpoint_styles = endpoint_cap_styles(net, first)?;
                 }
                 let vertex_styles = merged_vertex_styles(
                     endpoint_styles.as_ref().cloned(),
@@ -4454,7 +4449,7 @@ impl<'a> FigExporter<'a> {
             m.insert("stackPaddingRight".into(), json!(l.padding[1]));
             m.insert("stackPaddingBottom".into(), json!(l.padding[2]));
             m.insert("stackHorizontalPadding".into(), json!(l.padding[3]));
-            if l.stacking_order == Some(StackingOrder::FirstOnTop) || l.reverse_flow {
+            if l.reverses_flow() {
                 m.insert("stackReverseZIndex".into(), json!(true));
             }
             if l.borders_affect_layout {
@@ -6505,7 +6500,7 @@ use mask_scope::{fig_hidden_sketch_outline, has_active_mask_break};
 
 fn export_checkpoint() -> Result<(), Error> {
     crate::render_cancellation::checkpoint()
-        .map_err(|_| Error::Unsupported("FIG export cancelled".into()))
+        .map_err(|_| unsupported("FIG export cancelled".into()))
 }
 
 fn encode_canvas(doc: &Document) -> Result<FigFiles, Error> {

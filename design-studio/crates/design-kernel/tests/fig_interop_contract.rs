@@ -3271,3 +3271,181 @@ fn fig_archive_metadata_includes_client_meta_and_developer_links() {
         assert!(client["render_coordinates"][key].is_number());
     }
 }
+
+#[test]
+fn issue_6105_fig_roundtrip_preserves_extrusion_path_offset_relative_baseline_and_stack_order() {
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 43, "id": "issue-6105", "name": "Issue 6105",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": [
+            "stack", "rel", "card", "vec", "txt"
+        ]}],
+        "nodes": {
+            "stack": {"id": "stack", "name": "Stack", "kind": "frame", "width": 200, "height": 80,
+                "children": ["sa", "sb"],
+                "layout": {"mode": "horizontal", "gap": 0, "padding": [0, 0, 0, 0],
+                    "reverseFlow": true, "stackingOrder": "last-on-top"}},
+            "sa": {"id": "sa", "name": "A", "kind": "rectangle", "width": 20, "height": 20},
+            "sb": {"id": "sb", "name": "B", "kind": "rectangle", "width": 20, "height": 20},
+            "rel": {"id": "rel", "name": "Rel", "kind": "frame", "width": 200, "height": 100,
+                "children": ["child"], "layout": {"mode": "horizontal", "gap": 0, "padding": [0, 0, 0, 0]}},
+            "child": {"id": "child", "name": "Child", "kind": "rectangle", "width": 20, "height": 20,
+                "sizing": {"width": "relative", "widthRatio": 0.5, "height": "relative", "heightRatio": 0.4}},
+            "card": {"id": "card", "name": "Card", "kind": "rectangle", "width": 80, "height": 60,
+                "fills": [{"kind": "solid", "color": "#3b82f6"}],
+                "spatial": {"pose": {"rotateX": 10, "rotateY": 20, "rotateZ": 0, "depth": 5,
+                    "origin": [0.5, 0.5], "backfaceVisible": true, "visible": true,
+                    "extrusion": {"depth": 12, "color": "#ff0000", "lighting": 0.5}}}},
+            "vec": {"id": "vec", "name": "Vec", "kind": "vector", "width": 80, "height": 40,
+                "pathOffset": 8, "fills": [{"kind": "solid", "color": "#00ff00"}],
+                "network": {"vertices": [{"id": "v0", "x": 0, "y": 0}, {"id": "v1", "x": 80, "y": 0},
+                    {"id": "v2", "x": 80, "y": 40}, {"id": "v3", "x": 0, "y": 40}],
+                    "edges": [{"id": "e0", "from": "v0", "to": "v1"}, {"id": "e1", "from": "v1", "to": "v2"},
+                        {"id": "e2", "from": "v2", "to": "v3"}, {"id": "e3", "from": "v3", "to": "v0"}],
+                    "fillRule": "nonzero"}},
+            "txt": {"id": "txt", "name": "Txt", "kind": "text", "width": 120, "height": 30,
+                "text": "abc", "fontSize": 16,
+                "textRuns": [{"start": 0, "end": 1}, {"start": 1, "end": 3, "baselineOffset": 6}]}
+        }
+    })).unwrap();
+    doc.validate().unwrap();
+    let archive = fig::export_fig(&doc).unwrap();
+    let reopened = fig::import_fig_native(&archive).unwrap();
+    reopened.validate().unwrap();
+    assert_eq!(reopened.schema_version, 43);
+    let stack = reopened.nodes.values().find(|n| n.name == "Stack").unwrap();
+    let layout = stack.layout.as_ref().unwrap();
+    assert!(layout.reverse_flow);
+    assert_eq!(layout.stacking_order, Some(futureox_design_kernel::layout::StackingOrder::LastOnTop));
+    assert_eq!(
+        stack.children.iter().map(|id| reopened.nodes[id].name.as_str()).collect::<Vec<_>>(),
+        vec!["A", "B"]
+    );
+    let child = reopened.nodes.values().find(|n| n.name == "Child").unwrap();
+    let sizing = child.sizing.as_ref().unwrap();
+    assert_eq!(sizing.width, futureox_design_kernel::layout::SizeMode::Relative);
+    assert_eq!(sizing.width_ratio, Some(0.5));
+    assert_eq!(sizing.height, futureox_design_kernel::layout::SizeMode::Relative);
+    assert_eq!(sizing.height_ratio, Some(0.4));
+    let card = reopened.nodes.values().find(|n| n.name == "Card").unwrap();
+    let extrusion = card.spatial.as_ref().unwrap().pose.as_ref().unwrap().extrusion.as_ref().unwrap();
+    assert_eq!(extrusion.depth, 12.);
+    assert_eq!(extrusion.color.as_deref(), Some("#ff0000"));
+    assert_eq!(extrusion.lighting, Some(0.5));
+    let vec = reopened.nodes.values().find(|n| n.name == "Vec").unwrap();
+    assert_eq!(vec.path_offset, 8.);
+    let txt = reopened.nodes.values().find(|n| n.name == "Txt").unwrap();
+    assert_eq!(txt.text_runs[1].baseline_offset, Some(6.));
+}
+
+#[test]
+fn issue_6105_arrow_equilateral_matches_triangle_and_special_markers_stay_fail_closed() {
+    let doc = import(json!({
+        "strokeCap": "ARROW_EQUILATERAL",
+        "strokePaints": [{"type": "SOLID", "color": {"r": 0, "g": 0, "b": 0, "a": 1}}]
+    }));
+    assert_eq!(
+        doc.nodes["fig-1-3"].strokes[0].end_marker,
+        futureox_design_kernel::stroke::Marker::Triangle
+    );
+    let marker_doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 8, "id": "markers", "name": "Markers",
+        "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["r"]}],
+        "nodes": {"r": {"id": "r", "kind": "rectangle", "width": 40, "height": 30,
+            "strokes": [{"paint": {"kind": "solid", "color": "#000000"}, "width": 2,
+                "cap": "butt", "endMarker": "square"}]}}
+    })).unwrap();
+    marker_doc.validate().unwrap();
+    assert!(fig::export_fig(&marker_doc).is_err(), "unrepresented shape marker must not silently drop");
+    let vector_doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 8, "id": "vm", "name": "Vector markers",
+        "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["v"]}],
+        "nodes": {"v": {"id": "v", "kind": "vector", "width": 40, "height": 30,
+            "network": {"vertices": [{"id": "v0", "x": 0, "y": 0}, {"id": "v1", "x": 40, "y": 20}],
+                "edges": [{"id": "e", "from": "v0", "to": "v1"}], "fillRule": "nonzero"},
+            "strokes": [{"paint": {"kind": "solid", "color": "#000000"}, "width": 2,
+                "cap": "butt", "startMarker": "square", "endMarker": "reversed-triangle"}]}}
+    })).unwrap();
+    vector_doc.validate().unwrap();
+    let bytes = fig::export_fig(&vector_doc).expect("open vector markers archive losslessly");
+    let reopened = fig::import_fig_native(&bytes).unwrap();
+    let vector = reopened.nodes.values().find(|node| node.kind == "vector").unwrap();
+    let stroke = &vector.strokes[0];
+    assert_eq!(stroke.start_marker, futureox_design_kernel::stroke::Marker::Square);
+    assert_eq!(stroke.end_marker, futureox_design_kernel::stroke::Marker::ReversedTriangle);
+}
+
+#[test]
+fn issue_6105_sketch_roundtrip_preserves_sticky_scroll_and_path_offset() {
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 43, "id": "sketch-6105", "name": "Sketch 6105",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["frame"]}],
+        "nodes": {
+            "frame": {"id": "frame", "name": "Frame", "kind": "frame", "width": 200, "height": 200,
+                "children": ["child"]},
+            "child": {"id": "child", "name": "Child", "kind": "vector", "width": 80, "height": 40,
+                "pathOffset": 10, "stickyScroll": true,
+                "fills": [{"kind": "solid", "color": "#00ff00"}],
+                "network": {"vertices": [{"id": "v0", "x": 0, "y": 0}, {"id": "v1", "x": 80, "y": 0},
+                    {"id": "v2", "x": 80, "y": 40}, {"id": "v3", "x": 0, "y": 40}],
+                    "edges": [{"id": "e0", "from": "v0", "to": "v1"}, {"id": "e1", "from": "v1", "to": "v2"},
+                        {"id": "e2", "from": "v2", "to": "v3"}, {"id": "e3", "from": "v3", "to": "v0"}],
+                    "fillRule": "nonzero"}}
+        }
+    })).unwrap();
+    doc.validate().unwrap();
+    let (bytes, notices) = futureox_design_kernel::interop::export_sketch_report(&doc).unwrap();
+    assert!(
+        notices.iter().any(|note| note.contains("pathOffset-in-userInfo"))
+            && notices.iter().any(|note| note.contains("stickyScroll-in-userInfo")),
+        "losses must be disclosed: {notices:?}"
+    );
+    let reopened = futureox_design_kernel::interop::import_sketch_report(&bytes).unwrap().document;
+    reopened.validate().unwrap();
+    let child = reopened.nodes.values().find(|n| n.name == "Child").unwrap();
+    assert_eq!(child.path_offset, 10.);
+    assert_eq!(child.sticky_scroll, Some(true));
+    assert!(reopened.schema_version >= 39);
+}
+
+#[test]
+fn issue_6105_sketch_baked_keeps_nonuniform_corners_scales_container_radii_and_clears_arc() {
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 43, "id": "bake-6105", "name": "Bake 6105",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["skew", "holder", "arc"]}],
+        "nodes": {
+            "skew": {"id": "skew", "name": "SkewRect", "kind": "rectangle", "width": 80, "height": 40,
+                "transform": [1.5, 0.25, 0.0, 1.0, 50.0, 50.0], "radii": [20, 20, 0, 0],
+                "fills": [{"kind": "solid", "color": "#3b82f6"}]},
+            "holder": {"id": "holder", "name": "Holder", "kind": "frame", "width": 40, "height": 40,
+                "transform": [2.0, 0.0, 0.0, 2.0, 100.0, 50.0], "radii": [5, 6, 7, 8],
+                "children": ["inner"], "fills": [{"kind": "solid", "color": "#ffffff"}]},
+            "inner": {"id": "inner", "name": "Inner", "kind": "rectangle", "width": 40, "height": 40,
+                "fills": [{"kind": "solid", "color": "#0000ff"}]},
+            "arc": {"id": "arc", "name": "Arc", "kind": "ellipse", "width": 40, "height": 40,
+                "arc": {"startAngle": 0.118, "sweepAngle": -4.126, "innerRadius": 0.0},
+                "fills": [{"kind": "solid", "color": "#00aa00"}]}
+        }
+    })).unwrap();
+    doc.validate().unwrap();
+    let (bytes, baked, _) =
+        futureox_design_kernel::interop::export_sketch_baked_report(&doc, Default::default())
+            .expect("baked export");
+    assert!(baked >= 3);
+    let reopened = futureox_design_kernel::interop::import_sketch_report(&bytes).unwrap().document;
+    reopened.validate().unwrap();
+    let skew = reopened.nodes.values().find(|n| n.name == "SkewRect").unwrap();
+    let has_curves = skew
+        .network
+        .as_ref()
+        .is_some_and(|network| network.edges.iter().any(|edge| edge.c1.is_some() || edge.c2.is_some()))
+        || skew
+            .vector_geometry
+            .as_ref()
+            .is_some_and(|geometry| geometry.fill.iter().any(|curve| matches!(curve, futureox_design_kernel::vector_geometry::Curve::Cubic(_))));
+    assert!(has_curves, "non-uniform rectangle corners must keep curves");
+    let holder = reopened.nodes.values().find(|n| n.name == "Holder").unwrap();
+    assert_eq!(holder.radii, [10., 12., 14., 16.]);
+    let arc = reopened.nodes.values().find(|n| n.name == "Arc").unwrap();
+    assert_eq!(arc.kind, "vector");
+    assert!(arc.arc.is_none(), "baked ellipse arc must clear its parametric arc");
+}

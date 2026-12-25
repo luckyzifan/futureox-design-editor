@@ -5234,7 +5234,7 @@ pub(super) fn export_prepared_layer(
         // Kernel-native payloads that Sketch cannot express travel through
         // our userInfo namespace: the component definition (variants and
         // properties) survives symbol round-trips this way.
-        let mut user_info = Map::new();
+        let mut user_info = Map::new(); super::sketch_styles::export_sketch_node_userinfo_fields(n, &mut user_info, &mut lossy);
         user_info.insert("originalId".into(), json!(id));
         if let Some(saved) = outline_mask_info {
             user_info.insert("outlineMask".into(), saved);

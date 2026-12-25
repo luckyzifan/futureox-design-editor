@@ -15,6 +15,7 @@ pub(super) struct ExportRetention {
     pub network_handles: BTreeMap<String, BTreeMap<usize, u8>>,
     pub network_handle_count: usize,
     pub variable_collections: Option<Value>,
+    pub node_properties: BTreeMap<String, Value>,
 }
 
 pub(super) fn predicted_entry_weight(entry: &Value) -> Option<f32> {
@@ -333,4 +334,93 @@ impl FigExporter<'_> {
             .network_handles
             .insert(format!("{}:{}", gid.0, gid.1), lost);
     }
+    /// Retain authored node properties the FIG wire cannot carry verbatim in
+    /// bounded meta.json. Unknown meta keys stay invisible to Figma while our
+    /// own readers restore the exact editable model on reopen.
+    pub(super) fn retain_node_properties(&mut self) {
+        let mut entries = BTreeMap::new();
+        for (id, node) in &self.doc.nodes {
+            if entries.len() >= 4096 {
+                self.note_fidelity("node-property-retention-truncated");
+                break;
+            }
+            let Some(&gid) = self.node_guids.get(id) else { continue };
+            let mut fields = Map::new();
+            if node.path_offset != 0. {
+                fields.insert("pathOffset".into(), serde_json::json!(node.path_offset));
+                self.note_fidelity("pathOffset-retained-for-futureox");
+            }
+            if let Some(pose) = node.spatial.as_ref().and_then(|spatial| spatial.pose.as_ref())
+                && let Some(extrusion) = &pose.extrusion
+            {
+                fields.insert(
+                    "extrusion".into(),
+                    serde_json::to_value(extrusion).unwrap_or(Value::Null),
+                );
+                self.note_fidelity("extrusion-retained-for-futureox");
+            }
+            if let Some(layout) = &node.layout
+                && (layout.reverse_flow
+                    || matches!(layout.stacking_order, Some(crate::layout::StackingOrder::LastOnTop)))
+            {
+                fields.insert("reverseFlow".into(), serde_json::json!(layout.reverse_flow));
+                fields.insert(
+                    "stackingOrder".into(),
+                    match layout.stacking_order {
+                        Some(order) => serde_json::to_value(order).unwrap_or(Value::Null),
+                        None => Value::Null,
+                    },
+                );
+                if layout.reverse_flow {
+                    self.note_fidelity("reverseFlow-retained-for-futureox");
+                }
+                if matches!(layout.stacking_order, Some(crate::layout::StackingOrder::LastOnTop)) {
+                    self.note_fidelity("stackingOrder-retained-for-futureox");
+                }
+            }
+            if let Some(sizing) = &node.sizing {
+                let width_relative = sizing.width == crate::layout::SizeMode::Relative
+                    || sizing.width_ratio.is_some();
+                let height_relative = sizing.height == crate::layout::SizeMode::Relative
+                    || sizing.height_ratio.is_some();
+                if width_relative || height_relative {
+                    let mut entry = Map::new();
+                    if width_relative {
+                        entry.insert(
+                            "width".into(),
+                            serde_json::to_value(sizing.width).unwrap_or(Value::Null),
+                        );
+                        if let Some(ratio) = sizing.width_ratio {
+                            entry.insert("widthRatio".into(), serde_json::json!(ratio));
+                        }
+                    }
+                    if height_relative {
+                        entry.insert(
+                            "height".into(),
+                            serde_json::to_value(sizing.height).unwrap_or(Value::Null),
+                        );
+                        if let Some(ratio) = sizing.height_ratio {
+                            entry.insert("heightRatio".into(), serde_json::json!(ratio));
+                        }
+                    }
+                    fields.insert("sizing".into(), Value::Object(entry));
+                    self.note_fidelity("relativeSizing-retained-for-futureox");
+                }
+            }
+            if node.text_runs.iter().any(|run| run.baseline_offset.is_some()) {
+                let offsets: Vec<Value> = node
+                    .text_runs
+                    .iter()
+                    .map(|run| run.baseline_offset.map_or(Value::Null, |value| serde_json::json!(value)))
+                    .collect();
+                fields.insert("baselineOffsets".into(), Value::Array(offsets));
+                self.note_fidelity("baselineOffset-retained-for-futureox");
+            }
+            if !fields.is_empty() {
+                entries.insert(format!("{}:{}", gid.0, gid.1), Value::Object(fields));
+            }
+        }
+        self.retention.node_properties = entries;
+    }
+
 }

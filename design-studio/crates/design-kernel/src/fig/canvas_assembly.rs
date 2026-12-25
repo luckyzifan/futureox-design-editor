@@ -1815,6 +1815,27 @@ fn finish_fig_import(
 ) -> Result<Document, Error> {
     let mut doc = document_from_canvas_generated(&tree, images, kiwi_blobs, generator.as_deref())?;
     super::retention::apply_fig_retention(&mut doc, retention);
+    let mut version = doc.schema_version;
+    if doc.nodes.values().any(|node| node.path_offset != 0.) {
+        version = version.max(10);
+    }
+    if doc.nodes.values().any(|node| node.layout.as_ref().is_some_and(|layout| layout.reverse_flow)) {
+        version = version.max(22);
+    }
+    if doc.nodes.values().any(|node| node.sizing.as_ref().is_some_and(|sizing| sizing.has_relative_sizing())) {
+        version = version.max(29);
+    }
+    if doc.nodes.values().any(|node| node.layout.as_ref().is_some_and(|layout| layout.stacking_order.is_some())) {
+        version = version.max(31);
+    }
+    if doc.nodes.values().any(|node| node.sticky_scroll.is_some()) {
+        version = version.max(39);
+    }
+    if doc.requires_schema43() {
+        version = version.max(43);
+    }
+    doc.schema_version = version;
+    doc.validate().map_err(Error::Unsupported)?;
     if doc.name == "Document"
         && let Some(name) = name
     {

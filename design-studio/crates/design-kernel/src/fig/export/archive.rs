@@ -128,6 +128,9 @@ pub(super) fn archive_fig(
     if let Some(variable_collections) = files.retention.variable_collections {
         meta["futureox_variable_collections"] = variable_collections;
     }
+    if !files.retention.node_properties.is_empty() {
+        meta["futureox_node_properties"] = json!(files.retention.node_properties);
+    }
     if !files.retention.network_handles.is_empty() {
         let handles: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u8>> =
             files
