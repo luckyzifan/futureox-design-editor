@@ -114,7 +114,9 @@ export function editAssetStyles(
       bumpStyleEffectsSchema(draft, effects, fade)
     }
     if (draft.schemaVersion < 12 && kind === 'paint') draft.schemaVersion = 12
-    if (kind === 'paint' && [...selected].some(id => styles[id].sketchCorners !== undefined) && draft.schemaVersion < 38) {
+    if (kind === 'paint' && draft.schemaVersion < 38 && [...selected].some(id =>
+      styles[id].sketchCorners !== undefined ||
+      styles[id].strokes?.some(stroke => stroke.sideWeights !== undefined))) {
       draft.schemaVersion = 38
     }
     for (const n of Object.values(draft.nodes)) {

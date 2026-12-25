@@ -6,6 +6,7 @@ import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBu
 import { withFontResource } from './font-management'
 import { commitPendingEdits } from './pending-edits'
 import { SketchCornerControls } from './SketchCornerControls'
+import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { cloneValue } from './draft'
 import { applySharedCorners, captureSharedCorners, defaultSharedCorners } from './sketch-shared-corners'
 import { defaultSketchFade, readSharedStyleFade, writeSharedStyleFade } from './sketch-shared-fade'
@@ -14,7 +15,7 @@ import { ColorInput } from './ColorInput'
 import { FontFaceOptions } from './FontFaceOptions'
 import { DraftInput } from './DraftInput'
 import type { Editor } from './engine'
-import { effect, node, paint, stroke, type DesignDocument, type Effect, type Paint, type SketchFade, type Stroke } from './model'
+import { effect, node, paint, stroke, type DesignDocument, type DesignNode, type Effect, type Paint, type SketchFade, type Stroke } from './model'
 import { changedColor, colorFields } from './sketch-assets'
 import { type LayerStyle } from './sketch-layer-style'
 import { editAssetStyles, sourceFace, type Typography } from './sketch-shared-style'
@@ -39,6 +40,12 @@ function makeSharedEffect(kind: EditableEffectKind, id?: string, visible = true)
     created.zoomBlur = { amount: 10, center: [0.5, 0.5] }
   }
   return created
+}
+
+function sharedStrokeHost(value: Stroke): DesignNode {
+  const host = node('frame', 0, 0, 80, 80)
+  host.strokes = [value]
+  return host
 }
 
 function replaceSharedEffectKind(current: Effect, nextKind: EditableEffectKind) {
@@ -245,17 +252,34 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
       }} />}
       {stack(t('填充', 'Fill'), s => s.value as Paint[], () => paint('#d8d8d8'),
         (p, set) => paintControls(p, set, t('填充颜色', 'Fill color')))}
-      {stack(t('边框', 'Border'), s => s.strokes ?? [], () => stroke(), (s, set) => <>
-        {paintControls(s.paint, change => set(item => change(item.paint)), t('边框颜色', 'Border color'))}
-        {field(t('宽度', 'Width'), s.width, 0, 10000, value => set(item => { item.width = value; delete item.sideWeights; delete item.strokeSide }))}
-        <SketchSelect value={s.align} aria-label={t('边框位置', 'Border position')} onChange={e => {
-          const align = e.target.value as Stroke['align']; set(item => { item.align = align })
-        }}>
-          <option value="inside">{t('内部', 'Inside')}</option>
-          <option value="center">{t('居中', 'Center')}</option>
-          <option value="outside">{t('外部', 'Outside')}</option>
-        </SketchSelect>
-      </>)}
+      {stack(t('边框', 'Border'), s => s.strokes ?? [], () => stroke(), (s, set) => {
+        const editStroke = (change: (stroke: Stroke) => void) => set(change)
+        const editHost = (change: (host: DesignNode) => void) => editStroke(item => {
+          const host = sharedStrokeHost(item)
+          change(host)
+          const next = host.strokes[0]
+          if (!next) return
+          item.width = next.width
+          if (next.sideWeights === undefined) delete item.sideWeights
+          else item.sideWeights = next.sideWeights
+          if (next.strokeSide === undefined) delete item.strokeSide
+          else item.strokeSide = next.strokeSide
+        })
+        return <>
+          {paintControls(s.paint, change => set(item => change(item.paint)), t('边框颜色', 'Border color'))}
+          <SketchBorderControls key={s.id} nodes={[sharedStrokeHost(s)]} index={0}
+            update={change => editHost(change)} scale={() => 1}
+            widthField={field(t('宽度', 'Width'), s.width, 0, 10000,
+              value => editHost(host => setSketchBorderWidth(host, 0, value)))}
+            positionField={<SketchSelect value={s.align} aria-label={t('边框位置', 'Border position')} onChange={e => {
+              const align = e.target.value as Stroke['align']; editStroke(item => { item.align = align })
+            }}>
+              <option value="inside">{t('内部', 'Inside')}</option>
+              <option value="center">{t('居中', 'Center')}</option>
+              <option value="outside">{t('外部', 'Outside')}</option>
+            </SketchSelect>} />
+        </>
+      })}
       <section aria-label={t('渐隐', 'Fade')} data-shared-style-section="fade">
         <header>
           <strong>{t('渐隐', 'Fade')}</strong>

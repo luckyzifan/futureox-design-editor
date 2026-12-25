@@ -42,7 +42,7 @@ import { sketchPageColor, setSketchPageColor } from './sketch-page-color'
 import { SketchStartPoints } from './SketchStartPoints'
 import { FloatingColorPanelHost, SolidFillColorInput } from './ColorPickerPopover'
 import { PaintEditor, PAINT_BLENDS as blends, PencilCapSection } from './PaintEditor'
-import { colorSpaceName, defaultColorSettings } from './color'
+import { colorSpaceName, defaultColorSettings, withDocumentSpace } from './color'
 import { documentFitsUnmanagedSrgb, rewriteDocumentColorsForSpace, type PickerSpace } from './color-field'
 import { FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
@@ -265,8 +265,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
         rewriteDocumentColorsForSpace(doc, current, pending.to, mode)
       }
       if (!doc.colorManagement && doc.rasterProfile === 'analytic') doc.rasterProfile = 'figma'
-      doc.colorManagement = { ...(doc.colorManagement || defaultColorSettings()), documentSpace: pending.to }
-      if (pending.to !== 'display-p3') delete doc.colorManagement.compositingSpace
+      doc.colorManagement = withDocumentSpace(doc.colorManagement, pending.to)
       doc.schemaVersion = Math.max(doc.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
     })
     if (outcome.status === 'rejected') setProfileSwitch({ ...pending, error: outcome.message })
@@ -477,8 +476,7 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
                     return
                   }
                   if (!doc.colorManagement && doc.rasterProfile === 'analytic') doc.rasterProfile = 'figma'
-                  doc.colorManagement = { ...(doc.colorManagement || defaultColorSettings()), documentSpace: next }
-                  if (next !== 'display-p3') delete doc.colorManagement.compositingSpace
+                  doc.colorManagement = withDocumentSpace(doc.colorManagement, next)
                   doc.schemaVersion = Math.max(doc.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
                 })
                 if (outcome.status === 'committed') {
