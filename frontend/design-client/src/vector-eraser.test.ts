@@ -329,9 +329,9 @@ test('#2702 a broken paint-bucket face is dropped instead of painting an open cy
   expect(cut).not.toBe('unchanged')
   expect(cut).not.toBeNull()
   if (cut === 'unchanged' || !cut) return
-  // The cut opens the boundary: keeping the face made the whole region render
-  // transparent. The surviving outline falls back to the default fill.
-  expect(cut.filledFaces).toBeUndefined()
+  // The cut opens the boundary: drop the broken face while keeping explicit
+  // `filledFaces: []` so any other closed or re-closed loops stay hollow (#7239).
+  expect(cut.filledFaces).toEqual([])
   expect(cut.edges.length).toBeGreaterThan(3)
 })
 

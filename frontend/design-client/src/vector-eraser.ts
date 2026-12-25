@@ -1,3 +1,5 @@
+import { rebaseNodeLocalGeometryAnimations } from './animation-rebase'
+import { rebasePaintGeometry } from './commands/paint-bake'
 import { editableNetwork, materializeEditableNetwork } from './editable-network'
 import { unbindNodeBindings } from './node-binding-unbind'
 import {
@@ -13,7 +15,8 @@ import {
   vertexIndex,
   worldMatrix,
 } from './geometry'
-import { uid, type DesignDocument, type DesignNode, type Network, type Point } from './model'
+import { uid, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from './model'
+import { isSketchHotspot } from './sketch-hotspot'
 import { booleanContours } from './vector'
 
 export const ERASER_SCREEN_PX = 12
@@ -267,8 +270,9 @@ export function eraseStrokeNetwork(
   if (!next.edges.length) return null
   if (network.filledFaces) {
     // Keep paint-bucket regions whose edges survived as a closed cycle. A cut
-    // edge contributes both halves in order; a fully erased or broken face is
-    // dropped instead of clearing every region on the layer.
+    // edge contributes both halves in order; when every explicit face opens,
+    // retain `filledFaces: []` instead of deleting it so remaining or re-closed
+    // contours never flip to implicit fill-all (#7239).
     next.filledFaces = network.filledFaces.flatMap(face => {
       const mapped: string[] = []
       for (const id of face) {
@@ -278,7 +282,6 @@ export function eraseStrokeNetwork(
       }
       return mapped.length && faceRemainsClosed(next.edges, mapped) ? [mapped] : []
     })
-    if (!next.filledFaces.length) delete next.filledFaces
   }
   return next
 }
@@ -670,6 +673,168 @@ function cellKey(gx: number, gy: number) {
   return `${gx},${gy}`
 }
 
+function subNetworkForEdges(source: Network, edgeIds: ReadonlySet<string>): Network {
+  const edges = source.edges.filter(edge => edgeIds.has(edge.id))
+  const used = new Set<string>()
+  for (const edge of edges) {
+    used.add(edge.from)
+    used.add(edge.to)
+  }
+  return {
+    vertices: source.vertices.filter(vertex => used.has(vertex.id)),
+    edges,
+    fillRule: source.fillRule,
+  }
+}
+
+function closedLoopEdgeLists(network: Network): string[][] {
+  return strokeWalks(network)
+    .filter(walk => walk.closed && walk.edges.length > 0)
+    .map(walk => walk.edges.map(step => step.edge.id))
+}
+
+function pointWeldKey(point: Point): string {
+  return `${Math.round(point.x * 1e4)},${Math.round(point.y * 1e4)}`
+}
+
+function mergeSelectiveNetworks(
+  parts: ReadonlyArray<{ network: Network; filledFaces?: string[][] }>,
+  fillRule: Network['fillRule'],
+): Network | null {
+  const out: Network = { vertices: [], edges: [], fillRule, filledFaces: [] }
+  const vertexByKey = new Map<string, string>()
+  const edgeBySig = new Map<string, string>()
+  const seenFaces = new Set<string>()
+
+  const getVertex = (pt: Point): string => {
+    const key = pointWeldKey(pt)
+    const existing = vertexByKey.get(key)
+    if (existing) return existing
+    const id = uid()
+    vertexByKey.set(key, id)
+    out.vertices.push({ id, x: pt.x, y: pt.y })
+    return id
+  }
+
+  for (const part of parts) {
+    const byId = vertexLookup(part.network)
+    const edgeRemap = new Map<string, string>()
+    for (const edge of part.network.edges) {
+      const a = byId.get(edge.from)
+      const b = byId.get(edge.to)
+      if (!a || !b) continue
+      const from = getVertex(a)
+      const to = getVertex(b)
+      if (from === to && !edge.c1 && !edge.c2) continue
+      const sig = (() => {
+        if (!edge.c1 && !edge.c2) {
+          return from <= to ? `${from}|${to}|S` : `${to}|${from}|S`
+        }
+        const c1Key = edge.c1 ? pointWeldKey(edge.c1) : 'N'
+        const c2Key = edge.c2 ? pointWeldKey(edge.c2) : 'N'
+        const fwd = `${from}|${to}|C|${c1Key}|${c2Key}`
+        const rev = `${to}|${from}|C|${c2Key}|${c1Key}`
+        return fwd <= rev ? fwd : rev
+      })()
+      const existingEdge = edgeBySig.get(sig)
+      if (existingEdge) {
+        edgeRemap.set(edge.id, existingEdge)
+        continue
+      }
+      const id = uid()
+      edgeBySig.set(sig, id)
+      edgeRemap.set(edge.id, id)
+      out.edges.push({
+        id,
+        from,
+        to,
+        ...(edge.c1 ? { c1: { ...edge.c1 } } : {}),
+        ...(edge.c2 ? { c2: { ...edge.c2 } } : {}),
+      })
+    }
+    for (const face of part.filledFaces ?? []) {
+      const mapped: string[] = []
+      let complete = true
+      for (const id of face) {
+        const nextId = edgeRemap.get(id)
+        if (!nextId) {
+          complete = false
+          break
+        }
+        mapped.push(nextId)
+      }
+      if (!complete || !mapped.length || !faceRemainsClosed(out.edges, mapped)) continue
+      const faceKey = [...new Set(mapped)].sort().join(',')
+      if (!seenFaces.has(faceKey)) {
+        seenFaces.add(faceKey)
+        out.filledFaces?.push(mapped)
+      }
+    }
+  }
+  return out.edges.length ? out : null
+}
+
+/** Selectively erase a paint-bucket vector network that explicitly lists
+ * `filledFaces`: boolean-subtract only the filled faces and stroke-erase any
+ * unfilled edges, preserving hollow faces and explicit `filledFaces` semantics. */
+function eraseSelectiveFilledNetwork(
+  source: Network,
+  worldBrushCircles: Circle[],
+  space: { toLocal: (point: Point) => Point; toWorld: (point: Point) => Point },
+  localStrokeCircles: Circle[],
+  worldStrokeProbe: BrushProbe,
+): Network | null | 'unchanged' {
+  const faces = source.filledFaces ?? []
+  const filledEdgeIds = new Set<string>()
+  for (const face of faces) {
+    for (const edgeId of face) filledEdgeIds.add(edgeId)
+  }
+  const unfilledEdgeIds = new Set<string>()
+  for (const edge of source.edges) {
+    if (!filledEdgeIds.has(edge.id)) unfilledEdgeIds.add(edge.id)
+  }
+
+  let changed = false
+  const parts: Array<{ network: Network; filledFaces?: string[][] }> = []
+
+  for (const face of faces) {
+    const faceSet = new Set(face)
+    const sub = subNetworkForEdges(source, faceSet)
+    if (!sub.edges.length) continue
+    const erased = eraseFilledNetwork(sub, worldBrushCircles, space)
+    if (erased === 'unchanged') {
+      parts.push({ network: sub, filledFaces: [face] })
+    } else if (erased === null) {
+      changed = true
+    } else {
+      changed = true
+      parts.push({ network: erased, filledFaces: closedLoopEdgeLists(erased) })
+    }
+  }
+
+  if (unfilledEdgeIds.size > 0) {
+    const unfilledSub = subNetworkForEdges(source, unfilledEdgeIds)
+    const erased = eraseStrokeNetwork(unfilledSub, localStrokeCircles, undefined, worldStrokeProbe)
+    if (erased === 'unchanged') {
+      parts.push({ network: unfilledSub })
+    } else if (erased === null) {
+      changed = true
+    } else {
+      changed = true
+      parts.push({ network: erased })
+    }
+  }
+
+  if (!changed) return 'unchanged'
+  if (!parts.length) return null
+  return mergeSelectiveNetworks(parts, source.fillRule)
+}
+
+function isErasableNode(doc: DesignDocument, node: DesignNode | undefined): node is DesignNode {
+  return !!node && node.visible && !node.mask && ERASABLE.has(node.kind) &&
+    !node.connector && !node.board && !isSketchHotspot(doc, node)
+}
+
 export function createEraserPlanCache(doc: DesignDocument, pageId: string, radius: number): EraserPlanCache {
   const cell = Math.max(128, radius * 2)
   const cache: EraserPlanCache = {
@@ -689,7 +854,7 @@ export function createEraserPlanCache(doc: DesignDocument, pageId: string, radiu
   pageNodeIds(doc, pageId).forEach((id, index) => {
     cache.order.set(id, index)
     const node = doc.nodes[id]
-    if (!node?.visible || !ERASABLE.has(node.kind)) return
+    if (!isErasableNode(doc, node)) return
     const box = expandedBounds(doc, id, radius)
     cache.boxes.set(id, box)
     const gx0 = Math.floor(box.x / cell), gx1 = Math.floor((box.x + box.width) / cell)
@@ -745,36 +910,43 @@ function eraseOne(
   parents: ReturnType<typeof allParents>,
 ): EraserEdit | 'unchanged' | 'locked' {
   const node = doc.nodes[id]
-  if (!node?.visible || node.mask || !ERASABLE.has(node.kind)) return 'unchanged'
+  if (!isErasableNode(doc, node)) return 'unchanged'
   if (lockedNode(doc, id, parents)) return 'locked'
   let source: Network
   try { source = editableNetwork(node) } catch { return 'unchanged' }
   const matrix = worldMatrix(doc, id)
   // A vector brush owns its painted body. Its guide network is the editable
   // stroke even when the brush fill is visible, so route it through the stroke
-  // cut instead of subtracting the guide contour from its own fill. Open paths
-  // with visible fills (including filled lines) have no closed contour to
-  // boolean-subtract, so they must also take the local stroke path with ink
-  // width instead of mixing world and local coordinates (#7011).
-  const filled = !node.vectorBrush && node.fills.some(paint => paint.visible) && networkContours(source).length > 0
+  // cut instead of subtracting the guide contour from its own fill. Open paths,
+  // zero-opacity fills, and explicitly hollow `filledFaces: []` loops have no
+  // painted interior to boolean-subtract, so route them through stroke cuts
+  // (#7011, #7239). Selective `filledFaces` boolean-subtracts only filled faces.
+  const hasVisibleFill = node.fills.some(paint => paint.visible && paint.opacity > 0)
+  const selectiveFilled = !node.vectorBrush && hasVisibleFill && (source.filledFaces?.length ?? 0) > 0
+  const filled = !node.vectorBrush && hasVisibleFill && source.filledFaces === undefined && networkContours(source).length > 0
   const remapsProfile = node.strokes.some(stroke => stroke.widthProfile?.length) ||
     !!node.vectorBrush?.tiltSamples?.length
   const progress: EraseProgress | undefined = remapsProfile ? { removed: [] } : undefined
   const ink = inkHalfWidth(node)
   const worldInk = ink * Math.max(Math.hypot(matrix[0], matrix[1]), Math.hypot(matrix[2], matrix[3]))
   const worldCircles = circles.map(circle => ({ c: circle, r: circle.r + worldInk }))
-  const erased = filled
-    ? eraseFilledNetwork(source, circles.map(circle => ({ c: circle, r: circle.r })), {
-        toLocal: point => apply(inverse(matrix), point),
-        toWorld: point => apply(matrix, point),
-      })
-    : eraseStrokeNetwork(source, localCircles(doc, id, circles, ink), progress,
-        point => insidePoint(apply(matrix, point), worldCircles))
+  const worldSpace = {
+    toLocal: (point: Point) => apply(inverse(matrix), point),
+    toWorld: (point: Point) => apply(matrix, point),
+  }
+  const worldBrushCircles = circles.map(circle => ({ c: circle, r: circle.r }))
+  const worldStrokeProbe: BrushProbe = point => insidePoint(apply(matrix, point), worldCircles)
+  const erased = selectiveFilled
+    ? eraseSelectiveFilledNetwork(source, worldBrushCircles, worldSpace, localCircles(doc, id, circles, ink), worldStrokeProbe)
+    : filled
+      ? eraseFilledNetwork(source, worldBrushCircles, worldSpace)
+      : eraseStrokeNetwork(source, localCircles(doc, id, circles, ink), progress, worldStrokeProbe)
   if (erased === 'unchanged') return 'unchanged'
   if (!erased) return { id, kind: 'delete' }
   const next = materializeEditableNetwork(node, erased)
   if (progress?.removed.length) remapErasureProfiles(next, progress.removed)
-  compactNetworkBounds(next)
+  const parentId = parents.get(id)
+  compactNetworkBounds(next, parentId ? doc.nodes[parentId] : undefined)
   return { id, kind: 'update', node: next }
 }
 
@@ -912,7 +1084,7 @@ function remapErasureProfiles(node: DesignNode, removed: [number, number][]) {
 /** The eraser can remove an entire side of a shape. Rebase the remaining
  * geometry onto a tight local origin so the layer box no longer contains a
  * strip of empty space (and child-relative transforms stay meaningful). */
-function compactNetworkBounds(node: DesignNode) {
+function compactNetworkBounds(node: DesignNode, parentNode?: DesignNode) {
   const network = node.network
   if (!network?.vertices.length) return
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
@@ -925,6 +1097,21 @@ function compactNetworkBounds(node: DesignNode) {
   for (const edge of network.edges) { include(edge.c1); include(edge.c2) }
   if (![minX, minY, maxX, maxY].every(Number.isFinite)) return
   const width = Math.max(0.01, maxX - minX), height = Math.max(0.01, maxY - minY)
+  const oldWidth = node.width
+  const oldHeight = node.height
+  const originMoved = Math.abs(minX) > 1e-9 || Math.abs(minY) > 1e-9
+  const widthChanged = Math.abs(width - oldWidth) > 1e-9
+  const heightChanged = Math.abs(height - oldHeight) > 1e-9
+  if (originMoved || widthChanged || heightChanged) {
+    const targetToSource: Matrix = [1, 0, 0, 1, minX, minY]
+    const sourceSize = { width: oldWidth, height: oldHeight }
+    const targetSize = { width, height }
+    node.fills = node.fills.map(fill => rebasePaintGeometry(fill, sourceSize, targetSize, targetToSource))
+    node.strokes = node.strokes.map(stroke => ({
+      ...stroke,
+      paint: rebasePaintGeometry(stroke.paint, sourceSize, targetSize, targetToSource),
+    }))
+  }
   const [a, b, c, d] = node.transform
   node.transform[4] += a * minX + c * minY
   node.transform[5] += b * minX + d * minY
@@ -934,9 +1121,35 @@ function compactNetworkBounds(node: DesignNode) {
     if (edge.c2) { edge.c2.x -= minX; edge.c2.y -= minY }
   }
   const changedAxes: ('width' | 'height')[] = []
-  if (width !== node.width) changedAxes.push('width')
-  if (height !== node.height) changedAxes.push('height')
-  if (changedAxes.length) unbindNodeBindings(node, changedAxes)
+  if (Math.abs(width - oldWidth) > 1e-6) changedAxes.push('width')
+  if (Math.abs(height - oldHeight) > 1e-6) changedAxes.push('height')
+  if (changedAxes.length) {
+    unbindNodeBindings(node, changedAxes)
+    if (node.sizing && !node.sizing.absolute) {
+      const parentMode = parentNode?.layout?.mode
+      const inLayout = !!parentMode && parentMode !== 'none'
+      for (const axis of changedAxes) {
+        const mode = node.sizing[axis]
+        if ((mode === 'fill' && inLayout) || mode === 'relative') {
+          node.sizing[axis] = 'fixed'
+          if (axis === 'width') delete node.sizing.widthRatio
+          else delete node.sizing.heightRatio
+        }
+      }
+      if (
+        inLayout &&
+        node.sizing.alignSelf === 'stretch' &&
+        ((parentMode === 'horizontal' && changedAxes.includes('height')) ||
+          (parentMode === 'vertical' && changedAxes.includes('width')) ||
+          parentMode === 'grid')
+      ) {
+        node.sizing.alignSelf = null
+      }
+      if (parentMode === 'grid' && changedAxes.includes('width') && node.sizing.justifySelf === 'stretch') {
+        node.sizing.justifySelf = null
+      }
+    }
+  }
   node.width = width
   node.height = height
 }
@@ -969,7 +1182,7 @@ export function planVectorEraser(
   let rejected = 0
   for (const id of pageNodeIds(doc, pageId)) {
     const node = doc.nodes[id]
-    if (!node?.visible || !ERASABLE.has(node.kind)) continue
+    if (!isErasableNode(doc, node)) continue
     if (!hitsBox(expandedBounds(doc, id, radius), circles)) continue
     const outcome = eraseOne(doc, id, circles, parents)
     if (outcome === 'locked') { rejected++; continue }
@@ -1020,7 +1233,8 @@ export function eraserPreviewPatches(edits: EraserEdit[]): Record<string, Partia
 export function applyEraserEdits(doc: DesignDocument, edits: EraserEdit[]) {
   const parents = allParents(doc)
   for (const edit of edits) {
-    if (!doc.nodes[edit.id]) continue
+    const previous = doc.nodes[edit.id]
+    if (!previous) continue
     if (edit.kind === 'delete') {
       const parent = parents.get(edit.id)
       const list = doc.nodes[parent || '']?.children || doc.pages.find(page => page.id === parent)?.children
@@ -1029,6 +1243,19 @@ export function applyEraserEdits(doc: DesignDocument, edits: EraserEdit[]) {
         if (index >= 0) list.splice(index, 1)
       }
       delete doc.nodes[edit.id]
-    } else doc.nodes[edit.id] = edit.node
+    } else {
+      if (
+        (edit.node.fills.some(fill => fill.transform != null) ||
+          edit.node.strokes.some(stroke => stroke.paint.transform != null)) &&
+        doc.schemaVersion < 4
+      ) {
+        doc.schemaVersion = 4
+      }
+      if (edit.node.network?.filledFaces !== undefined && doc.schemaVersion < 10) {
+        doc.schemaVersion = 10
+      }
+      doc.nodes[edit.id] = edit.node
+      rebaseNodeLocalGeometryAnimations(doc, previous, edit.node)
+    }
   }
 }

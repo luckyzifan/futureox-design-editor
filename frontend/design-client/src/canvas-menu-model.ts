@@ -119,7 +119,7 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
     'sketch-copy-css': mode === 'sketch' && !!nodes.length,
     'sketch-copy-layer-id': mode === 'sketch' && !!nodes.length,
     'split-vector': splitVectorPaths(splitNode) !== null,
-    'simplify-vector': isFigmaVectorOperationNode(splitNode),
+    'simplify-vector': isFigmaVectorOperationNode(splitNode, state?.doc),
   }
 }
 export function canvasMenuItems(editor: Editor, context: ShortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: interfacePreference.getSnapshot().uiMode, figmaDraw: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDrawMode(), figmaDev: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode(), profileExplicit: isShortcutProfileExplicit() }): CanvasMenuItem[] {

@@ -79,6 +79,7 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "形状构建需要同一容器中的图层": "Shape builder requires layers in the same container.",
   "请先将蒙版内容转换为独立矢量": "Convert masked content to independent vectors first.",
   "仅支持未蒙版的闭合形状；请先烘焙布尔或画笔路径": "Only unmasked closed shapes are supported. Bake boolean or brush paths first.",
+  "连接线、白板对象和热点图层不支持形状构建": "Connectors, board objects, and hotspot layers are not supported in shape builder.",
   "仅支持未蒙版的基础形状、直线或矢量路径；请先烘焙布尔或画笔路径": "Only unmasked shapes, lines, or vector paths are supported. Bake boolean or brush paths first.",
   "所选形状需要可见填充、可见描边或开放分割路径": "Selected layers need a visible fill, visible stroke, or open divider path.",
   "可见描边已展开为闭合区域轮廓": "Visible strokes are expanded into closed region outlines.",

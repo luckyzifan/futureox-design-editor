@@ -4,10 +4,11 @@ import { compiledKernelModule } from './kernel/module'
 import { allParents, apply, bounds, inverse, multiply, worldMatrix } from './geometry'
 import { imageUvTransform } from './image-crop'
 import { interfacePreference } from './interface-preference'
-import { identity, localizedGeneratedName, node, type DesignDocument, type DesignNode, type Matrix, type Network, type Paint, type Point } from './model'
+import { defaultSizing, identity, localizedGeneratedName, node, type DesignDocument, type DesignNode, type Matrix, type Network, type Paint, type Point } from './model'
 import { registerMainThreadPickCache, shapeBuilderSegmentRegions } from './shape-builder-picking'
 import { resourceLimits } from './resource-budget'
 import { hasOpenSiblingMaskChain } from './shape-creation'
+import { isSketchHotspot } from './sketch-hotspot'
 
 export const MAX_SHAPE_BUILDER_INPUTS = resourceLimits().maxShapeBuilderSources
 
@@ -102,6 +103,9 @@ function inputs(doc: DesignDocument, ids: string[]) {
   }
   for (const id of ordered) {
     const n = doc.nodes[id]
+    if (n.connector || n.board || isSketchHotspot(doc, n)) {
+      fail('连接线、白板对象和热点图层不支持形状构建')
+    }
     if (
       !['rectangle', 'ellipse', 'polygon', 'star', 'vector', 'line'].includes(n.kind) ||
       n.children.length ||
@@ -214,6 +218,48 @@ function resolveRegionStyle(region: ShapeBuilderRegion): ShapeBuilderStyleSource
   return { node: topNode, order: topNode }
 }
 
+function copyReplacementBindings(
+  source: DesignNode,
+  expandedStrokeIdx: number | undefined,
+  fillCount: number,
+  strokeIndexMap: ReadonlyMap<number, number>,
+  effectCount: number,
+): Record<string, string> | undefined {
+  if (!source.bindings) return undefined
+  const next: Record<string, string> = {}
+  for (const [key, value] of Object.entries(source.bindings)) {
+    if (key === 'opacity') {
+      next[key] = value
+      continue
+    }
+    if (key.startsWith('effects.')) {
+      const match = /^effects\.(\d+)\./.exec(key)
+      if (match && Number(match[1]) < effectCount) next[key] = value
+      continue
+    }
+    if (expandedStrokeIdx !== undefined) {
+      const prefix = `strokes.${expandedStrokeIdx}.paint.`
+      if (key.startsWith(prefix) && fillCount > 0) {
+        next[`fills.0.${key.slice(prefix.length)}`] = value
+      }
+      continue
+    }
+    if (key.startsWith('fills.')) {
+      const match = /^fills\.(\d+)\./.exec(key)
+      if (match && Number(match[1]) < fillCount) next[key] = value
+      continue
+    }
+    if (key.startsWith('strokes.')) {
+      const match = /^strokes\.(\d+)\.(.+)$/.exec(key)
+      if (match) {
+        const mapped = strokeIndexMap.get(Number(match[1]))
+        if (mapped !== undefined) next[`strokes.${mapped}.${match[2]}`] = value
+      }
+    }
+  }
+  return Object.keys(next).length ? next : undefined
+}
+
 function buildReplacements(
   doc: DesignDocument,
   current: ReturnType<typeof inputs>,
@@ -222,13 +268,12 @@ function buildReplacements(
   mode: ShapeBuilderMode,
 ): string[] {
   const selected = new Set(regionIds)
-  const styles = result.regions
-    .filter((r) => !selected.has(r.id))
-    .map((r) => resolveRegionStyle(r))
+  const unselectedRegions = result.regions.filter((r) => !selected.has(r.id))
+  const styles = unselectedRegions.map((r) => resolveRegionStyle(r))
+  const regionSources: number[][] = unselectedRegions.map((r) => [...r.sources])
   if (mode === 'merge') {
-    const chosenStyles = result.regions
-      .filter((r) => selected.has(r.id))
-      .map((r) => resolveRegionStyle(r))
+    const selectedRegions = result.regions.filter((r) => selected.has(r.id))
+    const chosenStyles = selectedRegions.map((r) => resolveRegionStyle(r))
     const fillInterior = chosenStyles.filter(
       (item) => item.stroke === undefined && current.nodes[item.node]?.fills.some((f) => f.visible && f.opacity > 0),
     )
@@ -236,8 +281,11 @@ function buildReplacements(
     const pool = anyInterior.length ? anyInterior : chosenStyles
     const winner = pool.reduce((best, item) => (item.order >= best.order ? item : best))
     styles.push(winner)
+    regionSources.push([...new Set(selectedRegions.flatMap((r) => r.sources))].sort((a, b) => a - b))
   }
 
+  const parentNode = doc.nodes[current.parent]
+  const parentHasLayout = !!parentNode?.layout && parentNode.layout.mode !== 'none'
   const parentWorld = current.parentTransform
   const toParent = inverse(parentWorld)
   const imageSizes = result.imageSizes ?? {}
@@ -253,6 +301,9 @@ function buildReplacements(
   const replacements = result.networks.map((network, index) => {
     const style = styles[index]
     const source = current.nodes[style.node]
+    const contributing = (regionSources[index] ?? [style.node])
+      .map((srcIdx) => current.nodes[srcIdx])
+      .filter((item): item is DesignNode => !!item)
     const n = node('vector', 0, 0, 1, 1)
     const transformed: Network = {
       ...network,
@@ -311,6 +362,7 @@ function buildReplacements(
       requiresSchema4 = true
     }
     const sourceHasVisibleFill = source.fills.some((f) => f.visible && f.opacity > 0)
+    const strokeIndexMap = new Map<number, number>()
     // Keep stroke semantics consistent across merge and erase (#7010): when the
     // kernel has already expanded a visible stroke into standalone stroke-band
     // regions, never duplicate it onto filled interior regions (including the
@@ -319,6 +371,7 @@ function buildReplacements(
     if (style.stroke === undefined) {
       n.strokes = source.strokes.flatMap((st, strokeIdx) => {
         if (sourceHasVisibleFill && expandedStrokes.has(`${style.node}:${strokeIdx}`)) return []
+        strokeIndexMap.set(strokeIdx, strokeIndexMap.size)
         return [{
           ...cloneValue(st),
           paint: remapPaintToTarget(
@@ -337,6 +390,30 @@ function buildReplacements(
     n.effects = cloneValue(source.effects)
     n.opacity = source.opacity
     n.blend = source.blend
+    const keepAbsolute =
+      parentHasLayout &&
+      (Boolean(source.sizing?.absolute) ||
+        (contributing.length > 0 && contributing.every((item) => Boolean(item.sizing?.absolute))))
+    if (keepAbsolute) {
+      n.sizing = { ...defaultSizing(), absolute: true }
+    }
+    if (!parentHasLayout || keepAbsolute) {
+      const constraintSource =
+        source.constraints !== undefined
+          ? source
+          : [...contributing].reverse().find((item) => item.constraints !== undefined)
+      if (constraintSource?.constraints) {
+        n.constraints = cloneValue(constraintSource.constraints)
+      }
+    }
+    const copiedBindings = copyReplacementBindings(
+      source,
+      style.stroke,
+      n.fills.length,
+      strokeIndexMap,
+      n.effects.length,
+    )
+    if (copiedBindings) n.bindings = copiedBindings
     return n
   })
 

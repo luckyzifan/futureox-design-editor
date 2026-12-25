@@ -18,6 +18,16 @@ import {
 } from './animation'
 import { apply, inverse, multiply } from './commands/affine'
 import { allParents, boxPoints, regularShapePoints } from './geometry'
+import {
+  clampedRectRadii,
+  collectSmilPaintWarnings,
+  ellipseArcCurveCommands,
+  hasNonTrivialArc,
+  hasUniformRadii,
+  isFullDonutArc,
+  regularShapeCornerCommands,
+  roundedRectCurveCommands,
+} from './animation-export-shapes'
 import type { CurveCommand, DesignDocument, Matrix, Network, Paint, VectorGeometry } from './model'
 import { crc32 } from './shared/checksums'
 import { xmlSafeText } from './svg-xml'
@@ -1353,7 +1363,16 @@ export function exportAnimationLottieJson(
       if (!fontFamilies.has(fName)) {
         fontFamilies.set(fName, { fName, fFamily: fontFamily, fStyle, ascent: 75 })
       }
-      const solidFill = [...initial.fills].reverse().find((f) => f.visible && f.kind === 'solid')
+      const textVisibleFills = initial.fills.filter((f) => f.visible)
+      if (textVisibleFills.length > 1) {
+        warnings.add(`Multiple visible fills (${textVisibleFills.length}) on text layer "${name}" are collapsed to the topmost solid fill in Lottie JSON export.`)
+      }
+      for (const f of textVisibleFills) {
+        if (f.kind !== 'solid') {
+          warnings.add(`Non-solid fill (${f.kind}) on "${name}" is omitted from Lottie JSON export.`)
+        }
+      }
+      const solidFill = [...textVisibleFills].reverse().find((f) => f.kind === 'solid')
       const rgba = lottieColorRgba(solidFill?.color ?? '#000000', [0, 0, 0, 1], warnings, `${name} text fill`)
       const textFillAlphaAt = (timeMs: number) => {
         const p = sampleTrackPose(track, timeMs)
@@ -1429,6 +1448,8 @@ export function exportAnimationLottieJson(
     const cy = initial.height * 0.5
     const vectorGeom: VectorGeometry | undefined = initial.vectorGeometry ?? node?.vectorGeometry
     const vectorNet: Network | undefined = initial.network ?? node?.network
+    const initialArc = initial.arc ?? node?.arc
+    let useEvenOddFillRule = vectorGeom?.fillRule === 'evenodd' || vectorNet?.fillRule === 'evenodd'
 
     if (vectorGeom && (vectorGeom.fill.length > 0 || (vectorGeom.stroke?.length ?? 0) > 0)) {
       const sourceCommands = vectorGeom.fill.length > 0 ? vectorGeom.fill : (vectorGeom.stroke ?? [])
@@ -1469,23 +1490,55 @@ export function exportAnimationLottieJson(
         },
         nm: 'Line',
       })
+    } else if (initial.kind === 'polygon' || initial.kind === 'star') {
+      const poly = regularShapeCornerCommands(
+        initial.kind,
+        initial.width,
+        initial.height,
+        node?.points,
+        node?.innerRadius,
+        initial.cornerRadius ?? node?.cornerRadius ?? 0,
+        initial.smoothing,
+        regularShapePoints,
+      )
+      lottieShapesFromCurveCommands(poly.commands, cx, cy).forEach((bz, bIdx) => {
+        shapeItems.push({ ty: 'sh', d: 1, ind: bIdx, ks: { a: 0, k: bz }, nm: initial.kind === 'star' ? 'Star' : 'Polygon' })
+      })
     } else if (initial.kind === 'ellipse') {
-      shapeItems.push({
-        ty: 'el',
-        d: 1,
-        p: { a: 0, k: [0, 0] },
-        s: { a: 0, k: [Number(initial.width.toFixed(3)), Number(initial.height.toFixed(3))] },
-        nm: 'Ellipse',
-      })
+      if (hasNonTrivialArc(initialArc)) {
+        if ((initial.cornerRadius ?? node?.cornerRadius ?? 0) > 1e-6) {
+          warnings.add(`Arc corner radius on "${name}" is approximated without corner fillets in Lottie JSON export.`)
+        }
+        if (isFullDonutArc(initialArc)) useEvenOddFillRule = true
+        const beziers = lottieShapesFromCurveCommands(ellipseArcCurveCommands(initial.width, initial.height, initialArc), cx, cy)
+        beziers.forEach((bz, bIdx) => {
+          shapeItems.push({ ty: 'sh', d: 1, ind: bIdx, ks: { a: 0, k: bz }, nm: beziers.length > 1 ? `Arc Path ${bIdx + 1}` : 'Arc' })
+        })
+      } else {
+        shapeItems.push({
+          ty: 'el',
+          d: 1,
+          p: { a: 0, k: [0, 0] },
+          s: { a: 0, k: [Number(initial.width.toFixed(3)), Number(initial.height.toFixed(3))] },
+          nm: 'Ellipse',
+        })
+      }
     } else {
-      shapeItems.push({
-        ty: 'rc',
-        d: 1,
-        p: { a: 0, k: [0, 0] },
-        s: { a: 0, k: [Number(initial.width.toFixed(3)), Number(initial.height.toFixed(3))] },
-        r: { a: 0, k: Number((initial.radii[0] || 0).toFixed(3)) },
-        nm: 'Rectangle',
-      })
+      const clamped = clampedRectRadii(initial.width, initial.height, initial.radii)
+      if (!hasUniformRadii(clamped)) {
+        lottieShapesFromCurveCommands(roundedRectCurveCommands(initial.width, initial.height, clamped), cx, cy).forEach((bz, bIdx) => {
+          shapeItems.push({ ty: 'sh', d: 1, ind: bIdx, ks: { a: 0, k: bz }, nm: 'Rounded Rectangle' })
+        })
+      } else {
+        shapeItems.push({
+          ty: 'rc',
+          d: 1,
+          p: { a: 0, k: [0, 0] },
+          s: { a: 0, k: [Number(initial.width.toFixed(3)), Number(initial.height.toFixed(3))] },
+          r: { a: 0, k: Number((clamped[0] || 0).toFixed(3)) },
+          nm: 'Rectangle',
+        })
+      }
     }
 
     // Path Trim operator (`ty: 'tm'`) when clip.motion.pathTrims targets this node.
@@ -1511,29 +1564,39 @@ export function exportAnimationLottieJson(
       })
     }
 
+    const lottieFillRule = useEvenOddFillRule ? 2 : 1
+    // Lottie shape groups paint items from back to front of `it`, so emit
+    // visible fills and strokes top-to-bottom (topmost layer first).
     const visibleFills = initial.fills.filter((f) => f.visible)
-    if (visibleFills.length) {
-      const f = visibleFills[visibleFills.length - 1]
+    ;[...visibleFills].reverse().forEach((f, fillIdx) => {
       if (f.kind === 'solid') {
         const rgba = lottieColorRgba(f.color, [0.5, 0.5, 0.5, 1], warnings, `${name} fill`)
         shapeItems.push({
           ty: 'fl',
           c: { a: 0, k: [Number(rgba[0].toFixed(4)), Number(rgba[1].toFixed(4)), Number(rgba[2].toFixed(4)), 1] },
           o: { a: 0, k: Number((rgba[3] * f.opacity * 100).toFixed(2)) },
-          r: 1,
+          r: lottieFillRule,
           bm: 0,
-          nm: 'Fill',
+          nm: visibleFills.length > 1 ? `Fill ${fillIdx + 1}` : 'Fill',
         })
       } else if (f.kind === 'linear' || f.kind === 'radial') {
-        shapeItems.push(buildLottieGradientFill(f, initial.width, initial.height, 'Gradient Fill', warnings, name))
+        const gf = buildLottieGradientFill(
+          f,
+          initial.width,
+          initial.height,
+          visibleFills.length > 1 ? `Gradient Fill ${fillIdx + 1}` : 'Gradient Fill',
+          warnings,
+          name,
+        )
+        gf.r = lottieFillRule
+        shapeItems.push(gf)
       } else {
         warnings.add(`Non-solid fill (${f.kind}) on "${name}" is omitted from Lottie JSON export.`)
       }
-    }
+    })
 
     const visibleStrokes = initial.strokes.filter((s) => s.visible && s.paint.visible)
-    if (visibleStrokes.length) {
-      const st = visibleStrokes[visibleStrokes.length - 1]
+    ;[...visibleStrokes].reverse().forEach((st, strokeIdx) => {
       if (st.paint.kind === 'solid') {
         const rgba = lottieColorRgba(st.paint.color, [0, 0, 0, 1], warnings, `${name} stroke`)
         shapeItems.push({
@@ -1544,12 +1607,12 @@ export function exportAnimationLottieJson(
           lc: st.cap === 'round' ? 2 : st.cap === 'square' ? 3 : 1,
           lj: st.join === 'round' ? 2 : st.join === 'bevel' ? 3 : 1,
           bm: 0,
-          nm: 'Stroke',
+          nm: visibleStrokes.length > 1 ? `Stroke ${strokeIdx + 1}` : 'Stroke',
         })
       } else {
-        warnings.add(`Non-solid stroke on "${name}" is omitted from Lottie JSON export.`)
+        warnings.add(`Non-solid stroke (${st.paint.kind}) on "${name}" is omitted from Lottie JSON export.`)
       }
-    }
+    })
 
     shapeItems.push({
       ty: 'tr',
@@ -1949,6 +2012,7 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
       const op = Number.isFinite(s.paint.opacity) ? Math.min(1, Math.max(0, s.paint.opacity)) : 1
       return { color: s.paint.color, width: s.width, opacity: op, stroke: s }
     }
+    collectSmilPaintWarnings(name, initial.fills, initial.strokes, warnings)
     const initialFill = solidFill(initial)
     const initialStroke = solidStroke(initial)
     if (sampledPoses.some(poseHasActiveSpatial3d)) {
@@ -2084,11 +2148,26 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
     const baseTransformAttr = baseTransformParts.length ? ` transform="${baseTransformParts.join(' ')}"` : ''
 
     if (initial.kind === 'ellipse') {
-      elements.push(
-        `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${fillOpacityAttr}${strokeAttrs}>\n` +
-        `    <ellipse cx="${fmt(initial.width * 0.5)}" cy="${fmt(initial.height * 0.5)}" rx="${fmt(initial.width * 0.5)}" ry="${fmt(initial.height * 0.5)}" />\n` +
-        `${shapeAnims}  </g>`,
-      )
+      const initialArc = initial.arc ?? node?.arc
+      if (hasNonTrivialArc(initialArc)) {
+        const arcCorner = initial.cornerRadius ?? node?.cornerRadius ?? 0
+        if (arcCorner > 1e-6) {
+          warnings.add(`Arc corner radius on "${name}" is approximated without corner fillets in SVG SMIL export.`)
+        }
+        const d = svgPathFromCurveCommands(ellipseArcCurveCommands(initial.width, initial.height, initialArc))
+        const fillRuleAttr = isFullDonutArc(initialArc) ? ' fill-rule="evenodd"' : ''
+        elements.push(
+          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${fillOpacityAttr}${strokeAttrs}>\n` +
+          `    <path d="${xmlEscape(d)}"${fillRuleAttr} />\n` +
+          `${shapeAnims}  </g>`,
+        )
+      } else {
+        elements.push(
+          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${fillOpacityAttr}${strokeAttrs}>\n` +
+          `    <ellipse cx="${fmt(initial.width * 0.5)}" cy="${fmt(initial.height * 0.5)}" rx="${fmt(initial.width * 0.5)}" ry="${fmt(initial.height * 0.5)}" />\n` +
+          `${shapeAnims}  </g>`,
+        )
+      }
     } else if (initial.kind === 'text') {
       const fontSize = node?.fontSize ?? 16
       elements.push(
@@ -2115,13 +2194,22 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
           `${shapeAnims}  </g>`,
         )
       } else if (initial.kind === 'star' || initial.kind === 'polygon') {
-        const count = Math.max(3, Math.round(node?.points ?? (initial.kind === 'star' ? 5 : 3)))
-        const inner = initial.kind === 'star' ? (node?.innerRadius ?? (3 - Math.sqrt(5)) / 2) : undefined
-        const pts = regularShapePoints(initial.width, initial.height, count, inner)
-        const pointsAttr = pts.map((pt) => `${fmt(pt.x)},${fmt(pt.y)}`).join(' ')
+        const poly = regularShapeCornerCommands(
+          initial.kind,
+          initial.width,
+          initial.height,
+          node?.points,
+          node?.innerRadius,
+          initial.cornerRadius ?? node?.cornerRadius ?? 0,
+          initial.smoothing,
+          regularShapePoints,
+        )
+        const geomTag = poly.hasCorner
+          ? `<path d="${xmlEscape(svgPathFromCurveCommands(poly.commands))}" />`
+          : `<polygon points="${poly.points.map((pt) => `${fmt(pt.x)},${fmt(pt.y)}`).join(' ')}" />`
         elements.push(
           `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${fillOpacityAttr}${strokeAttrs}>\n` +
-          `    <polygon points="${pointsAttr}" />\n` +
+          `    ${geomTag}\n` +
           `${shapeAnims}  </g>`,
         )
       } else if (initial.kind === 'line') {
@@ -2131,12 +2219,22 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
           `${shapeAnims}  </g>`,
         )
       } else {
-        const rx = initial.radii[0] > 0 ? ` rx="${fmt(initial.radii[0])}"` : ''
-        elements.push(
-          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${fillOpacityAttr}${strokeAttrs}>\n` +
-          `    <rect x="0" y="0" width="${fmt(initial.width)}" height="${fmt(initial.height)}"${rx} />\n` +
-          `${shapeAnims}  </g>`,
-        )
+        const clamped = clampedRectRadii(initial.width, initial.height, initial.radii)
+        if (!hasUniformRadii(clamped)) {
+          const d = svgPathFromCurveCommands(roundedRectCurveCommands(initial.width, initial.height, clamped))
+          elements.push(
+            `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${fillOpacityAttr}${strokeAttrs}>\n` +
+            `    <path d="${xmlEscape(d)}" />\n` +
+            `${shapeAnims}  </g>`,
+          )
+        } else {
+          const rx = clamped[0] > 0 ? ` rx="${fmt(clamped[0])}"` : ''
+          elements.push(
+            `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${fillOpacityAttr}${strokeAttrs}>\n` +
+            `    <rect x="0" y="0" width="${fmt(initial.width)}" height="${fmt(initial.height)}"${rx} />\n` +
+            `${shapeAnims}  </g>`,
+          )
+        }
       }
     }
   })
