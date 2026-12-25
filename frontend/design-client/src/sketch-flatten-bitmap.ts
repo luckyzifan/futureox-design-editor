@@ -68,6 +68,13 @@ function flattenMaskChainPlan(doc: DesignDocument, siblings: readonly string[], 
   }
   const first = doc.nodes[ordered[0]]
   if (!first) return null
+  const lastSlot = siblings.indexOf(ordered[ordered.length - 1])
+  for (let index = slot + 1; index < lastSlot; index++) {
+    const siblingId = siblings[index]
+    if (selected.has(siblingId)) continue
+    const sibling = doc.nodes[siblingId]
+    if (sibling && (activeSketchMask(sibling) || sibling.maskChain === 'break')) return null
+  }
   const breaks = ordered.filter(id => doc.nodes[id]?.maskChain === 'break')
   if (breaks.some(id => id !== ordered[0])) return null
   for (const id of ordered) {
@@ -155,6 +162,18 @@ const FLATTEN_MESSAGES = {
   en: { bitmap: 'Bitmap', sketchLabel: 'Flatten Selection to Bitmap', figmaLabel: 'Rasterize Selection' },
   'zh-CN': { bitmap: '位图', sketchLabel: '拼合选中图像', figmaLabel: '光栅化所选内容' },
 } as const
+
+function projectExportAxesForFlatten(doc: DesignDocument, pageId: string, transform: Matrix): DesignDocument {
+  const matrix = inverse(transform)
+  const targetPage = doc.pages.find(item => item.id === pageId)
+  if (!targetPage) return doc
+  const nodes = { ...doc.nodes }
+  for (const id of targetPage.children) {
+    const root = nodes[id]
+    if (root) nodes[id] = { ...root, transform: multiply(matrix, root.transform) }
+  }
+  return { ...doc, nodes }
+}
 
 function prepareSingleFlattenExportDoc(doc: DesignDocument, single: DesignNode): DesignDocument {
   let next = sketchTrimsExport(doc, single) ? withoutSketchExportTrim(doc, single.id) : doc
@@ -282,19 +301,18 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
   const { exportImage, rasterExportBounds } = await import('./export')
   if (!current()) return false
   const single = ordered.length === 1 ? before.nodes[ordered[0]] : undefined
-  // A rotated/flipped frame exports in its own axes; keep that placement so
-  // the bitmap does not lose rotation or teleport to the local (0, 0).
+  // A rotated/flipped frame exports in its own axes via exportAxes/projectExportAxes;
+  // omit target.bounds so exportImage projects the frame instead of clipping world (0,0).
   const axes = single?.kind === 'frame'
     ? rotatedFrameViewport(single, worldMatrix(before, single.id, parents))
     : undefined
-  const target = axes
-    ? { kind: 'selection' as const, nodeIds: ordered, bounds: axes.bounds }
-    : { kind: 'selection' as const, nodeIds: ordered }
-  const box = rasterExportBounds(before, page, target, 'png')
+  const target = { kind: 'selection' as const, nodeIds: ordered }
   const colorOutput = before.colorManagement
     ? { space: before.colorManagement.documentSpace, toneMap: 'none' as const }
     : undefined
   const rasterDoc = single ? prepareSingleFlattenExportDoc(before, single) : before
+  const measuredDoc = axes ? projectExportAxesForFlatten(rasterDoc, page, axes.transform) : rasterDoc
+  const box = rasterExportBounds(measuredDoc, page, target, 'png', undefined, scale)
   const asset = await exportImage(rasterDoc, page, 'png', scale, colorOutput, undefined, target)
   const image = await blobToPngDataUrl(asset.blob)
   if (!current()) return false
@@ -319,7 +337,9 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
   const parentMatrix: Matrix = parentId === page
     ? [1, 0, 0, 1, 0, 0]
     : worldMatrix(before, parentId, parents)
-  const worldPlacement: Matrix = axes ? axes.transform : [1, 0, 0, 1, box.x, box.y]
+  const worldPlacement: Matrix = axes
+    ? multiply(axes.transform, [1, 0, 0, 1, box.x, box.y])
+    : [1, 0, 0, 1, box.x, box.y]
   bitmap.transform = multiply(inverse(parentMatrix), worldPlacement)
 
   const changeLabel = uiMode === 'sketch' ? messages.sketchLabel : messages.figmaLabel
@@ -560,7 +580,7 @@ export async function sketchConvertToOutlines(editor: Editor): Promise<void> {
   const ids = editor.topSelection()
   const layers = ids.map(id => doc.nodes[id]).filter(Boolean)
   if (layers.some(layer => layer.strokes.some(stroke => strokeHasInk(layer, stroke)))) {
-    await editor.geometry('outline')
+    await editor.geometry('outline', { convertPrimitives: true })
     return
   }
   const converted = planTextOutlines(doc, layers)

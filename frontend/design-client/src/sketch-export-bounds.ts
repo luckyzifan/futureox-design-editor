@@ -18,6 +18,7 @@ import {
 } from './export-metadata'
 import { figReceipt } from './fig-document'
 import { kernelStrokeContours } from './kernel/picking'
+import { isActiveSiblingMask } from './mask-crop'
 import { container, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
 import { snapshotParents } from './page-edit-scope'
 import { individualStrokeWeights } from './stroke-profile'
@@ -25,10 +26,18 @@ import { individualStrokeWeights } from './stroke-profile'
 const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0]
 const MIN_VISIBLE_STRIP_AREA = 1 / 255
 
+function allowsSketchExportProfile(doc: DesignDocument): boolean {
+  const profile = doc.rasterProfile
+  if (profile === 'figmaSoftware') return false
+  if (profile === 'figma' && !doc.colorManagement) return false
+  return true
+}
+
 /** True when the document carries Sketch archive metadata (imported from
- * `.sketch`, unmanaged, analytic raster profile, and not a Figma document). */
+ * `.sketch`, analytic or managed fine coverage — including Display P3 `.sketch`
+ * documents — and not a Figma document). */
 export function isSketchExportDocument(doc: DesignDocument): boolean {
-  if ((doc.rasterProfile ?? 'analytic') !== 'analytic' || doc.colorManagement) return false
+  if (!allowsSketchExportProfile(doc)) return false
   if (figReceipt(doc)?.source === 'figma') return false
   const containers = doc.designSystem?.sketchContainers
   if (!containers) return false
@@ -187,6 +196,7 @@ export function sketchClippedSelectionBounds(
     anyClipped = true
     const node = doc.nodes[entry.id]
     let clipped: Bounds | null = null
+    let polygonEvaluated = false
     if (node && isSimpleFilledBoxLeaf(node)) {
       let poly = boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(p => apply(entry.matrix, p))
       let polygonOk = true
@@ -200,12 +210,15 @@ export function sketchClippedSelectionBounds(
         const localClipped = clipPolygonToRect(localPoly, 0, 0, anc.node.width, anc.node.height)
         poly = localClipped.map(p => apply(anc.entry.matrix, p))
       }
-      if (polygonOk && poly.length >= 3) {
-        const box = pointBounds(poly)
-        if (box.width > 0 && box.height > 0) clipped = box
+      if (polygonOk) {
+        polygonEvaluated = true
+        if (poly.length >= 3 && polygonArea(poly) > 1e-9) {
+          const box = pointBounds(poly)
+          if (box.width > 0 && box.height > 0) clipped = box
+        }
       }
     }
-    if (!clipped) {
+    if (!polygonEvaluated && !clipped) {
       let current: Bounds | null = rootBounds
       for (const anc of clipAncestors) {
         if (!current) break
@@ -256,6 +269,62 @@ export function isolateSelectionWithAncestorClips(
   const rootIds: string[] = []
   let hasClipShells = false
 
+  const siblingMaskPlan = (childIds: readonly string[]) => {
+    const contributing = new Set<number>()
+    for (let i = 0; i < childIds.length; i++) {
+      if (containsSelected(childIds[i])) contributing.add(i)
+    }
+    const retainedMasks = new Set<number>()
+    for (const i of contributing) {
+      const child = doc.nodes[childIds[i]]
+      if (!child || child.maskChain === 'break') continue
+      for (let k = i - 1; k >= 0; k--) {
+        const sib = doc.nodes[childIds[k]]
+        if (!sib) continue
+        if (isActiveSiblingMask(sib) && !contributing.has(k)) retainedMasks.add(k)
+        if (sib.maskChain === 'break') break
+      }
+    }
+    return { contributing, retainedMasks }
+  }
+
+  const visitChildren = (childIds: readonly string[], parentMatrix: Matrix, out: string[]) => {
+    const { contributing, retainedMasks } = siblingMaskPlan(childIds)
+    let maskOpenOriginal = false
+    let maskOpenEmitted = false
+    for (let i = 0; i < childIds.length; i++) {
+      const child = doc.nodes[childIds[i]]
+      if (!child) continue
+      if (child.maskChain === 'break') maskOpenOriginal = false
+      if (retainedMasks.has(i)) {
+        nextNodes[child.id] = { ...child, transform: [...multiply(parentMatrix, child.transform)] }
+        out.push(child.id)
+        maskOpenOriginal = true
+        maskOpenEmitted = true
+        continue
+      }
+      if (contributing.has(i)) {
+        const beforeLen = out.length
+        visit(child.id, parentMatrix, out)
+        if (out.length > beforeLen) {
+          if (maskOpenEmitted && !maskOpenOriginal) {
+            const firstId = out[beforeLen]
+            nextNodes[firstId] = { ...nextNodes[firstId], maskChain: 'break' }
+            maskOpenEmitted = false
+          }
+          if (isActiveSiblingMask(child)) {
+            maskOpenOriginal = true
+            maskOpenEmitted = true
+          } else if (child.maskChain === 'break') {
+            maskOpenEmitted = false
+          }
+        }
+        continue
+      }
+      if (isActiveSiblingMask(child)) maskOpenOriginal = true
+    }
+  }
+
   const visit = (id: string, parentMatrix: Matrix, out: string[]) => {
     const node = doc.nodes[id]
     if (!node || !node.visible) return
@@ -268,7 +337,7 @@ export function isolateSelectionWithAncestorClips(
     }
     if (isClippingAncestorNode(node) && containsSelected(id)) {
       const keptChildren: string[] = []
-      for (const childId of node.children) visit(childId, IDENTITY, keptChildren)
+      visitChildren(node.children, IDENTITY, keptChildren)
       if (keptChildren.length > 0) {
         hasClipShells = true
         nextNodes[id] = {
@@ -286,11 +355,30 @@ export function isolateSelectionWithAncestorClips(
       }
       return
     }
-    for (const childId of node.children) visit(childId, matrix, out)
+    if (containsSelected(id) && siblingMaskPlan(node.children).retainedMasks.size > 0) {
+      const keptChildren: string[] = []
+      visitChildren(node.children, IDENTITY, keptChildren)
+      if (keptChildren.length > 0) {
+        nextNodes[id] = {
+          ...node,
+          transform: [...matrix],
+          children: keptChildren,
+          fills: [],
+          strokes: [],
+          effects: [],
+          opacity: 1,
+          blend: 'pass-through',
+          sketchFade: undefined,
+        }
+        out.push(id)
+      }
+      return
+    }
+    visitChildren(node.children, matrix, out)
   }
 
   const pageChildren: string[] = []
-  for (const childId of page.children) visit(childId, IDENTITY, pageChildren)
+  visitChildren(page.children, IDENTITY, pageChildren)
   return {
     doc: { ...doc, pages: [{ ...page, children: pageChildren }], nodes: nextNodes },
     rootIds,
@@ -354,8 +442,7 @@ export function sketchScaledRasterBounds(
   byIdInput?: ReadonlyMap<string, SceneEntry>,
 ): Bounds {
   if (
-    (doc.rasterProfile ?? 'analytic') !== 'analytic' ||
-    doc.colorManagement ||
+    !allowsSketchExportProfile(doc) ||
     target.kind !== 'selection' ||
     target.bounds
   ) {

@@ -331,8 +331,11 @@ function measureRotatedGuide(selection: Bounds, from: Point, to: Point): Measure
     y: cy + (Math.abs(ny) <= EPS ? 0 : sign * ny > 0 ? selection.height / 2 : -selection.height / 2),
   })
   if (tGuide >= neg - EPS && tGuide <= pos + EPS) {
-    const at = (t: number): Point => ({ x: cx + nx * t, y: cy + ny * t })
-    return [makeSegment(at(neg), at(tGuide)), makeSegment(at(tGuide), at(pos))]
+    const negAnchor = supportPoint(-1)
+    const negFoot = { x: negAnchor.x + nx * (tGuide - neg), y: negAnchor.y + ny * (tGuide - neg) }
+    const posAnchor = supportPoint(1)
+    const posFoot = { x: posAnchor.x + nx * (tGuide - pos), y: posAnchor.y + ny * (tGuide - pos) }
+    return [makeSegment(negAnchor, negFoot), makeSegment(posFoot, posAnchor)]
       .filter((item): item is Measurement => item !== null)
   }
   const sign: 1 | -1 = tGuide > pos ? 1 : -1
@@ -465,7 +468,7 @@ export function spacingInteraction(input: {
   }
   if (input.tool !== 'select') return null
   if (input.guidePair) return { kind: 'guide-positions' }
-  if (input.guideHover && input.guideMeasurable && input.alt && input.selection.length > 0) return { kind: 'guide' }
+  if (input.guideHover && input.guideMeasurable && (input.alt || input.inspect) && input.selection.length > 0) return { kind: 'guide' }
   if (input.guideHover) return null
   const keyboard = input.alt && input.pick && !input.selection.includes(input.pick) ? input.pick : null
   const id = altMeasurementTarget({

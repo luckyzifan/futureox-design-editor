@@ -5,6 +5,8 @@ import { freezeOwnedDocument, projectionShape } from './immutable-document'
 import { Editor } from './engine'
 import { dormantVariantSet } from './sketch-variants'
 import { isSketchHotspot } from './sketch-hotspot'
+import { sketchOverlay } from './sketch-overlay'
+import { normalizedOverrideInteractions } from './prototype'
 import { layerFlowOrder } from './layer-order'
 import {
   LayerRowsCache,
@@ -19,9 +21,9 @@ type Row = { id: string; depth: number; context: boolean }
 const ALL_FILTERS: readonly Filter[] = ['frame', 'text', 'shape', 'image', 'group', 'symbol', 'prototyping', 'exportable', 'slice', 'section']
 const filterSet = (...filters: Filter[]) => new Set<Filter>(filters)
 
-/** Verbatim pre-optimization traversal from Layers.tsx, for differential checks. */
+/** Differential reference oracle for layer filter classification. */
 function oldMatchesSketchLayerFilter(doc: DesignDocument, node: DesignNode, filter: Filter): boolean {
-  const image = (n: DesignNode) => n.fills.some(fill => fill.visible !== false && (fill.kind === 'image' || !!fill.image || !!fill.video))
+  const image = (n: DesignNode) => n.fills.some(fill => fill.visible !== false && fill.kind === 'image')
   switch (filter) {
     case 'frame':
       return (node.kind === 'frame' || node.kind === 'section') && !node.component && !node.instance && !node.componentSet
@@ -33,11 +35,19 @@ function oldMatchesSketchLayerFilter(doc: DesignDocument, node: DesignNode, filt
       return (['rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector'].includes(node.kind) || !!node.booleanOperation) &&
         !image(node) && !node.component && !node.instance && !node.componentSet
     case 'group':
-      return node.kind === 'group' && !node.component && !node.instance && !node.componentSet
+      return node.kind === 'group' && !node.booleanOperation && !node.component && !node.instance && !node.componentSet
     case 'symbol':
       return !!node.component || !!node.instance || !!node.componentSet || dormantVariantSet(doc, node)
     case 'prototyping':
-      return !!doc.prototype?.interactions?.[node.id]?.length || isSketchHotspot(doc, node) || !!node.fixedToViewport
+      return !!doc.prototype?.interactions?.[node.id]?.length ||
+        doc.prototype?.startNode === node.id ||
+        !!doc.prototype?.flows?.some(flow => flow.startNode === node.id) ||
+        isSketchHotspot(doc, node) ||
+        !!sketchOverlay(doc, node) ||
+        !!node.fixedToViewport ||
+        !!node.stickyScroll ||
+        (!!node.prototypeOverflow && node.prototypeOverflow !== 'none') ||
+        Object.values(node.instance?.overrides ?? {}).some(fields => !!normalizedOverrideInteractions(fields)?.length)
     case 'exportable':
       return node.kind === 'slice' || (node.exportSettings?.length ?? 0) > 0
     case 'slice':

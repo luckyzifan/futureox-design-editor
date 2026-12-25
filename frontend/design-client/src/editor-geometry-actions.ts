@@ -191,7 +191,11 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
     if (current()) editor.set({ busy: false })
   }
 }
-export async function applyGeometry({ editor, disposed, runGeometry }: GeometryActions, operation: NonNullable<DesignNode['booleanOperation']> | 'outline' | 'divide') {
+export async function applyGeometry(
+  { editor, disposed, runGeometry }: GeometryActions,
+  operation: NonNullable<DesignNode['booleanOperation']> | 'outline' | 'divide',
+  options?: { convertPrimitives?: boolean },
+) {
   if (disposed()) return
   if (operation !== 'outline' && operation !== 'divide') {
     editor.group(false, operation)
@@ -216,7 +220,7 @@ export async function applyGeometry({ editor, disposed, runGeometry }: GeometryA
       commit: (label, mutate, selection) => {
         editor.change(label, draft => { mutate(draft) }, selection)
       },
-    })
+    }, options)
     return
   }
   const ids = editor.topSelection(),

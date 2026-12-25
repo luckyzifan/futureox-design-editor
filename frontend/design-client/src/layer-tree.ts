@@ -3,7 +3,9 @@ import { immutableDocument, projectedIds, projectedNode, tableIdentity } from '.
 import { layerFlowOrder, usesFigmaLayerFlow } from './layer-order'
 import type { DesignDocument, DesignNode } from './model'
 import { layerTransition, sameLayerChildren } from './layer-row-transition'
+import { normalizedOverrideInteractions } from './prototype'
 import { isSketchHotspot } from './sketch-hotspot'
+import { sketchOverlay } from './sketch-overlay'
 import { dormantVariantSet } from './sketch-variants'
 
 /** Locale lowering allocates per node per keystroke; reuse it per immutable node object. */
@@ -22,7 +24,22 @@ const LAYER_FILTER_BITS: Record<SketchLayerFilter, number> = {
 }
 
 export function isImageLayer(node: DesignNode): boolean {
-  return node.fills.some(fill => fill.visible !== false && (fill.kind === 'image' || !!fill.image || !!fill.video))
+  return node.fills.some(fill => fill.visible !== false && fill.kind === 'image')
+}
+
+function isPrototypingLayer(doc: DesignDocument, node: DesignNode): boolean {
+  const proto = doc.prototype
+  if (proto?.interactions?.[node.id]?.length) return true
+  if (proto?.startNode === node.id || proto?.flows?.some(flow => flow.startNode === node.id)) return true
+  if (isSketchHotspot(doc, node) || !!sketchOverlay(doc, node)) return true
+  if (node.fixedToViewport || node.stickyScroll) return true
+  if (node.prototypeOverflow && node.prototypeOverflow !== 'none') return true
+  if (node.instance?.overrides) {
+    for (const fields of Object.values(node.instance.overrides)) {
+      if (normalizedOverrideInteractions(fields)?.length) return true
+    }
+  }
+  return false
 }
 
 /** Bitmask of every layer filter `node` matches in `doc`. Computed once per
@@ -38,10 +55,9 @@ function layerFilterMask(doc: DesignDocument, node: DesignNode): number {
   if ((node.kind === 'rectangle' || node.kind === 'ellipse' || node.kind === 'polygon' ||
       node.kind === 'star' || node.kind === 'line' || node.kind === 'vector' || !!node.booleanOperation) &&
       !image && !component) mask |= LAYER_FILTER_BITS.shape
-  if (node.kind === 'group' && !component) mask |= LAYER_FILTER_BITS.group
+  if (node.kind === 'group' && !node.booleanOperation && !component) mask |= LAYER_FILTER_BITS.group
   if (component || dormantVariantSet(doc, node)) mask |= LAYER_FILTER_BITS.symbol
-  if (!!doc.prototype?.interactions?.[node.id]?.length || isSketchHotspot(doc, node) || !!node.fixedToViewport)
-    mask |= LAYER_FILTER_BITS.prototyping
+  if (isPrototypingLayer(doc, node)) mask |= LAYER_FILTER_BITS.prototyping
   if (node.kind === 'slice') mask |= LAYER_FILTER_BITS.slice
   if (node.kind === 'slice' || (node.exportSettings?.length ?? 0) > 0) mask |= LAYER_FILTER_BITS.exportable
   return mask

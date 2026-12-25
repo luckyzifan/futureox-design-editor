@@ -56,7 +56,7 @@ export const defaultBrush = (): PencilSettings => ({
   smoothing: 0.8,
   pressure: true,
 })
-export const defaultMarker = ():PencilSettings=>({width:24,color:'#f6c944',smoothing:.8,pressure:false})
+export const defaultMarker = (): PencilSettings => ({ width: 24, color: '#f6c944', smoothing: 0.8, pressure: false, opacity: 0.4 })
 export const defaultTape = ():PencilSettings=>({width:32,color:'#9d8bd9',smoothing:.8,pressure:false})
 
 const FREEHAND_HEX6 = /^#[0-9a-f]{6}$/i
@@ -246,6 +246,15 @@ function pencilEnds(
   const sketch = uiMode === 'sketch'
   return { cap: settings.cap ?? (sketch ? 'butt' : 'round'), join: settings.join ?? (sketch ? 'miter' : 'round') }
 }
+const FREEHAND_DOT_NAMES = {
+  en: { pencil: 'Pencil dot', brush: 'Brush dot', marker: 'Marker dot', 'washi-tape': 'Washi tape dot' },
+  'zh-CN': { pencil: '铅笔点', brush: '画笔点', marker: '马克笔点', 'washi-tape': '和纸胶带点' },
+} as const
+
+function freehandDotName(tool: FreehandTool | undefined, locale: 'zh-CN' | 'en'): string {
+  return FREEHAND_DOT_NAMES[locale][tool ?? 'pencil']
+}
+
 export function freehandNode(
   id: string,
   samples: FreehandSample[],
@@ -273,6 +282,9 @@ export function freehandNode(
     pressure ? samples : samples.map((s) => ({ ...s, pressure: 0.5 })),
     Math.max(0.01, Math.min(20, settings.smoothing / zoom)),
   )
+  const defaultOpacity = tool === 'marker' ? 0.4 : 1
+  const rawOpacity = typeof settings.opacity === 'number' && Number.isFinite(settings.opacity) ? settings.opacity : defaultOpacity
+  const opacity = Math.max(0, Math.min(1, rawOpacity))
   if (fitted.dotPressure !== null) {
     const size = Math.max(0.01, width * fitted.dotPressure * 2)
     if (tool === 'brush' && uiMode !== 'sketch' && isDrawBrushStyle(settings.style)) {
@@ -287,7 +299,7 @@ export function freehandNode(
         edges: [{ id: 'e0', from: 'v0', to: 'v1' }],
         fillRule: 'nonzero',
       }
-      n.opacity = fitted.dotPressure === 0 ? 0 : Math.max(0, Math.min(1, settings.opacity ?? 1))
+      n.opacity = fitted.dotPressure === 0 ? 0 : opacity
       n.strokes = [
         {
           ...stroke(color, size),
@@ -299,12 +311,11 @@ export function freehandNode(
     }
     const n = node('ellipse', fitted.origin.x - size / 2, fitted.origin.y - size / 2, size, size)
     n.id = id
-    n.name = locale === 'en' ? (tool === 'brush' ? 'Brush dot' : 'Pencil dot') : tool === 'brush' ? '画笔点' : '铅笔点'
+    n.name = freehandDotName(tool, locale)
     n.fills = [paint(color)]
-    if(tool==='marker')n.opacity=.4
-    if(tool==='washi-tape')n.effects=[{...effect('noise'),opacity:.12,amount:.45}]
+    n.opacity = fitted.dotPressure === 0 ? 0 : opacity
+    if (tool === 'washi-tape') n.effects = [{ ...effect('noise'), opacity: 0.12, amount: 0.45 }]
     n.strokes = []
-    if (fitted.dotPressure === 0) n.opacity = 0
     return n
   }
   const n = node('vector', fitted.origin.x, fitted.origin.y, fitted.width, fitted.height)
@@ -325,9 +336,9 @@ export function freehandNode(
     if (tool === 'marker' || tool === 'washi-tape') n.fills = [paint(color)]
   }
   const widthProfile = closesLoop && pressure ? closedWidthProfile(fitted.widthProfile) : fitted.widthProfile
-  n.opacity = Math.max(0, Math.min(1, settings.opacity ?? 1))
-  if(tool==='marker'){n.name=locale === 'en' ? 'Marker path' : '马克笔路径';n.opacity=.4}
-  if(tool==='washi-tape'){n.name=locale === 'en' ? 'Washi tape' : '和纸胶带';n.effects=[{...effect('noise'),opacity:.12,amount:.45}]}
+  n.opacity = opacity
+  if (tool === 'marker') n.name = locale === 'en' ? 'Marker path' : '马克笔路径'
+  if (tool === 'washi-tape') { n.name = locale === 'en' ? 'Washi tape' : '和纸胶带'; n.effects = [{ ...effect('noise'), opacity: 0.12, amount: 0.45 }] }
   const ends = pencilEnds(tool, settings, uiMode)
   n.strokes = [{ ...stroke(color, width), ...(ends ?? {}), ...(pressure ? { widthProfile } : {}) }]
   if (tool === 'brush' && uiMode !== 'sketch') {

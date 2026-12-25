@@ -362,12 +362,14 @@ export function resizeTable(editor: Editor, id: string, rows: number, columns: n
     rows * columns > TABLE_MAX_CELLS
   )
     throw new Error(locale !== 'zh-CN' ? 'Tables support at most 50 rows, 30 columns, and 600 cells.' : '表格最多50行、30列、600个单元格')
+  const currentRoot = editor.state.doc.nodes[id]
+  if (!currentRoot || currentRoot.board?.kind !== 'table') return
   if (isEffectivelyLocked(editor.state.doc, id, editor.parentMap())) return
   editor.change(
     '修改表格行列',
     (doc) => {
       const root = doc.nodes[id]
-      if (!root) return
+      if (!root || root.board?.kind !== 'table') return
       const oldRows = Math.max(1, root.board?.rows || 3)
       const oldCols = Math.max(1, root.board?.columns || 3)
       const pad = root.layout?.padding ?? [0, 0, 0, 0]
@@ -482,8 +484,22 @@ export function findTableCellContext(
   return null
 }
 
+function editableTableCellTextId(
+  doc: DesignDocument,
+  cellId: string | undefined,
+  parents: ReadonlyMap<string, string>,
+): string | null {
+  if (!cellId) return null
+  const cellNode = doc.nodes[cellId]
+  if (!cellNode || cellNode.locked || isEffectivelyLocked(doc, cellId, parents)) return null
+  return cellNode.children.find(cid => {
+    const child = doc.nodes[cid]
+    return child?.kind === 'text' && !child.locked
+  }) ?? null
+}
+
 /** Step to the adjacent FigJam table cell in row-major order (#3170).
- * Tab on the last cell appends a new row when within limits so editing continues smoothly. */
+ * Skips locked cells/text and appends a new row on Tab past the last editable cell when within limits. */
 export function stepTableCellTextId(
   editor: Editor,
   textNodeId: string,
@@ -494,18 +510,18 @@ export function stepTableCellTextId(
   const ctx = findTableCellContext(doc, textNodeId)
   if (!ctx) return null
   const table = doc.nodes[ctx.tableId]
-  if (!table) return null
-  const nextIndex = ctx.index + delta
-  if (nextIndex >= 0 && nextIndex < table.children.length) {
-    const targetCell = doc.nodes[table.children[nextIndex]]
-    return targetCell?.children.find(cid => doc.nodes[cid]?.kind === 'text') ?? null
+  if (!table || table.board?.kind !== 'table') return null
+  const parents = editor.parentMap()
+  for (let nextIndex = ctx.index + delta; nextIndex >= 0 && nextIndex < table.children.length; nextIndex += delta) {
+    const found = editableTableCellTextId(doc, table.children[nextIndex], parents)
+    if (found) return found
   }
-  if (delta === 1 && ctx.rows < 50 && (ctx.rows + 1) * ctx.columns <= 600) {
-    if (isEffectivelyLocked(doc, ctx.tableId, editor.parentMap())) return null
+  if (delta === 1 && ctx.rows < TABLE_MAX_ROWS && (ctx.rows + 1) * ctx.columns <= TABLE_MAX_CELLS) {
+    if (isEffectivelyLocked(doc, ctx.tableId, parents)) return null
+    const appendIndex = table.children.length
     resizeTable(editor, ctx.tableId, ctx.rows + 1, ctx.columns, locale)
     const updated = editor.state.doc.nodes[ctx.tableId]
-    const targetCell = updated ? editor.state.doc.nodes[updated.children[nextIndex]] : undefined
-    return targetCell?.children.find(cid => editor.state.doc.nodes[cid]?.kind === 'text') ?? null
+    return editableTableCellTextId(editor.state.doc, updated?.children[appendIndex], editor.parentMap())
   }
   return null
 }
@@ -543,10 +559,20 @@ export function resizeBoardObjects(source: ReturnType<typeof boardObjects>, box:
     }
     return result
   }
+  const [insetX, insetY] = tableCellInsets(root.width, root.height)
   const sx = root.width / oldWidth,
     sy = root.height / oldHeight
   for (const n of result.nodes) {
     if (n.id === root.id) continue
+    if (n.kind === 'text') {
+      n.transform = [1, 0, 0, 1, insetX, insetY]
+      n.width = Math.max(16, root.width - insetX * 2)
+      n.height = Math.max(20, root.height - insetY * 2)
+      if (n.constraints) {
+        n.constraints = { ...n.constraints, referenceWidth: root.width, referenceHeight: root.height }
+      }
+      continue
+    }
     n.transform[4] *= sx
     n.transform[5] *= sy
     n.width = Math.max(1, n.width * sx)

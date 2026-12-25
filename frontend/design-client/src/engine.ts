@@ -85,7 +85,7 @@ import {
   validateMovedStructure, validateStructure,
 } from './model'
 import { canActivatePage, canDeletePage, firstRealPageId, pageCountWithoutDividers, pageDivider, realPages, userPages } from './fig-document'
-import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
+import { geometry_json, inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
 import { applyScaleNodePatch, prepareSelectionScaleBake } from './selection-scale'
 import { autoLayoutInsertionParent, canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
@@ -5008,7 +5008,7 @@ export class Editor {
   }
   private geometryActions() { return { editor: this, disposed: () => this.disposed, runGeometry: (payload: unknown) => this.runGeometry(payload) } }
   flattenSelection(stack: 'back' | 'front' = 'back') { return flattenSelection(this.geometryActions(), stack) }
-  geometry(operation: NonNullable<DesignNode['booleanOperation']> | 'outline' | 'divide') { return applyGeometry(this.geometryActions(), operation) }
+  geometry(operation: NonNullable<DesignNode['booleanOperation']> | 'outline' | 'divide', options?: { convertPrimitives?: boolean }) { return applyGeometry(this.geometryActions(), operation, options) }
   /** Save the same round offset geometry the kernel paints in a live preview. */
   bakePathOffset(id: string, offset: number, createNewLayer: boolean): boolean {
     const outcome = executeBakePathOffset({
@@ -5023,9 +5023,8 @@ export class Editor {
 
   private runGeometry(payload: unknown): Promise<Point[][][]> {
     if (this.disposed) return Promise.reject(new GeometryCancelled())
-    // One resident worker per engine: consecutive successful jobs reuse the
-    // compiled kernel realm, while cancel, timeout and error terminate and
-    // replace it. The 15s budget and GeometryCancelled contract are unchanged.
+    if (typeof Worker !== 'function') return Promise.resolve().then(() => JSON.parse(geometry_json(JSON.stringify(payload))) as Point[][][])
+    // Resident worker per engine; cancel/timeout/error terminates and replaces it.
     const wasmModule = compiledKernelModule()
     return this.geometryJob!.run(wasmModule ? { payload, wasmModule } : payload)
   }
