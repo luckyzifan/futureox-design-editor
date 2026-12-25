@@ -7,7 +7,7 @@ export function clearReplacedVectorBindings(node: DesignNode, options: { extent?
   const next = { ...node.bindings }
   for (const field of Object.keys(next)) {
     if (options.extent && (field === 'width' || field === 'height') ||
-        options.primitive && (field === 'cornerRadius' || /^radii\.[0-3]$/.test(field))) delete next[field]
+        options.primitive && (field === 'cornerRadius' || /^radii\.[0-3]$/.test(field) || /^strokeWeights\.[0-3]$/.test(field))) delete next[field]
   }
   if (Object.keys(next).length) node.bindings = next
   else delete node.bindings

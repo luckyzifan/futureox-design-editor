@@ -209,6 +209,7 @@ function bakedStyle(
   parentScaled = false,
   frameAncestorScaled = false,
   parentLayout?: DesignNode['layout'],
+  repeatAnchor?: Point,
 ): Partial<DesignNode> {
   const patch: Partial<DesignNode> = { width: n.width * factor, height: n.height * factor }
   if (n.pathOffset !== undefined) patch.pathOffset = clamp(n.pathOffset * factor, -10000, 10000)
@@ -372,6 +373,8 @@ function bakedStyle(
   if (n.layoutGrid) patch.layoutGrid = scaleLayoutGrid(n.layoutGrid)
   if (n.layoutGrids?.length) patch.layoutGrids = n.layoutGrids.map(scaleLayoutGrid)
   if (n.repeat) {
+    const ax = repeatAnchor?.x ?? 0
+    const ay = repeatAnchor?.y ?? 0
     patch.repeat = {
       ...n.repeat,
       translation: {
@@ -380,8 +383,8 @@ function bakedStyle(
       },
       ...(n.repeat.pivot ? {
         pivot: {
-          x: clamp(n.repeat.pivot.x * factor, -1e7, 1e7),
-          y: clamp(n.repeat.pivot.y * factor, -1e7, 1e7),
+          x: clamp(ax + (n.repeat.pivot.x - ax) * factor, -1e7, 1e7),
+          y: clamp(ay + (n.repeat.pivot.y - ay) * factor, -1e7, 1e7),
         },
       } : {}),
     }
@@ -478,6 +481,7 @@ function scaledInstanceSubtree(
   parentScaled = false,
   frameAncestorScaled = false,
   parentLayout?: DesignNode['layout'],
+  repeatAnchor?: Point,
 ): DesignNode['instance'] | undefined {
   const source = n.instance
   if (!source) return undefined
@@ -531,7 +535,7 @@ function scaledInstanceSubtree(
   if (!source.overrides.$root || !Object.hasOwn(source.overrides.$root, 'width')) rootBase.width = n.width
   if (!source.overrides.$root || !Object.hasOwn(source.overrides.$root, 'height')) rootBase.height = n.height
   const root: Record<string, unknown> = { ...(source.overrides.$root ?? {}) }
-  for (const [field, value] of Object.entries(bakedStyle(rootBase, factor, parentScaled, frameAncestorScaled, parentLayout)))
+  for (const [field, value] of Object.entries(bakedStyle(rootBase, factor, parentScaled, frameAncestorScaled, parentLayout, repeatAnchor)))
     if (INSTANCE_SCALE_FIELDS.has(field) && value !== undefined) root[field] = value
   if (root.bindings && typeof root.bindings === 'object' && !Array.isArray(root.bindings)) {
     const pruned = pruneScaledBindings(rootBase, root.bindings as Record<string, string>, factor)
@@ -555,7 +559,7 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
   if (!Number.isFinite(factor) || factor <= 0 || factor < .01 || factor > 1e4) throw Error('缩放倍率应在 0.01 到 10000 之间')
   if (![anchorWorld.x, anchorWorld.y].every(Number.isFinite)) throw Error('缩放锚点无效')
   const parents = allParents(doc), patches: Record<string, Partial<DesignNode>> = {}
-  const visit = (id: string, translate: number, root: boolean, shift?: Point, frameAncestorScaled = false, parentLayout?: DesignNode['layout']) => {
+  const visit = (id: string, translate: number, root: boolean, shift?: Point, frameAncestorScaled = false, parentLayout?: DesignNode['layout'], repeatAnchor?: Point) => {
     const n = doc.nodes[id]
     if (!n || patches[id] || n.instanceOrigin) return
     // Locked descendants still follow their scaled parent: the matrix planner
@@ -563,13 +567,13 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
     const parentScaled = !root
     const t = n.transform
     patches[id] = {
-      ...bakedStyle(n, factor, parentScaled, frameAncestorScaled, parentLayout),
+      ...bakedStyle(n, factor, parentScaled, frameAncestorScaled, parentLayout, repeatAnchor),
       transform: [t[0], t[1], t[2], t[3], t[4] * translate + (shift?.x ?? 0), t[5] * translate + (shift?.y ?? 0)],
     }
     // Instances render derived children; scale their authored overrides so
     // labels and icons follow the instance box as well.
     if (n.instance) {
-      const instance = scaledInstanceSubtree(doc, n, factor, parentScaled, frameAncestorScaled, parentLayout)
+      const instance = scaledInstanceSubtree(doc, n, factor, parentScaled, frameAncestorScaled, parentLayout, repeatAnchor)
       if (instance) patches[id] = { ...patches[id], instance }
       const rootOverrides = n.instance.overrides.$root ?? {}
       const rootSpatial = instance?.overrides.$root?.spatial
@@ -595,7 +599,8 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
     const parentLayout = parentId ? doc.nodes[parentId]?.layout : undefined
     const local = apply(inverse(worldMatrix(doc, id, parents)), anchorWorld)
     const t = doc.nodes[id].transform, k = 1 - factor
-    visit(id, 1, true, { x: k * (t[0] * local.x + t[2] * local.y), y: k * (t[1] * local.x + t[3] * local.y) }, false, parentLayout)
+    const anchorInParent = apply(t, local)
+    visit(id, 1, true, { x: k * (t[0] * local.x + t[2] * local.y), y: k * (t[1] * local.x + t[3] * local.y) }, false, parentLayout, anchorInParent)
   }
   return patches
 }

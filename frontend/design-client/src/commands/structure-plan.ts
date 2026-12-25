@@ -60,18 +60,40 @@ export function translateRepeatPivot(repeat: RepeatTransform, dx: number, dy: nu
   }
 }
 
-/** Map a repeat's parent-space pivot through an affine matrix (used when reparenting or transforming a source layer). */
+/** Map a repeat's parent-space pivot, linear step, and reflection orientation through an affine matrix. */
 export function transformRepeatPivot(repeat: RepeatTransform, matrix: Matrix): RepeatTransform {
   const px = matrix[0] * repeat.pivot.x + matrix[2] * repeat.pivot.y + matrix[4]
   const py = matrix[1] * repeat.pivot.x + matrix[3] * repeat.pivot.y + matrix[5]
-  if (!Number.isFinite(px) || !Number.isFinite(py)) return repeat
+  const tx = matrix[0] * repeat.translation.x + matrix[2] * repeat.translation.y
+  const ty = matrix[1] * repeat.translation.x + matrix[3] * repeat.translation.y
+  const det = matrix[0] * matrix[3] - matrix[1] * matrix[2]
+  if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(det)) return repeat
+  const rotation = det < 0 && repeat.rotation !== 0 ? -repeat.rotation : repeat.rotation
   return {
     ...repeat,
+    translation: {
+      x: clampRepeatCoord(tx),
+      y: clampRepeatCoord(ty),
+    },
     pivot: {
       x: clampRepeatCoord(px),
       y: clampRepeatCoord(py),
     },
+    rotation,
   }
+}
+
+/** Update a node's transform and keep its parent-space repeat aligned. */
+export function setNodeTransformWithRepeat(node: { transform: Matrix; repeat?: RepeatTransform }, nextTransform: Matrix): void {
+  if (node.repeat) node.repeat = repeatAfterLocalTransform(node.transform, nextTransform, node.repeat)
+  node.transform = nextTransform
+}
+
+/** Translate a node in parent coordinates and shift its repeat pivot by the same delta. */
+export function translateNodeWithRepeat(node: { transform: Matrix; repeat?: RepeatTransform }, dx: number, dy: number): void {
+  if (node.repeat) node.repeat = translateRepeatPivot(node.repeat, dx, dy)
+  node.transform[4] += dx
+  node.transform[5] += dy
 }
 
 /** Update a node's repeat pivot when its parent-local transform changes from `before` to `after`. */

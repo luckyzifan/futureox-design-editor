@@ -1,4 +1,5 @@
 import { cloneValue } from './draft'
+import { repeatAfterLocalTransform, translateRepeatPivot } from './repeat-transforms'
 import { adoptDuplicatedVariant, insertInstance, remapReferences, stripCopiedComponentKeys } from './components'
 import { allParents, apply, clampConnectorPoint, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
 import { defaultNodeNames, identity, node, uid, type DesignDocument, type DesignNode, type Matrix } from './model'
@@ -237,7 +238,10 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     if (copy.instanceOrigin) copy.instanceOrigin.owner = ids.get(copy.instanceOrigin.owner) || copy.instanceOrigin.owner
     // Clipboard roots are in world coordinates; an in-document duplicate keeps
     // the original parent coordinate system, including animated ancestors.
-    if (rootSet.has(id)) copy.transform = [...source.nodes[id].transform]
+    if (rootSet.has(id)) {
+      copy.transform = [...source.nodes[id].transform]
+      if (source.nodes[id].repeat) copy.repeat = cloneValue(source.nodes[id].repeat)
+    }
     for (let index = 0; index < sketchInheritedCopyBindings.length; index++) {
       const binding = inheritedBindings
         ? inheritedBindings[index]
@@ -332,8 +336,12 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       reference.set(root, sourceParentWorld)
     } else {
       const sourceWorld = worldMatrix(source, id, parents)
-      target.nodes[copied].transform = unchanged && sameParentSpace ? [...original.transform]
+      const nextTransform: Matrix = unchanged && sameParentSpace ? ([...original.transform] as Matrix)
         : multiply(inverse(targetWorld(parent)), multiply(transform, sourceWorld))
+      if (original.repeat && !(unchanged && sameParentSpace)) {
+        target.nodes[copied].repeat = repeatAfterLocalTransform(original.transform, nextTransform, cloneValue(original.repeat))
+      }
+      target.nodes[copied].transform = nextTransform
       reference.set(root, sourceWorld)
     }
     queueRoot(list, options.page || !containsRoot(list, id) ? undefined : id, root)
@@ -342,7 +350,10 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       flushList(list)
       adoptDuplicatedVariant(target, copySet.id, id, root)
       const copy = target.nodes[root]
-      if (unchanged && sameParentSpace) copy.transform[4] += original.width + 32
+      if (unchanged && sameParentSpace) {
+        if (copy.repeat) copy.repeat = translateRepeatPivot(copy.repeat, original.width + 32, 0)
+        copy.transform[4] += original.width + 32
+      }
       if (parentNode?.componentSet) {
         const right = copy.transform[4] + copy.width
         if (Number.isFinite(right)) parentNode.width = Math.max(parentNode.width, right + 24)

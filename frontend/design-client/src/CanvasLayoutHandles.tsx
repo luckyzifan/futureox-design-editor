@@ -8,7 +8,7 @@ import type { UiMode } from './interface-preference'
 import {apply,boxPoints,inverse,worldMatrix} from './geometry'
 import type {CanvasCamera,CanvasSize} from './canvas-camera'
 import {screenToWorld} from './canvas-camera'
-import {adjustLayoutHandle,cycleGridTrack,formatGridTrackPill,formatGridTrackReadout,gridChildSpanForDrag,gridLayoutOverlay,gridTrackIndexAt,insertGridTrack,layoutHandleForPair,mutateGridTrackCount,layoutHandles,removeGridTrack,resizeGridTrack,setGridChildSpan,updateGridChildSpan,type GridOverlay,type GridTrackDivider,type LayoutHandle} from './canvas-layout-handles'
+import {adjustLayoutHandle,applyGridTrackEdit,cycleGridTrack,formatGridTrackPill,formatGridTrackReadout,gridChildSpanForDrag,gridLayoutOverlay,gridTrackIndexAt,layoutHandleForPair,mutateGridTrackCount,layoutHandles,resizeGridTrack,setGridChildSpan,updateGridChildSpan,type GridOverlay,type GridTrackDivider,type LayoutHandle} from './canvas-layout-handles'
 import {NumberField} from './fields'
 import {useProfessionalDialogText} from './professional-dialog-messages'
 import { rotatedResizeCursor } from './rotated-cursor'
@@ -613,11 +613,14 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
       const topRight = screen({ x: n.width, y: 0 })
       const bottomLeft = screen({ x: 0, y: n.height })
       const grid = layoutGeometry.grid
-      const colAnchor = { x: topRight.x + 6, y: topRight.y - 22 }
+      const colHeaderOffset = 24
+      const colAnchor = { x: topRight.x + 6, y: topRight.y - 34 }
       const rowAnchor = { x: bottomLeft.x + 4, y: bottomLeft.y + 8 }
       const defaultCol = { mode: 'flex' as const, value: 1 }
       const defaultRow = nodeLayout.fillRows ? { mode: 'flex' as const, value: 1 } : { mode: 'hug' as const }
       const updateGrid = (layout: AutoLayout, label: string) => editor.update([nodeId], { layout }, label)
+      const editGridTrack = (axis: 'col' | 'row', op: 'insert' | 'remove', index: number, label: string) =>
+        editor.change(label, draft => { applyGridTrackEdit(draft, nodeId, axis, op, index, grid.rows) })
       return (
         <>
           <div
@@ -635,7 +638,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
                   key={`grid-col-track-${col}`}
                   className="grid-track-pill-group"
                   data-testid={`grid-col-track-${col}`}
-                  style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${center.x - colAnchor.x}px, ${center.y - 4 - colAnchor.y}px, 0) translate(-50%, -100%)`, pointerEvents: 'auto' }}
+                  style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${center.x - colAnchor.x}px, ${center.y - colHeaderOffset - colAnchor.y}px, 0) translate(-50%, -100%)`, pointerEvents: 'auto' }}
                   onPointerDown={(e) => e.stopPropagation()}
                 >
                   <button
@@ -653,7 +656,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
                     data-testid={`grid-insert-col-${col}`}
                     aria-label={tr('在此列前插入列')}
                     disabled={grid.columns >= 64}
-                    onClick={() => updateGrid(insertGridTrack(nodeLayout, 'col', col, grid.rows), '插入网格列')}
+                    onClick={() => editGridTrack('col', 'insert', col, '插入网格列')}
                   >＋</button>
                   <button
                     type="button"
@@ -661,7 +664,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
                     data-testid={`grid-remove-col-${col}`}
                     aria-label={tr('删除此列')}
                     disabled={grid.columns <= 1}
-                    onClick={() => updateGrid(removeGridTrack(nodeLayout, 'col', col, grid.rows), '移除网格列')}
+                    onClick={() => editGridTrack('col', 'remove', col, '移除网格列')}
                   >−</button>
                 </div>
               )
@@ -678,7 +681,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
                 data-testid="grid-add-col"
                 aria-label={tr('添加网格列')}
                 disabled={grid.columns >= 64}
-                onClick={() => updateGrid(insertGridTrack(nodeLayout, 'col', grid.columns, grid.rows), '增加网格列')}
+                onClick={() => editGridTrack('col', 'insert', grid.columns, '增加网格列')}
               >＋</button>
             </div>
           </div>
@@ -715,7 +718,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
                     data-testid={`grid-insert-row-${row}`}
                     aria-label={tr('在此行前插入行')}
                     disabled={grid.rows >= 64}
-                    onClick={() => updateGrid(insertGridTrack(nodeLayout, 'row', row, grid.rows), '插入网格行')}
+                    onClick={() => editGridTrack('row', 'insert', row, '插入网格行')}
                   >＋</button>
                   <button
                     type="button"
@@ -723,7 +726,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
                     data-testid={`grid-remove-row-${row}`}
                     aria-label={tr('删除此行')}
                     disabled={grid.rows <= 1}
-                    onClick={() => updateGrid(removeGridTrack(nodeLayout, 'row', row, grid.rows), '移除网格行')}
+                    onClick={() => editGridTrack('row', 'remove', row, '移除网格行')}
                   >−</button>
                 </div>
               )
@@ -740,7 +743,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
                 data-testid="grid-add-row"
                 aria-label={tr('添加网格行')}
                 disabled={grid.rows >= 64}
-                onClick={() => updateGrid(insertGridTrack(nodeLayout, 'row', grid.rows, grid.rows), '增加网格行')}
+                onClick={() => editGridTrack('row', 'insert', grid.rows, '增加网格行')}
               >＋</button>
             </div>
           </div>

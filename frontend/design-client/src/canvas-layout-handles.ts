@@ -446,11 +446,88 @@ export function cycleGridTrack(layout:AutoLayout,axis:'col'|'row',index:number,c
   const limits={...(current.min!==undefined?{min:current.min}:{}),...(current.max!==undefined?{max:current.max}:{})}
   if(current.mode==='fixed')tracks[index]={mode:'flex',value:1,...limits}
   else if(current.mode==='flex')tracks[index]={mode:'hug',...limits}
-  else tracks[index]={mode:'fixed',value:Math.max(16,Math.round(trackSizes[index]??100))}
+  else {
+    let value=Math.max(16,Math.round(trackSizes[index]??100))
+    if(current.max!==undefined)value=Math.min(value,current.max)
+    if(current.min!==undefined)value=Math.max(value,current.min)
+    tracks[index]={mode:'fixed',value,...limits}
+  }
   const next={...layout}
   if(axis==='col')next.gridColumns=tracks
   else next.gridRows=tracks
   return next
+}
+/** Remap a grid child's explicit track start/span when inserting or removing a track at 0-based `index` (#6981). */
+export function remapGridChildSizingForTrackEdit(
+  sizing:Sizing|undefined,
+  axis:'col'|'row',
+  op:'insert'|'remove',
+  index:number,
+  nextTrackCount:number,
+):Sizing|undefined{
+  if(!sizing||sizing.absolute)return undefined
+  const safeCount=Math.max(1,Math.min(64,Math.round(nextTrackCount)))
+  const slot=index+1
+  const startKey=axis==='col'?'columnStart':'rowStart'
+  const spanKey=axis==='col'?'columnSpan':'rowSpan'
+  const start=sizing[startKey]
+  const span=sizing[spanKey]??1
+  let nextStart=start
+  let nextSpan=span
+  if(op==='insert'){
+    if(start!==undefined){
+      if(start>=slot)nextStart=Math.min(safeCount,start+1)
+      nextSpan=Math.max(1,Math.min(span,safeCount-(nextStart??1)+1))
+    }
+  }else{
+    if(start!==undefined){
+      let remappedStart=start
+      if(start>slot)remappedStart=start-1
+      else if(start===slot){
+        if(span>1)nextSpan=span-1
+        remappedStart=Math.min(start,safeCount)
+      }else if(start+span-1>=slot&&span>1){
+        nextSpan=span-1
+      }
+      nextStart=Math.max(1,Math.min(safeCount,remappedStart))
+      nextSpan=Math.max(1,Math.min(nextSpan,safeCount-nextStart+1))
+    }else if(span>safeCount){
+      nextSpan=safeCount
+    }
+  }
+  if(nextStart===start&&nextSpan===span)return undefined
+  return {
+    ...sizing,
+    ...(nextStart!==undefined?{[startKey]:nextStart}:{}),
+    [spanKey]:nextSpan,
+  }
+}
+/** Atomically insert/remove one grid track and remap explicit child start/span indices (#6981). */
+export function applyGridTrackEdit(
+  doc:DesignDocument,
+  gridId:string,
+  axis:'col'|'row',
+  op:'insert'|'remove',
+  index:number,
+  currentRows:number,
+):boolean{
+  const target=doc.nodes[gridId]
+  const layout=target?.layout
+  if(!target||!layout||layout.mode!=='grid')return false
+  const prevCount=gridTrackCount(layout,axis,currentRows)
+  const nextLayout=op==='insert'
+    ? insertGridTrack(layout,axis,index,currentRows)
+    : removeGridTrack(layout,axis,index,currentRows)
+  const nextCount=axis==='col'?nextLayout.columns:(nextLayout.gridRows?.length??prevCount)
+  if(nextCount===prevCount)return false
+  target.layout=nextLayout
+  for(const childId of target.children){
+    const child=doc.nodes[childId]
+    if(!child)continue
+    const nextSizing=remapGridChildSizingForTrackEdit(child.sizing,axis,op,index,nextCount)
+    if(nextSizing)child.sizing=nextSizing
+  }
+  return true
 }
 /** Insert one default track at `index` (0..count), preserving every other track. */
 export function insertGridTrack(layout:AutoLayout,axis:'col'|'row',index:number,currentRows:number):AutoLayout{

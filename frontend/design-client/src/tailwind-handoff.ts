@@ -9,6 +9,7 @@ import { cssLinearGradient, cssRadialGradient } from './automation/css-gradient'
 import { shapeD } from './geometry'
 import type { AutoLayout, DesignDocument, DesignNode, Effect, Paint, TextRun } from './model'
 import {
+  TAILWIND_BLEND_MODES,
   twBoundVariable,
   twColorUtility,
   twCornerClass,
@@ -20,6 +21,7 @@ import {
   twParseColor,
   twRadiusClass,
   twRound,
+  twSafeImageSource,
   twSpacingClass,
   twTextDecoration,
 } from './tailwind-code-utils'
@@ -145,14 +147,6 @@ function visibleFills(node: DesignNode): Paint[] {
   return (node.fills ?? []).filter(paint => paint.visible && paint.opacity > 0)
 }
 
-function primarySolidPaint(paints: readonly Paint[]): Paint | undefined {
-  for (let i = paints.length - 1; i >= 0; i--) {
-    const p = paints[i]
-    if (p.visible && p.opacity > 0 && p.kind === 'solid') return p
-  }
-  return undefined
-}
-
 function twAlignItems(align?: string): string | null {
   switch (align) {
     case 'start': return 'items-start'
@@ -274,79 +268,98 @@ function gradientClass(paint: Paint, node: DesignNode): string | undefined {
   return css ? `bg-[${css.replace(/\s+/g, '_')}]` : undefined
 }
 
-function safeImageSource(image: string | undefined): string | undefined {
-  if (!image) return undefined
-  const source = image.trim()
-  if (!/^data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/i.test(source) &&
-      !/^https?:\/\/[^\s"'()<>]+$/i.test(source)) return undefined
-  return source
-}
-
-function imageClasses(paint: Paint): string[] {
+function imageClasses(paint: Paint, document?: DesignDocument): string[] {
   if (paint.kind !== 'image' || !paint.image) return []
-  const source = safeImageSource(paint.image)
+  const source = twSafeImageSource(paint.image, document)
   if (!source) return []
   const fit = paint.fit === 'contain' ? 'bg-contain' : paint.fit === 'stretch' ? 'bg-[length:100%_100%]' : 'bg-cover'
   return [`bg-[url('${source.replace(/'/g, '%27')}')]`, fit, 'bg-center', 'bg-no-repeat']
 }
 
-function paintBackgroundClasses(paint: Paint, node: DesignNode): string[] {
+function paintBackgroundClasses(paint: Paint, node: DesignNode, document?: DesignDocument): string[] {
   if (paint.kind === 'solid' && paint.color) return [twColorUtility('bg', paint.color, paint.opacity)]
-  if (paint.kind === 'image') return imageClasses(paint)
+  if (paint.kind === 'image') return imageClasses(paint, document)
   const grad = gradientClass(paint, node)
   if (grad) return [grad]
   return []
 }
 
+function tokenSolidCssColor(syntax: string, opacity: number): string {
+  const cleaned = syntax.replace(/\s+/g, '_')
+  const alpha = Math.max(0, Math.min(1, opacity))
+  if (alpha >= 0.999) return cleaned
+  const mixSpace = /color\(\s*display-p3\b/i.test(syntax) ? 'display-p3' : 'srgb'
+  return `color-mix(in_${mixSpace},${cleaned}_${round(alpha * 100)}%,transparent)`
+}
+
 function tailwindFillClasses(node: DesignNode, document?: DesignDocument): string[] {
   const classes: string[] = []
-  const bound = twBoundVariable(document, node, 'fills.0.color')
+  const indexedFills = (node.fills ?? [])
+    .map((paint, index) => ({ paint, index }))
+    .filter(({ paint }) => paint.visible && paint.opacity > 0)
   const prefix = node.kind === 'text' ? 'text' : 'bg'
-  const firstFill = node.fills?.[0]
-  const boundPaintVisible = Boolean(firstFill && firstFill.visible && firstFill.opacity > 0)
-  if (bound.syntax && boundPaintVisible) {
-    const opacity = firstFill?.opacity ?? 1
-    classes.push(twColorUtility(prefix, bound.syntax, opacity))
-    if (bound.dark) classes.push(`dark:${twColorUtility(prefix, bound.dark, opacity)}`)
-    return classes
-  }
-  const darkClass = bound.dark && boundPaintVisible ? `dark:${twColorUtility(prefix, bound.dark, firstFill?.opacity ?? 1)}` : undefined
-  const fills = visibleFills(node)
-  if (!fills.length) {
-    if (darkClass) classes.push(darkClass)
-    return classes
-  }
+  if (!indexedFills.length) return classes
+
   if (node.kind === 'text') {
-    const top = fills[fills.length - 1]
+    const topEntry = indexedFills[indexedFills.length - 1]
+    const bound = twBoundVariable(document, node, `fills.${topEntry.index}.color`)
+    if (bound.syntax) {
+      classes.push(twColorUtility('text', bound.syntax, topEntry.paint.opacity))
+      if (bound.dark) classes.push(`dark:${twColorUtility('text', bound.dark, topEntry.paint.opacity)}`)
+      return classes
+    }
+    const top = topEntry.paint
     if (top.kind === 'solid' && top.color) {
       classes.push(twColorUtility('text', top.color, top.opacity))
     } else if (['linear', 'radial', 'angular', 'diamond', 'mesh'].includes(top.kind)) {
       const grad = gradientClass(top, node)
       if (grad) classes.push(grad, 'bg-clip-text', 'text-transparent')
     }
-    if (darkClass) classes.push(darkClass)
+    if (bound.dark) classes.push(`dark:${twColorUtility('text', bound.dark, top.opacity)}`)
     return classes
   }
-  if (fills.length === 1) classes.push(...paintBackgroundClasses(fills[0], node))
-  else {
-    // Multiple fills stack bottom-to-top in the document and top-to-bottom in CSS
-    // background-image. Solid fills become synthetic gradients so they can join
-    // the same comma-separated Tailwind arbitrary background list.
-    const layers = [...fills].reverse().flatMap(paint => {
-      if (paint.kind === 'solid' && paint.color) {
-        const color = twFormatCssColor(paint.color, paint.opacity)
-        return [`linear-gradient(${color},${color})`]
-      }
-      if (paint.kind === 'image') {
-        const source = safeImageSource(paint.image)
-        return source ? [`url('${source.replace(/'/g, '%27')}')`] : []
-      }
-      const css = gradientCss(paint, node)
-      return css ? [css] : []
-    })
-    if (layers.length) classes.push(`bg-[image:${layers.join(',').replace(/\s+/g, '_')}]`)
+
+  if (indexedFills.length === 1) {
+    const only = indexedFills[0]
+    const bound = twBoundVariable(document, node, `fills.${only.index}.color`)
+    if (bound.syntax && only.paint.kind === 'solid') {
+      classes.push(twColorUtility(prefix, bound.syntax, only.paint.opacity))
+      if (bound.dark) classes.push(`dark:${twColorUtility(prefix, bound.dark, only.paint.opacity)}`)
+      return classes
+    }
+    classes.push(...paintBackgroundClasses(only.paint, node, document))
+    if (bound.dark) classes.push(`dark:${twColorUtility(prefix, bound.dark, only.paint.opacity)}`)
+    return classes
   }
-  if (darkClass) classes.push(darkClass)
+
+  // Multi-fill stack: keep a bound solid bottom layer as `bg-[color:...]` (plus
+  // `dark:*`) so CSS background-color renders underneath the stacked overlay
+  // `bg-[image:...]` layers without dropping upper fills or dark mode overrides.
+  const bottom = indexedFills[0]
+  const bottomBound = bottom.paint.kind === 'solid' ? twBoundVariable(document, node, `fills.${bottom.index}.color`) : {}
+  const useBaseBackgroundColor = bottom.paint.kind === 'solid' && Boolean(bottomBound.syntax || bottomBound.dark)
+  if (useBaseBackgroundColor) {
+    if (bottomBound.syntax) classes.push(twColorUtility(prefix, bottomBound.syntax, bottom.paint.opacity))
+    else if (bottom.paint.color) classes.push(twColorUtility(prefix, bottom.paint.color, bottom.paint.opacity))
+    if (bottomBound.dark) classes.push(`dark:${twColorUtility(prefix, bottomBound.dark, bottom.paint.opacity)}`)
+  }
+  const imageEntries = useBaseBackgroundColor ? indexedFills.slice(1) : indexedFills
+  const layers = [...imageEntries].reverse().flatMap(({ paint, index }) => {
+    if (paint.kind === 'solid' && paint.color) {
+      const layerBound = twBoundVariable(document, node, `fills.${index}.color`)
+      const color = layerBound.syntax
+        ? tokenSolidCssColor(layerBound.syntax, paint.opacity)
+        : twFormatCssColor(paint.color, paint.opacity)
+      return [`linear-gradient(${color},${color})`]
+    }
+    if (paint.kind === 'image') {
+      const source = twSafeImageSource(paint.image, document)
+      return source ? [`url('${source.replace(/'/g, '%27')}')`] : []
+    }
+    const css = gradientCss(paint, node)
+    return css ? [css] : []
+  })
+  if (layers.length) classes.push(`bg-[image:${layers.join(',').replace(/\s+/g, '_')}]`)
   return classes
 }
 
@@ -448,15 +461,27 @@ function tailwindShadowClasses(effects: readonly Effect[], text = false): string
   return [text ? `[text-shadow:${shadowParts.join(',')}]` : `shadow-[${shadowParts.join(',')}]`]
 }
 
-function twTextRunHtml(node: DesignNode, document?: DesignDocument, unit = 'px'): string {
-  const runs = node.textRuns
-  if (!runs?.length) return escapeHtml(node.text)
-  const text = node.text
+function twTextSliceHtml(
+  text: string,
+  runs: readonly TextRun[] | undefined,
+  sliceStart: number,
+  sliceEnd: number,
+  document?: DesignDocument,
+  unit = 'px',
+): string {
+  const segment = text.slice(sliceStart, sliceEnd)
+  if (!runs?.length) return escapeHtml(segment)
   const valid = runs
-    .filter(run => run.end > run.start && run.start >= 0 && run.end <= text.length)
+    .filter(run => run.end > sliceStart && run.start < sliceEnd)
+    .map(run => ({
+      ...run,
+      start: Math.max(0, run.start - sliceStart),
+      end: Math.min(segment.length, run.end - sliceStart),
+    }))
+    .filter(run => run.end > run.start)
     .sort((left, right) => left.start - right.start)
-  if (!valid.length) return escapeHtml(node.text)
-  const cuts = [...new Set([0, text.length, ...valid.flatMap(run => [run.start, run.end])])].sort((a, b) => a - b)
+  if (!valid.length) return escapeHtml(segment)
+  const cuts = [...new Set([0, segment.length, ...valid.flatMap(run => [run.start, run.end])])].sort((a, b) => a - b)
   return cuts.slice(0, -1).map((start, index) => {
     const end = cuts[index + 1]
     const run = Object.assign({}, ...valid.filter(item => item.start <= start && item.end >= end)) as Partial<TextRun>
@@ -478,13 +503,31 @@ function twTextRunHtml(node: DesignNode, document?: DesignDocument, unit = 'px')
     if (run.textCase === 'upper') classes.push('uppercase')
     else if (run.textCase === 'lower') classes.push('lowercase')
     else if (run.textCase === 'title') classes.push('capitalize')
-    const content = escapeHtml(text.slice(start, end))
+    const content = escapeHtml(segment.slice(start, end))
     const link = run.link && /^(?:https?:|mailto:)/i.test(run.link) ? run.link : undefined
     const classAttr = classes.length ? ` class="${escapeAttr(classes.join(' '))}"` : ''
     return link
       ? `<a${classAttr} href="${escapeAttr(link)}" rel="noopener noreferrer">${content}</a>`
       : `<span${classAttr}>${content}</span>`
   }).join('')
+}
+
+function twTextRunHtml(node: DesignNode, document?: DesignDocument, unit = 'px'): string {
+  return twTextSliceHtml(node.text, node.textRuns, 0, node.text.length, document, unit)
+}
+
+function twTextListItemsHtml(node: DesignNode, document?: DesignDocument, unit = 'px'): string {
+  const text = node.text
+  const items: string[] = []
+  let start = 0
+  while (start <= text.length) {
+    const nextBreak = text.indexOf('\n', start)
+    const end = nextBreak < 0 ? text.length : nextBreak
+    items.push(`<li>${twTextSliceHtml(text, node.textRuns, start, end, document, unit)}</li>`)
+    if (nextBreak < 0) break
+    start = nextBreak + 1
+  }
+  return items.join('')
 }
 
 export function tailwindClassesForNode(
@@ -670,9 +713,12 @@ export function tailwindClassesForNode(
     if (rClass) classes.push(rClass)
   }
 
-  // Opacity & Effects (shadow, blur, glass / frosted backdrop blur)
+  // Opacity, Blend Mode & Effects (shadow, blur, glass / frosted backdrop blur)
   if (node.opacity < 1) {
     classes.push(`opacity-${Math.round(Math.max(0, Math.min(1, node.opacity)) * 100)}`)
+  }
+  if (node.blend && TAILWIND_BLEND_MODES.has(node.blend)) {
+    classes.push(`mix-blend-${node.blend}`)
   }
   const visibleEffects = node.effects.filter(fx => fx.visible)
   classes.push(...tailwindShadowClasses(visibleEffects, node.kind === 'text'))
@@ -759,31 +805,95 @@ function vectorViewport(node: DesignNode): VectorViewport {
   }
 }
 
-function vectorSvgHtml(node: DesignNode, _document?: DesignDocument): string | undefined {
+function svgGradientStops(stops: readonly { offset: number; color: string }[], opacity: number): string {
+  return [...stops]
+    .sort((left, right) => left.offset - right.offset)
+    .map(stop => {
+      const css = twFormatCssColor(stop.color, opacity)
+      return `<stop offset="${round(Math.max(0, Math.min(1, stop.offset)) * 100)}%" stop-color="${escapeAttr(css)}" />`
+    })
+    .join('')
+}
+
+function svgPaintRef(paint: Paint | undefined, gradId: string, defs: string[]): string {
+  if (!paint || !paint.visible || !(paint.opacity > 0)) return 'none'
+  if (paint.kind === 'solid') {
+    return paint.color && twParseColor(paint.color)
+      ? twFormatCssColor(paint.color, paint.opacity ?? 1)
+      : 'none'
+  }
+  if (paint.kind === 'linear' && paint.stops && paint.stops.length >= 2) {
+    const stopsHtml = svgGradientStops(paint.stops, paint.opacity)
+    if (paint.transform) {
+      const [a, b, c, d, e, f] = paint.transform
+      defs.push(`<linearGradient id="${escapeAttr(gradId)}" x1="0" y1="0.5" x2="1" y2="0.5" gradientTransform="matrix(${round(a)} ${round(b)} ${round(c)} ${round(d)} ${round(e)} ${round(f)})">${stopsHtml}</linearGradient>`)
+    } else {
+      const rad = ((paint.angle ?? 0) * Math.PI) / 180
+      const cos = Math.cos(rad), sin = Math.sin(rad)
+      const x1 = round((0.5 - 0.5 * cos) * 100), y1 = round((0.5 - 0.5 * sin) * 100)
+      const x2 = round((0.5 + 0.5 * cos) * 100), y2 = round((0.5 + 0.5 * sin) * 100)
+      defs.push(`<linearGradient id="${escapeAttr(gradId)}" x1="${x1}%" y1="${y1}%" x2="${x2}%" y2="${y2}%">${stopsHtml}</linearGradient>`)
+    }
+    return `url(#${gradId})`
+  }
+  if ((paint.kind === 'radial' || paint.kind === 'angular' || paint.kind === 'diamond') && paint.stops && paint.stops.length >= 2) {
+    const stopsHtml = svgGradientStops(paint.stops, paint.opacity)
+    const transformAttr = paint.transform
+      ? ` gradientTransform="matrix(${paint.transform.map(v => round(v)).join(' ')})"`
+      : ''
+    defs.push(`<radialGradient id="${escapeAttr(gradId)}" cx="50%" cy="50%" r="50%"${transformAttr}>${stopsHtml}</radialGradient>`)
+    return `url(#${gradId})`
+  }
+  if (paint.kind === 'mesh' && paint.mesh?.points?.length) {
+    const pts = paint.mesh.points.slice(0, 64)
+    const stopsHtml = pts.map((pt, idx) => {
+      const offset = pts.length > 1 ? (idx / (pts.length - 1)) * 100 : 0
+      const css = twFormatCssColor(pt.color, paint.opacity * (pt.opacity ?? 1))
+      return `<stop offset="${round(offset)}%" stop-color="${escapeAttr(css)}" />`
+    }).join('')
+    defs.push(`<linearGradient id="${escapeAttr(gradId)}" x1="0%" y1="0%" x2="100%" y2="100%">${stopsHtml}</linearGradient>`)
+    return `url(#${gradId})`
+  }
+  return 'none'
+}
+
+function vectorSvgHtml(node: DesignNode, _document?: DesignDocument, svgIndex = 0): string | undefined {
   if (!isVectorLikeNode(node)) return undefined
   const viewport = vectorViewport(node)
-  const fillPaint = primarySolidPaint(visibleFills(node))
-  const fill = fillPaint?.color && twParseColor(fillPaint.color)
-    ? `${twFormatCssColor(fillPaint.color, fillPaint.opacity ?? 1)}`
-    : 'none'
+  const defs: string[] = []
+  const gradPrefix = `twg-${svgIndex}`
+  const fills = visibleFills(node)
   const strokePaint = node.strokes.find(stroke => stroke.visible && stroke.paint.visible && stroke.paint.opacity > 0 && stroke.width > 0)
-  const stroke = strokePaint
-    ? `${twFormatCssColor(strokePaint.paint.color, strokePaint.paint.opacity)}`
-    : 'none'
+  const stroke = strokePaint ? svgPaintRef(strokePaint.paint, `${gradPrefix}-stroke`, defs) : 'none'
   const strokeWidth = strokePaint ? round(strokePaint.width) : undefined
-  const paths: string[] = []
   const d = safePathD(node, false) ?? safePathD(node, true)
-  if (d) paths.push(`<path d="${escapeAttr(d)}" />`)
-  if (!paths.length) paths.push(`<rect x="${viewport.viewX}" y="${viewport.viewY}" width="${viewport.viewW}" height="${viewport.viewH}" rx="0" />`)
+  const shapeTag = (extraAttrs = '') => d
+    ? `<path d="${escapeAttr(d)}"${extraAttrs} />`
+    : `<rect x="${viewport.viewX}" y="${viewport.viewY}" width="${viewport.viewW}" height="${viewport.viewH}" rx="0"${extraAttrs} />`
+  let fill = 'none'
+  const paths: string[] = []
+  if (fills.length <= 1) {
+    fill = svgPaintRef(fills[0], `${gradPrefix}-fill`, defs)
+    paths.push(shapeTag())
+  } else {
+    fills.forEach((paint, idx) => {
+      const layerFill = svgPaintRef(paint, `${gradPrefix}-fill-${idx}`, defs)
+      if (layerFill !== 'none') paths.push(shapeTag(` fill="${escapeAttr(layerFill)}" stroke="none"`))
+    })
+    if (stroke !== 'none' || !paths.length) paths.push(shapeTag(' fill="none"'))
+  }
   const fillRule = node.vectorGeometry?.fillRule ?? node.network?.fillRule
   const attrs = [
     `fill="${escapeAttr(fill)}"`,
     fillRule === 'evenodd' || fillRule === 'nonzero' ? `fill-rule="${fillRule}"` : '',
     `stroke="${escapeAttr(stroke)}"`,
     strokeWidth !== undefined ? `stroke-width="${strokeWidth}"` : '',
+    strokePaint?.cap && strokePaint.cap !== 'butt' ? `stroke-linecap="${escapeAttr(strokePaint.cap)}"` : '',
+    strokePaint?.join && strokePaint.join !== 'miter' ? `stroke-linejoin="${escapeAttr(strokePaint.join)}"` : '',
     strokePaint?.dash?.trim() ? `stroke-dasharray="${escapeAttr(strokePaint.dash)}"` : '',
   ].filter(Boolean).join(' ')
-  return `<svg class="absolute inset-0 h-full w-full overflow-visible vector-shape" viewBox="${viewport.viewX} ${viewport.viewY} ${viewport.viewW} ${viewport.viewH}" preserveAspectRatio="none" aria-hidden="true" focusable="false" ${attrs}>${paths.join('')}</svg>`
+  const defsHtml = defs.length ? `<defs>${defs.join('')}</defs>` : ''
+  return `<svg class="absolute inset-0 h-full w-full overflow-visible vector-shape" viewBox="${viewport.viewX} ${viewport.viewY} ${viewport.viewW} ${viewport.viewH}" preserveAspectRatio="none" aria-hidden="true" focusable="false" ${attrs}>${defsHtml}${paths.join('')}</svg>`
 }
 
 /**
@@ -841,6 +951,14 @@ export function exportDesignTailwindHtml(
     const classAttr = cls ? ` class="${escapeHtml(cls)}"` : ''
 
     if (node.kind === 'text') {
+      const listKind = node.textStyle?.list
+      if (listKind === 'bullet' || listKind === 'ordered') {
+        const listTag = listKind === 'ordered' ? 'ol' : 'ul'
+        const listCls = [cls, listKind === 'ordered' ? 'list-decimal' : 'list-disc', 'list-inside'].filter(Boolean).join(' ')
+        classesByNode[node.id] = listCls
+        const items = twTextListItemsHtml(node, doc, 'px')
+        return `${indent}<${listTag}${labelAttr} class="${escapeHtml(listCls)}">${items}</${listTag}>`
+      }
       const content = twTextRunHtml(node, doc, 'px')
       return `${indent}<${tag}${labelAttr}${classAttr}>${content}</${tag}>`
     }
@@ -851,7 +969,7 @@ export function exportDesignTailwindHtml(
       .map(childId => renderNode(childId, depth + 1, hasFlow, false, layoutMode))
       .filter(Boolean)
 
-    const vectorHtml = renderedAsVector ? vectorSvgHtml(node) : undefined
+    const vectorHtml = renderedAsVector ? vectorSvgHtml(node, doc, count) : undefined
     if (vectorHtml) return `${indent}<${tag}${labelAttr}${classAttr}>${vectorHtml}</${tag}>`
     if (renderedChildren.length === 0) {
       return `${indent}<${tag}${labelAttr}${classAttr}></${tag}>`

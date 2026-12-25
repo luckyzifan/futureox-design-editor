@@ -6,6 +6,8 @@ import type { AutoLayout, DesignDocument, DesignNode, Effect, GridTrack, Paint, 
 import { convertCssLength } from './ruler-units'
 import { decomposeLayerMatrix } from './rotation-field'
 import {
+  TAILWIND_BLEND_MODES,
+  twBoundVariable,
   twColorUtility,
   twCornerClass,
   twFontFamilyToken,
@@ -13,6 +15,7 @@ import {
   twFontWeightClass,
   twLineHeightClass,
   twRadiusClass,
+  twSafeImageSource,
   twSpacingClass,
   twTextDecoration,
 } from './tailwind-code-utils'
@@ -595,46 +598,72 @@ function tailwindAlignContent(layout: AutoLayout): string | undefined {
 
 function tailwindTextFillClasses(node: DesignNode, document: DesignDocument): string[] {
   const classes: string[] = []
-  const firstFill = node.fills?.[0]
-  const fillToken = firstFill && firstFill.visible && firstFill.opacity > 0
-    ? resolveTokenCodeSyntax(document, node, 'fills.0.color', 'tailwind')
-    : undefined
-  if (fillToken && firstFill) {
-    classes.push(tailwindColorTokenClass(node.kind === 'text' ? 'text' : 'bg', fillToken, firstFill.opacity))
-    return classes
-  }
-  const fills = visibleFills(node)
-  if (!fills.length) return classes
+  const indexedFills = (node.fills ?? [])
+    .map((paint, index) => ({ paint, index }))
+    .filter(({ paint }) => paint.visible && paint.opacity > 0)
+  if (!indexedFills.length) return classes
   if (node.kind === 'text') {
-    const top = fills[fills.length - 1]
+    const topEntry = indexedFills[indexedFills.length - 1]
+    const bound = twBoundVariable(document, node, `fills.${topEntry.index}.color`)
+    const fillToken = resolveTokenCodeSyntax(document, node, `fills.${topEntry.index}.color`, 'tailwind') ?? bound.syntax
+    if (fillToken) {
+      classes.push(tailwindColorTokenClass('text', fillToken, topEntry.paint.opacity))
+      if (bound.dark) classes.push(`dark:${twColorUtility('text', bound.dark, topEntry.paint.opacity)}`)
+      return classes
+    }
+    const top = topEntry.paint
     if (top.kind === 'solid' && top.color) {
       classes.push(`text-[${formatCssColor(top.color, top.opacity)}]`)
     } else {
       const grad = tailwindGradientClass(top, node.width, node.height)
       if (grad) classes.push(grad, 'bg-clip-text', 'text-transparent')
     }
+    if (bound.dark) classes.push(`dark:${twColorUtility('text', bound.dark, top.opacity)}`)
     return classes
   }
-  if (fills.length === 1) {
-    const top = fills[0]
+  if (indexedFills.length === 1) {
+    const only = indexedFills[0]
+    const bound = twBoundVariable(document, node, `fills.${only.index}.color`)
+    const fillToken = resolveTokenCodeSyntax(document, node, `fills.${only.index}.color`, 'tailwind') ?? bound.syntax
+    if (fillToken && only.paint.kind === 'solid') {
+      classes.push(tailwindColorTokenClass('bg', fillToken, only.paint.opacity))
+      if (bound.dark) classes.push(`dark:${twColorUtility('bg', bound.dark, only.paint.opacity)}`)
+      return classes
+    }
+    const top = only.paint
     if (top.kind === 'solid' && top.color) {
       classes.push(`bg-[${formatCssColor(top.color, top.opacity)}]`)
     } else {
       const grad = tailwindGradientClass(top, node.width, node.height)
       if (grad) classes.push(grad)
-      else classes.push(...tailwindImageClasses(top))
+      else classes.push(...tailwindImageClasses(top, document))
     }
+    if (bound.dark) classes.push(`dark:${twColorUtility('bg', bound.dark, top.opacity)}`)
     return classes
   }
-  const layers = [...fills].reverse().flatMap(paint => {
+  const bottom = indexedFills[0]
+  const bottomBound = bottom.paint.kind === 'solid' ? twBoundVariable(document, node, `fills.${bottom.index}.color`) : {}
+  const bottomToken = bottom.paint.kind === 'solid'
+    ? (resolveTokenCodeSyntax(document, node, `fills.${bottom.index}.color`, 'tailwind') ?? bottomBound.syntax)
+    : undefined
+  const useBaseBackgroundColor = bottom.paint.kind === 'solid' && Boolean(bottomToken || bottomBound.dark)
+  if (useBaseBackgroundColor) {
+    if (bottomToken) classes.push(tailwindColorTokenClass('bg', bottomToken, bottom.paint.opacity))
+    else if (bottom.paint.color) classes.push(`bg-[${formatCssColor(bottom.paint.color, bottom.paint.opacity)}]`)
+    if (bottomBound.dark) classes.push(`dark:${twColorUtility('bg', bottomBound.dark, bottom.paint.opacity)}`)
+  }
+  const imageEntries = useBaseBackgroundColor ? indexedFills.slice(1) : indexedFills
+  const layers = [...imageEntries].reverse().flatMap(({ paint, index }) => {
     if (paint.kind === 'solid' && paint.color) {
-      const col = formatCssColor(paint.color, paint.opacity)
+      const token = resolveTokenCodeSyntax(document, node, `fills.${index}.color`, 'tailwind')
+      const col = token
+        ? (paint.opacity >= 0.999 ? token.replace(/\s+/g, '_') : `color-mix(in_srgb,${token.replace(/\s+/g, '_')}_${round(paint.opacity * 100)}%,transparent)`)
+        : formatCssColor(paint.color, paint.opacity)
       return [`linear-gradient(${col},${col})`]
     }
     if (paint.kind === 'image' && paint.image) {
-      return /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(paint.image)
-        ? [`url('${paint.image}')`]
-        : []
+      const source = twSafeImageSource(paint.image, document)
+      return source ? [`url('${source.replace(/'/g, '%27')}')`] : []
     }
     const grad = tailwindGradientClass(paint, node.width, node.height)
     return grad ? [grad.slice('bg-['.length, -1).replace(/^image:/, '')] : []
@@ -694,19 +723,12 @@ const TAILWIND_SELF_ALIGN: Readonly<Record<string, string>> = {
   stretch: 'stretch',
 }
 
-/** Browser-supported CSS mix-blend-mode values only. Kernel-only modes
- * (linear-burn, linear-dodge, plus-darker) have no valid Tailwind utility. */
-const TAILWIND_BLEND_MODES = new Set<string>([
-  'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn',
-  'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color',
-  'luminosity', 'plus-lighter',
-])
-
-function tailwindImageClasses(paint: Paint): string[] {
+function tailwindImageClasses(paint: Paint, document: DesignDocument): string[] {
   if (paint.kind !== 'image' || !paint.image) return []
-  if (!/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(paint.image)) return []
+  const source = twSafeImageSource(paint.image, document)
+  if (!source) return []
   const fit = paint.fit === 'contain' ? 'bg-contain' : paint.fit === 'stretch' ? 'bg-[length:100%_100%]' : 'bg-cover'
-  return [`bg-[url('${paint.image}')]`, fit, 'bg-center', 'bg-no-repeat']
+  return [`bg-[url('${source.replace(/'/g, '%27')}')]`, fit, 'bg-center', 'bg-no-repeat']
 }
 
 function tailwindTransformClasses(node: DesignNode): string[] {
@@ -918,13 +940,17 @@ function renderTailwindNode(
   const strokes = visibleStrokes(node)
   if (strokes.length > 0) {
     const border = strokes[0]
+    const strokeBound = node.strokes?.[0] === border
+      ? twBoundVariable(document, node, 'strokes.0.paint.color')
+      : {}
     const strokeToken = node.strokes?.[0] === border
-      ? resolveTokenCodeSyntax(document, node, 'strokes.0.paint.color', 'tailwind')
+      ? (resolveTokenCodeSyntax(document, node, 'strokes.0.paint.color', 'tailwind') ?? strokeBound.syntax)
       : undefined
     const strokeColor = formatCssColor(border.paint.color, border.paint.opacity)
-    const strokeClass = (prefix: 'border' | 'outline') => strokeToken
-      ? tailwindColorTokenClass(prefix, strokeToken, border.paint.opacity)
-      : `${prefix}-[${strokeColor}]`
+    const strokeClasses = (prefix: 'border' | 'outline') => [
+      strokeToken ? tailwindColorTokenClass(prefix, strokeToken, border.paint.opacity) : `${prefix}-[${strokeColor}]`,
+      ...(strokeBound.dark ? [`dark:${twColorUtility(prefix, strokeBound.dark, border.paint.opacity)}`] : []),
+    ]
     const weights = node.strokeWeights ?? border.sideWeights
     const sideWeights = weights && weights.some(w => w > 0) ? weights : undefined
     if (node.kind === 'text') {
@@ -940,7 +966,7 @@ function renderTailwindNode(
         : formatCssColor(border.paint.color, border.paint.opacity)
       classes.push(`[-webkit-text-stroke:${fmt(width)}_${colorCss}]`)
     } else if (border.align === 'outside' && !sideWeights) {
-      classes.push(border.dash?.trim() ? 'outline-dashed' : 'outline', `outline-[${fmt(border.width)}]`, strokeClass('outline'), 'outline-offset-0')
+      classes.push(border.dash?.trim() ? 'outline-dashed' : 'outline', `outline-[${fmt(border.width)}]`, ...strokeClasses('outline'), 'outline-offset-0')
     } else {
       if (sideWeights) {
         const [bt, br, bb, bl] = sideWeights
@@ -951,7 +977,7 @@ function renderTailwindNode(
       } else {
         classes.push(`border-[${fmt(border.width)}]`)
       }
-      classes.push(strokeClass('border'))
+      classes.push(...strokeClasses('border'))
       if (border.align === 'center') comments.push('{/* Stroke align: center (CSS border is inside-aligned) */}')
       if (border.dash?.trim()) classes.push('border-dashed')
     }
@@ -1072,11 +1098,22 @@ function renderTailwindNode(
 
   const out: string[] = [...comments]
   if (node.kind === 'text') {
-    const segments = resolveCodegenTextRuns(node)
-    const content = segments
-      ? renderTailwindTextRuns(document, segments, unit, scale, remBase)
-      : escapeJsxText(node.text)
-    out.push(`<p ${classAttr}>${content}</p>`)
+    const listKind = node.textStyle?.list
+    if (listKind === 'bullet' || listKind === 'ordered') {
+      const listTag = listKind === 'ordered' ? 'ol' : 'ul'
+      const listClasses = [...classes, listKind === 'ordered' ? 'list-decimal' : 'list-disc', 'list-inside']
+      const listClassAttr = extraClassNameExpr
+        ? `className={\`${escapeJsTemplateLiteral(listClasses.join(' '))} \${${extraClassNameExpr}}\`.trim()}`
+        : `className="${escapeJsxAttr(listClasses.join(' '))}"`
+      const items = node.text.split('\n').map(line => `<li>${escapeJsxText(line)}</li>`).join('')
+      out.push(`<${listTag} ${listClassAttr}>${items}</${listTag}>`)
+    } else {
+      const segments = resolveCodegenTextRuns(node)
+      const content = segments
+        ? renderTailwindTextRuns(document, segments, unit, scale, remBase)
+        : escapeJsxText(node.text)
+      out.push(`<p ${classAttr}>${content}</p>`)
+    }
   } else if (children.length > 0) {
     out.push(`<div ${classAttr}>`)
     for (const child of children) {

@@ -1,3 +1,4 @@
+import { colorSpaces, type ColorSpace } from './color'
 import { cloneValue } from './draft'
 import { equalValue } from './document-patch'
 import { current, isDraft, type Draft } from 'immer'
@@ -402,6 +403,12 @@ function lerpNumber(a: number, b: number, t: number): number {
   return a + (b - a) * t
 }
 
+function mixAngleDeg(a: number, b: number, t: number): number {
+  let delta = ((((b - a + 180) % 360) + 360) % 360) - 180
+  if (delta === -180 && b >= a) delta = 180
+  return clampFinite(a + delta * t, -1e7, 1e7)
+}
+
 function parseHexRgba(color: string): [number, number, number, number] | null {
   const m = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(color.trim())
   if (!m) return null
@@ -420,16 +427,146 @@ function parseHexRgba(color: string): [number, number, number, number] | null {
   return [r, g, b, a]
 }
 
+type ParsedColorSpace = { space: ColorSpace; r: number; g: number; b: number; a: number; hasAlpha: boolean }
+
+function parseColorSpaceFunction(color: string): ParsedColorSpace | null {
+  const trimmed = color.trim()
+  if (!trimmed.startsWith('color(') || !trimmed.endsWith(')')) return null
+  const tokens = trimmed.slice(6, -1).replaceAll('/', ' / ').trim().split(/\s+/)
+  if (tokens.length !== 4 && (tokens.length !== 6 || tokens[4] !== '/')) return null
+  const space = tokens[0].toLowerCase() as ColorSpace
+  if (!colorSpaces.includes(space)) return null
+  const parseUnit = (raw: string) => raw.endsWith('%') ? Number(raw.slice(0, -1)) / 100 : Number(raw)
+  const r = parseUnit(tokens[1]), g = parseUnit(tokens[2]), b = parseUnit(tokens[3])
+  const hasAlpha = tokens.length === 6
+  const a = hasAlpha ? parseUnit(tokens[5]) : 1
+  if (![r, g, b, a].every(Number.isFinite)) return null
+  return { space, r, g, b, a: clampFinite(a, 0, 1), hasAlpha }
+}
+
+function srgbToLinear(c: number): number {
+  const abs = Math.abs(c)
+  return abs <= 0.04045 ? c / 12.92 : Math.sign(c) * (((abs + 0.055) / 1.055) ** 2.4)
+}
+
+function linearToSrgb(c: number): number {
+  const abs = Math.abs(c)
+  return abs <= 0.0031308 ? 12.92 * c : Math.sign(c) * (1.055 * (abs ** (1 / 2.4)) - 0.055)
+}
+
+function srgbToDisplayP3(r: number, g: number, b: number): [number, number, number] {
+  const lr = srgbToLinear(r), lg = srgbToLinear(g), lb = srgbToLinear(b)
+  const pr = 0.822461969 * lr + 0.177538031 * lg
+  const pg = 0.033194199 * lr + 0.966805801 * lg
+  const pb = 0.017082631 * lr + 0.072397441 * lg + 0.910519928 * lb
+  return [linearToSrgb(pr), linearToSrgb(pg), linearToSrgb(pb)]
+}
+
+function formatColorChannel(value: number): string {
+  const rounded = Number(value.toFixed(6))
+  return Object.is(rounded, -0) ? '0' : String(rounded)
+}
+
+function formatColorSpace(space: ColorSpace, r: number, g: number, b: number, a: number, hasAlpha: boolean): string {
+  const lo = space === 'srgb' ? 0 : -65504
+  const hi = space === 'srgb' ? 1 : 65504
+  const cr = formatColorChannel(clampFinite(r, lo, hi))
+  const cg = formatColorChannel(clampFinite(g, lo, hi))
+  const cb = formatColorChannel(clampFinite(b, lo, hi))
+  const ca = clampFinite(a, 0, 1)
+  if (hasAlpha || ca < 1 - 1e-6) return `color(${space} ${cr} ${cg} ${cb} / ${formatColorChannel(ca)})`
+  return `color(${space} ${cr} ${cg} ${cb})`
+}
+
 function lerpColor(a: string, b: string, t: number): string {
-  const ca = parseHexRgba(a)
-  const cb = parseHexRgba(b)
-  if (!ca || !cb) return t < 0.5 ? a : b
-  const ch = (i: number) =>
-    Math.round(Math.min(255, Math.max(0, lerpNumber(ca[i], cb[i], t))))
-      .toString(16)
-      .padStart(2, '0')
-  const alpha = Math.round(Math.min(255, Math.max(0, lerpNumber(ca[3], cb[3], t))))
-  return alpha === 255 ? `#${ch(0)}${ch(1)}${ch(2)}` : `#${ch(0)}${ch(1)}${ch(2)}${alpha.toString(16).padStart(2, '0')}`
+  const ha = parseHexRgba(a)
+  const hb = parseHexRgba(b)
+  if (ha && hb) {
+    const ch = (i: number) =>
+      Math.round(Math.min(255, Math.max(0, lerpNumber(ha[i], hb[i], t))))
+        .toString(16)
+        .padStart(2, '0')
+    const alpha = Math.round(Math.min(255, Math.max(0, lerpNumber(ha[3], hb[3], t))))
+    return alpha === 255 ? `#${ch(0)}${ch(1)}${ch(2)}` : `#${ch(0)}${ch(1)}${ch(2)}${alpha.toString(16).padStart(2, '0')}`
+  }
+  const fa = parseColorSpaceFunction(a) ?? (ha ? { space: 'srgb' as ColorSpace, r: ha[0] / 255, g: ha[1] / 255, b: ha[2] / 255, a: ha[3] / 255, hasAlpha: ha[3] < 255 } : null)
+  const fb = parseColorSpaceFunction(b) ?? (hb ? { space: 'srgb' as ColorSpace, r: hb[0] / 255, g: hb[1] / 255, b: hb[2] / 255, a: hb[3] / 255, hasAlpha: hb[3] < 255 } : null)
+  if (!fa || !fb) return t >= 0.5 ? b : a
+  let ca = fa
+  let cb = fb
+  if (ca.space !== cb.space) {
+    if (ca.space === 'display-p3' && cb.space === 'srgb') {
+      const [pr, pg, pb] = srgbToDisplayP3(cb.r, cb.g, cb.b)
+      cb = { ...cb, space: 'display-p3', r: pr, g: pg, b: pb }
+    } else if (cb.space === 'display-p3' && ca.space === 'srgb') {
+      const [pr, pg, pb] = srgbToDisplayP3(ca.r, ca.g, ca.b)
+      ca = { ...ca, space: 'display-p3', r: pr, g: pg, b: pb }
+    } else if (ca.space === 'srgb-linear' && cb.space === 'srgb') {
+      cb = { ...cb, space: 'srgb-linear', r: srgbToLinear(cb.r), g: srgbToLinear(cb.g), b: srgbToLinear(cb.b) }
+    } else if (cb.space === 'srgb-linear' && ca.space === 'srgb') {
+      ca = { ...ca, space: 'srgb-linear', r: srgbToLinear(ca.r), g: srgbToLinear(ca.g), b: srgbToLinear(ca.b) }
+    } else {
+      return t >= 0.5 ? b : a
+    }
+  }
+  return formatColorSpace(
+    ca.space,
+    lerpNumber(ca.r, cb.r, t),
+    lerpNumber(ca.g, cb.g, t),
+    lerpNumber(ca.b, cb.b, t),
+    lerpNumber(ca.a, cb.a, t),
+    ca.hasAlpha || cb.hasAlpha,
+  )
+}
+
+function interpolateTransformMatrix(a: Matrix, b: Matrix, t: number): Matrix {
+  const decompose = (m: Matrix): [number, number, number, number, number, number] => {
+    const [m0, m1, m2, m3, x, y] = m
+    const sx = Math.hypot(m0, m1)
+    if (!(sx > 1e-12)) return [x, y, 0, 1, 1, 0]
+    const sy = (m0 * m3 - m1 * m2) / sx
+    if (Math.abs(sy) < 1e-12) return [x, y, Math.atan2(m1, m0), sx, sy >= 0 ? 1e-4 : -1e-4, 0]
+    return [x, y, Math.atan2(m1, m0), sx, sy, (m0 * m2 + m1 * m3) / (sx * sy)]
+  }
+  const da = decompose(a)
+  const db = decompose(b)
+  const tau = Math.PI * 2
+  const wrapDelta = (from: number, to: number) => {
+    let d = ((((to - from + Math.PI) % tau) + tau) % tau) - Math.PI
+    if (d === -Math.PI) d = Math.PI
+    return d
+  }
+  let delta = wrapDelta(da[2], db[2])
+  if ((da[4] < 0) !== (db[4] < 0)) {
+    const altAngle = db[2] + Math.PI
+    const altDelta = wrapDelta(da[2], altAngle)
+    if (Math.abs(altDelta) < Math.abs(delta) || (Math.abs(Math.abs(altDelta) - Math.abs(delta)) <= 1e-12 && db[4] < 0)) {
+      db[2] = altAngle
+      db[3] = -db[3]
+      db[4] = -db[4]
+      delta = altDelta
+    }
+  }
+  const angle = da[2] + delta * t
+  const s = Math.sin(angle), c = Math.cos(angle)
+  const interpScale = (av: number, bv: number) => {
+    if (av > 0 && bv > 0) return clampFinite(lerpNumber(av, bv, t), 0.0001, 1e6)
+    if (av < 0 && bv < 0) return clampFinite(lerpNumber(av, bv, t), -1e6, -0.0001)
+    const raw = clampFinite(lerpNumber(av, bv, t), -1e6, 1e6)
+    if (Math.abs(raw) < 0.0001) return (raw < 0 || (raw === 0 && av + bv < 0)) ? -0.0001 : 0.0001
+    return raw
+  }
+  const sx = interpScale(da[3], db[3])
+  const sy = interpScale(da[4], db[4])
+  const shear = clampFinite(lerpNumber(da[5], db[5], t), -1e4, 1e4)
+  return [
+    clampFinite(c * sx, -1e7, 1e7),
+    clampFinite(s * sx, -1e7, 1e7),
+    clampFinite((c * shear - s) * sy, -1e7, 1e7),
+    clampFinite((s * shear + c) * sy, -1e7, 1e7),
+    clampFinite(lerpNumber(da[0], db[0], t), -1e7, 1e7),
+    clampFinite(lerpNumber(da[1], db[1], t), -1e7, 1e7),
+  ]
 }
 
 type PaintValue = DesignNode['fills'][number]
@@ -502,22 +639,41 @@ function clonePoseValue(pose: Pose): Pose {
 
 function interpolatePaints(a: DesignNode['fills'], b: DesignNode['fills'], t: number): DesignNode['fills'] {
   if (a.length !== b.length) return clonePaints(t < 0.5 ? a : b)
+  const identityMatrix: Matrix = [1, 0, 0, 1, 0, 0]
   return a.map((pa, i) => {
     const pb = b[i]
     if (pa.kind !== pb.kind) return clonePaintValue(t < 0.5 ? pa : pb)
-    return {
-      ...clonePaintValue(pa),
-      color: lerpColor(pa.color, pb.color, t),
-      opacity: Math.min(1, Math.max(0, lerpNumber(pa.opacity, pb.opacity, t))),
-      angle: lerpNumber(pa.angle, pb.angle, t),
-      stops:
-        pa.stops.length === pb.stops.length
-          ? pa.stops.map((sa, si) => ({
-              offset: Math.min(1, Math.max(0, lerpNumber(sa.offset, pb.stops[si].offset, t))),
-              color: lerpColor(sa.color, pb.stops[si].color, t),
-            }))
-          : (t < 0.5 ? pa.stops : pb.stops).map((stop) => ({ ...stop })),
+    const out = clonePaintValue(pa)
+    out.visible = t >= 0.5 ? pb.visible : pa.visible
+    out.color = lerpColor(pa.color, pb.color, t)
+    out.opacity = clampFinite(lerpNumber(pa.opacity, pb.opacity, t), 0, 1)
+    out.angle = mixAngleDeg(pa.angle, pb.angle, t)
+    if (pa.shader !== pb.shader && t >= 0.5) out.shader = pb.shader ? cloneValue(pb.shader) : undefined
+    if (pa.transform || pb.transform) {
+      out.transform = interpolateTransformMatrix(pa.transform ?? identityMatrix, pb.transform ?? identityMatrix, t)
     }
+    out.stops = pa.stops.length === pb.stops.length
+      ? pa.stops.map((sa, si) => ({
+          offset: clampFinite(lerpNumber(sa.offset, pb.stops[si].offset, t), 0, 1),
+          color: lerpColor(sa.color, pb.stops[si].color, t),
+        }))
+      : (t < 0.5 ? pa.stops : pb.stops).map((stop) => ({ ...stop }))
+    if (out.mesh && pa.mesh && pb.mesh && pa.mesh.points.length === pb.mesh.points.length) {
+      out.mesh = {
+        ...out.mesh,
+        points: pa.mesh.points.map((ptA, pi) => {
+          const ptB = pb.mesh ? pb.mesh.points[pi] : ptA
+          return {
+            ...ptA,
+            x: clampFinite(lerpNumber(ptA.x, ptB.x, t), -2, 3),
+            y: clampFinite(lerpNumber(ptA.y, ptB.y, t), -2, 3),
+            color: lerpColor(ptA.color, ptB.color, t),
+            opacity: clampFinite(lerpNumber(ptA.opacity, ptB.opacity, t), 0, 1),
+          }
+        }),
+      }
+    }
+    return out
   })
 }
 
@@ -525,11 +681,22 @@ function interpolateStrokes(a: DesignNode['strokes'], b: DesignNode['strokes'], 
   if (a.length !== b.length) return cloneStrokes(t < 0.5 ? a : b)
   return a.map((sa, i) => {
     const sb = b[i]
-    return {
-      ...cloneStrokeValue(sa),
-      width: Math.max(0, lerpNumber(sa.width, sb.width, t)),
-      paint: interpolatePaints([sa.paint], [sb.paint], t)[0],
+    const out = cloneStrokeValue(sa)
+    out.visible = t >= 0.5 ? sb.visible : sa.visible
+    out.width = clampFinite(lerpNumber(sa.width, sb.width, t), 0, 4096)
+    if (sa.dashOffset !== undefined || sb.dashOffset !== undefined) {
+      out.dashOffset = clampFinite(lerpNumber(sa.dashOffset ?? 0, sb.dashOffset ?? 0, t), -1e7, 1e7)
     }
+    if (sa.sideWeights || sb.sideWeights) {
+      const left = sa.sideWeights ?? [sa.width, sa.width, sa.width, sa.width]
+      const right = sb.sideWeights ?? [sb.width, sb.width, sb.width, sb.width]
+      out.sideWeights = [0, 1, 2, 3].map((idx) =>
+        clampFinite(lerpNumber(left[idx], right[idx], t), 0, 1e4),
+      ) as [number, number, number, number]
+      out.strokeSide = t >= 0.5 ? sb.strokeSide : sa.strokeSide
+    }
+    out.paint = interpolatePaints([sa.paint], [sb.paint], t)[0]
+    return out
   })
 }
 
@@ -538,16 +705,136 @@ function interpolateEffects(a: DesignNode['effects'], b: DesignNode['effects'], 
   return a.map((ea, i) => {
     const eb = b[i]
     if (ea.kind !== eb.kind) return cloneEffectValue(t < 0.5 ? ea : eb)
-    return {
-      ...cloneEffectValue(ea),
-      color: lerpColor(ea.color, eb.color, t),
-      x: lerpNumber(ea.x, eb.x, t),
-      y: lerpNumber(ea.y, eb.y, t),
-      radius: Math.min(1000, Math.max(0, lerpNumber(ea.radius, eb.radius, t))),
-      spread: lerpNumber(ea.spread, eb.spread, t),
-      opacity: Math.min(1, Math.max(0, lerpNumber(ea.opacity, eb.opacity, t))),
-      amount: lerpNumber(ea.amount, eb.amount, t),
+    const out = cloneEffectValue(ea)
+    out.visible = t >= 0.5 ? eb.visible : ea.visible
+    out.color = lerpColor(ea.color, eb.color, t)
+    out.x = clampFinite(lerpNumber(ea.x, eb.x, t), -1e7, 1e7)
+    out.y = clampFinite(lerpNumber(ea.y, eb.y, t), -1e7, 1e7)
+    out.radius = clampFinite(lerpNumber(ea.radius, eb.radius, t), 0, 1000)
+    out.spread = clampFinite(lerpNumber(ea.spread, eb.spread, t), -1e7, 1e7)
+    out.opacity = clampFinite(lerpNumber(ea.opacity, eb.opacity, t), 0, 1)
+    out.amount = ea.kind === 'glass'
+      ? clampFinite(lerpNumber(ea.amount, eb.amount, t), 0, 1000)
+      : clampFinite(lerpNumber(ea.amount, eb.amount, t), -1e7, 1e7)
+    if (ea.motionAngle !== undefined || eb.motionAngle !== undefined) {
+      out.motionAngle = mixAngleDeg(ea.motionAngle ?? 0, eb.motionAngle ?? 0, t)
     }
+    if (ea.shader !== eb.shader && t >= 0.5) out.shader = eb.shader ? cloneValue(eb.shader) : undefined
+    if (out.colorControls && ea.colorControls && eb.colorControls) {
+      const left = ea.colorControls, right = eb.colorControls
+      const tau = Math.PI * 2
+      const hueDelta = ((((right.hue - left.hue + Math.PI) % tau) + tau) % tau) - Math.PI
+      out.colorControls = {
+        ...out.colorControls,
+        brightness: clampFinite(lerpNumber(left.brightness, right.brightness, t), -1, 1),
+        contrast: clampFinite(lerpNumber(left.contrast, right.contrast, t), 0, 4),
+        saturation: clampFinite(lerpNumber(left.saturation, right.saturation, t), 0, 4),
+        hue: clampFinite(left.hue + hueDelta * t, -1e7, 1e7),
+      }
+    }
+    if (out.noise && ea.noise && eb.noise) {
+      const left = ea.noise, right = eb.noise
+      const nextNoise = {
+        ...out.noise,
+        density: clampFinite(lerpNumber(left.density, right.density, t), 0, 1),
+        noiseSize: [
+          clampFinite(lerpNumber(left.noiseSize[0], right.noiseSize[0], t), 0.001, 10000),
+          clampFinite(lerpNumber(left.noiseSize[1], right.noiseSize[1], t), 0.001, 10000),
+        ] as [number, number],
+      }
+      if (left.mode === right.mode) {
+        if (left.secondaryColor !== undefined && right.secondaryColor !== undefined) {
+          nextNoise.secondaryColor = lerpColor(left.secondaryColor, right.secondaryColor, t)
+        } else if (t >= 0.5) {
+          nextNoise.secondaryColor = right.secondaryColor
+        } else {
+          nextNoise.secondaryColor = left.secondaryColor
+        }
+      } else if (t >= 0.5) {
+        nextNoise.mode = right.mode
+        nextNoise.secondaryColor = right.secondaryColor
+      }
+      out.noise = nextNoise
+    }
+    if (out.texture && ea.texture && eb.texture) {
+      out.texture = {
+        ...out.texture,
+        noiseSize: [
+          clampFinite(lerpNumber(ea.texture.noiseSize[0], eb.texture.noiseSize[0], t), 0.001, 10000),
+          clampFinite(lerpNumber(ea.texture.noiseSize[1], eb.texture.noiseSize[1], t), 0.001, 10000),
+        ],
+      }
+    }
+    if (out.zoomBlur && ea.zoomBlur && eb.zoomBlur) {
+      out.zoomBlur = {
+        ...out.zoomBlur,
+        amount: clampFinite(lerpNumber(ea.zoomBlur.amount, eb.zoomBlur.amount, t), 0, 1000),
+        center: [
+          clampFinite(lerpNumber(ea.zoomBlur.center[0], eb.zoomBlur.center[0], t), -1e6, 1e6),
+          clampFinite(lerpNumber(ea.zoomBlur.center[1], eb.zoomBlur.center[1], t), -1e6, 1e6),
+        ],
+      }
+    }
+    if (out.glass && ea.glass && eb.glass) {
+      const la = ea.glass, lb = eb.glass
+      const nextGlass = {
+        ...out.glass,
+        depth: clampFinite(lerpNumber(la.depth, lb.depth, t), 0, 1000),
+        refraction: clampFinite(lerpNumber(la.refraction, lb.refraction, t), 0, 1),
+        dispersion: clampFinite(lerpNumber(la.dispersion, lb.dispersion, t), 0, 1),
+        lightIntensity: clampFinite(lerpNumber(la.lightIntensity, lb.lightIntensity, t), 0, 1),
+        lightAngle: mixAngleDeg(la.lightAngle, lb.lightAngle, t),
+        material: t >= 0.5 ? lb.material : la.material,
+      }
+      if (la.bevelSize !== undefined || lb.bevelSize !== undefined) {
+        nextGlass.bevelSize = clampFinite(lerpNumber(la.bevelSize ?? 1, lb.bevelSize ?? 1, t), 0.001, 1000)
+      }
+      if (la.splay !== undefined || lb.splay !== undefined) {
+        nextGlass.splay = clampFinite(lerpNumber(la.splay ?? 0, lb.splay ?? 0, t), 0, 1)
+      }
+      if (la.tintColor !== undefined && lb.tintColor !== undefined) {
+        nextGlass.tintColor = lerpColor(la.tintColor, lb.tintColor, t)
+      } else {
+        nextGlass.tintColor = t >= 0.5 ? lb.tintColor : la.tintColor
+      }
+      out.glass = nextGlass
+    }
+    if (out.gradientBlur && ea.gradientBlur && eb.gradientBlur) {
+      const la = ea.gradientBlur, lb = eb.gradientBlur
+      const nextGrad = {
+        ...out.gradientBlur,
+        start: [
+          clampFinite(lerpNumber(la.start[0], lb.start[0], t), -1e7, 1e7),
+          clampFinite(lerpNumber(la.start[1], lb.start[1], t), -1e7, 1e7),
+        ] as [number, number],
+        end: [
+          clampFinite(lerpNumber(la.end[0], lb.end[0], t), -1e7, 1e7),
+          clampFinite(lerpNumber(la.end[1], lb.end[1], t), -1e7, 1e7),
+        ] as [number, number],
+        startCount: clampFinite(lerpNumber(la.startCount, lb.startCount, t), 0, 64),
+        endCount: clampFinite(lerpNumber(la.endCount, lb.endCount, t), 0, 64),
+      }
+      if (la.sketch && lb.sketch && la.sketch.shape === lb.sketch.shape && la.sketch.stops.length === lb.sketch.stops.length) {
+        let prevOffset = 0
+        nextGrad.sketch = {
+          ...la.sketch,
+          ellipse: clampFinite(lerpNumber(la.sketch.ellipse, lb.sketch.ellipse, t), 0, 1e6),
+          stops: la.sketch.stops.map((ls, si) => {
+            const rs = lb.sketch ? lb.sketch.stops[si] : ls
+            const offset = clampFinite(lerpNumber(ls.offset, rs.offset, t), prevOffset, 1)
+            prevOffset = offset
+            return {
+              offset,
+              strength: clampFinite(lerpNumber(ls.strength, rs.strength, t), 0, 1),
+            }
+          }),
+        }
+      } else if (t >= 0.5) {
+        nextGrad.sketch = lb.sketch ? cloneValue(lb.sketch) : undefined
+      }
+      out.gradientBlur = nextGrad
+    }
+    return out
   })
 }
 
@@ -952,9 +1239,42 @@ function interpolatePose(a: Pose, b: Pose, t: number, rotationTurns = 0): Pose {
     strokes: interpolateStrokes(a.strokes, b.strokes, t),
     effects: interpolateEffects(a.effects, b.effects, t),
   }
-  if (source.network) base.network = cloneValue(source.network)
+  if (a.network && b.network && a.network.vertices.length === b.network.vertices.length && a.network.edges.length === b.network.edges.length) {
+    const outNet = cloneValue(a.network)
+    for (let i = 0; i < outNet.vertices.length; i++) {
+      outNet.vertices[i].x = clampFinite(lerpNumber(a.network.vertices[i].x, b.network.vertices[i].x, t), -1e7, 1e7)
+      outNet.vertices[i].y = clampFinite(lerpNumber(a.network.vertices[i].y, b.network.vertices[i].y, t), -1e7, 1e7)
+    }
+    for (let i = 0; i < outNet.edges.length; i++) {
+      const ea = a.network.edges[i], eb = b.network.edges[i]
+      if (ea.c1 && eb.c1) {
+        outNet.edges[i].c1 = {
+          x: clampFinite(lerpNumber(ea.c1.x, eb.c1.x, t), -1e7, 1e7),
+          y: clampFinite(lerpNumber(ea.c1.y, eb.c1.y, t), -1e7, 1e7),
+        }
+      }
+      if (ea.c2 && eb.c2) {
+        outNet.edges[i].c2 = {
+          x: clampFinite(lerpNumber(ea.c2.x, eb.c2.x, t), -1e7, 1e7),
+          y: clampFinite(lerpNumber(ea.c2.y, eb.c2.y, t), -1e7, 1e7),
+        }
+      }
+    }
+    base.network = outNet
+  } else if (source.network) base.network = cloneValue(source.network)
   if (source.vectorGeometry) base.vectorGeometry = cloneValue(source.vectorGeometry)
-  if (source.arc) base.arc = { ...source.arc }
+  if (a.arc || b.arc) {
+    const full = { startAngle: 0, sweepAngle: Math.PI * 2, innerRadius: 0 }
+    const aa = a.arc ?? full, bb = b.arc ?? full
+    base.arc = {
+      startAngle: clampFinite(lerpNumber(aa.startAngle, bb.startAngle, t), -1e7, 1e7),
+      sweepAngle: clampFinite(lerpNumber(aa.sweepAngle, bb.sweepAngle, t), -Math.PI * 2, Math.PI * 2),
+      innerRadius: clampFinite(lerpNumber(aa.innerRadius, bb.innerRadius, t), 0, 1),
+    }
+  }
+  if (a.cornerRadius !== undefined || b.cornerRadius !== undefined) {
+    base.cornerRadius = clampFinite(lerpNumber(a.cornerRadius ?? 0, b.cornerRadius ?? 0, t), 0, 1e7)
+  }
   if (a.layoutGap !== undefined && b.layoutGap !== undefined) {
     base.layoutGap = lerpNumber(a.layoutGap, b.layoutGap, t)
   }
