@@ -119,22 +119,38 @@ fn natively_carried_variable(doc: &Document, id: &str) -> bool {
 /// self-consistent, so the export refuses instead of writing a file this
 /// editor cannot reopen.
 pub(super) fn prototype_variables_payload(doc: &Document) -> Result<Option<Value>> {
-    let Some(proto) = doc.prototype.as_ref() else {
-        return Ok(None);
-    };
     let mut refs = BTreeSet::new();
     let mut set_refs = BTreeSet::new();
-    for interactions in proto.interactions.values() {
-        for interaction in interactions {
-            if let Some(condition) = &interaction.condition {
-                refs.insert(condition.variable.clone());
-            }
-            for action in &interaction.actions {
+    let mut collect = |interaction: &crate::prototype::Interaction| {
+        if let Some(condition) = &interaction.condition {
+            refs.insert(condition.variable.clone());
+        }
+        for action in &interaction.actions {
+            collect_prototype_action(action, &mut refs, &mut set_refs);
+        }
+        if let Some(actions) = &interaction.end_actions {
+            for action in actions {
                 collect_prototype_action(action, &mut refs, &mut set_refs);
             }
-            if let Some(actions) = &interaction.end_actions {
-                for action in actions {
-                    collect_prototype_action(action, &mut refs, &mut set_refs);
+        }
+    };
+    if let Some(proto) = doc.prototype.as_ref() {
+        for interactions in proto.interactions.values() {
+            for interaction in interactions {
+                collect(interaction);
+            }
+        }
+    }
+    // Normalized imported instance overrides are stored outside the root
+    // prototype table. Keep raw, non-playable FIG records unchanged.
+    for node in doc.nodes.values() {
+        let Some(instance) = &node.instance else { continue };
+        for fields in instance.overrides.values() {
+            let Some(events) = fields.get("prototypeInteractions").and_then(Value::as_array)
+            else { continue };
+            for event in events {
+                if let Ok(interaction) = serde_json::from_value::<crate::prototype::Interaction>(event.clone()) {
+                    collect(&interaction);
                 }
             }
         }
