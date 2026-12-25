@@ -1,6 +1,7 @@
-import type { Bounds, DesignDocument, Matrix, Point } from './model'
+import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import { apply, boxPoints } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
+import { hasSketchSmartLayout } from './page-edit-scope'
 import { normalizeDegrees } from './selection-handles'
 
 const SKEW = 1e-4
@@ -33,6 +34,17 @@ export function selectionMemberCorners(doc: DesignDocument, id: string, matrix: 
   const local = selectionLocalBounds(doc, id)
   if (![local.x, local.y, local.width, local.height].every(Number.isFinite)) return null
   return boxPoints(local).map(point => apply(matrix, point))
+}
+
+/** Sketch highlights the parent frame with a dashed border. Plain groups have
+ * no frame of their own: their bounds follow their contents, so after moving a
+ * child the outline can sit at the old corner and read as a stale selection
+ * rectangle. Keep the outline for frames, sections, and groups that own
+ * clipping, layout, or component/instance bounds. */
+export function sketchSelectionParentOutlineVisible(doc: DesignDocument, node: DesignNode): boolean {
+  if (node.kind !== 'group') return true
+  return !!(node.clip || node.mask || node.component || node.componentSet || node.instance || node.instanceOrigin ||
+    (node.layout && node.layout.mode !== 'none') || hasSketchSmartLayout(doc, node))
 }
 
 /** Geometry in paint order for the member outlines shared by the overlay

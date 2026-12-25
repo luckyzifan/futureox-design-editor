@@ -41,7 +41,7 @@ import { publishLiveGeometry as publishGeometry, publishLiveRotation } from './c
 import { kernelSpatialDocument } from './kernel/picking'
 import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
 import { cpuGestureChromeHoldsLiveDocument, type CpuGestureChromeHold } from './cpu-gesture-chrome'
-import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } from './selection-outline'
+import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame, sketchSelectionParentOutlineVisible } from './selection-outline'
 import { normalizedPivotPoint, selectionPivotWorld, selectionRotationCenterWorld, selectionRotationFrame } from './selection-pivot'
 import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
 import { canvasOverlayCommands, canvasGpuOverlayOwnsUi } from './canvas-overlay-commands'
@@ -6828,11 +6828,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                 const ids = new Set(chromeSelected.map(entry => entry.id))
                 const containers = new Set(chromeSelected.map(entry => parents.get(entry.id)))
                 return [...containers].map(id => {
-                  if (!id || ids.has(id) || !chromeDocument.nodes[id]) return null
+                  const parent = id ? chromeDocument.nodes[id] : undefined
+                  if (!id || !parent || ids.has(id) || !sketchSelectionParentOutlineVisible(chromeDocument, parent)) return null
                   const entry = chromeScene.entry(id)
                   const corners = entry && selectionMemberCorners(chromeDocument, id, entry.matrix)
                   if (!corners?.length) return null
-                  const parent = chromeDocument.nodes[id]
                   const layout = parent.layout
                   const stack = layout?.mode === 'horizontal' || layout?.mode === 'vertical'
                   const [top, right, bottom, left] = layout?.padding ?? [0, 0, 0, 0]
