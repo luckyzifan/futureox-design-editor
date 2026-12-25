@@ -5,7 +5,7 @@ type Clock = { now(): number; request(callback: FrameRequestCallback): number; c
 /** Absolute-time sampling: browser smooth-scroll duration is not an authored
  * prototype duration. Cancellation never snaps to the old target. */
 export function animatePrototypeScroll(element: ScrollTarget, point: {left:number;top:number}, duration: number,
-  easing: PrototypeEasing | undefined, clock: Clock = {now:()=>performance.now(),request:requestAnimationFrame,cancel:cancelAnimationFrame}) {
+  easing: PrototypeEasing | undefined, clock: Clock = {now:()=>performance.now(),request:callback=>requestAnimationFrame(callback),cancel:id=>cancelAnimationFrame(id)}) {
   const target={left:Math.max(0,Math.min(point.left,element.scrollWidth-element.clientWidth)),
     top:Math.max(0,Math.min(point.top,element.scrollHeight-element.clientHeight))}
   let live=true, request=0
