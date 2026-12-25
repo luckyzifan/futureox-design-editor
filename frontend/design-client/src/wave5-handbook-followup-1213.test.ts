@@ -4,6 +4,7 @@ import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import { emptySystem } from './design-system'
 import { roundSelectionToPixels } from './sketch-pixel-alignment'
+import { selectionParentBounds } from './canvas-view'
 import { localMeasurementSpace } from './canvas-measurement-space'
 import { measureBounds } from './canvas-measurements'
 import { nearestGeometrySnap } from './snap-to-geometry'
@@ -42,12 +43,23 @@ test('#2721 Round to Pixel snaps vector vertices and control handles in layer sp
   const editor = new Editor(doc)
   editor.select([shape.id])
   editor.set({ tool: 'vector' })
+  const before = editor.state.doc
   roundSelectionToPixels(editor)
-  const next = editor.state.doc.nodes[shape.id]
+  const rounded = editor.state.doc
+  const next = rounded.nodes[shape.id]
   expect(next.network!.vertices.map(vertex => [vertex.x, vertex.y])).toEqual([[0, 1], [50, 1], [50, 41]])
   expect(next.network!.edges[0].c1).toEqual({ x: 10, y: 1 })
-  expect(next.transform[4]).toBe(11)
-  expect(next.transform[5]).toBe(10)
+  expect(next.network!.edges[0].c2).toEqual({ x: 41, y: 1 })
+  expect(next.transform).toEqual([1, 0, 0, 1, 10, 10])
+  const tight = selectionParentBounds(rounded, shape.id, next.transform)
+  expect(tight.x).toBeCloseTo(10, 8)
+  expect(tight.y).toBeCloseTo(11, 8)
+  roundSelectionToPixels(editor)
+  expect(editor.state.doc).toBe(rounded)
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+  editor.redo()
+  expect(editor.state.doc).toEqual(rounded)
   editor.dispose()
 })
 
