@@ -13,8 +13,8 @@ import { ColorInput } from './ColorInput'
 import { commitPendingEdits } from './pending-edits'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
-import { instanceDescendantSource } from './components'
-import { sketchSourceDisabledFields } from './sketch-source-overrides'
+import { disabledOverrideFields } from './disabled-override-fields'
+import type { ParentMap } from './geometry'
 import {
   selectionColors,
   replaceSelectionColor,
@@ -29,20 +29,12 @@ import {
 
 function selectionColorOverrideLocked(
   doc: Parameters<typeof isEffectivelyLocked>[0],
+  parents: ParentMap,
   nodeId: string,
   field: string,
 ): boolean {
-  const node = doc.nodes[nodeId]
-  if (!node) return false
-  const owner = node.instanceOrigin ? doc.nodes[node.instanceOrigin.owner] : node.instance ? node : undefined
-  const sourceRoot = owner?.instance ? doc.nodes[owner.instance.componentId] : undefined
-  if (!sourceRoot?.component) return false
-  const sourceNode = node.instanceOrigin
-    ? (instanceDescendantSource(doc, node.id) ?? doc.nodes[node.instanceOrigin.source])
-    : sourceRoot
-  if (!sourceNode) return false
-  const disabled = sketchSourceDisabledFields(doc, sourceRoot, sourceNode.id)
-  if (!disabled.size) return false
+  const disabled = disabledOverrideFields(doc, nodeId, parents)
+  if (!disabled?.size) return false
   const fields = field === 'fills'
     ? ['fillColor', 'tintColor', 'fills']
     : field === 'textRuns'
@@ -235,44 +227,59 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
       // locked descendants instead of failing the entire color batch.
       const editableUses = !selectionLocked
         ? group.uses.filter(use => !isEffectivelyLocked(doc, use.id, parents) &&
-          !selectionColorOverrideLocked(doc, use.id, use.field))
+          !selectionColorOverrideLocked(doc, parents, use.id, use.field))
         : group.uses
       const editableIds = [...new Set(editableUses.map(use => use.id))]
       const allLocked = !selectionLocked && editableIds.length === 0
       const editableGroup = editableUses.length === group.uses.length ? group : { ...group, uses: editableUses }
       const includeGradients = combineOpacity
-      const opacity = !linked ? selectionColorOpacity(doc, editableUses.length ? editableGroup : group, includeGradients) : undefined
+      // Color-variable rows split by paint opacity still expose that opacity
+      // readout/input even though editing the color itself stays linked.
+      const linkedVariableOpacity = linked && !!group.variable && group.opacityKey !== undefined
+      const opacity = !linked || linkedVariableOpacity
+        ? selectionColorOpacity(doc, editableUses.length ? editableGroup : group, includeGradients)
+        : undefined
       const avgOpacity = !linked && opacity === 'mixed' ? selectionColorOpacityAverage(doc, editableUses.length ? editableGroup : group, includeGradients) : undefined
+      // Linked variables/styles on an instance can be replaced directly by a
+      // local instance override instead of rendering a read-only label span.
+      const instanceLinked = linked && group.uses.every(use => {
+        const useNode = doc.nodes[use.id]
+        return !!useNode && (!!useNode.instanceOrigin || !!useNode.instance)
+      })
       const rowKey = `${group.color}\0${group.variable ?? ''}\0${group.styleId ?? ''}\0${group.opacityKey ?? ''}`
       const count = group.uses.length
       const references = locale === 'en' ? `${count} ${count === 1 ? 'reference' : 'references'}` : `${count} 处`
+      const linkedLabel = linked ? <>
+        <span className="linked-color-swatch" aria-hidden="true"
+          style={{ background: swatchPaint(group.color, doc.colorManagement?.documentSpace) ?? group.color }} />
+        <span className="linked-color" title={pathOf(group) || `${paintReadout(group.color)} (${group.color})`}>
+          {!pathOf(group) && <GamutBadge color={group.color} />}
+          {pathOf(group) || paintReadout(group.color)}
+        </span>
+      </> : null
       return <div className="selection-color-row" data-selection-color={group.color} data-selection-opacity={group.opacityKey} key={rowKey}
-        onPointerEnter={() => editor.set({ sketchColorHover: selectionColorLayerIds(group) })}
+        onPointerEnter={() => editor.set({ sketchColorHover: selectionColorLayerIds(group, doc) })}
         onPointerLeave={clearHover}>
-        {linked ? <>
-          <span className="linked-color-swatch" aria-hidden="true"
-            style={{ background: swatchPaint(group.color, doc.colorManagement?.documentSpace) ?? group.color }} />
-          <span className="linked-color" title={pathOf(group) || `${paintReadout(group.color)} (${group.color})`}>
-            {!pathOf(group) && <GamutBadge color={group.color} />}
-            {pathOf(group) || paintReadout(group.color)}
-          </span>
-        </> : allLocked ? <fieldset className="sketch-locked-fieldset" disabled>
-          <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color}
-            opacity={typeof opacity === 'number' ? opacity : undefined}
-            opacityMixed={opacity === 'mixed'}
-            onChange={() => {}} />
-        </fieldset> :
-          <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color}
-            opacity={typeof opacity === 'number' ? opacity : undefined}
-            opacityMixed={opacity === 'mixed'}
-            onChange={(color, nextOpacity) => {
-              if (!editableIds.length) return
-              editor.updateProperties(editableIds, node => {
-                if (nextOpacity !== undefined && Number.isFinite(nextOpacity)) updateSelectionColorOpacity(node, editableGroup, nextOpacity, includeGradients)
-                replaceSelectionColor(node, editableUses, color)
-              }, '修改选区颜色')
-            }} />}
-        {opacity !== undefined && combineOpacity && !allLocked && (
+        {linked && !instanceLinked ? linkedLabel : <>
+          {instanceLinked && linkedLabel}
+          {allLocked ? <fieldset className="sketch-locked-fieldset" disabled>
+            <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color}
+              opacity={typeof opacity === 'number' ? opacity : undefined}
+              opacityMixed={opacity === 'mixed'}
+              onChange={() => {}} />
+          </fieldset> :
+            <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color}
+              opacity={typeof opacity === 'number' ? opacity : undefined}
+              opacityMixed={opacity === 'mixed'}
+              onChange={(color, nextOpacity) => {
+                if (!editableIds.length) return
+                editor.updateProperties(editableIds, node => {
+                  if (nextOpacity !== undefined && Number.isFinite(nextOpacity)) updateSelectionColorOpacity(node, editableGroup, nextOpacity, includeGradients)
+                  replaceSelectionColor(node, editableUses, color, instanceLinked)
+                }, instanceLinked ? '覆盖实例颜色' : '修改选区颜色')
+              }} />}
+        </>}
+        {opacity !== undefined && combineOpacity && !linked && !allLocked && (
           <input
             type="range"
             className="sketch-selection-opacity-slider"
@@ -356,6 +363,6 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
 
 function selectLayersUsingColor(editor: Editor, group: SelectionColor) {
   if (!commitPendingEdits(editor)) return
-  const ids = selectionColorLayerIds(group)
+  const ids = selectionColorLayerIds(group, editor.state.doc)
   if (ids.length) editor.select(ids)
 }
