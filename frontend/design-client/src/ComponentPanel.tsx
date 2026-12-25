@@ -2228,7 +2228,7 @@ export function ComponentPanel({
             return <div className="component-actions">
               <button onClick={() => editor.goToMain(target.id)}>{tr('定位主组件')}</button>
               <button type="button" data-testid="push-instance-changes" disabled={!hasChanges || instanceLocked}
-                onClick={() => editor.change('推送覆盖至主组件', d => { pushInstanceChanges(d, target.id) })}>{pushLabel}</button>
+                onClick={() => editor.change('将更改推送到主组件', d => { pushInstanceChanges(d, target.id) })}>{pushLabel}</button>
               <button disabled={!hasChanges || instanceLocked} onClick={() => editor.resetInstance(n.id)}>
                 {tr(n.id === owner ? '重置全部覆盖' : '重置当前覆盖')}
               </button>

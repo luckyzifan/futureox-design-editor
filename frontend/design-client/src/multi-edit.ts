@@ -7,7 +7,7 @@ import type { AlignCommand } from './align-engine'
 import { uprightTransformPatches, type WorldTransformTarget } from './text-transform'
 import { isEffectivelyLocked } from './layer-lock'
 import { clearBindingOverride } from './components'
-import { updateTextLayerTitle } from './text'
+import { remapTextRunBindings, updateTextLayerTitle } from './text'
 
 /** Resolve the nearest enclosing frame or section ancestor of `id`, if any. */
 export function enclosingFrameId(
@@ -65,14 +65,14 @@ export function multiFramePasteTargets(
   const seen = new Set<string>()
   for (const id of selection) {
     const node = doc.nodes[id]
-    if (!node || node.locked || node.instanceOrigin) continue
+    if (!node || isEffectivelyLocked(doc, id, parents) || node.instanceOrigin) continue
     const targetId =
       node.kind === 'frame' || node.kind === 'section'
         ? id
         : enclosingFrameId(doc, id, parents)
     if (!targetId || seen.has(targetId)) continue
     const targetNode = doc.nodes[targetId]
-    if (!targetNode || targetNode.locked || targetNode.instanceOrigin) continue
+    if (!targetNode || isEffectivelyLocked(doc, targetId, parents) || targetNode.instanceOrigin) continue
     seen.add(targetId)
     targets.push(targetId)
   }
@@ -163,7 +163,7 @@ export function multiFrameLocalTransform(
     mode === 'flip-horizontal' || mode === 'flip-vertical'
   for (const id of ids) {
     const node = doc.nodes[id]
-    if (!node || node.locked || node.instanceOrigin || node.kind === 'section') continue
+    if (!node || isEffectivelyLocked(doc, id, parents) || node.instanceOrigin || node.kind === 'section') continue
     const wm = worldMatrix(doc, id, parents)
     // Sketch groups measure their children at render time; measure the subtree
     // so a stale stored frame cannot misplace the rotation center (#5833).
@@ -193,7 +193,7 @@ export function multiFrameLocalTransform(
   const patches = uprightTransformPatches(doc, targets, parents, { keepFramesUpright, layoutFlips: flips })
   const targetIds = Object.keys(patches)
   if (!targetIds.length && !flips.size) return true
-  editor.change(label, (draft) => {
+  const result = editor.change(label, (draft) => {
     for (const id of targetIds) {
       const target = draft.nodes[id]
       if (!target) continue
@@ -205,7 +205,7 @@ export function multiFrameLocalTransform(
       if (target) mirrorAutoLayoutNode(target, axis, draft)
     }
   })
-  return true
+  return result?.status !== 'rejected'
 }
 
 export type MultiEditTextOutcome = {
@@ -253,6 +253,7 @@ export function editMultiEditText(
       if (node.textRuns?.length) {
         delete node.textRuns
       }
+      remapTextRunBindings(node, [])
       updateTextLayerTitle(node, node.text, previousText)
     }
   }, undefined, undefined, 'user', 'other', undefined, amendLast)

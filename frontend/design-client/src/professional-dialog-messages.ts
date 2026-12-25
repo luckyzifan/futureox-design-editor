@@ -765,6 +765,7 @@ const HISTORY_LABEL_EN: Record<string, string> = {
   '替换组件实例': 'Swap Instance',
   '分离实例': 'Detach Instance',
   '将更改推送到主组件': 'Push Changes to Main Component',
+  '推送覆盖至主组件': 'Push Changes to Main Component',
   '重置实例覆盖': 'Reset Instance Overrides',
   '重置全部更改': 'Reset All Changes',
   '声明内容插槽': 'Declare Content Slot',

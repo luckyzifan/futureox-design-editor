@@ -2473,7 +2473,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       else if (name === 'open-layer-find' || name === 'find-and-replace') {
         if (!shortcutTargetOwnsKeyboard(document.activeElement) && !modalOwnsKeyboard(document.activeElement)) {
-          requestLayerFind(document.activeElement, name === 'find-and-replace' ? 'replace' : 'find')
+          requestLayerFind(document.activeElement, name === 'find-and-replace' && !editor.readOnly && !(uiMode === 'figma' && figmaDevMode()) ? 'replace' : 'find')
         }
       }
       else if (name === 'collapse-layers') {

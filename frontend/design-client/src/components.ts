@@ -22,7 +22,7 @@ import {
   type ComponentProperty,
   type Point,
 } from './model'
-import { importFonts } from './text'
+import { importFonts, reconcilePushedTextPatch } from './text'
 import { importDesignDependencies, remapDesignDependencies } from './design-system'
 import {
   allParents,
@@ -1698,6 +1698,7 @@ function pushNestedInstanceChanges(d: DesignDocument, selected: DesignNode): boo
   const targets = templateMap(d, main.id)
   const allowed = new Set<string>(overrideFields)
   const patches = new Map<string, Record<string, unknown>>()
+  const nestedOverrideBindings = new Map<string, { outerKey: string; bindings: Record<string, string> }>()
   const swaps = new Map<string, string>()
   const remainingOuter = cloneValue(outerInstance)
   const addPatch = (targetId: string, field: string, value: unknown) => {
@@ -1778,6 +1779,10 @@ function pushNestedInstanceChanges(d: DesignDocument, selected: DesignNode): boo
         if (typeof value !== 'string' || !d.nodes[targetId].instance || !d.nodes[value]?.component) continue
         swaps.set(targetId, value)
       } else {
+        if (field === 'bindings' && value && typeof value === 'object' && !Array.isArray(value)) {
+          nestedOverrideBindings.set(targetId, { outerKey, bindings: cloneValue(value as Record<string, string>) })
+          continue
+        }
         if (!allowed.has(field) || field === 'variableModes' || field === 'bindings' ||
             documentStoredOverrideFieldSet.has(field)) continue
         addPatch(targetId, field, value)
@@ -1790,17 +1795,16 @@ function pushNestedInstanceChanges(d: DesignDocument, selected: DesignNode): boo
   }
   if (!patches.size && !swaps.size) return false
   for (const [targetId, patch] of patches) {
-    if (typeof patch.text === 'string') {
-      const length = patch.text.length
-      const runs = (d.nodes[targetId].textRuns ?? [])
-        .filter(run => run.start < length)
-        .map(run => ({ ...run, end: Math.min(run.end, length) }))
-        .filter(run => run.end > run.start)
-      if (runs.length) patch.textRuns = runs
-      else if ('textRuns' in patch) delete patch.textRuns
-      else patch.textRuns = undefined
-    }
+    const nestedBinding = nestedOverrideBindings.get(targetId)
+    reconcilePushedTextPatch(d.nodes[targetId], patch, nestedBinding?.bindings)
     applyNodePatch(d, targetId, patch)
+    if (nestedBinding && remainingOuter.overrides[nestedBinding.outerKey] &&
+        sameInstanceField('bindings', d.nodes[targetId].bindings, remainingOuter.overrides[nestedBinding.outerKey].bindings)) {
+      delete remainingOuter.overrides[nestedBinding.outerKey].bindings
+      if (!Object.keys(remainingOuter.overrides[nestedBinding.outerKey]).length) {
+        delete remainingOuter.overrides[nestedBinding.outerKey]
+      }
+    }
   }
   for (const [targetId, replacement] of swaps) {
     if (d.nodes[targetId].instance?.componentId !== replacement) swapInstance(d, targetId, replacement)
@@ -1906,18 +1910,7 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
   }
   if (!patches.size && !swaps.size) return false
   for (const [targetId, patch] of patches) {
-    // A shorter text value invalidates the old run ranges; the kernel rejects
-    // the whole document when a run extends past the new string.
-    if (typeof patch.text === 'string') {
-      const length = patch.text.length
-      const runs = (d.nodes[targetId].textRuns ?? [])
-        .filter(run => run.start < length)
-        .map(run => ({ ...run, end: Math.min(run.end, length) }))
-        .filter(run => run.end > run.start)
-      if (runs.length) patch.textRuns = runs
-      else if ('textRuns' in patch) delete patch.textRuns
-      else patch.textRuns = undefined
-    }
+    reconcilePushedTextPatch(d.nodes[targetId], patch)
     applyNodePatch(d, targetId, patch)
   }
   for (const [targetId, replacement] of swaps) {
@@ -1955,6 +1948,34 @@ function clearPropertyField(overrides: ComponentInstance['overrides'], keys: Set
     if (!Object.keys(fields).length) delete overrides[path]
   }
 }
+function reconcileTextPropertyBindings(
+  d: DesignDocument,
+  componentId: string,
+  p: ComponentProperty,
+  textValue: string,
+  overrides: ComponentInstance['overrides'],
+  scopePrefix?: string,
+) {
+  if (p.kind !== 'text' || p.unbound) return
+  const targets = templateMap(d, componentId)
+  for (const targetKey of [p.targetKey, ...(p.alsoTargets ?? [])]) {
+    const tpl = targetNode(d, targets, targetKey)
+    if (!tpl || tpl.kind !== 'text') continue
+    if (!tpl.textRuns?.length && !tpl.bindings) continue
+    const overrideKey = scopePrefix ? `${scopePrefix}/${targetKey}` : targetKey
+    const existing = overrides[overrideKey]
+    const patch: Record<string, unknown> = { text: textValue }
+    reconcilePushedTextPatch(tpl, patch)
+    if (Object.hasOwn(patch, 'bindings')) {
+      overrides[overrideKey] = { ...(existing ?? {}), bindings: patch.bindings ?? {} }
+    } else if (existing && Object.hasOwn(existing, 'bindings') &&
+        sameInstanceField('bindings', tpl.bindings, existing.bindings)) {
+      delete existing.bindings
+      if (!Object.keys(existing).length) delete overrides[overrideKey]
+    }
+  }
+}
+
 export function setProperty(
   d: DesignDocument,
   id: string,
@@ -1963,11 +1984,12 @@ export function setProperty(
 ) {
   const n = d.nodes[id]
   if (!n.instance) throw new Error('请选择实例')
-  const props = effectiveComponentProperties(d, n.instance.componentId)
+  const componentId = n.instance.componentId
+  const props = effectiveComponentProperties(d, componentId)
   const p = props[key]
   if (!p) throw new Error('组件属性不存在')
   const field = p.kind === 'text' ? 'text' : p.kind === 'boolean' ? 'visible' : 'swapComponent'
-  const keys = p.unbound ? new Set<string>() : propertyOverrideKeys(d, n.instance.componentId, p)
+  const keys = p.unbound ? new Set<string>() : propertyOverrideKeys(d, componentId, p)
   const alias = parseComponentPropertyVariableAlias(value)
   const unbind = value === null
   if (value !== null && typeof value === 'object' && !alias)
@@ -2012,6 +2034,10 @@ export function setProperty(
       )
       // Legacy/$root-prefixed spellings address the same nested target.
       clearPropertyField(i.overrides, new Set([...keys].map(target => `${o.key}/$root/${target}`)), field)
+      const effectiveText = !alias ? (unbind ? retained : value) : undefined
+      if (typeof effectiveText === 'string') {
+        reconcileTextPropertyBindings(d, componentId, p, effectiveText, i.overrides, o.key)
+      }
     })
   } else {
     editInstance(d, id, (i) => {
@@ -2028,6 +2054,10 @@ export function setProperty(
       else if (unbind) { if (retained !== undefined) i.propertyValues[key] = retained }
       else i.propertyValues[key] = value as string | boolean
       if (keys.size) clearPropertyField(i.overrides, keys, field)
+      const effectiveText = !alias ? (unbind ? retained : value) : undefined
+      if (typeof effectiveText === 'string') {
+        reconcileTextPropertyBindings(d, i.componentId, p, effectiveText, i.overrides)
+      }
     })
     const current = d.nodes[id]
     const nextBindings = { ...(current.bindings ?? {}) }

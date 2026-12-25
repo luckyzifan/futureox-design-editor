@@ -1,6 +1,6 @@
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
-import { applyWholeTextStyle, styleTextRange } from './text'
+import { applyWholeTextStyle, compactEmptyTextRuns, styleTextRange } from './text'
 import { splitFamilyAndStyle, normalizeFamilyKey } from './font-family-groups'
 import { bundledImportFonts, loadBundledTypeface, peekVerifiedBundledFont } from './bundled-import-fonts'
 import { sourceFonts, storeRemappedSourceFonts, type FontResource } from './font-matching'
@@ -190,12 +190,7 @@ export function applyCanvasBoldItalicToggle(
         if (node.text.length > 0) {
           const fonts = styleTextRange(node, 0, node.text.length, { italic: nextActive ? true : undefined }, sourceFonts(draft, node))
           storeRemappedSourceFonts(draft, node.id, fonts)
-          if (node.textRuns) {
-            node.textRuns = node.textRuns.filter(run =>
-              Object.keys(run).some(key => key !== 'start' && key !== 'end' && run[key as keyof typeof run] !== undefined),
-            )
-            if (!node.textRuns.length) delete node.textRuns
-          }
+          compactEmptyTextRuns(node)
         }
       }
     }

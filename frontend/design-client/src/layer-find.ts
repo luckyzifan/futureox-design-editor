@@ -554,7 +554,9 @@ export function canReplaceLayerFindTarget(
   id: string,
   parents: ReadonlyMap<string, string>,
   exclusions?: LayerFindExclusions,
+  readOnly = false,
 ): boolean {
+  if (readOnly) return false
   const excluded = exclusions ?? layerFindExclusions(doc)
   let cache: LayerFindReplaceability | undefined
   if (immutableDocument(doc)) {
@@ -622,7 +624,7 @@ export function replaceLayerFindTextDetailed(
 ): LayerFindReplaceOutcome {
   if (useRegex && layerFindRegexStatus(query, matchCase, wholeWords, true) !== 'ok') return { changed: 0, editable: 0 }
   const pattern = findPattern(query, matchCase, wholeWords, useRegex)
-  if (!pattern || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return { changed: 0, editable: 0 }
+  if (!pattern || editor.readOnly || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return { changed: 0, editable: 0 }
   if (replacement.length > MAX_TEXT_CODE_UNITS) return { changed: 0, editable: 0 }
   const parents = editor.parentMap()
   const before = editor.state.doc
