@@ -46,9 +46,6 @@ export const SKETCH_LAYERS_WIDTH = 230
 /** Shared width shipped before each layout had its own column. */
 export const LEGACY_SHARED_LAYERS_WIDTH = 248
 export type LayersWidths = Readonly<{ figma: number; sketch: number }>
-export function officialLayersWidth(mode: UiMode): number {
-  return mode === 'sketch' ? SKETCH_LAYERS_WIDTH : FIGMA_LAYERS_WIDTH
-}
 export const DEFAULT_LAYERS_WIDTHS: LayersWidths = Object.freeze({ figma: FIGMA_LAYERS_WIDTH, sketch: SKETCH_LAYERS_WIDTH })
 export const FIGMA_INSPECTOR_WIDTH = 241
 export const SKETCH_INSPECTOR_WIDTH = 262
@@ -63,7 +60,6 @@ export const SKETCH_LEFT_PANEL_MIN = 230
 export const SKETCH_RIGHT_PANEL_MIN = 262
 export type InspectorWidths = Readonly<{ figma: number; sketch: number }>
 export const OFFICIAL_INSPECTOR_WIDTHS: InspectorWidths = Object.freeze({ figma: FIGMA_INSPECTOR_WIDTH, sketch: SKETCH_INSPECTOR_WIDTH })
-export function officialInspectorWidth(mode: UiMode) { return OFFICIAL_INSPECTOR_WIDTHS[mode] }
 type PanelVisibility = Readonly<{ leftOpen: boolean; rightOpen: boolean }>
 type PanelVisibilityByMode = Readonly<Record<UiMode, PanelVisibility>>
 const openPanels = Object.freeze({ leftOpen: true, rightOpen: true })

@@ -25,8 +25,6 @@ import {
   transcode_export_png_with_quality,
   transcode_export_png_with_options,
   transcode_export_png_full,
-  inspect_tiff_pages_json,
-  extract_tiff_page_json,
 } from '../generated/design-kernel/design_kernel'
 import { initializeKernelModule, validateKernelDocument, kernelModuleResourceIdentity, kernelResourceSha256 } from './module'
 import { documentStage, DocumentStage } from '../document-lifecycle-diagnostics'
@@ -890,21 +888,6 @@ export function kernelTranscodeExportPngFull(
   }
   return transcode_export_png_full(png, format, scale, JSON.stringify(payload)) as Uint8Array<ArrayBuffer>
 }
-export type TiffPageSummary = { index: number; width: number; height: number }
-export type ExtractedTiffPage = { index: number; width: number; height: number; data: string }
-export function kernelInspectTiffPages(dataUri: string): TiffPageSummary[] {
-  if (!ready) throw new Error('图片内核尚未就绪')
-  return JSON.parse(inspect_tiff_pages_json(dataUri)) as TiffPageSummary[]
-}
-export function kernelExtractTiffPage(
-  dataUri: string,
-  pageIndex: number,
-  colorManagement?: unknown,
-): ExtractedTiffPage {
-  if (!ready) throw new Error('图片内核尚未就绪')
-  const cmJson = colorManagement ? JSON.stringify(colorManagement) : undefined
-  return JSON.parse(extract_tiff_page_json(dataUri, pageIndex, cmJson)) as ExtractedTiffPage
-}
 export function initializePicking(resources?: { wasm: Uint8Array; font: Uint8Array }) {
   // Explicit resources stay on one atomic gate: the caller handed over both
   // byte sources, so readiness still waits for the installed engine exactly
@@ -916,8 +899,8 @@ export function initializePicking(resources?: { wasm: Uint8Array; font: Uint8Arr
   // The 17,772,300-byte bundled NotoSansSC.ttf is off the startup critical
   // path. Readiness publishes after the module commits; the layout font is
   // fetched only when a caller first needs the layout engine. Until then
-  // every engine-dependent entry point keeps its existing fail-closed
-  // 「内核尚未就绪」 semantics, so no call can shape text without the font.
+  // every engine-dependent entry point keeps its fail-closed
+  // "kernel not ready" semantics, so no call can shape text without the font.
   return initialization.run(async (lease) => {
     await initializeKernelModule()
     lease.assertCurrent()
@@ -2160,16 +2143,6 @@ type BinaryVectorEngine = VectorEngine & {
     y: number,
     tolerance: number,
   ) => boolean
-  patch_node_text_utf8?: (
-    nodeId: string,
-    startByte: number,
-    endByte: number,
-    inserted: string,
-  ) => string
-  apply_interaction_transforms_f64?: (
-    nodeIdsNewline: string,
-    matrices: Float64Array,
-  ) => boolean
 }
 
 function callHitDevice(
@@ -2269,47 +2242,6 @@ export function kernelFillWorld(
     return fast(hitNodeJson(n), m0, m1, m2, m3, m4, m5, 0, 0)
   }
   return hit_test_fill_device_json(hitNodeJson(n), JSON.stringify([m0, m1, m2, m3, m4, m5]), 0, 0)
-}
-
-/** Incremental UTF-8 byte-range text patch on a resident `VectorEngine` without
- * re-serializing the entire document JSON across the WASM boundary. */
-export function kernelPatchNodeTextUtf8(
-  engine: VectorEngine,
-  nodeId: string,
-  startByte: number,
-  endByte: number,
-  inserted: string,
-): unknown {
-  const fn = (engine as BinaryVectorEngine).patch_node_text_utf8
-  if (typeof fn !== 'function') {
-    throw new Error('patch_node_text_utf8 ABI unavailable on loaded WASM kernel')
-  }
-  return JSON.parse(fn.call(engine, nodeId, startByte, endByte, inserted))
-}
-
-/** Zero-JSON `Float64Array` batch interaction pose update (`6 * nodeIds.length` elements). */
-export function kernelApplyInteractionTransformsF64(
-  engine: VectorEngine,
-  nodeIds: readonly string[],
-  matricesF64: Float64Array,
-): boolean {
-  const fn = (engine as BinaryVectorEngine).apply_interaction_transforms_f64
-  if (typeof fn === 'function') {
-    return fn.call(engine, nodeIds.join('\n'), matricesF64)
-  }
-  const fallback: Record<string, [number, number, number, number, number, number]> = {}
-  for (let i = 0; i < nodeIds.length; i++) {
-    const o = i * 6
-    fallback[nodeIds[i]!] = [
-      matricesF64[o]!,
-      matricesF64[o + 1]!,
-      matricesF64[o + 2]!,
-      matricesF64[o + 3]!,
-      matricesF64[o + 4]!,
-      matricesF64[o + 5]!,
-    ]
-  }
-  return engine.apply_interaction_transforms(JSON.stringify(fallback))
 }
 
 export function kernelStrokeContours(n: DesignNode): Point[][][] {

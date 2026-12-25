@@ -473,7 +473,7 @@ export class DesktopSession {
       return true
     })
   }
-  /** Home-level duplicate: fresh head read, new id and 副本 name, commit with a
+  /** Home-level duplicate: fresh head read, new id and copy-suffixed name, commit with a
    * null expected revision so SQLite creates the row. The open dirty document
    * syncs only its local SQLite working copy; a bound external .fd is never
    * written, so read-only or externally changed sources still duplicate. */

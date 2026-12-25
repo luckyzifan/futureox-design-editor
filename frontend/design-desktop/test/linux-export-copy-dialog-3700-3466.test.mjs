@@ -437,7 +437,7 @@ test('#5643 Linux multi-layer export folder picker uses the embedded app dialog 
 
     const pngA = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3])
     const pngB = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 4, 5, 6])
-    // Exact request sent by the multi-selection inspector's "导出 2 个图层".
+    // Exact request sent by the multi-selection inspector's "Export 2 layers".
     const pending = handlers.get('save-export-folder')({
       title: '选择导出文件夹',
       files: [

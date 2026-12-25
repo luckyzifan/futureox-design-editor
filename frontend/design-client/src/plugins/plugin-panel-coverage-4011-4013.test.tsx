@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Regression coverage for #4011 (Sketch layout) and #4013 (Figma layout):
-// Linux plugin-host "API 覆盖" rows broke API names mid-identifier, leaving a
+// Linux plugin-host "API coverage" rows broke API names mid-identifier, leaving a
 // single trailing letter on the next line. The panel exposes `<wbr>` wrap
 // points at dot and camelCase boundaries without changing the rendered name.
 import React, { act } from 'react'

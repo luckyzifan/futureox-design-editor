@@ -72,7 +72,7 @@ pub fn default_skills() -> &'static [SkillId] {
 pub fn route_skills(latest: &str, earlier: &str, ctx: &DesignContext) -> Vec<SkillId> {
     // An explicit "answer only / do not modify" instruction always wins over
     // incidental mutation words in the same sentence. The read-only turn must
-    // not route to a write tool just because it mentions 修改.
+    // not route to a write tool just because it mentions a word like "modify".
     if looks_read_only(latest) {
         return vec![SkillId::Critique];
     }

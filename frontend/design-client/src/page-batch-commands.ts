@@ -92,7 +92,3 @@ export function removePagesAtomic(editor: Editor, ids: readonly string[]): boole
   editor.recordLastEditAfterPage(editor.state.page)
   return true
 }
-
-export function canRemovePageIds(doc: DesignDocument, ids: readonly string[]): boolean {
-  return ids.some(id => canDeletePage(doc, id))
-}

@@ -537,7 +537,7 @@ export async function attachMacDmgReadonly(dmgPath, output, dmgSha256, { run = r
   }
   if (attached.status !== 0) {
     // macOS DiskImages rejects a second -mountpoint attach of an already-mounted
-    // DMG with EBUSY ("Resource busy" / "资源忙"). Stage a verified read-only
+    // DMG with EBUSY ("Resource busy"). Stage a verified read-only
     // private copy inside output rather than detaching another session's mount.
     stagedDir = await mkdtemp(path.join(output, 'dmg-image-'))
     stagedImage = path.join(stagedDir, path.basename(dmgPath))

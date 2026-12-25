@@ -2,7 +2,7 @@
 // Issue #3029 (Linux Electron 1440x860, Settings → Design assistant → Models &
 // plans): the preset search placeholder stopped at `Ollam`, the upstream
 // protocol select showed `OpenAI Chat C` and the model placeholder showed
-// `如 glm-5.3 / deeps`. Scrolling did not change them.
+// `glm-5.3 / deeps` (localized prefix). Scrolling did not change them.
 //
 // Root cause reproduced from the production CSS: SettingsDialog is
 // min(680px, 100%) wide and owns a 164px category rail, 20px content padding
@@ -187,7 +187,7 @@ test('#3029 the settings column gives every clipped control its full text width'
     .toBeLessThanOrEqual(controlTextWidth(protocolLabel, geometry, 16))
 
   // The model placeholder lists three ids; at half a card it stopped at
-  // `如 glm-5.3 / deeps`.
+  // `glm-5.3 / deeps` (localized prefix).
   const model = content.querySelector<HTMLInputElement>('input[aria-label="模型名"]')!
   const modelLabel = model.closest('label')!
   expect(model.placeholder).toBe('如 glm-5.3 / deepseek-v4-pro / claude-sonnet-4-5')

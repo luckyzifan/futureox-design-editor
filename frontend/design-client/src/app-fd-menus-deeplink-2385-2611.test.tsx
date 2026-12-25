@@ -212,7 +212,7 @@ it('mounted App in Figma layout wires local futureox-design:// pageLink & deep-l
   })
   expect(capturedEditor!.state.page).toBe(p2.id)
 
-  // 3. External disk .fd modification CONFLICT shows disk conflict banner (NEVER SQLite "本机库已有新版本")!
+  // 3. External disk .fd modification CONFLICT shows disk conflict banner (never the SQLite newer-local-version banner).
   sourceSave.mockResolvedValueOnce({
     status: 'conflict',
     code: 'CONFLICT',

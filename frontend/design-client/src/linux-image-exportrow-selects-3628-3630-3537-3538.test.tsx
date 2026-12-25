@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Focused regression coverage for the Linux native-list reports:
-// #3628 / #3630 inspector image fill "图片适应方式", #3537 Figma export row
-// options "色彩配置", #3538 Sketch export row "前后缀模式".
+// #3628 / #3630 inspector image fill "Fit mode", #3537 Figma export row
+// options "Color profile", #3538 Sketch export row "Affix mode".
 // These are mounted jsdom DOM contracts plus real Editor transactions; they do
 // not claim Linux Electron visual acceptance.
 import React, { act, useState, useSyncExternalStore } from 'react'

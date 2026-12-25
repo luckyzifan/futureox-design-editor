@@ -98,8 +98,6 @@ KERNEL_INPUT_EXCLUDES = (
     # design-color/src/blend.rs gates this with any(test,
     # all(feature = "fast-rgba8", target_os = "macos", target_arch = "aarch64")).
     'design-studio/crates/design-color/src/rgba8_rows.rs',
-    # design-kernel/src/font.rs uses not(target_arch = "wasm32").
-    'design-studio/crates/design-kernel/src/font/local_sources.rs',
     # design-kernel/src/font.rs uses target_os = "macos".
     'design-studio/crates/design-kernel/src/font/macos_outlines.rs',
     # design-kernel/src/lib.rs uses not(target_arch = "wasm32").
@@ -125,7 +123,6 @@ KERNEL_INPUT_EXCLUDES = (
     'design-studio/crates/design-kernel/src/scene_store/node_json.rs',
     'design-studio/crates/design-kernel/src/scene_store/record_node.rs',
     'design-studio/crates/design-kernel/src/scene_store/render_metadata.rs',
-    'design-studio/crates/design-kernel/src/source_bitmap_pixels.rs',
     'design-studio/crates/design-kernel/src/source_compile.rs',
     # source_compile.rs (itself not(target_arch = "wasm32")) declares this
     # for feature = "mapped-source-snapshot".

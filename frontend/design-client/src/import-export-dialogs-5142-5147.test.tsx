@@ -277,20 +277,20 @@ test('#5147 Linux Sketch and Figma menu "Import Sketch / FIG / SVG / PDF" and "A
 
   await renderEditor(makeLinuxDesktop({ openFileDialog }))
 
-  // 1. Sketch layout: "导入 Sketch / FIG / SVG / PDF" invokes desktop openFileDialog and opens the imported SVG.
+  // 1. Sketch layout: "Import Sketch / FIG / SVG / PDF" invokes desktop openFileDialog and opens the imported SVG.
   await clickFileMenuItem('文件菜单', '导入 Sketch / FIG / SVG / PDF')
   await settle(() => openFileDialog.mock.calls.length === 1 && editor?.state.doc.name === 'android-icon')
   expect(openFileDialog).toHaveBeenCalledTimes(1)
   expect(inputClick).not.toHaveBeenCalled()
   expect(editor?.state.doc.name).toBe('android-icon')
 
-  // 2. Sketch layout: "追加到当前画布…" also routes through desktop openFileDialog.
+  // 2. Sketch layout: "Append to current canvas..." also routes through desktop openFileDialog.
   await clickFileMenuItem('文件菜单', '追加到当前画布…')
   await settle(() => openFileDialog.mock.calls.length === 2)
   expect(openFileDialog).toHaveBeenCalledTimes(2)
   expect(inputClick).not.toHaveBeenCalled()
 
-  // 3. Figma layout: "导入 Sketch / FIG / SVG / PDF" also routes through desktop openFileDialog.
+  // 3. Figma layout: "Import Sketch / FIG / SVG / PDF" also routes through desktop openFileDialog.
   await act(async () => {
     interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
     for (let i = 0; i < 20; i++) await Promise.resolve()

@@ -22,14 +22,6 @@ export const MAX_IMAGE_ATTACHMENTS = 4
 export const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024
 const SUPPORTED_IMAGE_MIME_RE = /^image\/(png|jpeg|webp|gif)$/i
 const SUPPORTED_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i
-const VIDEO_MIME_RE = /^video\//i
-const VIDEO_EXT_RE = /\.(mp4|mov|webm|m4v|mkv|avi)$/i
-
-export function isVideoReferenceFile(file: { type?: string; name?: string }): boolean {
-  const mime = typeof file.type === 'string' ? file.type.trim() : ''
-  const name = typeof file.name === 'string' ? file.name.trim() : ''
-  return VIDEO_MIME_RE.test(mime) || VIDEO_EXT_RE.test(name)
-}
 
 export function isSupportedImageAttachmentFile(file: { type?: string; name?: string }): boolean {
   const mime = typeof file.type === 'string' ? file.type.trim() : ''

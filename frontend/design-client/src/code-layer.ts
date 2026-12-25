@@ -81,10 +81,6 @@ export function codeLayerError(value: unknown): string | undefined {
   return undefined
 }
 
-export function validCodeLayer(value: unknown): value is CodeLayer {
-  return codeLayerError(value) === undefined
-}
-
 /** An imported code layer is admitted as executable only when its bounded JS
  * source declares a local render entry point or draws through the sandbox
  * context. Unknown/opaque Figma payloads stay explicit placeholders instead

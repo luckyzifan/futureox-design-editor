@@ -207,7 +207,7 @@
 .text-style-panel .menu-select-trigger {
   max-width: 150px;
 }
-/* Paragraph/alignment/list rows in 分段样式 are plain labels; keep the
+/* Paragraph/alignment/list rows in the paragraph style section are plain labels; keep the
    listbox at its content width like the native select instead of letting the
    trigger's shared `flex-basis: auto; grow: 1` stretch it to 150px. */
 .text-style-panel label:not(.labeled-select) > .menu-select-trigger {
@@ -2085,7 +2085,7 @@ footer button {
   font-size: 11px;
 }
 /* CJK labels can break between any two glyphs, so a shrinking flex item would
-   wrap 笔压 as 笔 / 压. Keep the checkbox and its label together on one line. */
+   wrap the two-glyph pressure label across two lines. Keep checkbox and label on one line. */
 .pencil-controls label.brush-pressure-label {
   flex: none;
   white-space: nowrap;
@@ -2253,7 +2253,7 @@ footer button {
   color: #999;
 }
 /* Keep CJK words in the zoom/pan note whole; the narrow view menu wraps at
-   its spaces and punctuation instead of splitting 缩放 (#3432). */
+   its spaces and punctuation instead of splitting CJK words mid-word (#3432). */
 .view-menu-body > small { word-break: keep-all; overflow-wrap: anywhere; }
 .view-menu-body > button {
   width: 100%;
@@ -2602,8 +2602,8 @@ footer button {
 .node-export-panel .section-title h3 { flex: none; white-space: nowrap; }
 .node-export-title-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; flex: 1 1 auto; min-width: 0; }
 .node-export-title-actions select { flex: 1 1 0; min-width: 0; max-width: 100%; }
-/* #4718: in the Figma inspector, squeezed behind Manage/＋ the presets trigger collapsed
-   below its own caption; keep room for "Presets…"/"预设…" and clip longer preset names.
+/* #4718: in the Figma inspector, squeezed behind Manage/+ the presets trigger collapsed
+   below its own caption; keep room for "Presets…" (and zh-CN equivalent) and clip longer preset names.
    The shared rule stays shrinkable so the Sketch export header keeps fitting (#3483). */
 .node-export-title-actions .menu-select-trigger { flex: 1 1 0; min-width: 0; max-width: 100%; }
 .editor-shell[data-ui-mode="figma"] .node-export-title-actions .menu-select-trigger { min-width: 80px; overflow: hidden; }
@@ -2971,7 +2971,7 @@ footer button {
 .layout-options { margin-top: 6px; color: var(--workspace-muted); font-size: 11px; }
 .layout-options > summary { padding: 3px 0; cursor: pointer; }
 /* Suggestion explanations keep CJK words whole and wrap at their punctuation
-   or spaces instead of splitting 不明确/需要/关系/几何 in the narrow
+   or spaces instead of splitting CJK words mid-word in the narrow
    inspector (#3386). */
 .layout-suggestions :is(p, strong) { word-break: keep-all; overflow-wrap: anywhere; }
 .layout-flow { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; background: var(--workspace-hover); border-radius: 6px; margin: 8px 0; }
@@ -3615,8 +3615,8 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .property-color-popover label.adjust-row { display: grid; grid-template-columns: 78px 1fr 32px; gap: 6px; align-items: center; }
 .property-color-popover input:not([type="range"]):not(.property-color-raw), .property-color-popover select { width: 100%; min-width: 0; box-sizing: border-box; background: #f3f3f3; border: 0; border-radius: 6px; color: inherit; }
 .property-color-popover input[aria-invalid="true"] { outline: 1px solid #fb7185; }
-/* Figma adds a 视频 button to the fill-kind toolbar. Eleven fixed 22px icons
-   exceeded the popover's 234px content width and clipped the last 去掉填充
+/* Figma adds a Video button to the fill-kind toolbar. Eleven fixed 22px icons
+   exceeded the popover's 234px content width and clipped the last Remove fill
    button (#3407). A 26px responsive grid keeps hit targets readable and
    deliberately wraps onto two rows inside the popover (#6126) without
    clipping any fill-kind control. */

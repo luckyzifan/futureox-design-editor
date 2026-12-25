@@ -32,7 +32,7 @@ export function inlinePrototypePreviewChord(event: ChordEvent): boolean {
   return isSpace(event)
 }
 
-/** The current page contains a frame (画板). Sections and other shapes do not count. */
+/** The current page contains a frame (artboard). Sections and other shapes do not count. */
 export function pageHasFrame(doc: DesignDocument, pageId: string): boolean {
   const page = doc.pages.find(item => item.id === pageId)
   if (!page) return false

@@ -35,7 +35,7 @@ type Placement = { left: number; top: number; width: number; maxHeight: number }
 /**
  * Visible rect of the nearest scrolling ancestor (settings content, modal body,
  * dialog body). The menu stays inside it and flips above near the lower edge,
- * so it never overlays a dialog footer such as the 完成 button (#3459, #3460).
+ * so it never overlays a dialog footer such as the Done button (#3459, #3460).
  */
 function scrollBounds(start: HTMLElement): { top: number; bottom: number } | null {
   if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return null

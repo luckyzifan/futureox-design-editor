@@ -183,7 +183,7 @@ export function checkRepoContracts(repoRoot) {
     if (localPathRe.test(content)) add('no-machine-local-paths', rel, 'Detected machine-local user path (/Users/, /home/, or C:\\Users\\)')
   }
 
-  // 8. Markdown relative .md link integrity (outside historical docs/verification and vendored trees).
+  // 8. Markdown relative .md link integrity (outside historical verification and vendored trees).
   const mdFiles = (tracked ?? [
     ...readdirSync(root, { withFileTypes: true }).filter(e => e.isFile() && e.name.endsWith('.md')).map(e => e.name),
     ...walk('docs'),
@@ -195,6 +195,7 @@ export function checkRepoContracts(repoRoot) {
   ]).filter(rel =>
     rel.endsWith('.md') &&
     !rel.startsWith('docs/verification/') &&
+    !rel.startsWith('docs/zh/verification/') &&
     !/(?:^|\/)(?:third-party-notices|licenses|vendor|public)\//i.test(rel) &&
     existsSync(path.join(root, rel)),
   )
@@ -278,7 +279,7 @@ export function checkRepoContracts(repoRoot) {
   // duplicated row lets the table claim two different states for one member.
   const corruptedDocRe = /[\u0000\u000c\ufffd]/
   for (const rel of [
-    'README.md', 'README.zh-CN.md', 'CONTRIBUTING.md',
+    'README.md', 'CONTRIBUTING.md',
     ...walk('docs'), ...walk('testing'),
   ]) {
     if (!rel.endsWith('.md')) continue

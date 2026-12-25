@@ -6,8 +6,6 @@ Original pictures for the repository introduction. They illustrate the current d
 
 An original vector cover using the existing Futureox mark, indigo palette, and path artwork. It is a brand illustration, not an application screenshot. It does not embed a third-party illustration or a font file.
 
-为项目首页原创的矢量封面，沿用现有 Futureox 标识与靛蓝配色。它是品牌插画，不是应用截图。
-
 ## editor-demo.mp4
 
 An 18-second H.264 recording of the live Electron window. It is not a slideshow, a mock, or a stitched set of stills.
@@ -18,7 +16,7 @@ What the clip shows, in order:
 
 1. The local Home screen on a fresh profile.
 2. A new empty design. The status chip reads CPU, with the app's own millisecond counter and a layer count.
-3. The file menu item that opens the built-in exploration canvas (`打开示例画布`).
+3. The file menu item that opens the built-in exploration canvas ("Open sample canvas").
 4. That canvas, from `demo()` in `frontend/design-client/src/model.ts`. The artwork is the repository's own sample.
 5. A short pan, a zoom from 87.8% to 125%, selection of the star, and a drag. The inspector moves the star from X 85, Y 245 to X 165, Y 235. Width and height stay 125. The layers list and the fill chip stay on that star.
 
@@ -42,27 +40,21 @@ The project quick start still asks for Node.js 24+. This capture did not re-chec
 
 The status chip's millisecond figure changed during the session. It is the app's own readout, not a measured frame time, and it is not compared with Figma, Sketch, or any other editor.
 
-界面语言保持默认简体中文。
+The UI language stays on the default Simplified Chinese locale during the capture.
 
 ## workspace.png
 
 Full window from the same recording, at 6.6 seconds: the exploration canvas just opened, both cards visible, zoom 87.8%, status chip on CPU. 1600×980.
 
-同一段录像第 6.6 秒的完整窗口。
-
 ## star-edit.png
 
 Full window from the same recording, at 16.6 seconds: the star is selected and has been dragged. Inspector shows X 165, Y 235, 125×125, fill FFF7E0. 1600×980.
-
-同一段录像第 16.6 秒。星形已被选中并拖动。
 
 ## social-preview.png
 
 A 1280×640 scale-and-crop of `workspace.png` for GitHub's social preview slot. It is the same real frame, not a separate illustration.
 
 `PUT /repos/{owner}/{repo}/social-preview` returned HTTP 404 from this environment, and the repository homepage update returned HTTP 403. The image is committed so it can be uploaded in the repository settings by someone with admin access. The README also shows it.
-
-由 `workspace.png` 等比缩放到 1280 宽后裁成 1280×640。本环境无法通过 GitHub API 把它设成仓库社交预览图。
 
 ## License
 

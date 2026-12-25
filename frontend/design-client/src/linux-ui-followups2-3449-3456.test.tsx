@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 // Linux zh-CN UI follow-ups (#3449 #3450 #3454 #3455 #3456):
-// - #3449 Settings 操作习惯 shortcut profile uses the in-app listbox.
-// - #3450 zh-CN assistant protocol note says 多密钥 instead of 多 Key.
-// - #3454 Settings 画布辅助 界面语言 / 外观 / 界面缩放 use the in-app listbox.
-// - #3455 assistant 类型 / 上游协议 use the in-app listbox inside the dialog.
-// - #3456 zh-CN preset card hints say 密钥 instead of Key.
+// - #3449 Settings shortcut profile uses the in-app listbox.
+// - #3450 zh-CN assistant protocol note uses localized multi-key wording instead of English "Key".
+// - #3454 Settings canvas-assist language / appearance / UI scale use the in-app listbox.
+// - #3455 assistant type / upstream protocol use the in-app listbox inside the dialog.
+// - #3456 zh-CN preset card hints use localized key wording instead of English "Key".
 //
 // jsdom DOM/CSS contracts only: no Linux Electron window, pixel layout or
 // OS popup rendering is claimed here.
@@ -156,7 +156,7 @@ test('#3454 画布辅助 界面语言 / 画布 / 界面缩放 use in-app listbox
   expect(interfacePreference.getSnapshot().locale).toBe('en')
   expect(language.textContent).toContain('English')
 
-  // Sketch layout adds the 画布 (canvas) appearance listbox on the same row style.
+  // Sketch layout adds the canvas appearance listbox on the same row style.
   await act(async () => { interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch' }) })
   const canvas = panel.querySelector<HTMLButtonElement>('[data-testid="sketchCanvas"]')!
   expect(canvas.getAttribute('role')).toBe('combobox')

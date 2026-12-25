@@ -2,7 +2,7 @@
 // Regression coverage for Linux zh-CN follow-up UI issues #3459-#3463:
 // routing/privacy selects use the shared in-app listbox (AppSelect) portaled in
 // the settings dialog and flip inside the scroll content so they never cover
-// 完成; zh wording drops English Token/Auto/Ask/Plan; print preview captions
+// Done; zh wording drops English Token/Auto/Ask/Plan; print preview captions
 // wrap instead of truncating with an ellipsis.
 //
 // jsdom/DOM and CSS contracts only: no Linux Electron window or pixel run.
@@ -121,7 +121,7 @@ test('#3459/#3460 routing selects flip above inside the settings content instead
       <footer className="settings-footer"><button type="button">完成</button></footer>
     </div>,
   )
-  // .settings-content spans y 100..540; the footer with 完成 starts at 540.
+  // .settings-content spans y 100..540; the footer with Done starts at 540.
   const footerTop = 540
   const permission = mount!.querySelector<HTMLButtonElement>('button[aria-label="默认写入权限模式"]')!
   await act(async () => { permission.click() })

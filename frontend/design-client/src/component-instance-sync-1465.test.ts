@@ -102,7 +102,7 @@ test('reproduces #1465: text component instance at (122, 102) after open page ma
     maskChain: 'start',
   })
 
-  // 2. Paste/insert "Hello 中文" at (10, 10), 240x32, fontSize 28, #818cf8 fill, then create main component.
+  // 2. Paste/insert mixed-CJK text at (10, 10), 240x32, fontSize 28, #818cf8 fill, then create main component.
   const hello = node('text', 10, 10, 240, 32)
   hello.text = 'Hello 中文'
   hello.fontSize = 28
@@ -122,7 +122,7 @@ test('reproduces #1465: text component instance at (122, 102) after open page ma
   })
   expect(editor.state.doc.nodes[mainId].component).toBeDefined()
 
-  // 3. Click "创建实例" -> editor.insertComponent(mainId) places instance at X 122, Y 102, 240x32.
+  // 3. Click Create Instance -> editor.insertComponent(mainId) places instance at X 122, Y 102, 240x32.
   const instanceId = editor.insertComponent(mainId)
   const instBox = { x: 122, y: 102, width: 240, height: 32 }
   const instAfterCreate = editor.state.doc.nodes[instanceId]
@@ -136,7 +136,7 @@ test('reproduces #1465: text component instance at (122, 102) after open page ma
   const helloKey = editor.state.doc.nodes[hello.id].componentKey!
   expect(originNode(editor.state.doc, instanceId, helloKey).text).toBe('Hello 中文')
 
-  // Immediately after creating the instance, (122, 102) must render "Hello 中文" glyphs (not an empty box),
+  // Immediately after creating the instance, (122, 102) must render mixed-CJK text glyphs (not an empty box),
   // while maskedBar's overflow at (10, 50) remains clipped by maskBase.
   const rgbaInitial = renderPageRgba(editor.state.doc, pageId)
   const initialInstStats = countRegionColors(rgbaInitial, instBox)
@@ -159,7 +159,7 @@ test('reproduces #1465: text component instance at (122, 102) after open page ma
   expect(lease).not.toBeNull()
   expect(editor.previewProperty(lease!, { color: '#22c55e' })).toBe('preview')
 
-  // Live preview already updates both main component and instance pixels to #22C55E + "Hello 中文".
+  // Live preview already updates both main component and instance pixels to #22C55E + CJK text.
   const rgbaPreview = renderPageRgba(editor.state.doc, pageId)
   const previewMain = countRegionColors(rgbaPreview, mainBox)
   const previewInst = countRegionColors(rgbaPreview, instBox)

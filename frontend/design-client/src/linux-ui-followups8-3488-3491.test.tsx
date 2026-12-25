@@ -166,7 +166,7 @@ test('#3488 Sketch smart layout, character style, text sizing and text dropdowns
   expect(styleTrigger.dataset.value).toBe('')
   expect(styleTrigger.textContent).toBe('无字符样式')
 
-  // Width 适应 updates sizing and wrap mode.
+  // Width Fit updates sizing and wrap mode.
   click(sizing.querySelector<HTMLButtonElement>('button[aria-label="宽度模式"]')!)
   const widthMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="宽度模式"]')!
   expect(options(widthMenu)).toEqual([['fixed', '固定'], ['hug', '适应']])

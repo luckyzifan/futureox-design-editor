@@ -74,7 +74,7 @@ pub(crate) fn utf16_grapheme_prefix(sample_text: &str, max_units: usize) -> Vec<
 /// Resolve an Android system font file path, TTC collection index and NDK
 /// matched-run length for a generic/system family (`"sans-serif"`, `"serif"`,
 /// `"monospace"`), CSS weight (`100..=900`), italic style, and representative
-/// text sample (e.g. `"永"` or `"A"`). Returns `None` on non-Android platforms
+/// text sample (e.g. U+6C38 or `"A"`). Returns `None` on non-Android platforms
 /// or pre-API-29 devices.
 pub fn android_match_system_font(
     family: &str,

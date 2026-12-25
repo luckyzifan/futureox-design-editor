@@ -207,7 +207,7 @@ for (const uiMode of ['sketch', 'figma'] as const) {
     expect(editor!.state.doc.nodes[mask.id].maskChain).toBe(uiMode === 'sketch' ? 'start' : undefined)
     expect(trigger.querySelector('.app-select-label')?.textContent).toBe('透明度')
 
-    // The 轮廓 option follows the original value mapping per layout.
+    // The Outline option follows the original value mapping per layout.
     await act(async () => trigger.click())
     const reopened = maskMenu()!
     const outlineValue = uiMode === 'sketch' ? 'shape' : 'outline'

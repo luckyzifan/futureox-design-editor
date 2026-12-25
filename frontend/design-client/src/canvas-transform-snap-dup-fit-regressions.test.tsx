@@ -781,7 +781,7 @@ test('#2791 first ⌘D duplicates top-level plain rectangle in-place in both Ske
     repeat: false, isComposing: false, defaultPrevented: false, target: null, preventDefault() {},
   }, { profile: uiMode === 'sketch' ? 'sketch-like' : 'figma-like', platform: 'mac', uiMode })
 
-  // 1. Sketch mode: first ⌘D on top-level QA Rotate -> (160, 116), "QA Rotate备份", undo restores the source selection.
+  // 1. Sketch mode: first Cmd+D on top-level QA Rotate -> (160, 116) with zh-CN copy suffix; undo restores source selection.
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
   editor.load(structuredClone(doc))
   editor.select([rect.id])

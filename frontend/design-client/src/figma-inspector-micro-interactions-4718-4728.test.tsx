@@ -163,7 +163,7 @@ test('#4718 a low trigger keeps the effects menu inside a 900px viewport on whol
   doc.nodes[rect.id] = rect
   doc.pages[0].children = [rect.id]
   await mountInspector(doc)
-  // Fixed geometry for a 1440x900 window with the ＋ trigger near the bottom.
+  // Fixed geometry for a 1440x900 window with the + trigger near the bottom.
   const ROW = 28, PAD = 5, BORDER = 1
   const descriptors: [object, string, PropertyDescriptor | undefined][] = []
   const define = (target: object, name: string, descriptor: PropertyDescriptor) => {

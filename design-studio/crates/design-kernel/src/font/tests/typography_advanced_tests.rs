@@ -189,7 +189,7 @@ fn hanging_punctuation_outdents_opening_and_closing_punctuation_respecting_align
         "letter before period aligns flush at box right edge"
     );
 
-    // 3. CJK opening bracket 「 and closing period 。
+    // 3. CJK opening bracket (U+300C) and closing period (U+3002)
     let cjk_open = fonts
         .node_layout(
             &text_node(

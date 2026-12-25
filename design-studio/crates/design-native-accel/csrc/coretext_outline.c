@@ -42,7 +42,7 @@ static void init_pingfang_face(CachedCoreTextFace *out, CGFloat size, const char
     out->valid = false;
     CTFontRef base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, CFSTR("zh-Hans"));
     if (!base) return;
-    CFStringRef sample = CFSTR("\xE7\xB3\xBB"); /* "系" UTF-8 */
+    CFStringRef sample = CFSTR("\xE7\xB3\xBB"); /* U+7CFB UTF-8 */
     CTFontRef font = CTFontCreateForString(base, sample, CFRangeMake(0, 1));
     CFRelease(base);
     if (!font) return;

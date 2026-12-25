@@ -3244,7 +3244,7 @@ impl FigImporter<'_> {
             Some("BOTTOM") => style.vertical_align = "bottom".into(),
             Some(other) => untranslated.push(format!("textAlignVertical={other}")),
         }
-        // 21 号/23 号 C1 font_features: native fontVariant* fields and toggled
+        // Doc 21/23 C1 font_features: native fontVariant* fields and toggled
         // OpenType features map directly onto the kernel's harfbuzz-syntax list.
         let push_feature = |features: &mut Vec<String>, tag: &str, on: bool| {
             let off = format!("-{tag}");

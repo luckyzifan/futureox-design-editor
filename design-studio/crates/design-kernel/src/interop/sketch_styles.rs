@@ -51,7 +51,7 @@ pub(super) fn bool_at(v: &Value, key: &str) -> bool {
     sketch_bool(v.get(key)).unwrap_or(false)
 }
 
-/// 22 号字典 §1 import side: the archived point type is the author's explicit
+/// 22-sketch-json-dictionary.md §1 import side: the archived point type is the author's explicit
 /// handle constraint, independent of the current tangent shape. `0` (None) and
 /// any unknown code carry no constraint the kernel can express, so they stay
 /// unclaimed and the geometry alone keeps deciding.
@@ -528,7 +528,7 @@ pub(super) fn adaptable_is_adaptable(color: &Value) -> bool {
 
 /// Record one color slot's fidelity payloads: the raw MSAdaptableColor JSON
 /// (`sketchAdaptableColor.<slot>`) and/or the swatch reference
-/// (`sketchSwatchID.<slot>`, 05-style.md §3 swatchID 关联).
+/// (`sketchSwatchID.<slot>`, 05-style.md §3 swatchID link).
 pub(super) fn adaptable_collect_color(out: &mut Vec<(String, String)>, slot: &str, color: &Value) {
     if adaptable_is_adaptable(color) {
         out.push((

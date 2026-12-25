@@ -233,7 +233,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     }),
   )
   rememberDocumentEditor(editor)
-  // Sketch 插入 > 图片… (#3412): use the host's localized picker on Linux
+  // Sketch Insert > Image… (#3412): use the host's localized picker on Linux
   // instead of Chromium's native Open Files dialog; the hidden input remains
   // as the browser/test fallback.
   const pickImageFiles = async () => {

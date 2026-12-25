@@ -33,14 +33,6 @@ export function embeddedRasterUri(
   return isEmbeddedRasterUri(table[value]) ? table[value] : undefined
 }
 
-/** True when the image URI is an embedded raster after resolving fd-raster. */
-export function isDocumentEmbeddedRaster(
-  doc: Pick<DesignDocument, 'designSystem'>,
-  value: string | undefined,
-): boolean {
-  return embeddedRasterUri(doc, value) !== undefined
-}
-
 /** Resolve every paint image reference in a disposable document copy for
  * read-only consumers (SVG export, thumbnails) that cannot emit fd-raster. */
 export function materializeRasterReferences(doc: DesignDocument): DesignDocument {

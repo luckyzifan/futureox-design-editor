@@ -4,7 +4,7 @@ export type NativeSourceBadgeStatus = {
   total: number
 }
 
-/** Badge copy for the full-board canvas. A ready receipt is not “清晰” when
+/** Badge copy for the full-board canvas. A ready receipt is not "Sharp" when
  * the picture on screen is a reprojected older frame, and “0 / N” is not
  * useful while that frame is still what the user sees. */
 export function nativeSourceBadgeText(status: NativeSourceBadgeStatus, flags: {

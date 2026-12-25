@@ -941,15 +941,6 @@ export function applyPreviewPromptEdit(
   }
 }
 
-/** Compute the original text content of the selected element using the same
- * source scanner as edits, so point-and-edit forms show the right value. */
-export function previewElementText(source: CodePreviewSource, target: PreviewElementTarget): string | null {
-  const parsed = parseHtmlElements(source.html)
-  const element = findPreviewElement(parsed, target)
-  if (!element) return null
-  return directText(source.html.slice(element.contentStart, element.contentEnd)).slice(0, CODE_PREVIEW_LIMITS.maxSelectedText)
-}
-
 export const CODE_PREVIEW_CHANNEL = 'futureox-code-preview'
 export const CODE_PREVIEW_PROTOCOL_VERSION = 1
 export const INTERACTIVE_PREVIEW_SANDBOX = 'allow-scripts'

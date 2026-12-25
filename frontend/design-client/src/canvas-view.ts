@@ -108,7 +108,7 @@ export function sameLiveGeometry(a: LiveGeometry | null, b: LiveGeometry | null)
 export function parentBounds(n: DesignNode): Bounds {
   return bounds(boxPoints(localBounds(n)).map((p) => apply(n.transform, p)))
 }
-/** Clockwise degrees of an affine x-axis. This is the inspector "旋转 °" value.
+/** Clockwise degrees of an affine x-axis. This is the inspector "Rotation °" value.
  * Positive is clockwise on the y-down canvas, matching Mac Figma and
  * `figma_rotation::clockwise_degrees`. */
 export function clockwiseDegrees(matrix: Matrix) {

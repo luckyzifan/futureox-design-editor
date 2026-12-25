@@ -243,7 +243,7 @@ test('#2313: SVG text preserves font-family stack, bold/bolder/lighter weights, 
       'Georgia',
     ])
 
-    // "匹配文档原字体" resolves available fonts and leaves unavailable ones listed.
+    // "Match source document fonts" resolves available fonts and leaves unavailable ones listed.
     const matched = matchSourceFontsInDocument(doc, new Map([
       ['Helvetica', { id: 'font-helvetica', resource: { family: 'Helvetica', data: 'AA==', postscript: 'Helvetica' } }],
       ['PingFang SC', { id: 'font-pingfang', resource: { family: 'PingFang SC', data: 'AQ==', postscript: 'PingFangSC-Regular' } }],

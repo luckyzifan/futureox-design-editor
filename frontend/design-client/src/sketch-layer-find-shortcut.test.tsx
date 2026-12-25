@@ -1,7 +1,7 @@
 // jsdom keyboard and React state only. This does not run Electron, macOS, or a
 // real Sketch window. 117.sketch and test.sketch in this checkout are Git LFS
 // pointers, so the document below recreates the layer names from issue #496:
-// image.png (117) and 编组 36 (test), on two pages.
+// image.png (117) and Group 36 (test), on two pages.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
 import { act } from 'react'

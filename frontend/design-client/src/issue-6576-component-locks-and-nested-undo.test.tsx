@@ -93,7 +93,7 @@ describe('#6576 Component lock guards, slot ancestor-lock filtering/i18n, and Sk
 
     const editor = makeEditor(doc)
 
-    // 1. Locked master component: "添加变体" & master "暴露嵌套实例" disabled; engine.addVariant blocked.
+    // 1. Locked master component: "Add variant" & master "Expose nested instances" disabled; engine.addVariant blocked.
     editor.select([compA.id])
     await render(
       <PendingEditContext.Provider value={editor}>
@@ -108,7 +108,7 @@ describe('#6576 Component lock guards, slot ancestor-lock filtering/i18n, and Sk
     expect(editor.state.doc.pages[0].children).toContain(compA.id)
     expect(Object.values(editor.state.doc.nodes).some(n => n.componentSet && n.children.includes(compA.id))).toBe(false)
 
-    // 2. Locked component set: "暴露嵌套实例" checkbox disabled and guarded.
+    // 2. Locked component set: "Expose nested instances" checkbox disabled and guarded.
     editor.select([btnSet.id])
     await render(
       <PendingEditContext.Provider value={editor}>

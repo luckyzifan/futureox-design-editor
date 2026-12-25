@@ -397,23 +397,6 @@ pub fn document_from_canvas(
     document_from_canvas_with_images(tree, shared, kiwi_blobs, None, Vec::new())
 }
 
-/// `generator` is the optional `meta.json` author marker. Futureox writes
-/// `PERCENT 100` only for Auto line height (an authored 100% is `RAW 1.0`),
-/// so its own archives can restore Auto without the native derived-text cache.
-pub fn document_from_canvas_generated(
-    tree: &Value,
-    images: BTreeMap<String, Vec<u8>>,
-    kiwi_blobs: Vec<Vec<u8>>,
-    generator: Option<&str>,
-    retained_animations: Vec<crate::animation::Clip>,
-) -> Result<Document, Error> {
-    let shared = images
-        .into_iter()
-        .map(|(k, v)| (k, std::sync::Arc::new(v)))
-        .collect();
-    document_from_canvas_with_images(tree, shared, kiwi_blobs, generator, retained_animations)
-}
-
 fn document_from_canvas_with_images(
     tree: &Value,
     images: BTreeMap<String, std::sync::Arc<Vec<u8>>>,

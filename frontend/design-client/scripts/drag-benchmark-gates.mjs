@@ -5,7 +5,7 @@ import { isAbsolute } from 'node:path'
 // plans and the per-variant playbook text. No Electron, no document model, no
 // kernel imports, so `node --test` can verify every decision without a desktop
 // build. The first large pan also has its own release budget in
-// docs/verification/DRAG_FRAME_BUDGET_GATES.zh-CN.md.
+// docs/testing/DRAG_FRAME_BUDGET_GATES.md.
 
 export class UsageError extends Error {}
 
@@ -25,7 +25,7 @@ export const DRAG_RELEASE_MS = Object.freeze({ 3000: 150, 20000: 400 })
 export const RAF_ASSERTED_COUNTS = Object.freeze([3000])
 export const RAF_ASSERTED_VARIANTS = Object.freeze(['single'])
 export const SPIKE_ASSERTED_TIER_HZ = Object.freeze([60])
-export const THRESHOLD_SOURCE = 'docs/verification/DRAG_FRAME_BUDGET_GATES.zh-CN.md'
+export const THRESHOLD_SOURCE = 'docs/testing/DRAG_FRAME_BUDGET_GATES.md'
 export const SAMPLING_METHOD = 'Each of 3 rounds records requestAnimationFrame timestamps around 24 pointer steps. Rounds 2–3 supply interpolated P50/P95, strict spike counts and worst warm releaseMs. Each release runs from pointer-up to the native precise frame. firstReleaseMs reports round 1 separately and is gated for the 3000-leaf 100-layer drag and 20000-leaf hand pan.'
 
 export const DRAG_BENCHMARK_USAGE = [

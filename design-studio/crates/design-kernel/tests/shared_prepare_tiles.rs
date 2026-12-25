@@ -1,6 +1,6 @@
 //! A wider prepare window retains flattened geometry for the whole request.
 //! `flatten_for_fill` turns curves outside that window into chords, so the
-//! published node rect can change. Tile 0 of `01有料素材 (Copy).fig` moved
+//! published node rect can change. Tile 0 of the 01-material-sample (Copy) `.fig` fixture moved
 //! `fig-0-8200` from `{x:427,y:131,w:87,h:195}` to `{x:427,y:90,w:87,h:236}`
 //! while the transform origin stayed `(433, 97)`. Emission must match the
 //! per-tile guard. The low-zoom local window stays the display default.

@@ -45,13 +45,6 @@ export function recordShortcutComboDetailed(event: ShortcutKey, platform: Shortc
   return isShortcutCombo(combo) ? { ok: true, combo } : { ok: false, reason: 'unsupported-key', key: recordedKeyLabel(event) }
 }
 
-/** Capture one key chord in the same canonical form as shortcutBindings(). */
-export function recordShortcutCombo(event: ShortcutKey, platform: ShortcutPlatform = shortcutPlatform()): string | undefined {
-  const result = recordShortcutComboDetailed(event, platform)
-  return result.ok ? result.combo : undefined
-}
-
-
 type ReservedShortcutRule = Readonly<{
   combo: string
   command: string

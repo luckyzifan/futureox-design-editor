@@ -5,6 +5,7 @@ fn max_host_fonts() -> usize { crate::capacity::host_font_count_limit() }
 fn max_host_font_bytes() -> usize { crate::capacity::host_font_bytes_limit() }
 fn max_host_font_total_bytes() -> usize { crate::capacity::host_font_total_bytes_limit() }
 fn max_platform_fonts() -> usize { crate::capacity::platform_font_count_limit() }
+#[cfg(not(target_arch = "wasm32"))]
 fn max_platform_families() -> usize { crate::capacity::platform_family_limit() }
 fn max_platform_payload_bytes() -> usize { crate::capacity::platform_font_payload_limit() }
 

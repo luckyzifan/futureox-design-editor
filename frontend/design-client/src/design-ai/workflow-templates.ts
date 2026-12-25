@@ -187,10 +187,6 @@ export function listWorkflowTemplates(): WorkflowTemplate[] {
   return readStoredTemplates().sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
-export function getWorkflowTemplate(id: string): WorkflowTemplate | undefined {
-  return readStoredTemplates().find(item => item.id === id)
-}
-
 export function listDocumentLibraries(doc: Pick<DesignDocument, 'designSystem'>): WorkflowTemplateLibraryRef[] {
   return Object.entries(doc.designSystem?.libraries ?? {}).map(([id, library]) => ({ id, name: library.name || id }))
 }

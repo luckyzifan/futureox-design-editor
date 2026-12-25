@@ -1631,7 +1631,7 @@ pub(super) fn shape_path_curve_points(
     Ok(points)
 }
 
-/// 22 号字典 §1 export side: derive curveMode from the handle geometry at
+/// 22-sketch-json-dictionary.md §1 export side: derive curveMode from the handle geometry at
 /// one vertex. c1 is the outgoing handle (curveFrom), c2 the incoming one
 /// (curveTo). No handles → 1 (Straight); two handles collinear with the
 /// vertex → 2 (Mirrored) when equally long, 3 (Asymmetric) otherwise; a
@@ -1675,7 +1675,7 @@ pub(super) fn override_object_to_sketch(
 }
 
 /// Resolve MSJSONFileReference overrides into self-contained image URIs
-/// (22 号字典 §5). For a missing blob, return None so the caller keeps
+/// (22-sketch-json-dictionary.md §5). For a missing blob, return None so the caller keeps
 /// the raw reference and reports the gap. Preserve native color and
 /// layerStyle dictionaries verbatim including their _class fields.
 pub(super) fn sketch_override_value_from_native(
@@ -1702,7 +1702,7 @@ pub(super) fn sketch_override_value_from_native(
         .map(Value::String)
 }
 
-/// 22 号字典 §5 export side: one object-typed override value → its native
+/// 22-sketch-json-dictionary.md §5 export side: one object-typed override value → its native
 /// Sketch payload. Native archived dicts (color overrides, image file
 /// references, layerStyle style objects) carry `_class` and pass through
 /// verbatim; kernel paint objects convert — solid fills through
@@ -2437,7 +2437,7 @@ pub(super) fn export_prepared_layer(
     let node = restored_node.as_ref();
     let world = parent.concat(node.map_or_else(Transform::default, |n| n.transform));
     let mut layer = Map::new();
-    // Class refinement beyond pure kind (21 号 P1-5/P1-9): component frames
+    // Class refinement beyond pure kind (doc 21 P1-5/P1-9): component frames
     // are symbol masters (as are native-imported masters, which carry their
     // symbolID in bindings but no kernel component payload), instances are
     // symbol instances, boolean groups are shape groups — all native Sketch
@@ -3543,7 +3543,7 @@ pub(super) fn export_prepared_layer(
                 layer.insert("resizesContent".into(), json!(false));
                 export_sketch_layout_grids(doc, id, n, &mut layer, &mut lossy);
                 if class == "symbolMaster" {
-                    // 21 号 P1-5: master export. overrideProperties needs the
+                    // Doc 21 P1-5: master export. overrideProperties needs the
                     // authoring-side property inventory which the kernel
                     // models differently (Component.properties/variants);
                     // that payload travels in userInfo for lossless trips.
@@ -3628,8 +3628,8 @@ pub(super) fn export_prepared_layer(
                 }
             }
             "symbolInstance" => {
-                // 21 号 P1-5: instance export with the override tree
-                // (22 号字典 §5 syntax: "ancestor/layerID_field", bare names
+                // Doc 21 P1-5: instance export with the override tree
+                // (22-sketch-json-dictionary.md §5 syntax: "ancestor/layerID_field", bare names
                 // import back with the "self" path key).
                 if let Some(inst) = &n.instance {
                     layer.insert(
@@ -3792,7 +3792,7 @@ pub(super) fn export_prepared_layer(
                             };
                             let exported = match &native_value {
                                 Value::String(s) => {
-                                    // 22 号字典 §5 image 覆盖: a data-URI string
+                                    // 22-sketch-json-dictionary.md §5 image override: a data-URI string
                                     // under an `*_image` field archives as an
                                     // images/ blob plus a file reference.
                                     if field.ends_with("_image")
@@ -4185,7 +4185,7 @@ pub(super) fn export_prepared_layer(
                 }
             }
             "text" => {
-                // P0-2: full multi-run attributed string (22 号字典 §4 key
+                // P0-2: full multi-run attributed string (22-sketch-json-dictionary.md §4 key
                 // set). Kernel run offsets are UTF-16 already, so
                 // {location, length} pass through untouched.
                 let style = n.text_style.as_ref();
@@ -4232,7 +4232,7 @@ pub(super) fn export_prepared_layer(
                     .filter(|k| *k != 0.)
                     .unwrap_or_default();
                 let alignment = style.map(|s| s.align.as_str()).unwrap_or("start");
-                // 22 号字典 §4: run-level keys without a kernel slot ride
+                // 22-sketch-json-dictionary.md §4: run-level keys without a kernel slot ride
                 // bindings and are written back onto every segment.
                 let vertical_alignment = Some(
                     match style.map(|s| s.vertical_align.as_str()).unwrap_or("top") {
@@ -4641,7 +4641,7 @@ pub(super) fn export_prepared_layer(
                 layer.insert("textBehaviour".into(), json!(behaviour));
                 // lineSpacingBehaviour: stored binding wins; a custom line
                 // height (written as fixed min/maxLineHeight above) derives
-                // 3 (自定义), everything else keeps the fig2sketch default 2
+                // 3 (custom), everything else keeps the fig2sketch default 2
                 // ("more or less a version number", sketchformat/text.py).
                 let spacing_behaviour = n
                     .bindings
@@ -6502,7 +6502,7 @@ pub(super) fn encode_sketch(
         _ => 0,
     };
 
-    // P1-6: shared style containers (22 号字典 §6: document.json
+    // P1-6: shared style containers (22-sketch-json-dictionary.md §6: document.json
     // layerStyles/layerTextStyles hold the definitions layers reference by
     // sharedStyleID). Kernel paint styles carry fills; text styles carry
     // the paragraph/font basics.

@@ -871,7 +871,7 @@ fn collapsed_positions(
 /// Reflow a group when its direct content no longer matches the archived
 /// frames. A pristine import is a fixed point and is left byte-for-byte
 /// untouched, including groups whose authored spacing is not uniform.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn reflow(doc: &mut Document, id: &str) {
     let Some(node) = doc.nodes.get(id) else {
         return;

@@ -7,7 +7,7 @@ export type EffectsAddItem = {
   disabled?: boolean
 }
 
-/** Figma's "＋" effect picker. A native select popup is drawn by Chromium and
+/** Figma's "+" effect picker. A native select popup is drawn by Chromium and
  * cannot end its scroll on a whole row, so the last effect was cut in half at
  * the window edge on Linux (#2984). This menu owns its rows and reuses the
  * shared whole-row bound from the context-menu fix (#2969). */

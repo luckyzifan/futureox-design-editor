@@ -91,8 +91,7 @@ MIT license and attribution for Cookieboty/nomi-ai commit
 `2d50d24dc0bae366d74918f90fe203e7a129a0b3`, copyright (c) 2026 Cookieboty and
 contributors. This retirement does not change the terms of those archives.
 No replacement artwork, upstream executable runtime, voice assets or model is
-included in this pending replacement stage. See
-`docs/NOMI_PET_INTEGRATION.zh-CN.md` for current scope and validation limits.
+included in this pending replacement stage.
 
 The built-in Figma AI Design Assistant (`design-studio/crates/design-agent/src/{presets,providers,stream,privacy,usage,router}.rs`,
 `frontend/design-desktop/src/{design-agent-host,external-mcp-host,skills-host,memory-host,knowledge-host}.mjs`, and

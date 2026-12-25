@@ -19,7 +19,7 @@ import { commitPendingEdits } from './pending-edits'
 import { stripPrototypeVariableReferences } from './prototype-logic'
 import type { InterfaceLocale } from './interface-preference'
 import { interfacePreference } from './interface-preference'
-import { uid, validateDocument, type DesignDocument } from './model'
+import { uid, type DesignDocument } from './model'
 import { deleteSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bindings'
 import { registerLibrarySource } from './sketch-library-links'
 import {
@@ -802,21 +802,4 @@ export function libraryIsReferenced(doc: DesignDocument, id: string) {
   } catch {
     return true
   }
-}
-
-export function libraryRecordFileInfo(record: SketchLibraryRecord) {
-  return {
-    size: record.sourceSize,
-    lastModified: record.sourceModified,
-    digest: record.digest,
-  }
-}
-
-export function validateSketchLibraryPackage(pkg: unknown): LibraryPackage {
-  const value = pkg as LibraryPackage
-  if (value?.format !== 'forma-library' || typeof value.id !== 'string' || value.id !== value.document?.id) {
-    throw new Error('无效组件库文件')
-  }
-  validateDocument(value.document)
-  return value
 }

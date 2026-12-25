@@ -426,7 +426,7 @@ test('#2812.3 Connector inspector UI, connector layer icon, and English default 
   d.pages[0].children = [boxA.id, boxB.id, conn.id]
   editor.load(d)
 
-  // Group in English mode creates "Group" (not "编组").
+  // Group in English mode creates "Group" (not the zh-CN group label).
   editor.select([boxA.id, boxB.id])
   editor.group()
   const createdGroup = editor.state.doc.nodes[editor.state.selection[0]]
@@ -554,7 +554,7 @@ test('#2813.2 DocumentHistoryDialog restore alertdialog captures focus, Escape &
   expect(mount.querySelector('[role="alertdialog"]')).toBeNull()
   expect(onClose).not.toHaveBeenCalled()
 
-  // Compare with previous -> English diff line uses ": " (no Chinese "：").
+  // Compare with previous -> English diff line uses ": " (no fullwidth colon).
   const compareBtn = mount.querySelector<HTMLButtonElement>('button[aria-label="Compare version 2"]')!
   await act(async () => { compareBtn.click(); await Promise.resolve(); await Promise.resolve() })
   const diffList = mount.querySelector<HTMLElement>('section[aria-label="Version differences"] ul')!
@@ -647,7 +647,7 @@ test('#2813.3 VariablesWorkspace & VariablesPanel: Esc hierarchy, visible/focuse
   const tokensCol = Object.values(editor.state.doc.designSystem!.collections).find(c => c.name === 'Tokens')!
   expect(tokensCol.modes).toContain('Dark')
 
-  // Sketch English mode creates "Color" (not "新color变量") and English collection reference text.
+  // Sketch English mode creates "Color" (not the zh-CN default) and English collection reference text.
   interfacePreference.set({ locale: 'en', uiMode: 'sketch' })
   await act(async () => root.render(<VariablesPanel editor={editor} />))
   const addColorBtn = [...mount.querySelectorAll<HTMLButtonElement>('.variables-add button')].find(b => b.textContent === '+ Color')!
@@ -705,7 +705,7 @@ test('#2814.1 AllAssetsExport resets stale filter on scope switch, renders zero-
   await act(async () => { selectListed.click() })
   expect(mount.textContent).toContain('已选 2 / 2 项预设')
 
-  // Export selected -> result status uses Chinese "已生成" (not raw English "delivered").
+  // Export selected -> result status uses localized zh-CN wording (not raw English "delivered").
   const exportBtn = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '导出所选预设')!
   await act(async () => { exportBtn.click() })
   await vi.waitFor(() => expect(mount.querySelector('.all-assets-results')).toBeTruthy())

@@ -26,6 +26,7 @@ use bindings::{
 };
 use grid::*;
 mod attribution;
+#[cfg(target_arch = "wasm32")]
 pub(crate) use attribution::{export_fig_relaxed_report_owned, export_fig_report_owned};
 mod compat;
 mod easing;
@@ -35,7 +36,6 @@ mod overrides;
 mod prototype_encoding;
 mod text_encoding;
 mod variables;
-
 /// `centerDashes` only changes geometry when there is an actual dash pattern.
 /// Solid strokes imported from Sketch commonly carry the default `true` flag;
 /// FIG has no field for it, and without dashes there is no visual difference.

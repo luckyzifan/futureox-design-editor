@@ -42,6 +42,7 @@ impl ProbeDiagnostic {
         Self { stage, code, status: None }
     }
 
+    #[cfg(any(windows, test))]
     fn with_status(stage: &'static str, code: &'static str, status: i32) -> Self {
         Self { stage, code, status: Some(status) }
     }

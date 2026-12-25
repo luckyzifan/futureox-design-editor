@@ -232,7 +232,7 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
       root.render(<Layers editor={editor} />)
     })
 
-    // No duplicate 图层 | 组件 tablist in Sketch sidebar.
+    // No duplicate Layers | Components tablist in Sketch sidebar.
     expect(document.querySelector('.layer-heading [role="tablist"]')).toBeNull()
 
     // Pages header exposes dedicated Sketch collapse/expand toggle button.
@@ -256,7 +256,7 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     await act(async () => pill('image').click())
     expect(new Set(visibleIds())).toEqual(new Set([title.id, nestedText.id, photo.id]))
 
-    // Combine with text search ('嵌套').
+    // Combine with text search.
     const searchInput = document.querySelector<HTMLInputElement>('.sketch-layer-search input[aria-label="搜索图层"]')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(searchInput, '嵌套')
@@ -480,7 +480,7 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     await renderWorkspaceInspector()
     expect(colorFx().colorControls).toMatchObject({ hue: 0, saturation: 1, brightness: 0, contrast: 1 })
 
-    // 3. Plain group exposes Tints ('色调') section cleanly.
+    // 3. Plain group exposes Tints section cleanly.
     await act(async () => editor.select([grp.id]))
     await renderWorkspaceInspector()
     const tintsSection = document.querySelector<HTMLElement>('[data-property-section="tints"]')!
@@ -562,7 +562,7 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     await chooseMenu(modeSelect, 'prefix')
     expect(planAllAssets(editor.state.doc, { scope: 'page', pageId: doc.pages[0].id, revision: 2 }).tasks[1].path).toBe('2x_Screen.png')
 
-    // Uncheck '导出中包含背景色' -> sets sketchOmitFrameFillInExport='true' and omits red frame fill in WASM PNG export!
+    // Uncheck 'Include background in export' -> sets sketchOmitFrameFillInExport='true' and omits red frame fill in WASM PNG export.
     const includeFillCheck = document.querySelector<HTMLInputElement>('input[aria-label="导出中包含背景色"]')!
     expect(includeFillCheck.checked).toBe(true)
     const renderCornerAlpha = (targetDoc: DesignDocument) => {

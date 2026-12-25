@@ -1,4 +1,4 @@
-//! Integration coverage for 22 号字典 §1 (P0-1): Sketch `curveMode` 0–4 ↔
+//! Integration coverage for 22-sketch-json-dictionary.md §1 (P0-1): Sketch `curveMode` 0–4 ↔
 //! kernel network c1/c2 handles, plus per-point `cornerRadius` round-tripping
 //! through `bindings["sketchPointCornerRadii"]`.
 
@@ -87,7 +87,7 @@ fn kernel_doc(net: Network) -> Document {
 
 /// Minimal but structurally real native .sketch container: meta.json +
 /// document.json + one page holding a single shapePath with the given
-/// curvePoint dicts (22 号字典 §1 string coordinates).
+/// curvePoint dicts (22-sketch-json-dictionary.md §1 string coordinates).
 fn native_sketch(points: Value) -> Vec<u8> {
     native_sketch_path(points, [0., 0., 100., 100.], true, 0., [false, false])
 }
@@ -193,7 +193,7 @@ fn exported_shape_points(doc: &Document) -> Vec<Value> {
 }
 
 // ---------------------------------------------------------------------------
-// import: curveMode semantics (22 号字典 §1)
+// import: curveMode semantics (22-sketch-json-dictionary.md §1)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -584,7 +584,7 @@ fn export_restores_corner_radius_from_bindings() {
 
 #[test]
 fn export_derives_curve_mode_from_handle_geometry() {
-    // Per 22 号字典 §1 export rule: no handles → 1; both handles collinear
+    // Per 22-sketch-json-dictionary.md §1 export rule: no handles → 1; both handles collinear
     // with the vertex → 2 when equally long, 3 otherwise; a single handle or
     // a non-collinear pair → 4.
     let net = ring(

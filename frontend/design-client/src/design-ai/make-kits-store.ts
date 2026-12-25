@@ -5,9 +5,7 @@ import { AI_STORE_CHANGED } from './local-ai-store'
 import {
   MAKE_KIT_LIMITS,
   normalizeMakeKit,
-  summarizeMakeKit,
   type MakeKit,
-  type MakeKitSummary,
 } from './make-kits'
 
 export const MAKE_KITS_CHANGED = 'futureox-design-make-kits-changed'
@@ -67,10 +65,6 @@ export async function listMakeKits(desktop?: DesktopBridge | null): Promise<Make
     throw hostError(res, '无法读取本地 Make Kits。')
   }
   return readLocalKits()
-}
-
-export async function listMakeKitSummaries(desktop?: DesktopBridge | null): Promise<MakeKitSummary[]> {
-  return (await listMakeKits(desktop)).map(summarizeMakeKit)
 }
 
 export async function saveMakeKit(

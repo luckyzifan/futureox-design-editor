@@ -408,7 +408,7 @@ describe('issue #3172: sessionAutoApproved and sessionTainted persist across tur
       },
     })
     const scriptedSteps: Array<Array<{ id: string; name: string; arguments: Record<string, unknown> }>> = [
-      // Turn 1: asks permission -> user clicks "本会话自动允许"
+      // Turn 1: asks permission -> user clicks "Auto-allow for session"
       [{ id: 'p1', name: 'design_batch_apply', arguments: writeArgs('Alpha', 'One') }],
       [],
       // Turn 2: reuses sessionAutoApproved -> executes without prompting!
@@ -495,7 +495,7 @@ describe('issue #3172: sessionAutoApproved and sessionTainted persist across tur
     // Switch to ask mode explicitly via slash command.
     await submitText('/mode ask')
 
-    // Turn 1: prompts -> click "本会话自动允许".
+    // Turn 1: prompts -> click "Auto-allow for session".
     await submitText('Turn 1 edit')
     const allowSessionBtn = [...document.querySelectorAll<HTMLButtonElement>('.nomi-perm button')]
       .find(btn => btn.textContent?.includes('本会话自动允许'))

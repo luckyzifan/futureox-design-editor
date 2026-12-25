@@ -207,7 +207,7 @@ describe('Issue #1264 Sketch 2025.1.3 UI, Inspector Interaction, Command Bar, Pa
     // Before adding an interaction, full link dropdowns stay collapsed in inline Design inspector.
     expect(section().querySelector('[aria-label="链接到"]')).toBeNull()
 
-    // Click + to add an interaction: automatically targets the other artboard ('详情页') and expands full prototype fields.
+    // Click + to add an interaction: automatically targets the other artboard and expands full prototype fields.
     await act(async () => { addButton.click() })
     await renderInspector()
     expect(editor.state.doc.prototype?.interactions[button.id]).toEqual([
@@ -340,7 +340,7 @@ describe('Issue #1264 Sketch 2025.1.3 UI, Inspector Interaction, Command Bar, Pa
     expect(document.activeElement).toBe(input())
     expect(document.querySelector('[role="menu"]')).toBeNull()
 
-    // With input already focused, ⌘F opens the group filter menu; selecting '路径' scopes to path commands.
+    // With input already focused, Cmd+F opens the group filter menu; selecting Path scopes to path commands.
     await act(async () => { press(input(), 'f', { metaKey: true }) })
     const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="命令分组"]')!
     expect(menu).not.toBeNull()

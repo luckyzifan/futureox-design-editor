@@ -2,7 +2,7 @@ import { blank, node, uid, type DesignDocument } from './model'
 
 /**
  * Structural stand-in for the Find case in issue 494.
- * This is not the copyrighted file `01有料素材 (Copy).fig` and it does not
+ * This is not the copyrighted external .fig fixture and it does not
  * reproduce that file's layout measurements. The same-named text is the
  * group's child, so a preorder walk lists the Group before the Text.
  * The rectangle sibling does not match the query.

@@ -645,9 +645,9 @@ pub(super) fn overlay_sketch_page_metadata(
     }
 }
 
-/// Sketch artboard grids → kernel layout grid (21 号 P1-10). The archived
+/// Sketch artboard grids → kernel layout grid (doc 21 P1-10). The archived
 /// field set follows the fig2sketch `LayoutGrid`/`SimpleGrid` dataclasses
-/// plus the Marina `Layout` schema names (22 号字典 §7): `layout` is the
+/// plus the Marina `Layout` schema names (22-sketch-json-dictionary.md §7): `layout` is the
 /// column grid, `grid` the square one. Sketch stores neither the grid color
 /// nor opacity in the document (app-level preferences), so imports pick the
 /// reference default and both numbers round-trip through our userInfo
@@ -1417,7 +1417,7 @@ pub(super) fn import_sketch_parts(
             .cloned()
             .unwrap_or(Value::Null);
         // Full Sketch layer styles carry borders/shadows next to their
-        // fills (22 号字典 §6); they survive as paint-style parts.
+        // fills (22-sketch-json-dictionary.md §6); they survive as paint-style parts.
         let mut strokes = Vec::new();
         let mut effects = Vec::new();
         let mut style_lossy: Vec<String> = Vec::new();
@@ -1856,7 +1856,7 @@ pub(super) fn import_sketch_parts(
             ..Default::default()
         });
     }
-    // Prototype flows → interactions (21 号 P2-11). Destinations address the
+    // Prototype flows → interactions (doc 21 P2-11). Destinations address the
     // archived do_objectID; the uuid map built during layer import restores
     // the kernel id. Unmappable fields are reported on the node, not dropped.
     doc.nodes = importer.nodes.into();

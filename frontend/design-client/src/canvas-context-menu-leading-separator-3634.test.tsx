@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // #3634: the Figma layer context menu opened with an empty separator above its
-// first row ("AI 设计助手…"). The AI block always emitted a leading
+// first row (AI Design Assistant). The AI block always emitted a leading
 // `role="separator"` even though nothing is rendered before it except the
 // text-edit row, which already ends with its own separator. The leading line is
 // gone; the trailing separator that groups the AI block from the rows below it

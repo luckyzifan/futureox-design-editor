@@ -11,7 +11,7 @@ Mechanical checks live in `node scripts/check-repo-contracts.mjs`, `node scripts
 
 ## Project workflows
 
-See [architecture & data flow](docs/ARCHITECTURE.zh-CN.md) for the pure-local desktop system layering, 19-crate map, and end-to-end data flows, and [dev workflow & verification guide](docs/DEV_WORKFLOW.zh-CN.md) for the full skill routing table, isolated worktree lifecycle, and 4-tier test matrix.
+See [architecture & data flow](docs/ARCHITECTURE.md) for the pure-local desktop system layering, 19-crate map, and end-to-end data flows, and [dev workflow & verification guide](docs/DEV_WORKFLOW.md) for the full skill routing table, isolated worktree lifecycle, and 4-tier test matrix.
 
 Check the revision before using a benchmark or a build recipe. Keep UI callback rate, worker submission rate, and physical presentation separate. Follow the project skills:
 

@@ -434,13 +434,13 @@
     font-size: 11px;
   }
   /* The border weight capsule shares its row with the position select. Keep the
-     full 粗细 label and let the editable value take the remaining width. */
+     full Weight label and let the editable value take the remaining width. */
   .inspector .sketch-border-main .number-field { gap: 4px; }
   .inspector .sketch-border-main .number-field > .number-scrub {
     flex: none; min-width: max-content; overflow: visible; text-overflow: clip;
   }
   .inspector .sketch-border-main .number-field input { min-width: 16px; flex: 1 1 auto; }
-  /* A 25px row with the shared 7px select padding clipped 无 at the bottom. */
+  /* A 25px row with the shared 7px select padding clipped the None label at the bottom. */
   .inspector .sketch-smart-layout-editor select {
     height: var(--sketch-row); padding-block: 0; line-height: calc(var(--sketch-row) - 2px);
   }
@@ -1445,10 +1445,10 @@
 }
 
 /* Sketch text metrics use the shared two-column field grid. At the 241px
-   inspector that leaves the label track shrinkable, so 字间距 ellipsized to
-   字… and a style name such as "Regular (v2.000)" sat under the native select
-   arrow. Give the style/size row and the metrics row their own full-width
-   tracks (#2989, #2990). */
+   inspector that leaves the label track shrinkable, so the letter-spacing label
+   ellipsized to one glyph and a style name such as "Regular (v2.000)" sat under
+   the native select arrow. Give the style/size row and the metrics row their own
+   full-width tracks (#2989, #2990). */
 .editor-shell[data-ui-mode="sketch"] .inspector .field-grid.figma-type-weight-size {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -1461,7 +1461,7 @@
 }
 
 /* The Sketch layout-grid editor shares the two-column field grid. At the
-   241px inspector its localized labels (数量（0 为自动）, 区块尺寸, 不透明度)
+   241px inspector its localized labels (Count (0 = auto), Section size, Opacity)
    were ellipsized to one glyph plus an ellipsis (#3269). Give every layout-grid
    field the full inspector row. */
 .editor-shell[data-ui-mode="sketch"] .inspector .layout-grid-editor .field-grid {
@@ -1470,7 +1470,7 @@
 
 /* The Sketch layer-export header carries the preset, manage, slice and add
    controls. At the default inspector width the preset select was squeezed
-   below the width of 预设 and clipped it mid-glyph; let the action row wrap
+   below the width of the Presets label and clipped it mid-glyph; let the action row wrap
    and size the select from its own preset text instead (#3284). */
 .editor-shell[data-ui-mode="sketch"] .node-export-title-actions {
   flex-wrap: wrap;
@@ -1574,7 +1574,7 @@
 }
 
 /* A Sketch tint row packs its color, opacity and blend controls into the shared
-   two-column field grid. At the default inspector width 「不透明度」 collapsed
+   two-column field grid. At the default inspector width the Opacity label collapsed
    to one glyph plus an ellipsis (#3391). Give the tint fields their own full
    inspector row, like the layout-grid editor (#3269). */
 .editor-shell[data-ui-mode="sketch"] .inspector .sketch-tint-fields.field-grid {

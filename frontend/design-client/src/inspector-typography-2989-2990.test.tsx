@@ -2,8 +2,8 @@
 // Linux Electron at 1440x940, 241px inspector:
 //  - #2989 the native font-style select sat in half of a two-column row, so
 //    "Regular (v2.000)" ended under the select arrow in both layouts;
-//  - #2990 Sketch's three-column letter-spacing group shrank its 字间距 label
-//    to 字… because the shared field grid kept a two-column track.
+//  - #2990 Sketch's three-column letter-spacing group shrank its Letter Spacing label
+//    to a single glyph plus ellipsis because the shared field grid kept a two-column track.
 // These tests pin the DOM contract and the CSS cascade. They do not render
 // pixels or replace a Linux Electron visual run.
 import { afterEach, expect, test } from 'vitest'

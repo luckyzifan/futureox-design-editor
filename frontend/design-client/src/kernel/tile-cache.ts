@@ -438,11 +438,10 @@ export function devicePixelPhase(position: number, dpr: number) {
   return device - Math.floor(device)
 }
 
-/** 根据缩放级别计算动态瓦片密度，优化内存使用和渲染性能。
- *
- * - 缩小时 (scale < 0.5): 降低密度到 0.5，减少 GPU 工作量
- * - 正常视图 (0.5 ≤ scale ≤ 2): 标准密度 1.0
- * - 放大时 (scale > 2): 提升密度到 2.0，增加超采样质量
+/** Dynamic tile density by zoom scale:
+ * - zoomed out (scale < 0.5): 0.5 to reduce GPU work
+ * - normal view (0.5 <= scale <= 2): 1.0
+ * - zoomed in (scale > 2): 2.0 for supersampled sharpness
  */
 export function densityForScale(scale: number): number {
   if (!Number.isFinite(scale) || scale <= 0) return 1.0

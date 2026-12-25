@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 // #3321: the Sketch app menu's `.file-menu` was fixed at 220px, squeezing
-// "导出设计副本 (.fd)…" into three lines and leaving "PDF" alone on the next
-// line in "导入 Sketch / FIG / SVG / PDF".
-// #3327: the Sketch prototype inspector hint split "绘制" across two lines
-// ("…以绘" / "制热区。"). The hint now offers a clause break after the comma,
+// "Export design copy (.fd)…" into three lines and leaving "PDF" alone on the next
+// line in "Import Sketch / FIG / SVG / PDF".
+// #3327: the Sketch prototype inspector hint split a two-glyph CJK verb across
+// two lines. The hint now offers a clause break after the comma,
 // and both CJK regions keep words together instead of orphaning one glyph.
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { readFileSync } from 'node:fs'

@@ -2207,7 +2207,7 @@ export function CanvasTextEditor({
               return
             }
             // Commit the draft as its own history entry (never amending the
-            // initial '新建文字' creation step) so Cmd+Z reverts only the recent
+            // initial text-creation step) so Cmd+Z reverts only the recent
             // text/style change instead of deleting a newly created text layer (#5036).
             if (!flushDraft(e.currentTarget, true, false)) return
             if (e.shiftKey) editor.redo()

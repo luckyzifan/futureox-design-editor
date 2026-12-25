@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Focused regression contracts for #3510 and #3511 (Linux Electron zh-CN):
-// the keyboard shortcuts panel's 方案 (scheme) and 键盘布局 (keyboard layout)
+// the keyboard shortcuts panel's scheme and keyboard layout
 // dropdowns were native <select> elements whose popups Linux Electron draws as
 // OS-native lists. Both are now app-owned AppSelect listboxes with the original
 // option values, order, labels and localized copy. jsdom DOM contracts only:

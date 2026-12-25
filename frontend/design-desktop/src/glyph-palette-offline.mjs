@@ -103,12 +103,6 @@ export function adaptGlyphPaletteHtml(html, { pluginId = GLYPH_PALETTE_MANIFEST_
   return output.length <= 2 * 1024 * 1024 ? output : html
 }
 
-export function adaptGlyphPaletteResourceHtml(pluginId, relativePath, html) {
-  if (pluginId !== GLYPH_PALETTE_MANIFEST_ID || relativePath !== GLYPH_PALETTE_RESOURCE) return null
-  const adapted = adaptGlyphPaletteHtml(html, { pluginId })
-  return adapted === html ? null : adapted
-}
-
 export function adaptGlyphPaletteResourceBytes(pluginId, relativePath, bytes) {
   if (pluginId !== GLYPH_PALETTE_MANIFEST_ID || relativePath !== GLYPH_PALETTE_RESOURCE) return null
   if (!(bytes instanceof Uint8Array)) return null

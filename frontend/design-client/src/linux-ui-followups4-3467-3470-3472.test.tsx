@@ -186,7 +186,7 @@ test('#3470 NodeExportPanel export-scale preset is MenuSelect and the window-bot
     await render(<NodeExportPanel editor={editor} node={editor!.state.doc.nodes[board.id]} />)
     expect(host!.querySelector<HTMLButtonElement>('button[aria-label="导出倍率预设 1"]')!.dataset.value).toBe('2x')
 
-    // A non-preset custom size keeps the "自定义" entry selected instead of
+    // A non-preset custom size keeps the "Custom" entry selected instead of
     // collapsing to the first preset.
     setSketchExportSize(editor.state.doc, editor.state.doc.nodes[board.id], 0, { unit: 'x', value: 0.33 })
     await render(<NodeExportPanel editor={editor} node={editor!.state.doc.nodes[board.id]} />)

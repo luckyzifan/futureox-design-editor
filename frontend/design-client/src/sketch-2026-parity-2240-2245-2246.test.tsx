@@ -484,7 +484,7 @@ describe('Issue #2245: Sketch 2026.4.1 Assets View templates, Grid/List, and Sho
     await runCommandSearch(editor, entry, sketchMac)
     expect(interfacePreference.getSnapshot().sketchPrototyping).toBe(false)
 
-    // ViewControls renders Sketch "显示原型" checkbox and toggles it
+    // ViewControls renders Sketch "Show Prototyping" checkbox and toggles it
     const host = document.createElement('div')
     document.body.append(host)
     root = createRoot(host)

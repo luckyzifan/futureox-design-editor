@@ -541,7 +541,7 @@ function matchFontStyleUncached<T extends FontFaceInfo>(name: string, index: Fon
   return { face: winner.item.face, distance: winner.distance, kind: covered && split.style ? 'variable' : 'nearest' }
 }
 
-/** Exact identity first. Alias spellings (微软雅黑 → Microsoft YaHei) count as
+/** Exact identity first. Localized alias spellings (e.g. zh-CN YaHei -> Microsoft YaHei) count as
  * exact. A variable face whose wght axis covers a named style is the next
  * choice. Nearest static weight is reported but is not an automatic match. */
 export function matchFontStyle<T extends FontFaceInfo>(name: string, fonts: readonly T[]): StyleMatch<T> | undefined {

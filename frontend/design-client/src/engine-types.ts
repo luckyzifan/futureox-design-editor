@@ -75,7 +75,7 @@ export type EditorState = {
   widthStroke: number
   pencil: PencilSettings
   brush: PencilSettings
-  /** 油漆桶当前颜色；吸管在未选中图层时取样到这里。 */
+  /** Active paint bucket color; eyedropper samples here when no layer is selected. */
   bucket: { color: string }
   marker: PencilSettings
   'washi-tape': PencilSettings

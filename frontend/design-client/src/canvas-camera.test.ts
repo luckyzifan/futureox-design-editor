@@ -427,8 +427,8 @@ test('revealInView keeps visible selections perfectly still and pans minimally o
 })
 
 test('revealInView keeps a partly visible oversized selection anchored instead of re-centring (#5807)', () => {
-  // Issue #5807 on real document 117: 矢量 2 selected at 1766.7% with the blue
-  // L at the lower-left of a 934×640 canvas; Ctrl-clicking the distant 矢量 3
+  // Issue #5807 on real document 117: Vector 2 selected at 1766.7% with the blue
+  // L at the lower-left of a 934×640 canvas; Ctrl-clicking the distant Vector 3
   // in the layer list produced a 238×10 selection union. The old union
   // re-centre moved the camera to the empty middle of the union, evicting
   // every selected layer (both endpoints landed off-screen) while the zoom
@@ -441,7 +441,7 @@ test('revealInView keeps a partly visible oversized selection anchored instead o
   // The oversized horizontal axis must stay anchored on the visible part.
   expect(next.x).toBeCloseTo(view.x, 6)
   expect(next.zoom).toBe(view.zoom)
-  // The previously visible 矢量 2 stays on screen after the reveal.
+  // The previously visible Vector 2 stays on screen after the reveal.
   const onScreen = (camera: { x: number; y: number; zoom: number }, x: number, y: number) =>
     x * camera.zoom + camera.x >= 0 && x * camera.zoom + camera.x <= size.width &&
     y * camera.zoom + camera.y >= 0 && y * camera.zoom + camera.y <= size.height

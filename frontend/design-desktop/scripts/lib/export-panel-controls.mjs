@@ -96,9 +96,9 @@ async function readPreviewPixels(image, expect, timeout) {
  * Verify NodeExportPanel's layer preview for the active UI layout (#5312).
  * Figma exposes a collapsible live preview whose caption reports output pixels
  * (while the thumbnail itself may be fitted); Sketch exposes the explicit
- * "预览并导出此图层" action and a "图层导出预览 1" result. Fail closed when the
- * layout attribute is missing/unknown or the layout-specific entry never
- * appears; callers must not fall back to a button that only exists in Sketch.
+ * "Preview and export this layer" action and a numbered layer preview result.
+ * Fail closed when the layout attribute is missing/unknown or the layout-specific
+ * entry never appears; callers must not fall back to a button that only exists in Sketch.
  */
 export async function verifyNodeExportPreview(panel, expect, {
   click,

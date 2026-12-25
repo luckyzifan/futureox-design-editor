@@ -7,7 +7,6 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { writeFileAtomic } from './atomic-replace.mjs'
 import { createHostErrorFormatter } from './atomic-json-store.mjs'
 
 export const MAX_TRANSCRIPTION_BYTES = 32 * 1024 * 1024
@@ -152,10 +151,4 @@ export function createAttachmentMediaHost({
       }
     },
   }
-}
-
-// Export small helpers so tests can simulate a whisper.cpp run without touching
-// the real filesystem outside a temporary directory.
-export async function writeMockTranscript(outputPrefix, text) {
-  await writeFileAtomic(`${outputPrefix}.txt`, text, { mode: 0o600 })
 }

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Issue #2984: the Figma "add effect" popup was a native select. At 940 px its
-// scroll box could stop halfway through the last row (透视), because Chromium
+// scroll box could stop halfway through the last row (Perspective), because Chromium
 // draws and sizes that popup outside the DOM. The app now owns the menu and
 // bounds its scroll to the last whole row, reusing the #2969 helper.
 // jsdom has no layout engine, so the menu gets a fixed row pitch.
@@ -178,7 +178,7 @@ test('#3286 a short viewport still ends the effects menu on the last whole row',
   const menu = document.querySelector<HTMLElement>('.figma-effects-menu')!
   expect(menu).not.toBeNull()
   // The trigger ends at y=786. Only 138px of below-room remains, so the
-  // previous 160px minimum floor started cutting the sixth row (噪声). The
+  // previous 160px minimum floor started cutting the sixth row (Noise). The
   // bounded box must stop at the bottom edge of the fifth complete row:
   // 5px top padding + 5 * 28px rows + 2px borders = 147px.
   expect(menu.style.maxHeight).toBe('147px')

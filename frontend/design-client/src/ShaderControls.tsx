@@ -15,13 +15,6 @@ function cloneShader(shader: ShaderDefinition): ShaderDefinition {
   }
 }
 
-export function patchShaderUniform(shader: ShaderDefinition, index: number, value: ShaderUniform['value']): ShaderDefinition | undefined {
-  const next = cloneShader(shader)
-  if (!next.uniforms?.[index]) return undefined
-  next.uniforms[index] = { ...next.uniforms[index], value: Array.isArray(value) ? [...value] : value }
-  return shaderError(next) ? undefined : next
-}
-
 export function patchShaderSource(shader: ShaderDefinition, source: string): ShaderDefinition | undefined {
   if (typeof source !== 'string' || source.length > SHADER_MAX_SOURCE_CHARS) return undefined
   const next = { ...cloneShader(shader), source }

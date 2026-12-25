@@ -1,4 +1,4 @@
-//! Sketch `borderOptions.centerDashes` ("在拐角居中") for the 83×51 control
+//! Sketch `borderOptions.centerDashes` ("center dashes at corners") for the 83×51 control
 //! paths: read, render, edit/undo, and write the switch back.
 use futureox_design_kernel::editing::{DocumentEditor, DocumentPatch};
 use futureox_design_kernel::interop::{export_sketch, import_sketch_report, read_zip_public};

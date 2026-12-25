@@ -133,7 +133,7 @@ test('#3483 Sketch inspector export format, presets, blend mode and grid options
   expect(editor!.state.doc.nodes[frame.id].exportSettings?.[0]).toMatchObject({ format: 'svg' })
   expect(trigger('导出格式 1').textContent).toContain('SVG')
 
-  // Export presets keep 预设… first and still apply presets to the artboard.
+  // Export presets keep "Presets…" first and still apply presets to the artboard.
   const presets = openMenu('导出预设')
   expect(presets.map(option => [option.dataset.value, option.textContent])).toEqual([
     ['', '预设…'],
@@ -156,7 +156,7 @@ test('#3483 Sketch inspector export format, presets, blend mode and grid options
   expect(editor!.state.doc.nodes[frame.id].blend).toBe('multiply')
   expect(trigger('混合模式').textContent).toContain('正片叠底')
 
-  // Layout grid direction keeps 列/行/方块 and initializes square grid values.
+  // Layout grid direction keeps Columns/Rows/Grid and initializes square grid values.
   const axes = openMenu('网格方向')
   expect(axes.map(option => [option.dataset.value, option.textContent])).toEqual([
     ['column', '列'], ['row', '行'], ['uniform', '方块'],
@@ -164,8 +164,8 @@ test('#3483 Sketch inspector export format, presets, blend mode and grid options
   await pick(axes, 'uniform')
   expect(gridOf()).toMatchObject({ axis: 'uniform', alignment: 'start', sectionSize: 32 })
 
-  // Uniform grids disable 拉伸; choosing 居中 updates alignment, and switching
-  // back to 行 re-enables 拉伸.
+  // Uniform grids disable Stretch; choosing Center updates alignment, and switching
+  // back to Rows re-enables Stretch.
   const uniformAlign = openMenu('网格对齐')
   expect(uniformAlign.map(option => [option.dataset.value, option.textContent, option.disabled])).toEqual([
     ['start', '起点', false], ['center', '居中', false], ['end', '终点', false], ['stretch', '拉伸', true],

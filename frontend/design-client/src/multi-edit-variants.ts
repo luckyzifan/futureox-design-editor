@@ -221,8 +221,3 @@ export function toggleMultiEditVariants(editor: Editor): boolean {
   editor.select([...status.targets])
   return true
 }
-
-export function isMultiEditVariantsActive(editor: Editor) {
-  const status = multiEditVariantsStatus(editor)
-  return status.available && status.active
-}

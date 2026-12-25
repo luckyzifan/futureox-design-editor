@@ -11,7 +11,7 @@ import {
 } from './sketch-frame-distance'
 
 /** Frames read from the zip page of testing/fixtures/user-regression-20261109/117.sketch.
- * Path: page 117 → artboard 117 → group 主视觉 → shapePath image.png, masked by sibling 椭圆 63.
+ * Path: page 117 -> artboard 117 -> hero group -> shapePath image.png, masked by sibling ellipse 63.
  * The published Sketch 2026.3.1 readout is the rounded form of these frames. */
 const ARTBOARD = { x: -410, y: 358, width: 1922, height: 1080 }
 const GROUP = { x: 263, y: 135, width: 1393, height: 945 }

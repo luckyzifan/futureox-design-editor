@@ -1,8 +1,8 @@
 import type { DesignDocument, Page } from './model'
 
 /** Page names a local components page may already use. Sketch 2026.4 keeps
- * older documents on `Components`, `Symbols` or `组件`; `组件资源` is the
- * legacy paste target. Library-managed and auxiliary pages never qualify. */
+ * older documents on `Components`, `Symbols`, or the localized zh-CN equivalents
+ * (including the legacy paste target). Library-managed and auxiliary pages never qualify. */
 export const COMPONENT_PAGE_NAMES = ['Components', 'Symbols', '组件', '组件资源'] as const
 
 export function isComponentPageName(name: string): boolean {
@@ -24,7 +24,7 @@ export function findComponentPage(doc: DesignDocument, exclude?: ReadonlySet<str
 }
 
 /** New components page label: Sketch follows the interface locale while the
- * shared Figma import keeps its established `组件资源` page name. */
+ * shared Figma import keeps its established zh-CN component-assets page name. */
 export function newComponentPageName(locale: 'zh-CN' | 'en', uiMode: 'figma' | 'sketch'): string {
   const en = locale === 'en'
   if (uiMode === 'sketch') return en ? 'Components' : '组件'

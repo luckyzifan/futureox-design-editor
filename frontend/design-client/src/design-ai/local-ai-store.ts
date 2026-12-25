@@ -41,7 +41,7 @@ export interface ProviderQuotaLimit {
   providerId: string
   tokenLimit: number // 0 = unlimited
   usdLimit: number // 0 = unlimited
-  windowLabel: string // e.g. '每 5 小时' | '每日' | '每月'
+  windowLabel: string // e.g. 'every 5 hours' | 'daily' | 'monthly' (localized)
 }
 
 function normalizeQuotas(raw: unknown): Record<string, ProviderQuotaLimit> | null {

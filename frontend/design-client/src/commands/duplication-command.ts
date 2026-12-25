@@ -28,8 +28,8 @@ export const SKETCH_TOP_LEVEL_GRAPHIC_DUPLICATE_GAP = 50
 export function duplicationCanvas(uiMode: string | undefined): 'figma' | 'ordinary' {
   return uiMode === 'sketch' ? 'ordinary' : 'figma'
 }
-/** Native Sketch copy names reuse the source name with a localized suffix:
- * "Panel" → "Panel备份", then "Panel备份 2" on a repeated copy. */
+/** Native Sketch copy names reuse the source name with a localized copy suffix:
+ * "Panel" -> "Panel Copy", then "Panel Copy 2" on a repeated copy. */
 export function sketchCopyName(name: string, suffix: string) {
   const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const match = new RegExp(`^(.*)${escape(suffix)}(?: (\\d+))?$`).exec(name)

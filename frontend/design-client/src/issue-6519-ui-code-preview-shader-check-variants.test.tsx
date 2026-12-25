@@ -369,7 +369,7 @@ describe('#6519 Defect 2: ShaderControls drafts/ColorInput and CodeLayerPanel de
 
     const editor = makeEditor(doc)
 
-    // Synchronous initial markup before effects run must show '…', NEVER '代码图层执行失败'.
+    // Synchronous initial markup before effects run must show '…', never the execution-failed message.
     const initialHtml = renderToStaticMarkup(<CodeLayerPanel editor={editor} node={frame} />)
     expect(initialHtml).toContain('data-testid="code-layer-status">…<')
     expect(initialHtml).not.toContain('代码图层执行失败')

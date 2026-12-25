@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties
 import { createPortal } from 'react-dom'
 
 /** Split a trailing shortcut annotation from tooltip copy. Native `title`
- * strings like `Code block (B)` or `撤销 (⌘Z)` keep their label and surface the
+ * strings like `Code block (B)` or `Undo (⌘Z)` keep their label and surface the
  * shortcut as a `<kbd>` capsule instead of plain text. */
 export function tooltipParts(text: string): { label: string; shortcut?: string } {
   const trimmed = text.trim()

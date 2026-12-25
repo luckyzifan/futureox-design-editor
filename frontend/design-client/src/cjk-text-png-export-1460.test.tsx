@@ -1,4 +1,4 @@
-// Issue #1460 regression suite: visible "Hello 中文" (240x32, fontSize 28, #818cf8)
+// Issue #1460 regression suite: visible mixed-CJK text (240x32, fontSize 28, #818cf8)
 // exported as 1x/2x/3x PNG via ExportPanel and exportPngBatch, covering:
 // 1. Unselected page-root mask chain isolation in selection PNG export (1x/2x/3x).
 // 2. Plain-text & layer paste onto a page with an open sibling mask chain.
@@ -363,7 +363,7 @@ test('Issue #1460: typing "Hello 中文" in CanvasTextEditor and directly genera
     const textarea = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="画布文字编辑"]')!
     expect(textarea).not.toBeNull()
 
-    // Type "Hello 中文" without clicking canvas to exit editing first
+    // Type mixed-CJK text without clicking canvas to exit editing first
     await act(async () => {
       const tracker = (textarea as unknown as { _valueTracker?: { setValue(v: string): void } })._valueTracker
       Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, 'Hello 中文')
@@ -371,7 +371,7 @@ test('Issue #1460: typing "Hello 中文" in CanvasTextEditor and directly genera
       textarea.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
     })
 
-    // Directly open ExportPanel (simulating clicking top-right "导出")
+    // Directly open ExportPanel (simulating clicking top-right Export)
     await act(async () => { root.render(<Host showExport={true} />) })
     const exportBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '生成 PNG')!
     expect(exportBtn).toBeDefined()

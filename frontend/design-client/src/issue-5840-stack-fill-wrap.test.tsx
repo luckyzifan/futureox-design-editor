@@ -1,5 +1,5 @@
-// Issue #5840: inside a stack, `图层 > 宽度 > 填充` (Size to Fill) and the
-// panel's `相对尺寸 (%)` (Relative Size) assigned `target.sizing` directly and
+// Issue #5840: inside a stack, `Layer > Width > Fill` (Size to Fill) and the
+// panel's `Relative Size (%)` assigned `target.sizing` directly and
 // never enabled text wrapping, so an auto-width (`hug` + `wrap: false`) text
 // kept refusing to wrap and overflowed the stack (#5431 fixed the
 // `sketch-width-fixed` menu path; these are the two remaining sibling paths).

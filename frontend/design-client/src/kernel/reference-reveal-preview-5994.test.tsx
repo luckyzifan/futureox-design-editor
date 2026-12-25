@@ -163,7 +163,7 @@ test('#5994 Figma layer-reveal command jump paints a complete preview before the
   expect(host.querySelector('.kernel-reference')?.getAttribute('data-detail-ready')).toBe('true')
   expect(presented.at(-1)).toMatchObject({ document: doc, preview: false, view: PREVIOUS })
 
-  // Selecting 「200 / 变体 2」 reveals its off-screen bounds with the same zoom.
+  // Selecting "200 / Variant 2" reveals its off-screen bounds with the same zoom.
   await act(async () => { root!.render(<ReferenceSurface {...props(doc, REVEAL, true)} />); await flush() })
   expect(state.jobs).toHaveLength(2)
   const preview = state.jobs[1]

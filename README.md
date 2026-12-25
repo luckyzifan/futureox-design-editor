@@ -11,20 +11,20 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3459D4?style=flat-square" alt="License: MIT" /></a>
-  <a href="docs/ROADMAP.md#english"><img src="https://img.shields.io/badge/stage-Developer%20Alpha-D9A441?style=flat-square" alt="Stage: Developer Alpha" /></a>
+  <a href="docs/ROADMAP.md"><img src="https://img.shields.io/badge/stage-Developer%20Alpha-D9A441?style=flat-square" alt="Stage: Developer Alpha" /></a>
   <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/core-Rust-242938?style=flat-square" alt="Core: Rust" /></a>
   <a href="design-studio/crates/design-native-accel/build.rs"><img src="https://img.shields.io/badge/native-C11%20%2F%20C%2B%2B17%20SIMD-27665A?style=flat-square" alt="Native acceleration in C11 and C++17" /></a>
   <a href="https://github.com/luckyzifan/futureox-design-editor/releases/tag/v0.0.0.1"><img src="https://img.shields.io/badge/release-v0.0.0.1-3459D4?style=flat-square" alt="Release v0.0.0.1" /></a>
 </p>
 
 <p align="center">
-  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a><br />
+  <strong>English</strong> · <a href="docs/zh/README.md">Chinese (docs/zh)</a><br />
   <a href="#watch-a-real-session">Demo</a> ·
   <a href="#download">Download</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="docs/README.md">Docs</a> ·
-  <a href="docs/ROADMAP.md#english">Roadmap</a> ·
-  <a href="CONTRIBUTING.md#english">Contribute</a>
+  <a href="docs/ROADMAP.md">Roadmap</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
 <p align="center">
@@ -59,13 +59,13 @@ Futureox Design is an open-source **Rust vector editor** and **UI design tool** 
 
 A **Rust kernel** owns the document, geometry, layout, history, and file meaning. **WebAssembly** brings that kernel to the shared **React** renderer. Electron adds the local window, files, and SQLite workspace. The canvas can render through **WebGPU or a CPU path**. A local **Model Context Protocol (MCP)** adapter calls the same editing transactions the interface uses.
 
-In the [native acceleration layer](design-studio/crates/design-native-accel/build.rs), **C11** handles byte scanning and platform interfaces. **C++17** accelerates [pixel compositing](design-studio/crates/design-native-accel/csrc/pixel_simd.cpp) and [GPU buffer comparisons](design-studio/crates/design-native-accel/csrc/gpu_buffer_simd.cpp). The WebAssembly build uses separate Rust paths. See [language and shader boundaries](docs/LANGUAGE_BOUNDARIES.zh-CN.md) and [standardized acceptance flow](docs/testing/STANDARD_ACCEPTANCE_FLOW.md) for cross-platform boundaries, mobile FFI checks, and acceptance gates.
+In the [native acceleration layer](design-studio/crates/design-native-accel/build.rs), **C11** handles byte scanning and platform interfaces. **C++17** accelerates [pixel compositing](design-studio/crates/design-native-accel/csrc/pixel_simd.cpp) and [GPU buffer comparisons](design-studio/crates/design-native-accel/csrc/gpu_buffer_simd.cpp). The WebAssembly build uses separate Rust paths. See [language and shader boundaries](docs/LANGUAGE_BOUNDARIES.md) and [standardized acceptance flow](docs/testing/STANDARD_ACCEPTANCE_FLOW.md) for cross-platform boundaries, mobile FFI checks, and acceptance gates.
 
 ## What you can explore
 
 | Area | What is in the tree today | Read next |
 | --- | --- | --- |
-| **Vector and interface design** | Shapes, pen and path editing, layers, text, fills, strokes, and masks | [Usage guide (Chinese)](docs/USAGE.zh-CN.md) |
+| **Vector and interface design** | Shapes, pen and path editing, layers, text, fills, strokes, and masks | [Usage guide](docs/USAGE.md) |
 | **Layout and reuse** | Auto layout, components and instances, variants, local variables, and styles | [Documentation index](docs/README.md) |
 | **Local workspace** | Rust and SQLite on disk, save, and recovery | [Desktop development](frontend/design-desktop/README.md) |
 | **Design files** | Native `.fd` documents. Import entry points for FIG, Sketch, SVG, and PDF, plus the export paths those notes actually describe | [Desktop backend](design-studio/crates/design-desktop-backend/README.md) |
@@ -77,7 +77,7 @@ The documentation index maps modules, entry points, and executable contracts. It
 
 Build it, try it, and tell us where the real work breaks. Continuous zoom, large documents, heavy effects, format fidelity, and cross-platform desktop behavior are still open work. What a feature covers is written in its own note and in the verification records, not in a slogan.
 
-Current direction: [roadmap](docs/ROADMAP.md#english). Current tracker reconciliation for [#91](https://github.com/luckyzifan/futureox-design-editor/issues/91), [#131](https://github.com/luckyzifan/futureox-design-editor/issues/131), and [#1696](https://github.com/luckyzifan/futureox-design-editor/issues/1696) lives in the [2026-12-23 tracker audit](docs/verification/TRACKER_AUDIT_1696_91_131_20261223.zh-CN.md).
+Current direction: [roadmap](docs/ROADMAP.md). Current tracker reconciliation for [#91](https://github.com/luckyzifan/futureox-design-editor/issues/91), [#131](https://github.com/luckyzifan/futureox-design-editor/issues/131), and [#1696](https://github.com/luckyzifan/futureox-design-editor/issues/1696) lives in the [2026-12-23 tracker audit](docs/testing/TRACKER_AUDIT_1696_91_131.md).
 
 ## Download
 
@@ -139,7 +139,7 @@ archive instead of being committed. Known limits: the Windows package is unsigne
 unless a certificate is supplied, no notarization exists, the installer is
 per-user, and GPU acceptance is not part of CI.
 
-[Using the desktop app (Chinese)](docs/USAGE.zh-CN.md) · [Desktop build and development](frontend/design-desktop/README.md#develop-and-test) · [Local MCP](frontend/design-mcp/README.md)
+[Using the desktop app](docs/USAGE.md) · [Desktop build and development](frontend/design-desktop/README.md#develop-and-test) · [Local MCP](frontend/design-mcp/README.md)
 
 ### Pure-local desktop scope (no collaboration or Web backend)
 
@@ -178,7 +178,7 @@ docs/                               Architecture, guides, feature contracts, tes
 testing/                            Test commands and regression fixtures
 ```
 
-Interface actions and automation share one editing transaction. Desktop capabilities attach through host adapters. [Architecture & data flow (Chinese)](docs/ARCHITECTURE.zh-CN.md) · [Dev workflow & verification (Chinese)](docs/DEV_WORKFLOW.zh-CN.md) · [Language & shader boundaries](docs/LANGUAGE_BOUNDARIES.zh-CN.md) · [How to run tests](testing/README.md) · [Documentation index](docs/README.md)
+Interface actions and automation share one editing transaction. Desktop capabilities attach through host adapters. [Architecture & data flow](docs/ARCHITECTURE.md) · [Dev workflow & verification](docs/DEV_WORKFLOW.md) · [Language & shader boundaries](docs/LANGUAGE_BOUNDARIES.md) · [How to run tests](testing/README.md) · [Documentation index](docs/README.md)
 
 ## Help shape it
 
@@ -186,7 +186,7 @@ A useful change can be small: a reproduction, a clearer sentence, a translation,
 
 - **Found a bug?** Use the [bug report form](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=bug_report.yml) with the version, steps, and the result you expected.
 - **Have a workflow in mind?** Describe it in a [feature request](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=feature_request.yml).
-- **Ready to change the code?** Read [CONTRIBUTING.md](CONTRIBUTING.md#english), keep the diff focused, and open a [pull request](https://github.com/luckyzifan/futureox-design-editor/pulls).
+- **Ready to change the code?** Read [CONTRIBUTING.md](CONTRIBUTING.md), keep the diff focused, and open a [pull request](https://github.com/luckyzifan/futureox-design-editor/pulls).
 
 Talk through a large feature or an architecture change in an issue first. Rendering work follows [AGENTS.md](AGENTS.md) and the [rendering skill](.agents/skills/futureox-rendering-first/SKILL.md). Real interaction problems come before new art tools.
 

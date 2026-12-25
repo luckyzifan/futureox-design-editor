@@ -165,7 +165,7 @@ test('brand-new blank design shows idle status instead of persistent 自动保�
   await act(async () => { root.render(<App />) })
   await flushUi()
 
-  // Click "新建设计" on Home to enter a blank unsaved design.
+  // Click "New Design" on Home to enter a blank unsaved design.
   const newButton = mount.querySelector<HTMLButtonElement>('button[data-testid="home-new-design"]')
   expect(newButton).not.toBeNull()
   await act(async () => { newButton!.click() })
@@ -183,7 +183,7 @@ test('brand-new blank design shows idle status instead of persistent 自动保�
   await act(async () => { interfacePreference.set({ locale: 'en', uiMode: 'figma' }) })
   expect(mount.querySelector('.save-status-label')?.textContent).toBe('Autosaves on edit')
 
-  // Switch back to zh-CN and make the first real edit -> transitions to ● 自动保存中…
+  // Switch back to zh-CN and make the first real edit -> transitions to autosaving status.
   await act(async () => { interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' }) })
   expect(editor).toBeDefined()
   await act(async () => {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Regression contracts for #3540 #3541 #3542: 字体管理's target font, the
+// Regression contracts for #3540 #3541 #3542: Font Management's target font, the
 // batch-replace scope and the source font are in-app AppSelect listboxes in
 // both Figma and Sketch layouts, never OS-drawn native <select> popups.
 // jsdom DOM contracts only: no real Linux Electron window or visual

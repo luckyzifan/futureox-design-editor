@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// Regression contract for #3581 #3582 #3583 #3584: the 历史版本 dialog's
-// 基线 A / 目标 B revision pickers are in-app AppSelect listboxes in both
+// Regression contract for #3581 #3582 #3583 #3584: the Version History dialog's
+// Baseline A / Target B revision pickers are in-app AppSelect listboxes in both
 // Sketch and Figma layouts, never native <select> popups that Linux Electron
 // draws as OS lists. jsdom DOM contracts only: no real Linux Electron window
 // or pixel/visual acceptance was run.

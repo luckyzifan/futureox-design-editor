@@ -4,7 +4,7 @@
 //  - #3220/#3240 line height and letter spacing showed the unit both inside the
 //    value field and in the adjacent unit select in both layouts;
 //  - #3218 the Sketch export row pushed the suffix input below the size/affix
-//    row and repeated "后缀" in its placeholder.
+//    row and repeated the suffix label in its placeholder.
 // These tests pin the DOM contract and the production CSS cascade. They do not
 // render pixels or replace a Linux Electron visual run.
 import { afterEach, expect, test } from 'vitest'
@@ -148,7 +148,7 @@ test('#3218 Sketch hides its duplicate suffix placeholder and keeps the row on t
   expect(suffix.classList.contains('node-export-affix-input')).toBe(true)
   const affixLabel = affix.querySelector('.app-select-label')?.textContent ?? ''
   expect(affixLabel).toBe('后缀')
-  // The mode select already labels the field "后缀"; the empty input uses a
+  // The mode select already labels the field as Suffix; the empty input uses a
   // distinct placeholder instead of repeating the same word on the next row.
   expect(suffix.placeholder).toBe('后缀内容')
   expect(suffix.placeholder).not.toBe(affixLabel)

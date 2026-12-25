@@ -121,14 +121,6 @@ export function removeDevMeasure(document: DesignDocument, id: string): boolean 
   return true
 }
 
-export function clearDevMeasures(document: DesignDocument, pageId?: string): boolean {
-  const current = readDevMeasures(document)
-  const next = pageId === undefined ? [] : current.filter(item => item.pageId !== pageId)
-  if (next.length === current.length) return false
-  writeDevMeasures(document, next)
-  return true
-}
-
 /** Snap a measurement endpoint to the nearest layer corner or edge in screen
  * pixels, keeping the authored point when no candidate is close enough. */
 export function snapDevMeasurePoint(point: Point, entries: Iterable<BoundsEntry>, tolerance: number): Point {

@@ -102,7 +102,7 @@ fn vertical_layout_stacks_cjk_and_rotates_latin() {
         .iter()
         .filter(|g| g.path_transform.is_some())
         .collect();
-    // 测试/设计 (CJK) stay upright; the Latin run "AV" rotates.
+    // The four CJK glyphs stay upright; the Latin run "AV" rotates.
     assert_eq!(upright.len(), 4, "four CJK glyphs stay upright");
     assert_eq!(rotated.len(), 2, "the Latin run rotates");
     // Upright glyphs advance strictly downward in sequence.

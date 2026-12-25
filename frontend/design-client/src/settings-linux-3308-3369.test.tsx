@@ -244,7 +244,7 @@ test('#3357 #3358 #3356 #3352 #3353 #3359 #3349 settings assistant zh copy is lo
   await mount(<AgentSettings initialSection="mcp" />)
   expect(host!.querySelector('.nomi-sec-desc')!.textContent).toBe('除内置 147 项设计接口与 Figma 适配工具外，可挂载本地 stdio 或 HTTP MCP 服务器，并按信任等级分级授权。')
 
-  // #3359 custom-secret and allowlist labels keep "0 条" together with a non-breaking space.
+  // #3359 custom-secret and allowlist labels keep the count and unit together with a non-breaking space.
   await mount(<AgentSettings initialSection="routing" />)
   const labels = [...host!.querySelectorAll<HTMLLabelElement>('.agent-settings-grid label')].map(label => label.textContent || '')
   expect(labels.some(label => label.includes('新增自定义敏感词（每行一个 · 已登记 0\u00a0条，不回显原文）'))).toBe(true)

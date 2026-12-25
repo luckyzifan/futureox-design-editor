@@ -21,10 +21,6 @@ function readRecord(): RememberedColorVariable | undefined {
   } catch (error) { void error; return undefined }
 }
 
-export function readLastColorVariable(): string | undefined {
-  return readRecord()?.id
-}
-
 export function readLastColorVariableRecord(): RememberedColorVariable | undefined {
   return readRecord()
 }

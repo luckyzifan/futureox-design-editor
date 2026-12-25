@@ -15,10 +15,6 @@ export function takeLayoutSwitchFocus(): UiMode | null {
   return mode
 }
 
-export function clearLayoutSwitchFocus() {
-  pendingLayoutSwitchFocus = null
-}
-
 export function layoutSwitchOwnsFocus(target: EventTarget | null): boolean {
   if (typeof Element === 'undefined' || !(target instanceof Element)) return false
   // Any focused control inside the editor shell can be a layout-exclusive

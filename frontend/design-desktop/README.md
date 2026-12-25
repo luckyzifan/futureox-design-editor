@@ -2,7 +2,7 @@
 
 Electron hosts the shared React editor and Rust/WASM kernel. The native backend owns local file authorization boundaries, validation, atomic writes, recovery, SQLite workspace revisions and the project directory catalog. This desktop app is strictly pure-local and offline—cloud collaboration and Web backend services live in the separate `futureox-design-web` repository (`AGENTS.md` Rule 1).
 
-Open `.fd` for the native editable document. The file menu opens native `.fd` and JSON documents. Its import entry accepts Sketch, FIG, SVG, SVGZ, and PDF files and reports format-specific results. The original remains available while edits persist to an independent working copy. For product steps and platform responsibilities, see the [desktop guide](../../docs/USAGE.zh-CN.md) and [language boundaries](../../docs/LANGUAGE_BOUNDARIES.zh-CN.md).
+Open `.fd` for the native editable document. The file menu opens native `.fd` and JSON documents. Its import entry accepts Sketch, FIG, SVG, SVGZ, and PDF files and reports format-specific results. The original remains available while edits persist to an independent working copy. For product steps and platform responsibilities, see the [desktop guide](../../docs/USAGE.md) and [language boundaries](../../docs/LANGUAGE_BOUNDARIES.md).
 
 ## Develop and test
 
@@ -626,11 +626,11 @@ If the official Electron ZIP is available locally, use `ELECTRON_ZIP_DIR` to nam
 - [Electron process sandboxing](https://www.electronjs.org/docs/latest/tutorial/sandbox)
 - [Electron custom protocols](https://www.electronjs.org/docs/latest/api/protocol)
 
-See [architecture & data flow](../../docs/ARCHITECTURE.zh-CN.md) and [dev workflow & verification](../../docs/DEV_WORKFLOW.zh-CN.md) for current boundaries.
+See [architecture & data flow](../../docs/ARCHITECTURE.md) and [dev workflow & verification](../../docs/DEV_WORKFLOW.md) for current boundaries.
 
 ## Legacy native archive admission and bounded read-only preview
 
-The former “检查 Sketch 原生文件” menu is retired. Its internal no-argument
+The former "Inspect Native Sketch File" menu item is retired. Its internal no-argument
 preload method opens a trusted native dialog; only the host sends the selected
 path to `sketch.inspect`. The Rust sidecar applies a 64 MiB bounded read and the
 shared design kernel's native ZIP/tree adapter validation. The renderer receives
@@ -659,7 +659,7 @@ Actual desktop WebGPU presentation remains pending hardware verification.
 
 ### Legacy native archive editing session
 
-The former “打开独立 Sketch 编辑会话…” dialog is retired from the product menu. Its retained adapter lists
+The former "Open Standalone Sketch Editing Session..." dialog is retired from the product menu. Its retained adapter lists
 native pages/layers (first 512 entries, truncation explicitly shown) and offers
 rename, supported leaf frames, native instance text overrides, undo, redo,
 owner-scoped status reconciliation and Save As to a new

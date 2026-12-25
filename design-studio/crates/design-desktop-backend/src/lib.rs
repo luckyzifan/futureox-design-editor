@@ -876,6 +876,7 @@ pub(crate) fn bounded_json(
 
 /// Serialize a framed JSON envelope once, hashing the exact embedded value
 /// bytes and enforcing separate embedded and total byte limits.
+#[cfg(test)]
 pub(crate) fn bounded_json_framed_with_hash(
     prefix: &[u8],
     value: &impl Serialize,

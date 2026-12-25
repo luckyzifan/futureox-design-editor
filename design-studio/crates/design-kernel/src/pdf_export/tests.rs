@@ -1722,7 +1722,7 @@ fn explicit_rgb_right_pad_keeps_interior_and_exterior_even_when_all_stops_are_at
 
 #[test]
 fn aliased_cjk_glyph_keeps_each_authored_scalar() {
-    // Noto Sans SC has a single glyph for 文 (U+6587) and ⽂ (U+2F42).
+    // Noto Sans SC has a single glyph for CJK Unified Ideograph U+6587 and Kangxi Radical U+2F42.
     // The CMap chooses the radical; only the unified ideograph needs a span.
     for text in ["文⽂", "⽂文", "A文 B⽂ C文"] {
         let pdf = export_text(text_node(text, json!({})));

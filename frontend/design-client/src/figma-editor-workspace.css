@@ -1758,7 +1758,7 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
 /* Effect fields stack the scrub label above its input instead of sharing a
    half-width row. The 64px grid-label cap still won after the rule above
    (`.field-grid .number-field > .number-scrub` is more specific), which can
-   clip wider localized labels such as 「随机种子」 or “Texture size X” (#3395).
+   clip wider localized labels such as "Random seed" or "Texture size X" (#3395).
    Keep the whole label on its own full-width row instead. */
 .editor-shell[data-ui-mode="figma"] .inspector .effect-fields .number-field > .number-scrub {
   flex: none;
@@ -2801,8 +2801,8 @@ body > .tool-popover-content[data-ui-mode="figma"] svg {
 }
 /* Within the ~236px Figma inspector row, reserve a readable suffix/prefix
    field: compact scale combo, compact format menu, and 20px action buttons
-   leave at least 44px for the affix input so the "后缀" placeholder is not
-   clipped to "后|" (#6090). */
+   leave at least 44px for the affix input so the suffix placeholder is not
+   clipped mid-glyph (#6090). */
 .node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo {
   display: inline-flex;
   align-items: center;

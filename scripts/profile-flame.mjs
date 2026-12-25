@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Full-stack flamegraph (火炬图) / profiling entry point.
+// Full-stack flamegraph / profiling entry point.
 //
 //   node scripts/profile-flame.mjs --target=samply   [--keep-names [--stage-sidecars]] [--skip-build]
 //                                                    [--rate=1000] [--out=DIR] [--dry-run] -- <command> [args...]

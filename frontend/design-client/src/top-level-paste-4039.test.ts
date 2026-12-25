@@ -99,13 +99,13 @@ test('#4039 Sketch copy still updates OS clipboard when selection changes during
     await vi.waitFor(() => expect(renderSpy).toHaveBeenCalledTimes(1))
     editor.select([other.id])
     releaseRender()
-    // Copy must NOT notify '复制期间选择已变化，原图层已保留' and MUST write backup's forma packet.
+    // Copy must NOT notify selection-changed-during-copy and MUST write backup's forma packet.
     await copyPromise
     expect(editor.state.message).not.toContain('复制期间选择已变化')
     expect(stored.forma).toBeTruthy()
     expect(stored.text).toBe('矩形备份')
 
-    // Subsequent paste inserts a copy of '矩形备份', never stale OS clipboard contents.
+    // Subsequent paste inserts a copy of the duplicated rectangle, never stale OS clipboard contents.
     await dispatchEditorCommand(editor, 'paste', {})
     const copies = editor.state.doc.pages[0].children
       .map(id => editor.state.doc.nodes[id])

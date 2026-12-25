@@ -831,7 +831,7 @@ mod tests {
     fn chunked_load_assembles_multipart_utf8_across_byte_boundaries() {
         let doc = r#"{"schemaVersion":1,"name":"中文文档-🚀-payload","nodes":{"a":{"x":1}}}"#;
         let bytes = doc.as_bytes();
-        // Deliberately split inside the multi-byte UTF-8 sequence for "中文文档-🚀".
+        // Deliberately split inside the multi-byte UTF-8 sequences for the CJK title and emoji.
         let split1 = doc.find('中').unwrap() + 1;
         let split2 = doc.find('🚀').unwrap() + 2;
         let parts = [&bytes[..split1], &bytes[split1..split2], &bytes[split2..]];

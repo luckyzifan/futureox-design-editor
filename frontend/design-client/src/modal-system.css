@@ -270,7 +270,7 @@ body[data-ui-mode="figma"] :is(
 }
 
 /* Preserve 80px left clearance for macOS hiddenInset traffic-light buttons (x: 12..68, y: 12..24)
-   across both Figma UI3 and Sketch modes so the brand mark and "本机设计" button never collide
+   across both Figma UI3 and Sketch modes so the brand mark and "Local designs" button never collide
    with Close / Minimize / Zoom window controls. */
 .editor-shell[data-window-controls="inset"] > .editor-header,
 .editor-shell[data-ui-mode="figma"][data-window-controls="inset"] > .editor-header,
@@ -530,7 +530,7 @@ body[data-color-popover-open="true"] .editor-shell [popover]:popover-open:not(.g
   line-height: 1.4;
 }
 
-/* Unified close button (supports both icon × and text Close/关闭) */
+/* Unified close button (supports both icon × and localized text Close) */
 .dialog-close-btn,
 .design-tools button.dialog-close-btn,
 .remote-modal > h2 > button,

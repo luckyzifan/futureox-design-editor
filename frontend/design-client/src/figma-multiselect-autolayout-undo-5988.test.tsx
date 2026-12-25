@@ -1,6 +1,6 @@
 // jsdom replay of issue #5988: Figma layout on real document 117 at 9340%
-// zoom. Selecting 矢量 2 alone shows the blue L; Ctrl-clicking 矢量 1 (108
-// world units above in the same 组合 51) grows the selection to a 10×118 union
+// zoom. Selecting Vector 2 alone shows the blue L; Ctrl-clicking Vector 1 (108
+// world units above in the same Group 51) grows the selection to a 10×118 union
 // that is taller than the viewport. The old union re-centre moved the camera
 // into the empty gap between both layers so the canvas became blank, and
 // creating/undoing an auto-layout frame could not bring the L back because the
@@ -27,7 +27,7 @@ const bootstrap = await vi.hoisted(async () => {
 })
 bootstrap.window.close()
 
-// Zoom-to-selection on 矢量 2 at the issue's 9340% readout. The Linux smoke
+// Zoom-to-selection on Vector 2 at the issue's 9340% readout. The Linux smoke
 // window's canvas area comfortably fits one 10×10 layer (934×934 CSS px) plus
 // the standard 40px Figma padding.
 const SIZE = { width: 1400, height: 1014 }
@@ -59,7 +59,7 @@ function issueDocument() {
 
 function buildEditor(doc: ReturnType<typeof blank>) {
   const editor = new Editor(doc)
-  // Zoom to 矢量 2: frame 117 (-410,358) + 组合 51 (1120,152) + local
+  // Zoom to Vector 2: frame 117 (-410,358) + Group 51 (1120,152) + local
   // y 108 places its world box at (710,618,10,10), fitting the 40px padding.
   const b = { x: 710, y: 618, width: 10, height: 10 }
   // (1014 - 80) / 10 = 93.4: the issue's 9340% readout.
@@ -147,7 +147,7 @@ test('#5988 Figma multi-select of 矢量 1 + 矢量 2 keeps the blue L visible t
   expect(onScreen(initial, 710, 618)).toBe(true)
   expect(onScreen(initial, 720, 628)).toBe(true)
 
-  // Ctrl-click 矢量 1 (108 world units above the visible 矢量 2). The union is
+  // Ctrl-click Vector 1 (108 world units above the visible Vector 2). The union is
   // 10×118 — taller than the 1014px viewport at 9340% — so the old re-centre
   // put the camera in the empty gap between them.
   await click(vector1.id, { ctrlKey: true })
@@ -159,7 +159,7 @@ test('#5988 Figma multi-select of 矢量 1 + 矢量 2 keeps the blue L visible t
   expect(onScreen(afterMultiSelect, 710, 618)).toBe(true)
   expect(onScreen(afterMultiSelect, 720, 628)).toBe(true)
 
-  // 对象 › 添加自动布局: creates a vertical frame under 组合 51 wrapping both
+  // Object > Add Auto Layout: creates a vertical frame under Group 51 wrapping both
   // selected vectors, with exactly the issue's geometry.
   const transformsBefore = {
     [vector1.id]: [...editor.state.doc.nodes[vector1.id].transform],
@@ -189,7 +189,7 @@ test('#5988 Figma multi-select of 矢量 1 + 矢量 2 keeps the blue L visible t
   expect(onScreen(afterAutoLayout, 710, 618)).toBe(true)
   expect(onScreen(afterAutoLayout, 720, 628)).toBe(true)
 
-  // 编辑 › 撤销 创建自动布局: frame gone, both vectors restored under 组合 51
+  // Edit > Undo Create Auto Layout: frame gone, both vectors restored under Group 51
   // with their pre-operation transforms, selection back to the two vectors,
   // and the camera still shows the blue L.
   await act(async () => { await dispatchEditorCommand(editor, 'undo') })

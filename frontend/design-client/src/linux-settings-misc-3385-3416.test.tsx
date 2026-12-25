@@ -181,7 +181,7 @@ test('#3388 #3389 #3390 #3401 export preset descriptions keep each item in one n
   expect(itemRule).toContain('display: inline-block')
   expect(itemRule).toContain('white-space: nowrap')
 
-  // The settings “导出预设” surface renders the same manager, so it keeps
+  // The settings "Export presets" surface renders the same manager, so it keeps
   // the same whole-item wrapping for Android (#3401).
   const editor = makeEditor()
   await act(async () => { root!.render(<SettingsDialog editor={editor} onClose={() => {}} initialSection="exports" />) })

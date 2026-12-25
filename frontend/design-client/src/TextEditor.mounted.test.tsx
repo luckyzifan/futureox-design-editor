@@ -501,7 +501,7 @@ test('active IME composition preserves draft text and typingStyle until composit
   expect(preview.mock.calls.at(-1)![0].text).toBe('Hello nihao text')
   expect(editor.state.doc.nodes[text.id].text).toBe('Hello text')
 
-  // Now commit IME result ('你好') once on compositionend.
+  // Commit IME text once on compositionend.
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, 'Hello你好 text')
     area.setSelectionRange(7, 7)

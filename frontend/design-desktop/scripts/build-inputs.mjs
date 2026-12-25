@@ -49,7 +49,7 @@ export const BUILD_FILES = [
   'frontend/design-client/tsconfig.build.json',
   ...RENDERER_DOCUMENTS.map(file => 'frontend/design-client/' + file),
   'frontend/design-desktop/package.json',
-  'docs/ELECTRON_LOCAL_MCP.zh-CN.md',
+  'docs/ELECTRON_LOCAL_MCP.md',
   'design-studio/Cargo.toml',
   'design-studio/Cargo.lock',
   'design-studio/crates/design-foundation/Cargo.toml',

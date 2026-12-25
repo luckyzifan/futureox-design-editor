@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // #3067: at the 240px Figma assistant sidebar the header's last action wrapped
-// onto a second line, and the plain "切换" button was marked aria-pressed="true"
+// onto a second line, and the plain toggle button was marked aria-pressed="true"
 // even though it only closes the panel. The bar must stay on one line and the
 // close action must be an honestly labelled icon button.
 //
@@ -87,7 +87,7 @@ test('3067 the close action is a labelled icon button without a pressed state', 
   expect(close!.querySelector('svg')).toBeTruthy()
   expect(close!.hasAttribute('aria-pressed')).toBe(false)
   expect(close!.getAttribute('title')).toBe('关闭助手')
-  // No stale "切换" affordance remains in the header.
+  // No stale toggle affordance remains in the header.
   expect([...header.querySelectorAll('button')].some(button => button.textContent === '切换')).toBe(false)
   // The panel title stays present for wide docks and floating windows.
   expect(header.querySelector('.design-agent-title-text')?.textContent).toBe('设计助手')

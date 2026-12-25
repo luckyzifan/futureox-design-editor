@@ -261,10 +261,6 @@ export function shaderError(value: unknown): string | undefined {
   return undefined
 }
 
-export function validShaderDefinition(value: unknown): value is ShaderDefinition {
-  return shaderError(value) === undefined
-}
-
 export function assertShaderDefinition(value: unknown): asserts value is ShaderDefinition {
   const problem = shaderError(value)
   if (problem) throw new Error(`着色器无效：${problem}`)

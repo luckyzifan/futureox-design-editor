@@ -56,4 +56,4 @@ node scripts/check-license-coverage.mjs
 node --test scripts/opensource-prep.test.mjs
 ```
 
-2026-11-09 云端运行这两条命令：许可检查 `problems` 为空；`opensource-prep` 4 通过。没有改仓库可见性。
+Both commands ran in cloud CI on 2026-11-09: the license check reported empty `problems`, and `opensource-prep` passed 4 tests. Repository visibility was not changed.

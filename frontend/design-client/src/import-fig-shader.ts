@@ -105,11 +105,6 @@ export function figShaderFromRecord(record: any): ShaderDefinition | undefined {
   }
 }
 
-/** True when the paint can be faithfully imported into the local shader model. */
-export function isImportableFigShaderPaint(record: any): boolean {
-  return figShaderFromRecord(record) !== undefined
-}
-
 export function figShaderPaint(record: any, color: string, blend?: Paint['blend']): Paint | undefined {
   const shader = figShaderFromRecord(record)
   if (!shader) return undefined

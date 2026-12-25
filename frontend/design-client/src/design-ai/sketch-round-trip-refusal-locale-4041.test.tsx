@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Issue #4041 (zh-CN interface, Figma layout): after 「导出 Sketch 并比较往返」
+// Issue #4041 (zh-CN interface, Figma layout): after Sketch round-trip export comparison
 // the design assistant listed the raw English kernel refusal plus the
 // automation JSON details when the real Sketch encoder rejected the document,
 // while the File menu explained the same refusal in Chinese.

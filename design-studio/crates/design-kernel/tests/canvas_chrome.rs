@@ -45,18 +45,18 @@ fn checkerboard_paints_screen_anchored_cells_under_content() {
     let check = engine
         .render(&frame(true, View { x: 0., y: 0., zoom: 1. }))
         .expect("checker");
-    // 16px 设备锚定双色:#fff 与 #eee(238)。
+    // 16px device-anchored checker colors: #fff and #eee (238).
     assert_eq!(pixel(&check, 0, 0, 48), [255, 255, 255, 255]);
     assert_eq!(pixel(&check, 16, 0, 48), [238, 238, 238, 255]);
     assert_eq!(pixel(&check, 0, 16, 48), [238, 238, 238, 255]);
     assert_eq!(pixel(&check, 16, 16, 48), [255, 255, 255, 255]);
-    // 单元格内部稳定,过 16px 边界即换色(同轴奇偶翻转,对角同色)。
+    // Uniform inside each cell; flips parity across 16px boundaries (same color diagonally).
     assert_eq!(pixel(&check, 15, 15, 48), [255, 255, 255, 255]);
     assert_eq!(pixel(&check, 17, 1, 48), [238, 238, 238, 255]);
-    // 默认关:与平铺背景一致(整帧全白)。
+    // Off by default: matches the flat white background.
     assert_eq!(pixel(&flat, 16, 0, 48), [255, 255, 255, 255]);
     assert_ne!(flat, check);
-    // 屏幕锚定:平移相机不移动棋盘(设备坐标不变)。
+    // Screen-anchored: panning the camera keeps the checker fixed in device coordinates.
     let panned = engine
         .render(&frame(true, View { x: -100., y: -64., zoom: 1. }))
         .expect("panned checker");
