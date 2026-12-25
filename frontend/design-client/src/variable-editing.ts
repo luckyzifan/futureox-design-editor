@@ -777,6 +777,115 @@ function materializeBoundPath(
   if (targetNode) (targetNode as unknown as Record<string, unknown>)[topField] = cloneValue(baseValue)
 }
 
+function materializeStyleBoundPath(
+  sys: DesignSystem,
+  style: DesignSystem['styles'][string],
+  path: string,
+  value: string | number | boolean,
+  varDef: Variable | undefined,
+): void {
+  const parts = path.split('.')
+  if (style.kind === 'paint') {
+    if (parts[0] === 'fills' && Array.isArray(style.value)) {
+      applyResolvedLeafToField('fills', style.value, parts.slice(1), value)
+    } else if (parts[0] === 'strokes' && Array.isArray(style.strokes)) {
+      applyResolvedLeafToField('strokes', style.strokes, parts.slice(1), value)
+    } else if (parts[0] === 'effects' && Array.isArray(style.effects)) {
+      applyResolvedLeafToField('effects', style.effects, parts.slice(1), value)
+    }
+    return
+  }
+  if (style.kind === 'effect') {
+    if (parts[0] === 'effects' && Array.isArray(style.value)) {
+      applyResolvedLeafToField('effects', style.value, parts.slice(1), value)
+    }
+    return
+  }
+  if (style.kind === 'grid') {
+    if (parts[0] === 'layoutGrids' && parts.length === 3 && /^\d+$/.test(parts[1]) && Array.isArray(style.value)) {
+      const target = style.value[Number(parts[1])]
+      if (target && typeof target === 'object') {
+        applyLayoutGridBindingValue(target as Record<string, unknown>, parts[2], value)
+      }
+    }
+    return
+  }
+  if (style.kind === 'text' && style.value && typeof style.value === 'object' && !Array.isArray(style.value)) {
+    const textObj = style.value as Record<string, unknown>
+    if (path === 'fontSize') {
+      if (typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 1e7) {
+        textObj.fontSize = value
+        if (
+          typeof textObj.lineHeightPixels === 'number' &&
+          Number.isFinite(textObj.lineHeightPixels) &&
+          !style.bindings?.['textStyle.lineHeight']
+        ) {
+          textObj.lineHeight = Math.max(0.1, Math.min(10, textObj.lineHeightPixels / value))
+        }
+      }
+      return
+    }
+    if (path === 'textStyle.lineHeight') {
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        const isPixel = !!varDef?.scopes?.includes('LINE_HEIGHT') || value > 10
+        if (isPixel && value >= 0.1 && value <= 40960) {
+          let fontSize = typeof textObj.fontSize === 'number' && Number.isFinite(textObj.fontSize) && textObj.fontSize >= 1
+            ? textObj.fontSize
+            : 16
+          const fsVarId = style.bindings?.fontSize
+          if (fsVarId && Object.hasOwn(sys.variables, fsVarId)) {
+            try {
+              const resolvedFs = variableValue(sys, fsVarId, sys.activeModes)
+              if (typeof resolvedFs === 'number' && Number.isFinite(resolvedFs) && resolvedFs >= 1) fontSize = resolvedFs
+            } catch (error) { void error }
+          }
+          textObj.lineHeightPixels = value
+          textObj.lineHeightAuto = false
+          textObj.lineHeight = Math.max(0.1, Math.min(10, value / fontSize))
+        } else {
+          delete textObj.lineHeightPixels
+          textObj.lineHeight = value
+        }
+      }
+      return
+    }
+    if (path.startsWith('textStyle.') && parts.length === 2) {
+      textObj[parts[1]] = value
+    }
+  }
+}
+
+function materializeTextStyleOpacityConsumers(
+  doc: DesignDocument,
+  styleId: string,
+  resolveForNode: (nodeId: string) => string | number | boolean,
+  descendantByOrigin: ReadonlyMap<string, DesignNode>,
+): void {
+  for (const node of Object.values(doc.nodes)) {
+    if (
+      node.styleRefs?.textStyle === styleId &&
+      !node.sketchTextStyleOverridden &&
+      !node.bindings?.opacity &&
+      !node.instanceOrigin
+    ) {
+      const val = resolveForNode(node.id)
+      if (typeof val === 'number' && Number.isFinite(val)) node.opacity = val
+    }
+    if (!node.instance?.overrides) continue
+    for (const [key, fields] of Object.entries(node.instance.overrides)) {
+      const refs = fields.styleRefs as Record<string, string> | undefined
+      if (!refs || typeof refs !== 'object' || Array.isArray(refs) || refs.textStyle !== styleId) continue
+      if (Object.hasOwn(fields, 'opacity')) continue
+      const target = key === '$root' ? node : descendantByOrigin.get(`${node.id}\0${key}`)
+      const val = resolveForNode(target?.id ?? node.id)
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        fields.opacity = val
+        if (target) target.opacity = val
+      }
+    }
+  }
+}
+
 /** Figma-compatible force delete: unbinds references cleanly (materializing
  * aliases/overrides) and deletes the variable in one atomic step. */
 export function forceDeleteVariable(doc: DesignDocument, id: string) {
@@ -824,7 +933,7 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
     resolvedCache.set(nodeId, value)
     return value
   }
-  // Pre-resolve every referenced node/override binding before mutating so a
+  // Pre-resolve every referenced node/override/style binding before mutating so a
   // broken alias fails closed atomically.
   for (const node of Object.values(doc.nodes)) {
     if (node.bindings && Object.entries(node.bindings).some(([path, target]) => !isSketchLayoutReceiptBinding(path) && target === id)) resolveForNode(node.id)
@@ -834,6 +943,28 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
         if (bindings && typeof bindings === 'object' && !Array.isArray(bindings) && Object.entries(bindings).some(([path, target]) => !isSketchLayoutReceiptBinding(path) && target === id)) {
           const target = key === '$root' ? node : descendantByOrigin.get(`${node.id}\0${key}`)
           resolveForNode(target?.id ?? node.id)
+        }
+      }
+    }
+  }
+  const styleEntriesWithId = Object.entries(sys.styles).filter(
+    ([, style]) => !!style.bindings && Object.values(style.bindings).includes(id),
+  )
+  const styleResolvedVal = styleEntriesWithId.length ? variableValue(sys, id, sys.activeModes) : undefined
+  for (const [styleId, style] of styleEntriesWithId) {
+    if (style.kind === 'text' && style.bindings?.opacity === id) {
+      for (const node of Object.values(doc.nodes)) {
+        if (node.styleRefs?.textStyle === styleId && !node.sketchTextStyleOverridden && !node.bindings?.opacity && !node.instanceOrigin) {
+          resolveForNode(node.id)
+        }
+        if (node.instance?.overrides) {
+          for (const [key, fields] of Object.entries(node.instance.overrides)) {
+            const refs = fields.styleRefs as Record<string, string> | undefined
+            if (refs && typeof refs === 'object' && !Array.isArray(refs) && refs.textStyle === styleId && !Object.hasOwn(fields, 'opacity')) {
+              const target = key === '$root' ? node : descendantByOrigin.get(`${node.id}\0${key}`)
+              resolveForNode(target?.id ?? node.id)
+            }
+          }
         }
       }
     }
@@ -867,12 +998,6 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
     if (owned.size) sourceHadIdBinding.set(node.id, owned)
   }
 
-  const stripBindings = (bindings?: Record<string, string>) => {
-    if (!bindings) return
-    for (const [path, target] of Object.entries(bindings)) {
-      if (target === id) delete bindings[path]
-    }
-  }
   const handledByOverrides = new Set<string>()
   // 1. Materialize and strip instance override bindings first while target nodes
   // still carry their current resolved fields.
@@ -932,9 +1057,24 @@ export function forceDeleteVariable(doc: DesignDocument, id: string) {
     }
     if (!Object.keys(node.bindings).length) delete node.bindings
   }
-  for (const style of Object.values(sys.styles)) {
-    stripBindings(style.bindings)
-    if (style.bindings && !Object.keys(style.bindings).length) delete style.bindings
+  const deletedVar = sys.variables[id]
+  for (const [styleId, style] of styleEntriesWithId) {
+    if (!style.bindings) continue
+    const matchedPaths = Object.entries(style.bindings)
+      .filter(([, target]) => target === id)
+      .map(([path]) => path)
+      .sort((a, b) => (a === 'fontSize' ? -1 : b === 'fontSize' ? 1 : 0))
+    for (const path of matchedPaths) {
+      if (styleResolvedVal !== undefined) {
+        if (style.kind === 'text' && path === 'opacity') {
+          materializeTextStyleOpacityConsumers(doc, styleId, resolveForNode, descendantByOrigin)
+        } else {
+          materializeStyleBoundPath(sys, style, path, styleResolvedVal, deletedVar)
+        }
+      }
+      delete style.bindings[path]
+    }
+    if (!Object.keys(style.bindings).length) delete style.bindings
   }
   for (const { action } of actions(doc)) {
     if (action.transitionDurationVar === id) delete action.transitionDurationVar
@@ -999,12 +1139,10 @@ export function forceDeleteVariableCollection(doc: DesignDocument, id: string) {
   }
   syncSketchSwatchTables(doc)
 }
-export function forceDeleteVariableMode(doc: DesignDocument, id: string, mode: string) {
-  const c = collection(doc, id)
-  if (!c.modes.includes(mode) || c.modes.length <= 1) return
-  const fallback = c.modes.find(m => m !== mode) ?? c.modes[0]
-  if (c.defaultMode === mode) c.defaultMode = fallback
-  if (doc.designSystem && doc.designSystem.activeModes[id] === mode) doc.designSystem.activeModes[id] = fallback
+function pruneVariableModeFromCollection(doc: DesignDocument, id: string, mode: string): void {
+  const sys = doc.designSystem
+  if (!sys || !Object.hasOwn(sys.collections, id)) return
+  const c = sys.collections[id]
   if (c.overrides) {
     for (const [varId, modes] of Object.entries(c.overrides)) {
       if (!modes || typeof modes !== 'object') continue
@@ -1013,6 +1151,10 @@ export function forceDeleteVariableMode(doc: DesignDocument, id: string, mode: s
     }
     if (!Object.keys(c.overrides).length) delete c.overrides
   }
+  if (!c.modes.includes(mode) || c.modes.length <= 1) return
+  const fallback = c.modes.find(m => m !== mode) ?? c.modes[0]
+  if (c.defaultMode === mode) c.defaultMode = fallback
+  if (sys.activeModes[id] === mode) sys.activeModes[id] = fallback
   for (const page of doc.pages) {
     if (page.variableModes?.[id] === mode) {
       delete page.variableModes[id]
@@ -1035,7 +1177,26 @@ export function forceDeleteVariableMode(doc: DesignDocument, id: string, mode: s
   }
   remapDeletedPrototypeMode(doc, id, mode, fallback)
   c.modes = c.modes.filter(m => m !== mode)
-  for (const v of Object.values(doc.designSystem!.variables)) if (v.collection === id) delete v.values[mode]
+  for (const v of Object.values(sys.variables)) if (v.collection === id) delete v.values[mode]
+}
+
+export function forceDeleteVariableMode(doc: DesignDocument, id: string, mode: string) {
+  const c = collection(doc, id)
+  if (!c.modes.includes(mode) || c.modes.length <= 1) return
+  const sys = doc.designSystem
+  if (!sys) return
+  const targets = [id]
+  const visited = new Set<string>([id])
+  for (let i = 0; i < targets.length; i++) {
+    const parentId = targets[i]
+    for (const [childId, col] of Object.entries(sys.collections)) {
+      if (col.extendsCollectionId === parentId && !visited.has(childId)) {
+        visited.add(childId)
+        targets.push(childId)
+      }
+    }
+  }
+  for (const targetId of targets) pruneVariableModeFromCollection(doc, targetId, mode)
   syncSketchSwatchTables(doc)
 }
 export function parseVariableLiteral(kind: VariableKind, value: string, managed = false): string | number | boolean {

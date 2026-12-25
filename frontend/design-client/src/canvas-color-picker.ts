@@ -3,6 +3,7 @@ import { contentPlane } from './kernel/content-plane'
 import type { Editor } from './engine'
 import type { PropertyPreviewLease } from './property-preview'
 import { paint, stroke, type DesignDocument, type DesignNode, type Paint } from './model'
+import { cloneValue } from './draft'
 import { effectiveVariableModesForNode, variableValue } from './design-system'
 import { displayColorHex, validColor } from './color'
 import { commitPendingEdits } from './pending-edits'
@@ -191,14 +192,44 @@ export function requestCanvasColor(
   })
 }
 
+function linkedSketchLayerStyle(node: DesignNode, doc?: DesignDocument) {
+  const styleId = node.styleRefs?.fills
+  if (!styleId) return undefined
+  const style = doc?.designSystem?.styles?.[styleId]
+  if (style?.kind === 'paint' && (
+    interfacePreference.getSnapshot().uiMode === 'sketch' ||
+    (style.strokes?.length ?? 0) > 0 ||
+    (style.effects?.length ?? 0) > 0 ||
+    !!style.sketchCorners
+  )) return style
+  return undefined
+}
+
+function preservesSketchLayerStyle(node: DesignNode, doc?: DesignDocument): boolean {
+  if (!node.styleRefs?.fills) return false
+  if (interfacePreference.getSnapshot().uiMode === 'sketch') return true
+  return linkedSketchLayerStyle(node, doc) !== undefined
+}
+
 /** Apply a sampled color to a node, respecting active stroke channel and gradient stop context. */
 export function applySampledColorToNode(
   n: DesignNode,
   sampledColor: string,
   channel: PaintChannel,
   stopContext: GradientStopContext | null,
+  doc?: DesignDocument,
 ) {
   if (n.kind === 'slice' || n.locked) return
+  const keepSketchLayerStyle = preservesSketchLayerStyle(n, doc)
+  const sketchStyle = keepSketchLayerStyle ? linkedSketchLayerStyle(n, doc) : undefined
+  if (sketchStyle && !n.sketchLayerStyleOverridden) {
+    if (Array.isArray(sketchStyle.value)) n.fills = cloneValue(sketchStyle.value as Paint[])
+    if (sketchStyle.strokes?.length && !n.styleRefs?.strokes) n.strokes = cloneValue(sketchStyle.strokes)
+    if (sketchStyle.effects?.length && !n.styleRefs?.effects) n.effects = cloneValue(sketchStyle.effects)
+    if (sketchStyle.bindings && Object.keys(sketchStyle.bindings).length) {
+      n.bindings = { ...sketchStyle.bindings, ...(n.bindings ?? {}) }
+    }
+  }
   const updatePaint = (target: Paint, matchingStop: boolean): { paint: Paint; stopIndex: number | null } => {
     if (GRADIENT_KINDS.has(target.kind) && target.stops.length > 0 && matchingStop) {
       const idx = Math.max(0, Math.min(target.stops.length - 1, stopContext?.stopIndex ?? 0))
@@ -228,7 +259,14 @@ export function applySampledColorToNode(
       if (!Object.keys(n.bindings).length) delete n.bindings
     }
     if (n.styleRefs) {
-      delete n.styleRefs[styleKey]
+      if (keepSketchLayerStyle) {
+        if (styleKey === 'strokes') delete n.styleRefs.strokes
+        n.sketchLayerStyleOverridden = true
+        if (doc && doc.schemaVersion < 26) doc.schemaVersion = 26
+      } else {
+        delete n.styleRefs[styleKey]
+        if (styleKey === 'fills') delete n.sketchLayerStyleOverridden
+      }
       if (!Object.keys(n.styleRefs).length) delete n.styleRefs
     }
   }
@@ -286,6 +324,20 @@ function validPaintStyle(editor: Editor, styleId: string | undefined) {
   return style?.kind === 'paint' ? styleId : undefined
 }
 
+function gradientStopColorVariable(
+  editor: Editor,
+  bindings: Record<string, string>,
+  prefix: string,
+  paintValue: Paint,
+): string | undefined {
+  if (!GRADIENT_KINDS.has(paintValue.kind) || !paintValue.stops.length) return undefined
+  for (let i = 0; i < paintValue.stops.length; i++) {
+    const variableId = validColorVariable(editor, bindings[`${prefix}.stops.${i}.color`])
+    if (variableId) return variableId
+  }
+  return undefined
+}
+
 /** Resolve the color variable or paint style actually used by a sampled layer.
  * Shift+click in Figma applies this reference to the selected layer instead of
  * flattening it to a raw HEX value (#6098). */
@@ -293,16 +345,38 @@ export function figmaEyedropperReferenceForNode(editor: Editor, nodeId: string):
   const node = editor.state.doc.nodes[nodeId]
   if (!node || node.kind === 'slice') return null
   const bindings = node.bindings ?? {}
-  const fillIndex = node.fills.map((paint, index) => paint.visible ? index : -1).filter(index => index >= 0).at(-1)
+  if (node.kind === 'text' && node.textRuns?.length) {
+    const textLen = node.text?.length ?? 0
+    let fallbackVar: string | undefined
+    for (let i = 0; i < node.textRuns.length; i++) {
+      const run = node.textRuns[i]
+      if (run.end <= run.start) continue
+      const variableId = validColorVariable(editor, bindings[`textRuns.${i}.color`])
+      if (!variableId) continue
+      if (textLen > 0 && run.start <= 0 && run.end >= textLen) return { variableId, channel: 'fill' }
+      fallbackVar ??= variableId
+    }
+    if (fallbackVar) return { variableId: fallbackVar, channel: 'fill' }
+  }
+  const fillIndex = node.fills
+    .map((paint, index) => paint.visible && !isSketchInstanceTintPaint(paint) ? index : -1)
+    .filter(index => index >= 0)
+    .at(-1)
   if (fillIndex !== undefined) {
-    const variableId = validColorVariable(editor, bindings[`fills.${fillIndex}.color`] ?? bindings[`fills.${fillIndex}`])
+    const fillPaint = node.fills[fillIndex]
+    const variableId =
+      validColorVariable(editor, bindings[`fills.${fillIndex}.color`] ?? bindings[`fills.${fillIndex}`]) ??
+      gradientStopColorVariable(editor, bindings, `fills.${fillIndex}`, fillPaint)
     if (variableId) return { variableId, channel: 'fill' }
     const styleId = validPaintStyle(editor, node.styleRefs?.fills)
     if (styleId) return { styleId, channel: 'fill' }
   }
   const strokeIndex = node.strokes.map((stroke, index) => stroke.visible && stroke.paint.visible ? index : -1).filter(index => index >= 0).at(-1)
   if (strokeIndex !== undefined) {
-    const variableId = validColorVariable(editor, bindings[`strokes.${strokeIndex}.paint.color`] ?? bindings[`strokes.${strokeIndex}.paint`] ?? bindings[`strokes.${strokeIndex}`])
+    const strokePaint = node.strokes[strokeIndex].paint
+    const variableId =
+      validColorVariable(editor, bindings[`strokes.${strokeIndex}.paint.color`] ?? bindings[`strokes.${strokeIndex}.paint`] ?? bindings[`strokes.${strokeIndex}`]) ??
+      gradientStopColorVariable(editor, bindings, `strokes.${strokeIndex}.paint`, strokePaint)
     if (variableId) return { variableId, channel: 'stroke' }
     const styleId = validPaintStyle(editor, node.styleRefs?.strokes)
     if (styleId) return { styleId, channel: 'stroke' }
@@ -353,16 +427,22 @@ export function bindFigmaColorReference(editor: Editor, ids: readonly string[], 
       const node = draft.nodes[id]
       if (!node || node.kind === 'slice' || node.locked) continue
       const strokeOnly = node.kind === 'line'
-      const useStroke = (reference.channel === 'stroke' && node.strokes.length > 0) || strokeOnly
+      const useStroke = reference.channel === 'stroke' || strokeOnly
       if (reference.variableId) {
         const variable = draft.designSystem?.variables?.[reference.variableId]
         if (!variable || variable.kind !== 'color') continue
         const resolvedColor = resolvedColorVariableValue(draft, id, reference.variableId) ?? '#000000'
         if (useStroke) {
+          const sketchStyle = linkedSketchLayerStyle(node, draft)
+          if (sketchStyle && !node.sketchLayerStyleOverridden && sketchStyle.strokes?.length) {
+            if (Array.isArray(sketchStyle.value)) node.fills = cloneValue(sketchStyle.value as Paint[])
+            if (!node.styleRefs?.strokes) node.strokes = cloneValue(sketchStyle.strokes)
+            if (sketchStyle.effects?.length && !node.styleRefs?.effects) node.effects = cloneValue(sketchStyle.effects)
+          }
           let index = node.strokes.map((s, at) => s.visible && s.paint.visible ? at : -1).filter(at => at >= 0).at(-1) ?? -1
           if (index < 0) {
             if (node.strokes.length > 0) index = 0
-            else if (strokeOnly && node.strokes.length < resourceLimits().maxFillsPerLayer) {
+            else if (node.strokes.length < resourceLimits().maxFillsPerLayer) {
               node.strokes.push(stroke(resolvedColor))
               index = node.strokes.length - 1
             } else continue
@@ -374,6 +454,10 @@ export function bindFigmaColorReference(editor: Editor, ids: readonly string[], 
           if (node.styleRefs?.strokes) {
             delete node.styleRefs.strokes
             if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+          }
+          if (sketchStyle?.strokes?.length) {
+            node.sketchLayerStyleOverridden = true
+            if (draft.schemaVersion < 26) draft.schemaVersion = 26
           }
         } else {
           let index = node.fills.map((p, at) => p.visible && !isSketchInstanceTintPaint(p) ? at : -1).filter(at => at >= 0).at(-1) ?? -1
@@ -389,6 +473,7 @@ export function bindFigmaColorReference(editor: Editor, ids: readonly string[], 
           node.bindings = { ...node.bindings, [`${prefix}.color`]: reference.variableId }
           if (node.styleRefs?.fills) {
             delete node.styleRefs.fills
+            delete node.sketchLayerStyleOverridden
             if (!Object.keys(node.styleRefs).length) delete node.styleRefs
           }
           clearWholeTextRunColor(node)
@@ -418,13 +503,15 @@ function previewSampledColorOnSelection(
     const existing = editor.state.doc.nodes[id]
     if (!existing || existing.kind === 'slice' || isEffectivelyLocked(editor.state.doc, id, parents)) continue
     const clone = structuredClone(existing)
-    applySampledColorToNode(clone, color, channel, stopContext)
+    applySampledColorToNode(clone, color, channel, stopContext, editor.state.doc)
     patches[id] = {
       fills: clone.fills,
       strokes: clone.strokes,
+      effects: clone.effects,
       textRuns: clone.textRuns,
       bindings: clone.bindings,
       styleRefs: clone.styleRefs,
+      sketchLayerStyleOverridden: clone.sketchLayerStyleOverridden,
     }
   }
   if (Object.keys(patches).length) editor.preview(patches)
@@ -529,8 +616,8 @@ export async function pickSelectionColor(editor: Editor, signal?: AbortSignal, o
       editor.notify(pickerText('所选图层不支持吸管取色', 'The selected layer cannot receive an eyedropper color'), { key: 'eyedropperUnsupportedTarget' })
     return
   }
-  editor.updateProperties(paintTargets, n => {
-    applySampledColorToNode(n, picked, channel, stopContext)
+  editor.updateProperties(paintTargets, (n, document) => {
+    applySampledColorToNode(n, picked, channel, stopContext, document)
   }, '画布取色')
   recentColorsStore.record(picked)
   const displayPicked = HEX6.test(picked) ? picked.toUpperCase() : picked
@@ -1067,7 +1154,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
             } else if (!pending.has(editor) && session === editor.sessionGeneration && version === editor.state.version && page === editor.state.page && editor.state.tool === 'eyedropper') {
               const ids = samplePaintTargetIds(editor)
               if (ids.length) {
-                editor.updateProperties(ids, n => applySampledColorToNode(n, picked, screenChannel, screenStopContext), '屏幕取色')
+                editor.updateProperties(ids, (n, document) => applySampledColorToNode(n, picked, screenChannel, screenStopContext, document), '屏幕取色')
               }
               editor.set({ tool: 'select' })
             }
