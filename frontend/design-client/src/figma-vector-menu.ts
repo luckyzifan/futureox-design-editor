@@ -6,7 +6,9 @@ import { interfacePreference } from './interface-preference'
 import { edgePoints, multiply, segmentDistance, strokeWalks, translate, vertexIndex } from './geometry'
 import { changeCurveModes, deleteAndHealVertex } from './pen-geometry'
 import { lockedSelectionIds } from './canvas-menu-model'
-import { splitVectorPaths } from './vector-split-paths'
+import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake'
+import { clearGridPlacement } from './layout-sizing'
+import { isFigmaVectorOperationNode, splitVectorPaths } from './vector-split-paths'
 import { kernelPrepareVectorOffset } from './kernel/picking'
 import { editableNetwork, editablePointNetwork } from './editable-network'
 import { pointNetworkPatch } from './vector-point-corners'
@@ -274,6 +276,12 @@ export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Netw
     clone.width = bounds.width
     clone.height = bounds.height
     clearReplacedVectorBindings(clone, { extent: true })
+    const parentTransform = multiply(node.transform, translate(bounds.x, bounds.y))
+    if (parentId) {
+      const paintTarget = { width: bounds.width, height: bounds.height, transform: parentTransform }
+      clone.fills = bakePaintsForTarget(doc, parentId, parents, node, node.fills, paintTarget)
+      clone.strokes = bakeStrokesForTarget(doc, parentId, parents, node, node.strokes, paintTarget)
+    }
     if (paths.length > 1) {
       if (node.mask) {
         clone.mask = false
@@ -282,13 +290,27 @@ export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Netw
       } else if (index > 0) {
         delete clone.maskChain
       }
+      if (!wrapMaskGroup && clone.sizing) {
+        clearGridPlacement(clone.sizing)
+        if (parentNode?.layout && parentNode.layout.mode !== 'none' && !clone.sizing.absolute) {
+          if (clone.sizing.width === 'fill' || clone.sizing.width === 'relative') {
+            clone.sizing.width = 'fixed'
+            delete clone.sizing.widthRatio
+          }
+          if (clone.sizing.height === 'fill' || clone.sizing.height === 'relative') {
+            clone.sizing.height = 'fixed'
+            delete clone.sizing.heightRatio
+          }
+          if (clone.sizing.alignSelf === 'stretch') clone.sizing.alignSelf = null
+        }
+      }
     }
     if (wrapMaskGroup) {
       delete clone.sizing
       delete clone.constraints
       clone.transform = translate(bounds.x, bounds.y)
     } else {
-      clone.transform = multiply(node.transform, translate(bounds.x, bounds.y))
+      clone.transform = parentTransform
     }
     return clone
   })
@@ -322,6 +344,12 @@ export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Netw
       draft.pages.find(item => item.id === page)?.children
     const at = list?.indexOf(node.id) ?? -1
     if (!list || at < 0) throw new Error('矢量图层已不存在')
+    if (
+      pieces.some(piece => piece.fills.some(fill => fill.transform != null) || piece.strokes.some(stroke => stroke.paint.transform != null)) &&
+      draft.schemaVersion < 4
+    ) {
+      draft.schemaVersion = 4
+    }
     for (const piece of pieces) draft.nodes[piece.id] = piece
     if (maskGroup) {
       draft.nodes[maskGroup.id] = maskGroup
@@ -342,8 +370,6 @@ export function replaceVectorPaths(editor: Editor, node: DesignNode, paths: Netw
   return true
 }
 
-const containers = new Set(['frame', 'section', 'group', 'slice', 'text'])
-
 /** Lock the geometry owner for the preview and its one authored edit. */
 export function figmaVectorOperationTarget(editor: Editor, kind: FigmaVectorOperationKind): FigmaVectorOperationTarget | null {
   if (interfacePreference.getSnapshot().uiMode !== 'figma') return null
@@ -353,12 +379,7 @@ export function figmaVectorOperationTarget(editor: Editor, kind: FigmaVectorOper
   const ids = editor.topSelection()
   if (ids.length !== 1) return null
   const node = doc.nodes[ids[0]]
-  if (!node || node.instanceOrigin || node.instance || node.component || node.componentSet || node.locked) return null
-  if (kind === 'simplify') {
-    if (node.kind === 'text' || node.kind === 'slice' || containers.has(node.kind)) return null
-  } else {
-    if (containers.has(node.kind) || node.connector || node.board || node.textPath) return null
-  }
+  if (!isFigmaVectorOperationNode(node)) return null
   return {
     document: doc, revision: editor.state.version, session: editor.sessionGeneration, page,
     selection: [...selection], id: node.id, kind,
@@ -897,7 +918,7 @@ function clearPrimitiveShapeProperties(node: DesignNode) {
 export function previewFigmaVectorOperation(target: FigmaVectorOperationTarget, amount: number, join: FigmaOffsetJoin): DesignNode | undefined {
   const source = target.document.nodes[target.id]
   if (target.kind === 'simplify') {
-    if (!amount || source.vectorBrush || source.dynamicStroke) return
+    if (!amount || source.vectorBrush || source.dynamicStroke || source.connector || source.board || source.textPath) return
     const network = structuredClone(editableNetwork(source))
     if (!simplifyNetwork(network, amount)) return
     const next = structuredClone(source)

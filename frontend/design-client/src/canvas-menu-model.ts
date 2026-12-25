@@ -33,7 +33,7 @@ import { sketchComponentAction, sketchComponentActionLabel } from './sketch-vari
 import { canChangeSketchContainer } from './sketch-sections'
 import { isExternalLibraryComponent } from './component-push-detach'
 import { isVectorEditableNode } from './vector-editing-depth'
-import { splitVectorPaths } from './vector-split-paths'
+import { isFigmaVectorOperationNode, splitVectorPaths } from './vector-split-paths'
 import { sketchActionCommandLabel } from './tool-registry'
 import { definitionOwner, instanceHasChanges } from './components'
 import { sketchSelectivePasteCommandIds, sketchSelectivePasteSpecs } from './sketch-selective-paste'
@@ -119,6 +119,7 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
     'sketch-copy-css': mode === 'sketch' && !!nodes.length,
     'sketch-copy-layer-id': mode === 'sketch' && !!nodes.length,
     'split-vector': splitVectorPaths(splitNode) !== null,
+    'simplify-vector': isFigmaVectorOperationNode(splitNode),
   }
 }
 export function canvasMenuItems(editor: Editor, context: ShortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: interfacePreference.getSnapshot().uiMode, figmaDraw: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDrawMode(), figmaDev: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode(), profileExplicit: isShortcutProfileExplicit() }): CanvasMenuItem[] {

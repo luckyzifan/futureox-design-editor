@@ -6405,7 +6405,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         enabled={frameHoverActive() && !hidePanChrome && !keyboardMark && exactOverlayMatches && !ownedDrag && !editor.interactionActive}
         onFocusCanvas={focusCanvasHost} />
       {!devInspect && <CanvasLayoutHandles editor={editor} view={display} size={size} visible={exactOverlayMatches && !hidePanChrome && !hideSelection && !editor.readOnly} uiMode={uiMode} stackDrop={stackDrop}/>}
-      <CanvasQuadTransform editor={editor} view={display} paused={renderPaused}/>
       {!devInspect && <CanvasSmartSelection editor={editor} view={display} size={size} entries={entries} visible={exactOverlayMatches && !hidePanChrome && !hideSelection && !editor.readOnly}/>}
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="measurement-announcement">
         <span key={announceNonce}>{measureAnnounce}</span>
@@ -6694,7 +6693,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               <CanvasMaterialAndShapeHandlesSvgLive
                 showTransformHandles={showTransformHandles}
                 showLineEndpoints={showLineEndpoints}
-                canTransform={canTransform}
+                canTransform={canTransform && !quadTransformOpen}
                 state={state}
                 chromeSelected={chromeSelected}
                 selected={selected}
@@ -6900,6 +6899,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           uiMode={uiMode}
         />}
       </svg>
+      {cameraLeaf((_, display) => <CanvasQuadTransform editor={editor} view={display} paused={renderPaused}/>)}
       {uiMode === 'figma' && !devMode && cameraLeaf((_, display) =>
         <FigmaVectorOperationToolbar editor={editor} view={display} locale={locale}
           focusCanvas={() => host.current?.focus({ preventScroll: true })} />)}

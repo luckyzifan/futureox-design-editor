@@ -1,6 +1,14 @@
 import type { DesignNode, Edge, Network, Vertex } from './model'
 import { editablePointNetwork } from './editable-network'
 
+const VECTOR_OPERATION_CONTAINERS = new Set<DesignNode['kind']>(['frame', 'section', 'group', 'slice', 'text'])
+
+export function isFigmaVectorOperationNode(node: DesignNode | undefined): boolean {
+  return !!node && !node.instanceOrigin && !node.instance && !node.component && !node.componentSet &&
+    !node.locked && !VECTOR_OPERATION_CONTAINERS.has(node.kind) &&
+    !node.connector && !node.board && !node.textPath
+}
+
 export function splitVectorPaths(node: DesignNode | undefined, cutAt?: string): Network[] | null {
   if (!node || node.kind !== 'vector' || (!node.network && !node.vectorGeometry?.cornerSource) || node.children.length ||
       node.instance || node.instanceOrigin || node.component || node.componentSet) return null

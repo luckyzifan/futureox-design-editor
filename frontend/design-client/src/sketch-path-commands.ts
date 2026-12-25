@@ -1279,7 +1279,7 @@ function unusedId(id: string, used: Set<string>) {
 export function joinSelectionPaths(editor: Editor): boolean {
   const plan = planJoin(editor)
   if (!plan) return false
-  const { retained, dropped, orderedVertices, edges, curveModes, parentId, page } = plan
+  const { retained, dropped, orderedVertices, edges, curveModes, closed, parentId, page } = plan
   const network: Network = {
     vertices: orderedVertices.map(vertex => ({ ...vertex })),
     edges: edges.map(edge => ({ ...edge, ...(edge.c1 ? { c1: { ...edge.c1 } } : {}), ...(edge.c2 ? { c2: { ...edge.c2 } } : {}) })),
@@ -1305,6 +1305,7 @@ export function joinSelectionPaths(editor: Editor): boolean {
   // actual curve in the retained layer's basis and keep its world pose.
   const bindings = { ...retained.bindings }
   delete bindings.sketchNormalizedCoordinates
+  if (closed) delete bindings.sketchOpenPath
   const box = kernelBounds({ ...retained, network, bindings })
   if (!box) return false
   const local = (point: Point) => ({ x: point.x - box.x, y: point.y - box.y })
@@ -1335,7 +1336,16 @@ export function joinSelectionPaths(editor: Editor): boolean {
     kept.width = Math.max(0.01, box.width)
     kept.height = Math.max(0.01, box.height)
     kept.transform = multiply(retained.transform, translate(box.x, box.y))
-    kept.bindings = Object.keys(bindings).length ? bindings : undefined
+    if (Object.keys(bindings).length) kept.bindings = bindings
+    else delete kept.bindings
+    if (closed) {
+      deleteSketchNodeBinding(doc, kept, 'sketchOpenPath')
+      if (profileTopology(kept).closed) {
+        for (const stroke of kept.strokes) {
+          if (stroke.widthProfile?.length) syncProfileSeamAt(stroke.widthProfile, 0)
+        }
+      }
+    }
     if (joinedRadii !== undefined) setSketchNodeBinding(doc, kept, 'sketchPointCornerRadii', JSON.stringify(joinedRadii))
     const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as Record<string, unknown> | undefined
     for (const id of dropped) {

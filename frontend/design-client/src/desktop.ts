@@ -438,7 +438,7 @@ export type DesktopEditorMenuState = {
   enabled: Record<'undo' | 'redo' | 'copy' | 'cut' | 'delete' | 'rename' | 'group' | 'ungroup' |
     'detach-instance' | 'sketch-detach-all-contents' | 'copy-as-png' | 'copy-as-svg' | 'copy-as-css' |
     'copy-as-html' | 'copy-as-tailwind' | 'copy-as-swiftui' | 'copy-as-compose' |
-    'copy-properties' | 'sketch-copy-css' | 'split-vector', boolean>
+    'copy-properties' | 'sketch-copy-css' | 'split-vector' | 'simplify-vector', boolean>
 }
 export type DesktopPrintPageSize = 'A4' | 'A3' | 'Letter' | 'Legal' | 'Tabloid' | { width: number; height: number }
 export type DesktopPrintRequest = {
