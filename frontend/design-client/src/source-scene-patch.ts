@@ -23,7 +23,7 @@ export function sourceNodeEdit(before:DesignNode,after:DesignNode):SourceNodeEdi
   const patch:Record<string,unknown>={}
   for(const key of new Set([...Object.keys(before),...Object.keys(after)])){
     const a=before[key as keyof DesignNode],b=after[key as keyof DesignNode]
-    if(!Object.is(a,b)&&!equalValue(a,b))patch[key]=b??(key==='componentSet'?false:null)
+    if(!Object.is(a,b)&&!equalValue(a,b))patch[key]=b??(key==='componentSet'?false:key==='exportSettings'?[]:null)
   }
   // Boolean output geometry is derived from the retained operands. Persist
   // the authored operand edits, not a materialized network/render-cache blob.
