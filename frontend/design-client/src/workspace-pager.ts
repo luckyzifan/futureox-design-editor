@@ -287,8 +287,9 @@ function compressOffThread(utf8: Uint8Array): Promise<Uint8Array> | undefined {
       } catch (error) {
         pendingSwapJobs.delete(id)
         clearTimeout(timer)
-        teardownSwapWorker()
-        reject(error instanceof Error ? error : new Error(String(error)))
+        const failure = error instanceof Error ? error : new Error(String(error))
+        teardownSwapWorker(failure)
+        reject(failure)
       }
     })
   } catch (error) {
