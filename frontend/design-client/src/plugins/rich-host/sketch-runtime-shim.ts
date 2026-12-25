@@ -1483,6 +1483,8 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       sharedStyleID: function () { return host('readSketchSharedStyle', { id: node.id })?.id || null },
       stringValue: function () { return node.type === 'TEXT' ? node.characters : '' },
+      textBehaviour: function () { return host('sketchTextBehaviour', { id: node.id }) },
+      setTextBehaviour: function (value) { host('sketchSetTextBehaviour', { id: node.id, value: value }) },
       insertLayer_atIndex: function (child, index) {
         if (!child || child.__transient) return
         const target = child._figmaNode || child

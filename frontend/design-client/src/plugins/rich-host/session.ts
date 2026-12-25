@@ -2354,6 +2354,27 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         return null
       }
+      if (op === 'sketchTextBehaviour' || op === 'sketchSetTextBehaviour') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        const node = stagedView().document.nodes[id]
+        if (!node || node.kind !== 'text') throw new PluginApiError('invalid_value', 'textBehaviour requires a text layer')
+        if (node.textPath || node.textStyle?.writingMode === 'vertical' ||
+          node.sizing?.width === 'fill' || node.sizing?.width === 'relative' ||
+          node.sizing?.height === 'fill' || node.sizing?.height === 'relative')
+          throw new PluginApiError('unsupported_api', 'textBehaviour is limited to ordinary horizontal text without parent-controlled sizing')
+        const behaviour = node.sizing?.width === 'hug' ? 0 : node.sizing?.height === 'hug' ? 1 : 2
+        if (op === 'sketchTextBehaviour') return behaviour
+        requireDesignWrite()
+        const value = body.value
+        if (value !== 0 && value !== 1 && value !== 2) throw new PluginApiError('invalid_value', 'textBehaviour must be 0, 1 or 2')
+        if (behaviour !== value) {
+          const working = workingFromNode(id, node)
+          applyTextAutoResize(working, value === 0 ? 'WIDTH_AND_HEIGHT' : value === 1 ? 'HEIGHT' : 'NONE')
+          batch([{ method: 'node.update', params: { ids: [id], patch: { textStyle: working.textStyle, sizing: working.sizing } } }])
+        }
+        return null
+      }
       const sketchTextBaseline = handleSketchTextBaselineHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, ensureRoom, queueTextResult })
       if (sketchTextBaseline.handled) return sketchTextBaseline.value
       const sketchModelArchive = handleSketchModelArchiveHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document })
