@@ -1,8 +1,11 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Pause, Play, Volume2, VolumeX } from 'lucide-react'
 import { apply, inverse, type SceneEntry } from './geometry'
+import { useInterfacePreferences } from './interface-preference'
 import { isLocalVideoData, localVideoObjectUrl } from './local-video-fill'
 import type { DesignDocument, VideoPlaybackSettings } from './model'
 import type { PrototypeMediaRuntime } from './prototype'
+import { playerText } from './prototype-player-text'
 import { embeddedRasterUri, RASTER_REF } from './raster-assets'
 
 type ClipRangeLike = { width?: number; height?: number; viewport?: { width: number; height: number } }
@@ -122,19 +125,37 @@ export function PrototypeVideoLayer({
   clipPath?: string
   radii: readonly [number, number, number, number]
   runtime?: PrototypeMediaRuntime
-  onRuntimeSync?: (nodeId: string, update: { currentTime: number; playing?: boolean; ended?: boolean }) => void
+  onRuntimeSync?: (nodeId: string, update: { currentTime: number; playing?: boolean; muted?: boolean; ended?: boolean }) => void
   settings?: VideoPlaybackSettings
 }) {
+  const { locale } = useInterfacePreferences()
   const ref = useRef<HTMLVideoElement>(null)
+  const controlsRef = useRef<HTMLDivElement>(null)
   const syncRef = useRef(onRuntimeSync)
   syncRef.current = onRuntimeSync
-  const effectivePlaying = runtime ? runtime.playing : !!settings?.autoplay
-  const effectiveMuted = runtime ? runtime.muted : (settings?.muted ?? !!settings?.autoplay)
+  const [hovered, setHovered] = useState(false)
+  const [localPlaying, setLocalPlaying] = useState<boolean | null>(null)
+  const [localMuted, setLocalMuted] = useState<boolean | null>(null)
+  const [localTime, setLocalTime] = useState<number | null>(null)
+  const [duration, setDuration] = useState<number>(0)
+  const hoverStartedRef = useRef(false)
+  const userPausedRef = useRef(false)
+  const effectivePlaying = localPlaying ?? (runtime ? runtime.playing : !!settings?.autoplay)
+  const effectiveMuted = localMuted ?? (runtime ? runtime.muted : (settings?.muted ?? !!settings?.autoplay))
   const effectiveLoop = settings?.loop ?? false
   const trimStart = settings?.trimStart ?? 0
   const trimEnd = settings?.trimEnd
-  const runtimeTimeRef = useRef(runtime?.currentTime ?? trimStart)
-  runtimeTimeRef.current = runtime?.currentTime ?? trimStart
+  const safeTrimStart = Number.isFinite(trimStart) && trimStart > 0 ? trimStart : 0
+  const safeTrimEnd = trimEnd !== undefined && Number.isFinite(trimEnd) ? Math.max(safeTrimStart, trimEnd) : undefined
+  const displayTime = localTime ?? (runtime?.currentTime ?? safeTrimStart)
+  const runtimeTimeRef = useRef(displayTime)
+  runtimeTimeRef.current = displayTime
+
+  useEffect(() => {
+    setLocalPlaying(null)
+    setLocalMuted(null)
+    setLocalTime(null)
+  }, [runtime?.serial, runtime?.seekSerial])
 
   useEffect(() => {
     const video = ref.current
@@ -163,8 +184,10 @@ export function PrototypeVideoLayer({
   useEffect(() => {
     const video = ref.current
     if (!video) return
-    const safeTrimStart = Number.isFinite(trimStart) && trimStart > 0 ? trimStart : 0
-    const safeTrimEnd = trimEnd !== undefined && Number.isFinite(trimEnd) ? Math.max(safeTrimStart, trimEnd) : undefined
+    const syncDuration = () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) setDuration(video.duration)
+    }
+    syncDuration()
     const clampedTrimStart = () => Number.isFinite(video.duration) && video.duration > 0
       ? Math.min(safeTrimStart, video.duration)
       : safeTrimStart
@@ -177,10 +200,13 @@ export function PrototypeVideoLayer({
           const start = clampedTrimStart()
           video.currentTime = start
           playSafely()
+          setLocalTime(start)
           syncRef.current?.(nodeId, { currentTime: start })
         } else {
           video.pause()
           video.currentTime = safeTrimEnd
+          setLocalPlaying(false)
+          setLocalTime(safeTrimEnd)
           syncRef.current?.(nodeId, { currentTime: safeTrimEnd, playing: false, ended: true })
         }
         return
@@ -188,10 +214,12 @@ export function PrototypeVideoLayer({
       if (safeTrimStart > 0 && Number.isFinite(video.currentTime) && video.currentTime < safeTrimStart - 0.05) {
         const start = clampedTrimStart()
         video.currentTime = start
+        setLocalTime(start)
         syncRef.current?.(nodeId, { currentTime: start })
         return
       }
       if (Number.isFinite(video.currentTime)) {
+        setLocalTime(video.currentTime)
         syncRef.current?.(nodeId, { currentTime: video.currentTime })
       }
     }
@@ -200,26 +228,32 @@ export function PrototypeVideoLayer({
         const start = clampedTrimStart()
         video.currentTime = start
         playSafely()
+        setLocalTime(start)
         syncRef.current?.(nodeId, { currentTime: start })
         return
       }
       const endTime = Number.isFinite(video.duration) ? video.duration : video.currentTime
-      syncRef.current?.(nodeId, { currentTime: Number.isFinite(endTime) ? endTime : 0, playing: false, ended: true })
+      const resolvedEnd = Number.isFinite(endTime) ? endTime : 0
+      setLocalPlaying(false)
+      setLocalTime(resolvedEnd)
+      syncRef.current?.(nodeId, { currentTime: resolvedEnd, playing: false, ended: true })
     }
+    video.addEventListener('loadedmetadata', syncDuration)
+    video.addEventListener('durationchange', syncDuration)
     video.addEventListener('timeupdate', handleTimeUpdate)
     video.addEventListener('ended', handleEnded)
     return () => {
+      video.removeEventListener('loadedmetadata', syncDuration)
+      video.removeEventListener('durationchange', syncDuration)
       video.removeEventListener('timeupdate', handleTimeUpdate)
       video.removeEventListener('ended', handleEnded)
     }
-  }, [nodeId, trimStart, trimEnd, effectiveLoop])
+  }, [nodeId, safeTrimStart, safeTrimEnd, effectiveLoop])
 
   useEffect(() => {
     const video = ref.current
     if (!video) return
     const seek = () => {
-      const safeTrimStart = Number.isFinite(trimStart) ? Math.max(0, trimStart) : 0
-      const safeTrimEnd = trimEnd !== undefined && Number.isFinite(trimEnd) ? Math.max(safeTrimStart, trimEnd) : undefined
       const baseTime = Number.isFinite(runtimeTimeRef.current) ? runtimeTimeRef.current : safeTrimStart
       let clamped = safeTrimEnd !== undefined ? Math.min(Math.max(baseTime, safeTrimStart), safeTrimEnd) : Math.max(baseTime, safeTrimStart)
       if (Number.isFinite(video.duration) && video.duration > 0) clamped = Math.min(clamped, video.duration)
@@ -230,48 +264,167 @@ export function PrototypeVideoLayer({
     // Some media engines apply a pre-metadata seek only once metadata is ready.
     video.addEventListener('loadedmetadata', seek)
     return () => video.removeEventListener('loadedmetadata', seek)
-  }, [src, runtime?.seekSerial, trimStart, trimEnd])
+  }, [src, runtime?.seekSerial, safeTrimStart, safeTrimEnd])
 
   useEffect(() => {
     const video = ref.current
     if (!video) return
     if (effectivePlaying) {
-      void video.play()?.catch(() => { /* Playback may require a user gesture. */ })
+      void video.play()?.catch(error => { void error })
     } else {
       video.pause()
     }
   }, [src, effectivePlaying])
 
+  const commitPlaying = (nextPlaying: boolean) => {
+    setLocalPlaying(nextPlaying)
+    syncRef.current?.(nodeId, { currentTime: displayTime, playing: nextPlaying })
+  }
+  const commitMuted = (nextMuted: boolean) => {
+    if (ref.current) ref.current.muted = nextMuted
+    setLocalMuted(nextMuted)
+    syncRef.current?.(nodeId, { currentTime: displayTime, muted: nextMuted })
+  }
+  const commitSeek = (nextTime: number) => {
+    if (!Number.isFinite(nextTime)) return
+    const maxBound = safeTrimEnd ?? (duration > 0 ? duration : Math.max(safeTrimStart + 1, nextTime))
+    const clamped = Math.max(safeTrimStart, Math.min(maxBound, nextTime))
+    if (ref.current) ref.current.currentTime = clamped
+    setLocalTime(clamped)
+    syncRef.current?.(nodeId, { currentTime: clamped })
+  }
+  const handleHoverEnter = () => {
+    setHovered(true)
+    if (!effectivePlaying && !userPausedRef.current) {
+      hoverStartedRef.current = true
+      commitPlaying(true)
+    }
+  }
+  const handleHoverLeave = (related: EventTarget | null) => {
+    if (related instanceof Node && (ref.current === related || controlsRef.current?.contains(related))) return
+    setHovered(false)
+    userPausedRef.current = false
+    if (hoverStartedRef.current) {
+      hoverStartedRef.current = false
+      commitPlaying(false)
+    }
+  }
+  const handleTogglePlay = () => {
+    hoverStartedRef.current = false
+    const next = !effectivePlaying
+    userPausedRef.current = !next
+    commitPlaying(next)
+  }
+
+  const scrubMax = safeTrimEnd ?? (duration > safeTrimStart ? duration : Math.max(safeTrimStart + 10, displayTime))
+  const clampedScrubValue = Math.max(safeTrimStart, Math.min(scrubMax, Number.isFinite(displayTime) ? displayTime : safeTrimStart))
   const objectFit = fit === 'contain' ? 'contain' : fit === 'stretch' ? 'fill' : 'cover'
   const resolvedPoster = resolveVideoPosterUri(document, poster)
+  const borderRadius = `${radii[0]}px ${radii[1]}px ${radii[2]}px ${radii[3]}px`
   return (
-    <video
-      ref={ref}
-      data-testid={`prototype-video-${nodeId}`}
-      data-playing={String(effectivePlaying)}
-      data-current-time={String(runtime?.currentTime ?? trimStart)}
-      data-muted={String(effectiveMuted)}
-      data-loop={String(effectiveLoop)}
-      poster={resolvedPoster}
-      autoPlay={!!settings?.autoplay}
-      loop={effectiveLoop}
-      muted={effectiveMuted}
-      playsInline
-      style={{
-        position: 'absolute',
-        left: 0,
-        top: 0,
-        width,
-        height,
-        transformOrigin: '0 0',
-        transform,
-        opacity,
-        clipPath,
-        objectFit,
-        borderRadius: `${radii[0]}px ${radii[1]}px ${radii[2]}px ${radii[3]}px`,
-        pointerEvents: 'none',
-        zIndex: 1,
-      }}
-    />
+    <>
+      <video
+        ref={ref}
+        data-testid={`prototype-video-${nodeId}`}
+        data-playing={String(effectivePlaying)}
+        data-current-time={String(displayTime)}
+        data-muted={String(effectiveMuted)}
+        data-loop={String(effectiveLoop)}
+        poster={resolvedPoster}
+        autoPlay={!!settings?.autoplay}
+        loop={effectiveLoop}
+        muted={effectiveMuted}
+        playsInline
+        onPointerEnter={handleHoverEnter}
+        onPointerLeave={event => handleHoverLeave(event.relatedTarget)}
+        onClick={event => {
+          event.stopPropagation()
+          handleTogglePlay()
+        }}
+        style={{
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          width,
+          height,
+          transformOrigin: '0 0',
+          transform,
+          opacity,
+          clipPath,
+          objectFit,
+          borderRadius,
+          pointerEvents: 'auto',
+          zIndex: 1,
+        }}
+      />
+      {hovered && (
+        <div
+          ref={controlsRef}
+          data-testid={`prototype-video-controls-${nodeId}`}
+          onPointerEnter={() => setHovered(true)}
+          onPointerLeave={event => handleHoverLeave(event.relatedTarget)}
+          onClick={event => event.stopPropagation()}
+          onPointerDown={event => event.stopPropagation()}
+          style={{
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            width,
+            height,
+            transformOrigin: '0 0',
+            transform,
+            clipPath,
+            borderRadius,
+            display: 'flex',
+            alignItems: 'flex-end',
+            pointerEvents: 'none',
+            zIndex: 1,
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '4px 8px',
+              background: 'linear-gradient(transparent, rgba(0, 0, 0, 0.72))',
+              color: '#ffffff',
+              pointerEvents: 'auto',
+            }}
+          >
+            <button
+              type="button"
+              data-testid={`prototype-video-play-${nodeId}`}
+              aria-label={effectivePlaying ? playerText.videoPause[locale] : playerText.videoPlay[locale]}
+              onClick={handleTogglePlay}
+              style={{ background: 'none', border: 'none', color: 'inherit', padding: 2, cursor: 'pointer', display: 'inline-flex' }}
+            >
+              {effectivePlaying ? <Pause size={13} /> : <Play size={13} />}
+            </button>
+            <input
+              type="range"
+              data-testid={`prototype-video-scrub-${nodeId}`}
+              aria-label={playerText.videoSeek[locale]}
+              min={safeTrimStart}
+              max={scrubMax}
+              step={0.05}
+              value={clampedScrubValue}
+              onChange={event => commitSeek(Number(event.currentTarget.value))}
+              style={{ flex: 1, minWidth: 24, cursor: 'pointer' }}
+            />
+            <button
+              type="button"
+              data-testid={`prototype-video-mute-${nodeId}`}
+              aria-label={effectiveMuted ? playerText.videoUnmute[locale] : playerText.videoMute[locale]}
+              onClick={() => commitMuted(!effectiveMuted)}
+              style={{ background: 'none', border: 'none', color: 'inherit', padding: 2, cursor: 'pointer', display: 'inline-flex' }}
+            >
+              {effectiveMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+            </button>
+          </div>
+        </div>
+      )}
+    </>
   )
 }

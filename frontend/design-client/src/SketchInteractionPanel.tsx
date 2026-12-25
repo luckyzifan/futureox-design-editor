@@ -14,6 +14,14 @@ import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { assignFixedToViewport, type Interaction, type PrototypeAction, type PrototypeEasing, type PrototypeOverflow, type PrototypeTransitionStyle } from './prototype'
 import { prototypeRecordedKey } from './prototype-triggers'
+import {
+  clearPrototypeExtendedKeyAt,
+  formatPrototypeKeyDisplay,
+  resolvePrototypeInteractionKey,
+  shiftPrototypeExtendedKeysAfterRemove,
+  writePrototypeInteractionKey,
+} from './prototype-key-bindings'
+import { PrototypeKeyModifierChips } from './prototype-presentation-controls'
 import { isSketchHotspot } from './sketch-hotspot'
 import { usePropertyText } from './property-interface-messages'
 import { DraftInput } from './DraftInput'
@@ -318,9 +326,21 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const delayValues = events.map(event => event?.delayMs ?? 0)
   const commonDelay = common(delayValues)
   const delayValue = commonDelay === mixed ? 0 : commonDelay
-  const keyValues = events.map(event => event?.key?.startsWith('Gamepad:') ? '' : (event?.key || 'Enter'))
+  const resolvedKeyValues = nodeIds.map((id, idx) => {
+    const ev = events[idx]
+    if (!ev) return 'Enter'
+    const list = doc.prototype?.interactions[id] ?? []
+    const evIdx = list.indexOf(ev)
+    return resolvePrototypeInteractionKey(doc, id, ev, evIdx >= 0 ? evIdx : 0) ?? ev.key ?? 'Enter'
+  })
+  const keyValues = resolvedKeyValues.map(key => key.startsWith('Gamepad:') ? '' : formatPrototypeKeyDisplay(key))
   const commonKey = common(keyValues)
   const keyValue = commonKey === mixed ? '' : commonKey
+  const commonRawKey = common(resolvedKeyValues)
+  const rawKeyValue = commonRawKey === mixed ? 'Enter' : commonRawKey
+  const gamepadValues = resolvedKeyValues.map(key => key.startsWith('Gamepad:') ? key.slice('Gamepad:'.length) : '')
+  const commonGamepad = common(gamepadValues)
+  const gamepadValue = commonGamepad === mixed ? '' : commonGamepad
   const toggleTargets = visActions.map(action => action?.target ?? '')
   const commonToggleTarget = common(toggleTargets)
   const toggleTarget = commonToggleTarget === mixed ? '' : commonToggleTarget
@@ -406,7 +426,10 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       const list = interactions[id]
       if (!list) return
       const at = list.indexOf(existing)
-      if (at >= 0) list.splice(at, 1)
+      if (at >= 0) {
+        list.splice(at, 1)
+        shiftPrototypeExtendedKeysAfterRemove(draft, id, at)
+      }
       if (navigationAction(existing)) setSketchFlowOverlay(draft, node)
       if (!list.length) delete interactions[id]
       if (!Object.keys(interactions).length && !draft.prototype.startNode && !draft.prototype.flows?.length)
@@ -553,6 +576,11 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
           if (toggle || sketchFlowOverlay(draft, link)?.toggle)
             setSketchFlowOverlay(draft, link, { ...sketchFlowOverlay(draft, link), toggle })
           setSketchTrigger(event, next)
+          if (next !== 'key') {
+            const list = draft.prototype?.interactions[id]
+            const idx = list ? list.indexOf(event) : -1
+            if (idx >= 0) clearPrototypeExtendedKeyAt(draft, id, idx)
+          }
         })
       }}>
       {commonTrigger === mixed && <option value={mixed} disabled>{english ? 'Mixed' : '混合'}</option>}
@@ -560,15 +588,51 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         <option key={item.value} value={item.value}>{english ? item.en : item.zh}</option>)}
       {destination && <option value="toggle-on-tap">{english ? 'Toggle on Tap' : '点按切换'}</option>}
     </SketchSelect></label>
-    {trigger === 'key' && <label>{english ? 'Key' : '按键'}<input aria-label={english ? 'Key' : '按键'} disabled={layerLocked} data-prototype-key-recorder readOnly value={keyValue}
-      onKeyDown={change => {
-        if (change.nativeEvent.isComposing) return
-        if (change.key === 'Escape' && !change.metaKey && !change.ctrlKey && !change.altKey) { change.preventDefault(); change.stopPropagation(); change.currentTarget.blur(); return }
-        const key = prototypeRecordedKey(change.nativeEvent)
-        if (!key) return
-        change.preventDefault(); change.stopPropagation()
-        update('修改交互触发', (_draft, current) => { if (current) current.key = key })
-      }} /></label>}
+    {trigger === 'key' && <>
+      <label>{english ? 'Key' : '按键'}<input aria-label={english ? 'Key' : '按键'} disabled={layerLocked} data-prototype-key-recorder readOnly value={keyValue}
+        onKeyDown={change => {
+          if (change.nativeEvent.isComposing) return
+          if (change.key === 'Escape' && !change.metaKey && !change.ctrlKey && !change.altKey) { change.preventDefault(); change.stopPropagation(); change.currentTarget.blur(); return }
+          const key = prototypeRecordedKey(change.nativeEvent)
+          if (!key) return
+          change.preventDefault(); change.stopPropagation()
+          update('修改交互触发', (draft, current, id) => {
+            if (!current) return
+            const idx = draft.prototype?.interactions[id]?.indexOf(current) ?? 0
+            writePrototypeInteractionKey(draft, id, Math.max(0, idx), key, current)
+          })
+        }} /></label>
+      <PrototypeKeyModifierChips
+        currentKey={rawKeyValue}
+        disabled={layerLocked}
+        onChange={nextKey => update('修改交互触发', (draft, current, id) => {
+          if (!current) return
+          const idx = draft.prototype?.interactions[id]?.indexOf(current) ?? 0
+          writePrototypeInteractionKey(draft, id, Math.max(0, idx), nextKey, current)
+        })}
+      />
+      <label>{english ? 'Gamepad button' : '手柄按钮'}<DraftInput
+        key={`${nodeIds.join(',')}-gamepad`}
+        editor={editor}
+        forwardHistoryKeys
+        revertOnInvalid
+        disabled={layerLocked}
+        data-testid="sketch-gamepad-button"
+        aria-label={english ? 'Gamepad button' : '手柄按钮'}
+        type="number"
+        min={0}
+        max={16}
+        step={1}
+        value={gamepadValue}
+        normalize={raw => raw.trim() === '' ? '' : String(Number(raw))}
+        validate={raw => raw === '' || /^(?:[0-9]|1[0-6])$/.test(raw)}
+        onCommit={value => update('修改交互触发', (draft, current, id) => {
+          if (!current) return
+          const idx = draft.prototype?.interactions[id]?.indexOf(current) ?? 0
+          writePrototypeInteractionKey(draft, id, Math.max(0, idx), value === '' ? 'Enter' : `Gamepad:${value}`, current)
+        })}
+      /></label>
+    </>}
     {(trigger === 'while-hovering' || trigger === 'while-pressing') && <label>{english ? 'When it ends' : '结束时'}<SketchSelect
       aria-label={english ? 'When it ends' : '结束时'}
       disabled={layerLocked}

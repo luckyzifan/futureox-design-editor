@@ -39,7 +39,7 @@ export function PrototypeVideoFromFill({ document, entry, node, frame, zoom, dx 
   table: ReadonlyMap<string, SceneEntry>
   nestedRanges?: ReadonlyMap<string, unknown>
   runtime?: PrototypeMediaRuntime
-  onRuntimeSync?: (nodeId: string, update: { currentTime: number; playing?: boolean; ended?: boolean }) => void
+  onRuntimeSync?: (nodeId: string, update: { currentTime: number; playing?: boolean; muted?: boolean; ended?: boolean }) => void
 }) {
   const fill = findPrototypeVideoFill(node)
   if (!fill?.video) return null

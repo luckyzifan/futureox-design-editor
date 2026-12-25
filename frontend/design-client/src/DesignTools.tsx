@@ -6,6 +6,14 @@ import { MenuSelect } from './MenuSelect'
 import { interactionsHeading, saveStyleButton, useProfessionalDialogText } from './professional-dialog-messages'
 import { hasLogic } from './prototype-logic'
 import { normalizePrototypeKey, prototypeRecordedKey, type PrototypeTrigger } from './prototype-triggers'
+import {
+  clearPrototypeExtendedKeyAt,
+  formatPrototypeKeyDisplay,
+  resolvePrototypeInteractionKey,
+  shiftPrototypeExtendedKeysAfterRemove,
+  writePrototypeInteractionKey,
+} from './prototype-key-bindings'
+import { PrototypeKeyModifierChips } from './prototype-presentation-controls'
 import { validatePrototype } from './automation/interactions'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { useInterfacePreferences } from './interface-preference'
@@ -728,7 +736,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           ['on-media-end', '媒体播放结束'],
                         ] as const).map(([t, label]) => ({ value: t, label: tr(label) }))}
                         onChange={(nextValue) =>
-                          interaction(i, (e) => {
+                          interaction(i, (e, d) => {
                             const next = nextValue as PrototypeTrigger
                             e.trigger = next
                             if (next === 'after-delay') e.delayMs ??= 0
@@ -736,47 +744,63 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             if (next === 'on-media-hit') e.mediaHitTimeMs ??= 0
                             else delete e.mediaHitTimeMs
                             if (next === 'key') e.key = normalizePrototypeKey(e.key) ?? 'Enter'
-                            else delete e.key
+                            else {
+                              delete e.key
+                              clearPrototypeExtendedKeyAt(d, n.id, i)
+                            }
                             if (next !== 'while-hovering' && next !== 'while-pressing') delete e.endActions
                           })
                         }
                       />
-                      {e.trigger === 'key' && (
-                        <>
-                          <input
-                            aria-label={tr('按键')}
-                            data-prototype-key-recorder
-                            disabled={selectedHasLocked}
-                            readOnly
-                            value={e.key?.startsWith('Gamepad:') ? '' : (e.key || 'Enter')}
-                            onKeyDown={(ev) => {
-                              if (selectedHasLocked || ev.nativeEvent.isComposing) return
-                              if (ev.key === 'Escape' && !ev.metaKey && !ev.ctrlKey && !ev.altKey) { ev.preventDefault(); ev.stopPropagation(); ev.currentTarget.blur(); return }
-                              const key = prototypeRecordedKey(ev.nativeEvent)
-                              if (!key) return
-                              ev.preventDefault(); ev.stopPropagation()
-                              interaction(i, (event) => { event.key = key })
-                            }}
-                          />
-                          <DraftInput
-                            editor={editor}
-                            forwardHistoryKeys
-                            revertOnInvalid
-                            disabled={selectedHasLocked}
-                            aria-label={tr('手柄按钮')}
-                            type="number"
-                            min={0}
-                            max={16}
-                            step={1}
-                            value={e.key?.startsWith('Gamepad:') ? e.key.slice('Gamepad:'.length) : ''}
-                            normalize={raw => raw.trim() === '' ? '' : String(Number(raw))}
-                            validate={raw => raw === '' || /^(?:[0-9]|1[0-6])$/.test(raw)}
-                            onCommit={value => interaction(i, (event) => {
-                              event.key = value === '' ? 'Enter' : `Gamepad:${value}`
-                            })}
-                          />
-                        </>
-                      )}
+                      {e.trigger === 'key' && (() => {
+                        const effectiveKey = resolvePrototypeInteractionKey(doc, n.id, e, i) ?? 'Enter'
+                        const isGamepad = effectiveKey.startsWith('Gamepad:')
+                        return (
+                          <>
+                            <input
+                              aria-label={tr('按键')}
+                              data-prototype-key-recorder
+                              disabled={selectedHasLocked}
+                              readOnly
+                              value={isGamepad ? '' : formatPrototypeKeyDisplay(effectiveKey)}
+                              onKeyDown={(ev) => {
+                                if (selectedHasLocked || ev.nativeEvent.isComposing) return
+                                if (ev.key === 'Escape' && !ev.metaKey && !ev.ctrlKey && !ev.altKey) { ev.preventDefault(); ev.stopPropagation(); ev.currentTarget.blur(); return }
+                                const key = prototypeRecordedKey(ev.nativeEvent)
+                                if (!key) return
+                                ev.preventDefault(); ev.stopPropagation()
+                                interaction(i, (event, d) => {
+                                  writePrototypeInteractionKey(d, n.id, i, key, event)
+                                })
+                              }}
+                            />
+                            <PrototypeKeyModifierChips
+                              currentKey={effectiveKey}
+                              disabled={selectedHasLocked}
+                              onChange={nextKey => interaction(i, (event, d) => {
+                                writePrototypeInteractionKey(d, n.id, i, nextKey, event)
+                              })}
+                            />
+                            <DraftInput
+                              editor={editor}
+                              forwardHistoryKeys
+                              revertOnInvalid
+                              disabled={selectedHasLocked}
+                              aria-label={tr('手柄按钮')}
+                              type="number"
+                              min={0}
+                              max={16}
+                              step={1}
+                              value={isGamepad ? effectiveKey.slice('Gamepad:'.length) : ''}
+                              normalize={raw => raw.trim() === '' ? '' : String(Number(raw))}
+                              validate={raw => raw === '' || /^(?:[0-9]|1[0-6])$/.test(raw)}
+                              onCommit={value => interaction(i, (event, d) => {
+                                writePrototypeInteractionKey(d, n.id, i, value === '' ? 'Enter' : `Gamepad:${value}`, event)
+                              })}
+                            />
+                          </>
+                        )
+                      })()}
                       {(e.trigger === 'while-hovering' || e.trigger === 'while-pressing') && (
                         <div className="feature-row">
                           <span>{e.trigger === 'while-hovering' ? tr('移出时') : tr('松开时')}</span>
@@ -1895,8 +1919,10 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                             const list = prototypeCanvasInteractions(d, n.id, true)
                             if (!list) return
                             list.splice(i, 1)
-                            if (d.prototype && list === d.prototype.interactions[n.id] && !list.length)
-                              delete d.prototype.interactions[n.id]
+                            if (d.prototype && list === d.prototype.interactions[n.id]) {
+                              shiftPrototypeExtendedKeysAfterRemove(d, n.id, i)
+                              if (!list.length) delete d.prototype.interactions[n.id]
+                            }
                           })
                         }
                       >

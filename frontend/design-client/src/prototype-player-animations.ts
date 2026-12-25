@@ -9,6 +9,7 @@ import {
 import type { DesignDocument } from './model'
 import type { PrototypeState } from './prototype'
 import { sampleAnimationClipTimeMs } from './prototype-player-helpers'
+import { usePrototypeTimelineAudio } from './prototype-audio-bridge'
 
 type AnimationEntry = NonNullable<PrototypeState['animationRuntime']>[string]
 
@@ -146,6 +147,18 @@ export function usePrototypeAnimations(
     return () => cancelRafFn?.(raf)
   }, [signature, doc.animations, pageId])
 
+  const audioClips = useMemo(() => activeAnimations.map(({ entry, clip }) => {
+    const sample = animationSamples.find(item => item.clipId === clip.id)
+    return {
+      clip,
+      playing: entry.status === 'playing',
+      timeMs: sample?.timeMs ?? entry.timeMs,
+      serial: entry.serial,
+      clock: clocksRef.current.get(clip.id)?.clock,
+    }
+  }), [activeAnimations, animationSamples])
+  const activeAudioClipsAttr = usePrototypeTimelineAudio(audioClips)
+
   const primaryAnimationSample = animationSamples.length ? animationSamples[animationSamples.length - 1] : null
   const activeAnimationClipsAttr = activeAnimations.length
     ? activeAnimations.map(({ entry }) => `${entry.clipId}:${entry.status}`).join(',')
@@ -154,6 +167,7 @@ export function usePrototypeAnimations(
   return {
     activeAnimationEntry,
     activeAnimationClipsAttr,
+    activeAudioClipsAttr,
     animationSamples,
     primaryAnimationSample,
     readAnimationInput,

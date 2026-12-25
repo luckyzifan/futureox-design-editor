@@ -7,6 +7,13 @@ import { validatePrototype } from './automation/interactions'
 import { hasLogic } from './prototype-logic'
 import { hasExtendedPrototypeTriggers, type DesignDocument } from './model'
 import { normalizePrototypeKey } from './prototype-triggers'
+import {
+  clearPrototypeExtendedKeyAt,
+  formatPrototypeKeyDisplay,
+  resolvePrototypeInteractionKey,
+  writePrototypeInteractionKey,
+} from './prototype-key-bindings'
+import { PrototypeKeyModifierChips } from './prototype-presentation-controls'
 import { parseBezierEasing, prototypeNeedsSchema12, prototypeNeedsSchema39, SPRING_PRESETS } from './prototype'
 import { prototypeNeedsSchema38 } from './schema-features'
 import { worldToScreen, type CanvasCamera } from './canvas-camera'
@@ -670,10 +677,13 @@ export function CanvasPrototypeInteractionPopover({
           minMenuWidth={160}
           options={triggerOptions}
           onChange={nextTrigger => {
-            updateInteraction(en ? 'Change prototype trigger' : '修改原型触发方式', ev => {
+            updateInteraction(en ? 'Change prototype trigger' : '修改原型触发方式', (ev, _act, draft) => {
               ev.trigger = nextTrigger
               if (nextTrigger === 'key') ev.key = ev.key || 'Enter'
-              else delete ev.key
+              else {
+                delete ev.key
+                clearPrototypeExtendedKeyAt(draft, sourceId, eventIdx)
+              }
               if (nextTrigger === 'after-delay') ev.delayMs = ev.delayMs ?? 300
               else delete ev.delayMs
               if (nextTrigger === 'on-media-hit') ev.mediaHitTimeMs = ev.mediaHitTimeMs ?? 0
@@ -690,11 +700,32 @@ export function CanvasPrototypeInteractionPopover({
         <DraftNumberInput label={en ? 'Delay (ms)' : '延迟 (ms)'} disabled={sourceLocked} value={interaction.delayMs ?? 300} min={0} max={1000000} integer
           onCommit={next => updateInteraction(en ? 'Change delay trigger' : '修改延迟触发', ev => { ev.delayMs = next })} />
       </label>}
-      {interaction.trigger === 'key' && <label>
-        <span>{en ? 'Key' : '按键'}</span>
-        <DraftTextInput label={en ? 'Key' : '按键'} disabled={sourceLocked} value={interaction.key ?? 'Enter'} normalize={normalizePrototypeKey}
-          onCommit={next => updateInteraction(en ? 'Change key trigger' : '修改按键触发', ev => { ev.key = next })} />
-      </label>}
+      {interaction.trigger === 'key' && (() => {
+        const effectiveKey = resolvePrototypeInteractionKey(document, sourceId, interaction, eventIdx) ?? 'Enter'
+        return (
+          <div className="prototype-key-field">
+            <label>
+              <span>{en ? 'Key' : '按键'}</span>
+              <DraftTextInput
+                label={en ? 'Key' : '按键'}
+                disabled={sourceLocked}
+                value={formatPrototypeKeyDisplay(effectiveKey)}
+                normalize={normalizePrototypeKey}
+                onCommit={next => updateInteraction(en ? 'Change key trigger' : '修改按键触发', (ev, _act, draft) => {
+                  writePrototypeInteractionKey(draft, sourceId, eventIdx, next, ev)
+                })}
+              />
+            </label>
+            <PrototypeKeyModifierChips
+              currentKey={effectiveKey}
+              disabled={sourceLocked}
+              onChange={nextKey => updateInteraction(en ? 'Change key trigger' : '修改按键触发', (ev, _act, draft) => {
+                writePrototypeInteractionKey(draft, sourceId, eventIdx, nextKey, ev)
+              })}
+            />
+          </div>
+        )
+      })()}
       {interaction.trigger === 'on-media-hit' && <label>
         <span>{en ? 'Media time (ms)' : '媒体时间点 (ms)'}</span>
         <DraftNumberInput label={en ? 'Media time (ms)' : '媒体时间点 (ms)'} disabled={sourceLocked} value={interaction.mediaHitTimeMs ?? 0} min={0} max={1000000} integer

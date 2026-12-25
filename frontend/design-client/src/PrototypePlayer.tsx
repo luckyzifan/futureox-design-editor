@@ -7,7 +7,6 @@ import {
   endPrototypeMaintainedTrigger,
   initialPrototype,
   planBakedTransition,
-  normalizeSafePrototypeUrl,
   prototypeDocument,
   prototypeEase,
   overlayBackdropPaint,
@@ -31,7 +30,6 @@ import {
   Maximize2,
   Minimize2,
   PanelLeft,
-  Play,
   RotateCcw,
   SlidersHorizontal,
   X,
@@ -42,7 +40,7 @@ import { previewDisplayMode, previewHideHints, writePreviewPreference } from './
 import { Overlay } from './PrototypeOverlay'
 import { SketchFramePicker } from './PrototypeSketchFramePicker'
 import { findPrototypeGifFill, findPrototypeVideoFill, PrototypeGifFromFill, PrototypeVideoFromFill } from './prototype-player-media'
-import { releasePrototypeDragScrub, resolveDragScrubDistance, resolveSmartAnimateDragDelta, type PrototypeDragScrub } from './prototype-drag-scrub'
+import { releasePrototypeDragScrub, resolveDragScrubDistance, resolveSmartAnimateDragDelta, selectDragBranchCandidate, type DragBranchCandidate, type PrototypeDragScrub } from './prototype-drag-scrub'
 import { warmTransparentOverlayClient } from './transparent-overlay-client'
 import { applyScrollHistoryTransition, type PrototypeScrollOffset } from './prototype-history-scroll'
 import { AppSelect } from './AppSelect'
@@ -68,6 +66,7 @@ import {
   computeDragScrubProgress,
   DRAG_THRESHOLD_PX,
   normalizePrototypeKey,
+  prototypeKeyFromKeyboardEvent,
   resolveDragScrubAxis,
   shouldCommitDragScrub,
   type PrototypeGesture,
@@ -76,7 +75,7 @@ import {
 import { applyConcurrentAnimations, usePrototypeAnimations } from './prototype-player-animations'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { computeStickyScreenTop, offsetStickyDocument, prototypeStickySplit } from './prototype-sticky'
-import { canStepPrototype, collectActiveKeyScope, collectTextLinkHotspots, hasGamepadKeyInteraction, isAxisAlignedHotspotMatrix, isPrototypeShortcutBlockedTarget, layoutFigmaOverlayOffset, nestedHotspotClip, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, resolvePrototypeStep, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
+import { canStepPrototype, collectActiveKeyScope, collectTextLinkHotspots, hasGamepadKeyInteraction, isAxisAlignedHotspotMatrix, isPrototypeShortcutBlockedTarget, layoutFigmaOverlayOffset, nestedHotspotClip, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, resolvePrototypeForwardHistory, resolvePrototypeStep, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
 import {
   DEVICE_FRAME_PRESETS,
   DEVICE_SHELL_COLORS,
@@ -101,8 +100,12 @@ import {
   orderedSteppablePreviewFrames,
   previewFrameRadiiCss,
   scaleDeviceMetrics,
+  shouldUseTransparentOverlay,
   type FigmaScaleMode,
 } from './prototype-preview-layout'
+import { ExitingOverlayLayer, useExitingOverlays, type ActiveOverlayRenderSnapshot } from './prototype-overlay-transitions'
+import { PrototypeFlowsSidebar, PrototypeLinkConfirmBanner, PrototypePresentFooter, PrototypeStageBackgroundControl, stageToneForBackdrop } from './prototype-presentation-controls'
+import { clearPrototypeModeHandoff, consumePrototypeModeHandoff, savePrototypeModeHandoff } from './prototype-state-sync'
 import { applyHybridDirectionalTransition, isDirectionalTransitionStyle, transitionDir, transitionVector, framesNeedLightweightMotion, lightenPrototypeMotion, reducedMotionRequested, startTransitionClock } from './prototype-motion'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { presentationFrame, prototypeFlowsOnPage } from './prototype-flows'
@@ -154,6 +157,11 @@ export function PrototypePlayer({
   const sketch = sketchProp ?? (uiMode === 'sketch')
   const [openingDocument] = useState(liveDocument)
   const openingStart = presentation ? presentationFrame(openingDocument, startPage, startNode) ?? startNode : startNode
+  const [initialHandoff] = useState(() => {
+    if (sketch || nativePreview) return null
+    const candidate = consumePrototypeModeHandoff(liveDocument.id, startPage)
+    return candidate && liveDocument.nodes[candidate.state.current] ? candidate : null
+  })
   const [displayMode, setDisplayMode] = useState(() =>
     nativePreview ? previewDisplayMode() : 'fit')
   const [figmaScaleMode, setFigmaScaleMode] = useState<FigmaScaleMode>('fit')
@@ -166,12 +174,14 @@ export function PrototypePlayer({
   const [hideHints, setHideHints] = useState(() => native && previewHideHints())
   const [hideToolbar, setHideToolbar] = useState(false)
   const [hint, setHint] = useState(0)
-  const [deviceOverride, setDeviceOverride] = useState<DeviceFramePresetId | null>(null)
+  const [deviceOverride, setDeviceOverride] = useState<DeviceFramePresetId | null>(() => initialHandoff?.deviceOverride ?? null)
   const [deviceOrientation, setDeviceOrientation] = useState<DeviceOrientation>('portrait')
   const [manualOrientation, setManualOrientation] = useState<DeviceOrientation | null>(null)
   const [deviceShellColor, setDeviceShellColor] = useState<DeviceShellColorId>('obsidian')
-  const [stageBackdrop, setStageBackdrop] = useState<PresentationBackdropId>('default')
+  const [stageBackdrop, setStageBackdrop] = useState<PresentationBackdropId>(() => initialHandoff?.stageBackdrop ?? 'default')
+  const [customStageColor, setCustomStageColor] = useState<string | null>(() => initialHandoff?.customStageColor ?? null)
   const [showHotspotHints, setShowHotspotHints] = useState(true)
+  const [figmaShortcutsEnabled, setFigmaShortcutsEnabled] = useState(() => initialHandoff?.figmaShortcutsEnabled ?? true)
   useEffect(() => {
     if (!hint) return
     const timer = window.setTimeout(() => setHint(0), 700)
@@ -275,9 +285,9 @@ export function PrototypePlayer({
     }
   }, [sketch, native, inline, hideToolbar, showSidebar])
   useEffect(() => warmTransparentOverlayClient(), [])
-  const [storedState, setState] = useState(() => initialPrototype(liveDocument, openingStart, startPage, sketch)),
+  const [storedState, setState] = useState(() => initialHandoff?.state ?? initialPrototype(liveDocument, openingStart, startPage, sketch)),
     [restartEpoch, setRestartEpoch] = useState(0),
-    [flowStart, setFlowStart] = useState(openingStart),
+    [flowStart, setFlowStart] = useState(() => initialHandoff?.flowStart ?? openingStart),
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
     [videoAsset, setVideoAsset] = useState<{ url: string; name: string } | null>(null)
@@ -379,13 +389,13 @@ export function PrototypePlayer({
   const animateBaseScreen = viewState.transitionTarget !== 'overlay'
   const lightweight = !!viewState.transitionFallback || (!!transition && framesNeedLightweightMotion(snapshot.current, transition.from, transition.to))
   const smartTransitionActive = animateBaseScreen && !!transition && !lightweight
-  const overlayChangeToDissolve = !animateBaseScreen && !!viewState.changeToTransition &&
+  const overlayChangeToDissolve = !animateBaseScreen && !!(viewState.changeToTransition || viewState.visibilityTransition) &&
     (lightweight || viewState.transitionStyle === 'dissolve')
   useLayoutEffect(() => {
-    if (dragScrubbingRef.current || dragClockActiveRef.current || dragPreviewState) return
+    if (dragScrubbingRef.current || dragClockActiveRef.current || dragClockReleasePendingRef.current || dragPreviewState) return
     const isDirectional = isDirectionalTransitionStyle(viewState.transitionStyle)
     const crossfade = (animateBaseScreen && (lightweight || viewState.transitionStyle === 'dissolve' || isDirectional)) || overlayChangeToDissolve
-    if ((!transition && !crossfade) || !viewState.transitionMs || reducedMotionRequested()) { setProgress(1); return }
+    if ((!transition && !crossfade) || !viewState.transitionMs || reducedMotionRequested() || typeof requestAnimationFrame !== 'function') { setProgress(1); return }
     setProgress(0)
     const stop = startTransitionClock(viewState.transitionMs, setProgress)
     // rAF can stall between frames; converge exactly at the authored duration
@@ -412,6 +422,15 @@ export function PrototypePlayer({
       return undefined
     }
   }, [layoutSource, valuesKey, viewState.changeToTransition?.serial, viewState.transitionMs])
+  const beforeVisibilityDoc = useMemo(() => {
+    if (!viewState.visibilityTransition || !viewState.transitionMs) return undefined
+    try {
+      return kernelLayout(prototypeDocument(layoutSource, { ...viewState, layerVisibility: viewState.visibilityTransition.fromVisibility }))
+    } catch (visError) {
+      void visError
+      return undefined
+    }
+  }, [layoutSource, valuesKey, viewState.visibilityTransition?.serial, viewState.transitionMs])
   const bakeTarget = useMemo(() => {
     if (!transition || !viewState.transitionMs || lightweight) return undefined
     if (viewState.changeToTransition && beforeChangeDoc) {
@@ -481,10 +500,10 @@ export function PrototypePlayer({
     }
     catch { return { document: settled, error: '' } }
   }, [settled, bakeTarget, bakeTargetJson, bakeTransition, progress, bakeSession, viewState.transitionStyle, viewState.transitionEasing, viewState.transitionSpringParams, viewState.transitionMs])
-  const [nestedOffsets, setNestedOffsets] = useState<Record<string, { x: number; y: number }>>({})
+  const [nestedOffsets, setNestedOffsets] = useState<Record<string, { x: number; y: number }>>(() => initialHandoff?.nestedOffsets ?? {})
   const nestedOffsetsRef = useRef(nestedOffsets)
   nestedOffsetsRef.current = nestedOffsets
-  const nestedHistoryRef = useRef<Record<string, Record<string, { x: number; y: number }>>>({})
+  const nestedHistoryRef = useRef<Record<string, Record<string, { x: number; y: number }>>>(initialHandoff?.nestedHistory ?? {})
   const previousNestedFrameRef = useRef(state.current)
   // Nested overflow frames scroll in both preview flavours. Figma and Sketch
   // share the same prototype document model; only chrome differs.
@@ -569,6 +588,7 @@ export function PrototypePlayer({
   const {
     activeAnimationEntry,
     activeAnimationClipsAttr,
+    activeAudioClipsAttr,
     animationSamples,
     primaryAnimationSample,
     readAnimationInput,
@@ -791,13 +811,30 @@ export function PrototypePlayer({
       const view = prototypeFrameView(beforeChangeDoc, current, scrollX || scrollY)
       return { key: `change-${viewState.changeToTransition.serial}`, ...view, entry: scene(view.document, view.pageId).find(e => e.id === current) }
     }
+    if (viewState.visibilityTransition && viewState.visibilityTransition.root === current && beforeVisibilityDoc?.nodes[current]) {
+      const view = prototypeFrameView(beforeVisibilityDoc, current, scrollX || scrollY)
+      return { key: `vis-${viewState.visibilityTransition.serial}`, ...view, entry: scene(view.document, view.pageId).find(e => e.id === current) }
+    }
     return undefined
-  }, [settled, beforeChangeDoc, viewState.transitionFrom, viewState.changeToTransition, current, scrollX, scrollY])
+  }, [settled, beforeChangeDoc, beforeVisibilityDoc, viewState.transitionFrom, viewState.changeToTransition, viewState.visibilityTransition, current, scrollX, scrollY])
   const previousFrameWidth = previous?.entry ? Math.max(1, Math.floor(previous.entry.bounds.width * zoom + 1e-6)) : 1
   const previousFrameHeight = previous?.entry ? Math.max(1, Math.floor(previous.entry.bounds.height * zoom + 1e-6)) : 1
-  const scrollHistoryRef = useRef<PrototypeScrollOffset[]>([])
-  const scrollSnapshotRef = useRef<PrototypeScrollOffset>({ left: 0, top: 0 }), scrollDesignSnapshotRef = useRef<PrototypeScrollOffset>({ left: 0, top: 0 })
+  const scrollHistoryRef = useRef<PrototypeScrollOffset[]>(initialHandoff?.scrollHistory ?? [])
+  const scrollSnapshotRef = useRef<PrototypeScrollOffset>({ left: 0, top: 0 })
+  const scrollDesignSnapshotRef = useRef<PrototypeScrollOffset>(initialHandoff?.scrollDesign ?? { left: 0, top: 0 })
   const prevNavStateRef = useRef(state)
+  useLayoutEffect(() => {
+    const element = scroll.current
+    const saved = scrollDesignSnapshotRef.current
+    if (!element || (!saved.left && !saved.top)) return
+    const targetLeft = scrollX ? saved.left * zoom : 0
+    const targetTop = scrollY || overflow === undefined ? saved.top * zoom : 0
+    if (Math.abs(element.scrollLeft - targetLeft) < 0.5 && Math.abs(element.scrollTop - targetTop) < 0.5) return
+    element.scrollTo({ left: targetLeft, top: targetTop, behavior: 'instant' })
+    const applied = { left: element.scrollLeft, top: element.scrollTop }
+    scrollSnapshotRef.current = applied
+    setScrollPosition(applied)
+  }, [inline, presentMode, zoom, scrollX, scrollY, overflow])
   const dragRevertCancelRef = useRef<(() => void) | null>(null)
   const stopDragRevertClock = () => {
     dragRevertCancelRef.current?.()
@@ -844,9 +881,9 @@ export function PrototypePlayer({
   const firedMediaHitsRef = useRef<Map<string, Set<number>>>(new Map())
   const lastMediaTimeRef = useRef<Map<string, number>>(new Map())
 
-  const findScrubbableDragInteraction = (id: string): Interaction | undefined => {
+  const findScrubbableDragInteractions = (id: string): Interaction[] => {
     const list = effectivePrototypeInteractions(settledRef.current, id)
-    return list.find(
+    return list.filter(
       (item) =>
         item.trigger === 'drag' &&
         item.actions.some((a) => ['navigate', 'swap-with', 'back', 'change-to'].includes(a.kind)),
@@ -893,12 +930,14 @@ export function PrototypePlayer({
 
   const runPointer = (event: PrototypePointerEvent) => {
     if (event.type === 'down') {
-      const dragInteraction = findScrubbableDragInteraction(event.id)
-      if (dragInteraction) {
-        try {
-          const sourceState = stateRef.current
-          const targetState = prototypeEvent(settledRef.current, sourceState, event.id, 'drag', dragInteraction, readAnimationInput())
-          if (targetState !== sourceState) {
+      const dragInteractions = findScrubbableDragInteractions(event.id)
+      if (dragInteractions.length) {
+        const sourceState = stateRef.current
+        const candidates: DragBranchCandidate[] = []
+        for (const dragInteraction of dragInteractions) {
+          try {
+            const targetState = prototypeEvent(settledRef.current, sourceState, event.id, 'drag', dragInteraction, readAnimationInput())
+            if (targetState === sourceState) continue
             const firstTransitionAction = dragInteraction.actions.find((a) =>
               ['navigate', 'swap-with', 'back', 'change-to'].includes(a.kind),
             )
@@ -906,33 +945,42 @@ export function PrototypePlayer({
             const layerDelta = dragStyle ? undefined : resolveSmartAnimateDragDelta(settledRef.current, targetState, event.id)
             const { axis, sign } = resolveDragScrubAxis(dragStyle, layerDelta)
             const distance = resolveDragScrubDistance(axis, layerDelta, zoom, width, height)
-            dragScrubRef.current = {
-              hotspotId: event.id,
-              sourceState,
-              targetState,
-              startX: event.x,
-              startY: event.y,
-              lastX: event.x,
-              lastY: event.y,
-              lastTime: typeof performance !== 'undefined' ? performance.now() : Date.now(),
-              axis,
-              sign,
-              distance,
-              progress: 0,
-              velocity: 0,
-              started: false,
-              departingScroll: { ...captureScrollSnapshot() },
-            }
+            candidates.push({ targetState, axis, sign, distance })
+          } catch (branchError) {
+            void branchError
           }
-        } catch {
-          dragScrubRef.current = null
         }
+        const first = candidates[0]
+        dragScrubRef.current = first ? {
+          hotspotId: event.id,
+          sourceState,
+          targetState: first.targetState,
+          candidates,
+          startX: event.x,
+          startY: event.y,
+          lastX: event.x,
+          lastY: event.y,
+          lastTime: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+          axis: first.axis,
+          sign: first.sign,
+          distance: first.distance,
+          progress: 0,
+          velocity: 0,
+          started: false,
+          departingScroll: { ...captureScrollSnapshot() },
+        } : null
       }
     } else if (event.type === 'move' && dragScrubRef.current && dragScrubRef.current.hotspotId === event.id) {
       const scrub = dragScrubRef.current
       const dx = event.x - scrub.startX
       const dy = event.y - scrub.startY
       if (!scrub.started && Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX) {
+        const chosen = selectDragBranchCandidate(scrub.candidates ?? [], dx, dy)
+        if (!chosen) return
+        scrub.targetState = chosen.targetState
+        scrub.axis = chosen.axis
+        scrub.sign = chosen.sign
+        scrub.distance = chosen.distance
         scrub.started = true
         dragScrubbingRef.current = true
         setDragScrubActive(true)
@@ -1070,7 +1118,7 @@ export function PrototypePlayer({
       window.removeEventListener('pointercancel', releaseStrayPress)
     }
   }, [])
-  const syncVideoRuntime = (nodeId: string, update: { currentTime: number; playing?: boolean; ended?: boolean }) => {
+  const syncVideoRuntime = (nodeId: string, update: { currentTime: number; playing?: boolean; muted?: boolean; ended?: boolean }) => {
     const nextTime = Number.isFinite(update.currentTime) ? Math.max(0, update.currentTime) : 0
     const prevTime = lastMediaTimeRef.current.get(nodeId) ?? 0
     lastMediaTimeRef.current.set(nodeId, nextTime)
@@ -1095,14 +1143,11 @@ export function PrototypePlayer({
     setState(currentState => {
       const prev = currentState.mediaRuntime?.[nodeId] ?? defaultPrototypeMediaRuntime(settledRef.current.nodes[nodeId] ?? snapshot.current.nodes[nodeId])
       const nextPlaying = update.playing !== undefined ? update.playing : prev.playing
-      if (Math.abs(prev.currentTime - nextTime) < 1e-4 && prev.playing === nextPlaying) return currentState
+      const nextMuted = update.muted !== undefined ? update.muted : prev.muted
+      if (Math.abs(prev.currentTime - nextTime) < 1e-4 && prev.playing === nextPlaying && prev.muted === nextMuted) return currentState
       const nextMediaRuntime = {
         ...(currentState.mediaRuntime ?? {}),
-        [nodeId]: {
-          ...prev,
-          currentTime: nextTime,
-          playing: nextPlaying,
-        },
+        [nodeId]: { ...prev, currentTime: nextTime, playing: nextPlaying, muted: nextMuted },
       }
       const nextState = { ...currentState, mediaRuntime: nextMediaRuntime }
       stateRef.current = nextState
@@ -1406,8 +1451,9 @@ export function PrototypePlayer({
   const currentFrameIndex = steppableFrames.findIndex(item => item.id === current)
   const canStepPrev = canStepPrototype(source, viewState, steppableFrames, currentFrameIndex, -1, sketch)
   const canStepNext = canStepPrototype(source, viewState, steppableFrames, currentFrameIndex, 1, sketch)
-  const stageColor = PRESENTATION_BACKDROPS.find(item => item.id === stageBackdrop)?.color ?? ''
-  const stageTone: 'dark' | 'light' = stageBackdrop === 'light' || stageBackdrop === 'white' ? 'light' : 'dark'
+  const canStepForwardHistory = !!resolvePrototypeForwardHistory(source, viewState)
+  const stageColor = customStageColor || (PRESENTATION_BACKDROPS.find(item => item.id === stageBackdrop)?.color ?? '')
+  const stageTone: 'dark' | 'light' = stageToneForBackdrop(stageBackdrop, customStageColor)
   // Layout in design units. A trigger may live in the scrolling content, a
   // pinned subtree, or a previously positioned overlay on another page.
   const placed: { layer: typeof visibleOverlays[number]; x: number; y: number }[] = []
@@ -1433,6 +1479,44 @@ export function PrototypePlayer({
   } else for (const layer of visibleOverlays) {
     placed.push({ layer, ...layoutFigmaOverlayOffset(viewState.overlayPositions?.[layer.index], layer.box, { width, height }, scrollPosition, zoom, fixedIds, overlayAnchor) })
   }
+  const renderedOverlays = visibleOverlays.map((layer, visibleIndex) => {
+    const { id, index, pageId, box } = layer
+    const position = viewState.overlayPositions?.[index]
+    const overlay = sketch ? effectiveSketchOverlay(doc, doc.nodes[id], position?.sketchSource) : sketchOverlay(doc, doc.nodes[id])
+    const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
+    const tint = sketchBackdrop(sketch ? overlay?.backdrop : undefined, doc, id)
+    const authoredOverlayBackdrop = readAuthoredOverlayBackdropConfig(doc, doc.nodes[id])
+    const closeOutside = sketch && overlay ? overlay.interaction === 1 : position?.closeOnOutsideClick !== undefined ? position.closeOnOutsideClick === true : (authoredOverlayBackdrop?.closeOnOutsideClick ?? true)
+    const anchored = placed.find(p => p.layer.index === index)
+    const frameOffsetX = deviceFrameCrop ? deviceFrameLeft : 0
+    const frameOffsetY = deviceFrameCrop ? deviceFrameTop : 0
+    const left = anchored
+      ? (origin === 'manual' ? frameOffsetX : 0) + anchored.x * zoom
+      : origin.endsWith('left') ? padding : origin.endsWith('right')
+        ? width - box.width * zoom - padding : (width - box.width * zoom) / 2
+    const top = anchored
+      ? (origin === 'manual' ? frameOffsetY : 0) + anchored.y * zoom
+      : origin.startsWith('top') ? padding : origin.startsWith('bottom')
+        ? height - box.height * zoom - padding : (height - box.height * zoom) / 2
+    const backdropCss = tint.enabled ? formatSketchBackdropCss(tint.color, tint.opacity)
+      : position?.background === false ? 'transparent'
+      : (position?.backgroundColor !== undefined || position?.backgroundOpacity !== undefined)
+        ? overlayBackdropPaint(position)
+        : authoredOverlayBackdrop
+          ? formatOverlayBackdropCss(authoredOverlayBackdrop.color, authoredOverlayBackdrop.opacity)
+          : overlayBackdropPaint(position)
+    const backdropFilter = tint.blur ? `blur(${tint.radius * zoom}px) saturate(${tint.saturation})` : undefined
+    const snapshotEntry: ActiveOverlayRenderSnapshot = {
+      id, index, pageId, box, left, top, zIndex: index + 4, backdrop: backdropCss, backdropFilter,
+      transparent: shouldUseTransparentOverlay(doc, doc.nodes[id], sketch), sketch, motion: position?.motion, document: doc,
+    }
+    return { layer, visibleIndex, position, overlay, closeOutside, left, top, backdropCss, backdropFilter, snapshotEntry }
+  })
+  const { exitingOverlays, removeExitingOverlay, clearExitingOverlays } = useExitingOverlays({
+    currentFrame: current,
+    activeOverlays: renderedOverlays.map(item => item.snapshotEntry),
+    closeInstant: viewState.transitionStyle === 'none' && viewState.transitionMs === 0,
+  })
   const renderedDoc = stickySplit?.main ?? fixedViews?.main ?? visibleDoc
   const animatedRenderedDoc = useMemo(
     () => applyConcurrentAnimations(renderedDoc, page.id, animationSamples, primaryAnimationSample?.clipId),
@@ -1546,6 +1630,8 @@ export function PrototypePlayer({
     }
     if (!keepFlow && (sketch || pageFlows.some(flow => flow.startNode === fallbackId))) setFlowStart(fallbackId)
     const next = presentation ? presentationFrame(liveDoc, startPage, fallbackId) ?? fallbackId : fallbackId
+    clearPrototypeModeHandoff()
+    clearExitingOverlays()
     cancelDragRevert()
     dragScrubRef.current = null
     dragScrubbingRef.current = false
@@ -1593,6 +1679,38 @@ export function PrototypePlayer({
     setError('')
     return true
   }
+  const stepForwardHistory = () => {
+    const base = stateRef.current
+    const step = resolvePrototypeForwardHistory(snapshot.current, base)
+    if (!step) return false
+    const next = presentation
+      ? presentationFrame(snapshot.current, startPage, step.targetId) ?? step.targetId
+      : step.targetId
+    const fresh = initialPrototype(snapshot.current, next, startPage, sketch)
+    cancelDragRevert()
+    captureScrollSnapshot()
+    setNestedOffsets({})
+    setVideoAsset(null)
+    setState(stepPrototypeFrameState(snapshot.current, base, fresh, {
+      history: step.history,
+      forwardHistory: step.forwardHistory,
+      historyTransitions: step.historyTransitions,
+    }))
+    setError('')
+    return true
+  }
+  const handleClose = () => { clearPrototypeModeHandoff(); onClose() }
+  const handleTogglePresent = () => {
+    if (!onTogglePresent) return
+    captureScrollSnapshot()
+    savePrototypeModeHandoff({
+      docId: source.id, pageId: startPage, state: stateRef.current, flowStart,
+      nestedOffsets: nestedOffsetsRef.current, nestedHistory: nestedHistoryRef.current,
+      scrollDesign: { ...scrollDesignSnapshotRef.current }, scrollHistory: scrollHistoryRef.current,
+      stageBackdrop, customStageColor, deviceOverride, figmaShortcutsEnabled,
+    })
+    onTogglePresent()
+  }
   const toggleFullscreen = () => {
     if (!presentMode || typeof document === 'undefined') return
     try {
@@ -1632,7 +1750,7 @@ export function PrototypePlayer({
       if (!presentMode) dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'close-overlay' }] })
       return
     }
-    if (!exportingRef.current) onClose()
+    if (!exportingRef.current) handleClose()
   }
   const handlePreviewKey = (event: {
     key: string
@@ -1651,78 +1769,55 @@ export function PrototypePlayer({
     const inEditable = isPrototypeShortcutBlockedTarget(event.target)
     const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform)
     const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
-
-    // Figma Present: Cmd+\ / Ctrl+\ toggles presentation UI chrome.
-    if (presentMode && mod && !event.altKey && !event.shiftKey && event.code === 'Backslash') {
-      event.preventDefault()
-      event.stopPropagation()
-      setHideToolbar(v => !v)
-      return true
+    const comboKey = prototypeKeyFromKeyboardEvent(event)
+    if (!inEditable && playKey(comboKey ?? event.key)) {
+      event.preventDefault(); event.stopPropagation(); return true
     }
-
-    if (event.metaKey || event.ctrlKey || event.altKey) return false
-
-    // Prototype-authored key triggers always take precedence over player shortcuts.
-    if (!inEditable && playKey(event.key)) {
-      event.preventDefault()
-      event.stopPropagation()
-      return true
-    }
-
     if (inEditable) return false
-
-    // Sketch viewport scale shortcuts (Shift+0 Fit, Shift+1 Width, Z Actual Size).
+    if (!sketch && !figmaShortcutsEnabled) return false
+    if (presentMode && mod && !event.altKey && !event.shiftKey && event.code === 'Backslash') {
+      event.preventDefault(); event.stopPropagation(); setHideToolbar(v => !v); return true
+    }
+    if (sketch && mod && !event.altKey && !event.shiftKey) {
+      if (event.code === 'BracketRight' && stepForwardHistory()) { event.preventDefault(); event.stopPropagation(); return true }
+      if (event.code === 'BracketLeft' && (viewState.history.length || viewState.overlays.length)) {
+        event.preventDefault(); event.stopPropagation()
+        dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back' }] })
+        return true
+      }
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return false
+    if (!event.shiftKey && event.code === 'KeyH') {
+      event.preventDefault(); event.stopPropagation()
+      if (sketch) {
+        setHideHints(prev => { const next = !prev; if (native) writePreviewPreference('hide-hints', String(next)); return next })
+      } else {
+        setShowHotspotHints(prev => !prev)
+      }
+      return true
+    }
     if (sketch) {
       const mode = event.shiftKey && event.code === 'Digit0' ? 'fit'
         : event.shiftKey && event.code === 'Digit1' ? 'width'
         : !event.shiftKey && event.code === 'KeyZ' ? 'actual' : null
-      if (mode) {
-        event.preventDefault()
-        event.stopPropagation()
-        setDisplayMode(mode)
-        return true
-      }
+      if (mode) { event.preventDefault(); event.stopPropagation(); setDisplayMode(mode); return true }
     } else {
-      // Figma scale shortcuts: Z cycles Fit -> Width -> 100% -> Fill; Shift+0 Fit; Shift+1 100%.
-      if (!event.shiftKey && event.code === 'KeyZ') {
-        event.preventDefault()
-        event.stopPropagation()
-        setFigmaScaleMode(nextFigmaScaleMode)
-        return true
-      }
-      if (event.shiftKey && event.code === 'Digit0') {
-        event.preventDefault()
-        event.stopPropagation()
-        setFigmaScaleMode('fit')
-        return true
-      }
-      if (event.shiftKey && event.code === 'Digit1') {
-        event.preventDefault()
-        event.stopPropagation()
-        setFigmaScaleMode('actual')
-        return true
-      }
-      if (presentMode && !event.shiftKey && event.code === 'KeyF') {
-        event.preventDefault()
-        event.stopPropagation()
-        toggleFullscreen()
-        return true
+      if (!event.shiftKey && event.code === 'KeyZ') { event.preventDefault(); event.stopPropagation(); setFigmaScaleMode(nextFigmaScaleMode); return true }
+      if (event.shiftKey && event.code === 'Digit0') { event.preventDefault(); event.stopPropagation(); setFigmaScaleMode('fit'); return true }
+      if (event.shiftKey && event.code === 'Digit1') { event.preventDefault(); event.stopPropagation(); setFigmaScaleMode('actual'); return true }
+      if (presentMode && !event.shiftKey && event.code === 'KeyF') { event.preventDefault(); event.stopPropagation(); toggleFullscreen(); return true }
+      if (presentMode && visibleOverlays.length === 0) {
+        if (!event.shiftKey && event.code === 'KeyN' && stepFrame(1)) { event.preventDefault(); event.stopPropagation(); return true }
+        if (!event.shiftKey && event.code === 'KeyP' && stepFrame(-1)) { event.preventDefault(); event.stopPropagation(); return true }
+        const targetEl = event.target instanceof Element ? event.target : null
+        if ((event.code === 'Space' || event.key === ' ') && !targetEl?.closest('button,a,summary') && stepFrame(event.shiftKey ? -1 : 1)) {
+          event.preventDefault(); event.stopPropagation(); return true
+        }
       }
     }
-
-    // Shared Figma & Sketch shortcuts: R restarts; Left/Right steps frames when no overlay is open.
-    if (!event.shiftKey && event.code === 'KeyR') {
-      event.preventDefault()
-      event.stopPropagation()
-      restartFrom()
-      return true
-    }
+    if (!event.shiftKey && event.code === 'KeyR') { event.preventDefault(); event.stopPropagation(); restartFrom(); return true }
     if (!event.shiftKey && visibleOverlays.length === 0 && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-      if (stepFrame(event.key === 'ArrowLeft' ? -1 : 1)) {
-        event.preventDefault()
-        event.stopPropagation()
-        return true
-      }
+      if (stepFrame(event.key === 'ArrowLeft' ? -1 : 1)) { event.preventDefault(); event.stopPropagation(); return true }
     }
     return false
   }
@@ -1991,17 +2086,13 @@ export function PrototypePlayer({
           </>
         )}
         {presentMode && (
-          <label className="prototype-option-field">
-            <span>{playerText.background[locale]}</span>
-            <AppSelect
-              ariaLabel={playerText.stageBackground[locale]}
-              triggerTestId="prototype-stage-background"
-              menuTestId="prototype-stage-background-menu"
-              value={stageBackdrop}
-              options={PRESENTATION_BACKDROPS.map(item => ({ value: item.id, label: locale === 'en' ? item.en : item.zh }))}
-              onChange={setStageBackdrop}
-            />
-          </label>
+          <PrototypeStageBackgroundControl
+            locale={locale}
+            stageBackdrop={stageBackdrop}
+            customStageColor={customStageColor}
+            onSelectPreset={setStageBackdrop}
+            onChangeCustomColor={setCustomStageColor}
+          />
         )}
         {inline && pageFlows.length > 1 && (
           <label className="prototype-option-field">
@@ -2041,7 +2132,7 @@ export function PrototypePlayer({
                 type="button"
                 onClick={() => {
                   if (optionsRef.current) optionsRef.current.open = false
-                  onTogglePresent()
+                  handleTogglePresent()
                 }}
               >
                 {playerText.inlinePreview[locale]}
@@ -2081,6 +2172,19 @@ export function PrototypePlayer({
               {`${playerText.hideUi[locale]} (${formatShortcutCombo('Mod+\\', shortcutPlatform())})`}
             </button>
           )}
+        </div>
+        <div className="prototype-option-advanced" data-testid="prototype-advanced-settings" aria-label={playerText.advancedSettings[locale]}>
+          <span className="prototype-option-section-label">{playerText.advancedSettings[locale]}</span>
+          <label className="prototype-option-check">
+            <input
+              type="checkbox"
+              data-testid="prototype-enable-shortcuts"
+              aria-label={playerText.enableFigmaShortcuts[locale]}
+              checked={figmaShortcutsEnabled}
+              onChange={event => setFigmaShortcutsEnabled(event.currentTarget.checked)}
+            />
+            <span>{playerText.enableFigmaShortcuts[locale]}</span>
+          </label>
         </div>
       </div>
     </details>
@@ -2348,27 +2452,7 @@ export function PrototypePlayer({
               disabled={blocked || (!!viewState.transitionFrom && progress < 1)} fallbackLabel={tr('文字链接')} keyPrefix="fixed-text-link"
               onOpenLink={url => setState(currentState => ({ ...currentState, pendingLink: { url, openInNewTab: true, serial: (currentState.pendingLink?.serial ?? 0) + 1 } }))} />
           </div>}
-          {visibleOverlays.map(({ id, index, pageId, layers, box }, visibleIndex) => {
-            const position = viewState.overlayPositions?.[index]
-            const overlay = sketch ? effectiveSketchOverlay(doc, doc.nodes[id], position?.sketchSource) : sketchOverlay(doc, doc.nodes[id])
-            const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
-            const tint = sketchBackdrop(sketch ? overlay?.backdrop : undefined, doc, id)
-            const authoredOverlayBackdrop = readAuthoredOverlayBackdropConfig(doc, doc.nodes[id])
-            // Absence of an authored backdrop keeps Figma's default (click
-            // outside closes); a deleted default binding must not disable it.
-            const closeOutside = sketch && overlay ? overlay.interaction === 1 : position?.closeOnOutsideClick !== undefined ? position.closeOnOutsideClick === true : (authoredOverlayBackdrop?.closeOnOutsideClick ?? true)
-            const anchored = placed.find(p => p.layer.index === index)
-            const frameOffsetX = deviceFrameCrop ? deviceFrameLeft : 0
-            const frameOffsetY = deviceFrameCrop ? deviceFrameTop : 0
-            const left = anchored
-              ? (origin === 'manual' ? frameOffsetX : 0) + anchored.x * zoom
-              : origin.endsWith('left') ? padding : origin.endsWith('right')
-                ? width - box.width * zoom - padding : (width - box.width * zoom) / 2
-            const top = anchored
-              ? (origin === 'manual' ? frameOffsetY : 0) + anchored.y * zoom
-              : origin.startsWith('top') ? padding : origin.startsWith('bottom')
-                ? height - box.height * zoom - padding : (height - box.height * zoom) / 2
-            return (
+          {renderedOverlays.map(({ layer: { id, index, pageId, layers, box }, visibleIndex, position, overlay, closeOutside, left, top, backdropCss, backdropFilter }) => (
             <div
               key={`${id}-${index}`}
               data-prototype-overlay={id}
@@ -2381,17 +2465,9 @@ export function PrototypePlayer({
                 position: 'absolute',
                 inset: 0,
                 overflow: sketch ? 'hidden' : undefined,
-                background: tint.enabled ? formatSketchBackdropCss(tint.color, tint.opacity)
-                  : position?.background === false ? 'transparent'
-                  : (position?.backgroundColor !== undefined || position?.backgroundOpacity !== undefined)
-                    ? overlayBackdropPaint(position)
-                    : authoredOverlayBackdrop
-                      ? formatOverlayBackdropCss(authoredOverlayBackdrop.color, authoredOverlayBackdrop.opacity)
-                      : overlayBackdropPaint(position),
-                backdropFilter: tint.blur ? `blur(${tint.radius * zoom}px) saturate(${tint.saturation})` : undefined,
+                background: backdropCss,
+                backdropFilter,
                 pointerEvents: overlay?.interaction === 2 || position?.toggle || position?.sketchHold || position?.figmaHold ? 'none' : 'auto',
-                // Fixed viewports and sticky surfaces render at 2. Overlays are
-                // modal above them in both preview flavours.
                 zIndex: index + 4,
               }}
             >
@@ -2404,10 +2480,14 @@ export function PrototypePlayer({
                 }}
               >
                 <Overlay sketch={sketch} motion={position?.motion}
-                  dissolvePrevious={overlayChangeToDissolve && progress < 1 && viewState.changeToTransition?.root === id && beforeChangeDoc?.nodes[id]
-                    ? { document: beforeChangeDoc, opacity: viewState.transitionStyle === 'dissolve' ? 1 - slideProgress : 1 - progress }
+                  dissolvePrevious={overlayChangeToDissolve && progress < 1
+                    ? ((viewState.changeToTransition?.root === id && beforeChangeDoc?.nodes[id])
+                      ? { document: beforeChangeDoc, opacity: viewState.transitionStyle === 'dissolve' ? 1 - slideProgress : 1 - progress }
+                      : (viewState.visibilityTransition?.root === id && beforeVisibilityDoc?.nodes[id])
+                        ? { document: beforeVisibilityDoc, opacity: viewState.transitionStyle === 'dissolve' ? 1 - slideProgress : 1 - progress }
+                        : undefined)
                     : undefined}
-                  dissolveOpacity={overlayChangeToDissolve && progress < 1 && viewState.changeToTransition?.root === id
+                  dissolveOpacity={overlayChangeToDissolve && progress < 1 && (viewState.changeToTransition?.root === id || viewState.visibilityTransition?.root === id)
                     ? (viewState.transitionStyle === 'dissolve' ? slideProgress : progress)
                     : undefined}
                   doc={doc} id={id} pageId={pageId}
@@ -2420,7 +2500,10 @@ export function PrototypePlayer({
                     pendingLink: { url, openInNewTab: true, serial: (currentState.pendingLink?.serial ?? 0) + 1 } }))} />
               </div>
             </div>
-          )})}
+          ))}
+          {exitingOverlays.map(item => (
+            <ExitingOverlayLayer key={item.key} item={item} zoom={zoom} onDone={removeExitingOverlay} />
+          ))}
         </div>
         {device.hasChin && (
           <div
@@ -2483,12 +2566,15 @@ export function PrototypePlayer({
         data-stage-tone={presentMode ? stageTone : undefined}
         data-device-frame={device.id}
         data-figma-hints={!sketch && showHotspotHints && !!hint ? 'true' : undefined}
+        data-sketch-hints-enabled={sketch ? (!hideHints ? 'true' : 'false') : undefined}
+        data-figma-shortcuts={!sketch ? (figmaShortcutsEnabled ? 'true' : 'false') : undefined}
         data-transition-progress={progress}
         data-drag-scrubbing={dragScrubActive ? 'true' : undefined}
         data-drag-scrub-progress={dragScrubActive ? progress.toFixed(3) : undefined}
         data-active-animation-clip={activeAnimationEntry?.clipId}
         data-active-animation-status={activeAnimationEntry?.status}
         data-active-animation-clips={activeAnimationClipsAttr}
+        data-active-audio-clips={activeAudioClipsAttr}
         data-transition-ms={viewState.transitionMs}
         data-transition-easing={viewState.transitionEasing || 'linear'}
         data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : viewState.transitionStyle === 'dissolve' ? 'dissolve' : directionalTransition ? (isPush ? 'push' : viewState.transitionStyle?.startsWith('move-') ? 'move' : 'slide') : 'none'}
@@ -2517,6 +2603,10 @@ export function PrototypePlayer({
               disabled={!viewState.history.length && !viewState.overlays.length}
               onClick={() => dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'back' }] })}>
               <ChevronLeft size={17} /></button>}
+            {nativePreview && <button type="button" data-testid="prototype-forward" aria-label={playerText.forward[locale]} title={playerText.forward[locale]}
+              disabled={!canStepForwardHistory}
+              onClick={() => stepForwardHistory()}>
+              <ChevronRight size={17} /></button>}
             {nativePreview && <button type="button" data-testid="prototype-flag" className="prototype-narrow-toolbar" aria-pressed={isStart}
               disabled={n.locked || !!sketchOverlay(doc, n)}
               aria-label={playerText.useAsStartPoint[locale]}
@@ -2601,7 +2691,17 @@ export function PrototypePlayer({
             >
               {tr('返回')}
             </button>}
-            <button ref={closeButton} type="button" onClick={onClose} title={tr('关闭预览')} aria-label={tr('关闭预览')}>
+            {!native && <button
+              type="button"
+              data-testid="prototype-forward"
+              disabled={!canStepForwardHistory}
+              aria-label={playerText.forward[locale]}
+              title={playerText.forward[locale]}
+              onClick={() => stepForwardHistory()}
+            >
+              {playerText.forward[locale]}
+            </button>}
+            <button ref={closeButton} type="button" onClick={handleClose} title={tr('关闭预览')} aria-label={tr('关闭预览')}>
               {native ? <X size={15} /> : tr('关闭预览')}
             </button>
           </header>
@@ -2663,7 +2763,7 @@ export function PrototypePlayer({
                   data-testid="prototype-toggle-present"
                   aria-label={playerText.inlinePreview[locale]}
                   title={playerText.switchToInlinePreview[locale]}
-                  onClick={onTogglePresent}
+                  onClick={handleTogglePresent}
                 >
                   <Minimize2 size={15} />
                 </button>
@@ -2694,7 +2794,7 @@ export function PrototypePlayer({
                 ref={closeButton}
                 type="button"
                 className="prototype-icon-btn prototype-close-btn"
-                onClick={onClose}
+                onClick={handleClose}
                 title={`${tr('关闭预览')} (Esc)`}
                 aria-label={tr('关闭预览')}
               >
@@ -2770,7 +2870,7 @@ export function PrototypePlayer({
                   data-testid="prototype-toggle-present"
                   aria-label={playerText.presentPrototype[locale]}
                   title={playerText.openInPresentMode[locale]}
-                  onClick={onTogglePresent}
+                  onClick={handleTogglePresent}
                 >
                   <Maximize2 size={14} />
                 </button>
@@ -2779,7 +2879,7 @@ export function PrototypePlayer({
                 ref={closeButton}
                 type="button"
                 className="prototype-icon-btn prototype-close-btn"
-                onClick={onClose}
+                onClick={handleClose}
                 title={`${tr('关闭预览')} (Esc)`}
                 aria-label={tr('关闭预览')}
               >
@@ -2793,79 +2893,25 @@ export function PrototypePlayer({
         {previewNotice && <div role="note" className="prototype-local-notice">{previewNotice}</div>}
         {error && <p role="alert">{tr(error)}</p>}
         {viewState.pendingLink && (
-          <div
-            role="region"
-            aria-label={tr('外部链接确认')}
-            data-testid="prototype-open-link-prompt"
-            className="prototype-link-confirm"
-            style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', background: '#fefce8', color: '#20202b', borderBottom: '1px solid #fde047', fontSize: 13 }}
-          >
-            <span>{tr('即将打开外部链接：')}<code>{viewState.pendingLink.url}</code></span>
-            <button
-              type="button"
-              onClick={() => {
-                const pending = viewState.pendingLink
-                setState(s => ({ ...s, pendingLink: undefined }))
-                if (!pending) return
-                const safe = normalizeSafePrototypeUrl(pending.url)
-                if (!safe) { setError('外部链接仅支持 http、https 或 mailto 协议'); return }
-                if (onOpenExternalLink) {
-                  onOpenExternalLink({ url: safe, openInNewTab: pending.openInNewTab })
-                } else if (desktopBridge()?.openExternalLink) {
-                  void desktopBridge()!.openExternalLink!({ url: safe }).then(res => {
-                    if (res.status !== 'ok' && res.status !== 'cancelled') setError(res.message)
-                  }).catch(err => setError(String(err)))
-                } else if (typeof window !== 'undefined' && typeof window.open === 'function') {
-                  window.open(safe, pending.openInNewTab ? '_blank' : '_self', 'noopener,noreferrer')
-                }
-              }}
-            >
-              {tr('打开链接')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setState(s => ({ ...s, pendingLink: undefined }))}
-            >
-              {tr('取消')}
-            </button>
-          </div>
+          <PrototypeLinkConfirmBanner
+            pendingLink={viewState.pendingLink}
+            tr={tr}
+            onClear={() => setState(s => ({ ...s, pendingLink: undefined }))}
+            onError={setError}
+            onOpenExternalLink={onOpenExternalLink}
+          />
         )}
 
         {presentMode ? (
           <div className="prototype-present-body">
             {showSidebar && (
-              <aside className="prototype-flows-sidebar" data-testid="prototype-flows-sidebar" aria-label={playerText.flowsAndFrames[locale]}>
-                {pageFlows.length > 0 && (
-                  <section>
-                    <h4>{playerText.flows[locale]}</h4>
-                    {pageFlows.map(flow => (
-                      <button
-                        key={flow.id || flow.startNode}
-                        type="button"
-                        className={current === flow.startNode ? 'active' : undefined}
-                        onClick={() => restartFrom(flow.startNode)}
-                      >
-                        <Play size={12} />
-                        <span>{flow.name}</span>
-                      </button>
-                    ))}
-                  </section>
-                )}
-                <section>
-                  <h4>{playerText.frames[locale]} ({steppableFrames.length})</h4>
-                  {steppableFrames.map((item, idx) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={current === item.id ? 'active' : undefined}
-                      onClick={() => restartFrom(item.id)}
-                    >
-                      <span className="prototype-frame-index">{idx + 1}</span>
-                      <span>{item.name || `${playerText.frame[locale]} ${idx + 1}`}</span>
-                    </button>
-                  ))}
-                </section>
-              </aside>
+              <PrototypeFlowsSidebar
+                locale={locale}
+                pageFlows={pageFlows}
+                steppableFrames={steppableFrames}
+                current={current}
+                onSelectFrame={id => restartFrom(id)}
+              />
             )}
             <div ref={stageViewportRef} className="prototype-present-stage-viewport">
               {stageContent}
@@ -2880,45 +2926,16 @@ export function PrototypePlayer({
         )}
 
         {presentMode && !hideToolbar && (
-          <footer className="prototype-present-footer">
-            <div className="prototype-footer-pill">
-              <button
-                type="button"
-                className="prototype-icon-btn"
-                data-testid="prototype-prev-frame"
-                disabled={!canStepPrev}
-                aria-label={playerText.previousFrame[locale]}
-                title={`${playerText.previousFrame[locale]} (←)`}
-                onClick={() => stepFrame(-1)}
-              >
-                <ChevronLeft size={16} />
-              </button>
-              <span className="prototype-frame-counter" data-testid="prototype-frame-counter">
-                {currentFrameIndex >= 0 ? currentFrameIndex + 1 : 1} / {Math.max(1, steppableFrames.length)}
-              </span>
-              <button
-                type="button"
-                className="prototype-icon-btn"
-                data-testid="prototype-next-frame"
-                disabled={!canStepNext}
-                aria-label={playerText.nextFrame[locale]}
-                title={`${playerText.nextFrame[locale]} (→)`}
-                onClick={() => stepFrame(1)}
-              >
-                <ChevronRight size={16} />
-              </button>
-              <span className="prototype-footer-divider" aria-hidden="true" />
-              <button
-                type="button"
-                className="prototype-footer-restart"
-                onClick={() => restartFrom()}
-                title={`${tr('重新开始')} (R)`}
-              >
-                <RotateCcw size={13} />
-                <span>{playerText.restart[locale]}</span>
-              </button>
-            </div>
-          </footer>
+          <PrototypePresentFooter
+            locale={locale}
+            tr={tr}
+            canStepPrev={canStepPrev}
+            canStepNext={canStepNext}
+            currentFrameIndex={currentFrameIndex}
+            totalFrames={steppableFrames.length}
+            onStep={stepFrame}
+            onRestart={() => restartFrom()}
+          />
         )}
 
         {inline && (
