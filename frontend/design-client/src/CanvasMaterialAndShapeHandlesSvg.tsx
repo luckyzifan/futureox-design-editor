@@ -98,6 +98,12 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
   // One parent index per render, however many layers draw the guide; the editor
   // keeps it with the published snapshot.
   let chromeParents: ParentMap | undefined
+  // A second pointer pressed on another handle may be rejected by Canvas while
+  // the owning parameter drag stays active; only its real owner may write it.
+  const ownedParameterDrag = (event: React.PointerEvent): Drag | null => {
+    const active = dragRef.current
+    return active?.kind === 'parameter' && active.pointerId === event.pointerId ? active : null
+  }
   const concentricReference = (entry: { id: string; matrix: Matrix }, node: DesignNode, keyPrefix = '') => {
     const radius = Math.min(concentricParentRadius(chromeDocument, node.id, chromeParents ??= editor.parentMap(chromeDocument)) ?? 0, Math.min(node.width, node.height) / 2)
     return <g key={`${keyPrefix}concentric-parent-reference-${node.id}`} data-testid="concentric-parent-reference" data-node-id={node.id} data-parent-radius={radius}
@@ -117,9 +123,10 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
         const beginLineEndpoint = (event: React.PointerEvent, parameter: 'lineStart' | 'lineEnd', history: string) => {
           event.stopPropagation()
           onStartParameter(event, undefined, n.id)
-          if (dragRef.current?.kind === 'parameter') {
-            dragRef.current.parameter = parameter
-            dragRef.current.gestureCursor = LINE_ENDPOINT_CURSOR
+          const active = ownedParameterDrag(event)
+          if (active) {
+            active.parameter = parameter
+            active.gestureCursor = LINE_ENDPOINT_CURSOR
             editor.begin(history)
           }
         }
@@ -206,8 +213,9 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
             const beginShapeDrag = (e: React.PointerEvent) => {
               e.stopPropagation()
               onStartParameter(e, undefined, n.id)
-              if (dragRef.current?.kind === 'parameter') {
-                dragRef.current.parameter = field
+              const active = ownedParameterDrag(e)
+              if (active) {
+                active.parameter = field
                 editor.begin(history)
               }
             }
@@ -253,11 +261,12 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
           ) => {
             event.stopPropagation()
             onStartParameter(event, handle, n.id)
-            if (dragRef.current?.kind === 'parameter') {
-              dragRef.current.parameter = parameter
-              dragRef.current.materialFill = fill
-              dragRef.current.materialChannel = channel
-              dragRef.current.materialStop = stop
+            const active = ownedParameterDrag(event)
+            if (active) {
+              active.parameter = parameter
+              active.materialFill = fill
+              active.materialChannel = channel
+              active.materialStop = stop
               editor.begin(history)
             }
           }
@@ -385,7 +394,8 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                         onPointerDown={(event) => {
                           onSelectBlurStop?.(index)
                           beginMaterial(event, 'blurStop', blurEffectIndex, '调整模糊停靠点')
-                          if (dragRef.current?.kind === 'parameter') dragRef.current.blurStop = index
+                          const active = ownedParameterDrag(event)
+                          if (active) active.blurStop = index
                         }}
                       />
                     )
@@ -407,7 +417,8 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                         const edge = stops?.findIndex((stop) => stop.offset === (endpoint === 'start' ? 0 : 1)) ?? -1
                         if (edge >= 0) onSelectBlurStop?.(edge)
                         beginMaterial(event, 'blurEndpoint', blurEffectIndex, '调整模糊端点')
-                        if (dragRef.current?.kind === 'parameter') dragRef.current.blurEndpoint = endpoint
+                        const active = ownedParameterDrag(event)
+                        if (active) active.blurEndpoint = endpoint
                       }}
                     >
                       <title>
@@ -828,8 +839,9 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
                   onPointerDown={(event) => {
                     event.stopPropagation()
                     onStartParameter(event, index, node.id)
-                    if (dragRef.current?.kind === 'parameter') {
-                      dragRef.current.parameter = 'rectangleCorner'
+                    const active = ownedParameterDrag(event)
+                    if (active) {
+                      active.parameter = 'rectangleCorner'
                       editor.begin('调整圆角')
                     }
                   }}

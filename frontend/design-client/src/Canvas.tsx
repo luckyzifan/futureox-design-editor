@@ -214,7 +214,7 @@ import { ShapeBuilderCanvasOverlay } from './ShapeBuilderCanvasOverlay'
 const InteractiveCropBar = lazy(() => import('./ImageCropAndPlaceOverlay').then(({ InteractiveCropBar }) => ({ default: InteractiveCropBar })))
 const PlaceImageStage = lazy(() => import('./ImageCropAndPlaceOverlay').then(({ PlaceImageStage }) => ({ default: PlaceImageStage })))
 
-import { CAMERA_FREE_TOOLS, createShellSnapshotStore, DEFAULT_SELECTION_PIVOT, emptyBox, PresentedSignal, type CanvasHandleTap, type CanvasPointerInput, type CanvasTitleTap, type Drag, type FrameTitleEditState, type GradientStopKeyboardTarget, type Pen, type TextEditEntry } from './canvas-types'
+import { CAMERA_FREE_TOOLS, createShellSnapshotStore, DEFAULT_SELECTION_PIVOT, dragButtonOwner, dragOwnerButtonReleased, dragPointerButtonMask, emptyBox, noteDragPointerButtons, pointerButtonFromEvent, PresentedSignal, type CanvasHandleTap, type CanvasPointerInput, type CanvasTitleTap, type Drag, type FrameTitleEditState, type GradientStopKeyboardTarget, type Pen, type TextEditEntry } from './canvas-types'
 import { CanvasCameraLeaf, LockedSelectionChrome, MeasurementGuides, SelectionChromeChip, SelectionScaleHandles, SKETCH_MEASURE_RED } from './CanvasChromePrimitives'
 
 import { CanvasFreehandToolbar } from './CanvasFreehandToolbar'
@@ -987,6 +987,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // gesture frame batching.
     if (event.pointerType === 'touch' && gesturePointerMove(event)) return
     const active = drag.current
+    if (active?.pointerId === event.pointerId) { if (active.ownerButtonReleased) return; if (((event.buttons ?? 0) & 2) !== 0 && dragButtonOwner(active) !== 2) active.secondaryRight = true; if (dragOwnerButtonReleased(active, event.buttons ?? 0)) { cancelQueuedMove(); moveCallback.current(event); return } }
     const hover = !active && !pencil.current && !utility.active()
     // These previews are functions of the captured gesture baseline and latest
     // pointer. Pen construction (vertex without a node), freehand and utility
@@ -2694,7 +2695,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       const shortcut = resolveEditorShortcut(editor, e, shortcutContext)
-      if (shortcut?.command === 'keyboard-box-select') {
+      if (shortcut?.command === 'keyboard-box-select' && !(drag.current && e.altKey)) {
         const canvas = host.current
         if (!canvas || e.target !== canvas || e.repeat || drag.current || penRef.current || pencil.current || space.current ||
             ownsTextEntry(textEntryOwner.current) || editor.interactionActive || editor.state.busy) return
@@ -2873,9 +2874,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         cancelPencil()
         return
       }
-      if (e.code === 'Space' && !mod && (!e.altKey || drag.current?.kind === 'create' || drag.current?.kind === 'move')) {
+      if (e.code === 'Space' && !mod && (!e.altKey || drag.current?.kind === 'create' || drag.current?.kind === 'move' || drag.current?.kind === 'marquee')) {
         space.current = true
-        if (!e.altKey) setSpaceHeld(true)
+        if (!e.altKey && (!drag.current || drag.current.kind === 'pan')) setSpaceHeld(true)
         // Space before the drag is the hand tool. Space after a shape drag
         // starts repositions that shape and, on release, skips parenting.
         if (!e.repeat && drag.current?.kind === 'create') {
@@ -2889,7 +2890,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           drag.current.spaceAnchor = { ...drag.current.start }
           drag.current.spacePointer = { ...(drag.current.pointer ?? drag.current.start) }
         }
-        e.preventDefault()
+        e.preventDefault(); if (!e.repeat) replayDragModifiers(e)
       }
       if (e.key === 'Escape' && !drag.current && !pencil.current && !penRef.current && layerFindSnapshot()) {
         e.preventDefault()
@@ -3294,9 +3295,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         space.current = false
         setSpaceHeld(false)
         if (drag.current?.kind === 'create' || drag.current?.kind === 'marquee') {
-          drag.current.spaceAnchor = undefined
-          drag.current.spacePointer = undefined
+          drag.current.spaceAnchor = undefined; drag.current.spacePointer = undefined
         }
+        replayDragModifiers(e)
       }
       if (drag.current?.kind === 'create' && ['Shift', 'Alt'].includes(e.key))
         updateCreation(drag.current, { shift: e.shiftKey, alt: e.altKey })
@@ -3743,7 +3744,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // Navigation needs no selection bounds, hierarchy walk or editable
       // snapshot. Keep it responsive while geometry/refinement is pending.
       if (rightClickPan) allowRightClickMenu.current = false
-      drag.current = { pointerId: e.pointerId, pointerButton: e.button === 1 ? 1 : e.button === 2 ? 2 : 0, rightClickPan: rightClickPan || undefined, session: editor.sessionGeneration, page: s.page,
+      drag.current = { pointerId: e.pointerId, pointerButton: pointerButtonFromEvent(e.button), rightClickPan: rightClickPan || undefined, session: editor.sessionGeneration, page: s.page,
         kind: 'pan', sourceTap:!!onSelectSourcePoint && e.button===0 && !space.current, start: p, screen, view: editor.flushPendingView(), ids: [], matrices: {}, box: emptyBox, originSelection: s.selection }
       beginDragTrace(drag.current, e)
       if (!rightClickPan) setPanning(true)
@@ -3860,7 +3861,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       drag.current = {
-        pointerId: e.pointerId,
+        pointerId: e.pointerId, pointerButton: pointerButtonFromEvent(e.button),
         session: editor.sessionGeneration, page: s.page,
         kind: 'vertex',
         start: local,
@@ -3907,7 +3908,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       drag.current = {
-        pointerId: e.pointerId,
+        pointerId: e.pointerId, pointerButton: pointerButtonFromEvent(e.button),
         session: editor.sessionGeneration, page: s.page,
         kind: 'crop',
         start: p,
@@ -4073,7 +4074,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const dragLocal = sameSelection && ids.length === 1 && canOrient ? localSelection || undefined
       : sameSelection && ids.length > 1 && sharedOutline ? sharedOutline.box : undefined
     drag.current = {
-      pointerId: e.pointerId,
+      pointerId: e.pointerId, pointerButton: pointerButtonFromEvent(e.button),
       session: editor.sessionGeneration, page: s.page,
       kind: dragKind,
       moveFromAnywhere,
@@ -4672,6 +4673,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     if (drag.current && drag.current.pointerId !== e.pointerId) return
     if (drag.current && (drag.current.session !== editor.sessionGeneration || drag.current.page !== editor.state.page)) return
+    if (drag.current?.ownerButtonReleased) return; if (drag.current) noteDragPointerButtons(drag.current, e.buttons ?? 0)
     const p = drag.current && drag.current.kind !== 'pan' ? screenToWorld(drag.current.view, pointerScreen) : pointerWorld
     hoverPoint.current = { x: e.clientX, y: e.clientY }
     cursorPoint.current = p
@@ -5308,10 +5310,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     recoveringMouseCapture.current = controller
     const options = { capture: true, signal: controller.signal }
     const pointerId = draft.pointerId
-    // Space and the hand tool press the left button. Middle-button pan uses bit 4; right-button pan uses bit 2.
-    // Move, rotate and resize stay on the left button.
-    const pressedButtons = draft.kind === 'pan' && draft.pointerButton === 1 ? 4 : draft.kind === 'pan' && draft.pointerButton === 2 ? 2 : 1
-    const releaseButton = draft.pointerButton === 1 ? 1 : draft.pointerButton === 2 ? 2 : 0
+    const pressedButtons = dragPointerButtonMask(draft), releaseButton = dragButtonOwner(draft)
     const current = (event: PointerEvent) => {
       if (event.pointerId !== pointerId) return false
       if (drag.current === draft && draft.session === editor.sessionGeneration && draft.page === editor.state.page &&
@@ -5402,6 +5401,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return
     }
     if (e.pointerId !== d.pointerId) return
+    const ownerButton = dragButtonOwner(d), buttons = e.buttons ?? 0; if (e.button !== ownerButton && (buttons & dragPointerButtonMask(d)) !== 0) return
     clearMouseCaptureRecovery()
     if (d.session !== editor.sessionGeneration || d.page !== editor.state.page) {
       cancelQueuedMove(); if (d.gestureCursor && host.current?.style) host.current.style.cursor = ''; drag.current = null; pendingBoardMove.current = null
@@ -5410,7 +5410,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return
     }
     cancelQueuedMove()
-    const release = screenPoint(e), last = d.lastScreen || d.screen, modifiers = d.lastModifiers
+    const release = d.ownerButtonReleased ? (d.lastScreen || d.screen) : screenPoint(e), last = d.lastScreen || d.screen, modifiers = d.lastModifiers
     const suppressReleaseRepaint = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && d.kind === 'move' && !!d.moved
     if (suppressReleaseRepaint) gpuMove.current?.setReleasingForCommit?.(true)
     let committedPointerEdit = false
@@ -5418,11 +5418,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     measureCpuStage(CpuStage.releaseFlush, () => {
       // Every gesture must consume the release position when a final move was
       // coalesced or absent. A no-motion handle click must remain a no-op.
-      const changedModifiers = (modifiers && (modifiers.shift !== e.shiftKey || modifiers.alt !== e.altKey ||
-        modifiers.ctrl !== e.ctrlKey || modifiers.meta !== e.metaKey)) || d.kind === 'move' && (!!d.lastSpace) !== space.current
+      const changedModifiers = !d.ownerButtonReleased && ((modifiers && (modifiers.shift !== e.shiftKey || modifiers.alt !== e.altKey ||
+        modifiers.ctrl !== e.ctrlKey || modifiers.meta !== e.metaKey)) || d.kind === 'move' && (!!d.lastSpace) !== space.current)
       const skipUnchangedMove = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
         d.kind === 'move' && !!d.moved && release.x === last.x && release.y === last.y && !changedModifiers
-      if (d.kind !== 'create' && !skipUnchangedMove && (d.kind === 'move' || release.x !== last.x || release.y !== last.y ||
+      if (d.kind !== 'create' && !d.ownerButtonReleased && !skipUnchangedMove && (d.kind === 'move' || release.x !== last.x || release.y !== last.y ||
         (changedModifiers && d.sampledMovement))) move(e)
       if (d.kind==='move' && import.meta.env.VITE_DESIGN_CLIPPED_EARLY_RELEASE === '1')
         gpuMove.current?.prioritizeClippedRelease?.()
@@ -5462,13 +5462,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     setPanning(false)
     if (host.current?.hasPointerCapture(e.pointerId))
       host.current.releasePointerCapture(e.pointerId)
+    if (d.rightClickPan || d.secondaryRight || e.button === 2) { suppressContextMenuUntil.current = performance.now() + 250; allowRightClickMenu.current = false }
     if (penRef.current && d.kind === 'vertex' && !d.node) {
       finishDragTrace(d, ActionOutcome.observed, ActionReason.unobserved)
       if (penRef.current.closed) finishPen('select')
       return
     }
     if (d.kind === 'pan' && d.rightClickPan) {
-      suppressContextMenuUntil.current = performance.now() + 250
       finishDragTrace(d, ActionOutcome.observed, ActionReason.none)
       if (!d.moved && host.current) {
         allowRightClickMenu.current = true
@@ -5810,7 +5810,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const selectedSet = new Set(ids)
         const currentBox = unionBounds(sourceEntries.filter((v) => selectedSet.has(v.id)).map((v) => v.bounds))
         drag.current = {
-          pointerId: pending.pointerId,
+          pointerId: pending.pointerId, pointerButton: 0,
           session: editor.sessionGeneration,
           page: s.page,
           kind: 'move',
@@ -5854,7 +5854,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       if (ids.length === 0) {
         drag.current = {
-          pointerId: pending.pointerId,
+          pointerId: pending.pointerId, pointerButton: 0,
           session: editor.sessionGeneration,
           page: s.page,
           kind: 'marquee',
@@ -5884,7 +5884,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     if (!['vector', 'width', 'shape-builder', 'hand', 'zoom', 'pen', 'pencil', 'brush', 'marker', 'washi-tape', 'crop', 'eraser'].includes(s.tool)) {
       drag.current = {
-        pointerId: pending.pointerId,
+        pointerId: pending.pointerId, pointerButton: 0,
         session: editor.sessionGeneration,
         page: s.page,
         kind: 'create',
@@ -5939,7 +5939,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   )
   function replayDragModifiers(event: KeyboardEvent) {
     const active = drag.current
-    if (!active || !['move', 'resize', 'scale', 'rotate', 'parameter', 'width', 'handle', 'vertex', 'bend', 'zoom', 'marquee'].includes(active.kind)) return false
+    if (!active || active.ownerButtonReleased || !['move', 'resize', 'scale', 'rotate', 'parameter', 'width', 'handle', 'vertex', 'bend', 'zoom', 'marquee'].includes(active.kind)) return false
     // A key can arrive before the first animation frame. Consume that latest
     // owner sample now, so an older queued modifier state cannot overwrite it.
     const input = queuedMove.current?.event || active.lastInput
@@ -5960,7 +5960,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     actionTrace.event(CanvasAction.grab, ActionSource.pointer, ActionOutcome.observed, ActionReason.none, { modifiers: modifierBits(e) })
     editor.begin('调整描边宽度')
     drag.current = {
-      pointerId: e.pointerId,
+      pointerId: e.pointerId, pointerButton: pointerButtonFromEvent(e.button),
       session: editor.sessionGeneration, page: state.page,
       kind: 'width',
       start: world(e),
