@@ -72,12 +72,9 @@ export class SelectionTransformBatch {
   }
 }
 
-function capturedBatch(drag: Capture, document: DesignDocument, parents: ParentMap) {
+function capturedBatch(drag: Capture) {
   const { ids, matrices, parentMatrices, transformBatch } = drag
   if (ids.length < 8 || !parentMatrices) return
-  // Only moves intentionally pin the parent matrix throughout reparenting.
-  // Other gestures must resolve current parents when layout changes.
-  if (drag.kind !== 'move' && (drag.sourceDocument !== document || drag.sourceParents !== parents)) return
   if (transformBatch && transformBatch.ids === ids && transformBatch.matrices === matrices &&
       transformBatch.parents === parentMatrices) return transformBatch
   // The capture is replaced as a unit on option-drag duplication. Install
@@ -102,22 +99,23 @@ function gestureFlipAxis(transform: Matrix, basis?: Matrix): 'x' | 'y' | undefin
 }
 export function selectionGesturePatches(drag: Capture, transform: Matrix, document: DesignDocument,
   parents: ParentMap, modifiers: { ctrlKey: boolean; shiftKey: boolean }): Patches {
-  const batch = capturedBatch(drag, document, parents)
+  const batch = capturedBatch(drag)
   const patches: Patches = {}
   const flipAxis = drag.kind === 'resize' ? gestureFlipAxis(transform, drag.basis) : undefined
+  const baseDocument = drag.sourceDocument ?? document
+  const baseParents = drag.sourceParents ?? parents
   for (let i = 0; i < drag.ids.length; i++) {
     const id = drag.ids[i]
     let local: Matrix
     if (batch) {
       local = batch.at(i, transform)
     } else {
-      const parentId = parents.get(id)
-      const captured = drag.parentMatrices?.[id]
-      const reuseCaptured = drag.kind === 'move' ||
-        ((drag.kind === 'rotate' || drag.kind === 'resize' || drag.kind === 'scale') &&
-          drag.sourceDocument === document && drag.sourceParents === parents)
-      const parent = reuseCaptured && captured ||
-        (parentId === undefined ? identity() : worldMatrix(document, parentId, parents))
+      // Gesture patches are applied by `editor.preview` against the t=0 transaction
+      // base (`sourceDocument`). Always project against the matching t=0 parent
+      // transform instead of a t-1 preview parent shifted by Auto Layout (#6752).
+      const parentId = baseParents.get(id)
+      const parent = drag.parentMatrices?.[id] ||
+        (parentId === undefined ? identity() : worldMatrix(baseDocument, parentId, baseParents))
       local = multiply(inverse(parent), multiply(transform, drag.matrices[id]))
     }
     const original = drag.kind === 'resize' && drag.sourceDocument?.nodes[id]

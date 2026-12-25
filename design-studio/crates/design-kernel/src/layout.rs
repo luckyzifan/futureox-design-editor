@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 pub(crate) mod axis;
 mod graphic_resize;
+mod group_bounds;
 mod patch;
 pub use patch::Patch;
 mod grid_solver;
@@ -1114,9 +1115,8 @@ fn flex<F: TextMetrics>(
         })
         .cloned()
         .collect();
-    if l.reverses_flow() {
-        ids.reverse();
-    }
+    if l.reverses_flow() { ids.reverse(); }
+    group_bounds::refit_flow_groups(doc, &ids);
     let has_flow_children = !ids.is_empty();
     let inset = if l.borders_affect_layout {
         border_inset_sides(&doc.nodes[id])
