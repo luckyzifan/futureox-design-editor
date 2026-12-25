@@ -1,4 +1,6 @@
 import vm from 'node:vm'
+import { JSDOM } from 'jsdom'
+import { decodePngRgba } from '../../animation-export'
 import { unzipSync } from 'fflate'
 import { describe, expect, it, vi } from 'vitest'
 import { Editor } from '../../engine'
@@ -130,15 +132,15 @@ describe('#5214 Sketch RecursiveExport restricted JS adaptation and layer.export
           { path: 'Logo@2x.png', fileFormat: 'png', scale: '2x', fromPreset: true },
         ])
 
-        // 4. Export renders real SVG bytes inline without mutating the document;
-        // PNG stays fail-closed in headless Node where no renderer Worker is mounted.
+        // 4. The CPU fallback renders real SVG and PNG bytes without a mounted
+        // renderer Worker and without mutating the document.
         await run.deliver({ type: 'export', options: { scope: 'selection', structure: 'nested', includeFallback: false } })
         await vi.waitFor(() => {
           expect(messages.some(m => m.type === 'export-complete')).toBe(true)
         }, { timeout: 10_000 })
 
         const exportedItems = messages.filter(m => m.type === 'export-item')
-        expect(exportedItems.length).toBe(2)
+        expect(exportedItems.length).toBe(3)
 
         const svgItem = exportedItems.find(m => m.path === 'Card/Header/Logo.svg')
         const svgAltItem = exportedItems.find(m => m.path === 'Card/Header/Logo-icon.svg')
@@ -148,38 +150,34 @@ describe('#5214 Sketch RecursiveExport restricted JS adaptation and layer.export
         const svgAltBytes = Buffer.from((svgAltItem!.chunks as string[])[0], 'base64')
         expect(svgBytes.toString('utf8')).toContain('<svg')
         expect(svgAltBytes.toString('utf8')).toContain('<svg')
+        const pngItem = exportedItems.find(m => m.path === 'Card/Header/Logo@2x.png')
+        expect(pngItem).toBeTruthy()
+        const pngBytes = Buffer.concat((pngItem!.chunks as string[]).map(chunk => Buffer.from(chunk, 'base64')))
+        const png = decodePngRgba(pngBytes)
+        expect([png.width, png.height]).toEqual([64, 64])
+        expect(Array.from(png.rgba.slice((32 * 64 + 32) * 4, (32 * 64 + 32) * 4 + 4))).toEqual([13, 153, 255, 255])
 
         // Verify the embedded UI's pure-JS buildZip produces a real valid ZIP archive.
-        const zipSandbox: Record<string, unknown> = {
-          Uint8Array,
-          Uint32Array,
-          DataView,
-          TextEncoder,
-          atob: (s: string) => Buffer.from(s, 'base64').toString('binary'),
-          parent: { postMessage() {} },
-          window: {},
-          document: {
-            getElementById: () => ({
-              addEventListener() {},
-              classList: { add() {}, remove() {} },
-              appendChild() {},
-            }),
-            querySelectorAll: () => [],
-          },
-        }
-        vm.runInNewContext(scriptMatch![1], zipSandbox)
-        const buildZip = zipSandbox.buildZip as (files: Array<{ path: string; bytes: Uint8Array }>) => Uint8Array
-        const zipBytes = buildZip([
-          { path: 'Card/Header/Logo.svg', bytes: new Uint8Array(svgBytes) },
-          { path: 'Card/Header/Logo-icon.svg', bytes: new Uint8Array(svgAltBytes) },
-        ])
-        const extracted = unzipSync(zipBytes)
-        expect(Object.keys(extracted).sort()).toEqual(['Card/Header/Logo-icon.svg', 'Card/Header/Logo.svg'])
-        expect(Buffer.from(extracted['Card/Header/Logo.svg']).toString('utf8')).toBe(svgBytes.toString('utf8'))
+        const ui = new JSDOM(run.ui?.html ?? '', { runScripts: 'outside-only' })
+        try {
+          const sandbox = ui.window as unknown as Record<string, unknown>
+          Object.assign(sandbox, { Uint8Array, Uint32Array, DataView, TextEncoder, atob: (s: string) => Buffer.from(s, 'base64').toString('binary'), postMessage() {} })
+          vm.runInContext(scriptMatch![1], ui.getInternalVMContext())
+          const buildZip = sandbox.buildZip as (files: Array<{ path: string; bytes: Uint8Array }>) => Uint8Array
+          const zipBytes = buildZip([
+            { path: 'Card/Header/Logo.svg', bytes: new Uint8Array(svgBytes) },
+            { path: 'Card/Header/Logo-icon.svg', bytes: new Uint8Array(svgAltBytes) },
+            { path: 'Card/Header/Logo@2x.png', bytes: new Uint8Array(pngBytes) },
+          ])
+          const extracted = unzipSync(zipBytes)
+          expect(Object.keys(extracted).sort()).toEqual(['Card/Header/Logo-icon.svg', 'Card/Header/Logo.svg', 'Card/Header/Logo@2x.png'])
+          expect(Buffer.from(extracted['Card/Header/Logo.svg']).toString('utf8')).toBe(svgBytes.toString('utf8'))
+          expect(Buffer.from(extracted['Card/Header/Logo@2x.png'])).toEqual(pngBytes)
+        } finally { ui.window.close() }
 
         const complete = lastMessage(messages, 'export-complete')
-        expect(complete).toMatchObject({ count: 2, skipped: 1 })
-        expect(notices).toContain('Exported 2 files')
+        expect(complete).toMatchObject({ count: 3, skipped: 0 })
+        expect(notices).toContain('Exported 3 files')
 
         // Document stays untouched (zero layer-renaming side effects).
         expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(beforeFd)
