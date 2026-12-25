@@ -1251,9 +1251,15 @@ describe('#2782 Direct canvas popovers & live HUDs', () => {
     const handle = mount.querySelector<HTMLButtonElement>('[data-testid="prototype-wire-handle"]')!
     expect(handle).toBeTruthy()
     await act(async () => handle.click())
-    const choice = mount.querySelector<HTMLSelectElement>('.prototype-wire-choice')!
+    const choice = mount.querySelector<HTMLButtonElement>('.prototype-wire-choice [role="combobox"]')!
     expect(choice).toBeTruthy()
-    expect([...choice.options].map(o => o.value)).toEqual(expect.arrayContaining(['__back__', '__url__']))
+    await act(async () => choice.click())
+    const listbox = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Prototype destination"]')!
+    expect(listbox).toBeTruthy()
+    const options = [...listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    expect(options.map(o => o.dataset.value)).toEqual(expect.arrayContaining(['__back__', '__url__']))
+    await act(async () => options.find(o => o.dataset.value === '__back__')!.click())
+    expect(editor.state.doc.prototype?.interactions[tall.id]?.[0].actions).toEqual([{ kind: 'back', transitionStyle: 'none' }])
   })
 
   test('3D spatial controls hide during Space-pan and Eyedropper allows Space-pan & clamps loupe', async () => {
