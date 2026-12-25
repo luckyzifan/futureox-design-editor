@@ -210,7 +210,31 @@ export function PanelResizeHandle({ side, blocked = false, canResize = () => tru
     window.addEventListener('resize', update); update()
     return () => { observer?.disconnect(); window.removeEventListener('resize', update) }
   }, [side, width, interfaceScale])
-  useEffect(() => { const shell = handle.current?.closest<HTMLElement>('.editor-shell'); return () => { if (drag.current) setShellWidthProperty(shell, side, drag.current.width); drag.current = null } }, [side])
+  const cancelResize = (element: HTMLElement, pointerId?: number) => {
+    const start = drag.current
+    if (!start || (pointerId !== undefined && start.id !== pointerId)) return
+    drag.current = null
+    setShellWidthProperty(element.closest<HTMLElement>('.editor-shell'), side, start.width)
+    element.setAttribute('aria-valuenow', String(Math.round(start.visibleWidth)))
+    setMeasuredWidth(start.visibleWidth)
+    if (element.hasPointerCapture?.(start.id)) element.releasePointerCapture?.(start.id)
+  }
+  useEffect(() => {
+    const element = handle.current
+    const shell = element?.closest<HTMLElement>('.editor-shell')
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !drag.current || !element) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      cancelResize(element)
+    }
+    window.addEventListener('keydown', escape, true)
+    return () => {
+      window.removeEventListener('keydown', escape, true)
+      if (drag.current) setShellWidthProperty(shell, side, drag.current.width)
+      drag.current = null
+    }
+  }, [side])
   const commit = (value: number) => interfacePreference.set(side === 'left' ? { leftWidth: value } : { rightWidth: value })
   return <div ref={handle} className={`panel-resize-handle panel-resize-${side}`} role="separator" tabIndex={blocked ? -1 : 0} aria-disabled={blocked || undefined}
     aria-label={`${text.resize}: ${text[side]}`} aria-orientation="vertical" aria-valuemin={panelMinWidth(side, preferences.uiMode)} aria-valuemax={480} aria-valuenow={Math.round(measuredWidth ?? width)}
@@ -233,8 +257,8 @@ export function PanelResizeHandle({ side, blocked = false, canResize = () => tru
       const actual = measured > 0 ? panelWidth(Math.round(Math.min(start.next, measured / start.scale)), side) : start.next
       setMeasuredWidth(actual); commit(actual); setShellWidthProperty(shell, side, actual) }}
     onDoubleClick={() => { if (blocked || !canResize()) return; commit(defaultWidth()); setMeasuredWidth(null) }}
-    onLostPointerCapture={event => { if (!drag.current) return; drag.current = null; setShellWidthProperty(event.currentTarget.closest<HTMLElement>('.editor-shell'), side, width) }}
-    onPointerCancel={event => { drag.current = null; setShellWidthProperty(event.currentTarget.closest<HTMLElement>('.editor-shell'), side, width) }}
+    onLostPointerCapture={event => cancelResize(event.currentTarget, event.pointerId)}
+    onPointerCancel={event => cancelResize(event.currentTarget, event.pointerId)}
     onKeyDown={event => { if (blocked || !canResize() || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); event.stopPropagation(); commit(event.key === 'Home' ? panelMinWidth(side, preferences.uiMode) : event.key === 'End' ? 480 : panelWidth(visibleWidth() + (event.key === 'ArrowRight' ? 1 : -1) * (side === 'left' ? 1 : -1) * (event.shiftKey ? 32 : 8), side)) }} />
 }
 export function InterfaceSettings() {
