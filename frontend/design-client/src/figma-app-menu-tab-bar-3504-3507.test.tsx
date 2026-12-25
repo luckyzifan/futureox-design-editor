@@ -78,7 +78,7 @@ test('#3504-#3507 Figma inline tabs sit directly under the app menu row and keep
 // #3504 file/view, #3505 edit/object/text/arrange/vector/automation,
 // #3506 plugins, #3507 help.
 const FIGMA_MENUS = [
-  ['file', '文件', ['新建', '新建页面']],
+  ['file', '文件', ['新建', '重命名', '新建页面']],
   ['edit', '编辑', ['设置…', '撤销']],
   ['view', '视图', ['像素网格', '布局网格']],
   ['object', '对象', ['编组为画框', '编组']],
