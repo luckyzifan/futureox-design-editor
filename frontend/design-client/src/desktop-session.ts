@@ -605,7 +605,7 @@ export class DesktopSession {
       // reopening the very document whose revision the flush just advanced.
       const cached = this.compatibleCache(request.id)
       const warm = store.openCurrent && cached && /^[0-9a-f]{64}$/.test(cached.hash) ? cached : undefined
-      const result = await documentStageAsync(DocumentStage.read, () => warm
+      let result = await documentStageAsync(DocumentStage.read, () => warm
         ? store.openCurrent!({ id: request.id, revision: warm.revision, hash: warm.hash }) : store.open({ id: request.id }))
       if (this.tabRequest !== request || !this.authorized(approved)) return false
       if (result.status !== 'ok') {
@@ -616,7 +616,8 @@ export class DesktopSession {
       // A newer revision can arrive through another window even for an open tab.
       if (!this.hasWorkspaceFrame(request.id, result.revision)) progress ??= begin()
       let documentJson = result.documentJson
-      const confirmed = documentJson === undefined ? warm : undefined
+      let confirmed = documentJson === undefined ? warm : undefined
+      let cachedDocument: PreparedDocument | undefined
       if (documentJson === undefined) {
         if (!confirmed || result.id !== request.id || result.revision !== confirmed.revision || result.hash !== confirmed.hash ||
             result.name !== confirmed.name || result.deleted) throw Error('本机快照校验回执无效')
@@ -624,11 +625,28 @@ export class DesktopSession {
           const cachedJson = confirmed.prepared.validatedJson ?? ''
           return finishAdoption(this.adoptWorkspace(confirmed.prepared.restore(), { ...result, documentJson: cachedJson }, false, true, true, confirmed.snapshot, true))
         }
-        documentJson = await materializeDocumentJson(await confirmed.snapshot.read())
+        try {
+          documentJson = await materializeDocumentJson(await confirmed.snapshot.read())
+          if (this.tabRequest !== request || !this.authorized(approved)) return false
+          cachedDocument = await this.parse(documentJson)
+          this.assertWorkspace(cachedDocument, result, request.id)
+        } catch {
+          // Only a confirmed local cache may be discarded. The host remains authoritative.
+          if (this.tabRequest !== request || !this.authorized(approved)) return false
+          this.forgetWorkspaceSnapshot(request.id)
+          const fresh = await documentStageAsync(DocumentStage.read, () => store.open({ id: request.id }))
+          if (this.tabRequest !== request || !this.authorized(approved)) return false
+          if (fresh.status === 'error' && fresh.code === 'WORKSPACE_NOT_FOUND') this.unavailableTabId = request.id
+          if (fresh.status !== 'ok') return fresh.status === 'cancelled' ? false :
+            this.workspaceReadBusy(fresh) ? this.armTabWait(request) : this.failed(fresh)
+          if (fresh.revision < confirmed.revision || (fresh.revision === confirmed.revision &&
+              (fresh.hash !== confirmed.hash || fresh.name !== confirmed.name))) throw Error('本机快照校验回执无效')
+          result = fresh; documentJson = fresh.documentJson; confirmed = undefined; cachedDocument = undefined
+        }
         if (this.tabRequest !== request || !this.authorized(approved)) return false
       }
       const [document, diskPreview] = await Promise.all([
-        this.parse(documentJson),
+        cachedDocument ?? this.parse(documentJson),
         this.workspacePreviews.get(result.id)?.revision === result.revision ? undefined : readDesktopWorkspacePreview(result),
       ])
       this.assertWorkspace(document, result, request.id)
