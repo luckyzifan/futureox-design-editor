@@ -1,7 +1,7 @@
 /** Optional direct worker presentation for the resident SDR canvas.
  * Never transform a live swapchain via main-thread bitmap reprojection.
  * The shared camera is a coalescing hint, never an authority for pixels. */
-import { evaluateRenderGeneration, isOptInFlagEnabled } from '../render-flag-policy'
+import { evaluateRenderGeneration, isDefaultOnFlagEnabled } from '../render-flag-policy'
 
 export type CameraSnapshot = Readonly<{
   sequence: number
@@ -38,7 +38,7 @@ const MAX_SEQLOCK_SPINS = 64
 export function workerOffscreenPresentEnabled(
   env: Readonly<Record<string, unknown>>,
 ): boolean {
-  return isOptInFlagEnabled(env, 'VITE_DESIGN_WORKER_OFFSCREEN_PRESENT')
+  return isDefaultOnFlagEnabled(env, 'VITE_DESIGN_WORKER_OFFSCREEN_PRESENT')
 }
 
 function assertValidCameraInput(input: {

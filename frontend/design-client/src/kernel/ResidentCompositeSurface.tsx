@@ -811,14 +811,22 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           if (!deferNavigationCapture && !(import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK !== '0' && current.panGestureActive))
             captureHistory?.capture(el, actual, current.overview, current.zoomInputActive)
           const pageInputOwner = usePageTranslation.current || (!!pageTranslation.current?.handingOff && !interaction.current?.ready)
-          flushSync(() => {
+          const commitPresented = () => {
             publishCameraFrame(projected?.active?{...actual,view:projected.view,width:current.width,height:current.height,dpr:current.dpr,preview:true}:actual,
               projected?.active&&source?{...source,view:projected.view,width:current.width,height:current.height,pixelRatio:current.dpr,preview:true}:source,deviceOwner)
             if(input?.sequence&&!pageInputOwner)
               interaction.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,true,actual.ids)
             if(input?.sequence&&pageInputOwner)
               pageTranslation.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,actual.ids)
-          })
+          }
+          // When the worker already presented directly to its OffscreenCanvas
+          // swapchain during a pan preview with no pending input/interaction
+          // handoff, avoid forcing a synchronous main-thread React flush.
+          if (!bitmap && !bitmapApplied && !input?.sequence && !actual.interaction && actual.preview) {
+            commitPresented()
+          } else {
+            flushSync(commitPresented)
+          }
           if (deferNavigationCapture && captureHistory && captureHistory === cameraProjection.current?.history &&
               captureScope === currentHistoryScope.current && actualPresentation.current === actual)
             captureHistory.capture(el, actual, latest.current.overview, latest.current.zoomInputActive)
