@@ -379,14 +379,18 @@ export function CanvasPrototypeInteractionPopover({
   const variables = Object.entries(system?.variables ?? {})
   const page = document.pages.find(p => p.id === editor.state.page) ?? document.pages[0]
   const parents = editor.parentMap(document)
-  const findVariantSet = (nodeId: string): string | undefined => {
-    for (let at: string | undefined = nodeId; at; at = parents.get(at)) {
-      const cur = document.nodes[at]
+  const findSourceVariant = (nodeId: string): { variantId: string; setId: string } | undefined => {
+    let at: string | undefined = nodeId
+    for (let depth = 0; depth < 128 && at; depth++) {
+      const cur: DesignDocument['nodes'][string] | undefined = document.nodes[at]
+      if (!cur) return undefined
       const parentId = parents.get(at)
-      if (cur?.component && parentId && document.nodes[parentId]?.componentSet) return parentId
+      if (cur.component && parentId && document.nodes[parentId]?.componentSet) return { variantId: at, setId: parentId }
+      at = cur.instance?.componentId || parentId
     }
     return undefined
   }
+  const findVariantSet = (nodeId: string): string | undefined => findSourceVariant(nodeId)?.setId
   const collectFrameDestinations = (): string[] => {
     const ids: string[] = []
     const walk = (list: readonly string[]) => {
@@ -769,13 +773,16 @@ export function CanvasPrototypeInteractionPopover({
                 const candidates = destinationsForKind(nextKind)
                 const previousDestinationKind = previousKind === 'navigate' || previousKind === 'overlay' ||
                   previousKind === 'swap-with' || previousKind === 'swap-overlay'
-                const retained = previousDestinationKind && previousTarget && document.nodes[previousTarget]
+                const retained = previousDestinationKind && previousTarget && document.nodes[previousTarget] &&
+                  candidates.includes(previousTarget)
                   ? previousTarget
                   : undefined
                 if (retained) targetAction.target = retained
                 else {
                   const sourceOuter = outerPrototypeFrame(document, sourceId, parents)
-                  const fallbackTarget = candidates.find(id => id !== sourceId && id !== sourceOuter)
+                  const sourceVariantId = nextKind === 'change-to' ? findSourceVariant(sourceId)?.variantId : undefined
+                  const fallbackTarget = candidates.find(id => id !== sourceId && id !== sourceOuter && id !== sourceVariantId)
+                    ?? (nextKind === 'change-to' ? candidates[0] : undefined)
                   if (fallbackTarget) targetAction.target = fallbackTarget
                   else delete targetAction.target
                 }

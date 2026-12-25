@@ -39,6 +39,10 @@ const EXACT_EN: Readonly<Record<string, string>> = Object.freeze({
   '插槽层级存在循环引用': 'Cyclic slot ancestry',
   '插槽内容或其父级已锁定': 'Slot content or ancestor is locked',
   '插槽内容缺失、已锁定或包含主组件定义': 'Missing, locked, or component-definition content',
+  '无法切换变体：目标必须是组件变体': 'Prototype change-to destination must be a component',
+  '无法应用交互：未找到有效的原型目标': 'Action target not found',
+  '无法应用交互：过渡动画样式无效': 'Invalid directional transition',
+  '无法应用交互：外部链接地址或打开方式无效': 'Invalid external prototype URL or target',
 })
 
 const FIG_REASON_EN: Readonly<Record<string, string>> = Object.freeze({

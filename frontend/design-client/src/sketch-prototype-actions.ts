@@ -4,7 +4,8 @@ import { SKETCH_AUTO_LINK } from './sketch-auto-link'
 import { realPages } from './fig-document'
 import { interactivePath } from './selection-hierarchy'
 import type { Interaction, PrototypeAction } from './prototype'
-import { addPrototypeFlow, prototypeFlowsOnPage, removePrototypeFlow, outerPrototypeFrame } from './prototype-flows'
+import { addPrototypeFlow, hasComponentSetAncestor, prototypeFlowsOnPage, removePrototypeFlow, outerPrototypeFrame } from './prototype-flows'
+import { isEffectivelyLocked } from './layer-lock'
 import type { Editor } from './engine'
 import { node, type DesignDocument, type DesignNode } from './model'
 import { allParents } from './geometry'
@@ -21,8 +22,9 @@ export function prototypeStartCandidate(editor: Editor): DesignNode | undefined 
   const { doc, selection } = editor.state
   if (selection.length !== 1) return
   const node = doc.nodes[selection[0]]
-  return startable(node) && !sketchOverlay(doc, node) && interactivePath(doc, editor.state.page, node.id, false, editor.parentMap()).length &&
-    outerPrototypeFrame(doc, node.id, editor.parentMap()) === node.id ? node : undefined
+  const parents = editor.parentMap()
+  return startable(node) && !node.componentSet && !sketchOverlay(doc, node) && interactivePath(doc, editor.state.page, node.id, false, parents).length &&
+    outerPrototypeFrame(doc, node.id, parents) === node.id && !hasComponentSetAncestor(doc, node.id, parents) ? node : undefined
 }
 
 export function canSetPrototypeStart(editor: Editor) {
@@ -92,11 +94,12 @@ export function convertSelectionToHotspot(editor: Editor) {
   return result.status === 'committed'
 }
 
-function selectionSubtree(doc: DesignDocument, roots: readonly string[]) {
+function editableSelectionSubtree(doc: DesignDocument, roots: readonly string[], parents: ReadonlyMap<string, string>) {
   const seen = new Set<string>(), stack = [...roots]
   while (stack.length) {
     const id = stack.pop()
     if (!id || seen.has(id)) continue
+    if (isEffectivelyLocked(doc, id, parents)) continue
     seen.add(id)
     const layer = doc.nodes[id]
     if (layer) for (const child of layer.children) stack.push(child)
@@ -104,10 +107,11 @@ function selectionSubtree(doc: DesignDocument, roots: readonly string[]) {
   return [...seen]
 }
 
-/** Remove All Interactions covers the selected layers and all descendants. */
+/** Remove All Interactions covers the selected unlocked layers and unlocked descendants. */
 export function linkedSelection(editor: Editor) {
   const { doc, selection } = editor.state
-  return selectionSubtree(doc, selection).filter(id =>
+  const parents = editor.parentMap()
+  return editableSelectionSubtree(doc, selection, parents).filter(id =>
     !!doc.prototype?.interactions[id]?.length || !!sketchFlowOverlay(doc, doc.nodes[id]))
 }
 
@@ -116,13 +120,13 @@ export function canRemovePrototypeLinks(editor: Editor) {
 }
 
 export function removePrototypeLinks(editor: Editor) {
-  const ids = selectionSubtree(editor.state.doc, editor.state.selection)
+  const ids = linkedSelection(editor)
   if (!ids.length) return false
-  const { doc } = editor.state
-  if (!ids.some(id => !!doc.prototype?.interactions[id]?.length || !!sketchFlowOverlay(doc, doc.nodes[id]))) return false
   const result = editor.change('移除所有交互', draft => {
+    const draftParents = allParents(draft)
     const prototype = draft.prototype
     for (const id of ids) {
+      if (isEffectivelyLocked(draft, id, draftParents)) continue
       if (prototype?.interactions[id]) delete prototype.interactions[id]
       const layer = draft.nodes[id]
       if (layer && sketchFlowOverlay(draft, layer)) setSketchFlowOverlay(draft, layer)

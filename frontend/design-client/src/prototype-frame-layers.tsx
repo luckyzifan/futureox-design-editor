@@ -1,7 +1,10 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { AnimationSample } from './animation'
+import type { SceneEntry } from './geometry'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
-import type { DesignDocument } from './model'
+import type { Bounds, DesignDocument } from './model'
+import { effectivePrototypeInteractions, normalizeSafePrototypeUrl } from './prototype'
+import { collectTextLinkHotspots, prototypeHotspotStyle } from './prototype-player-helpers'
 
 export type PrototypeVisualLayer = {
   key: string
@@ -105,3 +108,78 @@ export const StillFrame = memo(function StillFrame({ document, pageId, width, he
 }) {
   return <KernelSurface document={document} pageId={pageId} width={width} height={height} view={{ x, y, zoom }} grid={false} suppressLoadingPlaceholder animation={animation ?? undefined} transparent={transparent} gpuFallbackOnBusy onPresentation={onPresentation} />
 })
+
+const EMPTY_TEXT_LINK_IDS: ReadonlySet<string> = new Set()
+
+export function PrototypeTextLinkHotspots({
+  doc,
+  entries,
+  entryTable,
+  descendants,
+  excludeFixedIds = EMPTY_TEXT_LINK_IDS,
+  excludeStickyIds = EMPTY_TEXT_LINK_IDS,
+  frame,
+  zoom,
+  disabled,
+  fallbackLabel,
+  keyPrefix,
+  dx,
+  dy,
+  pointerEvents,
+  stickyNodeId,
+  stickyPinned,
+  clipForEntry,
+  onOpenLink,
+}: {
+  doc: DesignDocument
+  entries: readonly SceneEntry[]
+  entryTable: ReadonlyMap<string, SceneEntry>
+  descendants: ReadonlySet<string>
+  excludeFixedIds?: ReadonlySet<string>
+  excludeStickyIds?: ReadonlySet<string>
+  frame: Bounds
+  zoom: number
+  disabled: boolean
+  fallbackLabel: string
+  keyPrefix: string
+  dx?: number
+  dy?: number
+  pointerEvents?: CSSProperties['pointerEvents']
+  stickyNodeId?: string
+  stickyPinned?: boolean
+  clipForEntry?: (entry: SceneEntry) => string | undefined
+  onOpenLink: (url: string) => void
+}) {
+  const links = collectTextLinkHotspots(
+    doc,
+    entries,
+    descendants,
+    excludeFixedIds,
+    excludeStickyIds,
+    id => effectivePrototypeInteractions(doc, id).length > 0,
+    normalizeSafePrototypeUrl,
+  )
+  return <>{links.map(link => {
+    const entry = entryTable.get(link.id)
+    const node = doc.nodes[link.id]
+    if (!entry || !node) return null
+    const clipPath = clipForEntry?.(entry)
+    return <button
+      type="button"
+      key={`${keyPrefix}-${link.id}`}
+      data-sticky-node={stickyNodeId}
+      data-sticky-pinned={stickyPinned === undefined ? undefined : (stickyPinned ? 'true' : 'false')}
+      aria-label={`${link.name || fallbackLabel}: ${link.url}`}
+      title={link.url}
+      className="prototype-hotspot prototype-text-link-hotspot"
+      data-testid="prototype-text-link-hotspot"
+      data-link-url={link.url}
+      disabled={disabled}
+      style={{ ...prototypeHotspotStyle(node, entry, frame, zoom, { dx, dy, pointerEvents, clipPath }), cursor: 'pointer' }}
+      onClick={event => {
+        event.stopPropagation()
+        onOpenLink(link.url)
+      }}
+    />
+  })}</>
+}

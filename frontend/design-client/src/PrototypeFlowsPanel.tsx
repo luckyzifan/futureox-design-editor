@@ -7,8 +7,8 @@ import type { Editor } from './engine'
 import { validFlowName, type DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
 import {
-  addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage, removePrototypeFlow, updatePrototypeFlow,
-  validFlowDescription,
+  addPrototypeFlow, hasComponentSetAncestor, outerPrototypeFrame, prototypeFlowsOnPage, removePrototypeFlow,
+  updatePrototypeFlow, validFlowDescription,
 } from './prototype-flows'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
@@ -25,11 +25,12 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
   const id = useId()
   const flows = useMemo(() => prototypeFlowsOnPage(doc, pageId), [doc, pageId])
   const selected = selection.length === 1 ? doc.nodes[selection[0]] : undefined
+  const parents = editor.parentMap()
   const canAdd = selected?.kind === 'frame' && !selected.componentSet && !selected.locked && !flows.some(flow => flow.startNode === selected.id) &&
-    outerPrototypeFrame(doc, selected.id, editor.parentMap()) === selected.id
+    outerPrototypeFrame(doc, selected.id, parents) === selected.id &&
+    !hasComponentSetAncestor(doc, selected.id, parents)
   const occupied = new Set(flows.map(flow => flow.startNode))
   const page = doc.pages.find(page => page.id === pageId)
-  const parents = editor.parentMap()
   const freeFrames: string[] = []
   const collectFreeFrames = (ids: readonly string[]) => {
     for (const childId of ids) {
@@ -37,7 +38,9 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
       if (!node || node.locked) continue
       if (node.kind === 'section' && !node.componentSet) {
         collectFreeFrames(node.children)
-      } else if (node.kind === 'frame' && !node.componentSet && !occupied.has(childId) && outerPrototypeFrame(doc, childId, parents) === childId) {
+      } else if (node.kind === 'frame' && !node.componentSet && !occupied.has(childId) &&
+          outerPrototypeFrame(doc, childId, parents) === childId &&
+          !hasComponentSetAncestor(doc, childId, parents)) {
         freeFrames.push(childId)
       }
     }

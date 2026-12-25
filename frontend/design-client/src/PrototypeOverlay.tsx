@@ -221,7 +221,10 @@ export function Overlay({
         map.delete(key)
       }
     }
-  }, [doc, id, inactive])
+    for (const key of [...fired]) {
+      if (!activeKeys.has(key)) fired.delete(key)
+    }
+  }, [doc, id, inactive, children])
   useEffect(() => () => {
     afterDelayTimersRef.current.forEach(clearTimeout)
     afterDelayTimersRef.current.clear()

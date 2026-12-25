@@ -7,7 +7,7 @@ const FLOW_DESCRIPTION_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]
 export const validFlowDescription = (description: string) =>
   description.length <= 2000 && !FLOW_DESCRIPTION_CONTROL.test(description)
 
-function hasComponentSetAncestor(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>) {
+export function hasComponentSetAncestor(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string> = allParents(doc)) {
   for (let current = parents.get(id); current && doc.nodes[current]; current = parents.get(current)) {
     if (doc.nodes[current].componentSet) return true
   }
@@ -75,6 +75,7 @@ export function prototypeFlowsOnPage(doc: DesignDocument, pageId: string): Proto
   // An empty ID represents the existing single start until it is edited.
   // Authored flow IDs are always nonempty.
   if (legacy && doc.nodes[legacy]?.kind === 'frame' && !doc.nodes[legacy].componentSet && !doc.nodes[legacy].instanceOrigin &&
+      !hasComponentSetAncestor(doc, legacy, parents) &&
       ownerPage(doc, legacy, parents) === pageId && !flows.some(flow => flow.startNode === legacy))
     flows.unshift({ id: '', name: 'Flow 1', startNode: legacy })
   return flows
@@ -83,7 +84,8 @@ export function prototypeFlowsOnPage(doc: DesignDocument, pageId: string): Proto
 export function addPrototypeFlow(doc: DesignDocument, pageId: string, startNode: string) {
   const parents = allParents(doc)
   if (doc.nodes[startNode]?.locked || ownerPage(doc, startNode, parents) !== pageId ||
-      outerPrototypeFrame(doc, startNode, parents) !== startNode) throw new Error('请选择可编辑的顶层画框')
+      outerPrototypeFrame(doc, startNode, parents) !== startNode ||
+      hasComponentSetAncestor(doc, startNode, parents)) throw new Error('请选择可编辑的顶层画框')
   const flows = prototypeFlowsOnPage(doc, pageId)
   if (flows.some(flow => flow.startNode === startNode)) return
   const names = new Set(flows.map(flow => flow.name))
@@ -98,9 +100,11 @@ export function updatePrototypeFlow(doc: DesignDocument, pageId: string, id: str
   const flow = flows.find(flow => flow.id === id)
   if (!flow) throw new Error('原型流程已不存在')
   const { name = flow.name, startNode = flow.startNode, description } = patch
+  const parents = allParents(doc)
   if (!validFlowName(name) || (startNode !== flow.startNode && (
-    doc.nodes[startNode]?.locked || outerPrototypeFrame(doc, startNode) !== startNode ||
-    ownerPage(doc, startNode, allParents(doc)) !== pageId || flows.some(candidate => candidate.startNode === startNode)
+    doc.nodes[startNode]?.locked || outerPrototypeFrame(doc, startNode, parents) !== startNode ||
+    hasComponentSetAncestor(doc, startNode, parents) ||
+    ownerPage(doc, startNode, parents) !== pageId || flows.some(candidate => candidate.startNode === startNode)
   ))) throw new Error('无效或重复的原型起点')
   const trimmedDescription = typeof description === 'string' ? description.trim() : flow.description
   if (trimmedDescription !== undefined && !validFlowDescription(trimmedDescription))

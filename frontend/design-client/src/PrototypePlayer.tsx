@@ -74,7 +74,7 @@ import {
 import { PlaybackClock, type AnimationSample } from './animation'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { computeStickyScreenTop, offsetStickyDocument, prototypeStickySplit } from './prototype-sticky'
-import { collectTextLinkHotspots, isAxisAlignedHotspotMatrix, layoutFigmaOverlayOffset, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
+import { isAxisAlignedHotspotMatrix, layoutFigmaOverlayOffset, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
 import {
   DEVICE_FRAME_PRESETS,
   DEVICE_SHELL_COLORS,
@@ -106,7 +106,7 @@ import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { presentationFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
 import { useInterfacePreferences } from './interface-preference'
-import { PrototypeFrameLayer, StillFrame, usePrototypeFrameLayers, type PrototypeVisualLayer } from './prototype-frame-layers'
+import { PrototypeFrameLayer, PrototypeTextLinkHotspots, StillFrame, usePrototypeFrameLayers, type PrototypeVisualLayer } from './prototype-frame-layers'
 import { buildChangeToBakeDocument } from './prototype-bake-document'
 import { elementRect, isDesignDescendant, type HoveredElementRecord, type PressedElementRecord } from './prototype-player-types'
 import { applySketchVisibilityRules, capturePrototypeScroll, collectSketchVisibilityRules, dividePrototypeScroll, hoverOverlayLeaveSource, installPrototypePointerPan, pruneDeletedOverlays, pruneDeletedPrototypeVariables, sameSketchVisibilityRules, scalePrototypeScroll, type SketchVisibilityMap } from './prototype-player-runtime'
@@ -1308,6 +1308,7 @@ export function PrototypePlayer({
       if (next !== previous && sketch) for (const position of next.overlayPositions ?? [])
         if (position?.sketchSource && !position.sketchAnchor) position.sketchAnchor = overlayAnchor(position.sketchSource)
       if (next !== previous) cancelDragRevert()
+      stateRef.current = next
       setState(next)
       setError('')
     } catch (e) {
@@ -1364,6 +1365,7 @@ export function PrototypePlayer({
       })
     }
     for (const [key, timer] of [...map.entries()]) if (!activeKeys.has(key)) { clearTimeout(timer); map.delete(key) }
+    for (const key of [...fired]) if (!activeKeys.has(key)) fired.delete(key)
   }, [current, state.navigation?.serial, restartEpoch, variantSignature, descendants, doc, blocked, dragPreviewState])
   useEffect(() => () => { afterDelayTimersRef.current.forEach(clearTimeout); afterDelayTimersRef.current.clear(); afterDelayFiredRef.current.clear(); afterDelayEpochRef.current = '' }, [])
   useEffect(() => {
@@ -1787,7 +1789,14 @@ export function PrototypePlayer({
       // later Escape close it. Only the disabled-pager fallback (focus on
       // document.body) belongs to the preview.
       if (inline && event.target !== document.body && event.target !== document && event.target !== window) return
+      const keyEvent = {
+        key: event.key, code: event.code, repeat: event.repeat,
+        metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey,
+        isComposing: event.isComposing, target: event.target,
+        preventDefault: () => event.preventDefault(), stopPropagation: () => event.stopPropagation(),
+      }
       if (event.key === 'Escape' && !event.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        if (windowKeyRef.current.handlePreviewKey(keyEvent)) return
         event.preventDefault()
         event.stopPropagation()
         if (!event.repeat) windowKeyRef.current.handleEscape()
@@ -1796,23 +1805,11 @@ export function PrototypePlayer({
       // Only Escape falls back to the inline preview when it lost focus.
       // Frame-stepping and scale shortcuts still require focus inside it.
       if (inline) return
-      windowKeyRef.current.handlePreviewKey({
-        key: event.key,
-        code: event.code,
-        repeat: event.repeat,
-        metaKey: event.metaKey,
-        ctrlKey: event.ctrlKey,
-        altKey: event.altKey,
-        shiftKey: event.shiftKey,
-        isComposing: event.isComposing,
-        target: event.target,
-        preventDefault: () => event.preventDefault(),
-        stopPropagation: () => event.stopPropagation(),
-      })
+      windowKeyRef.current.handlePreviewKey(keyEvent)
     }
     window.addEventListener('keydown', onWindowKeyDown, true)
     return () => window.removeEventListener('keydown', onWindowKeyDown, true)
-  }, [inline, native, presentMode])
+  }, [inline, native, presentMode, sketch])
   useEffect(() => {
     const dismissOptions = (event: globalThis.PointerEvent) => {
       const details = optionsRef.current
@@ -2294,14 +2291,11 @@ export function PrototypePlayer({
                     />
                   )
                 })}
-              {collectTextLinkHotspots(doc, entries, descendants, fixedIds, stickyIds, id => effectivePrototypeInteractions(doc, id).length > 0, normalizeSafePrototypeUrl).map(link => (
-                <button type="button" key={`text-link-${link.id}`} aria-label={`${link.name || tr('文字链接')}: ${link.url}`} title={link.url}
-                  className="prototype-hotspot prototype-text-link-hotspot" data-testid="prototype-text-link-hotspot" data-link-url={link.url}
-                  disabled={blocked || (!!viewState.transitionFrom && progress < 1)}
-                  style={{ position: 'absolute', left: (link.bounds.x - frame.x) * zoom, top: (link.bounds.y - frame.y) * zoom, width: Math.max(1, link.bounds.width * zoom), height: Math.max(1, link.bounds.height * zoom), zIndex: 2, cursor: 'pointer' }}
-                  onClick={event => { event.stopPropagation(); setState(current => ({ ...current, pendingLink: { url: link.url, openInNewTab: true, serial: (current.pendingLink?.serial ?? 0) + 1 } })) }}
-                />
-              ))}
+              <PrototypeTextLinkHotspots doc={doc} entries={entries} entryTable={entryTable} descendants={descendants}
+                excludeFixedIds={fixedIds} excludeStickyIds={stickyIds} frame={frame} zoom={zoom}
+                disabled={blocked || (!!viewState.transitionFrom && progress < 1)} fallbackLabel={tr('文字链接')} keyPrefix="text-link"
+                clipForEntry={nestedEntries ? e => (isAxisAlignedHotspotMatrix(e.matrix) ? nestedPrototypeClip(nested, nestedEntries, e, zoom) : nestedPrototypeLocalClip(nested.ranges, doc, nestedEntries, e)) : undefined}
+                onOpenLink={url => setState(currentState => ({ ...currentState, pendingLink: { url, openInNewTab: true, serial: (currentState.pendingLink?.serial ?? 0) + 1 } }))} />
             </div>
           </div>
           {stickySplit && <div data-testid="prototype-sticky-layer"
@@ -2346,7 +2340,13 @@ export function PrototypePlayer({
                     {...hotspotEvents(entry.id)}
                   />
                 ))
-              return [...stickyVideos, ...stickyGifs, ...stickyHotspots]
+              const stickyTextLinks = <PrototypeTextLinkHotspots key={`sticky-text-links-${layer.id}`}
+                doc={doc} entries={entries} entryTable={entryTable} descendants={layer.descendantIds}
+                excludeFixedIds={fixedIds} frame={frame} zoom={zoom} dx={dx} dy={dy} pointerEvents="auto"
+                stickyNodeId={layer.id} stickyPinned={stuck}
+                disabled={blocked || (!!viewState.transitionFrom && progress < 1)} fallbackLabel={tr('文字链接')} keyPrefix="sticky-text-link"
+                onOpenLink={url => setState(currentState => ({ ...currentState, pendingLink: { url, openInNewTab: true, serial: (currentState.pendingLink?.serial ?? 0) + 1 } }))} />
+              return [...stickyVideos, ...stickyGifs, ...stickyHotspots, stickyTextLinks]
             })}
           </div>}
           {fixedViews && <div data-testid="prototype-fixed-layer" style={{ position: 'absolute', left: deviceFrameCrop ? deviceFrameLeft : 0, top: deviceFrameCrop ? deviceFrameTop : 0, width: layerWidth, height: layerHeight, borderRadius: frameRadiiCss || undefined, pointerEvents: 'none', zIndex: 2, overflow: 'hidden', transform: `translate(${viewportSlideOffset})`, opacity: screenTransitionOpacity }}>
@@ -2391,6 +2391,10 @@ export function PrototypePlayer({
                   {...hotspotEvents(e.id)}
                 />
               ))}
+            <PrototypeTextLinkHotspots doc={doc} entries={fixedEntries ?? []} entryTable={fixedEntryTable ?? entryTable}
+              descendants={fixedIds} frame={frame} zoom={zoom} pointerEvents="auto"
+              disabled={blocked || (!!viewState.transitionFrom && progress < 1)} fallbackLabel={tr('文字链接')} keyPrefix="fixed-text-link"
+              onOpenLink={url => setState(currentState => ({ ...currentState, pendingLink: { url, openInNewTab: true, serial: (currentState.pendingLink?.serial ?? 0) + 1 } }))} />
           </div>}
           {visibleOverlays.map(({ id, index, pageId, layers, box }, visibleIndex) => {
             const position = viewState.overlayPositions?.[index]
