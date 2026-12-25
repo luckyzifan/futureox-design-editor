@@ -1383,9 +1383,22 @@ export function remapInstance(
   }
   return next
 }
-export function swapInstance(d: DesignDocument, id: string, target: string, sketch?: 'en'|'zh-CN', keepSize?:boolean) {
+export function swapInstance(d: DesignDocument, id: string, target: string, sketch?: 'en'|'zh-CN', keepSize?:boolean, reveal?: boolean) {
   const n = d.nodes[id]
   if (!n?.instance) throw new Error('请选择实例')
+  let forceVisible = false
+  if (reveal && !n.visible) {
+    if (n.instanceOrigin) {
+      const sourceChild = instanceDescendantSource(d, id)
+      forceVisible = !!sourceChild && !sourceChild.visible
+      editInstanceOverride(d, id, fields => {
+        if (forceVisible) fields.visible = true
+        else delete fields.visible
+      })
+    } else {
+      n.visible = true
+    }
+  }
   const effective = cloneValue(n.instance)
   if (n.instanceOrigin) {
     const o = n.instanceOrigin
@@ -1429,6 +1442,7 @@ export function swapInstance(d: DesignDocument, id: string, target: string, sket
       }
       i.overrides[o.key] = {
         ...i.overrides[o.key],
+        ...(forceVisible ? { visible: true } : {}),
         swapComponent: target,
         propertyValues: remapped.propertyValues,
       }
@@ -2082,15 +2096,18 @@ export function defineProperty(
   kind: ComponentProperty['kind'],
   name: string,
 ) {
-  const owner = definitionOwner(d, target)
+  const parents = allParents(d)
+  const owner = definitionOwner(d, target, parents)
   if (!owner || target === owner || d.nodes[target].instanceOrigin)
     throw new Error('请选择主组件内部的直接图层；嵌套属性请在其主组件中定义')
+  const set = family(d, owner, parents)
+  if (isEffectivelyLocked(d, target, parents) || isEffectivelyLocked(d, owner, parents) || (set && isEffectivelyLocked(d, set.id, parents)))
+    throw localizedRuntimeError('图层已锁定')
   stampKeys(d, owner)
   const n = d.nodes[target]
   const trimmedName = name.trim() || n.name
   const value = kind === 'text' ? n.text : kind === 'boolean' ? n.visible : n.instance?.componentId
   if (value === undefined) throw new Error('该图层不是嵌套实例')
-  const set = family(d, owner)
   if (set) {
     // Figma component properties belong to the component set so all variants
     // and instances share one definition & preserve values on variant switch (#3161).
@@ -2145,6 +2162,8 @@ export function defineComponentProperty(
 ): string {
   const owner = d.nodes[componentId]
   if (!owner?.component) throw new Error('请选择主组件')
+  const parents = allParents(d)
+  if (isEffectivelyLocked(d, componentId, parents)) throw localizedRuntimeError('图层已锁定')
   const trimmedName = name.trim()
   if (!trimmedName) throw new Error('请输入属性名称')
   if (kind === 'instance-swap') {
@@ -2179,6 +2198,8 @@ export function defineComponentSetProperty(
 ): string {
   const set = d.nodes[setId]
   if (!set?.componentSet) throw new Error('请选择组件集')
+  const parents = allParents(d)
+  if (isEffectivelyLocked(d, setId, parents)) throw localizedRuntimeError('图层已锁定')
   const trimmedName = name.trim()
   if (!trimmedName) throw new Error('请输入属性名称')
   if (kind === 'instance-swap') {
@@ -2220,13 +2241,16 @@ export function bindLayerToComponentProperty(
   targetId: string,
   propId: string,
 ): boolean {
-  const owner = definitionOwner(d, targetId)
+  const parents = allParents(d)
+  const owner = definitionOwner(d, targetId, parents)
   if (!owner || targetId === owner || d.nodes[targetId]?.instanceOrigin) return false
+  const set = family(d, owner, parents)
+  if (isEffectivelyLocked(d, targetId, parents) || isEffectivelyLocked(d, owner, parents) || (set && isEffectivelyLocked(d, set.id, parents)))
+    return false
   stampKeys(d, owner)
   const target = d.nodes[targetId]
   const key = target?.componentKey
   if (!target || !key) return false
-  const set = family(d, owner)
   if (set?.componentSetProperties?.[propId]) {
     const prop = set.componentSetProperties[propId]
     if ((prop.kind === 'text' && target.kind !== 'text') || (prop.kind === 'instance-swap' && !target.instance)) return false
@@ -2494,6 +2518,8 @@ export function variantSet(
   const parentNode = d.nodes[parent]
   const targetPage = d.pages.find((p) => p.id === parent)
   if (!parentNode && !targetPage) throw new Error('组件集父容器不存在')
+  if (ids.some((id) => isEffectivelyLocked(d, id, parents)) || (parentNode && isEffectivelyLocked(d, parent, parents)))
+    throw localizedRuntimeError('图层已锁定')
   if (parentNode?.componentSet && !destination?.parentId) return parent
   for (let at: string | undefined = parent; at && d.nodes[at]; at = parents.get(at)) {
     if (ids.includes(at)) throw new Error('组件集不能放入所选组件内部')
@@ -2598,9 +2624,11 @@ export function variantSet(
   return set.id
 }
 export function addVariant(d: DesignDocument, id: string, page: string, locale?: 'en' | 'zh-CN', uiLocale?: 'en' | 'zh-CN') {
+  const parents = allParents(d)
+  if (!d.nodes[id]?.component || isEffectivelyLocked(d, id, parents)) throw localizedRuntimeError('图层已锁定')
   const sketch = !!locale
   const copy = VARIANT_COPY[uiLocale ?? locale ?? 'zh-CN']
-  const setId = family(d, id)?.id || variantSet(d, [id], page, locale, uiLocale ? { uiLocale } : undefined)
+  const setId = family(d, id, parents)?.id || variantSet(d, [id], page, locale, uiLocale ? { uiLocale } : undefined)
   stampKeys(d, id)
   const copyNode = cloneTree(d, id),
     n = d.nodes[copyNode],

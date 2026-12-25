@@ -1,6 +1,6 @@
 import { SketchSelect } from './SketchSelect'
 import { canAddSketchEffect } from './blur-settings'
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Eye, EyeOff, Minus, Trash2 } from 'lucide-react'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { usePropertyText, stylePropertyLabel, blendModeLabel } from './property-interface-messages'
@@ -23,7 +23,7 @@ import { clearWholeTextRunColor } from './text'
 import { moveEffectRow, movePaintRow, prependEffectRow, pruneInvalidIndexedBindings, removeEffectRow, removePaintRow } from './paint-row-clipboard'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { FigmaMultiSharedStylePicker } from './FigmaSharedStylePicker'
-import { clearStyleStack, styleSlots, editStyleSlot, styleValue, setStyleValue, type StyleField } from './style-stack'
+import { clearStyleStack, styleKind, styleSlots, editStyleSlot, styleValue, setStyleValue, type StyleField, type StyleItem } from './style-stack'
 import { isSketchInstanceTintPaint } from './sketch-tint-fills'
 import { SketchMultiColorAdjustFields, SketchMultiGlassFields } from './SketchMultiEffectFields'
 import { MultiFillRow, MultiStrokeColorField, paintNames } from './MultiPaintFields'
@@ -78,6 +78,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       pruneInvalidIndexedBindings(node)
     }, label)
   const [customSidesOpen, setCustomSidesOpen] = useState(false)
+  const dragSlotRef = useRef<{ field: StyleField; index: number; kind: string; ids: string[] } | null>(null)
   const managed = !!editor.authoredDocument.colorManagement
   const add = (kind: Effect['kind'] = 'shadow') => {
     const eligible = nodes.filter(n => supportsStyleField(n, field))
@@ -311,9 +312,12 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
     return <div className="property-card" key={`${slot.index}:${slot.kind}`}
       draggable={slots.length > 1}
       onDragStart={event => {
-        event.dataTransfer.setData('application/x-forma-multi-style', `${field}:${slot.index}`)
+        const payload = { field, index: slot.index, kind: slot.kind, ids: slot.ids }
+        dragSlotRef.current = payload
+        event.dataTransfer.setData('application/x-forma-multi-style', JSON.stringify(payload))
         event.dataTransfer.effectAllowed = 'move'
       }}
+      onDragEnd={() => { dragSlotRef.current = null }}
       onDragOver={event => {
         if (event.dataTransfer.types.includes('application/x-forma-multi-style')) {
           event.preventDefault()
@@ -322,16 +326,51 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       }}
       onDrop={event => {
         const raw = event.dataTransfer.getData('application/x-forma-multi-style')
-        const [dragField, fromStr] = raw.split(':')
-        const from = Number(fromStr)
-        if (dragField !== field || !Number.isInteger(from) || from === slot.index) return
+        const activeDrag = dragSlotRef.current
+        dragSlotRef.current = null
+        let dragField: string | undefined
+        let from = Number.NaN
+        let dragKind: string | undefined
+        let dragIds: string[] | undefined
+        if (raw.startsWith('{')) {
+          try {
+            const parsed = JSON.parse(raw) as { field?: unknown; index?: unknown; kind?: unknown; ids?: unknown }
+            if (typeof parsed.field === 'string') dragField = parsed.field
+            if (typeof parsed.index === 'number') from = parsed.index
+            if (typeof parsed.kind === 'string') dragKind = parsed.kind
+            if (Array.isArray(parsed.ids) && parsed.ids.every((id): id is string => typeof id === 'string')) dragIds = parsed.ids
+          } catch {
+            return
+          }
+        } else {
+          const [rawField, fromStr, rawKind] = raw.split(':')
+          dragField = rawField
+          from = Number(fromStr)
+          if (rawKind) dragKind = rawKind
+          if (activeDrag && activeDrag.field === dragField && activeDrag.index === from && (!dragKind || activeDrag.kind === dragKind)) {
+            dragKind = activeDrag.kind
+            dragIds = activeDrag.ids
+          } else {
+            const matching = slots.filter(candidate => candidate.index === from && (!dragKind || candidate.kind === dragKind))
+            if (matching.length === 1) {
+              dragKind = matching[0].kind
+              dragIds = matching[0].ids
+            }
+          }
+        }
+        if (dragField !== field || !Number.isInteger(from) || from === slot.index || !dragIds?.length) return
         event.preventDefault()
-        editTargets(slot.ids, n => {
-          const list = n[field] as unknown[]
+        const liveIds = new Set(nodes.map(node => node.id))
+        const targets = dragIds.filter(id => liveIds.has(id))
+        if (!targets.length) return
+        editTargets(targets, n => {
+          const list = n[field] as StyleItem[]
           if (from < 0 || from >= list.length || slot.index < 0 || slot.index >= list.length) return
+          if (dragKind && styleKind(field, list[from]) !== dragKind) return
+          if (field === 'fills' && (isSketchInstanceTintPaint(list[from] as Paint) || isSketchInstanceTintPaint(list[slot.index] as Paint))) return
           if (field === 'effects') moveEffectRow(n, from, slot.index)
           else movePaintRow(n, field, from, slot.index)
-        }, `拖拽调整${title}顺序`)
+        }, `拖拽调整${fieldNames[field]} ${from + 1}顺序`)
       }}>
       <div className="property-title"><b>{displayTitle} · {tr(field === 'effects' ? effectNames[slot.kind as Effect['kind']] : paintNames[slot.kind])}</b><small>{locale === 'en' ? `${slot.ids.length}/${nodes.length} layers` : `${slot.ids.length}/${nodes.length} 层`}</small></div>
       {fillRow && <div className="selection-actions multi-fill-order">

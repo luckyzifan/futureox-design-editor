@@ -19,6 +19,7 @@ import { dormantVariantSet, renameSketchVariantAxis, setSketchVariantValue, setV
 import { SketchVariantEditor } from './SketchVariantEditor'
 import { VariantPropertyButton } from './SketchVariantProperty'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
+import { allParents } from './geometry'
 import { isEffectivelyLocked } from './layer-lock'
 import { embeddedRasterUri } from './raster-assets'
 import { usePropertyText } from './property-interface-messages'
@@ -652,8 +653,7 @@ function SketchOverridesList({
               if (next === '__none__') {
                 editor.updateProperties([child.id], node => { node.visible = false }, '隐藏嵌套组件')
               } else {
-                if (!child.visible) editor.updateProperties([child.id], node => { node.visible = true }, '显示嵌套组件')
-                editor.swapInstance(child.id, next, preserveSize || inSketchStack(doc, child.id, editor.parentMap(doc)))
+                editor.swapInstance(child.id, next, preserveSize || inSketchStack(doc, child.id, editor.parentMap(doc)), !child.visible)
               }
             }}
           />
@@ -1072,7 +1072,7 @@ export function ComponentPanel({
       !candidate.instanceOrigin &&
       !candidate.component &&
       !candidate.componentSet &&
-      !candidate.locked &&
+      !isEffectivelyLocked(d, candidate.id, parents) &&
       !definitionOwner(d, candidate.id, parents),
     )
   }, [d, hasInstanceSlots, parents, target])
@@ -1104,7 +1104,7 @@ export function ComponentPanel({
           {tr('◇ 创建组件')}
         </button>
         {ids.length > 1 && ids.every((id) => d.nodes[id].component) && (
-          <button onClick={() => editor.combineVariants()}>{tr('组合为变体')}</button>
+          <button disabled={locked || ids.some(id => isEffectivelyLocked(d, id, parents))} onClick={() => editor.combineVariants()}>{tr('组合为变体')}</button>
         )}
       </section>
     )
@@ -1240,9 +1240,9 @@ export function ComponentPanel({
           </label>}
           <div className="component-actions">
             <button onClick={() => editor.insertComponent(n.id)}>{tr('创建实例')}</button>
-            <button onClick={() => editor.addVariant(n.id)}>{tr('添加变体')}</button>
+            <button disabled={locked} onClick={() => { if (!locked) editor.addVariant(n.id) }}>{tr('添加变体')}</button>
             {ids.length > 1 && ids.every((id) => d.nodes[id].component) && (
-              <button onClick={() => editor.combineVariants()}>{tr('组合为变体')}</button>
+              <button disabled={locked || ids.some(id => isEffectivelyLocked(d, id, parents))} onClick={() => editor.combineVariants()}>{tr('组合为变体')}</button>
             )}
           </div>
           {(sketch && editableSet ? variantAxisOrder(d, editableSet, variants).map(axis=>[axis,variants[axis]]) : Object.entries(variants)).map(([axis, value], axisIndex, axes) => sketch ? variantAxis(axis, value, axisIndex, axes.length) : (
@@ -1282,9 +1282,14 @@ export function ComponentPanel({
             const copy = { en: { warn: `Variant combination conflicts on "${variantConflict.axis}=${variantConflict.desired}".`, swap: 'Swap values' }, 'zh-CN': { warn: `变体组合「${variantConflict.axis}=${variantConflict.desired}」与已有变体冲突。`, swap: '与冲突变体交换值' } }[locale]
             return <div className="variant-conflict-banner" role="alert" data-testid="variant-conflict-banner">
               <span>{copy.warn}</span>
-              <button type="button" data-testid="swap-conflicting-variant" onClick={() => {
+              <button type="button" data-testid="swap-conflicting-variant"
+                disabled={locked || isEffectivelyLocked(d, variantConflict.rivalId, parents)}
+                onClick={() => {
+                if (locked || isEffectivelyLocked(d, variantConflict.rivalId, parents)) return
                 const { axis, desired, rivalId, current } = variantConflict
                 editor.change('交换冲突变体值', draft => {
+                  const draftParents = allParents(draft)
+                  if (isEffectivelyLocked(draft, n.id, draftParents) || isEffectivelyLocked(draft, rivalId, draftParents)) return
                   const selfComp = draft.nodes[n.id]?.component
                   const rivalComp = draft.nodes[rivalId]?.component
                   if (selfComp) selfComp.variants[axis] = desired
@@ -1294,7 +1299,7 @@ export function ComponentPanel({
               }}>{copy.swap}</button>
             </div>
           })()}
-          {Object.entries(n.component.slots || {}).map(([id, slot]) => <div className="component-property" key={id}><span>{locale === 'en' ? `Content slot: ${slot.name}` : `内容插槽：${slot.name}`}</span><button onClick={() => editor.removeComponentSlot(n.id, id)}>{tr('移除插槽')}</button></div>)}
+          {Object.entries(n.component.slots || {}).map(([id, slot]) => <div className="component-property" key={id}><span>{locale === 'en' ? `Content slot: ${slot.name}` : `内容插槽：${slot.name}`}</span><button disabled={locked} onClick={() => { if (!locked) editor.removeComponentSlot(n.id, id) }}>{tr('移除插槽')}</button></div>)}
           {Object.entries(memberEffectiveProps).map(([id, p], propIndex, propEntries) => {
             const isSetProp = !!ownVariantSet?.componentSetProperties?.[id]
             const propOwnerId = isSetProp && ownVariantSet ? ownVariantSet.id : n.id
@@ -1343,9 +1348,10 @@ export function ComponentPanel({
                   components={masters}
                   preferredValues={p.preferredValues}
                   locale={locale}
-                  onChange={(value) =>
-                    mutateProp(prop => { prop.defaultValue = value; delete prop.variantValues }, '修改组件默认属性')
-                  }
+                  disabled={locked}
+                  onChange={(value) => {
+                    if (!locked) mutateProp(prop => { prop.defaultValue = value; delete prop.variantValues }, '修改组件默认属性')
+                  }}
                 />
                 {p.kind === 'instance-swap' && masters.length > 0 && (
                   <details className="component-preferred-values" data-testid={`preferred-values-${id}`}>
@@ -1361,7 +1367,9 @@ export function ComponentPanel({
                               type="checkbox"
                               aria-label={locale === 'en' ? `Prefer ${m.name} for ${p.name}` : `将 ${m.name} 设为 ${p.name} 首选`}
                               checked={checked}
+                              disabled={locked}
                               onChange={event => {
+                                if (locked) return
                                 const nextChecked = event.currentTarget.checked
                                 mutateProp(prop => {
                                   const current = new Set(prop.preferredValues ?? [])
@@ -1382,7 +1390,9 @@ export function ComponentPanel({
                 )}
                 <button
                   title={locale === 'en' ? `Delete property ${p.name}` : `删除属性 ${p.name}`}
-                  onClick={() =>
+                  disabled={locked}
+                  onClick={() => {
+                    if (locked) return
                     editor.updateProperties(
                       [propOwnerId],
                       (node) => {
@@ -1395,7 +1405,7 @@ export function ComponentPanel({
                       },
                       '删除组件属性',
                     )
-                  }
+                  }}
                 >
                   {tr('移除属性')}
                 </button>
@@ -1417,7 +1427,9 @@ export function ComponentPanel({
                       type="checkbox"
                       aria-label={locale === 'en' ? `Expose nested instance ${child.name}` : `暴露嵌套实例 ${child.name}`}
                       checked={exposed}
+                      disabled={locked}
                       onChange={event => {
+                        if (locked) return
                         const checked = event.currentTarget.checked
                         editor.updateProperties([n.id], node => {
                           const current = new Set(node.component!.exposedInstances ?? [])
@@ -1441,12 +1453,16 @@ export function ComponentPanel({
               <DraftInput
                 aria-label={locale === 'en' ? 'Component description' : '组件说明'}
                 value={n.component.description ?? ''}
+                disabled={locked}
                 placeholder={locale === 'en' ? 'How to use this component…' : '填写组件使用说明…'}
-                onCommit={next => editor.updateProperties([n.id], node => {
-                  const trimmed = next.trim()
-                  if (trimmed) node.component!.description = trimmed
-                  else delete node.component!.description
-                }, '更新组件说明')}
+                onCommit={next => {
+                  if (locked) return
+                  editor.updateProperties([n.id], node => {
+                    const trimmed = next.trim()
+                    if (trimmed) node.component!.description = trimmed
+                    else delete node.component!.description
+                  }, '更新组件说明')
+                }}
               />
             </label>
             {(n.component.documentationLinks ?? []).map((link, idx) => (
@@ -1454,12 +1470,16 @@ export function ComponentPanel({
                 <a href={link.uri} target="_blank" rel="noreferrer">{link.label || link.uri}</a>
                 <button
                   type="button"
+                  disabled={locked}
                   aria-label={locale === 'en' ? `Remove documentation link ${link.label || link.uri}` : `移除文档链接 ${link.label || link.uri}`}
-                  onClick={() => editor.updateProperties([n.id], node => {
-                    const next = (node.component!.documentationLinks ?? []).filter((_, i) => i !== idx)
-                    if (next.length) node.component!.documentationLinks = next
-                    else delete node.component!.documentationLinks
-                  }, '移除组件文档链接')}
+                  onClick={() => {
+                    if (locked) return
+                    editor.updateProperties([n.id], node => {
+                      const next = (node.component!.documentationLinks ?? []).filter((_, i) => i !== idx)
+                      if (next.length) node.component!.documentationLinks = next
+                      else delete node.component!.documentationLinks
+                    }, '移除组件文档链接')
+                  }}
                 >
                   ×
                 </button>
@@ -1469,20 +1489,23 @@ export function ComponentPanel({
               <input
                 aria-label={locale === 'en' ? 'Documentation URL' : '文档链接 URL'}
                 placeholder="https://…"
+                disabled={locked}
                 value={docLinkUri}
                 onChange={e => setDocLinkUri(e.currentTarget.value)}
               />
               <input
                 aria-label={locale === 'en' ? 'Documentation link label' : '链接标题'}
                 placeholder={locale === 'en' ? 'Label (optional)' : '标题（可选）'}
+                disabled={locked}
                 value={docLinkLabel}
                 onChange={e => setDocLinkLabel(e.currentTarget.value)}
               />
               <button
                 type="button"
                 data-testid="add-component-doc-link"
-                disabled={!isValidDocumentationUri(docLinkUri)}
+                disabled={locked || !isValidDocumentationUri(docLinkUri)}
                 onClick={() => {
+                  if (locked) return
                   const uri = docLinkUri.trim()
                   const label = docLinkLabel.trim()
                   if (!isValidDocumentationUri(uri)) return
@@ -1613,11 +1636,13 @@ export function ComponentPanel({
               aria-label={tr('新增变体属性名')}
               placeholder={tr('例如：尺寸')}
               value={axisName}
+              disabled={locked}
               onChange={(e) => setAxisName(e.target.value)}
             />
             <button
-              disabled={!axisName.trim()}
+              disabled={locked || !axisName.trim()}
               onClick={() => {
+                if (locked) return
                 editor.addVariantAxis(n.id, axisName.trim())
                 setAxisName('')
               }}
@@ -1668,14 +1693,16 @@ export function ComponentPanel({
                     components={masters}
                     preferredValues={p.preferredValues}
                     locale={locale}
-                    onChange={(value) =>
+                    disabled={locked}
+                    onChange={(value) => {
+                      if (locked) return
                       editor.updateProperties([n.id], node => {
                         const prop = node.componentSetProperties?.[id]
                         if (!prop) return
                         prop.defaultValue = value
                         delete prop.variantValues
                       }, '修改组件集默认属性')
-                    }
+                    }}
                   />
                   {p.kind === 'instance-swap' && masters.length > 0 && (
                     <details className="component-preferred-values" data-testid={`set-preferred-values-${id}`}>
@@ -1689,7 +1716,9 @@ export function ComponentPanel({
                                 type="checkbox"
                                 aria-label={locale === 'en' ? `Prefer ${m.name} for ${p.name}` : `将 ${m.name} 设为 ${p.name} 首选`}
                                 checked={checked}
+                                disabled={locked}
                                 onChange={event => {
+                                  if (locked) return
                                   const nextChecked = event.currentTarget.checked
                                   editor.updateProperties([n.id], node => {
                                     const prop = node.componentSetProperties?.[id]
@@ -1776,10 +1805,15 @@ export function ComponentPanel({
               {[...uniqueByKey.entries()].map(([key, child]) => {
                 const exposed = members.some(mid => (d.nodes[mid]?.component?.exposedInstances ?? []).includes(key))
                 return <label key={key} className="check-row">
-                  <input type="checkbox" aria-label={child.name} checked={exposed} onChange={event => {
+                  <input type="checkbox" aria-label={child.name} checked={exposed} disabled={locked} onChange={event => {
+                    if (locked) return
                     const checked = event.currentTarget.checked
                     editor.change('设置暴露嵌套实例', draft => {
-                      for (const mid of variantMembers(draft, draft.nodes[n.id])) {
+                      const draftParents = allParents(draft)
+                      const setNode = draft.nodes[n.id]
+                      if (!setNode || isEffectivelyLocked(draft, setNode.id, draftParents)) return
+                      for (const mid of variantMembers(draft, setNode)) {
+                        if (isEffectivelyLocked(draft, mid, draftParents)) continue
                         const comp = draft.nodes[mid]?.component
                         if (!comp) continue
                         const cur = new Set(comp.exposedInstances ?? [])
@@ -2220,13 +2254,14 @@ export function ComponentPanel({
                 triggerTestId="bind-existing-component-property"
                 ariaLabel={bindCopy.label}
                 value=""
+                disabled={locked}
                 placeholder={bindCopy.placeholder}
                 options={[
                   { value: '', label: bindCopy.placeholder, disabled: true },
                   ...compatibleProps.map(([pid, prop]) => ({ value: pid, label: `${prop.name} (${prop.kind})` })),
                 ]}
                 onChange={propId => {
-                  if (!propId) return
+                  if (!propId || locked) return
                   editor.change('绑定组件属性', draft => { bindLayerToComponentProperty(draft, n.id, propId) })
                 }}
               />
