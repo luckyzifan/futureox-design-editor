@@ -241,6 +241,8 @@ pub struct Pose {
     pub arc: Option<crate::scene::EllipseArc>,
     #[serde(default, skip_serializing_if = "crate::authoring_shapes::is_zero")]
     pub corner_radius: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inner_radius: Option<f64>,
     pub fills: Vec<Paint>,
     pub strokes: Vec<Stroke>,
     pub effects: Vec<Effect>,
@@ -272,6 +274,7 @@ impl From<&Node> for Pose {
             smoothing: n.smoothing,
             arc: n.arc,
             corner_radius: n.corner_radius,
+            inner_radius: (n.kind == "star").then_some(n.inner_radius),
             fills: n.fills.clone(),
             strokes: n.strokes.clone(),
             effects: n.effects.clone(),
@@ -297,6 +300,9 @@ impl Pose {
         n.smoothing = self.smoothing;
         n.arc = self.arc;
         n.corner_radius = self.corner_radius;
+        if let Some(inner_radius) = self.inner_radius {
+            n.inner_radius = inner_radius;
+        }
         n.fills = self.fills.clone();
         n.strokes = self.strokes.clone();
         n.effects = self.effects.clone();
@@ -333,6 +339,9 @@ impl Pose {
         n.smoothing = self.smoothing;
         n.arc = self.arc;
         n.corner_radius = self.corner_radius;
+        if let Some(inner_radius) = self.inner_radius {
+            n.inner_radius = inner_radius;
+        }
         n.fills = self.fills;
         n.strokes = self.strokes;
         n.effects = self.effects;
@@ -416,10 +425,12 @@ impl Pose {
             || !(0. ..=1.).contains(&self.opacity)
             || !self.smoothing.is_finite()
             || !(0. ..=1.).contains(&self.smoothing)
-            || self
-                .radii
+            || self.radii
                 .iter()
                 .any(|v| !v.is_finite() || *v < 0. || *v > 1e7)
+            || self
+                .inner_radius
+                .is_some_and(|v| !v.is_finite() || !(0. ..=1.).contains(&v))
             || self.fills.len() > 16
             || self.strokes.len() > 16
             || self.effects.len() > 16
@@ -448,11 +459,22 @@ impl Pose {
                         | "image"
                         | "mesh"
                         | "pattern"
+                        | "shader"
                 )
                 || p.stops.len() > crate::capacity::gradient_stops_limit()
                 || !matches!(p.fit.as_str(), "cover" | "contain" | "stretch")
             {
                 return Err("Invalid animated paint".into());
+            }
+            if (p.kind == "shader" || p.shader.is_some())
+                && schema_version < crate::shader::SHADER_CODE_LAYER_SCHEMA
+            {
+                return Err("Custom shaders and Code Layers require schema 44".into());
+            }
+            if (p.kind == "shader") != p.shader.is_some()
+                || p.shader.as_deref().is_some_and(|s| s.validate().is_err())
+            {
+                return Err("Invalid shader paint".into());
             }
             crate::mesh_gradient::validate_paint_mesh(p, color)?;
             if p.kind == "image"
@@ -474,7 +496,19 @@ impl Pose {
         }
         for e in &self.effects {
             e.validate_material()?;
+            if (e.kind == "shader" || e.shader.is_some())
+                && schema_version < crate::shader::SHADER_CODE_LAYER_SCHEMA
+            {
+                return Err("Custom shaders and Code Layers require schema 44".into());
+            }
             crate::color::pixel(color, &e.color, 1.)?;
+            if let Some(sc) = e
+                .noise
+                .as_ref()
+                .and_then(|np| np.secondary_color.as_deref())
+            {
+                crate::color::pixel(color, sc, 1.)?;
+            }
             if !matches!(
                 e.kind.as_str(),
                 "blur"
@@ -488,6 +522,7 @@ impl Pose {
                     | "gaussian-blur"
                     | "motion-blur"
                     | "zoom-blur"
+                    | "shader"
             ) || [e.radius, e.x, e.y, e.spread, e.amount, e.opacity]
                 .iter()
                 .any(|v| !v.is_finite() || v.abs() > 1e7)
@@ -1072,6 +1107,47 @@ fn clamp_finite(value: f64, lo: f64, hi: f64) -> f64 {
         hi
     }
 }
+fn mix_angle_deg(a: f64, b: f64, t: f64) -> f64 {
+    // Circular degree angles: 350° → 10° must cross 0°/360°, not sweep
+    // backwards through 180°, while an authored +180° half-turn sweeps +90°.
+    let mut delta = (b - a + 180.).rem_euclid(360.) - 180.;
+    if delta == -180. && b >= a {
+        delta = 180.;
+    }
+    clamp_finite(a + delta * t, -1e7, 1e7)
+}
+fn glass_tint_color(
+    a: &str,
+    b: &str,
+    t: f64,
+    settings: Option<crate::color::ColorSettings>,
+) -> String {
+    if crate::color::pixel(settings, a, 1.).is_ok()
+        && crate::color::pixel(settings, b, 1.).is_ok()
+    {
+        return color(a, b, t, settings);
+    }
+    if t >= 0.5 {
+        b.to_owned()
+    } else {
+        a.to_owned()
+    }
+}
+/// Strip live design-system variable bindings and shared style references from
+/// a sampled animation node so subsequent rendering passes preserve interpolated
+/// values instead of re-resolving static tokens or failing on stripped layouts.
+pub(crate) fn clear_sampled_design_system_links(node: &mut Node) {
+    let keep_component = node.instance.is_some();
+    node.bindings.retain(|key, _| {
+        !crate::design_system::valid_property(key)
+            || (keep_component
+                && (key.starts_with("componentOverrides.")
+                    || key.starts_with("componentVariants.")))
+    });
+    node.style_refs.clear();
+    node.sketch_layer_style_overridden = false;
+    node.sketch_text_style_overridden = false;
+}
 pub(crate) fn color(
     a: &str,
     b: &str,
@@ -1140,39 +1216,66 @@ fn transform_around_pivot(
     pivot_b: [f64; 2],
     pivot_out: [f64; 2],
 ) -> Transform {
-    // Keep the vertical scale positive and carry a reflection in the signed
-    // horizontal scale. A 1 → -1 flip then interpolates continuously through
-    // a collapsed (but still invertible) x axis instead of snapping only at
-    // the final sample. The canonical form reproduces the same endpoint
-    // matrices: R(θ+π)·diag(-sx,-sy) = R(θ)·diag(sx,sy).
+    // Decompose into R(θ) · shear · diag(sx, sy) with sx > 0 and sign(sy) = sign(det).
+    // Both (θ, sx, sy, shear) and (θ + π, -sx, -sy, shear) reconstruct the exact same
+    // endpoint matrix: R(θ+π)·diag(-sx,-sy) = R(θ)·diag(sx,sy). When determinant signs
+    // differ (a reflection / flip), choose the target representation with smaller |Δθ|
+    // so horizontal flips (scaleX: +1 → -1) fold along X and vertical flips
+    // (scaleY: +1 → -1) fold along Y without a bogus 180° rotation.
     let decompose = |m: Transform| {
         let [a, b, c, d, x, y] = m.0;
-        let mut sx = a.hypot(b);
-        let mut sy = (a * d - b * c) / sx;
-        let mut angle = b.atan2(a);
-        if sy < 0. {
-            angle += std::f64::consts::PI;
-            sx = -sx;
-            sy = -sy;
-        }
+        let sx = a.hypot(b);
+        let sy = (a * d - b * c) / sx;
+        let angle = b.atan2(a);
         [x, y, angle, sx, sy, (a * c + b * d) / (sx * sy)]
     };
     let da = decompose(a);
-    let db = decompose(b);
+    let mut db = decompose(b);
     let tau = std::f64::consts::TAU;
-    let mut delta = (db[2] - da[2] + std::f64::consts::PI).rem_euclid(tau) - std::f64::consts::PI;
-    if delta == -std::f64::consts::PI {
-        delta = std::f64::consts::PI;
+    let wrap_delta = |from: f64, to: f64| {
+        let mut d = (to - from + std::f64::consts::PI).rem_euclid(tau) - std::f64::consts::PI;
+        if d == -std::f64::consts::PI {
+            d = std::f64::consts::PI;
+        }
+        d
+    };
+    let mut delta = wrap_delta(da[2], db[2]);
+    if (da[4] < 0.) != (db[4] < 0.) {
+        let alt_angle = db[2] + std::f64::consts::PI;
+        let alt_delta = wrap_delta(da[2], alt_angle);
+        if alt_delta.abs() < delta.abs()
+            || ((alt_delta.abs() - delta.abs()).abs() <= 1e-12 && db[4] < 0.)
+        {
+            db[2] = alt_angle;
+            db[3] = -db[3];
+            db[4] = -db[4];
+            delta = alt_delta;
+        }
     }
     let angle = da[2] + (delta + turns * tau) * t;
     let (s, c) = angle.sin_cos();
-    let mut sx = clamp_finite(mix(da[3], db[3], t), -1e6, 1e6);
-    if sx.abs() < 0.0001 {
-        // A reflection passes through a singular axis exactly at the midpoint.
-        // Keep the sampled pose invertible while preserving the flip direction.
-        sx = if da[3] + db[3] >= 0. { 0.0001 } else { -0.0001 };
-    }
-    let sy = clamp_finite(mix(da[4], db[4], t), 0.0001, 1e6);
+    let interp_scale = |a_val: f64, b_val: f64| {
+        if a_val > 0. && b_val > 0. {
+            clamp_finite(mix(a_val, b_val, t), 0.0001, 1e6)
+        } else if a_val < 0. && b_val < 0. {
+            clamp_finite(mix(a_val, b_val, t), -1e6, -0.0001)
+        } else {
+            let raw = clamp_finite(mix(a_val, b_val, t), -1e6, 1e6);
+            if raw.abs() < 0.0001 {
+                // A reflection passes through a singular axis exactly at the midpoint.
+                // Keep the sampled pose invertible while preserving the flip direction.
+                if raw < 0. || (raw == 0. && a_val + b_val < 0.) {
+                    -0.0001
+                } else {
+                    0.0001
+                }
+            } else {
+                raw
+            }
+        }
+    };
+    let sx = interp_scale(da[3], db[3]);
+    let sy = interp_scale(da[4], db[4]);
     let shear = clamp_finite(mix(da[5], db[5], t), -1e4, 1e4);
     let m0 = clamp_finite(c * sx, -1e7, 1e7);
     let m1 = clamp_finite(s * sx, -1e7, 1e7);
@@ -1194,13 +1297,10 @@ fn paint(a: &Paint, b: &Paint, t: f64, settings: Option<crate::color::ColorSetti
     out.visible = if t >= 0.5 { b.visible } else { a.visible };
     out.color = color(&a.color, &b.color, t, settings);
     out.opacity = clamp_finite(mix(a.opacity, b.opacity, t), 0., 1.);
-    // Gradient angles are circular: 350° → 10° must cross 0°, not sweep backwards,
-    // while an authored +180° half-turn (e.g. 0° → 180°) sweeps positively (+90°).
-    let mut angle_delta = (b.angle - a.angle + 180.).rem_euclid(360.) - 180.;
-    if angle_delta == -180. && b.angle >= a.angle {
-        angle_delta = 180.;
+    out.angle = mix_angle_deg(a.angle, b.angle, t);
+    if a.shader != b.shader && t >= 0.5 {
+        out.shader = b.shader.clone();
     }
-    out.angle = clamp_finite(a.angle + angle_delta * t, -1e7, 1e7);
     out.transform = if a.transform.is_some() || b.transform.is_some() {
         Some(transform(
             a.transform.unwrap_or_default(),
@@ -1276,6 +1376,12 @@ pub(crate) fn interpolate(
         smoothing: clamp_finite(mix(a.smoothing, b.smoothing, t), 0., 1.),
         arc: a.arc,
         corner_radius: clamp_finite(mix(a.corner_radius, b.corner_radius, t), 0., 1e7),
+        inner_radius: match (a.inner_radius, b.inner_radius) {
+            (Some(left), Some(right)) => Some(clamp_finite(mix(left, right, t), 0., 1.)),
+            (Some(left), None) => Some(clamp_finite(mix(left, 0.45, t), 0., 1.)),
+            (None, Some(right)) => Some(clamp_finite(mix(0.45, right, t), 0., 1.)),
+            (None, None) => None,
+        },
         fills: a
             .fills
             .iter()
@@ -1314,12 +1420,17 @@ pub(crate) fn interpolate(
         s.dash_offset = clamp_finite(mix(a.dash_offset, b.dash_offset, t), -1e7, 1e7);
         // A corner-centering switch has no intermediate state.
         s.center_dashes = a.center_dashes;
-        if let (Some(out_sides), Some(left), Some(right)) =
-            (&mut s.side_weights, &a.side_weights, &b.side_weights)
-        {
-            *out_sides = Box::new(std::array::from_fn(|i| {
+        if a.side_weights.is_some() || b.side_weights.is_some() {
+            let left = a.side_weights.as_deref().copied().unwrap_or([a.width; 4]);
+            let right = b.side_weights.as_deref().copied().unwrap_or([b.width; 4]);
+            s.side_weights = Some(Box::new(std::array::from_fn(|i| {
                 clamp_finite(mix(left[i], right[i], t), 0., 1e4)
-            }));
+            })));
+            s.stroke_side = if t >= 0.5 {
+                b.stroke_side
+            } else {
+                a.stroke_side
+            };
         }
         s.paint = paint(&a.paint, &b.paint, t, settings);
     }
@@ -1331,8 +1442,15 @@ pub(crate) fn interpolate(
         e.y = clamp_finite(mix(a.y, b.y, t), -1e7, 1e7);
         e.spread = clamp_finite(mix(a.spread, b.spread, t), -1e7, 1e7);
         e.opacity = clamp_finite(mix(a.opacity, b.opacity, t), 0., 1.);
-        e.amount = clamp_finite(mix(a.amount, b.amount, t), -1e7, 1e7);
-        e.motion_angle = clamp_finite(mix(a.motion_angle, b.motion_angle, t), -1e7, 1e7);
+        e.amount = if e.kind == "glass" {
+            clamp_finite(mix(a.amount, b.amount, t), 0., 1000.)
+        } else {
+            clamp_finite(mix(a.amount, b.amount, t), -1e7, 1e7)
+        };
+        e.motion_angle = mix_angle_deg(a.motion_angle, b.motion_angle, t);
+        if a.shader != b.shader && t >= 0.5 {
+            e.shader = b.shader.clone();
+        }
         if let (Some(out_controls), Some(left), Some(right)) =
             (&mut e.color_controls, a.color_controls, b.color_controls)
         {
@@ -1362,6 +1480,19 @@ pub(crate) fn interpolate(
                     10000.,
                 )
             });
+            if left.mode == right.mode {
+                out_noise.secondary_color = match (
+                    left.secondary_color.as_deref(),
+                    right.secondary_color.as_deref(),
+                ) {
+                    (Some(ac), Some(bc)) => Some(color(ac, bc, t, settings)),
+                    _ if t >= 0.5 => right.secondary_color.clone(),
+                    _ => left.secondary_color.clone(),
+                };
+            } else if t >= 0.5 {
+                out_noise.mode = right.mode.clone();
+                out_noise.secondary_color = right.secondary_color.clone();
+            }
         }
         if let (Some(o), Some(a), Some(b)) = (&mut e.zoom_blur, a.zoom_blur, b.zoom_blur) {
             o.amount = clamp_finite(mix(a.amount, b.amount, t), 0., 1000.);
@@ -1387,12 +1518,17 @@ pub(crate) fn interpolate(
                     1.,
                 ));
             }
-            o.light_angle = clamp_finite(
-                a.light_angle
-                    + ((b.light_angle - a.light_angle + 180.).rem_euclid(360.) - 180.) * t,
-                -1e7,
-                1e7,
-            );
+            o.material = if t >= 0.5 {
+                b.material.clone()
+            } else {
+                a.material.clone()
+            };
+            o.tint_color = match (a.tint_color.as_deref(), b.tint_color.as_deref()) {
+                (Some(ac), Some(bc)) => Some(glass_tint_color(ac, bc, t, settings)),
+                _ if t >= 0.5 => b.tint_color.clone(),
+                _ => a.tint_color.clone(),
+            };
+            o.light_angle = mix_angle_deg(a.light_angle, b.light_angle, t);
         }
         if let (Some(o), Some(a), Some(b)) =
             (&mut e.gradient_blur, &a.gradient_blur, &b.gradient_blur)
@@ -1402,6 +1538,27 @@ pub(crate) fn interpolate(
             o.end = std::array::from_fn(|i| clamp_finite(mix(a.end[i], b.end[i], t), -1e7, 1e7));
             o.start_count = clamp_finite(mix(a.start_count, b.start_count, t), 0., 64.);
             o.end_count = clamp_finite(mix(a.end_count, b.end_count, t), 0., 64.);
+            match (&mut o.sketch, &a.sketch, &b.sketch) {
+                (Some(os), Some(left), Some(right))
+                    if left.shape == right.shape && left.stops.len() == right.stops.len() =>
+                {
+                    os.ellipse = clamp_finite(mix(left.ellipse, right.ellipse, t), 0., 1e6);
+                    let mut prev_offset = 0.;
+                    for ((out_stop, ls), rs) in
+                        os.stops.iter_mut().zip(&left.stops).zip(&right.stops)
+                    {
+                        let offset = clamp_finite(mix(ls.offset, rs.offset, t), prev_offset, 1.);
+                        prev_offset = offset;
+                        out_stop.offset = offset;
+                        out_stop.strength =
+                            clamp_finite(mix(ls.strength, rs.strength, t), 0., 1.);
+                    }
+                }
+                _ if t >= 0.5 => {
+                    o.sketch = b.sketch.clone();
+                }
+                _ => {}
+            }
         }
         if let (Some(o), Some(a), Some(b)) = (&mut e.texture, &a.texture, &b.texture) {
             o.noise_size = std::array::from_fn(|i| {
@@ -1492,6 +1649,21 @@ pub(crate) fn sample_validated(
     };
     let mut result = doc.clone();
     let mut spacing_ids = Vec::new();
+    let needs_ds_resolve = doc.design_system.is_some()
+        && clip.tracks.iter().any(|track| {
+            result.nodes.get(&track.node_id).is_some_and(|n| {
+                n.instance_origin.is_none()
+                    && n.instance.is_none()
+                    && (!n.bindings.is_empty() || !n.style_refs.is_empty())
+            })
+        });
+    let default_modes = crate::design_system::Modes::default();
+    let mode_contexts = if needs_ds_resolve && crate::design_system::has_mode_selections(doc) {
+        Some(crate::design_system::node_mode_contexts(doc)?)
+    } else {
+        None
+    };
+    let mut style_cache = crate::design_system::ParsedStyleCache::default();
     for track in &clip.tracks {
         let index = track.keyframes.partition_point(|k| k.time_ms <= local_ms);
         let (mut value, path_progress) = if index == 0 {
@@ -1556,8 +1728,39 @@ pub(crate) fn sample_validated(
             .nodes
             .get_mut(&track.node_id)
             .ok_or("Animation target disappeared")?;
+        if doc.design_system.is_some()
+            && node.instance_origin.is_none()
+            && node.instance.is_none()
+            && (!node.bindings.is_empty() || !node.style_refs.is_empty())
+        {
+            let modes = mode_contexts
+                .as_ref()
+                .and_then(|ctxs| ctxs.get(&track.node_id))
+                .map_or(&default_modes, |ctx| &ctx.effective);
+            let has_layout_gap = value.layout_gap.is_some();
+            crate::design_system::resolve_node_with_cache(
+                doc.design_system.as_ref(),
+                node,
+                modes,
+                |field| matches!(field, "fills" | "strokes" | "effects"),
+                |path| {
+                    matches!(
+                        path,
+                        "width" | "height" | "opacity" | "visible" | "cornerRadius"
+                    ) || path.starts_with("radii.")
+                        || path.starts_with("fills.")
+                        || path.starts_with("strokes.")
+                        || path.starts_with("effects.")
+                        || path.starts_with("strokeWeights.")
+                        || (has_layout_gap && path == "layout.gap")
+                },
+                &mut style_cache,
+                false,
+            )?;
+        }
         value.validate(node, doc.color_management, doc.schema_version)?;
         value.apply_owned(node);
+        clear_sampled_design_system_links(node);
     }
     // Item spacing is part of the frame pose. Reflow the animated stacks so
     // Hug sizing and flow children (including tracked nodes) follow the
@@ -1611,6 +1814,8 @@ pub(crate) fn sample_validated(
 
 #[cfg(test)]
 mod issue_2636_tests;
+#[cfg(test)]
+mod issues_6710_6712_tests;
 
 #[cfg(test)]
 mod ae_motion_tests {
