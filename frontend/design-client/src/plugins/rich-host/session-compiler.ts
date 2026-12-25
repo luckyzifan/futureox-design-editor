@@ -450,7 +450,9 @@ export function createCommandCompiler({
       } else if (key === 'paragraphSpacing') style.paragraphSpacing = finite(value, 'paragraphSpacing', 0, 10000)
       else if (key === 'paragraphIndent') style.paragraphIndent = finite(value, 'paragraphIndent', -10000, 10000)
       else applyTextAutoResize(working, String(value))
-      patch.textStyle = style
+      // applyTextAutoResize replaces the working style with a fresh copy.
+      // Publish that copy so the wrap flag and sizing are one coherent edit.
+      patch.textStyle = working.textStyle
       if (working.sizing) patch.sizing = { ...working.sizing }
     } else if (key === 'fontSize') {
       if (working.kind !== 'text') throw new PluginApiError('invalid_kind', 'fontSize is only available on text')
