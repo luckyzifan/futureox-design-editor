@@ -286,11 +286,24 @@ test('#4805 Sketch noise exposes mode, seed, size, colors, blend mode and unifie
   const noiseRow = effectRow(element, '噪声 1')
   const textureRow = effectRow(element, '纹理 2')
 
-  const mode = noiseRow.querySelector<HTMLSelectElement>('select[aria-label="噪点模式"]')!
+  const control = (row: Element, label: string) => row.querySelector<HTMLButtonElement>(`button[role="combobox"][aria-label="${label}"]`)
+  const options = (label: string) => [...document.querySelectorAll<HTMLButtonElement>(`[role="listbox"][aria-label="${label}"] [role="option"]`)]
+  const choose = (row: Element, label: string, value: string) => {
+    const trigger = control(row, label)
+    expect(trigger).not.toBeNull()
+    click(trigger!)
+    const option = options(label).find(item => item.dataset.value === value)
+    expect(option).toBeTruthy()
+    click(option!)
+  }
+  const mode = control(noiseRow, '噪点模式')
   expect(mode).not.toBeNull()
-  expect([...mode.options].map(option => [option.value, option.textContent])).toEqual([
+  expect(mode!.dataset.value).toBe('monotone')
+  click(mode!)
+  expect(options('噪点模式').map(option => [option.dataset.value, option.textContent?.trim()])).toEqual([
     ['monotone', '单色'], ['duotone', '双色'], ['multitone', '多色'],
   ])
+  click(options('噪点模式').find(item => item.dataset.value === 'monotone')!)
   const density = noiseRow.querySelector<HTMLInputElement>('input[aria-label="颗粒密度"]')!
   expect(density.value).toBe('0.5')
   expect(density.getAttribute('aria-valuemax')).toBe('1')
@@ -313,12 +326,12 @@ test('#4805 Sketch noise exposes mode, seed, size, colors, blend mode and unifie
 
   expect(noiseRow.querySelector<HTMLButtonElement>('button[aria-label="噪点主色"]')).not.toBeNull()
   expect(noiseRow.querySelector<HTMLButtonElement>('button[aria-label="噪点辅色"]')).toBeNull()
-  setInput(mode, 'duotone')
+  choose(noiseRow, '噪点模式', 'duotone')
   updated = editor!.state.doc.nodes[shape.id].effects[0]
   expect(updated.noise?.mode).toBe('duotone')
   expect(updated.noise?.secondaryColor).toBe('#ffffff')
   expect(noiseRow.querySelector<HTMLButtonElement>('button[aria-label="噪点辅色"]')).not.toBeNull()
-  setInput(noiseRow.querySelector<HTMLSelectElement>('select[aria-label="噪点模式"]')!, 'multitone')
+  choose(noiseRow, '噪点模式', 'multitone')
   expect(editor!.state.doc.nodes[shape.id].effects[0].noise?.mode).toBe('multitone')
   expect(noiseRow.querySelector('button[aria-label="噪点主色"]')).toBeNull()
   expect(noiseRow.querySelector('button[aria-label="噪点辅色"]')).toBeNull()
@@ -327,9 +340,7 @@ test('#4805 Sketch noise exposes mode, seed, size, colors, blend mode and unifie
   expect(strength.value).toBe('20')
   commitInput(strength, '35')
   expect(editor!.state.doc.nodes[shape.id].effects[0].opacity).toBeCloseTo(0.35, 6)
-  const blend = noiseRow.querySelector<HTMLSelectElement>('select[aria-label="效果混合模式"]')!
-  expect(blend).not.toBeNull()
-  setInput(blend, 'multiply')
+  choose(noiseRow, '效果混合模式', 'multiply')
   expect(editor!.state.doc.nodes[shape.id].effects[0].blend).toBe('multiply')
 
   // Texture exposes strength and blend mode alongside the existing controls.
@@ -337,12 +348,10 @@ test('#4805 Sketch noise exposes mode, seed, size, colors, blend mode and unifie
   expect(textureStrength.value).toBe('25')
   commitInput(textureStrength, '60')
   expect(editor!.state.doc.nodes[shape.id].effects[1].opacity).toBeCloseTo(0.6, 6)
-  const textureBlend = textureRow.querySelector<HTMLSelectElement>('select[aria-label="效果混合模式"]')!
-  expect(textureBlend).not.toBeNull()
-  setInput(textureBlend, 'screen')
+  choose(textureRow, '效果混合模式', 'screen')
   expect(editor!.state.doc.nodes[shape.id].effects[1].blend).toBe('screen')
   expect(textureRow.querySelector('input[aria-label="位移半径"]')).not.toBeNull()
-  expect(textureRow.querySelector('select[aria-label="纹理样式"]')).not.toBeNull()
+  expect(control(textureRow, '纹理样式')).not.toBeNull()
 })
 
 test('#4805 Sketch noise settings default and clamp to model bounds', () => {
