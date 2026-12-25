@@ -176,6 +176,18 @@ export function resizeCropBounds(
 type Listener = () => void
 const cropListeners = new Set<Listener>()
 let activeCropTarget: { nodeId: string; paintId: string; session: number; docId: string; pageId: string } | null = null
+let cropEditorUnsub: (() => void) | null = null
+let cropLastSelection: readonly string[] = []
+
+function detachCropEditor() {
+  cropEditorUnsub?.()
+  cropEditorUnsub = null
+  cropLastSelection = []
+}
+
+function sameSelection(a: readonly string[], b: readonly string[]) {
+  return a.length === b.length && a.every((id, index) => id === b[index])
+}
 
 function emitCrop() {
   for (const listener of [...cropListeners]) listener()
@@ -208,12 +220,33 @@ export function requestImageCrop(editor: Editor, nodeId: string, paintId?: strin
     docId: editor.state.doc.id,
     pageId: editor.state.page,
   }
+  detachCropEditor()
+  cropLastSelection = editor.state.selection
+  cropEditorUnsub = editor.subscribe(() => {
+    const target = activeCropTarget
+    if (!target) { detachCropEditor(); return }
+    const s = editor.state
+    const node = s.doc.nodes[target.nodeId]
+    const validTarget = target.session === editor.sessionGeneration &&
+      target.docId === s.doc.id &&
+      target.pageId === s.page &&
+      !!node && !node.locked &&
+      node.fills.some(f => f.id === target.paintId && f.kind === 'image' && f.visible && !!f.image)
+    const selectionChanged = !sameSelection(s.selection, cropLastSelection)
+    const targetSelected = s.selection.length === 1 && s.selection[0] === target.nodeId
+    if (targetSelected) cropLastSelection = s.selection
+    if (!validTarget || (selectionChanged && !targetSelected)) {
+      releaseImageCropSession(editor)
+    }
+  })
   emitCrop()
   return true
 }
 
 export function closeImageCrop() {
   cropCommittedReceipts = []
+  cropBaseline = null
+  detachCropEditor()
   if (!activeCropTarget) return
   activeCropTarget = null
   emitCrop()
@@ -360,6 +393,7 @@ export type PlaceImageState = {
 }
 
 const placeListeners = new Set<Listener>()
+let placeEditorUnsub: (() => void) | null = null
 let placeState: PlaceImageState = {
   items: [],
   total: 0,
@@ -367,6 +401,11 @@ let placeState: PlaceImageState = {
   session: -1,
   docId: '',
   pageId: '',
+}
+
+function detachPlaceEditor() {
+  placeEditorUnsub?.()
+  placeEditorUnsub = null
 }
 
 function emitPlace() {
@@ -403,6 +442,11 @@ export function enqueuePlaceImages(editor: Editor, items: PlaceImageItem[]) {
     docId: editor.state.doc.id,
     pageId: editor.state.page,
   }
+  detachPlaceEditor()
+  placeEditorUnsub = editor.subscribe(() => {
+    if (!placeState.items.length) { detachPlaceEditor(); return }
+    if (!isPlaceQueueCurrent(editor, placeState)) clearPlaceImageQueue()
+  })
   emitPlace()
   return true
 }
@@ -413,6 +457,7 @@ export function consumeNextPlaceImage(expected = placeState): PlaceImageItem | n
   placeState = rest.length
     ? { ...placeState, items: rest }
     : { ...placeState, items: [], total: 0 }
+  if (!rest.length) detachPlaceEditor()
   emitPlace()
   return head
 }
@@ -432,6 +477,7 @@ export function restorePlaceImageItem(expected: PlaceImageState, item: PlaceImag
 }
 
 export function clearPlaceImageQueue() {
+  detachPlaceEditor()
   if (!placeState.items.length && placeState.total === 0) return
   placeState = { ...placeState, items: [], total: 0 }
   emitPlace()

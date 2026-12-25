@@ -276,7 +276,7 @@ const PageListView = memo(function PageListView({
     ? declaredScale
     : Number.isFinite(interfaceScale) && interfaceScale > 0 ? interfaceScale : 1
   const action = (fn: (id: string) => void | boolean, mutatesPages = false) => {
-    if (devLock) { closeMenu(); return }
+    if (mutatesPages && devLock) { closeMenu(); return }
     let actionFocused = false
     if (menu && valid(menu) && (!mutatesPages || canMutatePages()) && commitPendingEdits(editor) &&
         valid(menu) && (!mutatesPages || canMutatePages())) actionFocused = fn(menu.id) === true
@@ -643,7 +643,7 @@ const PageListView = memo(function PageListView({
           : text.deletePage
         const run = (command: PageMenuAction) => {
           if (command === 'copy-link') action(id => { void copyPageLink(id) })
-          else if (command === 'rename') action(onRename)
+          else if (command === 'rename') action(onRename, true)
           else if (command === 'add-divider') action(id => {
             setSearch('')
             editor.addPage({ divider: true, after: id })

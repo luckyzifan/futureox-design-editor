@@ -62,6 +62,7 @@ export function duplicatePagesAtomic(editor: Editor, ids: readonly string[], lay
   if (editor.state.page !== target && editor.state.doc.pages.some(page => page.id === target)) {
     editor.set({ page: target })
   }
+  if (editor.state.page === target) editor.recordLastEditAfterPage(target)
   return true
 }
 

@@ -41,6 +41,12 @@ let dragging = false
 // A Transform session owns one history transaction until Enter/Esc, so a
 // pointer release alone never commits a transaction Esc can no longer roll back.
 let started = false
+let editorUnsub: (() => void) | null = null
+
+function detachEditor() {
+  editorUnsub?.()
+  editorUnsub = null
+}
 
 function emit() {
   for (const listener of [...listeners]) listener()
@@ -60,9 +66,14 @@ function live(editor: Editor) {
     state = null
     dragging = false
     started = false
+    detachEditor()
     return null
   }
   return state
+}
+
+export function isQuadTransformActive(editor: Editor): boolean {
+  return live(editor) !== null
 }
 
 const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0]
@@ -135,8 +146,9 @@ export function requestQuadTransform(editor: Editor): boolean {
       const sameParent = parentKeys.every(key => key === parentKeys[0])
       const parentMatrix = sameParent && parentKeys[0] ? worldMatrix(doc, parentKeys[0], parents) : IDENTITY
       const toParent = sameParent ? inverse(parentMatrix) : IDENTITY
-      const entries: QuadTransformEntry[] = selected.map(id => {
-        const fromSession = sameParent ? IDENTITY : inverse(worldMatrix(doc, id, parents))
+      const entries: QuadTransformEntry[] = selected.map((id, index) => {
+        const entryParent = parentKeys[index]
+        const fromSession = sameParent || !entryParent ? IDENTITY : inverse(worldMatrix(doc, entryParent, parents))
         return {
           id,
           initialNode: structuredClone(doc.nodes[id]),
@@ -157,6 +169,17 @@ export function requestQuadTransform(editor: Editor): boolean {
   }
   dragging = false
   started = false
+  detachEditor()
+  editorUnsub = editor.subscribe(() => {
+    if (!state) { detachEditor(); return }
+    const stale = state.session !== editor.sessionGeneration ||
+      state.document !== editor.state.doc.id ||
+      state.page !== editor.state.page ||
+      !state.entries.every(entry => !!editor.state.doc.nodes[entry.id])
+    if (stale || (started && !editor.interactionActive)) {
+      cancelQuadTransform(editor)
+    }
+  })
   emit()
   return true
 }
@@ -215,6 +238,7 @@ function applyQuadCorners(editor: Editor, current: QuadTransformState, corners: 
       // preview a ghost transform against an unowned draft.
       state = null
       started = false
+      detachEditor()
       emit()
       return
     }
@@ -265,8 +289,9 @@ export function cancelQuadTransform(editor: Editor) {
   dragging = false
   const owns = started && editor.interactionActive
   started = false
-  if (owns) editor.cancel()
   state = null
+  detachEditor()
+  if (owns) editor.cancel()
   emit()
 }
 
@@ -275,8 +300,9 @@ export function endQuadTransform(editor: Editor) {
   dragging = false
   const owns = started && editor.interactionActive
   started = false
-  if (owns) editor.commit()
   state = null
+  detachEditor()
+  if (owns) editor.commit()
   emit()
 }
 

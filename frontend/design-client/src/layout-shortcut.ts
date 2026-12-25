@@ -20,7 +20,10 @@ export function applyInterfaceLayoutShortcut(event: KeyboardEvent, editor?: Edit
   const mode = interfaceLayoutFromShortcut(event)
   if (!mode || mode === interfacePreference.getSnapshot().uiMode) return false
   event.preventDefault()
-  if (editor?.interactionActive) editor.cancel()
+  if (editor) {
+    if (!editor.settleOwnedPropertyPreview('navigation')) return false
+    if (editor.interactionActive) editor.cancel()
+  }
   applyInterfaceLayout(mode)
   return true
 }

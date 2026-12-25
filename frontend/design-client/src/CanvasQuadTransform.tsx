@@ -15,21 +15,22 @@ import {
   subscribeQuadTransform,
 } from './quad-transform-session'
 
-export function CanvasQuadTransform({ editor, view }: { editor: Editor; view: CanvasCamera }) {
+export function CanvasQuadTransform({ editor, view, paused = false }: { editor: Editor; view: CanvasCamera; paused?: boolean }) {
   const { uiMode } = useInterfacePreferences()
   const state = useSyncExternalStore(subscribeQuadTransform, quadTransformSnapshot, quadTransformSnapshot)
-  const drag = useRef<{ pointerId: number; kind: 'corner' | 'edge'; index: number; singleCorner: boolean } | null>(null)
-  const active = uiMode === 'sketch' && !!state && state.session === editor.sessionGeneration &&
+  const drag = useRef<{ pointerId: number; kind: 'corner' | 'edge'; index: number; singleCorner: boolean; hadButtons: boolean } | null>(null)
+  const active = !paused && uiMode === 'sketch' && !!state && state.session === editor.sessionGeneration &&
     state.document === editor.state.doc.id && state.page === editor.state.page
 
   useEffect(() => {
-    if (uiMode !== 'sketch' && quadTransformSnapshot()) cancelQuadTransform(editor)
-  }, [editor, uiMode])
+    if ((uiMode !== 'sketch' || paused) && quadTransformSnapshot()) cancelQuadTransform(editor)
+  }, [editor, paused, uiMode])
 
   useEffect(() => {
-    if (!active) return
+    if (!active) { drag.current = null; return }
     const onKey = (event: KeyboardEvent) => {
-      if (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable="true"]')) return
+      if (typeof document !== 'undefined' && document.querySelector('.local-home')) return
+      if (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable="true"],[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]')) return
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopImmediatePropagation()
         cancelQuadTransform(editor)
@@ -38,8 +39,18 @@ export function CanvasQuadTransform({ editor, view }: { editor: Editor; view: Ca
         endQuadTransform(editor)
       }
     }
+    const onBlur = () => {
+      if (!drag.current) return
+      drag.current = null
+      finishQuadDrag(editor)
+    }
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('blur', onBlur)
+      drag.current = null
+    }
   }, [active, editor])
 
   useEffect(() => () => { if (quadTransformSnapshot()) cancelQuadTransform(editor) }, [editor])
@@ -56,15 +67,24 @@ export function CanvasQuadTransform({ editor, view }: { editor: Editor; view: Ca
       y: state.toParent[1] * world.x + state.toParent[3] * world.y + state.toParent[5],
     }
   }
+  const stopDrag = () => {
+    if (!drag.current) return
+    drag.current = null
+    finishQuadDrag(editor)
+  }
   const begin = (event: React.PointerEvent<SVGElement>, kind: 'corner' | 'edge', index: number) => {
     if (event.button !== 0) return
     event.preventDefault(); event.stopPropagation()
-    drag.current = { pointerId: event.pointerId, kind, index, singleCorner: event.metaKey || event.ctrlKey }
+    drag.current = { pointerId: event.pointerId, kind, index, singleCorner: event.metaKey || event.ctrlKey, hadButtons: (event.buttons & 1) !== 0 }
     event.currentTarget.setPointerCapture?.(event.pointerId)
   }
   const move = (event: React.PointerEvent<SVGElement>) => {
     const current = drag.current
     if (!current || current.pointerId !== event.pointerId) return
+    if (current.hadButtons && (event.buttons & 1) === 0) {
+      stopDrag()
+      return
+    }
     event.preventDefault(); event.stopPropagation()
     if (current.kind === 'edge') moveQuadEdge(editor, current.index, localPoint(event))
     else moveQuadCorner(editor, current.index, localPoint(event), {
@@ -77,6 +97,11 @@ export function CanvasQuadTransform({ editor, view }: { editor: Editor; view: Ca
     drag.current = null
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
     finishQuadDrag(editor)
+  }
+  const lostCapture = (event: React.PointerEvent<SVGElement>) => {
+    if (!drag.current) return
+    if (event.pointerId !== undefined && drag.current.pointerId !== event.pointerId) return
+    stopDrag()
   }
   const en = interfacePreference.getSnapshot().locale === 'en'
   return (
@@ -91,7 +116,7 @@ export function CanvasQuadTransform({ editor, view }: { editor: Editor; view: Ca
           x={point.x - 5} y={point.y - 5} width={10} height={10} rx={1.5}
           fill="#ffffff" stroke="#0d99ff" strokeWidth={1.5} style={{ pointerEvents: 'all', cursor: 'crosshair' }}
           onPointerDown={event => begin(event, 'corner', index)}
-          onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} />
+          onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={lostCapture} />
       ))}
       {([0, 1, 2, 3] as const).map(index => {
         const world = quadEdgeMidpoint(state.corners, index)
@@ -100,7 +125,7 @@ export function CanvasQuadTransform({ editor, view }: { editor: Editor; view: Ca
           <g key={`edge-${index}`} data-testid={`quad-transform-edge-handle-${index}`} data-quad-edge={index}
             style={{ pointerEvents: 'all', cursor: 'alias' }}
             onPointerDown={event => begin(event, 'edge', index)}
-            onPointerMove={move} onPointerUp={finish} onPointerCancel={finish}>
+            onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={lostCapture}>
             <rect data-testid={`quad-transform-handle-${4 + index}`} data-quad-edge={index}
               x={point.x - 4} y={point.y - 4} width={8} height={8} rx={1}
               transform={`rotate(45 ${point.x} ${point.y})`}
