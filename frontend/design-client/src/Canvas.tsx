@@ -3,7 +3,7 @@ import { useCreationSeeds } from './use-creation-seeds'
 import type { CanvasProps } from './canvas-props'
 import { createCanvasEdgeAutoScroll, edgeAutoScrollDelta, EDGE_SCROLL_DRAG_KINDS, panCameraByDelta } from './canvas-edge-autoscroll'
 import { removePrototypeCanvasAction } from './prototype'
-import { remapMovePreviewPatchesForTarget, startCanvasWidthToolDrag } from './width-tool-hit'
+import { canEditCanvasWidthStroke, remapMovePreviewPatchesForTarget, startCanvasWidthToolDrag } from './width-tool-hit'
 import { CanvasSelectionFloatingActions } from './CanvasSelectionFloatingActions'
 import { useLazyRef } from './use-lazy-ref'
 import { isLiveAnimationActive } from './live-animation-preview'
@@ -5921,10 +5921,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const n=state.doc.nodes[state.selection[0]]
     if(n?.vectorGeometry){try{editablePointNetwork(n)}catch(error){editor.set({tool:'select'});editor.notify(String(error))}}
   },[state.tool,state.selection,state.doc,vectorNode,editor])
-  const widthNode =
-    state.tool === 'width' && state.selection.length === 1
-      ? state.doc.nodes[state.selection[0]]
-      : null
+  const selectedWidthNode = state.tool === 'width' && state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : null
+  const widthNode = selectedWidthNode && !selectionFeedback.readOnly && canEditCanvasWidthStroke(state.doc, selectedWidthNode) ? selectedWidthNode : null
   const safeWidthStroke = widthNode && widthNode.strokes[state.widthStroke] ? state.widthStroke : 0
   useEffect(() => {
     if (state.widthStroke !== 0 && (!widthNode || !widthNode.strokes[state.widthStroke])) {
@@ -5951,6 +5949,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }
   function startWidth(e: React.PointerEvent, h: StrokeHandle, side: 'left' | 'right') {
     if (!widthNode || !editor.topSelection().includes(widthNode.id) || e.button !== 0 || !e.isPrimary || drag.current || pencil.current) return
+    const liveWidthNode = editor.state.doc.nodes[widthNode.id]
+    if (!liveWidthNode || !canEditCanvasWidthStroke(editor.state.doc, liveWidthNode)) return
     if (!displayedSnapshot) return
     if (e.ctrlKey && /Mac|iPhone|iPad/.test(navigator.platform)) return
     cancelQueuedMove()
