@@ -1,5 +1,6 @@
 // @ts-expect-error jsdom runtime dependency
 import { JSDOM } from 'jsdom'
+import { installCanvasGestureDom } from './canvas-gesture-test-dom'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { interfacePreference } from './interface-preference'
@@ -83,29 +84,30 @@ function componentHarness() {
 }
 
 test('#4827 trashed documents do not expose the history restore bypass', async () => {
+  const { dom } = installCanvasGestureDom()
+  interfacePreference.set({ locale: 'zh-CN' })
   const trashed = { id: 'deleted-document', name: '已删设计', revision: 2, hash: 'hash', updatedAt: 1, deleted: true }
+  const listWorkspace = vi.fn(async (_includeDeleted: boolean, _limit: number, _cursor: unknown, deletedOnly: boolean) =>
+    ({ status: 'ok', documents: deletedOnly ? [trashed] : [], hasMore: false }))
   const session = {
-    listWorkspace: vi.fn(async () => ({ status: 'ok', documents: [trashed] })),
+    activeDocumentId: 'other', status: { error: '' }, listWorkspace,
     listRevisions: vi.fn(async () => ({ status: 'ok', revisions: [trashed], hasMore: false })),
   } as unknown as DesktopSession
-  const harness = componentHarness(), render = () => harness.render(() => WorkspaceLibrary({ session, onClose() {} }))
-  const buttonByText = (label: string) => {
-    const visit = (tree: any): any => {
-      if (!tree || typeof tree !== 'object') return
-      if (tree.type === 'button' && textContent(tree) === label) return tree
-      for (const child of [tree.props?.children].flat(Infinity)) {
-        const found = visit(child)
-        if (found) return found
-      }
-    }
-    return visit(render())
+  const mount = document.createElement('div'); document.body.append(mount); const root = createRoot(mount)
+  const buttonByText = (label: string) => [...mount.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === label)
+  try {
+    await act(async () => root.render(<WorkspaceLibrary session={session} onClose={() => {}} />))
+    expect(buttonByText('回收站')).toBeDefined()
+    expect(listWorkspace).toHaveBeenLastCalledWith(false, 50, undefined, false)
+    await act(async () => { buttonByText('回收站')?.click() })
+    await vi.waitFor(() => expect(buttonByText('恢复')).toBeDefined())
+    expect(mount.textContent).toContain(trashed.name)
+    expect(listWorkspace).toHaveBeenLastCalledWith(true, 50, undefined, true)
+    expect(buttonByText('历史版本')).toBeUndefined()
+    expect(session.listRevisions).not.toHaveBeenCalled()
+  } finally {
+    await act(async () => root.unmount()); interfacePreference.reset(); dom.window.close(); vi.unstubAllGlobals()
   }
-  await vi.waitFor(() => expect(buttonByText('回收站')).toBeDefined())
-  await act(async () => { buttonByText('刷新').props.onClick(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve() })
-  await act(async () => { buttonByText('回收站').props.onClick() })
-  await vi.waitFor(() => expect(buttonByText('恢复')).toBeDefined())
-  expect(buttonByText('历史版本')).toBeUndefined()
-  expect(session.listRevisions).not.toHaveBeenCalled()
 })
 
 test('document history loads older pages without hiding the current versions', async () => {
