@@ -48,6 +48,7 @@ const fileMenu = (sketch: boolean): AppMenu => ({
     ...(!sketch ? [cmd('place-image', '置入图片…', 'Place Image…', 'place-image')] : []),
     cmd('export-fig', '导出 Figma（原生 .fig）', 'Export Figma (.fig)', 'export-fig'),
     cmd('export-sketch', '导出 Sketch（兼容格式）', 'Export Sketch (.sketch)', 'export-sketch'),
+    cmd('export-comments-csv', '导出评论为 CSV…', 'Export Comments to CSV…', 'export-comments-csv'),
     sep,
     cmd('page-setup', '打印设置…', 'Page Setup…', 'page-setup'),
     cmd('print-document', '打印…', 'Print…', 'print-document'),

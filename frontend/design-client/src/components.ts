@@ -2,7 +2,7 @@ import { nextSketchVariantValue, sketchVariantNames, variantMembers, variantOwne
 import { parseSketchTextOverrideMarkup } from './sketch-text-override-markup'
 import { retainSketchVariantCopy } from './sketch-variant-draft'
 import { cloneValue } from './draft'
-import { readSketchNodeBinding, copySketchNodeMetadata } from './sketch-node-bindings'
+import { readSketchNodeBinding, setSketchNodeBinding, copySketchNodeMetadata } from './sketch-node-bindings'
 import { findComponentPage, newComponentPageName } from './component-pages'
 import { interfacePreference } from './interface-preference'
 import { TEXT_PATH_SOURCE_BINDING } from './text-path-link'
@@ -627,6 +627,16 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
       if (field === 'prototypeInteractions') continue
       if (key === '$root' && ['transform', 'visible', 'locked', 'constraints', 'variableModes'].includes(field))
         continue
+      // Removing explicit root size overrides is a semantic edit: the
+      // instance should fall back to its component source (and Smart Layout
+      // reflow) rather than immediately re-recording a size override.
+      if (key === '$root' && (field === 'width' || field === 'height')) {
+        const beforeRoot = old.instance?.overrides?.$root
+        const afterRoot = next.instance?.overrides?.$root
+        if (beforeRoot && (Object.hasOwn(beforeRoot, 'width') || Object.hasOwn(beforeRoot, 'height')) &&
+            (!afterRoot || (!Object.hasOwn(afterRoot, 'width') && !Object.hasOwn(afterRoot, 'height'))))
+          continue
+      }
       if (field === 'variableModes' && old.instanceOrigin && !modeRenames &&
         !Object.hasOwn(before.nodes[owner]?.instance?.overrides[key] || {}, 'variableModes') &&
         !Object.hasOwn(d.nodes[owner]?.instance?.overrides[key] || {}, 'variableModes') &&
@@ -919,6 +929,12 @@ export function detach(d: DesignDocument, id: string, previous = d) {
   if (!root?.instance) return
   if (root.instanceOrigin) throw new Error('请先分离最外层实例')
   const component = d.nodes[root.instance.componentId] || previous.nodes[root.instance.componentId]
+  if (component) {
+    for (const key of ['sketchInferredGroupLayout', 'sketchSmartLayout'] as const) {
+      const value = readSketchNodeBinding(previous, component, key)
+      if (value !== undefined) setSketchNodeBinding(d, root, key, value)
+    }
+  }
   const modes = cloneValue(
     root.instance.overrides.$root?.variableModes ?? {
       ...component?.variableModes,
@@ -934,6 +950,7 @@ export function detach(d: DesignDocument, id: string, previous = d) {
   for (const n of Object.values(d.nodes)) {
     if (n.instanceOrigin?.owner !== id) continue
     const originKey = n.instanceOrigin.key
+    const originSource = n.instanceOrigin.source
     // A nested instance remains a live owner after detaching the outer
     // instance. Move every override stored for its subtree into its own table
     // using template-relative paths so reset and re-expansion keep provenance.
@@ -961,7 +978,16 @@ export function detach(d: DesignDocument, id: string, previous = d) {
     // A nested component instance stays a live, independently editable instance.
     // Deleting `instance` here destroyed every nested button/icon; only children
     // materialized from the outer definition become plain layers.
-    if (!n.instance) continue
+    if (!n.instance) {
+      const template = previous.nodes[originSource]
+      if (template) {
+        for (const key of ['sketchInferredGroupLayout', 'sketchSmartLayout'] as const) {
+          const value = readSketchNodeBinding(previous, template, key)
+          if (value !== undefined) setSketchNodeBinding(d, n, key, value)
+        }
+      }
+      continue
+    }
     if (!d.nodes[n.instance.componentId]?.component) {
       // The nested definition was generated inside the outer instance and has no
       // surviving master; keep the layers rather than a dangling instance.

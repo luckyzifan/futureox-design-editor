@@ -3,11 +3,11 @@ import { dragThresholdPassed } from './canvas-pointer-intent'
 import { sketchRulerInsetPx } from './sketch-layout-metrics'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
-import {apply,inverse,segmentDistance,worldMatrix,type SceneEntry} from './geometry'
+import {allParents,apply,inverse,segmentDistance,worldMatrix,type SceneEntry} from './geometry'
 import type {Editor} from './engine'
 import type {CanvasCamera,CanvasSize} from './canvas-camera'
 import {screenToWorld} from './canvas-camera'
-import {uid,type Point,type RulerGuide} from './model'
+import {uid,type DesignDocument,type Point,type RulerGuide} from './model'
 import {guideOwner,guidePosition,worldGuides,type WorldGuide} from './ruler-guides'
 import {NumberField} from './fields'
 import {useProfessionalDialogText} from './professional-dialog-messages'
@@ -19,6 +19,19 @@ import { propertyExpression } from './numeric-expression'
 import { guidesLockedPreference, resetRulerOrigin, setRulerOrigin, useGuidesLocked, useRulerOrigin } from './guides-preferences'
 import { useSketchAppearance } from './sketch-appearance'
 import { drawRulerCanvas, rulerTicks, type RulerPalette } from './canvas-ruler'
+
+function nearestSketchFrameOrigin(doc: DesignDocument, selection: readonly string[] | undefined, uiMode: string): Point | undefined {
+  if (uiMode !== 'sketch' || !selection?.length) return undefined
+  const parents = allParents(doc)
+  for (let at: string | undefined = selection[0]; at; at = parents.get(at)) {
+    const node = doc.nodes[at]
+    if (!node) return undefined
+    if (node.kind !== 'frame' && node.kind !== 'section') continue
+    const origin = apply(worldMatrix(doc, at, parents), { x: 0, y: 0 })
+    return Number.isFinite(origin.x) && Number.isFinite(origin.y) ? origin : undefined
+  }
+  return undefined
+}
 
 type GuideRef = { owner: string; id: string }
 export type GuideMeasureHit = GuideRef & { axis: 'x' | 'y' | null; position: number; label: number; at: Point; from: Point; to: Point }
@@ -50,7 +63,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const [rulerMenu,setRulerMenu]=useState<{axis:'x'|'y';x:number;y:number;worldPoint:Point;page:string;session:number}|null>(null)
   const [guideMenu,setGuideMenu]=useState<{owner:string;id:string;axis:'x'|'y';x:number;y:number;page:string;session:number}|null>(null)
   const guidesLocked = useGuidesLocked()
-  const rulerOrigin = useRulerOrigin(editor)
+  const pageRulerOrigin = useRulerOrigin(editor)
   const { dark } = useSketchAppearance()
   const horizontalRulerCanvas = useRef<HTMLCanvasElement>(null), verticalRulerCanvas = useRef<HTMLCanvasElement>(null)
   const rulerPalette = useRef<{ key: string; palette: RulerPalette } | null>(null)
@@ -62,6 +75,8 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   // drags (panel snapshots hold authored fields while a transaction is active).
   const shown=useSyncExternalStore(editor.subscribe,()=>editor.state.rulers)
   const doc=panel.doc ?? editor.state.doc,page=panel.page
+  const frameRulerOrigin = nearestSketchFrameOrigin(doc, panel.selection, uiMode)
+  const rulerOrigin = frameRulerOrigin ?? pageRulerOrigin
   const guides = useMemo(() => shown && !guidesHidden ? worldGuides(doc,page,entries) : [], [shown,guidesHidden,doc,page,entries])
   const selectedGuide=selected&&guideOwner(doc,selected.owner)?.guides?.find(g=>g.id===selected.id)
   const cancelOriginDrag=()=>{
@@ -404,7 +419,8 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       className="ruler-origin"
       data-testid="ruler-origin"
       data-ruler-unit={rulerUnit}
-      data-origin-custom={rulerOrigin.x !== 0 || rulerOrigin.y !== 0 ? 'true' : 'false'}
+      data-origin-custom={pageRulerOrigin.x !== 0 || pageRulerOrigin.y !== 0 ? 'true' : 'false'}
+      data-origin-source={frameRulerOrigin ? 'frame' : 'page'}
       data-origin-x={rulerOrigin.x}
       data-origin-y={rulerOrigin.y}
       title={locale==='en'?`Ruler unit: ${rulerUnit} — drag to set origin, double-click to reset`:`${tr('拖动设置标尺原点，双击重设')}（标尺单位：${rulerUnit}）`}

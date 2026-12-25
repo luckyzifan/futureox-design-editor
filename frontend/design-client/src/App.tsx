@@ -246,7 +246,7 @@ import { bindPrintDialogRequest, isPrintSurfaceCommand, printDialogOpen, printSu
 import { reportDesktopProgress } from './desktop-progress'
 import { guidesLockedPreference } from './guides-preferences'
 import { bindSketchDataDialog, refreshSketchData } from './sketch-data'
-import { exportDocument, exportDocumentAsync, readDesignFile } from './persistence'
+import { exportDocument, exportDocumentAsync, exportDocumentCommentsCsv, readDesignFile } from './persistence'
 import { createImportedCopy } from './import-identity'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { openAppImportDialog, type AppImportDialogMode } from './app-import-dialog'
@@ -2347,11 +2347,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return
       }
       if (ready && !showHome && !source && !largeDocument && !switching && !desktopStatus.busy && !desktopStatus.transitioning && !editor.interactionActive && !modalOwnsKeyboard(document.activeElement) && handleSketchPluginCommand(name, { editor, desktop, uiMode, setMenu, setPluginPanelView, setPluginLaunch, pluginLaunchToken, setPluginDevAction: setPluginDevRequest })) return
-      if (name === 'export-all-assets') {
+      if (name === 'export-all-assets' || name === 'export-comments-csv') {
         if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
             !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
-          setMenu(false)
-          openExportPanel('assets')
+          if (name === 'export-comments-csv') { if (commitPendingEdits(editor)) { setMenu(false); exportDocumentCommentsCsv(editor) } }
+          else { setMenu(false); openExportPanel('assets') }
         }
         return
       }

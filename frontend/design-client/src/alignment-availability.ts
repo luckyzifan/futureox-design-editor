@@ -6,7 +6,8 @@ import { editablePointNetwork } from './editable-network'
 import { apply, inverse, worldMatrix } from './geometry'
 import { interactivePath } from './selection-hierarchy'
 import { sketchDistributionPrompt } from './sketch-distribution'
-import type { Matrix, Network, Point, Vertex } from './model'
+import { defaultSizing, type Matrix, type Network, type Point, type Vertex } from './model'
+import { interfacePreference } from './interface-preference'
 import { isVectorEditableNode } from './vector-editing-depth'
 import { pointNetworkPatch } from './vector-point-corners'
 
@@ -145,6 +146,19 @@ function alignVectorAnchors(editor: Editor, selection: VectorAnchorSelection, ax
   return result.status === 'committed'
 }
 
+function sketchStackItem(editor: Editor) {
+  if (interfacePreference.getSnapshot().uiMode !== 'sketch' || editor.state.busy || editor.interactionActive) return
+  const { doc, selection } = editor.state
+  if (selection.length !== 1) return
+  const child = doc.nodes[selection[0]]
+  if (!child) return
+  const parents = editor.parentMap(doc)
+  const parent = doc.nodes[parents.get(child.id) ?? '']
+  if (!parent?.layout || (parent.layout.mode !== 'horizontal' && parent.layout.mode !== 'vertical')) return
+  if (child.sizing?.absolute || child.kind === 'slice') return
+  return { child, parent }
+}
+
 /** The toolbar and Inspector expose the same existing parent/selection alignment contract. */
 export function alignmentAvailability(editor: Editor) {
   const { doc, busy, selection } = editor.state, parents = editor.parentMap()
@@ -154,8 +168,9 @@ export function alignmentAvailability(editor: Editor) {
     align: available && anchors.count >= 2,
     distribute: available && anchors.count >= 3,
   }
+  const stack = available ? sketchStackItem(editor) : undefined
   return {
-    align: available && selectionCommandAdmission(doc, selection, 'align', parents).ok,
+    align: available && (!!stack || selectionCommandAdmission(doc, selection, 'align', parents).ok),
     distribute: available && selectionCommandAdmission(doc, selection, 'distribute', parents).ok,
   }
 }
@@ -166,6 +181,18 @@ export function alignSelection(editor: Editor, axis: 'x' | 'y', mode: 'start' | 
   if (anchors) {
     if (!toTopLevelFrame) alignVectorAnchors(editor, anchors, axis, mode)
     return
+  }
+  if (!toTopLevelFrame && mode !== 'distribute') {
+    const stack = sketchStackItem(editor)
+    if (stack) {
+      const crossAxis = stack.parent.layout?.mode === 'horizontal' ? 'y' : 'x'
+      if (axis === crossAxis && mode !== 'distribute') {
+        editor.updateProperties([stack.child.id], target => {
+          target.sizing = { ...defaultSizing(), ...target.sizing, alignSelf: mode }
+        }, '修改层叠对齐')
+      }
+      return
+    }
   }
   if (!toTopLevelFrame && !alignmentAvailability(editor)[mode === 'distribute' ? 'distribute' : 'align']) return
   editor.align(axis, mode, toTopLevelFrame, mode === 'distribute' ? sketchDistributionPrompt(editor) : undefined)
@@ -197,6 +224,10 @@ function showArrangementPreview(editor: Editor, patches: NonNullable<Editor['liv
 
 export function previewAlignment(editor: Editor, axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false) {
   if (vectorAnchorSelection(editor)) {
+    editor.setLiveArrangement(null)
+    return
+  }
+  if (!toTopLevelFrame && mode !== 'distribute' && sketchStackItem(editor)) {
     editor.setLiveArrangement(null)
     return
   }

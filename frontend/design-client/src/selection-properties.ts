@@ -8,6 +8,7 @@ import { kernelScaleGeometry } from './kernel/picking'
 import type { Editor } from './engine'
 import { interactivePath } from './selection-hierarchy'
 import type { SketchAnchor } from './sketch-numeric-anchor'
+import { readSketchNodeBinding } from './sketch-node-bindings'
 export { figmaPositionOffset } from './sketch-frame-distance'
 
 export function commonValue<T>(values: T[]): T | undefined {
@@ -156,8 +157,25 @@ export function editableFrameCrop(editor: Editor): string | undefined {
   return id
 }
 
+export function instanceHasLayout(doc: DesignDocument, frame: DesignNode): boolean {
+  if (!frame.instance) return false
+  if (frame.layout && frame.layout.mode !== 'none') return true
+  const source = doc.nodes[frame.instance.componentId]
+  if (!source) return false
+  if (source.layout && source.layout.mode !== 'none') return true
+  return readSketchNodeBinding(doc, source, 'sketchSmartLayout') !== undefined ||
+    readSketchNodeBinding(doc, source, 'sketchInferredGroupLayout') !== undefined
+}
+
 export function canFitFrameContents(doc: DesignDocument, frame: DesignNode, sketch = false): boolean {
-  if (frame.locked || frame.instance || frame.instanceOrigin || frame.layout?.mode === 'grid') return false
+  if (frame.locked || frame.instanceOrigin || frame.layout?.mode === 'grid') return false
+  if (frame.instance) {
+    if (!instanceHasLayout(doc, frame)) return false
+    return frame.children.some(id => {
+      const child = doc.nodes[id]
+      return !!child?.visible
+    })
+  }
   // Text hug is a Figma text property too, not a Sketch-only fit.
   if (frame.kind === 'text') return !frame.textPath
   if (frame.kind !== 'frame' && !(sketch && frame.kind === 'section')) return false

@@ -1,14 +1,29 @@
 import { SketchSelect } from './SketchSelect'
-import { useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { Editor } from './engine'
 import { createPresetFrame, filterFramePresets, frameCategories, sketchFrameCategories } from './frame-presets'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { usePropertyText } from './property-interface-messages'
 import { placeSketchTemplate, sketchTemplates } from './sketch-templates'
+import { sketchTemplatePreview } from './sketch-template-preview'
 import { sketchLibraryDisabled, sketchLibraryName } from './sketch-library-external'
 import { sketchLibraryRegistryRevision, subscribeSketchLibraryRegistry } from './sketch-library-registry'
 import { figmaTemplateSectionLabels, figmaTemplateSummaries, insertFigmaTemplate } from './figma-templates'
 import './sketch-variants.css'
+
+
+function TemplateItem({editor,doc,node,swap}:{editor:Editor;doc:import('./model').DesignDocument;node:import('./model').DesignNode;swap:boolean}) {
+  const preview=useMemo(()=>{
+    try { return sketchTemplatePreview(doc,node) } catch { return undefined }
+  },[doc,node])
+  return <button type="button" data-template-source={node.id} data-template-has-preview={preview?'true':undefined}
+    onClick={()=>placeSketchTemplate(editor,node.id,{swap})}>
+    {preview && <span className="sketch-template-preview" data-template-preview={node.id} data-template-preview-frame={preview.frameId}>
+      <img src={preview.url} alt="" draggable={false}/>
+    </span>}
+    <span className="sketch-template-name">{node.name}</span><small>{swap?node.height:node.width} × {swap?node.width:node.height}</small>
+  </button>
+}
 
 export function SketchTemplateBrowser({editor,graphic,query='',swap=false,children}:{editor:Editor;graphic:boolean;query?:string;swap?:boolean;children:ReactNode}) {
   const {locale}=usePropertyText(), en=locale==='en'
@@ -35,9 +50,7 @@ export function SketchTemplateBrowser({editor,graphic,query='',swap=false,childr
     </SketchSelect>}
     {current==='builtin' ? children : <section className="sketch-frame-template-list">
       {filtered.map(({node})=>
-        <button key={node.id} type="button" data-template-source={node.id} onClick={()=>placeSketchTemplate(editor,node.id,{swap})}>
-          <span>{node.name}</span><small>{swap?node.height:node.width} × {swap?node.width:node.height}</small>
-        </button>)}
+        <TemplateItem key={node.id} editor={editor} doc={doc} node={node} swap={swap}/>)}
       {!filtered.length && <p className="sketch-template-empty">{en?'No matching templates':'没有匹配的模板'}</p>}
     </section>}
   </>

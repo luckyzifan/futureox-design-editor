@@ -64,6 +64,8 @@ import { modalOwnsKeyboard, editableOwnsKeyboard } from './modal-keyboard'
 import { requestSketchSelectionReplacement, sketchReplaceCommands } from './sketch-replace-selection'
 import { requestSketchSymbolDialog } from './sketch-symbol'
 import { requestMakeGrid } from './sketch-make-grid'
+import { markSketchSvgGraphic } from './sketch-graphic'
+import { readSketchNodeBinding } from './sketch-node-bindings'
 import { requestLayoutSuggestion } from './layout-suggestion-request'
 import { requestExportSelected } from './export-request'
 import { requestCheckDesigns } from './check-designs-request'
@@ -1577,6 +1579,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           const importedRootId = imported.document.pages[0]?.children[0]
           if (!importedRootId || !hasGeometry(importedRootId))
             throw new Error(pasteLocale === 'en' ? 'Clipboard SVG contains no importable layers' : '剪贴板中的 SVG 不包含可导入的图层')
+          if (interfacePreference.getSnapshot().uiMode === 'sketch')
+            markSketchSvgGraphic(imported.document, imported.document.pages[0]?.children ?? [importedRootId])
           if (imported.warnings.length) importedWarnings = imported.warnings
           normalized = packet(imported.document)
         } else if (content.image) {
@@ -1923,6 +1927,57 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
         if (!frame || !canFitFrameContents(before, frame, sketch) || lockedSelectionIds(editor).length) break
         const axes = options.fitAxes ?? ['width', 'height']
+        if (frame.instance) {
+          const source = before.nodes[frame.instance.componentId]
+          const children = frame.children.map(id => before.nodes[id]).filter((child): child is DesignNode => !!child?.visible)
+          if (!source || !children.length) break
+          const content = unionBounds(children.map(child => selectionParentBounds(before, child.id)))
+          let smart: { axis?: number; anchor?: number; minSize?: number; maxSize?: number; leading?: number; trailing?: number } | undefined
+          const rawSmart = readSketchNodeBinding(before, source, 'sketchSmartLayout')
+          if (rawSmart) { try { smart = JSON.parse(rawSmart) } catch { smart = undefined } }
+          let width = frame.width, height = frame.height
+          if (smart && (smart.axis === 0 || smart.axis === 1)) {
+            const axis = smart.axis
+            const leading = typeof smart.leading === 'number' && Number.isFinite(smart.leading) ? smart.leading : 0
+            const trailing = typeof smart.trailing === 'number' && Number.isFinite(smart.trailing) ? smart.trailing : 0
+            const start = axis === 0 ? content.x : content.y
+            const end = axis === 0 ? content.x + content.width : content.y + content.height
+            let target = leading + (end - start) + trailing
+            const minSize = typeof smart.minSize === 'number' && smart.minSize > 0 ? smart.minSize : 0
+            const maxSize = typeof smart.maxSize === 'number' && smart.maxSize > 0 ? smart.maxSize : 0
+            if (minSize > 0) target = Math.max(target, minSize)
+            if (maxSize > 0) target = Math.min(target, maxSize)
+            target = Math.max(0.01, target)
+            if (axis === 0 && axes.includes('width')) width = target
+            else if (axis === 1 && axes.includes('height')) height = target
+          } else {
+            const padding = (frame.layout && frame.layout.mode !== 'none' ? frame.layout : source.layout)?.padding ?? [0, 0, 0, 0]
+            if (axes.includes('width')) width = Math.max(0.01, content.width + padding[1] + padding[3])
+            if (axes.includes('height')) height = Math.max(0.01, content.height + padding[0] + padding[2])
+          }
+          let dx = 0, dy = 0
+          if (smart?.axis === 0 && smart.anchor === 1) dx = (frame.width - width) / 2
+          else if (smart?.axis === 0 && smart.anchor === 2) dx = frame.width - width
+          if (smart?.axis === 1 && smart.anchor === 1) dy = (frame.height - height) / 2
+          else if (smart?.axis === 1 && smart.anchor === 2) dy = frame.height - height
+          const rootOverride = frame.instance.overrides.$root
+          if (width === frame.width && height === frame.height && !dx && !dy &&
+              !rootOverride?.width && !rootOverride?.height) break
+          editor.change('调整尺寸以适应内容', draft => {
+            const target = draft.nodes[frame.id]
+            target.width = width
+            target.height = height
+            if (dx || dy) target.transform = [target.transform[0], target.transform[1], target.transform[2], target.transform[3], target.transform[4] + dx, target.transform[5] + dy]
+            const instance = target.instance
+            const root = instance?.overrides.$root
+            if (instance && root) {
+              delete root.width
+              delete root.height
+              if (!Object.keys(root).length) delete instance.overrides.$root
+            }
+          })
+          break
+        }
         const sizing = { ...defaultSizing(), ...frame.sizing }
         if (frame.kind === 'text') {
           for (const axis of axes) {
@@ -2667,7 +2722,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           if (command === 'style-add-tint' && isTintContainer) {
             if (!target.fills.some(entry => entry.id === 'sketch-instance-tint'))
               target.fills.push({ ...paint('#007aff'), id: 'sketch-instance-tint' })
-          } else target.fills.push(paint(command === 'style-add-tint' ? '#007aff' : '#d9d9d9'))
+          } else {
+            const firstContainerFill = command === 'style-add-fill' && target.fills.length === 0 &&
+              (target.kind === 'frame' || target.kind === 'section')
+            target.fills.push(paint(command === 'style-add-tint' ? '#007aff' : firstContainerFill ? '#ffffff' : '#d9d9d9'))
+          }
         }, command === 'style-add-border' ? '添加描边' : command === 'style-add-tint' ? '添加色调' : '添加填充')
         break
       }

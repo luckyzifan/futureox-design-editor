@@ -11,7 +11,7 @@ export type OperationStatus =
   | { key: 'layersMovedToPage'; pageName: string; layerName?: string; count: number; pageId?: string; nodeIds?: string[] }
   | { key: 'imageImportFailed' | 'designImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'figExportFailed' | 'sketchExportFailed' | 'sketchExportReadyNotices' | 'detachTabWindowOpenFailed' | 'detachTabWindowFailed' | 'mergeWindowsFailed'; error: string }
   | { key: 'toolUnavailable' | 'unknownToolCommand'; commandId: string }
-  | { key: 'emptyClipboard' }
+  | { key: 'emptyClipboard' | 'noCommentsToExport' }
   | { key: 'codeCopied'; format: 'tailwind' | 'swiftui' | 'compose' }
   | { key: 'sketchLibrarySourceUnavailable' | 'sketchLibraryWorkspaceUnavailable' | 'sketchLibraryImported' | 'sketchLibraryUpdated' }
   | { key: 'sketchLibraryImportFailed' | 'sketchLibraryUninstallFailed'; error?: string }
@@ -54,6 +54,7 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'diskRestored': return 'Reverted to the last saved version on disk'
     case 'switchDuringDrag': return 'Finish dragging or press Esc to cancel before switching documents.'
     case 'emptyClipboard': return 'The clipboard has no layers, images, or text to paste'
+    case 'noCommentsToExport': return 'No comments to export'
     case 'codeCopied': return `Copied ${status.format === 'tailwind' ? 'Tailwind CSS HTML' : status.format === 'swiftui' ? 'SwiftUI code' : 'Jetpack Compose code'}.`
     case 'sketchLibrarySourceUnavailable': return 'The library source file is not available. Relocate the .sketch file first.'
     case 'sketchLibraryWorkspaceUnavailable': return 'Editing a library requires the local desktop workspace.'
