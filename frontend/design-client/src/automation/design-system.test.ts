@@ -689,8 +689,18 @@ describe('compound mode migration inheritance', () => {
     const recolored = apply(renamed.document, 'variable.setValue', { variableId: id, mode: 'Default', value: '#445566' })
     expect((recolored.document.designSystem!.sketchContainers!.sharedSwatches as { objects: { do_objectID: string; name: string; value?: { red?: number } }[] }).objects
       .find(entry => entry.do_objectID === id)?.value?.red).toBeCloseTo(0x44 / 255, 6)
+    const beforeDelete = recolored.document.designSystem!
+    const { [id]: deletedMapping, ...remainingMappings } = beforeDelete.sketchContainers!.sketchSwatchVariables!
+    expect(deletedMapping).toBe(id)
+    expect(remainingMappings.brand).toBeDefined()
+    const remainingSwatches = (beforeDelete.sketchContainers!.sharedSwatches as { objects: { do_objectID: string }[] }).objects
+      .filter(entry => entry.do_objectID !== id)
+    expect(remainingSwatches.length).toBeGreaterThan(0)
     const deleted = apply(recolored.document, 'variable.delete', { variableId: id })
-    expect(deleted.document.designSystem!.sketchContainers!.sketchSwatchVariables).toBeUndefined()
-    expect((deleted.document.designSystem!.sketchContainers!.sharedSwatches as { objects: unknown[] }).objects).toEqual([])
+    const deletedSystem = deleted.document.designSystem!
+    expect(deletedSystem.variables[id]).toBeUndefined()
+    expect(deletedSystem.variables.brand).toEqual(beforeDelete.variables.brand)
+    expect(deletedSystem.sketchContainers!.sketchSwatchVariables).toEqual(remainingMappings)
+    expect((deletedSystem.sketchContainers!.sharedSwatches as { objects: { do_objectID: string }[] }).objects).toEqual(remainingSwatches)
   })
 })
