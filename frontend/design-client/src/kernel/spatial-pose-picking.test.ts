@@ -3,7 +3,8 @@ import { freezeOwnedDocument } from '../immutable-document'
 import { blank, node, type DesignDocument, type Matrix } from '../model'
 import { poseDocumentSource, producePoseDocument } from '../pose-document'
 import { Editor } from '../engine'
-import { spatial_projections_json } from '../generated/design-kernel/design_kernel'
+import * as kernel from '../generated/design-kernel/design_kernel'
+const { spatial_projections_json } = kernel
 import { interactionPatchedDocument } from './interaction-document-source'
 import { kernelSpatialDocument, kernelSpatialSelectionCorners } from './picking'
 
@@ -21,10 +22,10 @@ function fixture() {
 // Observe only the actual handoff of this snapshot to WASM. The cold
 // reference below uses the original full-document entry without a receipt.
 function fullHandoffs(doc: DesignDocument) {
-  const spy = vi.spyOn(JSON, 'stringify')
+  const spy = vi.spyOn(kernel, 'spatial_projections_json')
   try {
     kernelSpatialDocument(doc)
-    return spy.mock.calls.filter(([input]) => input === doc).length
+    return spy.mock.calls.length
   } finally { spy.mockRestore() }
 }
 
