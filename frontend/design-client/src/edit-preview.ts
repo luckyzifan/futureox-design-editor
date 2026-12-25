@@ -41,9 +41,9 @@ export function supportsEditPreview(doc: DesignDocument, pageId?: string): boole
   ))
 }
 
-/** A retained SVG definition can translate without reconstructing the React
- * document. Backdrop effects embed world-space captures, and derived layout
- * or boolean geometry must keep the regular transactional preview. */
+/** A retained SVG definition can translate or rotate without reconstructing the
+ * React document. Backdrop effects embed world-space captures, and derived
+ * layout or boolean geometry must keep the regular transactional preview. */
 export function retainedSvgMove(document: DesignDocument, pageId: string, ids: readonly string[], support?: EditPreviewSupport) {
   if (ids.length !== 1) return null
   const supported = support?.document === document && support.pageId === pageId
@@ -60,16 +60,60 @@ export function retainedSvgMove(document: DesignDocument, pageId: string, ids: r
   // Only a backdrop INSIDE the moved subtree changes its world-to-local
   // capture transform. Stationary backdrops reference the retained visual
   // definition and follow it automatically (Scene keeps that capture source).
+  // Rotation also stays off nodes whose SVG filter/fade depends on inverse(matrix).
+  let rotatable = true
   const pending = [id], seen = new Set<string>()
   while (pending.length) {
-    const at = pending.pop()!, n = projectedNode(document, at)
-    if (!n?.visible || seen.has(at)) continue
+    const at = pending.pop()
+    if (!at || seen.has(at)) continue
+    const n = projectedNode(document, at)
+    if (!n?.visible) continue
     seen.add(at)
     if (n.effects.some(e => e.visible && ['background-blur', 'glass'].includes(e.kind))) return null
+    if (n.sketchFade?.enabled || n.effects.some(e => e.visible &&
+      (e.kind === 'shadow' || e.kind === 'inner-shadow') && ((e.x || 0) !== 0 || (e.y || 0) !== 0))) {
+      rotatable = false
+    }
     pending.push(...n.children)
   }
+  const parentId = parents.get(id)
   return { id, source: document, matrix: worldMatrix(document, id, parents),
-    parentMatrix: worldMatrix(document, parents.get(id)!, parents) }
+    parentMatrix: parentId ? worldMatrix(document, parentId, parents) : [1, 0, 0, 1, 0, 0] as const,
+    rotatable }
+}
+
+/** Whether a direct-DOM retained SVG drag can keep moving `id` in its starting
+ * parent and defer reparenting into `moveTarget.target` until pointer release
+ * (which commits the exact reparented placement). Fails closed whenever either
+ * parent clips, reflows layout, alters compositing/effects/masks, or belongs
+ * to a component/instance/boolean container. */
+export function canDeferRetainedMoveReparent(
+  document: DesignDocument,
+  pageId: string,
+  id: string,
+  moveTarget: { target: string; moving: readonly string[] } | undefined,
+  parents: ReadonlyMap<string, string>,
+  force = false,
+): boolean {
+  if (force || !moveTarget || moveTarget.moving.length !== 1 || moveTarget.moving[0] !== id) return false
+  const transparentContainer = (containerId: string | undefined): boolean => {
+    if (!containerId || containerId === pageId) return true
+    const container = projectedNode(document, containerId)
+    if (!container?.visible) return false
+    if (container.kind !== 'section' && container.kind !== 'frame' && container.kind !== 'group') return false
+    if (container.clip || container.mask || container.booleanOperation || container.opacity !== 1 ||
+        !['normal', 'pass-through'].includes(container.blend) ||
+        (container.layout && container.layout.mode !== 'none') ||
+        container.instance || container.instanceOrigin || container.component || container.componentSet ||
+        container.repeat || container.spatial || container.sketchFade ||
+        container.effects.some(effect => effect.visible) ||
+        Object.keys(container.bindings || {}).length || Object.keys(container.variableModes || {}).length) return false
+    return !container.children.some(childId => {
+      const child = projectedNode(document, childId)
+      return !!child?.visible && !!child.mask
+    })
+  }
+  return transparentContainer(parents.get(id)) && transparentContainer(moveTarget.target)
 }
 
 export function movePreviewPlan(document: DesignDocument, pageId: string, ids: readonly string[]) {

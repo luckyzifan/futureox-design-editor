@@ -492,7 +492,8 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
             : label.color === '#73778b' && darkCanvas ? '#a8a8b0' : label.color
           const shown = gpuOverlay ? 0 : 1
           return (
-            <g key={entry.id} data-frame-title-owner={entry.id}>
+            <g key={entry.id} data-frame-title-owner={entry.id}
+              data-frame-title-ancestors={entry.ancestors.length ? entry.ancestors.join(' ') : undefined}>
               <g transform={matrixString(rebasedMatrix(chromeEntry.matrix))}>
                 {section && !section.fills.length && !section.strokes.length && !section.effects.length && (
                   <rect

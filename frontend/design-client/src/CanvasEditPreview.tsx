@@ -8,10 +8,13 @@ import { matrixString } from './geometry'
 import { useDevicePixelRatio, type ExactPresentation } from './kernel/presentation'
 import { retainedCaptureMatches, retainedFrameMatches, retainedPixelOffset } from './edit-preview-pixels'
 import { authoredPageDocument } from './sketch-appearance'
+import { moveCanvasFeedback, restoreCanvasFeedbackTransforms } from './canvas-move-feedback'
+import { screenWarp } from './gesture-follow'
+import type { InteractionPoseFeedback } from './kernel/interaction-layers'
 import type { CanvasSceneBorrow } from './canvas-scene-snapshots'
 const EditScene = memo(Scene)
 const PREVIEW_WARM_QUIET_MS = 150
-export type RetainedMoveControl = { apply(document: DesignDocument, id: string, transform: Matrix): boolean; covers(document: DesignDocument, selection: string[], view: CanvasCamera): boolean; restore(): void }
+export type RetainedMoveControl = { apply(document: DesignDocument, id: string, transform: Matrix, worldDelta?: Matrix): boolean; covers(document: DesignDocument, selection: string[], view: CanvasCamera): boolean; restore(): void }
 
 /** Warm immutable paths before the first gesture, then update the browser's
  * composited vector scene at input cadence while the exact worker catches up.
@@ -27,6 +30,10 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
   const retainedHost = useRef<HTMLDivElement>(null)
   const movedOverlays = useRef(new Map<SVGElement, string>())
   const movedDefinitions = useRef(new Map<SVGElement, string>())
+  const directMoveActive = useRef(false)
+  const directFeedback = useRef<{ id: string; offset: InteractionPoseFeedback } | null>(null)
+  const viewRef = useRef(view)
+  viewRef.current = view
   const vectorHost = useRef<SVGSVGElement>(null)
   const selectionKey = JSON.stringify(selection)
   // The support receipt is only a cache-miss hint. New current-document
@@ -96,8 +103,9 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
     const restore = () => {
       for (const [element, transform] of movedDefinitions.current) element.setAttribute('transform', transform)
       movedDefinitions.current.clear()
-      for (const [element, transform] of movedOverlays.current) element.style.transform = transform
-      movedOverlays.current.clear()
+      restoreCanvasFeedbackTransforms(movedOverlays.current)
+      directMoveActive.current = false
+      directFeedback.current = null
       if (host.current) { host.current.style.visibility = currentVisibility.current ? 'visible' : 'hidden'; host.current.dataset.directMove = 'false' }
     }
     control.current = {
@@ -107,35 +115,53 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
           retainedCaptureMatches(retainedCurrent, camera, size, pixelRatio) &&
           retainedPixelOffset(offsetFor(current), camera.zoom, pixelRatio) !== null
       },
-      apply(current, id, transform) {
+      apply(current, id, transform, worldDelta) {
         const started = import.meta.env.DEV ? performance.now() : 0
         if (!host.current) return false
-        let offset: { x: number; y: number } | null = null
-        if (retainedCurrent && retainedOffset && id === retainedCurrent.plan.id && retainedHost.current && offsetFor(current)) {
-          offset = retainedPixelOffset(retainedBoardTransformOffset(retainedCurrent.plan, transform), view.zoom, pixelRatio)
-          if (offset) retainedCurrent.pixels.foreground.style.transform = `translate(${offset.x * view.zoom}px,${offset.y * view.zoom}px)`
+        let feedbackOffset: InteractionPoseFeedback | null = null
+        if (!worldDelta && retainedCurrent && retainedOffset && id === retainedCurrent.plan.id && retainedHost.current && offsetFor(current)) {
+          const offset = retainedPixelOffset(retainedBoardTransformOffset(retainedCurrent.plan, transform), view.zoom, pixelRatio)
+          if (offset) {
+            retainedCurrent.pixels.foreground.style.transform = `translate(${offset.x * view.zoom}px,${offset.y * view.zoom}px)`
+            feedbackOffset = { x: offset.x, y: offset.y }
+            host.current.dataset.directMoveKind = 'board'
+          }
         }
-        if (!offset && retainedSvgReady && svgPlan?.id === id &&
-          (current === svgPlan.source || current === authoredPageDocument(svgPlan.source)) && vectorHost.current &&
-          transform.slice(0, 4).every((value, i) => value === current.nodes[id].transform[i])) {
-          const definition = vectorHost.current.querySelector<SVGElement>(`[data-edit-node="${CSS.escape(id)}"]`)
-          if (!definition) return false
-          if (!movedDefinitions.current.has(definition)) movedDefinitions.current.set(definition, definition.getAttribute('transform') || '')
-          definition.setAttribute('transform', matrixString(transform))
-          const old = current.nodes[id].transform, parent = svgPlan.parentMatrix
-          const dx = transform[4] - old[4], dy = transform[5] - old[5]
-          offset = { x: parent[0] * dx + parent[2] * dy, y: parent[1] * dx + parent[3] * dy }
-          host.current.dataset.directMoveKind = 'svg'
+        if (!feedbackOffset && retainedSvgReady && svgPlan?.id === id &&
+          (current === svgPlan.source || current === authoredPageDocument(svgPlan.source)) && vectorHost.current) {
+          const node = current.nodes[id]
+          const pureTranslation = !worldDelta && !!node && transform.slice(0, 4).every((value, i) => value === node.transform[i])
+          const directRotate = !!worldDelta && svgPlan.rotatable &&
+            transform.length === 6 && transform.every(Number.isFinite) &&
+            worldDelta.length === 6 && worldDelta.every(Number.isFinite)
+          if (pureTranslation || directRotate) {
+            const definition = vectorHost.current.querySelector<SVGElement>(`[data-edit-node="${CSS.escape(id)}"]`)
+            if (!definition) return false
+            if (!movedDefinitions.current.has(definition)) movedDefinitions.current.set(definition, definition.getAttribute('transform') || '')
+            definition.setAttribute('transform', matrixString(transform))
+            if (directRotate) {
+              const camera = viewRef.current
+              const screenMatrix = camera.zoom > 16 ? screenWarp(camera, worldDelta) ?? undefined : undefined
+              feedbackOffset = {
+                x: 0,
+                y: 0,
+                matrix: worldDelta,
+                rotationFromStart: worldDelta,
+                ...(screenMatrix ? { screenMatrix } : {}),
+              }
+            } else {
+              const old = node.transform, parent = svgPlan.parentMatrix
+              const dx = transform[4] - old[4], dy = transform[5] - old[5]
+              feedbackOffset = { x: parent[0] * dx + parent[2] * dy, y: parent[1] * dx + parent[3] * dy }
+            }
+            host.current.dataset.directMoveKind = 'svg'
+          }
         }
-        if (!offset) return false
+        if (!feedbackOffset) return false
+        directMoveActive.current = true
+        directFeedback.current = { id, offset: feedbackOffset }
         host.current.style.visibility = 'visible'; host.current.dataset.directMove = 'true'
-        const elements = sourceHost.current?.querySelectorAll<SVGElement>('[data-testid="canvas-selection-outline"],[data-testid="canvas-selection-member"],[data-testid="canvas-selection-size"],[data-testid="canvas-selection-name"],[data-testid^="resize-"],[data-selection-resize-inset],[data-testid^="rotate-"],[data-testid="rotation-origin"],[data-testid^="corner-radius-"],[data-testid^="shape-"],[data-testid="material-handles"]') || []
-        for (const element of elements) {
-          if (!movedOverlays.current.has(element)) movedOverlays.current.set(element, element.style.transform)
-          const screenGroup = element.closest<SVGElement>('.selection-screen-chrome')
-          const scale = screenGroup ? view.zoom : 1
-          element.style.transform = `translate(${offset.x * scale}px,${offset.y * scale}px)`
-        }
+        if (sourceHost.current) moveCanvasFeedback(sourceHost.current, [id], feedbackOffset, movedOverlays.current)
         if (import.meta.env.DEV) {
           directSamples.current.push(performance.now() - started)
           if (directSamples.current.length > 60) directSamples.current.splice(0, directSamples.current.length - 60)
@@ -146,6 +172,11 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
     }
     return () => { restore(); control.current = null }
   }, [retained, retainedCurrent, document, retainedDocumentOffset, retainedOffset?.x, retainedOffset?.y, visible, view.zoom, size.width, size.height, pixelRatio, control, sourceHost, svgPlan, retainedSvgReady])
+  useLayoutEffect(() => {
+    if (!directMoveActive.current || !directFeedback.current || !sourceHost.current) return
+    if (host.current) host.current.style.visibility = 'visible'
+    moveCanvasFeedback(sourceHost.current, [directFeedback.current.id], directFeedback.current.offset, movedOverlays.current)
+  })
   useLayoutEffect(() => {
     if (!retained || !retainedHost.current || !retainedOffset) return
     const { background, foreground, crop, width, height } = retained.pixels
@@ -184,7 +215,7 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
     </svg>
   }
   return <div ref={host} data-testid="canvas-edit-preview" data-active={String(visible && hasContent)} data-can-capture={String(canCapture)} data-layered={String(!!offset)} data-retained-board={String(!!retainedOffset)} aria-hidden="true"
-    style={{ position: 'absolute', inset: 0, overflow:'hidden', pointerEvents: 'none', visibility: visible && hasContent ? 'visible' : 'hidden',
+    style={{ position: 'absolute', inset: 0, overflow:'hidden', pointerEvents: 'none', visibility: (visible || directMoveActive.current) && hasContent ? 'visible' : 'hidden',
       background: document.pages.find(p => p.id === pageId)?.background || '#ffffff' }}>
     {retainedOffset ? <div ref={retainedHost}/> : svgPlan && warmedBox && document === baseDocument && (retainedSvgReady || !visible) ?
       <svg ref={vectorHost} width={size.width} height={size.height} style={{position:'absolute',inset:0,overflow:'visible'}}>
