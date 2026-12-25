@@ -1285,7 +1285,7 @@ export function LinuxFontStyleMenu({
       ref={menu}
       role="listbox"
       aria-label={label}
-      className="figma-font-style-menu"
+      className={`figma-font-style-menu figma-font-style-menu-${variant}`}
       style={{ left: placement.left, top: placement.top, width: placement.width, maxHeight: placement.maxHeight }}
       onMouseLeave={() => emitHover(null)}
       onKeyDown={event => {
