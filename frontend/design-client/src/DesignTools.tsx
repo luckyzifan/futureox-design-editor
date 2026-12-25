@@ -797,32 +797,34 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         </div>
                       )}
                       {e.trigger === 'after-delay' && (
-                        <input
+                        <DraftInput
+                          editor={editor}
+                          forwardHistoryKeys
+                          revertOnInvalid
                           aria-label={tr('延迟毫秒')}
                           type="number"
                           min={0}
-                          value={e.delayMs || 0}
-                          onChange={(ev) =>
-                            interaction(i, (e) => {
-                              e.delayMs = Number(ev.target.value)
-                            })
-                          }
+                          max={1000000}
+                          value={String(e.delayMs ?? 0)}
+                          normalize={raw => raw.trim() === '' ? '0' : String(Number(raw))}
+                          validate={raw => Number.isFinite(Number(raw)) && Number(raw)>=0 && Number(raw)<=1000000}
+                          onCommit={raw => interaction(i, (e) => { e.delayMs = Number(raw) })}
                         />
                       )}
                       {e.trigger === 'on-media-hit' && (
-                        <input
+                        <DraftInput
+                          editor={editor}
+                          forwardHistoryKeys
+                          revertOnInvalid
                           data-testid="prototype-media-hit-time"
                           aria-label={locale === 'en' ? 'Media hit time (ms)' : '媒体触发时间(ms)'}
                           type="number"
                           min={0}
-                          max={86400000}
-                          value={e.mediaHitTimeMs ?? 0}
-                          onChange={(ev) =>
-                            interaction(i, (e) => {
-                              const parsed = Number(ev.target.value)
-                              if (Number.isFinite(parsed) && parsed >= 0) e.mediaHitTimeMs = parsed
-                            })
-                          }
+                          max={1000000}
+                          value={String(e.mediaHitTimeMs ?? 0)}
+                          normalize={raw => raw.trim() === '' ? '0' : String(Number(raw))}
+                          validate={raw => Number.isInteger(Number(raw)) && Number(raw)>=0 && Number(raw)<=1000000}
+                          onCommit={raw => interaction(i, (e) => { e.mediaHitTimeMs = Number(raw) })}
                         />
                       )}
                       <label>
@@ -1237,21 +1239,23 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           })()}
                           <label className="prototype-inline-field">
                             <span>{locale === 'en' ? 'Duration (ms)' : '时长 (ms)'}</span>
-                            <input
+                            <DraftInput
+                              editor={editor}
+                              forwardHistoryKeys
+                              revertOnInvalid
                               aria-label={tr('过渡毫秒')}
                               type="number"
                               min={0}
                               max={10000}
                               placeholder="300"
-                              value={a.durationMs ?? ''}
+                              value={a.durationMs === undefined ? '' : String(a.durationMs)}
                               disabled={a.transitionStyle === 'none' || !!a.transitionDurationVar}
-                              onChange={(ev) =>
-                                interaction(i, (e) => {
-                                  const raw = ev.target.value.trim()
-                                  if (raw === '') delete e.actions[j].durationMs
-                                  else e.actions[j].durationMs = Number(raw)
-                                })
-                              }
+                              normalize={raw => raw.trim() === '' ? '' : String(Number(raw))}
+                              validate={raw => raw === '' || (Number.isFinite(Number(raw)) && Number(raw)>=0 && Number(raw)<=10000)}
+                              onCommit={raw => interaction(i, (e) => {
+                                if (raw === '') delete e.actions[j].durationMs
+                                else e.actions[j].durationMs = Number(raw)
+                              })}
                             />
                           </label>
                           <label className="prototype-inline-field">
