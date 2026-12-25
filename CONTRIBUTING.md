@@ -11,7 +11,7 @@
 ## 找到一个合适的起点
 
 - 在 [Issues](https://github.com/luckyzifan/futureox-design-editor/issues) 查找已有讨论，避免重复报告。
-- [路线图](docs/ROADMAP.md)说明当前重点。[2026-12-08 对照](docs/verification/ISSUE_INDEX_91_20261208.zh-CN.md)列出索引 [#91](https://github.com/luckyzifan/futureox-design-editor/issues/91) 在当前 main 上仍开放和已关闭的条目。
+- [路线图](docs/ROADMAP.md)说明当前重点。[2026-12-23 跟踪单核对](docs/verification/TRACKER_AUDIT_1696_91_131_20261223.zh-CN.md)列出 [#91](https://github.com/luckyzifan/futureox-design-editor/issues/91)、[#131](https://github.com/luckyzifan/futureox-design-editor/issues/131) 与 [#1696](https://github.com/luckyzifan/futureox-design-editor/issues/1696) 在当前主线上的最新开闭与未关闭门禁。
 - 认领前可以在 Issue 中说明你的思路。较大的功能、依赖或架构调整，先讨论方向。
 - 不必修改代码：清晰的复现步骤、原创最小样例和文档修正同样有帮助。
 
@@ -25,9 +25,10 @@
 
 | 改动范围 | 先读 |
 | --- | --- |
+| 整体架构、数据流转、开发与隔离分支流程 | [架构与数据流转](docs/ARCHITECTURE.zh-CN.md) · [开发流程与验证指南](docs/DEV_WORKFLOW.zh-CN.md) |
 | 界面、文档、项目结构 | [文档索引](docs/README.md) |
-| 内核、文件、存储与跨平台边界 | [仓库合约（可执行检查）](scripts/check-repo-contracts.mjs) |
-| 画布、渲染、交互或性能 | [渲染开关与精度不变量](frontend/design-client/src/kernel/render-flag-policy.ts) |
+| 内核、文件、存储与跨平台边界 | [仓库合约（可执行检查）](scripts/check-repo-contracts.mjs) · [多语言与着色器边界](docs/LANGUAGE_BOUNDARIES.zh-CN.md) |
+| 画布、渲染、交互或性能 | [渲染开关与精度不变量](frontend/design-client/src/kernel/render-flag-policy.ts) · [渲染优先规范](.agents/skills/futureox-rendering-first/SKILL.md) |
 | 自动化与 MCP | [MCP 说明](frontend/design-mcp/README.md) |
 
 ## 提交一个范围清晰的 PR
@@ -67,7 +68,7 @@ Rust 修改后，使用 `bun run --cwd frontend/design-client build:kernel:reuse
 
 Thank you for helping build Futureox Design. Code, design feedback, reproductions, documentation, and translations are all welcome. Keep discussions respectful, specific, and focused on the work.
 
-Start with the [open issues](https://github.com/luckyzifan/futureox-design-editor/issues), [roadmap](docs/ROADMAP.md#english), and the [8 Dec 2026 reading](docs/verification/ISSUE_INDEX_91_20261208.zh-CN.md) of [issue index #91](https://github.com/luckyzifan/futureox-design-editor/issues/91). Describe your approach before a substantial feature or architecture change. A clear reproduction or an original minimal fixture is a useful contribution on its own.
+Start with the [open issues](https://github.com/luckyzifan/futureox-design-editor/issues), [roadmap](docs/ROADMAP.md#english), and the [2026-12-23 tracker audit](docs/verification/TRACKER_AUDIT_1696_91_131_20261223.zh-CN.md) covering [#91](https://github.com/luckyzifan/futureox-design-editor/issues/91), [#131](https://github.com/luckyzifan/futureox-design-editor/issues/131), and [#1696](https://github.com/luckyzifan/futureox-design-editor/issues/1696). Describe your approach before a substantial feature or architecture change. A clear reproduction or an original minimal fixture is a useful contribution on its own.
 
 Follow the [quick start](README.md#quick-start). Use the pinned Rust toolchain and `wasm-bindgen-cli 0.2.130`; install each frontend package from its own lockfile. See the [desktop guide](frontend/design-desktop/README.md#develop-and-test) for Electron.
 
@@ -75,6 +76,6 @@ Fork the repository, branch from current `main`, and keep each PR focused on one
 
 For documentation, check facts, links, and formatting. For behavior changes, demonstrate the regression on the baseline and the fix on the candidate with the same input. Rebuild WASM and native artifacts after Rust changes. Report passes, failures, skips, and checks you could not run. Preserve the executable check and its result in Markdown. Clear transient outputs after review. Testing requirements · [Test commands](testing/README.md)
 
-Read the architecture guide, development contract, and the relevant rendering or MCP contract before changing those boundaries. Keep temporary outputs and personal configuration out of commits. Use original, redistributable fixtures with documented provenance.
+Read the [architecture & data flow guide](docs/ARCHITECTURE.zh-CN.md), [dev workflow & verification guide](docs/DEV_WORKFLOW.zh-CN.md), [AGENTS.md](AGENTS.md), and the relevant rendering or MCP contract before changing those boundaries. Keep temporary outputs and personal configuration out of commits. Use original, redistributable fixtures with documented provenance.
 
 Keep [README.md](README.md) and [README.zh-CN.md](README.zh-CN.md) aligned. Use the product name **Futureox Design** and the GitHub repository `luckyzifan/futureox-design-editor`. Keep search terms such as Rust, vector editor, UI design, and Figma alternative consistent with the actual features and development stage, and separate implemented behavior, verified scope, and plans. Screenshots should show the current application with original examples and reuse the existing brand assets.

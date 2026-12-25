@@ -65,6 +65,12 @@ export function DocumentHistoryDialog({
   const en = locale === 'en'
   const tx = (zh: string, enText: string) => (en ? enText : zh)
   const history = useMemo(() => createDocumentHistory(session), [session])
+  const desktop = history.route === 'desktop'
+  const readOnly = readOnlyProp === true || (desktop && (
+    session?.status?.fileReadonly === true
+    || session?.status?.workspaceObserver === true
+    || session?.isReadOnlyDocument?.(documentId) === true
+  ))
   const [page, setPage] = useState<{
     entries: HistoryEntry[]
     hasMore: boolean
@@ -82,7 +88,7 @@ export function DocumentHistoryDialog({
   const [compareFrom, setCompareFrom] = useState<number | ''>('')
   const [compareTo, setCompareTo] = useState<number | ''>('')
   const [milestonesOnly, setMilestonesOnly] = useState(false)
-  const [creatingMilestone, setCreatingMilestone] = useState(Boolean(initialCreateMilestone))
+  const [creatingMilestone, setCreatingMilestone] = useState(Boolean(initialCreateMilestone) && !readOnly)
   const initialCompareRef = useRef(Boolean(initialCompare))
   const [milestoneTitle, setMilestoneTitle] = useState('')
   const [milestoneNote, setMilestoneNote] = useState('')
@@ -125,8 +131,14 @@ export function DocumentHistoryDialog({
   const cancelInlineFormRef = useRef(cancelInlineForm)
   cancelInlineFormRef.current = cancelInlineForm
   useEffect(() => {
-    if (initialCreateMilestone) setCreatingMilestone(true)
-  }, [initialCreateMilestone])
+    if (initialCreateMilestone && !readOnly) setCreatingMilestone(true)
+  }, [initialCreateMilestone, readOnly])
+  useEffect(() => {
+    if (!readOnly) return
+    setCreatingMilestone(false)
+    setEditingRevision(null)
+    setPending(null)
+  }, [readOnly])
   const prevCreatingRef = useRef(creatingMilestone)
   const prevEditingRef = useRef(editingRevision)
   useEffect(() => {
@@ -149,8 +161,6 @@ export function DocumentHistoryDialog({
     window.addEventListener('keydown', onWindowKeyDown)
     return () => window.removeEventListener('keydown', onWindowKeyDown)
   }, [preview])
-  const desktop = history.route === 'desktop'
-  const readOnly = desktop && (readOnlyProp === true || session?.status?.fileReadonly === true)
   const visibleEntries = useMemo(
     () => (page?.entries ?? []).filter(entry => !milestonesOnly || Boolean(entry.isMilestone || entry.milestoneTitle)),
     [page, milestonesOnly],
@@ -502,7 +512,7 @@ export function DocumentHistoryDialog({
               </div>
             </div>
           )}
-          {pending !== null && (
+          {pending !== null && !readOnly && (
             <div ref={confirmation} className="dialog-card" role="alertdialog" aria-modal="true"
               aria-label={tr('确认恢复历史版本')} aria-describedby={descriptionId}
               onKeyDown={event => modalKeyDown(event, dismiss)}>
@@ -629,7 +639,7 @@ export function DocumentHistoryDialog({
                     {tr('恢复此版本')}
                   </button>
                   </div>
-                  {editingThis && (
+                  {editingThis && !readOnly && (
                     <form
                       style={{ flexBasis: '100%', display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}
                       onSubmit={e => {

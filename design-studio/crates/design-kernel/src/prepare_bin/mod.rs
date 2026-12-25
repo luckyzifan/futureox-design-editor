@@ -256,7 +256,8 @@ pub fn main_with_args(
                 else {
                     continue;
                 };
-                let request: Request = serde_json::from_slice(&frame).map_err(|e| e.to_string())?;
+                let request: Request =
+                    crate::scene_store::parse_json_slice(&frame).map_err(|e| e.to_string())?;
                 if request.id == 0 || request.args.len() > 3 {
                     return Err("Invalid preparation request".into());
                 }

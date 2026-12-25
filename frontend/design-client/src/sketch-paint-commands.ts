@@ -1,7 +1,7 @@
 import type { Editor } from './engine'
 import { cloneValue } from './draft'
-import { stroke, uid, type DesignNode, type Paint, type Stroke } from './model'
-import { SKETCH_INSTANCE_TINT_ID } from './sketch-tint-fills'
+import { stroke, uid, type DesignDocument, type DesignNode, type Paint, type Stroke } from './model'
+import { isPlainSketchGroupTintHost, SKETCH_INSTANCE_TINT_ID } from './sketch-tint-fills'
 
 function uniformTextRunColor(node: DesignNode): string | undefined | 'mixed' {
   const runs = node.textRuns
@@ -15,7 +15,7 @@ function uniformTextRunColor(node: DesignNode): string | undefined | 'mixed' {
   return shared
 }
 
-const isTint = (paint: Paint) => paint.id === SKETCH_INSTANCE_TINT_ID
+const isTint = (paint: { id?: string }) => paint.id === SKETCH_INSTANCE_TINT_ID
 
 function effectiveStrokeVisible(border: Stroke) {
   return border.visible && border.paint.visible
@@ -23,6 +23,7 @@ function effectiveStrokeVisible(border: Stroke) {
 
 function supportsPaintSwap(node: DesignNode) {
   return node.kind !== 'line' && node.kind !== 'slice' &&
+    !isPlainSketchGroupTintHost(node) &&
     uniformTextRunColor(node) !== 'mixed'
 }
 
@@ -58,41 +59,79 @@ function remapBindingPath(path: string, target: BindingTarget): string | undefin
   return `strokes.${target.index}.paint${rest.replace(/^\.paint/, '')}`
 }
 
+const RECEIPT_BINDING_RE = /^(sketchSwatchID|sketchAdaptableColor|sketchColorModel)\.(fill|border)\.(\d+)(\..*)?$/
+
+function remapReceiptBindingPath(
+  path: string,
+  fillTargets: Map<number, BindingTarget>,
+  strokePaintTargets: Map<number, BindingTarget>,
+): string | undefined | null {
+  const match = RECEIPT_BINDING_RE.exec(path)
+  if (!match) return null
+  const [, receipt, slotKind, rawIndex, rest = ''] = match
+  const target = slotKind === 'fill'
+    ? fillTargets.get(Number(rawIndex))
+    : strokePaintTargets.get(Number(rawIndex))
+  if (!target || target.kind === 'dropped') return undefined
+  const nextSlotKind = target.kind === 'fills' ? 'fill' : 'border'
+  return `${receipt}.${nextSlotKind}.${target.index}${rest}`
+}
+
 function remapNodeBindings(
   node: DesignNode,
   fillTargets: Map<number, BindingTarget>,
   strokePaintTargets: Map<number, BindingTarget>,
   strokeGeometryTargets: Map<number, BindingTarget>,
+  doc?: DesignDocument,
 ) {
-  if (!node.bindings) return
-  const next: Record<string, string> = {}
-  for (const [path, variableId] of Object.entries(node.bindings)) {
-    const match = /^(fills|strokes)\.(\d+)(\..*)?$/.exec(path)
-    if (!match) {
-      if (!path.startsWith('textRuns.')) next[path] = variableId
-      continue
-    }
-    const index = Number(match[2])
-    const rest = match[3] ?? ''
-    const target = match[1] === 'fills'
-      ? fillTargets.get(index)
-      : rest === '.paint' || rest.startsWith('.paint.')
-        ? strokePaintTargets.get(index)
-        : strokeGeometryTargets.get(index)
-    let mapped: string | undefined
-    if (target) {
-      if (match[1] === 'strokes' && target.kind === 'strokes' && (rest === '.paint' || rest.startsWith('.paint.'))) {
-        mapped = `strokes.${target.index}.paint${rest.slice('.paint'.length)}`
-      } else if (match[1] === 'strokes' && target.kind === 'strokes') {
-        mapped = `strokes.${target.index}${rest}`
-      } else {
-        mapped = remapBindingPath(path, target)
+  if (node.bindings) {
+    const next: Record<string, string> = {}
+    for (const [path, variableId] of Object.entries(node.bindings)) {
+      const receiptMapped = remapReceiptBindingPath(path, fillTargets, strokePaintTargets)
+      if (receiptMapped !== null) {
+        if (receiptMapped) next[receiptMapped] = variableId
+        continue
       }
+      const match = /^(fills|strokes)\.(\d+)(\..*)?$/.exec(path)
+      if (!match) {
+        if (!path.startsWith('textRuns.')) next[path] = variableId
+        continue
+      }
+      const index = Number(match[2])
+      const rest = match[3] ?? ''
+      const target = match[1] === 'fills'
+        ? fillTargets.get(index)
+        : rest === '.paint' || rest.startsWith('.paint.')
+          ? strokePaintTargets.get(index)
+          : strokeGeometryTargets.get(index)
+      let mapped: string | undefined
+      if (target) {
+        if (match[1] === 'strokes' && target.kind === 'strokes' && (rest === '.paint' || rest.startsWith('.paint.'))) {
+          mapped = `strokes.${target.index}.paint${rest.slice('.paint'.length)}`
+        } else if (match[1] === 'strokes' && target.kind === 'strokes') {
+          mapped = `strokes.${target.index}${rest}`
+        } else {
+          mapped = remapBindingPath(path, target)
+        }
+      }
+      if (mapped) next[mapped] = variableId
     }
-    if (mapped) next[mapped] = variableId
+    if (Object.keys(next).length) node.bindings = next
+    else delete node.bindings
   }
-  if (Object.keys(next).length) node.bindings = next
-  else delete node.bindings
+  const metadata = doc?.designSystem?.sketchContainers?.nodeMetadata as
+    Record<string, { bindings?: Record<string, string> }> | undefined
+  const entry = metadata?.[node.id]
+  if (entry?.bindings) {
+    const nextMeta: Record<string, string> = {}
+    for (const [path, value] of Object.entries(entry.bindings)) {
+      const receiptMapped = remapReceiptBindingPath(path, fillTargets, strokePaintTargets)
+      if (receiptMapped === null) nextMeta[path] = value
+      else if (receiptMapped) nextMeta[receiptMapped] = value
+    }
+    if (Object.keys(nextMeta).length) entry.bindings = nextMeta
+    else delete entry.bindings
+  }
 }
 
 /** Sketch converts a translucent gradient fill to a fully opaque gradient border. */
@@ -106,7 +145,7 @@ function paintForBorder(paint: Paint, id: string): Paint {
   }
 }
 
-function swapNodePaints(node: DesignNode) {
+function swapNodePaints(node: DesignNode, doc?: DesignDocument) {
   const oldFills = node.fills
   const oldStrokes = node.strokes
   const enabledFillIndexes = oldFills.map((paint, index) => !isTint(paint) && paint.visible ? index : -1).filter(index => index >= 0)
@@ -181,7 +220,7 @@ function swapNodePaints(node: DesignNode) {
     })
   }
 
-  remapNodeBindings(node, fillTargets, strokePaintTargets, strokeGeometryTargets)
+  remapNodeBindings(node, fillTargets, strokePaintTargets, strokeGeometryTargets, doc)
   node.fills = nextFills
   node.strokes = nextStrokes
   const hadStyle = !!node.styleRefs?.fills || !!node.styleRefs?.strokes
@@ -205,7 +244,7 @@ export function swapSelectionPaints(editor: Editor, rejection: string) {
   editor.change('交换填充和描边', draft => {
     for (const target of targets) {
       const node = draft.nodes[target.id]
-      if (node) swapNodePaints(node)
+      if (node) swapNodePaints(node, draft)
     }
   })
 }
@@ -227,16 +266,23 @@ export function toggleSketchPaintVisibility(editor: Editor, stack: PaintStack) {
     remembered = { session, fills: new Map(), strokes: new Map() }
     hiddenPaint.set(editor, remembered)
   }
+  const editableRows = (node: DesignNode) => {
+    if (stack === 'fills') {
+      if (isPlainSketchGroupTintHost(node)) return []
+      return node.fills.filter(row => !isTint(row))
+    }
+    return node.strokes
+  }
   const targets = editor.topSelection().map(id => doc.nodes[id])
     // A shared-style link never blocks the F shortcut: toggling paint
     // visibility is a local override, so the fill stack always admits it and
     // only a linked Figma stroke-style ref still excludes the border stack.
-    .filter(node => node[stack].length && (stack === 'fills' || !node.styleRefs?.[stack]))
-  const hide = targets.some(node => node[stack].some(row => row.visible))
+    .filter(node => editableRows(node).length && (stack === 'fills' || !node.styleRefs?.[stack]))
+  const hide = targets.some(node => editableRows(node).some(row => row.visible))
   const changes = new Map<string, VisibilityRow[]>()
   const saved = new Map<string, VisibilityRow[]>()
   for (const node of targets) {
-    const rows = node[stack]
+    const rows = editableRows(node)
     if (hide) {
       if (!rows.some(row => row.visible)) continue
       saved.set(node.id, rows.map(({ id, visible }) => ({ id, visible })))
@@ -250,8 +296,10 @@ export function toggleSketchPaintVisibility(editor: Editor, stack: PaintStack) {
   }
   if (!changes.size) return
   editor.updateProperties([...changes.keys()], node => {
-    const next = changes.get(node.id)!
+    const next = changes.get(node.id)
+    if (!next) return
     for (const row of node[stack]) {
+      if (stack === 'fills' && isTint(row)) continue
       const state = next.find(({ id }) => id === row.id)
       if (state) row.visible = state.visible
     }

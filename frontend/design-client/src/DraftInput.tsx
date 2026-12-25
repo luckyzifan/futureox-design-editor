@@ -1,6 +1,7 @@
 import { usePropertyText } from './property-interface-messages'
 import { AppSuggestionInput } from './AppSuggestionInput'
 import { createInputDiagnostics, InputFamily, InputPhase } from './input-diagnostics'
+import { deferBlurForEditableContextMenu } from './EditableContextMenuHost'
 import { modalOwnsKeyboard } from './modal-keyboard'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type InputHTMLAttributes, type MutableRefObject } from 'react'
 import type { Editor } from './engine'
@@ -9,7 +10,7 @@ import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
 
 /** Deferred document field: preserve invalid/conflicting drafts and veto lifecycle boundaries. */
 export function DraftInput({ value, onCommit, validate = () => true, normalize = (value) => value,
-  editor: explicitEditor, diagnosticFamily = InputFamily.generic, selectOnMount, resetRef, revertOnInvalid = false, forwardHistoryKeys = false, suggestions, ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'defaultValue' | 'onChange'> & {
+  editor: explicitEditor, diagnosticFamily = InputFamily.generic, selectOnMount, resetRef, revertOnInvalid = false, revertOnBlur = true, forwardHistoryKeys = false, suggestions, ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'defaultValue' | 'onChange'> & {
   value: string
   onCommit: (value: string) => void
   validate?: (value: string) => boolean
@@ -20,8 +21,10 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
   suggestions?: readonly string[]
   /** Select the whole value once the field is mounted, for fields that replace it. */
   selectOnMount?: boolean
-  /** Revert invalid or rejected edits back to `value` on Enter/blur instead of staying dirty. */
+  /** Revert invalid or rejected edits back to `value` on Enter/commit/blur instead of staying dirty. */
   revertOnInvalid?: boolean
+  /** Revert invalid or rejected edits back to `value` on blur/canvas click instead of deadlocking pending edits. */
+  revertOnBlur?: boolean
   /** Imperative clean-draft reset for callers that apply a draft outside Enter/blur (e.g. ArrowUp/Down). */
   resetRef?: MutableRefObject<(() => void) | null>
   /** Document numeric field: hand a clean draft's ⌘Z/⇧⌘Z to the document
@@ -55,18 +58,21 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
     original.current = value
     latest.current = value
     setDraft(value)
+    if (input.current) {
+      input.current.value = value
+      input.current.setCustomValidity('')
+    }
     session.current = editor?.sessionGeneration
-    input.current?.setCustomValidity('')
     changed()
   }
-  const finish = () => {
+  const finish = (revertInvalid = revertOnInvalid) => {
     if (!dirty()) return true
     if (composing.current) return false
     diagnostic.start()
     const next = normalize(latest.current)
     if (!validate(next) || value !== original.current || (editor && session.current !== editor.sessionGeneration)) {
       diagnostic.valid(false)
-      if (revertOnInvalid) {
+      if (revertInvalid) {
         diagnostic.cancel()
         revertDraft()
         return true
@@ -87,7 +93,7 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
           revertDraft()
           return true
         }
-        if (revertOnInvalid) {
+        if (revertInvalid) {
           diagnostic.finish(false, false)
           revertDraft()
           return true
@@ -97,21 +103,19 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
     }
     diagnostic.finish(changedValue, !!editor || !changedValue)
     original.current = next; latest.current = next; setDraft(next)
-    input.current?.setCustomValidity(''); changed()
-    return true
-  }
-  const commit = useRef(finish); commit.current = finish
-  const reset = () => {
-    composing.current = false
-    original.current = value
-    latest.current = value
-    setDraft(value)
     if (input.current) {
-      input.current.value = value
+      input.current.value = next
       input.current.setCustomValidity('')
     }
-    session.current = editor?.sessionGeneration
     changed()
+    return true
+  }
+  const settlesOnBlur = revertOnInvalid || revertOnBlur
+  const commit = useRef(() => finish(revertOnInvalid)); commit.current = () => finish(revertOnInvalid)
+  const blurCommit = useRef(() => finish(settlesOnBlur)); blurCommit.current = () => finish(settlesOnBlur)
+  const reset = () => {
+    composing.current = false
+    revertDraft()
   }
   const resetCallback = useRef(reset); resetCallback.current = reset
   useLayoutEffect(() => {
@@ -125,9 +129,10 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
   useLayoutEffect(() => { if (selectOnMount) input.current?.select() }, [selectOnMount])
   useEffect(() => editor ? registerPendingEdit(editor, {
     dirty,
-    ownsTarget: forwardHistoryKeys ? (target) => target === input.current : undefined,
+    ownsTarget: (target) => target === input.current,
+    revertOnBlur: settlesOnBlur || undefined,
     commit: () => commit.current(),
-  }) : undefined, [editor, dirty, forwardHistoryKeys])
+  }) : undefined, [editor, dirty, settlesOnBlur])
   useEffect(() => {
     if (!dirty()) { original.current = value; latest.current = value; setDraft(value); session.current = editor?.sessionGeneration }
   }, [value, dirty, editor?.state.doc, editor?.sessionGeneration])
@@ -139,33 +144,16 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
     onCompositionEnd={(event) => { diagnostic.event(InputPhase.compositionEnd); composing.current = false; latest.current = event.currentTarget.value; setDraft(latest.current); changed() }}
     onBlur={(event) => {
       diagnostic.event(InputPhase.blur)
-      const related = event.relatedTarget as Element | null
-      if (related?.closest?.('.editable-context-menu')) {
-        cancelMenuBlur()
-        const finishAfterMenu = (away: EventTarget | null) => {
-          const target = away as Element | null
-          if (target === input.current) { cancelMenuBlur(); return }
-          cancelMenuBlur()
-          commit.current()
-        }
-        const onPointerDown = (down: PointerEvent) => {
-          if ((down.target as Element | null)?.closest?.('.editable-context-menu')) return
-          finishAfterMenu(down.target)
-        }
-        const onFocusIn = (event: FocusEvent) => {
-          if ((event.target as Element | null)?.closest?.('.editable-context-menu')) return
-          finishAfterMenu(event.target)
-        }
-        document.addEventListener('pointerdown', onPointerDown, true)
-        document.addEventListener('focusin', onFocusIn, true)
-        menuBlurCleanup.current = () => {
-          document.removeEventListener('pointerdown', onPointerDown, true)
-          document.removeEventListener('focusin', onFocusIn, true)
-        }
+      cancelMenuBlur()
+      const cancel = deferBlurForEditableContextMenu(event, () => {
+        menuBlurCleanup.current = null
+        blurCommit.current()
+      })
+      if (cancel) {
+        menuBlurCleanup.current = cancel
         return
       }
-      cancelMenuBlur()
-      finish()
+      blurCommit.current()
     }}
     onKeyDown={(event) => {
       props.onKeyDown?.(event)
@@ -179,10 +167,9 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
         else editor.undo()
         return
       }
-      if (event.key === 'Enter' && finish()) event.currentTarget.blur()
+      if (event.key === 'Enter' && finish(revertOnInvalid)) event.currentTarget.blur()
       if (event.key === 'Escape') {
-        event.preventDefault(); event.stopPropagation(); diagnostic.cancel(); original.current = value; latest.current = value; setDraft(value); session.current = editor?.sessionGeneration
-        event.currentTarget.setCustomValidity(''); changed()
+        event.preventDefault(); event.stopPropagation(); diagnostic.cancel(); cancelMenuBlur(); revertDraft()
         event.currentTarget.blur()
       }
     }}

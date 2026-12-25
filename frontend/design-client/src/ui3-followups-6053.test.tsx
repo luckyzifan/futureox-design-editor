@@ -55,10 +55,14 @@ test('#6053 Figma auto layout inspector integrates W/H sizing modes and moves Wr
   editor = new Editor(doc)
   editor.select([frame.id])
   await mount(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>)
-  expect(host!.querySelector('.geometry-dimensions .figma-size-composite button[aria-label="宽度模式"]')).not.toBeNull()
-  expect(host!.querySelector('.geometry-dimensions .figma-size-composite button[aria-label="高度模式"]')).not.toBeNull()
-  // The old duplicate W/H mode rows are no longer rendered inside the embedded configurator.
-  expect(host!.querySelector('.layout-panel .figma-sizing-modes')).toBeNull()
+  // W/H numeric inputs keep their full row without inline sizing selects (#6491),
+  // and the single 2-column sizing mode row sits directly below `.geometry-dimensions`.
+  expect(host!.querySelector('.geometry-dimensions button[aria-label="宽度模式"]')).toBeNull()
+  expect(host!.querySelector('.geometry-dimensions button[aria-label="高度模式"]')).toBeNull()
+  const sizingRows = host!.querySelectorAll('.layout-panel .figma-sizing-modes')
+  expect(sizingRows).toHaveLength(1)
+  expect(host!.querySelector('.geometry-dimensions + .figma-sizing-modes button[aria-label="宽度模式"]')).not.toBeNull()
+  expect(host!.querySelector('.geometry-dimensions + .figma-sizing-modes button[aria-label="高度模式"]')).not.toBeNull()
   const wrap = host!.querySelector<HTMLButtonElement>('.layout-flow .layout-flow-wrap')!
   expect(wrap).not.toBeNull()
   expect(wrap.getAttribute('aria-label')).toBe('自动换行')
