@@ -1,5 +1,5 @@
 import { clearSketchStyleBindings, clearSketchStyleCornerBindings } from './sketch-style-variable-bindings'
-import type { DesignSystem } from './design-system'
+import { captureNodeStyleBindings, variableValue, type DesignSystem } from './design-system'
 import { applySharedContext, captureSharedContext, readSharedStyleContext, writeSharedStyleContext, type SharedStyleContext } from './sketch-shared-context'
 import { applySharedCorners, captureSharedCorners } from './sketch-shared-corners'
 import { sketchLayerPreference } from './sketch-layer-preference'
@@ -14,6 +14,125 @@ import { commitPendingEdits } from './pending-edits'
 import { editableAsset } from './sketch-assets'
 
 export type LayerStyle = DesignSystem['styles'][string]
+
+function effectiveNodeModes(
+  doc: DesignDocument,
+  nodeId: string,
+  parents: ReadonlyMap<string, string>,
+): Record<string, string> {
+  const modes: Record<string, string> = { ...(doc.designSystem?.activeModes ?? {}) }
+  const chain: string[] = []
+  let cursor: string | undefined = nodeId
+  let pageId: string | undefined
+  while (cursor) {
+    if (doc.nodes[cursor]) {
+      chain.unshift(cursor)
+      cursor = parents.get(cursor)
+    } else {
+      pageId = cursor
+      break
+    }
+  }
+  const page = pageId ? doc.pages.find(candidate => candidate.id === pageId) : undefined
+  if (page?.variableModes) Object.assign(modes, page.variableModes)
+  for (const id of chain) {
+    const nodeModes = doc.nodes[id]?.variableModes
+    if (nodeModes) Object.assign(modes, nodeModes)
+  }
+  return modes
+}
+
+function readPathValue(root: unknown, segments: readonly string[]): unknown {
+  let cursor: unknown = root
+  for (const segment of segments) {
+    if (cursor === null || cursor === undefined || typeof cursor !== 'object') return undefined
+    if (Array.isArray(cursor)) {
+      if (!/^\d+$/.test(segment)) return undefined
+      cursor = cursor[Number(segment)]
+    } else {
+      const record = cursor as Record<string, unknown>
+      if (!Object.hasOwn(record, segment)) return undefined
+      cursor = record[segment]
+    }
+  }
+  return cursor
+}
+
+function readStyleSlotValue(style: LayerStyle, source: DesignNode, path: string): unknown {
+  if (style.kind === 'paint') {
+    const parts = path.split('.')
+    if (parts[0] === 'fills') return readPathValue(style.value, parts.slice(1))
+    if (parts[0] === 'strokes') return readPathValue(style.strokes ?? [], parts.slice(1))
+    if (parts[0] === 'effects') return readPathValue(style.effects ?? [], parts.slice(1))
+    return undefined
+  }
+  if (style.kind === 'text') {
+    const value = style.value as Record<string, unknown> | undefined
+    if (!value || typeof value !== 'object') return undefined
+    if (path === 'fontSize') return value.fontSize
+    if (path === 'opacity') return source.opacity
+    if (path.startsWith('textStyle.')) return value[path.slice('textStyle.'.length)]
+  }
+  return undefined
+}
+
+function styleBindingMatchesValue(authored: unknown, resolved: unknown): boolean {
+  if (typeof authored === 'string' && typeof resolved === 'string') {
+    return authored === resolved ||
+      (authored.startsWith('#') && resolved.startsWith('#') && authored.toLowerCase() === resolved.toLowerCase())
+  }
+  if (typeof authored === 'number' && typeof resolved === 'number') {
+    return Number.isFinite(authored) && Number.isFinite(resolved) && Math.abs(authored - resolved) <= 1e-6
+  }
+  if (typeof authored === 'boolean' && typeof resolved === 'boolean') return authored === resolved
+  return false
+}
+
+/** Reconcile a shared style's variable bindings when updated from a source
+ * layer: adopt bindings explicitly present on the source, retain untouched
+ * style bindings only when the source is linked to the same style and its
+ * captured value still matches the variable, and drop stale bindings so the
+ * kernel never snaps updated literal edits back to old variable values (#7253). */
+export function reconcileUpdatedStyleBindings(
+  doc: DesignDocument,
+  source: DesignNode,
+  previousStyle: LayerStyle,
+  nextStyle: LayerStyle,
+  sameStyleLinked: boolean,
+  parents: ReadonlyMap<string, string>,
+): Record<string, string> | undefined {
+  const system = doc.designSystem
+  const variables = system?.variables
+  const next: Record<string, string> = {}
+  const captured = captureNodeStyleBindings(
+    nextStyle.kind === 'text' ? 'textStyle' : 'fills',
+    source,
+    nextStyle.kind === 'paint',
+  )
+  if (captured && variables) {
+    for (const [path, varId] of Object.entries(captured)) {
+      if (Object.hasOwn(variables, varId)) next[path] = varId
+    }
+  }
+  if (sameStyleLinked && previousStyle.bindings && system && variables) {
+    const modes = effectiveNodeModes(doc, source.id, parents)
+    const resolveBound = (varId: string) => {
+      try {
+        return variableValue(system, varId, modes)
+      } catch {
+        return undefined
+      }
+    }
+    for (const [path, varId] of Object.entries(previousStyle.bindings)) {
+      if (Object.hasOwn(next, path) || !Object.hasOwn(variables, varId)) continue
+      const authored = readStyleSlotValue(nextStyle, source, path)
+      if (authored === undefined) continue
+      const resolved = resolveBound(varId)
+      if (resolved !== undefined && styleBindingMatchesValue(authored, resolved)) next[path] = varId
+    }
+  }
+  return Object.keys(next).length ? next : undefined
+}
 
 export function bumpStyleEffectsSchema(doc: DesignDocument, effects?: readonly Effect[], fade?: SketchFade) {
   if (fade && doc.schemaVersion < 38) doc.schemaVersion = 38
@@ -149,16 +268,27 @@ export function updateSketchLayerStyle(editor: Editor, styleId?: string) {
     if (!style.sketchCorners) delete updated.sketchCorners
     else updated.sketchCorners = cloneValue(style.sketchCorners.enabled
       ? captureSharedCorners(source, style.sketchCorners) ?? style.sketchCorners : style.sketchCorners)
+    const draftParents = allParents(doc)
+    const nextBindings = reconcileUpdatedStyleBindings(
+      doc,
+      source,
+      style,
+      updated,
+      source.styleRefs?.fills === id,
+      draftParents,
+    )
     if (!source.sketchLayerStyleOverridden && equalValue(updated.sketchCorners, style.sketchCorners) &&
         equalValue(updated.value, style.value) &&
         equalValue(updated.strokes, style.strokes ?? []) && equalValue(updated.effects, style.effects ?? []) &&
+        equalValue(nextBindings, style.bindings) &&
         equalValue(nextFade, previousFade) && equalValue(nextContext, previousContext)) return
     Object.assign(style, updated)
+    if (nextBindings) style.bindings = nextBindings
+    else delete style.bindings
     writeSharedStyleFade(doc, id, nextFade)
     writeSharedStyleContext(doc, id, nextContext)
     if (doc.schemaVersion < 12) doc.schemaVersion = 12
     bumpStyleEffectsSchema(doc, updated.effects, nextFade)
-    const draftParents = allParents(doc)
     for (const node of Object.values(doc.nodes)) {
       if (node.styleRefs?.fills === id && (!node.sketchLayerStyleOverridden || node.id === source.id) &&
           !isEffectivelyLocked(doc, node.id, draftParents))

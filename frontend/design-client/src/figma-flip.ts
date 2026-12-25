@@ -45,9 +45,13 @@ function mirrorUvMatrix(axis: FlipAxis): Matrix {
   return axis === 'horizontal' ? [-1, 0, 0, 1, 1, 0] : [1, 0, 0, -1, 0, 1]
 }
 
+function normalizeMatrixZeros(matrix: Matrix): Matrix {
+  return matrix.map(value => (Object.is(value, -0) ? 0 : value)) as Matrix
+}
+
 function paintChangesOnMirror(paint: Paint, axis: FlipAxis): boolean {
   if (paint.transform) {
-    const next = multiply(mirrorUvMatrix(axis), paint.transform)
+    const next = normalizeMatrixZeros(multiply(mirrorUvMatrix(axis), paint.transform))
     return next.some((value, index) => value !== paint.transform?.[index])
   }
   if (paint.kind === 'linear' || paint.kind === 'diamond') {
@@ -55,7 +59,7 @@ function paintChangesOnMirror(paint: Paint, axis: FlipAxis): boolean {
     const after = normalizeAngle(axis === 'horizontal' ? 180 - paint.angle : -paint.angle)
     return Math.abs(after - before) > 1e-9
   }
-  if (paint.kind === 'angular') return true
+  if (paint.kind === 'angular' || paint.kind === 'image' || paint.kind === 'pattern') return true
   if (paint.kind === 'mesh' && paint.mesh && paint.mesh.points.length === paint.mesh.rows * paint.mesh.columns) {
     const { rows, columns, points } = paint.mesh
     for (let r = 0; r < rows; r++) {
@@ -76,7 +80,7 @@ function paintChangesOnMirror(paint: Paint, axis: FlipAxis): boolean {
 
 function mirrorPaint(paint: Paint, axis: FlipAxis): boolean {
   if (paint.transform) {
-    const next = multiply(mirrorUvMatrix(axis), paint.transform)
+    const next = normalizeMatrixZeros(multiply(mirrorUvMatrix(axis), paint.transform))
     const changed = next.some((value, index) => value !== paint.transform?.[index])
     if (changed) paint.transform = next
     return changed
@@ -88,7 +92,7 @@ function mirrorPaint(paint: Paint, axis: FlipAxis): boolean {
     paint.angle = after
     return true
   }
-  if (paint.kind === 'angular') {
+  if (paint.kind === 'angular' || paint.kind === 'image' || paint.kind === 'pattern') {
     paint.transform = mirrorUvMatrix(axis)
     return true
   }
@@ -164,7 +168,7 @@ export function hasUprightFrameAppearanceMirror(node: DesignNode, axis: FlipAxis
 /** Mirror an upright-kept frame's own asymmetric geometry and paint properties
  * (radii, cornerStyles, individual stroke weights/sides, variable bindings, and
  * directional gradients) so flipping a frame matches flipping a shape (#7064). */
-export function mirrorUprightFrameAppearance(node: DesignNode, axis: FlipAxis): boolean {
+export function mirrorUprightFrameAppearance(node: DesignNode, axis: FlipAxis, doc?: DesignDocument): boolean {
   let changed = false
   const [tl, tr, br, bl] = node.radii
   if (axis === 'horizontal' ? (tl !== tr || bl !== br) : (tl !== bl || tr !== br)) {
@@ -215,6 +219,10 @@ export function mirrorUprightFrameAppearance(node: DesignNode, axis: FlipAxis): 
   for (const fill of node.fills) {
     if (mirrorPaint(fill, axis)) changed = true
   }
+  if (changed && doc && doc.schemaVersion < 4 &&
+      (node.fills.some(fill => fill.transform != null) || node.strokes.some(stroke => stroke.paint.transform != null))) {
+    doc.schemaVersion = 4
+  }
   return changed
 }
 
@@ -232,7 +240,7 @@ export function hasFlippedFrameChanges(doc: DesignDocument, flips: ReadonlyMap<s
 /** Mirror both auto-layout flow and upright frame appearance for a flipped frame. */
 export function mirrorFlippedFrameNode(node: DesignNode, axis: FlipAxis, doc?: DesignDocument): boolean {
   const layoutChanged = mirrorAutoLayoutNode(node, axis, doc)
-  const appearanceChanged = mirrorUprightFrameAppearance(node, axis)
+  const appearanceChanged = mirrorUprightFrameAppearance(node, axis, doc)
   return layoutChanged || appearanceChanged
 }
 

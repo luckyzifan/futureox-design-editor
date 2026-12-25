@@ -1,7 +1,11 @@
+import { cloneValue } from './draft'
+import { applyGradientStops } from './gradient-paint-editing'
+import { interfacePreference } from './interface-preference'
 import { reconcilePaintRowBindings } from './paint-row-clipboard'
 import type { Editor } from './engine'
 import { isEffectivelyLocked } from './layer-lock'
-import type { DesignDocument } from './model'
+import type { DesignDocument, DesignNode, Paint } from './model'
+import { detachSharedStyleFieldInDraft } from './shared-style-apply'
 
 /** Canvas gradient handles follow an explicit fill-edit session.
  * Selecting a layer does not open the session. */
@@ -70,6 +74,61 @@ export function gradientCanvasEditing(
   return !!edit && edit.nodeId === nodeId && edit.paintId === paintId && edit.session === session && edit.page === page
 }
 
+type GradientStyleField = 'fills' | 'strokes'
+
+function prepareGradientStyleForEdit(
+  draftNode: DesignNode,
+  field: GradientStyleField,
+  paintId: string,
+  document: DesignDocument | undefined,
+): void {
+  const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+  if (!sketch || draftNode.instance || draftNode.instanceOrigin || (field === 'strokes' && draftNode.styleRefs?.strokes)) {
+    if (draftNode.styleRefs?.[field]) detachSharedStyleFieldInDraft(draftNode, field, document)
+    return
+  }
+  const fillStyleId = draftNode.styleRefs?.fills
+  if (!fillStyleId || draftNode.sketchLayerStyleOverridden) return
+  const hasPaint = field === 'strokes'
+    ? draftNode.strokes.some(stroke => stroke.paint.id === paintId)
+    : draftNode.fills.some(fill => fill.id === paintId)
+  if (hasPaint) return
+  const style = document?.designSystem?.styles[fillStyleId]
+  if (style?.kind !== 'paint') return
+  if (Array.isArray(style.value)) draftNode.fills = cloneValue(style.value as Paint[])
+  if (style.strokes?.length && !draftNode.styleRefs?.strokes) draftNode.strokes = cloneValue(style.strokes)
+  if (style.effects?.length && !draftNode.styleRefs?.effects) draftNode.effects = cloneValue(style.effects)
+}
+
+function markSketchGradientOverride(
+  draftNode: DesignNode,
+  field: GradientStyleField,
+  document: DesignDocument | undefined,
+): void {
+  if (interfacePreference.getSnapshot().uiMode !== 'sketch') return
+  if (draftNode.instance || draftNode.instanceOrigin || !draftNode.styleRefs?.fills) return
+  if (field === 'strokes' && draftNode.styleRefs.strokes) return
+  draftNode.sketchLayerStyleOverridden = true
+  if (document && document.schemaVersion < 26) document.schemaVersion = 26
+}
+
+function writeGradientStops(
+  draftNode: DesignNode,
+  field: GradientStyleField,
+  fieldIndex: number,
+  nextStops: Paint['stops'],
+  document: DesignDocument | undefined,
+): void {
+  const currentPaint = field === 'strokes' ? draftNode.strokes[fieldIndex].paint : draftNode.fills[fieldIndex]
+  const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+  const updated = applyGradientStops(currentPaint, nextStops, sketch || currentPaint.colorInterpolation === 'rgb')
+  if (updated.colorInterpolation === undefined) delete updated.colorInterpolation
+  else if (document && document.schemaVersion < 38) document.schemaVersion = 38
+  if (updated.color === undefined) delete (updated as Partial<Paint>).color
+  if (field === 'strokes') draftNode.strokes[fieldIndex].paint = updated
+  else draftNode.fills[fieldIndex] = updated
+}
+
 /** Consume Backspace/Delete while a canvas gradient stop is selected.
  * Deletes the active stop only when >= 3 stops remain; at the 2-stop minimum
  * on an unlocked writable target it owns the key as a safe no-op so the event
@@ -91,21 +150,28 @@ export function tryDeleteActiveGradientStop(editor: {
     ? isEffectivelyLocked(editor.state.doc as DesignDocument, gEdit.nodeId, editor.parentMap?.(editor.state.doc as DesignDocument))
     : !!target.locked
   if (locked) return false
-  const paint = target.fills.find(f => f.id === gEdit.paintId) ?? target.strokes.find(s => s.paint.id === gEdit.paintId)?.paint
+  const isStroke = !target.fills.some(f => f.id === gEdit.paintId) && target.strokes.some(s => s.paint.id === gEdit.paintId)
+  const resolvedField: GradientStyleField = isStroke ? 'strokes' : 'fills'
+  const paint = isStroke
+    ? target.strokes.find(s => s.paint.id === gEdit.paintId)?.paint
+    : target.fills.find(f => f.id === gEdit.paintId)
   if (!paint || !paint.stops || paint.stops.length <= 2 || gEdit.selectedStop >= paint.stops.length) return true
   const dropIndex = gEdit.selectedStop
   const versionBefore = editor.state.version
   const apply = editor.update ?? editor.updateProperties
-  apply.call(editor, [gEdit.nodeId], (draftNode: any, document: any) => {
-    const fillIndex = draftNode.fills.findIndex((f: { id: string }) => f.id === gEdit.paintId)
-    const field = fillIndex >= 0 ? 'fills' : 'strokes'
-    const index = fillIndex >= 0 ? fillIndex : draftNode.strokes.findIndex((s: { paint: { id: string } }) => s.paint.id === gEdit.paintId)
-    const fp = fillIndex >= 0 ? draftNode.fills[fillIndex] : draftNode.strokes[index]?.paint
-    if (fp?.stops && fp.stops.length > 2 && dropIndex < fp.stops.length) {
-      const previousStops = fp.stops
-      fp.stops = fp.stops.filter((_: unknown, idx: number) => idx !== dropIndex)
+  apply.call(editor, [gEdit.nodeId], (draftNode: DesignNode, document: DesignDocument | undefined) => {
+    prepareGradientStyleForEdit(draftNode, resolvedField, gEdit.paintId, document)
+    const index = resolvedField === 'strokes'
+      ? draftNode.strokes.findIndex(s => s.paint.id === gEdit.paintId)
+      : draftNode.fills.findIndex(f => f.id === gEdit.paintId)
+    const fp = resolvedField === 'strokes' ? draftNode.strokes[index]?.paint : draftNode.fills[index]
+    if (index >= 0 && fp?.stops && fp.stops.length > 2 && dropIndex < fp.stops.length) {
+      const previousStops = [...fp.stops]
+      const nextStops = fp.stops.filter((_, idx) => idx !== dropIndex)
+      writeGradientStops(draftNode, resolvedField, index, nextStops, document)
       // Keep index-addressed stop bindings attached to their surviving stop.
-      reconcilePaintRowBindings(draftNode, field, index, previousStops, document)
+      reconcilePaintRowBindings(draftNode, resolvedField, index, previousStops, document)
+      markSketchGradientOverride(draftNode, resolvedField, document)
     }
   }, '删除渐变色标')
   if (versionBefore !== undefined && editor.state.version === versionBefore) return false
@@ -123,7 +189,7 @@ export function handleGradientCanvasKey(editor: Editor, event: { key: string; sh
   const node = editor.state.doc.nodes[edit.nodeId]
   if (!node || isEffectivelyLocked(editor.state.doc, edit.nodeId, editor.parentMap(editor.state.doc))) return false
   const isStroke = node.strokes.some(stroke => stroke.paint.id === edit.paintId)
-  const field = isStroke ? 'strokes' : 'fills'
+  const field: GradientStyleField = isStroke ? 'strokes' : 'fills'
   const paintIndex = isStroke
     ? node.strokes.findIndex(stroke => stroke.paint.id === edit.paintId)
     : node.fills.findIndex(fill => fill.id === edit.paintId)
@@ -142,14 +208,17 @@ export function handleGradientCanvasKey(editor: Editor, event: { key: string; sh
     const dropIndex = selected
     const versionBefore = editor.state.version
     editor.update([edit.nodeId], (draftNode, document) => {
+      prepareGradientStyleForEdit(draftNode, field, edit.paintId, document)
       const fieldIndex = field === 'strokes'
         ? draftNode.strokes.findIndex(stroke => stroke.paint.id === edit.paintId)
         : draftNode.fills.findIndex(fill => fill.id === edit.paintId)
       const paint = field === 'strokes' ? draftNode.strokes[fieldIndex]?.paint : draftNode.fills[fieldIndex]
-      if (!paint?.stops || paint.stops.length <= 2 || dropIndex >= paint.stops.length) return
-      const previous = paint.stops
-      paint.stops = paint.stops.filter((_, index) => index !== dropIndex)
+      if (fieldIndex < 0 || !paint?.stops || paint.stops.length <= 2 || dropIndex >= paint.stops.length) return
+      const previous = [...paint.stops]
+      const nextStops = paint.stops.filter((_, index) => index !== dropIndex)
+      writeGradientStops(draftNode, field, fieldIndex, nextStops, document)
       reconcilePaintRowBindings(draftNode, field, fieldIndex, previous, document)
+      markSketchGradientOverride(draftNode, field, document)
     }, '删除渐变色标')
     if (editor.state.version === versionBefore) return false
     selectGradientCanvasStop(Math.max(0, dropIndex - 1))
@@ -168,17 +237,21 @@ export function handleGradientCanvasKey(editor: Editor, event: { key: string; sh
   let nextIndex = selected
   const versionBefore = editor.state.version
   editor.update([edit.nodeId], (draftNode, document) => {
+    prepareGradientStyleForEdit(draftNode, field, edit.paintId, document)
     const fieldIndex = field === 'strokes'
       ? draftNode.strokes.findIndex(stroke => stroke.paint.id === edit.paintId)
       : draftNode.fills.findIndex(fill => fill.id === edit.paintId)
     const paint = field === 'strokes' ? draftNode.strokes[fieldIndex]?.paint : draftNode.fills[fieldIndex]
     const stop = paint?.stops?.[selected]
     if (!paint || fieldIndex < 0 || !stop) return
-    const previous = paint.stops
-    stop.offset = offset
-    paint.stops.sort((a, b) => a.offset - b.offset)
-    nextIndex = Math.max(0, paint.stops.indexOf(stop))
+    const previous = [...paint.stops]
+    const movedStop = { ...stop, offset }
+    const nextStops = paint.stops.map((item, idx) => (idx === selected ? movedStop : item))
+    nextStops.sort((a, b) => a.offset - b.offset)
+    nextIndex = Math.max(0, nextStops.indexOf(movedStop))
+    writeGradientStops(draftNode, field, fieldIndex, nextStops, document)
     reconcilePaintRowBindings(draftNode, field, fieldIndex, previous, document)
+    markSketchGradientOverride(draftNode, field, document)
   }, '调整渐变色标位置')
   if (editor.state.version === versionBefore) return false
   selectGradientCanvasStop(nextIndex)

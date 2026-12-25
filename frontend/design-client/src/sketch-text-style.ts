@@ -1,5 +1,5 @@
 /** Sketch 2026.4.1 Text Shared Styles, Include Color/Alignment/Corners, and Layer > Shared Style (11 commands). */
-import { emptySystem } from './design-system'
+import { emptySystem, variableValue } from './design-system'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
 import { allParents } from './geometry'
@@ -14,6 +14,7 @@ import {
   captureLayerStyle,
   copyLayerStyle,
   linkedLayerStyle,
+  reconcileUpdatedStyleBindings,
   resetSketchLayerStyle,
   updateSketchLayerStyle,
   type LayerStyle,
@@ -131,9 +132,40 @@ export function updateSketchTextStyle(editor: Editor, styleId?: string): boolean
     const current = draft.designSystem?.styles[targetId]
     if (!source || source.kind !== 'text' || current?.kind !== 'text') return
     const previousValue = cloneValue(current.value) as Typography
+    const resolvedPreviousValue = cloneValue(previousValue)
+    const draftSystem = draft.designSystem
+    if (current.bindings && draftSystem) {
+      const resolveBound = (varId: string) => {
+        try {
+          return variableValue(draftSystem, varId)
+        } catch {
+          return undefined
+        }
+      }
+      for (const [path, varId] of Object.entries(current.bindings)) {
+        const resolved = resolveBound(varId)
+        if (resolved === undefined) continue
+        if (path === 'fontSize' && typeof resolved === 'number') resolvedPreviousValue.fontSize = resolved
+        else if (path.startsWith('textStyle.')) {
+          const key = path.slice('textStyle.'.length) as keyof Typography
+          ;(resolvedPreviousValue as Record<string, unknown>)[key] = resolved
+        }
+      }
+    }
     const next = captureTextStyle(source, current.name, previousValue)
     const nextValue = next.value as Typography
+    const draftParents = allParents(draft)
+    const nextBindings = reconcileUpdatedStyleBindings(
+      draft,
+      source,
+      current,
+      next,
+      source.styleRefs?.textStyle === targetId,
+      draftParents,
+    )
     Object.assign(current, next)
+    if (nextBindings) current.bindings = nextBindings
+    else delete current.bindings
     if (draft.schemaVersion < 4) draft.schemaVersion = 4
     source.styleRefs = { ...source.styleRefs, textStyle: targetId }
     delete source.sketchTextStyleOverridden
@@ -146,12 +178,13 @@ export function updateSketchTextStyle(editor: Editor, styleId?: string): boolean
     if (includeColor && !source.styleRefs.fills) clearFields.push('fills')
     clearSketchStyleBindings(source, clearFields)
     clearSketchTextRunStyleBindings(source, includeColor && !source.styleRefs.fills)
-    const draftParents = allParents(draft)
+    const hadResolvedDelta = !equalValue(resolvedPreviousValue, previousValue)
     for (const candidate of Object.values(draft.nodes)) {
       if (candidate.kind !== 'text' || candidate.instanceOrigin || candidate.styleRefs?.textStyle !== targetId) continue
       if (candidate.id === source.id || candidate.sketchTextStyleOverridden) continue
       if (isEffectivelyLocked(draft, candidate.id, draftParents)) continue
       inheritSketchTypography(candidate, previousValue, nextValue)
+      if (hadResolvedDelta) inheritSketchTypography(candidate, resolvedPreviousValue, nextValue)
     }
   })
   return res.status === 'committed' || res.status === 'unchanged'

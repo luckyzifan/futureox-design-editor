@@ -48,7 +48,7 @@ import { hasLogic, validateLogicActions } from './prototype-logic'
 import { isSafePrototypeUrl, prototypeNeedsSchema12, type PrototypeAction } from './prototype'
 type PrototypeEvent = NonNullable<DesignDocument['prototype']>['interactions'][string][number]
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
-import { clearNonLayoutSizing } from './layout-sizing'
+import { absoluteSizing, clearGridPlacement, clearNonLayoutSizing } from './layout-sizing'
 import { isSketchInstanceTintPaint } from './sketch-tint-fills'
 import { readSharedStyleFade } from './sketch-shared-fade'
 import { sanitizeDesignSystemForUnmanaged, sanitizeNodeForUnmanaged } from './unmanaged-colors'
@@ -117,6 +117,7 @@ const appearance = [
 const cornerFields = new Set(['radii', 'cornerStyle', 'cornerStyles', 'autoCorners', 'smoothing', 'cornerRadius'])
 const typography = ['fontSize', 'textStyle'] as const
 const NODE_TARGETED_ACTIONS = new Set(['navigate', 'swap-with', 'overlay', 'swap-overlay', 'scroll-to', 'change-to', 'set-visibility'])
+const SELF_FORBIDDEN_TARGET_ACTIONS = new Set(['navigate', 'swap-with', 'overlay', 'swap-overlay', 'scroll-to', 'change-to'])
 const ANIMATION_BRIDGE_ACTIONS = new Set(['play-animation', 'pause-animation', 'stop-animation'])
 
 function fields(kind: PropertyKind, text: boolean): string[] {
@@ -989,7 +990,7 @@ function sanitizeActionVariableRefs(doc: DesignDocument, copy: PrototypeAction) 
   }
 }
 
-function filterValidActions(doc: DesignDocument, actions: PrototypeAction[]): PrototypeAction[] {
+function filterValidActions(doc: DesignDocument, actions: PrototypeAction[], ownerNodeId?: string): PrototypeAction[] {
   const valid: PrototypeAction[] = []
   if (!Array.isArray(actions)) return valid
   for (const action of actions) {
@@ -997,8 +998,8 @@ function filterValidActions(doc: DesignDocument, actions: PrototypeAction[]): Pr
     const copy = cloneValue(action)
     sanitizeActionVariableRefs(doc, copy)
     if (copy.kind === 'if') {
-      copy.thenActions = copy.thenActions ? filterValidActions(doc, copy.thenActions) : []
-      if (copy.elseActions) copy.elseActions = filterValidActions(doc, copy.elseActions)
+      copy.thenActions = copy.thenActions ? filterValidActions(doc, copy.thenActions, ownerNodeId) : []
+      if (copy.elseActions) copy.elseActions = filterValidActions(doc, copy.elseActions, ownerNodeId)
       if ((copy.thenActions.length || copy.elseActions?.length) && validAgainstDestination(doc, copy)) valid.push(copy)
       continue
     }
@@ -1011,6 +1012,7 @@ function filterValidActions(doc: DesignDocument, actions: PrototypeAction[]): Pr
     }
     if (NODE_TARGETED_ACTIONS.has(copy.kind)) {
       if (copy.target && Object.hasOwn(doc.nodes, copy.target)) {
+        if (ownerNodeId && copy.target === ownerNodeId && SELF_FORBIDDEN_TARGET_ACTIONS.has(copy.kind)) continue
         if (copy.kind === 'change-to' && !doc.nodes[copy.target]?.component) continue
         valid.push(copy)
       }
@@ -1028,14 +1030,14 @@ function filterValidActions(doc: DesignDocument, actions: PrototypeAction[]): Pr
   return valid
 }
 
-function filterValidEvents(doc: DesignDocument, events: PrototypeEvent[]): PrototypeEvent[] {
+function filterValidEvents(doc: DesignDocument, events: PrototypeEvent[], ownerNodeId?: string): PrototypeEvent[] {
   const out: PrototypeEvent[] = []
   if (!Array.isArray(events)) return out
   for (const event of events) {
     if (!validPrototypeEventShape(event)) continue
     if (event.condition && (!doc.designSystem?.variables || !Object.hasOwn(doc.designSystem.variables, event.condition.variable))) continue
-    const actions = filterValidActions(doc, event.actions)
-    const endActions = event.endActions ? filterValidActions(doc, event.endActions) : undefined
+    const actions = filterValidActions(doc, event.actions, ownerNodeId)
+    const endActions = event.endActions ? filterValidActions(doc, event.endActions, ownerNodeId) : undefined
     if (!actions.length && !endActions?.length) continue
     out.push({
       ...cloneValue(event),
@@ -1116,7 +1118,13 @@ export function pasteProperties(
     }
     if (keys.includes('layoutGrids') && n.layoutGrids?.length) delete n.layoutGrid
     if (keys.includes('strokes')) {
-      if (n.strokeWeights === undefined) {
+      if (!supportsIndividualStrokes(n)) {
+        delete n.strokeWeights
+        for (const stroke of n.strokes) {
+          delete stroke.sideWeights
+          delete stroke.strokeSide
+        }
+      } else if (n.strokeWeights === undefined) {
         for (const stroke of n.strokes) if (stroke.sideWeights === undefined) delete stroke.strokeSide
       }
       sanitizePastedStrokeProfiles(n)
@@ -1227,6 +1235,7 @@ export function pasteImageAsFill(
       ...(template?.tile ? { tile: cloneValue(template.tile) } : {}),
     }
     n.fills = [...n.fills, nextFill]
+    if (n.kind === 'text') clearWholeTextRunColor(n)
     markSketchLayerStyleOverridden(target, n, 'fills')
     if (nextFill.adjust && target.schemaVersion < 13) target.schemaVersion = 13
     if (nextFill.tile && target.schemaVersion < 14) target.schemaVersion = 14
@@ -1324,6 +1333,14 @@ export function pasteSelectiveProperties(
       if (layoutInfo.layout && n.kind === 'frame' && !n.graphic) {
         n.layout = cloneValue(layoutInfo.layout)
         promoteSchemaForLayout(target, n.layout)
+        if (!layoutInfo.sizing && n.layout.mode === 'none' && n.sizing &&
+            (n.sizing.width === 'hug' || n.sizing.height === 'hug')) {
+          n.sizing = {
+            ...n.sizing,
+            ...(n.sizing.width === 'hug' ? { width: 'fixed' } : {}),
+            ...(n.sizing.height === 'hug' ? { height: 'fixed' } : {}),
+          }
+        }
         if (n.bindings) {
           for (const key of Object.keys(n.bindings)) {
             if (key === 'layout' || key.startsWith('layout.')) delete n.bindings[key]
@@ -1336,8 +1353,22 @@ export function pasteSelectiveProperties(
         const parentId = parents.get(id)
         const parent = parentId ? target.nodes[parentId] : undefined
         const parentHasLayout = !!parent?.layout && parent.layout.mode !== 'none'
-        const pastedSizing = cloneValue(layoutInfo.sizing)
-        n.sizing = parentHasLayout ? pastedSizing : (clearNonLayoutSizing(pastedSizing) ?? pastedSizing)
+        const parentIsGrid = parent?.layout?.mode === 'grid'
+        const supportsHug = n.kind === 'text' || (!!n.layout && n.layout.mode !== 'none')
+        let pastedSizing: Sizing = cloneValue(layoutInfo.sizing)
+        if (!supportsHug) {
+          if (pastedSizing.width === 'hug') pastedSizing.width = 'fixed'
+          if (pastedSizing.height === 'hug') pastedSizing.height = 'fixed'
+        }
+        if (!parentHasLayout) {
+          pastedSizing = clearNonLayoutSizing(pastedSizing) ?? pastedSizing
+        } else if (n.kind === 'slice') {
+          pastedSizing = absoluteSizing(pastedSizing)
+          clearGridPlacement(pastedSizing)
+        } else if (!parentIsGrid || pastedSizing.absolute) {
+          clearGridPlacement(pastedSizing)
+        }
+        n.sizing = pastedSizing
         if (n.bindings) {
           for (const key of Object.keys(n.bindings)) {
             if (key === 'sizing' || key.startsWith('sizing.')) delete n.bindings[key]
@@ -1376,22 +1407,47 @@ export function pasteSelectiveProperties(
     if (!Array.isArray(events) || events.length > 32 || !events.every(event => validPrototypeEventShape(event))) {
       throw Error('剪贴板中的原型交互无效')
     }
-    const valid = filterValidEvents(target, events)
-    if (!valid.length) throw Error('剪贴板中的原型交互目标不存在于当前文档中')
-    target.prototype ??= { interactions: {} }
-    if (target.schemaVersion < 4) target.schemaVersion = 4
+    const planned: Array<{ id: string; node: DesignNode; events: PrototypeEvent[] }> = []
     for (const id of ids) {
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
-      target.prototype.interactions[id] = valid.map(event => cloneValue(event))
+      if (n.kind === 'slice') throw Error('切片图层不支持原型交互')
+      const validForTarget = filterValidEvents(target, events, id)
+      if (!validForTarget.length) continue
+      if (n.instanceOrigin) {
+        const owner = target.nodes[n.instanceOrigin.owner]
+        if (!owner?.instance) throw Error('组件实例上下文无效，无法粘贴原型交互')
+      }
+      planned.push({ id, node: n, events: validForTarget })
     }
-    if (hasExtendedPrototypeTriggers(target) && target.schemaVersion < PROTOTYPE_TRIGGER_SCHEMA) {
+    if (!planned.length) throw Error('剪贴板中的原型交互目标不存在于当前文档中或指向目标自身')
+    if (target.schemaVersion < 4) target.schemaVersion = 4
+    const appliedEvents: PrototypeEvent[] = []
+    for (const { id, node: n, events: validForTarget } of planned) {
+      const copied = validForTarget.map(event => cloneValue(event))
+      appliedEvents.push(...copied)
+      if (n.instanceOrigin) {
+        const owner = target.nodes[n.instanceOrigin.owner]
+        if (!owner?.instance) throw Error('组件实例上下文无效，无法粘贴原型交互')
+        const overrides = { ...owner.instance.overrides }
+        const key = n.instanceOrigin.key
+        const nextFields = overrides[key] ? { ...overrides[key] } : {}
+        nextFields.prototypeInteractions = copied
+        overrides[key] = nextFields
+        owner.instance = { ...owner.instance, overrides }
+      } else {
+        target.prototype ??= { interactions: {} }
+        target.prototype.interactions[id] = copied
+      }
+    }
+    const probeDoc = { ...target, prototype: { ...target.prototype, interactions: { __pasted: appliedEvents } } }
+    if (hasExtendedPrototypeTriggers(probeDoc) && target.schemaVersion < PROTOTYPE_TRIGGER_SCHEMA) {
       target.schemaVersion = PROTOTYPE_TRIGGER_SCHEMA
     }
-    if (prototypeNeedsSchema12(target) && target.schemaVersion < 12) {
+    if (prototypeNeedsSchema12(probeDoc) && target.schemaVersion < 12) {
       target.schemaVersion = 12
     }
-    for (const event of valid) {
+    for (const event of appliedEvents) {
       if (prototypeInteractionNeedsSchema38(event) && target.schemaVersion < 38) {
         target.schemaVersion = 38
       }
@@ -1516,6 +1572,7 @@ export function pasteSelectiveProperties(
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
       if (n.kind === 'slice') throw Error('切片图层不支持边框')
+      const canUseIndividualStrokes = supportsIndividualStrokes(n)
       if (mode === 'borders-append') {
         if (n.strokes.length + source.strokes.length > MAX_STACK_ITEMS) {
           throw Error(`边框数量超过上限（${MAX_STACK_ITEMS}），请使用“粘贴并替换边框”`)
@@ -1527,22 +1584,35 @@ export function pasteSelectiveProperties(
             id: uid(),
             paint: { ...cloneValue(item.paint), id: uid() },
           }
-          if (copied.sideWeights === undefined) delete copied.strokeSide
+          if (!canUseIndividualStrokes) {
+            delete copied.sideWeights
+            delete copied.strokeSide
+          } else if (copied.sideWeights === undefined && n.strokeWeights === undefined) {
+            delete copied.strokeSide
+          }
           return copied
         })
         n.strokes = [...n.strokes, ...appended]
         const shifted = shiftIndexedBindings(source.bindings, 'strokes', offset)
         if (Object.keys(shifted).length) n.bindings = { ...n.bindings, ...shifted }
       } else {
-        n.strokes = source.strokes.map(item => ({
-          ...cloneValue(item),
-          id: uid(),
-          paint: { ...cloneValue(item.paint), id: uid() },
-        }))
-        const canUseIndividualStrokes = supportsIndividualStrokes(n)
+        n.strokes = source.strokes.map(item => {
+          const copied = {
+            ...cloneValue(item),
+            id: uid(),
+            paint: { ...cloneValue(item.paint), id: uid() },
+          }
+          if (!canUseIndividualStrokes) {
+            delete copied.sideWeights
+            delete copied.strokeSide
+          }
+          return copied
+        })
         if (canUseIndividualStrokes) {
           if (source.strokeWeights) n.strokeWeights = [...source.strokeWeights]
           else delete n.strokeWeights
+        } else {
+          delete n.strokeWeights
         }
         if (n.strokeWeights === undefined) {
           for (const stroke of n.strokes) if (stroke.sideWeights === undefined) delete stroke.strokeSide
