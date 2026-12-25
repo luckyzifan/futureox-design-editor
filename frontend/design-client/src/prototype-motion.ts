@@ -1,5 +1,6 @@
+import { allParents } from './geometry'
 import type { DesignDocument, DesignNode, Effect } from './model'
-import type { PrototypeAction, PrototypeEasing } from './prototype'
+import type { PrototypeAction, PrototypeEasing, PrototypeState, PrototypeTransitionStyle } from './prototype'
 import { interfacePreference } from './interface-preference'
 
 /** In-between prototype frames keep opacity and transform from the kernel
@@ -169,4 +170,101 @@ export const transitionVector = (width: number, height: number, dir: 'left' | 'r
   const x = (dir === 'left' ? -frac : dir === 'right' ? frac : 0) * 100 * scaleX
   const y = (dir === 'top' ? -frac : dir === 'bottom' ? frac : 0) * 100 * scaleY
   return `${x}%,${y}%`
+}
+
+export function isDirectionalTransitionStyle(style: string | undefined): boolean {
+  return !!style && (
+    style.startsWith('slide-') ||
+    style.startsWith('move-in-') ||
+    style.startsWith('move-out-') ||
+    style.startsWith('push-')
+  )
+}
+
+/** Combine directional motion for unmatched layers with kernel Smart Animate
+ * for matched layers inside one single sampled document, avoiding duplicate
+ * full-screen previous-layer rendering and whole-screen shifts. */
+export function applyHybridDirectionalTransition(
+  sampledDoc: DesignDocument,
+  settledDoc: DesignDocument,
+  transition: PrototypeState['transition'],
+  style: PrototypeTransitionStyle | undefined,
+  eased: number,
+): DesignDocument {
+  if (!transition || !isDirectionalTransitionStyle(style) || !style) return sampledDoc
+  if (!transition.dissolveStart.length && !transition.dissolveEnd.length) return sampledDoc
+  const dir = transitionDir(style)
+  if (!dir) return sampledDoc
+  const targetFrame = sampledDoc.nodes[transition.to] ?? settledDoc.nodes[transition.to]
+  if (!targetFrame) return sampledDoc
+  const travelW = Math.max(1, targetFrame.width)
+  const travelH = Math.max(1, targetFrame.height)
+  const isSlideIn = style.startsWith('slide-') && !style.startsWith('slide-out-')
+  const isMoveIn = style.startsWith('move-in-')
+  const isOutOnly = style.startsWith('move-out-') || style.startsWith('slide-out-')
+  const isPush = style.startsWith('push-')
+  const deltaFor = (frac: number) => ({
+    x: (dir === 'left' ? -frac : dir === 'right' ? frac : 0) * travelW,
+    y: (dir === 'top' ? -frac : dir === 'bottom' ? frac : 0) * travelH,
+  })
+  const inDelta = isSlideIn ? deltaFor(1 - eased) : (isMoveIn || isPush) ? deltaFor(eased - 1) : { x: 0, y: 0 }
+  const outDelta = (isOutOnly || isPush) ? deltaFor(eased) : { x: 0, y: 0 }
+  const parents = allParents(sampledDoc)
+  const toParentLocal = (nodeId: string, dx: number, dy: number): { x: number; y: number } => {
+    if (!dx && !dy) return { x: 0, y: 0 }
+    const chain: DesignNode[] = []
+    let at = parents.get(nodeId)
+    while (at && at !== transition.to && sampledDoc.nodes[at] && chain.length < 128) {
+      chain.push(sampledDoc.nodes[at])
+      at = parents.get(at)
+    }
+    if (!chain.length) return { x: dx, y: dy }
+    let a = 1, b = 0, c = 0, d = 1
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const t = chain[i].transform
+      const na = a * t[0] + c * t[1], nb = b * t[0] + d * t[1]
+      const nc = a * t[2] + c * t[3], nd = b * t[2] + d * t[3]
+      a = na; b = nb; c = nc; d = nd
+    }
+    const det = a * d - b * c
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return { x: dx, y: dy }
+    return { x: (d * dx - c * dy) / det, y: (-b * dx + a * dy) / det }
+  }
+  const nodes: Record<string, DesignNode> = { ...sampledDoc.nodes }
+  let changed = false
+  const shiftNode = (id: string, delta: { x: number; y: number }, restoreOpacity: boolean) => {
+    const current = nodes[id]
+    if (!current) return
+    const local = toParentLocal(id, delta.x, delta.y)
+    const nextOpacity = restoreOpacity ? (settledDoc.nodes[id]?.opacity ?? current.opacity) : current.opacity
+    if (!local.x && !local.y && nextOpacity === current.opacity) return
+    const transform = current.transform.slice() as DesignNode['transform']
+    transform[4] += local.x
+    transform[5] += local.y
+    nodes[id] = { ...current, transform, opacity: nextOpacity }
+    changed = true
+  }
+  for (const id of transition.dissolveEnd) shiftNode(id, inDelta, true)
+  for (const id of transition.dissolveStart) shiftNode(id, outDelta, isOutOnly || isPush)
+  if (isSlideIn || isMoveIn) {
+    // Kernel Smart Animate appends retired (dissolveStart) nodes to the end of
+    // their parent's children. Place them before incoming layers so slide-in /
+    // move-in enters cleanly on top.
+    const startSet = new Set(transition.dissolveStart)
+    const touchedParents = new Set<string>()
+    for (const id of transition.dissolveStart) {
+      const parentId = parents.get(id)
+      if (parentId && nodes[parentId]) touchedParents.add(parentId)
+    }
+    for (const parentId of touchedParents) {
+      const parent = nodes[parentId]
+      const retired = parent.children.filter(child => startSet.has(child))
+      const others = parent.children.filter(child => !startSet.has(child))
+      if (retired.length && others.length) {
+        nodes[parentId] = { ...parent, children: [...retired, ...others] }
+        changed = true
+      }
+    }
+  }
+  return changed ? { ...sampledDoc, nodes } : sampledDoc
 }

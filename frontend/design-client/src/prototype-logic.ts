@@ -164,11 +164,16 @@ function validateSetVariableAction(doc:DesignDocument,a:PrototypeAction,budget:{
   if(a.value===undefined)throw new Error('Missing prototype value')
   if(!validSetVariableLiteral(doc,variable.kind,a.value))throw new Error('Prototype value type mismatch')
 }
+const MEDIA_TIME_MAX = 1e6
+
 export function validateLogicActions(doc:DesignDocument,actions:PrototypeAction[],budget={nodes:0},depth=0,seen=new Set<object>()) {
   if(!Array.isArray(actions)||actions.length>32||depth>LOGIC_LIMITS.depth||seen.has(actions))throw new Error('Prototype action depth/cycle/list budget')
   seen.add(actions)
   for(const a of actions){
     if(!a||typeof a!=='object'||++budget.nodes>LOGIC_LIMITS.nodes)throw new Error('Prototype action node budget')
+    for(const time of [a.mediaSkipByAmount,a.mediaSkipToTime]){
+      if(time!==undefined&&(typeof time!=='number'||!Number.isFinite(time)||time<0||time>MEDIA_TIME_MAX))throw new Error('Invalid prototype media time')
+    }
     if(a.kind==='if'){
       if(!a.expression||expressionType(a.expression,doc,budget)!=='boolean'||!Array.isArray(a.thenActions)||!Array.isArray(a.elseActions))throw new Error('Prototype if requires boolean expression and branches')
       validateLogicActions(doc,a.thenActions,budget,depth+1,seen);validateLogicActions(doc,a.elseActions,budget,depth+1,seen)
