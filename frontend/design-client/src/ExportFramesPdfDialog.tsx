@@ -66,8 +66,8 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
   const pageId = scope === 'current-page' ? s.page : undefined
   const qualityScale = FRAME_PDF_SCALES[quality]
   const candidates = useMemo(
-    () => collectExportablePdfFrames(s.doc, { pageId, rasterScale: qualityScale }),
-    [s.doc, pageId, qualityScale],
+    () => collectExportablePdfFrames(s.doc, { pageId, rasterScale: qualityScale, renderAsBitmaps }),
+    [s.doc, pageId, qualityScale, renderAsBitmaps],
   )
   const frames = useMemo(() => {
     const sorted = automaticOrder === 'reading-row' ? candidates : sortExportablePdfFrames(candidates, automaticOrder)

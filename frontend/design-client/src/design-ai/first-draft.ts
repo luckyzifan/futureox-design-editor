@@ -34,6 +34,9 @@ const COPY: Readonly<Record<InterfaceLocale, {
   cancel: string
   close: string
   subjectRequired: string
+  readOnly: string
+  devModeReadOnly: string
+  createFailed: string
   localOnly: string
   changeLabel: string
   builtinLibrary: string
@@ -66,6 +69,9 @@ const COPY: Readonly<Record<InterfaceLocale, {
     cancel: '取消',
     close: '关闭 First Draft',
     subjectRequired: '请输入主题',
+    readOnly: '只读文档无法修改',
+    devModeReadOnly: '开发模式只能查看，不能修改文档',
+    createFailed: '当前无法生成草稿，请稍后重试',
     localOnly: '完全基于本机模板、主题预设与文档内本地组件库生成可编辑图层，不调用模型或网络。',
     changeLabel: 'First Draft 起稿',
     builtinLibrary: '本地基础组件',
@@ -102,6 +108,9 @@ const COPY: Readonly<Record<InterfaceLocale, {
     cancel: 'Cancel',
     close: 'Close First Draft',
     subjectRequired: 'Enter a subject',
+    readOnly: 'Read-only document cannot be modified',
+    devModeReadOnly: 'Dev Mode is view-only; documents cannot be modified',
+    createFailed: 'Cannot create a draft right now',
     localOnly: 'Builds editable layers from local templates, theme presets and local component libraries already in this document. No model or network request is made.',
     changeLabel: 'First Draft',
     builtinLibrary: 'Local basic components',
@@ -241,6 +250,9 @@ export function firstDraftCopy(locale: InterfaceLocale) {
     cancel: text.cancel,
     close: text.close,
     subjectRequired: text.subjectRequired,
+    readOnly: text.readOnly,
+    devModeReadOnly: text.devModeReadOnly,
+    createFailed: text.createFailed,
     localOnly: text.localOnly,
     screens: [
       { value: 'landing' as const, label: text.screens.landing },
@@ -260,7 +272,7 @@ export function firstDraftCopy(locale: InterfaceLocale) {
  * undefined when the editor is busy or the input is invalid. */
 export function createFirstDraft(editor: Editor, input: FirstDraftInput, locale: InterfaceLocale): string | undefined {
   const subject = input.subject.trim().slice(0, 120)
-  if (!subject || editor.state.busy || editor.interactionActive) return undefined
+  if (!subject || editor.readOnly || editor.state.busy || editor.interactionActive) return undefined
   const text = copyFor(locale)
   const resolved = resolveLibrary(editor, input.libraryId, locale)
   const palette = { ...THEMES[input.theme], ...(resolved.accent ? { accent: resolved.accent } : {}) }

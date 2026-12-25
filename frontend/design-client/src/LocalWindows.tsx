@@ -26,6 +26,7 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
       inFlight: Promise<void> | null = null,
       inFlightView: { documentId: string; pageId: string } | null = null,
       rerun = false,
+      consecutiveFailures = 0,
       lastDocId = editor.state.doc.id,
       lastPageId = editor.state.page
     const tick = async () => {
@@ -68,10 +69,12 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
         if (typeof result.writable === 'boolean') session.noteWorkspaceLease(result.writable)
         setMultiWindowActive(peerCount > 0)
         setError('')
+        consecutiveFailures = 0
         const head = heads.find((d) => d.id === editor.state.doc.id)
         if (head) await session.refreshLocalHead(head.id, head.revision)
       } catch (e) {
         if (!stopped) {
+          consecutiveFailures = Math.min(consecutiveFailures + 1, 6)
           setError(cleanCaughtError(e))
           viewHash = ''
         }
@@ -101,7 +104,11 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
           rerun = false
           void triggerSync(false)
         } else {
-          timer = setTimeout(() => void triggerSync(false), document.hasFocus() ? 1000 : 3000)
+          const baseDelayMs = document.hasFocus() ? 1000 : 3000
+          const delayMs = consecutiveFailures > 0
+            ? Math.min(30_000, 3000 * (2 ** (consecutiveFailures - 1)))
+            : baseDelayMs
+          timer = setTimeout(() => void triggerSync(false), delayMs)
         }
       })
       inFlight = run
@@ -113,6 +120,7 @@ export function useLocalWindows(editor: Editor, session: DesktopSession | undefi
       if (nextDocId === lastDocId && nextPageId === lastPageId) return
       lastDocId = nextDocId
       lastPageId = nextPageId
+      consecutiveFailures = 0
       void triggerSync(false)
     })
     void triggerSync(false)
