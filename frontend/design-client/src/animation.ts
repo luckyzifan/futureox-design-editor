@@ -9,6 +9,8 @@ import {
   type Matrix,
   type SpatialPose,
 } from './model'
+import { allParents } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import { supportsPathTrim, type MotionTracks } from './motion-tracks'
 export type Easing =
   | { kind: 'linear' | 'hold' }
@@ -1266,12 +1268,13 @@ export function promoteLayoutSpacingSchema(doc: DesignDocument) {
 }
 function subtree(doc: DesignDocument, roots: string[], descendants = true) {
   const seen = new Set<string>(),
-    pending = [...roots]
+    pending = [...roots], parents = allParents(doc)
   while (pending.length) {
     const id = pending.pop()!
     if (seen.has(id)) continue
     const n = doc.nodes[id]
     if (!n) throw new Error('动画图层不存在')
+    if (isEffectivelyLocked(doc, id, parents)) throw new Error('动画图层已锁定，请先解锁')
     seen.add(id)
     if (descendants) pending.push(...n.children)
   }

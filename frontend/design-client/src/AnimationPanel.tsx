@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import { modalKeyDown } from './modal-keyboard'
 import type { Editor } from './engine'
+import { isEffectivelyLocked } from './layer-lock'
 import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
 import { MotionPathControls } from './MotionPathControls'
@@ -1856,6 +1857,7 @@ export function AnimationPanel({
       warnings: string[]
     } | null>(null),
     [copied, setCopied] = useState(false)
+  const selectionLocked = s.selection.some(id => isEffectivelyLocked(s.doc, id, editor.parentMap(s.doc)))
   const [initialClock] = useState(() => new PlaybackClock())
   const inlineClock = useRef(initialClock)
   const previewOwner = useRef<AnimationPreviewOwner | null>(null)
@@ -2094,7 +2096,7 @@ export function AnimationPanel({
           />
           <button
             type="button"
-            disabled={!s.selection.length}
+            disabled={!s.selection.length || selectionLocked}
             onClick={() => {
               try {
                 const next = createClip(s.doc, s.page, s.selection, includeDescendants, locale)
@@ -2411,7 +2413,7 @@ export function AnimationPanel({
               </label>
               <button
                 type="button"
-                disabled={!s.selection.length}
+                disabled={!s.selection.length || selectionLocked}
                 onClick={() =>
                   editor.change('记录动画关键帧', (d) => {
                     const c = d.animations?.find((c) => c.id === clip.id)
