@@ -154,19 +154,10 @@ export function clearWholeTextRunColor(node: DesignNode) {
   if (node.kind !== 'text') return
   for (const run of node.textRuns || []) delete run.color
   if (node.bindings) {
-    let changed = false
-    const next: Record<string, string> = {}
-    for (const [path, varId] of Object.entries(node.bindings)) {
-      if (/^textRuns\.\d+\.color$/.test(path)) {
-        changed = true
-        continue
-      }
-      next[path] = varId
+    for (const key of Object.keys(node.bindings)) {
+      if (/^textRuns\.\d+\.color$/.test(key)) delete node.bindings[key]
     }
-    if (changed) {
-      if (Object.keys(next).length) node.bindings = next
-      else delete node.bindings
-    }
+    if (!Object.keys(node.bindings).length) delete node.bindings
   }
 }
 

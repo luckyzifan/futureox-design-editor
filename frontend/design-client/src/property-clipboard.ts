@@ -788,11 +788,13 @@ export function pasteProperties(
     }
     // Applying one text style intentionally clears mixed run formatting without
     // copying character ranges from text with a different length.
-    if (packet.kind === 'all' && source.kind === 'text' && n.kind === 'text') delete n.textRuns
+    const clearedTextRuns = packet.kind === 'all' && source.kind === 'text' && n.kind === 'text'
+    if (clearedTextRuns) delete n.textRuns
     // A fill pasted onto rich text must be visible: per-run colours otherwise
     // keep painting the old blue over the new red fill.
     if (keys.includes('fills') && n.kind === 'text') clearWholeTextRunColor(n)
     const bindingKeys = new Set(keys)
+    if (clearedTextRuns) bindingKeys.add('textRuns')
     if (copyCorners && sourceIsPrimitive && targetIsBox) bindingKeys.add('radii')
     if (copyCorners && sourceIsBox && targetIsPrimitive) bindingKeys.add('cornerRadius')
     const nextBindings = {
@@ -905,6 +907,11 @@ export function pasteSelectiveProperties(
       if (n.vectorGeometry) n.vectorGeometry = scaleVectorGeometry(n.vectorGeometry, sx, sy)
       n.width = size.width
       n.height = size.height
+      if (n.bindings) {
+        delete n.bindings.width
+        delete n.bindings.height
+        if (!Object.keys(n.bindings).length) delete n.bindings
+      }
     }
     return
   }
@@ -929,10 +936,22 @@ export function pasteSelectiveProperties(
       if (layoutInfo.layout && container(n)) {
         n.layout = cloneValue(layoutInfo.layout)
         promoteSchemaForLayout(target, n.layout)
+        if (n.bindings) {
+          for (const key of Object.keys(n.bindings)) {
+            if (key === 'layout' || key.startsWith('layout.')) delete n.bindings[key]
+          }
+          if (!Object.keys(n.bindings).length) delete n.bindings
+        }
         touched = true
       }
       if (layoutInfo.sizing) {
         n.sizing = cloneValue(layoutInfo.sizing)
+        if (n.bindings) {
+          for (const key of Object.keys(n.bindings)) {
+            if (key === 'sizing' || key.startsWith('sizing.')) delete n.bindings[key]
+          }
+          if (!Object.keys(n.bindings).length) delete n.bindings
+        }
         if (target.schemaVersion < 29 && (
           n.sizing.width === 'relative' || n.sizing.height === 'relative' ||
           n.sizing.widthRatio !== undefined || n.sizing.heightRatio !== undefined)) {

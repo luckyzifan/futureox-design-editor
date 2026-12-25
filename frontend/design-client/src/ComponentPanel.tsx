@@ -14,7 +14,7 @@ import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, ComponentProperty, Paint } from './model'
 import { container, defaultPatternTile, defaultTextStyle, paint } from './model'
 import { imageData, RASTER_MIME_ACCEPT } from './image-import'
-import { definitionOwner, instanceOwner, instanceDescendantSource, family, effectiveComponentProperties, instanceHasChanges, bindLayerToComponentProperty, editInstanceOverride, instanceOverrideFields, pushInstanceChanges, switchVariant as switchComponentVariant } from './components'
+import { definitionOwner, instanceOwner, instanceDescendantSource, family, effectiveComponentProperties, instanceHasChanges, bindLayerToComponentProperty, editInstanceOverride, instanceOverrideFields, pushInstanceChanges, removeComponentProperty, switchVariant as switchComponentVariant } from './components'
 import { dormantVariantSet, renameSketchVariantAxis, setSketchVariantValue, setVariantAxisOrder, sketchComponentEntries, variantMembers, variantOwner, variantAxisOrder, sketchVariantChoices, toggleVariantValues } from './sketch-variants'
 import { SketchVariantEditor } from './SketchVariantEditor'
 import { VariantPropertyButton } from './SketchVariantProperty'
@@ -1393,18 +1393,10 @@ export function ComponentPanel({
                   disabled={locked}
                   onClick={() => {
                     if (locked) return
-                    editor.updateProperties(
-                      [propOwnerId],
-                      (node) => {
-                        if (isSetProp && node.componentSetProperties) {
-                          delete node.componentSetProperties[id]
-                          if (!Object.keys(node.componentSetProperties).length) delete node.componentSetProperties
-                        } else if (node.component) {
-                          delete node.component.properties[id]
-                        }
-                      },
-                      '删除组件属性',
-                    )
+                    editor.change('删除组件属性', draft => {
+                      if (isEffectivelyLocked(draft, propOwnerId)) return
+                      removeComponentProperty(draft, propOwnerId, id)
+                    })
                   }}
                 >
                   {tr('移除属性')}
@@ -1742,14 +1734,13 @@ export function ComponentPanel({
                     type="button"
                     title={locale === 'en' ? `Delete set property ${p.name}` : `删除组件集属性 ${p.name}`}
                     disabled={locked}
-                    onClick={() =>
-                      editor.updateProperties([n.id], node => {
-                        if (node.componentSetProperties) {
-                          delete node.componentSetProperties[id]
-                          if (!Object.keys(node.componentSetProperties).length) delete node.componentSetProperties
-                        }
-                      }, '删除组件集属性')
-                    }
+                    onClick={() => {
+                      if (locked) return
+                      editor.change('删除组件集属性', draft => {
+                        if (isEffectivelyLocked(draft, n.id)) return
+                        removeComponentProperty(draft, n.id, id)
+                      })
+                    }}
                   >
                     {tr('移除属性')}
                   </button>
