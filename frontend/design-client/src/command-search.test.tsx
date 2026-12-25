@@ -655,6 +655,12 @@ test('indexed command lookups keep first duplicate tool presentation and shortcu
 test('Sketch Command Bar supports ⌘↓ filter, ⌥⌃⌘↑ all rows, ⌘P preserve size and ⇧⌘H hide nested', async () => {
   const editor = editorWith([node('rectangle', 0, 0, 40, 40)])
   const input = await openSearch()
+  expect(input).not.toBeNull()
+  // Commands mode owns the group filter menu (#6551 keeps it out of insert/components mode).
+  await act(async () => { press(input, 'ArrowDown', { metaKey: true }) })
+  expect(document.querySelector('.command-search-filter-menu')).not.toBeNull()
+  await act(async () => { press(input, 'ArrowUp', { metaKey: true, ctrlKey: true, altKey: true }) })
+  expect(document.querySelector('.command-search-filter-menu')).toBeNull()
   await act(async () => {
     closeCommandSearch()
     root.render(<CommandSearch editor={editor} />)
@@ -663,8 +669,6 @@ test('Sketch Command Bar supports ⌘↓ filter, ⌥⌃⌘↑ all rows, ⌘P pre
   const field = document.querySelector<HTMLInputElement>('[role="combobox"]')!
   expect(field).not.toBeNull()
   await act(async () => { press(field, 'ArrowDown', { metaKey: true }) })
-  expect(document.querySelector('.command-search-filter-menu')).not.toBeNull()
-  await act(async () => { press(field, 'ArrowUp', { metaKey: true, ctrlKey: true, altKey: true }) })
   expect(document.querySelector('.command-search-filter-menu')).toBeNull()
   const beforeSize = interfacePreference.getSnapshot().sketchPreserveInstanceSize
   await act(async () => { press(field, 'p', { metaKey: true }) })

@@ -721,10 +721,14 @@ describe('bounded keyboard presets', () => {
     await dispatchEditorShortcut(editor, optionSlash(), mac)
     expect(editor.state.doc).toBe(emptyBefore)
     expect(editor.canUndo).toBe(false)
+    // #6846: rich-text run colors participate in fill removal so Option+/ clears
+    // run-only text color in one undoable step instead of leaving colored glyphs behind.
     editor.select([runOnly.id])
     await dispatchEditorShortcut(editor, key(',', { code: 'Comma', altKey: true }), { profile: 'figma-like', platform: 'linux' })
-    expect(editor.state.doc).toBe(emptyBefore)
+    expect(editor.state.doc.nodes[runOnly.id].textRuns?.[0].color).toBeUndefined()
+    editor.undo()
     expect(editor.state.doc.nodes[runOnly.id].textRuns?.[0].color).toBe('#111111')
+    const afterRunUndo = editor.state.doc
 
     editor.select([shape.id])
     const typing = key('/', { code: 'Slash', target: { closest: (query: string) => query.includes('textarea') ? {} : null } as unknown as EventTarget })
@@ -733,7 +737,7 @@ describe('bounded keyboard presets', () => {
     const optionTyping = key('÷', { code: 'Slash', altKey: true, target: { closest: (query: string) => query.includes('textarea') ? {} : null } as unknown as EventTarget })
     expect(await dispatchEditorShortcut(editor, optionTyping, mac)).toBe(false)
     expect(optionTyping.preventDefault).not.toHaveBeenCalled()
-    expect(editor.state.doc).toBe(emptyBefore)
+    expect(editor.state.doc).toBe(afterRunUndo)
 
     const sketchEvent = key('/', { code: 'Slash', altKey: true })
     expect(await dispatchEditorShortcut(editor, sketchEvent, { profile: 'sketch-like', platform: 'mac', desktop: true })).toBe(false)
