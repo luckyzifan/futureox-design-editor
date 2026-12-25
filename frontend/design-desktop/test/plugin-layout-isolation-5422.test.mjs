@@ -182,6 +182,12 @@ test('#5422 launchDeclaredPlugin refuses cross-layout grants and layout switch c
       host.launchDeclaredPlugin(figma.grant)
       assert.deepEqual(sent, [])
 
+      // Cross-layout runtime UI open is rejected fail-closed.
+      await assert.rejects(() => handlers.get('plugins-ui-open')({
+        html: '<p>Figma UI</p>', width: 300, height: 180, title: 'Figma UI', grant: figma.grant,
+      }), { code: 'PLUGIN_LAYOUT_MISMATCH' })
+
+      mode.current = 'figma'
       const opened = await handlers.get('plugins-ui-open')({
         html: '<p>Figma UI</p>', width: 300, height: 180, title: 'Figma UI', grant: figma.grant,
       })
@@ -194,7 +200,7 @@ test('#5422 launchDeclaredPlugin refuses cross-layout grants and layout switch c
       const idleDisabled = await handlers.get('plugins-set-enabled')({ grant: sketch.grant, enabled: false })
       assert.equal(idleDisabled.status, 'ok')
       assert.equal(uiWindow.destroyed, false)
-      mode.current = 'figma'
+      mode.current = 'sketch'
       host.onInterfaceModeChanged()
       assert.equal(uiWindow.destroyed, true, 'layout switch must close the active plugin UI window')
       // #5847: the interface mode change also clears activeUiPluginId, so the

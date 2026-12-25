@@ -8,7 +8,7 @@ import { propertyUnits } from './property-units'
 import { excludeSelectionAncestors, interactivePath, marqueeScope, structuralPath } from './selection-hierarchy'
 import { editableFrameCrop, frameCropPatches, resizeNodeDimension, selectionMetric } from './selection-properties'
 import { sketchFrameAdjustsContent } from './sketch-frame-resize'
-import type { ShortcutContext, ShortcutProfile } from './shortcut-profiles'
+import type { ShortcutContext, ShortcutPlatform, ShortcutProfile } from './shortcut-profiles'
 
 const dimensionNudges = {
   'resize-width-increase': { axis: 'width', direction: 1, large: false },
@@ -96,14 +96,25 @@ export function rotateSelectionShortcutEvent(
     event.metaKey && event.ctrlKey && !event.altKey && !event.shiftKey
 }
 
-/** Figma toggles rulers with ⇧R; the Sketch Mac app uses ⌃R. ⇧R stays valid in
- * both presets, while Control+R is admitted only for the Sketch-like preset.
- * Alt+R (origin) and any Cmd-variant are left to their own handlers. */
+/** Sketch move-from-anywhere modifier drag: Option+Command on macOS and
+ * Ctrl+Alt on Windows/Linux (excluding AltGraph). */
+export function isSketchMoveFromAnywhereChord(
+  event: Pick<PointerEvent, 'altKey' | 'metaKey' | 'ctrlKey'> & { getModifierState?: (key: 'AltGraph') => boolean },
+  platform: ShortcutPlatform,
+): boolean {
+  if (!event.altKey || event.getModifierState?.('AltGraph')) return false
+  return platform === 'mac' ? event.metaKey : event.ctrlKey && !event.metaKey
+}
+
+/** Figma toggles rulers with ⇧R; Sketch Mac uses ⌃R and Sketch Win/Linux uses
+ * Alt+R. ⇧R stays valid in both presets, while Control+R is Mac Sketch only. */
 export function rulersToggleEvent(
-  event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'code'>,
+  event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'code'> & { getModifierState?: (key: string) => boolean },
   { profile, platform }: Pick<ShortcutContext, 'profile' | 'platform'>,
 ): boolean {
-  if (event.code !== 'KeyR' || event.altKey || event.metaKey) return false
+  if (event.code !== 'KeyR' || event.metaKey || event.getModifierState?.('AltGraph')) return false
+  if (profile === 'sketch-like' && platform !== 'mac' && event.altKey && !event.ctrlKey && !event.shiftKey) return true
+  if (event.altKey) return false
   if (!event.ctrlKey && event.shiftKey) return true
   return platform === 'mac' && profile === 'sketch-like' && event.ctrlKey && !event.shiftKey
 }

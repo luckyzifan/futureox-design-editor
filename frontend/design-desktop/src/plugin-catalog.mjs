@@ -19,6 +19,7 @@ import {
   selectOutermostManifest,
   sketchBundleResourceName,
 } from './plugin-package.mjs'
+import { declaredPluginEcosystem, parsedPluginEcosystem } from './plugin-ecosystem.mjs'
 import { createPluginRuntimeNetwork, isPublicHttpsUrl } from './plugin-ui-network.mjs'
 import { normalizeSafeExternalUrl } from './security.mjs'
 import { applySketchCatalogAdaptation } from './sketch-catalog-adaptations.mjs'
@@ -662,7 +663,7 @@ function prepareArchive(entries, sourcePath) {
   return { parsed, files }
 }
 
-async function checkExistingPlugins(pluginsDir, folderName, manifestId) {
+async function checkExistingPlugins(pluginsDir, folderName, manifestId, ecosystem = null) {
   let scanned
   try {
     scanned = await scanDeclaredPlugins(pluginsDir)
@@ -681,7 +682,9 @@ async function checkExistingPlugins(pluginsDir, folderName, manifestId) {
     }
   }
   for (const plugin of scanned.plugins) {
-    if (plugin.id === manifestId && path.basename(plugin.root) !== folderName) {
+    if (plugin.id === manifestId &&
+        (!ecosystem || declaredPluginEcosystem(plugin) === ecosystem) &&
+        path.basename(plugin.root) !== folderName) {
       throw catalogError('PLUGIN_CATALOG_CONFLICT')
     }
   }
@@ -954,7 +957,7 @@ export function createPluginCatalog({
 
   async function commitPreparedPackage(folderName, parsed, files, source, id, requireSketchResources = false, beforeCommit) {
     const pluginsDir = path.join(root, 'plugins')
-    await checkExistingPlugins(pluginsDir, folderName, parsed.id)
+    await checkExistingPlugins(pluginsDir, folderName, parsed.id, parsedPluginEcosystem(parsed))
     const targetPath = path.join(pluginsDir, folderName)
     if (typeof beforeCommit === 'function') {
       await beforeCommit({ source, id, folderName, pluginId: parsed.id, targetPath })

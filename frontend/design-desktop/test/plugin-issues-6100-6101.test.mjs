@@ -298,7 +298,7 @@ test('#6101 layout switch clears storage and cancels native sessions; Linux menu
   assert.equal(parsed.parsed.menu.items[1].type, 'submenu')
   assert.equal(sketchManifestAccelerator('darwin', 'cmd shift r'), 'CmdOrCtrl+Shift+R')
   assert.equal(sketchPluginAccelerator('win32', 'sketch-run-script'), 'Alt+Shift+K')
-  assert.equal(sketchPluginAccelerator('win32', 'sketch-run-last-plugin'), 'Alt+Ctrl+P')
+  assert.equal(sketchPluginAccelerator('win32', 'sketch-run-last-plugin'), 'Alt+Shift+L')
 
   const entry = createHost(root, { mode: 'sketch' })
   try {

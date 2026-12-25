@@ -1211,7 +1211,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         if (result.status === 'ok') {
           const accepted = acceptedDeclaredPluginsForHost(result.plugins, editorType)
           setEnabled(accepted)
-          if (activePluginId.current && accepted.some(plugin => plugin.id === activePluginId.current && plugin.disabled)) {
+          if (activePluginId.current && accepted.some(plugin => plugin.id === activePluginId.current && declaredPluginMatchesLayout(plugin, uiMode) && plugin.disabled)) {
             stop()
             setError(text.pluginDisabled)
           }
@@ -1422,7 +1422,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const requestToken = request ?? beginLaunchRequest()
     if (!isCurrentLaunchRequest(requestToken)) return
     if (Boolean(bundle.sketchAdapter) !== (uiMode === 'sketch')) { setError(text.missing); return }
-    if (enabled?.some(plugin => plugin.id === bundle.manifest.id && plugin.disabled)) { setError(text.pluginDisabled); return }
+    if (enabled?.some(plugin => plugin.id === bundle.manifest.id && declaredPluginMatchesLayout(plugin, uiMode) && plugin.disabled)) { setError(text.pluginDisabled); return }
     const launchUiMode = interfacePreference.getSnapshot().uiMode
     const hasWildcardNetwork = bundle.manifest.networkDomains.some(domain => domain.trim() === '*')
     const initialWarnings = hasWildcardNetwork && !notes.includes(text.uiNetworkWildcardUnsupported)
@@ -2143,7 +2143,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       const result = await setEnabledOnHost({ grant: plugin.grant, enabled })
       if (result.status === 'cancelled') return
       if (result.status !== 'ok') { setError(result.message); return }
-      setEnabled(current => current?.map(item => item.id === plugin.id
+      setEnabled(current => current?.map(item => item.grant === plugin.grant
         ? { ...item, disabled: result.disabled ? true : undefined } : item) ?? null)
       if (!enabled) {
         clearLastPlugin({ grant: plugin.grant, pluginId: plugin.id })

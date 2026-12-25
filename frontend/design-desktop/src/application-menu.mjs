@@ -4,7 +4,7 @@
 
 import { crossPlatformAccelerator, nativeAcceleratorFromShortcut, nativeMenuShortcut } from './keyboard-shortcuts.mjs'
 import { pixelPreviewShortcut, sketchManifestAccelerator, sketchPluginAccelerator } from './shortcut-platform.mjs'
-import { declaredPluginEcosystem, pluginEcosystemForInterfaceMode } from './plugin-ecosystem.mjs'
+import { declaredPluginEcosystem, pluginEcosystemForInterfaceMode, pluginEcosystemMatchesLayout } from './plugin-ecosystem.mjs'
 import { parseSketchManifestValue } from './sketch-manifest-admission.mjs'
 
 function sendIfEnabled(sendCommand, command) {
@@ -259,7 +259,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Accessibility Settings…', click: () => sendCommand('accessibility-settings') },
         { label: 'Additional labels', type: 'checkbox', checked: figmaPropertyLabels === true,
           click: item => { if (item) item.checked = figmaPropertyLabels === true; sendCommand('toggle-property-labels') } },
-        { label: 'Show/Hide Sidebar', click: () => sendCommand('toggle-left-sidebar') },
+        { label: 'Show/Hide Sidebar', accelerator: 'CmdOrCtrl+Shift+\\', registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
         { label: 'Show/Hide Inspector', click: () => sendCommand('toggle-right-inspector') },
         { label: 'Show Minimap', click: () => sendCommand('toggle-overview') },
         { id: 'figma-view-pixel-preview', label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels,
@@ -1029,7 +1029,7 @@ function buildSketchPluginMenuItems(plugin, descriptor, platform, launchDeclared
 
 export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, localPlugins = [], launchDeclaredPlugin, automationMenu, shortcutOverrides = {}, sendCommand }) {
   const ecosystem = pluginEcosystemForInterfaceMode(sketchMenu ? 'sketch' : 'figma')
-  const visiblePlugins = localPlugins.filter(plugin => !plugin.disabled && (plugin.native === true || (plugin.pluginLayout ?? declaredPluginEcosystem(plugin)) === ecosystem))
+  const visiblePlugins = localPlugins.filter(plugin => !plugin.disabled && pluginEcosystemMatchesLayout(plugin.pluginLayout ?? declaredPluginEcosystem(plugin), ecosystem))
   const localPluginItems = visiblePlugins.length ? [
     { type: 'separator' },
     ...visiblePlugins.flatMap(plugin => {

@@ -63,10 +63,10 @@ const figmaBindings: ShortcutBinding[] = [
   { command: 'detach-instance', combo: 'Mod+Alt+B' },
   { command: 'toggle-pixel-grid', combo: "Shift+'", physicalCode: 'Quote' },
   { command: 'toggle-pixel-snapping', combo: "Mod+Shift+'", physicalCode: 'Quote' },
-  // Figma UI3 hides chrome with ⌘\ and minimizes it with ⇧\ (one-handed) or ⇧⌘\.
+  // Figma UI3 hides chrome with ⌘\, minimizes it with ⇧\, and toggles the left sidebar with ⇧⌘\.
   { command: 'toggle-ui', combo: 'Mod+\\', physicalCode: 'Backslash' },
   { command: 'minimize-ui', combo: 'Shift+\\', physicalCode: 'Backslash' },
-  { command: 'minimize-ui', combo: 'Mod+Shift+\\', physicalCode: 'Backslash' },
+  { command: 'toggle-left-sidebar', combo: 'Mod+Shift+\\', physicalCode: 'Backslash' },
   { command: 'select-parent', combo: '\\' },
 ]
 
@@ -320,6 +320,9 @@ function layoutBinding(binding: ShortcutBinding, symbols: LayoutSymbols): Shortc
     : binding
   if (command === 'minimize-ui') {
     if (combo === 'Shift+\\' && symbols.minimizeUi) return { ...binding, ...symbols.minimizeUi }
+    return binding
+  }
+  if (command === 'toggle-left-sidebar') {
     if (combo === 'Mod+Shift+\\' && symbols.minimizeUiMod) return { ...binding, ...symbols.minimizeUiMod }
     return binding
   }
@@ -645,7 +648,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
         : { command: 'sketch-run-script', combo: 'Alt+Shift+K', physicalCode: 'KeyK' })
       bindings.push(platform === 'mac'
         ? { command: 'sketch-run-last-plugin', combo: 'Ctrl+Shift+R', physicalCode: 'KeyR' }
-        : { command: 'sketch-run-last-plugin', combo: 'Alt+Ctrl+P', physicalCode: 'KeyP' })
+        : { command: 'sketch-run-last-plugin', combo: 'Alt+Shift+L', physicalCode: 'KeyL' })
       if (layout.desktop) bindings.push({ command: 'copy-link', combo: 'Mod+Shift+C', physicalCode: 'KeyC' })
       // On macOS Control+Alt+S is distinct from Subtract (Option+Command+S).
       // Windows/Linux already use Ctrl+Alt+S for Subtract, so Reset Overrides

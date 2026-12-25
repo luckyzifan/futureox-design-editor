@@ -51,6 +51,7 @@ test('#6214 plugins-exec requires the live APP_URL main frame and returns redact
     getWindow: () => win,
     getProfileRoot: () => root,
     getInterfaceLocale: () => locale,
+    getInterfaceMode: () => 'sketch',
     isRendererReady: () => true,
     isClosingOrQuitting: () => false,
     isQuitRequested: () => false,

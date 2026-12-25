@@ -382,7 +382,7 @@ test('the Figma catalog resolves every documented panel and interface-scale chor
 })
 
 
-test('Figma Command-backslash hides the whole interface and Shift-Command-backslash still minimizes', async () => {
+test('Figma Command-backslash hides the whole interface, Shift-backslash minimizes, and Shift-Command-backslash toggles the left sidebar', async () => {
   await render()
   const doc = blank('Hide interface'), shape = node('rectangle', 30, 40, 70, 50)
   doc.nodes[shape.id] = shape
@@ -427,7 +427,8 @@ test('Figma Command-backslash hides the whole interface and Shift-Command-backsl
   await act(async () => canvas().focus())
   await press(canvas(), '\\', { code: 'Backslash', ctrlKey: true })
   expect(hidden()).toBe(false)
-  await press(canvas(), '\\', { code: 'Backslash', metaKey: true, shiftKey: true })
+  // Shift+\ minimizes UI; Shift+Cmd+\ toggles the left sidebar.
+  await press(canvas(), '|', { code: 'Backslash', shiftKey: true })
   expect(hidden()).toBe(false)
   expect(minimized()).toBe(true)
   expect(shown('.editor-header')).toBe(true)
@@ -453,10 +454,20 @@ test('Figma Command-backslash hides the whole interface and Shift-Command-backsl
   expect(shown('.editor-header')).toBe(true)
   expect(shown('.floating-toolbar')).toBe(true)
   expect(shown('.properties-workspace')).toBe(true)
-  await press(canvas(), '\\', { code: 'Backslash', metaKey: true, shiftKey: true })
+  await press(canvas(), '|', { code: 'Backslash', shiftKey: true })
   expect(minimized()).toBe(false)
   expect(shown('.adaptive-layers-shell')).toBe(true)
   expect(shown('.properties-workspace')).toBe(true)
+
+  await press(canvas(), '\\', { code: 'Backslash', metaKey: true, shiftKey: true })
+  expect(hidden()).toBe(false)
+  expect(minimized()).toBe(false)
+  expect(shell().classList.contains('chrome-hide-layers')).toBe(true)
+  expect(shown('.adaptive-layers-shell')).toBe(false)
+  expect(shown('.properties-workspace')).toBe(true)
+  await press(canvas(), '\\', { code: 'Backslash', metaKey: true, shiftKey: true })
+  expect(shell().classList.contains('chrome-hide-layers')).toBe(false)
+  expect(shown('.adaptive-layers-shell')).toBe(true)
 
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'Win32' })
   await press(canvas(), '\\', { code: 'Backslash', metaKey: true })
@@ -466,13 +477,19 @@ test('Figma Command-backslash hides the whole interface and Shift-Command-backsl
   expect(shown('.editor-header')).toBe(false)
   expect(shown('.floating-toolbar')).toBe(false)
   expect(shown('.properties-workspace')).toBe(false)
-  await press(canvas(), '\\', { code: 'Backslash', ctrlKey: true, shiftKey: true })
+  await press(canvas(), '|', { code: 'Backslash', shiftKey: true })
   expect(hidden()).toBe(true)
   expect(minimized()).toBe(true)
   await press(canvas(), '\\', { code: 'Backslash', ctrlKey: true })
   expect(hidden()).toBe(false)
-  await press(canvas(), '\\', { code: 'Backslash', ctrlKey: true, shiftKey: true })
+  await press(canvas(), '|', { code: 'Backslash', shiftKey: true })
   expect(minimized()).toBe(false)
+  await press(canvas(), '\\', { code: 'Backslash', ctrlKey: true, shiftKey: true })
+  expect(shell().classList.contains('chrome-hide-layers')).toBe(true)
+  expect(shown('.adaptive-layers-shell')).toBe(false)
+  await press(canvas(), '\\', { code: 'Backslash', ctrlKey: true, shiftKey: true })
+  expect(shell().classList.contains('chrome-hide-layers')).toBe(false)
+  expect(shown('.adaptive-layers-shell')).toBe(true)
 
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
   await act(async () => applyInterfaceLayout('sketch'))

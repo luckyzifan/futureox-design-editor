@@ -518,7 +518,7 @@ contextBridge.exposeInMainWorld(
     setInterfaceLocale: locale => invoke('set-interface-locale', locale),
     setWindowTitle: title => invoke('set-window-title', title),
     setInterfaceMode: (mode, layout) => invoke('set-interface-mode', layout === undefined ? mode : { mode, ...layout }),
-    ...(process.platform === 'linux' ? {
+    ...(process.platform === 'linux' || process.platform === 'win32' ? {
       linuxMenuModel: () => invoke('linux-menu-model'),
       onMenuUpdated: callback => subscribe('design-desktop:menu-updated', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) &&

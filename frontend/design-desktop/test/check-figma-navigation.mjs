@@ -52,7 +52,7 @@ await withGhentWindow(async ({page,app,expect,canvas,row,press,camera}) => {
     await library('Alt+3 in Layers '+width,canvas)
     await selected()
   }
-  await press('Meta+Shift+Backslash')
+  await press('Shift+Backslash')
   await expect(shell.locator('.workspace-rail')).toBeHidden()
   await expect(shell.locator('.adaptive-layers-shell')).toBeHidden()
   await expect(shell.locator('.properties-workspace')).toBeVisible()
@@ -63,7 +63,7 @@ await withGhentWindow(async ({page,app,expect,canvas,row,press,camera}) => {
   await expect(shell.locator('.properties-workspace')).toBeHidden()
   await press('Meta+a')
   await expect(shell.locator('.properties-workspace')).toBeVisible()
-  await press('Meta+Shift+Backslash')
+  await press('Shift+Backslash')
   await row(10).click()
   await press('Meta+Alt+Shift+s')
   await expect(shell).toHaveAttribute('data-ui-mode','sketch')

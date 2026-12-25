@@ -228,7 +228,7 @@ test('#6042 Sketch shortcuts expose Deselect, Run Script and Run Last Plugin acr
   expect(shortcutBindings(mac).find(binding => binding.command === 'sketch-run-script')).toMatchObject({ combo: 'Ctrl+Shift+K' })
   expect(shortcutBindings(mac).find(binding => binding.command === 'sketch-run-last-plugin')).toMatchObject({ combo: 'Ctrl+Shift+R' })
   expect(shortcutBindings(linux).find(binding => binding.command === 'sketch-run-script')).toMatchObject({ combo: 'Alt+Shift+K' })
-  expect(shortcutBindings(linux).find(binding => binding.command === 'sketch-run-last-plugin')).toMatchObject({ combo: 'Alt+Ctrl+P' })
+  expect(shortcutBindings(linux).find(binding => binding.command === 'sketch-run-last-plugin')).toMatchObject({ combo: 'Alt+Shift+L' })
   expect(shortcutBindings(linux).find(binding => binding.command === 'sketch-deselect')).toMatchObject({ combo: 'Mod+Escape' })
   expect(resolveShortcut({ ...base, key: 'Escape', code: 'Escape', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false }, mac)?.command).toBe('sketch-deselect')
   expect(resolveShortcut({ ...base, key: 'k', code: 'KeyK', metaKey: false, ctrlKey: false, altKey: true, shiftKey: true }, linux)?.command).toBe('sketch-run-script')

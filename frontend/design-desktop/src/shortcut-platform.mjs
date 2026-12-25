@@ -12,12 +12,13 @@ export function pixelPreviewShortcut(platform) {
 
 /** Sketch Plugins menu accelerators. Control+Shift+K/R collide with Place
  * Image and Paste and Replace on Windows/Linux (where Control is the primary
- * modifier), so those platforms use non-colliding chords while macOS keeps its
- * Sketch-native Control+Shift+K/R pair. */
+ * modifier), and Alt+Ctrl+P collides with Show Prototyping, so those platforms
+ * use non-colliding Alt+Shift+K/L chords while macOS keeps its Sketch-native
+ * Control+Shift+K/R pair. */
 export function sketchPluginAccelerator(platform, command) {
   const mac = platform === 'darwin' || platform === 'mac'
   if (command === 'sketch-run-script') return mac ? 'Control+Shift+K' : 'Alt+Shift+K'
-  if (command === 'sketch-run-last-plugin') return mac ? 'Control+Shift+R' : 'Alt+Ctrl+P'
+  if (command === 'sketch-run-last-plugin') return mac ? 'Control+Shift+R' : 'Alt+Shift+L'
   return undefined
 }
 

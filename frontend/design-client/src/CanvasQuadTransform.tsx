@@ -2,6 +2,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { screenToWorld, worldToScreen, type CanvasCamera } from './canvas-camera'
 import type { Editor } from './engine'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
+import { shortcutPlatform } from './shortcut-profiles'
 import type { Point } from './model'
 import { quadEdgeMidpoint } from './quad-transform'
 import {
@@ -79,6 +80,7 @@ export function CanvasQuadTransform({ editor, view }: { editor: Editor; view: Ca
     finishQuadDrag(editor)
   }
   const en = interfacePreference.getSnapshot().locale === 'en'
+  const modKey = shortcutPlatform() === 'mac' ? '⌘' : 'Ctrl'
   return (
     <svg className="canvas-quad-transform" data-testid="quad-transform-overlay"
       style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible', pointerEvents: 'none' }}
@@ -109,7 +111,7 @@ export function CanvasQuadTransform({ editor, view }: { editor: Editor; view: Ca
         )
       })}
       <text x={screenCorners[0].x} y={screenCorners[0].y - 12} fill="#0d99ff" fontSize={11}>
-        {en ? 'Transform · ⌘ single corner · Enter apply · Esc cancel' : '四角变换 · ⌘ 移动单角 · Enter 确认 · Esc 取消'}
+        {en ? `Transform · ${modKey} single corner · Enter apply · Esc cancel` : `四角变换 · ${modKey} 移动单角 · Enter 确认 · Esc 取消`}
       </text>
       {state.error && <text x={screenCorners[0].x} y={screenCorners[0].y - 26} fill="#bf3d34" fontSize={11}>{state.error}</text>}
     </svg>

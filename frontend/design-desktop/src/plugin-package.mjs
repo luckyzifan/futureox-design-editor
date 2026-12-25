@@ -4,28 +4,15 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { crc32 as nodeCrc32, inflateRawSync } from 'node:zlib'
 import { renameWithRetry } from './atomic-replace.mjs'
+import { declaredPluginEcosystem, parsedPluginEcosystem, pluginIdentityKey } from './plugin-ecosystem.mjs'
 import { CATALOG_PLUGIN_FOLDER_PATTERN, PLUGIN_INSTALL_LAYOUT_MESSAGE, isPluginLayoutMismatch, validateExpectedLayout } from './plugin-install-layout.mjs'
-import {
-  bundlePluginSource,
-  compilePluginTypeScript,
-  PLUGIN_BUNDLE_INPUT_BYTES,
-  PLUGIN_BUNDLE_MAX_FILES,
-  PLUGIN_SOURCE_BYTES,
-  validatePluginJavaScript,
-} from './plugin-source.mjs'
-import {
-  NATIVE_PLUGIN_EXECUTABLE_BYTES, isNativePluginManifestObject, nativePlatformKey, parseNativePluginManifestValue,
-  resolveNativeFolderExecutable, runNativePlugin,
-} from './native-plugin-host.mjs'
-import {
-  createSketchDebugSourceMapBudget, PLUGIN_SKETCH_DEBUG_SOURCEMAP_FILE_BYTES,
-} from './sketch-debug-sourcemap.mjs'
+import { bundlePluginSource, compilePluginTypeScript, PLUGIN_BUNDLE_INPUT_BYTES, PLUGIN_BUNDLE_MAX_FILES, PLUGIN_SOURCE_BYTES, validatePluginJavaScript } from './plugin-source.mjs'
+import { NATIVE_PLUGIN_EXECUTABLE_BYTES, isNativePluginManifestObject, nativePlatformKey, parseNativePluginManifestValue, resolveNativeFolderExecutable, runNativePlugin } from './native-plugin-host.mjs'
+import { createSketchDebugSourceMapBudget, PLUGIN_SKETCH_DEBUG_SOURCEMAP_FILE_BYTES } from './sketch-debug-sourcemap.mjs'
 import { adaptInstalledSketchCatalogScript } from './sketch-catalog-adaptations.mjs'
 import { readAdaptedFigmaCatalogFile } from './figma-catalog-adaptations.mjs'
 import { adaptGlyphPaletteResourceBytes } from './glyph-palette-offline.mjs'
-import {
-  buildSketchManifestAdmission, SKETCH_MANIFEST_SCAN_BYTES,
-} from './sketch-manifest-admission.mjs'
+import { buildSketchManifestAdmission, SKETCH_MANIFEST_SCAN_BYTES } from './sketch-manifest-admission.mjs'
 
 export const PLUGIN_MANIFEST_BYTES = 64 * 1024
 export const PLUGIN_FILE_BYTES = 2 * 1024 * 1024
@@ -747,15 +734,18 @@ export async function scanDeclaredPlugins(root, options = {}) {
         manifestText, manifestPath, sketchPrefix, sketchCommandIndex, sketchCommandSubset,
       } = await readLocalManifestDescriptor(folderReal)
       const manifest = parseDeclaredPluginManifest(manifestText, { manifestPath })
-      if (seen.has(manifest.id)) { skipped += 1; continue }
+      const ecosystem = parsedPluginEcosystem(manifest)
+      const identityKey = pluginIdentityKey(ecosystem, manifest.id)
+      if (seen.has(identityKey)) { skipped += 1; continue }
       if (manifest.native) {
         const platformKey = nativePlatformKey()
         if (!platformKey) throw new Error('Native plugin platform is unsupported')
         resolveNativeFolderExecutable(folderReal, manifest, platformKey, { readBytes: false })
-        seen.add(manifest.id)
+        seen.add(identityKey)
         plugins.push({
           id: manifest.id,
           name: manifest.name,
+          ecosystem,
           manifestText,
           manifestPath,
           root: folderReal,
@@ -796,10 +786,13 @@ export async function scanDeclaredPlugins(root, options = {}) {
           }
         }
         const sketchResources = await enumerateSketchFolderResources(folderReal, manifestPath)
-        seen.add(effectiveManifest.id)
+        const effectiveKey = pluginIdentityKey('sketch', effectiveManifest.id)
+        if (seen.has(effectiveKey)) { skipped += 1; continue }
+        seen.add(effectiveKey)
         plugins.push({
           id: effectiveManifest.id,
           name: effectiveManifest.name,
+          ecosystem: 'sketch',
           manifestText: effectiveManifestText,
           manifestPath,
           sketchPrefix,
@@ -825,8 +818,8 @@ export async function scanDeclaredPlugins(root, options = {}) {
           remaining -= (await probePluginUiEntry(folderReal, ui, uiLimit)).stat.size
           if (remaining < 0) throw Object.assign(new Error('Plugin UI is too large'), { code: 'PLUGIN_UI_TOO_LARGE' })
         }
-        seen.add(manifest.id)
-        plugins.push({ id: manifest.id, name: manifest.name, manifestText, manifestPath, root: folderReal })
+        seen.add(identityKey)
+        plugins.push({ id: manifest.id, name: manifest.name, ecosystem: 'figma', manifestText, manifestPath, root: folderReal })
       }
     } catch { skipped += 1 }
   }
@@ -890,7 +883,7 @@ async function readPluginFolderManifestIdentity(root) {
   } else if (Object.hasOwn(raw, 'id') && (typeof raw.id === 'string' || typeof raw.id === 'number') && String(raw.id).trim()) {
     explicitId = parsed.id
   }
-  return { manifestText: descriptor.manifestText, manifestPath: descriptor.manifestPath, parsed, explicitId, name: parsed.name }
+  return { manifestText: descriptor.manifestText, manifestPath: descriptor.manifestPath, parsed, ecosystem: parsedPluginEcosystem(parsed), explicitId, name: parsed.name }
 }
 
 async function inspectInstalledPluginFolder(folderPath) {
@@ -911,7 +904,7 @@ async function inspectInstalledPluginFolder(folderPath) {
 }
 
 function existingPluginMatchesIdentity(info, identity) {
-  if (!info?.usable) return false
+  if (!info?.usable || info.ecosystem !== identity.ecosystem) return false
   if (identity.explicitId) return info.explicitId === identity.explicitId
   return info.explicitId === null && info.name === identity.name
 }
@@ -1067,7 +1060,7 @@ export async function installLocalPluginFolder(sourcePath, {
     let updateExisting = false
     let existingPlugin = null
     if (identity.explicitId) {
-      const found = existing.plugins.find(plugin => plugin.id === identity.explicitId)
+      const found = existing.plugins.find(plugin => plugin.id === identity.explicitId && declaredPluginEcosystem(plugin) === identity.ecosystem)
       if (found) {
         existingPlugin = found
         updateExisting = true
@@ -1150,7 +1143,7 @@ export async function installLocalPluginFolder(sourcePath, {
     }
     const targetPath = path.join(pluginsDir, targetName)
     if (typeof beforeCommit === 'function') {
-      await beforeCommit({ pluginId: identity.explicitId ?? existingPlugin?.id ?? scanned.plugins[0].id, previousId: existingPlugin?.id ?? null, previousRoot: existingPlugin?.root ?? null, folderName: targetName, name: scanned.plugins[0].name, replaced: Boolean(existingPlugin) })
+      await beforeCommit({ pluginId: identity.explicitId ?? existingPlugin?.id ?? scanned.plugins[0].id, ecosystem: identity.ecosystem, previousId: existingPlugin?.id ?? null, previousRoot: existingPlugin?.root ?? null, folderName: targetName, name: scanned.plugins[0].name, replaced: Boolean(existingPlugin) })
     }
     let backupPath = null
     let movedOld = false
@@ -1200,6 +1193,7 @@ export async function installLocalPluginFolder(sourcePath, {
     return {
       folderName: targetName,
       pluginId: installedManifest.parsed.id,
+      ecosystem: installedManifest.ecosystem,
       name: installedManifest.name,
       replaced: updateExisting,
     }
@@ -1395,7 +1389,7 @@ function isPluginRemoveError(error) {
  * Verifies canonical containment, rejects symlinks/path traversal, and checks manifest
  * identity before moving the folder out of the active plugins directory and deleting it.
  */
-export async function removeLocalPluginFolder(targetRoot, { profileRoot, expectedId } = {}) {
+export async function removeLocalPluginFolder(targetRoot, { profileRoot, expectedId, expectedEcosystem = null } = {}) {
   if (typeof targetRoot !== 'string' || !targetRoot || typeof profileRoot !== 'string' || !profileRoot.trim()) {
     throw pluginRemoveError('PLUGIN_REMOVE_INVALID', PLUGIN_REMOVE_INVALID_MESSAGE)
   }
@@ -1432,10 +1426,10 @@ export async function removeLocalPluginFolder(targetRoot, { profileRoot, expecte
   if (targetReal !== targetRoot || path.dirname(targetReal) !== pluginsDirReal) {
     throw pluginRemoveError('PLUGIN_REMOVE_INVALID', PLUGIN_REMOVE_INVALID_MESSAGE)
   }
-  if (typeof expectedId === 'string' && expectedId) {
+  if ((typeof expectedId === 'string' && expectedId) || expectedEcosystem) {
     let info
     try { info = await readPluginFolderManifestIdentity(targetReal) } catch { info = null }
-    if (!info || info.parsed.id !== expectedId) {
+    if (!info || (expectedId && info.parsed.id !== expectedId) || (expectedEcosystem && info.ecosystem !== expectedEcosystem)) {
       throw pluginRemoveError('PLUGIN_REMOVE_NOT_FOUND', PLUGIN_REMOVE_NOT_FOUND_MESSAGE)
     }
   }
@@ -2379,13 +2373,14 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
   let declared = new Map()
   let picked = null
   function assertEnabled(entry) {
-    if (entry && isDisabled(entry.parsed.id)) {
+    if (entry && isDisabled(entry.parsed.id, parsedPluginEcosystem(entry.parsed))) {
       throw Object.assign(new Error('This plugin is disabled.'), { code: 'PLUGIN_DISABLED' })
     }
   }
   return {
     assertEnabled(id) { assertEnabled(grants.get(id)) },
     pluginId(grant) { return grants.get(grant)?.parsed.id },
+    grantEcosystem(grant) { const entry = grants.get(grant); return entry ? parsedPluginEcosystem(entry.parsed) : null },
     async take(root, options) {
       const repairSketchCase = sketchCaseRepairRequested(options)
       const id = randomUUID()
@@ -2597,7 +2592,6 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       for (const plugin of Array.isArray(plugins) ? plugins : []) {
         if (enabled.length >= LOCAL_PLUGIN_ENABLE_LIMIT) break
         if (!plugin || typeof plugin.root !== 'string' || typeof plugin.id !== 'string' || typeof plugin.name !== 'string' || typeof plugin.manifestText !== 'string') continue
-        if (next.has(plugin.id)) continue
         const manifestPath = typeof plugin.manifestPath === 'string' ? plugin.manifestPath : 'manifest.json'
         const sketchPrefix = typeof plugin.sketchPrefix === 'string' ? plugin.sketchPrefix : ''
         const sketchFiles = Array.isArray(plugin.sketchFiles) ? plugin.sketchFiles : undefined
@@ -2606,7 +2600,10 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
         const sketchCommandSubset = plugin.sketchCommandSubset
         let meta
         try { meta = buildGrantMetadata(plugin.manifestText, manifestPath, sketchFiles ?? [], sketchResources ?? []) } catch { continue }
-        const previous = declared.get(plugin.id)
+        const ecosystem = parsedPluginEcosystem(meta.parsed)
+        const key = pluginIdentityKey(ecosystem, plugin.id)
+        if (next.has(key)) continue
+        const previous = declared.get(key)
         const unchanged = previous?.root === plugin.root && previous.manifestText === plugin.manifestText && previous.manifestPath === manifestPath
         const grant = unchanged ? previous.grant : randomUUID()
         if (!unchanged) {
@@ -2635,17 +2632,11 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
             if (sketchCommandSubset) existing.sketchCommandSubset = sketchCommandSubset
           }
         }
-        next.set(plugin.id, { grant, root: plugin.root, manifestText: plugin.manifestText, manifestPath })
-        const nativeMeta = meta.parsed.native
-          ? { manifestPath, native: true, nativePlatforms: Object.keys(meta.parsed.executables) }
-          : {}
+        next.set(key, { grant, root: plugin.root, manifestText: plugin.manifestText, manifestPath })
+        const nativeMeta = meta.parsed.native ? { manifestPath, native: true, nativePlatforms: Object.keys(meta.parsed.executables) } : {}
         enabled.push({
-          grant,
-          id: plugin.id,
-          name: plugin.name,
-          displayName: plugin.name,
-          manifestText: plugin.manifestText,
-          pluginLayout: meta.parsed.native ? 'native' : meta.parsed.sketch ? 'sketch' : 'figma',
+          grant, id: plugin.id, name: plugin.name, displayName: plugin.name, manifestText: plugin.manifestText,
+          ecosystem, pluginLayout: ecosystem,
           ...(sketchFiles ? { sketchFiles, manifestPath } : {}),
           ...(sketchResources ? { sketchResources } : {}),
           ...(sketchCommandIndex ? { sketchCommandIndex } : {}),
@@ -2653,8 +2644,8 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
           ...nativeMeta,
         })
       }
-      for (const [id, entry] of declared) {
-        if (next.get(id)?.grant !== entry.grant) grants.delete(entry.grant)
+      for (const [key, entry] of declared) {
+        if (next.get(key)?.grant !== entry.grant) grants.delete(entry.grant)
       }
       declared = next
       return enabled
@@ -2753,9 +2744,10 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       entry.allowedDomains = meta.allowedDomains
       if (plugin.sketchCommandIndex) entry.sketchCommandIndex = plugin.sketchCommandIndex
       if (plugin.sketchCommandSubset) entry.sketchCommandSubset = plugin.sketchCommandSubset
-      const prev = declared.get(plugin.id)
+      const key = pluginIdentityKey(parsedPluginEcosystem(meta.parsed), plugin.id)
+      const prev = declared.get(key)
       if (prev && prev.grant === id && prev.root === plugin.root) {
-        declared.set(plugin.id, { grant: id, root: plugin.root, manifestText: plugin.manifestText, manifestPath })
+        declared.set(key, { grant: id, root: plugin.root, manifestText: plugin.manifestText, manifestPath })
       }
       return {
         manifestText: plugin.manifestText,
@@ -2814,14 +2806,15 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
     /** Invalidate one declared plugin so the next scan rotates its grant even
      * when the on-disk manifest text did not change (for example script-only
      * overwrites). Runtime sessions must be stopped by the caller first. */
-    invalidateDeclared(id) {
+    invalidateDeclared(id, ecosystem = null) {
       if (typeof id !== 'string' || !id) return false
       let changed = false
-      if (declared.delete(id)) changed = true
+      for (const eco of ecosystem ? [ecosystem] : ['figma', 'sketch', 'native']) {
+        if (declared.delete(pluginIdentityKey(eco, id))) changed = true
+      }
       for (const [grant, entry] of [...grants]) {
-        if (entry?.parsed?.id === id) {
-          grants.delete(grant)
-          changed = true
+        if (entry?.parsed?.id === id && (!ecosystem || parsedPluginEcosystem(entry.parsed) === ecosystem)) {
+          grants.delete(grant); changed = true
         }
       }
       return changed
@@ -2920,16 +2913,12 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       if (!entry || entry.kind !== 'folder') {
         throw pluginRemoveError('PLUGIN_REMOVE_NOT_FOUND', PLUGIN_REMOVE_NOT_FOUND_MESSAGE)
       }
-      const activeDeclared = declared.get(entry.parsed.id)
+      const ecosystem = parsedPluginEcosystem(entry.parsed)
+      const activeDeclared = declared.get(pluginIdentityKey(ecosystem, entry.parsed.id))
       if (!activeDeclared || activeDeclared.grant !== id || activeDeclared.root !== entry.root) {
         throw pluginRemoveError('PLUGIN_REMOVE_NOT_FOUND', PLUGIN_REMOVE_NOT_FOUND_MESSAGE)
       }
-      return {
-        id: entry.parsed.id,
-        name: entry.parsed.name,
-        root: entry.root,
-        storageScope: this.storageScope(id),
-      }
+      return { id: entry.parsed.id, ecosystem, name: entry.parsed.name, root: entry.root, storageScope: this.storageScope(id) }
     },
     storageScope(id) {
       const entry = grants.get(id)
@@ -2939,7 +2928,7 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
     },
     grantInstallIdentity(id) {
       const entry = grants.get(id)
-      return entry ? { pluginId: entry.parsed.id, root: entry.root, kind: entry.kind } : null
+      return entry ? { pluginId: entry.parsed.id, ecosystem: parsedPluginEcosystem(entry.parsed), root: entry.root, kind: entry.kind } : null
     },
     clear() {
       if (!picked) return

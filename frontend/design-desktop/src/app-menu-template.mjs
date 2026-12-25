@@ -97,7 +97,7 @@ export function buildApplicationMenuTemplate({
           // chord on Linux, so the accelerator is display-only there.
           { label: 'Document Settings…',
             accelerator: crossPlatformAccelerator('Shift+Command+,', 'CmdOrCtrl+Shift+,', platform),
-            ...(platform === 'linux' ? { registerAccelerator: false } : {}),
+            ...(platform === 'linux' || platform === 'win32' ? { registerAccelerator: false } : {}),
             click: () => sendCommand('sketch-document-settings') },
           { label: 'Add as Library…', click: () => sendCommand('sketch-add-as-library') },
           { label: 'Enable Library…', click: () => sendCommand('sketch-enable-library') },
@@ -270,7 +270,7 @@ export function buildApplicationMenuTemplate({
           { id: 'editor-rename', label: 'Rename', ...nativeMenuShortcut('rename', 'CmdOrCtrl+R', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('rename') },
           { type: 'separator' },
           { label: 'Set Default Properties', click: () => sendCommand('set-default-properties') },
-          { label: 'Pick Color', ...nativeMenuShortcut('set-tool-eyedropper', crossPlatformAccelerator('Control+C', 'Shift+I', platform), { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('set-tool-eyedropper') },
+          { label: 'Pick Color', ...nativeMenuShortcut('set-tool-eyedropper', crossPlatformAccelerator('Control+C', 'I', platform), { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('set-tool-eyedropper') },
           { type: 'separator' },
           { label: 'Find…', ...nativeMenuShortcut('open-layer-find', 'CmdOrCtrl+F', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('open-layer-find') },
           { label: 'Find and Replace…', click: () => sendCommand('find-and-replace') },
@@ -404,22 +404,23 @@ export function buildApplicationMenuTemplate({
  * recent file names, window handles, or the real automation menu.
  */
 export function linuxCommandMenu({
+  platform = 'linux',
   interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchView, figmaView, figmaPropertyLabels,
   figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu,
   sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
   sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides = {}, enabled, appearance, autoSave = true, localPlugins = [],
 }) {
   const sketchMenu = interfaceMode === 'sketch', figmaMenu = interfaceMode === 'figma'
-  const platform = 'linux'
+  const menuPlatform = platform === 'win32' ? 'win32' : 'linux'
   const appearanceState = appearance === 'light' || appearance === 'dark' ? appearance : 'system'
   let command
   const sendCommand = value => { command = value }
   const viewMenu = buildViewMenu({
-    platform, guiTest: false, figmaMenu, sketchMenu, sketchView, figmaView,
+    platform: menuPlatform, guiTest: false, figmaMenu, sketchMenu, sketchView, figmaView,
     figmaPropertyLabels, figmaReview, guidesLocked, appearance: appearanceState, shortcutOverrides, sendCommand,
   })
   const menus = buildApplicationMenuTemplate({
-    platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchMenu, figmaMenu,
+    platform: menuPlatform, interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchMenu, figmaMenu,
     sketchView, pendingFiles: [], editHistory, sketchLibrarySwap, sketchPrototypeMenu,
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
     sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides, viewMenu, autoSave,

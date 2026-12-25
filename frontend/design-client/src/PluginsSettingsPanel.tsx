@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { Editor } from './engine'
 import { desktopBridge, type PluginCatalogItem, type PluginCatalogSource } from './desktop'
-import { acceptedDeclaredPluginsForHost, type DeclaredPlugin } from './plugins/catalog'
+import { acceptedDeclaredPluginsForHost, pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
 import { useInterfacePreferences } from './interface-preference'
 
 const INSTALLED_CATALOG_KEY = 'futureox.plugin-catalog.installed.v1'
@@ -51,7 +51,7 @@ function pluginUpdateAvailable(item: PluginCatalogItem, meta: CatalogMeta | unde
 }
 
 export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
-  const { locale } = useInterfacePreferences()
+  const { locale, uiMode } = useInterfacePreferences()
   const en = locale === 'en'
   void editor
   const pluginsBridge = desktopBridge()?.plugins
@@ -92,7 +92,11 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
     return pluginsBridge.onChanged(() => { void reload() })
   }, [pluginsBridge, reload])
 
-  const visible = useMemo(() => plugins.slice().sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)), [plugins])
+  const visible = useMemo(
+    () => plugins.filter(plugin => pluginMatchesLayout(plugin, uiMode))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)),
+    [plugins, uiMode],
+  )
 
   async function toggle(plugin: DeclaredPlugin) {
     if (!pluginsBridge?.setEnabled || busy) return
@@ -102,7 +106,7 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
       const enabled = plugin.disabled === true
       const result = await pluginsBridge.setEnabled({ grant: plugin.grant, enabled })
       if (result.status === 'ok') {
-        setPlugins(current => current.map(item => item.id === plugin.id
+        setPlugins(current => current.map(item => item.grant === plugin.grant
           ? { ...item, ...(result.disabled ? { disabled: true as const } : { disabled: undefined }) }
           : item))
         setStatus(en ? `${enabled ? 'Enabled' : 'Disabled'} plugin: ${plugin.name}` : `已${enabled ? '启用' : '停用'}插件：${plugin.name}`)
@@ -150,7 +154,7 @@ export function PluginsSettingsPanel({ editor }: { editor: Editor }) {
       const meta = readMeta()
       const installed = readJsonRecord(INSTALLED_CATALOG_KEY)
       const keys = [...new Set([...Object.keys(meta), ...Object.keys(installed)])]
-      const sources = [...new Set(keys.map(key => key.split(':')[0]).filter((source): source is PluginCatalogSource => source === 'figma' || source === 'sketch'))]
+      const sources = [...new Set(keys.map(key => key.split(':')[0]).filter((source): source is PluginCatalogSource => source === uiMode))]
       let updated = 0
       for (const source of sources) {
         const listed = await catalog({ source })
