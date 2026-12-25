@@ -2,6 +2,7 @@ import { recordLocalError } from './local-diagnostics'
 import { playerText } from './prototype-player-text'
 import { parseDocumentJson, serializeDocumentJson } from './document-compact-json'
 import {
+  defaultPrototypeMediaRuntime,
   effectivePrototypeInteractions,
   endPrototypeMaintainedTrigger,
   initialPrototype,
@@ -100,7 +101,7 @@ import {
   scaleDeviceMetrics,
   type FigmaScaleMode,
 } from './prototype-preview-layout'
-import { transitionDir, transitionVector, framesNeedLightweightMotion, lightenPrototypeMotion, reducedMotionRequested, startTransitionClock } from './prototype-motion'
+import { applyHybridDirectionalTransition, isDirectionalTransitionStyle, transitionDir, transitionVector, framesNeedLightweightMotion, lightenPrototypeMotion, reducedMotionRequested, startTransitionClock } from './prototype-motion'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { presentationFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
@@ -374,14 +375,10 @@ export function PrototypePlayer({
   const transition = viewState.transition
   const animateBaseScreen = viewState.transitionTarget !== 'overlay'
   const lightweight = !!viewState.transitionFallback || (!!transition && framesNeedLightweightMotion(snapshot.current, transition.from, transition.to))
+  const smartTransitionActive = animateBaseScreen && !!transition && !lightweight
   useLayoutEffect(() => {
     if (dragScrubbingRef.current || dragClockActiveRef.current || dragPreviewState) return
-    const isDirectional = !!viewState.transitionStyle && (
-      viewState.transitionStyle.startsWith('slide-') ||
-      viewState.transitionStyle.startsWith('move-in-') ||
-      viewState.transitionStyle.startsWith('move-out-') ||
-      viewState.transitionStyle.startsWith('push-')
-    )
+    const isDirectional = isDirectionalTransitionStyle(viewState.transitionStyle)
     const crossfade = animateBaseScreen && (lightweight || viewState.transitionStyle === 'dissolve' || isDirectional)
     if ((!transition && !crossfade) || !viewState.transitionMs || reducedMotionRequested()) { setProgress(1); return }
     setProgress(0)
@@ -463,14 +460,15 @@ export function PrototypePlayer({
       const parsed = parseDocumentJson(bakeSession
         ? bakeSession.sample_json(eased)
         : animation_plan_sample_json(bakeTargetJson, bakeTarget.from, bakeTarget.to, eased)) as DesignDocument
+      const hybrid = applyHybridDirectionalTransition(parsed, settled, transition, viewState.transitionStyle, eased)
       // Open interval only. Endpoints stay on the authored document so glass
       // and blur settle at their saved values. The cap is a preview composite,
       // not a document edit and not a raster-budget change.
-      const document = progress > 0 && progress < 1 ? lightenPrototypeMotion(parsed) : progress < 1 ? parsed : settled
+      const document = progress > 0 && progress < 1 ? lightenPrototypeMotion(hybrid) : progress < 1 ? hybrid : settled
       return { document, error: '' }
     }
     catch { return { document: settled, error: '' } }
-  }, [settled, bakeTarget, bakeTargetJson, progress, bakeSession, viewState.transitionEasing, viewState.transitionSpringParams])
+  }, [settled, bakeTarget, bakeTargetJson, progress, bakeSession, transition, viewState.transitionStyle, viewState.transitionEasing, viewState.transitionSpringParams])
   const [nestedOffsets, setNestedOffsets] = useState<Record<string, { x: number; y: number }>>({})
   const nestedOffsetsRef = useRef(nestedOffsets)
   nestedOffsetsRef.current = nestedOffsets
@@ -511,7 +509,7 @@ export function PrototypePlayer({
       if (!layer) return []
       const viewport = sketch ? sketchViewport(doc, doc.nodes[id]) : undefined
       const box = viewport ? { ...layer.bounds, width: viewport.width, height: viewport.height } : layer.bounds
-      const interaction = (sketch ? effectiveSketchOverlay(doc, doc.nodes[id], state.overlayPositions?.[index]?.sketchSource) : sketchOverlay(doc, doc.nodes[id]))?.interaction
+      const interaction = (sketch ? effectiveSketchOverlay(doc, doc.nodes[id], viewState.overlayPositions?.[index]?.sketchSource) : sketchOverlay(doc, doc.nodes[id]))?.interaction
       return [{ id, index, pageId, layers, box, interaction }]
     })
     const blockers = visibleOverlays.filter(({ interaction }) => interaction !== 2)
@@ -791,12 +789,8 @@ export function PrototypePlayer({
       nestedOffsetsRef, setNestedOffsets, setScrollPosition })
   }, [overflow, scrollX, scrollY, blocked, nested, entries, frame.x, frame.y, zoom, deviceFrameCrop, deviceFrameLeft, deviceFrameTop])
   const slideProgress = prototypeEase(viewState.transitionEasing, progress, viewState.transitionSpringParams)
-  const directionalTransition = !!viewState.transitionStyle && (
-    viewState.transitionStyle.startsWith('slide-') ||
-    viewState.transitionStyle.startsWith('move-in-') ||
-    viewState.transitionStyle.startsWith('move-out-') ||
-    viewState.transitionStyle.startsWith('push-')
-  )
+  const directionalTransition = isDirectionalTransitionStyle(viewState.transitionStyle)
+  const cssDirectionalTransition = !smartTransitionActive && directionalTransition
   const dir = transitionDir(viewState.transitionStyle)
   const style = viewState.transitionStyle ?? ''
   const isSlideIn = style.startsWith('slide-') && !style.startsWith('slide-out-')
@@ -804,18 +798,18 @@ export function PrototypePlayer({
   const isOutOnly = style.startsWith('move-out-') || style.startsWith('slide-out-')
   const isPush = style.startsWith('push-')
   // Slide-in names its origin edge; move-in and push name the motion direction.
-  const slideOffset = animateBaseScreen && directionalTransition && progress < 1 && !isOutOnly
+  const slideOffset = animateBaseScreen && cssDirectionalTransition && progress < 1 && !isOutOnly
     ? (isSlideIn ? transitionVector(width, height, dir, 1 - slideProgress, contentWidth, contentHeight)
       : (isMoveIn || isPush) ? transitionVector(width, height, dir, slideProgress - 1, contentWidth, contentHeight) : '0%,0%')
     : '0%,0%'
-  const viewportSlideOffset = animateBaseScreen && directionalTransition && progress < 1 && !isOutOnly
+  const viewportSlideOffset = animateBaseScreen && cssDirectionalTransition && progress < 1 && !isOutOnly
     ? (isSlideIn ? transitionVector(width, height, dir, 1 - slideProgress, width, height)
       : (isMoveIn || isPush) ? transitionVector(width, height, dir, slideProgress - 1, width, height) : '0%,0%')
     : '0%,0%'
-  const previousOffset = animateBaseScreen && directionalTransition && progress < 1 && (isOutOnly || isPush)
+  const previousOffset = animateBaseScreen && cssDirectionalTransition && progress < 1 && (isOutOnly || isPush)
     ? transitionVector(width, height, dir, slideProgress, width, height)
     : '0%,0%'
-  const screenTransitionOpacity = animateBaseScreen && viewState.transitionStyle === 'dissolve' && progress < 1
+  const screenTransitionOpacity = animateBaseScreen && !smartTransitionActive && viewState.transitionStyle === 'dissolve' && progress < 1
     ? slideProgress : animateBaseScreen && lightweight && progress < 1 ? progress : 1
   const previousScrollRef = useRef<PrototypeScrollOffset>({ left: 0, top: 0 })
   const previous = useMemo(()=> {
@@ -1132,7 +1126,7 @@ export function PrototypePlayer({
       }
     })
     setState(currentState => {
-      const prev = currentState.mediaRuntime?.[nodeId] ?? { playing: false, currentTime: 0, muted: false, serial: 0, seekSerial: 0 }
+      const prev = currentState.mediaRuntime?.[nodeId] ?? defaultPrototypeMediaRuntime(settledRef.current.nodes[nodeId] ?? snapshot.current.nodes[nodeId])
       const nextPlaying = update.playing !== undefined ? update.playing : prev.playing
       if (Math.abs(prev.currentTime - nextTime) < 1e-4 && prev.playing === nextPlaying) return currentState
       const nextMediaRuntime = {
@@ -1486,7 +1480,7 @@ export function PrototypePlayer({
   // Keep the last complete preview picture mounted over the next screen until
   // its own surface presents a frame. Instant hotspot navigation used to
   // unmount the painted canvas immediately, exposing the blank page backdrop.
-  const transitionLayerVisible = animateBaseScreen && !!previous?.entry && progress < 1 &&
+  const transitionLayerVisible = animateBaseScreen && !smartTransitionActive && !!previous?.entry && progress < 1 &&
     (lightweight || directionalTransition || viewState.transitionStyle === 'dissolve')
   const activeVisualLayer = useMemo<PrototypeVisualLayer>(() => ({
     key: current,
@@ -1548,7 +1542,8 @@ export function PrototypePlayer({
       for (const timeMs of times) {
         const progress = Math.min(1, timeMs / Math.max(1, state.transitionMs))
         const eased = prototypeEase(state.transitionEasing, progress, state.transitionSpringParams)
-        const sampled = parseDocumentJson(animation_plan_sample_json(exportJson, exportFrom, exportTo, eased)) as DesignDocument
+        const rawSampled = parseDocumentJson(animation_plan_sample_json(exportJson, exportFrom, exportTo, eased)) as DesignDocument
+        const sampled = applyHybridDirectionalTransition(rawSampled, settled, transition, state.transitionStyle, eased)
         const view = prototypeFrameView(sampled, exportTo)
         const rendered = await client.render(view.document, {
           pageId: view.pageId,

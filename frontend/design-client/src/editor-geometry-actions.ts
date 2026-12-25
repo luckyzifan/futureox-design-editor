@@ -46,14 +46,14 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
   const siblings = doc.nodes[parent]?.children || doc.pages.find(page => page.id === parent)?.children
   if (!siblings) return
   const ordered = [...ids].sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
-  const mixed = ordered.length > 1 && ordered.some(id => !!doc.nodes[id].booleanOperation)
-  const { sources, preserved, preservedSet, preservedTransforms, operation, only } = collectFlattenTargets(doc, ordered, parent, parents)
-  if (!sources.length || sources.length > resourceLimits().maxShapeBuilderSources) {
+  const { sources, consumed, preserved, preservedSet, preservedTransforms, operation, only } = collectFlattenTargets(doc, ordered, parent, parents)
+  const mixed = consumed.length > 1 && consumed.some(id => !!doc.nodes[id].booleanOperation)
+  if (!sources.length || !consumed.length || sources.length > resourceLimits().maxShapeBuilderSources) {
     editor.notify(sources.length > resourceLimits().maxShapeBuilderSources ? `一次最多展平 ${resourceLimits().maxShapeBuilderSources} 个形状` : '没有可展平的形状',
       sources.length > resourceLimits().maxShapeBuilderSources ? { key: 'flattenLimit', limit: resourceLimits().maxShapeBuilderSources } : { key: 'flattenNoShapes' })
     return
   }
-  const named = doc.nodes[ordered[ordered.length - 1]]
+  const named = doc.nodes[consumed[consumed.length - 1]]
   const front = doc.nodes[sources[sources.length - 1]]
   const before = doc
   const epoch = editor.sessionGeneration
@@ -67,7 +67,7 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
       const flattened = flattenEditableNetworks(doc, sources, parent, parents, named, front)
       if ('message' in flattened) { editor.notify(flattened.message); return }
       const vector = flattened.vector
-      const position = siblings.indexOf(stack === 'front' ? named.id : ordered[0])
+      const position = siblings.indexOf(stack === 'front' ? named.id : consumed[0])
       editor.change('展平', next => {
         if (vector.mask && next.schemaVersion < 4) next.schemaVersion = 4
         const removeTree = (id: string) => {
@@ -83,7 +83,7 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
           if (pnode && t) pnode.transform = t
         }
         list.splice(Math.max(position, 0), 0, vector.id, ...preserved)
-        for (const id of ordered) {
+        for (const id of consumed) {
           const at = list.indexOf(id)
           if (at >= 0) list.splice(at, 1)
           removeTree(id)
@@ -92,7 +92,7 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
       return
     }
     if (mixed || nestedSingle) {
-      const inputs = await flattenMixedOperands(doc, ordered, parents, payload => runGeometry(payload), parent)
+      const inputs = await flattenMixedOperands(doc, consumed, parents, payload => runGeometry(payload), parent)
       if (!current()) return
       if (!inputs.length || inputs.length > resourceLimits().maxShapeBuilderSources) {
         editor.notify(inputs.length > resourceLimits().maxShapeBuilderSources ? `一次最多展平 ${resourceLimits().maxShapeBuilderSources} 个形状` : '没有可展平的形状',
@@ -136,8 +136,8 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
     vector.opacity = named.opacity
     vector.blend = named.blend
     vector.effects = cloneValue(named.effects)
-    copyFlattenStyleMetadata(vector, named)
-    const position = siblings.indexOf(stack === 'front' ? named.id : ordered[0])
+    copyFlattenStyleMetadata(vector, named, fillDonor, strokeDonor)
+    const position = siblings.indexOf(stack === 'front' ? named.id : consumed[0])
     editor.change('展平', next => {
       if (vector.mask && next.schemaVersion < 4) next.schemaVersion = 4
       const removeTree = (id: string) => {
@@ -155,7 +155,7 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
         if (pnode && t) pnode.transform = t
       }
       list.splice(Math.max(position, 0), 0, vector.id, ...preserved)
-      for (const id of ordered) {
+      for (const id of consumed) {
         const at = list.indexOf(id)
         if (at >= 0) list.splice(at, 1)
         removeTree(id)

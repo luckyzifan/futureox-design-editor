@@ -1,3 +1,4 @@
+import { allParents } from './geometry'
 import type { Bounds, DesignDocument, DesignNode, Point } from './model'
 import type { PrototypeAction } from './prototype'
 import { variableValue } from './design-system'
@@ -36,9 +37,24 @@ export function sketchOverlay(doc: DesignDocument, layer: DesignNode | undefined
   } catch { /* Unknown metadata is inert. */ }
 }
 
+export function canEditSketchOverlayFrame(
+  doc: DesignDocument,
+  frame: DesignNode | undefined,
+  parents?: ReadonlyMap<string, string>,
+): boolean {
+  if (!frame || frame.kind !== 'frame' || frame.locked || frame.instanceOrigin) return false
+  const map = parents ?? allParents(doc)
+  const seen = new Set<string>([frame.id])
+  for (let at = map.get(frame.id); at && !seen.has(at); at = map.get(at)) {
+    seen.add(at)
+    if (doc.nodes[at]?.locked) return false
+  }
+  return true
+}
+
 export function setSketchOverlay(doc: DesignDocument, id: string, interaction?: BackgroundInteraction) {
   const node = doc.nodes[id]
-  if (node?.kind !== 'frame' || node.locked || node.instanceOrigin) return
+  if (!canEditSketchOverlayFrame(doc, node)) return
   if (interaction === undefined) {
     if (!sketchOverlay(doc, node)) return
     deleteSketchNodeBinding(doc, node, key)
@@ -110,21 +126,50 @@ export function layoutSketchOverlay(alignment: SketchOverlayAlignment, viewport:
 }
 
 type FlowOverlay = { settings?: Record<string, unknown>; backdrop?: OverlayBackdrop; interaction?: BackgroundInteraction; closeExisting?: boolean; toggle?: boolean }
-export function sketchFlowOverlay(doc: DesignDocument, node: DesignNode | undefined): FlowOverlay | undefined {
-  if (!node) return
-  const origin = node.instanceOrigin?.source ?? node.instance?.componentId
-  const source = origin && !doc.prototype?.interactions[node.id]?.length ? doc.nodes[origin] : undefined
-  const raw = readSketchNodeBinding(doc, source ?? node, flowKey)
-  if (raw) try {
+const hasFlowOverlayData = (value: FlowOverlay | undefined): value is FlowOverlay =>
+  !!value && (!!value.settings || !!value.backdrop || value.interaction !== undefined || !!value.closeExisting || !!value.toggle)
+
+function parseFlowOverlayBinding(raw: string | undefined): FlowOverlay | undefined {
+  if (!raw) return
+  try {
     const value = JSON.parse(raw)
-    if (isRecord(value)) return value as FlowOverlay
-  } catch { /* Unknown metadata is inert. */ }
+    if (isRecord(value) && hasFlowOverlayData(value as FlowOverlay)) return value as FlowOverlay
+  } catch (error) {
+    void error
+  }
+}
+
+function inheritedFlowOverlayOrigin(doc: DesignDocument, node: DesignNode): DesignNode | undefined {
+  const origin = node.instanceOrigin?.source ?? node.instance?.componentId
+  if (!origin || origin === node.id || doc.prototype?.interactions[node.id]?.length) return undefined
+  return doc.nodes[origin]
+}
+
+export function sketchFlowOverlay(doc: DesignDocument, node: DesignNode | undefined, seen?: Set<string>): FlowOverlay | undefined {
+  if (!node) return
+  const ownRaw = readSketchNodeBinding(doc, node, flowKey)
+  if (ownRaw !== undefined) return parseFlowOverlayBinding(ownRaw)
+  const source = inheritedFlowOverlayOrigin(doc, node)
+  if (!source) return
+  const visited = seen ?? new Set<string>()
+  if (visited.has(node.id)) return
+  visited.add(node.id)
+  return sketchFlowOverlay(doc, source, visited)
 }
 
 export function setSketchFlowOverlay(doc: DesignDocument, node: DesignNode, value?: FlowOverlay) {
-  if (!value?.settings && !value?.backdrop && value?.interaction === undefined && !value?.closeExisting && !value?.toggle)
-    deleteSketchNodeBinding(doc, node, flowKey)
-  else setSketchNodeBinding(doc, node, flowKey, JSON.stringify(value))
+  if (hasFlowOverlayData(value)) {
+    setSketchNodeBinding(doc, node, flowKey, JSON.stringify(value))
+    return
+  }
+  const inherited = inheritedFlowOverlayOrigin(doc, node)
+  if (value !== undefined && inherited && sketchFlowOverlay(doc, inherited)) {
+    // Keep an explicit empty local override so resetting or promoting an
+    // instance root does not fall back to the master component's binding.
+    setSketchNodeBinding(doc, node, flowKey, '{}')
+    return
+  }
+  deleteSketchNodeBinding(doc, node, flowKey)
 }
 
 /** Flow-level override for one trigger; omitted fields inherit the target
@@ -157,6 +202,7 @@ export function resetSketchFlowOverlayOverrides(doc: DesignDocument, link: Desig
 /** Copy this trigger's overrides onto the target overlay defaults, then
  * remove the now-redundant overrides while keeping flow-only flags. */
 export function promoteSketchFlowOverlayOverrides(doc: DesignDocument, frame: DesignNode, link: DesignNode) {
+  if (!canEditSketchOverlayFrame(doc, frame)) return false
   const value = sketchOverlay(doc, frame), flow = sketchFlowOverlay(doc, link)
   if (!value || !flow || !hasSketchFlowOverlayOverrides(flow)) return false
   const next = { ...value }
@@ -171,6 +217,7 @@ export function promoteSketchFlowOverlayOverrides(doc: DesignDocument, frame: De
 }
 
 export function writeSketchOverlayInteraction(doc: DesignDocument, frame: DesignNode, link: DesignNode | undefined, interaction: BackgroundInteraction) {
+  if (!link && !canEditSketchOverlayFrame(doc, frame)) return
   const value = sketchOverlay(doc, frame)
   if (!value || !isBackgroundInteraction(interaction)) return
   if (link) setSketchFlowOverlay(doc, link, { ...sketchFlowOverlay(doc, link), interaction })
@@ -178,6 +225,7 @@ export function writeSketchOverlayInteraction(doc: DesignDocument, frame: Design
 }
 
 export function writeSketchAlignment(doc: DesignDocument, frame: DesignNode, link: DesignNode | undefined, position: SketchOverlayAlignment) {
+  if (!link && !canEditSketchOverlayFrame(doc, frame)) return
   const pair = (point: Point) => '{' + point.x + ', ' + point.y + '}'
   const value = sketchOverlay(doc, frame)
   if (!value) return
@@ -274,6 +322,7 @@ export function formatSketchBackdropCss(color: string, opacity: number): string 
 }
 
 export function writeSketchBackdrop(doc: DesignDocument, frame: DesignNode, patch: SketchBackdropPatch, link?: DesignNode) {
+  if (!link && !canEditSketchOverlayFrame(doc, frame)) return
   const value = sketchOverlay(doc, frame)
   if (!value) return
   const flow = link ? sketchFlowOverlay(doc, link) : undefined

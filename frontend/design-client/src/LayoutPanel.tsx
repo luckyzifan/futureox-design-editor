@@ -57,62 +57,6 @@ function isUnstackedFrame(node: DesignNode | undefined): node is DesignNode {
   return node?.kind === 'frame' && !node.graphic && (node.layout?.mode ?? 'none') === 'none'
 }
 
-/** Figma W/H sizing mode field used in the composite dimension row. It keeps
- * the same listbox options and relative-size behavior as LayoutPanel. */
-export function FigmaSizingModeField({ editor, node, axis }: { editor: Editor; node: DesignNode; axis: 'width' | 'height' }) {
-  const { tr, locale } = usePropertyText()
-  const parentId = editor.parentMap(editor.state.doc).get(node.id)
-  const parent = parentId ? editor.state.doc.nodes[parentId] : undefined
-  const flow = !!parent?.layout && parent.layout.mode !== 'none'
-  const active = !!node.layout && node.layout.mode !== 'none'
-  const sizing = { ...defaultSizing(), ...node.sizing }
-  const modeLabel = axis === 'width' ? '宽度模式' : '高度模式'
-  const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
-  const ratioLabel = axis === 'width' ? '相对宽度 %' : '相对高度 %'
-  const existingRelative = sizing[axis] === 'relative'
-  const unstackedFrameParent = isUnstackedFrame(parent)
-  const relativeItem = !sizing.absolute && (parent?.layout?.mode === 'horizontal' || parent?.layout?.mode === 'vertical')
-  const axisRelativeEditable = relativeItem || (existingRelative && unstackedFrameParent)
-  const frameRatio = node[axis] / (parent?.[axis] ?? 0)
-  const relativeDisabled = !axisRelativeEditable || (unstackedFrameParent && !existingRelative && !(frameRatio > 0 && frameRatio <= 100))
-  const modeOptions: MenuSelectOption<Sizing['width']>[] = [
-    { value: 'fixed', label: tr('固定') },
-    { value: 'hug', label: tr('内容自适应'), disabled: !active && node.kind !== 'text' },
-    { value: 'fill', label: tr('填满容器'), disabled: !flow || sizing.absolute },
-  ]
-  if (existingRelative) modeOptions.push({ value: 'relative', label: tr('相对尺寸 (%)'), disabled: relativeDisabled })
-  const updateSize = (patch: Partial<Sizing>) => {
-    const notices: SizingNotice[] = []
-    editor.updateProperties([node.id], (target, doc) => {
-      const targetParent = doc.nodes[editor.parentMap(doc).get(target.id) ?? '']
-      const notice = applyNodeSizing(doc, target, patch, { figma: true, parentId: targetParent?.id })
-      if (notice) notices.push(notice)
-    }, '修改响应式尺寸')
-    notifySizingFixed(editor, notices[0])
-  }
-  const setRelativeSize = () =>
-    editor.updateProperties([node.id], (target, doc) => {
-      const targetParent = doc.nodes[editor.parentMap(doc).get(target.id) ?? '']
-      if (!targetParent || targetParent.layout?.mode === 'grid') return
-      const ratio = sketchRelativeRatio(doc, target, axis, targetParent.id)
-      if (ratio === undefined) return
-      applyNodeSizing(doc, target, { [axis]: 'relative', [ratioKey]: ratio }, { parentId: targetParent.id })
-    }, '修改响应式尺寸')
-  return <>
-    <label className="labeled-select figma-sizing-mode-field" data-axis={axis}>
-      <span>{axis === 'width' ? 'W' : 'H'}</span>
-      <MenuSelect<Sizing['width']> label={tr(modeLabel)} value={sizing[axis]} options={modeOptions} onChange={mode => {
-        if (mode === 'relative') setRelativeSize()
-        else updateSize({ [axis]: mode })
-      }} />
-    </label>
-    {existingRelative && <NumberField historyLabel={ratioLabel} unit="percent" diagnosticFamily={axis === 'width' ? 3 : 4}
-      label={tr(ratioLabel)} caption={axis === 'width' ? 'W' : 'H'}
-      value={(sizing[ratioKey] ?? 1) * 100} min={0} max={10000}
-      onChange={value => updateSize({ [ratioKey]: value / 100 })} />}
-  </>
-}
-
 /** Space-between alignment controls show three alignment lines instead of
  * the 3×3 dot grid. Horizontal flow chooses vertical alignment (top/middle/
  * bottom bars); vertical flow chooses horizontal alignment (left/middle/
@@ -173,6 +117,7 @@ export function LayoutPanel({
   uiMode = 'figma',
   embedded = false,
   geometry,
+  geometryExtras,
 }: {
   editor: Editor
   node: DesignNode
@@ -180,6 +125,7 @@ export function LayoutPanel({
   uiMode?: UiMode
   embedded?: boolean
   geometry?: ReactNode
+  geometryExtras?: ReactNode
 }) {
   const { tr, locale } = usePropertyText()
   const figmaPropertyLabels = useInterfacePreferences().figmaPropertyLabels
@@ -349,9 +295,10 @@ export function LayoutPanel({
   const maxMaxFields = (['maxWidth', 'maxHeight'] as const)
     .map((key, i) => [key, i] as const)
     .filter(([, i]) => !sketchMode || (i === 0 ? sizing.width !== 'fixed' : sizing.height !== 'fixed'))
-  const sizingControls = !parent?.graphic && <>
-      {(n.kind !== 'text' || (!!geometry && (flow || (sketchMode && frameRelativeItem) || (unstackedFrameParent && (sizing.width === 'relative' || sizing.height === 'relative'))))) &&
-        !(uiMode === 'figma' && embedded && geometry != null) && <>
+  const hasExistingRelative = sizing.width === 'relative' || sizing.height === 'relative'
+  const showSizingModeFields = !parent?.graphic &&
+    (n.kind !== 'text' || (!!geometry && (flow || (sketchMode && frameRelativeItem) || (unstackedFrameParent && hasExistingRelative))))
+  const sizingModeFields = showSizingModeFields && <>
       {sketchMode && !embedded && <h4>{tr("响应式尺寸")}</h4>}
       <div className={uiMode === 'figma' ? 'field-grid figma-sizing-modes' : 'sketch-sizing-modes'}>
       {(['width', 'height'] as const).map(axis => {
@@ -388,7 +335,13 @@ export function LayoutPanel({
         </Fragment>
       })}
       </div>
-      </>}
+      </>
+  // Keep W/H numeric inputs full width on row 1 and place active Figma sizing
+  // modes on their own 2-column row directly below (#6491).
+  const topFigmaSizingModes = uiMode === 'figma' && embedded && geometry != null && showSizingModeFields &&
+    (active || flow || hasExistingRelative)
+  const sizingControls = !parent?.graphic && <>
+      {!topFigmaSizingModes && sizingModeFields}
       {sketchMode ? <>
         <button type="button" className="sketch-constrain-size-toggle" data-testid="sketch-constrain-size-toggle"
           aria-label={constrainSizeText.label}
@@ -574,6 +527,8 @@ export function LayoutPanel({
       </div>}
       {compact && <div className="layout-field-label">{tr('尺寸')}</div>}
       {geometry}
+      {topFigmaSizingModes && sizingModeFields}
+      {geometryExtras}
       {active && !nativeStack && (
         <>
           {existingGridInSketch && <p>{tr("Sketch 兼容导出时，网格以当前位置导出。")}</p>}
