@@ -784,6 +784,13 @@ contextBridge.exposeInMainWorld(
         callback,
         (value) => value && typeof value.requestId === 'string' && (value.intent === undefined || value.intent === 'tab'),
       ),
+    onCloseCancelled: (callback) =>
+      subscribe(
+        'design-desktop:close-cancelled',
+        callback,
+        (value) => !!value && typeof value === 'object' && !Array.isArray(value) &&
+          Object.keys(value).length === 1 && typeof value.requestId === 'string',
+      ),
     onDeepLink: (callback) =>
       subscribe(
         'design-desktop:deep-link',

@@ -875,6 +875,7 @@ export interface DesktopBridge {
   setDirty(dirty: boolean): Promise<void>
   onCommand(callback: (command: DesktopCommand) => void): () => void
   onCloseRequested(callback: (request: { requestId: string; intent?: 'tab' }) => void): () => void
+  onCloseCancelled?(callback: (request: { requestId: string }) => void): () => void
   acknowledgeClose?(notice: { requestId: string; state: 'awaiting-user' | 'saving' }): Promise<{ accepted: boolean }>
   respondToClose(response: { allow: boolean; requestId: string }): Promise<{ accepted: boolean }>
   onDeepLink?(callback: (link: { documentId: string; nodeId?: string; pageId?: string }) => void): () => void

@@ -125,6 +125,7 @@ import { activateTool } from './tool-activation'
 import { reconcileUiModeTool, resetUiModeRuntime } from './ui-mode-switch-cleanup'
 import { readStartupPreview, writeStartupPreview, type StartupPreview, type PreviewPixels } from './startup-preview'
 import {useLocalWindows,LocalWindowControl} from './LocalWindows'
+import {applyDeepLinkNavigation,openDeepLink,type DeepLinkTarget} from './deep-link-navigation'
 import { boardToolNames } from './board-tools'
 import { ReviewsPanel } from './ReviewsPanel'
 import { WorkspaceTabs } from './WorkspaceTabs'
@@ -351,6 +352,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const fileMenuTrigger = useRef<HTMLButtonElement>(null)
   const desktopCommandRef = useRef<(name: DesktopCommand) => void>(() => {})
   const windowTabsBusy = useRef(false)
+  const deepLinkQueue = useRef(Promise.resolve())
+  const pendingDeepLink = useRef<{ link: DeepLinkTarget; resolve: () => void } | null>(null)
   const mergePrepareBusy = useRef(false); const mergeRequestRef = useRef<string | null>(null)
   const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('layers')
   const [sketchComponents, setSketchComponents] = useState(false)
@@ -2665,42 +2668,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           editor.notify(`关闭请求失败，设计已保留：${detail}`, { key: 'closeFailedDocumentRetained', error: detail })
         })
     })
-    const offDeepLink = desktop?.onDeepLink?.(({ documentId, nodeId, pageId }) => {
+    const offDeepLink = desktop?.onDeepLink?.((link) => {
       if (largeDocument || source) return
-      void (async () => {
-        const currentLocale = interfacePreference.getSnapshot().locale
-        if (editor.state.doc.id !== documentId) {
-          if (!desktopSession?.supportsWorkspace) {
-            editor.notify(currentLocale === 'en' ? 'Could not find the linked design in the local library' : '未在本机文档库中找到该链接对应的设计')
-            return
-          }
-          const opened = await desktopSession.openWorkspace(documentId)
-          if (!opened) {
-            editor.notify(currentLocale === 'en' ? 'Could not find the linked design in the local library' : '未在本机文档库中找到该链接对应的设计')
-            return
-          }
-          resumeEditor()
-        } else if (showHome) {
-          resumeEditor()
-        }
-        if (pageId && editor.state.doc.pages.some(page => page.id === pageId && !pageDivider(page))) {
-          if (editor.state.page !== pageId) editor.switchPage(pageId)
-        }
-        if (nodeId && editor.state.doc.nodes[nodeId]) {
-          const parents = editor.parentMap()
-          let root = nodeId
-          while (parents.get(root) && editor.state.doc.nodes[parents.get(root)!]) root = parents.get(root)!
-          const targetPage = parents.get(root)
-          if (targetPage && editor.state.doc.pages.some(page => page.id === targetPage) && editor.state.page !== targetPage) {
-            editor.switchPage(targetPage)
-          }
-          await dispatchEditorCommand(editor, 'jump-to-node', { nodeId })
-        } else if (nodeId && !pageId && editor.state.doc.pages.some(page => page.id === nodeId && !pageDivider(page))) {
-          if (editor.state.page !== nodeId) editor.switchPage(nodeId)
-        }
-      })().catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
+      deepLinkQueue.current = deepLinkQueue.current.then(async () => {
+        const notify = (message: string) => editor.notify(message)
+        if (!(await openDeepLink(link, { editor, session: desktopSession, notify }))) return
+        resumeEditor()
+        if (showHomeRef.current) await new Promise<void>(resolve => { pendingDeepLink.current = { link, resolve } })
+        else await applyDeepLinkNavigation(link, editor)
+      }).catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
     })
-    return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout, true); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.(); offDeepLink?.() }
+    const offCloseCancelled = desktop?.onCloseCancelled?.(() => { desktopSession?.cancelClose() })
+    return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout, true); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.(); offDeepLink?.(); offCloseCancelled?.() }
   }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace, changeInterfaceScale, requestSketchPreview, sketchComponentsVisible])
   useEffect(() => {
     const live = desktop?.live
@@ -2751,6 +2730,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setShowHome(false)
     requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({preventScroll:true}))
   }
+  useEffect(() => {
+    const pending = pendingDeepLink.current
+    if (!pending || !ready) return
+    if (showHome) { resumeEditor(); return }
+    pendingDeepLink.current = null
+    void applyDeepLinkNavigation(pending.link, editor).finally(pending.resolve)
+  }, [showHome, ready, editor])
   async function openDroppedDesign(file: File, openInNewTab = true): Promise<boolean> {
     if (/\.fd$/i.test(file.name) && desktopSession && desktop?.openPickedFile) {
       setHomeImportError('')

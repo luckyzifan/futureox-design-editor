@@ -656,6 +656,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   actionSource?: ActionSourceCode
   preserveFrameContents?: boolean
   fitAxes?: readonly ('width' | 'height')[]
+  navigation?: boolean
 } = {}): Promise<void> {
   const category = command === 'copy' ? CanvasAction.copy : command === 'cut' ? CanvasAction.cut : command.startsWith('paste') ? CanvasAction.paste : command === 'undo' ? CanvasAction.undo : command === 'redo' ? CanvasAction.redo : command === 'delete' ? CanvasAction.delete : (command === 'duplicate' || command === 'duplicate-behind' || command === 'duplicate-without-interactions') ? CanvasAction.duplicate : command === 'group' || command === 'frame-selection' || command === 'graphic-selection' ? CanvasAction.group : command === 'ungroup' ? CanvasAction.ungroup : (command === 'select-all' || command === 'select-all-force' || command === 'select-all-top-level') ? CanvasAction.selectAll : CanvasAction.command
   const action = beginEditorAction(editor, category, options.actionSource ?? ActionSource.unknown, editorCommands.indexOf(command) + 1)
@@ -727,7 +728,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   // Only this popover's first Undo and explicit tool activation may cross its
   // keyboard boundary. Unrelated text fields/dialogs cannot settle its draft.
   const propertyCommand = ownsPropertyPopover && (command === 'undo' || command.startsWith('set-tool-'))
-  if ((editable || modalOwnsKeyboard(active)) && !propertyCommand && !layerSearchNavigation) { action.result(ActionOutcome.blocked, ActionReason.wrongOwner); return }
+  if ((editable || modalOwnsKeyboard(active)) && !propertyCommand && !layerSearchNavigation && !(command === 'jump-to-node' && options.navigation === true)) { action.result(ActionOutcome.blocked, ActionReason.wrongOwner); return }
   if (interfacePreference.getSnapshot().uiMode === 'sketch' && command.startsWith('rotate-') &&
       editor.topSelection().some(id => editor.state.doc.nodes[id].kind === 'section')) return
   if (command === 'toggle-outlines') {
@@ -1611,7 +1612,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     }
     if (command === 'eraser-or-prototype' || command === 'zoom-next-frame' || command === 'zoom-previous-frame' || command === 'next-page' || command === 'previous-page' || command === 'jump-to-node') {
       const host = typeof document === 'undefined' ? null : document.querySelector('[data-testid=canvas]')
-      const size = { width: host?.clientWidth || 800, height: host?.clientHeight || 600 }
+      const size = { width: host?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 0) || 800, height: host?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 0) || 600 }
       if (command === 'eraser-or-prototype') {
         const tool = editor.state.tool
         if (tool === 'eraser') await activateTool(editor, 'vector')
