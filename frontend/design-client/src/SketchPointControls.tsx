@@ -56,11 +56,11 @@ export function SketchPointControls({editor,node}: {editor:Editor; node:DesignNo
   const world = worldMatrix(doc,node.id)
   const basis = frame ? multiply(inverse(worldMatrix(doc,frame)),world) : world
   const position = points.length === 1 ? apply(basis,points[0]) : null
-  const enabled = editor.topSelection()[0] === node.id && !editor.state.busy && !editor.interactionActive
+  const enabled = editor.topSelection().includes(node.id) && !editor.state.busy && !editor.interactionActive
   const snap = sketchPointSnap ?? (snapPixels ? 1 : 0)
   const session = editor.sessionGeneration
   const ownsPoints = () => enabled && editor.state.doc === doc && editor.sessionGeneration === session &&
-    (editor.state.tool === 'vector' || editor.state.tool === 'paint-bucket' || editor.state.tool === 'cut') && editor.topSelection()[0] === node.id
+    (editor.state.tool === 'vector' || editor.state.tool === 'paint-bucket' || editor.state.tool === 'cut') && editor.topSelection().includes(node.id)
   function edit(label:string, applyEdit:(net:Network) => Network | undefined) {
     if (!ownsPoints()) return
     const next = applyEdit(structuredClone(network!))

@@ -563,7 +563,7 @@ export class Editor {
       pencil: defaultPencil(),
       brush: defaultBrush(),marker:defaultMarker(),'washi-tape':defaultTape(),
       bucket: { color: '#000000' },
-      editingVertex: null, editingVertices: [], vectorEditLatched: false,
+      editingVertex: null, editingVertices: [], editingHandle: null, vectorEditLatched: false,
       renamingLayer: null,
       version: 0,
     }
@@ -2365,8 +2365,7 @@ export class Editor {
       page: tabPage ?? visiblePage(saved?.pageId) ?? (preserveView ? visiblePage(previous.page) : undefined)
         ?? visiblePage(archivedPage) ?? visiblePages[0]?.id ?? doc.pages[0].id,
       selection:preserveView?previous.selection.filter(id=>!!doc.nodes[id]):tabSelection,
-      editingVertex: null,
-      editingVertices: [],
+      editingVertex: null, editingVertices: [], editingHandle: null,
       alignmentReference: undefined,
       frameCrop: null,
       outlines: false,
@@ -2393,7 +2392,7 @@ export class Editor {
     const action = beginEditorAction(this, CanvasAction.selection, ActionSource.unknown, 201)
     try {
     const next = [...new Set(ids)]
-    this.set({ selection: next, editingVertex: null, editingVertices:[],
+    this.set({ selection: next, editingVertex: null, editingVertices:[], editingHandle: null,
       ...(this.state.renamingLayer && !next.includes(this.state.renamingLayer) ? { renamingLayer: null } : {}),
       // Selection changes the entered hierarchy. The old canvas hit can now
       // refer to an ancestor; do not leave that outline behind a deeper select.
@@ -2733,7 +2732,7 @@ export class Editor {
   ) {
     const state = this.state
     const existing = state.doc.nodes[id]
-    if (state.tool !== 'vector' || state.selection.length !== 1 || state.selection[0] !== id ||
+    if (state.tool !== 'vector' || !state.selection.includes(id) ||
         !existing || !['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(existing.kind) ||
         state.busy || this.interactionActive ||
         isEffectivelyLocked(state.doc, id, this.parentMap())) return false

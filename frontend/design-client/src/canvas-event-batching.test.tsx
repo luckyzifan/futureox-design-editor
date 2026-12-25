@@ -18,7 +18,7 @@ import { appendFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { paint, stroke } from './model'
 import { PencilInput } from './freehand'
-import { constrainToAngles } from './pen-geometry'
+import { constrainToDirection } from './pen-geometry'
 import * as handles from './selection-handles'
 
 vi.mock('./kernel/Surface', async () => {
@@ -387,7 +387,10 @@ test('a Shift-dragged deep Bézier handle uses the published parent index until 
   } finally { enumeration.mockRestore(); preview.mockRestore() }
   await act(async () => pointer('pointerup', end.x, end.y, { shiftKey: true }))
   const anchor = path.network!.vertices.find(vertex => vertex.id === edge.from)!
-  const handle = apply(inverse(matrix), constrainToAngles(apply(matrix, anchor), end))
+  const origin = apply(matrix, anchor), prior = apply(matrix, edge.c1!)
+  const handle = apply(inverse(matrix), constrainToDirection(origin, end, {
+    x: prior.x - origin.x, y: prior.y - origin.y,
+  }))
   expect(editor.state.doc.nodes[path.id].network!.edges[0].c1).toEqual(handle)
   await verifyHistory(before)
 })

@@ -91,6 +91,7 @@ import { canAddSketchEffect } from './blur-settings'
 import { createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
 import { setSelectionFillRule } from './vector-fill-rule'
+import { collectVectorEditTargets } from './vector-multi-edit'
 import { cloneValue } from './draft'
 import { clearStyleStack } from './style-stack'
 import { lockedSelectionIds, sketchSelectionCommands } from './canvas-menu-model'
@@ -1814,8 +1815,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const locale = interfacePreference.getSnapshot().locale
         if (!requestQuadTransform(editor)) {
           editor.notify(locale === 'en'
-            ? 'Select one unlocked layer to transform'
-            : '请选择一个未锁定的图层')
+            ? 'Select one or more unlocked layers to transform'
+            : '请选择一个或多个未锁定的图层进行变换')
         }
         break
       }
@@ -1885,8 +1886,17 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       }
       case 'edit-selection': {
-        if (editor.state.selection.length !== 1) break
-        const id = editor.state.selection[0], node = before.nodes[id]
+        const selected = editor.state.selection
+        if (!selected.length) break
+        const targets = collectVectorEditTargets(before, selected, editor.parentMap())
+        if (selected.length > 1) {
+          if (targets.length) {
+            editor.select(targets)
+            editor.set({ tool: 'vector', editingVertex: null, editingVertices: [], editingHandle: null })
+          }
+          break
+        }
+        const id = selected[0], node = before.nodes[id]
         const source = componentSourceId(before, id, editor.parentMap())
         const host = typeof document === 'undefined' ? null : document.querySelector('[data-testid=canvas]')
         if (source && visitSketchSource(editor,source,id)) break
@@ -1896,8 +1906,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           break
         }
         if (node && !container(node) && node.kind !== 'text' && node.kind !== 'slice' && !node.connector)
-          editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] })
-        else editor.selectChildren()
+          editor.set({ tool: 'vector', editingVertex: null, editingVertices: [], editingHandle: null })
+        else if (node?.kind === 'group' && targets.length) {
+          editor.select(targets)
+          editor.set({ tool: 'vector', editingVertex: null, editingVertices: [], editingHandle: null })
+        } else editor.selectChildren()
         break
       }
       case 'edit-parent-component': {

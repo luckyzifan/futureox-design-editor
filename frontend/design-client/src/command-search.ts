@@ -789,6 +789,9 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return target ? undefined : phrase(locale, '当前图层不在控件内', 'The layer is not inside a component')
   }
   if (command === 'edit-selection') {
+    if (nodes.length > 1)
+      return nodes.some(node => ['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(node.kind))
+        ? undefined : phrase(locale, '请选择矢量形状图层', 'Select vector shape layers')
     if (nodes.length !== 1) return phrase(locale, '请选择一个图层', 'Select one layer')
     const node = nodes[0]
     if (componentSourceId(doc, node.id, editor.parentMap()) || (!node.component && editableFrameCrop(editor)) ||
