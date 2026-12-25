@@ -524,12 +524,11 @@ fn stroke_align_enum(align: &str) -> &'static str {
 }
 
 fn decode_data_url_image(data_url: &str) -> Result<Vec<u8>, Error> {
+    if let Some(bytes) = super::image_cache::resolve_export_asset(data_url) { return Ok(bytes); }
     let payload = data_url
         .split_once(";base64,")
         .map(|(_, b64)| b64)
-        .ok_or_else(|| {
-            Error::Unsupported("FIG image export requires a base64 image data URL".into())
-        })?;
+        .ok_or_else(|| Error::Unsupported("FIG image export requires a base64 image data URL".into()))?;
     crate::data_uri::decode_base64_payload(payload)
         .map_err(|e| Error::Malformed(format!("invalid image base64: {e}")))
 }

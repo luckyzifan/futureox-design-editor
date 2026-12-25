@@ -27,7 +27,7 @@ pub mod tile_cache;
 pub mod tiled_host;
 pub mod zero_copy_surface;
 
-pub use device::{AdapterDescription, NativeGpu, RenderedFrame};
+pub use device::{AdapterDescription, NativeGpu, PipelineCacheFactory, RenderedFrame};
 pub use present::{SurfaceRenderInfo, SurfaceRenderStats};
 pub use tile_cache::{
     DesktopAdmission, DesktopDraw, DesktopPrepare, DesktopRoute, DesktopServeFrame, TileCache,

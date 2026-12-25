@@ -215,9 +215,7 @@ fn parse_fig_files(files: BTreeMap<String, Vec<u8>>) -> Result<FigArchive, Error
 // canvas.fig (fig-kiwi v48/v106). Semantic reference:
 // frontend/design-client/src/import-fig.ts.
 
-use crate::layout::{
-    Align, Anchor, Constraints, Flow, GridTrack, Layout, SizeMode, Sizing, StackingOrder,
-};
+use crate::layout::{Align, Anchor, Constraints, Flow, GridTrack, Layout, SizeMode, Sizing, StackingOrder};
 
 use futureox_design_formats::fig::{f64_of, f64_value};
 
@@ -237,8 +235,9 @@ mod retention;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use canvas_assembly::import_fig_native_files;
 use canvas_assembly::*;
-pub use canvas_assembly::{document_from_canvas, import_fig_native};
+pub use canvas_assembly::{document_from_canvas, import_fig_native, import_fig_native_pooled};
 pub(crate) use canvas_assembly::{fig_collection_modes, reference_guid};
+pub use image_cache::export_fig_with_asset_pool;
 struct FigImporter<'a> {
     display_p3: bool,
     images: BTreeMap<String, std::sync::Arc<Vec<u8>>>,

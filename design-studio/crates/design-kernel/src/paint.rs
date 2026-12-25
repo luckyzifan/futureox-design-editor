@@ -363,10 +363,10 @@ impl Images {
         let decode_owned = |resident| {
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(asset) = &asset {
-                return decode_bytes(asset.png()?, settings, encoded_srgb, resident);
+                return decode_bytes(&asset.png()?, settings, encoded_srgb, resident);
             }
             if let Some(bytes) = &pooled_bytes {
-                return decode_bytes(bytes.as_ref().clone(), settings, encoded_srgb, resident);
+                return decode_bytes(bytes.as_slice(), settings, encoded_srgb, resident);
             }
             decode(data, settings, encoded_srgb, resident)
         };
@@ -443,25 +443,25 @@ fn decode(
     let (_, b64) = data.split_once(',').ok_or("Invalid image URI")?;
     let bytes = crate::data_uri::decode_base64_exact(b64).map_err(|_| "Invalid image data")?;
     crate::raster_import::admit_declared_bytes(kind, &bytes)?;
-    decode_bytes(bytes, settings, encoded_srgb, resident)
+    decode_bytes(&bytes, settings, encoded_srgb, resident)
 }
 fn decode_bytes(
-    bytes: Vec<u8>,
+    bytes: &[u8],
     settings: Option<crate::color::ColorSettings>,
     encoded_srgb: bool,
     resident: usize,
 ) -> Result<(Surface, usize), String> {
-    let container = crate::raster_import::inspect_container(&bytes)?;
+    let container = crate::raster_import::inspect_container(bytes)?;
     if let Some(settings) = settings
         && let Some((surface, size)) =
-            crate::mesh_gradient::decode_extended_hdr_png_chunk(&bytes, settings, |w, h| {
+            crate::mesh_gradient::decode_extended_hdr_png_chunk(bytes, settings, |w, h| {
                 admit_image_pixels(w, h, Some(settings), resident)
             })?
     {
         return Ok((surface, size));
     }
     if container.heic {
-        let heic = crate::heic_decode::decode_ipcm(&bytes)?;
+        let heic = crate::heic_decode::decode_ipcm(bytes)?;
         admit_image_pixels(heic.width, heic.height, settings, resident)?;
         let rgba_img = image::RgbaImage::from_raw(heic.width, heic.height, heic.rgba)
             .ok_or("HEIC decoded dimensions mismatch")?;
@@ -519,17 +519,17 @@ fn decode_bytes(
         }
         return Ok((surface, size));
     }
-    let space = crate::image_color::png_space(&bytes)?;
+    let space = crate::image_color::png_space(bytes)?;
     // Only the explicit encoded-sRGB exception may reach the unmanaged gate
     // below: an integer 16-bit SDR PNG (`scene::validate_embedded_image_bytes`
     // enforces the same format and precision boundary).
     let encoded_srgb_png = encoded_srgb
-        && crate::raster_import::detected_kind(&bytes)
+        && crate::raster_import::detected_kind(bytes)
             == Some(crate::raster_import::RasterKind::Png)
         && matches!(space, None | Some(crate::color::ColorSpace::Srgb));
     if space.is_none()
         && let Some(image) = crate::image_color::decode_cmyk_icc_jpeg(
-            &bytes,
+            bytes,
             settings.unwrap_or_default(),
             crate::capacity::fig_image_dimension_limit(),
             crate::capacity::fig_image_dimension_limit(),

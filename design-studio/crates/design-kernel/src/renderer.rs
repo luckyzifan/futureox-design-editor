@@ -902,7 +902,7 @@ pub struct Engine {
     resolved_asset_page: Option<String>,
     pub(crate) doc: Option<SharedDocument>,
     pub fonts: Fonts,
-    images: Images,
+    pub(crate) images: Images,
     rendering_png_region: bool,
     /// Device rectangle of a PNG export. Tile blurs stay inside it so they
     /// match one full-frame analytic render of that same rectangle.

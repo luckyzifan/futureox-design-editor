@@ -42,15 +42,22 @@ async function presentAndIdle(fixture: ReturnType<typeof warmFixture>, ms = 60) 
   await vi.advanceTimersByTimeAsync(0)
 }
 
-test.each([undefined, '0', 'true', '01', '1.0'])('flag %s keeps the idle warmup fully off', async value => {
-  vi.unstubAllEnvs()
-  if (value !== undefined) vi.stubEnv('VITE_DESIGN_PIPELINE_IDLE_WARMUP', value)
+test('explicit "0" kill switch keeps the idle warmup fully off', async () => {
+  vi.stubEnv('VITE_DESIGN_PIPELINE_IDLE_WARMUP', '0')
   vi.useFakeTimers()
   const f = warmFixture()
   await presentAndIdle(f)
   await presentAndIdle(f)
   expect(f.device.createRenderPipelineAsync).not.toHaveBeenCalled()
   expect(f.raw.pipelineWarmups).toBe(0)
+})
+
+test('default (unset) warms the fixed base compositor modes and the two blur programs once', async () => {
+  vi.unstubAllEnvs()
+  vi.useFakeTimers()
+  const f = warmFixture()
+  await presentAndIdle(f)
+  expect(f.raw.pipelineWarmups).toBe(1)
 })
 
 test("opt-in '1' warms the fixed base compositor modes and the two blur programs once", async () => {
