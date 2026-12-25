@@ -777,6 +777,41 @@ export function kernelSmallLocalRasterPng(doc: DesignDocument, width: number, he
     return engine.render_png(JSON.stringify({ pageId: doc.pages[0].id, width, height, view: { x: 0, y: 0, zoom }, transparent: true, grid: false, rasterProfile: 'analytic' }))
   } finally { engine.free() }
 }
+/** Bounded synchronous PNG raster for composed Sketch selections (#6077).
+ * Uses the shared layout engine so document text, images, gradients and
+ * effects render with the resident fonts, then restores the resident scene. */
+export function kernelLocalSketchPng(
+  document: DesignDocument,
+  pageId: string,
+  width: number,
+  height: number,
+  zoom: number,
+  maxSide: number,
+  maxPixels: number,
+): Uint8Array {
+  if (!ready || !layoutEngine || width < 1 || height < 1 || width > maxSide || height > maxSide || width * height > maxPixels)
+    throw new Error('Unsupported local raster size')
+  const engine = layoutEngine
+  const trackedFonts = loadedFonts
+  if (loadedFonts !== document.fonts) {
+    engine.load_document_fonts(JSON.stringify(document.fonts || {}))
+    geometryEpoch = {}
+    loadedFonts = document.fonts
+  }
+  engine.load_document(serializeDocumentJson(document))
+  geometryEpoch = {}
+  try {
+    return engine.render_png(JSON.stringify({
+      pageId,
+      width,
+      height,
+      view: { x: 0, y: 0, zoom },
+      transparent: true,
+      grid: false,
+      rasterProfile: 'analytic',
+    })) as Uint8Array
+  } finally { restoreResidentLayoutScene(trackedFonts) }
+}
 export function kernelTranscodeExportPng(
   png: Uint8Array,
   format: string,
