@@ -203,11 +203,24 @@ impl<'a> FigExporter<'a> {
                             .as_f64()
                             .filter(|axis| axis.is_finite() && *axis > 0. && *axis <= 1e7)
                             .ok_or_else(|| unsupported(key))?;
-                        let mut size = ov
-                            .get("size")
-                            .and_then(Value::as_object)
-                            .cloned()
-                            .unwrap_or_default();
+                        let mut size = match ov.get("size").and_then(Value::as_object) {
+                            Some(existing) => existing.clone(),
+                            None => {
+                                let base_x = target.width;
+                                let base_y = target.height;
+                                if (!fields.contains_key("width")
+                                    && (!base_x.is_finite() || base_x <= 0. || base_x > 1e7))
+                                    || (!fields.contains_key("height")
+                                        && (!base_y.is_finite() || base_y <= 0. || base_y > 1e7))
+                                {
+                                    return Err(unsupported(key));
+                                }
+                                let mut base = Map::new();
+                                base.insert("x".into(), json!(base_x));
+                                base.insert("y".into(), json!(base_y));
+                                base
+                            }
+                        };
                         size.insert(
                             if key == "width" {
                                 "x".into()
@@ -692,5 +705,113 @@ impl<'a> FigExporter<'a> {
         }
         out.insert("layoutGrids".into(), Value::Array(encoded));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::components;
+    use crate::fig::{export_fig, export_fig_relaxed, import_fig_native};
+    use crate::scene::Document;
+    use serde_json::json;
+
+    #[test]
+    fn issue_6620_single_axis_width_or_height_instance_override_exports_and_roundtrips() {
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 43,
+            "id": "issue-6620-single-axis-override",
+            "name": "Issue 6620",
+            "pages": [{
+                "id": "p1",
+                "name": "Page 1",
+                "background": "#ffffff",
+                "children": ["comp", "inst_w", "inst_h", "inst_both"]
+            }],
+            "nodes": {
+                "comp": {
+                    "id": "comp", "name": "Card", "kind": "frame",
+                    "width": 200, "height": 100,
+                    "component": {},
+                    "children": ["bar"],
+                    "fills": [{ "kind": "solid", "color": "#f3f4f6" }]
+                },
+                "bar": {
+                    "id": "bar", "name": "Bar", "kind": "rectangle",
+                    "componentKey": "bar",
+                    "width": 100, "height": 40,
+                    "fills": [{ "kind": "solid", "color": "#2563eb" }]
+                },
+                "inst_w": {
+                    "id": "inst_w", "name": "WidthOnly", "kind": "frame",
+                    "width": 200, "height": 100,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 140.0],
+                    "instance": {
+                        "componentId": "comp",
+                        "overrides": { "bar": { "width": 180.0 } }
+                    }
+                },
+                "inst_h": {
+                    "id": "inst_h", "name": "HeightOnly", "kind": "frame",
+                    "width": 200, "height": 100,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 240.0, 140.0],
+                    "instance": {
+                        "componentId": "comp",
+                        "overrides": { "bar": { "height": 60.0 } }
+                    }
+                },
+                "inst_both": {
+                    "id": "inst_both", "name": "BothAxes", "kind": "frame",
+                    "width": 200, "height": 100,
+                    "transform": [1.0, 0.0, 0.0, 1.0, 480.0, 140.0],
+                    "instance": {
+                        "componentId": "comp",
+                        "overrides": { "bar": { "width": 220.0, "height": 75.0 } }
+                    }
+                }
+            }
+        }))
+        .expect("parse fixture");
+        doc.validate().expect("fixture validates");
+
+        let strict_bytes =
+            export_fig(&doc).expect("strict .fig export must not crash on single-axis size override");
+        let (relaxed_bytes, _) = export_fig_relaxed(&doc, None)
+            .expect("relaxed .fig export must not crash on single-axis size override");
+
+        for bytes in [strict_bytes, relaxed_bytes] {
+            let mut reopened = import_fig_native(&bytes).expect("reimport .fig");
+            reopened.validate().expect("reimported .fig validates");
+            components::resolve(&mut reopened).expect("resolve reimported instances");
+
+            let child_dims = |x_pos: f64| -> (f64, f64) {
+                let owner_id = reopened
+                    .nodes
+                    .values()
+                    .find(|n| n.instance.is_some() && (n.transform.0[4] - x_pos).abs() < 1e-4)
+                    .expect("instance")
+                    .id
+                    .clone();
+                let child = reopened
+                    .nodes
+                    .values()
+                    .find(|n| {
+                        n.instance_origin
+                            .as_ref()
+                            .is_some_and(|origin| origin.owner == owner_id)
+                            && n.name == "Bar"
+                    })
+                    .expect("materialized bar child");
+                (child.width, child.height)
+            };
+
+            let (w1, h1) = child_dims(0.0);
+            assert!((w1 - 180.0).abs() < 1e-4 && (h1 - 40.0).abs() < 1e-4, "({w1}, {h1})");
+
+            let (w2, h2) = child_dims(240.0);
+            assert!((w2 - 100.0).abs() < 1e-4 && (h2 - 60.0).abs() < 1e-4, "({w2}, {h2})");
+
+            let (w3, h3) = child_dims(480.0);
+            assert!((w3 - 220.0).abs() < 1e-4 && (h3 - 75.0).abs() < 1e-4, "({w3}, {h3})");
+        }
     }
 }
