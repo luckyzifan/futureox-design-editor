@@ -4,6 +4,9 @@ import { AppSelect } from './AppSelect'
 import { logicActionLegend, useProfessionalDialogText } from './professional-dialog-messages'
 import { validatePrototype } from './automation/interactions'
 import type { DesignDocument, DesignNode } from './model'
+import { allParents } from './geometry'
+import { variantOwner, variantMembers } from './sketch-variants'
+import { topLevelPrototypeTargets, defaultPrototypeNavigateTarget } from './prototype-flows'
 import { isPrototypeVariableModeAction, prototypeActionVariableTarget, type Interaction, type PrototypeAction } from './prototype'
 import type { Expr } from './prototype-logic'
 const literal = (): Expr => ({ kind: 'literal', value: true })
@@ -29,6 +32,12 @@ const LOGIC_ACTION_LABELS: Readonly<Record<string, readonly [zh: string, en: str
   'set-variable': ['设置变量', 'Set variable'],
   'set-variable-mode': ['设置变量模式', 'Set variable mode'],
   navigate: ['跳转到', 'Navigate to'],
+  'swap-with': ['替换页面', 'Swap screen'],
+  'set-visibility': ['图层显隐', 'Set visibility'],
+  media: ['媒体（只读）', 'Media (read-only)'],
+  'play-animation': ['播放动画（只读）', 'Play animation (read-only)'],
+  'pause-animation': ['暂停动画（只读）', 'Pause animation (read-only)'],
+  'stop-animation': ['停止动画（只读）', 'Stop animation (read-only)'],
   overlay: ['打开浮层', 'Open overlay'],
   'swap-overlay': ['替换浮层', 'Swap overlay'],
   'change-to': ['切换组件变体', 'Change to'],
@@ -38,6 +47,8 @@ const LOGIC_ACTION_LABELS: Readonly<Record<string, readonly [zh: string, en: str
   'scroll-to': ['滚动到', 'Scroll to'],
 }
 
+const TARGET_KINDS = ['navigate','swap-with','overlay','swap-overlay','change-to','scroll-to','set-visibility'] as const
+const READONLY_KINDS: readonly string[] = ['media','play-animation','pause-animation','stop-animation']
 const BINARY_OP_LABELS: Readonly<Record<string, readonly [zh: string, en: string]>> = {
   eq: ['等于 (=)', 'Equals (=)'],
   ne: ['不等于 (≠)', 'Not equal (≠)'],
@@ -92,24 +103,29 @@ function resolveLogicPageId(doc: DesignDocument, ownerId: string | undefined, ex
 function logicTargetsForAction(
   doc: DesignDocument,
   pageNodeIds: Set<string>,
+  pageId: string | undefined,
+  ownerId: string | undefined,
   kind: PrototypeAction['kind'],
-  currentTarget?: string,
 ): DesignNode[] {
-  const nodes: DesignNode[] = []
-  const seen = new Set<string>()
-  for (const id of pageNodeIds) {
-    const n = doc.nodes[id]
-    if (!n || n.instanceOrigin) continue
-    if (kind === 'navigate' || kind === 'overlay' || kind === 'swap-overlay') {
-      if (n.kind !== 'frame' && (kind !== 'navigate' || n.kind !== 'section')) continue
-    } else if (kind === 'change-to') {
-      if (!n.component) continue
+  let nodes: DesignNode[]
+  if (kind === 'navigate' || kind === 'swap-with' || kind === 'overlay' || kind === 'swap-overlay') {
+    nodes = pageId ? topLevelPrototypeTargets(doc, pageId).filter(n =>
+      n.id !== ownerId && (n.kind === 'frame' || kind === 'navigate' || kind === 'swap-with')) : []
+  } else if (kind === 'change-to') {
+    const parents = allParents(doc)
+    let source = ownerId
+    for (let depth = 0; depth < 128 && source && doc.nodes[source] && !doc.nodes[source].component; depth++) {
+      const instanceSource = doc.nodes[source].instance?.componentId
+      source = instanceSource || parents.get(source)
     }
-    seen.add(n.id)
-    nodes.push(n)
-  }
-  if (currentTarget && !seen.has(currentTarget) && doc.nodes[currentTarget]) {
-    nodes.push(doc.nodes[currentTarget])
+    const family = source && doc.nodes[source]?.component ? variantOwner(doc, source, parents) : undefined
+    nodes = family?.componentSet ? variantMembers(doc, family)
+      .map(id => doc.nodes[id])
+      .filter(n => !!n?.component && n.id !== source && !n.instanceOrigin) : []
+  } else if (kind === 'set-visibility') {
+    nodes = [...pageNodeIds].map(id => doc.nodes[id]).filter(n => !!n && !n.instanceOrigin && !n.componentSet && n.kind !== 'slice')
+  } else {
+    nodes = [...pageNodeIds].map(id => doc.nodes[id]).filter(n => !!n && !n.instanceOrigin)
   }
   return nodes
 }
@@ -243,27 +259,32 @@ function Expression({ value, onChange, variables, depth = 0 }: {
     </>}
   </fieldset>
 }
-function Actions({ actions, onChange, doc, variables, pageNodeIds, depth = 0 }: {
+function Actions({ actions, onChange, doc, variables, candidateTargets, pageId, ownerId, depth = 0 }: {
   actions: PrototypeAction[]
   onChange: (a: PrototypeAction[]) => void
   doc: DesignDocument
   variables: LogicVariables
-  pageNodeIds: Set<string>
+  candidateTargets: ReadonlyMap<string, DesignNode[]>
+  pageId?: string
+  ownerId?: string
   depth?: number
 }) {
   const { tr, locale } = useProfessionalDialogText()
   const update = (index: number, action: PrototypeAction) => onChange(actions.map((a, i) => i === index ? action : a))
   if (depth > 16) return <span role="alert">{tr('分支深度超过限制')}</span>
   const collections = doc.designSystem?.collections || {}
+
   return <div>{actions.map((a, i) => {
     const modeAction = isPrototypeVariableModeAction(a)
     const variableTarget = prototypeActionVariableTarget(a) || ''
-    const targets = ['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(a.kind)
-      ? logicTargetsForAction(doc, pageNodeIds, a.kind, a.target)
-      : []
+    const candidates = candidateTargets.get(a.kind) ?? []
+    // Authored legacy/imported targets remain visible, but never become a default.
+    const targets = a.target && doc.nodes[a.target] && !candidates.some(n => n.id === a.target)
+      ? [...candidates, doc.nodes[a.target]] : candidates
     const actionKind = modeAction ? 'set-variable-mode' : a.kind
     return <fieldset key={i}><legend>{logicActionLegend(i + 1, locale)}</legend><SketchSelect aria-label={tr('逻辑动作类型')} value={actionKind} onChange={e => {
       const nextKind = e.target.value as PrototypeAction['kind'] | 'set-variable-mode'
+      if (READONLY_KINDS.includes(nextKind)) return
       if (nextKind === 'if') update(i, { kind: 'if', expression: literal(), thenActions: [], elseActions: [] })
       else if (nextKind === 'set-variable') { if (variables[0]) update(i, { kind: 'set-variable', target: variables[0][0], expression: literalFor(variables[0][1].kind) }) }
       else if (nextKind === 'set-variable-mode') {
@@ -274,11 +295,14 @@ function Actions({ actions, onChange, doc, variables, pageNodeIds, depth = 0 }: 
       else if (nextKind === 'open-link') update(i, { kind: 'open-link', url: 'https://example.com', openInNewTab: true })
       else if (nextKind === 'back' || nextKind === 'close-overlay') update(i, { kind: nextKind })
       else {
-        const nextTargets = logicTargetsForAction(doc, pageNodeIds, nextKind)
-        update(i, { kind: nextKind, target: nextTargets[0]?.id })
+        const nextTargets = candidateTargets.get(nextKind) ?? []
+        const preferred = pageId && ownerId && ['navigate','swap-with','overlay','swap-overlay'].includes(nextKind)
+          ? defaultPrototypeNavigateTarget(doc, pageId, ownerId) : undefined
+        const target = preferred ?? nextTargets[0]?.id
+        if (target || nextKind === 'navigate') update(i, { kind: nextKind, ...(target ? {target} : {}), ...(nextKind === 'set-visibility' ? {value: 'toggle'} : {}) })
       }
-    }}>{(['if', 'set-variable', 'set-variable-mode', 'navigate', 'overlay', 'swap-overlay', 'change-to', 'open-link', 'back', 'close-overlay', 'scroll-to'] as const).map(k => <option key={k} value={k} disabled={(k === 'set-variable-mode' && !Object.keys(collections).length) || (k === 'set-variable' && !variables.length)}>{LOGIC_ACTION_LABELS[k][locale === 'en' ? 1 : 0]}</option>)}</SketchSelect>
-    {a.kind === 'if' && <><Expression variables={variables} value={a.expression ?? literal()} onChange={expression => update(i, { ...a, expression })} /><h5>{tr('如果成立')}</h5><Actions doc={doc} variables={variables} pageNodeIds={pageNodeIds} depth={depth + 1} actions={a.thenActions || []} onChange={thenActions => update(i, { ...a, thenActions })} /><h5>{tr('否则')}</h5><Actions doc={doc} variables={variables} pageNodeIds={pageNodeIds} depth={depth + 1} actions={a.elseActions || []} onChange={elseActions => update(i, { ...a, elseActions })} /></>}
+    }}>{(['if', 'set-variable', 'set-variable-mode', 'navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'open-link', 'back', 'close-overlay', 'scroll-to', 'set-visibility', 'media', 'play-animation', 'pause-animation', 'stop-animation'] as const).map(k => <option key={k} value={k} disabled={(k === 'set-variable-mode' && !Object.keys(collections).length) || (k === 'set-variable' && !variables.length) || READONLY_KINDS.includes(k) || (candidateTargets.has(k) && k !== 'navigate' && !candidateTargets.get(k)?.length)}>{LOGIC_ACTION_LABELS[k][locale === 'en' ? 1 : 0]}</option>)}</SketchSelect>
+    {a.kind === 'if' && <><Expression variables={variables} value={a.expression ?? literal()} onChange={expression => update(i, { ...a, expression })} /><h5>{tr('如果成立')}</h5><Actions doc={doc} variables={variables} candidateTargets={candidateTargets} pageId={pageId} ownerId={ownerId} depth={depth + 1} actions={a.thenActions || []} onChange={thenActions => update(i, { ...a, thenActions })} /><h5>{tr('否则')}</h5><Actions doc={doc} variables={variables} candidateTargets={candidateTargets} pageId={pageId} ownerId={ownerId} depth={depth + 1} actions={a.elseActions || []} onChange={elseActions => update(i, { ...a, elseActions })} /></>}
     {a.kind === 'set-variable' && !modeAction && <><SketchSelect aria-label={tr('赋值变量')} value={variableTarget} onChange={e => {
       const nextTarget = e.target.value
       const v = doc.designSystem?.variables[nextTarget]
@@ -298,7 +322,21 @@ function Actions({ actions, onChange, doc, variables, pageNodeIds, depth = 0 }: 
       </SketchSelect>
     </>}
     {a.kind === 'open-link' && <input aria-label={tr('外部链接地址')} value={a.url || ''} onChange={e => update(i, { ...a, url: e.target.value })} />}
-    {['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(a.kind) && <SketchSelect aria-label={tr('逻辑目标')} value={a.target || ''} onChange={e => update(i, { ...a, target: e.target.value })}>{targets.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}</SketchSelect>}
+    {candidateTargets.has(a.kind) && <SketchSelect aria-label={tr('逻辑目标')} value={a.target || ''} onChange={e => update(i, { ...a, target: e.target.value || undefined })}>{!a.target && <option value="">{locale === 'en' ? 'None' : '无'}</option>}{targets.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}</SketchSelect>}
+    {a.kind === 'set-visibility' && <SketchSelect aria-label={locale === 'en' ? 'Visibility mode' : '显隐模式'} value={a.value === true || a.value === 'show' ? 'show' : a.value === false || a.value === 'hide' ? 'hide' : 'toggle'} onChange={e => update(i, { ...a, value: e.target.value })}>
+      <option value="show">{locale === 'en' ? 'Show' : '显示'}</option>
+      <option value="hide">{locale === 'en' ? 'Hide' : '隐藏'}</option>
+      <option value="toggle">{locale === 'en' ? 'Toggle' : '切换'}</option>
+    </SketchSelect>}
+    {READONLY_KINDS.includes(a.kind) && <div role="group" aria-label={locale === 'en' ? 'Read-only action details' : '只读动作详情'}>
+      <p>{locale === 'en' ? 'This action is preserved; edit its properties in the main interaction inspector.' : '保留此动作；请在主原型检视器编辑其属性。'}</p>
+      {a.kind === 'media' ? <dl>
+        <dt>{locale === 'en' ? 'Target' : '目标'}</dt><dd>{a.target ? doc.nodes[a.target]?.name ?? a.target : locale === 'en' ? 'Current media' : '当前媒体'}</dd>
+        <dt>{locale === 'en' ? 'Command' : '命令'}</dt><dd>{a.mediaAction ?? '—'}</dd>
+        {a.mediaSkipByAmount !== undefined && <><dt>{locale === 'en' ? 'Relative time (s)' : '相对时间（秒）'}</dt><dd>{a.mediaSkipByAmount}</dd></>}
+        {a.mediaSkipToTime !== undefined && <><dt>{locale === 'en' ? 'Absolute time (s)' : '绝对时间（秒）'}</dt><dd>{a.mediaSkipToTime}</dd></>}
+      </dl> : <dl><dt>{locale === 'en' ? 'Animation clip' : '动画片段'}</dt><dd>{doc.animations?.find(clip => clip.id === a.clipId)?.name ?? a.clipId ?? '—'}</dd></dl>}
+    </div>}
     <button type="button" onClick={() => onChange(actions.filter((_, j) => j !== i))}>{tr('删除逻辑动作')}</button><button type="button" disabled={i === 0} onClick={() => { const next = [...actions];[next[i - 1], next[i]] = [next[i], next[i - 1]]; onChange(next) }}>{tr('上移')}</button>
   </fieldset>})}<button type="button" disabled={actions.length >= 32 || depth >= 16} onClick={() => onChange([...actions, { kind: 'if', expression: literal(), thenActions: [], elseActions: [] }])}>{tr('添加条件分支')}</button><button type="button" disabled={actions.length >= 32} onClick={() => onChange([...actions, { kind: 'back' }])}>{tr('添加顺序动作')}</button></div>
 }
@@ -333,6 +371,10 @@ export function PrototypeLogicBuilder({ doc, event, pageId, ownerId: ownerIdProp
     () => (resolvedPageId ? collectPageNodeIds(doc, resolvedPageId) : new Set<string>()),
     [doc, resolvedPageId],
   )
+  const candidateTargets = useMemo(
+    () => new Map(TARGET_KINDS.map(kind => [kind, logicTargetsForAction(doc, pageNodeIds, resolvedPageId, ownerId, kind)])),
+    [doc, pageNodeIds, resolvedPageId, ownerId],
+  )
   const variables = useMemo(() => logicVariables(doc), [doc])
   const apply = () => {
     try {
@@ -353,5 +395,5 @@ export function PrototypeLogicBuilder({ doc, event, pageId, ownerId: ownerIdProp
       setError(locale === 'zh-CN' ? localized[reason] ?? reason : reason)
     }
   }
-  return <details><summary>{tr('高级逻辑构建器')}</summary><p>{tr('按顺序执行；数字 ±10¹²、文本 4096 字节、深度 16、单事件 256 节点。媒体与异步动作不支持。')}</p><Actions doc={doc} variables={variables} pageNodeIds={pageNodeIds} actions={draft} onChange={setDraft} /><button type="button" onClick={apply}>{tr('应用逻辑')}</button><button type="button" onClick={() => { setDraft(event.actions); setError('') }}>{tr('放弃逻辑编辑')}</button>{error && <p role="alert">{tr(error)}</p>}</details>
+  return <details><summary>{tr('高级逻辑构建器')}</summary><p>{locale === 'en' ? 'Executed in order; numbers ±10¹², strings 4096 bytes, depth 16, 256 nodes per event.' : '按顺序执行；数字 ±10¹²、文本 4096 字节、深度 16、单事件 256 节点。'}</p><Actions doc={doc} variables={variables} candidateTargets={candidateTargets} pageId={resolvedPageId} ownerId={ownerId} actions={draft} onChange={setDraft} /><button type="button" onClick={apply}>{tr('应用逻辑')}</button><button type="button" onClick={() => { setDraft(event.actions); setError('') }}>{tr('放弃逻辑编辑')}</button>{error && <p role="alert">{tr(error)}</p>}</details>
 }
