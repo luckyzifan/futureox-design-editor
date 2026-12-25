@@ -24,22 +24,22 @@ const bootstrap = await vi.hoisted(async () => {
 bootstrap.window.close()
 
 const blendValues = [
-  'normal', 'darken', 'multiply', 'linear-burn', 'color-burn',
-  'lighten', 'screen', 'linear-dodge', 'color-dodge',
+  'normal', 'darken', 'multiply', 'linear-burn', 'color-burn', 'plus-darker',
+  'lighten', 'screen', 'linear-dodge', 'color-dodge', 'plus-lighter',
   'overlay', 'soft-light', 'hard-light',
   'difference', 'exclusion',
   'hue', 'saturation', 'color', 'luminosity',
 ]
 const blendLabelsZh = [
-  '正常', '变暗', '正片叠底', '线性加深', '颜色加深',
-  '变亮', '滤色', '线性减淡', '颜色减淡',
+  '正常', '变暗', '正片叠底', '线性加深', '颜色加深', '线性加深（添加）',
+  '变亮', '滤色', '线性减淡', '颜色减淡', '线性减淡（添加）',
   '叠加', '柔光', '强光',
   '差值', '排除',
   '色相', '饱和度', '颜色', '明度',
 ]
 const blendLabelsEn = [
-  'Normal', 'Darken', 'Multiply', 'Linear burn', 'Color burn',
-  'Lighten', 'Screen', 'Linear dodge', 'Color dodge',
+  'Normal', 'Darken', 'Multiply', 'Linear burn', 'Color burn', 'Plus darker',
+  'Lighten', 'Screen', 'Linear dodge', 'Color dodge', 'Plus lighter',
   'Overlay', 'Soft light', 'Hard light',
   'Difference', 'Exclusion',
   'Hue', 'Saturation', 'Color', 'Luminosity',
@@ -162,9 +162,20 @@ for (const uiMode of ['sketch', 'figma'] as const) {
     expect(enOptions.map(option => option.dataset.value)).toEqual(blendValues)
     expect(enOptions.map(option => option.textContent)).toEqual(blendLabelsEn)
     expect(enOptions[2].getAttribute('aria-selected')).toBe('true')
-    await act(async () => enOptions[6].click())
+    await act(async () => enOptions[blendValues.indexOf('screen')].click())
     expect(calls).toEqual(['multiply', 'screen'])
     expect(triggerOf('color-picker-blend')!.textContent).toContain('Screen')
+    // The two added modes must be actionable and remain distinguishable from linear burn/dodge.
+    for (const mode of ['plus-darker', 'plus-lighter'] as const) {
+      const { menu: nextMenu } = await openMenu('color-picker-blend')
+      const option = nextMenu.querySelector<HTMLButtonElement>(`[role="option"][data-value="${mode}"]`)
+      expect(option).toBeTruthy()
+      if (!option) throw new Error(`Missing blend option ${mode}`)
+      await act(async () => option.click())
+      expect(calls.at(-1)).toBe(mode)
+      expect(triggerOf('color-picker-blend')?.textContent).toContain(blendLabelsEn[blendValues.indexOf(mode)])
+    }
+
   })
 
   test(`#3533 ${uiMode}: gamut listbox keeps sRGB/Display P3 order and selection updates the fill color`, async () => {
