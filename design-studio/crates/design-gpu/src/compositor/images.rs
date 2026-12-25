@@ -29,6 +29,9 @@ impl Compositor<'_, '_, '_> {
             let reference = [f64::from(n.rect.x), f64::from(n.rect.y)];
             u[224] = n.rect.x as f32;
             u[225] = n.rect.y as f32;
+            // Signal Q24.40 byte footprint via u(56).z (226) instead of u(62).w (251),
+            // which WebGPU reserves for SCALAR_COVERAGE_UNIFORM.
+            u[226] = f32::from(self.scene.color_management.is_none());
             let ratio = if p.paint.fit == "stretch" {
                 None
             } else {

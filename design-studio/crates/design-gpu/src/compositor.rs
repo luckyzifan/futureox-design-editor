@@ -471,7 +471,7 @@ pub(crate) fn render(
                         p.offset_y as f32,
                         p.scale as f32,
                     ]);
-                    u[39] = f32::from(p.software_color_coverage); u[251] = f32::from(scene.presentation.is_none());
+                    u[39] = f32::from(p.software_color_coverage); u[40] = f32::from(scene.presentation.is_none());
                 },
             )?,
             p.width,
@@ -2114,7 +2114,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         }
         let color = rgb(self.scene, &p.color)?;
         u[187] = f32::from(sample < 4 && !self.scene.float_compositing);
-        u[241] = self.scene.colors.get(&p.color).map_or(1., |c| c[3]); u[251] = f32::from(self.scene.color_management.is_some());
+        u[241] = self.scene.colors.get(&p.color).map_or(1., |c| c[3]);
         u[28..32].copy_from_slice(&[kind as f32, color[0], color[1], color[2]]);
         if kind == 0 && sample < 4 && !self.scene.float_compositing {
             u[186] = 1.;

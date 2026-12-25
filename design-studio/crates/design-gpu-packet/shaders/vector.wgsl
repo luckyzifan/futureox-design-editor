@@ -1149,7 +1149,7 @@ fn figmaSpatialResolve(p:vec2<f32>)->vec4<f32>{
  if(softwareRasterByte()){
   let a=softwareSpatialTaps(sourceA,p,u(1));let b=softwareSpatialTaps(sourceB,p,u(2));
   let c=softwareSpatialTaps(sourceC,p,u(3));let d=softwareSpatialTaps(sourceD,p,u(1));
-  if(u(62).w>0.5){
+  if(u(10).x>0.5){
    let color_pair:bool=u(9).w>0.5&&opaqueColorEndpoints(array<array<vec4<u32>,4>,4>(a,b,c,d));
    let clear_solid:bool=!color_pair&&u(9).w>0.5&&softwareSolidClearCoverage(array<array<vec4<u32>,4>,4>(a,b,c,d));
    if(color_pair||clear_solid){
@@ -2057,8 +2057,7 @@ fn halfScaleStretch(p:vec2<f32>)->vec4<f32>{
  if(fit<0.||fit>2.){return vec4<f32>(-1.);}
  let size=u(2).zw;let node=u(6).zw;
  if(any(node<=vec2<f32>(0.))||any(size<vec2<f32>(1.))){return vec4<f32>(-1.);}
- let managed=u(62).w>0.5;
- if(!managed){return halfScaleStretchBytes(p,size,fit);}
+ if(u(56).z>0.5){return halfScaleStretchBytes(p,size,fit);}
  let origin=floor(p);
  let e00=halfScaleTexel(local(origin));
  let e10=halfScaleTexel(local(origin+vec2<f32>(1.,0.)));
@@ -2071,14 +2070,15 @@ fn halfScaleStretch(p:vec2<f32>)->vec4<f32>{
  var sum=vec4<f32>(0.);var weight=0.;
  let x0=i32(floor(xLo));let y0=i32(floor(yLo));let x1=i32(ceil(xHi));let y1=i32(ceil(yHi));
  if(y1-y0>4||x1-x0>4){return vec4<f32>(-1.);}
- let base=vec2<i32>(u(2).xy);
+ let base=vec2<i32>(u(2).xy);let managed=u(60).x>0.5;
  for(var y=0;y<4;y=y+1){let ty=y0+y;if(ty>=y1){break;}
   let ybf=f32(ty);let wy=min(yHi,ybf+1.)-max(yLo,ybf);if(wy<=0.){continue;}
   for(var x=0;x<4;x=x+1){let tx=x0+x;if(tx>=x1){break;}
    let xbf=f32(tx);let wx=min(xHi,xbf+1.)-max(xLo,xbf);if(wx<=0.){continue;}
    if(tx<0||ty<0||f32(tx)>=size.x||f32(ty)>=size.y){continue;}
    let w=wx*wy;
-   sum=sum+linearImageTexel(base+vec2<i32>(tx,ty))*w;
+   if(managed){sum=sum+linearImageTexel(base+vec2<i32>(tx,ty))*w;}
+   else{sum=sum+round(textureLoad(sourceB,base+vec2<i32>(tx,ty),0)*255.)*w;}
    weight=weight+w;
   }
  }
@@ -2086,7 +2086,8 @@ fn halfScaleStretch(p:vec2<f32>)->vec4<f32>{
  let full=(xHi-xLo)*(yHi-yLo);
  let denom=select(weight,full,fit>0.5&&fit<1.5);
  if(denom<=0.){return vec4<f32>(0.);}
- return sum/denom;
+ if(managed){return sum/denom;}
+ return clamp(floor(sum/denom+vec4<f32>(0.5)),vec4<f32>(0.),vec4<f32>(255.))/255.;
 }
 // Preserve the device texel grid. Only points outside the inset local
 // rectangle move, by the transformed difference to their nearest edge.

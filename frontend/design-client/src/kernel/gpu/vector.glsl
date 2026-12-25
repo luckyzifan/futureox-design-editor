@@ -855,7 +855,7 @@ vec4 figmaSpatialResolve(vec2 p){
  if(softwareRasterByte()){
   ColorTaps a=softwareSpatialTaps(sourceA,p,u[1]);ColorTaps b=softwareSpatialTaps(sourceB,p,u[2]);
   ColorTaps c=softwareSpatialTaps(sourceC,p,u[3]);ColorTaps d=softwareSpatialTaps(sourceD,p,u[1]);
-  if(u[62].w>0.5){
+  if(u[10].x>0.5){
    bool color_pair=u[9].w>0.5&&opaqueColorEndpoints(ColorPlanes(ColorTaps[4](a,b,c,d)));
    bool clear_solid=!color_pair&&u[9].w>0.5&&softwareSolidClearCoverage(ColorPlanes(ColorTaps[4](a,b,c,d)));
    if(color_pair||clear_solid){
