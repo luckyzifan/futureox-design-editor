@@ -174,3 +174,60 @@ test('#5831 a typed mixed draft keeps undo ownership: Cmd+Z neither undoes the d
   expect(editor.state.version).toBe(version)
   expect(input.value).toBe('2')
 })
+
+function scrubPointer(type:string,x:number,pointerId=1,extra:Record<string,unknown>={}){
+ const event=new dom.window.MouseEvent(type,{bubbles:true,cancelable:true,button:0,clientX:x})
+ Object.assign(event,{pointerId,isPrimary:true,...extra})
+ return event
+}
+async function scrubSteps(points:number[],finish:'pointerup'|'pointercancel'|'lostpointercapture'|'escape'='pointerup'){
+ await focusMixedField()
+ const handle=mount.querySelector<HTMLElement>('.mixed-field > .number-scrub')!
+ await act(async()=>{handle.dispatchEvent(scrubPointer('pointerdown',100))})
+ for(const point of points)await act(async()=>{handle.dispatchEvent(scrubPointer('pointermove',point))})
+ if(finish==='escape')await act(async()=>{document.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))})
+ else await act(async()=>{handle.dispatchEvent(scrubPointer(finish,points.at(-1)??100))})
+}
+test('#6501 ten one-pixel scrub steps equal a single +10 move and one undo',async()=>{
+ await scrubSteps(Array.from({length:10},(_,i)=>101+i))
+ expect(selectionX()).toEqual([110,230]);expect(editor.interactionActive).toBe(false)
+ await act(async()=>editor.undo());expect(selectionX()).toEqual([100,220])
+ expect(editor.canUndo).toBe(false)
+ await act(async()=>editor.redo());expect(selectionX()).toEqual([110,230])
+})
+test('#6501 a single +10 move remains correct',async()=>{
+ await scrubSteps([110]);expect(selectionX()).toEqual([110,230])
+ await act(async()=>editor.undo());expect(selectionX()).toEqual([100,220])
+})
+test('#6501 reverse to origin produces no transform change or undo',async()=>{
+ await scrubSteps([102,105,110,107,103,100])
+ expect(selectionX()).toEqual([100,220]);expect(editor.canUndo).toBe(false);expect(editor.interactionActive).toBe(false)
+})
+test.each(['escape','pointercancel','lostpointercapture'] as const)('#6501 %s rolls back mixed scrub and releases transaction',async finish=>{
+ await scrubSteps([101,105,110],finish)
+ expect(selectionX()).toEqual([100,220]);expect(editor.canUndo).toBe(false);expect(editor.interactionActive).toBe(false)
+})
+
+test('#6501 other pointer cancel is ignored; owning pointer release commits exactly once',async()=>{
+ await focusMixedField()
+ const h=mount.querySelector<HTMLElement>('.mixed-field > .number-scrub')!
+ await act(async()=>h.dispatchEvent(scrubPointer('pointerdown',100)))
+ await act(async()=>h.dispatchEvent(scrubPointer('pointermove',105)))
+ await act(async()=>h.dispatchEvent(scrubPointer('pointercancel',105,2)))
+ await act(async()=>h.dispatchEvent(scrubPointer('pointermove',110)))
+ await act(async()=>h.dispatchEvent(scrubPointer('pointerup',110)))
+ expect(selectionX()).toEqual([110,230]);expect(editor.interactionActive).toBe(false)
+ await act(async()=>editor.undo());expect(selectionX()).toEqual([100,220]);expect(editor.canUndo).toBe(false)
+})
+test('#6501 window blur cancels and a new gesture can start',async()=>{
+ await focusMixedField()
+ const h=mount.querySelector<HTMLElement>('.mixed-field > .number-scrub')!
+ await act(async()=>h.dispatchEvent(scrubPointer('pointerdown',100)))
+ await act(async()=>h.dispatchEvent(scrubPointer('pointermove',105)))
+ await act(async()=>window.dispatchEvent(new dom.window.Event('blur')))
+ expect(selectionX()).toEqual([100,220]);expect(editor.interactionActive).toBe(false)
+ await act(async()=>h.dispatchEvent(scrubPointer('pointerdown',100)))
+ await act(async()=>h.dispatchEvent(scrubPointer('pointermove',103)))
+ await act(async()=>h.dispatchEvent(scrubPointer('pointerup',103)))
+ expect(selectionX()).toEqual([103,223]);expect(editor.interactionActive).toBe(false)
+})

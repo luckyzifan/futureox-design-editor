@@ -1,4 +1,7 @@
-import { useRef } from 'react'
+import { useContext, useEffect, useRef } from 'react'
+import { PendingEditContext } from './pending-edit-context'
+import type { Editor } from './engine'
+import { modalOwnsKeyboard } from './modal-keyboard'
 import { usePropertyText } from './property-interface-messages'
 import { InputFamily } from './input-diagnostics'
 import { isRelativeNumericExpression, propertyExpression, propertyUnit, type NumericUnit } from './numeric-expression'
@@ -30,8 +33,29 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
 }) {
   const { tr, locale } = usePropertyText()
   const resetDraft = useRef<(() => void) | null>(null)
-  const scrub = useRef<{ pointer: number; x: number; accumulated: number } | null>(null)
-  if (value !== undefined) return <NumberField resolveInput={resolveExpression && onExpression ? (text, original) => {
+  const editor = useContext(PendingEditContext)
+  const scrub = useRef<{ pointer: number; x: number; accumulated: number; applied: number; base: number; session?: number; editor: Editor | null; doc?: string; page?: string; selection?: string; target: HTMLElement; cleanup: () => void } | null>(null)
+  const finishScrub = (cancel: boolean, restoreStandalone = true) => {
+    const owner = scrub.current
+    if (!owner) return
+    scrub.current = null
+    owner.cleanup()
+    try {
+      if (owner.target.hasPointerCapture?.(owner.pointer)) owner.target.releasePointerCapture(owner.pointer)
+    } catch { /* The document or captured element may already be gone. */ }
+    if (owner.editor && owner.editor.sessionGeneration === owner.session && owner.editor.interactionActive) {
+      if (cancel) owner.editor.cancel()
+      else owner.editor.commit()
+    } else if (!owner.editor && cancel && restoreStandalone && owner.applied) {
+      if (onExpression) onExpression(`${owner.applied > 0 ? '-' : '+'}=${Math.abs(owner.applied)}`)
+      else onChange(owner.base)
+    }
+    resetDraft.current?.()
+  }
+  const finishScrubRef = useRef(finishScrub)
+  finishScrubRef.current = finishScrub
+  useEffect(() => () => finishScrubRef.current(true, false), [editor])
+  if (value !== undefined && !scrub.current) return <NumberField resolveInput={resolveExpression && onExpression ? (text, original) => {
     const result = resolveExpression(text, original, 0)
     if (result === undefined) return
     // A shared displayed value can represent different parent dimensions.
@@ -57,6 +81,10 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
   const applyScrub = (event: { pointerId: number; clientX: number; shiftKey: boolean; altKey: boolean }) => {
     const owner = scrub.current
     if (!owner || owner.pointer !== event.pointerId) return
+    if (editor !== owner.editor || editor && (editor.sessionGeneration !== owner.session || !editor.interactionActive || editor.state.doc.id !== owner.doc || editor.state.page !== owner.page || JSON.stringify(editor.state.selection) !== owner.selection)) {
+      finishScrub(true, false)
+      return
+    }
     const dx = event.clientX - owner.x
     if (!dx) return
     owner.x = event.clientX
@@ -64,24 +92,34 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
     if (!Number.isFinite(delta)) return
     owner.accumulated += delta
     const rounded = Math.round(owner.accumulated * 10000) / 10000
-    if (!rounded) return
-    if (onExpression) {
-      onExpression(`${rounded > 0 ? '+' : '-'}=${Math.abs(rounded)}`)
-      resetDraft.current?.()
-      return
-    }
-    const basesList = bases && bases.length ? bases : [0]
-    const base = basesList.reduce((sum, value) => sum + value, 0) / basesList.length
-    const next = Math.max(min, Math.min(max, base + rounded))
-    onChange(next)
+    // Relative expressions operate on the current document, so apply only
+    // newly travelled distance, including reversals to zero.
+    const increment = Math.round((rounded - owner.applied) * 10000) / 10000
+    if (!increment) return
+    const before = editor?.state.doc
+    if (onExpression) onExpression(`${increment > 0 ? '+' : '-'}=${Math.abs(increment)}`)
+    else onChange(Math.max(min, Math.min(max, owner.base + rounded)))
+    if (!editor || editor.state.doc !== before) owner.applied = rounded
     resetDraft.current?.()
   }
   const scrubProps = {
     onPointerDown: (event: React.PointerEvent<HTMLSpanElement>) => {
-      if (event.button !== 0 || event.isPrimary === false) return
+      if (event.button !== 0 || event.isPrimary === false || scrub.current || editor?.interactionActive || editor?.state.busy) return
       event.preventDefault(); event.stopPropagation()
-      scrub.current = { pointer: event.pointerId, x: event.clientX, accumulated: 0 }
-      event.currentTarget.setPointerCapture?.(event.pointerId)
+      const baseList = bases && bases.length ? bases : [0]
+      const target = event.currentTarget
+      const cancel = (key: KeyboardEvent) => {
+        if (key.key !== 'Escape' || modalOwnsKeyboard(key.target)) return
+        key.preventDefault(); key.stopPropagation(); finishScrubRef.current(true)
+      }
+      const blur = () => finishScrubRef.current(true)
+      const cleanup = () => { document.removeEventListener('keydown', cancel, true); window.removeEventListener('blur', blur) }
+      editor?.begin(`调整 ${historyLabel}`)
+      if (editor && !editor.interactionActive) return
+      scrub.current = { pointer: event.pointerId, x: event.clientX, accumulated: 0, applied: 0, base: baseList.reduce((sum, value) => sum + value, 0) / baseList.length, session: editor?.sessionGeneration, editor, doc: editor?.state.doc.id, page: editor?.state.page, selection: editor ? JSON.stringify(editor.state.selection) : undefined, target, cleanup }
+      document.addEventListener('keydown', cancel, true)
+      window.addEventListener('blur', blur)
+      try { target.setPointerCapture?.(event.pointerId) } catch { /* Hosts without capture. */ }
     },
     onPointerMove: (event: React.PointerEvent<HTMLSpanElement>) => {
       if (scrub.current?.pointer !== event.pointerId) return
@@ -90,11 +128,10 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
     },
     onPointerUp: (event: React.PointerEvent<HTMLSpanElement>) => {
       if (scrub.current?.pointer !== event.pointerId) return
-      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
-      scrub.current = null
+      finishScrub(false)
     },
-    onPointerCancel: () => { scrub.current = null },
-    onLostPointerCapture: () => { scrub.current = null },
+    onPointerCancel: (event: React.PointerEvent<HTMLSpanElement>) => { if (scrub.current?.pointer === event.pointerId) finishScrub(true) },
+    onLostPointerCapture: (event: React.PointerEvent<HTMLSpanElement>) => { if (scrub.current?.pointer === event.pointerId) finishScrub(true) },
   }
   return <label className="number-field mixed-field"><span className="number-scrub" title={`${label}: ${tr('拖动调整数值')}`} aria-label={{ 'zh-CN': `拖动调整 ${label}`, en: `Drag to adjust ${label}` }[locale]} {...scrubProps}>{shownCaption}{unitDescription && <small title={unitDescription}>＊</small>}</span><DraftInput key="mixed" diagnosticFamily={InputFamily.mixed} resetRef={resetDraft} forwardHistoryKeys
     aria-label={label} aria-description={[tr("所选图层的数值不同；输入数值可同时修改"), unitDescription].filter(Boolean).join("；")} title={unitDescription} value="" placeholder={tr("混合")}
