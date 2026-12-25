@@ -277,12 +277,23 @@ test('#5147 Linux Sketch and Figma menu "Import Sketch / FIG / SVG / PDF" and "A
 
   await renderEditor(makeLinuxDesktop({ openFileDialog }))
 
-  // 1. Sketch layout: "导入 Sketch / FIG / SVG / PDF" invokes desktop openFileDialog and opens the imported SVG.
+  // 1. Sketch layout routes import through the desktop bridge. The fixture
+  // starts with an unsaved local document: respect the actual in-app leave
+  // confirmation before replacing it with the imported SVG.
+  const before = editor!.state.doc
   await clickFileMenuItem('文件菜单', '导入 Sketch / FIG / SVG / PDF')
+  const leave = () => document.querySelector<HTMLElement>('[role="alertdialog"][aria-labelledby="desktop-unsaved-title"]')
+  await settle(() => openFileDialog.mock.calls.length === 1 && !!leave())
+  expect(editor?.state.doc.id).toBe(before.id)
+  expect(editor?.state.doc.name).toBe(before.name)
+  const discard = buttonsIn(leave()!).find(button => button.textContent === '不保存')
+  expect(discard).toBeTruthy()
+  await act(async () => discard!.click())
   await settle(() => openFileDialog.mock.calls.length === 1 && editor?.state.doc.name === 'android-icon')
   expect(openFileDialog).toHaveBeenCalledTimes(1)
   expect(inputClick).not.toHaveBeenCalled()
   expect(editor?.state.doc.name).toBe('android-icon')
+  expect(Object.values(editor!.state.doc.nodes).some(n => n.fills.some(fill => fill.kind === 'solid' && fill.color.toLowerCase() === '#ff0000'))).toBe(true)
 
   // 2. Sketch layout: "追加到当前画布…" also routes through desktop openFileDialog.
   await clickFileMenuItem('文件菜单', '追加到当前画布…')
