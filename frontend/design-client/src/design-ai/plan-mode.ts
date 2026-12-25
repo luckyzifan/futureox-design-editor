@@ -1,0 +1,153 @@
+/**
+ * Editable Plan Mode helpers.
+ *
+ * Local-rules Plan Mode stages a deterministic operation batch without
+ * touching the document. The structured plan card edits only planning text;
+ * approving executes the staged batch through the same single-transaction
+ * `applyAgentOperations` path (one undo step), and streaming Plan Mode sends
+ * the edited structured plan as the next, write-enabled turn.
+ */
+import type { Editor } from '../engine'
+import type { InterfaceLocale } from '../interface-preference'
+import {
+  applyAgentOperations,
+  explainApplyFailure,
+  type AgentFence,
+  type AgentOperation,
+} from './apply-operations'
+import { captureCanvasSnapshot, diffCanvasSnapshots, type DesignChangeItem } from './design-changes'
+import type { TaskPlanState, TaskPlanStep } from './mcp-tool-bridge'
+
+export const MAX_PLAN_STEP_TITLE = 500
+export const MAX_PLAN_CONSTRAINTS = 12
+export const MAX_PLAN_STEPS = 50
+
+export type PendingLocalPlan = {
+  /** Identifies the task-plan snapshot whose operations are staged here. */
+  planUpdatedAt: number
+  operations: AgentOperation[]
+  mutationId: string
+  fence: AgentFence
+  pageId: string
+}
+
+export type ApprovedLocalPlanOutcome =
+  | { ok: true; diff: DesignChangeItem[] }
+  | { ok: false; reason: string }
+
+type PlanModeCopy = {
+  pendingTitle: string
+  pendingFallback: string
+  defaultConstraints: readonly string[]
+  executionHeader: (title: string, count: number) => string
+  executionStep: (index: number, title: string) => string
+  executionConstraintsHeader: string
+  executionConstraint: (constraint: string) => string
+  executionFooter: string
+  executedMessage: (title: string, count: number) => string
+  blockedMessage: string
+}
+
+const PLAN_MODE_COPY: Readonly<Record<InterfaceLocale, PlanModeCopy>> = {
+  'zh-CN': {
+    pendingTitle: '待执行修改计划',
+    pendingFallback: '应用已规划的画布修改',
+    defaultConstraints: ['仅修改计划中列出的图层与属性', '全部改动合并为一次原子提交，支持单步撤销'],
+    executionHeader: (title, count) => `已批准以下设计计划，请立即执行：${title}（共 ${count} 步）。全部画布修改合并为一次原子 design_batch_apply 提交，确保单步撤销；完成后更新任务清单。`,
+    executionStep: (index, title) => `${index}. ${title}`,
+    executionConstraintsHeader: '约束条件：',
+    executionConstraint: constraint => `- ${constraint}`,
+    executionFooter: '只修改计划涵盖的内容；若某项无法执行，请说明原因，不要部分写入。',
+    executedMessage: (title, count) => `已按批准的计划「${title}」执行 ${count} 处画布变更，可用一次撤销恢复。`,
+    blockedMessage: '这张计划没有可执行的步骤。',
+  },
+  en: {
+    pendingTitle: 'Pending edit plan',
+    pendingFallback: 'Apply the planned canvas edits',
+    defaultConstraints: ['Edit only the layers and properties listed in the plan', 'Apply all changes in one atomic transaction with single-step undo'],
+    executionHeader: (title, count) => `The following design plan is approved; execute it now: ${title} (${count} ${count === 1 ? 'step' : 'steps'}). Combine all canvas edits into one atomic design_batch_apply transaction with single-step undo, then update the task checklist.`,
+    executionStep: (index, title) => `${index}. ${title}`,
+    executionConstraintsHeader: 'Constraints:',
+    executionConstraint: constraint => `- ${constraint}`,
+    executionFooter: 'Edit only what the plan covers; if a step cannot be completed, explain why instead of partially writing.',
+    executedMessage: (title, count) => `Executed the approved plan “${title}” (${count} canvas ${count === 1 ? 'change' : 'changes'}); one Undo restores it.`,
+    blockedMessage: 'This plan has no executable steps.',
+  },
+}
+
+export function buildLocalTaskPlan(
+  summaryLines: readonly string[],
+  locale: InterfaceLocale,
+  now = Date.now(),
+): TaskPlanState {
+  const copy = PLAN_MODE_COPY[locale]
+  const steps: TaskPlanStep[] = summaryLines.slice(0, 20).map((title, index) => ({
+    id: `local-step-${index + 1}`,
+    title: title.slice(0, MAX_PLAN_STEP_TITLE),
+    status: 'pending',
+  }))
+  return {
+    title: copy.pendingTitle,
+    steps: steps.length > 0 ? steps : [{ id: 'local-step-1', title: copy.pendingFallback, status: 'pending' }],
+    constraints: [...copy.defaultConstraints],
+    updatedAt: now,
+  }
+}
+
+/** Trim author-editable text while preserving the plan identity/statuses. */
+export function finalizeEditedPlan(
+  plan: TaskPlanState,
+  title: string,
+  steps: readonly TaskPlanStep[],
+  constraints: readonly string[],
+): TaskPlanState {
+  return {
+    ...plan,
+    title: title.trim().slice(0, 200) || plan.title,
+    steps: steps
+      .map(step => ({ ...step, title: step.title.trim().slice(0, MAX_PLAN_STEP_TITLE) }))
+      .filter(step => step.title.length > 0)
+      .slice(0, MAX_PLAN_STEPS),
+    constraints: constraints
+      .map(constraint => constraint.trim().slice(0, MAX_PLAN_STEP_TITLE))
+      .filter(Boolean)
+      .slice(0, MAX_PLAN_CONSTRAINTS),
+    updatedAt: plan.updatedAt,
+  }
+}
+
+export async function executeApprovedLocalPlan(
+  editor: Editor,
+  pending: PendingLocalPlan,
+  plan: TaskPlanState,
+  locale: InterfaceLocale,
+): Promise<ApprovedLocalPlanOutcome> {
+  const copy = PLAN_MODE_COPY[locale]
+  if (!pending.operations.length) return { ok: false, reason: copy.blockedMessage }
+  const before = captureCanvasSnapshot(editor)
+  const label = plan.title.trim().slice(0, 120) || copy.pendingTitle
+  const applied = await applyAgentOperations(editor, pending.operations, label, pending.mutationId, pending.fence)
+  if (!applied.ok) return { ok: false, reason: explainApplyFailure(applied.error) }
+  const diff = diffCanvasSnapshots(before, captureCanvasSnapshot(editor), 'local-rules')
+  return { ok: true, diff }
+}
+
+export function planExecutionPrompt(plan: TaskPlanState, locale: InterfaceLocale): string {
+  const copy = PLAN_MODE_COPY[locale]
+  const lines = [copy.executionHeader(plan.title, plan.steps.length)]
+  plan.steps.forEach((step, index) => {
+    const note = step.note ? ` — ${step.note}` : ''
+    lines.push(copy.executionStep(index + 1, `${step.title}${note}`))
+  })
+  const constraints = (plan.constraints ?? []).map(item => item.trim()).filter(Boolean)
+  if (constraints.length > 0) {
+    lines.push(copy.executionConstraintsHeader)
+    for (const constraint of constraints) lines.push(copy.executionConstraint(constraint))
+  }
+  lines.push(copy.executionFooter)
+  return lines.join('\n')
+}
+
+export function planExecutedMessage(plan: TaskPlanState, changeCount: number, locale: InterfaceLocale): string {
+  return PLAN_MODE_COPY[locale].executedMessage(plan.title.trim() || plan.title, changeCount)
+}

@@ -5,7 +5,7 @@
  * Adapted from Cookieboty/nomi-ai (`changes-panel-git`, `Tasks`, and
  * `ContextCompaction`, MIT License, Copyright (c) 2026 Cookieboty and contributors).
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   CheckCircle2,
   ChevronRight,
@@ -15,16 +15,18 @@ import {
   ListTodo,
   Loader2,
   Minimize2,
+  Plus,
   RotateCcw,
   Trash2,
   XCircle,
 } from 'lucide-react'
 import type { Editor } from '../engine'
 import type { DesignChangeItem } from './design-changes'
-import type { TaskPlanState } from './mcp-tool-bridge'
+import type { TaskPlanState, TaskPlanStep } from './mcp-tool-bridge'
+import { MAX_PLAN_CONSTRAINTS, MAX_PLAN_STEPS, MAX_PLAN_STEP_TITLE, finalizeEditedPlan } from './plan-mode'
 import type { ContextCompactionInfo } from './agent-loop'
 import { formatTokenCount } from './provider-presets'
-import { translateAgent, useAgentText } from './agent-english'
+import { useAgentText } from './agent-english'
 import { useInterfacePreferences, type InterfaceLocale } from '../interface-preference'
 import { AiCheckpointHistoryList } from './AiCheckpointViews'
 
@@ -175,54 +177,261 @@ export function DesignChangesPanel({
   )
 }
 
+type PlanCardCopy = {
+  checklist: (title: string) => string
+  hide: string
+  planTitle: string
+  stepsLabel: string
+  constraintsLabel: string
+  stepLabel: string
+  constraintLabel: string
+  stepPlaceholder: string
+  constraintPlaceholder: string
+  addStep: string
+  addConstraint: string
+  removeStep: (index: number) => string
+  removeConstraint: (index: number) => string
+  approve: string
+  approving: string
+  emptySteps: string
+  emptyConstraints: string
+}
+
+const PLAN_CARD_COPY: Readonly<Record<InterfaceLocale, PlanCardCopy>> = {
+  'zh-CN': {
+    checklist: title => `任务清单：${title}`,
+    hide: '隐藏任务清单',
+    planTitle: '计划标题',
+    stepsLabel: '步骤',
+    constraintsLabel: '约束条件',
+    stepLabel: '步骤',
+    constraintLabel: '约束条件',
+    stepPlaceholder: '步骤说明',
+    constraintPlaceholder: '约束说明',
+    addStep: '添加步骤',
+    addConstraint: '添加约束',
+    removeStep: index => `删除步骤 ${index}`,
+    removeConstraint: index => `删除约束 ${index}`,
+    approve: '批准并执行',
+    approving: '正在执行…',
+    emptySteps: '暂无步骤，点击「添加步骤」。',
+    emptyConstraints: '暂无约束，点击「添加约束」。',
+  },
+  en: {
+    checklist: title => `Task plan: ${title}`,
+    hide: 'Hide task list',
+    planTitle: 'Plan title',
+    stepsLabel: 'Steps',
+    constraintsLabel: 'Constraints',
+    stepLabel: 'Step',
+    constraintLabel: 'Constraint',
+    stepPlaceholder: 'Describe this step',
+    constraintPlaceholder: 'Describe this constraint',
+    addStep: 'Add step',
+    addConstraint: 'Add constraint',
+    removeStep: index => `Remove step ${index}`,
+    removeConstraint: index => `Remove constraint ${index}`,
+    approve: 'Approve & execute',
+    approving: 'Executing…',
+    emptySteps: 'No steps yet — use “Add step”.',
+    emptyConstraints: 'No constraints yet — use “Add constraint”.',
+  },
+}
+
+function stepIcon(status: TaskPlanStep['status']) {
+  if (status === 'completed') return <CheckCircle2 size={13} />
+  if (status === 'in_progress') return <span className="nomi-tool-status nomi-tool-spin"><Loader2 size={13} /></span>
+  if (status === 'failed') return <XCircle size={13} />
+  return <Circle size={13} />
+}
+
 export function TaskPlanCard({
   plan,
   onDismiss,
   locale: preferredLocale,
+  onApprove,
+  busy = false,
 }: {
   plan: TaskPlanState
   onDismiss: () => void
   /** A detached window carries the editor locale in its snapshot. */
   locale?: InterfaceLocale
+  /** When provided, the plan becomes an editable structured checklist with one-click approval. */
+  onApprove?: (plan: TaskPlanState) => void | Promise<void>
+  busy?: boolean
 }) {
   const preference = useInterfacePreferences()
-  const tr = (source: string) => translateAgent(source, preferredLocale ?? preference.locale)
+  const locale = preferredLocale ?? preference.locale
+  const copy = PLAN_CARD_COPY[locale]
   const [open, setOpen] = useState(true)
-  const done = plan.steps.filter(s => s.status === 'completed').length
+  const editable = typeof onApprove === 'function'
+  const [title, setTitle] = useState(plan.title)
+  const [steps, setSteps] = useState<TaskPlanStep[]>(() => plan.steps.map(step => ({ ...step })))
+  const [constraints, setConstraints] = useState<string[]>(() => [...(plan.constraints ?? [])])
+  const [submitting, setSubmitting] = useState(false)
+  useEffect(() => {
+    setTitle(plan.title)
+    setSteps(plan.steps.map(step => ({ ...step })))
+    setConstraints([...(plan.constraints ?? [])])
+  }, [plan.updatedAt, plan.title, plan.steps, plan.constraints])
+  const displayedSteps = editable ? steps : plan.steps
+  const displayedConstraints = editable ? constraints : (plan.constraints ?? [])
+  const done = displayedSteps.filter(s => s.status === 'completed').length
+  const approveDisabled = busy || submitting || !steps.some(step => step.title.trim())
+  const approve = async () => {
+    if (!onApprove || approveDisabled) return
+    const next = finalizeEditedPlan(plan, title, steps, constraints)
+    if (!next.steps.length) return
+    setSubmitting(true)
+    try {
+      await onApprove(next)
+    } catch (error) {
+      void error
+    } finally {
+      setSubmitting(false)
+    }
+  }
 
   return (
-    <section className="nomi-task-plan" aria-label={`任务清单：${plan.title}`}>
+    <section className="nomi-task-plan" aria-label={copy.checklist(plan.title)}>
       <div className="nomi-task-plan-head">
         <button type="button" className="nomi-task-plan-toggle" onClick={() => setOpen(v => !v)}>
           <ChevronRight size={13} style={{ transform: open ? 'rotate(90deg)' : undefined, transition: 'transform 0.15s' }} />
           <ListTodo size={13} />
-          <strong>{plan.title}</strong>
-          <span className="nomi-task-plan-count">{done}/{plan.steps.length}</span>
+          <strong>{editable ? (title.trim() || plan.title) : plan.title}</strong>
+          <span className="nomi-task-plan-count">{done}/{displayedSteps.length}</span>
         </button>
-        <button type="button" className="nomi-mini-btn" onClick={onDismiss} aria-label={tr("隐藏任务清单")}>×</button>
+        <button type="button" className="nomi-mini-btn" onClick={onDismiss} aria-label={copy.hide}>×</button>
       </div>
       {open && (
-        <ul className="nomi-task-plan-list">
-          {plan.steps.map(step => (
-            <li key={step.id} className={`nomi-task-step is-${step.status}`}>
-              <span className="nomi-task-icon">
-                {step.status === 'completed' ? (
-                  <CheckCircle2 size={13} />
-                ) : step.status === 'in_progress' ? (
-                  <span className="nomi-tool-status nomi-tool-spin"><Loader2 size={13} /></span>
-                ) : step.status === 'failed' ? (
-                  <XCircle size={13} />
-                ) : (
-                  <Circle size={13} />
+        <div className="nomi-task-plan-body">
+          {editable && (
+            <label className="nomi-task-plan-field">
+              <span>{copy.planTitle}</span>
+              <input
+                data-testid="task-plan-title"
+                aria-label={copy.planTitle}
+                value={title}
+                maxLength={200}
+                onChange={event => setTitle(event.target.value)}
+              />
+            </label>
+          )}
+          <div className="nomi-task-plan-section">{copy.stepsLabel}</div>
+          {displayedSteps.length === 0 && <p className="nomi-task-step-note">{copy.emptySteps}</p>}
+          <ul className="nomi-task-plan-list">
+            {displayedSteps.map((step, index) => (
+              <li key={step.id} className={`nomi-task-step is-${step.status}`}>
+                <span className="nomi-task-icon">{stepIcon(step.status)}</span>
+                <span className="nomi-task-step-body">
+                  {editable ? (
+                    <input
+                      data-testid="task-plan-step-input"
+                      data-step-id={step.id}
+                      aria-label={`${copy.stepLabel} ${index + 1}`}
+                      placeholder={copy.stepPlaceholder}
+                      value={step.title}
+                      maxLength={MAX_PLAN_STEP_TITLE}
+                      onChange={event => setSteps(current => current.map(item => item.id === step.id ? { ...item, title: event.target.value } : item))}
+                    />
+                  ) : (
+                    <span>{step.title}</span>
+                  )}
+                  {step.note && <span className="nomi-task-step-note">{step.note}</span>}
+                </span>
+                {editable && (
+                  <button
+                    type="button"
+                    className="nomi-mini-btn"
+                    data-testid="task-plan-step-remove"
+                    aria-label={copy.removeStep(index + 1)}
+                    title={copy.removeStep(index + 1)}
+                    onClick={() => setSteps(current => current.filter(item => item.id !== step.id))}
+                  >
+                    <Trash2 size={10} />
+                  </button>
                 )}
-              </span>
-              <span className="nomi-task-step-body">
-                <span>{step.title}</span>
-                {step.note && <span className="nomi-task-step-note">{step.note}</span>}
-              </span>
-            </li>
-          ))}
-        </ul>
+              </li>
+            ))}
+          </ul>
+          {editable && (
+            <button
+              type="button"
+              className="nomi-mini-btn"
+              data-testid="task-plan-add-step"
+              disabled={steps.length >= MAX_PLAN_STEPS}
+              onClick={() => setSteps(current => current.length >= MAX_PLAN_STEPS ? current : [...current, { id: `step-${crypto.randomUUID()}`, title: '', status: 'pending' }])}
+            >
+              <Plus size={11} /> {copy.addStep}
+            </button>
+          )}
+          {(editable || displayedConstraints.length > 0) && (
+            <>
+              <div className="nomi-task-plan-section">{copy.constraintsLabel}</div>
+              {displayedConstraints.length === 0 ? (
+                <p className="nomi-task-step-note">{copy.emptyConstraints}</p>
+              ) : (
+                <ul className="nomi-task-plan-list nomi-task-plan-constraints">
+                  {displayedConstraints.map((constraint, index) => (
+                    <li key={index} className="nomi-task-step">
+                      <span className="nomi-task-icon">•</span>
+                      <span className="nomi-task-step-body">
+                        {editable ? (
+                          <input
+                            data-testid="task-plan-constraint-input"
+                            aria-label={`${copy.constraintLabel} ${index + 1}`}
+                            placeholder={copy.constraintPlaceholder}
+                            value={constraint}
+                            maxLength={MAX_PLAN_STEP_TITLE}
+                            onChange={event => setConstraints(current => current.map((item, itemIndex) => itemIndex === index ? event.target.value : item))}
+                          />
+                        ) : (
+                          <span>{constraint}</span>
+                        )}
+                      </span>
+                      {editable && (
+                        <button
+                          type="button"
+                          className="nomi-mini-btn"
+                          data-testid="task-plan-constraint-remove"
+                          aria-label={copy.removeConstraint(index + 1)}
+                          title={copy.removeConstraint(index + 1)}
+                          onClick={() => setConstraints(current => current.filter((_, itemIndex) => itemIndex !== index))}
+                        >
+                          <Trash2 size={10} />
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {editable && (
+                <button
+                  type="button"
+                  className="nomi-mini-btn"
+                  data-testid="task-plan-add-constraint"
+                  disabled={constraints.length >= MAX_PLAN_CONSTRAINTS}
+                  onClick={() => setConstraints(current => current.length >= MAX_PLAN_CONSTRAINTS ? current : [...current, ''])}
+                >
+                  <Plus size={11} /> {copy.addConstraint}
+                </button>
+              )}
+            </>
+          )}
+          {editable && (
+            <div className="nomi-task-plan-actions">
+              <button
+                type="button"
+                className="primary nomi-task-plan-approve"
+                data-testid="task-plan-approve"
+                disabled={approveDisabled}
+                onClick={() => void approve()}
+              >
+                {busy || submitting ? copy.approving : copy.approve}
+              </button>
+            </div>
+          )}
+        </div>
       )}
     </section>
   )

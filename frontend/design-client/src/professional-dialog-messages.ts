@@ -19,6 +19,8 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "动画面板": "Animation panel",
   "大文档工作区": "Large document workspace",
   "设计助手": "Design assistant",
+  "标注队列": "Annotations",
+  "打开 AI 标注队列": "Open AI annotation queue",
   "原型预览": "Prototype preview",
   "文档历史": "Document history",
   "检查设计": "Check designs",

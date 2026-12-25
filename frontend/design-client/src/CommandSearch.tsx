@@ -5,6 +5,7 @@ import { commandSearchEntries, commandSearchCopy, commandSearchGroupLabel, comma
 import { SelectionAiOptionsHost } from './design-ai/SelectionAiOptionsDialog'
 import { LocalComponentSearchHost } from './design-ai/LocalComponentSearchDialog'
 import { FirstDraftHost } from './design-ai/FirstDraftDialog'
+import { AnnotationQueueHost } from './design-ai/AnnotationQueueHost'
 import { closeCommandSearch, commandSearchReturnTarget, commandSearchScope, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch, type CommandSearchScope } from './command-search-session'
 import { desktopBridge } from './desktop'
 import { acceptedDeclaredPlugins, PLUGIN_HOST_EDITOR_TYPES, pluginMatchesLayout, type DeclaredPlugin } from './plugins/catalog'
@@ -30,6 +31,7 @@ export function CommandSearch({ editor }: { editor: Editor }) {
     <SelectionAiOptionsHost editor={editor} />
     <LocalComponentSearchHost editor={editor} />
     <FirstDraftHost editor={editor} />
+    <AnnotationQueueHost editor={editor} />
   </>
 }
 
