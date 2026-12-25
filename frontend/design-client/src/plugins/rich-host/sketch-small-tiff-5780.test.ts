@@ -234,3 +234,193 @@ test('Magic Aligner-style synchronous TIFF export aligns stroked, rotated and ax
     editor.dispose()
   }
 })
+
+test('Magic Aligner full 3-command matrix: empty selection, symmetric no-op, nested/rotated asymmetric group, scales, UTIF RGBA tags, and fail-closed output:false (#5780)', async () => {
+  const plugin = buildSketchPluginBundle(
+    {
+      name: 'Magic Aligner Full Matrix',
+      identifier: 'qa.magic.aligner.matrix.5780',
+      commands: [
+        { identifier: 'alignToCentroid', name: 'Align To Centroid', script: 'cmd.js', handler: 'alignToCentroid' },
+        { identifier: 'horizontallyAlignToCentroid', name: 'Horizontally Align To Centroid', script: 'cmd.js', handler: 'horizontallyAlignToCentroid' },
+        { identifier: 'verticallyAlignToCentroid', name: 'Vertically Align To Centroid', script: 'cmd.js', handler: 'verticallyAlignToCentroid' },
+        { identifier: 'verifyScalesAndBoundary', name: 'Verify Scales And Boundary', script: 'cmd.js', handler: 'verifyScalesAndBoundary' },
+      ],
+    },
+    new Map([['cmd.js', `
+      const sketch = require('sketch')
+      function decodeTiff(buf) {
+        if (!(buf instanceof Uint8Array) || !Buffer.isBuffer(buf)) throw new Error('expected Uint8Array/Buffer TIFF')
+        const le = buf[0] === 0x49 && buf[1] === 0x49
+        const be = buf[0] === 0x4d && buf[1] === 0x4d
+        if (!le && !be) throw new Error('invalid TIFF magic')
+        const u16 = off => le ? (buf[off] | (buf[off + 1] << 8)) : ((buf[off] << 8) | buf[off + 1])
+        const u32 = off => le
+          ? (buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24)) >>> 0
+          : ((buf[off] << 24) | (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3]) >>> 0
+        if (u16(2) !== 42) throw new Error('invalid TIFF version')
+        const ifd = u32(4), entries = u16(ifd)
+        let w = 0, h = 0, bps = [], compression = 0, photometric = 0, spp = 0, extra = 0, offsets = [], counts = []
+        const vals = (type, count, voff) => {
+          const sz = type === 3 ? 2 : type === 4 ? 4 : 1
+          const base = count * sz <= 4 ? voff : u32(voff)
+          const out = []
+          for (let i = 0; i < count; i++) out.push(type === 3 ? u16(base + i * 2) : type === 4 ? u32(base + i * 4) : buf[base + i])
+          return out
+        }
+        for (let i = 0; i < entries; i++) {
+          const p = ifd + 2 + i * 12, tag = u16(p), type = u16(p + 2), count = u32(p + 4)
+          const v = vals(type, count, p + 8)
+          if (tag === 256) w = v[0]
+          else if (tag === 257) h = v[0]
+          else if (tag === 258) bps = v
+          else if (tag === 259) compression = v[0]
+          else if (tag === 262) photometric = v[0]
+          else if (tag === 273) offsets = v
+          else if (tag === 277) spp = v[0]
+          else if (tag === 279) counts = v
+          else if (tag === 338) extra = v[0]
+        }
+        let sum = 0, wx = 0, wy = 0, transparentCount = 0, opaqueCount = 0, row = 0, col = 0
+        for (let s = 0; s < offsets.length; s++) {
+          for (let o = offsets[s]; o < offsets[s] + counts[s]; o += 4) {
+            const a = buf[o + 3]
+            if (a === 0) transparentCount++
+            else {
+              if (a === 255) opaqueCount++
+              sum += a; wx += (col + 0.5) * a; wy += (row + 0.5) * a
+            }
+            if (++col === w) { col = 0; row++ }
+          }
+        }
+        return { w, h, bps, compression, photometric, spp, extra, transparentCount, opaqueCount, sum, cx: sum ? wx / sum : w / 2, cy: sum ? wy / sum : h / 2 }
+      }
+      function align(axis) {
+        const layers = sketch.getSelectedDocument().selectedLayers.layers
+        for (const layer of layers) {
+          const prevRot = layer.transform.rotation
+          if (prevRot !== 0) layer.transform.rotation = 0
+          const maxDim = Math.max(layer.frame.width, layer.frame.height)
+          const scale = maxDim > 200 ? 200 / maxDim : 1
+          const buf = sketch.export(layer, { formats: 'tiff', output: false, scales: scale })
+          const info = decodeTiff(buf)
+          if (info.compression !== 1 || info.photometric !== 2 || info.spp !== 4 || info.extra !== 2 || info.bps.join(',') !== '8,8,8,8') {
+            throw new Error('unexpected TIFF IFD metadata: ' + JSON.stringify(info))
+          }
+          const dx = info.sum ? Math.round((info.w / 2 - info.cx) * (layer.frame.width / info.w)) : 0
+          const dy = info.sum ? Math.round((info.h / 2 - info.cy) * (layer.frame.height / info.h)) : 0
+          if (dx !== 0 && (axis === 'both' || axis === 'x')) layer.frame.x += dx
+          if (dy !== 0 && (axis === 'both' || axis === 'y')) layer.frame.y += dy
+          if (prevRot !== 0) layer.transform.rotation = prevRot
+        }
+      }
+      function verifyScalesAndBoundary() {
+        const layers = sketch.getSelectedDocument().selectedLayers.layers
+        const layer = layers[0]
+        const half = decodeTiff(sketch.export(layer, { formats: 'tiff', output: false, scales: 0.5 }))
+        const widthBound = decodeTiff(sketch.export(layer, { formats: 'tiff', output: false, scales: '128w' }))
+        const preset = decodeTiff(sketch.export(layer, { output: false, exportFormats: [{ fileFormat: 'tiff', size: '0.5x' }] }))
+        const batch = sketch.export([layer, layer], { formats: 'tiff', output: false, scales: '0.5' })
+        if (half.w !== 160 || half.h !== 100) throw new Error('expected 0.5x scale 160x100, got ' + half.w + 'x' + half.h)
+        if (widthBound.w !== 128 || widthBound.h !== 80) throw new Error('expected 128w -> 128x80, got ' + widthBound.w + 'x' + widthBound.h)
+        if (preset.w !== 160 || preset.h !== 100) throw new Error('expected preset 0.5x -> 160x100')
+        if (!Array.isArray(batch) || batch.length !== 2 || !Buffer.isBuffer(batch[0]) || !Buffer.isBuffer(batch[1])) throw new Error('expected synchronous TIFF Buffer array')
+        if (half.transparentCount === 0 || half.opaqueCount === 0) throw new Error('expected transparent background and opaque shape pixels')
+        let blocked = false
+        try {
+          sketch.export(layer, { formats: 'tiff', output: '/tmp/should-not-write.tiff', scales: 1 })
+        } catch (err) {
+          blocked = String(err).includes('output: false')
+        }
+        if (!blocked) throw new Error('expected non-memory TIFF file output to fail closed')
+      }
+      module.exports = {
+        alignToCentroid: () => align('both'),
+        horizontallyAlignToCentroid: () => align('x'),
+        verticallyAlignToCentroid: () => align('y'),
+        verifyScalesAndBoundary,
+      }
+    `]]),
+  )
+
+  const doc = blank('Magic Aligner Matrix')
+  const symRect = node('rectangle', 50, 60, 80, 80)
+  symRect.fills = [paint('#2563eb')]
+
+  // Asymmetric 320x200 nested group with top-left mass (sub-group + rotated diamond + star) and transparent background
+  const asymGroup = node('group', 200, 120, 320, 200)
+  asymGroup.fills = []
+  const subGroup = node('group', 0, 0, 120, 80)
+  subGroup.fills = []
+  const topLeftBox = node('rectangle', 4, 4, 56, 48)
+  topLeftBox.fills = [paint('#dc2626')]
+  const rotatedChild = node('ellipse', 56, 8, 40, 40)
+  const c45 = Math.SQRT1_2
+  rotatedChild.transform = [c45, c45, -c45, c45, 76, 4]
+  rotatedChild.fills = [paint('#f59e0b')]
+  subGroup.children = [topLeftBox.id, rotatedChild.id]
+  const smallDot = node('star', 296, 176, 16, 16)
+  smallDot.fills = [paint('#10b981')]
+  asymGroup.children = [subGroup.id, smallDot.id]
+
+  doc.nodes = {
+    [symRect.id]: symRect,
+    [asymGroup.id]: asymGroup,
+    [subGroup.id]: subGroup,
+    [topLeftBox.id]: topLeftBox,
+    [rotatedChild.id]: rotatedChild,
+    [smallDot.id]: smallDot,
+  }
+  doc.pages[0].children = [symRect.id, asymGroup.id]
+
+  const editor = new Editor(doc)
+  try {
+    // 1. Empty selection: all 3 commands are exact no-ops
+    editor.select([])
+    const beforeEmpty = encodeDocumentBinary(editor.authoredDocument)
+    for (const command of ['alignToCentroid', 'horizontallyAlignToCentroid', 'verticallyAlignToCentroid'] as const) {
+      const run = await openPlugin(editor, plugin, { command })
+      run.close()
+      expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(beforeEmpty)
+    }
+
+    // 2. Symmetric solid rectangle: all 3 commands are exact no-ops
+    editor.select([symRect.id])
+    const beforeSym = encodeDocumentBinary(editor.authoredDocument)
+    for (const command of ['alignToCentroid', 'horizontallyAlignToCentroid', 'verticallyAlignToCentroid'] as const) {
+      const run = await openPlugin(editor, plugin, { command })
+      run.close()
+      expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(beforeSym)
+    }
+
+    // 3. Multi-scale TIFF export, alpha transparency, array export, and fail-closed file output boundary
+    editor.select([asymGroup.id])
+    const scaleRun = await openPlugin(editor, plugin, { command: 'verifyScalesAndBoundary' })
+    scaleRun.close()
+
+    // 4. Vertically-only alignment moves +Y (top-heavy group shifts down), leaves X unchanged, and undoes cleanly
+    const startX = editor.authoredDocument.nodes[asymGroup.id].transform[4]
+    const startY = editor.authoredDocument.nodes[asymGroup.id].transform[5]
+    const beforeAlignY = encodeDocumentBinary(editor.authoredDocument)
+    const runY = await openPlugin(editor, plugin, { command: 'verticallyAlignToCentroid' })
+    runY.close()
+    expect(editor.authoredDocument.nodes[asymGroup.id].transform[4]).toBeCloseTo(startX, 4)
+    expect(editor.authoredDocument.nodes[asymGroup.id].transform[5]).toBeGreaterThan(startY + 20)
+    editor.undo()
+    expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(beforeAlignY)
+
+    // 5. Both-axis alignment moves +X and +Y, passes FD roundtrip, and undoes/redoes cleanly
+    const runBoth = await openPlugin(editor, plugin, { command: 'alignToCentroid' })
+    runBoth.close()
+    expect(editor.authoredDocument.nodes[asymGroup.id].transform[4]).toBeGreaterThan(startX + 40)
+    expect(editor.authoredDocument.nodes[asymGroup.id].transform[5]).toBeGreaterThan(startY + 20)
+    const afterBothFd = encodeDocumentBinary(editor.authoredDocument)
+    expect(encodeDocumentBinary(validateDocument(decodeDocumentBinary(afterBothFd)))).toEqual(afterBothFd)
+    editor.undo()
+    expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(beforeAlignY)
+    editor.redo()
+    expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(afterBothFd)
+  } finally {
+    editor.dispose()
+  }
+})

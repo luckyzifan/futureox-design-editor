@@ -2,6 +2,8 @@ import { cssLinearGradient, cssRadialGradient } from './automation/css-gradient'
 import { exportDevCssCode as exportDesignCode } from './automation/export'
 import { resolveDocumentFontFamily } from './font-family-resolution'
 import { focusDevCss } from './dev-handoff'
+import { variableValue } from './design-system'
+import { stackOrder } from './layer-order'
 import type { AutoLayout, DesignDocument, DesignNode, Effect, GridTrack, Paint, SpatialPerspective, SpatialPose, Stroke, TextCase, TextRun } from './model'
 import { convertCssLength } from './ruler-units'
 import { decomposeLayerMatrix } from './rotation-field'
@@ -447,6 +449,63 @@ function tailwindTextRunClasses(document: DesignDocument, run: Partial<TextRun>,
   return classes
 }
 
+function reversesLayoutFlow(layout: AutoLayout | undefined | null): boolean {
+  return Boolean(layout && layout.mode !== 'none' && stackOrder(layout) === 'first-on-top')
+}
+
+function devBoundDarkDimension(
+  document: DesignDocument,
+  node: DesignNode,
+  path: 'width' | 'height',
+  currentPx: number,
+): number | undefined {
+  const varId = node.bindings?.[path]
+  if (!varId) return undefined
+  const system = document.designSystem
+  const variable = system?.variables[varId]
+  if (!variable || variable.kind !== 'number') return undefined
+  const collection = system.collections[variable.collection]
+  const darkMode = collection?.modes.find(mode => /^dark$/i.test(mode))
+  if (!darkMode) return undefined
+  try {
+    const resolved = variableValue(
+      system,
+      varId,
+      { ...system.activeModes, [variable.collection]: darkMode },
+      new Set(),
+      variable.collection,
+    )
+    if (typeof resolved === 'number' && Number.isFinite(resolved) && resolved > 0 && Math.abs(resolved - currentPx) > 1e-6) {
+      return resolved
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+function sliceCodegenTextSegments(
+  segments: readonly CodegenTextSegment[],
+  sliceStart: number,
+  sliceEnd: number,
+): CodegenTextSegment[] {
+  const out: CodegenTextSegment[] = []
+  for (const segment of segments) {
+    if (segment.end <= sliceStart || segment.start >= sliceEnd) continue
+    const start = Math.max(segment.start, sliceStart)
+    const end = Math.min(segment.end, sliceEnd)
+    if (end <= start) continue
+    out.push({
+      index: out.length,
+      start: start - sliceStart,
+      end: end - sliceStart,
+      text: segment.text.slice(start - segment.start, end - segment.start),
+      run: segment.run,
+    })
+  }
+  return out
+}
+
 function renderTailwindTextRuns(document: DesignDocument, segments: CodegenTextSegment[], unit: DevCodeUnit, scale: number, remBase: number): string {
   return segments.map(segment => {
     const classes = tailwindTextRunClasses(document, segment.run, unit, scale, remBase)
@@ -457,6 +516,35 @@ function renderTailwindTextRuns(document: DesignDocument, segments: CodegenTextS
       ? `<a${classAttr} href="${escapeJsxAttr(link)}" rel="noopener noreferrer">${content}</a>`
       : `<span${classAttr}>${content}</span>`
   }).join('')
+}
+
+function renderTailwindListItems(
+  document: DesignDocument,
+  node: DesignNode,
+  unit: DevCodeUnit,
+  scale: number,
+  remBase: number,
+): string {
+  const segments = resolveCodegenTextRuns(node)
+  const text = node.text
+  const items: string[] = []
+  let start = 0
+  while (start <= text.length) {
+    const nextBreak = text.indexOf('\n', start)
+    const end = nextBreak < 0 ? text.length : nextBreak
+    if (segments && end > start) {
+      const lineSegments = sliceCodegenTextSegments(segments, start, end)
+      const content = lineSegments.length
+        ? renderTailwindTextRuns(document, lineSegments, unit, scale, remBase)
+        : escapeJsxText(text.slice(start, end))
+      items.push(`<li>${content}</li>`)
+    } else {
+      items.push(`<li>${escapeJsxText(text.slice(start, end))}</li>`)
+    }
+    if (nextBreak < 0) break
+    start = nextBreak + 1
+  }
+  return items.join('')
 }
 
 function formatTrackCss(track: GridTrack, unit: DevCodeUnit, scale: number, remBase: number): string {
@@ -875,6 +963,8 @@ function renderTailwindNode(
   // Sizing (width, height, min/max, alignSelf, grid spans)
   const wToken = resolveTokenCodeSyntax(document, node, 'width', 'tailwind')
   const hToken = resolveTokenCodeSyntax(document, node, 'height', 'tailwind')
+  const darkWidth = devBoundDarkDimension(document, node, 'width', node.width)
+  const darkHeight = devBoundDarkDimension(document, node, 'height', node.height)
   if (node.sizing?.width === 'fill') {
     classes.push('w-full')
     if (parent?.layout?.mode === 'horizontal') classes.push('flex-1')
@@ -884,6 +974,9 @@ function renderTailwindNode(
     classes.push(`w-[${round(node.sizing.widthRatio * 100, 2)}%]`)
   } else {
     classes.push(...tailwindLengthClasses('w', node.width, unit, scale, remBase, wToken))
+    if (darkWidth !== undefined) {
+      classes.push(...tailwindLengthClasses('w', darkWidth, unit, scale, remBase).map(c => `dark:${c}`))
+    }
   }
 
   if (node.sizing?.height === 'fill') {
@@ -895,6 +988,9 @@ function renderTailwindNode(
     classes.push(`h-[${round(node.sizing.heightRatio * 100, 2)}%]`)
   } else {
     classes.push(...tailwindLengthClasses('h', node.height, unit, scale, remBase, hToken))
+    if (darkHeight !== undefined) {
+      classes.push(...tailwindLengthClasses('h', darkHeight, unit, scale, remBase).map(c => `dark:${c}`))
+    }
   }
 
   if (node.sizing) {
@@ -933,10 +1029,11 @@ function renderTailwindNode(
         classes.push(`grid-rows-[${layout.gridRows.map(t => formatTrackCss(t, unit, scale, remBase)).join('_')}]`)
       }
     } else {
+      const reversed = reversesLayoutFlow(layout)
       classes.push('flex')
       if (layout.mode === 'vertical') {
-        classes.push(layout.reverseFlow ? 'flex-col-reverse' : 'flex-col')
-      } else if (layout.reverseFlow) {
+        classes.push(reversed ? 'flex-col-reverse' : 'flex-col')
+      } else if (reversed) {
         classes.push('flex-row-reverse')
       }
       if (layout.wrap) classes.push('flex-wrap')
@@ -1144,7 +1241,7 @@ function renderTailwindNode(
       const listClassAttr = extraClassNameExpr
         ? `className={\`${escapeJsTemplateLiteral(listClasses.join(' '))} \${${extraClassNameExpr}}\`.trim()}`
         : `className="${escapeJsxAttr(listClasses.join(' '))}"`
-      const items = node.text.split('\n').map(line => `<li>${escapeJsxText(line)}</li>`).join('')
+      const items = renderTailwindListItems(document, node, unit, scale, remBase)
       out.push(`<${listTag} ${listClassAttr}>${items}</${listTag}>`)
     } else {
       const segments = resolveCodegenTextRuns(node)
@@ -1154,8 +1251,11 @@ function renderTailwindNode(
       out.push(`<p ${classAttr}>${content}</p>`)
     }
   } else if (children.length > 0) {
+    const orderedChildren = node.layout?.mode === 'grid' && reversesLayoutFlow(node.layout)
+      ? [...children].reverse()
+      : children
     out.push(`<div ${classAttr}>`)
-    for (const child of children) {
+    for (const child of orderedChildren) {
       out.push(...indentLines(renderTailwindNode(ctx, child, depth + 1, node), 1))
     }
     out.push('</div>')
@@ -1544,7 +1644,8 @@ function renderSwiftUINode(
     if (!segments && fill) lines.push(`  .foregroundStyle(${fill})`)
   } else if (hasAutoLayout && node.layout?.mode === 'grid') {
     const layout = node.layout
-    const hasSpans = children.some(c => (c.sizing?.columnSpan ?? 1) > 1 || (c.sizing?.rowSpan ?? 1) > 1)
+    const orderedChildren = reversesLayoutFlow(layout) ? [...children].reverse() : children
+    const hasSpans = orderedChildren.some(c => (c.sizing?.columnSpan ?? 1) > 1 || (c.sizing?.rowSpan ?? 1) > 1)
     const spacing = round((layout.gap ?? 0) * scale, 2)
     if (hasSpans) {
       lines.push(`Grid(horizontalSpacing: ${spacing}, verticalSpacing: ${round((layout.lineGap || layout.gap || 0) * scale, 2)}) {`)
@@ -1565,7 +1666,7 @@ function renderSwiftUINode(
         rowBuf = []
         colAcc = 0
       }
-      for (const child of children) {
+      for (const child of orderedChildren) {
         const span = Math.max(1, Math.round(child.sizing?.columnSpan ?? 1))
         if (colAcc > 0 && colAcc + span > cols) flushRow()
         rowBuf.push(child)
@@ -1582,14 +1683,15 @@ function renderSwiftUINode(
             : `GridItem(.flexible(), spacing: ${spacing})`)
         : Array.from({ length: Math.max(1, layout.columns || 1) }, () => `GridItem(.flexible(), spacing: ${spacing})`)
       lines.push(`LazyVGrid(columns: [${colSpecs.join(', ')}], spacing: ${round((layout.lineGap || layout.gap || 0) * scale, 2)}) {`)
-      for (const child of children) {
+      for (const child of orderedChildren) {
         lines.push(...indentLines(renderSwiftUINode(ctx, child, depth + 1, node), 1))
       }
-      if (!children.length) lines.push(`  // ${safeComment(node.name)}`)
+      if (!orderedChildren.length) lines.push(`  // ${safeComment(node.name)}`)
       lines.push('}')
     }
   } else if (hasAutoLayout && (node.layout?.mode === 'horizontal' || node.layout?.mode === 'vertical')) {
     const layout = node.layout
+    const orderedChildren = reversesLayoutFlow(layout) ? [...children].reverse() : children
     const isH = layout.mode === 'horizontal'
     const stack = isH ? 'HStack' : 'VStack'
     const alignment = isH
@@ -1599,11 +1701,11 @@ function renderSwiftUINode(
       ctx.usesVerticalWrap = true
       lines.push(`FutureoxVerticalFlow(rowGap: ${round(layout.gap * scale, 2)}, columnGap: ${round((layout.lineGap ?? layout.gap) * scale, 2)}, itemAlignment: ${escapeStringLiteral(layout.align, false)}, justify: ${escapeStringLiteral(layout.justify, false)}, distributeColumns: ${layout.alignContent === 'space-between'}, hugWidth: ${node.sizing?.width === 'hug'}) {`)
     } else lines.push(`${stack}(alignment: ${alignment}, spacing: ${round(layout.gap * scale, 2)}) {`)
-    if (children.length > 0) {
+    if (orderedChildren.length > 0) {
       const spaceBetween = layout.justify === 'space-between'
-      for (let index = 0; index < children.length; index += 1) {
-        lines.push(...indentLines(renderSwiftUINode(ctx, children[index], depth + 1, node), 1))
-        if (spaceBetween && index < children.length - 1) lines.push('  Spacer()')
+      for (let index = 0; index < orderedChildren.length; index += 1) {
+        lines.push(...indentLines(renderSwiftUINode(ctx, orderedChildren[index], depth + 1, node), 1))
+        if (spaceBetween && index < orderedChildren.length - 1) lines.push('  Spacer()')
       }
     } else {
       lines.push(`  // ${safeComment(node.name)}`)
@@ -2224,6 +2326,7 @@ function renderComposeNode(
     out.push(`Text(\n  ${args.join(',\n  ')}\n)`)
   } else if (hasAutoLayout && node.layout?.mode === 'grid') {
     const layout = node.layout
+    const orderedChildren = reversesLayoutFlow(layout) ? [...children].reverse() : children
     const cols = Math.max(1, layout.gridColumns?.length || layout.columns || 1)
     const hGap = round((layout.gap ?? 0) * scale, 2)
     const vGap = round((layout.lineGap || layout.gap || 0) * scale, 2)
@@ -2234,17 +2337,18 @@ function renderComposeNode(
     out.push(`  verticalArrangement = Arrangement.spacedBy(${vGap}.dp),`)
     out.push(`  modifier = ${modChain}`)
     out.push(`) {`)
-    for (const child of children) {
+    for (const child of orderedChildren) {
       const span = Math.max(1, Math.round(child.sizing?.columnSpan ?? 1))
       const itemHead = span > 1 ? `  item(span = { GridItemSpan(${span}) }) {` : '  item {'
       out.push(itemHead)
       out.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 2))
       out.push('  }')
     }
-    if (!children.length) out.push(`  // ${safeComment(node.name)}`)
+    if (!orderedChildren.length) out.push(`  // ${safeComment(node.name)}`)
     out.push('}')
   } else if (hasAutoLayout && node.layout?.mode === 'horizontal') {
     const layout = node.layout
+    const orderedChildren = reversesLayoutFlow(layout) ? [...children].reverse() : children
     const comp = layout.wrap ? 'FlowRow' : 'Row'
     const vAlign = layout.align === 'center' ? 'Alignment.CenterVertically'
       : layout.align === 'end' ? 'Alignment.Bottom' : 'Alignment.Top'
@@ -2256,8 +2360,8 @@ function renderComposeNode(
       `modifier = ${modChain}`,
     ]
     out.push(`${comp}(\n  ${headerArgs.join(',\n  ')}\n) {`)
-    if (children.length > 0) {
-      for (const child of children) {
+    if (orderedChildren.length > 0) {
+      for (const child of orderedChildren) {
         out.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 1))
       }
     } else {
@@ -2266,6 +2370,7 @@ function renderComposeNode(
     out.push('}')
   } else if (hasAutoLayout && node.layout?.mode === 'vertical') {
     const layout = node.layout
+    const orderedChildren = reversesLayoutFlow(layout) ? [...children].reverse() : children
     const hAlign = layout.align === 'center' || layout.align === 'unsafe-center' ? 'Alignment.CenterHorizontally'
       : layout.align === 'end' || layout.align === 'unsafe-end' ? 'Alignment.End' : 'Alignment.Start'
     const cross = layout.alignContent === 'space-between' ? 'Arrangement.SpaceBetween' : `Arrangement.spacedBy(${round((layout.lineGap ?? layout.gap) * scale, 2)}.dp)`
@@ -2275,8 +2380,8 @@ function renderComposeNode(
       `modifier = ${modChain}`,
     ]
     out.push(`${layout.wrap ? 'FlowColumn' : 'Column'}(\n  ${headerArgs.join(',\n  ')}\n) {`)
-    if (children.length > 0) {
-      for (const child of children) {
+    if (orderedChildren.length > 0) {
+      for (const child of orderedChildren) {
         out.push(...indentLines(renderComposeNode(ctx, child, depth + 1, node), 1))
       }
     } else {

@@ -6,7 +6,9 @@ import { writeClipboardPlainText } from './clipboard-plain-text'
 import { resolveCodeExportRegionScope, type CodeExportRegion } from './automation/export'
 import { escapeHtml } from './shared/format-helpers'
 import { cssLinearGradient, cssRadialGradient } from './automation/css-gradient'
+import { variableValue } from './design-system'
 import { shapeD } from './geometry'
+import { stackOrder } from './layer-order'
 import type { AutoLayout, DesignDocument, DesignNode, Effect, Paint, TextRun } from './model'
 import {
   TAILWIND_BLEND_MODES,
@@ -572,6 +574,7 @@ function twTextSliceHtml(
   sliceEnd: number,
   document?: DesignDocument,
   remBase?: number,
+  baseItalic = false,
 ): string {
   const segment = text.slice(sliceStart, sliceEnd)
   if (!runs?.length) return escapeHtml(segment)
@@ -595,7 +598,8 @@ function twTextSliceHtml(
       classes.push(remBase !== undefined ? `text-[${formatLength(run.fontSize, remBase)}]` : twFontSizeClass(run.fontSize, 'px'))
     }
     if (run.weight !== undefined) classes.push(twFontWeightClass(run.weight))
-    if (run.italic) classes.push('italic')
+    if (run.italic === true) classes.push('italic')
+    else if (run.italic === false && baseItalic) classes.push('not-italic')
     if (run.underline) classes.push('underline')
     if (run.strikethrough) classes.push('line-through')
     if (run.letterSpacing !== undefined && run.letterSpacing !== 0) classes.push(`tracking-[${formatLength(run.letterSpacing, remBase)}]`)
@@ -621,21 +625,53 @@ function twTextSliceHtml(
 }
 
 function twTextRunHtml(node: DesignNode, document?: DesignDocument, remBase?: number): string {
-  return twTextSliceHtml(node.text, node.textRuns, 0, node.text.length, document, remBase)
+  return twTextSliceHtml(node.text, node.textRuns, 0, node.text.length, document, remBase, Boolean(node.textStyle?.italic))
 }
 
 function twTextListItemsHtml(node: DesignNode, document?: DesignDocument, remBase?: number): string {
   const text = node.text
+  const baseItalic = Boolean(node.textStyle?.italic)
   const items: string[] = []
   let start = 0
   while (start <= text.length) {
     const nextBreak = text.indexOf('\n', start)
     const end = nextBreak < 0 ? text.length : nextBreak
-    items.push(`<li>${twTextSliceHtml(text, node.textRuns, start, end, document, remBase)}</li>`)
+    items.push(`<li>${twTextSliceHtml(text, node.textRuns, start, end, document, remBase, baseItalic)}</li>`)
     if (nextBreak < 0) break
     start = nextBreak + 1
   }
   return items.join('')
+}
+
+function twBoundDarkDimension(
+  document: DesignDocument | undefined,
+  node: DesignNode,
+  path: 'width' | 'height',
+  currentPx: number,
+): number | undefined {
+  const varId = node.bindings?.[path]
+  if (!varId) return undefined
+  const system = document?.designSystem
+  const variable = system?.variables[varId]
+  if (!variable || variable.kind !== 'number') return undefined
+  const collection = system.collections[variable.collection]
+  const darkMode = collection?.modes.find(mode => /^dark$/i.test(mode))
+  if (!darkMode) return undefined
+  try {
+    const resolved = variableValue(
+      system,
+      varId,
+      { ...system.activeModes, [variable.collection]: darkMode },
+      new Set(),
+      variable.collection,
+    )
+    if (typeof resolved === 'number' && Number.isFinite(resolved) && resolved > 0 && Math.abs(resolved - currentPx) > 1e-6) {
+      return resolved
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
 }
 
 export function tailwindClassesForNode(
@@ -675,6 +711,8 @@ export function tailwindClassesForNode(
   const heightToken = twBoundVariable(document, node, 'height')
   const nodeWidth = viewport ? viewport.viewW : node.width
   const nodeHeight = viewport ? viewport.viewH : node.height
+  const darkWidth = twBoundDarkDimension(document, node, 'width', nodeWidth)
+  const darkHeight = twBoundDarkDimension(document, node, 'height', nodeHeight)
   if (sizing?.width === 'fill') {
     classes.push('w-full')
     if (!positioned && parentMode === 'horizontal') classes.push('flex-1')
@@ -683,7 +721,11 @@ export function tailwindClassesForNode(
   else if (widthToken.syntax) {
     classes.push(twColorUtility('w', widthToken.syntax, 1).replace(/^w-\[color:/, 'w-[length:'))
     if (widthToken.dark) classes.push(`dark:${twColorUtility('w', widthToken.dark, 1).replace(/^w-\[color:/, 'w-[length:')}`)
-  } else if (nodeWidth > 0) classes.push(`w-[${formatLength(nodeWidth, remBase)}]`)
+    else if (darkWidth !== undefined) classes.push(`dark:w-[${formatLength(darkWidth, remBase)}]`)
+  } else {
+    if (nodeWidth > 0) classes.push(`w-[${formatLength(nodeWidth, remBase)}]`)
+    if (darkWidth !== undefined) classes.push(`dark:w-[${formatLength(darkWidth, remBase)}]`)
+  }
 
   if (sizing?.height === 'fill') {
     classes.push('h-full')
@@ -692,7 +734,12 @@ export function tailwindClassesForNode(
   else if (sizing?.height === 'relative' && sizing.heightRatio) classes.push(`h-[${round(sizing.heightRatio * 100)}%]`)
   else if (heightToken.syntax) {
     classes.push(twColorUtility('h', heightToken.syntax, 1).replace(/^h-\[color:/, 'h-[length:'))
-  } else if (nodeHeight > 0 && node.kind !== 'text') classes.push(`h-[${formatLength(nodeHeight, remBase)}]`)
+    if (heightToken.dark) classes.push(`dark:${twColorUtility('h', heightToken.dark, 1).replace(/^h-\[color:/, 'h-[length:')}`)
+    else if (darkHeight !== undefined) classes.push(`dark:h-[${formatLength(darkHeight, remBase)}]`)
+  } else if (node.kind !== 'text') {
+    if (nodeHeight > 0) classes.push(`h-[${formatLength(nodeHeight, remBase)}]`)
+    if (darkHeight !== undefined) classes.push(`dark:h-[${formatLength(darkHeight, remBase)}]`)
+  }
 
   if (sizing) {
     if (sizing.minWidth > 0.01) classes.push(twSpacing('min-w', sizing.minWidth, remBase))
@@ -717,9 +764,10 @@ export function tailwindClassesForNode(
       classes.push('grid')
       classes.push(...tailwindGapClasses(layout, node, remBase))
     } else {
+      const reversed = stackOrder(layout) === 'first-on-top'
       classes.push('flex')
-      if (layout.mode === 'vertical') classes.push(layout.reverseFlow ? 'flex-col-reverse' : 'flex-col')
-      else classes.push(layout.reverseFlow ? 'flex-row-reverse' : 'flex-row')
+      if (layout.mode === 'vertical') classes.push(reversed ? 'flex-col-reverse' : 'flex-col')
+      else classes.push(reversed ? 'flex-row-reverse' : 'flex-row')
       classes.push(...tailwindGapClasses(layout, node, remBase))
       if (layout.wrap) classes.push('flex-wrap')
       const alignContent = twAlignContent(layout)
@@ -1072,7 +1120,10 @@ export function exportDesignTailwindHtml(
 
     const layoutMode = node.layout && node.layout.mode !== 'none' ? node.layout.mode : null
     const hasFlow = layoutMode !== null
-    const renderedChildren = renderableChildIds
+    const orderedChildIds = layoutMode === 'grid' && node.layout && stackOrder(node.layout) === 'first-on-top'
+      ? [...renderableChildIds].reverse()
+      : renderableChildIds
+    const renderedChildren = orderedChildIds
       .map(childId => renderNode(childId, depth + 1, hasFlow, false, layoutMode))
       .filter(Boolean)
 
