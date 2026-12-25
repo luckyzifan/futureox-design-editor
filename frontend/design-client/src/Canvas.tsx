@@ -5909,12 +5909,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     matrix: id => currentScene.entry(id)?.matrix ?? null,
     cutMatrix,
   }
-  // The camera-free shell serves navigation tools only. Anything that places
-  // itself from the camera in render scope — text and title editing, placing,
-  // comments, keyboard placement, crop, prototype badges, source reading, the
-  // startup preview, a rotation readout — keeps the legacy render on every
-  // camera frame. Floating action buttons and adjacent-frame controls follow
-  // the camera via cameraLeaf without re-rendering the shell.
+  // Camera-free shell serves navigation tools; render-scope camera overlays keep
+  // legacy per-frame renders while floating/adjacent actions follow via cameraLeaf.
   const cameraFreeActive = cameraFreeFlag && CAMERA_FREE_TOOLS.includes(state.tool) &&
     !openingSource && !nativeSource && !prepareSourceDisplay && !showStartup &&
     !textEdit && !frameTitleEdit && !state.commentDraft && !(!inspectorVisible && state.commentSelection) && !isPlaceQueueCurrent(editor, placeImageState) &&
