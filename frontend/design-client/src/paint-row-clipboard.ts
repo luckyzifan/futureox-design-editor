@@ -1,6 +1,11 @@
+import { emptySystem } from './design-system'
+import { documentCapacity } from './document-capacity'
 import { cloneValue } from './draft'
+import { isEmbeddedRasterUri } from './embedded-raster'
+import { MAX_FIG_IMAGE_URI_BYTES } from './import-fig-image'
 import { uid, type DesignDocument, type DesignNode, type Effect, type Paint, type Stroke } from './model'
 import { isValidPatternSourceInDoc } from './pattern-source-picker'
+import { isRasterReference, RASTER_REF } from './raster-assets'
 import { resourceLimits } from './resource-budget'
 import { clearWholeTextRunColor } from './text'
 import {
@@ -27,6 +32,7 @@ type CopiedRow = {
   field: StyleRowField
   value: Paint | Stroke | Effect
   sourceDocumentId?: string
+  rasterAsset?: { key: string; uri: string }
   bindings?: Array<[string, string]>
   nodeReceipts?: CapturedReceipt[]
   metadataReceipts?: CapturedReceipt[]
@@ -88,10 +94,30 @@ export function copyPaintRow(
   const metadataReceipts = metaEntry?.bindings && typeof index === 'number' && index >= 0
     ? captureRowReceipts(metaEntry.bindings, field, index)
     : []
+  const sourcePaint = field === 'fills'
+    ? (source as Paint)
+    : field === 'strokes'
+      ? (source as Stroke).paint
+      : undefined
+  let rasterAsset: { key: string; uri: string } | undefined
+  if (
+    sourcePaint?.kind === 'image' &&
+    typeof sourcePaint.image === 'string' &&
+    isRasterReference(sourcePaint.image)
+  ) {
+    const table = context?.document?.designSystem?.rasterAssets
+    if (table && Object.hasOwn(table, sourcePaint.image)) {
+      const uri = table[sourcePaint.image]
+      if (typeof uri === 'string' && isEmbeddedRasterUri(uri)) {
+        rasterAsset = { key: sourcePaint.image, uri }
+      }
+    }
+  }
   copied = {
     field,
     value: cloneValue(source),
     ...(context?.document?.id ? { sourceDocumentId: context.document.id } : {}),
+    ...(rasterAsset ? { rasterAsset } : {}),
     ...(bindings.length ? { bindings } : {}),
     ...(nodeReceipts.length ? { nodeReceipts } : {}),
     ...(metadataReceipts.length ? { metadataReceipts } : {}),
@@ -449,10 +475,39 @@ function remapMetadataStopBindings(
   return changed
 }
 
+function isGradientPaintKind(kind: Paint['kind']): boolean {
+  return kind === 'linear' || kind === 'radial' || kind === 'angular' || kind === 'diamond'
+}
+
+function stripPaintReceiptBindings(
+  bindings: Record<string, unknown>,
+  field: PaintRowField,
+  paintIndex: number,
+  options: { dropSolid: boolean; dropStops: boolean },
+): boolean {
+  if (!options.dropSolid && !options.dropStops) return false
+  const slotPrefix = field === 'fills' ? `fill.${paintIndex}` : `border.${paintIndex}`
+  let changed = false
+  for (const key of Object.keys(bindings)) {
+    for (const receipt of metadataReceiptPrefixes) {
+      if (!key.startsWith(receipt + slotPrefix)) continue
+      const tail = key.slice((receipt + slotPrefix).length)
+      if ((options.dropSolid && tail === '') || (options.dropStops && tail.startsWith('.stop.'))) {
+        delete bindings[key]
+        changed = true
+      }
+      break
+    }
+  }
+  return changed
+}
+
 /** Remove gradient stop bindings that no longer address a live stop when a
- * paint changes kind, loses stops, or a row is removed. When `previousStops`
- * is supplied, surviving stop bindings follow their stop's identity across
- * reorder, flip, delete and insertion instead of remaining on a raw index. */
+ * paint changes kind, loses stops, or a row is removed, and clear solid-only
+ * `.color` bindings (plus solid Sketch receipts) when a paint leaves `solid`.
+ * When `previousStops` is supplied, surviving stop bindings follow their stop's
+ * identity across reorder, flip, delete and insertion instead of remaining on a
+ * raw index. */
 export function reconcilePaintRowBindings(
   node: DesignNode,
   field: PaintRowField,
@@ -463,7 +518,9 @@ export function reconcilePaintRowBindings(
   const paint = field === 'fills' ? node.fills[index] : node.strokes[index]?.paint
   if (!paint) return
   const prefix = paintStopPrefix(field, index)
-  const gradient = ['linear', 'radial', 'angular', 'diamond'].includes(paint.kind)
+  const solidColorPath = field === 'fills' ? `fills.${index}.color` : `strokes.${index}.paint.color`
+  const isSolid = paint.kind === 'solid'
+  const gradient = isGradientPaintKind(paint.kind)
   const stops = gradient ? (paint.stops ?? []) : []
   const stopLimit = stops.length
   const mapping = previousStops ? stopMoveMap(previousStops, stops) : undefined
@@ -472,6 +529,10 @@ export function reconcilePaintRowBindings(
     const next: Record<string, string> = {}
     let changed = false
     for (const [path, id] of Object.entries(node.bindings)) {
+      if (!isSolid && path === solidColorPath) {
+        changed = true
+        continue
+      }
       if (!path.startsWith(prefix)) {
         next[path] = id
         continue
@@ -503,14 +564,20 @@ export function reconcilePaintRowBindings(
       else delete node.bindings
     }
   }
-  if (mapping && node.bindings) remapMetadataStopBindings(node.bindings, field, index, mapping)
-  if (mapping && document) {
+  if (node.bindings) {
+    if (mapping) remapMetadataStopBindings(node.bindings, field, index, mapping)
+    stripPaintReceiptBindings(node.bindings, field, index, { dropSolid: !isSolid, dropStops: !gradient })
+    if (!Object.keys(node.bindings).length) delete node.bindings
+  }
+  if (document) {
     const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
       Record<string, { bindings?: Record<string, string> }> | undefined
-    const entry = metadata?.[node.id]?.bindings
-    if (entry) {
-      remapMetadataStopBindings(entry, field, index, mapping)
-      if (!Object.keys(entry).length) delete metadata![node.id].bindings
+    const metaOwner = metadata?.[node.id]
+    const entry = metaOwner?.bindings
+    if (entry && metaOwner) {
+      if (mapping) remapMetadataStopBindings(entry, field, index, mapping)
+      stripPaintReceiptBindings(entry, field, index, { dropSolid: !isSolid, dropStops: !gradient })
+      if (!Object.keys(entry).length) delete metaOwner.bindings
     }
   }
 }
@@ -531,25 +598,31 @@ export function reconcileStopPreviewPatch(
   return { ...patch, bindings: preview.bindings }
 }
 
-/** Drop bindings whose indexed row/stop no longer exists after structural edits. */
+/** Drop bindings whose indexed row/stop no longer exists after structural edits,
+ * or whose solid-color / stop slot no longer matches the paint kind. */
 export function pruneInvalidIndexedBindings(node: DesignNode) {
   removeBindingsWhere(node, path => {
     const parts = path.split('.')
     if (parts[0] === 'fills') {
       const index = Number(parts[1])
-      if (!/^\d+$/.test(parts[1] ?? '') || !node.fills[index]) return true
+      const paint = /^\d+$/.test(parts[1] ?? '') ? node.fills[index] : undefined
+      if (!paint) return true
+      if (parts[2] === 'color' && parts.length === 3) return paint.kind !== 'solid'
       if (parts[2] === 'stops') {
+        if (!isGradientPaintKind(paint.kind)) return true
         const stop = Number(parts[3])
         return !/^\d+$/.test(parts[3] ?? '') || !Number.isSafeInteger(stop) ||
-          stop >= (node.fills[index].stops?.length ?? 0)
+          stop >= (paint.stops?.length ?? 0)
       }
       return false
     }
     if (parts[0] === 'strokes') {
       const index = Number(parts[1])
-      const paint = node.strokes[index]?.paint
-      if (!/^\d+$/.test(parts[1] ?? '') || !paint) return true
+      const paint = /^\d+$/.test(parts[1] ?? '') ? node.strokes[index]?.paint : undefined
+      if (!paint) return true
+      if (parts[2] === 'paint' && parts[3] === 'color' && parts.length === 4) return paint.kind !== 'solid'
       if (parts[2] === 'paint' && parts[3] === 'stops') {
+        if (!isGradientPaintKind(paint.kind)) return true
         const stop = Number(parts[4])
         return !/^\d+$/.test(parts[4] ?? '') || !Number.isSafeInteger(stop) ||
           stop >= (paint.stops?.length ?? 0)
@@ -565,8 +638,64 @@ export function pruneInvalidIndexedBindings(node: DesignNode) {
       const grids = node.layoutGrids ?? (node.layoutGrid ? [node.layoutGrid] : [])
       return !/^\d+$/.test(parts[1] ?? '') || !grids[index]
     }
+    for (const field of ['fills', 'strokes'] as const) {
+      const receipt = indexedReceiptBinding(path, field)
+      if (!receipt) continue
+      const paint = field === 'fills' ? node.fills[receipt.index] : node.strokes[receipt.index]?.paint
+      if (!paint) return true
+      if (receipt.suffix === '') return paint.kind !== 'solid'
+      if (receipt.suffix.startsWith('.stop.')) {
+        if (!isGradientPaintKind(paint.kind)) return true
+        const rawStop = receipt.suffix.slice('.stop.'.length)
+        const stop = Number(rawStop)
+        return !/^\d+$/.test(rawStop) || !Number.isSafeInteger(stop) || stop >= (paint.stops?.length ?? 0)
+      }
+    }
     return false
   })
+}
+
+function nextRasterAssetKey(table: Record<string, string>): string {
+  for (;;) {
+    const candidate = `${RASTER_REF}${crypto.randomUUID()}`
+    if (!Object.hasOwn(table, candidate)) return candidate
+  }
+}
+
+function attachCopiedRasterAsset(paint: Paint, source: CopiedRow, doc?: DesignDocument): void {
+  if (paint.kind !== 'image' || typeof paint.image !== 'string' || !paint.image.startsWith(RASTER_REF)) return
+  if (!isRasterReference(paint.image)) throw new Error('无效的内嵌图片')
+  const snapshot = source.rasterAsset && source.rasterAsset.key === paint.image ? source.rasterAsset : undefined
+  if (!doc) {
+    if (snapshot) paint.image = snapshot.uri
+    return
+  }
+  const existingTable = doc.designSystem?.rasterAssets
+  if (existingTable && Object.hasOwn(existingTable, paint.image)) {
+    if (!snapshot || existingTable[paint.image] === snapshot.uri) return
+  }
+  if (!snapshot) throw new Error('缺少文档内嵌图片')
+  const uri = snapshot.uri
+  if (!isEmbeddedRasterUri(uri)) throw new Error('无效的内嵌图片')
+  const policy = documentCapacity()
+  const maxEmbeddedPngUriBytes = Math.max(
+    MAX_FIG_IMAGE_URI_BYTES,
+    23 + Math.ceil(Math.max(4 * 1024 * 1024, policy.documentBytes) / 3) * 4,
+  )
+  const maxUriBytes = uri.startsWith('data:image/png;base64,') ? maxEmbeddedPngUriBytes : MAX_FIG_IMAGE_URI_BYTES
+  let existingRasterBytes = 0
+  if (existingTable) {
+    for (const value of Object.values(existingTable)) existingRasterBytes += value.length
+  }
+  if (uri.length > maxUriBytes || existingRasterBytes + uri.length > policy.documentBytes) {
+    throw new Error('内嵌图片超出文档配额限制')
+  }
+  if (doc.schemaVersion < 4) doc.schemaVersion = 4
+  const system = (doc.designSystem ??= emptySystem())
+  const table = (system.rasterAssets ??= {})
+  const key = Object.hasOwn(table, paint.image) ? nextRasterAssetKey(table) : paint.image
+  table[key] = uri
+  paint.image = key
 }
 
 function sanitizePastedPattern(paint: Paint, ownerNodeId: string, doc?: DesignDocument) {
@@ -632,6 +761,7 @@ export function appendCopiedPaintRow(
     if (node.fills.length >= MAX_PAINT_ROWS) return null
     const next = freshPaint(copied.value as Paint, managed)
     sanitizePastedPattern(next, node.id, doc)
+    attachCopiedRasterAsset(next, copied, doc)
     node.fills.push(next)
     const index = node.fills.length - 1
     restoreCopiedRowBindings(node, field, index, copied, doc)
@@ -641,6 +771,7 @@ export function appendCopiedPaintRow(
     if (node.strokes.length >= MAX_STROKE_ROWS) return null
     const next = freshStroke(copied.value as Stroke, managed)
     sanitizePastedPattern(next.paint, node.id, doc)
+    attachCopiedRasterAsset(next.paint, copied, doc)
     node.strokes.push(next)
     const index = node.strokes.length - 1
     restoreCopiedRowBindings(node, field, index, copied, doc)
@@ -774,15 +905,14 @@ export function moveEffectRowInSlots(
     Number.isInteger(index) && index >= 0 && index < node.effects.length).sort((a, b) => a - b)
   if (from === to || from < 0 || to < 0 || from >= indexes.length || to >= indexes.length) return false
   const original = indexes.map(index => node.effects[index])
-  const ids = original.map(item => item.id)
   const ordered = [...original]
   const [moved] = ordered.splice(from, 1)
   ordered.splice(to, 0, moved)
   indexes.forEach((slot, position) => { node.effects[slot] = ordered[position] })
+  const positionMove = rangeMove(from, to)
   const remap = new Map<number, number>()
   indexes.forEach((slot, oldPosition) => {
-    const nextPosition = ordered.findIndex(item => item.id === ids[oldPosition])
-    remap.set(slot, indexes[nextPosition])
+    remap.set(slot, indexes[positionMove(oldPosition)])
   })
   remapIndexedBindings(node, 'effects', at => remap.get(at) ?? at)
   return true

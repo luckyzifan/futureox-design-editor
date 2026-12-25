@@ -18,7 +18,12 @@ import { applySharedCorners } from './sketch-shared-corners'
 import { importFonts } from './text'
 import { copyReferencedRasterAssets } from './raster-assets'
 import { effectiveComponentProperties, remapReferences } from './components'
-import { prototypeInteractionsReference } from './prototype-logic'
+import {
+  isOverrideInteractionList,
+  prototypeInteractionListReferences,
+  prototypeInteractionsReference,
+  remapPrototypeInteractionListReferences,
+} from './prototype-logic'
 import { interfacePreference } from './interface-preference'
 import { findComponentPage } from './component-pages'
 import { TEXT_PATH_SOURCE_BINDING } from './text-path-link'
@@ -523,6 +528,11 @@ export function remapDesignDependencies(n: DesignNode, ids: DesignDependencyMap)
     if (references.styleRefs)
       for (const [field, id] of Object.entries(references.styleRefs))
         references.styleRefs[field] = ids.styles.get(id) || id
+  }
+  for (const override of Object.values(n.instance?.overrides || {})) {
+    if (override && typeof override === 'object' && isOverrideInteractionList(override.prototypeInteractions)) {
+      remapPrototypeInteractionListReferences(override.prototypeInteractions, ids)
+    }
   }
 }
 const ALLOWED_COLLECTION_KEYS = new Set(['name', 'modes', 'defaultMode', 'hiddenFromPublishing', 'extendsCollectionId', 'overrides'])
@@ -1708,7 +1718,13 @@ export function uninstallLibrary(doc: DesignDocument, id: string) {
     throw new Error(`组件库仍被 ${references.length} 个图层引用；请先分离或替换这些实例和样式引用`)
   if (doc.pages.some(page => Object.keys(page.variableModes || {}).some(foreignReference)))
     throw new Error('页面变量模式仍引用此组件库')
-  if (prototypeInteractionsReference(doc.prototype?.interactions, foreignReference))
+  if (prototypeInteractionsReference(doc.prototype?.interactions, foreignReference) ||
+      Object.values(doc.nodes).some(node =>
+        !removedNodes.has(node.id) && !sharedNodes.has(node.id) &&
+        Object.values(node.instance?.overrides ?? {}).some(override =>
+          override && typeof override === 'object' &&
+          isOverrideInteractionList(override.prototypeInteractions) &&
+          prototypeInteractionListReferences(override.prototypeInteractions, foreignReference))))
     throw new Error('原型交互仍引用此组件库变量或集合')
   if (Object.entries(system.collections).some(([key, col]) => !key.startsWith(prefix) && foreignReference(col.extendsCollectionId)))
     throw new Error('本地扩展集合仍继承此组件库')
@@ -1734,6 +1750,12 @@ export function uninstallLibrary(doc: DesignDocument, id: string) {
       const properties = effectiveComponentProperties(doc, node.instance.componentId)
       if (Object.entries(node.instance.propertyValues ?? {}).some(([key, value]) =>
         properties[key]?.kind === 'instance-swap' && foreignReference(value)))
+        throw new Error('本地实例属性仍引用此组件库')
+      if (Object.values(node.instance.overrides ?? {}).some(override => {
+        const pv = override && typeof override === 'object' ? override.propertyValues : undefined
+        return !!pv && typeof pv === 'object' && !Array.isArray(pv) &&
+          Object.values(pv as Record<string, unknown>).some(value => typeof value === 'string' && removedNodes.has(value))
+      }))
         throw new Error('本地实例属性仍引用此组件库')
     }
   }
