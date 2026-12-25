@@ -1105,3 +1105,60 @@ fn derived_parent_and_page_indexes_match_scan_precedence_and_invalidate() {
     assert!(api.undo().unwrap());
     assert_eq!(api.node_parent(child_handle).unwrap(), a);
 }
+
+#[test]
+fn derived_graph_index_arc_survives_non_structural_edits_and_undo_redo() {
+    let mut api = GraphApi::new(&document_json()).unwrap();
+    let f1 = api.node_handle("f1");
+    let p1 = api.node_handle("p1");
+    assert_eq!(api.node_parent(f1).unwrap(), p1);
+    let initial_ptr = Arc::as_ptr(api.derived.get().expect("derived built")) as usize;
+
+    // Non-structural transform/opacity edits keep the exact same Arc<DerivedGraphIndex>.
+    api.set_transform(f1, [1.0, 0.0, 0.0, 1.0, 42.0, 18.0]).unwrap();
+    assert_eq!(
+        Arc::as_ptr(api.derived.get().expect("derived preserved")) as usize,
+        initial_ptr
+    );
+    api.set_opacity(f1, 0.5).unwrap();
+    assert_eq!(
+        Arc::as_ptr(api.derived.get().expect("derived preserved")) as usize,
+        initial_ptr
+    );
+    assert!(api.undo().unwrap());
+    assert_eq!(
+        Arc::as_ptr(api.derived.get().expect("derived restored on undo")) as usize,
+        initial_ptr
+    );
+    assert!(api.redo().unwrap());
+    assert_eq!(
+        Arc::as_ptr(api.derived.get().expect("derived restored on redo")) as usize,
+        initial_ptr
+    );
+
+    // Structural insert invalidates the new snapshot's derived index, while undo
+    // restores the original Arc<DerivedGraphIndex> in O(1) without rescanning.
+    let child = sample_node("c1", "rectangle");
+    api.apply(vec![Op::InsertNode {
+        parent: "f1".into(),
+        index: 0,
+        node: Box::new(child),
+    }])
+    .unwrap();
+    assert!(api.derived.get().is_none(), "structural op must invalidate derived index");
+    let c1 = api.node_handle("c1");
+    assert_eq!(api.node_parent(c1).unwrap(), f1);
+    let post_insert_ptr = Arc::as_ptr(api.derived.get().expect("rebuilt")) as usize;
+    assert_ne!(post_insert_ptr, initial_ptr);
+
+    assert!(api.undo().unwrap());
+    assert_eq!(
+        Arc::as_ptr(api.derived.get().expect("undo restores pre-insert Arc")) as usize,
+        initial_ptr
+    );
+    assert!(api.redo().unwrap());
+    assert_eq!(
+        Arc::as_ptr(api.derived.get().expect("redo restores post-insert Arc")) as usize,
+        post_insert_ptr
+    );
+}

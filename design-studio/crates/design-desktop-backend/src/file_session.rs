@@ -4,7 +4,7 @@
 //! rename does not drop it. `flock` is advisory: tools that never lock the
 //! sibling are reported by metadata and content checks instead.
 
-use crate::storage::{self, OpenedDocument};
+use crate::storage::{self, OpenedDocument, OpenedRawDocument};
 use crate::{BackendError, Result, document_byte_limit};
 use fs2::FileExt;
 use serde::Serialize;
@@ -156,7 +156,33 @@ impl FileSessions {
         mut opened: OpenedDocument,
         prepared: PreparedAdmit,
     ) -> Result<OpenedDocument> {
-        let path = opened.path.clone();
+        let (readonly, immutable, external_lock) =
+            self.admit_path_session(opened.path.clone(), &opened.hash, prepared)?;
+        opened.readonly = readonly;
+        opened.immutable = immutable;
+        opened.external_lock = external_lock;
+        Ok(opened)
+    }
+
+    pub(crate) fn admit_prepared_raw(
+        &mut self,
+        mut opened: OpenedRawDocument,
+        prepared: PreparedAdmit,
+    ) -> Result<OpenedRawDocument> {
+        let (readonly, immutable, external_lock) =
+            self.admit_path_session(opened.path.clone(), &opened.hash, prepared)?;
+        opened.readonly = readonly;
+        opened.immutable = immutable;
+        opened.external_lock = external_lock;
+        Ok(opened)
+    }
+
+    fn admit_path_session(
+        &mut self,
+        path: PathBuf,
+        hash: &str,
+        prepared: PreparedAdmit,
+    ) -> Result<(bool, bool, bool)> {
         let PreparedAdmit {
             len,
             modified,
@@ -165,7 +191,7 @@ impl FileSessions {
         } = prepared;
         if let Some(session) = self.open.get_mut(&path) {
             session.ref_count = session.ref_count.saturating_add(1);
-            session.hash = opened.hash.clone();
+            session.hash = hash.to_owned();
             session.len = len;
             session.modified = modified;
             session.immutable = immutable;
@@ -197,10 +223,11 @@ impl FileSessions {
                     }
                 }
             }
-            opened.readonly = session.readonly || session.external_lock;
-            opened.immutable = session.immutable;
-            opened.external_lock = session.external_lock;
-            return Ok(opened);
+            return Ok((
+                session.readonly || session.external_lock,
+                session.immutable,
+                session.external_lock,
+            ));
         }
         let mut session = Session {
             ref_count: 1,
@@ -209,7 +236,7 @@ impl FileSessions {
             readonly,
             immutable,
             external_lock: false,
-            hash: opened.hash.clone(),
+            hash: hash.to_owned(),
             len,
             modified,
         };
@@ -233,11 +260,13 @@ impl FileSessions {
                 }
             }
         }
-        opened.readonly = session.readonly || session.external_lock;
-        opened.immutable = session.immutable;
-        opened.external_lock = session.external_lock;
+        let flags = (
+            session.readonly || session.external_lock,
+            session.immutable,
+            session.external_lock,
+        );
         self.open.insert(path, session);
-        Ok(opened)
+        Ok(flags)
     }
 
     pub(crate) fn write_gate_normalized(&self, path: &Path) -> Result<()> {

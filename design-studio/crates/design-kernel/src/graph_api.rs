@@ -52,6 +52,9 @@ pub const NO_EDIT_SCOPE_ACTIVE: &str = "no edit scope is active";
 struct GraphSnapshot {
     base: Arc<Document>,
     store: NodeStore,
+    /// Cached topology index shared across non-structural edits and restored
+    /// in O(1) across undo/redo without rescanning every node in the store.
+    derived: Option<Arc<DerivedGraphIndex>>,
     /// Provenance of the edit this history entry reverts (undo stack) or
     /// re-applies (redo stack); the entry travels between both stacks.
     edit_source: EditSource,
@@ -85,7 +88,7 @@ pub struct GraphApi {
     store: NodeStore,
     nodes: Arena<String>,
     handle_by_id: HashMap<String, u32>,
-    derived: OnceLock<DerivedGraphIndex>,
+    derived: OnceLock<Arc<DerivedGraphIndex>>,
     tiles: TileStack,
     // One chronological journal for document replacements and op batches.
     undo: Vec<GraphSnapshot>,
@@ -156,6 +159,7 @@ impl GraphApi {
         GraphSnapshot {
             base: self.base.clone(),
             store: self.store.clone(),
+            derived: self.derived.get().cloned(),
             edit_source,
         }
     }
@@ -163,7 +167,10 @@ impl GraphApi {
     fn install(&mut self, snapshot: GraphSnapshot) {
         self.base = snapshot.base;
         self.store = snapshot.store;
-        self.derived = OnceLock::new();
+        self.derived = match snapshot.derived {
+            Some(index) => OnceLock::from(index),
+            None => OnceLock::new(),
+        };
         self.revision += 1;
     }
 
@@ -193,7 +200,10 @@ impl GraphApi {
                         .or_insert_with(|| page.id.clone());
                 }
             }
-            DerivedGraphIndex { page_by_id, parents }
+            Arc::new(DerivedGraphIndex {
+                page_by_id,
+                parents,
+            })
         })
     }
 
@@ -359,6 +369,7 @@ impl GraphApi {
         }
         .apply(&mut next.store)
         .map_err(Error::Op)?;
+        next.derived = None;
         self.commit_scoped(next, scope);
         Ok(())
     }
@@ -388,6 +399,7 @@ impl GraphApi {
         let snapshot = GraphSnapshot {
             base: Arc::new(next),
             store,
+            derived: None,
             edit_source: scope.source,
         };
         self.commit_scoped(snapshot, scope);
@@ -515,14 +527,21 @@ impl GraphApi {
         let scope = self.authorize_write(self.scope_for_commit(explicit)?)?;
         let mut next = self.snapshot(scope.source);
         let mut removed = false;
+        let mut structural = false;
         for op in ops {
             // Snapshot history already owns the pre-edit state. Removal also
             // requires an existing parent, a precondition of the op journal.
             if matches!(op, Op::RemoveNode { .. }) {
                 op.invert_against(&next.store).map_err(Error::Op)?;
                 removed = true;
+                structural = true;
+            } else if matches!(op, Op::InsertNode { .. }) {
+                structural = true;
             }
             op.apply(&mut next.store).map_err(Error::Op)?;
+        }
+        if structural {
+            next.derived = None;
         }
         self.commit_scoped(next, scope);
         if removed {
@@ -768,6 +787,7 @@ impl GraphApi {
         self.install(GraphSnapshot {
             base: Arc::new(document),
             store,
+            derived: None,
             edit_source: scope.source,
         });
         self.retire_missing_handles();

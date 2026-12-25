@@ -191,6 +191,30 @@ impl DocumentNodes {
         Some(&slots[index.get(id)?])
     }
 
+    /// O(1) pointer equality test for COW diffing across both native and WASM.
+    #[inline]
+    pub(crate) fn ptr_eq_node(&self, other: &Self, id: &str) -> bool {
+        let (
+            Storage::Shared {
+                index: a_idx,
+                slots: a_slots,
+                ..
+            },
+            Storage::Shared {
+                index: b_idx,
+                slots: b_slots,
+                ..
+            },
+        ) = (&self.0, &other.0)
+        else {
+            return false;
+        };
+        let (Some(ai), Some(bi)) = (a_idx.get(id), b_idx.get(id)) else {
+            return false;
+        };
+        Arc::ptr_eq(&a_slots[ai], &b_slots[bi])
+    }
+
     /// O(1) check for whether any node in the map carries `spatial` or `repeat`
     /// features when the storage is shared and counts are valid, avoiding a full
     /// O(N) scan on every local property edit validation.

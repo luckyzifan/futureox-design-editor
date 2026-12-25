@@ -2335,6 +2335,17 @@ const MAX_GEOMETRY_BOUNDS_LRU = 256
 const MAX_GEOMETRY_KEY_UNITS = 8192
 const geometryBoundsLru = new Map<string, Bounds | null>()
 
+function callGeometryBounds(geomJson: string, basis: Matrix): Bounds | null {
+  const fast = (designKernel as {
+    geometry_bounds_affine?: (json: string, a: number, b: number, c: number, d: number, tx: number, ty: number) => Float64Array
+  }).geometry_bounds_affine
+  if (typeof fast === 'function' && basis.every(Number.isFinite)) {
+    const out = fast(geomJson, basis[0], basis[1], basis[2], basis[3], basis[4], basis[5])
+    return out.length === 4 ? { x: out[0], y: out[1], width: out[2], height: out[3] } : null
+  }
+  return JSON.parse(geometry_bounds_json(geomJson, JSON.stringify(basis))) as Bounds | null
+}
+
 export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0]): Bounds | null {
   if (!ready) return null
   // Translation commutes with exact path extrema. Reusing the linear part
@@ -2350,7 +2361,7 @@ export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0])
   if (cached?.key === key) return positioned(cached.value)
   const geomJson = geometryInput(n)
   if (geomJson.length + key.length + 1 > MAX_GEOMETRY_KEY_UNITS) {
-    const value = JSON.parse(geometry_bounds_json(geomJson, JSON.stringify(basis))) as Bounds | null
+    const value = callGeometryBounds(geomJson, basis)
     boundsCache.set(n, { key, value })
     return positioned(value)
   }
@@ -2362,7 +2373,7 @@ export function kernelBounds(n: DesignNode, matrix: Matrix = [1, 0, 0, 1, 0, 0])
     boundsCache.set(n, { key, value })
     return positioned(value)
   }
-  const value = JSON.parse(geometry_bounds_json(geomJson, JSON.stringify(basis))) as Bounds | null
+  const value = callGeometryBounds(geomJson, basis)
   boundsCache.set(n, { key, value })
   geometryBoundsLru.set(lruKey, value)
   if (geometryBoundsLru.size > MAX_GEOMETRY_BOUNDS_LRU) {
