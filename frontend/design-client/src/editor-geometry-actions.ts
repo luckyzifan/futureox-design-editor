@@ -1,6 +1,7 @@
 import { resourceLimits } from './resource-budget'
 import { collectFlattenTargets } from './shape-builder'
-import { copyFlattenStyleMetadata, flattenEditableNetworks, flattenMixedOperands, flattenOperandNode } from './commands/flatten-command'
+import { copyFlattenStyleMetadata, flattenEditableNetworks, flattenMixedOperands, flattenOperandNode, pickFlattenStyleDonor } from './commands/flatten-command'
+import { remapReplacedNodeReferences } from './commands/node-replacement-refs'
 import { runOutlineCommand } from './commands/outline-command'
 import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake'
 import { type DesignDocument, type DesignNode, type Point, container, node } from './model'
@@ -70,7 +71,9 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
       const vector = flattened.vector
       const position = siblings.indexOf(stack === 'front' ? named.id : consumed[0])
       editor.change('展平', next => {
-        if (vector.mask && next.schemaVersion < 4) next.schemaVersion = 4
+        if ((vector.mask || vector.fills.some(p => p.transform != null) || vector.strokes.some(s => s.paint.transform != null)) && next.schemaVersion < 4) {
+          next.schemaVersion = 4
+        }
         const removeTree = (id: string) => {
           if (preservedSet.has(id)) return
           for (const child of [...(next.nodes[id]?.children || [])]) removeTree(child)
@@ -84,6 +87,12 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
           if (pnode && t) pnode.transform = t
         }
         list.splice(Math.max(position, 0), 0, vector.id, ...preserved)
+        if (consumed.length === 1) {
+          remapReplacedNodeReferences(next, consumed[0], vector.id, {
+            remapAnimations: true,
+            sourceNode: before.nodes[consumed[0]],
+          })
+        }
         for (const id of consumed) {
           const at = list.indexOf(id)
           if (at >= 0) list.splice(at, 1)
@@ -127,11 +136,15 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
     vector.name = named.name
     vector.network = contoursToNetwork(contours.map(ring => ring.map(point => ({ x: point.x - box.x, y: point.y - box.y }))))
     // A live boolean owns its appearance: subtracting a blue hole from a red
-    // base must stay red. For an ordinary mixed selection the front-most
-    // operand keeps the historical style source.
+    // base must stay red, and a hollow stroked Figma boolean must stay hollow.
+    // For an ordinary mixed selection, prefer top-most visible fills/strokes.
     const styled = only?.booleanOperation && only.children.length ? only : undefined
-    const fillDonor = styled && styled.fills.length ? styled : (front.fills.length ? front : named)
-    const strokeDonor = styled && styled.strokes.length ? styled : (front.strokes.length ? front : named)
+    const fillDonor = styled
+      ? (styled.fills.some(f => f.visible) || styled.strokes.some(s => s.visible && s.paint.visible) ? styled : pickFlattenStyleDonor(doc, sources, named, front, 'fill', styled))
+      : pickFlattenStyleDonor(doc, sources, named, front, 'fill')
+    const strokeDonor = styled
+      ? (styled.strokes.some(s => s.visible && s.paint.visible) || styled.fills.some(f => f.visible) ? styled : pickFlattenStyleDonor(doc, sources, named, front, 'stroke', styled))
+      : pickFlattenStyleDonor(doc, sources, named, front, 'stroke')
     vector.fills = bakePaintsForTarget(doc, parent, parents, fillDonor, fillDonor.fills, vector)
     vector.strokes = bakeStrokesForTarget(doc, parent, parents, strokeDonor, strokeDonor.strokes, vector)
     vector.opacity = named.opacity
@@ -140,7 +153,9 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
     copyFlattenStyleMetadata(vector, named, fillDonor, strokeDonor)
     const position = siblings.indexOf(stack === 'front' ? named.id : consumed[0])
     editor.change('展平', next => {
-      if (vector.mask && next.schemaVersion < 4) next.schemaVersion = 4
+      if ((vector.mask || vector.fills.some(p => p.transform != null) || vector.strokes.some(s => s.paint.transform != null)) && next.schemaVersion < 4) {
+        next.schemaVersion = 4
+      }
       const removeTree = (id: string) => {
         if (preservedSet.has(id)) return
         for (const child of [...(next.nodes[id]?.children || [])]) removeTree(child)
@@ -156,6 +171,12 @@ export async function flattenSelection({ editor, disposed, runGeometry }: Geomet
         if (pnode && t) pnode.transform = t
       }
       list.splice(Math.max(position, 0), 0, vector.id, ...preserved)
+      if (consumed.length === 1) {
+        remapReplacedNodeReferences(next, consumed[0], vector.id, {
+          remapAnimations: true,
+          sourceNode: before.nodes[consumed[0]],
+        })
+      }
       for (const id of consumed) {
         const at = list.indexOf(id)
         if (at >= 0) list.splice(at, 1)
@@ -231,17 +252,23 @@ export async function applyGeometry({ editor, disposed, runGeometry }: GeometryA
         ? '构建区域'
         : ({ union: '联合', subtract: '减去顶层', intersect: '交集', exclude: '排除交集' } as const)[operation]
       n.network = contoursToNetwork(result.map((ps) => ps.map((p) => ({ x: p.x - box.x, y: p.y - box.y }))))
-      n.fills = cloneValue(d.nodes[ids[0]].fills)
-      n.strokes = cloneValue(d.nodes[ids[0]].strokes)
+      n.transform = multiply(inverse(parentMatrix), n.transform)
+      n.fills = bakePaintsForTarget(d, parent, parents, d.nodes[ids[0]], d.nodes[ids[0]].fills, n)
+      n.strokes = bakeStrokesForTarget(d, parent, parents, d.nodes[ids[0]], d.nodes[ids[0]].strokes, n)
       n.opacity = d.nodes[ids[0]].opacity
       n.blend = d.nodes[ids[0]].blend
       n.effects = cloneValue(d.nodes[ids[0]].effects)
-      n.transform = multiply(inverse(parentMatrix), n.transform)
       replacements.push(n)
     }
     editor.change(
       '矢量几何运算',
       (next) => {
+        if (
+          replacements.some(r => r.fills.some(p => p.transform != null) || r.strokes.some(s => s.paint.transform != null)) &&
+          next.schemaVersion < 4
+        ) {
+          next.schemaVersion = 4
+        }
         const nextParents = allParents(next)
         for (const id of ids) {
           const idParent = nextParents.get(id)!

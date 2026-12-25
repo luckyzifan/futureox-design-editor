@@ -1,12 +1,24 @@
 import { cloneValue } from '../draft'
 import { apply, inverse, multiply, worldMatrix, type ParentMap } from '../geometry'
+import { dataUrlImageSize, imageUvTransform } from '../image-crop'
 import type { DesignDocument, DesignNode, Matrix, Paint } from '../model'
 
 type Size = { width: number; height: number }
 type PaintTarget = Size & { transform: Matrix }
 
 function validTransform(m: Matrix): boolean {
-  return m.every(Number.isFinite) && Math.abs(m[0] * m[3] - m[1] * m[2]) >= 1e-12
+  return m.every(v => Number.isFinite(v) && Math.abs(v) <= 1e7) && Math.abs(m[0] * m[3] - m[1] * m[2]) >= 1e-12
+}
+
+function isIdentityMatrix(m: Matrix): boolean {
+  return (
+    Math.abs(m[0] - 1) <= 1e-9 &&
+    Math.abs(m[1]) <= 1e-9 &&
+    Math.abs(m[2]) <= 1e-9 &&
+    Math.abs(m[3] - 1) <= 1e-9 &&
+    Math.abs(m[4]) <= 1e-9 &&
+    Math.abs(m[5]) <= 1e-9
+  )
 }
 
 function normalizedAngle(degrees: number): number {
@@ -16,11 +28,11 @@ function normalizedAngle(degrees: number): number {
   return value
 }
 
-/** Re-express a gradient/mesh paint authored in source normalized node space
+/** Re-express a gradient/mesh/image paint authored in source normalized node space
  * (`targetToSource` maps target local pixels to source local pixels) so baking
  * source geometry into a new target local space keeps the rendered material. */
 export function rebasePaintGeometry(paint: Paint, source: Size, target: Size, targetToSource: Matrix): Paint {
-  if (!['linear', 'radial', 'angular', 'diamond', 'mesh'].includes(paint.kind)) return paint
+  if (!['linear', 'radial', 'angular', 'diamond', 'mesh', 'image'].includes(paint.kind)) return paint
   const sw = source.width > 0 && Number.isFinite(source.width) ? source.width : 1
   const sh = source.height > 0 && Number.isFinite(source.height) ? source.height : 1
   const tw = target.width > 0 && Number.isFinite(target.width) ? target.width : 1
@@ -40,6 +52,24 @@ export function rebasePaintGeometry(paint: Paint, source: Size, target: Size, ta
 
   if (paint.transform) {
     const transform = multiply(inverseUv, paint.transform)
+    if (!validTransform(transform)) return paint
+    return { ...paint, transform }
+  }
+
+  if (paint.kind === 'image') {
+    if (isIdentityMatrix(uvToSource)) return paint
+    let sourceUv: Matrix = [1, 0, 0, 1, 0, 0]
+    if (paint.fit !== 'stretch' && paint.image) {
+      const natural = dataUrlImageSize(paint.image)
+      if (natural) {
+        try {
+          sourceUv = imageUvTransform(paint, sw, sh, natural)
+        } catch {
+          sourceUv = [1, 0, 0, 1, 0, 0]
+        }
+      }
+    }
+    const transform = multiply(inverseUv, sourceUv)
     if (!validTransform(transform)) return paint
     return { ...paint, transform }
   }

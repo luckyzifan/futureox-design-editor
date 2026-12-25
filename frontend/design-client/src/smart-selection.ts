@@ -128,7 +128,7 @@ export function smartSelectionForLayer(doc: DesignDocument, page: string, id: st
   const siblings = entries.filter(entry => entry.parent === current.parent)
   if (siblings.length < 3 || siblings.length > resourceLimits().maxSmartSelectionLayers) return null
 
-  const models = new Map<string, SmartSelection>()
+  const axisModels: Record<'x' | 'y', Map<string, SmartSelection>> = { x: new Map(), y: new Map() }
   for (const axis of ['x', 'y'] as const) {
     const cross = axis === 'x' ? 'y' : 'x'
     const length = axis === 'x' ? 'width' : 'height'
@@ -155,11 +155,51 @@ export function smartSelectionForLayer(doc: DesignDocument, page: string, id: st
       const ids = ordered.slice(first, last + 1).map(entry => entry.id)
       const model = smartSelection(doc, page, ids, entries)
       if (model && model[cross].length === 1 && model[axis].length === ids.length)
-        models.set(ids.join('\n'), { ...model, allowUnevenLine: true })
+        axisModels[axis].set(ids.join('\n'), { ...model, allowUnevenLine: true })
     }
   }
-  const [best, other] = [...models.values()].sort((a, b) => b.ids.length - a.ids.length)
-  return best && best.ids.length !== other?.ids.length ? best : null
+  const rows = [...axisModels.x.values()]
+  const cols = [...axisModels.y.values()]
+  const gridCandidates: SmartSelection[] = []
+  for (const row of rows) {
+    for (const col of cols) {
+      const cells = new Set<string>()
+      let complete = true
+      for (const cId of row.ids) {
+        const cb = row.boxes[cId]
+        for (const rId of col.ids) {
+          const rb = col.boxes[rId]
+          const match = siblings.find(entry =>
+            !entry.locked &&
+            !doc.nodes[entry.id]?.instanceOrigin &&
+            Math.min(entry.bounds.x + entry.bounds.width, cb.x + cb.width) - Math.max(entry.bounds.x, cb.x) > 0.01 &&
+            Math.min(entry.bounds.y + entry.bounds.height, rb.y + rb.height) - Math.max(entry.bounds.y, rb.y) > 0.01,
+          )
+          if (!match) { complete = false; break }
+          cells.add(match.id)
+        }
+        if (!complete) break
+      }
+      if (complete && cells.size === row.ids.length * col.ids.length) {
+        const grid = smartSelection(doc, page, [...cells], entries)
+        if (grid && grid.x.length === row.ids.length && grid.y.length === col.ids.length) {
+          gridCandidates.push({ ...grid, allowUnevenLine: true })
+        }
+      }
+    }
+  }
+  if (gridCandidates.length) {
+    gridCandidates.sort((a, b) => b.ids.length - a.ids.length)
+    return gridCandidates[0]
+  }
+  const ranked = [
+    ...rows.map(model => ({ axis: 'x' as const, model })),
+    ...cols.map(model => ({ axis: 'y' as const, model })),
+  ].sort((a, b) => b.model.ids.length - a.model.ids.length || (a.axis === b.axis ? 0 : a.axis === 'x' ? -1 : 1))
+  const [best, other] = ranked
+  if (!best) return null
+  if (other && best.model.ids.length === other.model.ids.length && best.axis === other.axis) return null
+  return best.model
 }
 
 function patchesFor(doc:DesignDocument,positions:Record<string,Point>):Record<string,{transform:Matrix}>{
@@ -201,10 +241,13 @@ export function smartReorder(doc:DesignDocument,model:SmartSelection,marked:stri
   }else{
     // The grid reflows as row-major slots. Command drag swaps exactly two slots.
     const rows=model.y.map(row=>[...row.ids].sort((a,b)=>model.boxes[a].x-model.boxes[b].x))
-    const order=rows.flat(),id=marked[0],from=order.indexOf(id),to=order.indexOf(target)
-    if(from<0||to<0)return {}
-    if(swap)[order[from],order[to]]=[order[to],order[from]]
-    else {order.splice(from,1);order.splice(to,0,id)}
+    const order=rows.flat()
+    const moving=order.filter(id=>marked.includes(id))
+    const rest=order.filter(id=>!marked.includes(id))
+    const at=rest.indexOf(target)
+    if(!moving.length||at<0)return {}
+    if(swap&&moving.length===1){const from=order.indexOf(moving[0]),to=order.indexOf(target);[order[from],order[to]]=[order[to],order[from]]}
+    else {const after=order.indexOf(moving[0])<order.indexOf(target);rest.splice(at+(after?1:0),0,...moving);order.splice(0,order.length,...rest)}
     // Recompute column and row sizes from the reordered cells. Reusing old
     // slot sizes let a tall cell moved into a short row overlap its neighbours.
     const count=Math.max(...rows.map(row=>row.length))

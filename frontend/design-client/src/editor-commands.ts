@@ -158,6 +158,7 @@ import {
 import { isSketchBooleanCommand, sketchBooleanCommands, sketchBooleanCommandIds, type SketchBooleanCommand } from './sketch-boolean-commands'
 import { closeSelectionPath, joinSelectionPaths, openSelectionPath, reversePathDirection, reverseSelectionPath } from './sketch-path-commands'
 import { flattenSelectionToBitmap, sketchConvertToOutlines } from './sketch-flatten-bitmap'
+import { strokeHasInk } from './stroke-ink'
 import { requestBitmapEdit, resizeSelectionToOriginalSize } from './bitmap-pixel-edit'
 import { guidesLockedPreference, resetRulerOrigin } from './guides-preferences'
 import { requestPrintDialog } from './print-request'
@@ -2631,7 +2632,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         } else {
           const layers = editor.topSelection().map(id => before.nodes[id]).filter(Boolean)
           if (layers.length && !lockedSelectionIds(editor).length) {
-            const textOnly = layers.every(n => n.kind === 'text' && n.text.trim().length > 0)
+            const textOnly = layers.every(n => n.kind === 'text' && n.text.trim().length > 0 && !n.strokes.some(s => strokeHasInk(n, s)))
             if (textOnly) await sketchConvertToOutlines(editor)
             else await editor.geometry('outline')
           }
