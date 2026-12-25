@@ -352,7 +352,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     const nextScales = [...new Set(preset.items.map(item => item.scale).filter(v => Number.isFinite(v) && v >= 0.001 && v <= 128))]
     if (nextScales.length) setScales(nextScales)
     const firstFmt = preset.items[0]?.format
-    if (firstFmt && ['png', 'jpeg', 'webp', 'avif', 'tiff', 'heic', 'pdf', 'pdf-vector', 'svg'].includes(firstFmt)) {
+    const dialogPresetFormats = ['png', 'jpeg', 'webp', 'avif', 'tiff', 'heic', 'pdf', 'pdf-vector', 'svg'] as const
+    const isDialogPresetFormat = (value: string): value is (typeof dialogPresetFormats)[number] =>
+      (dialogPresetFormats as readonly string[]).includes(value)
+    if (firstFmt && isDialogPresetFormat(firstFmt)) {
       setFormat(firstFmt)
     }
     setStatus(tx(`已应用导出预设「${preset.name}」`, `Applied export preset "${preset.name}".`))

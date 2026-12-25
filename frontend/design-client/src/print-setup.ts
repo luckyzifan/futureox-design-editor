@@ -1,6 +1,8 @@
 import type { DesktopPrintPageSize, DesktopPrintRequest } from './desktop'
+import { selectionLocalBounds } from './canvas-view'
 import { selectionExportTarget, type ExportTarget } from './export-metadata'
 import { collectExportablePdfFrames } from './export-frames-pdf'
+import { allParents, apply, bounds, boxPoints, unionBounds, worldMatrix } from './geometry'
 import { escapeHtml } from './shared/format-helpers'
 import type { DesignDocument } from './model'
 
@@ -209,15 +211,30 @@ export function collectPrintableSheets(
     const label = valid.length === 1 ? doc.nodes[valid[0]].name : `${activePage.name} (${valid.length})`
     const first = doc.nodes[valid[0]]
     const target = selectionExportTarget(doc, valid, figmaMode)
-    const bounds = target.kind === 'slice' ? target.bounds : undefined
+    const sliceTransform = target.kind === 'slice' ? target.transform : undefined
+    let selectionBox =
+      target.kind === 'slice'
+        ? (sliceTransform
+            ? bounds(boxPoints(target.bounds).map(point => apply(sliceTransform, point)))
+            : target.bounds)
+        : undefined
+    if (!selectionBox) {
+      const parents = allParents(doc)
+      const boxes = valid.map(id => {
+        const local = selectionLocalBounds(doc, id)
+        const matrix = worldMatrix(doc, id, parents)
+        return bounds(boxPoints(local).map(point => apply(matrix, point)))
+      })
+      selectionBox = unionBounds(boxes)
+    }
     return [{
       id: `selection:${valid.join(',')}`,
       title: label,
       pageId: activePage.id,
       pageName: activePage.name,
       target,
-      width: Math.max(1, bounds?.width ?? first.width),
-      height: Math.max(1, bounds?.height ?? first.height),
+      width: Math.max(1, Number.isFinite(selectionBox.width) ? selectionBox.width : first.width),
+      height: Math.max(1, Number.isFinite(selectionBox.height) ? selectionBox.height : first.height),
     }]
   }
 

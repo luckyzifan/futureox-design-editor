@@ -8,6 +8,7 @@ import { graphemeBoundarySet, isPrintableAscii } from './intl-text'
 import { commitPendingEdits } from './pending-edits'
 import { internalPageIds } from './fig-document'
 import { clearBindingOverride, templateMap } from './components'
+import { disabledOverrideFields } from './disabled-override-fields'
 import { immutableDocument } from './immutable-document'
 import { safeRegex } from './batch-rename'
 
@@ -573,7 +574,10 @@ export function canReplaceLayerFindTarget(
   let value = false
   if (node?.kind === 'text' && !excluded.readOnlyLibraryNodes.has(id)) {
     const ownerPage = owningPageId(doc, id, parents)
-    value = !!ownerPage && !excluded.hiddenPageIds.has(ownerPage) && !isEffectivelyLocked(doc, id, parents)
+    value = !!ownerPage &&
+      !excluded.hiddenPageIds.has(ownerPage) &&
+      !isEffectivelyLocked(doc, id, parents) &&
+      !disabledOverrideFields(doc, id, parents)?.has('stringValue')
   }
   cache?.values.set(id, value)
   return value
@@ -628,16 +632,14 @@ export function replaceLayerFindTextDetailed(
   if (replacement.length > MAX_TEXT_CODE_UNITS) return { changed: 0, editable: 0 }
   const parents = editor.parentMap()
   const before = editor.state.doc
-  const { hiddenPageIds: hidden, readOnlyLibraryNodes: libraryNodes } = layerFindExclusions(before)
+  const exclusions = layerFindExclusions(before)
   const replacements = new Map<string, LayerFindReplacement[]>()
   let editable = 0
   let nextOffset: number | undefined
   const minOffset = Math.max(0, Math.floor(fromOffset))
   for (const id of new Set(targets.map(target => target.id))) {
     const node = before.nodes[id]
-    if (node?.kind !== 'text' || libraryNodes.has(id)) continue
-    const ownerPage = owningPageId(before, id, parents)
-    if (!ownerPage || hidden.has(ownerPage) || isEffectivelyLocked(before, id, parents)) continue
+    if (!node || !canReplaceLayerFindTarget(before, id, parents, exclusions)) continue
     editable += 1
     const all = patternHits(node.text, pattern, false)
     const selected = mode === 'one' ? all.find(hit => hit.start >= minOffset) : undefined

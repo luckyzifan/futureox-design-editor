@@ -9,6 +9,32 @@ function selectionColorStyleField(field: string): SharedStyleField | undefined {
   return DETACHABLE_STYLE_FIELDS.has(field) ? (field as SharedStyleField) : undefined
 }
 
+/** Resolve the style ref governing a color field, including Sketch shared layer
+ * styles stored under `styleRefs.fills` that also define `strokes`/`effects`. */
+function resolvedSelectionStyleRef(
+  document: DesignDocument | undefined,
+  node: DesignNode,
+  field: string,
+): { styleField: SharedStyleField; styleId: string } | undefined {
+  const styleField = selectionColorStyleField(field)
+  if (!styleField) return undefined
+  const direct = node.styleRefs?.[styleField]
+  if (direct) return { styleField, styleId: direct }
+  if (styleField === 'strokes' || styleField === 'effects') {
+    const layerStyleId = node.styleRefs?.fills
+    if (!layerStyleId) return undefined
+    const layerStyle = document?.designSystem?.styles[layerStyleId]
+    if (
+      layerStyle?.kind === 'paint' &&
+      ((styleField === 'strokes' && (layerStyle.strokes?.length ?? 0) > 0) ||
+        (styleField === 'effects' && (layerStyle.effects?.length ?? 0) > 0))
+    ) {
+      return { styleField: 'fills', styleId: layerStyleId }
+    }
+  }
+  return undefined
+}
+
 const CANONICAL_UNIT = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`
 const CANONICAL_COLOR_FN = new RegExp(
   `^color\\(\\s*([a-z][a-z0-9-]*)\\s+(${CANONICAL_UNIT})\\s+(${CANONICAL_UNIT})\\s+(${CANONICAL_UNIT})(?:\\s*\\/\\s*(${CANONICAL_UNIT}))?\\s*\\)$`,
@@ -135,12 +161,12 @@ export function selectionColors(
       // but alpha, gamut space and distinct authored values stay separate.
       const canonical = canonicalColor(color)
       const binding = n.bindings?.[path]
-      const styleField = selectionColorStyleField(field)
+      const resolvedStyle = resolvedSelectionStyleRef(document, n, field)
       const variable = separateVariables && binding && document.designSystem?.variables[binding]?.kind === 'color' ? binding : undefined
-      const rawStyleId = !variable && separateStyles && styleField ? n.styleRefs?.[styleField] : undefined
+      const rawStyleId = !variable && separateStyles ? resolvedStyle?.styleId : undefined
       const styleId = rawStyleId && document.designSystem?.styles[rawStyleId] ? rawStyleId : undefined
       const finiteOpacity = paintOpacity !== undefined && Number.isFinite(paintOpacity)
-      const normOpacity = finiteOpacity ? Number(paintOpacity!.toFixed(4)) : 1
+      const normOpacity = finiteOpacity ? Number((paintOpacity ?? 1).toFixed(4)) : 1
       const useOpacityBucket = variable ? splitVariableOpacity : splitOpacity
       const opacityKey = useOpacityBucket ? normOpacity.toFixed(4) : undefined
       const key = variable !== undefined || styleId !== undefined || opacityKey !== undefined
@@ -161,7 +187,7 @@ export function selectionColors(
         id,
         path,
         field,
-        linked: !!binding || !!(styleField && n.styleRefs?.[styleField]),
+        linked: !!binding || !!resolvedStyle,
         ...(finiteOpacity ? { paintOpacity: normOpacity } : {}),
       })
     }
@@ -213,13 +239,37 @@ export function selectionColors(
 export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color: string, detach = false, doc?: DesignDocument) {
   const detachedFields = new Set<string>()
   let detachedBinding = false
+  let detachedOverriddenStyleRefs = false
   for (const use of uses.filter(use => use.id === node.id)) {
     if (use.linked && !detach) throw new Error('请先将引用颜色转为本地颜色')
     if (detach) {
       const styleField = selectionColorStyleField(use.field)
-      if (styleField && node.styleRefs?.[styleField]) {
-        detachSharedStyleFieldInDraft(node, styleField, doc)
-        detachedFields.add(styleField)
+      const resolvedStyle = resolvedSelectionStyleRef(doc, node, use.field) ??
+        (!doc && (styleField === 'strokes' || styleField === 'effects') && node.styleRefs?.fills
+          ? { styleField: 'fills' as const, styleId: node.styleRefs.fills }
+          : undefined)
+      if (resolvedStyle && node.styleRefs?.[resolvedStyle.styleField]) {
+        const layerStyle = doc?.designSystem?.styles[resolvedStyle.styleId]
+        if (resolvedStyle.styleField === 'fills' && node.sketchLayerStyleOverridden) {
+          // Local Sketch overrides already live on the node; drop only the style link
+          // without clobbering existing local fills/strokes/effects.
+          delete node.styleRefs.fills
+          delete node.sketchLayerStyleOverridden
+          if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+          detachedOverriddenStyleRefs = true
+          detachedFields.add('fills')
+          if (styleField) detachedFields.add(styleField)
+          if (layerStyle?.strokes?.length) detachedFields.add('strokes')
+          if (layerStyle?.effects?.length) detachedFields.add('effects')
+        } else {
+          detachSharedStyleFieldInDraft(node, resolvedStyle.styleField, doc)
+          detachedFields.add(resolvedStyle.styleField)
+          if (styleField) detachedFields.add(styleField)
+          if (resolvedStyle.styleField === 'fills') {
+            if (layerStyle?.strokes?.length) detachedFields.add('strokes')
+            if (layerStyle?.effects?.length) detachedFields.add('effects')
+          }
+        }
       }
       if (node.bindings && Object.hasOwn(node.bindings, use.path)) {
         delete node.bindings[use.path]
@@ -235,6 +285,10 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
     for (const key of path) at = at?.[key]
     if (!at || typeof at[last] !== 'string') throw new Error('选区颜色位置已变化')
     at[last] = color
+    if (use.path.endsWith('.glass.tintColor')) {
+      const effect = node.effects[Number(use.path.split('.')[1])]
+      if (effect) effect.color = color
+    }
   }
   if (detach && doc && detachedFields.size) {
     const ownerId = node.instanceOrigin?.owner ?? (node.instance && !node.instanceOrigin ? node.id : undefined)
@@ -248,6 +302,9 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
         else if (field === 'strokes') nextFields.strokes = cloneValue(node.strokes)
         else if (field === 'effects') nextFields.effects = cloneValue(node.effects)
         else if (field === 'textRuns' && node.textRuns) nextFields.textRuns = cloneValue(node.textRuns)
+      }
+      if (detachedOverriddenStyleRefs) {
+        nextFields.styleRefs = node.styleRefs && Object.keys(node.styleRefs).length ? { ...node.styleRefs } : {}
       }
       if (detachedBinding) {
         nextFields.bindings = node.bindings && Object.keys(node.bindings).length ? { ...node.bindings } : {}
@@ -414,8 +471,8 @@ export function selectionGradients(
         }
         rows.set(signature, row)
       }
-      const styleField = selectionColorStyleField(field)
-      row.uses.push({ id, path, field, linked: !!n.bindings?.[`${path}.color`] || !!(styleField && n.styleRefs?.[styleField]) })
+      const resolvedStyle = resolvedSelectionStyleRef(document, n, field)
+      row.uses.push({ id, path, field, linked: !!n.bindings?.[`${path}.color`] || !!resolvedStyle })
     }
     let runsCoverTextWithColors = false
     if (n.kind === 'text' && n.text.length > 0 && n.textRuns?.length) {
@@ -464,9 +521,8 @@ export function resetSelectionColorOverrides(document: DesignDocument, node: Des
       } catch (error) { void error; color = undefined }
     }
     if (!color) {
-      const styleField = selectionColorStyleField(use.field)
-      const styleId = styleField ? node.styleRefs?.[styleField] : undefined
-      const style = styleId ? document.designSystem?.styles[styleId] : undefined
+      const resolvedStyle = resolvedSelectionStyleRef(document, node, use.field)
+      const style = resolvedStyle ? document.designSystem?.styles[resolvedStyle.styleId] : undefined
       if (style) {
         const parts = path.split('.')
         if (use.field === 'fills') {

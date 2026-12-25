@@ -297,14 +297,93 @@ function cssEasingString(easing: Easing, durationMs: number, warnings: Set<strin
   return `linear(${pts.map((p) => fmt(p.y, 4)).join(', ')})`
 }
 
+const CSS_COLOR4_FN = new RegExp(
+  `^color\\(\\s*([a-z][a-z0-9-]*)\\s+(${CSS_COLOR_UNIT}%?)\\s+(${CSS_COLOR_UNIT}%?)\\s+(${CSS_COLOR_UNIT}%?)(?:\\s*\\/\\s*(${CSS_COLOR_UNIT}%?))?\\s*\\)$`,
+  'i',
+)
+const CSS_RGB_COMMA_FN = new RegExp(
+  `^rgba?\\(\\s*(${CSS_COLOR_UNIT}%?)\\s*,\\s*(${CSS_COLOR_UNIT}%?)\\s*,\\s*(${CSS_COLOR_UNIT}%?)(?:\\s*,\\s*(${CSS_COLOR_UNIT}%?))?\\s*\\)$`,
+  'i',
+)
+const CSS_MODERN_SPACE_FN = new RegExp(
+  `^(rgba?|hsla?|hwb|lab|lch|oklab|oklch)\\(\\s*([^/()]+?)(?:\\s*\\/\\s*(${CSS_COLOR_UNIT}%?))?\\s*\\)$`,
+  'i',
+)
+
+function parseCssAlphaToken(raw: string | undefined): number | null {
+  if (raw === undefined) return 1
+  const trimmed = raw.trim()
+  const value = trimmed.endsWith('%') ? Number(trimmed.slice(0, -1)) / 100 : Number(trimmed)
+  return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : null
+}
+
 function cssRgbaColor(input: string, opacity = 1): string | null {
-  const parsed = parseHexColor(input)
-  if (!parsed) return null
-  const alpha = Math.min(1, Math.max(0, parsed[3] * (Number.isFinite(opacity) ? opacity : 1)))
-  const r = Math.round(parsed[0] * 255)
-  const g = Math.round(parsed[1] * 255)
-  const b = Math.round(parsed[2] * 255)
-  return alpha >= 0.999 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${fmt(alpha)})`
+  const trimmed = input.trim()
+  const mult = Number.isFinite(opacity) ? Math.min(1, Math.max(0, opacity)) : 1
+  const parsed = parseHexColor(trimmed)
+  if (parsed) {
+    const alpha = Math.min(1, Math.max(0, parsed[3] * mult))
+    const r = Math.round(parsed[0] * 255)
+    const g = Math.round(parsed[1] * 255)
+    const b = Math.round(parsed[2] * 255)
+    return alpha >= 0.999 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${fmt(alpha)})`
+  }
+  const color4 = CSS_COLOR4_FN.exec(trimmed)
+  if (color4) {
+    const baseAlpha = parseCssAlphaToken(color4[5])
+    if (baseAlpha === null) return null
+    const alpha = Math.min(1, Math.max(0, baseAlpha * mult))
+    const space = color4[1].toLowerCase()
+    const channels = `${color4[2]} ${color4[3]} ${color4[4]}`
+    return alpha >= 0.9999 ? `color(${space} ${channels})` : `color(${space} ${channels} / ${fmt(alpha)})`
+  }
+  const rgbComma = CSS_RGB_COMMA_FN.exec(trimmed)
+  if (rgbComma) {
+    const baseAlpha = parseCssAlphaToken(rgbComma[4])
+    if (baseAlpha === null) return null
+    const alpha = Math.min(1, Math.max(0, baseAlpha * mult))
+    const channels = `${rgbComma[1]}, ${rgbComma[2]}, ${rgbComma[3]}`
+    return alpha >= 0.9999 ? `rgb(${channels})` : `rgba(${channels}, ${fmt(alpha)})`
+  }
+  const modernFn = CSS_MODERN_SPACE_FN.exec(trimmed)
+  if (modernFn) {
+    const baseAlpha = parseCssAlphaToken(modernFn[3])
+    if (baseAlpha === null) return null
+    const alpha = Math.min(1, Math.max(0, baseAlpha * mult))
+    const fnName = modernFn[1].toLowerCase()
+    const body = modernFn[2].trim().replace(/\s+/g, ' ')
+    if (body.includes(',')) {
+      const parts = body.split(',').map((p) => p.trim())
+      if (parts.length === 4) {
+        const trailingAlpha = parseCssAlphaToken(parts[3])
+        if (trailingAlpha === null) return null
+        const combined = Math.min(1, Math.max(0, trailingAlpha * mult))
+        const baseName = fnName.endsWith('a') ? fnName.slice(0, -1) : fnName
+        return combined >= 0.9999
+          ? `${baseName}(${parts.slice(0, 3).join(', ')})`
+          : `${baseName}a(${parts.slice(0, 3).join(', ')}, ${fmt(combined)})`
+      }
+      if (parts.length === 3) {
+        const baseName = fnName.endsWith('a') ? fnName.slice(0, -1) : fnName
+        return alpha >= 0.9999
+          ? `${baseName}(${parts.join(', ')})`
+          : `${baseName}a(${parts.join(', ')}, ${fmt(alpha)})`
+      }
+    }
+    return alpha >= 0.9999 ? `${fnName}(${body})` : `${fnName}(${body} / ${fmt(alpha)})`
+  }
+  return null
+}
+
+function poseHasActiveSpatial3d(pose: Pose): boolean {
+  const sp = pose.spatial
+  if (!sp || !sp.visible) return false
+  return (
+    Math.abs(sp.rotateX) > 1e-4 ||
+    Math.abs(sp.rotateY) > 1e-4 ||
+    Math.abs(sp.rotateZ) > 1e-4 ||
+    Math.abs(sp.depth) > 1e-4
+  )
 }
 
 function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
@@ -320,8 +399,35 @@ function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
   if (Math.abs(t.skewX) > 1e-4) {
     transformParts.push(`skewX(${fmt((Math.atan(t.skewX) * 180) / Math.PI)}deg)`)
   }
+  const spatialPose = pose.spatial?.visible ? pose.spatial : undefined
+  if (spatialPose) {
+    const poseParts: string[] = []
+    if (Math.abs(spatialPose.depth) > 1e-4) poseParts.push(`translateZ(${fmt(spatialPose.depth)}px)`)
+    if (Math.abs(spatialPose.rotateX) > 1e-4) poseParts.push(`rotateX(${fmt(spatialPose.rotateX)}deg)`)
+    if (Math.abs(spatialPose.rotateY) > 1e-4) poseParts.push(`rotateY(${fmt(spatialPose.rotateY)}deg)`)
+    if (Math.abs(spatialPose.rotateZ) > 1e-4) poseParts.push(`rotateZ(${fmt(spatialPose.rotateZ)}deg)`)
+    if (poseParts.length) {
+      const originX = (spatialPose.origin?.[0] ?? 0.5) * pose.width
+      const originY = (spatialPose.origin?.[1] ?? 0.5) * pose.height
+      if (Math.abs(originX) > 1e-4 || Math.abs(originY) > 1e-4) {
+        transformParts.push(
+          `translate(${fmt(originX)}px, ${fmt(originY)}px)`,
+          ...poseParts,
+          `translate(${fmt(-originX)}px, ${fmt(-originY)}px)`,
+        )
+      } else {
+        transformParts.push(...poseParts)
+      }
+    }
+    if (spatialPose.extrusion && spatialPose.extrusion.depth > 0) {
+      warnings.add('3D spatial extrusion is not representable in portable CSS @keyframes and was omitted.')
+    }
+  }
   decls.push(`transform: ${transformParts.join(' ')}`)
   decls.push('transform-origin: 0 0')
+  if (spatialPose && spatialPose.backfaceVisible === false) {
+    decls.push('backface-visibility: hidden')
+  }
   decls.push(`width: ${fmt(pose.width)}px`)
   decls.push(`height: ${fmt(pose.height)}px`)
   decls.push(`opacity: ${fmt(pose.opacity)}`)
@@ -358,17 +464,30 @@ function poseCssDeclarations(pose: Pose, warnings: Set<string>): string[] {
     }
   }
   const shadows: string[] = []
+  const textShadows: string[] = []
   const filters: string[] = []
   for (const fx of pose.effects.filter((e) => e.visible)) {
     if (fx.kind === 'shadow' || fx.kind === 'inner-shadow') {
       const color = cssRgbaColor(fx.color, fx.opacity) ?? fx.color
-      shadows.push(`${fx.kind === 'inner-shadow' ? 'inset ' : ''}${fmt(fx.x)}px ${fmt(fx.y)}px ${fmt(fx.radius)}px ${fmt(fx.spread)}px ${color}`)
+      if (pose.kind === 'text') {
+        if (fx.kind === 'inner-shadow') {
+          warnings.add('Effect "inner-shadow" on text layers is not representable with CSS text-shadow and was omitted.')
+        } else {
+          if (Math.abs(fx.spread) > 1e-4) {
+            warnings.add('Text shadow spread radius is not supported by CSS text-shadow and was omitted.')
+          }
+          textShadows.push(`${fmt(fx.x)}px ${fmt(fx.y)}px ${fmt(fx.radius)}px ${color}`)
+        }
+      } else {
+        shadows.push(`${fx.kind === 'inner-shadow' ? 'inset ' : ''}${fmt(fx.x)}px ${fmt(fx.y)}px ${fmt(fx.radius)}px ${fmt(fx.spread)}px ${color}`)
+      }
     } else if (fx.kind === 'blur' || fx.kind === 'gaussian-blur') {
       filters.push(`blur(${fmt(fx.radius)}px)`)
     } else {
       warnings.add(`Effect "${fx.kind}" is not representable in portable CSS @keyframes and was omitted.`)
     }
   }
+  if (textShadows.length) decls.push(`text-shadow: ${textShadows.join(', ')}`)
   if (shadows.length) decls.push(`box-shadow: ${shadows.join(', ')}`)
   if (filters.length) decls.push(`filter: ${filters.join(' ')}`)
   if (pose.network || pose.vectorGeometry) {
@@ -430,9 +549,23 @@ export function exportAnimationCss(doc: DesignDocument, clip: AnimationClip): An
     }
     blocks.push(`@keyframes ${animName} {\n${frames.join('\n')}\n}`)
     const delayPart = clip.delayMs > 0 ? ` ${fmt(clip.delayMs, 0)}ms` : ''
-    blocks.push(
-      `.anim-${animName} {\n  animation: ${animName} ${fmt(clip.durationMs, 0)}ms${delayPart} ${iter} ${dir} both;\n}`,
-    )
+    const classDecls = [
+      `  animation: ${animName} ${fmt(clip.durationMs, 0)}ms${delayPart} ${iter} ${dir} both;`,
+    ]
+    const nodeSpatial = doc.nodes[track.nodeId]?.spatial
+    if (nodeSpatial?.perspective?.visible) {
+      classDecls.push(`  perspective: ${fmt(nodeSpatial.perspective.distance)}px;`)
+      if (nodeSpatial.perspective.origin) {
+        const [ox, oy] = nodeSpatial.perspective.origin
+        if (Math.abs(ox - 0.5) > 1e-4 || Math.abs(oy - 0.5) > 1e-4) {
+          classDecls.push(`  perspective-origin: ${fmt(ox * 100)}% ${fmt(oy * 100)}%;`)
+        }
+      }
+    }
+    if (nodeSpatial?.preserve3d) {
+      classDecls.push('  transform-style: preserve-3d;')
+    }
+    blocks.push(`.anim-${animName} {\n${classDecls.join('\n')}\n}`)
   })
 
   if (clip.tracks.some((t) => t.properties && Object.keys(t.properties).length > 0)) {
@@ -1630,16 +1763,27 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
       decomposeTransform2d(worldMatrixAt(track, sourceFracs[i] * clip.durationMs, p.transform)),
     )
 
-    const fillColor = (p: Pose) => {
+    const solidFill = (p: Pose) => {
       const f = p.fills.find((item) => item.visible && item.kind === 'solid')
-      return f ? f.color : 'none'
+      if (!f) return { color: 'none', opacity: 1 }
+      const op = Number.isFinite(f.opacity) ? Math.min(1, Math.max(0, f.opacity)) : 1
+      return { color: f.color, opacity: op }
     }
-    const strokeInfo = initial.strokes.find((s) => s.visible && s.paint.visible && s.paint.kind === 'solid')
-    const strokeAttrs = strokeInfo
-      ? ` stroke="${xmlEscape(strokeInfo.paint.color)}" stroke-width="${fmt(strokeInfo.width)}"`
-      : ''
+    const solidStroke = (p: Pose) => {
+      const s = p.strokes.find((item) => item.visible && item.paint.visible && item.paint.kind === 'solid')
+      if (!s) return null
+      const op = Number.isFinite(s.paint.opacity) ? Math.min(1, Math.max(0, s.paint.opacity)) : 1
+      return { color: s.paint.color, width: s.width, opacity: op }
+    }
+    const initialFill = solidFill(initial)
+    const initialStroke = solidStroke(initial)
+    if (sampledPoses.some(poseHasActiveSpatial3d)) {
+      warnings.add(`3D spatial transform on "${name}" is not representable in 2D SVG SMIL export and was omitted.`)
+    }
 
     const anims: string[] = []
+    let fillOpacityAnimates = false
+    let strokeOpacityAnimates = false
     const motionPathValid = Boolean(track.motionPath && validateMotionPath(track.motionPath))
     const autoRotateAlongPath = motionPathValid && Boolean(track.motionPath?.orientToPath)
     const baseTransformParts: string[] = []
@@ -1699,15 +1843,50 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
           `    <animate attributeName="opacity" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${opValues}" />`,
         )
       }
-      const fills = sampledPoses.map(fillColor)
+      const fillSamples = sampledPoses.map(solidFill)
+      const fills = fillSamples.map((s) => s.color)
       if (fills.some((c) => c !== fills[0])) {
         anims.push(
           `    <animate attributeName="fill" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${fills.map(xmlEscape).join(';')}" />`,
         )
       }
+      const fillOpacities = fillSamples.map((s) => s.opacity)
+      if (initial.kind !== 'line' && fillSamples.some((s) => s.color !== 'none') && fillOpacities.some((v) => Math.abs(v - fillOpacities[0]) > 1e-3)) {
+        fillOpacityAnimates = true
+        anims.push(
+          `    <animate attributeName="fill-opacity" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${fillOpacities.map((v) => fmt(v)).join(';')}" />`,
+        )
+      }
+      const strokeSamples = sampledPoses.map(solidStroke)
+      if (strokeSamples.some((s) => s !== null)) {
+        const strokeColors = strokeSamples.map((s) => s?.color ?? 'none')
+        if (strokeColors.some((c) => c !== strokeColors[0])) {
+          anims.push(
+            `    <animate attributeName="stroke" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${strokeColors.map(xmlEscape).join(';')}" />`,
+          )
+        }
+        const strokeOpacities = strokeSamples.map((s) => s?.opacity ?? 0)
+        if (strokeOpacities.some((v) => Math.abs(v - strokeOpacities[0]) > 1e-3)) {
+          strokeOpacityAnimates = true
+          anims.push(
+            `    <animate attributeName="stroke-opacity" dur="${dur}"${begin} repeatCount="${repeatCount}" fill="freeze" calcMode="${calcMode}" keyTimes="${keyTimesAttr}"${keySplinesAttr} values="${strokeOpacities.map((v) => fmt(v)).join(';')}" />`,
+          )
+        }
+      }
     }
 
-    const baseFill = xmlEscape(fillColor(initial))
+    const baseFill = xmlEscape(initialFill.color)
+    const fillOpacityAttr =
+      initial.kind !== 'line' && initialFill.color !== 'none' && (initialFill.opacity < 0.9999 || fillOpacityAnimates)
+        ? ` fill-opacity="${fmt(initialFill.opacity)}"`
+        : ''
+    const strokeOpacityAttr =
+      initialStroke && (initialStroke.opacity < 0.9999 || strokeOpacityAnimates)
+        ? ` stroke-opacity="${fmt(initialStroke.opacity)}"`
+        : ''
+    const strokeAttrs = initialStroke
+      ? ` stroke="${xmlEscape(initialStroke.color)}" stroke-width="${fmt(initialStroke.width)}"${strokeOpacityAttr}`
+      : ''
     const baseOpacity = fmt(initial.opacity)
     const shapeAnims = anims.length ? `${anims.join('\n')}\n` : ''
     const idAttr = `id="${xmlEscape(safeIdent(name, `layer-${idx + 1}`))}"`
@@ -1715,14 +1894,14 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
 
     if (initial.kind === 'ellipse') {
       elements.push(
-        `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+        `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${fillOpacityAttr}${strokeAttrs}>\n` +
         `    <ellipse cx="${fmt(initial.width * 0.5)}" cy="${fmt(initial.height * 0.5)}" rx="${fmt(initial.width * 0.5)}" ry="${fmt(initial.height * 0.5)}" />\n` +
         `${shapeAnims}  </g>`,
       )
     } else if (initial.kind === 'text') {
       const fontSize = node?.fontSize ?? 16
       elements.push(
-        `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}">\n` +
+        `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${fillOpacityAttr}${strokeAttrs}>\n` +
         `    <text x="0" y="${fmt(fontSize)}" font-size="${fmt(fontSize)}">${xmlEscape(node?.text ?? '')}</text>\n` +
         `${shapeAnims}  </g>`,
       )
@@ -1733,14 +1912,14 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
       if (geomCommands.length > 0) {
         const d = svgPathFromCurveCommands(geomCommands)
         elements.push(
-          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${fillOpacityAttr}${strokeAttrs}>\n` +
           `    <path d="${xmlEscape(d)}" />\n` +
           `${shapeAnims}  </g>`,
         )
       } else if (net && net.edges.length > 0) {
         const d = svgPathFromNetwork(net)
         elements.push(
-          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${fillOpacityAttr}${strokeAttrs}>\n` +
           `    <path d="${xmlEscape(d)}" />\n` +
           `${shapeAnims}  </g>`,
         )
@@ -1750,7 +1929,7 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
         const pts = regularShapePoints(initial.width, initial.height, count, inner)
         const pointsAttr = pts.map((pt) => `${fmt(pt.x)},${fmt(pt.y)}`).join(' ')
         elements.push(
-          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${fillOpacityAttr}${strokeAttrs}>\n` +
           `    <polygon points="${pointsAttr}" />\n` +
           `${shapeAnims}  </g>`,
         )
@@ -1763,7 +1942,7 @@ export function exportAnimationSvgSmil(doc: DesignDocument, clip: AnimationClip)
       } else {
         const rx = initial.radii[0] > 0 ? ` rx="${fmt(initial.radii[0])}"` : ''
         elements.push(
-          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${strokeAttrs}>\n` +
+          `  <g ${idAttr}${baseTransformAttr} opacity="${baseOpacity}" fill="${baseFill}"${fillOpacityAttr}${strokeAttrs}>\n` +
           `    <rect x="0" y="0" width="${fmt(initial.width)}" height="${fmt(initial.height)}"${rx} />\n` +
           `${shapeAnims}  </g>`,
         )

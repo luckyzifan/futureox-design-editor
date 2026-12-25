@@ -44,6 +44,9 @@ import { hasLogic, validateLogicActions } from './prototype-logic'
 import { isSafePrototypeUrl, prototypeNeedsSchema12, type PrototypeAction } from './prototype'
 type PrototypeEvent = NonNullable<DesignDocument['prototype']>['interactions'][string][number]
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { clearNonLayoutSizing } from './layout-sizing'
+import { isSketchInstanceTintPaint } from './sketch-tint-fills'
+import { readSharedStyleFade } from './sketch-shared-fade'
 import { sanitizeDesignSystemForUnmanaged, sanitizeNodeForUnmanaged } from './unmanaged-colors'
 import { copyReferencedRasterAssets } from './raster-assets'
 
@@ -559,38 +562,65 @@ function shiftIndexedBindings(
   return out
 }
 
-function remapEffectBindings(
+function remapIndexedBindings(
   bindings: Record<string, string> | undefined,
+  prefix: 'fills' | 'effects',
   mapping: ReadonlyMap<number, number>,
 ): Record<string, string> {
   if (!bindings) return {}
   const out: Record<string, string> = {}
+  const head = `${prefix}.`
   for (const [key, value] of Object.entries(bindings)) {
-    if (!key.startsWith('effects.')) continue
-    const rest = key.slice('effects.'.length)
+    if (!key.startsWith(head)) continue
+    const rest = key.slice(head.length)
     const dot = rest.indexOf('.')
     const raw = dot < 0 ? rest : rest.slice(0, dot)
     if (!/^\d+$/.test(raw)) continue
     const mapped = mapping.get(Number(raw))
     if (mapped === undefined) continue
-    out[`effects.${mapped}${dot < 0 ? '' : rest.slice(dot)}`] = value
+    out[`${head}${mapped}${dot < 0 ? '' : rest.slice(dot)}`] = value
   }
   return out
 }
 
-function mergeRemappedEffectBindings(
+function mergeRemappedIndexedBindings(
   target: DesignNode,
+  prefix: 'fills' | 'effects',
   oldMapping: ReadonlyMap<number, number>,
   source: DesignNode,
   sourceMapping: ReadonlyMap<number, number>,
 ) {
+  const head = `${prefix}.`
   const next = {
-    ...Object.fromEntries(Object.entries(target.bindings || {}).filter(([key]) => !key.startsWith('effects.'))),
-    ...remapEffectBindings(target.bindings, oldMapping),
-    ...remapEffectBindings(source.bindings, sourceMapping),
+    ...Object.fromEntries(Object.entries(target.bindings || {}).filter(([key]) => !key.startsWith(head))),
+    ...remapIndexedBindings(target.bindings, prefix, oldMapping),
+    ...remapIndexedBindings(source.bindings, prefix, sourceMapping),
   }
   if (Object.keys(next).length) target.bindings = next
   else delete target.bindings
+}
+
+function markSketchLayerStyleOverridden(
+  target: DesignDocument,
+  node: DesignNode,
+  channel: 'fills' | 'strokes' | 'effects',
+  requireSharedOwnership = false,
+) {
+  const styleId = node.styleRefs?.fills
+  if (!styleId) return
+  const linked = target.designSystem?.styles[styleId]
+  if (linked?.kind !== 'paint') return
+  const shouldOverride =
+    channel === 'fills'
+      ? true
+      : channel === 'strokes'
+        ? (linked.strokes?.length ?? 0) > 0 || (!requireSharedOwnership && !node.styleRefs?.strokes)
+        : (linked.effects?.length ?? 0) > 0 ||
+          readSharedStyleFade(target, styleId) !== undefined ||
+          (!requireSharedOwnership && !node.styleRefs?.effects)
+  if (!shouldOverride) return
+  node.sketchLayerStyleOverridden = true
+  if (target.schemaVersion < 26) target.schemaVersion = 26
 }
 
 function scaleNetworkGeometry(network: Network, sx: number, sy: number): Network {
@@ -815,6 +845,9 @@ export function pasteProperties(
         n.sketchLayerStyleOverridden = true
         if (target.schemaVersion < 26) target.schemaVersion = 26
       } else delete n.sketchLayerStyleOverridden
+    } else {
+      if (keys.includes('strokes')) markSketchLayerStyleOverridden(target, n, 'strokes', true)
+      if (keys.includes('effects')) markSketchLayerStyleOverridden(target, n, 'effects', true)
     }
     if (keys.includes('textStyle')) {
       if (source.sketchTextStyleOverridden) {
@@ -865,6 +898,7 @@ export function pasteImageAsFill(target: DesignDocument, ids: string[], imageUri
     }
     const nextFill: Paint = { ...paint('#ffffff', 'image'), image: imageUri, fit: 'cover' }
     n.fills = [...n.fills, nextFill]
+    markSketchLayerStyleOverridden(target, n, 'fills')
   }
 }
 
@@ -929,6 +963,7 @@ export function pasteSelectiveProperties(
       throw Error('剪贴板中的布局配置无效')
     }
     let applied = 0
+    const parents = allParents(target)
     for (const id of ids) {
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
@@ -945,7 +980,11 @@ export function pasteSelectiveProperties(
         touched = true
       }
       if (layoutInfo.sizing) {
-        n.sizing = cloneValue(layoutInfo.sizing)
+        const parentId = parents.get(id)
+        const parent = parentId ? target.nodes[parentId] : undefined
+        const parentHasLayout = !!parent?.layout && parent.layout.mode !== 'none'
+        const pastedSizing = cloneValue(layoutInfo.sizing)
+        n.sizing = parentHasLayout ? pastedSizing : (clearNonLayoutSizing(pastedSizing) ?? pastedSizing)
         if (n.bindings) {
           for (const key of Object.keys(n.bindings)) {
             if (key === 'sizing' || key.startsWith('sizing.')) delete n.bindings[key]
@@ -1043,28 +1082,52 @@ export function pasteSelectiveProperties(
   remapDesignDependencies(source, deps)
 
   if (isFills) {
-    if (!source.fills.length && mode === 'fills-append') throw Error('剪贴板中没有填充')
+    // Sketch containers store Tint as a reserved `sketch-instance-tint` paint
+    // inside `n.fills`. Never copy a source tint as a regular fill and never
+    // wipe out the destination container's own tint during Fills paste (#6911).
+    const incomingFills = source.fills
+      .map((item, index) => ({ item, index }))
+      .filter(entry => !isSketchInstanceTintPaint(entry.item))
+    if (!incomingFills.length && mode === 'fills-append') throw Error('剪贴板中没有填充')
     for (const id of ids) {
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
       if (n.kind === 'slice') throw Error('切片图层不支持填充')
+      const targetRegular = n.fills
+        .map((item, index) => ({ item, index }))
+        .filter(entry => !isSketchInstanceTintPaint(entry.item))
+      const targetTints = n.fills
+        .map((item, index) => ({ item, index }))
+        .filter(entry => isSketchInstanceTintPaint(entry.item))
+      const oldMapping = new Map<number, number>()
+      const sourceMapping = new Map<number, number>()
       if (mode === 'fills-append') {
-        if (n.fills.length + source.fills.length > MAX_STACK_ITEMS) {
+        if (targetRegular.length + incomingFills.length + targetTints.length > MAX_STACK_ITEMS) {
           throw Error(`填充数量超过上限（${MAX_STACK_ITEMS}），请使用“粘贴并替换填充”`)
         }
-        const offset = n.fills.length
-        const appended: Paint[] = source.fills.map(item => ({ ...cloneValue(item), id: uid() }))
-        n.fills = [...n.fills, ...appended]
-        const shifted = shiftIndexedBindings(source.bindings, 'fills', offset)
-        if (Object.keys(shifted).length) n.bindings = { ...n.bindings, ...shifted }
+        targetRegular.forEach((entry, slot) => oldMapping.set(entry.index, slot))
+        const sourceBase = targetRegular.length
+        incomingFills.forEach((entry, slot) => sourceMapping.set(entry.index, sourceBase + slot))
+        const tintBase = sourceBase + incomingFills.length
+        targetTints.forEach((entry, slot) => oldMapping.set(entry.index, tintBase + slot))
+        n.fills = [
+          ...targetRegular.map(entry => entry.item),
+          ...incomingFills.map(entry => ({ ...cloneValue(entry.item), id: uid() })),
+          ...targetTints.map(entry => entry.item),
+        ]
+        mergeRemappedIndexedBindings(n, 'fills', oldMapping, source, sourceMapping)
       } else {
-        n.fills = source.fills.map(item => ({ ...cloneValue(item), id: uid() }))
-        const nextFillBindings = {
-          ...Object.fromEntries(Object.entries(n.bindings || {}).filter(([k]) => !k.startsWith('fills.'))),
-          ...Object.fromEntries(Object.entries(source.bindings || {}).filter(([k]) => k.startsWith('fills.'))),
+        if (incomingFills.length + targetTints.length > MAX_STACK_ITEMS) {
+          throw Error(`填充数量超过上限（${MAX_STACK_ITEMS}），无法粘贴填充`)
         }
-        if (Object.keys(nextFillBindings).length) n.bindings = nextFillBindings
-        else delete n.bindings
+        incomingFills.forEach((entry, slot) => sourceMapping.set(entry.index, slot))
+        const tintBase = incomingFills.length
+        targetTints.forEach((entry, slot) => oldMapping.set(entry.index, tintBase + slot))
+        n.fills = [
+          ...incomingFills.map(entry => ({ ...cloneValue(entry.item), id: uid() })),
+          ...targetTints.map(entry => entry.item),
+        ]
+        mergeRemappedIndexedBindings(n, 'fills', oldMapping, source, sourceMapping)
         if (source.styleRefs?.fills) {
           n.styleRefs = { ...n.styleRefs, fills: source.styleRefs.fills }
         } else if (n.styleRefs) {
@@ -1139,6 +1202,7 @@ export function pasteSelectiveProperties(
         }
       }
       sanitizePastedStrokeProfiles(n)
+      markSketchLayerStyleOverridden(target, n, 'strokes')
       if (source.variableModes) n.variableModes = { ...n.variableModes, ...cloneValue(source.variableModes) }
       promoteSchemaForNode(target, n, ['strokes', 'strokeWeights'])
     }
@@ -1171,11 +1235,12 @@ export function pasteSelectiveProperties(
       const sourceMapping = new Map<number, number>()
       incoming.forEach((entry, slot) => sourceMapping.set(entry.index, kept.length + slot))
       n.effects = [...kept, ...incoming.map(entry => ({ ...cloneValue(entry.fx), id: uid() }))]
-      mergeRemappedEffectBindings(n, oldMapping, source, sourceMapping)
+      mergeRemappedIndexedBindings(n, 'effects', oldMapping, source, sourceMapping)
       if (!append && n.styleRefs) {
         delete n.styleRefs.effects
         if (!Object.keys(n.styleRefs).length) delete n.styleRefs
       }
+      markSketchLayerStyleOverridden(target, n, 'effects')
       if (source.variableModes) n.variableModes = { ...n.variableModes, ...cloneValue(source.variableModes) }
       promoteSchemaForNode(target, n, ['effects'])
     }
@@ -1205,7 +1270,7 @@ export function pasteSelectiveProperties(
       const sourceMapping = new Map<number, number>()
       incoming.forEach((entry, slot) => sourceMapping.set(entry.index, preservedShadows.length + slot))
       n.effects = [...preservedShadows, ...incoming.map(entry => ({ ...cloneValue(entry.fx), id: uid() }))]
-      mergeRemappedEffectBindings(n, oldMapping, source, sourceMapping)
+      mergeRemappedIndexedBindings(n, 'effects', oldMapping, source, sourceMapping)
       if (hasFade) n.sketchFade = cloneValue(source.sketchFade)
       else delete n.sketchFade
       if (hasSpatial && source.spatial) {
@@ -1225,6 +1290,7 @@ export function pasteSelectiveProperties(
         delete n.styleRefs.effects
         if (!Object.keys(n.styleRefs).length) delete n.styleRefs
       }
+      markSketchLayerStyleOverridden(target, n, 'effects')
       if (source.variableModes) n.variableModes = { ...n.variableModes, ...cloneValue(source.variableModes) }
       promoteSchemaForNode(target, n, ['effects', 'sketchFade', 'spatial'])
     }

@@ -27,6 +27,7 @@ export const EXPORT_PRESET_FORMATS = [
   'webp',
   'avif',
   'svg',
+  'eps',
   'pdf',
   'pdf-vector',
   'tiff',
