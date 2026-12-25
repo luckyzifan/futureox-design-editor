@@ -268,7 +268,7 @@ test('Sketch spring easing exposes mass, stiffness and damping controls with und
   const renderPanel = () => render(<SketchInteractionPanel editor={editor!} doc={editor!.state.doc}
     selection={editor!.state.selection} armed={false} floating />)
   await renderPanel()
-  await setSelect(host.querySelector<HTMLSelectElement>('select[aria-label="Easing"]')!, 'spring')
+  await chooseOption('Easing', 'spring')
   await renderPanel()
   expect(editor.state.doc.prototype?.interactions[button.id][0].actions[0]).toMatchObject({
     easingCurve: 'spring', springPreset: 'custom', springParams: { mass: 1, stiffness: 170, damping: 18 },
