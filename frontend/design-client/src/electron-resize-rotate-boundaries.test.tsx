@@ -643,7 +643,7 @@ for (const graphic of [false, true]) {
   })
 }
 
-test('Sketch Command resize refuses an instance and does not commit an earlier ordinary preview', async () => {
+test('Sketch Command resize crops instance and commits exactly one final preview', async () => {
   interfacePreference.set({ uiMode: 'sketch' })
   const source = node('frame', 300, 80, 120, 80), instance = node('frame', 100, 80, 120, 80)
   source.component = { variants: {}, properties: {} }
@@ -657,10 +657,49 @@ test('Sketch Command resize refuses an instance and does not commit an earlier o
   await act(async () => key('Meta', {}, 'keyup'))
   expect(editor.state.doc.nodes[instance.id].width).toBeCloseTo(160, 8)
   await act(async () => key('Meta', { metaKey: true }))
-  expect(editor.state.doc).toEqual(before)
-  await act(async () => pointer('pointerup', 60, 120, { metaKey: true }))
-  expect(editor.state.doc).toEqual(before)
+  expect(editor.state.doc.nodes[instance.id].width).toBeCloseTo(160, 8)
+  expect(editor.state.doc.nodes[instance.id].transform[4]).toBeCloseTo(60, 8)
+  expect(editor.state.doc.nodes[source.id]).toEqual(before.nodes[source.id])
   expect(editor.canUndo).toBe(false)
+  await act(async () => pointer('pointerup', 60, 120, { metaKey: true }))
+  expect(editor.state.doc.nodes[instance.id].width).toBeCloseTo(160, 8)
+  expect(editor.state.doc.nodes[instance.id].instance?.componentId).toBe(source.id)
+  expect(editor.state.doc.nodes[source.id]).toEqual(before.nodes[source.id])
+  await history(before)
+})
+
+test('Sketch Command resize crops populated instance without moving materialized children or master', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const source = node('frame', 300, 80, 120, 80)
+  const child = node('rectangle', 20, 15, 40, 24)
+  child.constraints = { horizontal: 'scale', vertical: 'scale', referenceWidth: 120, referenceHeight: 80 }
+  source.component = { variants: {}, properties: {} }; source.children = [child.id]
+  await render([source, child], [source.id])
+  let instanceId: string
+  await act(async () => { instanceId = editor.insertComponent(source.id, { x: 100, y: 80 }) })
+  const before = editor.state.doc
+  const instance = before.nodes[instanceId!]
+  expect(instance.children).toHaveLength(1)
+  const instanceChildId = instance.children[0]
+  const childWorld = [...world(instanceChildId)]
+  await act(async () => { editor.load(before); editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false }); editor.select([instanceId!]) })
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.state.doc.nodes[instanceId!].width).toBe(120)
+  const instanceWorld = world(instanceId!)
+  const edgeStart = screen({ x: instanceWorld[4], y: instanceWorld[5] + instance.height / 2 })
+  const edgeEnd = { x: edgeStart.x - 40, y: edgeStart.y }
+  const left = mount.querySelector('[data-testid="resize-edge-3"]')!
+  expect(left).not.toBeNull()
+  await act(async () => pointer('pointerdown', edgeStart.x, edgeStart.y, { metaKey: true }, left))
+  await act(async () => pointer('pointermove', edgeEnd.x, edgeEnd.y, { metaKey: true }))
+  await act(async () => pointer('pointerup', edgeEnd.x, edgeEnd.y, { metaKey: true }))
+  expect(editor.state.doc.nodes[instanceId!].width).toBeCloseTo(160, 8)
+  expect(world(instanceChildId)).toEqual(childWorld)
+  expect(editor.state.doc.nodes[instanceChildId].width).toBe(before.nodes[instanceChildId].width)
+  expect(editor.state.doc.nodes[instanceChildId].height).toBe(before.nodes[instanceChildId].height)
+  expect(editor.state.doc.nodes[source.id]).toEqual(before.nodes[source.id])
+  expect(editor.state.doc.nodes[child.id]).toEqual(before.nodes[child.id])
+  await history(before)
 })
 
 for(const keyName of ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown']) for(const large of [false,true]) {
