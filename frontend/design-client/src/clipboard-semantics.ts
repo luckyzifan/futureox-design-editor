@@ -9,6 +9,7 @@ import type { AnimationClip } from './animation'
 import { MOTION_TRACKS_SCHEMA, supportsPathTrim } from './motion-tracks'
 import { remapPrototypeClipIds } from './prototype-clip-remap'
 import { isSketchHotspot } from './sketch-hotspot'
+import { remapLinkedTextPathSource } from './text-path-link'
 
 export type ClipboardSemantics = {
   prototype?: Prototype
@@ -68,6 +69,25 @@ export function applyPasteReplaceSemantics(doc: DesignDocument, oldId: string, n
   remapPasteReplacePrototypeTarget(doc, oldId, newId)
   const oldNode = doc.nodes[oldId], newNode = doc.nodes[newId]
   if (!oldNode || !newNode) return
+
+  // 0. Migrate outbound prototype interactions from `oldId` to `newId` (for
+  // non-slice replacements) without clobbering interactions already carried by
+  // the pasted replacement node.
+  const oldInteractions = doc.prototype?.interactions?.[oldId]
+  if (doc.prototype && oldInteractions?.length && newNode.kind !== 'slice') {
+    const clonedOld = cloneValue(oldInteractions)
+    const existing = doc.prototype.interactions[newId]
+    if (!existing?.length) {
+      doc.prototype.interactions[newId] = clonedOld
+    } else {
+      const existingTriggers = new Set(existing.map(event => event.trigger))
+      const inherited = clonedOld.filter(event => !existingTriggers.has(event.trigger))
+      if (inherited.length) {
+        doc.prototype.interactions[newId] = [...cloneValue(existing), ...inherited]
+      }
+    }
+    delete doc.prototype.interactions[oldId]
+  }
 
   // 1. Preserve mask role & mask chain boundaries when replacement kind supports masking.
   if (oldNode.mask) {
@@ -190,6 +210,16 @@ export function applyPasteReplaceSemantics(doc: DesignDocument, oldId: string, n
       remapPatternStrokes(style.strokes)
     }
   }
+
+  // 5. Remap attached reviews (Dev Mode annotations & node-pinned comments) to `newId`.
+  if (doc.reviews?.length) {
+    for (const review of doc.reviews) {
+      if (review.nodeId === oldId) review.nodeId = newId
+    }
+  }
+
+  // 6. Remap same-page linked text-on-path source bindings when `newId` is a valid path shape.
+  remapLinkedTextPathSource(doc, oldId, newId)
 }
 
 /** Renderable native reaction records, never raw imported FIG action records. */

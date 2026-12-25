@@ -37,6 +37,12 @@ function boundedImageValue(value) {
   return value.length <= 512 ? value : null
 }
 
+function findImageFill(fills) {
+  if (!Array.isArray(fills)) return undefined
+  return fills.find(fill => isRecord(fill) && fill.kind === 'image' && fill.visible !== false)
+    ?? fills.find(fill => isRecord(fill) && fill.kind === 'image')
+}
+
 export async function readSymbolOverrides(operation, available, args, context, terminalSignal) {
   if (!isRecord(args) || Object.keys(args).some(key => !Object.hasOwn(symbolOverrides.inputSchema.properties, key)) ||
       !validId(args.targetDocumentID) || !validId(args.instanceID) ||
@@ -142,12 +148,11 @@ export async function readSymbolOverrides(operation, available, args, context, t
           storedText: hasStored ? saved.text : null, storedValue: hasStored ? saved.text : null })
         if (limit) return { error: limit }
       }
-      const imageFill = Array.isArray(field.fills)
-        ? field.fills.find(fill => isRecord(fill) && fill.kind === 'image') : undefined
+      const imageFill = findImageFill(field.fills)
       if (imageFill) {
         const sourceImage = boundedImageValue(imageFill.image)
         const storedFills = Object.hasOwn(saved, 'fills') && Array.isArray(saved.fills) ? saved.fills : undefined
-        const storedFill = storedFills?.find(fill => isRecord(fill) && fill.kind === 'image')
+        const storedFill = findImageFill(storedFills)
         const storedImage = storedFill ? boundedImageValue(storedFill.image) : null
         const limit = push({ sourceLayerID: layerId, templateKey: pathKey, name: field.name, property: 'image',
           sourceValue: sourceImage, storedValue: storedImage, editableInSource: !disabled('image') })
@@ -178,13 +183,14 @@ export async function readSymbolOverrides(operation, available, args, context, t
         }
       }
       if (isRecord(field.instance) && validId(field.instance.componentId)) {
-        const hasSwap = typeof saved.swapComponent === 'string'
+        const hasSwap = Object.hasOwn(saved, 'swapComponent') && saved.swapComponent !== undefined && saved.swapComponent !== null
         if (hasSwap && !validId(saved.swapComponent)) return { error: invalidSnapshot() }
+        const targetComponentId = hasSwap ? saved.swapComponent : field.instance.componentId
         const limit = push({ sourceLayerID: layerId, templateKey: pathKey, name: field.name, property: 'symbolID',
           sourceValue: field.instance.componentId, storedValue: hasSwap ? saved.swapComponent : null,
           editableInSource: !disabled('symbolID') })
         if (limit) return { error: limit }
-        const nested = await visitComponent(field.instance.componentId, pathKey, depth + 1, activeSet)
+        const nested = await visitComponent(targetComponentId, pathKey, depth + 1, activeSet)
         if (nested.error) return nested
       } else if (Array.isArray(field.children) && field.children.length) {
         for (const nestedId of field.children) {

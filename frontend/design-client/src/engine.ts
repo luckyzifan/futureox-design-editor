@@ -45,7 +45,7 @@ export { strokeHasInk } from './stroke-ink'
 import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
 import { validColor } from './color'
-import { copyReferencedRasterAssets } from './raster-assets'; import { cleanupDeletedDocumentReferences } from './pattern-source-cleanup'; import { produceTextPathSyncedDraft } from './text-path-link'
+import { copyReferencedRasterAssets } from './raster-assets'; import { cleanupDeletedDocumentReferences } from './pattern-source-cleanup'; import { produceTextPathSyncedDraft, reconcilePostLayoutTextPaths } from './text-path-link'
 import { sanitizeDocumentColorsForUnmanaged } from './unmanaged-colors'
 import { clearWholeTextRunColor } from './text'
 import type { PaintColorTarget, SolidFillDraft, PropertyPreviewLease, PropertyPreviewResult, PropertyPreviewBoundary } from './property-preview'
@@ -1516,7 +1516,7 @@ export class Editor {
         this.publicationValid(before.doc) && independentStrokeAppend(before.doc, d, selection[0])
       const resolvedLayout = local || certifiedPose || strokeAppend || (scope && !scope.layout)
         ? d : kernelLayout(d, before.doc, false, paused, this.state.page)
-      const laid = paused ? rebasePausedSmartLayouts(before.doc, resolvedLayout) : resolvedLayout
+      const laid = reconcilePostLayoutTextPaths(d, paused ? rebasePausedSmartLayouts(before.doc, resolvedLayout) : resolvedLayout, next => kernelLayout(next, before.doc, false, paused, this.state.page), paused ? next => rebasePausedSmartLayouts(before.doc, next) : undefined)
       const hinted = pageLimitedEditIds(laid)
       const validationIds = !scope ? undefined : hinted ?? (!scope.layout || local ? scope.ids : undefined)
       const laidWitness = !certifiedIds && !validationIds ? documentTransitionNodeIds(before.doc, laid) : undefined
@@ -3216,7 +3216,7 @@ export class Editor {
     this.change('移除内容插槽', d => ComponentSlots.removeSlot(d, componentId, slotId))
   }
   assignComponentSlot(instanceId: string, slotId: string, roots: string[] | null) {
-    if (!this.isInstanceLocked(instanceId)) this.change('设置插槽内容', d => ComponentSlots.assignSlot(d, instanceId, slotId, roots))
+    if (!this.isInstanceLocked(instanceId)) return this.change('设置插槽内容', d => ComponentSlots.assignSlot(d, instanceId, slotId, roots))
   }
   setComponentProperty(id: string, key: string, value: string | boolean) {
     if (this.isInstanceLocked(id)) return
@@ -3995,7 +3995,7 @@ export class Editor {
       const removed:DesignNode[]=[]
       const visit=(id:string)=>{removed.push(before.nodes[id]);before.nodes[id].children.forEach(visit)}
       targets.forEach(visit)
-      try{captureClipboardSemantics(before,removed,targets,{cut:true,replaceRootTargets})}catch{this.notify('粘贴替换无法保留关联图层或原型引用，请检查替换目标');return}
+      try{captureClipboardSemantics(before,removed,targets,{cut:true,external:false,replaceRootTargets})}catch{this.notify('粘贴替换无法保留关联图层或原型引用，请检查替换目标');return}
     }
     this.begin(replace ? '粘贴替换' : inPlace ? '粘贴到原位' : '粘贴到选中容器')
     const selection:string[]=[]

@@ -503,9 +503,11 @@ test('get_symbol_overrides reads more than 12 text children plus image, style, v
   nodes.set('nested', { id: 'nested', kind: 'frame', name: 'Nested', componentKey: 'nested', parentId: 'component', children: [],
     instance: { componentId: 'inner-component', overrides: {}, propertyValues: {} } })
   nodes.set('inner-text', { id: 'inner-text', kind: 'text', name: 'Inner', text: 'Inner source', componentKey: 'inner', parentId: 'inner-component', children: [] })
+  nodes.set('swapped-text', { id: 'swapped-text', kind: 'text', name: 'Swapped Inner', text: 'Swapped source', componentKey: 'inner', parentId: 'swapped-component', children: [] })
   const sourceChildren = [...children, 'image', 'styled', 'nested']
   const template = Object.fromEntries(sourceChildren.flatMap(id => { const key = nodes.get(id).componentKey; return key && key !== id ? [[id, id], [key, id]] : [[id, id]] }))
   const componentTemplate = { 'inner': 'inner-text' }
+  const swappedTemplate = { 'inner': 'swapped-text' }
   const operation = {
     target: { documentId: doc.id, session: 5 },
     listTools: () => ['design_document_get', 'design_node_get', 'design_component_get'].map(name => ({ name })),
@@ -528,6 +530,7 @@ test('get_symbol_overrides reads more than 12 text children plus image, style, v
       if (name === 'design_component_get') {
         if (args.params.componentId === 'component') return { ...base, result: { id: 'component', component: { disabledOverrides: [] }, children: sourceChildren, template } }
         if (args.params.componentId === 'inner-component') return { ...base, result: { id: 'inner-component', component: { disabledOverrides: [] }, children: ['inner-text'], template: componentTemplate } }
+        if (args.params.componentId === 'swapped-component') return { ...base, result: { id: 'swapped-component', component: { disabledOverrides: [] }, children: ['swapped-text'], template: swappedTemplate } }
         return { ok: false, error: { code: 'not_found' } }
       }
       return { ok: false, error: { code: 'unsupported_method' } }
@@ -545,6 +548,188 @@ test('get_symbol_overrides reads more than 12 text children plus image, style, v
   assert.equal(result.result.rows.find(row => row.templateKey === 'styled' && row.property === 'colorVariable').storedValue, 'color-override')
   assert.equal(result.result.rows.find(row => row.templateKey === 'nested' && row.property === 'symbolID').storedValue, 'swapped-component')
   assert.equal(result.result.rows.find(row => row.templateKey === 'nested/inner').storedText, 'Nested changed')
+  assert.equal(result.result.rows.find(row => row.templateKey === 'nested/inner').sourceLayerID, 'swapped-text')
+})
+
+test('#7248 get_symbol_overrides traverses swapped nested component trees, protects cycles/missing targets, and prefers visible image fills', async () => {
+  const makeFixture = ({ overrides, components, nodes }) => {
+    const operation = {
+      target: { documentId: doc.id, session: 7 },
+      listTools: () => ['design_document_get', 'design_node_get', 'design_component_get'].map(name => ({ name })),
+      callTool: async (name, args) => {
+        const base = { ok: true, documentId: doc.id, session: 7, revision: 11 }
+        if (name === 'design_node_get') {
+          const id = args.params.id
+          if (id === 'card-inst') {
+            return {
+              ...base,
+              result: {
+                node: {
+                  id: 'card-inst', kind: 'frame', name: 'Card Instance', instanceOrigin: null,
+                  instance: { componentId: 'card-comp', overrides, propertyValues: {} },
+                },
+                parentId: 'page',
+              },
+            }
+          }
+          const found = nodes.get(id)
+          return found ? { ...base, result: { node: found.node, parentId: found.parentId } } : { ok: false, error: { code: 'not_found' } }
+        }
+        if (name === 'design_component_get') {
+          const comp = components.get(args.params.componentId)
+          return comp ? { ...base, result: comp } : { ok: false, error: { code: 'not_found' } }
+        }
+        return { ok: false, error: { code: 'unsupported_method' } }
+      },
+    }
+    return new SketchCompatibilityBackend({ connect: async () => operation })
+  }
+
+  // 1. Nested component swap (icon-a -> icon-b) exposes icon-b children & saved overrides, omitting stale icon-a rows,
+  //    and skips hidden image fills when visible image fills exist.
+  const nodes = new Map([
+    ['k-icon', {
+      parentId: 'card-comp',
+      node: {
+        id: 'k-icon', kind: 'frame', name: 'Icon Slot', componentKey: 'k-icon', children: [],
+        instance: { componentId: 'icon-a', overrides: {}, propertyValues: {} },
+      },
+    }],
+    ['k-photo', {
+      parentId: 'card-comp',
+      node: {
+        id: 'k-photo', kind: 'rectangle', name: 'Avatar', componentKey: 'k-photo', children: [],
+        fills: [
+          { kind: 'image', visible: false, image: 'hidden-source-img' },
+          { kind: 'image', visible: true, image: 'visible-source-img' },
+        ],
+      },
+    }],
+    ['k-hidden-only', {
+      parentId: 'card-comp',
+      node: {
+        id: 'k-hidden-only', kind: 'rectangle', name: 'Hidden Fallback', componentKey: 'k-hidden-only', children: [],
+        fills: [{ kind: 'image', visible: false, image: 'only-hidden-img' }],
+      },
+    }],
+    ['k-label-a', {
+      parentId: 'icon-a',
+      node: { id: 'k-label-a', kind: 'text', name: 'Label A', text: 'DefaultA', componentKey: 'k-label-a', children: [] },
+    }],
+    ['k-label-b', {
+      parentId: 'icon-b',
+      node: { id: 'k-label-b', kind: 'text', name: 'Label B', text: 'DefaultB', componentKey: 'k-label-b', children: [] },
+    }],
+    ['k-deep-slot', {
+      parentId: 'icon-b',
+      node: {
+        id: 'k-deep-slot', kind: 'frame', name: 'Deep Slot', componentKey: 'k-deep-slot', children: [],
+        instance: { componentId: 'leaf-a', overrides: {}, propertyValues: {} },
+      },
+    }],
+    ['k-leaf-a', {
+      parentId: 'leaf-a',
+      node: { id: 'k-leaf-a', kind: 'text', name: 'Leaf A', text: 'LeafDefaultA', componentKey: 'k-leaf-a', children: [] },
+    }],
+    ['k-leaf-b', {
+      parentId: 'leaf-b',
+      node: { id: 'k-leaf-b', kind: 'text', name: 'Leaf B', text: 'LeafDefaultB', componentKey: 'k-leaf-b', children: [] },
+    }],
+  ])
+  const components = new Map([
+    ['card-comp', {
+      id: 'card-comp', component: { disabledOverrides: [] },
+      children: ['k-icon', 'k-photo', 'k-hidden-only'],
+      template: { 'k-icon': 'k-icon', 'k-photo': 'k-photo', 'k-hidden-only': 'k-hidden-only' },
+    }],
+    ['icon-a', { id: 'icon-a', component: { disabledOverrides: [] }, children: ['k-label-a'], template: { 'k-label-a': 'k-label-a' } }],
+    ['icon-b', {
+      id: 'icon-b', component: { disabledOverrides: [] },
+      children: ['k-label-b', 'k-deep-slot'],
+      template: { 'k-label-b': 'k-label-b', 'k-deep-slot': 'k-deep-slot' },
+    }],
+    ['leaf-a', { id: 'leaf-a', component: { disabledOverrides: [] }, children: ['k-leaf-a'], template: { 'k-leaf-a': 'k-leaf-a' } }],
+    ['leaf-b', { id: 'leaf-b', component: { disabledOverrides: [] }, children: ['k-leaf-b'], template: { 'k-leaf-b': 'k-leaf-b' } }],
+  ])
+
+  const facade = makeFixture({
+    nodes,
+    components,
+    overrides: {
+      'k-icon': { swapComponent: 'icon-b' },
+      'k-icon/k-label-b': { text: 'OverriddenOnIconB' },
+      'k-icon/k-deep-slot': { swapComponent: 'leaf-b' },
+      'k-icon/k-deep-slot/k-leaf-b': { text: 'DeepLeafOverride' },
+      'k-photo': {
+        fills: [
+          { kind: 'image', visible: false, image: 'hidden-override-img' },
+          { kind: 'image', visible: true, image: 'visible-override-img' },
+        ],
+      },
+    },
+  })
+  const res = await facade.callTool('get_symbol_overrides', {
+    targetDocumentID: doc.id, instanceID: 'card-inst', expectedSession: 7, expectedRevision: 11,
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.result.rows.find(r => r.templateKey === 'k-icon' && r.property === 'symbolID')?.sourceValue, 'icon-a')
+  assert.equal(res.result.rows.find(r => r.templateKey === 'k-icon' && r.property === 'symbolID')?.storedValue, 'icon-b')
+  assert.equal(res.result.rows.find(r => r.templateKey === 'k-icon/k-label-a'), undefined)
+  assert.deepEqual(
+    res.result.rows.find(r => r.templateKey === 'k-icon/k-label-b'),
+    {
+      sourceLayerID: 'k-label-b',
+      templateKey: 'k-icon/k-label-b',
+      name: 'Label B',
+      property: 'stringValue',
+      sourceText: 'DefaultB',
+      sourceValue: 'DefaultB',
+      editableInSource: true,
+      storedText: 'OverriddenOnIconB',
+      storedValue: 'OverriddenOnIconB',
+    },
+  )
+  assert.equal(res.result.rows.find(r => r.templateKey === 'k-icon/k-deep-slot/k-leaf-a'), undefined)
+  assert.equal(res.result.rows.find(r => r.templateKey === 'k-icon/k-deep-slot/k-leaf-b')?.storedText, 'DeepLeafOverride')
+  assert.equal(res.result.rows.find(r => r.templateKey === 'k-photo' && r.property === 'image')?.sourceValue, 'visible-source-img')
+  assert.equal(res.result.rows.find(r => r.templateKey === 'k-photo' && r.property === 'image')?.storedValue, 'visible-override-img')
+  assert.equal(res.result.rows.find(r => r.templateKey === 'k-hidden-only' && r.property === 'image')?.sourceValue, 'only-hidden-img')
+
+  // 2. Cycle protection when swapped component references an ancestor component.
+  const cyclicFacade = makeFixture({
+    nodes,
+    components,
+    overrides: { 'k-icon': { swapComponent: 'card-comp' } },
+  })
+  const cyclicRes = await cyclicFacade.callTool('get_symbol_overrides', {
+    targetDocumentID: doc.id, instanceID: 'card-inst', expectedSession: 7, expectedRevision: 11,
+  })
+  assert.equal(cyclicRes.ok, true)
+  assert.equal(cyclicRes.result.rows.find(r => r.templateKey === 'k-icon')?.storedValue, 'card-comp')
+  assert.equal(cyclicRes.result.rows.find(r => r.templateKey === 'k-icon/k-label-a'), undefined)
+
+  // 3. Missing swapped component fails closed; invalid non-string or empty swapComponent fails closed.
+  const missingFacade = makeFixture({
+    nodes,
+    components,
+    overrides: { 'k-icon': { swapComponent: 'missing-comp' } },
+  })
+  const missingRes = await missingFacade.callTool('get_symbol_overrides', {
+    targetDocumentID: doc.id, instanceID: 'card-inst', expectedSession: 7, expectedRevision: 11,
+  })
+  assert.equal(missingRes.ok, false)
+  assert.equal(missingRes.error.code, 'overrides_unavailable')
+
+  const invalidSwapFacade = makeFixture({
+    nodes,
+    components,
+    overrides: { 'k-icon': { swapComponent: '' } },
+  })
+  const invalidSwapRes = await invalidSwapFacade.callTool('get_symbol_overrides', {
+    targetDocumentID: doc.id, instanceID: 'card-inst', expectedSession: 7, expectedRevision: 11,
+  })
+  assert.equal(invalidSwapRes.ok, false)
+  assert.equal(invalidSwapRes.error.code, 'invalid_override_snapshot')
 })
 
 

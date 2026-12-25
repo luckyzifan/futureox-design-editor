@@ -231,10 +231,73 @@ function nodePageId(doc: DesignDocument, id: string, parents: Map<string, string
   return undefined
 }
 
+function applyResolvedTextPath(
+  node: DesignNode,
+  resolved: { network: Network; transform: DesignNode['transform']; width: number; height: number },
+): boolean {
+  if (!node.textPath) return false
+  let changed = false
+  if (JSON.stringify(node.textPath.network) !== JSON.stringify(resolved.network)) {
+    node.textPath.network = resolved.network
+    changed = true
+  }
+  if (matrixDiffers(node.transform, resolved.transform)) {
+    node.transform = resolved.transform
+    changed = true
+  }
+  const unbind: string[] = []
+  if (Math.abs(node.width - resolved.width) > 1e-9 || node.bindings?.width !== undefined) {
+    node.width = resolved.width
+    unbind.push('width')
+    changed = true
+  }
+  if (Math.abs(node.height - resolved.height) > 1e-9 || node.bindings?.height !== undefined) {
+    node.height = resolved.height
+    unbind.push('height')
+    changed = true
+  }
+  if (unbind.length) unbindNodeProperties(node, unbind)
+  return changed
+}
+
+/** Retarget same-page linked text-on-path layers from `oldId` to `newId` during
+ * one-to-one replacement (Paste to Replace) when `newId` is a valid continuous
+ * path source, immediately updating path geometry to match the new source. */
+export function remapLinkedTextPathSource(doc: DesignDocument, oldId: string, newId: string): void {
+  const newSource = doc.nodes[newId]
+  if (!pathShapeSource(newSource)) return
+  const linked: DesignNode[] = []
+  for (const node of Object.values(doc.nodes)) {
+    if (node.kind !== 'text' || !node.textPath || node.id === oldId || node.id === newId) continue
+    if (linkedTextPathSourceId(node) === oldId) linked.push(node)
+  }
+  if (!linked.length) return
+  const parents = allParents(doc)
+  const newSourcePage = nodePageId(doc, newId, parents)
+  if (!newSourcePage) return
+  const baseNetwork = sourceNetwork(newSource)
+  if (!baseNetwork) return
+  for (const node of linked) {
+    if (isProtectedLinkedTarget(doc, node, parents)) continue
+    const textPage = nodePageId(doc, node.id, parents)
+    if (!textPage || textPage !== newSourcePage) continue
+    const textParent = ownerParent(doc, node.id, parents)
+    const resolved = resolveLinkedTextPath(doc, newSource, parents, textParent, baseNetwork)
+    if (!resolved) continue
+    linkTextPathToSource(node, newId)
+    applyResolvedTextPath(node, resolved)
+  }
+}
+
 /** Keep linked text-on-path layers in sync with their source shape in the same
  * editor transaction. The stored network remains the last valid snapshot when
  * the source is removed, so detaching never loses the displayed path. */
-export function syncLinkedTextPaths(before: DesignDocument, draft: DesignDocument) {
+export function syncLinkedTextPaths(
+  before: DesignDocument,
+  draft: DesignDocument,
+  syncedIds?: string[],
+  checkTextParentShift = false,
+) {
   const texts: { id: string; node: DesignNode; sourceId: string }[] = []
   for (const [id, node] of Object.entries(draft.nodes)) {
     if (node.kind !== 'text' || !node.textPath || node.locked || node.instance || node.instanceOrigin) continue
@@ -256,25 +319,51 @@ export function syncLinkedTextPaths(before: DesignDocument, draft: DesignDocumen
     const textPage = nodePageId(draft, node.id, draftParents)
     const sourcePage = nodePageId(draft, sourceId, draftParents)
     if (!textPage || !sourcePage || textPage !== sourcePage) continue
-    if (!sourceChanged(before, draft, sourceId, beforeParents, draftParents)) continue
     const textParent = ownerParent(draft, node.id, draftParents)
+    const textParentMoved = checkTextParentShift && !!textParent && !!before.nodes[textParent] &&
+      matrixDiffers(worldMatrix(before, textParent, beforeParents), worldMatrix(draft, textParent, draftParents))
+    if (!textParentMoved && !sourceChanged(before, draft, sourceId, beforeParents, draftParents)) continue
     const resolved = resolveLinkedTextPath(draft, source, draftParents, textParent)
     if (!resolved) continue
-    if (JSON.stringify(node.textPath.network) !== JSON.stringify(resolved.network)) {
-      node.textPath.network = resolved.network
-    }
-    if (matrixDiffers(node.transform, resolved.transform)) node.transform = resolved.transform
-    const unbind: string[] = []
-    if (Math.abs(node.width - resolved.width) > 1e-9 || node.bindings?.width !== undefined) {
-      node.width = resolved.width
-      unbind.push('width')
-    }
-    if (Math.abs(node.height - resolved.height) > 1e-9 || node.bindings?.height !== undefined) {
-      node.height = resolved.height
-      unbind.push('height')
-    }
-    if (unbind.length) unbindNodeProperties(node, unbind)
+    if (applyResolvedTextPath(node, resolved)) syncedIds?.push(node.id)
   }
+}
+
+/** Re-sync linked text-on-path layers after `kernelLayout` resolves variable
+ * modes, variable edits, auto-layout sizing, or constraints on source shapes,
+ * running one convergence layout pass when safe so components and layout
+ * receipts stay consistent. */
+export function reconcilePostLayoutTextPaths(
+  preLayout: DesignDocument,
+  laid: DesignDocument,
+  runLayout: (doc: DesignDocument) => DesignDocument,
+  reapplyPaused?: (doc: DesignDocument) => DesignDocument,
+): DesignDocument {
+  if (laid === preLayout) return laid
+  let hasLinked = false
+  for (const node of Object.values(laid.nodes)) {
+    if (node.kind === 'text' && node.textPath && linkedTextPathSourceId(node)) {
+      hasLinked = true
+      break
+    }
+  }
+  if (!hasLinked) return laid
+  const syncedIds: string[] = []
+  const synced = produceDocumentDraft(laid, draft => {
+    syncLinkedTextPaths(preLayout, draft, syncedIds, true)
+  })
+  if (!syncedIds.length || synced === laid) return laid
+  const parents = allParents(synced)
+  const hasFlowSyncedText = syncedIds.some(id => {
+    const node = synced.nodes[id]
+    if (!node || node.sizing?.absolute) return false
+    const parentId = parents.get(id)
+    const parent = parentId ? synced.nodes[parentId] : undefined
+    return !!parent?.layout && parent.layout.mode !== 'none'
+  })
+  if (hasFlowSyncedText) return synced
+  const converged = runLayout(synced)
+  return reapplyPaused ? reapplyPaused(converged) : converged
 }
 
 /** Wrap an engine draft recipe so linked path text follows source geometry in

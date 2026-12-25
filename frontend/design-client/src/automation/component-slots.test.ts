@@ -79,7 +79,8 @@ test('variant name migration keeps owned IDs and allows structural child editing
   expect(call('component.removeSlot', { componentId: variant, slotId: 'alternate' }).ok).toBe(false)
   expect(e.state.doc).toBe(before)
   { const result = call('node.delete', { ids: [content.id] }); expect(result.ok, JSON.stringify(result)).toBe(true) }
-  expect(e.state.doc.nodes[instanceId].instance!.slotContents).toEqual({ alternate: [] })
+  expect(e.state.doc.nodes[instanceId].instance?.slotContents).toBeUndefined()
+  expect(call('component.removeSlot', { componentId: variant, slotId: 'alternate' }).ok).toBe(true)
 })
 test('locked subtree and foreign slot content are rejected atomically', () => {
   const { e, call, main, instanceId, content, child } = fixture()
