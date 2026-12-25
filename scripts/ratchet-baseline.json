@@ -8,8 +8,8 @@
     "design-studio/crates/design-kernel/src/fig.rs": 3898,
     "design-studio/crates/design-kernel/src/fig/components.rs": 3936,
     "design-studio/crates/design-kernel/src/fig/export.rs": 4463,
-    "design-studio/crates/design-kernel/src/font.rs": 4993,
-    "design-studio/crates/design-kernel/src/gpu.rs": 6953,
+    "design-studio/crates/design-kernel/src/font.rs": 4963,
+    "design-studio/crates/design-kernel/src/gpu.rs": 5946,
     "design-studio/crates/design-kernel/src/interop/convert.rs": 4368,
     "design-studio/crates/design-kernel/src/interop/sketch_export.rs": 6277,
     "design-studio/crates/design-kernel/src/layout.rs": 3204,
@@ -20,8 +20,8 @@
     "design-studio/crates/design-kernel/src/scene.rs": 4183,
     "design-studio/crates/design-kernel/src/wasm.rs": 3676,
     "frontend/design-client/src/App.tsx": 4230,
-    "frontend/design-client/src/Canvas.tsx": 6979,
-    "frontend/design-client/src/engine.ts": 5087,
+    "frontend/design-client/src/Canvas.tsx": 6971,
+    "frontend/design-client/src/engine.ts": 5072,
     "frontend/design-client/src/kernel/ProgressiveSurface.tsx": 4788,
     "frontend/design-client/src/kernel/gpu/renderer.ts": 8666,
     "frontend/design-client/src/kernel/gpu/webgpu.ts": 4951,
@@ -30,20 +30,20 @@
     "frontend/design-desktop/src/main.mjs": 3289
   },
   "counts": {
-    "client-inline-locale-branch": 972,
+    "client-inline-locale-branch": 970,
     "host-inline-locale-branch": 14,
     "client-raw-kernel-binding-import": 65,
     "client-notify-without-status": 264,
-    "client-non-null-assertion": 2135,
-    "client-empty-catch": 250,
+    "client-non-null-assertion": 2125,
+    "client-empty-catch": 249,
     "client-quoted-kernel-error-code": 0,
-    "test-vi-stub-global": 2060,
+    "test-vi-stub-global": 2057,
     "test-jsdom-construction": 262,
     "test-jsdom-type-suppression": 343,
     "kernel-use-super-glob": 27,
     "rust-allow-too-many-arguments": 43,
     "rust-stringly-error": 534,
     "rust-quoted-kernel-error-code": 2,
-    "rust-sketch-binding-key-literal": 346
+    "rust-sketch-binding-key-literal": 345
   }
 }
