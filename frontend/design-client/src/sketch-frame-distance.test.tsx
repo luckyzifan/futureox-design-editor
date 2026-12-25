@@ -135,7 +135,16 @@ test('Figma keeps frame X/Y without Sketch edge fields, and a rotated group stay
     expect(Number(field('X').value)).toBe(263)
     expect(Number(field('Y').value)).toBe(225.6)
     expect(document.querySelector('input[aria-label="距画框右边"]')).toBeNull()
-    expect(document.querySelector('[aria-label="父画板尺寸约束"]')).toBeNull()
+    const figmaPins = document.querySelector<HTMLElement>('details.figma-constraints-disclosure [role="group"][aria-label="父画板尺寸约束"]')
+    expect(figmaPins).not.toBeNull()
+    const rightPin = figmaPins!.querySelector<HTMLButtonElement>('button[aria-label="右侧"]')
+    expect(rightPin).not.toBeNull()
+    const prior = editor.state.doc
+    await act(async () => { rightPin!.click() })
+    expect(editor.state.doc.nodes[image.id].constraints?.horizontal).toBe('end')
+    expect(editor.state.doc.nodes[image.id].transform).toEqual(prior.nodes[image.id].transform)
+    await act(async () => editor.undo())
+    expect(editor.state.doc).toEqual(prior)
     const rotated = node('group', 10, 20, 30, 30)
     rotated.transform = [0, 1, -1, 0, 10, 20]
     const child = node('rectangle', 5, 6, 8, 9)
