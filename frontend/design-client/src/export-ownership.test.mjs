@@ -13,6 +13,8 @@ import { registerPendingEdit, hasPendingEdits } from './pending-edits.ts'
 import { beginEditorAction } from './editor-action-route.ts'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics.ts'
 import { normalizeMatteHex } from './export-transcode.ts'
+import { supportsArtboardBatchFormat } from './export-panel-scale.ts'
+import { uniqueExportPath } from './export-names.ts'
 import { desktopPet } from './desktop-pet.ts'
 
 function deferred() {
@@ -76,19 +78,23 @@ function harness() {
   }]))
   const context = vm.createContext({ exports: owner, editor, loadExportModule, commitExportEdits, sdrToneMap: 'clip',
     beginEditorAction, CanvasAction, ActionSource, ActionOutcome, ActionReason, desktopPet,
-    request: { current: null }, kind: 'selection', format: 'png', gamut: 'srgb', figmaTarget: 'document',
+    request: { current: null }, sketchAppearancePrompt: { current: null }, kind: 'selection', format: 'png', gamut: 'srgb', figmaTarget: 'document',
     producedKey: { current: '' }, jpegQuality: 100, svgScale: '1', precision: '',
     pngDepth: 8, exportArtboards: false, separateArtboardsActive: false, chosenArtboards: null, uiMode: 'figma', locale: 'zh-CN',
     compression: 'none', textMode: 'outlines', embedFonts: false,
+    svgIncludeId: false, svgSimplifyStroke: true,
     transparentBackground: false, jpegMatteColor: '#ffffff', webpLossless: true, webpQuality: 90,
+    saveForWeb: false, interlacePng: false, progressiveJpeg: false, dimensionScales: [],
+    supportsArtboardBatchFormat, uniqueExportPath,
     selectedSliceTransform: undefined, selectedSliceId: '', selectedSliceInfo: undefined,
-    sliceGroupOnly: false, sliceUseBg: false, sliceBgColor: '#ffffff', normalizeMatteHex,
+    sliceGroupOnly: false, sliceSpecifiedOnly: false, sliceIncludedIds: [],
+    sliceUseBg: false, sliceBgColor: '#ffffff', normalizeMatteHex,
     get effectiveJpegMatteColor() {
       return this.format === 'jpeg' && this.kind === 'slice' && this.sliceUseBg
         ? normalizeMatteHex(this.sliceBgColor)
         : normalizeMatteHex(this.jpegMatteColor)
     },
-    needsCustomJpegTranscode: () => false, needsLossyWebpTranscode: () => false,
+    needsCustomJpegTranscode: () => false, needsCustomPngTranscode: () => false, needsLossyWebpTranscode: () => false,
     selectionExportTarget: (_doc, selection) => ({ kind: 'selection', nodeIds: [...selection] }),
     sliceRegionTarget: (_doc, bounds, opts) => ({ kind: 'region', ...bounds, ...opts }),
     reportDesktopProgress() {}, setRevealToken() {},

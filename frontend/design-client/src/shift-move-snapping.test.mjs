@@ -5,6 +5,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import vm from 'node:vm'
 import { dragThresholdPassed } from './canvas-pointer-intent.ts'
 import { layoutGridSnapTargets, placedSmartGuides, smartGuideTargets } from './canvas-smart-guides.ts'
+import { isObjectSnapEnabled } from './figma-preferences.ts'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 const canvas = read('./Canvas.tsx'), view = read('./canvas-view.ts')
@@ -106,7 +107,8 @@ function drag({ delta = { x: 10, y: 2 }, shift = true, alt = false, ctrl = false
       moved: true, duplicating: alt, view: { zoom }, screen: { x: 0, y: 0 } },
     p: { x: 30 + delta.x, y: 40 + delta.y },
     e: { shiftKey: shift, altKey: alt, ctrlKey: ctrl }, entries, zoom, guideIndex, uiMode: 'sketch',
-    interfacePreference: { getSnapshot: () => ({ sketchGuides: true }) },
+    interfacePreference: { getSnapshot: () => ({ uiMode: 'sketch', sketchGuides: true, figmaSnapToObjects: true }) },
+    isObjectSnapEnabled,
     sketchLayoutShown: () => false,
     worldGuides: () => [],
     editor: { state: { snap, snapPixels: pixels, doc: { nodes: { selected: { kind } } } },

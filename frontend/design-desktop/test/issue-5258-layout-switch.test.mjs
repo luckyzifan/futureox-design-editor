@@ -171,7 +171,8 @@ test('#5258 Figma native View menu drops Sketch shortcuts and tracks Figma view/
     let items = viewItems(state)
     const item = label => items.find(entry => entry.label === label)
     assert.equal(item('Rulers').checked, false, 'Sketch rulers must not leak into Figma View state')
-    assert.equal(item('Show/Hide Sidebar').accelerator, undefined)
+    assert.equal(item('Show/Hide Sidebar').accelerator, 'CmdOrCtrl+Shift+\\')
+    assert.equal(item('Show/Hide Sidebar').registerAccelerator, false)
     assert.equal(item('Show/Hide Inspector').accelerator, undefined)
     assert.deepEqual(
       await state.invoke('set-figma-review-visibility', {
@@ -255,6 +256,7 @@ test('#5258 Figma menu template keeps accelerator-free panel rows', () => {
   assert.equal(item('Mask Outlines').checked, true)
   assert.equal(item('Frame Outlines').checked, true)
   assert.equal(item('Show Slices').checked, false)
-  assert.equal(item('Show/Hide Sidebar').accelerator, undefined)
+  assert.equal(item('Show/Hide Sidebar').accelerator, 'CmdOrCtrl+Shift+\\')
+  assert.equal(item('Show/Hide Sidebar').registerAccelerator, false)
   assert.equal(item('Show/Hide Inspector').accelerator, undefined)
 })
