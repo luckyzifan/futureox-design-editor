@@ -3744,13 +3744,17 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .properties-content .ellipse-arc-fields .number-field input { font-size: 11px; padding-inline: 1px; }
 .properties-content .ellipse-arc-fields .number-field > .number-unit { margin-right: 2px; }
 .multi-appearance-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 5px; margin: 8px 0; }
-/* #4390: the default narrow inspector must show a full 6-digit hex value and
-   the opacity field without squeezing the readout into an ellipsis. */
-.multi-fill-row { display: grid; grid-template-columns: 16px minmax(56px, 1fr) minmax(0, 48px) auto auto; gap: 3px; align-items: center; min-height: 28px; margin-top: 4px; }
+/* #4390/#6193: the default narrow inspector must show a full 6-digit hex value
+   and a full 3-digit opacity (100%) plus its unit without clipping the readout.
+   At the measured 182px row width, 16px swatch + 56px opacity + 2×22px buttons
+   + 4×2px gaps leave 58px for the hex field; the compact field inner spacing
+   leaves ~31px for the value input (the 100% string needs ~23px). */
+.multi-fill-row { display: grid; grid-template-columns: 16px minmax(56px, 1fr) minmax(0, 56px) auto auto; gap: 2px; align-items: center; min-height: 28px; margin-top: 4px; }
 .multi-fill-row .paint-swatch, .multi-fill-row .color-swatch-trigger { width: 16px; height: 16px; border-radius: 4px; border: 1px solid #00000022; padding: 0; box-sizing: border-box; }
 .multi-fill-row .multi-fill-hex, .multi-fill-row .multi-color-hex, .multi-fill-row .paint-gradient-name, .multi-color-row .multi-color-hex { min-width: 0; width: 100%; box-sizing: border-box; font-size: 11px; padding-inline: 3px; }
 .multi-fill-row > button { width: 22px; height: 24px; padding: 0; }
-.multi-fill-row .number-field { position: relative; height: 28px; padding-left: 2px; min-width: 0; }
+.multi-fill-row .number-field { position: relative; height: 28px; padding-inline: 2px; gap: 2px; min-width: 0; }
+.multi-fill-row .number-field > .number-unit { margin-right: 1px; }
 .multi-color-row { display: grid; grid-template-columns: 16px minmax(56px, 1fr); gap: 4px; align-items: center; min-height: 28px; margin-top: 4px; }
 .multi-color-row .color-swatch-trigger { width: 16px; height: 16px; border-radius: 4px; border: 1px solid #00000022; padding: 0; box-sizing: border-box; }
 .multi-export-actions { align-items: center; }

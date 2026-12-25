@@ -85,14 +85,15 @@ function setInput(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
-function rectPair(options: { fillOpacity?: number; secondFillOpacity?: number; withStroke?: boolean } = {}) {
+function rectPair(options: { fillColor?: string; fillOpacity?: number; secondFillOpacity?: number; withStroke?: boolean } = {}) {
   const doc = blank('4390 multi select')
   const a = node('rectangle', 0, 0, 40, 40)
   const b = node('rectangle', 60, 0, 40, 40)
   a.name = 'Alpha'
   b.name = 'Beta'
-  a.fills = [{ ...paint('#ff0000'), opacity: options.fillOpacity ?? 1 }]
-  b.fills = [{ ...paint('#ff0000'), opacity: options.secondFillOpacity ?? options.fillOpacity ?? 1 }]
+  const fillColor = options.fillColor ?? '#ff0000'
+  a.fills = [{ ...paint(fillColor), opacity: options.fillOpacity ?? 1 }]
+  b.fills = [{ ...paint(fillColor), opacity: options.secondFillOpacity ?? options.fillOpacity ?? 1 }]
   if (options.withStroke) {
     a.strokes = [{ ...stroke('#303344'), paint: { ...paint('#303344'), opacity: 0.5 } }]
     b.strokes = [{ ...stroke('#303344'), paint: { ...paint('#303344'), opacity: 0.5 } }]
@@ -214,20 +215,51 @@ test('#4390.2 multi-select strokes expose a clickable swatch and opacity-aware p
   expect(ed.state.doc.nodes[b.id].strokes[0].paint).toMatchObject({ color: '#112233', opacity: 0.4 })
 })
 
-test('#4390.2 multi-select fill row CSS reserves a complete 6-digit hex column in the default narrow inspector', () => {
+test('#4390.2/#6193 multi-select fill row CSS reserves complete 6-digit hex and 100% opacity columns in the default narrow inspector', () => {
   const css = source('./styles.css')
   expect(declarations(css, '.multi-fill-row')).toMatchObject({
     display: 'grid',
-    'grid-template-columns': '16px minmax(56px, 1fr) minmax(0, 48px) auto auto',
-    gap: '3px',
+    'grid-template-columns': '16px minmax(56px, 1fr) minmax(0, 56px) auto auto',
+    gap: '2px',
   })
   expect(declarations(css, '.multi-fill-row .multi-fill-hex, .multi-fill-row .multi-color-hex, .multi-fill-row .paint-gradient-name, .multi-color-row .multi-color-hex'))
     .toMatchObject({ 'min-width': '0', width: '100%', 'box-sizing': 'border-box', 'font-size': '11px', 'padding-inline': '3px' })
-  // Default Figma inspector is 241px wide minus 22px section padding = 219px.
-  // Fixed tracks: 16 + 48 + 22 + 22 + 4 gaps × 3 = 120px, leaving ~99px for the hex column.
-  const width = 241 - 22
-  const fixed = 16 + 48 + 22 + 22 + 3 * 4
-  expect(width - fixed).toBeGreaterThanOrEqual(56)
+  expect(declarations(css, '.multi-fill-row .number-field')).toMatchObject({
+    'padding-inline': '2px',
+    gap: '2px',
+    'min-width': '0',
+  })
+  expect(declarations(css, '.multi-fill-row .number-field > .number-unit')).toMatchObject({ 'margin-right': '1px' })
+  // Live measurement on the 1440×900 default Figma inspector (#6193): the
+  // row is 182px wide. Fixed tracks: 16 + 56 + 22 + 22 + 4 gaps × 2 = 124px,
+  // leaving 58px for the 6-digit hex column (input content ~50px > ~43px text
+  // and > the 48px clientWidth at the old 56px cell). The 56px opacity track
+  // minus borders/padding/gap/unit/margin leaves ~31px for the `100` input,
+  // which needed 23px of scrollWidth in the reported overflow.
+  const rowWidth = 182
+  const fixed = 16 + 56 + 22 + 22 + 2 * 4
+  const hexWidth = rowWidth - fixed
+  expect(hexWidth).toBeGreaterThanOrEqual(56)
+  const opacityInputClient = 56 - 2 - 2 * 2 - 2 - 10 - 1 - 6
+  expect(opacityInputClient).toBeGreaterThanOrEqual(28)
+  expect(opacityInputClient).toBeGreaterThan(23)
+})
+
+test('#6193 multi-select fill row renders a complete 6-digit hex and 100% opacity readout without altering paint semantics', async () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const { a, b, editor: ed } = rectPair({ fillColor: '#7c3aed', fillOpacity: 1 })
+  mount(<StylePanelHarness target={ed} ids={[a.id, b.id]} field="fills" />)
+  const row = document.querySelector<HTMLElement>('.multi-fill-row')!
+  expect(row.querySelector<HTMLInputElement>('.multi-fill-hex')!.value).toBe('7C3AED')
+  const opacity = row.querySelector<HTMLInputElement>('.number-field input')!
+  expect(opacity.value).toBe('100')
+  expect(row.querySelector('.number-field .number-unit')?.textContent).toBe('%')
+  await act(async () => { setInput(opacity, '55') })
+  await act(async () => { opacity.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+  for (const id of [a.id, b.id]) {
+    expect(ed.state.doc.nodes[id].fills[0].color).toBe('#7c3aed')
+    expect(ed.state.doc.nodes[id].fills[0].opacity).toBeCloseTo(0.55, 6)
+  }
 })
 
 test('#4390.3 multi-select export lists added presets, offers PNG/SVG/PDF formats, disables invalid states, and exports files', async () => {
