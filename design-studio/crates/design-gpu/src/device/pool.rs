@@ -1,9 +1,40 @@
-//! Segregated size-class texture pool (`O(1)` acquire/release) and single-pass
-//! LRU eviction for device-resident decoded images.
+//! Segregated size-class texture pools (`O(1)` acquire/release for both
+//! cross-frame render targets and in-frame LIFO reuse) and single-pass LRU
+//! eviction for device-resident decoded images.
 use futureox_design_kernel::memory::{GpuMemoryCategory, GpuMemoryLedger};
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// Maximum number of render-target textures retained across frames within the
+/// byte cap (`POOLED_FRAME_TEXTURE_BYTES`). Real multi-layer documents carry
+/// dozens of distinct small icon/card dimensions that fit comfortably under
+/// 64 MiB once per-node masks are released promptly.
+pub(super) const POOLED_FRAME_TEXTURE_MAX_COUNT: usize = 256;
+
+/// `O(1)` LIFO free-list for released in-frame render targets bucketed by
+/// `(width, height, floating)`. Popping the most-recently released slot hands
+/// back identical texture ids to consecutive nodes so `Frame::bind_groups` and
+/// `Frame::plane_binds` hit warm cache entries instead of creating bind groups.
+#[derive(Default)]
+pub(super) struct FrameFreeList {
+    by_spec: FxHashMap<(u32, u32, bool), Vec<usize>>,
+}
+
+impl FrameFreeList {
+    #[inline]
+    pub(super) fn pop(&mut self, width: u32, height: u32, floating: bool) -> Option<usize> {
+        self.by_spec.get_mut(&(width, height, floating))?.pop()
+    }
+
+    #[inline]
+    pub(super) fn push(&mut self, width: u32, height: u32, floating: bool, id: usize) {
+        self.by_spec
+            .entry((width, height, floating))
+            .or_default()
+            .push(id);
+    }
+}
 
 pub(super) struct PooledTexture {
     pub(super) texture: wgpu::Texture,
@@ -114,5 +145,37 @@ pub(super) fn evict_resident_images(
     }
     if freed_under_pressure {
         ledger.note_free_event();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_free_list_is_lifo_and_segregated_by_spec() {
+        let mut free = FrameFreeList::default();
+        assert_eq!(free.pop(64, 48, false), None);
+
+        free.push(64, 48, false, 3);
+        free.push(64, 48, false, 7);
+        free.push(64, 48, true, 11);
+        free.push(128, 48, false, 15);
+
+        // LIFO returns the most recently released matching texture id first so
+        // bind-group caches stay hot on repeated same-size layers.
+        assert_eq!(free.pop(64, 48, false), Some(7));
+        assert_eq!(free.pop(64, 48, false), Some(3));
+        assert_eq!(free.pop(64, 48, false), None);
+
+        // Separate float and dimension buckets remain untouched.
+        assert_eq!(free.pop(64, 48, true), Some(11));
+        assert_eq!(free.pop(128, 48, false), Some(15));
+        assert_eq!(free.pop(128, 48, false), None);
+    }
+
+    #[test]
+    fn pooled_texture_count_cap_allows_256_distinct_small_targets() {
+        assert_eq!(POOLED_FRAME_TEXTURE_MAX_COUNT, 256);
     }
 }

@@ -38,8 +38,10 @@ pub(crate) const MAX_READBACK_BATCH_BYTES: u64 = 32 * 1024 * 1024;
 // Bound native command-buffer work independently of uniform memory. Mobile
 // and Metal watchdogs must not receive a frame's thousands of layer passes as
 // one uninterrupted submission. Ordered queue submissions preserve sampling.
-// DX12 uses a smaller slice to stay comfortably below Windows' 2s WDDM TDR.
+// Metal batches up to 512 commands per submission to stay well below Metal's
+// 64 in-flight command buffer stall ceiling; DX12 keeps 32 for WDDM TDR.
 const COMMANDS_PER_SUBMISSION: usize = 128;
+const METAL_COMMANDS_PER_SUBMISSION: usize = 512;
 const DX12_COMMANDS_PER_SUBMISSION: usize = 32;
 // Native mode values are internal command codes. Mode 98 is the largest
 // currently emitted by the compositor (Sketch layer Gaussian).
@@ -87,8 +89,10 @@ pub struct NativeGpu {
     byte_exact_module: Option<(wgpu::ShaderModule, wgpu::PipelineLayout)>,
     area: OnceCell<wgpu::RenderPipeline>,
     byte_area: OnceCell<wgpu::RenderPipeline>,
-    /// Analytic interval module staged for lazy compilation on Windows.
-    area_module: Option<(wgpu::ShaderModule, wgpu::PipelineLayout)>,
+    /// Four-plane MRT area mask pipeline (`areaPlanesFragment`), lazily compiled.
+    area_planes: OnceCell<wgpu::RenderPipeline>,
+    /// Analytic interval module and layout for lazy area / area-planes compilation.
+    area_module: (wgpu::ShaderModule, wgpu::PipelineLayout),
     compose: ComposePipelines,
     solid: wgpu::RenderPipeline,
     solid_over: wgpu::RenderPipeline,
@@ -150,6 +154,10 @@ pub struct NativeGpu {
     /// Cross-frame bounded pool of reusable render-target textures bucketed by
     /// `(width, height, floating)` (capped at `POOLED_FRAME_TEXTURE_BYTES`).
     texture_pool: std::cell::RefCell<TexturePool>,
+    /// Bounded cross-frame pool of unmapped `MAP_READ` staging buffers
+    /// (`Arc<Mutex<_>>` so [`ReadbackBatch`] can recycle cleanly on drop without
+    /// borrowing `&NativeGpu` across tile compositions).
+    readback_pool: Arc<Mutex<ReadbackStagingPool>>,
     /// Analytic segments kept across composes. Pan and drag reuse the same
     /// storage allocation; only words whose IEEE bits changed are written.
     resident_curves: std::cell::RefCell<Option<ResidentWords>>,
@@ -528,8 +536,23 @@ fn create_planes_entry(
 /// last compose generation that sampled it (LRU pinning).
 const POOLED_FRAME_TEXTURE_BYTES: u64 = 64 * 1024 * 1024;
 
+mod plane_batch;
 mod pool;
-use pool::{ResidentImage, TexturePool, evict_resident_images};
+mod readback_pool;
+use plane_batch::{
+    PendingPlaneBatch, PendingPlaneDraw, PlanePassSpec, PlaneProgram, PlanePrograms,
+    plane_bind_entry, single_target_references_any,
+};
+use pool::{
+    FrameFreeList, POOLED_FRAME_TEXTURE_MAX_COUNT, ResidentImage, TexturePool,
+    evict_resident_images,
+};
+#[cfg(test)]
+pub(crate) use readback_pool::{split_mapped_rects, unpad_readback_rows};
+pub(crate) use readback_pool::{ReadbackBatch, ReadbackMapping, readback_plan, readback_stride};
+#[cfg(test)]
+use readback_pool::unpad_readback_slot;
+use readback_pool::{PooledReadbackBuffer, ReadbackStagingPool};
 
 /// Image texels are a function of both the working color settings and the
 /// storage domain. A URI alone cannot identify those derived pixels.
@@ -563,48 +586,6 @@ fn parse_gpu_preference(raw: Option<&str>) -> Result<GpuPreference, String> {
 /// fragment expression the four single-plane draws encoded, at the same stream
 /// position, with the same uniform block. `input_groups` is how many extra
 /// per-plane texture groups the shader reads (1 = second input, 2 = third).
-#[derive(Clone, Copy)]
-enum PlaneProgram {
-    Copy,
-    Merge15,
-    SolidOver,
-    Compose3,
-    Replace,
-}
-
-struct PlanePrograms {
-    copy: OnceCell<wgpu::RenderPipeline>,
-    merge15: OnceCell<wgpu::RenderPipeline>,
-    solid_over: OnceCell<wgpu::RenderPipeline>,
-    compose3: OnceCell<wgpu::RenderPipeline>,
-    replace: OnceCell<wgpu::RenderPipeline>,
-}
-
-impl PlaneProgram {
-    fn entry(self) -> &'static str {
-        match self {
-            PlaneProgram::Copy => "fragmentPlanesCopy",
-            PlaneProgram::Merge15 => "fragmentPlanesMerge15",
-            PlaneProgram::SolidOver => "fragmentPlanesSolidOver",
-            PlaneProgram::Compose3 => "fragmentPlanesCompose3",
-            PlaneProgram::Replace => "fragmentPlanesReplace",
-        }
-    }
-    /// Index into `NativeGpu::plane_layouts`: the copy program reads only the
-    /// primary `Vector inputs` group, the others add per-plane input groups.
-    fn input_groups(self) -> usize {
-        match self {
-            PlaneProgram::Copy => 0,
-            PlaneProgram::Merge15 | PlaneProgram::SolidOver => 1,
-            PlaneProgram::Compose3 | PlaneProgram::Replace => 2,
-        }
-    }
-    /// Premultiplied source-over destination attachment (in-place merge).
-    fn blend(self) -> bool {
-        matches!(self, PlaneProgram::Merge15)
-    }
-}
-
 fn power_preference_for(preference: GpuPreference) -> wgpu::PowerPreference {
     match preference {
         GpuPreference::Integrated => wgpu::PowerPreference::LowPower,
@@ -864,6 +845,8 @@ impl NativeGpu {
         let lazy_dx12 = cfg!(windows) && info.backend == wgpu::Backend::Dx12;
         let commands_per_submission = if lazy_dx12 {
             DX12_COMMANDS_PER_SUBMISSION
+        } else if info.backend == wgpu::Backend::Metal {
+            METAL_COMMANDS_PER_SUBMISSION
         } else {
             COMMANDS_PER_SUBMISSION
         };
@@ -1113,14 +1096,14 @@ impl NativeGpu {
         };
         let area = OnceCell::new();
         let byte_area = OnceCell::new();
-        let area_stage = if lazy_dx12 || windows_vulkan {
-            let area_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Analytic interval programs"),
-                bind_group_layouts: &[Some(&layout)],
-                ..Default::default()
-            });
-            Some((area_module.clone(), area_layout))
-        } else {
+        let area_planes = OnceCell::new();
+        let area_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Analytic interval programs"),
+            bind_group_layouts: &[Some(&layout)],
+            ..Default::default()
+        });
+        let area_stage = (area_module.clone(), area_layout);
+        if !(lazy_dx12 || windows_vulkan) {
             let _ = area.set(pipeline(
                 false,
                 false,
@@ -1135,8 +1118,7 @@ impl NativeGpu {
                 true,
                 None,
             ));
-            None
-        };
+        }
         let byte_motion = OnceCell::new();
         let byte_zoom = OnceCell::new();
         let byte_exact_module = if per_mode_compose {
@@ -1274,6 +1256,7 @@ impl NativeGpu {
             byte_exact_module,
             area,
             byte_area,
+            area_planes,
             area_module: area_stage,
             compose,
             solid,
@@ -1282,13 +1265,7 @@ impl NativeGpu {
             plane_module: byte_module.clone(),
             plane_layout,
             plane_layouts,
-            plane_programs: PlanePrograms {
-                copy: OnceCell::new(),
-                merge15: OnceCell::new(),
-                solid_over: OnceCell::new(),
-                compose3: OnceCell::new(),
-                replace: OnceCell::new(),
-            },
+            plane_programs: PlanePrograms::new(),
             plane_fusion: std::cell::Cell::new(plane_fusion_from_env()),
             slide_layout,
             slide_box,
@@ -1320,6 +1297,9 @@ impl NativeGpu {
             blank_byte,
             blank_float,
             texture_pool: std::cell::RefCell::new(TexturePool::default()),
+            readback_pool: Arc::new(Mutex::new(ReadbackStagingPool::new(
+                MAX_READBACK_STAGING_BYTES,
+            ))),
             resident_curves: std::cell::RefCell::new(None),
             uniform_mirror: std::cell::RefCell::new(Vec::new()),
             instance_mirror: std::cell::RefCell::new(Vec::new()),
@@ -1511,10 +1491,7 @@ impl NativeGpu {
         if let Some(pipeline) = slot.get() {
             return Ok(pipeline);
         }
-        let (module, layout) = self
-            .area_module
-            .as_ref()
-            .ok_or("Analytic interval program is not staged for lazy compilation")?;
+        let (module, layout) = &self.area_module;
         let started = self.begin_lazy_compile()?;
         let pipeline = create_vector_pipeline(
             &self.device,
@@ -1537,6 +1514,26 @@ impl NativeGpu {
         Ok(slot.get_or_init(|| pipeline))
     }
 
+    fn area_planes_pipeline(&self) -> Result<&wgpu::RenderPipeline, String> {
+        if let Some(pipeline) = self.area_planes.get() {
+            return Ok(pipeline);
+        }
+        let (module, layout) = &self.area_module;
+        let started = self.begin_lazy_compile()?;
+        let pipeline = create_planes_entry(
+            &self.device,
+            module,
+            layout,
+            "areaQuad",
+            "areaPlanesFragment",
+            false,
+            None,
+        );
+        self.finish_lazy_compile("area_planes_byte", started);
+        self.check_errors()?;
+        Ok(self.area_planes.get_or_init(|| pipeline))
+    }
+
     /// Install a shared ledger (typically `Engine::gpu_memory_ledger()`).
     /// Transfer any existing resident image allocation to the new owner.
     /// The mutable borrow prevents a live Frame from straddling this swap.
@@ -1555,6 +1552,9 @@ impl NativeGpu {
         let bytes = self.image_texture_bytes.replace(0);
         self.image_textures.get_mut().clear();
         self.texture_pool.get_mut().clear();
+        if let Ok(mut pool) = self.readback_pool.lock() {
+            pool.clear();
+        }
         self.images.get_mut().clear();
         self.image_generation.set(0);
         self.image_domain = None;
@@ -1579,21 +1579,18 @@ impl NativeGpu {
         if bytes > MAX_READBACK_BATCH_BYTES {
             return Err("GPU readback staging exceeds its batch budget".into());
         }
-        // Constructor-side ledger hook: padded readback buffer — a GPU buffer
-        // whose mapped range becomes a CPU copy (Figma category 4). The guard
-        // frees it on every exit path, including a failed composition.
-        self.ledger.alloc(GpuMemoryCategory::Blob, bytes);
-        let blob = LedgerBlob(self.ledger.clone(), bytes);
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Batched RGBA readback"),
-            size: bytes,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        let staging = PooledReadbackBuffer::acquire(
+            &self.device,
+            &self.readback_pool,
+            &self.device_lost,
+            &self.ledger,
+            bytes,
+            "Batched RGBA readback",
+        );
         Ok(ReadbackBatch {
-            buffer,
+            staging,
+            logical_bytes: bytes,
             slots,
-            _blob: blob,
         })
     }
     /// One completion wait and one mapping for every copy recorded in `batch`.
@@ -1603,10 +1600,14 @@ impl NativeGpu {
         &self,
         batch: &'a ReadbackBatch,
     ) -> Result<ReadbackMapping<'a>, String> {
+        let buffer = batch.staging.buffer();
+        batch.staging.mark_mapped(true);
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        batch.buffer.map_async(wgpu::MapMode::Read, .., move |r| {
-            let _ = tx.send(r);
-        });
+        buffer
+            .slice(0..batch.logical_bytes)
+            .map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
         self.device
             .poll(wgpu::PollType::Wait {
                 submission_index: None,
@@ -1616,12 +1617,11 @@ impl NativeGpu {
         rx.recv_timeout(Duration::from_secs(1))
             .map_err(|e| format!("GPU mapping callback: {e}"))?
             .map_err(|e| format!("GPU readback: {e}"))?;
-        let view = batch
-            .buffer
-            .get_mapped_range(..)
+        let view = buffer
+            .get_mapped_range(0..batch.logical_bytes)
             .map_err(|e| format!("GPU mapped range: {e}"))?;
         Ok(ReadbackMapping {
-            buffer: &batch.buffer,
+            staging: &batch.staging,
             view: Some(view),
             slots: &batch.slots,
         })
@@ -1689,6 +1689,7 @@ impl NativeGpu {
             PlaneProgram::SolidOver => &self.plane_programs.solid_over,
             PlaneProgram::Compose3 => &self.plane_programs.compose3,
             PlaneProgram::Replace => &self.plane_programs.replace,
+            PlaneProgram::Combine1 => &self.plane_programs.combine1,
         };
         if let Some(pipeline) = slot.get() {
             return Ok(pipeline);
@@ -1713,6 +1714,9 @@ impl NativeGpu {
     fn check_errors(&self) -> Result<(), String> {
         let mut errors = self.errors.lock().map_err(|_| "GPU error state poisoned")?;
         if self.is_device_lost() {
+            if let Ok(mut pool) = self.readback_pool.lock() {
+                pool.clear();
+            }
             let detail = std::mem::take(&mut *errors).join("\n");
             return Err(if detail.is_empty() {
                 "GPU_DEVICE_LOST: GPU device was lost".into()
@@ -1939,7 +1943,7 @@ impl NativeGpu {
         frame.software_straight_resolved = scene.software_raster && scene.resolve.is_some() && scene.presentation.is_none();
         let (output, width, height) =
             crate::compositor::render(&mut frame, scene, &mut decoder, mips, atlas)?;
-        frame.flush_pending_draws();
+        frame.flush_all_pending();
         Ok((frame, output, width, height))
     }
 }
@@ -2002,6 +2006,7 @@ pub(crate) struct Frame<'a> {
     software_straight_resolved: bool,
     encoder: Option<wgpu::CommandEncoder>,
     textures: Vec<Texture>,
+    free_textures: FrameFreeList,
     uniform: Option<wgpu::Buffer>,
     uniforms: Vec<u8>,
     curves: wgpu::Buffer,
@@ -2015,6 +2020,7 @@ pub(crate) struct Frame<'a> {
     solid_bind: OnceCell<wgpu::BindGroup>,
     pending_target: Option<usize>,
     pending_draws: Vec<PendingDraw<'a>>,
+    pending_planes: PendingPlaneBatch<'a>,
     commands: usize,
     command_limit: usize,
     draw_calls: usize,
@@ -2031,173 +2037,6 @@ pub(crate) struct Frame<'a> {
     ledger_frame_textures: u64,
     /// Storage-array bytes created with this frame (analytic segments).
     ledger_curves_bytes: u64,
-}
-/// Destructor-side ledger hook for the padded readback buffer: a GPU buffer
-/// whose mapped range becomes a CPU copy (Figma category 4 blob). Drop-based
-/// so early error returns cannot leak live bytes; owns a ledger clone so it
-/// never borrows the frame.
-struct LedgerBlob(GpuMemoryLedger, u64);
-impl Drop for LedgerBlob {
-    fn drop(&mut self) {
-        self.0.free(GpuMemoryCategory::Blob, self.1);
-    }
-}
-
-/// Padded row stride of a texture readback: wgpu requires every row of a
-/// texture-to-buffer copy to begin on a [`wgpu::COPY_BYTES_PER_ROW_ALIGNMENT`]
-/// boundary. A 512-pixel RGBA tile is already aligned, a 100-pixel one is not.
-pub(crate) fn readback_stride(width: u32, bytes_per_pixel: u32) -> u32 {
-    (width * bytes_per_pixel).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-        * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT
-}
-
-/// Placement of one rectangle inside a batched readback staging buffer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ReadbackSlot {
-    pub offset: u64,
-    pub stride: u32,
-    pub width: u32,
-    pub height: u32,
-    pub bytes_per_pixel: u32,
-}
-
-impl ReadbackSlot {
-    pub(crate) fn bytes(&self) -> u64 {
-        u64::from(self.stride) * u64::from(self.height)
-    }
-}
-
-/// Pack `rects` one after another, each row padded to the copy alignment.
-/// Offsets are therefore multiples of 256, which satisfies the buffer copy
-/// alignment. Every rectangle needs a non-empty size; an empty plan is an
-/// error because a zero-length staging buffer cannot be mapped.
-pub(crate) fn readback_plan(
-    rects: &[Rect],
-    bytes_per_pixel: u32,
-) -> Result<(u64, Vec<ReadbackSlot>), String> {
-    if rects.is_empty() {
-        return Err("GPU readback batch without rectangles".into());
-    }
-    let mut total = 0u64;
-    let mut slots = Vec::with_capacity(rects.len());
-    for rect in rects {
-        if rect.empty() {
-            return Err("GPU readback batch with an empty rectangle".into());
-        }
-        let stride = readback_stride(rect.w, bytes_per_pixel);
-        slots.push(ReadbackSlot {
-            offset: total,
-            stride,
-            width: rect.w,
-            height: rect.h,
-            bytes_per_pixel,
-        });
-        total = u64::from(stride)
-            .checked_mul(u64::from(rect.h))
-            .and_then(|bytes| total.checked_add(bytes))
-            .ok_or_else(|| "GPU readback batch overflow".to_owned())?;
-    }
-    Ok((total, slots))
-}
-
-/// Pack the padded rows of one mapped staging range into tightly packed bytes.
-/// A row that already meets the copy alignment (a 512-pixel RGBA tile) leaves
-/// its rows contiguous, so one copy replaces one copy per row; a padded row
-/// keeps the row loop.
-pub(crate) fn unpad_readback_rows(
-    mapped: &[u8],
-    row_bytes: usize,
-    stride: usize,
-) -> Result<Vec<u8>, String> {
-    if stride == 0 || row_bytes > stride || !mapped.len().is_multiple_of(stride) {
-        return Err("GPU readback rows do not match their padded stride".into());
-    }
-    let mut out = Vec::with_capacity(row_bytes * (mapped.len() / stride));
-    if row_bytes == stride {
-        out.extend_from_slice(mapped);
-        return Ok(out);
-    }
-    for line in mapped.chunks_exact(stride) {
-        out.extend_from_slice(&line[..row_bytes]);
-    }
-    Ok(out)
-}
-
-fn unpad_readback_slot(mapped: &[u8], slot: &ReadbackSlot) -> Result<Vec<u8>, String> {
-    let row = slot.width as usize * slot.bytes_per_pixel as usize;
-    let stride = slot.stride as usize;
-    let start = usize::try_from(slot.offset)
-        .map_err(|_| "GPU readback offset outside the host address space".to_owned())?;
-    let len = usize::try_from(slot.bytes())
-        .map_err(|_| "GPU readback length outside the host address space".to_owned())?;
-    let end = start
-        .checked_add(len)
-        .ok_or_else(|| "GPU readback range overflow".to_owned())?;
-    let span = mapped
-        .get(start..end)
-        .ok_or_else(|| "GPU readback range outside the mapping".to_owned())?;
-    unpad_readback_rows(span, row, stride)
-}
-
-/// Split one mapped staging range into per-rectangle tightly packed bytes.
-/// Rows are unpadded exactly as [`Frame::read_surface_rect`] unpads them.
-#[cfg(test)]
-pub(crate) fn split_mapped_rects(
-    mapped: &[u8],
-    slots: &[ReadbackSlot],
-) -> Result<Vec<Vec<u8>>, String> {
-    let mut out = Vec::with_capacity(slots.len());
-    for slot in slots {
-        out.push(unpad_readback_slot(mapped, slot)?);
-    }
-    Ok(out)
-}
-
-/// One staging buffer shared by a group of dirty-tile readbacks. The copy
-/// commands live in the encoders of the frames that drew each tile, so a batch
-/// outlives those frames but never the device. Dropping it returns the blob
-/// bytes to the ledger even when composition fails midway.
-pub(crate) struct ReadbackBatch {
-    buffer: wgpu::Buffer,
-    slots: Vec<ReadbackSlot>,
-    _blob: LedgerBlob,
-}
-
-/// A mapped batch. One rectangle is copied out per [`Self::slot`] call, so the
-/// caller presents each tile while the staging range stays mapped and holds
-/// no more than one tile of readback bytes at a time. Dropping the mapping
-/// unmaps the buffer.
-pub(crate) struct ReadbackMapping<'a> {
-    buffer: &'a wgpu::Buffer,
-    view: Option<wgpu::BufferView>,
-    slots: &'a [ReadbackSlot],
-}
-
-impl ReadbackMapping<'_> {
-    pub(crate) fn len(&self) -> usize {
-        self.slots.len()
-    }
-
-    /// Tightly packed bytes of one rectangle, unpadded like the per-tile path.
-    pub(crate) fn slot(&self, index: usize) -> Result<Vec<u8>, String> {
-        let slot = self
-            .slots
-            .get(index)
-            .ok_or_else(|| "GPU readback slot outside its batch".to_owned())?;
-        unpad_readback_slot(
-            self.view
-                .as_ref()
-                .ok_or_else(|| "GPU readback view dropped".to_owned())?,
-            slot,
-        )
-    }
-}
-
-impl Drop for ReadbackMapping<'_> {
-    fn drop(&mut self) {
-        drop(self.view.take());
-        self.buffer.unmap();
-    }
 }
 pub(crate) fn extend_floats(out: &mut Vec<u8>, data: &[f32]) {
     futureox_design_kernel::native_accel::extend_f32_le_bytes(out, data);
@@ -2302,38 +2141,6 @@ fn upload_f32(
     );
     (end - first) * 4
 }
-/// Attachment for one coherent sample plane: preserve the destination content
-/// around the batch exactly like the four single-target passes did.
-fn planes_attachment(view: &wgpu::TextureView) -> wgpu::RenderPassColorAttachment<'_> {
-    wgpu::RenderPassColorAttachment {
-        view,
-        depth_slice: None,
-        resolve_target: None,
-        ops: wgpu::Operations {
-            load: wgpu::LoadOp::Load,
-            store: wgpu::StoreOp::Store,
-        },
-    }
-}
-/// Attachment for one coherent sample plane a fused program overwrites
-/// completely: the transparent clear the four single-target passes opened with.
-fn clear_planes_attachment(view: &wgpu::TextureView) -> wgpu::RenderPassColorAttachment<'_> {
-    wgpu::RenderPassColorAttachment {
-        view,
-        depth_slice: None,
-        resolve_target: None,
-        ops: wgpu::Operations {
-            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-            store: wgpu::StoreOp::Store,
-        },
-    }
-}
-fn plane_bind_entry(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
-    wgpu::BindGroupEntry {
-        binding,
-        resource: wgpu::BindingResource::TextureView(view),
-    }
-}
 pub(crate) fn parameters(output: Rect, inputs: &[Surface]) -> [f32; 256] {
     let mut u = [0.; 256];
     for i in 0..4 {
@@ -2408,6 +2215,7 @@ impl<'a> Frame<'a> {
             software_raster: software_raster && !floating, software_straight_resolved: false,
             encoder: Some(first_encoder),
             textures: Vec::new(),
+            free_textures: FrameFreeList::default(),
             uniform: Some(uniform),
             uniforms,
             curves,
@@ -2418,7 +2226,8 @@ impl<'a> Frame<'a> {
             plane_binds: rustc_hash::FxHashMap::default(),
             solid_bind: OnceCell::new(),
             pending_target: None,
-            pending_draws: Vec::with_capacity(gpu.commands_per_submission),
+            pending_draws: Vec::with_capacity(gpu.commands_per_submission.min(128)),
+            pending_planes: PendingPlaneBatch::new(gpu.commands_per_submission),
             commands: 0,
             command_limit: futureox_design_kernel::capacity::gpu_commands_limit(),
             draw_calls: 0,
@@ -2461,6 +2270,9 @@ impl<'a> Frame<'a> {
         };
         if gpu.ledger.needs_free() {
             gpu.texture_pool.borrow_mut().clear();
+            if let Ok(mut pool) = gpu.readback_pool.lock() {
+                pool.clear();
+            }
         }
         // Device-resident images join this frame's texture registry so bind
         // groups address them like any other input; their bytes count against
@@ -2619,38 +2431,111 @@ impl<'a> Frame<'a> {
         self.acquire_impl(rect, true, self.floating)
     }
     pub fn snapshot(&mut self, source: Surface) -> Result<Surface, String> {
+        self.snapshot_rect(source, source.rect)
+    }
+    /// Copy an axis-aligned sub-rectangle `region` (which must lie inside
+    /// `source.rect`) into a freshly acquired surface of size `region` using a
+    /// raw hardware texture-to-texture blit (zero shader passes or draws).
+    pub fn snapshot_rect(&mut self, source: Surface, region: Rect) -> Result<Surface, String> {
+        let region = region.intersect(source.rect);
+        if region.empty() {
+            return Err("GPU snapshot rectangle outside its source surface".into());
+        }
         self.commands += 1;
         if self.commands > self.command_limit {
             return Err("Native GPU command budget exceeded".into());
         }
-        self.flush_pending_draws();
-        let target = self.acquire_impl(source.rect, true, self.textures[source.id].floating)?;
-        let image = |id: usize| wgpu::TexelCopyTextureInfo {
-            texture: &self.textures[id].texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        };
+        self.flush_all_pending();
+        let target = self.acquire_impl(region, true, self.textures[source.id].floating)?;
         self.encoder.as_mut().unwrap().copy_texture_to_texture(
-            image(source.id),
-            image(target.id),
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.textures[source.id].texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: (region.x - source.rect.x) as u32,
+                    y: (region.y - source.rect.y) as u32,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.textures[target.id].texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
             wgpu::Extent3d {
-                width: source.rect.w,
-                height: source.rect.h,
+                width: region.w,
+                height: region.h,
                 depth_or_array_layers: 1,
             },
         );
         Ok(target)
+    }
+    /// Copy the same axis-aligned sub-rectangle `region` out of all four
+    /// coherent sample planes using raw hardware blits (zero shader passes).
+    pub fn snapshot_planes_rect(
+        &mut self,
+        sources: [Surface; 4],
+        region: Rect,
+    ) -> Result<[Surface; 4], String> {
+        if sources.iter().any(|s| s.rect != sources[0].rect) {
+            return Err("Fused plane inputs must share one rectangle".into());
+        }
+        let region = region.intersect(sources[0].rect);
+        if region.empty() {
+            return Err("GPU snapshot rectangle outside its source surface".into());
+        }
+        self.commands += 1;
+        if self.commands > self.command_limit {
+            return Err("Native GPU command budget exceeded".into());
+        }
+        self.flush_all_pending();
+        let floating = self.textures[sources[0].id].floating;
+        let targets = [
+            self.acquire_impl(region, true, floating)?,
+            self.acquire_impl(region, true, floating)?,
+            self.acquire_impl(region, true, floating)?,
+            self.acquire_impl(region, true, floating)?,
+        ];
+        let src_origin = wgpu::Origin3d {
+            x: (region.x - sources[0].rect.x) as u32,
+            y: (region.y - sources[0].rect.y) as u32,
+            z: 0,
+        };
+        let extent = wgpu::Extent3d {
+            width: region.w,
+            height: region.h,
+            depth_or_array_layers: 1,
+        };
+        let encoder = self.encoder.as_mut().unwrap();
+        for i in 0..4 {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.textures[sources[i].id].texture,
+                    mip_level: 0,
+                    origin: src_origin,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.textures[targets[i].id].texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                extent,
+            );
+        }
+        Ok(targets)
     }
     fn acquire_impl(&mut self, rect: Rect, reuse: bool, floating: bool) -> Result<Surface, String> {
         let max = self.gpu.device.limits().max_texture_dimension_2d;
         if rect.empty() || rect.w > max || rect.h > max {
             return Err("GPU surface dimensions exceed device limits".into());
         }
-        if let Some((id, t)) = self.textures.iter_mut().enumerate().find(|(_, t)| {
-            reuse && !t.busy && t.floating == floating && t.width == rect.w && t.height == rect.h
-        }) {
-            t.busy = true;
+        if reuse && let Some(id) = self.free_textures.pop(rect.w, rect.h, floating) {
+            debug_assert!(!self.textures[id].busy);
+            self.textures[id].busy = true;
             return Ok(Surface { id, rect });
         }
         let required = rect.w as u64 * rect.h as u64 * if floating { 16 } else { 4 };
@@ -2720,17 +2605,36 @@ impl<'a> Frame<'a> {
         Ok(Surface { id, rect })
     }
     pub fn release(&mut self, surfaces: &[Surface]) {
-        if !self.pending_draws.is_empty() {
+        if surfaces.is_empty() {
+            return;
+        }
+        let ids: Vec<usize> = surfaces
+            .iter()
+            .filter(|s| s.id != self.blank.id && Some(s.id) != self.replay_parameters)
+            .map(|s| s.id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        if single_target_references_any(self.pending_target, &self.pending_draws, &ids) {
             self.flush_pending_draws();
         }
-        for s in surfaces {
-            if s.id != self.blank.id && Some(s.id) != self.replay_parameters {
-                self.textures[s.id].busy = false;
+        if self.pending_planes.references_any(&ids) {
+            self.flush_pending_plane_draws();
+        }
+        for id in ids {
+            let tex = &mut self.textures[id];
+            if tex.busy {
+                tex.busy = false;
+                if tex.reusable {
+                    self.free_textures
+                        .push(tex.width, tex.height, tex.floating, id);
+                }
             }
         }
     }
     pub fn empty(&mut self, rect: Rect) -> Result<Surface, String> {
-        self.flush_pending_draws();
+        self.flush_all_pending();
         let out = self.acquire(rect)?;
         self.passes += 1;
         self.encoder
@@ -3038,8 +2942,12 @@ impl<'a> Frame<'a> {
             }
         }
     }
-    fn submit(&mut self) -> wgpu::SubmissionIndex {
+    fn flush_all_pending(&mut self) {
         self.flush_pending_draws();
+        self.flush_pending_plane_draws();
+    }
+    fn submit(&mut self) -> wgpu::SubmissionIndex {
+        self.flush_all_pending();
         if !self.uniforms.is_empty() {
             let uploaded = upload_bytes(
                 &self.gpu.queue,
@@ -3172,6 +3080,9 @@ impl<'a> Frame<'a> {
         {
             self.submit();
         }
+        if !self.pending_planes.is_empty() {
+            self.flush_pending_plane_draws();
+        }
         if self.pending_target != Some(output.id) {
             self.flush_pending_draws();
             self.pending_target = Some(output.id);
@@ -3218,7 +3129,7 @@ impl<'a> Frame<'a> {
             return Err("Managed solid batches must use the float paint path".into());
         }
         let gpu = self.gpu;
-        self.draw_planes(targets, u, inputs, Some(instances), &gpu.solid_planes)
+        self.draw_planes(targets, u, inputs, Some(instances), &gpu.solid_planes, false)
     }
     /// Seed all four coherent sample planes with the same background content in
     /// one render pass. The four `run(12., …)` seed draws this replaces encoded
@@ -3241,7 +3152,7 @@ impl<'a> Frame<'a> {
         configure(&mut u);
         let gpu = self.gpu;
         let pipeline = gpu.byte_planes_pipeline(&u)?;
-        self.draw_planes(targets, u, &[], None, pipeline)?;
+        self.draw_planes(targets, u, &[], None, pipeline, true)?;
         Ok(targets.to_vec())
     }
     fn draw_planes(
@@ -3250,7 +3161,8 @@ impl<'a> Frame<'a> {
         mut u: [f32; 256],
         inputs: &[Surface],
         instances: Option<(u32, u32)>,
-        pipeline: &wgpu::RenderPipeline,
+        pipeline: &'a wgpu::RenderPipeline,
+        flush_after: bool,
     ) -> Result<(), String> {
         if inputs.iter().any(|s| targets.iter().any(|t| s.id == t.id)) {
             return Err("GPU texture feedback loop".into());
@@ -3272,46 +3184,32 @@ impl<'a> Frame<'a> {
             self.submit();
         }
         self.flush_pending_draws();
+        let target_ids = [targets[0].id, targets[1].id, targets[2].id, targets[3].id];
+        if self.pending_planes.should_flush_before(target_ids, false) {
+            self.flush_pending_plane_draws();
+        }
         let offset = self.uniforms.len() as u32;
         extend_floats(&mut self.uniforms, &u);
         let bind_key = self.ensure_bind_group(inputs);
         if instances.is_some() {
             let _ = self.ensure_solid_bind();
         }
-        let bind = &self.bind_groups[&bind_key];
-        let solid_bind = self.solid_bind.get();
-        let views = [
-            &self.textures[targets[0].id].view,
-            &self.textures[targets[1].id].view,
-            &self.textures[targets[2].id].view,
-            &self.textures[targets[3].id].view,
-        ];
-        self.passes += 1;
-        let mut pass =
-            self.encoder
-                .as_mut()
-                .unwrap()
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Vector sample planes"),
-                    color_attachments: &[
-                        Some(planes_attachment(views[0])),
-                        Some(planes_attachment(views[1])),
-                        Some(planes_attachment(views[2])),
-                        Some(planes_attachment(views[3])),
-                    ],
-                    ..Default::default()
-                });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, bind, &[offset]);
-        if instances.is_some()
-            && let Some(sbind) = solid_bind
-        {
-            pass.set_bind_group(1, sbind, &[]);
-        }
-        if let Some((_, count)) = instances {
-            pass.draw(0..6, 0..count);
-        } else {
-            pass.draw(0..3, 0..1);
+        self.pending_planes.push_draw(
+            target_ids,
+            "Vector sample planes",
+            false,
+            PendingPlaneDraw {
+                pipeline,
+                primary_bind: bind_key,
+                secondary_bind: None,
+                tertiary_bind: None,
+                uniform_offset: offset,
+                scissor: None,
+                instances: instances.map(|(_, count)| count),
+            },
+        );
+        if flush_after {
+            self.flush_pending_plane_draws();
         }
         self.draw_calls += 1;
         Ok(())
@@ -3352,8 +3250,10 @@ impl<'a> Frame<'a> {
         }
         key
     }
-    /// Four transparent new planes cleared by one MRT pass. The four clears it
-    /// replaces stored the same transparent bytes at the same stream position.
+    /// Four transparent new planes with a deferred MRT clear. If the very next
+    /// MRT draw targets these same four surfaces (`clear == false`), the
+    /// `LoadOp::Clear(TRANSPARENT)` folds into that render pass; otherwise the
+    /// standalone clear flushes automatically before any reader sees them.
     pub fn empty_planes(&mut self, rect: Rect) -> Result<[Surface; 4], String> {
         if self.floating {
             return Err("Fused sample planes require byte surfaces".into());
@@ -3364,22 +3264,11 @@ impl<'a> Frame<'a> {
             self.acquire(rect)?,
             self.acquire(rect)?,
         ];
-        self.flush_pending_draws();
-        self.passes += 1;
-        let _pass = self
-            .encoder
-            .as_mut()
-            .unwrap()
-            .begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Clear sample planes"),
-                color_attachments: &[
-                    Some(clear_planes_attachment(&self.textures[targets[0].id].view)),
-                    Some(clear_planes_attachment(&self.textures[targets[1].id].view)),
-                    Some(clear_planes_attachment(&self.textures[targets[2].id].view)),
-                    Some(clear_planes_attachment(&self.textures[targets[3].id].view)),
-                ],
-                ..Default::default()
-            });
+        self.flush_all_pending();
+        self.pending_planes.queue_clear(
+            [targets[0].id, targets[1].id, targets[2].id, targets[3].id],
+            "Clear sample planes",
+        );
         Ok(targets)
     }
     /// Copy one rectangle out of each coherent plane in a single MRT pass.
@@ -3406,25 +3295,27 @@ impl<'a> Frame<'a> {
             self.acquire(rect)?,
             self.acquire(rect)?,
         ];
-        self.plane_pass(
-            "Copy sample planes",
+        self.plane_pass(PlanePassSpec {
+            label: "Copy sample planes",
             targets,
-            &sources,
-            None,
-            None,
+            primary: &sources,
+            secondary: None,
+            tertiary: None,
             u,
-            PlaneProgram::Copy,
-            true,
-            None,
-        )?;
+            program: PlaneProgram::Copy,
+            clear: true,
+            scissor: None,
+        })?;
         Ok(targets)
     }
     /// Mode-35 premultiplied source-over of one constant paint onto each
     /// coherent plane in a single MRT pass. `destinations[i]` and `masks[i]`
     /// are plane i's background and coverage, exactly the pair the four
-    /// single-plane `run(35., …)` draws bound.
+    /// single-plane `run(35., …)` draws bound. `destinations` may be
+    /// [`Self::blank_planes`] when starting a fresh layer of size `rect`.
     pub fn solid_over_planes(
         &mut self,
+        rect: Rect,
         destinations: [Surface; 4],
         masks: [Surface; 4],
         u: [f32; 256],
@@ -3432,24 +3323,111 @@ impl<'a> Frame<'a> {
         if self.floating {
             return Err("Fused sample planes require byte surfaces".into());
         }
-        let rect = destinations[0].rect;
         let targets = [
             self.acquire(rect)?,
             self.acquire(rect)?,
             self.acquire(rect)?,
             self.acquire(rect)?,
         ];
-        self.plane_pass(
-            "Solid paint over sample planes",
+        self.plane_pass(PlanePassSpec {
+            label: "Solid paint over sample planes",
             targets,
-            &destinations,
-            Some(&masks),
-            None,
+            primary: &destinations,
+            secondary: Some(&masks),
+            tertiary: None,
             u,
-            PlaneProgram::SolidOver,
+            program: PlaneProgram::SolidOver,
+            clear: true,
+            scissor: None,
+        })?;
+        Ok(targets)
+    }
+    /// Mode-1 mask combine (`a.a * b.a` or `a.a * (1 - b.a)`) across all four
+    /// coherent sample planes in a single MRT pass.
+    pub fn combine_planes(
+        &mut self,
+        a: [Surface; 4],
+        b: [Surface; 4],
+        rect: Rect,
+        outside: bool,
+    ) -> Result<[Surface; 4], String> {
+        if self.floating {
+            return Err("Fused sample planes require byte surfaces".into());
+        }
+        let mut u = parameters(rect, &[a[0], b[0]]);
+        u[16] = 1.;
+        u[36] = f32::from(outside);
+        let targets = [
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+        ];
+        self.plane_pass(PlanePassSpec {
+            label: "Combine sample plane masks",
+            targets,
+            primary: &a,
+            secondary: Some(&b),
+            tertiary: None,
+            u,
+            program: PlaneProgram::Combine1,
+            clear: true,
+            scissor: None,
+        })?;
+        Ok(targets)
+    }
+    /// Mode-31 area mask evaluation across all four coherent sample planes in
+    /// one MRT pass (`areaPlanesFragment`).
+    pub fn area_mask_planes(&mut self, rect: Rect, first: u32) -> Result<[Surface; 4], String> {
+        if self.floating {
+            return Err("Fused sample planes require byte surfaces".into());
+        }
+        let targets = [
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+        ];
+        let pipeline = self.gpu.area_planes_pipeline()?;
+        let mut u = parameters(rect, &[]);
+        u[16] = 31.;
+        u[36] = first as f32;
+        u[240] = 0.;
+        u[253] = f32::from(self.software_raster);
+        u[254] = 9.;
+        u[255] = 19.;
+        self.commands += 1;
+        if self.commands > self.command_limit {
+            return Err("GPU command work budget exceeded".into());
+        }
+        if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize
+            || self.uniforms.len() / 1024 >= self.gpu.commands_per_submission
+        {
+            self.submit();
+        }
+        self.flush_pending_draws();
+        let target_ids = [targets[0].id, targets[1].id, targets[2].id, targets[3].id];
+        if self.pending_planes.should_flush_before(target_ids, true) {
+            self.flush_pending_plane_draws();
+        }
+        let offset = self.uniforms.len() as u32;
+        extend_floats(&mut self.uniforms, &u);
+        let bind_key = self.ensure_bind_group(&[]);
+        self.pending_planes.push_draw(
+            target_ids,
+            "Area mask sample planes",
             true,
-            None,
-        )?;
+            PendingPlaneDraw {
+                pipeline,
+                primary_bind: bind_key,
+                secondary_bind: None,
+                tertiary_bind: None,
+                uniform_offset: offset,
+                scissor: None,
+                instances: None,
+            },
+        );
+        self.draw_calls += 1;
         Ok(targets)
     }
     /// Mode-15 in-place merge of each coherent plane's layer into its
@@ -3465,17 +3443,17 @@ impl<'a> Frame<'a> {
         if self.floating {
             return Err("Fused sample planes require byte surfaces".into());
         }
-        self.plane_pass(
-            "Merge sample planes",
+        self.plane_pass(PlanePassSpec {
+            label: "Merge sample planes",
             targets,
-            &sources,
-            Some(&masks),
-            None,
+            primary: &sources,
+            secondary: Some(&masks),
+            tertiary: None,
             u,
-            PlaneProgram::Merge15,
-            false,
+            program: PlaneProgram::Merge15,
+            clear: false,
             scissor,
-        )
+        })
     }
     /// Mode-3 compose of each coherent plane (source over destination, through
     /// the plane's own mask) in a single MRT pass.
@@ -3496,17 +3474,17 @@ impl<'a> Frame<'a> {
             self.acquire(rect)?,
             self.acquire(rect)?,
         ];
-        self.plane_pass(
-            "Compose sample planes",
+        self.plane_pass(PlanePassSpec {
+            label: "Compose sample planes",
             targets,
-            &sources,
-            Some(&destinations),
-            Some(&masks),
+            primary: &sources,
+            secondary: Some(&destinations),
+            tertiary: Some(&masks),
             u,
-            PlaneProgram::Compose3,
-            true,
-            None,
-        )?;
+            program: PlaneProgram::Compose3,
+            clear: true,
+            scissor: None,
+        })?;
         Ok(targets)
     }
     /// Mode-28/29 region replacement: each coherent plane lerps its own source
@@ -3523,34 +3501,33 @@ impl<'a> Frame<'a> {
         if self.floating {
             return Err("Fused sample planes require byte surfaces".into());
         }
-        self.plane_pass(
-            "Replace sample planes",
+        self.plane_pass(PlanePassSpec {
+            label: "Replace sample planes",
             targets,
-            &sources,
-            Some(&snapshots),
-            Some(&masks),
+            primary: &sources,
+            secondary: Some(&snapshots),
+            tertiary: Some(&masks),
             u,
-            PlaneProgram::Replace,
-            false,
-            Some(scissor),
-        )
+            program: PlaneProgram::Replace,
+            clear: false,
+            scissor: Some(scissor),
+        })
     }
-    /// One fused coherent-plane pass. The uniform block, blend state, load op
-    /// and draw order reproduce the four single-plane draws at this stream
-    /// position; only the pass boundaries disappear.
-    #[allow(clippy::too_many_arguments)]
-    fn plane_pass(
-        &mut self,
-        label: &'static str,
-        targets: [Surface; 4],
-        primary: &[Surface; 4],
-        secondary: Option<&[Surface; 4]>,
-        tertiary: Option<&[Surface; 4]>,
-        mut u: [f32; 256],
-        program: PlaneProgram,
-        clear: bool,
-        scissor: Option<Rect>,
-    ) -> Result<(), String> {
+    /// One fused coherent-plane draw queued onto [`PendingPlaneBatch`].
+    /// Consecutive MRT draws targeting the same four surfaces coalesce into one
+    /// render pass; target changes or clear boundaries flush automatically.
+    fn plane_pass(&mut self, spec: PlanePassSpec<'_>) -> Result<(), String> {
+        let PlanePassSpec {
+            label,
+            targets,
+            primary,
+            secondary,
+            tertiary,
+            mut u,
+            program,
+            clear,
+            scissor,
+        } = spec;
         if targets.iter().any(|t| t.rect != targets[0].rect) {
             return Err("MRT sample planes must share one rectangle".into());
         }
@@ -3588,11 +3565,15 @@ impl<'a> Frame<'a> {
             return Err("GPU command work budget exceeded".into());
         }
         if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize
-            || self.uniforms.len() / 1024 >= COMMANDS_PER_SUBMISSION
+            || self.uniforms.len() / 1024 >= self.gpu.commands_per_submission
         {
             self.submit();
         }
         self.flush_pending_draws();
+        let target_ids = [targets[0].id, targets[1].id, targets[2].id, targets[3].id];
+        if self.pending_planes.should_flush_before(target_ids, clear) {
+            self.flush_pending_plane_draws();
+        }
         let offset = self.uniforms.len() as u32;
         extend_floats(&mut self.uniforms, &u);
         let primary_bind = self.ensure_bind_group(primary);
@@ -3606,55 +3587,20 @@ impl<'a> Frame<'a> {
                 r.h,
             ]
         });
-        let views = [
-            &self.textures[targets[0].id].view,
-            &self.textures[targets[1].id].view,
-            &self.textures[targets[2].id].view,
-            &self.textures[targets[3].id].view,
-        ];
-        self.passes += 1;
-        let mut pass =
-            self.encoder
-                .as_mut()
-                .unwrap()
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some(label),
-                    color_attachments: &[
-                        Some(if clear {
-                            clear_planes_attachment(views[0])
-                        } else {
-                            planes_attachment(views[0])
-                        }),
-                        Some(if clear {
-                            clear_planes_attachment(views[1])
-                        } else {
-                            planes_attachment(views[1])
-                        }),
-                        Some(if clear {
-                            clear_planes_attachment(views[2])
-                        } else {
-                            planes_attachment(views[2])
-                        }),
-                        Some(if clear {
-                            clear_planes_attachment(views[3])
-                        } else {
-                            planes_attachment(views[3])
-                        }),
-                    ],
-                    ..Default::default()
-                });
-        if let Some(scissor) = scissor {
-            pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
-        }
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &self.bind_groups[&primary_bind], &[offset]);
-        if let Some(bind) = &secondary_bind {
-            pass.set_bind_group(1, &self.plane_binds[bind], &[]);
-        }
-        if let Some(bind) = &tertiary_bind {
-            pass.set_bind_group(2, &self.plane_binds[bind], &[]);
-        }
-        pass.draw(0..3, 0..1);
+        self.pending_planes.push_draw(
+            target_ids,
+            label,
+            clear,
+            PendingPlaneDraw {
+                pipeline,
+                primary_bind,
+                secondary_bind,
+                tertiary_bind,
+                uniform_offset: offset,
+                scissor,
+                instances: None,
+            },
+        );
         self.draw_calls += 1;
         Ok(())
     }
@@ -3697,7 +3643,7 @@ impl<'a> Frame<'a> {
         if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize {
             self.submit();
         }
-        self.flush_pending_draws();
+        self.flush_all_pending();
         let mut u = parameters(output_rect, &[input]);
         u[16] = 22.;
         u[36] = radius;
@@ -3786,7 +3732,7 @@ impl<'a> Frame<'a> {
     /// The rectangle is clipped to the surface; reading is bounded by the
     /// texture's real allocation, never by assumptions about its origin.
     pub fn read_surface_rect(&mut self, output: Surface, region: Rect) -> Result<Vec<u8>, String> {
-        self.flush_pending_draws();
+        self.flush_all_pending();
         let region = region.intersect(output.rect);
         if region.empty() {
             return Ok(Vec::new());
@@ -3829,16 +3775,17 @@ impl<'a> Frame<'a> {
             self.report_timings(readback_started.elapsed().as_secs_f64() * 1000.);
             return Ok(rgba);
         }
-        // Reuse one staging buffer after each completed map. Its ledger
-        // charge covers the actual allocation, even for a final partial band.
-        self.ledger.alloc(GpuMemoryCategory::Blob, staging_bytes);
-        let _blob = LedgerBlob(self.ledger.clone(), staging_bytes);
-        let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Padded RGBA readback"),
-            size: staging_bytes,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+        // Reuse one pooled staging buffer across bands and across frames. Its
+        // RAII guard charges/frees `GpuMemoryCategory::Blob` on every exit path.
+        let staging = PooledReadbackBuffer::acquire(
+            &self.gpu.device,
+            &self.gpu.readback_pool,
+            &self.gpu.device_lost,
+            &self.ledger,
+            staging_bytes,
+            "Padded RGBA readback",
+        );
+        let buffer = staging.buffer();
         let deadline = Instant::now() + Duration::from_secs(10);
         let readback_started = Instant::now();
         if let Some(timings) = self.gpu.timings.as_ref() {
@@ -3862,7 +3809,7 @@ impl<'a> Frame<'a> {
                     aspect: wgpu::TextureAspect::All,
                 },
                 wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
+                    buffer,
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(stride),
@@ -3884,6 +3831,7 @@ impl<'a> Frame<'a> {
                     .write_timestamp(&timings.query_set, TIMESTAMP_COPY_END);
             }
             self.submit();
+            staging.mark_mapped(true);
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
             buffer
                 .slice(0..band_bytes)
@@ -3916,6 +3864,7 @@ impl<'a> Frame<'a> {
             )?;
             drop(mapped);
             buffer.unmap();
+            staging.mark_mapped(false);
         }
         self.report_timings(readback_started.elapsed().as_secs_f64() * 1000.);
         Ok(rgba)
@@ -3939,18 +3888,17 @@ impl<'a> Frame<'a> {
         row_bytes: usize,
         rgba: &mut Vec<u8>,
     ) -> Result<(), String> {
-        // Both staging allocations are charged; the guard frees them on every
-        // return path, early errors included.
-        self.ledger
-            .alloc(GpuMemoryCategory::Blob, staging_bytes * 2);
-        let _blob = LedgerBlob(self.ledger.clone(), staging_bytes * 2);
-        let staging = |label: &str| {
-            self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: staging_bytes,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            })
+        // Both staging allocations are charged; each RAII guard frees its bytes
+        // on every return path and recycles unmapped buffers to the pool.
+        let staging = |label: &'static str| {
+            PooledReadbackBuffer::acquire(
+                &self.gpu.device,
+                &self.gpu.readback_pool,
+                &self.gpu.device_lost,
+                &self.ledger,
+                staging_bytes,
+                label,
+            )
         };
         let buffers = [
             staging("Pipelined RGBA readback A"),
@@ -3987,7 +3935,7 @@ impl<'a> Frame<'a> {
                     aspect: wgpu::TextureAspect::All,
                 },
                 wgpu::TexelCopyBufferInfo {
-                    buffer: &buffers[slot],
+                    buffer: buffers[slot].buffer(),
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(stride),
@@ -4009,8 +3957,10 @@ impl<'a> Frame<'a> {
                     .write_timestamp(&timings.query_set, TIMESTAMP_COPY_END);
             }
             let submission = self.submit();
+            buffers[slot].mark_mapped(true);
             let (tx, rx) = std::sync::mpsc::sync_channel(1);
             buffers[slot]
+                .buffer()
                 .slice(0..band_bytes)
                 .map_async(wgpu::MapMode::Read, move |result| {
                     let _ = tx.send(result);
@@ -4050,7 +4000,7 @@ impl<'a> Frame<'a> {
     #[allow(clippy::too_many_arguments)]
     fn consume_band(
         &self,
-        buffer: &wgpu::Buffer,
+        staging: &PooledReadbackBuffer,
         submission: wgpu::SubmissionIndex,
         receiver: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
         band_bytes: u64,
@@ -4059,6 +4009,7 @@ impl<'a> Frame<'a> {
         deadline: Instant,
         rgba: &mut Vec<u8>,
     ) -> Result<(), String> {
+        let buffer = staging.buffer();
         let window = || deadline.saturating_duration_since(Instant::now());
         let waited = self
             .gpu
@@ -4099,8 +4050,11 @@ impl<'a> Frame<'a> {
             Ok(())
         });
         // Always drop the mapping: a timed-out callback may still arrive, and
-        // the next frame reuses this buffer.
+        // only cleanly unmapped buffers return to the staging pool.
         buffer.unmap();
+        if consumed.is_ok() {
+            staging.mark_mapped(false);
+        }
         consumed
     }
     /// Resolve the opt-in timestamp marks and print one content-free line.
@@ -4168,7 +4122,7 @@ impl<'a> Frame<'a> {
             .slots
             .get(slot)
             .ok_or_else(|| "GPU readback slot outside batch".to_owned())?;
-        self.flush_pending_draws();
+        self.flush_all_pending();
         let region = region.intersect(output.rect);
         if region.empty() {
             return Err("GPU readback rectangle outside its surface".into());
@@ -4198,7 +4152,7 @@ impl<'a> Frame<'a> {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &batch.buffer,
+                buffer: batch.staging.buffer(),
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: slot.offset,
                     bytes_per_row: Some(slot.stride),
@@ -4272,7 +4226,7 @@ impl Drop for Frame<'_> {
                     tex.texture,
                     tex.view,
                     POOLED_FRAME_TEXTURE_BYTES,
-                    32,
+                    POOLED_FRAME_TEXTURE_MAX_COUNT,
                 );
             }
         }
