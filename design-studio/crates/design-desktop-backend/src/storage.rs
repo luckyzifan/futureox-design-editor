@@ -1,7 +1,7 @@
 use crate::digest_hex;
 use crate::{BackendError, MAX_PATH_BYTES, Result, document_byte_limit, hash, validate_hash};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -26,6 +26,21 @@ pub struct OpenedDocument {
     /// Another process holds this file's advisory lock.
     #[serde(default, rename = "externalLock", skip_serializing_if = "skip_false")]
     pub external_lock: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OpenedRawDocument {
+    pub document: Box<RawValue>,
+    pub hash: String,
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "skip_false")]
+    pub readonly: bool,
+    #[serde(default, skip_serializing_if = "skip_false")]
+    pub immutable: bool,
+    #[serde(default, rename = "externalLock", skip_serializing_if = "skip_false")]
+    pub external_lock: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -66,6 +81,48 @@ pub fn open(path: &Path) -> Result<OpenedDocument> {
         readonly: false,
         immutable: false,
         external_lock: false,
+    })
+}
+
+/// Zero-`Value` `.fd` open path: decodes portable binary directly to validated
+/// canonical JSON bytes via `binfmt::decode_to_validated_json_bytes` (or
+/// validates plain JSON with `sonic-rs` without constructing a `serde_json::Value` DOM).
+pub fn open_raw(path: &Path) -> Result<OpenedRawDocument> {
+    let path = document_path(path)?;
+    let limit = document_byte_limit();
+    let bytes = read_bounded(&path, limit)?;
+    let raw_json = if bytes.starts_with(&futureox_design_kernel::binfmt::MAGIC) {
+        let json_bytes = futureox_design_kernel::binfmt::decode_to_validated_json_bytes(
+            &bytes,
+            limit,
+            false,
+            crate::validate_parsed_document,
+            |e| BackendError::new("INVALID_DOCUMENT", e.to_string()),
+            || {
+                BackendError::new(
+                    futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+                    "Document exceeds byte limit",
+                )
+            },
+        )?;
+        String::from_utf8(json_bytes)
+            .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?
+    } else {
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?;
+        crate::validate_document_str(text)?;
+        text.to_owned()
+    };
+    let document = RawValue::from_string(raw_json)
+        .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?;
+    Ok(OpenedRawDocument {
+        document,
+        hash: hash(&bytes),
+        path,
+        readonly: false,
+        immutable: false,
+        external_lock: false,
+        warning: None,
     })
 }
 
@@ -1031,5 +1088,72 @@ mod tests {
         assert!(create_temporary(path.clone()).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"not ours");
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn open_raw_matches_open_and_streams_without_value_dom_on_binary_fd() {
+        let root = std::env::temp_dir().join(format!("forma-open-raw-test-{}", crate::unique_id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("sample.fd");
+        let mut nodes = serde_json::Map::new();
+        let mut children = Vec::new();
+        for i in 0..400 {
+            let id = format!("00000000-0000-4000-8000-{i:012}");
+            children.push(serde_json::json!(id));
+            nodes.insert(
+                id.clone(),
+                serde_json::json!({
+                    "id": id,
+                    "kind": "rectangle",
+                    "name": format!("Rect {i}"),
+                    "width": 40.0,
+                    "height": 20.0,
+                    "transform": [1, 0, 0, 1, (i as f64) * 5.0, 0.0],
+                    "fills": [{"kind": "solid", "color": "#2468ce"}]
+                }),
+            );
+        }
+        let doc = serde_json::json!({
+            "schemaVersion": 38,
+            "id": "11111111-1111-4111-8111-111111111111",
+            "name": "OpenRaw",
+            "pages": [{"id": "22222222-2222-4222-8222-222222222222", "name": "P1", "background": "#ffffff", "children": children}],
+            "nodes": nodes
+        });
+        save(&path, &doc, None).unwrap();
+
+        let t_old = std::time::Instant::now();
+        let opened_val = open(&path).unwrap();
+        let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
+
+        let t_new = std::time::Instant::now();
+        let opened_raw = open_raw(&path).unwrap();
+        let new_ms = t_new.elapsed().as_secs_f64() * 1000.0;
+
+        let parsed_raw: Value = serde_json::from_str(opened_raw.document.get()).unwrap();
+        assert_eq!(parsed_raw, opened_val.document);
+        assert_eq!(opened_raw.hash, opened_val.hash);
+        assert_eq!(opened_raw.path, opened_val.path);
+
+        // Verify protocol::handle_request uses raw_result (zero Value DOM).
+        let backend = crate::Backend::new(&root.join("recovery")).unwrap();
+        let req = crate::protocol::parse_frame(
+            &serde_json::to_vec(&serde_json::json!({
+                "id": "open-1",
+                "method": "open",
+                "params": { "path": path }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let resp = crate::protocol::handle_request(&backend, req, &std::sync::atomic::AtomicBool::new(false));
+        assert!(resp.error.is_none(), "{:?}", resp.error);
+        assert!(resp.result.is_none(), "production open response must stream via raw_result");
+        assert!(resp.raw_result.is_some());
+        let wire = serde_json::to_vec(&resp).unwrap();
+        let wire_val: Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(wire_val["result"]["document"], opened_val.document);
+        eprintln!("BENCH_OPEN_RAW_400_NODES old_ms={old_ms:.3} new_ms={new_ms:.3} speedup={:.2}x", old_ms / new_ms.max(0.001));
+        fs::remove_dir_all(root).unwrap();
     }
 }

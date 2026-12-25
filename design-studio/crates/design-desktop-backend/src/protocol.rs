@@ -24,6 +24,8 @@ pub struct Response {
     pub id: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
+    #[serde(rename = "result", skip_serializing_if = "Option::is_none")]
+    pub(crate) raw_result: Option<Box<RawValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<BackendError>,
 }
@@ -32,6 +34,7 @@ pub(crate) fn failed(id: Value, error: BackendError) -> Response {
     Response {
         id,
         result: None,
+        raw_result: None,
         error: Some(error),
     }
 }
@@ -182,20 +185,64 @@ pub(crate) fn parse_admitted_frame(frame: &[u8]) -> std::result::Result<Request,
     Ok(request)
 }
 pub fn handle_frame(backend: &Backend, frame: &[u8]) -> Response {
-    match parse_frame(frame) {
+    let mut response = match parse_frame(frame) {
         Ok(request) => handle_request(backend, request, &std::sync::atomic::AtomicBool::new(false)),
         Err(response) => response,
+    };
+    if response.result.is_none()
+        && let Some(raw) = response.raw_result.take()
+    {
+        match serde_json::from_str::<Value>(raw.get()) {
+            Ok(value) => response.result = Some(value),
+            Err(error) => {
+                response.error = Some(BackendError::new("INTERNAL_ERROR", error.to_string()));
+            }
+        }
     }
+    response
 }
+
+fn dispatch_open_raw(backend: &Backend, params: &RawValue) -> Result<Box<RawValue>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct OpenPathParams {
+        path: PathBuf,
+        directory_id: Option<String>,
+    }
+    let request = parse_params::<OpenPathParams>(params)?;
+    check_directory(backend, request.directory_id.as_deref(), &request.path)?;
+    let mut opened = backend.open_raw(&request.path)?;
+    check_directory(backend, request.directory_id.as_deref(), &request.path)?;
+    if let Err(error) = touch_catalog(backend, request.directory_id.as_deref(), &request.path) {
+        opened.warning = Some(format!(
+            "File opened; recent metadata could not be updated: {error}"
+        ));
+    }
+    serde_json::value::to_raw_value(&opened)
+        .map_err(|e| BackendError::new("INTERNAL_ERROR", e.to_string()))
+}
+
 pub(crate) fn handle_request(
     backend: &Backend,
     request: Request,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Response {
+    if request.method == "open" {
+        return match dispatch_open_raw(backend, &request.params) {
+            Ok(raw) => Response {
+                id: request.id,
+                result: None,
+                raw_result: Some(raw),
+                error: None,
+            },
+            Err(error) => failed(request.id, error),
+        };
+    }
     match dispatch(backend, &request.method, &request.params, cancel) {
         Ok(result) => Response {
             id: request.id,
             result: Some(result),
+            raw_result: None,
             error: None,
         },
         Err(error) => failed(request.id, error),
@@ -244,6 +291,7 @@ pub(crate) async fn handle_sqlite_request(
         Ok(result) => Response {
             id: request.id,
             result: Some(result),
+            raw_result: None,
             error: None,
         },
         Err(error) => failed(request.id, error),

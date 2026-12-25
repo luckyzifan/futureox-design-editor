@@ -2957,31 +2957,31 @@ pub(crate) fn changes_with_smart_layout(
     reflow_smart: bool,
 ) -> Result<String, String> {
     crate::capacity::check_document_bytes(json.len())?;
-    let mut doc: Document = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let mut doc: Document = crate::parse_json_str_fast(json)?;
     doc.validate()?;
-    let before = doc.clone();
+    doc.nodes.share();
+    let before_nodes = doc.nodes.clone();
     crate::design_system::resolve_authored(&mut doc)?;
     resolve(&mut doc)?;
     let fonts = fonts.with_resources(&doc.fonts)?;
     layout::resolve_with_smart_layout(&mut doc, &fonts, None, reflow_smart)?;
     crate::curve_boolean::resolve_with_fonts(&mut doc, &fonts)?;
     check_budget(&doc)?;
-    doc.validate()?;
-    let changes = Changes {
-        nodes: doc
-            .nodes
-            .iter()
-            .filter(|(id, n)| before.nodes.get(*id) != Some(n))
-            .map(|(id, n)| (id.clone(), n.clone()))
-            .collect(),
-        removed: before
-            .nodes
-            .keys()
-            .filter(|id| !doc.nodes.contains_key(*id))
-            .cloned()
-            .collect(),
-    };
-    serde_json::to_string(&changes).map_err(|e| e.to_string())
+    let nodes: BTreeMap<String, Node> = doc
+        .nodes
+        .iter()
+        .filter(|(id, n)| !doc.nodes.ptr_eq_node(&before_nodes, id) && before_nodes.get(*id) != Some(*n))
+        .map(|(id, n)| (id.clone(), n.clone()))
+        .collect();
+    let removed: Vec<String> = before_nodes
+        .keys()
+        .filter(|id| !doc.nodes.contains_key(*id))
+        .cloned()
+        .collect();
+    if !nodes.is_empty() || !removed.is_empty() {
+        doc.validate()?;
+    }
+    serde_json::to_string(&Changes { nodes, removed }).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

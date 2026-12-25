@@ -77,7 +77,7 @@ pub(crate) fn parse_document_patch_or_transforms(
     use std::collections::BTreeMap;
     if raw.len() <= 262_144 && raw.trim_start().starts_with("{\"transforms\"") {
         let compact: CompactTransformsPatch =
-            serde_json::from_str(raw).map_err(|e| format!("Invalid patch: {e}"))?;
+            crate::parse_json_str_fast(raw).map_err(|e| format!("Invalid patch: {e}"))?;
         if compact.transforms.is_empty() {
             return Err("Invalid patch: transforms cannot be empty".into());
         }
@@ -100,7 +100,7 @@ pub(crate) fn parse_document_patch_or_transforms(
             fields: BTreeMap::new(),
         });
     }
-    serde_json::from_str(raw).map_err(|e| format!("Invalid patch: {e}"))
+    crate::parse_json_str_fast(raw).map_err(|e| format!("Invalid patch: {e}"))
 }
 
 fn bitmap_rotation_patch(
@@ -111,8 +111,9 @@ fn bitmap_rotation_patch(
     if value.len() > 65536 {
         return Err("Bitmap rotation patch exceeds budget".into());
     }
-    let transforms: BTreeMap<String, crate::math::Transform> = serde_json::from_str(value)
-        .map_err(|error| format!("Invalid bitmap rotation patch: {error}"))?;
+    let transforms: BTreeMap<String, crate::math::Transform> =
+        crate::parse_json_str_fast(value)
+            .map_err(|error| format!("Invalid bitmap rotation patch: {error}"))?;
     if transforms.len() != 1 {
         return Err("Bitmap rotation patch must affect one node".into());
     }

@@ -70,7 +70,7 @@ impl NodeStore {
     /// The caller owns document-identity checks; no process-global interning occurs.
     pub(crate) fn replacing_nodes(&self, nodes: crate::scene::DocumentNodes, json: &str) -> Self {
         let exact_float_equality_safe = json_supports_exact_float_equality(json);
-        if !self.exact_float_equality_safe || !exact_float_equality_safe {
+        if !self.exact_float_equality_safe {
             let mut ordered = OrdMap::new();
             let mut by_id = ImHashMap::new();
             for (id, node) in nodes {
@@ -100,6 +100,7 @@ impl NodeStore {
             let unchanged = if previous.peek().is_some_and(|(old_id, _)| *old_id == &id) {
                 let (_, old_node) = previous.next().expect("peeked matching node");
                 old_node.as_ref() == &node
+                    && (exact_float_equality_safe || !node_contains_negative_zero(&node))
             } else {
                 false
             };
@@ -273,6 +274,144 @@ fn json_supports_exact_float_equality(json: &str) -> bool {
     true
 }
 
+/// Zero-allocation serde serializer that detects whether any nested `f32`/`f64`
+/// inside a `Node` is negative zero (`-0.0`). Used only when the incoming JSON
+/// contains `-0.0` somewhere so all unaffected sibling nodes retain `Arc`
+/// sharing without risking signed-zero collapse.
+#[derive(Debug)]
+struct FoundNegZero;
+
+impl std::fmt::Display for FoundNegZero {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("neg-zero")
+    }
+}
+
+impl std::error::Error for FoundNegZero {}
+
+impl serde::ser::Error for FoundNegZero {
+    fn custom<T: std::fmt::Display>(_msg: T) -> Self {
+        FoundNegZero
+    }
+}
+
+struct NegZeroDetector;
+
+impl serde::Serializer for NegZeroDetector {
+    type Ok = ();
+    type Error = FoundNegZero;
+    type SerializeSeq = Self;
+    type SerializeTuple = Self;
+    type SerializeTupleStruct = Self;
+    type SerializeTupleVariant = Self;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Self;
+
+    fn serialize_bool(self, _v: bool) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_i8(self, _v: i8) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_i16(self, _v: i16) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_i32(self, _v: i32) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_i64(self, _v: i64) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_u8(self, _v: u8) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_u16(self, _v: u16) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_u32(self, _v: u32) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_u64(self, _v: u64) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_f32(self, v: f32) -> Result<(), FoundNegZero> {
+        if v == 0.0 && v.is_sign_negative() { Err(FoundNegZero) } else { Ok(()) }
+    }
+    fn serialize_f64(self, v: f64) -> Result<(), FoundNegZero> {
+        if v == 0.0 && v.is_sign_negative() { Err(FoundNegZero) } else { Ok(()) }
+    }
+    fn serialize_char(self, _v: char) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_str(self, _v: &str) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_bytes(self, _v: &[u8]) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_none(self) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_some<T: ?Sized + serde::Serialize>(self, value: &T) -> Result<(), FoundNegZero> {
+        value.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_unit_struct(self, _name: &'static str) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_unit_variant(self, _name: &'static str, _i: u32, _v: &'static str) -> Result<(), FoundNegZero> { Ok(()) }
+    fn serialize_newtype_struct<T: ?Sized + serde::Serialize>(self, _name: &'static str, value: &T) -> Result<(), FoundNegZero> {
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + serde::Serialize>(self, _name: &'static str, _i: u32, _v: &'static str, value: &T) -> Result<(), FoundNegZero> {
+        value.serialize(self)
+    }
+    fn serialize_seq(self, _len: Option<usize>) -> Result<Self, FoundNegZero> { Ok(self) }
+    fn serialize_tuple(self, _len: usize) -> Result<Self, FoundNegZero> { Ok(self) }
+    fn serialize_tuple_struct(self, _name: &'static str, _len: usize) -> Result<Self, FoundNegZero> { Ok(self) }
+    fn serialize_tuple_variant(self, _name: &'static str, _i: u32, _v: &'static str, _len: usize) -> Result<Self, FoundNegZero> { Ok(self) }
+    fn serialize_map(self, _len: Option<usize>) -> Result<Self, FoundNegZero> { Ok(self) }
+    fn serialize_struct(self, _name: &'static str, _len: usize) -> Result<Self, FoundNegZero> { Ok(self) }
+    fn serialize_struct_variant(self, _name: &'static str, _i: u32, _v: &'static str, _len: usize) -> Result<Self, FoundNegZero> { Ok(self) }
+}
+
+impl serde::ser::SerializeSeq for NegZeroDetector {
+    type Ok = ();
+    type Error = FoundNegZero;
+    fn serialize_element<T: ?Sized + serde::Serialize>(&mut self, value: &T) -> Result<(), FoundNegZero> {
+        value.serialize(NegZeroDetector)
+    }
+    fn end(self) -> Result<(), FoundNegZero> { Ok(()) }
+}
+impl serde::ser::SerializeTuple for NegZeroDetector {
+    type Ok = ();
+    type Error = FoundNegZero;
+    fn serialize_element<T: ?Sized + serde::Serialize>(&mut self, value: &T) -> Result<(), FoundNegZero> {
+        value.serialize(NegZeroDetector)
+    }
+    fn end(self) -> Result<(), FoundNegZero> { Ok(()) }
+}
+impl serde::ser::SerializeTupleStruct for NegZeroDetector {
+    type Ok = ();
+    type Error = FoundNegZero;
+    fn serialize_field<T: ?Sized + serde::Serialize>(&mut self, value: &T) -> Result<(), FoundNegZero> {
+        value.serialize(NegZeroDetector)
+    }
+    fn end(self) -> Result<(), FoundNegZero> { Ok(()) }
+}
+impl serde::ser::SerializeTupleVariant for NegZeroDetector {
+    type Ok = ();
+    type Error = FoundNegZero;
+    fn serialize_field<T: ?Sized + serde::Serialize>(&mut self, value: &T) -> Result<(), FoundNegZero> {
+        value.serialize(NegZeroDetector)
+    }
+    fn end(self) -> Result<(), FoundNegZero> { Ok(()) }
+}
+impl serde::ser::SerializeMap for NegZeroDetector {
+    type Ok = ();
+    type Error = FoundNegZero;
+    fn serialize_key<T: ?Sized + serde::Serialize>(&mut self, key: &T) -> Result<(), FoundNegZero> {
+        key.serialize(NegZeroDetector)
+    }
+    fn serialize_value<T: ?Sized + serde::Serialize>(&mut self, value: &T) -> Result<(), FoundNegZero> {
+        value.serialize(NegZeroDetector)
+    }
+    fn end(self) -> Result<(), FoundNegZero> { Ok(()) }
+}
+impl serde::ser::SerializeStruct for NegZeroDetector {
+    type Ok = ();
+    type Error = FoundNegZero;
+    fn serialize_field<T: ?Sized + serde::Serialize>(&mut self, _key: &'static str, value: &T) -> Result<(), FoundNegZero> {
+        value.serialize(NegZeroDetector)
+    }
+    fn end(self) -> Result<(), FoundNegZero> { Ok(()) }
+}
+impl serde::ser::SerializeStructVariant for NegZeroDetector {
+    type Ok = ();
+    type Error = FoundNegZero;
+    fn serialize_field<T: ?Sized + serde::Serialize>(&mut self, _key: &'static str, value: &T) -> Result<(), FoundNegZero> {
+        value.serialize(NegZeroDetector)
+    }
+    fn end(self) -> Result<(), FoundNegZero> { Ok(()) }
+}
+
+fn node_contains_negative_zero(node: &Node) -> bool {
+    serde::Serialize::serialize(node, NegZeroDetector).is_err()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,5 +519,33 @@ mod tests {
             initial.exact_float_equality_safe,
             "writes cannot invalidate an immutable old snapshot"
         );
+    }
+
+    #[test]
+    fn replacing_nodes_preserves_sibling_arc_sharing_when_one_node_contains_negative_zero() {
+        let mut document = document_with(64);
+        let clean_json = serde_json::to_string(&document).unwrap();
+        let initial = NodeStore::from_owned_json_nodes(document.nodes.clone(), &clean_json);
+        assert!(initial.exact_float_equality_safe);
+
+        // Mutate a single node to contain -0.0 in the incoming projection.
+        document.nodes.get_mut("n0").unwrap().opacity = -0.0;
+        let neg_zero_json = serde_json::to_string(&document).unwrap();
+        assert!(!json_supports_exact_float_equality(&neg_zero_json));
+
+        let next = initial.replacing_nodes(document.nodes.clone(), &neg_zero_json);
+        assert!(!next.exact_float_equality_safe);
+        // The -0.0 node MUST NOT share the old +0.0 Arc and MUST keep -0.0 bits.
+        assert_ne!(next.arc_ptr("n0").unwrap(), initial.arc_ptr("n0").unwrap());
+        assert_eq!(next.get("n0").unwrap().opacity.to_bits(), (-0.0_f64).to_bits());
+        // All 63 unaffected sibling nodes MUST preserve Arc pointer sharing!
+        for i in 1..64 {
+            let id = format!("n{i}");
+            assert_eq!(
+                next.arc_ptr(&id).unwrap(),
+                initial.arc_ptr(&id).unwrap(),
+                "unaffected sibling {id} must keep Arc sharing despite -0.0 on n0"
+            );
+        }
     }
 }

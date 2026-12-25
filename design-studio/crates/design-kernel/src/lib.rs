@@ -209,6 +209,18 @@ pub mod scene;
 pub mod scene_demand;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod scene_store;
+
+#[inline]
+pub(crate) fn parse_json_str_fast<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::scene_store::parse_json_str(text).map_err(|e| e.to_string())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        serde_json::from_str(text).map_err(|e| e.to_string())
+    }
+}
 #[cfg(not(target_arch = "wasm32"))]
 mod source_compile;
 pub mod spatial;

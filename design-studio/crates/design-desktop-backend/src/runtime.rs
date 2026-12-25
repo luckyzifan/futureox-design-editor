@@ -422,7 +422,7 @@ where
                                             if let Some(index)=index { let job=queue.remove(index).unwrap(); pending_bytes-=job.bytes; cancelled=true;
                                                 if let Err(e)=reply(&mut writer,failed(job.request.id,"CANCELLED","Queued request cancelled before execution")).await {failure=Some(e);}
                                             } else if let Some(job)=running.as_ref().into_iter().chain(large_running.as_ref()).find(|j|j.id==c.request_id) { active=true; if job.scan { job.cancel.store(true,Ordering::Release); } }
-                                            Some(Response{id:request.id,result:Some(json!({"requestId":c.request_id,"cancelled":cancelled,"running":active})),error:None})
+                                            Some(Response{id:request.id,result:Some(json!({"requestId":c.request_id,"cancelled":cancelled,"running":active})),raw_result:None,error:None})
                                         }
                                         _=>Some(failed(request.id,"INVALID_REQUEST","cancel requires a valid requestId")),
                                     }
@@ -492,6 +492,7 @@ mod tests {
             Response {
                 id: request.id,
                 result: Some(json!({"done":true})),
+                raw_result: None,
                 error: None,
             }
         });
@@ -591,6 +592,7 @@ mod tests {
                 Response {
                     id: request.id,
                     result: Some(json!({"committed":true})),
+                    raw_result: None,
                     error: None,
                 }
             });
@@ -666,6 +668,7 @@ mod tests {
             Response {
                 id: request.id,
                 result: Some(json!({"committed":true})),
+                raw_result: None,
                 error: None,
             }
         });
