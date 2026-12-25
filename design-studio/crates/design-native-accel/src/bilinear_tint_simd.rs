@@ -102,10 +102,112 @@ pub fn bilinear_certified_rgba(p: [Pixel; 4], u: f32, v: f32) -> (Pixel, u32) {
         };
         (Pixel(out), mask)
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_bilinear_certified_rgba(p, u, v)
+    }
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "simd128")))]
     {
         scalar_bilinear_certified_rgba(p, u, v)
     }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+fn wasm_bilinear_certified_rgba(p: [Pixel; 4], u: f32, v: f32) -> (Pixel, u32) {
+    use core::arch::wasm32::{
+        f64x2_abs, f64x2_add, f64x2_extract_lane, f64x2_max, f64x2_mul, f64x2_promote_low_f32x4,
+        f64x2_splat, f64x2_sub, i32x4_shuffle, v128, v128_load,
+    };
+    if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+        return (Pixel::default(), 0);
+    }
+    let vx = f64x2_splat(f64::from(u));
+    let v1mx = f64x2_splat(1.0 - f64::from(u));
+    let vy = f64x2_splat(f64::from(v));
+    let v1my = f64x2_splat(1.0 - f64::from(v));
+    let v_eps = f64x2_splat(128.0 * f64::EPSILON);
+    // SAFETY: Each `Pixel` is `[f32; 4]`.
+    let (v0, v1, v2, v3) = unsafe {
+        (
+            v128_load(p[0].0.as_ptr().cast::<v128>()),
+            v128_load(p[1].0.as_ptr().cast::<v128>()),
+            v128_load(p[2].0.as_ptr().cast::<v128>()),
+            v128_load(p[3].0.as_ptr().cast::<v128>()),
+        )
+    };
+    let mut out = [0.0f32; 4];
+    let mut mask = 0u32;
+    let eval_pair = |a0: v128,
+                     a1: v128,
+                     a2: v128,
+                     a3: v128,
+                     base_c: usize,
+                     out: &mut [f32; 4],
+                     mask: &mut u32| {
+        let left = f64x2_add(f64x2_mul(a0, v1mx), f64x2_mul(a1, vx));
+        let right = f64x2_add(f64x2_mul(a2, v1mx), f64x2_mul(a3, vx));
+        let approx = f64x2_add(f64x2_mul(left, v1my), f64x2_mul(right, vy));
+        let max_abs = f64x2_max(
+            f64x2_max(f64x2_abs(a0), f64x2_abs(a1)),
+            f64x2_max(f64x2_abs(a2), f64x2_abs(a3)),
+        );
+        let bound = f64x2_mul(v_eps, max_abs);
+        let lo_v = f64x2_sub(approx, bound);
+        let hi_v = f64x2_add(approx, bound);
+        let lanes = [
+            (
+                base_c,
+                f64x2_extract_lane::<0>(lo_v),
+                f64x2_extract_lane::<0>(hi_v),
+            ),
+            (
+                base_c + 1,
+                f64x2_extract_lane::<1>(lo_v),
+                f64x2_extract_lane::<1>(hi_v),
+            ),
+        ];
+        for (c, lo, hi) in lanes {
+            if !p[0].0[c].is_finite()
+                || !p[1].0[c].is_finite()
+                || !p[2].0[c].is_finite()
+                || !p[3].0[c].is_finite()
+            {
+                continue;
+            }
+            let lower = lo as f32;
+            let upper = hi as f32;
+            if lower.to_bits() == upper.to_bits() {
+                out[c] = lower;
+                *mask |= 1u32 << c;
+            }
+        }
+    };
+    let normalize_zero = |vals: [f32; 2]| {
+        core::arch::wasm32::f64x2(
+            if vals[0] == 0.0 { 0.0 } else { f64::from(vals[0]) },
+            if vals[1] == 0.0 { 0.0 } else { f64::from(vals[1]) },
+        )
+    };
+    let _ = (v0, v1, v2, v3, f64x2_promote_low_f32x4, i32x4_shuffle::<0, 1, 2, 3>);
+    eval_pair(
+        normalize_zero([p[0].0[0], p[0].0[1]]),
+        normalize_zero([p[1].0[0], p[1].0[1]]),
+        normalize_zero([p[2].0[0], p[2].0[1]]),
+        normalize_zero([p[3].0[0], p[3].0[1]]),
+        0,
+        &mut out,
+        &mut mask,
+    );
+    eval_pair(
+        normalize_zero([p[0].0[2], p[0].0[3]]),
+        normalize_zero([p[1].0[2], p[1].0[3]]),
+        normalize_zero([p[2].0[2], p[2].0[3]]),
+        normalize_zero([p[3].0[2], p[3].0[3]]),
+        2,
+        &mut out,
+        &mut mask,
+    );
+    (Pixel(out), mask)
 }
 
 /// Borrowed RGBA32F source image dimensions for [`bilinear_row_certified`].

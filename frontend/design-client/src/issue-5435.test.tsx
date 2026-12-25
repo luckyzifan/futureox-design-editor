@@ -69,7 +69,6 @@ test('#5435 Labs reflects host HDR + Rust kernel policy and never claims immedia
       rustKernelFlags: Object.freeze({
         FUTUREOX_CUDA_PREVIEW: true,
         FUTUREOX_LINE_BASIS_STRICT: false,
-        FUTUREOX_PARALLEL_TILE_GEOMETRY: false,
       }),
     }),
   }

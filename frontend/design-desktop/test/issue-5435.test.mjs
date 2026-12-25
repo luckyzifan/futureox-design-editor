@@ -48,7 +48,7 @@ const find = (items, label) => {
 test('#5435 host Rust kernel flags are strict host env opt-ins', () => {
   assert.deepEqual(selectHostRustKernelFlags({}), [])
   assert.deepEqual(selectHostRustKernelFlags({ FUTUREOX_CUDA_PREVIEW: 'true', FUTUREOX_LINE_BASIS_STRICT: '1' }), ['FUTUREOX_LINE_BASIS_STRICT'])
-  assert.deepEqual(hostRustKernelFlagArguments(['FUTUREOX_PARALLEL_TILE_GEOMETRY']), ['--desktop-rust-kernel-flag=FUTUREOX_PARALLEL_TILE_GEOMETRY'])
+  assert.deepEqual(hostRustKernelFlagArguments(['FUTUREOX_LINE_BASIS_STRICT']), ['--desktop-rust-kernel-flag=FUTUREOX_LINE_BASIS_STRICT'])
   assert.throws(() => hostRustKernelFlagArguments(['NOT_ALLOWED']), /Invalid host Rust kernel flag/)
   assert.throws(() => hostRustKernelFlagArguments(['FUTUREOX_CUDA_PREVIEW', 'FUTUREOX_CUDA_PREVIEW']), /Invalid host Rust kernel flag/)
 })
@@ -72,7 +72,7 @@ test('#5435 preload pins host Rust kernel flags immutably and rejects malformed 
   const argv = ['--desktop-rust-kernel-flag=FUTUREOX_CUDA_PREVIEW']
   const api = load(argv)
   assert.equal(api.renderPolicy.rustKernelFlags.FUTUREOX_CUDA_PREVIEW, true)
-  assert.equal(api.renderPolicy.rustKernelFlags.FUTUREOX_PARALLEL_TILE_GEOMETRY, false)
+  assert.equal(api.renderPolicy.rustKernelFlags.FUTUREOX_LINE_BASIS_STRICT, false)
   assert.equal(Object.isFrozen(api.renderPolicy.rustKernelFlags), true)
   argv[0] = '--desktop-rust-kernel-flag=FUTUREOX_LINE_BASIS_STRICT'
   assert.equal(api.renderPolicy.rustKernelFlags.FUTUREOX_CUDA_PREVIEW, true, 'launch policy is pinned')

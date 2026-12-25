@@ -127,6 +127,7 @@ export const PROMOTED_DEFAULT_ON_FLAGS = [
  * Only the exact string `'0'` disables them for negative-control bisection. */
 export const RUST_KERNEL_DEFAULT_ON_FLAGS = [
   'FUTUREOX_LINE_BASIS',
+  'FUTUREOX_PARALLEL_TILE_GEOMETRY',
   'FUTUREOX_POSE_GEOMETRY',
 ] as const
 
@@ -134,7 +135,6 @@ export const RUST_KERNEL_DEFAULT_ON_FLAGS = [
 export const RUST_KERNEL_OPT_IN_FLAGS = [
   'FUTUREOX_CUDA_PREVIEW',
   'FUTUREOX_LINE_BASIS_STRICT',
-  'FUTUREOX_PARALLEL_TILE_GEOMETRY',
 ] as const
 
 export type ExperimentalOptInFlag = (typeof EXPERIMENTAL_OPT_IN_FLAGS)[number]
