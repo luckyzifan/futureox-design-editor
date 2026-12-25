@@ -1336,6 +1336,22 @@ pub(crate) fn backdrop_padding(
     checked_backdrop_padding(total, density)
 }
 
+/// Foreground filter halo excluding uniform Sketch backdrop blur outset: a
+/// Sketch backdrop clamps strictly to its own shape capture, so its blur
+/// radius does not smear adjacent pixels outside that capture box.
+fn foreground_effect_halo(node: &crate::scene::Node, matrix: crate::math::Transform) -> i32 {
+    let scale = matrix.max_scale();
+    let sketch_backdrop_outset: f64 = node
+        .effects
+        .iter()
+        .filter(|effect| effect.visible && effect.sketch_backdrop)
+        .map(|effect| effect.backdrop_outset(scale))
+        .sum();
+    ((node.effect_outset(scale) - sketch_backdrop_outset).max(0.)
+        + crate::sketch_shadow_optics::rotated_spread_extra_outset(node, matrix, scale))
+    .ceil() as i32
+}
+
 /// Certify a smaller physical extent for a Figma viewport rejected by the
 /// summed admission rule. A uniform Sketch backdrop samples the complete
 /// shape capture, never an unbounded region outside that capture.
@@ -1349,11 +1365,19 @@ pub(crate) fn sketch_viewport_backdrop_extent(
         scene::Document,
     };
 
+    #[derive(Clone, Copy)]
+    struct SketchCapture {
+        bounds: Rect,
+        /// Foreground filter halo on the lens itself plus all ancestor containers.
+        fg_halo: i32,
+    }
+
     fn collect(
         doc: &Document,
         id: &str,
         parent: Transform,
-        captures: &mut Vec<Rect>,
+        ancestor_fg_halo: i32,
+        captures: &mut Vec<SketchCapture>,
     ) -> Result<i32, String> {
         let node = &doc.nodes[id];
         if !node.visible || node.opacity <= 0. {
@@ -1367,6 +1391,8 @@ pub(crate) fn sketch_viewport_backdrop_extent(
         {
             return Err(BACKDROP_PADDING_BUDGET_ERROR.into());
         }
+        let own_fg_halo = foreground_effect_halo(node, matrix);
+        let lens_fg_halo = ancestor_fg_halo.saturating_add(own_fg_halo);
         if let Some(effect) = node.backdrop_effect() {
             if !effect.sketch_backdrop
                 || effect.gradient_blur.is_some()
@@ -1382,15 +1408,19 @@ pub(crate) fn sketch_viewport_backdrop_extent(
             {
                 return Err(BACKDROP_PADDING_BUDGET_ERROR.into());
             }
-            captures.push(bounds);
+            captures.push(SketchCapture {
+                bounds,
+                fg_halo: lens_fg_halo,
+            });
         }
         let mut children_halo = 0;
         // Boolean operand geometry is folded into its parent. The painter
         // does not render the operands' effects as separate layers.
         for child in node.render_children() {
-            children_halo = children_halo.max(collect(doc, child, matrix, captures)?);
+            children_halo =
+                children_halo.max(collect(doc, child, matrix, lens_fg_halo, captures)?);
         }
-        Ok(crate::geometry_snapshot::effect_halo(node, matrix).saturating_add(children_halo))
+        Ok(own_fg_halo.saturating_add(children_halo))
     }
 
     let doc = engine
@@ -1405,40 +1435,48 @@ pub(crate) fn sketch_viewport_backdrop_extent(
     let v = options.view;
     let camera = Transform([v.zoom * 2., 0., 0., v.zoom * 2., v.x * 2., v.y * 2.]);
     let mut captures = Vec::new();
-    let mut halo = 0;
+    let mut fg_halo = 0;
     for (i, id) in page.children.iter().enumerate() {
         if i % 64 == 0 {
             crate::render_cancellation::checkpoint()?;
         }
-        halo = halo.max(collect(doc, id, camera, &mut captures)?);
+        fg_halo = fg_halo.max(collect(doc, id, camera, 0, &mut captures)?);
     }
     if captures.is_empty() {
         return Err(BACKDROP_PADDING_BUDGET_ERROR.into());
     }
-    checked_backdrop_padding(f64::from(halo), 1.)?;
-    let mut required = viewport.expand(halo);
+    checked_backdrop_padding(f64::from(fg_halo), 1.)?;
+    // Only lenses whose own output (capture bounds expanded by self+ancestor
+    // foreground effects) can reach `demand` contribute to `viewport`. Unrelated
+    // sibling foreground effects cannot smear an offscreen lens into `viewport`.
+    let mut demand = viewport;
     loop {
         crate::render_cancellation::checkpoint()?;
-        let before = required;
-        for &capture in &captures {
-            // Include the capture's rounded edge and bilinear neighbours.
-            if capture.intersect(required.expand(2)).empty() {
+        let before = demand;
+        for capture in &captures {
+            // Include the capture's rounded edge, bilinear neighbours, and any
+            // foreground filter on the lens or its ancestors.
+            let reach = capture.fg_halo.saturating_add(2);
+            if capture.bounds.expand(reach).intersect(demand).empty() {
                 continue;
             }
             let margin = [
-                i64::from(viewport.x) - i64::from(capture.x),
-                i64::from(viewport.y) - i64::from(capture.y),
-                i64::from(capture.right()) - i64::from(viewport.right()),
-                i64::from(capture.bottom()) - i64::from(viewport.bottom()),
+                i64::from(viewport.x) - i64::from(capture.bounds.x),
+                i64::from(viewport.y) - i64::from(capture.bounds.y),
+                i64::from(capture.bounds.right()) - i64::from(viewport.right()),
+                i64::from(capture.bounds.bottom()) - i64::from(viewport.bottom()),
             ]
             .into_iter()
             .max()
             .unwrap_or_default();
-            checked_backdrop_padding((margin + i64::from(halo) + 2) as f64, 1.)?;
-            required = required.union(capture.expand(halo + 2));
+            checked_backdrop_padding(
+                (margin + i64::from(capture.fg_halo) + i64::from(fg_halo) + 2) as f64,
+                1.,
+            )?;
+            demand = demand.union(capture.bounds.expand(reach));
         }
-        if before == required {
-            return Ok(required);
+        if before == demand {
+            return Ok(demand.expand(fg_halo));
         }
     }
 }

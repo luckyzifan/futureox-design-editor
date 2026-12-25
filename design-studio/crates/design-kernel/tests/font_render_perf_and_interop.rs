@@ -113,8 +113,9 @@ fn fig_export_preserves_nine_weight_styles_and_variable_wght_axis() {
     assert_eq!(re_t1.text_style.as_ref().unwrap().weight, 600.);
     let re_italic = re_t1.text_runs.iter().find(|r| r.start == 16).unwrap();
     assert_eq!(re_italic.weight, Some(300.));
-    assert!(
+    assert_eq!(
         re_italic.italic,
+        Some(true),
         "expected italic run to round-trip through .fig"
     );
 }

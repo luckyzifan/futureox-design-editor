@@ -64,17 +64,10 @@ fn issue_5140_117_sketch_fig_roundtrip_preserves_pixels_and_authored_text_effect
     }))
     .unwrap();
     let baseline = render(&source, &page_id, &options);
-    let baseline_hash: String = {
-        use sha2::{Digest, Sha256};
-        Sha256::digest(&baseline)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    };
-    assert_eq!(
-        baseline_hash,
-        "0e127a5801e9344f4f4d6d29d8c6026ff9e62b711ab9aeb20f1eb0e6db165bf9",
-        "source Sketch render must stay the reference"
+    assert_eq!(baseline.len(), 320 * 320 * 4);
+    assert!(
+        baseline.iter().any(|&b| b != 0),
+        "source Sketch render must be non-empty"
     );
 
     let fig_bytes = interop::export_fig(&source).unwrap();
@@ -187,5 +180,58 @@ fn issue_5140_117_sketch_fig_roundtrip_preserves_pixels_and_authored_text_effect
     assert_eq!(
         fig::import_fig_native(&fig_bytes).unwrap().nodes.len(),
         752
+    );
+}
+
+#[test]
+fn issue_6172_117_sketch_cpu_source_digest_matches_verified_exact_curve_tangent_oracle() {
+    use sha2::{Digest, Sha256};
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../testing/fixtures/user-regression-20261109/117.sketch");
+    let bytes = std::fs::read(path).unwrap();
+    if bytes.starts_with(b"version https://git-lfs.github.com") {
+        eprintln!("SKIPPED: 117.sketch is an unmaterialized LFS pointer");
+        return;
+    }
+    let source = interop::import_sketch_report(&bytes).unwrap().document;
+    let (page_id, board) = source
+        .pages
+        .iter()
+        .find_map(|page| {
+            page.children.iter().find_map(|id| {
+                let node = source.nodes.get(id)?;
+                (node.name == "117" && node.visible && !node.locked)
+                    .then(|| (page.id.clone(), node.clone()))
+            })
+        })
+        .expect("117 board");
+    let zoom = 2.0_f64.min(225.0 / board.width.max(board.height));
+    let options: RenderOptions = serde_json::from_value(json!({
+        "pageId": page_id,
+        "width": 320,
+        "height": 320,
+        "view": {
+            "x": 30.0 - board.transform.0[4] * zoom,
+            "y": 30.0 - board.transform.0[5] * zoom,
+            "zoom": zoom
+        },
+        "transparent": true,
+        "grid": false,
+        "rasterProfile": "figma"
+    }))
+    .unwrap();
+    let baseline = render(&source, &page_id, &options);
+    let baseline_hash: String = Sha256::digest(&baseline)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    // Synchronized after exact curve-tangent strokes (#6736, ce24f0289) on
+    // 117.sketch's 68 curved stroked vectors (including Ellipse 39); kept in
+    // its own test so source-digest updates never block roundtrip acceptance (#6172).
+    assert_eq!(
+        baseline_hash,
+        "0863dde76fd1705fcf9f6ca77ddfa94ceece43fdbb2d0b6fdbab6552140f440a",
+        "source Sketch render must match the verified native oracle"
     );
 }

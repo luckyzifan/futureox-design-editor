@@ -244,10 +244,11 @@ impl<'a> Parser<'a> {
             }
             let weight = style.bold.then_some(700.0);
             let underline = style.underline;
+            let italic = style.italic.then_some(true);
             if let Some(previous) = runs.last_mut()
                 && previous.end == start
                 && previous.weight == weight
-                && previous.italic == style.italic
+                && previous.italic == italic
                 && previous.underline == underline
             {
                 previous.end = offset;
@@ -257,7 +258,7 @@ impl<'a> Parser<'a> {
                 start,
                 end: offset,
                 weight,
-                italic: style.italic,
+                italic,
                 underline,
                 ..TextRun::default()
             });
@@ -362,7 +363,7 @@ pub(crate) fn encode_markup(text: &str, runs: &[TextRun]) -> (String, bool) {
                 if run.weight.is_some_and(|weight| weight >= 600.) {
                     style.bold = true;
                 }
-                style.italic |= run.italic;
+                style.italic |= run.italic == Some(true);
                 style.underline |= run.underline;
             }
         }
@@ -409,7 +410,7 @@ mod tests {
 
     fn shape(runs: &[TextRun]) -> Vec<(usize, usize, Option<f32>, bool, bool)> {
         runs.iter()
-            .map(|run| (run.start, run.end, run.weight, run.italic, run.underline))
+            .map(|run| (run.start, run.end, run.weight, run.italic == Some(true), run.underline))
             .collect()
     }
 

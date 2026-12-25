@@ -106,3 +106,174 @@ fn real_117_figma_viewport_keeps_the_same_effects_as_the_admitted_reference() {
     assert_eq!(differences, 0, "Figma viewport differs from its ordinary-padding control");
     eprintln!("117 Figma viewport: {} bytes, SHA-256 {}", actual.len(), digest(&actual));
 }
+
+#[test]
+fn issue_7190_real_117_320x320_partial_cpu_render_100_200_400_zoom() {
+    use futureox_design_kernel::memory::COMPOSITING_BYTES;
+    use sha2::{Digest, Sha256};
+    use std::{fs, path::Path};
+
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../testing/fixtures/user-regression-20261109/117.sketch");
+    let bytes = fs::read(&path).unwrap();
+    if bytes.starts_with(b"version https://git-lfs.github.com") {
+        eprintln!("SKIPPED: 117.sketch is an unmaterialized LFS pointer");
+        return;
+    }
+    let document = futureox_design_kernel::interop::import_sketch_report(&bytes)
+        .unwrap()
+        .document;
+    let doc_json = serde_json::to_string(&document).unwrap();
+    let page_id = document.pages[0].id.clone();
+    let font_bytes = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../frontend/design-client/public/fonts/NotoSansSC.ttf"),
+    )
+    .unwrap();
+    let digest = |b: &[u8]| {
+        Sha256::digest(b)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let make_options = |zoom: f64, dx: f64| -> RenderOptions {
+        serde_json::from_value(json!({
+            "pageId": page_id,
+            "width": 320,
+            "height": 320,
+            "view": {
+                "x": 160.0 - 157.0 * zoom + dx,
+                "y": 160.0 - 623.0 * zoom,
+                "zoom": zoom
+            },
+            "transparent": true,
+            "grid": false,
+            "rasterProfile": "figma"
+        }))
+        .unwrap()
+    };
+
+    // Disable only lenses completely outside the viewport at 100%/200%/400% so
+    // the ordinary backdrop_padding path admits the control directly.
+    let control_doc_json = |disable_ids: &[&str]| {
+        let mut control = document.clone();
+        for id in disable_ids {
+            let lens = control.nodes.get_mut(*id).unwrap();
+            for effect in &mut lens.effects {
+                if effect.sketch_backdrop {
+                    effect.visible = false;
+                }
+            }
+        }
+        serde_json::to_string(&control).unwrap()
+    };
+    let offscreen_at_100 = [
+        "166F6B9D-6877-42B3-A122-D98F7A4FC569",
+        "B94EEA71-9B5D-45D9-B097-1CFC19BE0BBF",
+        "8AECA82C-50F9-42CE-BC3C-2CC8FF632177",
+        "D33DE82E-B1D8-4051-B679-E03135D605DC",
+        "D1C42B0D-4231-4CA2-BA74-5ABCF035FB24",
+    ];
+    let offscreen_at_200_400 = [
+        "166F6B9D-6877-42B3-A122-D98F7A4FC569",
+        "4D4C4B9A-CDEB-4D51-A111-922F46F55A48",
+        "D506F583-BD30-4ED6-B7AF-D584DDFFFE0C",
+        "B94EEA71-9B5D-45D9-B097-1CFC19BE0BBF",
+        "8AECA82C-50F9-42CE-BC3C-2CC8FF632177",
+        "D33DE82E-B1D8-4051-B679-E03135D605DC",
+        "D1C42B0D-4231-4CA2-BA74-5ABCF035FB24",
+    ];
+    let control_100 = control_doc_json(&offscreen_at_100);
+    let control_200_400 = control_doc_json(&offscreen_at_200_400);
+
+    for zoom in [0.25_f64, 0.5, 1.0, 2.0, 4.0] {
+        for dx in [0.0_f64, 0.375] {
+            let options = make_options(zoom, dx);
+            let mut engine = Engine::new();
+            engine.load_font(&font_bytes).unwrap();
+            engine.load_document(&doc_json).unwrap();
+            let actual = engine
+                .render(&options)
+                .unwrap_or_else(|e| panic!("zoom={zoom} dx={dx} render failed: {e}"));
+            let ledger = engine.compositing_ledger();
+            assert_eq!(actual.len(), 320 * 320 * 4);
+            assert!(
+                ledger.scene_peak_bytes <= COMPOSITING_BYTES,
+                "zoom={zoom} dx={dx} exceeded compositing budget"
+            );
+
+            // Exact unretained path must agree byte-for-byte with render().
+            let mut exact_engine = Engine::new();
+            exact_engine.load_font(&font_bytes).unwrap();
+            exact_engine.load_document(&doc_json).unwrap();
+            let exact = exact_engine
+                .render_unretained(&options)
+                .unwrap_or_else(|e| panic!("zoom={zoom} dx={dx} render_unretained failed: {e}"));
+            assert_eq!(actual, exact, "zoom={zoom} dx={dx} render vs render_unretained mismatch");
+
+            if dx == 0.0 && zoom == 0.25 {
+                assert_eq!(
+                    digest(&actual),
+                    "a2ba6777c9d14ce187d11b81c2ad82bc7ee1268a663b2e536315c6dce418bc71"
+                );
+            } else if dx == 0.0 && zoom == 0.5 {
+                assert_eq!(
+                    digest(&actual),
+                    "3699280c412be6992aeff456039e8d0b0de0613d4affa7dcaeb09e0cadd5f226"
+                );
+            }
+
+            if dx == 0.0 && zoom >= 1.0 {
+                let mut ref_engine = Engine::new();
+                ref_engine.load_font(&font_bytes).unwrap();
+                let control = if zoom == 1.0 {
+                    &control_100
+                } else {
+                    &control_200_400
+                };
+                ref_engine.load_document(control).unwrap();
+                let expected = if zoom < 4.0 {
+                    ref_engine.render_unretained(&options).unwrap_or_else(|e| {
+                        panic!(
+                            "zoom={zoom} control render_unretained failed: {e}, ledger={:?}",
+                            ref_engine.compositing_ledger()
+                        )
+                    })
+                } else {
+                    // Assemble the 0-lens oracle from four integer-shifted 160x160
+                    // quadrants so the ordinary single-tile path fits under 256 MiB
+                    // on the exact same global sampling lattice.
+                    let mut assembled = vec![0u8; 320 * 320 * 4];
+                    for oy in [0_u32, 160] {
+                        for ox in [0_u32, 160] {
+                            let mut quad = options.clone();
+                            quad.width = 160;
+                            quad.height = 160;
+                            quad.view.x -= f64::from(ox);
+                            quad.view.y -= f64::from(oy);
+                            let pixels = ref_engine.render_unretained(&quad).unwrap_or_else(|e| {
+                                panic!("zoom={zoom} control quad ({ox},{oy}) failed: {e}")
+                            });
+                            for row in 0..160_usize {
+                                let dst = ((oy as usize + row) * 320 + ox as usize) * 4;
+                                let src = row * 160 * 4;
+                                assembled[dst..dst + 160 * 4]
+                                    .copy_from_slice(&pixels[src..src + 160 * 4]);
+                            }
+                        }
+                    }
+                    assembled
+                };
+                let diffs = actual
+                    .chunks_exact(4)
+                    .zip(expected.chunks_exact(4))
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert_eq!(
+                    diffs, 0,
+                    "zoom={zoom} full 117.sketch diverged from offscreen-disabled control"
+                );
+            }
+        }
+    }
+}

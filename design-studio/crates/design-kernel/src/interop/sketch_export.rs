@@ -4309,7 +4309,7 @@ fn prepare_prepared_layer_head(
                     if end <= start {
                         continue;
                     }
-                    if run.italic {
+                    if run.italic == Some(true) {
                         note_lossy(&mut lossy, "synthetic-text-italic");
                     }
                     if let Some(case) = run.text_case.as_ref()

@@ -120,7 +120,7 @@ fn italic_shears_ink_and_preserves_the_shaped_line() {
     n.text_runs = vec![TextRun {
         start: 0,
         end: 1,
-        italic: true,
+        italic: Some(true),
         ..Default::default()
     }]
     .into();
@@ -205,4 +205,157 @@ fn document_fonts_are_portable_and_corrupt_fonts_do_not_replace_the_loaded_docum
     )
     .unwrap();
     assert!(engine.render(&options).is_ok());
+}
+
+#[test]
+fn issue_7227_text_run_italic_option_inherits_layer_italic_and_honors_explicit_false() {
+    let f = fonts();
+    let render_text = |node_value: serde_json::Value| -> Vec<u8> {
+        let doc = json!({
+            "schemaVersion": 27,
+            "id": "italic-7227",
+            "name": "Italic inheritance",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["t"]}],
+            "nodes": {"t": node_value}
+        });
+        let mut engine = Engine::new();
+        engine.load_font(&font_bytes()).unwrap();
+        engine.load_document(&doc.to_string()).unwrap();
+        let options = serde_json::from_value(json!({
+            "pageId": "p", "width": 240, "height": 80,
+            "view": {"x": 0, "y": 0, "zoom": 1}
+        }))
+        .unwrap();
+        engine.render(&options).unwrap()
+    };
+    let diff_pixels = |a: &[u8], b: &[u8]| -> usize {
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(x, y)| x != y)
+            .count()
+    };
+
+    // 1. All-italic reference layer (no runs).
+    let base_node = |runs: serde_json::Value| {
+        json!({
+            "id": "t", "kind": "text", "name": "T",
+            "transform": [1, 0, 0, 1, 12, 16], "width": 220, "height": 56,
+            "text": "Hello World", "fontSize": 28,
+            "fills": [{"kind": "solid", "color": "#111111"}],
+            "textStyle": {
+                "fontId": "default", "fallbacks": [], "weight": 400, "italic": true,
+                "lineHeight": 1.35, "letterSpacing": 0, "wrap": false,
+                "align": "start", "direction": "auto"
+            },
+            "textRuns": runs
+        })
+    };
+    let all_italic = render_text(base_node(json!([])));
+
+    // 2. Run omitting `italic` (e.g. local fontSize/color/link edit or post-applyWholeTextStyle)
+    //    MUST inherit `textStyle.italic = true` and render bit-identical to all-italic.
+    let size_only_run = render_text(base_node(json!([{"start": 6, "end": 11, "fontSize": 28}])));
+    assert_eq!(
+        diff_pixels(&size_only_run, &all_italic),
+        0,
+        "TextRun omitting italic must inherit textStyle.italic=true"
+    );
+
+    // 3. Explicit `italic: true` on the run matches all-italic too.
+    let explicit_true = render_text(base_node(
+        json!([{"start": 6, "end": 11, "fontSize": 28, "italic": true}]),
+    ));
+    assert_eq!(diff_pixels(&explicit_true, &all_italic), 0);
+
+    // 4. Explicit `italic: false` overrides `textStyle.italic = true` to upright for "World".
+    let explicit_false = render_text(base_node(
+        json!([{"start": 6, "end": 11, "fontSize": 28, "italic": false}]),
+    ));
+    assert!(
+        diff_pixels(&explicit_false, &all_italic) > 20,
+        "TextRun with explicit italic:false must render upright even on an italic layer"
+    );
+
+    // 5. Path-level check: None inherits layer italic; Some(false) yields upright outline.
+    let mut inherited = text("Hello World", 220.);
+    inherited.font_size = 28.;
+    inherited.text_style.as_mut().unwrap().italic = true;
+    let ref_svg = f.node_path(&inherited).unwrap().svg_data();
+    inherited.text_runs = vec![TextRun {
+        start: 6,
+        end: 11,
+        font_size: Some(28.),
+        ..Default::default()
+    }]
+    .into();
+    assert_eq!(f.node_path(&inherited).unwrap().svg_data(), ref_svg);
+    inherited.text_runs[0].italic = Some(false);
+    assert_ne!(f.node_path(&inherited).unwrap().svg_data(), ref_svg);
+
+    // 6. Three-state JSON serde contract: None omits field, Some(true/false) preserves it.
+    let omitted: TextRun = serde_json::from_value(json!({"start": 0, "end": 5})).unwrap();
+    assert_eq!(omitted.italic, None);
+    assert!(serde_json::to_value(&omitted).unwrap().get("italic").is_none());
+    let forced_off: TextRun =
+        serde_json::from_value(json!({"start": 0, "end": 5, "italic": false})).unwrap();
+    assert_eq!(forced_off.italic, Some(false));
+    assert_eq!(serde_json::to_value(&forced_off).unwrap()["italic"], json!(false));
+    let forced_on: TextRun =
+        serde_json::from_value(json!({"start": 0, "end": 5, "italic": true})).unwrap();
+    assert_eq!(forced_on.italic, Some(true));
+    assert_eq!(serde_json::to_value(&forced_on).unwrap()["italic"], json!(true));
+
+    // 7. Native .fig export/import roundtrip preserves inherited italic (`None`)
+    //    for color/size-only runs AND explicit upright (`Some(false)`) override.
+    let fig_source: futureox_design_kernel::scene::Document = serde_json::from_value(json!({
+        "schemaVersion": 27,
+        "id": "fig-italic-7227",
+        "name": "FIG italic runs",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["t"]}],
+        "nodes": {
+            "t": {
+                "id": "t", "kind": "text", "name": "ItalicRich",
+                "transform": [1, 0, 0, 1, 10, 10], "width": 240, "height": 48,
+                "text": "Hello World Plain", "fontSize": 24,
+                "fills": [{"kind": "solid", "color": "#111111"}],
+                "textStyle": {
+                    "fontId": "default", "fallbacks": [], "weight": 400, "italic": true,
+                    "lineHeight": 1.35, "letterSpacing": 0, "wrap": false,
+                    "align": "start", "direction": "auto"
+                },
+                "textRuns": [
+                    {"start": 6, "end": 11, "color": "#dc2626"},
+                    {"start": 12, "end": 17, "italic": false}
+                ]
+            }
+        }
+    }))
+    .unwrap();
+    let fig_bytes = futureox_design_kernel::fig::export_fig(&fig_source).unwrap();
+    let reopened = futureox_design_kernel::fig::import_fig_native(&fig_bytes).unwrap();
+    let re_node = reopened
+        .nodes
+        .values()
+        .find(|n| n.kind == "text")
+        .expect("reopened text");
+    assert!(re_node.text_style.as_ref().unwrap().italic);
+    let color_run = re_node
+        .text_runs
+        .iter()
+        .find(|r| r.start == 6 && r.end == 11)
+        .expect("color-only run");
+    assert_eq!(
+        color_run.italic, None,
+        "color-only run on italic layer must remain None (inherited) across .fig roundtrip"
+    );
+    let plain_run = re_node
+        .text_runs
+        .iter()
+        .find(|r| r.start == 12 && r.end == 17)
+        .expect("explicit upright run");
+    assert_eq!(
+        plain_run.italic,
+        Some(false),
+        "explicit upright run on italic layer must round-trip as Some(false)"
+    );
 }

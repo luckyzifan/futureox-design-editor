@@ -1441,7 +1441,7 @@ fn apply_text(
                 characters,
                 importer.display_p3,
                 font_size,
-                str_of(ov, "textDecoration"),
+                str_of(ov, "textDecoration"), ov.get("fontName").and_then(|f| str_of(f, "style")).map(super::style_italic).unwrap_or_else(|| template.and_then(|n| n.text_style.as_deref()).is_some_and(|s| s.italic)),
                 &mut notes,
                 &mut super::weight::WeightSlots::default(),
             );
@@ -1672,7 +1672,7 @@ fn apply_text(
                         text_case: None,
                         color: None,
                         underline,
-                        italic: false,
+                        italic: None,
                         strikethrough: !underline,
                         link: None,
                         start: 0,

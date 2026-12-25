@@ -3369,7 +3369,7 @@ impl FigImporter<'_> {
                 &characters,
                 self.display_p3,
                 node.font_size,
-                base_decoration,
+                base_decoration, style.italic,
                 untranslated,
                 &mut weights,
             )

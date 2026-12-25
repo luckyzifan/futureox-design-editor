@@ -47,7 +47,6 @@ export function parseFigFontStyle(style: string | undefined): { weight?: number;
   }
   return italic ? { weight: 400, italic: true } : { italic: false }
 }
-const weight = (style: string | undefined) => parseFigFontStyle(style).weight ?? 400
 const fontName = (font: any): string | undefined => font?.postscript || [font?.family,font?.style].filter(Boolean).join(' ') || undefined
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 
@@ -208,7 +207,9 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
   const ids = utf16StyleIds(node.text ?? '', record.textData?.characterStyleIDs || [])
   const runs: TextRun[] = [], fonts: Record<string,string> = {}, runDigests: Record<string, string> = {}
   const digests = figFontDigests(record)
-  const named = weight(record.fontName?.style)
+  const layerParsed = parseFigFontStyle(record.fontName?.style)
+  const named = layerParsed.weight ?? 400
+  const layerItalic = Boolean(node.textStyle?.italic || layerParsed.italic)
   const layer = rangeAxes(record.fontVariations)
   const names:NativeFaces = {layer:nativeFace(record.fontName),ranges:[]}
   if (node.textStyle) node.textStyle.weight = layer?.weight ?? named
@@ -227,6 +228,7 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
         const parsedStyle = parseFigFontStyle(style.fontName.style)
         run.weight = parsedStyle.weight ?? 400
         if (parsedStyle.italic) run.italic = true
+        else if (layerItalic) run.italic = false
       }
       const caseValue=figTextCase(style.textCase)
       if (caseValue) run.textCase=caseValue

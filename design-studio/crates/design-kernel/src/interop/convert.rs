@@ -2525,7 +2525,7 @@ impl<'a> Importer<'a> {
                                     None
                                 }
                             });
-                        let run_italic = font_name.as_deref().is_some_and(crate::fig::style_italic);
+                        let run_italic = font_name.as_deref().is_some_and(crate::fig::style_italic).then_some(true);
                         node.text_runs.push(crate::font::TextRun {
                             paragraph,
                             variations: sketch_font_axes(

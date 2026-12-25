@@ -999,7 +999,7 @@ impl Projection<'_> {
                     400.
                 }),
                 underline: num(a, "underlineStyle", 0.) > 0.,
-                italic: false,
+                italic: None,
                 strikethrough: num(a, "strikethroughStyle", 0.) > 0.,
                 link: None,
                 letter_spacing: None,
