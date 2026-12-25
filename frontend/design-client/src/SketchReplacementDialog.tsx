@@ -1,6 +1,9 @@
 import { replaceSketchSelection, sketchReplacementCandidates, type ReplaceSelection } from './sketch-replace-selection'
+import { editInstanceOverride, effectiveComponentProperties, instanceOwner, swapInstance } from './components'
+import { disabledOverrideFields } from './disabled-override-fields'
 import type { Editor } from './engine'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
+import { isEffectivelyLocked } from './layer-lock'
 import { commitPendingEdits } from './pending-edits'
 import { applySketchLayerStyle } from './sketch-layer-style'
 import { sketchReplacementTarget, type SketchReplacementTarget } from './sketch-replacement-target'
@@ -38,8 +41,6 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
   const en = locale === 'en'
   const title = headings[target.kind][en ? 1 : 0]
   const { doc } = editor.state
-  const [allowDisabled, setAllowDisabled] = useState(false)
-  const [hideNested, setHideNested] = useState(false)
   const category = replacementCategory(target.kind)
   const parents = editor.parentMap()
   let nested = !!doc.nodes[target.id]?.instanceOrigin
@@ -55,6 +56,8 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
       current = parents.get(current)
     }
   }
+  const [allowDisabled, setAllowDisabled] = useState(false)
+  const [hideNested, setHideNested] = useState(() => nested && doc.nodes[target.id]?.visible === false)
   const ownerOf = (id: string, kind: SketchReplacementTarget['kind']) =>
     sketchAssetOwner(doc, replacementCategory(kind), id)
   const raw = target.kind === 'symbol'
@@ -99,6 +102,66 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
   const replace = (id: string) => {
     if (!ownsTarget() || !commitPendingEdits(editor) || !ownsTarget())
       return en ? 'The selection changed. Reopen the replacement list.' : '所选图层已变化，请重新打开替换列表。'
+    if (target.kind === 'symbol' && nested) {
+      if (!id && !hideNested) return en ? 'This replacement is unavailable.' : '此替换项已不可用。'
+      const result = editor.change(id ? '替换组件实例' : '隐藏嵌套组件', draft => {
+        const draftParents = editor.parentMap(draft)
+        const owner = instanceOwner(draft, target.id)
+        if (isEffectivelyLocked(draft, target.id, draftParents) || (owner && isEffectivelyLocked(draft, owner, draftParents))) {
+          throw new Error('图层已锁定')
+        }
+        const prefs = interfacePreference.getSnapshot()
+        const isEn = prefs.locale === 'en'
+        const sketchMode = prefs.uiMode === 'sketch'
+        if (sketchMode) {
+          const disabled = disabledOverrideFields(draft, target.id, draftParents)
+          if (id && disabled?.has('symbolID')) {
+            throw new Error(isEn ? 'This symbol override is disabled' : '此嵌套组件已禁用覆盖')
+          }
+          if (hideNested && (disabled?.has('isVisible') || disabled?.has('symbolID'))) {
+            throw new Error(isEn ? 'This component property is disabled for overrides' : '此组件属性已禁用覆盖')
+          }
+          if (!hideNested && draft.nodes[target.id]?.visible === false && disabled?.has('isVisible')) {
+            throw new Error(isEn ? 'This component property is disabled for overrides' : '此组件属性已禁用覆盖')
+          }
+        }
+        const wasVisible = draft.nodes[target.id]?.visible !== false
+        if (id) {
+          swapInstance(
+            draft,
+            target.id,
+            id,
+            sketchMode ? prefs.locale : undefined,
+            sketchMode ? prefs.sketchPreserveInstanceSize : undefined,
+          )
+        }
+        const current = draft.nodes[target.id]
+        if (!current) return
+        if (hideNested) {
+          current.visible = false
+          if (current.instanceOrigin && !wasVisible) {
+            const origin = current.instanceOrigin
+            const ownerNode = draft.nodes[origin.owner]
+            const ownerCompId = ownerNode?.instance?.componentId
+            const hasBooleanProp = ownerCompId
+              ? Object.values(effectiveComponentProperties(draft, ownerCompId, draftParents))
+                  .some(prop => prop.kind === 'boolean' && (prop.targetKey === origin.key || prop.alsoTargets?.includes(origin.key)))
+              : false
+            if (!hasBooleanProp) {
+              editInstanceOverride(draft, target.id, fields => { fields.visible = false })
+            }
+          }
+        } else if (!wasVisible) {
+          current.visible = true
+          if (current.instanceOrigin) {
+            editInstanceOverride(draft, target.id, fields => { delete fields.visible })
+          }
+        }
+      })
+      if (result.status !== 'committed' && result.status !== 'unchanged')
+        return result.status === 'rejected' ? result.message : en ? 'Finish the current edit and try again.' : '请先完成当前编辑。'
+      return
+    }
     const result = target.kind === 'symbol'
       ? editor.swapInstance(target.id, id, interfacePreference.getSnapshot().sketchPreserveInstanceSize)
       : editor.change('应用共享样式', draft => {
@@ -134,7 +197,7 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
       ? next => interfacePreference.set({ sketchPreserveInstanceSize: next })
       : undefined}
     hideNested={hideNested}
-    onHideNestedChange={nested ? setHideNested : undefined}
+    onHideNestedChange={target.kind === 'symbol' && nested ? setHideNested : undefined}
   />
 }
 
