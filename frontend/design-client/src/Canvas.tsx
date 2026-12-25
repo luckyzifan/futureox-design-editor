@@ -134,7 +134,7 @@ import type { Editor, EditorState, Tool, View } from './engine'
 import { offerLocalPngDrop } from './plugins/local-png-drop'
 import { KernelSurface, type PresentedFrame } from './kernel/Surface'
 import { PAN_RERENDER_MARGIN_PX, PanStableFrames, pannedGroupTransform, panSample } from './canvas-camera-free'
-import { isOptInFlagEnabled } from './kernel/render-flag-policy'
+import { isDefaultOnFlagEnabled, isOptInFlagEnabled } from './kernel/render-flag-policy'
 import { NativeSourceSurface } from './kernel/NativeSourceSurface'
 import type { GpuMoveControl, InteractionProps } from './kernel/interaction-layers'
 import { needsDocumentRotation } from './kernel/interaction-limit'
@@ -226,8 +226,8 @@ import {
 } from './canvas-interaction-kinds'
 export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomControlsTarget, compactChrome = false, startupPreview, loading = false, suppressLoadingPlaceholder = false, fitInitialSession, onOpeningStatus, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, onInteractSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onEditSpecification, onToggleUi, interfaceVisible, inspectorVisible = true, onPreviewFlow, sketchPrototype = false, renderPaused = false, releaseRetainedSource = false, animation }: CanvasProps) {
   const canvasChromeSelector = 'button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor'
-  // Opt-in pans move the stage imperatively. Zoom still publishes through the committed camera.
-  const cameraFreeFlag = isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')
+  // Promoted pans move the stage imperatively (explicit '0' kill switch restores per-frame renders).
+  const cameraFreeFlag = isDefaultOnFlagEnabled(import.meta.env, 'VITE_DESIGN_CANVAS_CAMERA_FREE')
   // Decided at the end of each render; the subscription selectors read it.
   const cameraFreeActiveRef = useRef(false)
   // Stage groups opt in to the imperative pan only while the flag is on, so the
