@@ -192,11 +192,17 @@ describe('#5019 Image/Video fill & interactionActive deadlock', () => {
     })
     expect(editor.interactionActive).toBe(false)
 
-    // Adjustment key opens transaction; pressing Escape closes popover AND releases interactionActive.
+    // Adjustment key opens transaction; first Escape cancels adjustment while keeping
+    // the host popover open (#6548), and a second Escape closes the popover cleanly.
     await act(async () => {
       pressKey(slider as HTMLInputElement, { key: 'ArrowRight' })
     })
     expect(editor.interactionActive).toBe(true)
+    await act(async () => {
+      pressKey(slider as HTMLInputElement, { key: 'Escape' })
+    })
+    expect(editor.interactionActive).toBe(false)
+    expect(document.body.querySelector('.property-color-popover')).not.toBeNull()
     await act(async () => {
       pressKey(slider as HTMLInputElement, { key: 'Escape' })
     })

@@ -72,12 +72,22 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
   const settingsRef = useRef<HTMLDetailsElement>(null)
   const sliderDragRef = useRef<{
     rowKey: string; startSlider: number; baseline: Map<string, number>
-    pointerId: number; session: number
+    pointerId: number; session: number; target: HTMLInputElement
   } | null>(null)
-  const finishSliderDrag = (cancel: boolean) => {
+  const cancelledSliderRef = useRef<{ rowKey: string; pointerId: number; startSlider: number } | null>(null)
+  const finishSliderDrag = (cancel: boolean, suppressRemaining = false) => {
     const active = sliderDragRef.current
     if (!active) return
     sliderDragRef.current = null
+    if (cancel && suppressRemaining) {
+      cancelledSliderRef.current = { rowKey: active.rowKey, pointerId: active.pointerId, startSlider: active.startSlider }
+      try {
+        if (active.target.hasPointerCapture?.(active.pointerId)) active.target.releasePointerCapture(active.pointerId)
+      } catch (error) { void error }
+      active.target.value = String(active.startSlider)
+    } else if (cancelledSliderRef.current?.pointerId === active.pointerId) {
+      cancelledSliderRef.current = null
+    }
     if (active.session !== editor.sessionGeneration) return
     if (cancel) editor.cancel()
     else editor.commit()
@@ -95,7 +105,7 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
       if (event.key === 'Escape' && sliderDragRef.current) {
         event.preventDefault()
         event.stopPropagation()
-        finishSliderDrag(true)
+        finishSliderDrag(true, true)
         return
       }
       if (event.key !== 'Escape' || !settingsRef.current?.open) return
@@ -105,24 +115,33 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
       settingsRef.current.querySelector<HTMLElement>('summary')?.focus()
     }
     const onPointerUp = (event: PointerEvent) => {
+      if (cancelledSliderRef.current?.pointerId === event.pointerId) {
+        cancelledSliderRef.current = null
+        return
+      }
       if (sliderDragRef.current?.pointerId === event.pointerId) finishSliderDrag(false)
     }
     const onPointerCancel = (event: PointerEvent) => {
+      if (cancelledSliderRef.current?.pointerId === event.pointerId) {
+        cancelledSliderRef.current = null
+        return
+      }
       if (sliderDragRef.current?.pointerId === event.pointerId) finishSliderDrag(true)
     }
-    const onBlur = () => { finishSliderDrag(true); clearHover(); dismissSettings() }
+    const onBlur = () => { finishSliderDrag(true, true); clearHover(); dismissSettings() }
     document.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('keydown', onKeyDown, true)
-    window.addEventListener('pointerup', onPointerUp)
-    window.addEventListener('pointercancel', onPointerCancel)
+    window.addEventListener('pointerup', onPointerUp, true)
+    window.addEventListener('pointercancel', onPointerCancel, true)
     window.addEventListener('blur', onBlur)
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('keydown', onKeyDown, true)
-      window.removeEventListener('pointerup', onPointerUp)
-      window.removeEventListener('pointercancel', onPointerCancel)
+      window.removeEventListener('pointerup', onPointerUp, true)
+      window.removeEventListener('pointercancel', onPointerCancel, true)
       window.removeEventListener('blur', onBlur)
-      finishSliderDrag(true)
+      cancelledSliderRef.current = null
+      finishSliderDrag(true, false)
       clearHover()
     }
   }, [editor])
@@ -340,6 +359,7 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
             value={Math.round((typeof opacity === 'number' ? opacity : (avgOpacity ?? 0.5)) * 100)}
             onPointerDown={event => {
               if (event.button !== 0 || editor.state.busy || editor.interactionActive) return
+              cancelledSliderRef.current = null
               if (!commitPendingEdits(editor)) return
               const currentSlider = Number(event.currentTarget.value)
               const baseline = captureSelectionColorOpacities(doc, editableGroup, includeGradients)
@@ -347,24 +367,41 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
               if (!editor.interactionActive) return
               sliderDragRef.current = {
                 rowKey, startSlider: currentSlider, baseline,
-                pointerId: event.pointerId, session: editor.sessionGeneration,
+                pointerId: event.pointerId, session: editor.sessionGeneration, target: event.currentTarget,
               }
               capturePointerIds(event.currentTarget, [event.pointerId])
             }}
             onPointerUp={event => {
+              if (cancelledSliderRef.current?.rowKey === rowKey && cancelledSliderRef.current.pointerId === event.pointerId) {
+                cancelledSliderRef.current = null
+                return
+              }
               if (sliderDragRef.current?.rowKey === rowKey && sliderDragRef.current.pointerId === event.pointerId)
                 finishSliderDrag(false)
             }}
             onPointerCancel={event => {
+              if (cancelledSliderRef.current?.rowKey === rowKey && cancelledSliderRef.current.pointerId === event.pointerId) {
+                cancelledSliderRef.current = null
+                return
+              }
               if (sliderDragRef.current?.rowKey === rowKey && sliderDragRef.current.pointerId === event.pointerId)
                 finishSliderDrag(true)
             }}
             onLostPointerCapture={event => {
               if (sliderDragRef.current?.rowKey === rowKey && sliderDragRef.current.pointerId === event.pointerId)
-                finishSliderDrag(true)
+                finishSliderDrag(true, true)
             }}
-            onBlur={() => { if (sliderDragRef.current?.rowKey === rowKey) finishSliderDrag(true) }}
+            onKeyDown={event => {
+              if (cancelledSliderRef.current?.rowKey === rowKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
+                cancelledSliderRef.current = null
+              }
+            }}
+            onBlur={() => { if (sliderDragRef.current?.rowKey === rowKey) finishSliderDrag(true, true) }}
             onChange={event => {
+              if (cancelledSliderRef.current?.rowKey === rowKey) {
+                event.currentTarget.value = String(cancelledSliderRef.current.startSlider)
+                return
+              }
               if (!editableIds.length) return
               const nextVal = Number(event.currentTarget.value)
               const activeDrag = sliderDragRef.current?.rowKey === rowKey ? sliderDragRef.current : null

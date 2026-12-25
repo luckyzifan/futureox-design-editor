@@ -1265,6 +1265,9 @@ function ImageAdjustControls({ paint, onChange, editor }: { paint: Paint; onChan
   // leaves `editor.interactionActive` stuck or commits a cancelled slider.
   const activeSession = useRef<{ editor: Editor; session: number } | null>(null)
   const dragPointer = useRef<number | null>(null)
+  const dragTarget = useRef<{ target: HTMLInputElement; baseValue: number } | null>(null)
+  const cancelledPointer = useRef<{ pointerId: number; baseValue: number } | null>(null)
+  const [livePreview, setLivePreview] = useState<{ key: (typeof IMAGE_ADJUST_FIELDS)[number]['key']; value: number } | null>(null)
   const editorRef = useRef(editor)
   editorRef.current = editor
   const begin = () => {
@@ -1275,60 +1278,125 @@ function ImageAdjustControls({ paint, onChange, editor }: { paint: Paint; onChan
     activeSession.current = { editor: currentEditor, session: currentEditor.sessionGeneration }
     return true
   }
-  const finish = (cancel: boolean) => {
+  const finish = (cancel: boolean, suppressRemaining = false) => {
     const owner = activeSession.current
+    const pointerId = dragPointer.current
+    const targetInfo = dragTarget.current
     activeSession.current = null
     dragPointer.current = null
+    dragTarget.current = null
+    if (cancel && suppressRemaining && pointerId !== null && targetInfo) {
+      cancelledPointer.current = { pointerId, baseValue: targetInfo.baseValue }
+      try {
+        if (targetInfo.target.hasPointerCapture?.(pointerId)) targetInfo.target.releasePointerCapture(pointerId)
+      } catch (error) { void error }
+      targetInfo.target.value = String(targetInfo.baseValue)
+    } else if (pointerId !== null && cancelledPointer.current?.pointerId === pointerId) {
+      cancelledPointer.current = null
+    }
+    setLivePreview(null)
     if (!owner || owner.editor.sessionGeneration !== owner.session || !owner.editor.interactionActive) return
     if (cancel) owner.editor.cancel()
     else owner.editor.commit()
   }
   const end = () => finish(false)
-  const cancel = () => finish(true)
+  const cancel = (suppressRemaining = false) => finish(true, suppressRemaining)
   useEffect(() => {
     const onPointerUp = (event: PointerEvent) => {
+      if (cancelledPointer.current?.pointerId === event.pointerId) {
+        cancelledPointer.current = null
+        return
+      }
       if (dragPointer.current !== null && dragPointer.current === event.pointerId) end()
     }
     const onPointerCancel = (event: PointerEvent) => {
-      if (dragPointer.current !== null && dragPointer.current === event.pointerId) cancel()
+      if (cancelledPointer.current?.pointerId === event.pointerId) {
+        cancelledPointer.current = null
+        return
+      }
+      if (dragPointer.current !== null && dragPointer.current === event.pointerId) cancel(false)
     }
-    const onWindowBlur = () => cancel()
-    window.addEventListener('pointerup', onPointerUp)
-    window.addEventListener('pointercancel', onPointerCancel)
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      if (!activeSession.current && dragPointer.current === null) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation?.()
+      cancel(dragPointer.current !== null)
+    }
+    const onWindowBlur = () => cancel(dragPointer.current !== null)
+    window.addEventListener('pointerup', onPointerUp, true)
+    window.addEventListener('pointercancel', onPointerCancel, true)
+    window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('blur', onWindowBlur)
     return () => {
-      window.removeEventListener('pointerup', onPointerUp)
-      window.removeEventListener('pointercancel', onPointerCancel)
+      window.removeEventListener('pointerup', onPointerUp, true)
+      window.removeEventListener('pointercancel', onPointerCancel, true)
+      window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('blur', onWindowBlur)
-      cancel()
+      cancelledPointer.current = null
+      cancel(false)
     }
   }, [editor])
   return <div className="field-grid image-adjust-sliders" data-testid="image-adjust-controls">
     {IMAGE_ADJUST_FIELDS.map(({ key, zh }) => {
       const value = Math.round((adjust[key] ?? 0) * 100)
+      const shownValue = livePreview?.key === key ? livePreview.value : value
       const set = (percent: number) => onChange({ ...paint, adjust: updateImageAdjustField(paint.adjust, key, percent) })
       return <label key={key} className="adjust-row" aria-label={tr(zh)} title={tr('双击复位')} onDoubleClick={() => { begin(); set(0); end() }}>
         <span>{tr(zh)}</span>
-        <input type="range" min={-100} max={100} step={1} value={value}
+        <input type="range" min={-100} max={100} step={1} value={shownValue}
           onPointerDown={event => {
             if (event.button !== 0 || event.isPrimary === false) return
+            cancelledPointer.current = null
             if (!begin()) return
             dragPointer.current = event.pointerId
+            dragTarget.current = { target: event.currentTarget, baseValue: value }
             capturePointerIds(event.currentTarget, [event.pointerId])
           }}
-          onPointerUp={event => { if (dragPointer.current === event.pointerId) end() }}
-          onPointerCancel={event => { if (dragPointer.current === event.pointerId) cancel() }}
+          onPointerUp={event => {
+            if (cancelledPointer.current?.pointerId === event.pointerId) {
+              cancelledPointer.current = null
+              return
+            }
+            if (dragPointer.current === event.pointerId) end()
+          }}
+          onPointerCancel={event => {
+            if (cancelledPointer.current?.pointerId === event.pointerId) {
+              cancelledPointer.current = null
+              return
+            }
+            if (dragPointer.current === event.pointerId) cancel(false)
+          }}
+          onLostPointerCapture={event => {
+            if (dragPointer.current === event.pointerId) cancel(true)
+          }}
           onKeyDown={event => {
-            if (event.key === 'Escape') { cancel(); return }
+            if (event.key === 'Escape') {
+              if (!activeSession.current && dragPointer.current === null) return
+              event.preventDefault()
+              event.stopPropagation()
+              cancel(dragPointer.current !== null)
+              return
+            }
             if (event.metaKey || event.ctrlKey || event.altKey || !RANGE_ADJUST_KEYS.has(event.key)) return
+            cancelledPointer.current = null
             if (dragPointer.current !== null) return
             begin()
           }}
           onKeyUp={() => { if (dragPointer.current === null) end() }}
-          onBlur={cancel}
-          onChange={event => set(Number(event.target.value))}
+          onBlur={() => { if (activeSession.current || dragPointer.current !== null) cancel(dragPointer.current !== null) }}
+          onChange={event => {
+            if (cancelledPointer.current) {
+              event.currentTarget.value = String(cancelledPointer.current.baseValue)
+              return
+            }
+            const next = Number(event.target.value)
+            if (activeSession.current || dragPointer.current !== null) setLivePreview({ key, value: next })
+            set(next)
+          }}
           onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); begin(); set(0); end() }} />
-        <span className="adjust-value">{value}</span>
+        <span className="adjust-value">{shownValue}</span>
       </label>
     })}
     <button type="button" onClick={() => onChange({ ...paint, adjust: undefined })}>{tr('重置调整')}</button>

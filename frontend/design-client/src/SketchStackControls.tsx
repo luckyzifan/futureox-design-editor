@@ -9,7 +9,7 @@ import { safeAlignment } from './layout-properties'
 import { usePropertyText } from './property-interface-messages'
 import { LAYOUT_GAP_LIMIT, type AutoLayout, type StackingOrder } from './model'
 import type { Editor } from './engine'
-import { deriveSketchPaddingState, setSketchPaddingState, useSketchPaddingState, type SketchPaddingState } from './sketch-padding-mode'
+import { deriveSketchPaddingState, reconcileSketchPaddingState, setSketchPaddingState, useSketchPaddingState, type SketchPaddingState } from './sketch-padding-mode'
 import './sketch-stack-controls.css'
 
 type Alignment = NonNullable<AutoLayout['sketchWrapAlignment']>
@@ -94,7 +94,7 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
   }, [opened])
   const sharedPadding = useSketchPaddingState(editor, nodeId, layout)
   const [localPadding, setLocalPadding] = useState<SketchPaddingState>(() => deriveSketchPaddingState(layout))
-  const paddingState = editor && nodeId ? sharedPadding : localPadding
+  const paddingState = editor && nodeId ? sharedPadding : reconcileSketchPaddingState(localPadding, layout)
   const setPaddingState = (next: SketchPaddingState) => {
     if (editor && nodeId) setSketchPaddingState(editor, nodeId, next)
     else setLocalPadding(next)
@@ -112,11 +112,13 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
         // Editing the paired vertical placeholder unpairs vertical from horizontal.
         padding[0] = value
         padding[2] = value
+        update({padding})
         setPaddingState({ individual: false, link: false })
+        return
       }
     } else {
       padding[i] = value
-      if (!separated || !individual) padding[(i + 2) % 4] = value
+      if (!separated) padding[(i + 2) % 4] = value
     }
     update({padding})
   }
@@ -192,13 +194,13 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
       })}
       <button type="button" title={paddingMode} aria-label={paddingMode} aria-pressed={separated} onClick={()=>{
         const next = !separated
-        setPaddingState({individual: next, link: next ? false : link})
         if (separated && !next && (top !== bottom || left !== right)) update({padding:[top,left,top,left]})
+        setPaddingState({individual: next, link: next ? false : link})
       }}><SquareDashed size={14}/></button>
       <button type="button" title={paddingLink} aria-label={paddingLink} aria-pressed={link} onClick={()=>{
         if (link) { setPaddingState({individual, link:false}); return }
-        setPaddingState({individual:false, link:true})
         if (top !== right || top !== bottom || top !== left) update({padding:[top,top,top,top]})
+        setPaddingState({individual:false, link:true})
       }}><Square size={14}/></button>
     </div>
   </div>

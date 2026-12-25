@@ -293,6 +293,7 @@ export function NumberField({ label, value, onChange, resolveInput, variables, l
     raf?: number
   } | null>(null)
   const range = useRef<{ pointer: number; base: number; session?: number; last?: number } | null>(null)
+  const cancelledRange = useRef<{ pointer: number; base: number } | null>(null)
   const rangeInput = useRef<HTMLInputElement>(null)
   const stepDelta = (shiftKey: boolean, fine: boolean) => fieldStepDelta(unit, step, shiftKey, fine)
   useEffect(() => retainAltScrub(), [])
@@ -384,12 +385,22 @@ export function NumberField({ label, value, onChange, resolveInput, variables, l
     return true
   }
   const stopScrub = (cancel: boolean, restoreStandalone = true) => finishScrub(cancel, restoreStandalone)
-  const finishRange = (cancel: boolean) => {
+  const finishRange = (cancel: boolean, suppressRemaining = false) => {
     const owner = range.current
     range.current = null
-    if (!owner) { if (!scrub.current) releaseGestureListeners(); return }
+    if (!owner) { if (!scrub.current && !cancelledRange.current) releaseGestureListeners(); return }
+    if (cancel && suppressRemaining) {
+      cancelledRange.current = { pointer: owner.pointer, base: owner.base }
+      const target = rangeInput.current
+      if (target) {
+        try { if (target.hasPointerCapture?.(owner.pointer)) target.releasePointerCapture(owner.pointer) } catch (error) { void error }
+        target.value = String(sliderDisplayValue(owner.base, sliderScale))
+      }
+    } else if (cancelledRange.current?.pointer === owner.pointer) {
+      cancelledRange.current = null
+    }
     if (owner.session !== undefined && editor && editor.sessionGeneration !== owner.session) {
-      if (!scrub.current) releaseGestureListeners()
+      if (!scrub.current && !cancelledRange.current) releaseGestureListeners()
       return
     }
     if (cancel) {
@@ -407,7 +418,7 @@ export function NumberField({ label, value, onChange, resolveInput, variables, l
       }
       if (editor && editor.sessionGeneration === owner.session) editor.commit()
     }
-    if (!scrub.current) releaseGestureListeners()
+    if (!scrub.current && !cancelledRange.current) releaseGestureListeners()
   }
   const applyScrubRef = useRef(applyScrub)
   applyScrubRef.current = applyScrub
@@ -425,7 +436,7 @@ export function NumberField({ label, value, onChange, resolveInput, variables, l
       if (event.key !== 'Escape' || (!scrub.current && !range.current)) return
       event.preventDefault(); event.stopPropagation()
       if (scrub.current) stopScrubRef.current(true)
-      if (range.current) stopRangeRef.current(true)
+      if (range.current) stopRangeRef.current(true, true)
     }
     const move = (event: PointerEvent) => {
       const owner = scrub.current
@@ -447,11 +458,21 @@ export function NumberField({ label, value, onChange, resolveInput, variables, l
       stopScrubRef.current(true)
     }
     const rangeUp = (event: PointerEvent) => {
+      if (cancelledRange.current?.pointer === event.pointerId) {
+        cancelledRange.current = null
+        releaseGestureListeners()
+        return
+      }
       const owner = range.current
       if (!owner || owner.pointer !== event.pointerId) return
       stopRangeRef.current(false)
     }
     const rangeCancel = (event: PointerEvent) => {
+      if (cancelledRange.current?.pointer === event.pointerId) {
+        cancelledRange.current = null
+        releaseGestureListeners()
+        return
+      }
       const owner = range.current
       if (!owner || owner.pointer !== event.pointerId) return
       stopRangeRef.current(true)
@@ -463,7 +484,7 @@ export function NumberField({ label, value, onChange, resolveInput, variables, l
     }
     const onBlur = () => {
       if (scrub.current) stopScrubRef.current(true)
-      if (range.current) stopRangeRef.current(true)
+      if (range.current) stopRangeRef.current(true, true)
     }
     window.addEventListener('keydown', cancel, true)
     window.addEventListener('blur', onBlur)
@@ -490,12 +511,12 @@ export function NumberField({ label, value, onChange, resolveInput, variables, l
     }
   }
   const releaseGestureListeners = (force = false) => {
-    if (!force && (scrub.current || range.current)) return
+    if (!force && (scrub.current || range.current || cancelledRange.current)) return
     gestureListeners.current?.()
   }
   // On teardown the surrounding standalone panel owns cleanup of its own
   // preview. Calling onChange here could reopen a just-cancelled transaction.
-  useEffect(() => () => { stopScrub(true, false); stopRangeRef.current(true); releaseGestureListeners(true) }, [editor])
+  useEffect(() => () => { cancelledRange.current = null; stopScrub(true, false); stopRangeRef.current(true); releaseGestureListeners(true) }, [editor])
   const commit = useRef(finish); commit.current = finish
   useEffect(() => editor ? registerPendingEdit(editor, {
     dirty: () => dirty.current || composing.current,
@@ -625,12 +646,17 @@ export function NumberField({ label, value, onChange, resolveInput, variables, l
       onPointerDown={event => {
         if (disabled || event.button !== 0 || !event.isPrimary || editor?.interactionActive || editor?.state.busy || !finish()) { event.preventDefault(); return }
         event.stopPropagation()
+        cancelledRange.current = null
         range.current = { pointer: event.pointerId, base: value, session: editor?.sessionGeneration, last: value }
         ensureGestureListeners()
         editor?.begin(`调整 ${historyLabel}`)
         event.currentTarget.setPointerCapture?.(event.pointerId)
       }}
       onChange={event => {
+        if (cancelledRange.current) {
+          event.currentTarget.value = String(sliderValue(cancelledRange.current.base))
+          return
+        }
         if (editor?.interactionActive && range.current?.session !== editor.sessionGeneration) return
         const next = Number(event.target.value)
         if (!dirty.current && Number.isFinite(next)) {
@@ -639,15 +665,33 @@ export function NumberField({ label, value, onChange, resolveInput, variables, l
           onChange(edited)
         }
       }}
-      onPointerUp={event => { if (range.current?.pointer === event.pointerId) finishRange(false) }}
-      onPointerCancel={event => { if (range.current?.pointer === event.pointerId) finishRange(true) }}
-      onLostPointerCapture={event => { if (range.current?.pointer === event.pointerId) finishRange(true) }}
+      onPointerUp={event => {
+        if (cancelledRange.current?.pointer === event.pointerId) {
+          cancelledRange.current = null
+          releaseGestureListeners()
+          return
+        }
+        if (range.current?.pointer === event.pointerId) finishRange(false)
+      }}
+      onPointerCancel={event => {
+        if (cancelledRange.current?.pointer === event.pointerId) {
+          cancelledRange.current = null
+          releaseGestureListeners()
+          return
+        }
+        if (range.current?.pointer === event.pointerId) finishRange(true)
+      }}
+      onLostPointerCapture={event => { if (range.current?.pointer === event.pointerId) finishRange(true, true) }}
       onDoubleClick={sliderResetValue === undefined ? undefined : () => {
         if (editor?.interactionActive || editor?.state.busy || !finish()) return
         if (value !== sliderResetValue) onChange(sliderResetValue)
       }}
       onKeyDown={event => {
-        if (event.key === 'Escape' && range.current) { event.preventDefault(); event.stopPropagation(); finishRange(true) }
+        if (event.key === 'Escape' && range.current) { event.preventDefault(); event.stopPropagation(); finishRange(true, true); return }
+        if (cancelledRange.current && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
+          cancelledRange.current = null
+          releaseGestureListeners()
+        }
       }}
     />
     {sliderMarks?.length ? <datalist id={marksId}>{sliderMarks.map(mark => <option key={mark} value={sliderValue(mark)} />)}</datalist> : null}

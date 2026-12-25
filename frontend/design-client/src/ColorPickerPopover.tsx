@@ -1016,7 +1016,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   const styleNameField = useRef<HTMLInputElement>(null), styleTrigger = useRef<HTMLButtonElement>(null)
   const notationTrigger = useRef<HTMLButtonElement>(null), notationMenu = useRef<HTMLDivElement>(null)
   const [notation, setNotation] = useState<ColorNotation>('HEX')
-  const [contrastEnabled, setContrastEnabled] = useState(true)
+  const [contrastEnabled, setContrastEnabled] = useState(() => !isEditableGradient(kind))
   const [contrastStandard, setContrastStandard] = useState<ContrastStandard>('wcag')
   const [contrastLevel, setContrastLevel] = useState<ContrastLevel>('AA')
   const [contrastCategory, setContrastCategory] = useState<ContrastCategory>('normal')
@@ -1030,7 +1030,6 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   const [copyStatus, setCopyStatus] = useState('')
   const variableSearchRef = useRef<HTMLInputElement>(null)
   const variableListRef = useRef<HTMLDivElement>(null)
-  const panelDrag = useFloatingPanelOffset('futureox.sketch.floating.color-panel')
   const [styleName, setStyleName] = useState<string | null>(null)
   const [renamingVariable, setRenamingVariable] = useState<string | null>(null)
   const [menu, setMenu] = useState(false)
@@ -1085,7 +1084,11 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     lastValidOpacity.current = Number(opacityValue)
   }
   const [position, setPosition] = useState<{ left: number; top: number; maxHeight?: number }>({ left: 8, top: 8 })
-  const composing = useRef(false), drag = useRef<{ pointerId: number; color: string; opacity: string } | null>(null), activeGesture = useRef<number | null>(null)
+  const panelDrag = useFloatingPanelOffset('futureox.sketch.floating.color-panel', position)
+  const composing = useRef(false)
+  const drag = useRef<{ pointerId: number; color: string; opacity: string; target?: HTMLElement; initialRangeValue?: string } | null>(null)
+  const cancelledRange = useRef<{ pointerId: number; target: HTMLInputElement; value: string } | null>(null)
+  const activeGesture = useRef<number | null>(null)
   const draft = { color: colorValue, opacity: opacityValue }
   const documentSpace = editor?.state.doc.colorManagement?.documentSpace
   const managedDocument = !!editor?.state.doc.colorManagement
@@ -1156,6 +1159,8 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
       ? new ResizeObserver(() => place())
       : null
     if (observer && panel.current) observer.observe(panel.current)
+    const workspace = typeof document !== 'undefined' ? document.querySelector('.properties-workspace') : null
+    if (observer && workspace) observer.observe(workspace)
     window.addEventListener('resize', place)
     document.addEventListener('scroll', onScroll, true)
     return () => {
@@ -1253,7 +1258,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   onGestureEndRef.current = onGestureEnd
   const updateRef = useRef(update)
   updateRef.current = update
-  const cancelGesture = (pointerId?: number, restore = true) => {
+  const cancelGesture = (pointerId?: number, restore = true, suppressRange = false) => {
     const active = activeGesture.current
     if (pointerId !== undefined && active !== null && active !== pointerId) return
     activeGesture.current = null
@@ -1261,6 +1266,18 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     const ownsDrag = previous !== null && (pointerId === undefined || previous.pointerId === pointerId)
     if (ownsDrag && previous) {
       drag.current = null
+      if (suppressRange && previous.target instanceof HTMLInputElement && previous.target.type === 'range') {
+        const baseValue = previous.initialRangeValue ?? previous.target.value
+        cancelledRange.current = { pointerId: previous.pointerId, target: previous.target, value: baseValue }
+        try {
+          if (previous.target.hasPointerCapture?.(previous.pointerId)) previous.target.releasePointerCapture(previous.pointerId)
+        } catch (error) { void error }
+        previous.target.value = baseValue
+      } else if (previous.target) {
+        try {
+          if (previous.target.hasPointerCapture?.(previous.pointerId)) previous.target.releasePointerCapture(previous.pointerId)
+        } catch (error) { void error }
+      }
       if (restore) updateRef.current({ color: previous.color, opacity: previous.opacity })
     }
     if (ownsDrag || active !== null) onGestureEndRef.current?.('cancel', pointerId ?? active ?? undefined)
@@ -1270,23 +1287,26 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
   useEffect(() => {
     const release = (event: PointerEvent) => {
       if (activeGesture.current === event.pointerId) activeGesture.current = null
+      if (cancelledRange.current?.pointerId === event.pointerId) cancelledRange.current = null
     }
-    const blur = () => { if (activeGesture.current !== null || drag.current) cancelGestureRef.current() }
+    const blur = () => { if (activeGesture.current !== null || drag.current) cancelGestureRef.current(undefined, true, true) }
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
       if (activeGesture.current === null && !drag.current) return
       event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation?.()
-      cancelGestureRef.current()
+      cancelGestureRef.current(undefined, true, true)
     }
     const pointerUp = (event: PointerEvent) => {
+      if (cancelledRange.current?.pointerId === event.pointerId) cancelledRange.current = null
       const previous = drag.current
       if (!previous || previous.pointerId !== event.pointerId) return
       drag.current = null
       onGestureEndRef.current?.('commit', event.pointerId)
     }
     const pointerCancel = (event: PointerEvent) => {
+      if (cancelledRange.current?.pointerId === event.pointerId) cancelledRange.current = null
       if (drag.current?.pointerId !== event.pointerId) return
-      cancelGestureRef.current(event.pointerId)
+      cancelGestureRef.current(event.pointerId, true, false)
     }
     window.addEventListener('pointerup', release, true)
     window.addEventListener('pointercancel', release, true)
@@ -1301,27 +1321,45 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
       window.removeEventListener('pointercancel', pointerCancel)
       window.removeEventListener('blur', blur)
       window.removeEventListener('keydown', escape, true)
-      cancelGestureRef.current(undefined, false)
+      cancelledRange.current = null
+      cancelGestureRef.current(undefined, false, false)
     }
   }, [])
   const rangeEvents = {
     onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
       if (event.button !== 0 || !event.isPrimary || drag.current) return false
-      drag.current = { pointerId: event.pointerId, color: draft.color, opacity: draft.opacity }
+      cancelledRange.current = null
+      const initialRangeValue = event.currentTarget instanceof HTMLInputElement && event.currentTarget.type === 'range'
+        ? event.currentTarget.value
+        : undefined
+      drag.current = { pointerId: event.pointerId, color: draft.color, opacity: draft.opacity, target: event.currentTarget, initialRangeValue }
       event.currentTarget.setPointerCapture?.(event.pointerId)
       return true
     },
     onPointerUp: (event: React.PointerEvent<HTMLElement>) => {
+      if (cancelledRange.current?.pointerId === event.pointerId) {
+        cancelledRange.current = null
+        return
+      }
       if (drag.current?.pointerId !== event.pointerId) return
       drag.current = null
       if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
     },
     onPointerCancel: (event: React.PointerEvent<HTMLElement>) => {
-      cancelGesture(event.pointerId)
+      if (cancelledRange.current?.pointerId === event.pointerId) {
+        cancelledRange.current = null
+        return
+      }
+      cancelGesture(event.pointerId, true, false)
     },
     onLostPointerCapture: (event: React.PointerEvent<HTMLElement>) => {
       if (drag.current?.pointerId !== event.pointerId) return
-      cancelGesture(event.pointerId)
+      cancelGesture(event.pointerId, true, true)
+    },
+    onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
+      if (cancelledRange.current && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) {
+        cancelledRange.current = null
+      }
     },
   }
   const pickArea = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -1468,7 +1506,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     )
   }
   return createPortal(<div ref={panel} role="dialog" aria-label={tr('填充颜色和不透明度')} aria-modal="false" tabIndex={-1}
-    className="property-color-popover" data-ui-mode={uiMode} data-property-preview={preview ? '' : undefined}
+    className="property-color-popover" data-ui-mode={uiMode} data-paint-kind={isEditableGradient(kind) ? 'gradient' : kind} data-property-preview={preview ? '' : undefined}
     onContextMenu={event => {
       if (!parsed || isMedia) return
       const target = event.target as Element | null
@@ -1483,7 +1521,7 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
       if (event.key === 'Escape' && (activeGesture.current !== null || drag.current)) {
         event.preventDefault()
         event.stopPropagation()
-        cancelGestureRef.current()
+        cancelGestureRef.current(undefined, true, true)
         return
       }
       if (['Backspace', 'Delete', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
@@ -1557,10 +1595,10 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     onPointerDownCapture={event => {
       if (!event.isPrimary || event.button !== 0) return
       const target = event.target as Element | null
-      if (target?.closest('.gradient-stop-thumb, [data-color-area], input[type="range"]')) {
+      if (target?.closest('.gradient-stop-thumb, [data-color-area], input[type="range"].property-color-hue, input[type="range"].property-color-opacity')) {
         // Picker gestures own the keyboard so ⌘Z is a document undo rather than
         // native undo of the Hex field left focused before the drag.
-        if (target.closest('[data-color-area], input[type="range"]')) panel.current?.focus({ preventScroll: true })
+        if (target.closest('[data-color-area], input[type="range"].property-color-hue, input[type="range"].property-color-opacity')) panel.current?.focus({ preventScroll: true })
         if (onGestureStartRef.current?.() === false) {
           event.stopPropagation()
           return
@@ -1807,6 +1845,10 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
         <div>
           {!isMedia && editable && parsed && <input type="range" className="property-color-hue" aria-label={tr('色相滑块')} min={0} max={360} step={1} value={Math.round(hue)}
             {...rangeEvents} onChange={event => {
+              if (cancelledRange.current) {
+                event.currentTarget.value = cancelledRange.current.value
+                return
+              }
               const nextHue = Number(event.target.value); setHeldHue(nextHue)
               if (!hsb || hsb.s <= 0.001) return
               const encoded = hsbToRgb(nextHue, hsb.s, hsb.b)
@@ -1815,7 +1857,13 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
           <input type="range" className="property-color-opacity" aria-label={tr('填充不透明度滑块')} min={0} max={100} step={0.1}
             style={{ ['--picker-swatch' as string]: !isMedia && editable && parsed ? pickerCss(parsed) : '#000000' }}
             value={lastValidOpacity.current}
-            {...rangeEvents} onChange={event => update({ opacity: event.target.value })} />
+            {...rangeEvents} onChange={event => {
+              if (cancelledRange.current) {
+                event.currentTarget.value = cancelledRange.current.value
+                return
+              }
+              update({ opacity: event.target.value })
+            }} />
         </div>
       </div>
       {!isMedia && editable && parsed && (() => {
@@ -2490,9 +2538,9 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
       }
     }}
     onComposition={() => {}}
-    onCommit={() => { commitStopOffsetDraft(); commitStopOpacityDraft(); onClose(); return true }}
+    onCommit={() => { commitStopHexDraft(); commitStopOpacityDraft(); commitStopOffsetDraft(); onClose(); return true }}
     onCancel={onClose}
-    onUndo={editor ? () => { setStopOffsetDraft(null); setStopOpacityDraft(null); setDraft({}); editor.undo() } : undefined}
+    onUndo={editor ? () => { setStopOffsetDraft(null); setStopOpacityDraft(null); setStopHexDraft(null); setDraft({}); editor.undo() } : undefined}
     onSample={() => {
       if (!editor) return
       const index = selected

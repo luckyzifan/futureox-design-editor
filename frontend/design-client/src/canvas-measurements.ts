@@ -3,7 +3,7 @@ import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import type { TextVerticalMeasurement } from './kernel/picking'
 import { convertDevLength, type DevUnit } from './ruler-units'
 export type MeasurementAxis = 'horizontal' | 'vertical'
-export type Measurement = { from: Point; to: Point; distance: number; axis: MeasurementAxis; tick?: boolean; role?: 'box' | 'span' | 'gap' | 'padding'; dash?: boolean }
+export type Measurement = { from: Point; to: Point; distance: number; axis: MeasurementAxis; tick?: boolean; role?: 'box' | 'span' | 'gap' | 'padding'; dash?: boolean; normal?: Point }
 export type SpacingPill = { text: string; anchor: Point; offset: Point }
 /** Mac desktop Figma spacing red from gaps5. DOM and the GPU overlay both use this. */
 export const SPACING_RED = '#e05634'
@@ -108,12 +108,37 @@ export function measureBounds(selection: Bounds, target: Bounds): Measurement[] 
   return result.filter(item => item.distance > EPS)
 }
 
-/** Six CSS pixels, perpendicular, centered on each end. Length is in world units. */
-export function measurementTicks(measurement: Pick<Measurement, 'from' | 'to' | 'axis'>, zoom: number): [Point, Point][] {
+/** Six CSS pixels, perpendicular to the actual segment (or rotated normal for
+ * zero-length seams), centered on each end. Length is in world units. */
+export function measurementTicks(measurement: Pick<Measurement, 'from' | 'to' | 'axis' | 'normal'>, zoom: number): [Point, Point][] {
   const half = 3 / (Number.isFinite(zoom) && zoom > EPS ? zoom : 1)
-  const cap = (point: Point): [Point, Point] => measurement.axis === 'horizontal'
-    ? [{ x: point.x, y: point.y - half }, { x: point.x, y: point.y + half }]
-    : [{ x: point.x - half, y: point.y }, { x: point.x + half, y: point.y }]
+  const dx = measurement.to.x - measurement.from.x
+  const dy = measurement.to.y - measurement.from.y
+  const len = Math.hypot(dx, dy)
+  let nx: number
+  let ny: number
+  if (len > EPS) {
+    nx = -dy / len
+    ny = dx / len
+    if (nx < -EPS || (Math.abs(nx) <= EPS && ny < 0)) { nx = -nx; ny = -ny }
+  } else if (measurement.normal && Math.hypot(measurement.normal.x, measurement.normal.y) > EPS) {
+    const nLen = Math.hypot(measurement.normal.x, measurement.normal.y)
+    nx = measurement.normal.x / nLen
+    ny = measurement.normal.y / nLen
+    if (nx < -EPS || (Math.abs(nx) <= EPS && ny < 0)) { nx = -nx; ny = -ny }
+  } else if (measurement.axis === 'horizontal') {
+    nx = 0
+    ny = 1
+  } else {
+    nx = 1
+    ny = 0
+  }
+  const ox = (nx * half) || 0
+  const oy = (ny * half) || 0
+  const cap = (point: Point): [Point, Point] => [
+    { x: point.x - ox, y: point.y - oy },
+    { x: point.x + ox, y: point.y + oy },
+  ]
   return [cap(measurement.from), cap(measurement.to)]
 }
 
