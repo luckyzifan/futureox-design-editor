@@ -1430,6 +1430,17 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         if (!p || p.type === 'DOCUMENT') return null
         return legacyLayer(p)
       },
+      // Native parentArtboard() is local to the current authored page and returns
+      // the nearest Sketch-classified artboard, not an arbitrary Figma frame.
+      parentArtboard: function () {
+        let cur = node.parent
+        let guard = 0
+        while (cur && cur.type !== 'PAGE' && cur.type !== 'DOCUMENT' && guard++ < 64) {
+          if (sketchTypeOf(cur) === 'Artboard') return legacyLayer(cur)
+          cur = cur.parent
+        }
+        return null
+      },
       // Legacy Sketch children() visits all descendants; layers() stays shallow.
       children: function () {
         const pending = obj.layers().reverse()
