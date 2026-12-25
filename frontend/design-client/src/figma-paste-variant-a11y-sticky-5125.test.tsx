@@ -580,7 +580,7 @@ describe('#5125 Group 4: Sticky Notes & Figma Minimap', () => {
     const editor = makeEditor(blank('FigmaMinimap'))
     const context = { profile: 'figma-like' as const, platform: 'mac' as const, desktop: true, uiMode: 'figma' as const }
 
-    // Chinese query: 迷你地图
+    // Chinese query for minimap
     interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
     const zhEntries = commandSearchEntries(editor, context, 'zh-CN')
     const zhMatches = filterCommandSearch(zhEntries, '迷你地图')

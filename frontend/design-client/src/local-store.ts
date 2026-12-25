@@ -21,7 +21,7 @@ export type LocalEntry = {
   createdAt?: number
   deleted: boolean
 }
-/** Per-document revision snapshots, newest last. Saves append, restores mark "恢复自 rN". */
+/** Per-document revision snapshots, newest last. Saves append; restores mark a localized "Restored from rN" note. */
 export const LOCAL_REVISION_RETENTION = 50
 export const LOCAL_MILESTONE_RETENTION = 100
 export type LocalRevisionRecord = {

@@ -294,7 +294,7 @@ test('#4390.3 multi-select export lists added presets, offers PNG/SVG/PDF format
   for (const id of [a.id, b.id]) expect(ed.state.doc.nodes[id].exportSettings?.[0].format).toBe('svg')
   expect(formatTrigger().querySelector('.app-select-label')?.textContent).toBe('SVG')
 
-  // Mixed formats show a disabled 混合 choice while the selection can still export.
+  // Mixed formats show a disabled Mixed choice while the selection can still export.
   await act(async () => {
     ed.updateProperties([b.id], draft => { draft.exportSettings![0].format = 'png' }, 'test mixed format')
   })

@@ -77,7 +77,7 @@ fn text_layer(behaviour: i64, spacing: i64, runs: Value) -> Value {
     })
 }
 
-/// Full 8-key run attributes (22 号字典 §4): font descriptor, color, kerning,
+/// Full 8-key run attributes (22-sketch-json-dictionary.md §4): font descriptor, color, kerning,
 /// vertical alignment, text transform, underline, strikethrough and the
 /// paragraph style (with a real min/max line-height range and tightening
 /// enabled). "A😀b" is 4 UTF-16 code units; run 0 spans the surrogate pair.
@@ -270,8 +270,8 @@ fn behaviour_keys_derive_from_style_when_no_binding() {
     assert_eq!(layer["textBehaviour"], 0, "no-wrap derives Flexible");
     assert_eq!(layer["lineSpacingBehaviour"], 2, "default spacing derives v2");
 
-    // A custom line height derives lineSpacingBehaviour 3 (自定义) without a
-    // binding, and a stored 1 (v2 常基线) that contradicts the derivation
+    // A custom line height derives lineSpacingBehaviour 3 (custom) without a
+    // binding, and a stored 1 (v2 constant baseline) that contradicts the derivation
     // survives through its binding.
     let page = json!({"_class": "page", "name": "P", "layers": [{
         "_class": "text", "do_objectID": "TEXT-1", "name": "Custom",

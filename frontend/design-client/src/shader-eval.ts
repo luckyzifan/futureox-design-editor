@@ -1,7 +1,7 @@
 /** Deterministic, bounded CPU reference evaluator for the local WGSL shader
  * subset. It renders preview/export thumbnails when a GPU pipeline is absent
  * (SSR, SVG export, tests) without touching network or host resources. */
-import { makeShaderDefinition, packShaderUniforms, shaderError, shaderUniforms, stripWgslComments, type ShaderDefinition, type ShaderUniform } from './shader-model'
+import { packShaderUniforms, shaderError, shaderUniforms, stripWgslComments, type ShaderDefinition } from './shader-model'
 
 export const SHADER_PREVIEW_MAX_SIDE = 256
 export const SHADER_PREVIEW_MAX_PIXELS = 65536
@@ -909,13 +909,4 @@ export function shaderPreviewDataUrl(shader: ShaderDefinition, width: number, he
   if (previewCache.size > 128) previewCache.clear()
   previewCache.set(key, result)
   return result
-}
-
-export function clearShaderPreviewCache(): void { previewCache.clear(); compiledCache.clear() }
-
-/** Small wrapper used by inspector previews and tests. */
-export function shaderFromTemplate(template: { id: string; name: string; source: string; uniforms: ShaderUniform[] }): ShaderDefinition {
-  return makeShaderDefinition({ id: template.id, name: template.name, source: template.source, uniforms: template.uniforms.map(u => ({
-    ...u, value: Array.isArray(u.value) ? [...u.value] : u.value,
-  })) })
 }

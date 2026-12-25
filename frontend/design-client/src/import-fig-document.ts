@@ -141,39 +141,6 @@ function system(doc: DesignDocument) {
   return doc.designSystem
 }
 
-export function detectFigUnsupportedFeatures(records: Map<string, FigRecord>): UnsupportedFeatureDiagnostic[] {
-  let codeLayers = 0
-  let shaderFills = 0
-  for (const record of records.values()) {
-    if (!record || record.type === 'DOCUMENT' || record.type === 'CANVAS' || record.internalOnly === true) continue
-    if (isFigCodeLayerRecord(record) && (!isFigFrameCodeLayerRecord(record) || !figCodeLayerFromRecord(record))) codeLayers += 1
-    for (const field of ['fillPaints', 'strokePaints', 'backgroundPaints'] as const) {
-      const paints = record[field]
-      if (!Array.isArray(paints)) continue
-      for (const paint of paints) {
-        if (isFigShaderPaint(paint) && !figShaderFromRecord(paint)) shaderFills += 1
-      }
-    }
-    if (Array.isArray(record.effects)) {
-      for (const effect of record.effects) {
-        if (isFigShaderEffectRecord(effect) && !figShaderFromRecord(effect)) shaderFills += 1
-      }
-    }
-    if (Array.isArray(record.strokeData?.strokes)) {
-      for (const strokeEntry of record.strokeData.strokes) {
-        if (!Array.isArray(strokeEntry?.strokePaint)) continue
-        for (const paint of strokeEntry.strokePaint) {
-          if (isFigShaderPaint(paint) && !figShaderFromRecord(paint)) shaderFills += 1
-        }
-      }
-    }
-  }
-  const diagnostics: UnsupportedFeatureDiagnostic[] = []
-  if (codeLayers > 0) diagnostics.push({ code: 'unsupported_feature', feature: 'figma_code_layer', count: codeLayers })
-  if (shaderFills > 0) diagnostics.push({ code: 'unsupported_feature', feature: 'figma_shader_fill', count: shaderFills })
-  return diagnostics
-}
-
 export function applyFigDocumentSemantics(
   doc: DesignDocument,
   records: Map<string, FigRecord>,

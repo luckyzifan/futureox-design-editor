@@ -60,7 +60,7 @@ async function originalBundle(format: 'folder' | 'zip') {
   return pluginBundleFromFiles(originalPackageFiles())
 }
 
-/** Mirrors 117's 组合 51 waveform block: a 10×10 border-only vector. */
+/** Mirrors 117's Group 51 waveform block: a 10×10 border-only vector. */
 function issueDocument(options: { fill?: string; stroke?: boolean; gradientFill?: boolean } = {}): { doc: DesignDocument; frameId: string; groupId: string; vectorId: string } {
   const doc = blank('117')
   const frame = node('frame', 0, 0, 1000, 800)

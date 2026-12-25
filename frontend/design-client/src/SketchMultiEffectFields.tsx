@@ -14,7 +14,7 @@ import { editStyleSlot, type StyleSlot } from './style-stack'
 import { pruneInvalidIndexedBindings } from './paint-row-clipboard'
 
 /** Sketch multi-select effect cards (#5838). The shared effect dropdown can
- * add 颜色调整 (color adjust) and 玻璃 (glass); these cards render the Sketch
+ * add color adjust and glass; these cards render the Sketch
  * parameter sets — hue/saturation/brightness/contrast sliders and the
  * material/tint/0..100 optical depth controls — instead of the empty card and
  * Figma-only bevel/splay/raw-depth fields leaked before #5838. */

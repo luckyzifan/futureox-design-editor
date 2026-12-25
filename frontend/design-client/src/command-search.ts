@@ -1654,7 +1654,7 @@ export function commandSearchEntries(
   ]
   for (const item of quickPaints) {
     // Sketch's native Style > Add Border row (style-add-border) already owns
-    // this action; keeping the generic paint row duplicates 添加边框/添加描边.
+    // this action; keeping the generic paint row duplicates Add Border / Add Stroke.
     if (mode === 'sketch' && item.id === 'style-add-stroke') continue
     push({ id: item.id, label: phrase(locale, item.zh, item.en), aliases: [item.zh, item.en, ...item.aliases], group: 'style', action: { kind: 'paint', target: item.target, op: item.op } })
   }

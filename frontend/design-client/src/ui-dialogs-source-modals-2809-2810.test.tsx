@@ -229,7 +229,7 @@ test('#2809.6 SketchLibraryLocate Esc/dialog/i18n, SketchEditDialog/SessionPrevi
   })
   expect(closeLocate).toHaveBeenCalledOnce()
 
-  // 2) SketchEditDialog & SketchSessionPreview: no "futureox-desgin" typo, Chinese uses 修订/撤销/重做.
+  // 2) SketchEditDialog & SketchSessionPreview: no "futureox-desgin" typo, Chinese uses localized revision/undo/redo labels.
   interfacePreference.set({ locale: 'zh-CN' })
   const zhSessionLine = sketchSessionLine('demo.sketch', 1, '源文件尚未修改', 2, 1, 'zh-CN')
   expect(zhSessionLine).toContain('修订 1')

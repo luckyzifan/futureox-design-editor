@@ -1313,7 +1313,7 @@ fn rejects_non_zip() {
 }
 
 // ------------------------------------------------------------------
-// 21 号 gap-closure round trips
+// Doc 21 gap-closure round trips
 // ------------------------------------------------------------------
 
 fn lossy_of(node: &crate::scene::Node) -> Vec<String> {
@@ -1359,7 +1359,7 @@ fn sketch_curve_units_keep_f64_bits_and_match_the_triangle_example() {
 
 #[test]
 fn curve_handles_round_trip_through_curve_points() {
-    // 21 号 P0-1: network c1/c2 handles survive as curveFrom/curveTo.
+    // Doc 21 P0-1: network c1/c2 handles survive as curveFrom/curveTo.
     let mut doc = sample_document();
     let mut path = crate::facet::sample_node("n3", "path");
     path.name = "Blob".into();
@@ -1679,7 +1679,7 @@ fn curve_modes_map_all_values_and_corner_radii_round_trip() {
 
 #[test]
 fn multi_run_rich_text_round_trips() {
-    // 21 号 P0-2: multi-run attributedString with per-run font, color,
+    // Doc 21 P0-2: multi-run attributedString with per-run font, color,
     // size and decoration plus paragraph alignment and line height.
     let mut doc = sample_document();
     let text = doc.nodes.get_mut("n2").unwrap();
@@ -1967,7 +1967,7 @@ fn ghent_text_sizing_survives_without_the_legacy_behaviour_key() {
 
 #[test]
 fn rich_text_full_key_set_round_trips() {
-    // 22 号字典 §4: the full 8-key run attribute set plus the layer-level
+    // 22-sketch-json-dictionary.md §4: the full 8-key run attribute set plus the layer-level
     // textBehaviour / lineSpacingBehaviour. Keys without a kernel slot
     // (vertical alignment, text transform, both behaviours) ride
     // bindings and return verbatim on re-export.
@@ -2027,7 +2027,7 @@ fn rich_text_full_key_set_round_trips() {
         node.bindings.get("sketchTextBehaviour").map(String::as_str),
         Some("2")
     );
-    // 3 (自定义) matches what the custom 30px line height re-derives, so
+    // 3 (custom) matches what the custom 30px line height re-derives, so
     // no binding is needed for a stable round trip.
     assert!(!node.bindings.contains_key("sketchLineSpacingBehaviour"));
     assert_eq!(style.vertical_align, "center");
@@ -2067,7 +2067,7 @@ fn rich_text_full_key_set_round_trips() {
 
     // Official TextBehaviour 0 (Flexible) is the no-wrap case, and a
     // lineSpacingBehaviour that contradicts the derived value
-    // (1 = v2 常基线 next to a custom line height) needs its binding.
+    // (1 = v2 constant baseline next to a custom line height) needs its binding.
     let mut files = read_zip(&bytes).unwrap();
     let mut page: Value = serde_json::from_slice(&files[&name]).unwrap();
     page["layers"][1]["textBehaviour"] = json!(0);
@@ -2097,7 +2097,7 @@ fn rich_text_full_key_set_round_trips() {
 
 #[test]
 fn layer_blur_round_trips_and_glass_reports_loss() {
-    // 21 号 P0-3: blur maps onto the Sketch style blur object; glass has
+    // Doc 21 P0-3: blur maps onto the Sketch style blur object; glass has
     // no Sketch equivalent and degrades to a Gaussian blur with a note.
     let mut doc = sample_document();
     let node = doc.nodes.get_mut("n1").unwrap();
@@ -2211,7 +2211,7 @@ fn shadow_alpha_round_trips() {
 
 #[test]
 fn symbol_master_and_instance_round_trip() {
-    // 21 号 P1-5: component frame → symbolMaster, instance node →
+    // Doc 21 P1-5: component frame → symbolMaster, instance node →
     // symbolInstance with its override tree.
     let mut doc = sample_document();
     let mut master = crate::facet::sample_node("n3", "frame");
@@ -2349,7 +2349,7 @@ fn export_resolved_symbol_keeps_grid_on_the_master() {
 
 #[test]
 fn shared_styles_round_trip_with_document_container() {
-    // 21 号 P1-6: sharedStyleID ↔ style_refs, document.json containers
+    // Doc 21 P1-6: sharedStyleID ↔ style_refs, document.json containers
     // ↔ design system styles.
     let mut doc = sample_document();
     doc.nodes.get_mut("n1").unwrap().style_refs.insert(
@@ -2426,7 +2426,7 @@ fn shared_styles_round_trip_with_document_container() {
 
 #[test]
 fn constraints_round_trip_with_center_reported() {
-    // 21 号 P1-7: anchor bits are lossless except Center, which Sketch
+    // Doc 21 P1-7: anchor bits are lossless except Center, which Sketch
     // cannot pin and downgrades to scale with a note.
     let mut doc = sample_document();
     let mut child = crate::facet::sample_node("n3", "rect");
@@ -2483,7 +2483,7 @@ fn default_resizing_constraint_does_not_become_a_rule() {
 
 #[test]
 fn flex_stack_layout_round_trips() {
-    // 21 号 P1-8: FlexGroupLayout + four-way padding.
+    // Doc 21 P1-8: FlexGroupLayout + four-way padding.
     let mut doc = sample_document();
     let frame = doc.nodes.get_mut("n1").unwrap();
     frame.layout = Some(Box::new(crate::layout::Layout {
@@ -2534,7 +2534,7 @@ fn flex_stack_layout_round_trips() {
 
 #[test]
 fn boolean_operation_group_round_trips() {
-    // 21 号 P1-9: shapeGroup booleanOperation ↔ boolean_operation.
+    // Doc 21 P1-9: shapeGroup booleanOperation ↔ boolean_operation.
     let mut doc = sample_document();
     let mut op = crate::facet::sample_node("n3", "group");
     op.name = "Subtracted".into();
@@ -2619,14 +2619,14 @@ fn diamond_gradient_downgrade_is_reported() {
 }
 
 // ------------------------------------------------------------------
-// layout grids (21 号 P1-10) / full layer styles / prototype flows
+// layout grids (doc 21 P1-10) / full layer styles / prototype flows
 // ------------------------------------------------------------------
 
 #[test]
 fn layout_grid_round_trips_through_native_dicts() {
     // Column grid: axis/count/gutter/margin travel natively, the kernel
     // color/opacity ride userInfo (Sketch keeps grid appearance in app
-    // preferences, 22 号字典 §7).
+    // preferences, 22-sketch-json-dictionary.md §7).
     let mut doc = sample_document();
     doc.schema_version = 12;
     let frame = doc.nodes.get_mut("n1").unwrap();

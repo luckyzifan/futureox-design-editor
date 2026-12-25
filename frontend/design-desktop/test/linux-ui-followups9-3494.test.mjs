@@ -67,7 +67,7 @@ test('#3494: HTML ZIP export save-as uses the Linux app dialog with the localize
     assert.equal(facade.isAppDialogActive('save'), true)
 
     // Exact options registerProductExport('export-product-file') sends for the
-    // inspector's 导出 HTML 包 (kind 'html-zip') save dialog.
+    // inspector's Export HTML package (kind 'html-zip') save dialog.
     const pending = facade.showSaveDialog({ isDestroyed: () => false }, {
       title: desktopText['zh-CN'].exportDesign,
       defaultPath: 'Title.html.zip',

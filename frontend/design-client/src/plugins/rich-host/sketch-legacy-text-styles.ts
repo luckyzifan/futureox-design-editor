@@ -20,12 +20,3 @@ export function readSketchLegacyTextStyles(document: DesignDocument) {
     .filter(([id, style]) => style.kind === 'text')
     .map(([id, style]) => ({ id, name: style.name }))
 }
-
-export function readSketchBoundTextStyle(document: DesignDocument, key: string) {
-  const layer = Object.hasOwn(document.nodes, key) ? document.nodes[key] : undefined
-  const id = layer?.kind === 'text' ? layer.styleRefs?.textStyle : undefined
-  const styles = document.designSystem?.styles
-  const style = id && styles && Object.hasOwn(styles, id) ? styles[id] : undefined
-  if (!id || style?.kind !== 'text') return null
-  return { id, name: style.name, styleType: 'Text' }
-}

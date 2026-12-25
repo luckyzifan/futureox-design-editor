@@ -542,7 +542,3 @@ export function resetSketchLibraryRegistryForTests() {
   snapshot = []
   revision += 1
 }
-
-export function sketchLibraryDocumentLibraries(doc: DesignDocument) {
-  return Object.values(doc.designSystem?.libraries ?? {})
-}

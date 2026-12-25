@@ -1,8 +1,8 @@
 /**
- * 桌面原生渲染会话:经 window.coreDesktop.nativeRender 驱动 design-render
- * serve 模式(macOS Metal/wgpu),把真实帧和 E6 四桶 GPU 内存台账带回渲染进程。
- * 仅桌面、仅显式启用(localStorage `forma-render-backend=native` 或构建期
- * VITE_DESIGN_NATIVE=1);默认行为不变,画布仍走 WASM worker。
+ * Desktop native render session: drives design-render serve mode (macOS Metal/wgpu)
+ * via window.coreDesktop.nativeRender, returning real frames and the E6 4-bucket GPU
+ * memory ledger. Desktop-only and opt-in (localStorage `forma-render-backend=native`
+ * or build-time VITE_DESIGN_NATIVE=1); default canvas stays on the WASM worker.
  */
 import {
   desktopBridge,
@@ -101,7 +101,7 @@ export function nativeRenderFailure(prefix: string, reply: { error: string; code
   return error
 }
 
-/** 端到端探针:load → frame → stats,返回真实帧与四桶台账。 */
+/** End-to-end probe: load -> frame -> stats, returning real frame and 4-bucket ledger. */
 export async function probeNativeRender(
   documentJson: string,
   options: NativeRenderFrameOptions,
@@ -118,7 +118,7 @@ export async function probeNativeRender(
   return { width: frame.width, height: frame.height, rgba, stats: frame.stats, gpuMemory }
 }
 
-/** 与 design-gpu gpu_ledger 硬件测试相同的双形状文档,保证四桶都有真实分配。 */
+/** Same two-shape document as design-gpu gpu_ledger hardware test so all 4 buckets allocate. */
 const PROBE_DOCUMENT = JSON.stringify({
   schemaVersion: 1, id: 'd', name: 'native-probe',
   pages: [{ id: 'p', name: 'p', children: ['a', 'b'], background: '#ffffff' }],

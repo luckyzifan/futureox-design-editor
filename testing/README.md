@@ -1,12 +1,12 @@
-# 本地测试使用方式
+# Local Testing Guide
 
-从仓库根目录执行以下命令。测试规范和发布门槛分别见测试贡献指南和渲染优先验收规范。
+Run the commands below from the repository root. See [CONTRIBUTING.md](../CONTRIBUTING.md) and the [rendering-first skill](../.agents/skills/futureox-rendering-first/SKILL.md) for testing standards and release gates.
 
-使用[本地回归与实窗性能验收](../docs/verification/LOCAL_REGRESSION_FLOW.zh-CN.md)选择快跑、现成 Electron 产物对照和性能用例。
+Use [Local Regression & Real-Window Performance Acceptance](../docs/testing/LOCAL_REGRESSION_FLOW.md) to pick fast checks, built Electron artifact comparisons, and performance cases.
 
-## 准备依赖
+## Prerequisites
 
-使用仓库固定的 Rust 工具链、Node.js 26+、Bun 1.5.0（锁定于 `.bun-version`）、Python 3 和 `wasm-bindgen-cli 0.2.130`。以下命令用于首次配置和 WASM 重建。[Rust 工具链](../rust-toolchain.toml)
+Install the pinned [Rust toolchain](../rust-toolchain.toml), Node.js 26+, Bun 1.5.0 (pinned in `.bun-version`), Python 3, and `wasm-bindgen-cli 0.2.130`. Run the following for initial setup and WASM builds:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -15,7 +15,7 @@ cargo install wasm-bindgen-cli --version 0.2.130 --locked
 (cd frontend/design-desktop && bun install --frozen-lockfile)
 ```
 
-Windows（PowerShell）用同样的命令；`bun` 与 `node` 都在 PATH 上即可：
+Windows (PowerShell) uses the same steps with `bun` and `node` on `PATH`:
 
 ```powershell
 rustup target add wasm32-unknown-unknown
@@ -24,97 +24,92 @@ Push-Location frontend/design-client; bun install --frozen-lockfile; bun run bui
 Push-Location frontend/design-desktop; bun install --frozen-lockfile; Pop-Location
 ```
 
-`.sh` 入口（`test-high-zoom.sh`、`test-new-features.sh`）需要 Git for Windows 提供的
-`bash`。Windows 上可用等价包装脚本，参数原样转发：
+The `.sh` entry points (`test-high-zoom.sh`, `test-new-features.sh`) require `bash` from Git for Windows. Equivalent PowerShell wrappers forward arguments verbatim:
 
 ```powershell
 powershell -NoProfile -File test-high-zoom.ps1 --list
 powershell -NoProfile -File test-new-features.ps1 --log-dir .\test-results
 ```
 
-没有 `bash.exe` 时包装脚本以退出码 2 失败并说明原因，不会伪装成已运行。MCP
-的 `test:integration` 在 Windows 使用命名管道（`\.\pipe\futureox-design-*`），
-Unix 套接字的权限与符号链接用例在 Windows 显式跳过并给出理由。桌面宿主全套
-单测在 Windows 使用 `npm run test:windows-ci`：它运行能通过的套件，并逐条打印
-被排除套件或单个用例的原因（见 `frontend/design-desktop/test/windows-ci-exclusions.mjs`）。
+If `bash.exe` is unavailable, the wrappers exit with code 2 and explain why instead of pretending the run succeeded. MCP `test:integration` uses named pipes (`\\.\pipe\futureox-design-*`) on Windows, explicitly skipping Unix-socket permission and symlink checks with a reason. On Windows, run desktop host unit tests via `npm run test:windows-ci`, which runs every supported suite and prints the measured reason for every excluded suite or case (see `frontend/design-desktop/test/windows-ci-exclusions.mjs`).
 
-Rust 变更后，从当前源码重建用于前端测试的 WASM 和受影响的原生程序。只跑 Node 合约时，按具体测试安装依赖。包含 Git LFS 指针的外部夹具需先取回对应文件。测试脚本按原始错误报告缺少的构建、库或输入。
+After Rust edits, rebuild the WASM bindings and affected native binaries from current source before running frontend checks. For pure Node contract checks, install only the relevant package dependencies. Fetch Git LFS objects before running external LFS fixtures. Test scripts report missing builds, libraries, or inputs with raw errors.
 
-## 按改动选择入口
+## Selecting Entry Points by Change Scope
 
-| 范围 | 仓库根目录命令 |
+| Scope | Command from Repository Root |
 | --- | --- |
-| TypeScript 与指定 Vitest 用例 | `(cd frontend/design-client && bun run typecheck)`。用 `bun run test src/相应文件.test.ts` 指定用例，或用 `bun run test` 运行默认 Vitest 配置 |
-| 共享客户端 Node 合约 | `(cd frontend/design-client && bun run test:render-contracts && bun run test:renderer-contracts && bun run test:node-entries)` |
-| 相机交接或高倍率 | `(cd frontend/design-client && bun run test --config camera-handoff.vitest.config.ts)` 或 `bash test-high-zoom.sh` |
-| 桌面宿主合约 | `(cd frontend/design-desktop && bun run build:host && bun run test)` |
-| Rust 基础与几何叶节点 crate | `cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-foundation -p futureox-design-noise -p futureox-design-geometry -p futureox-design-runtime` |
-| Rust 内核和 SQLite 后端 | `cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-kernel -p futureox-design-desktop-backend`（纯核心渲染/场景图检查可加 `--no-default-features --lib` 跳过可选格式子系统） |
-| 标准化 7 阶段验收与紧缩性能门禁 | `node scripts/run-acceptance.mjs --stages=contracts,concurrency,human-ops,boundaries,perf-gate,cleanup-audit` 或单跑 `node scripts/capture-perf-report.mjs --check` |
-| MCP 协议与客户端 | `(cd frontend/design-mcp && npm run check && npm test)` |
-| MCP 实际本机传输 | `(cd frontend/design-mcp && npm run test:integration)`，使用测试 bridge 和真实 Unix socket |
-| Electron 运行与打包 | 先构建当前应用，再按[桌面开发说明](../frontend/design-desktop/README.md#develop-and-test)运行 `test:smoke`、`test:e2e-regression` 或打包验收。硬件 GPU 和打包交互另选具名驱动 |
-| 统一分层端到端回归流水线 | 先构建 `node frontend/design-desktop/scripts/build.mjs --release`，再运行 `node scripts/run-test.mjs -- node scripts/run-regression-suite.mjs`（支持 `--list`、`--tier=fast\|standard\|full`、`--stage=<id>`、`--json-out=/abs/report.json`） |
-| 运行器与夹具策略 | `node --test scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs testing/fixture-policy.test.mjs frontend/design-desktop/test/test-runner.test.mjs` |
+| TypeScript & targeted Vitest suites | `(cd frontend/design-client && bun run typecheck)`. Run targeted specs with `bun run test src/<spec>.test.ts` or default Vitest with `bun run test` |
+| Shared client Node contracts | `(cd frontend/design-client && bun run test:render-contracts && bun run test:renderer-contracts && bun run test:node-entries)` |
+| Camera handoff or high zoom | `(cd frontend/design-client && bun run test --config camera-handoff.vitest.config.ts)` or `bash test-high-zoom.sh` |
+| Desktop host contracts | `(cd frontend/design-desktop && bun run build:host && bun run test)` |
+| Rust foundation & geometry leaf crates | `cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-foundation -p futureox-design-noise -p futureox-design-geometry -p futureox-design-runtime` |
+| Rust kernel & SQLite backend | `cargo test --locked --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-kernel -p futureox-design-desktop-backend` (add `--no-default-features --lib` to skip optional format subsystems) |
+| Standardized 7-stage acceptance & perf gate | `node scripts/run-acceptance.mjs --stages=contracts,concurrency,human-ops,boundaries,perf-gate,cleanup-audit` or `node scripts/capture-perf-report.mjs --check` |
+| MCP protocol & client checks | `(cd frontend/design-mcp && npm run check && npm test)` |
+| Live local MCP transport | `(cd frontend/design-mcp && npm run test:integration)` using test bridge and real Unix socket / named pipe |
+| Electron runtime & packaging | Build the current app first, then run `test:smoke`, `test:e2e-regression`, or package verification per [desktop development](../frontend/design-desktop/README.md#develop-and-test). Run hardware GPU and packaged interaction drivers separately |
+| Unified tiered regression pipeline | Build with `node frontend/design-desktop/scripts/build.mjs --release`, then run `node scripts/run-test.mjs -- node scripts/run-regression-suite.mjs` (`--list`, `--tier=fast\|standard\|full`, `--stage=<id>`, `--json-out=/abs/report.json`) |
+| Runner & fixture policy tests | `node --test scripts/test-entrypoints.test.mjs scripts/run-regression-suite.test.mjs testing/fixture-policy.test.mjs frontend/design-desktop/test/test-runner.test.mjs` |
 
-包脚本的确切选择见 [客户端](../frontend/design-client/package.json)、[Electron](../frontend/design-desktop/package.json)和 [MCP](../frontend/design-mcp/package.json)的清单。`*.test.mjs` 通常由 Node 测试运行器收集，`*.test.ts(x)` 通常由 Vitest 收集，以包脚本和专用配置为准。本工作树按包提供执行入口；`.github/workflows/` 的运行范围见各工作流定义，Issue/PR 模板本身不运行测试。
+See package manifests for exact scripts: [design-client](../frontend/design-client/package.json), [design-desktop](../frontend/design-desktop/package.json), and [design-mcp](../frontend/design-mcp/package.json). `*.test.mjs` suites generally run under Node's test runner while `*.test.ts(x)` run under Vitest. CI coverage is defined in `.github/workflows/`; issue and PR templates do not run tests.
 
-`test:preparation` 对照当前源码构建的原生 `design-prepare` 与 WASM。二进制使用非默认位置时通过 `DESIGN_PREPARE_BINARY` 指定。
+`test:preparation` compares the native `design-prepare` binary built from current source against WASM. Override the binary path with `DESIGN_PREPARE_BINARY` if staged elsewhere:
 
 ```sh
 cargo build --locked --manifest-path design-studio/Cargo.toml -p futureox-design-kernel --bin design-prepare
 (cd frontend/design-desktop && bun run test:preparation)
 ```
 
-显式 SQLite/sidecar 合约需要当前源码构建的 `futureox-design-desktop-backend`。运行前检查对应测试的二进制路径。`DESIGN_TEST_SKETCH`、`DESIGN_TEST_FIG` 和 `SKETCH_FIXTURE` 接收可选外部语料。`DESIGN_REQUIRE_PRIVATE_FIXTURES=1` 使前两项在缺输入时失败。
+Explicit SQLite/sidecar contract tests require a freshly built `futureox-design-desktop-backend` binary. `DESIGN_TEST_SKETCH`, `DESIGN_TEST_FIG`, and `SKETCH_FIXTURE` accept optional external corpora; setting `DESIGN_REQUIRE_PRIVATE_FIXTURES=1` fails when the first two inputs are missing.
 
-字体生成测试需要 Python 3.10+ 和 [fontTools 锁定版本](font-fixtures-requirements.txt)。先在测试虚拟环境安装该清单，再通过 `PYTHON` 指向该环境的解释器。可单独运行 `bun run test src/automation/multifont-e2e.test.ts`，默认字体与导出文件随测试清理。调试时用 `MULTIFONT_EVIDENCE` 保留输出。
+Font generation tests require Python 3.10+ and the pinned [fontTools requirements](font-fixtures-requirements.txt). Install them in a virtual environment and set `PYTHON` to its interpreter. Run `bun run test src/automation/multifont-e2e.test.ts` standalone; temporary fonts and exports are cleaned up automatically unless `MULTIFONT_EVIDENCE` is set for debugging.
 
-## 隔离临时环境
+## Isolated Temporary Environments
 
-会创建测试 profile、构建副本或临时工作树的命令使用隔离运行器。[run-test.mjs](../scripts/run-test.mjs)
+Wrap commands that create test profiles, build copies, or temporary worktrees with [run-test.mjs](../scripts/run-test.mjs):
 
 ```sh
 node scripts/run-test.mjs -- node --test frontend/design-desktop/test/test-runner.test.mjs
 node scripts/run-test.mjs --worktree=baseline=HEAD^ --worktree=candidate=HEAD -- git status --short
 ```
 
-运行器从调用目录启动命令。提供 `--worktree` 时取已提交版本，在第一个 detached checkout 中开始执行，其余 checkout 可通过 `FUTUREOX_TEST_RUN_DIR/<name>` 访问。用当前含未提交变更的工作区时省略 `--worktree`。将临时安装包、SDK、配置和生成文件置于 `FUTUREOX_TEST_RUN_DIR` 或其 `tmp/` 内。仓库正常的增量构建依赖仍按构建命令使用。
+The runner executes from the calling directory. When `--worktree` is supplied, it checks out committed revisions into detached worktrees accessible under `FUTUREOX_TEST_RUN_DIR/<name>`. Omit `--worktree` to test uncommitted changes in the active tree. Place temporary bundles, SDKs, configs, and generated files inside `FUTUREOX_TEST_RUN_DIR` or its `tmp/` directory.
 
-手工创建隔离 `git worktree` 并行开发或验证 PR 时，避免复制 `node_modules` 或冷编译整套 `target/`：直接运行 `node scripts/prepare-worktree.mjs --worktree=/abs/path/to/worktree`，它会将三个前端包的 `node_modules` 符号链接到主仓库、通过 APFS `cp -cR` / Linux `--reflink` 零额外磁盘块克隆 `desktop-dev/{deps,build,.fingerprint}`（无 `.cargo-lock` 锁竞争），并水合已编译的 WASM 绑定；任务合并或放弃后立即移除临时 worktree 与本地分支。实窗像素门禁默认严格要求原生密度 WebGPU 帧；仅在验证已记录的精确 CPU 冷启动回退契约时显式传入 `--accept-cpu-fallback`（或 `FUTUREOX_ACCEPT_CPU_FALLBACK=1`）。
+When creating a manual isolated `git worktree` for parallel development or PR verification, avoid copying `node_modules` or cold-compiling `target/`: run `node scripts/prepare-worktree.mjs --worktree=/abs/path/to/worktree` to symlink all three frontend `node_modules`, CoW-clone `desktop-dev/{deps,build,.fingerprint}` via APFS `cp -cR` / Linux `--reflink` (without `.cargo-lock` contention), and hydrate compiled WASM bindings. Remove temporary worktrees and branches immediately after merge or abandonment. Real-window pixel gates require native-density WebGPU frames by default; pass `--accept-cpu-fallback` (or `FUTUREOX_ACCEPT_CPU_FALLBACK=1`) only when explicitly verifying documented exact-CPU cold-start fallback contracts.
 
-工作树建在主检出目录之内（例如 `.local/worktrees/`）时，Cargo 会把主检出的 `.cargo/config.toml` 与工作树里的同一份叠加，`[target.<triple>] rustflags` 出现两次，原生单元的指纹随之改变，克隆来的缓存会被整体重编。脚本此时输出 `cargo.stackedConfig: true` 和 `recommendedEnv.CARGO_ENCODED_RUSTFLAGS`（宿主目标的单份 flags）；在该工作树运行 cargo 前导出这个变量，克隆的依赖单元即按主检出的指纹复用。配置里的 rustflags 无法还原成单份时输出 `cargo.nativeReusable: false` 与原因，此时不要自行覆盖。
+If a worktree is created inside the primary checkout (e.g., `.local/worktrees/`), Cargo merges both `.cargo/config.toml` files and stacks `[target.<triple>] rustflags` twice, invalidating cloned native caches. `prepare-worktree.mjs` flags this via `cargo.stackedConfig: true` and prints `recommendedEnv.CARGO_ENCODED_RUSTFLAGS` (single-copy host flags); export that variable before invoking Cargo in a nested worktree, or place the worktree outside the primary checkout. When rustflags cannot be deduplicated, `cargo.nativeReusable: false` is reported with the reason—do not override it manually.
 
-运行器设置 `TMPDIR`、`TMP`、`TEMP`，退出时按顺序关闭可追踪的测试进程、注销它创建的工作树并删除临时目录。macOS 和 Linux 的 SIGINT/SIGTERM 路径覆盖该次运行的进程组。另行分离的浏览器或 Electron 会话由各自驱动关闭。尽量以前台命令启动测试。
+`run-test.mjs` sets `TMPDIR`, `TMP`, and `TEMP`, terminates tracked child processes on exit, deregisters temporary worktrees, and removes its scratch directory. SIGINT/SIGTERM handling covers the process group on macOS and Linux. Detached browser or Electron sessions must be closed by their own drivers. Prefer running tests in the foreground.
 
-## 输出与结论
+## Output & Verification Conclusions
 
-普通合约测试输出到终端。高倍和新功能脚本使用 `--list` 查用例，使用 `--log-dir "$PWD/test-results"` 时写入日志。需要截图、CPU profile 或 JSON 明细时传给驱动输出目录。以下命令用指定文件做桌面高倍检查。
+Ordinary contract tests print to stdout/stderr. High-zoom and feature scripts support `--list` and `--log-dir "$PWD/test-results"`. Pass an explicit output directory when screenshots, CPU profiles, or JSON details are needed:
 
 ```sh
 node scripts/run-test.mjs -- node frontend/design-desktop/scripts/check-high-zoom-sketch.mjs \
   --fixture=/absolute/fixture.sketch
 ```
 
-临时调试时可另加 `--output="$PWD/test-results/high-zoom"`。私有对照通过参数或环境传入输入。`DESIGN_FIGMA_REFERENCES` 指向含 `cases.json` 的参考目录，`DESIGN_CACHE_FIXTURE` 指向缓存回归所需的本地作者文档 JSON。源码与历史构建有固定哈希的用例需要与之匹配的输入。
+Add `--output="$PWD/test-results/high-zoom"` for temporary debugging. Private reference corpora are supplied via flags or env vars (`DESIGN_FIGMA_REFERENCES` for a directory containing `cases.json`; `DESIGN_CACHE_FIXTURE` for a local authored document JSON). Cases pinning source or build hashes require matching inputs.
 
-真实 Sketch 和 FIG 的交互对照使用各自源码构建的桌面应用。脚本通过实际文件输入打开原件，在独立配置目录运行，记录原件哈希、窗口截图、模型几何及工作副本重开结果。
+Real Sketch and FIG interactive regression runs use desktop builds from current source, opening files through actual file inputs inside isolated profiles and recording source hashes, screenshots, model geometry, and working-copy reopen results:
 
 ```sh
 node frontend/design-desktop/scripts/build.mjs --release
 node scripts/run-test.mjs -- node frontend/design-desktop/scripts/check-real-canvas-regression.mjs \
   --fixture=/absolute/117.sketch --layer=117
 node scripts/run-test.mjs -- node frontend/design-desktop/scripts/check-real-canvas-regression.mjs \
-  --fixture=/absolute/test.sketch --material=banner-中文
+  --fixture=/absolute/test.sketch --material=<layer-name>
 node scripts/run-test.mjs -- node frontend/design-desktop/scripts/check-real-canvas-regression.mjs \
   --fixture=/absolute/Figma-817-native-original.fig --layer=02_E-Commerce_Products
 ```
 
-大 Sketch 使用 `--material` 指定完整画板中的一个可编辑素材。FIG 文件的导入和首帧检查使用 `--open-only`。比较不同版本时，可用 `--application` 指向相应工作树的绝对 `frontend/design-desktop` 路径，并分别保存结果到新建的 `--output` 目录。
+Use `--material` on large Sketch files to pick one editable asset on a full artboard, and `--open-only` for FIG import and first-frame verification. When comparing two revisions, point `--application` at each worktree's absolute `frontend/design-desktop` directory and write outputs to separate fresh `--output` directories.
 
-### Figma 静态参考 CPU 像素门禁
+### Figma Static Reference CPU Pixel Gate
 
-准备当前源码的 WASM，然后从仓库根目录执行。默认检查 20 个固定 SHA-256 和尺寸的根 PNG、仓库内参考包及其已声明的案例。`--root-only` 可只运行根案例。
+Build current-source WASM, then run from the repository root. By default this verifies 20 root PNGs with pinned SHA-256 hashes and dimensions plus the in-repo reference pack and declared cases (`--root-only` runs only the root cases):
 
 ```sh
 node scripts/run-test.mjs -- bun run --cwd frontend/design-client --silent test:figma-pixels
@@ -124,18 +119,15 @@ DESIGN_FIGMA_REFERENCES=/absolute/optional-pack \
   node scripts/run-test.mjs -- bun run --cwd frontend/design-client --silent test:figma-pixels
 ```
 
-`--by-exporter` 读取参考包自身的 PNG 导出来源。已确认的 Chrome 界面导出使用 `figmaBrowser`，MCP 下载使用 `figma`。报告的 `countsByExporter` 分别给出两端结果，重复出现的原图可按完全相同的 PNG 字节追溯来源，其余未归属项列为 `unattributed`。每项仍校验原 PNG 哈希并比较全部 RGBA 字节。桌面导出对话框中的「PNG 渲染参考」可选择同一目标，默认跟随文档。
+`--by-exporter` attributes each PNG to its exporter (`figmaBrowser` for confirmed Chrome UI exports, `figma` for MCP downloads, `unattributed` otherwise) under `countsByExporter`, verifying original PNG hashes and comparing every RGBA byte. The desktop export dialog's "PNG render reference" selector exposes the same target (defaulting to the document setting).
 
+The gate runs the production WASM CPU `figma` path against a built-in deterministic pure-JS PNG decoder with zero Python or Pillow dependency. JSON output records per-case status, diff pixel count, first diff, and both RGBA hashes. Pixel differences, missing images, hash mismatches, or render errors exit `1`. Non-comparable mappings and unconfigured PNGs list their reasons; missing text template PNGs report `missing` (sampling conditions live in `text-2026-10-09/provenance.json` and must never be substituted with synthetic renders). Duplicate reference files in aggregated packs are still verified individually and marked `reused` when document, render parameters, and reference PNG all match.
 
-命令用生产 WASM 的 CPU `figma` 路径，与内置纯 JS 确定性 PNG 解码器得到的原始 RGBA 逐字节比较，不依赖 Python 或 Pillow。JSON 输出包含每个案例的状态、差异像素数、第一个差异及双方 RGBA 哈希。像素差异、缺图、校验失败或渲染错误使退出码为 1。标记为不可比较的映射和未配置案例的 PNG 会列出原因。仓库文字模板缺少引用 PNG 时逐项显示为 `missing`，采样条件记录在 `text-2026-10-09/provenance.json`，不得用合成渲染替代。外部参考包是额外输入，保留它的 `cases.json` 格式。
+This gate covers static PNGs and CPU rendering only; native Figma windows, interactive editing, Products, and GPU paths require their own measurements.
 
-汇总包中重复出现的参考仍逐项核验文件。文档、渲染参数和参考 PNG 三者一致时复用同一比较，报告中的 `reused` 标出这些行。
+### Figma Text Pixel Comparison
 
-这条门禁测量静态 PNG 和 CPU 渲染。Figma 原生窗口、编辑操作、Products 和 GPU 路径需要相应的实测记录。
-
-### Figma 文字像素对照
-
-在 Figma 校准文件中运行生成脚本，用已配置的 sRGB 设置导出选中画板。保留 `KernelTextQA-*.png` 和 `KernelTextQA-*@2x.png` 文件名。准备脚本按七组 1×、2× 画板核对尺寸，并为原像素文件计算 SHA-256。[画板生成脚本](../frontend/design-client/public/fidelity/text-2026-10-09/create-in-figma.js)
+Run the generator script inside the Figma calibration file and export selected frames with sRGB settings, preserving `KernelTextQA-*.png` and `KernelTextQA-*@2x.png` filenames. The prep script validates dimensions across seven 1x/2x frame pairs and computes SHA-256 digests. See [create-in-figma.js](../frontend/design-client/public/fidelity/text-2026-10-09/create-in-figma.js).
 
 ```sh
 node scripts/run-test.mjs -- sh -c '
@@ -145,34 +137,34 @@ node scripts/run-test.mjs -- sh -c '
 ' sh /absolute/path/to/figma-pngs
 ```
 
-为 `test:figma-software` 加 `--prepare-only` 可检查清单、尺寸和哈希。默认 `figmaSoftware` 与可选的 `--raster-profile=figma` 都对 CPU、WebGPU、WebGL2 逐个读回 RGBA。比较浏览器 PNG 时，`--raster-profile=figmaBrowser` 走产品支持的 CPU 导出入口。报告记录实际 profile 和后端。
+Pass `--prepare-only` to `test:figma-software` to check only manifest, dimensions, and hashes. Both default `figmaSoftware` and optional `--raster-profile=figma` read back RGBA across CPU, WebGPU, and WebGL2; `--raster-profile=figmaBrowser` exercises the product CPU export entry point when comparing browser PNGs. Reports record the active profile and backend.
 
-将需要长期引用的实际结论写成 Markdown。可复跑的断言、脚本、必要金图和小型固定夹具保留在代码与夹具目录。复核完成后删除本轮临时日志、截图、profile、数据库副本与构建副本。结论格式和已有记录见验证结论。
+Record long-lived conclusions in Markdown (see [verification conclusions](../docs/verification/README.md)), keep reproducible assertions, scripts, goldens, and small fixtures in code/fixture trees, and remove transient logs, screenshots, profiles, database copies, and build copies after review.
 
-### ICON100 与十份真实 117 的导入和导出
+### ICON100 & Ten Real 117 Import/Export Matrices
 
-安装上文的前端依赖与 WASM，并为 `@playwright/test` 安装匹配的 Chromium。ICON100 使用带 Pillow 的 Python 3；可用 `PYTHON` 指定解释器。真实 117 使用 Git LFS 的 `testing/fixtures/user-regression-20261109/117.sketch`，运行时核对输入大小与清单 SHA-256。从仓库根目录运行以下命令。
+Install frontend dependencies, WASM, and matching Playwright Chromium. ICON100 uses Python 3 with Pillow (`PYTHON` overrides the interpreter). Real 117 uses Git LFS fixture `testing/fixtures/user-regression-20261109/117.sketch` and verifies input size and manifest SHA-256:
 
 ```sh
 node scripts/run-test.mjs -- bun run --cwd frontend/design-client test:matrix-icons
 node scripts/run-test.mjs -- bun run --cwd frontend/design-client test:matrix-117-copies
 ```
 
-保存 JSON 时，给 ICON100 传入一个新的绝对输出文件路径。给 117 依次传入同一原始文件的绝对路径和一个新的绝对输出文件路径。脚本使用本机回环地址和独立的浏览器进程，同时记录源码提交、工作树状态、WASM 哈希和浏览器版本。
+Pass a new absolute JSON output path to ICON100, and pass the source file path plus a new absolute JSON output path to the 117 matrix. Scripts use loopback URLs and isolated browser processes while recording commit SHA, worktree status, WASM hash, and browser version.
 
-ICON100 的两份 ZIP 各有 100 个图标的三档 PNG，独立 Python 像素模板复核每一项。117 脚本在同一空文档中十次调用生产导入操作，验证每份节点、资源、撤销/重做、跨副本编辑隔离及 FD 重开后的十个实际导出。
+ICON100 verifies two ZIPs of 100 icons at three PNG scales via an independent Python pixel template. The 117 script runs ten production imports into one empty document, checking nodes, assets, undo/redo, cross-copy edit isolation, and ten real exports after `.fd` reopen.
 
-同一组用例还有双后端设备丢失恢复。它需要可用的图形桌面和带 WebGPU/WebGL 2 的有窗口 Chromium。默认使用 Playwright 匹配的完整 Chromium，也可以用 `PLAYWRIGHT_CHROMIUM_CHANNEL=chrome` 选择本机 Chrome。测试使用独立临时浏览器配置，可给命令传入新的绝对 JSON 输出路径。
+Dual-backend device-loss recovery requires a graphical desktop and headed Chromium with WebGPU/WebGL2 (or `PLAYWRIGHT_CHROMIUM_CHANNEL=chrome`):
 
 ```sh
 node scripts/run-test.mjs -- bun run --cwd frontend/design-client test:matrix-device-recovery
 ```
 
-在每个后端上，先核对提交前取消、收到首块后取消，随后用既有开发测试接口执行实际 GPUDevice 销毁或 WebGL 上下文丢失。切换文档后检查替代设备、编辑、撤销、重做和 PNG 完整像素。
+On each backend it tests pre-submit cancellation, post-first-tile cancellation, actual `GPUDevice` destruction / WebGL context loss via the dev test hook, document switching, fallback/replacement device recovery, editing, undo/redo, and full PNG byte equality.
 
-### 变换、缩放和阴影的成对对照
+### Paired Transform, Zoom, and Shadow Comparisons
 
-为同一个平台的两个工作树分别构建当前内核与 Electron。以下命令在候选根目录运行。`BASE` 是已构建的对照工作树绝对路径。性能测量期间暂停其他构建和计时。
+Build matching kernel and Electron artifacts in both baseline (`BASE`) and candidate worktrees on the same platform, pausing concurrent builds during timing:
 
 ```sh
 node scripts/run-test.mjs -- bun frontend/design-client/scripts/check-spatial-pose-capacity.mjs
@@ -183,9 +175,9 @@ for revision in "$BASE" "$PWD" "$PWD" "$BASE"; do
 done
 ```
 
-场景包用两份 WASM 交替执行。画布几何对照要在两个工作树中运行同一份 `canvas-nested-pose.test.ts`。窗口回放会在各自独立的配置中打开同一生成器构造的 FD。程序选中嵌套叶子后由 Playwright 向真实窗口派发鼠标动作。可选 `--trace-json` 记录编辑期间整份文档序列化的耗时和 UTF-16 长度。诊断和普通计时应分开。`benchmark-nested-drag.mjs` 还支持 `--variant`、`--thresholds` 与 `--json-out`（多选、Auto Layout 拖出、Alt 复制、跨画板、缩放、手型平移变体及 §8 阈值门禁），指标定义与运行方式见 `docs/verification/DRAG_FRAME_BUDGET_GATES.zh-CN.md`。
+Scene packets run alternately on both WASM builds. Canvas geometry comparison runs the same `canvas-nested-pose.test.ts` across both worktrees. Window replay opens the same generated `.fd` in isolated profiles, programmatically selects a nested leaf, and dispatches real pointer events via Playwright. Optional `--trace-json` records whole-document serialization time and UTF-16 length during edits (keep diagnostic and timed runs separate). `benchmark-nested-drag.mjs` also supports `--variant`, `--thresholds`, and `--json-out` (multi-select, Auto Layout drag-out, Alt-duplicate, cross-parent, resize, hand-pan variants, and §8 threshold gates); see [DRAG_FRAME_BUDGET_GATES.md](../docs/testing/DRAG_FRAME_BUDGET_GATES.md).
 
-硬件阴影测试从 Git 读取对照的 GPU 模块与着色器，双方使用同一场景包。省略 `--sampled` 测单平面，添加 `--controls` 测混合、HDR 和高倍分条。
+Hardware shadow benchmarks load baseline GPU modules and shaders from Git against the same scene packet (omit `--sampled` for single-plane; add `--controls` for blend, HDR, and high-zoom banding):
 
 ```sh
 node scripts/run-test.mjs -- sh -eu -c '
@@ -194,7 +186,7 @@ node scripts/run-test.mjs -- sh -eu -c '
 ' sh "$(git -C "$BASE" rev-parse HEAD)"
 ```
 
-117 的第三个位置参数可指定新的私有 FD 输出路径。生成器将十次真实导入的页面排成三列，验证保存重开后的布局、历史与独立编辑。以下命令在两个桌面重放相同 FD，输出合成画布的哈希，退出时删除原始截图和 FD 副本。也可以给图标、导入和采样测试设置 `PLAYWRIGHT_CHROMIUM_CHANNEL=chrome`。
+Passing a third positional path to `check-real117-append.mjs` writes a private `.fd` arranging ten real imports in a three-column grid to test save/reopen layout, history, and independent edits. The loop below replays that `.fd` in both desktop worktrees, prints compositor pixel hashes, and cleans up screenshots and `.fd` copies on exit (`PLAYWRIGHT_CHROMIUM_CHANNEL=chrome` is also supported):
 
 ```sh
 node scripts/run-test.mjs -- sh -eu -c '

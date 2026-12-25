@@ -1,5 +1,5 @@
 // #3588: the brush options bar is a flex row; CJK labels may break between
-// glyphs, so the pressure label shrank to one character and rendered 笔 / 压.
+// glyphs, so the pressure label shrank to one character and wrapped mid-word.
 // jsdom cannot measure real line boxes; these assertions pin the non-wrapping
 // class and CSS contract plus the checkbox/label semantics.
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'

@@ -178,7 +178,7 @@ test('Unified Figma font picker integrates built-in + document + Electron local 
   const popover = document.querySelector<HTMLElement>('[data-testid="figma-font-popover"]')!
   const search = popover.querySelector<HTMLInputElement>('input[aria-label="搜索字体"]')!
 
-  // Search by Chinese alias "苹方" -> finds PingFang SC grouped as 1 family with 3 styles
+  // Search by Chinese alias -> finds PingFang SC grouped as 1 family with 3 styles
   typeInput(search, '苹方')
   const items = [...popover.querySelectorAll<HTMLButtonElement>('.figma-font-item')]
   expect(items).toHaveLength(1)

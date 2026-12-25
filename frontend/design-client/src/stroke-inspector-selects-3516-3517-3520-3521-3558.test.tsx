@@ -113,7 +113,7 @@ for (const uiMode of ['figma', 'sketch'] as const) {
       expect(button!.getAttribute('aria-expanded')).toBe('false')
     }
 
-    // 描边位置 (#3516, #6141): open lines only support centered stroke alignment.
+    // Stroke position (#3516, #6141): open lines only support centered stroke alignment.
     expect(triggerLabel(positionLabel)).toBe('居中')
     const align = await openMenu(positionLabel)
     expect(align.listbox.closest('[role="dialog"]')).toBeNull()
@@ -133,7 +133,7 @@ for (const uiMode of ['figma', 'sketch'] as const) {
     await act(async () => { align.button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
     expect(menu(positionLabel)).toBeNull()
 
-    // 端点 (#3517): 平头 / 圆头 / 方头.
+    // Cap (#3517): butt / round / square.
     expect(triggerLabel('端点')).toBe('平头')
     const cap = await openMenu('端点')
     expect([...cap.listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(optionRow)).toEqual([
@@ -145,7 +145,7 @@ for (const uiMode of ['figma', 'sketch'] as const) {
     expect(layer(line.id).strokes[0].cap).toBe('round')
     expect(triggerLabel('端点')).toBe('圆头')
 
-    // 连接 (#3517): 圆角连接 / 尖角 / 斜角; leaving miter hides the miter limit field.
+    // Join (#3517): round / miter / bevel; leaving miter hides the miter limit field.
     expect(triggerLabel('连接')).toBe('尖角')
     const join = await openMenu('连接')
     expect([...join.listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(optionRow)).toEqual([
@@ -159,7 +159,7 @@ for (const uiMode of ['figma', 'sketch'] as const) {
     expect(triggerLabel('连接')).toBe('斜角')
     expect(host!.querySelector('input[aria-label="尖角限制"]')).toBeNull()
 
-    // 起点 / 终点箭头 (#3517): same ordered marker list, independent values.
+    // Start / end arrows (#3517): same ordered marker list, independent values.
     const markerOptions = [
       ['none', '无', 'true'],
       ['arrow', '线条箭头', 'false'],
@@ -182,7 +182,7 @@ for (const uiMode of ['figma', 'sketch'] as const) {
     expect(layer(line.id).strokes[0].endMarker).toBe('square')
     expect(layer(line.id).strokes[0].startMarker).toBe('arrow')
 
-    // 宽度轮廓 (#3520): all presets in order; choosing one writes widthProfile.
+    // Width profile (#3520): all presets in order; choosing one writes widthProfile.
     expect(triggerLabel('宽度轮廓')).toBe('等宽')
     const profile = await openMenu('宽度轮廓')
     expect([...profile.listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(optionRow)).toEqual([
@@ -243,7 +243,7 @@ test('#3521 Figma width profile menu flips, clamps and scrolls inside the viewpo
     const maxHeight = Number.parseFloat(listbox.style.maxHeight)
     // Seven 30px rows want 220px. Only 138px fits above the trigger near the
     // 200px window bottom, so the menu flips above and caps/scrolls instead of
-    // clipping 自定义控制点 at the window edge.
+    // clipping the custom control-point option at the window edge.
     expect(top).toBe(8)
     expect(maxHeight).toBe(138)
     expect(top + maxHeight).toBeLessThanOrEqual(192)

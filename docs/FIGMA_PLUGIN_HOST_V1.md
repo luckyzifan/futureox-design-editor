@@ -5,14 +5,14 @@ This host runs a documented subset of the Figma Plugin API against the open Futu
 ## Run the sample
 
 1. Open a design in Futureox Design.
-2. Choose **插件** / **Plugins** in the header.
-3. Choose **运行示例** / **Run sample**.
+2. Choose **Plugins** in the header.
+3. Choose **Run sample**.
 
 The sample is `frontend/design-client/src/plugins/sample/` (`manifest.json` + `code.js`). It creates a 320×140 frame named “Plugin sample”, fills it with `#3459d4`, and adds a white text layer “Futureox”. One or more undo steps labeled `Plugin: Labeled frame` remove it.
 
 ## Load a plugin folder or archive
 
-Choose **载入插件文件夹** / **Load plugin folder** and pick a directory that contains a Figma-style `manifest.json` and the built JavaScript entry it names. Or choose **载入 .zip / .figma** / **Load .zip / .figma** in the Plugins panel. A `.figma` plugin file is a zip. The archive may nest the plugin in one folder. The loader reads `manifest.json`, the `main` script, and the UI files declared in the manifest. Other files are ignored. Paths must stay inside the plugin folder.
+Choose **Load plugin folder** and pick a directory that contains a Figma-style `manifest.json` and the built JavaScript entry it names. Or choose **Load .zip / .figma** in the Plugins panel. A `.figma` plugin file is a zip. The archive may nest the plugin in one folder. The loader reads `manifest.json`, the `main` script, and the UI files declared in the manifest. Other files are ignored. Paths must stay inside the plugin folder.
 
 If the manifest has a `menu`, the panel lists those commands and runs the one you pick. `figma.command` is that command, or `undefined` when there is no menu.
 

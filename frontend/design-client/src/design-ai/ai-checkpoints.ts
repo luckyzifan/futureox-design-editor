@@ -325,15 +325,6 @@ export function setAiCheckpointFavorite(id: string, favorite: boolean): AiCheckp
   return updated
 }
 
-export function removeAiCheckpoint(id: string): boolean {
-  const all = readStoredCheckpoints()
-  const next = all.filter(item => item.id !== id)
-  if (next.length === all.length) return false
-  writeStoredCheckpoints(next)
-  notifyChanged()
-  return true
-}
-
 export function clearAiCheckpoints(documentId?: string): number {
   const all = readStoredCheckpoints()
   const next = documentId ? all.filter(item => item.documentId !== documentId) : []
@@ -388,10 +379,6 @@ export function rollbackAiCheckpointDocument(
 /** Deep clone helper shared with store consumers that need serializable snapshots. */
 export function cloneCheckpointDocument(document: DesignDocument): DesignDocument {
   return cloneJson(document)
-}
-
-export function checkpointNodeCount(checkpoint: AiCheckpoint): number {
-  return checkpoint.preview.length
 }
 
 /** Links a recorded checkpoint to the last assistant message row of a turn. */

@@ -984,12 +984,12 @@ pub(crate) fn is_opening_hanging_punctuation(c: char) -> bool {
             | '{'
             | '\u{00AB}' // «
             | '\u{2039}' // ‹
-            | '\u{300C}' // 「
-            | '\u{300E}' // 『
-            | '\u{FF08}' // （
-            | '\u{3010}' // 【
-            | '\u{300A}' // 《
-            | '\u{3008}' // 〈
+            | '\u{300C}' // left corner bracket
+            | '\u{300E}' // left white corner bracket
+            | '\u{FF08}' // fullwidth left parenthesis
+            | '\u{3010}' // left black lenticular bracket
+            | '\u{300A}' // left double angle bracket
+            | '\u{3008}' // left angle bracket
     )
 }
 
@@ -1006,17 +1006,17 @@ pub(crate) fn is_closing_hanging_punctuation(c: char) -> bool {
             | '}'
             | '\u{00BB}' // »
             | '\u{203A}' // ›
-            | '\u{300D}' // 」
-            | '\u{300F}' // 』
-            | '\u{FF09}' // ）
-            | '\u{3011}' // 】
-            | '\u{300B}' // 》
-            | '\u{3009}' // 〉
+            | '\u{300D}' // right corner bracket
+            | '\u{300F}' // right white corner bracket
+            | '\u{FF09}' // fullwidth right parenthesis
+            | '\u{3011}' // right black lenticular bracket
+            | '\u{300B}' // right double angle bracket
+            | '\u{3009}' // right angle bracket
             | '.'
             | ','
-            | '\u{3002}' // 。
-            | '\u{FF0C}' // ，
-            | '\u{3001}' // 、
+            | '\u{3002}' // ideographic full stop
+            | '\u{FF0C}' // fullwidth comma
+            | '\u{3001}' // ideographic comma
             | '-'
             | '\u{2014}' // —
     )
@@ -2524,7 +2524,7 @@ impl Fonts {
             .insert(key, path);
         Ok(path)
     }
-    pub(crate) fn node_rich_text_spans_shared(
+    fn node_rich_text_spans_shared(
         &self,
         node: &Node,
     ) -> Result<Arc<Vec<CachedTextSpan>>, String> {

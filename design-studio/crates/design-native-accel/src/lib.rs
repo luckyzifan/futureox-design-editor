@@ -1623,7 +1623,7 @@ mod tests {
         if !macos_pingfang_available() {
             return;
         }
-        // PingFang UI Text SC has 1028 upem on macOS; glyph 217 ("系") has a multi-contour outline.
+        // PingFang UI Text SC has 1028 upem on macOS; glyph 217 (U+7CFB) has a multi-contour outline.
         let found = [1028, 1000, 2048].into_iter().find_map(|upem| {
             (1_u16..512)
                 .find_map(|gid| macos_pingfang_outline(false, gid, upem).map(|res| (upem, res)))

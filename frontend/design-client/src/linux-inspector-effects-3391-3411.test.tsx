@@ -150,7 +150,7 @@ test('#3391 Sketch tint opacity field gets the full inspector row instead of a t
   expect(grid).not.toBeNull()
   expect(grid.classList.contains('field-grid')).toBe(true)
   // Color, opacity and blend stack as full-width rows; the opacity label is the
-  // complete 「不透明度」 caption, not a 2-column squeeze.
+  // complete "Opacity" caption, not a 2-column squeeze.
   expect(grid.children).toHaveLength(3)
   const opacity = grid.querySelector<HTMLInputElement>('input[aria-label="不透明度 %"]')!
   expect(opacity).not.toBeNull()

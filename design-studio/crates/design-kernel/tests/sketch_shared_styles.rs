@@ -1,5 +1,5 @@
-//! P1-13: 共享样式容器 / sharedSwatches 色板 / foreignSymbols 外部符号
-//! (22-sketch-json-dictionary.md §6、sketchmodel.md MSImmutableForeignSymbol 族)。
+//! P1-13: shared style containers, sharedSwatches, and foreignSymbols
+//! (22-sketch-json-dictionary.md §6, sketchmodel.md MSImmutableForeignSymbol family).
 use futureox_design_kernel::interop::{export_sketch, import_sketch, read_zip_public};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -48,9 +48,9 @@ fn exported_document(bytes: &[u8]) -> Value {
 
 #[test]
 fn shared_swatches_round_trip_verbatim() {
-    // 22 号字典 §6:sharedSwatches{objects:[swatch]},swatch 实样
-    // {_class:swatch, name, value:{_class:color,rgba}}。design_system 无
-    // 色板概念 → document 级保真往返存储。
+    // 22-sketch-json-dictionary.md §6: sharedSwatches { objects: [swatch] },
+    // where swatch is { _class: swatch, name, value: { _class: color, rgba } }.
+    // design_system has no swatch model, so round-trip at the document level.
     let swatches = json!({
         "_class": "swatchContainer",
         "do_objectID": "SWATCH-CONTAINER-1",
@@ -109,7 +109,7 @@ fn foreign_symbol_entry() -> Value {
 }
 
 fn foreign_symbols_document() -> Vec<u8> {
-    // 第二个条目没有内嵌 symbolMaster(库缺失):必须显式保真,不静默丢
+    // Second entry has no embedded symbolMaster (missing library): preserve verbatim, never drop silently.
     let unresolved = json!({
         "_class": "MSImmutableForeignSymbol",
         "do_objectID": "FS-2",
@@ -145,7 +145,7 @@ fn foreign_symbols_document() -> Vec<u8> {
 fn foreign_symbol_embedded_master_becomes_local_master() {
     let doc = import_sketch(&foreign_symbols_document()).unwrap();
 
-    // 内嵌 symbolMaster 副本建为本地 master,bindings 标记库来源
+    // Embedded symbolMaster copy becomes a local master with library provenance in bindings.
     let master = doc.nodes.get("EMBEDDED-MASTER-1").expect("local master");
     assert_eq!(master.kind, "frame");
     assert_eq!(master.name, "Button");
@@ -160,14 +160,14 @@ fn foreign_symbol_embedded_master_becomes_local_master() {
             .map(String::as_str),
         Some("LIB-UUID-9")
     );
-    // 库链接是静态的:显式 interopLimited,不伪装成可更新引用
+    // Library link is static: mark interopLimited explicitly instead of pretending it is updatable.
     let limited = master
         .bindings
         .get("interopLimited")
         .expect("limited mapping noted");
     assert!(limited.contains("foreign-symbol"), "{limited}");
 
-    // originalMaster 原始保留
+    // originalMaster is preserved verbatim.
     let raw: Value = serde_json::from_str(
         master
             .bindings
@@ -178,12 +178,12 @@ fn foreign_symbol_embedded_master_becomes_local_master() {
     assert_eq!(raw["originalMaster"]["do_objectID"], "ORIG-MASTER-1");
     assert_eq!(raw["remoteToLocalIDMap"]["REMOTE-1"], "LOCAL-1");
 
-    // Instance 照常引用(embedded 副本的 symbolID)
+    // Instance still references the embedded master's symbolID.
     let instance = doc.nodes.get("INST-1").expect("instance");
     let inst = instance.instance.as_ref().expect("instance payload");
     assert_eq!(inst.component_id, "SYM-UUID-1");
 
-    // 无内嵌副本的条目进 document 级保真存储
+    // Entries without an embedded copy go into document-level fidelity storage.
     let system = doc.design_system.as_ref().expect("design system");
     let unresolved = system.sketch_containers["foreignSymbolsUnresolved"]
         .as_array()
@@ -202,7 +202,7 @@ fn foreign_symbols_round_trip_rebuilds_entries() {
         .expect("foreignSymbols");
     assert_eq!(entries.len(), 2);
 
-    // 可导入条目:embedded 副本从活节点重新导出,originalMaster 原文保留
+    // Importable entry: re-export embedded copy from live node, preserve originalMaster verbatim.
     let entry = entries
         .iter()
         .find(|e| e["libraryID"] == "LIB-UUID-9")
@@ -220,7 +220,7 @@ fn foreign_symbols_round_trip_rebuilds_entries() {
     assert_eq!(entry["symbolMaster"]["symbolID"], "SYM-UUID-1");
     assert_eq!(entry["symbolMaster"]["name"], "Button");
 
-    // 无内嵌副本的条目原文回写
+    // Entry without an embedded copy writes back verbatim.
     let ghost = entries
         .iter()
         .find(|e| e["libraryID"] == "LIB-GONE")

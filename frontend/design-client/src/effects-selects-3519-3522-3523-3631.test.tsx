@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 // Regression coverage for Linux Sketch inspector effects listboxes
 // (#3519 #3522 #3523 #3631):
-// - #3519: the Sketch 模糊 row 「＋ 添加」 menu is an in-app AppSelect listbox
+// - #3519: the Sketch Blur row "+ Add" menu is an in-app AppSelect listbox
 //   instead of an OS-drawn native <select>, and choosing a kind adds that
-//   effect while the menu returns to 「＋ 添加」.
-// - #3522: the Sketch 噪声与纹理 row 「＋ 添加」 menu is an in-app listbox and
+//   effect while the menu returns to "+ Add".
+// - #3522: the Sketch Noise & Texture row "+ Add" menu is an in-app listbox and
 //   adds noise or texture; it stays disabled at the trusted resource effect cap.
 // - #3523 / #6064: Sketch must not expose Figma-only 3D transform or perspective controls.
-// - #3631: the Sketch 模糊类型 dropdown is an in-app listbox that switches the
-//   blur kind and keeps the 图层模糊 / Layer blur naming.
+// - #3631: the Sketch Blur Type dropdown is an in-app listbox that switches the
+//   blur kind and keeps the Layer blur naming.
 // DOM contracts only: jsdom has no OS popup or layout engine, and no Linux
 // Electron window or pixel acceptance was run.
 import { act } from 'react'

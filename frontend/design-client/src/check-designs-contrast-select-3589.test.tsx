@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// Focused regression contract for #3589: the Figma 检查设计 (Check designs)
-// panel's 对比度 (Contrast) dropdown is the in-app AppSelect listbox, never a
+// Focused regression contract for #3589: the Figma Check designs
+// panel's Contrast dropdown is the in-app AppSelect listbox, never a
 // native <select> whose popup Linux Electron draws as an OS list. jsdom DOM
 // contracts only: no real Linux Electron window or visual acceptance was run.
 import { act } from 'react'

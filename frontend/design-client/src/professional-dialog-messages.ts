@@ -413,9 +413,6 @@ export function saveStyleButton(kind: string, locale: InterfaceLocale) {
 export function interactionsHeading(name: string, locale: InterfaceLocale) {
   return locale === 'en' ? `Interactions for ${name}` : `${name} 的交互`
 }
-export function libraryPublishedLine(name: string, version: number, count: number, locale: InterfaceLocale) {
-  return locale === 'en' ? `${name} · v${version} · ${count} root ${count === 1 ? 'component' : 'components'}` : `${name} · v${version} · ${count} 个根组件`
-}
 export function logicActionLegend(index: number, locale: InterfaceLocale) {
   return locale === 'en' ? `Action ${index}` : `动作 ${index}`
 }

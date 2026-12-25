@@ -9,7 +9,7 @@ Start at the affected boundary. Use the checkout's `design-studio/Cargo.toml`, l
 
 ## Route local checks
 
-Use the [repository verification commands](../../../AGENTS.md) for shared contracts and [dev workflow & verification guide](../../../docs/DEV_WORKFLOW.zh-CN.md) for the 4-tier test & isolated worktree lifecycle. Add only the checks that exercise the change.
+Use the [repository verification commands](../../../AGENTS.md) for shared contracts and [dev workflow & verification guide](../../../docs/DEV_WORKFLOW.md) for the 4-tier test & isolated worktree lifecycle. Add only the checks that exercise the change.
 
 | Change | Focused check |
 | --- | --- |

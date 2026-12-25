@@ -36,16 +36,16 @@ fn frame(interactive: bool, zoom: f64) -> RenderOptions {
 fn snapped_interactive_stitch_is_byte_identical_and_reuses_tiles() {
     let mut engine = Engine::new();
     engine.load_document(&doc()).expect("document");
-    // 自适应:小场景精确渲染能装下 → 直接全质量,不触碰降级缓存。
+    // Adaptive path: small scenes fit in exact rendering at full quality without touching the degraded cache.
     let exact = engine.render(&frame(false, 1.)).expect("exact");
     let adaptive = engine.render(&frame(true, 1.)).expect("adaptive tier frame");
     assert_eq!(adaptive, exact, "quality-first: coherent render when it fits");
     assert_eq!(engine.linear_tile_cache_len(), 0);
 
-    // 复用路径(压力降级后的直连入口):吸附档像素与精确 render_linear 逐位一致。
+    // Reuse path (direct entry under pressure degradation): snapped-tier pixels match exact render_linear bit-for-bit.
     let cold = engine.render_linear_reused(&frame(true, 1.)).expect("cold reused frame");
-    // 参照必须同为单平面:tier 旗标直呼 render_linear(不经 render() 的
-    // 自适应路由),与复用路径逐瓦片同数学。
+    // Reference must also be single-plane: call render_linear directly (bypassing
+    // render()'s adaptive router) so tile math matches the reuse path.
     let exact_px = engine.render_linear(&frame(true, 1.)).expect("single-plane exact pixels");
     assert_eq!(cold, exact_px, "snapped integer camera stitches byte-identically");
     let resident = engine.linear_tile_cache_len();

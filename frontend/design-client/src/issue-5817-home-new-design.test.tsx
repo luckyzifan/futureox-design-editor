@@ -1,4 +1,4 @@
-// Home renders one primary 新建设计 entry. The empty-state CTA must not share
+// Home renders one primary New Design entry. The empty-state CTA must not share
 // its accessible name, so Playwright role queries (exact name) stay strict and
 // screen readers announce two distinct actions (#5817).
 import { act } from 'react'

@@ -2984,7 +2984,7 @@ mod conversion_tests {
         assert!(doc.schema_version >= 4);
     }
 
-    // ---------------- new node types (21 号 gap list) ----------------
+    // ---------------- new node types (doc 21 gap list) ----------------
 
     #[test]
     fn sticky_maps_to_frame_with_board_content() {
@@ -3564,7 +3564,7 @@ mod conversion_tests {
         assert!(!source_note(&doc, node_of(&doc, 1, 2), "figUntranslated").is_some());
     }
 
-    // ---------------- component properties (21 号 P2-14) ----------------
+    // ---------------- component properties (doc 21 P2-14) ----------------
 
     #[test]
     fn symbol_component_key_and_prop_defs_map() {

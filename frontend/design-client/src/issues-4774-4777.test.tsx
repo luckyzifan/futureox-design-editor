@@ -138,7 +138,7 @@ test('#4777 JPEG live preview renders JPEG with matte/quality matching the layer
     expect(mockedTranscode).not.toHaveBeenCalled()
 
     // Changing quality or matte must rerender the preview through the same
-    // PNG -> transcoded JPEG path used by "预览并导出此图层".
+    // PNG -> transcoded JPEG path used by "Preview and export layer".
     await act(async () => {
       const quality = document.querySelector<HTMLInputElement>('input[aria-label="图层 JPEG 质量"]')!
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!

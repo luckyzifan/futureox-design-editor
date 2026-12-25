@@ -171,8 +171,8 @@ function DriverStatsTable({ stats }: { stats: GpuDriverMemoryStats }) {
   )
 }
 
-/** 应用内 GPU 内存调试面板。⌘/Ctrl+Alt+Shift+G 切换；仅在打开时轮询，关闭时不
- * 保留任何定时器或订阅之外的运行状态。 */
+/** In-app GPU memory debug panel (Cmd/Ctrl+Alt+Shift+G). Polls only while open;
+ * retains no timers or extra runtime state outside subscriptions when closed. */
 export function GpuMemoryPanel() {
   const { locale, tr } = useProfessionalDialogText()
   const [open, setOpen] = useState(false)

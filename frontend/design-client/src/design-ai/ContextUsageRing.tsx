@@ -7,7 +7,7 @@
  *   and accent/amber/danger progress arc (`data-level="ok|mid|high"`).
  * - Hover/click popover shows current context usage vs. model window,
  *   auto-compaction threshold, per-role token breakdown (system/user/assistant/
- *   tools/thinking), prompt cache hits, and a one-click "立即压缩上下文" button.
+ *   tools/thinking), prompt cache hits, and a one-click "Compact context now" button.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'

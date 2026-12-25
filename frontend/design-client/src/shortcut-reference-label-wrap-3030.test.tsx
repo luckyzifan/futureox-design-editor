@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Issue #3030 (Linux Electron, Sketch layout, Help → Keyboard shortcuts →
-// Edit and selection): `解除编组` wrapped as `解除编` / `组`, leaving one CJK
+// Edit and selection): the 4-glyph zh-CN Ungroup label wrapped 3+1, leaving one CJK
 // character on its own line while Ctrl+Shift+G / Ctrl+Backspace / Ctrl+Delete
 // stayed on the right. Issue #3260: the whole three-chord key group then
 // wrapped under the label, so both must share one aligned row.
@@ -105,7 +105,7 @@ test('#3030/#3260 the ungroup row keeps the CJK label and all three chords on on
   const panel = await open()
   const row = panel.querySelector<HTMLElement>('[data-shortcut-command="ungroup"]')!
   expect(row).not.toBeNull()
-  // Sketch now names the command 取消编组 in its menus; the four-CJK-character
+  // Sketch now uses its localized Ungroup label in menus; the four-CJK-character
   // label and three-chord row contract below are unchanged (#5388).
   expect(row.querySelector('dt')!.textContent).toBe('取消编组')
   const keys = [...row.querySelectorAll('dd kbd')].map(kbd => kbd.textContent!)

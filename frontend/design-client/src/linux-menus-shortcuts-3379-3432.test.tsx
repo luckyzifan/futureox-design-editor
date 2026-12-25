@@ -80,7 +80,7 @@ function editTab(panel: HTMLElement) {
 
 test('#3383 shortcut keycaps inherit the UI font so multi-chord rows stay right-aligned with separation', async () => {
   // The UA <kbd> monospace fallback made Ctrl+Shift+G / Ctrl+Backspace /
-  // Ctrl+Delete fill the 339.5px row and sit against 解除编组. Inheriting the UI
+  // Ctrl+Delete fill the 339.5px row and sit against the Ungroup label. Inheriting the UI
   // font like every other shortcut list shrinks the key group while the row
   // keeps its right-aligned, no-wrap contract (#3260).
   expect(declarations('.shortcut-reference kbd')).toMatchObject({
@@ -95,8 +95,7 @@ test('#3383 shortcut keycaps inherit the UI font so multi-chord rows stay right-
   expect(declarations('.shortcut-reference dd')).toMatchObject({
     display: 'flex', 'flex-wrap': 'wrap', 'justify-content': 'end', 'margin-inline-start': 'auto', 'min-width': '0',
   })
-  // Each layout keeps its own menu term: the Figma canvas menu says 解除编组,
-  // Sketch and its menus say 取消编组 (#5388). The keycap contract is unchanged.
+  // Each layout keeps its own zh-CN ungroup menu term (#5388). The keycap contract is unchanged.
   const ungroupTitle = { figma: '解除编组', sketch: '取消编组' } as const
   for (const uiMode of ['figma', 'sketch'] as const) {
     const panel = await openPanel(uiMode)
@@ -150,7 +149,7 @@ test('#3386 layout suggestion explanations wrap at word boundaries in the narrow
   doc.nodes[frame.id] = frame
   doc.pages[0].children = [frame.id]
   // Overlapping children produce the ambiguous-geometry warning shown in the
-  // issue (间距不规则、重叠或几何关系不明确).
+  // issue (irregular spacing, overlap, or ambiguous geometry).
   for (const x of [10, 20]) {
     const child = node('rectangle', x, 10, 40, 30)
     doc.nodes[child.id] = child

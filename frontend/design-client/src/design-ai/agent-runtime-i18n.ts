@@ -289,7 +289,6 @@ export function operationSummaryCopy(locale: InterfaceLocale): OperationSummaryC
 }
 
 type SelectionCopy = {
-  separator: string
   selection: (names: readonly string[], total: number) => string
   noSelection: (pageName: string | undefined) => string
   queued: (names: readonly string[]) => string
@@ -297,21 +296,15 @@ type SelectionCopy = {
 
 const SELECTION_COPY: Record<InterfaceLocale, SelectionCopy> = {
   'zh-CN': {
-    separator: '、',
     selection: (names, total) => `当前选区：${names.slice(0, 3).join('、')}${total > 3 ? ` 等 ${total} 个图层` : ''}；发送时会附带图层上下文，× 可仅从本次提示移除。`,
     noSelection: pageName => `未选择图层，将使用当前页${pageName ? `「${pageName}」` : ''}作为上下文。`,
     queued: names => `${names.slice(0, 2).join('、')}${names.length > 2 ? ` +${names.length - 2}` : ''}`,
   },
   en: {
-    separator: ', ',
     selection: (names, total) => `Selection: ${names.slice(0, 3).join(', ')}${total > 3 ? ` +${total - 3}` : ''} — included as context when you send; × removes it from this prompt only.`,
     noSelection: pageName => `No layer selected — questions use the current page${pageName ? ` “${pageName}”` : ''}.`,
     queued: names => `${names.slice(0, 2).join(', ')}${names.length > 2 ? ` +${names.length - 2}` : ''}`,
   },
-}
-
-export function selectionListSeparator(locale: InterfaceLocale): string {
-  return SELECTION_COPY[locale].separator
 }
 
 export function selectionContextText(

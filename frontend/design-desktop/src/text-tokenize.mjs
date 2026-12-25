@@ -4,7 +4,7 @@ export function tokenizeTextTerms(text, { includeCjkUnigrams = false } = {}) {
   const latin = lower.match(/[a-z0-9_#.-]{2,}/g) || []
   const out = [...latin]
   // Bigrams must stay inside one CJK run: collapsing every CJK character in
-  // the text joins words across spaces/punctuation ("圆角 字号" → "角字").
+  // the text joins words across spaces/punctuation into false cross-word bigrams.
   const runs = lower.match(/[\u4e00-\u9fff]+/g) || []
   for (const run of runs) {
     // The regex range is entirely BMP, so UTF-16 code units match code points.

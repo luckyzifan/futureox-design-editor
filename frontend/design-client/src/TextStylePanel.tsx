@@ -65,7 +65,7 @@ export function fallbacksIssue(items: string[], fonts: Record<string, unknown> |
   const missing = items.find((id) => id !== 'default' && !(fonts && Object.hasOwn(fonts, id)))
   return missing ? (locale === 'en' ? `Font resource ${missing} does not exist` : `字体资源 ${missing} 不存在`) : ''
 }
-/** Variation axes are 4-character alphanumeric tags; wght follows 字重. */
+/** Variation axes are 4-character alphanumeric tags; wght follows font weight. */
 export const variationTagValid = (tag: string) => /^[a-zA-Z0-9]{4}$/.test(tag) && tag !== 'wght'
 export function variationsIssue(rows: { tag: string; value: string }[], locale: 'zh-CN' | 'en' = 'zh-CN') {
   const filled = rows.filter((r) => r.tag.trim() !== '' || r.value.trim() !== '')

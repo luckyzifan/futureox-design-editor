@@ -2440,7 +2440,7 @@ impl<'a> Importer<'a> {
                         import_lossy.push("textbehaviour-fixed-size-not-modeled".into());
                     }
                 }
-                // lineSpacingBehaviour (1 = v2 常基线, 3 = 自定义) rides
+                // lineSpacingBehaviour (1 = v2 constant baseline, 3 = custom) rides
                 // bindings only when it differs from what the line-height
                 // geometry would re-derive (resolved after the runs loop).
                 let raw_spacing_behaviour =
@@ -2653,7 +2653,7 @@ impl<'a> Importer<'a> {
                                 });
                             }
                             // P0-2 (import side): paragraph + spacing keys
-                            // from the same first run (22 号字典 §4)
+                            // from the same first run (22-sketch-json-dictionary.md §4)
                             if let Some(para) = a
                                 .get("paragraphStyle")
                                 .or_else(|| a.get("textStyleBasicParagraphStyle"))
@@ -2702,7 +2702,7 @@ impl<'a> Importer<'a> {
                                 // minimum/maximumLineHeight collapse into the
                                 // kernel's single line-height ratio; a real
                                 // range is reported, not silently flattened
-                                // (22 号字典 §4).
+                                // (22-sketch-json-dictionary.md §4).
                                 if let (Some(lo), Some(hi)) = (
                                     para.get("minimumLineHeight").and_then(Value::as_f64),
                                     para.get("maximumLineHeight").and_then(Value::as_f64),
@@ -2739,7 +2739,7 @@ impl<'a> Importer<'a> {
                             if let Some(kerning) = kerning {
                                 style.letter_spacing = kerning;
                             }
-                            // 22 号字典 §4 remaining run keys. The kernel
+                            // 22-sketch-json-dictionary.md §4 remaining run keys. The kernel
                             // TextStyle has no vertical-alignment or
                             // case-transform slot, so both ride bindings
                             // (first run is authoritative, mirroring how the
@@ -2956,8 +2956,8 @@ impl<'a> Importer<'a> {
                 }
                 if let Some(spacing) = raw_spacing_behaviour {
                     // Matches the exporter's derivation: a custom line height
-                    // archives as 3 (自定义), everything else as the v2-era
-                    // default 2. Deviations (e.g. 1 = v2 常基线) need the
+                    // archives as 3 (custom), everything else as the v2-era
+                    // default 2. Deviations (e.g. 1 = v2 constant baseline) need the
                     // binding to round-trip.
                     let custom = style.line_height > 0. && (style.line_height - 1.35).abs() > 1e-9;
                     if spacing != if custom { 3 } else { 2 } {
@@ -3192,7 +3192,7 @@ impl<'a> Importer<'a> {
                         sketch_flag(include).to_string(),
                     );
                 }
-                // P1-12 (22 号字典 §5): master overrideProperties carry the
+                // P1-12 (22-sketch-json-dictionary.md §5): master overrideProperties carry the
                 // canOverride inventory, which the kernel component model has
                 // no slot for; the raw array rides bindings so the export
                 // side can restore it verbatim.
@@ -3303,7 +3303,7 @@ impl<'a> Importer<'a> {
                                 // strip "_xxx" suffix from layerID to get clean path
                                 let clean_path = path.to_string();
                                 let raw = map.get("value").cloned().unwrap_or(Value::Null);
-                                // P1-12 (22 号字典 §5): image overrides archive as
+                                // P1-12 (22-sketch-json-dictionary.md §5): image overrides archive as
                                 // MSJSONFileReference dicts; resolve the blob into
                                 // a self-contained data URI so re-export cannot
                                 // dangle. An unresolvable reference keeps the raw
@@ -3678,7 +3678,7 @@ impl<'a> Importer<'a> {
             }
         }
 
-        // resizingConstraint 6-bit: X=low 3, Y=high 3 (22 号字典,BCConstraint and/ubfx 实证).
+        // resizingConstraint 6-bit: X=low 3, Y=high 3 (22-sketch-json-dictionary.md, BCConstraint and/ubfx verified).
         // 63 = 0b111111 is the measured default on ordinary layers (1,860
         // occurrences) and must NOT become a kernel constraint rule.
         if let Some(rc) = layer
@@ -3712,7 +3712,7 @@ impl<'a> Importer<'a> {
         }
         // Sketch 2025 archives pins, sizing and flexItem under plain, _ or __
         // ivar names (08-layout.md). Only the legacy 6-bit mask has a published
-        // mapping (22 号字典 §2). Preserve nondefault fields with their original
+        // mapping (22-sketch-json-dictionary.md §2). Preserve nondefault fields with their original
         // spelling for lossless round trips.
         {
             let mut modern = Map::new();

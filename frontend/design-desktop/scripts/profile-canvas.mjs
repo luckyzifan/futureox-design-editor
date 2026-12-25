@@ -67,7 +67,7 @@ async function writeCdpTrace(app, output) {
   }
 }
 
-// Render a V8 CPU profile as a standalone flamegraph (火炬图) SVG. Self time comes
+// Render a V8 CPU profile as a standalone flamegraph SVG. Self time comes
 // from samples+timeDeltas; each frame's width is its subtree share of total time.
 function flamegraphSvg(entry){
  const p=entry?.profile
@@ -263,7 +263,7 @@ try{
   return {profiles:out,errors:s.errors,detachedWorkers:s.detached}
  })
  await writeFile(path.join(output,'cpu-profiles.json'),JSON.stringify(profiles))
- // Standalone flamegraph (火炬图) SVG per sampled target, plus the bounded
+ // Standalone flamegraph SVG per sampled target, plus the bounded
  // cross-process Chromium trace for Perfetto / chrome://tracing.
  for(const entry of profiles.profiles){
   const svg=flamegraphSvg(entry)

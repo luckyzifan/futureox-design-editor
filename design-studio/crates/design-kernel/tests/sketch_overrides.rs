@@ -45,7 +45,7 @@ fn unpack(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
 
 /// A native-flavored bundle: one symbolMaster with an overrideProperties
 /// inventory and one symbolInstance whose overrideValues exercise every value
-/// family from 22 号字典 §5.
+/// family from 22-sketch-json-dictionary.md §5.
 fn native_bundle() -> Vec<u8> {
     let master = json!({
         "_class": "symbolMaster",

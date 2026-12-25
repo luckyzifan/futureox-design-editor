@@ -30,8 +30,3 @@ export function activeCodePreviewSession(editor: Editor): CodePreviewSession | u
 export function hasActiveCodePreview(editor: Editor): boolean {
   return sessions.has(editor)
 }
-
-/** Test-only reset for callers that reuse an Editor across cases. */
-export function clearCodePreviewSession(editor: Editor) {
-  sessions.delete(editor)
-}

@@ -1,8 +1,8 @@
-// jsdom replay of issue #5807: Figma layout, 矢量 2 selected at ~1766.7% with
+// jsdom replay of issue #5807: Figma layout, Vector 2 selected at ~1766.7% with
 // the blue L at the lower-left of the canvas; Ctrl-clicking the distant
-// 矢量 3 in the layer tree grew the selection to a 238×10 union. The canvas
+// Vector 3 in the layer tree grew the selection to a 238×10 union. The canvas
 // reveal follower re-centred that oversized union, moved the camera to the
-// empty middle between the two selected layers (where the huge 「指标名称」
+// empty middle between the two selected layers (where the huge metric-name
 // label sits) and evicted every selected stroke while the zoom readout stayed
 // at 1766.7%. The Sketch layout never publishes this reveal, which is why its
 // L stayed put. This does not run Electron, a GPU canvas or the Linux
@@ -48,7 +48,7 @@ function issueDocument() {
 
 function buildEditor(doc: ReturnType<typeof blank>) {
   const editor = new Editor(doc)
-  // The camera of run1822-06-end.webp: 矢量 2 visible at the lower-left.
+  // The camera of run1822-06-end.webp: Vector 2 visible at the lower-left.
   editor.set({ view: { zoom: ZOOM, x: -(1120 * ZOOM) + 120, y: -(260 * ZOOM) + 460 } })
   return editor
 }
@@ -125,7 +125,7 @@ test('Figma multi-select keeps the already visible selected layer on screen (#58
   const anchored = camera()
   expect(onScreen(anchored, 1120, 260)).toBe(true)
 
-  // Ctrl-click the distant 矢量 3: the selection grows to 238×10, the reveal
+  // Ctrl-click the distant Vector 3: the selection grows to 238×10, the reveal
   // request is published (Figma layout pans on panel selection) but the
   // oversized union that intersects the viewport must not re-centre.
   await click(vector3.id, { ctrlKey: true })
@@ -137,7 +137,7 @@ test('Figma multi-select keeps the already visible selected layer on screen (#58
   expect(onScreen(after, 1130, 270)).toBe(true)
 
   // Undo of the earlier flip must not move the camera either; selecting only
-  // 矢量 2 again keeps the L where it was.
+  // Vector 2 again keeps the L where it was.
   await click(vector2.id)
   expect(editor.state.selection).toEqual([vector2.id])
   expect(camera().zoom).toBe(ZOOM)

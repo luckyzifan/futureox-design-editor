@@ -2,7 +2,7 @@
 // Electron GUI acceptance test: Chromium views menus size the widest
 // label+accelerator row to the same column width, so Paste Over Selection in
 // the Chinese Figma Edit menu reserves trailing non-breaking spaces to keep
-// Ctrl+Shift+V separated from 粘贴到所选图层上方.
+// Ctrl+Shift+V separated from the localized Paste Over Selection label.
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { buildApplicationMenuTemplate } from '../src/app-menu-template.mjs'

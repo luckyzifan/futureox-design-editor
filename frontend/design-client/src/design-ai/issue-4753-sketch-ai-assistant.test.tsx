@@ -2,10 +2,10 @@
 // Issue #4753 (Sketch AI assistant):
 // 1. local-rules mode must refuse semantic selection AI actions (rename/rewrite/
 //    translate/prototype) truthfully and guide model configuration instead of
-//    sending a prompt that echoes「这只讨论设计，不写代码」or touching the network;
+//    sending a prompt that echoes the design-only refusal or touching the network;
 // 2. the 262px docked panel must compact top/bottom chrome so the conversation
 //    viewport keeps at least half the panel, and chip/slash rows stay whole;
-// 3. Chinese chrome localizes @ mention and /page layer kinds (矩形/文字/画框).
+// 3. Chinese chrome localizes @ mention and /page layer kinds (rectangle/text/frame).
 //
 // jsdom has no layout engine: the layout checks below are DOM/CSS contracts
 // parsed from design-agent.css, not Electron pixel measurements.

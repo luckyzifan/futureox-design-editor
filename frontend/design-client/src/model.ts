@@ -2575,17 +2575,6 @@ function normalizedSpatialSchemaVersion(d: DesignDocument): DesignDocument['sche
   return !any ? 23 : d.schemaVersion === 25 && !shared ? 24 : d.schemaVersion
 }
 
-/** Schema 24 exists for the projected 3D fields and schema 25 only adds the
- * shared 3D space. Both versions follow node content, so removing the last
- * spatial effect drops the band back; later schemas carry unrelated features
- * and keep their declared version. Returns whether the version changed. */
-export function normalizeSpatialSchema(d: DesignDocument): boolean {
-  const version = normalizedSpatialSchemaVersion(d)
-  if (version === d.schemaVersion) return false
-  d.schemaVersion = version
-  return true
-}
-
 // Structural edits must remain renderable before publishing a new snapshot.
 // Keep this cheaper than validating every paint during each pointer update.
 export function validateStructure(doc: DesignDocument) {

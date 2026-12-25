@@ -11,9 +11,9 @@ export function libraryHostKind(session: { supportsWorkspace: boolean } | null |
   return session.supportsWorkspace ? 'desktop-workspace' : 'desktop-files'
 }
 
-/** Whether the left rail “文件” control is mounted.
+/** Whether the left rail "Files" control is mounted.
  *
- * Figma workspace chrome shows that control next to the header “本机设计”
+ * Figma workspace chrome shows that control next to the header "Local designs"
  * button, and both open the same local library. That pair drops the rail
  * control and keeps the header as the one persistent entry. Sketch hides the
  * whole rail and still uses the header, so its rail control stays mounted.

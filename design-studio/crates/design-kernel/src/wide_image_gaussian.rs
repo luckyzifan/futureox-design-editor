@@ -399,7 +399,7 @@ pub(crate) fn pixels(
         let mut cached_index = 0;
         while x_start < xs.end {
             let x_band = x_start..(x_start + SOURCE_TEXEL_BATCH).min(xs.end);
-            let mut computed = Vec::new();
+            let computed;
             let weights: &[f64] = if cache_x {
                 let weights = &x_cache[cached_index];
                 cached_index += 1;

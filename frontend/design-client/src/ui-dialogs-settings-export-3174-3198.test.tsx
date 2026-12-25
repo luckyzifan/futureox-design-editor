@@ -207,6 +207,29 @@ describe('Batch 4 mounted interactive regressions (#3174, #3179, #3181, #3182, #
     expect(document.querySelector('.dialog-body [data-testid="print-dialog-status"]')).toBeNull()
   })
 
+  test('#3181 successful encodes still need a folder write receipt', async () => {
+    const exportAssetsDirectory = vi.fn()
+      .mockResolvedValueOnce({ status: 'cancelled' })
+      .mockResolvedValueOnce({ status: 'ok', count: 2, displayName: 'Output' })
+    ;(window as any).coreDesktop = { version: 1, exportAssetsDirectory }
+    const encode = vi.fn().mockResolvedValue({ bytes: new Uint8Array([1, 2, 3]), width: 200, height: 160 })
+    await act(async () => { root.render(<AllAssetsExport editor={editor} encode={encode} />) })
+    const button = () => [...mount.querySelectorAll('button')].find(el => el.textContent?.includes('导出到文件夹'))!
+    const status = () => mount.querySelector('[role="status"]')?.textContent
+    const chooseFolder = async (calls: number) => {
+      await act(async () => {
+        button().click()
+        // The two SHA-256 digests may finish after React's first update.
+        await vi.waitFor(() => expect(exportAssetsDirectory).toHaveBeenCalledTimes(calls))
+      })
+    }
+    await chooseFolder(1)
+    expect(exportAssetsDirectory.mock.calls[0][0].entries).toHaveLength(2)
+    expect(status()).toContain('未写入任何文件')
+    await chooseFolder(2)
+    expect(status()).toContain('已导出 2 个文件到「Output」')
+  })
+
   test('#3181 exportToFolder reports each failed preset and keeps a mixed folder batch atomic', async () => {
     const exportAssetsDirectory = vi.fn().mockResolvedValue({ status: 'ok', count: 1, displayName: 'OutDir' })
     ;(window as any).coreDesktop = { version: 1, exportAssetsDirectory }
@@ -376,7 +399,7 @@ describe('Batch 4 mounted interactive regressions (#3174, #3179, #3181, #3182, #
     // up front by disabling its restore button.
     expect(restoreButtons[0].disabled).toBe(true)
 
-    await act(async () => { restoreButtons[1].click() })
+    await act(async () => { restoreButtons[1].focus(); restoreButtons[1].click() })
     const alertDialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!
     expect(alertDialog).not.toBeNull()
     const describedBy = alertDialog.getAttribute('aria-describedby')
@@ -386,11 +409,23 @@ describe('Batch 4 mounted interactive regressions (#3174, #3179, #3181, #3182, #
 
     const listSection = document.querySelector<HTMLElement>('[aria-label="历史版本列表"]')!
     expect(listSection.getAttribute('aria-hidden')).toBe('true')
+    expect(listSection.hasAttribute('inert')).toBe(true)
     expect(restoreButtons.every(b => b.disabled)).toBe(true)
+
+    const [cancel, confirm] = alertDialog.querySelectorAll('button')
+    expect(document.activeElement).toBe(cancel)
+    await act(async () => { confirm.focus(); confirm.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })) })
+    expect(document.activeElement).toBe(cancel)
+    await act(async () => { cancel.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })) })
+    expect(document.activeElement).toBe(confirm)
 
     // Attempting to click another revision's restore button cannot retarget pending revision.
     await act(async () => { restoreButtons[0].click() })
     expect(document.getElementById(describedBy!)?.textContent).toMatch(/1/)
+
+    await act(async () => { confirm.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(listSection.hasAttribute('inert')).toBe(false)
+    expect(document.activeElement).toBe(restoreButtons[1])
   })
 
   test('#3185 ViewControls zoom spinbutton handles Escape cleanly without leaking focus to canvas and steps on ArrowUp/Down', async () => {

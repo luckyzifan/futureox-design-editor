@@ -164,16 +164,8 @@ export function classifyPromptAttachmentFile(file: { type?: string; name?: strin
   return 'unsupported'
 }
 
-export function isImagePromptAttachment(attachment: PromptAttachment): attachment is PromptImageAttachment {
-  return attachment.kind === 'image'
-}
-
 export function isDocumentPromptAttachment(attachment: PromptAttachment): attachment is PromptDocumentAttachment {
   return attachment.kind === 'pdf' || attachment.kind === 'text' || attachment.kind === 'json' || attachment.kind === 'code'
-}
-
-export function isMediaPromptAttachment(attachment: PromptAttachment): attachment is PromptVideoAttachment | PromptAudioAttachment {
-  return attachment.kind === 'video' || attachment.kind === 'audio'
 }
 
 export function countPromptAttachments(attachments: readonly PromptAttachment[]): AttachmentCounts {
@@ -877,13 +869,6 @@ export function buildAttachmentContext(
   }
   if (!sections.length) return ''
   return `<prompt_attachments>${sections.join('\n')}\n</prompt_attachments>`
-}
-
-export function buildPromptAttachmentContext(
-  attachments: readonly PromptAttachment[],
-  maxChars: number = MAX_ATTACHMENT_CONTEXT_CHARS,
-): string {
-  return buildAttachmentContext(attachments, maxChars)
 }
 
 export function isSupportedImageAttachmentFile(file: { type?: string; name?: string }): boolean {

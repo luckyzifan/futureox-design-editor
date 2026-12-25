@@ -21,11 +21,10 @@ pub const WORKERS_ENV: &str = "CORE_COMPUTE_WORKERS";
 /// Sanity bound so a malformed override cannot create an unbounded budget.
 pub const MAX_WORKERS: usize = 16;
 
-#[cfg(windows)]
-const PLATFORM_WORKER_CAP: usize = 16;
-#[cfg(not(windows))]
-const PLATFORM_WORKER_CAP: usize = 8;
+#[cfg(any(not(target_arch = "wasm32"), test))]
+const PLATFORM_WORKER_CAP: usize = if cfg!(windows) { 16 } else { 8 };
 
+#[cfg(any(not(target_arch = "wasm32"), test))]
 fn resolve_worker_limit(available: usize, override_text: Option<&str>) -> usize {
     let detected = available.clamp(1, PLATFORM_WORKER_CAP);
     match override_text {

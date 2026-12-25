@@ -370,7 +370,7 @@ fn substitute_unembedded_fonts(doc: &mut Document) -> usize {
     replaced
 }
 
-/// Real 117.sketch group "组合 23", the editable chart group named by the
+/// Real 117.sketch chart group 23, the editable chart group named by the
 /// existing sketch performance entry. The archive stays an LFS pointer in
 /// git; this only runs when the working tree has the zip bytes.
 fn run_real_117() {

@@ -266,7 +266,7 @@ pub(super) const KNOWN_KINDS: &[(&str, &str)] = &[
     // than a bare group.
     ("SYMBOL", "frame"),
     ("INSTANCE", "frame"),
-    // 21 号 gap list, whiteboard family: stickies and code blocks ride on
+    // Doc 21 gap list, whiteboard family: stickies and code blocks ride on
     // the kernel BoardContent; connectors map onto the vector connector
     // facet; table cells are plain text nodes under a table board frame.
     ("STICKY", "frame"),

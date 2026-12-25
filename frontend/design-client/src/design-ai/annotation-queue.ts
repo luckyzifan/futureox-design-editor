@@ -170,11 +170,6 @@ export function closeAnnotationQueue() {
   emit()
 }
 
-export function toggleAnnotationQueue(editor: Editor) {
-  if (state.open && state.docId === editor.state.doc.id) closeAnnotationQueue()
-  else openAnnotationQueue(editor)
-}
-
 export function setActiveAnnotation(id: string | null) {
   if (state.activeId === id) return
   state = { ...state, activeId: id }

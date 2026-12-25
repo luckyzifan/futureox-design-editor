@@ -240,7 +240,7 @@ export interface LargeDocumentBridge {
 export type LocalPeer={id:string;name:string;documentId:string;pageId:string;view:[number,number,number];cursor:[number,number]|null;selection:string[]}
 /** Admission signals are structured: QUEUE_FULL or SUPERSEDED. */
 export type NativeRenderReply<T = Record<never, never>> = ({ ok: true } & T) | { ok: false; error: string; code?: string }
-/** design-kernel `GpuMemoryBreakdown` serde camelCase 导出(E6 四桶台账)。 */
+/** Serde camelCase export of design-kernel `GpuMemoryBreakdown` (E6 4-bucket ledger). */
 export type NativeGpuMemoryBreakdown = {
   textureBytes: number; bufferBytes: number; fixedArrayBytes: number; blobBytes: number
   peakTextureBytes: number; peakBufferBytes: number; peakFixedArrayBytes: number; peakBlobBytes: number

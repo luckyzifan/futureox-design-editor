@@ -384,7 +384,7 @@ fn youliao_underline_matches_fig_decoration_rect() {
         sha256(&pixels),
         pixels.len()
     );
-    // 01有料素材.fig derivedTextData for this node: baseline position.y
+    // 01-material-sample .fig derivedTextData for this node: baseline position.y
     // 13.835, decoration rect {x:0, y:15.95, w:9.503, h:0.65}. Width follows
     // the shaped advance (0.731em). Height is post.underlineThickness.
     assert!((glyph.y - 13.835).abs() < 1e-4, "baseline {}", glyph.y);

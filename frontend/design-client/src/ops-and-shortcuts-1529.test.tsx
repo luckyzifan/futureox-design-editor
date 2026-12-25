@@ -855,7 +855,7 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
     const afterMeta = pathEditor.state.doc.designSystem?.sketchContainers?.nodeMetadata as Record<string, unknown> | undefined
     expect(afterMeta?.[p2.id]).toBeUndefined()
 
-    // Close the joined path (4 edges), verify context menu switches to '开放路径', then Open Path reopens it (3 edges)!
+    // Close the joined path (4 edges), verify context menu switches to Open Path, then Open Path reopens it (3 edges).
     await dispatchEditorCommand(pathEditor, 'close-path')
     expect(pathEditor.state.doc.nodes[p1.id].network?.edges).toHaveLength(4)
     expect(canvasContextItems(pathEditor, sketchMac, 'sketch').find(i => i.command === 'close-path')?.label).toBe('开放路径')

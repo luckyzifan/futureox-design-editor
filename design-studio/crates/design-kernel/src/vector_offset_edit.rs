@@ -20,11 +20,13 @@ pub(crate) struct PreparedOffset {
 pub(crate) enum OffsetJoin {
     Round,
     Square,
+    #[cfg(target_arch = "wasm32")]
     Miter,
     Bevel,
 }
 
 impl OffsetJoin {
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn parse(value: &str) -> Result<Self, String> {
         match value {
             "round" => Ok(Self::Round),
@@ -36,7 +38,14 @@ impl OffsetJoin {
     }
 
     fn mitered(self) -> bool {
-        matches!(self, Self::Square | Self::Miter)
+        #[cfg(target_arch = "wasm32")]
+        {
+            matches!(self, Self::Square | Self::Miter)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            matches!(self, Self::Square)
+        }
     }
 }
 
@@ -250,9 +259,9 @@ pub(crate) fn prepare_join(
             probe.path_offset = amount;
             probe.paths()?
         }
-        OffsetJoin::Square | OffsetJoin::Miter | OffsetJoin::Bevel => {
-            joined_paths(&probe, amount, join)?
-        }
+        OffsetJoin::Square | OffsetJoin::Bevel => joined_paths(&probe, amount, join)?,
+        #[cfg(target_arch = "wasm32")]
+        OffsetJoin::Miter => joined_paths(&probe, amount, join)?,
     };
     let is_open = fill.commands.is_empty();
     let bounds = paths_bounds(&fill, &stroke, Transform::default())

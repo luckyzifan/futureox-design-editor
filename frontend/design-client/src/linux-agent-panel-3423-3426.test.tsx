@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 // Issues #3423–#3426 (Linux CPU Electron, zh-CN, Figma + Sketch layouts).
 //
-// #3423: the docked assistant header carried a text "新对话" button next to
+// #3423: the docked assistant header carried a text "New chat" button next to
 //        four icon buttons (settings, dock/floating, desktop pop-out, close),
-//        so at the 240/241px inspector width the four-character「设计助手」title
-//        was the only shrinkable item and rendered as「设计…」/「设..」.
-// #3424: the Sketch empty-state description split「定向」across two lines
+//        so at the 240/241px inspector width the four-character zh-CN title
+//        was the only shrinkable item and rendered truncated.
+// #3424: the Sketch empty-state description split a CJK word across two lines
 //        because CJK text may break between any two characters.
 // #3425: the zh empty state and page-summary copy left English layer types
 //        (Frame / Graphic / Section / Stack / Component) and "Token" visible.
@@ -280,7 +280,7 @@ test('#3425 zh empty state and page summary use Chinese layer kinds and no "Toke
   expect(sketchCopy).not.toMatch(/\b(Frame|Graphic|Section|Stack|Component|Token)\b/)
   expect(document.querySelector('.design-agent-panel')!.textContent).not.toMatch(/\b(Frame|Graphic|Section|Stack|Component|Token)\b/)
 
-  // Page summary task copy (the「页面摘要」row shown in both layouts).
+  // Page summary task copy (shown in both layouts).
   const summarize = AGENT_TASK_GROUPS.find(group => group.id === 'tidy')!.tasks.find(task => task.id === 'summarize-page')!
   expect(summarize.detail).toBe(PAGE_SUMMARY_ZH)
   expect(summarize.detailEn).toBe('Local page inventory: frames, layers, text and components (zero tokens)')

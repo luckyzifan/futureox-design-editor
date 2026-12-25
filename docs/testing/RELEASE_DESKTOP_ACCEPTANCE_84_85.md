@@ -139,7 +139,7 @@ desktop flow with `releaseAcceptance: not_closed`; the installed-package MCP
 session passed handshake/read/edit with Claude Code but failed the screenshot
 evidence step (`resourceDelivery: uri-text-only`), leaving undo and revocation
 `not_run`. The other four clients are recorded as `missing_environment`. See
-[INSTALLED_PACKAGE_MCP_ACCEPTANCE_20261224.zh-CN.md](../verification/INSTALLED_PACKAGE_MCP_ACCEPTANCE_20261224.zh-CN.md).
+[INSTALLED_PACKAGE_MCP_ACCEPTANCE_20261224.zh-CN.md](../zh/verification/INSTALLED_PACKAGE_MCP_ACCEPTANCE_20261224.zh-CN.md).
 
 No signed/notarized current release artifact exists on this host, and the
 published v0.0.0.1 package predates the current main commit. Both items remain

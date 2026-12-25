@@ -91,7 +91,7 @@ await withGhentWindow(async ({ page, app, expect, canvas, row, tree, press, shot
     await checkMode('sketch')
     await press('Meta+Shift+c')
     assert.deepEqual(await pngCopies(), [[560, 336]])
-    // Sketch zh-CN names this item 拷贝为 PNG; native() focuses the owned
+    // Sketch zh-CN uses the localized "Copy as PNG" label; native() focuses the owned
     // window and asserts BrowserWindow.isFocused() before checking the item.
     await native('拷贝为 PNG')
     await expect.poll(pngCopies).toEqual([[560, 336], [560, 336]])

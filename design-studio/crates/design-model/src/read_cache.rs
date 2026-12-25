@@ -47,7 +47,7 @@ impl<K, V> Entry<K, V> {
         if seen < MAX_FREQ {
             let _ = self
                 .frequency
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                     (n < MAX_FREQ).then_some(n + 1)
                 });
         }

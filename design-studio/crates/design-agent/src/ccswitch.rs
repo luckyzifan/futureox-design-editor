@@ -112,7 +112,7 @@ async fn read_pool_with_identity(db: &Path, identity: (u64, u64)) -> Result<Sqli
     Ok(result_pool)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 async fn read_pool(db: &Path) -> Result<SqlitePool, String> {
     let identity = database_identity(db).await?;
     read_pool_with_identity(db, identity).await
@@ -360,7 +360,7 @@ async fn read_rows_with_identity(db: &Path, identity: (u64, u64)) -> Result<Vec<
     read_rows_from_pool(&pool).await
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 async fn read_rows(db: &Path) -> Result<Vec<Profile>, String> {
     let pool = read_pool(db).await?;
     read_rows_from_pool(&pool).await

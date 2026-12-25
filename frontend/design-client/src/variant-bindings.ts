@@ -98,11 +98,6 @@ export function effectiveVariantModes(doc: DesignDocument, nodeId: string): Reco
   return modes
 }
 
-export function instanceVariantAxes(doc: DesignDocument, node: DesignNode | undefined): string[] {
-  const source = node?.instance ? doc.nodes[node.instance.componentId] : undefined
-  return source?.component ? Object.keys(source.component.variants) : []
-}
-
 export function resolveVariantAxisBinding(
   doc: DesignDocument,
   nodeId: string,

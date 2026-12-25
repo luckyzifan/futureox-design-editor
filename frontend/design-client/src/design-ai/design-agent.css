@@ -964,8 +964,8 @@
 .nomi-sec-header h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--workspace-text, #141414); }
 .nomi-sec-desc { margin: 3px 0 0; font-size: 11px; color: var(--workspace-muted, #666); line-height: 1.5; word-break: keep-all; overflow-wrap: anywhere; }
 /* The routing/privacy summary is one long CJK run with punctuation boundaries
- * (#3436). `anywhere` would split words like 还原 at the line end, so this
- * line keeps `keep-all` breaks at 、， and only falls back to `break-word`
+ * (#3436). `anywhere` would split CJK words at the line end, so this line keeps
+ * `keep-all` breaks at CJK punctuation and only falls back to `break-word`
  * when a single clause cannot fit the column. */
 .nomi-sec-desc.nomi-sec-desc-terms { overflow-wrap: break-word; }
 .nomi-header-actions { display: flex; align-items: center; gap: 6px; flex: none; }

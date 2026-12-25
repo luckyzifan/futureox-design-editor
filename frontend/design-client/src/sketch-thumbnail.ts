@@ -1,4 +1,4 @@
-/** Sketch 2026.4.1 Arrange > Container > Set as Thumbnail (设为文档缩略图). */
+/** Sketch 2026.4.1 Arrange > Container > Set as Thumbnail. */
 import { emptySystem } from './design-system'
 import type { Editor } from './engine'
 import { interfacePreference } from './interface-preference'

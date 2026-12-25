@@ -443,7 +443,7 @@ describe('#4662 Part 1 Sketch inspector details, boolean terminology and frame-e
       expect(edgeFieldset.querySelector('input[aria-label="Distance to right"]')).not.toBeNull()
       expect(edgeFieldset.querySelector('input[aria-label="Distance to bottom"]')).not.toBeNull()
 
-      // Switch to Chinese: 右 / 下 and 距画框右边 / 距画框下边 preserved.
+      // Switch to Chinese: localized right/bottom edge labels preserved.
       await act(async () => { interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' }) })
       const zhCaptions = [...host!.querySelectorAll('.geometry-frame-edges .number-scrub')].map(el => el.textContent)
       expect(zhCaptions).toEqual(['右', '下'])

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Regression contracts for #3561 #3580 #3585 #3586: the scale inspector
-// 倍率预设, batch rename 编号位置, animation panel 当前动画 and Sketch zoom menu
-// 像素预览 dropdowns use the app-owned AppSelect listbox in both layouts
+// scale preset, batch rename numbering position, animation panel current animation and Sketch zoom menu
+// pixel preview dropdowns use the app-owned AppSelect listbox in both layouts
 // instead of an OS-native <select> popup on Linux Electron.
 // jsdom DOM contracts only: no real Linux Electron window or pixel/visual
 // acceptance was run.

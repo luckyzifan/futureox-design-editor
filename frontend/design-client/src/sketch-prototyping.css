@@ -22,7 +22,7 @@
 }
 .sketch-prototype-popup header { display: flex; align-items: center; gap: 6px; min-height: 24px; cursor: grab; touch-action: none; user-select: none; -webkit-app-region: no-drag; }
 .sketch-prototype-popup header:active { cursor: grabbing; }
-/* #2231 docks the prototyping inspector inside the 设计|原型 tab host.
+/* #2231 docks the prototyping inspector inside the Design|Prototype tab host.
    It is no longer a floating card above the properties panel. */
 .editor-shell[data-ui-mode="sketch"] .properties-content > .sketch-prototype-popup {
   position: static;

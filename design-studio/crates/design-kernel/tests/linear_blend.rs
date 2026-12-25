@@ -7,10 +7,9 @@ fn linear_burn_and_dodge_match_figma_blend_table() {
     let dst = Pixel([0.6, 0.4, 0.9, 1.0]);
     let burned = blend::over(dst, src, "linear-burn");
     let dodged = blend::over(dst, src, "linear-dodge");
-    // over() 输出 = mixed*(sa) + dst*(1-sa);sa=1 时即 mixed
+    // over() = mixed * sa + dst * (1 - sa), which equals mixed when sa = 1.
     assert!((burned.0[0] - 0.1).abs() < 1e-6, "burn r={} want 0.1", burned.0[0]);
     assert!((dodged.0[0] - 1.0).abs() < 1e-6, "dodge r={} want 1.0", dodged.0[0]);
-    // 模式有效性
     assert!(blend::valid_mode("linear-burn"));
     assert!(blend::valid_mode("linear-dodge"));
 }

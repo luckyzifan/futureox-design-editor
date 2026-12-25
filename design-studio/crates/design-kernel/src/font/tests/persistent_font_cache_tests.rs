@@ -509,7 +509,7 @@ fn poppins_v2(style: &str) -> Vec<u8> {
     .unwrap()
 }
 
-/// FIG `01有料素材.fig` stored these em advances for "Back to Home"
+/// Reference 01-material-sample `.fig` stored these em advances for "Back to Home"
 /// (textCase UPPER, Poppins Bold digest 45dc28c4…, 13px). They are the
 /// independent reference, not this shaper's previous output.
 const FIG_BACK_TO_HOME: [f64; 12] = [
@@ -603,7 +603,7 @@ fn poppins_v2_medium_keeps_the_fig_line_break() {
 }
 
 /// Explicit 150% is the same line box as a 1.5× pixel height. FIG pixel
-/// baselines in `01有料素材.fig` sit on the centered half-leading; a bare
+/// baselines in the 01-material-sample `.fig` fixture sit on the centered half-leading; a bare
 /// multiplier leaves that space below the baseline.
 #[test]
 fn explicit_percent_line_box_matches_fig_half_leading_pixels() {

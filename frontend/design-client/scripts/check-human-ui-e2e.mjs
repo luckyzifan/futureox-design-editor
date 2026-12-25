@@ -87,7 +87,7 @@ try {
     throw err
   }
 
-  // If LocalHome is shown, click "New Design" / "新建设计" or "继续编辑" to enter the editor
+  // If LocalHome is shown, click "New Design" or "Continue editing" to enter the editor
   const inHome = await page.locator('.local-home').isVisible().catch(() => false)
   if (inHome) {
     const enterBtn = page.locator('.local-home button.primary, .local-home button:has-text("新建"), .local-home button:has-text("New")').first()

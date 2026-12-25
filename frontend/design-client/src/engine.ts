@@ -3600,7 +3600,7 @@ export class Editor {
       const { uiMode, locale } = interfacePreference.getSnapshot()
       if (booleanOperation) {
         // Sketch's five combine commands all create a result container named
-        // 「形状结合」 (English: "Combined Shape"), regardless of the boolean
+        // localized "Combined Shape", regardless of the boolean
         // operation. Figma keeps its operation-specific defaults.
         const name = uiMode === 'sketch' && !mask ? (locale === 'en' ? 'Combined Shape' : '形状结合') : undefined
         const plan = prepareBooleanCreate(base, this.state.selection, { operation: booleanOperation, ...(name ? { name } : {}) }, { fresh: true }, 'existing-fill')

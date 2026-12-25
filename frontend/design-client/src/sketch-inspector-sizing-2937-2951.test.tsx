@@ -1,4 +1,4 @@
-// Issue #2937 (the Sketch effects "模糊" heading wrapped between its two CJK
+// Issue #2937 (the Sketch effects Blur heading wrapped between its two CJK
 // glyphs) and #2951 (the Sketch width field stopped at the decimal point).
 // CSS checks assert the cascade contract only; they are not a browser pixel
 // layout or a native GUI result.
@@ -78,8 +78,8 @@ test('the mounted width field still carries the exact 223.86 value (#2951)', asy
 
 test('a Sketch effects heading never shrinks or breaks its CJK title (#2937)', () => {
   // The blur header carries a leading switch and an add select, so it is the
-  // widest of 阴影 / 内阴影 / 模糊 / 噪声与纹理. A shrinkable CJK title broke
-  // between 模 and 糊 on Linux once the row ran out of space.
+  // widest of Shadow / Inner Shadow / Blur / Noise & Texture. A shrinkable CJK
+  // title broke mid-word on Linux once the row ran out of space.
   const disclosure = sketchWorkspaceCss.match(/\.sketch-style-section-heading \.sketch-style-disclosure \{[^}]*\}/)?.[0] ?? ''
   expect(disclosure).toContain('flex: none')
   expect(disclosure).toContain('white-space: nowrap')

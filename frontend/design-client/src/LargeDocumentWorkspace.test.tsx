@@ -974,7 +974,7 @@ test('segmented pager recomputes nextOffset after saving structural additions an
   children:async()=>({status:'ok' as const,items:[row],total:1,hasMore:false}),scene,sceneCommit} as unknown as LargeDocumentBridge
  await act(async()=>root.render(<LargeDocumentWorkspace renderWorkbench={workbench} bridge={bridge} parentEditor={parent} onExit={()=>{}} onWindowClose={async()=>{}}/>))
  expect(document.querySelector('[aria-label="页面分段"]')!.textContent).toContain('1–2 / 4')
- // Insert a new root without manually saving, then click "下一部分":
+ // Insert a new root without manually saving, then click Next Segment:
  // save() grows the window to [0..3) / 5, so nextOffset must be 3 (not stale 2!).
  await act(async()=>{binding.editor!.add('rectangle',{x:50,y:50,width:20,height:20})})
  await act(async()=>button('下一部分').click())
@@ -982,7 +982,7 @@ test('segmented pager recomputes nextOffset after saving structural additions an
  expect(scene.mock.calls.at(-1)![0].offset).toBe(3)
  expect(binding.editor!.authoredDocument.pages[0].children).toEqual([r3,r4])
  expect(document.querySelector('[role=alert]')).toBeNull()
- // Go back to segment 1 ([0..3)), delete all 3 roots, then click "下一部分":
+ // Go back to segment 1 ([0..3)), delete all 3 roots, then click Next Segment:
  // save() updates pageRange to {offset:0,end:0,totalRoots:2,nextOffset:0}, so offset must be 0 (not stale 3!).
  await act(async()=>button('上一部分').click())
  expect(scene.mock.calls.at(-1)![0].offset??0).toBe(0)

@@ -198,7 +198,7 @@ test('#5339/#5340/#5202 Linux Sketch and Figma export copy and Figma import moun
   })
   expect(document.querySelector('.host-file-dialog-backdrop')).toBeNull()
 
-  // 3. Figma layout (#5202): brand menu "导入 Sketch / FIG / SVG / PDF" routes through desktop openFileDialog, never <input type="file">.
+  // 3. Figma layout (#5202): brand menu "Import Sketch / FIG / SVG / PDF" routes through desktop openFileDialog, never <input type="file">.
   const brandTrigger = document.querySelector<HTMLButtonElement>('button[aria-label="文件菜单"]')!
   expect(brandTrigger).toBeTruthy()
   await act(async () => brandTrigger.click())

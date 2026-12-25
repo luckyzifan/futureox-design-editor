@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Regression contracts for #3845 #3846: the inspector's 应用变量模式 per-collection
+// Regression contracts for #3845 #3846: the inspector's Apply Variable Mode per-collection
 // mode menu is the app-owned AppSelect listbox in both Figma and Sketch layouts,
 // never a native <select> popup that Linux Electron draws as an OS list. jsdom
 // DOM contracts only: no real Linux Electron window or pixel/visual run.

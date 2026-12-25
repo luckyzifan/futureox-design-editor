@@ -339,10 +339,6 @@ export function usePromptAttachments({
   return { attachments, counts, addFiles, appendToolImages, removeAttachment, clearAttachments, setAttachments }
 }
 
-export function isPromptAttachmentDocument(kind: PromptAttachmentKind): boolean {
-  return kind === 'pdf' || kind === 'text' || kind === 'json' || kind === 'code'
-}
-
 export const PROMPT_ATTACHMENT_LIMITS = {
   MAX_DOCUMENT_ATTACHMENTS,
   MAX_IMAGE_ATTACHMENTS,

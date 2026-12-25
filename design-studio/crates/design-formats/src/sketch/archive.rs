@@ -59,6 +59,7 @@ pub(super) fn check_input_len(len: usize) -> Result<()> {
 const MAX_RATIO: u64 = 200;
 const RATIO_FLOOR: u64 = 4096;
 
+#[cfg(feature = "sketch-legacy-plist")]
 pub(super) fn expanded_byte_limit(encoded_bytes: usize) -> usize {
     addressable_bytes(RATIO_FLOOR.max((encoded_bytes as u64).saturating_mul(MAX_RATIO)))
 }

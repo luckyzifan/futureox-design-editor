@@ -514,8 +514,8 @@ pub fn patch_damage(
     patch_damage_impl(before, after, patch, None, false, DamageFacts::UNKNOWN)
 }
 
-/// Rendering supplies its actual default and embedded fonts. Logical text
-/// boxes alone cannot certify damage: unwrapped glyphs can extend outside them.
+/// Rendering supplies default/embedded fonts; unwrapped glyphs can extend outside logical text boxes.
+#[cfg(test)]
 pub(crate) fn patch_damage_with_fonts(
     before: &Document,
     after: &Document,
@@ -544,10 +544,9 @@ pub(crate) fn patch_damage_indexed(
     patch_damage_impl(before, after, patch, Some(fonts), false, facts)
 }
 
-/// The Engine has proved that only material changes on an already resolved
-/// scene. Geometry, layout, effect support and backdrop isolation are unchanged.
-/// Use that resolved placement on both sides; authored child coordinates under
-/// auto-layout are not a paint certificate. No extra document clone is needed.
+/// Engine-proved material-only damage on an already resolved scene (no extra document clone).
+/// Geometry, layout, effect support and backdrop isolation are unchanged.
+#[cfg(test)]
 pub(crate) fn resolved_material_damage(
     resolved: &Document,
     patch: &crate::editing::DocumentPatch,

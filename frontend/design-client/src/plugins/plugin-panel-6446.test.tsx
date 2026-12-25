@@ -61,7 +61,7 @@ function makeDesktop(grant: string): DesktopBridge {
   } as unknown as DesktopBridge
 }
 
-/** The reported 组合 51 › 矢量 5 selection: 10×10, no fill, #2B74FF 2px border. */
+/** The reported Group 51 > Vector 5 selection: 10×10, no fill, #2B74FF 2px border. */
 function issueDocument(): { doc: DesignDocument; vectorId: string } {
   const doc = blank('117')
   const group = node('group', 100, 100, 100, 100)

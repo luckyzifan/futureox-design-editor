@@ -8,7 +8,7 @@ fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
 /// the snapped ink baseline. OpenType `post.underlinePosition` is the top of
 /// the stroke. Figma's derived decoration rect uses the PostScript center
 /// (that top minus half the thickness, y-up) as the filled rectangle's top.
-/// Poppins Bold 2.000 at 13px in `01有料素材.fig` ("U"): position -125,
+/// Poppins Bold 2.000 at 13px in the 01-material-sample `.fig` fixture ("U"): position -125,
 /// thickness 50, snapped baseline 14, rect y 15.95, h 0.65.
 pub(super) fn figma_post_underline(
     face: &futureox_design_text::ShapingFace,

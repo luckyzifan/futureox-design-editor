@@ -186,7 +186,7 @@ describe('#2640: Batch Rename, Eyedropper, and Zoom Tool', () => {
     })
     expect(figmaLiteral.entries[0].to).toBe('Icon-01')
 
-    // 3. Mounted dialog: clicking "当前名称" produces Icon -> Icon (never IconIcon), and Chinese toolbar has no English "Number ↑"
+    // 3. Mounted dialog: clicking Current Name produces Icon -> Icon (never IconIcon), and Chinese toolbar has no English "Number ↑"
     await act(async () => root.render(<BatchRenameDialog editor={editor} />))
     await act(async () => dispatchEditorCommand(editor, 'rename'))
     const toolbarButtons = [...document.querySelectorAll<HTMLButtonElement>('.batch-rename-tokens button')]

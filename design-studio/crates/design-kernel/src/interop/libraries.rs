@@ -269,8 +269,6 @@ pub(super) fn attach_sketch_libraries_with(
                 library_index,
                 &document_id,
                 &name,
-                &document_id,
-                &name,
                 None,
                 None,
                 None,
@@ -301,8 +299,6 @@ pub(super) fn attach_sketch_libraries_with(
                     remember_library_master(
                         master,
                         library_index,
-                        &document_id,
-                        &name,
                         owner_id,
                         owner_name,
                         Some(entry.clone()),
@@ -351,8 +347,6 @@ pub(super) fn attach_sketch_libraries_with(
                     remember_library_master(
                         master,
                         library_index,
-                        &document_id,
-                        &name,
                         owner_id,
                         owner_name,
                         Some(entry.clone()),
@@ -885,8 +879,6 @@ fn merge_library_swatches(document: &mut Value, shared: &[Value], foreign: &[Val
 fn remember_library_master(
     master: &Value,
     source_library: usize,
-    document_id: &str,
-    name: &str,
     owner_library_id: &str,
     owner_name: &str,
     template: Option<Value>,
@@ -904,8 +896,6 @@ fn remember_library_master(
     let key = symbol.to_ascii_uppercase();
     let value = LibraryMaster {
         source_library,
-        document_id: document_id.to_owned(),
-        name: name.to_owned(),
         owner_library_id: owner_library_id.to_owned(),
         owner_name: owner_name.to_owned(),
         master: master.clone(),
@@ -928,8 +918,6 @@ fn remember_library_master(
 fn index_library_masters(
     layers: Option<&Value>,
     source_library: usize,
-    document_id: &str,
-    name: &str,
     owner_library_id: &str,
     owner_name: &str,
     template: Option<Value>,
@@ -945,8 +933,6 @@ fn index_library_masters(
             remember_library_master(
                 layer,
                 source_library,
-                document_id,
-                name,
                 owner_library_id,
                 owner_name,
                 template.clone(),
@@ -958,8 +944,6 @@ fn index_library_masters(
         index_library_masters(
             layer.get("layers"),
             source_library,
-            document_id,
-            name,
             owner_library_id,
             owner_name,
             template.clone(),
@@ -1105,8 +1089,6 @@ struct VariantSource {
 #[derive(Clone)]
 struct LibraryMaster {
     source_library: usize,
-    document_id: String,
-    name: String,
     owner_library_id: String,
     owner_name: String,
     master: Value,

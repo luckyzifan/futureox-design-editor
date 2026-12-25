@@ -156,7 +156,7 @@ pub struct SharedStyle {
     pub kind: String,
     pub value: Value,
     /// Paint styles may carry the borders/shadows of a full Sketch layer
-    /// style (22 号字典 §6: layerStyles objects hold fills + borders +
+    /// style (22-sketch-json-dictionary.md §6: layerStyles objects hold fills + borders +
     /// shadows together). Applied to `strokes` alongside `fills`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub strokes: Vec<crate::scene::Stroke>,

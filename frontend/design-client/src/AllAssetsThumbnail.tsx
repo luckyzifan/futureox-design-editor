@@ -167,19 +167,6 @@ function retainThumbnail(
   }
 }
 
-/** Release every retained thumbnail object URL (session teardown/tests). */
-export function clearAllAssetsThumbnailCache() {
-  for (const entry of entries.values()) {
-    entry.controller.abort()
-    if (entry.url && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function')
-      URL.revokeObjectURL(entry.url)
-    entry.url = undefined
-    entry.listeners.clear()
-    entry.refs = 0
-  }
-  entries.clear()
-}
-
 async function renderThumbnail(doc: DesignDocument, task: AllAssetTask, signal: AbortSignal): Promise<Blob | undefined> {
   const node = doc.nodes[task.nodeId]
   if (!node) return undefined

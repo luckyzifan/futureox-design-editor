@@ -1,6 +1,6 @@
 ---
 name: futureox-windows-ai-testing
-description: Windows native GPU, Electron and GUI testing for Futureox Design. Use whenever running, writing, or debugging automated or AI-driven desktop tests on Windows — including DX12, FXC, DXC, Vulkan, desktop WebGPU, CPU rendering, Playwright Electron launches, packaged EXE checks, file open/save/export flows, or desktop UI changes — to guarantee the default workspace (默认工作区) is always selected automatically and Windows native modal dialogs (原生弹窗) are avoided or cleanly intercepted.
+description: Windows native GPU, Electron and GUI testing for Futureox Design. Use whenever running, writing, or debugging automated or AI-driven desktop tests on Windows — including DX12, FXC, DXC, Vulkan, desktop WebGPU, CPU rendering, Playwright Electron launches, packaged EXE checks, file open/save/export flows, or desktop UI changes — to guarantee the default workspace is always selected automatically and Windows native modal dialogs are avoided or cleanly intercepted.
 ---
 
 # Futureox Design: Windows AI Testing
@@ -9,7 +9,7 @@ On Windows, native Win32 modal dialogs block `app.firstWindow()`, freeze Electro
 
 ## 1. Always Select the Default Workspace Automatically
 
-In `frontend/design-desktop/src/workspace-roots.mjs`, `WorkspaceRoots.startup({ isolated })` opens a blocking native `dialog.showMessageBox` titled `选择本地工作区` (`打开原默认工作区` / `选择本地目录…` / `退出`) whenever `isolated` is `false` and no readable `workspace-selection-v1.json` exists.
+In `frontend/design-desktop/src/workspace-roots.mjs`, `WorkspaceRoots.startup({ isolated })` opens a blocking native `dialog.showMessageBox` workspace chooser (offering options to open the original default workspace, select a local directory, or quit) whenever `isolated` is `false` and no readable `workspace-selection-v1.json` exists.
 
 - **Default choice — launch with an isolated desktop flag** so `frontend/design-desktop/src/main.mjs` passes `isolated: true` to `workspaceRoots.startup` and prepares the profile's default workspace root immediately with zero popup:
   - `--desktop-acceptance-profile=<abs-dir>` (or env `FUTUREOX_ACCEPTANCE_PROFILE=<abs-dir>`, never both; never combine with `--desktop-smoke`, `--desktop-gui-test`, or `--desktop-isolated-profile`; `<abs-dir>` must be an existing real directory, never the default `userData` or home directory — enforced by `frontend/design-desktop/src/release-launch.mjs`). Use this when verifying persistence across close and relaunch.
@@ -21,8 +21,8 @@ In `frontend/design-desktop/src/workspace-roots.mjs`, `WorkspaceRoots.startup({ 
     ```json
     {"version":1,"kind":"default"}
     ```
-  - `WorkspaceRoots.startup({ isolated: false })` reads this seed and opens the default workspace (`原默认工作区`) directly without showing `选择本地工作区`.
-  - Do not rely on PowerShell / Windows UI Automation clicking `打开原默认工作区` unless the test is specifically auditing first-run native chooser behavior.
+  - `WorkspaceRoots.startup({ isolated: false })` reads this seed and opens the default workspace directly without showing the native local workspace chooser dialog.
+  - Do not rely on PowerShell / Windows UI Automation clicking the default-workspace button unless the test is specifically auditing first-run native chooser behavior.
 - **Profile isolation & cleanup**: Always isolate temp directories with `createTestScratch` (`scripts/lib/test-scratch.mjs`), verify local build freshness with `assertCurrentDesktopBuild` (`frontend/design-desktop/scripts/build-inputs.mjs`), and close via `closeTestElectron` / `stopTestTree` in `finally` so no orphan Electron window or sidecar remains on Windows.
 
 ## 2. Avoid Windows Native Dialogs in AI Tests

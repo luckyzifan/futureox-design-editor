@@ -307,10 +307,3 @@ export function twTextDecoration(node: DesignNode): { underline: boolean; lineTh
   const lineThrough = runsCoverAllText(textLength, lineThroughRuns) || style?.strikethrough === true || /line-through/i.test(style?.textDecoration ?? '')
   return { underline, lineThrough }
 }
-
-export function paintStopsCss(paint: Pick<Paint, 'stops' | 'opacity'>, unitSeparator = '_'): string {
-  const stops = [...(paint.stops ?? [])].sort((a, b) => a.offset - b.offset)
-  return stops
-    .map(stop => `${twFormatCssColor(stop.color, paint.opacity)}${unitSeparator}${twRound(stop.offset * 100, 1)}%`)
-    .join(',')
-}

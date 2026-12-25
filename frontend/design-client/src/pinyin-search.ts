@@ -27,22 +27,6 @@ const POLYPHONES: Readonly<Record<string, readonly string[]>> = {
   朝: ['chao', 'zhao'],
 }
 
-export function pinyinSearchText(text: string): { full: string; initials: string } {
-  let full = '', initials = ''
-  for (const char of text) {
-    const syllable = POLYPHONES[char]?.[0] ?? PINYIN_TABLE.get(char)
-    if (syllable) {
-      full += syllable
-      initials += syllable[0]
-    } else if (/[A-Za-z0-9]/.test(char)) {
-      const lower = char.toLowerCase()
-      full += lower
-      initials += lower
-    }
-  }
-  return { full, initials }
-}
-
 /** Expand polyphone readings (bounded to 16 combinations) so queries using
  * either pronunciation (e.g. `chongmingming` or `zhongmingming`, `hanggao` or
  * `xinggao`) match command labels and aliases (#4984). */

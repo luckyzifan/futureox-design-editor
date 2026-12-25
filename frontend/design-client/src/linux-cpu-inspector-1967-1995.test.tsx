@@ -103,7 +103,7 @@ test('#1967 locked Sketch layer and locked-ancestor descendant reject inspector 
   })
   expect(document.querySelector<HTMLFieldSetElement>('.sketch-locked-fieldset')?.disabled).toBe(true)
 
-  // Unlocking via 切换锁定 is still permitted in Sketch mode.
+  // Unlocking via toggle-lock is still permitted in Sketch mode.
   editor.updateProperties([direct.id], { locked: false }, '切换锁定')
   expect(editor.state.doc.nodes[direct.id].locked).toBe(false)
   editor.updateProperties([direct.id, child.id], { width: 180 }, '修改属性')

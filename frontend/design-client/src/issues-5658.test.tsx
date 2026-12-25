@@ -1,4 +1,4 @@
-// #5658: Figma layout, Prototype tab, copying 矩形 3 from the large 117
+// #5658: Figma layout, Prototype tab, copying Rectangle 3 from the large 117
 // document and pasting into its frame. Copying must render only the copied
 // subgraph for the optional cross-app SVG/PNG representations, and the layer
 // list must show the committed third sibling without switching back to Design.
@@ -57,7 +57,7 @@ test('#5658 copy renders the selected vector only and paste adds the third 矩�
   const doc = parseDocumentJson(import_sketch_json(raw)).document
   const frameId = doc.pages[0].children[0], frame = doc.nodes[frameId]
   const target = (Object.values(doc.nodes) as DesignNode[]).find(node => node.name === '矩形 3')!
-  // QA's workspace already had a second 矩形 3 beside the original when the
+  // QA's workspace already had a second Rectangle 3 beside the original when the
   // recorded copy/paste happened.
   const existing = structuredClone(target)
   existing.id = crypto.randomUUID()
