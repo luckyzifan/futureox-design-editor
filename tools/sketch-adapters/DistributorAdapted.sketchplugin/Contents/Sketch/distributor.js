@@ -33,9 +33,11 @@ function valid(settings) {
 function place(layers, settings) {
   const axis = settings.direction === 'Horizontal' ? 'x' : 'y'
   const size = axis === 'x' ? 'width' : 'height'
-  const sorted = layers.map((layer,i) => ({layer,i,start:layer.frame[axis],size:layer.frame[size]}))
-    .sort((a,b)=>a.start-b.start || a.i-b.i)
   const centers = settings.mode === 'Centers'
+  const sorted = layers.map((layer,i) => {
+    const start = layer.frame[axis], len = layer.frame[size]
+    return {layer,i,start,size:len,order:centers ? start + len * .5 : start}
+  }).sort((a,b)=>a.order-b.order || a.start-b.start || a.i-b.i)
   let previous = sorted[0].start + sorted[0].size * (centers ? .5 : 1)
   const positions = sorted.slice(1).map(row => {
     const start = previous + settings.spacing - (centers ? row.size * .5 : 0)
@@ -67,7 +69,7 @@ async function run(direction, reuse) {
       const spacing = await UI.getInputFromUser('Spacing (px)', {initialValue:String(last.spacing)})
       const clean = String(spacing).trim()
       if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(clean)) { report('Enter a finite numeric spacing.'); return }
-      settings.spacing = Number(clean)
+      settings.spacing = Number(clean) || 0
       settings.mode = await UI.getInputFromUser('Space between', {
         type:UI.INPUT_TYPE.selection,possibleValues:['Edges','Centers'],initialValue:last.mode})
     } catch (error) {

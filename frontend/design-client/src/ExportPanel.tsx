@@ -14,17 +14,28 @@ import { immutableDocument } from './immutable-document'
 import type { DesignDocument, Matrix } from './model'
 import {
   figmaSliceIncludesPageBackground,
+  fitSketchExport,
   pdfVectorIssues,
   readSliceBackgroundColor,
-  readSliceExportGroupContentsOnly,
+  readSliceIncludedLayerIds,
+  readSliceLayerMode,
   selectionExportTarget,
   setSketchExportTrim,
+  sketchExportScale,
   sketchTrimsExport,
   sliceExportTarget,
   sliceParentContainerId,
   sliceRegionTarget,
   type ExportTarget,
 } from './export-metadata'
+import { pageCandidateSliceLayers } from './slice-export-layers'
+import {
+  artboardBatchFormatLabel,
+  parseExportScaleInput,
+  renameDimensionScaleAsset,
+  supportsArtboardBatchFormat,
+  type ExportDimensionScale,
+} from './export-panel-scale'
 import { translateProperty } from './property-interface-messages'
 import { resourceLimits } from './resource-budget'
 import { scene, unionBounds } from './geometry'
@@ -53,6 +64,7 @@ import { revealSavedExport, saveMultipleExports, saveSingleExport } from './expo
 import {
   DEFAULT_JPEG_MATTE,
   needsCustomJpegTranscode,
+  needsCustomPngTranscode,
   needsLossyWebpTranscode,
   normalizeMatteHex,
   transcodePngBlob,
@@ -97,6 +109,7 @@ export function exportRequestKey(input: {
   version: number
   format: string
   scales: readonly number[]
+  dimensionScales?: readonly ExportDimensionScale[]
   padding: string
   region: { x: string; y: string; width: string; height: string }
   sliceTransform?: readonly number[]
@@ -105,7 +118,12 @@ export function exportRequestKey(input: {
   jpegMatteColor?: string
   webpLossless?: boolean
   webpQuality?: number
+  saveForWeb?: boolean
+  interlacePng?: boolean
+  progressiveJpeg?: boolean
   sliceGroupOnly?: boolean
+  sliceSpecifiedOnly?: boolean
+  sliceIncludedLayerIds?: readonly string[]
   sliceUseBg?: boolean
   sliceBgColor?: string
   selectedSliceId?: string
@@ -119,6 +137,8 @@ export function exportRequestKey(input: {
   svgCompression?: string
   svgTextMode?: string
   svgEmbedFonts?: boolean
+  svgIncludeId?: boolean
+  svgSimplifyStroke?: boolean
   transparentBackground?: boolean
 }): string {
   return JSON.stringify({
@@ -129,6 +149,9 @@ export function exportRequestKey(input: {
     version: input.version,
     format: input.format,
     scales: [...input.scales].sort((a, b) => a - b),
+    ...(input.dimensionScales?.length
+      ? { dimensionScales: input.dimensionScales.map(item => `${item.value}${item.unit}`).sort() }
+      : {}),
     padding: input.kind === 'page' ? input.padding : '',
     region: input.kind === 'slice' ? input.region : '',
     sliceTransform: input.kind === 'slice' ? input.sliceTransform ?? [] : [],
@@ -137,19 +160,31 @@ export function exportRequestKey(input: {
     jpegMatteColor: input.jpegMatteColor ?? null,
     webpLossless: input.webpLossless ?? null,
     webpQuality: input.webpQuality ?? null,
+    ...(input.saveForWeb ? { saveForWeb: true } : {}),
+    ...(input.format === 'png' && input.interlacePng ? { interlacePng: true } : {}),
+    ...(input.format === 'jpeg' && input.progressiveJpeg ? { progressiveJpeg: true } : {}),
     sliceGroupOnly: input.sliceGroupOnly ?? null,
+    ...(input.sliceSpecifiedOnly ? { sliceSpecifiedOnly: true, sliceIncludedLayerIds: [...(input.sliceIncludedLayerIds ?? [])] } : {}),
     sliceUseBg: input.sliceUseBg ?? null,
     sliceBgColor: input.sliceBgColor ?? null,
     selectedSliceId: input.selectedSliceId ?? null,
     trimTransparentPixels: input.trimTransparentPixels === true,
     figmaTarget: input.figmaTarget,
     pngDepth: input.format === 'png' ? (input.pngDepth ?? 8) : '',
-    exportArtboards: input.format === 'png' ? Boolean(input.exportArtboards) : false,
-    chosenArtboards: input.format === 'png' && input.exportArtboards
+    exportArtboards: supportsArtboardBatchFormat(input.format) ? Boolean(input.exportArtboards) : false,
+    chosenArtboards: supportsArtboardBatchFormat(input.format) && input.exportArtboards
       ? [...(input.chosenArtboards ?? [])]
       : [],
     svg: input.format === 'svg'
-      ? [input.svgScale, input.svgPrecision, input.svgCompression, input.svgTextMode, input.svgEmbedFonts]
+      ? [
+          input.svgScale,
+          input.svgPrecision,
+          input.svgCompression,
+          input.svgTextMode,
+          input.svgEmbedFonts,
+          input.svgIncludeId === true,
+          input.svgSimplifyStroke !== false,
+        ]
       : '',
     ...(input.transparentBackground ? { transparentBackground: true } : {}),
   })
@@ -272,9 +307,14 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const [webpLossless, setWebpLossless] = useState(true)
   const [webpQuality, setWebpQuality] = useState(90)
   const [webpQualityDraft, setWebpQualityDraft] = useState('90')
+  const [saveForWeb, setSaveForWeb] = useState(false)
+  const [interlacePng, setInterlacePng] = useState(false)
+  const [progressiveJpeg, setProgressiveJpeg] = useState(false)
   const [transparentBackground, setTransparentBackground] = useState(false)
   const [selectedSliceId, setSelectedSliceId] = useState('')
   const [sliceGroupOnly, setSliceGroupOnly] = useState(false)
+  const [sliceSpecifiedOnly, setSliceSpecifiedOnly] = useState(false)
+  const [sliceIncludedIds, setSliceIncludedIds] = useState<string[]>([])
   const [sliceUseBg, setSliceUseBg] = useState(false)
   const [sliceBgColor, setSliceBgColor] = useState('#ffffff')
   const [customSliceTrim, setCustomSliceTrim] = useState(false)
@@ -305,6 +345,12 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     if (!selectedSliceId || !selectedSliceInfo) return undefined
     try { return sliceExportTarget(s.doc, selectedSliceId).transform } catch { return undefined }
   }, [s.doc, selectedSliceId, selectedSliceInfo])
+  const sliceCandidateLayers = useMemo(
+    () => (kind === 'slice' && selectedSliceInfo && sliceSpecifiedOnly
+      ? pageCandidateSliceLayers(s.doc, s.page, selectedSliceId)
+      : []),
+    [kind, selectedSliceInfo, sliceSpecifiedOnly, s.doc, s.page, selectedSliceId],
+  )
   const selectionTrimNodes = kind === 'selection'
     ? s.selection.flatMap(id => { const node = s.doc.nodes[id]; return node ? [node] : [] })
     : []
@@ -328,6 +374,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const [textMode, setTextMode] = useState<'outlines' | 'editable'>('outlines')
   const [precision, setPrecision] = useState('')
   const [compression, setCompression] = useState<'none' | 'gzip'>('none')
+  const [svgIncludeId, setSvgIncludeId] = useState(false)
+  const [svgSimplifyStroke, setSvgSimplifyStroke] = useState(true)
   const [scales, setScales] = useState(() => {
     if(!exportSelectedSketch || !s.selection.length)return [1,2,3]
     const w=Number(region.width),h=Number(region.height)
@@ -335,7 +383,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     while(scale>0.001 && (w*scale>resourceLimits().maxExportSide || h*scale>resourceLimits().maxExportSide || w*h*scale*scale>resourceLimits().maxPreviewPixels))scale/=2
     return [scale]
   })
+  const [dimensionScales, setDimensionScales] = useState<ExportDimensionScale[]>([])
   const [customScale, setCustomScale] = useState('')
+  const hasSelectedScale = scales.length > 0 || dimensionScales.length > 0
   const [assets, setAssets] = useState<Asset[]>([])
   const [busy, setBusy] = useState(false)
   const figReview = useFigExportReview(locale, editor)
@@ -430,7 +480,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     () => (chosenArtboards ?? artboards.map(board => board.id)).filter(id => Boolean(s.doc.nodes[id])),
     [chosenArtboards, artboards, s.doc],
   )
-  const separateArtboardsActive = exportArtboards && uiMode === 'sketch' && format === 'png' && kind === 'page'
+  const artboardFormatSupported = supportsArtboardBatchFormat(format)
+  const separateArtboardsActive = exportArtboards && uiMode === 'sketch' && artboardFormatSupported && kind === 'page'
   const effectiveJpegMatteColor = format === 'jpeg' && kind === 'slice' && sliceUseBg
     ? normalizeMatteHex(sliceBgColor)
     : normalizeMatteHex(jpegMatteColor)
@@ -443,6 +494,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     version: s.version,
     format,
     scales,
+    dimensionScales,
     padding,
     region,
     sliceTransform: selectedSliceTransform,
@@ -451,7 +503,12 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     jpegMatteColor: effectiveJpegMatteColor,
     webpLossless,
     webpQuality,
+    saveForWeb: (format === 'png' || format === 'jpeg' || format === 'webp') ? saveForWeb : false,
+    interlacePng: format === 'png' ? interlacePng : false,
+    progressiveJpeg: format === 'jpeg' ? progressiveJpeg : false,
     sliceGroupOnly,
+    sliceSpecifiedOnly: Boolean(selectedSliceInfo && sliceSpecifiedOnly),
+    sliceIncludedLayerIds: selectedSliceInfo && sliceSpecifiedOnly ? sliceIncludedIds : [],
     sliceUseBg,
     sliceBgColor: normalizeMatteHex(sliceBgColor),
     selectedSliceId,
@@ -465,6 +522,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     svgCompression: compression,
     svgTextMode: textMode,
     svgEmbedFonts: embedFonts,
+    svgIncludeId,
+    svgSimplifyStroke,
     transparentBackground: transparentBackground && format !== 'jpeg',
   })
   const motionKey = motionExportRequestKey({
@@ -489,7 +548,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     try {
       if (kind === 'assets') return { issues: [], error: null }
       const target: ExportTarget = withExportTrim(
-        kind === 'page'
+        separateArtboardsActive
+          ? { kind: 'selection', nodeIds: checkedArtboards }
+          : kind === 'page'
           ? { kind }
           : kind === 'selection'
             ? selectionExportTarget(s.doc, s.selection, uiMode === 'figma')
@@ -503,6 +564,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 selectedSliceId,
                 hasGroup: Boolean(selectedSliceInfo?.hasGroup),
                 groupOnly: sliceGroupOnly,
+                includedLayerIds: selectedSliceInfo && sliceSpecifiedOnly ? sliceIncludedIds : undefined,
                 backgroundColor: sliceUseBg ? normalizeMatteHex(sliceBgColor) : undefined,
                 figmaMode: uiMode === 'figma',
               }))
@@ -513,7 +575,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         error: error instanceof Error && error.message ? error.message : 'VECTOR_PREFLIGHT_FAILED',
       }
     }
-  }, [s.doc, s.page, kind, s.selection, uiMode, region, selectedSliceTransform, selectedSliceId, selectedSliceInfo, sliceGroupOnly, sliceUseBg, sliceBgColor, showTrimTransparentPixels, trimTransparentPixels])
+  }, [s.doc, s.page, kind, s.selection, uiMode, region, selectedSliceTransform, selectedSliceId, selectedSliceInfo, sliceGroupOnly, sliceSpecifiedOnly, sliceIncludedIds, sliceUseBg, sliceBgColor, showTrimTransparentPixels, trimTransparentPixels, separateArtboardsActive, checkedArtboards])
   const vectorIssues = vectorCheck.issues
   const vectorCheckError = vectorCheck.error
   const vectorPdfBlocked = vectorIssues.length > 0 || vectorCheckError !== null
@@ -604,6 +666,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       version: committed.version,
       format,
       scales,
+      dimensionScales,
       padding,
       region,
       sliceTransform: selectedSliceTransform,
@@ -612,7 +675,12 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       jpegMatteColor: effectiveJpegMatteColor,
       webpLossless,
       webpQuality,
+      saveForWeb: (format === 'png' || format === 'jpeg' || format === 'webp') ? saveForWeb : false,
+      interlacePng: format === 'png' ? interlacePng : false,
+      progressiveJpeg: format === 'jpeg' ? progressiveJpeg : false,
       sliceGroupOnly,
+      sliceSpecifiedOnly: Boolean(selectedSliceInfo && sliceSpecifiedOnly),
+      sliceIncludedLayerIds: selectedSliceInfo && sliceSpecifiedOnly ? sliceIncludedIds : [],
       sliceUseBg,
       sliceBgColor: normalizeMatteHex(sliceBgColor),
       selectedSliceId,
@@ -626,6 +694,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       svgCompression: compression,
       svgTextMode: textMode,
       svgEmbedFonts: embedFonts,
+      svgIncludeId,
+      svgSimplifyStroke,
       transparentBackground: transparentBackground && format !== 'jpeg',
     })
     setBusy(true)
@@ -810,6 +880,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 selectedSliceId,
                 hasGroup: Boolean(selectedSliceInfo?.hasGroup),
                 groupOnly: sliceGroupOnly,
+                includedLayerIds: selectedSliceInfo && sliceSpecifiedOnly ? sliceIncludedIds : undefined,
                 backgroundColor: sliceUseBg ? normalizeMatteHex(sliceBgColor) : undefined,
                 format,
                 figmaMode: uiMode === 'figma',
@@ -822,13 +893,57 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       if (kind === 'page' && !padding.trim()) throw new Error(tx('请填写页面留白', 'Enter the page padding.'))
       if (transparentBackground && format !== 'jpeg') target = { ...target, transparentBackground: true }
       const exportModule = await import('./export')
+      const separateArtboards = separateArtboardsActive
+      const artboardIds = separateArtboards
+        ? (chosenArtboards ?? sketchExportArtboards(document, page).map(board => board.id)).filter(id => Boolean(document.nodes[id]))
+        : []
+      if (separateArtboards && !artboardIds.length) throw new Error(tx('请勾选至少一个画板', 'Choose at least one artboard'))
       if (format === 'svg') {
         if (!svgScale.trim()) throw new Error(tx('请填写 SVG 视口倍率', 'Enter the SVG viewport scale.'))
         const options = validateSvgOptions({ scale: Number(svgScale), precision: precision === '' ? undefined : Number(precision), compression, textMode, fontMode: textMode === 'editable' && embedFonts ? 'embed' : 'references', ...(embedFonts && textMode === 'editable' ? {fontEmbeddingAllowed: true} : {}) })
         if ('bindExportSource' in exportModule) exportModule.bindExportSource?.(document, committed.doc)
         const { svgSource } = exportModule
+        const svgExtra = { includeIds: svgIncludeId, simplifyStroke: svgSimplifyStroke }
+        if (artboardIds.length) {
+          const usedArtboardNames = new Set<string>()
+          const next: Asset[] = []
+          for (const id of artboardIds) {
+            const artboardTarget: ExportTarget = {
+              kind: 'selection',
+              nodeIds: [id],
+              ...(transparentBackground ? { transparentBackground: true } : {}),
+            }
+            const boardName = document.nodes[id]?.name || id
+            const fileName = uniqueExportPath(svgExportFileName(boardName, options.compression === 'gzip'), usedArtboardNames)
+            if (options.fontMode === 'embed') {
+              const artifact = await createSvgArtifact(document, page, artboardTarget, options, controller.signal, undefined, svgExtra)
+              if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
+              const url = URL.createObjectURL(artifact.blob)
+              urls.current.push(url)
+              next.push({ name: fileName, url, blob: artifact.blob, width: artifact.bounds.width * options.scale, height: artifact.bounds.height * options.scale, scale: options.scale, pdf: false, pdfVector: false })
+            } else {
+              const result = svgSource(document, page, artboardTarget, options.scale, options.precision, options.textMode, options.fontMode, options.fontEmbeddingAllowed, 4 * 1024 * 1024, undefined, svgIncludeId, svgSimplifyStroke)
+              if (result.issues.length) throw new Error(`SVG 无法保留这些效果：${result.issues.join('、')}；请选择原生文件或位图导出`)
+              const bytes = svgFileBytes(result.source, options.compression)
+              const blob = new Blob([new Uint8Array(bytes).buffer], { type: 'image/svg+xml' })
+              const url = URL.createObjectURL(blob)
+              urls.current.push(url)
+              next.push({ name: fileName, url, blob, width: result.box.width * options.scale, height: result.box.height * options.scale, scale: options.scale, pdf: false, pdfVector: false })
+            }
+          }
+          trace.result(ActionOutcome.observed)
+          desktopPet.event('export')
+          setAssets(next)
+          if (saveImmediately) {
+            await saveGeneratedAssets(next)
+          } else {
+            const label = artboardBatchFormatLabel('svg', options.compression)
+            setStatus(tx(`已生成 ${next.length} 个画板 ${label}`, `Generated ${next.length} artboard ${label} file${next.length === 1 ? '' : 's'}.`))
+          }
+          return
+        }
         if (options.fontMode === 'embed') {
-          const artifact = await createSvgArtifact(document, page, target, options, controller.signal)
+          const artifact = await createSvgArtifact(document, page, target, options, controller.signal, undefined, svgExtra)
           if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
           const url=URL.createObjectURL(artifact.blob); urls.current.push(url)
           trace.result(ActionOutcome.observed)
@@ -842,7 +957,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           }
           return
         }
-        const result = svgSource(document, page, target, options.scale, options.precision, options.textMode, options.fontMode, options.fontEmbeddingAllowed)
+        const result = svgSource(document, page, target, options.scale, options.precision, options.textMode, options.fontMode, options.fontEmbeddingAllowed, 4 * 1024 * 1024, undefined, svgIncludeId, svgSimplifyStroke)
         if (result.issues.length) throw new Error(`SVG 无法保留这些效果：${result.issues.join('、')}；请选择原生文件或位图导出`)
         const bytes = svgFileBytes(result.source, options.compression)
         const blob = new Blob([new Uint8Array(bytes).buffer], { type: 'image/svg+xml' })
@@ -864,6 +979,40 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         if ('bindExportSource' in exportModule) exportModule.bindExportSource?.(document, committed.doc)
         const { exportPdfVector } = exportModule
         const pdfColorOutput = { space: gamut, toneMap: 'clip' as const }
+        if (artboardIds.length) {
+          const usedArtboardNames = new Set<string>()
+          const next: Asset[] = []
+          for (const id of artboardIds) {
+            const artboardTarget: ExportTarget = {
+              kind: 'selection',
+              nodeIds: [id],
+              ...(transparentBackground ? { transparentBackground: true } : {}),
+            }
+            const asset = await exportPdfVector(document, page, artboardTarget, controller.signal, pdfColorOutput)
+            if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
+            const url = URL.createObjectURL(asset.blob)
+            urls.current.push(url)
+            next.push({
+              name: uniqueExportPath(asset.name, usedArtboardNames),
+              url,
+              blob: asset.blob,
+              width: asset.width,
+              height: asset.height,
+              scale: asset.scale,
+              pdf: true,
+              pdfVector: !asset.fallback,
+            })
+          }
+          trace.result(ActionOutcome.observed)
+          desktopPet.event('export')
+          setAssets(next)
+          if (saveImmediately) {
+            await saveGeneratedAssets(next)
+          } else {
+            setStatus(tx(`已生成 ${next.length} 个画板 PDF`, `Generated ${next.length} artboard PDF file${next.length === 1 ? '' : 's'}.`))
+          }
+          return
+        }
         const asset = await exportPdfVector(document, page, target, controller.signal, pdfColorOutput)
         if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
         const url = URL.createObjectURL(asset.blob)
@@ -900,18 +1049,97 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       const reference = format === 'png' && !document.colorManagement && figmaTarget !== 'document' ? figmaTarget : undefined
       const depth = format === 'png' && !reference && typeof pngDepth === 'number' ? pngDepth : undefined
       const sortedScales = [...scales].sort((a, b) => a - b)
-      const separateArtboards = typeof exportArtboards === 'boolean' && exportArtboards && uiMode === 'sketch' && format === 'png' && kind === 'page'
-      const artboardIds = separateArtboards
-        ? (chosenArtboards ?? sketchExportArtboards(document, page).map(board => board.id)).filter(id => document.nodes[id])
-        : []
-      if (separateArtboards && !artboardIds.length) throw new Error(tx('请勾选至少一个画板', 'Choose at least one artboard'))
+      const rasterOpts = {
+        jpegQuality,
+        jpegMatteColor: effectiveJpegMatteColor,
+        webpLossless,
+        webpQuality,
+        saveForWeb: (format === 'png' || format === 'jpeg' || format === 'webp') ? saveForWeb : false,
+        interlacePng: format === 'png' ? interlacePng : false,
+        progressiveJpeg: format === 'jpeg' ? progressiveJpeg : false,
+      }
+      const customPng = format === 'png' && needsCustomPngTranscode(rasterOpts)
+      const customJpeg = format === 'jpeg' && needsCustomJpegTranscode(rasterOpts)
+      const customWebp = format === 'webp' && needsLossyWebpTranscode(rasterOpts)
+      const needsPngIntermediary = customJpeg || customWebp
+      const needsPostTranscode = customPng || customJpeg || customWebp
+      let webpFallback = false
+
+      const runTargetRaster = async (targetForExport: ExportTarget, multiplierScales: readonly number[], dims: readonly ExportDimensionScale[]) => {
+        const collected: Awaited<ReturnType<typeof exportRasterBatch>> = []
+        const renderScales = async (batchScales: number[], batchTarget: ExportTarget, dimTag?: ExportDimensionScale) => {
+          const batchArgs: Parameters<typeof exportRasterBatch> = [
+            document,
+            page,
+            batchScales,
+            batchTarget,
+            colorOutput,
+            controller.signal,
+            needsPngIntermediary ? 'png' : format,
+          ]
+          if (reference !== undefined || (!needsPngIntermediary && depth !== undefined) || (!needsPngIntermediary && format === 'jpeg')) {
+            batchArgs.push(
+              undefined,
+              reference,
+              needsPngIntermediary ? undefined : depth,
+              !needsPngIntermediary && format === 'jpeg' ? jpegQuality : undefined,
+            )
+          }
+          let part = await exportRasterBatch(...batchArgs)
+          if (needsPostTranscode && (format === 'png' || format === 'jpeg' || format === 'webp')) {
+            part = await Promise.all(part.map(async (asset) => {
+              const transcoded = await transcodePngBlob(asset.blob, format, asset.scale, {
+                ...rasterOpts,
+                ...(gamut === 'display-p3' ? { colorSpace: 'display-p3' as const } : {}),
+              })
+              if (transcoded.usedLosslessFallback) webpFallback = true
+              return {
+                ...asset,
+                name: format === 'png' ? asset.name : asset.name.replace(/\.png$/i, format === 'jpeg' ? '.jpg' : '.webp'),
+                blob: transcoded.blob,
+              }
+            }))
+          }
+          if (dimTag) {
+            part = part.map(asset => ({ ...asset, name: renameDimensionScaleAsset(asset.name, dimTag) }))
+          }
+          collected.push(...part)
+        }
+        if (multiplierScales.length) {
+          await renderScales([...multiplierScales], targetForExport)
+        }
+        if (dims.length) {
+          const baseBounds = exportModule.rasterExportBounds(document, page, targetForExport, format)
+          for (const dim of dims) {
+            const resolvedScale = sketchExportScale(dim, baseBounds)
+            if (!Number.isFinite(resolvedScale) || resolvedScale < 0.001 || resolvedScale > 128) {
+              throw new Error(tx(`尺寸约束 ${dim.value}${dim.unit} 换算倍率超出 0.001–128 范围`, `Size constraint ${dim.value}${dim.unit} resolves outside the 0.001–128 scale range.`))
+            }
+            const fittedTarget = fitSketchExport(targetForExport, dim, exportModule.MAX_RASTER_BATCH_PIXELS)
+            await renderScales([resolvedScale], fittedTarget, dim)
+          }
+        }
+        return collected
+      }
+
       if (artboardIds.length) {
         const { rasterExportBounds, MAX_RASTER_BATCH_PIXELS } = exportModule
         let totalPixels = 0
         for (const id of artboardIds) {
-          const bounds = rasterExportBounds(document, page, { kind: 'selection', nodeIds: [id] })
+          const boardTarget: ExportTarget = { kind: 'selection', nodeIds: [id] }
+          const bounds = rasterExportBounds(document, page, boardTarget, format)
           for (const scale of sortedScales) {
             const { width, height } = exportPixelSize(bounds, scale)
+            totalPixels += width * height
+            if (totalPixels > MAX_RASTER_BATCH_PIXELS)
+              throw new Error(tx('画板合计超出导出像素预算', 'The selected artboards exceed the export pixel budget'))
+          }
+          for (const dim of dimensionScales) {
+            const resolvedScale = sketchExportScale(dim, bounds)
+            if (!Number.isFinite(resolvedScale) || resolvedScale < 0.001 || resolvedScale > 128) {
+              throw new Error(tx(`尺寸约束 ${dim.value}${dim.unit} 换算倍率超出 0.001–128 范围`, `Size constraint ${dim.value}${dim.unit} resolves outside the 0.001–128 scale range.`))
+            }
+            const { width, height } = exportPixelSize(bounds, resolvedScale)
             totalPixels += width * height
             if (totalPixels > MAX_RASTER_BATCH_PIXELS)
               throw new Error(tx('画板合计超出导出像素预算', 'The selected artboards exceed the export pixel budget'))
@@ -922,9 +1150,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           const artboardTarget: ExportTarget = {
             kind: 'selection',
             nodeIds: [id],
-            ...(transparentBackground ? { transparentBackground: true } : {}),
+            ...(transparentBackground && format !== 'jpeg' ? { transparentBackground: true } : {}),
           }
-          const part = await exportRasterBatch(document, page, sortedScales, artboardTarget, colorOutput, controller.signal, 'png', undefined, reference, depth)
+          const part = await runTargetRaster(artboardTarget, sortedScales, dimensionScales)
           if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
           artboardResults.push(...part)
         }
@@ -934,7 +1162,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           urls.current.push(url)
           return {
             name: uniqueExportPath(asset.name, usedArtboardNames),
-            url, blob: asset.blob, width: asset.width, height: asset.height, scale: asset.scale, pdf: false, pdfVector: false,
+            url, blob: asset.blob, width: asset.width, height: asset.height, scale: asset.scale, pdf: format === 'pdf', pdfVector: false,
           }
         })
         trace.result(ActionOutcome.observed)
@@ -943,53 +1171,21 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         if (saveImmediately) {
           await saveGeneratedAssets(next)
         } else {
-          setStatus(tx(`已生成 ${next.length} 个画板 PNG`, `Generated ${next.length} artboard PNG file${next.length === 1 ? '' : 's'}.`))
+          const label = artboardBatchFormatLabel(format)
+          setStatus(webpFallback
+            ? tx(`已生成 ${next.length} 个画板 WebP（当前环境不支持有损 WebP 编码，已回退为无损 WebP）`, `Generated ${next.length} artboard WebP file${next.length === 1 ? '' : 's'} (lossy WebP unavailable; fell back to lossless).`)
+            : tx(`已生成 ${next.length} 个画板 ${label}`, `Generated ${next.length} artboard ${label} file${next.length === 1 ? '' : 's'}.`))
         }
         return
       }
-      const rasterOpts = { jpegQuality, jpegMatteColor: effectiveJpegMatteColor, webpLossless, webpQuality }
-      const customJpeg = format === 'jpeg' && needsCustomJpegTranscode(rasterOpts)
-      const customWebp = format === 'webp' && needsLossyWebpTranscode(rasterOpts)
-      const needsPngIntermediary = customJpeg || customWebp
-      const batchArgs: Parameters<typeof exportRasterBatch> = [
-        document,
-        page,
-        sortedScales,
-        target,
-        colorOutput,
-        controller.signal,
-        needsPngIntermediary ? 'png' : format,
-      ]
-      if (reference !== undefined || (!needsPngIntermediary && depth !== undefined) || (!needsPngIntermediary && format === 'jpeg')) {
-        batchArgs.push(
-          undefined,
-          reference,
-          needsPngIntermediary ? undefined : depth,
-          !needsPngIntermediary && format === 'jpeg' ? jpegQuality : undefined,
-        )
-      }
-      let results = await exportRasterBatch(...batchArgs)
-      let webpFallback = false
-      if (needsPngIntermediary && (format === 'jpeg' || format === 'webp')) {
-        results = await Promise.all(results.map(async (asset) => {
-          const transcoded = await transcodePngBlob(asset.blob, format, asset.scale, {
-            ...rasterOpts,
-            ...(gamut === 'display-p3' ? { colorSpace: 'display-p3' as const } : {}),
-          })
-          if (transcoded.usedLosslessFallback) webpFallback = true
-          return {
-            ...asset,
-            name: asset.name.replace(/\.png$/i, format === 'jpeg' ? '.jpg' : '.webp'),
-            blob: transcoded.blob,
-          }
-        }))
-      }
+      const results = await runTargetRaster(target, sortedScales, dimensionScales)
       if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
+      const usedNames = new Set<string>()
       const next: Asset[] = results.map((asset) => {
         const url = URL.createObjectURL(asset.blob)
         urls.current.push(url)
         return {
-          name: asset.name,
+          name: uniqueExportPath(asset.name, usedNames),
           url,
           blob: asset.blob,
           width: asset.width,
@@ -1268,6 +1464,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           selectedSliceId,
           hasGroup: Boolean(selectedSliceInfo?.hasGroup),
           groupOnly: sliceGroupOnly,
+          includedLayerIds: selectedSliceInfo && sliceSpecifiedOnly ? sliceIncludedIds : undefined,
           backgroundColor: sliceUseBg ? normalizeMatteHex(sliceBgColor) : undefined,
           format,
           figmaMode: uiMode === 'figma',
@@ -1278,7 +1475,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       ? { ...target, transparentBackground: true }
       : target
     return withTransparency ? withExportTrim(withTransparency) : null
-  }, [kind, separateArtboardsActive, checkedArtboards, padding, region, s.doc, s.selection, uiMode, selectedSliceTransform, selectedSliceId, selectedSliceInfo, sliceGroupOnly, sliceUseBg, sliceBgColor, transparentBackground, format, showTrimTransparentPixels, trimTransparentPixels])
+  }, [kind, separateArtboardsActive, checkedArtboards, padding, region, s.doc, s.selection, uiMode, selectedSliceTransform, selectedSliceId, selectedSliceInfo, sliceGroupOnly, sliceSpecifiedOnly, sliceIncludedIds, sliceUseBg, sliceBgColor, transparentBackground, format, showTrimTransparentPixels, trimTransparentPixels])
   const previewColorOutput = useMemo(
     () => ({ space: gamut, toneMap: 'clip' as const }),
     [gamut],
@@ -1364,7 +1561,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     <>
     {pickCanvas && <ExportRegionPicker editor={editor} canvas={pickCanvas} english={locale==='en'} onCancel={stopPicking} onPick={box=>{
       setRegion({x:String(box.x),y:String(box.y),width:String(box.width),height:String(box.height)})
-      setSelectedSliceId('');setSliceGroupOnly(false);setSliceUseBg(false)
+      setSelectedSliceId('');setSliceGroupOnly(false);setSliceSpecifiedOnly(false);setSliceIncludedIds([]);setSliceUseBg(false)
       setKind('slice');stopPicking();release();setAssets([]);setStatus('')
     }}/>}
     <div className="feature-backdrop" style={pickCanvas ? { visibility: 'hidden' } : undefined}
@@ -1481,6 +1678,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                         setSelectedSliceId(id)
                         if (!id) {
                           setSliceGroupOnly(false)
+                          setSliceSpecifiedOnly(false)
+                          setSliceIncludedIds([])
                           setSliceUseBg(false)
                           return
                         }
@@ -1493,7 +1692,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                           width: String(target.bounds.width),
                           height: String(target.bounds.height),
                         })
-                        setSliceGroupOnly(readSliceExportGroupContentsOnly(s.doc, sliceNode))
+                        const sliceMode = readSliceLayerMode(s.doc, sliceNode)
+                        setSliceGroupOnly(sliceMode === 1)
+                        setSliceSpecifiedOnly(sliceMode === 2)
+                        setSliceIncludedIds(readSliceIncludedLayerIds(s.doc, sliceNode))
                         const bg = readSliceBackgroundColor(s.doc, sliceNode)
                         setSliceUseBg(Boolean(bg))
                         if (bg) setSliceBgColor(normalizeMatteHex(bg))
@@ -1515,6 +1717,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                           if (selectedSliceId) {
                             setSelectedSliceId('')
                             setSliceGroupOnly(false)
+                            setSliceSpecifiedOnly(false)
+                            setSliceIncludedIds([])
                             setSliceUseBg(false)
                           }
                         }}
@@ -1535,11 +1739,30 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                         disabled={busy || !selectedSliceInfo.hasGroup}
                         checked={sliceGroupOnly && selectedSliceInfo.hasGroup}
                         onChange={(event) => {
-                          setSliceGroupOnly(event.target.checked)
+                          const checked = event.target.checked
+                          setSliceGroupOnly(checked)
+                          if (checked) setSliceSpecifiedOnly(false)
                           release(); setAssets([]); setStatus('')
                         }}
                       />
                       <span>{tx('仅导出组内内容', 'Export group contents only')}</span>
+                    </label>
+                  )}
+                  {selectedSliceInfo && (
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                      <input
+                        type="checkbox"
+                        aria-label={tx('仅导出指定图层', 'Export specified layers only')}
+                        disabled={busy}
+                        checked={sliceSpecifiedOnly}
+                        onChange={(event) => {
+                          const checked = event.target.checked
+                          setSliceSpecifiedOnly(checked)
+                          if (checked) setSliceGroupOnly(false)
+                          release(); setAssets([]); setStatus('')
+                        }}
+                      />
+                      <span>{tx('仅导出指定图层', 'Export specified layers only')}</span>
                     </label>
                   )}
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
@@ -1567,13 +1790,46 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                     )}
                   </label>
                 </div>
+                {selectedSliceInfo && sliceSpecifiedOnly && (
+                  <div
+                    role="group"
+                    data-testid="export-panel-slice-included-layers"
+                    aria-label={tx('切片包含的图层', 'Included slice layers')}
+                    style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '6px 8px', border: '1px solid var(--workspace-border)', borderRadius: 6, maxHeight: 132, overflowY: 'auto' }}
+                  >
+                    <span style={{ fontSize: 11, color: 'var(--workspace-muted)' }}>
+                      {tx(`已选 ${sliceIncludedIds.length} 个图层`, `${sliceIncludedIds.length} layer(s) selected`)}
+                    </span>
+                    {sliceCandidateLayers.map(item => (
+                      <label key={item.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, paddingLeft: Math.min(item.depth, 5) * 10 }}>
+                        <input
+                          type="checkbox"
+                          aria-label={tx(`切片包含图层 ${item.name}`, `Include slice layer ${item.name}`)}
+                          disabled={busy}
+                          checked={sliceIncludedIds.includes(item.id)}
+                          onChange={(event) => {
+                            const checked = event.target.checked
+                            setSliceIncludedIds(prev => checked ? [...prev, item.id] : prev.filter(id => id !== item.id))
+                            release(); setAssets([]); setStatus('')
+                          }}
+                        />
+                        <span>{item.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </fieldset>
 
-          {(previewTarget || separateArtboardsActive) && format !== 'sketch' && format !== 'fig' && format !== 'fd' && format !== 'svg' && format !== 'pdf-vector' && (
+          {(() => {
+            const showLivePreviewCard = (previewTarget || separateArtboardsActive) &&
+              format !== 'sketch' && format !== 'fig' && format !== 'fd' && format !== 'svg' && format !== 'pdf-vector'
+            const showArtboardChecklist = uiMode === 'sketch' && artboardFormatSupported && kind === 'page' && artboards.length > 0
+            if (!showLivePreviewCard && !showArtboardChecklist) return null
+            return (
             <div className="dialog-card export-preview-card">
-              {previewTarget ? (
+              {showLivePreviewCard && (previewTarget ? (
                 <ExportLivePreview
                   doc={s.doc}
                   pageId={s.page}
@@ -1596,8 +1852,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   <span className="export-live-preview-empty" aria-hidden="true" />
                   <figcaption>{tx('请勾选至少一个画板', 'Choose at least one artboard')}</figcaption>
                 </figure>
-              )}
-              {uiMode === 'sketch' && format === 'png' && kind === 'page' && !!artboards.length && (
+              ))}
+              {showArtboardChecklist && (
                 <fieldset className="export-artboard-grid" disabled={busy}>
                   <legend>{tx('画板', 'Artboards')}</legend>
                   <label className="check-row">
@@ -1623,7 +1879,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 </fieldset>
               )}
             </div>
-          )}
+            )
+          })()}
 
           {kind === 'assets' && <Suspense fallback={<p role="status">{tx('正在读取导出预设…', 'Loading export presets…')}</p>}><AllAssetsExport editor={editor} selectionOnly={selectionPresets} onClose={onClose} /></Suspense>}
 
@@ -1817,6 +2074,64 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                       onBlur={() => setJpegMatteColor(normalizeMatteHex(jpegMatteColor))}
                     />
                   </div>
+                  <div className="dialog-row" style={{ gap: 12, flexWrap: 'wrap' }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                      <input
+                        type="checkbox"
+                        aria-label={tx('渐进式 JPG', 'Progressive JPG')}
+                        checked={progressiveJpeg}
+                        disabled={busy}
+                        onChange={event => {
+                          setProgressiveJpeg(event.target.checked)
+                          release(); setAssets([]); setStatus('')
+                        }}
+                      />
+                      <span>{tx('渐进式 JPG', 'Progressive JPG')}</span>
+                    </label>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                      <input
+                        type="checkbox"
+                        aria-label={tx('存储为 Web 所用格式', 'Save for the web')}
+                        checked={saveForWeb}
+                        disabled={busy}
+                        onChange={event => {
+                          setSaveForWeb(event.target.checked)
+                          release(); setAssets([]); setStatus('')
+                        }}
+                      />
+                      <span>{tx('存储为 Web 所用格式', 'Save for the web')}</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+              {format === 'png' && (
+                <div className="dialog-row" style={{ gap: 12, flexWrap: 'wrap', marginTop: 8 }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      aria-label={tx('交错 PNG', 'Interlace PNG')}
+                      checked={interlacePng}
+                      disabled={busy}
+                      onChange={event => {
+                        setInterlacePng(event.target.checked)
+                        release(); setAssets([]); setStatus('')
+                      }}
+                    />
+                    <span>{tx('交错 PNG', 'Interlace PNG')}</span>
+                  </label>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      aria-label={tx('存储为 Web 所用格式', 'Save for the web')}
+                      checked={saveForWeb}
+                      disabled={busy}
+                      onChange={event => {
+                        setSaveForWeb(event.target.checked)
+                        release(); setAssets([]); setStatus('')
+                      }}
+                    />
+                    <span>{tx('存储为 Web 所用格式', 'Save for the web')}</span>
+                  </label>
                 </div>
               )}
               {format === 'webp' && (
@@ -1833,6 +2148,19 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                       }}
                     />
                     <span>{tx('无损编码（默认精确 Rust VP8L）', 'Lossless encoding (default exact Rust VP8L)')}</span>
+                  </label>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      aria-label={tx('存储为 Web 所用格式', 'Save for the web')}
+                      checked={saveForWeb}
+                      disabled={busy}
+                      onChange={event => {
+                        setSaveForWeb(event.target.checked)
+                        release(); setAssets([]); setStatus('')
+                      }}
+                    />
+                    <span>{tx('存储为 Web 所用格式', 'Save for the web')}</span>
                   </label>
                   {!webpLossless && (
                     <div className="dialog-row" style={{ gap: 10, alignItems: 'center' }}>
@@ -1972,6 +2300,28 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 />
               </label>
             </div>
+            <div className="dialog-row" style={{ gap: 12, flexWrap: 'wrap', marginTop: 8 }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  aria-label={tx('包含 "id" 属性', 'Include "id" attribute')}
+                  checked={svgIncludeId}
+                  disabled={busy}
+                  onChange={e => setSvgIncludeId(e.target.checked)}
+                />
+                <span>{tx('包含 "id" 属性', 'Include "id" attribute')}</span>
+              </label>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  aria-label={tx('简化描边', 'Simplify stroke')}
+                  checked={svgSimplifyStroke}
+                  disabled={busy}
+                  onChange={e => setSvgSimplifyStroke(e.target.checked)}
+                />
+                <span>{tx('简化描边', 'Simplify stroke')}</span>
+              </label>
+            </div>
             {textMode === 'editable' && <label style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 11 }}><input type="checkbox" checked={embedFonts} onChange={e => setEmbedFonts(e.target.checked)} /><span>{tx(`嵌入本地字体（我确认拥有可编辑再分发授权；TTF/OTF 含内置字体总计不超过 ${Math.round(resourceLimits().maxDocumentFontTotalBytes / 1024 / 1024)} MiB；宿主可能忽略嵌入字体）`, `Embed local fonts (I confirm an editable redistribution license; TTF/OTF plus built-in fonts stay within ${Math.round(resourceLimits().maxDocumentFontTotalBytes / 1024 / 1024)} MiB; the host may ignore embedded fonts)`)}</span></label>}
             {textMode === 'editable' && !embedFonts && <p className="dialog-status-note">{tx('字体不会嵌入；缺失字体、回退和浏览器排版可能改变外观。高级文字样式需使用轮廓模式。', 'Fonts are not embedded. Missing fonts, fallback and browser layout can change the appearance. Advanced text styles need outline mode.')}</p>}
           </fieldset>}
@@ -1995,13 +2345,56 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   {scale}x
                 </label>
               ))}
+              {dimensionScales.map(dim => (
+                <label className="dialog-pill-check" key={`${dim.unit}:${dim.value}`}>
+                  <input
+                    type="checkbox"
+                    checked
+                    onChange={() =>
+                      setDimensionScales(prev => prev.filter(item => !(item.unit === dim.unit && item.value === dim.value)))
+                    }
+                  />
+                  {dim.value}{dim.unit}
+                </label>
+              ))}
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 'auto' }}>
-                <input style={{ width: 108 }} placeholder={tx('自定义倍率', 'Custom')} aria-label={tx('自定义导出倍率', 'Custom export scale')} type="number" min="0.001" max="128" step="any" value={customScale} onChange={e => setCustomScale(e.target.value)} />
+                <input
+                  style={{ width: 132 }}
+                  placeholder={tx('如 2x、100w、200h', 'e.g. 2x, 100w, 200h')}
+                  aria-label={tx('自定义导出倍率', 'Custom export scale')}
+                  type="text"
+                  inputMode="decimal"
+                  value={customScale}
+                  onChange={e => setCustomScale(e.target.value)}
+                />
                 <button type="button" className="dialog-btn" onClick={() => {
-                  const value = Number(customScale)
-                  if (!customScale.trim() || !Number.isFinite(value) || value < .001 || value > 128) { setStatus(tx('自定义倍率必须在 0.001–128 之间', 'Custom scale must be from 0.001 to 128.')); return }
-                  if (!scales.includes(value) && scales.length >= resourceLimits().maxExportScales) { const limit = resourceLimits().maxExportScales; setStatus(tx(`最多选择 ${limit} 个导出倍率`, `Choose at most ${limit} export scales.`)); return }
-                  setScales([...new Set([...scales, value])]); setCustomScale(''); setStatus('')
+                  const maxSide = resourceLimits().maxExportSide
+                  const parsed = parseExportScaleInput(customScale, maxSide)
+                  if (!parsed.ok) {
+                    setStatus(parsed.reason === 'invalid_dimension'
+                      ? tx(`宽/高约束必须为 1–${maxSide} 的整数（如 100w、200h）`, `Width/height constraints must be integers from 1 to ${maxSide} (e.g. 100w, 200h).`)
+                      : tx('自定义倍率必须在 0.001–128 之间，或输入 100w / 200h', 'Custom scale must be from 0.001 to 128, or enter 100w / 200h.'))
+                    return
+                  }
+                  const limit = resourceLimits().maxExportScales
+                  if (parsed.size.unit === 'x') {
+                    const value = parsed.size.value
+                    if (!scales.includes(value) && scales.length + dimensionScales.length >= limit) {
+                      setStatus(tx(`最多选择 ${limit} 个导出倍率`, `Choose at most ${limit} export scales.`))
+                      return
+                    }
+                    setScales([...new Set([...scales, value])])
+                  } else {
+                    const nextDim: ExportDimensionScale = { unit: parsed.size.unit, value: parsed.size.value }
+                    const exists = dimensionScales.some(item => item.unit === nextDim.unit && item.value === nextDim.value)
+                    if (!exists && scales.length + dimensionScales.length >= limit) {
+                      setStatus(tx(`最多选择 ${limit} 个导出倍率`, `Choose at most ${limit} export scales.`))
+                      return
+                    }
+                    if (!exists) setDimensionScales([...dimensionScales, nextDim])
+                  }
+                  setCustomScale('')
+                  setStatus('')
                 }}>{tx('添加倍率', 'Add scale')}</button>
               </div>
             </div>
@@ -2269,13 +2662,13 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
               <button
                 type="button"
                 className="dialog-btn"
-                disabled={busy || (format === 'pdf-vector' && vectorPdfBlocked) || (format !== 'pdf-vector' && format !== 'svg' && !scales.length)}
+                disabled={busy || (format === 'pdf-vector' && vectorPdfBlocked) || (format !== 'pdf-vector' && format !== 'svg' && !hasSelectedScale)}
                 onClick={() => void generate(false)}
               >
                 {tx(`生成 ${format === 'pdf-vector' ? 'PDF（矢量）' : format.toUpperCase()}`, `Preview ${format === 'pdf-vector' ? 'vector PDF' : format.toUpperCase()}`)}
               </button>
             )}
-            <button type="button" className="dialog-btn primary" disabled={busy || (format === 'pdf-vector' && vectorPdfBlocked) || (format==='sketch' ? kind==='selection' && !s.selection.length : format==='fig' || format==='fd' ? kind==='selection' && !s.selection.length : format !== 'pdf-vector' && format !== 'svg' && !scales.length)} onClick={() => void generate(hasNativeSave && format !== 'sketch' && format !== 'fig' && format !== 'fd')}>
+            <button type="button" className="dialog-btn primary" disabled={busy || (format === 'pdf-vector' && vectorPdfBlocked) || (format==='sketch' ? kind==='selection' && !s.selection.length : format==='fig' || format==='fd' ? kind==='selection' && !s.selection.length : format !== 'pdf-vector' && format !== 'svg' && !hasSelectedScale)} onClick={() => void generate(hasNativeSave && format !== 'sketch' && format !== 'fig' && format !== 'fd')}>
               {format==='sketch'
                 ? kind==='page' ? tx('导出页面为 Sketch…','Export page as Sketch…') : tx('导出选区为 Sketch…','Export selection as Sketch…')
                 : format==='fig'
@@ -2283,7 +2676,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   : format==='fd'
                     ? tx('导出为 .fd…','Export as .fd…')
                     : hasNativeSave
-                    ? (format !== 'pdf-vector' && format !== 'svg' && scales.length > 1 && hasNativeFolder
+                    ? (((format !== 'pdf-vector' && format !== 'svg' && scales.length + dimensionScales.length > 1) || (separateArtboardsActive && checkedArtboards.length > 1)) && hasNativeFolder
                         ? tx(`导出 ${format.toUpperCase()} 到文件夹…`, `Export ${format.toUpperCase()} to folder…`)
                         : tx(`导出并保存 ${format === 'pdf-vector' ? 'PDF（矢量）' : format.toUpperCase()}…`, `Export & Save ${format === 'pdf-vector' ? 'vector PDF' : format.toUpperCase()}…`))
                     : tx(`生成 ${format === 'pdf-vector' ? 'PDF（矢量）' : format.toUpperCase()}`, `Export ${format === 'pdf-vector' ? 'vector PDF' : format.toUpperCase()}`)}

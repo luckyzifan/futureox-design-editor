@@ -95,6 +95,12 @@ import { usePropertyText } from './property-interface-messages'
 import { useInterfacePreferences } from './interface-preference'
 import { breakOpenPageMaskChain } from './shape-creation'
 import { createSliceFromLayer, slicePlacementBlocked } from './slice-from-layer'
+import {
+  pageCandidateSliceLayers,
+  readSliceIncludedLayerIds,
+  readSliceLayerMode,
+  setSliceLayerMode,
+} from './slice-export-layers'
 
 type Preview = { name: string; url: string; blob: Blob; pdf: boolean; pdfVector: boolean; tiff: boolean; heic: boolean }
 
@@ -171,7 +177,16 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
     : sketchWebpOptions.length === 0 || sketchWebpOptions.every(option => option.webpLossless)
   const webpQuality = figmaMode ? figmaWebpQuality : (sketchWebpOptions[0]?.webpQuality ?? 90)
   const sliceGroupParent = node.kind === 'slice' ? sliceParentContainerId(editor.state.doc, node.id) : undefined
-  const sliceGroupOnly = node.kind === 'slice' ? readSliceExportGroupContentsOnly(editor.state.doc, node) : false
+  const sliceLayerMode = node.kind === 'slice' ? readSliceLayerMode(editor.state.doc, node) : 0
+  const sliceGroupOnly = node.kind === 'slice' && sliceLayerMode === 1
+  const sliceSpecifiedOnly = node.kind === 'slice' && sliceLayerMode === 2
+  const sliceIncludedIds = node.kind === 'slice' ? readSliceIncludedLayerIds(editor.state.doc, node) : []
+  const sliceCandidateLayers = useMemo(
+    () => (!figmaMode && node.kind === 'slice' && sliceSpecifiedOnly
+      ? pageCandidateSliceLayers(editor.state.doc, editor.state.page, node.id)
+      : []),
+    [figmaMode, node.kind, node.id, sliceSpecifiedOnly, editor.state.doc, editor.state.page],
+  )
   const sliceBgColor = node.kind === 'slice' ? readSliceBackgroundColor(editor.state.doc, node) : undefined
   const managed=!!editor.state.doc.colorManagement
   const explicit=managed && subtreeNeedsExplicitColorEncoding(editor.state.doc, node.id)
@@ -497,7 +512,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           pdfRasterScale: format === 'pdf-vector' ? exportPdfQualityScale(rowOpts.pdfQuality) : undefined,
         }
         const rawAsset = format==='svg' && approximate
-          ? compatibleSketchSvg(document,request.page,fitted,scale,rowOpts.svgCompression)
+          ? compatibleSketchSvg(document,request.page,fitted,scale,rowOpts.svgCompression,rowOpts.svgIncludeId)
           : await exportImage(document, request.page, (customJpeg || customWebp) ? 'png' : format, scale, colorOutput, request.signal, fitted, runOptions)
         let blob = rawAsset.blob
         const svgGzip = format === 'svg' && rowOpts.svgCompression === 'gzip'
@@ -685,6 +700,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
               if (!commitPendingEdits(editor)) return
               editor.updateProperties([node.id], (target, doc) => {
                 setSliceExportGroupContentsOnly(doc, target, checked)
+                if (checked) setSliceLayerMode(doc, target, 1)
               }, '修改切片组内容导出')
             }}
           />
@@ -694,6 +710,88 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           <p className="muted" style={{ margin: 0, fontSize: 11 }}>
             {en ? 'Place slice inside a group or frame to isolate group contents.' : '将切片放入编组或画框内即可启用「仅导出组内内容」。'}
           </p>
+        )}
+        <label className="check-row">
+          <input
+            type="checkbox"
+            aria-label={en ? 'Export specified layers only' : '仅导出指定图层'}
+            checked={sliceSpecifiedOnly}
+            disabled={busy || exportLocked}
+            onChange={event => {
+              const checked = event.currentTarget.checked
+              if (!commitPendingEdits(editor)) return
+              editor.updateProperties([node.id], (target, doc) => {
+                setSliceLayerMode(doc, target, checked ? 2 : 0)
+              }, '修改切片指定图层导出')
+            }}
+          />
+          {en ? 'Export specified layers only' : '仅导出指定图层'}
+        </label>
+        {sliceSpecifiedOnly && (
+          <div
+            className="slice-included-layers"
+            data-testid="slice-included-layers-list"
+            role="group"
+            aria-label={en ? 'Included layers' : '切片包含的图层'}
+            style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 16 }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11 }}>
+              <span className="muted">
+                {en ? `${sliceIncludedIds.length} selected` : `已选 ${sliceIncludedIds.length} 个图层`}
+              </span>
+              {sliceIncludedIds.length > 0 && (
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={busy || exportLocked}
+                  onClick={() => {
+                    if (!commitPendingEdits(editor)) return
+                    editor.updateProperties([node.id], (target, doc) => {
+                      setSliceLayerMode(doc, target, 2, [])
+                    }, '清空切片指定图层')
+                  }}
+                >
+                  {en ? 'Clear' : '清空'}
+                </button>
+              )}
+            </div>
+            {sliceCandidateLayers.length === 0 ? (
+              <p className="muted" style={{ margin: 0, fontSize: 11 }}>
+                {en ? 'No selectable layers on this page.' : '当前页面没有可指定的图层。'}
+              </p>
+            ) : (
+              <div style={{ maxHeight: 140, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 3 }}>
+                {sliceCandidateLayers.map(item => {
+                  const included = sliceIncludedIds.includes(item.id)
+                  return (
+                    <label
+                      key={item.id}
+                      className="check-row"
+                      style={{ paddingLeft: Math.min(item.depth, 5) * 10, fontSize: 11 }}
+                    >
+                      <input
+                        type="checkbox"
+                        aria-label={en ? `Include layer ${item.name}` : `包含图层 ${item.name}`}
+                        checked={included}
+                        disabled={busy || exportLocked}
+                        onChange={event => {
+                          const checked = event.currentTarget.checked
+                          if (!commitPendingEdits(editor)) return
+                          const nextIds = checked
+                            ? [...sliceIncludedIds, item.id]
+                            : sliceIncludedIds.filter(id => id !== item.id)
+                          editor.updateProperties([node.id], (target, doc) => {
+                            setSliceLayerMode(doc, target, 2, nextIds)
+                          }, '修改切片指定图层')
+                        }}
+                      />
+                      <span>{item.name}</span>
+                    </label>
+                  )
+                })}
+              </div>
+            )}
+          </div>
         )}
         <label className="check-row" style={{ gap: 6 }}>
           <input
@@ -966,7 +1064,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
                 onChange={e => patchRow({ contentsOnly: e.currentTarget.checked })} />
               {en ? 'Ignore overlapping layers' : '忽略重叠图层'}
             </label>}
-            {node.kind === 'text' && supportsLayerRasterRegion(setting.format) && <label className="check-row">
+            {node.kind !== 'slice' && supportsLayerRasterRegion(setting.format) && <label className="check-row">
               <input type="checkbox" checked={rowOptions.useAbsoluteBounds} disabled={busy || exportLocked}
                 onChange={e => patchRow({ useAbsoluteBounds: e.currentTarget.checked })} />
               {en ? 'Include bounding box' : '包含边界框'}
