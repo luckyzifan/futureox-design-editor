@@ -221,7 +221,7 @@ pub(super) fn sketch_save_metadata(path: &Path, bytes: u64) -> Value {
 // Include them in the same bounded closure as the default symbol. Otherwise
 // a cold-but-present replacement can be mistaken for a stale historical ID.
 fn instance_symbols(layer: &Value, symbols: &mut HashSet<String>) {
-    if let Some(id) = layer["symbolID"].as_str() {
+    if let Some(id) = layer["symbolID"].as_str().filter(|id| !id.is_empty()) {
         symbols.insert(id.to_owned());
     }
     if let Some(values) = layer["overrideValues"].as_array() {
@@ -651,17 +651,23 @@ pub(super) fn import_source_roots(
     ]);
     let mut entries = BTreeMap::new();
     // File-backed embedded fonts belong to the same bounded archive workset as images.
+    // Only extract fonts referenced by this window (or all fonts when conservative
+    // decoding is needed, e.g. legacy archivedAttributedString / textModel).
     let mut resources = images;
-    for reference in document
-        .get("fontReferences")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let data = &reference["fontData"];
-        if data["_class"] == "MSJSONFileReference" && data["_ref_class"] == "MSFontData" {
-            if let Some(path) = data["_ref"].as_str().filter(|p| p.starts_with("fonts/")) {
-                resources.insert(path.to_owned());
+    if let Some(needed_fonts) = interop::needed_sketch_font_archive_paths(document, &pages) {
+        resources.extend(needed_fonts);
+    } else {
+        for reference in document
+            .get("fontReferences")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let data = &reference["fontData"];
+            if data["_class"] == "MSJSONFileReference" && data["_ref_class"] == "MSFontData" {
+                if let Some(path) = data["_ref"].as_str().filter(|p| p.starts_with("fonts/")) {
+                    resources.insert(path.to_owned());
+                }
             }
         }
     }
@@ -2529,5 +2535,25 @@ mod tests {
         assert_eq!(value["style"]["fills"].as_array().unwrap().len(), 2);
         assert_eq!(value["style"]["fills"][0]["isEnabled"], false);
         assert_eq!(value["frame"]["width"], 20);
+    }
+    #[test]
+    fn root_facts_ignores_empty_symbol_id_slots() {
+        let root = json!({
+            "_class": "artboard",
+            "do_objectID": "AB-1",
+            "layers": [
+                {"_class": "symbolInstance", "do_objectID": "I-EMPTY", "symbolID": "", "isVisible": false},
+                {"_class": "symbolInstance", "do_objectID": "I-REAL", "symbolID": "SYM-1", "isVisible": true,
+                 "overrideValues": [
+                     {"_class": "overrideValue", "overrideName": "N1_symbolID", "value": ""},
+                     {"_class": "overrideValue", "overrideName": "N2_symbolID", "value": "SYM-2"}
+                 ]}
+            ]
+        });
+        let facts = RootFacts::scan(&root);
+        assert!(!facts.symbols.contains(""));
+        assert!(facts.symbols.contains("SYM-1"));
+        assert!(facts.symbols.contains("SYM-2"));
+        assert_eq!(facts.symbols.len(), 2);
     }
 }

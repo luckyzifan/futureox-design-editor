@@ -157,15 +157,16 @@ pub(super) fn import_fig_via_converter_at(
     import_sketch_report(&sketch_bytes)
 }
 
-/// Model per-vertex `cornerRadius` (and smooth corners) on closed Sketch
-/// `shapePath` layers by filleting straight corners in node-local pixel space
-/// and mapping the resulting cubic Bezier contour back to normalized coordinates
-/// (#4655). Preserves curved edges verbatim on mixed paths.
+/// Model per-vertex `cornerRadius` (and smooth corners) on closed or open
+/// Sketch `shapePath` layers by filleting straight corners in node-local pixel
+/// space and mapping the resulting cubic Bezier contour back to normalized
+/// coordinates (#4655, #6750). Preserves curved edges verbatim on mixed paths.
 pub(super) fn fillet_sketch_shape_path(
     network: &crate::scene::Network,
     corner_radii: &[f64],
     size: [f64; 2],
     smoothing: f64,
+    is_open: bool,
 ) -> Option<crate::scene::Network> {
     let n = network.vertices.len();
     if n < 3
@@ -199,11 +200,19 @@ pub(super) fn fillet_sketch_shape_path(
         |idx: usize| network.edges[idx].c1.is_none() && network.edges[idx].c2.is_none();
 
     for i in 0..n {
-        let prev = (i + n - 1) % n;
-        let next = (i + 1) % n;
-        let r = corner_radii[i];
         let at_norm = crate::math::Point::new(network.vertices[i].x, network.vertices[i].y);
         let outgoing = &network.edges[i];
+        if is_open && (i == 0 || i + 1 == n) {
+            if i == 0 {
+                segs.push((at_norm, outgoing.c1, outgoing.c2));
+            } else {
+                segs.push((at_norm, None, None));
+            }
+            continue;
+        }
+        let prev = if is_open { i - 1 } else { (i + n - 1) % n };
+        let next = if is_open { i + 1 } else { (i + 1) % n };
+        let r = corner_radii[i];
         if !r.is_finite() || r <= 1e-6 || !is_straight_edge(prev) || !is_straight_edge(i) {
             segs.push((at_norm, outgoing.c1, outgoing.c2));
             continue;
@@ -227,16 +236,14 @@ pub(super) fn fillet_sketch_shape_path(
             continue;
         }
         let spread = 1. + smoothing;
-        let max_prev = if corner_radii[prev] > 1e-6 && is_straight_edge((prev + n - 1) % n) {
-            l1 * 0.5
-        } else {
-            l1
-        };
-        let max_next = if corner_radii[next] > 1e-6 && is_straight_edge((next + 1) % n) {
-            l2 * 0.5
-        } else {
-            l2
-        };
+        let prev_rounded = (!is_open || prev > 0)
+            && corner_radii[prev] > 1e-6
+            && is_straight_edge(if is_open { prev - 1 } else { (prev + n - 1) % n });
+        let next_rounded = (!is_open || next + 1 < n)
+            && corner_radii[next] > 1e-6
+            && is_straight_edge(next);
+        let max_prev = if prev_rounded { l1 * 0.5 } else { l1 };
+        let max_next = if next_rounded { l2 * 0.5 } else { l2 };
         let distance = (r * spread / half.tan()).min(max_prev).min(max_next);
         if !distance.is_finite() || distance <= 1e-9 {
             segs.push((at_norm, outgoing.c1, outgoing.c2));
@@ -309,16 +316,33 @@ pub(super) fn fillet_sketch_shape_path(
         Option<crate::math::Point>,
     )> = Vec::with_capacity(segs.len());
     let total = segs.len();
-    for i in 0..total {
-        let (p, c1, c2) = segs[i];
-        let next_p = segs[(i + 1) % total].0;
-        if c1.is_none() && c2.is_none() && (next_p.x - p.x).hypot(next_p.y - p.y) < 1e-9 {
-            continue;
+    if is_open {
+        for i in 0..total.saturating_sub(1) {
+            let (p, c1, c2) = segs[i];
+            let next_p = segs[i + 1].0;
+            if c1.is_none() && c2.is_none() && (next_p.x - p.x).hypot(next_p.y - p.y) < 1e-9 {
+                continue;
+            }
+            cleaned.push((p, c1, c2));
         }
-        cleaned.push((p, c1, c2));
-    }
-    if cleaned.len() < 3 {
-        return None;
+        if let Some(&last) = segs.last() {
+            cleaned.push(last);
+        }
+        if cleaned.len() < 2 {
+            return None;
+        }
+    } else {
+        for i in 0..total {
+            let (p, c1, c2) = segs[i];
+            let next_p = segs[(i + 1) % total].0;
+            if c1.is_none() && c2.is_none() && (next_p.x - p.x).hypot(next_p.y - p.y) < 1e-9 {
+                continue;
+            }
+            cleaned.push((p, c1, c2));
+        }
+        if cleaned.len() < 3 {
+            return None;
+        }
     }
     let m = cleaned.len();
     let vertices = cleaned
@@ -348,4 +372,113 @@ pub(super) fn fillet_sketch_shape_path(
         curve_modes: None,
         fill_rule: network.fill_rule.clone(),
     })
+}
+
+/// Apply per-vertex corner radii to a closed or open Sketch `shapePath` network,
+/// attaching editable `corner_source` for closed polygons and cubic Bezier
+/// fillets (with round-trip `sketchSourceRoundedPath`) for open or mixed paths.
+pub(super) fn apply_sketch_shape_path_corners(
+    node: &mut crate::scene::Node,
+    mut network: crate::scene::Network,
+    points: &[serde_json::Value],
+    corner_radii: &[f64],
+    any_corner_radius: bool,
+    is_open: bool,
+    import_lossy: &mut Vec<String>,
+) {
+    let mut corners_modeled = false;
+    let closed_ring = !is_open
+        && node.width > 1e-6
+        && node.height > 1e-6
+        && points.len() >= 3
+        && network.vertices.len() == network.edges.len()
+        && corner_radii
+            .iter()
+            .all(|radius| radius.is_finite() && (0. ..=1e7).contains(radius));
+    // A native Sketch shapePath keeps its authored anchor count. Model closed
+    // per-point radii as editable cornerSource geometry (4 points + radii +
+    // curveModes) instead of baking fillets into extra zero-radius points.
+    if any_corner_radius && closed_ring && node.smoothing.is_finite() {
+        let mut pixel_network = network.clone();
+        for vertex in &mut pixel_network.vertices {
+            vertex.x *= node.width;
+            vertex.y *= node.height;
+        }
+        for edge in &mut pixel_network.edges {
+            for handle in [&mut edge.c1, &mut edge.c2].into_iter().flatten() {
+                handle.x *= node.width;
+                handle.y *= node.height;
+            }
+        }
+        let smoothing = node.smoothing.clamp(0., 1.);
+        let smoothings = vec![smoothing; pixel_network.vertices.len()];
+        if let Ok(Some(mut geometry)) =
+            crate::fig_geometry::corner_geometry(&pixel_network, corner_radii, &smoothings)
+        {
+            geometry.corner_source = Some(
+                crate::vector_geometry::CornerSource {
+                    network: pixel_network,
+                    radii: corner_radii.to_vec(),
+                    smoothing,
+                    smoothings: None,
+                    scale: [1., 1.],
+                }
+                .into(),
+            );
+            node.vector_geometry = Some(geometry.into());
+            node.network = None;
+            node.bindings
+                .remove(concat!("sketch", "NormalizedCoordinates"));
+            corners_modeled = true;
+        }
+    }
+    if !corners_modeled {
+        // On an open polyline, endpoints (index 0 and len - 1) have only one
+        // incident segment and form no geometric corner in Sketch.
+        let has_effective_corner = if is_open {
+            corner_radii.len() >= 3
+                && corner_radii[1..corner_radii.len() - 1]
+                    .iter()
+                    .any(|&r| r.is_finite() && r > 1e-6)
+        } else {
+            any_corner_radius
+        };
+        if has_effective_corner
+            && node.width > 1e-6
+            && node.height > 1e-6
+            && points.len() >= 3
+            && let Some(filleted) = fillet_sketch_shape_path(
+                &network,
+                corner_radii,
+                [node.width, node.height],
+                node.smoothing,
+                is_open,
+            )
+        {
+            if let Ok(raw_points) = serde_json::to_string(points)
+                && let Ok(sig) = serde_json::to_string(&filleted)
+            {
+                node.bindings.insert(
+                    concat!("sketch", "SourceRoundedPath").into(),
+                    serde_json::json!({"points": raw_points, "network": sig}).to_string(),
+                );
+            }
+            network = filleted;
+            corners_modeled = true;
+        } else if is_open && any_corner_radius && !has_effective_corner {
+            // Endpoint-only cornerRadius on an open path has no geometric bend;
+            // keep POINT_CORNER_RADII for lossless round-trip without false lossy warning.
+            corners_modeled = true;
+        }
+        node.network = Some(network.into());
+    }
+    if any_corner_radius {
+        node.bindings.insert(
+            crate::sketch_keys::POINT_CORNER_RADII.into(),
+            serde_json::to_string(corner_radii).unwrap_or_default(),
+        );
+        if !corners_modeled {
+            import_lossy.push("shapepath-point-corner-radius-not-modeled".into());
+        }
+    }
 }
