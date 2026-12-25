@@ -1,6 +1,6 @@
 import { expect, test, afterEach } from 'vitest'
 import { Editor } from './engine'
-import { blank, uid, validateDocument } from './model'
+import { blank, uid, validateDocument, type DesignDocument } from './model'
 import { freehandNode, defaultBrush, defaultPencil, type PencilSettings } from './freehand'
 import {
   brushPreviewSettings,
@@ -12,7 +12,7 @@ import {
 } from './draw-brush-style'
 import { kernelSvgPaths } from './kernel/picking'
 import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
-import { validate_document_json } from './generated/design-kernel/design_kernel'
+import { VectorEngine, validate_document_json } from './generated/design-kernel/design_kernel'
 
 const editors: Editor[] = []
 
@@ -71,9 +71,13 @@ test('a basic brush stroke stays a pressure stroke and a pencil ignores a brush 
   expect(pencil.vectorBrush).toBeUndefined()
   expect(pencil.strokes[0].cap).toBe('round')
   expect(pencil.strokes[0].paint.color).toBe('#010203')
-  const dot = freehandNode(uid(), [{ x: 5, y: 6, pressure: 0.5 }], settings('bubblegum'), 1, 'brush')
-  expect(dot.kind).toBe('ellipse')
-  expect(dot.vectorBrush).toBeUndefined()
+  const sample = [{ x: 5, y: 6, pressure: 0.5 }]
+  const sketchDot = freehandNode(uid(), sample, settings('bubblegum'), 1, 'brush', 'sketch')
+  expect(sketchDot.kind).toBe('ellipse')
+  expect(sketchDot.vectorBrush).toBeUndefined()
+  const plainDot = freehandNode(uid(), sample, defaultBrush(), 1, 'brush', 'figma')
+  expect(plainDot.kind).toBe('ellipse')
+  expect(plainDot.vectorBrush).toBeUndefined()
 })
 
 test('an ordinary tight freehand curve with Stretch Heist commits a layer', () => {
@@ -234,4 +238,36 @@ test('a tilt-aware brush commits into a brand-new document by upgrading schema 3
   editor.addFreehand(draft)
   expect(editor.state.doc.nodes[draft.id]).toBeDefined()
   expect(editor.state.doc.schemaVersion).toBeGreaterThanOrEqual(38)
+})
+
+function dotPixels(doc: DesignDocument) {
+  const kernel = new VectorEngine()
+  try {
+    kernel.load_document(JSON.stringify(doc))
+    return kernel.render_rgba(JSON.stringify({ pageId: doc.pages[0].id, width: 96, height: 96,
+      view: { x: 0, y: 0, zoom: 1 }, rasterProfile: 'figma', grid: false, transparent: true }))
+  } finally { kernel.free() }
+}
+
+test.each([['bubblegum', 'scatter'], ['heist', 'stretch']] as const)('a single-point Figma %s brush retains its editable %s preset and CPU pixels', (style, mode) => {
+  const editor = new Editor(blank())
+  editors.push(editor)
+  const before = dotPixels(editor.authoredDocument)
+  const draft = freehandNode(uid(), [{ x: 48, y: 48, pressure: 0.5 }], settings(style), 1, 'brush', 'figma')
+  expect(draft.kind).toBe('vector')
+  expect(draft.vectorBrush).toMatchObject({ mode, width: 16 })
+  editor.addFreehand(draft)
+  const authored = editor.authoredDocument
+  const committed = authored.nodes[draft.id]
+  expect(committed.vectorBrush).toEqual(draft.vectorBrush)
+  expect(kernelSvgPaths(committed)?.fill.length).toBeGreaterThan(0)
+  const pixels = dotPixels(authored)
+  expect(pixels).not.toEqual(before)
+  const reopened = decodeDocumentBinary(encodeDocumentBinary(authored))
+  expect(reopened.nodes[draft.id].vectorBrush).toEqual(committed.vectorBrush)
+  expect(dotPixels(reopened)).toEqual(pixels)
+  editor.undo()
+  expect(dotPixels(editor.authoredDocument)).toEqual(before)
+  editor.redo()
+  expect(dotPixels(editor.authoredDocument)).toEqual(pixels)
 })
