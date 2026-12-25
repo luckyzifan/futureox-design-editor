@@ -82,12 +82,10 @@ import {
   loadReviewEditedMap,
   recordReviewEditedAt,
   reviewEditKey,
-  reviewWorldPosition,
   saveReviewAuthorName,
 } from './review-export'
-export function reviewPoint(editor: Editor, review: LocalReview): Point {
-  return reviewWorldPosition(editor.state.doc, review)
-}
+import { reviewPoint } from './review-geometry'
+export { reviewPoint } from './review-geometry'
 
 function saveLocalReview(
   editor: Editor,

@@ -2,7 +2,7 @@ import { interfacePreference, useInterfacePreferences } from './interface-prefer
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
 import { boardObjects, boardToolDefaultSize, boardToolLabel, resizeBoardObjects, boardToolNames, type BoardTool } from './board-tools'
 import { canRemoveSketchScissorsSegment, removeSketchScissorsSegment } from './sketch-path-commands'
-import { reviewPoint } from './ReviewsPanel'
+import { reviewPoint } from './review-geometry'
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Editor, Tool } from './engine'
 import { useFigmaDevMode } from './figma-dev-mode'

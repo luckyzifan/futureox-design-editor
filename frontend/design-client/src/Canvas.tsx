@@ -1867,8 +1867,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     })
   })
   const selection = useMemo(() => new Set(state.selection), [state.selection])
-  const selectionFeedback = useMemo(() => canvasLayerFeedback(state.doc, state.page, state.selection, editor.parentMap(state.doc)),
-    [editor, state.doc, state.version, state.page, state.selection])
+  const selectionFeedback = useMemo(() => canvasLayerFeedback(state.doc, state.page, state.selection, editor.parentMap(state.doc), uiMode),
+    [editor, state.doc, state.version, state.page, state.selection, uiMode])
   const selected = useMemo(() => {
     const resolved = currentScene.selected(selectionFeedback.ids)
     if (!selectionFeedback.ids.length || resolved.length >= selectionFeedback.ids.length) return resolved
@@ -1911,7 +1911,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const selectionChromeBox = useMemo(() => bounds(selectionChromeCorners), [selectionChromeCorners])
   const selectionPivotFrame = () => sharedOutline
     ? { basis: sharedOutline.basis, box: sharedOutline.box }
-    : selectionScaleFrame(editor.state.doc, editor.state.page, editor.topSelection(true), editor.parentMap())
+    : selectionScaleFrame(editor.state.doc, editor.state.page, editor.topSelection(uiMode === 'sketch'), editor.parentMap())
   /** World orbit point: the visible custom origin, else the selection centre. A hidden origin is inactive. */
   const originWorld = () => {
     const frame = selectionPivotFrame()
@@ -2619,7 +2619,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         e.preventDefault()
         if (e.repeat || rotationShortcut.current) return
         const selection = editor.state.selection
-        const readOnly = canvasLayerFeedback(editor.state.doc, editor.state.page, selection, editor.parentMap()).readOnly
+        const readOnly = canvasLayerFeedback(editor.state.doc, editor.state.page, selection, editor.parentMap(), shortcutContext.uiMode).readOnly
         if (!drag.current && !pencil.current && !penRef.current && !editor.interactionActive && !editor.state.busy &&
             editor.state.tool === 'select' && selection.length > 0 && !readOnly && !editor.selectionSplitsLocked() &&
             !selection.some(id => editor.state.doc.nodes[id]?.kind === 'section') && commitPendingEdits(editor)) setRotationShortcut(true)
@@ -2786,7 +2786,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         editor.set({ rulers: !editor.state.rulers })
         return
       }
-      if (!drag.current && (shortcut?.command === 'toggle-rotation-origin' || (!shortcut && shortcutContext.uiMode !== 'sketch' && e.altKey && !mod && !e.shiftKey && e.code === 'KeyR')) && editor.topSelection(true).length) {
+      if (!drag.current && (shortcut?.command === 'toggle-rotation-origin' || (!shortcut && shortcutContext.uiMode !== 'sketch' && e.altKey && !mod && !e.shiftKey && e.code === 'KeyR')) && editor.topSelection(shortcutContext.uiMode === 'sketch').length) {
         e.preventDefault(); if (!e.repeat) setOrigin(origin.point, !origin.visible); return
       }
       const creation = drag.current
@@ -3078,9 +3078,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           (shortcutContext.platform === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
           (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
         e.preventDefault()
-        if (editor.state.busy || (editor.interactionActive && !nudge.active) || !editor.topSelection(true).length ||
+        if (editor.state.busy || (editor.interactionActive && !nudge.active) || !editor.topSelection().length ||
             !['select', 'scale'].includes(editor.state.tool)) return
-        const feedback = canvasLayerFeedback(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap())
+        const feedback = canvasLayerFeedback(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap(), mode)
         if (feedback.readOnly || editor.selectionSplitsLocked() ||
             editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section') || (!nudge.active && !commitPendingEdits(editor))) return
         const box = editor.selectionBounds()
@@ -3156,7 +3156,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           nudge.step(e, '微移矢量节点', () => nudgeSelectedVectorVertices(editor, dx, dy, uiMode === 'sketch'))
         } else if (editor.selectionSplitsLocked()) {
           // A mixed locked selection stays put so unlocked layers do not leave the locked ones behind.
-        } else if (editor.topSelection(true).length) {
+        } else if (editor.topSelection(mode === 'sketch').length) {
           const stackMove = sketchStackArrowPlan(editor, e.key, e.shiftKey)
           if (stackMove) {
             if (stackMove.size || stackMove.placements?.size) {
@@ -3638,7 +3638,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const screen = screenPoint(e), p = screenToWorld(capturedView, screen), s = editor.state
     if (!kind && !navigation && e.button === 0 && selectionFeedback.locked && (s.tool === 'select' || s.tool === 'multiselect' || s.tool === 'scale') && blocksLockedSelectionPointer(s.doc, s.selection, p, selectionChromeCorners, displayedHoverHit(p, true, true), editor.parentMap(s.doc))) { if (selectionFeedback.readOnly) { releaseCapture(); return } else kind = 'move' }
     if (rotationShortcut.current) {
-      if (!kind && e.button === 0 && !space.current && s.tool === 'select' && editor.topSelection(true).length > 0 &&
+      if (!kind && e.button === 0 && !space.current && s.tool === 'select' && editor.topSelection(uiMode === 'sketch').length > 0 &&
           !pointInContours(p, [selectionChromeCorners])) kind = 'rotate'
       setRotationShortcut(false)
     }
@@ -3854,7 +3854,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return
     }
     let dragKind = kind === 'resize' && s.tool === 'scale' ? 'scale' as const : kind || 'move',
-      ids = editor.topSelection(true)
+      ids = editor.topSelection(uiMode === 'sketch')
     const moveFromAnywhere = !kind && uiMode === 'sketch' && s.tool === 'select' &&
       isSketchMoveFromAnywhereChord(e, shortcutPlatform()) && ids.length > 0 && selected.length > 0 && !selectionFeedback.readOnly
     let clickSelection: string[] | null = null
@@ -3957,7 +3957,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           !selectionFeedback.readOnly && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey)
         alignmentReferenceClick = clickSelection[0]
       if (hit || groupIntent || (gap&&!e.shiftKey)) {
-        ids = editor.topSelection(true)
+        ids = editor.topSelection(uiMode === 'sketch')
         if (containerMarquee || frameBackgroundMarquee) {
           dragKind = 'marquee'
           ids = []
@@ -3969,7 +3969,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
     }
     const sourceDocument = editor.state.doc, sourceParents = editor.parentMap(sourceDocument)
-    if (['move', 'resize', 'scale', 'rotate'].includes(dragKind) && (!ids.length || editor.selectionSplitsLocked() || (ids.some(id => isEffectivelyLocked(sourceDocument, id, sourceParents)) && !ids.every(id => isEffectivelyLocked(sourceDocument, id, sourceParents))) || dragKind === 'move' && lockedFlowMove(sourceDocument, ids, sourceParents))) {
+    if (['move', 'resize', 'scale', 'rotate'].includes(dragKind) && (!ids.length || editor.selectionSplitsLocked() || (ids.some(id => isEffectivelyLocked(sourceDocument, id, sourceParents)) && (uiMode !== 'sketch' || !ids.every(id => isEffectivelyLocked(sourceDocument, id, sourceParents)))) || dragKind === 'move' && lockedFlowMove(sourceDocument, ids, sourceParents))) {
       if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
       return
     }

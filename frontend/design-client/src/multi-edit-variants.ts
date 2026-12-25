@@ -4,7 +4,7 @@ import { interfacePreference, type InterfaceLocale } from './interface-preferenc
 import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { isMultiFrameSelection } from './multi-edit'
 import type { DesignDocument } from './model'
-import { querySelection } from './selection-queries'
+import { matchingLayerKey, querySelection } from './selection-queries'
 import { variantMembers, variantOwner } from './sketch-variants'
 
 export type MultiEditVariantsKind = 'variants' | 'frames'
@@ -28,7 +28,15 @@ type Session = {
 }
 type VariantPathStep = readonly [kind: string, name: string, twin: number]
 
+type FramePlanCache = {
+  doc: DesignDocument
+  version: number
+  pageId: string
+  anchor: string
+  result: { targets: string[] } | undefined
+}
 const sessions = new WeakMap<Editor, Session>()
+const framePlanCache = new WeakMap<Editor, FramePlanCache>()
 const labels: Record<InterfaceLocale, string> = {
   en: 'Multi-edit variants',
   'zh-CN': '同步编辑变体',
@@ -190,7 +198,8 @@ function framePlan(doc: DesignDocument, pageId: string, selection: readonly stri
   const anchor = selection[0]
   if (!doc.nodes[anchor] || insideComponentSet(doc, anchor, parents)) return undefined
   if (!isSelectableVariantTarget(doc, anchor, parents)) return undefined
-  const targets = querySelection(doc, pageId, [anchor], 'matching', 'figma')
+  if (matchingLayerKey(doc, anchor, parents) === undefined) return undefined
+  const targets = querySelection(doc, pageId, [anchor], 'matching', 'figma', parents)
     .filter(target => isSelectableVariantTarget(doc, target, parents))
   if (targets.length < 2 || !isMultiFrameSelection(doc, targets, parents)) return undefined
   return { targets }
@@ -204,6 +213,7 @@ export function multiEditVariantsStatus(editor: Editor): MultiEditVariantsStatus
   const disabled = editor.state.busy || editor.interactionActive
   if (editor.readOnly || (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode())) {
     sessions.delete(editor)
+    framePlanCache.delete(editor)
     return unavailable(disabled)
   }
   const parents = editor.parentMap(doc)
@@ -230,7 +240,17 @@ export function multiEditVariantsStatus(editor: Editor): MultiEditVariantsStatus
     kind: 'frames', available: true, active: true, disabled,
     setIds: [], targets: [...selection], origin: [...selection],
   }
-  const frames = framePlan(doc, page, selection, parents)
+  let frames: { targets: string[] } | undefined
+  if (selection.length === 1) {
+    const anchor = selection[0]
+    const cached = framePlanCache.get(editor)
+    if (cached && cached.doc === doc && cached.version === editor.state.version && cached.pageId === page && cached.anchor === anchor) {
+      frames = cached.result
+    } else {
+      frames = framePlan(doc, page, selection, parents)
+      framePlanCache.set(editor, { doc, version: editor.state.version, pageId: page, anchor, result: frames })
+    }
+  }
   if (frames) return {
     kind: 'frames', available: true, active: false, disabled,
     setIds: [], targets: frames.targets, origin: [...selection],
@@ -275,4 +295,5 @@ export function isMultiEditVariantsActive(editor: Editor) {
 
 export function clearMultiEditVariants(editor: Editor) {
   sessions.delete(editor)
+  framePlanCache.delete(editor)
 }

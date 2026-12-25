@@ -1,8 +1,13 @@
 import type { Bounds, DesignDocument, Matrix, Point } from './model'
 import { apply, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
+import { interfacePreference } from './interface-preference'
 import { selectionMemberCorners, sharedRotationFrame } from './selection-outline'
 import { selectionScaleFrame } from './selection-scale'
 import type { Editor } from './engine'
+
+function pivotTopSelection(editor: Editor) {
+  return editor.topSelection(interfacePreference.getSnapshot().uiMode === 'sketch')
+}
 
 /** Custom rotation origin for the current selection. `point` is normalized
  * against the selection rotation frame, so it survives moves and resizes. */
@@ -58,7 +63,7 @@ export function isPureRotation(matrix: Matrix): boolean {
  * reoriented or re-bounded the selection frame. */
 export function repinSelectionPivot(editor: Editor, world: Point): void {
   if (!editor.selectionPivot?.visible || ![world.x, world.y].every(Number.isFinite)) return
-  const ids = editor.topSelection(true)
+  const ids = pivotTopSelection(editor)
   if (!ids.length) return
   const frame = selectionRotationFrame(editor.state.doc, editor.state.page, ids, editor.parentMap())
   if (![frame.box.x, frame.box.y, frame.box.width, frame.box.height].every(Number.isFinite)) return
@@ -70,7 +75,7 @@ export function repinSelectionPivot(editor: Editor, world: Point): void {
 export function selectionPivotWorld(editor: Editor): Point | null {
   const pivot = editor.selectionPivot
   if (!pivot?.visible) return null
-  const ids = editor.topSelection(true)
+  const ids = pivotTopSelection(editor)
   if (!ids.length) return null
   const frame = selectionRotationFrame(editor.state.doc, editor.state.page, ids, editor.parentMap())
   if (![frame.box.x, frame.box.y, frame.box.width, frame.box.height].every(Number.isFinite)) return null
@@ -93,7 +98,7 @@ export function selectionPivotForRotation(
   if (!pivot?.visible || nextPage !== editor.state.page || nextDoc.id !== editor.state.doc.id) return null
   const beforeSelection = editor.state.selection
   if (beforeSelection.length !== nextSelection.length || beforeSelection.some((id, index) => id !== nextSelection[index])) return null
-  const ids = editor.topSelection(true)
+  const ids = pivotTopSelection(editor)
   if (!ids.length) return null
   const beforeDoc = editor.state.doc
   const beforeParents = editor.parentMap(beforeDoc)
@@ -122,7 +127,7 @@ export function selectionPivotForRotation(
  * world AABB center this is the rotated layer's local center, matching Sketch's
  * unrotated frame x/y anchor and the visible origin crosshair. */
 export function selectionRotationCenterWorld(editor: Editor): Point | null {
-  const ids = editor.topSelection(true)
+  const ids = pivotTopSelection(editor)
   if (!ids.length) return null
   const frame = selectionRotationFrame(editor.state.doc, editor.state.page, ids, editor.parentMap())
   if (![frame.box.x, frame.box.y, frame.box.width, frame.box.height].every(Number.isFinite)) return null

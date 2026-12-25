@@ -50,83 +50,21 @@ import {
   invalidateDesktopHostFontCache,
   isStaleDesktopFontError,
   listAllDesktopFonts,
-  onDesktopFontCatalogInvalidated,
 } from './kernel/host-font-resolver'
+import {
+  bumpCatalogEpoch,
+  currentCatalogEpoch,
+  nativeCatalogCache,
+  readCachedLocalFonts,
+  setWebCatalogCache,
+  subscribeCatalog,
+} from './host-local-fonts'
+export { useHostLocalFonts } from './host-local-fonts'
 
 const queryLocalFontsFn = () =>
   (typeof window !== 'undefined'
     ? (window as unknown as { queryLocalFonts?: () => Promise<BrowserLocalFont[]> }).queryLocalFonts
     : undefined)
-
-// Cache native system font listings per DesktopFonts object instance so real Electron
-// stays 0ms instant after the first open while per-test mock objects never leak across tests.
-const nativeCatalogCache = new WeakMap<object, LocalFontItem[]>()
-const nativeCatalogInFlight = new WeakMap<object, Promise<void>>()
-let webCatalogCache: LocalFontItem[] | undefined
-let catalogEpoch = 0
-const catalogListeners = new Set<() => void>()
-
-function bumpCatalogEpoch() {
-  catalogEpoch++
-  catalogListeners.forEach((listener) => listener())
-}
-
-onDesktopFontCatalogInvalidated((bridge) => {
-  if (bridge) {
-    nativeCatalogCache.delete(bridge)
-    bumpCatalogEpoch()
-  }
-})
-
-function subscribeCatalog(listener: () => void) {
-  catalogListeners.add(listener)
-  return () => {
-    catalogListeners.delete(listener)
-  }
-}
-
-function readCachedLocalFonts(nativeObj: object | undefined): LocalFontItem[] {
-  if (nativeObj) return nativeCatalogCache.get(nativeObj) ?? []
-  return webCatalogCache ?? []
-}
-
-/**
- * Subscribe to the cached host font catalog and, when `autoLoadDesktop` is true
- * in Electron Desktop (`desktopBridge()?.fonts`), populate the native catalog
- * once so imported Sketch/FIG source font names resolve to installed host faces
- * without mutating `doc.fonts` or prompting browser `queryLocalFonts()`.
- */
-export function useHostLocalFonts(autoLoadDesktop = false): LocalFontItem[] {
-  const native = desktopBridge()?.fonts
-  const epoch = useSyncExternalStore(subscribeCatalog, () => catalogEpoch, () => 0)
-  const localFonts = useMemo(() => {
-    void epoch
-    return readCachedLocalFonts(native)
-  }, [native, epoch])
-
-  useEffect(() => {
-    if (!autoLoadDesktop || !native || nativeCatalogCache.has(native) || nativeCatalogInFlight.has(native)) {
-      return
-    }
-    const task = Promise.resolve()
-      .then(() => listAllDesktopFonts(native))
-      .then((result) => {
-        if (result.status === 'ok') {
-          nativeCatalogCache.set(native, result.fonts)
-          bumpCatalogEpoch()
-        }
-      })
-      .catch(() => {
-        // Ignore background host font enumeration errors; manual picker retains diagnostics.
-      })
-      .finally(() => {
-        nativeCatalogInFlight.delete(native)
-      })
-    nativeCatalogInFlight.set(native, task)
-  }, [autoLoadDesktop, native])
-
-  return localFonts
-}
 
 async function computeResourceDigestId(resource: FontResource): Promise<string> {
   return `${await sha256HexBytes(base64ToBytes(resource.data))}-${resource.index || 0}`
@@ -201,7 +139,7 @@ export function useUnifiedFontCatalog(params: {
   hostFont?: LocalFontItem
 }) {
   const native = desktopBridge()?.fonts
-  const epoch = useSyncExternalStore(subscribeCatalog, () => catalogEpoch, () => 0)
+  const epoch = useSyncExternalStore(subscribeCatalog, currentCatalogEpoch, () => 0)
   const localFonts = useMemo(() => {
     void epoch
     return readCachedLocalFonts(native)
@@ -609,7 +547,7 @@ export function FigmaFontPicker({
           const queryFn = queryLocalFontsFn()
           if (!queryFn) return
           const raw = await importStep(request, () => queryFn.call(window))
-          webCatalogCache = raw.map((f) => ({
+          const items = raw.map((f) => ({
             id: f.postscriptName,
             family: f.family,
             style: f.style,
@@ -617,10 +555,11 @@ export function FigmaFontPicker({
             index: 0,
             browserFont: f,
           }))
+          setWebCatalogCache(items)
           bumpCatalogEpoch()
           setStatus({
-            zh: `已授权 ${webCatalogCache.length} 款本机字体`,
-            en: `${webCatalogCache.length} local fonts authorized`,
+            zh: `已授权 ${items.length} 款本机字体`,
+            en: `${items.length} local fonts authorized`,
           })
         }
       } catch (err) {

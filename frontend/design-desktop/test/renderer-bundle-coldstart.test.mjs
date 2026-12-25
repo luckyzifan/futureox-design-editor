@@ -37,7 +37,7 @@ test('renderer production build keeps Home preload small, splits editor chunks a
     const cssLinks = [...html.matchAll(/href="\.\/assets\/([^"]+\.css)"/g)].map(match => match[1])
     assert.ok(preloads.length <= 8, `expected only the large Home chunks preloaded, got ${preloads.length}`)
     assert.ok(!preloads.includes(script), 'Home must not preload its own module entry')
-    for (const forbidden of ['import-svg-core', 'export-', 'design-agent', 'sketch-import-warning-catalog', 'selection-scale', 'PrototypePlayer']) {
+    for (const forbidden of ['import-svg-core', 'export-', 'design-agent', 'sketch-import-warning-catalog', 'selection-scale', 'PrototypePlayer', 'ColorPickerPopover']) {
       assert.equal(preloads.some(name => name.startsWith(forbidden)), false, `${forbidden} must not be synchronously preloaded`)
     }
     assert.doesNotMatch(html, /design-agent-[A-Za-z0-9_-]+\.css/)
