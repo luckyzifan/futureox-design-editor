@@ -243,14 +243,13 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
             data-edge="end"
             data-span={colSpan}
             title={`${tr('跨列')} ${colSpan}`}
-            aria-label={tr('增加列跨度')}
-            disabled={colSpan >= maxCols}
+            aria-label={tr(colSpan >= maxCols ? '跨列' : '增加列跨度')}
             style={edgeStyle(rightMid)}
             onPointerDown={(e) => startGridSpanDrag(e, 'col')}
-            onClick={() => { if (!shouldSuppressClick()) adjustChildGridSpan('col', 1) }}
+            onClick={() => { if (colSpan < maxCols && !shouldSuppressClick()) adjustChildGridSpan('col', 1) }}
             onKeyDown={(e) => {
               if (e.key === 'ArrowLeft') { e.preventDefault(); adjustChildGridSpan('col', -1) }
-              else if (e.key === 'ArrowRight') { e.preventDefault(); adjustChildGridSpan('col', 1) }
+              else if (e.key === 'ArrowRight') { e.preventDefault(); if (colSpan < maxCols) adjustChildGridSpan('col', 1) }
             }}
           />
         </div>
@@ -281,11 +280,10 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
             data-edge="end"
             data-span={rowSpan}
             title={`${tr('跨行')} ${rowSpan}`}
-            aria-label={tr('增加行跨度')}
-            disabled={rowSpan >= maxRows}
+            aria-label={tr(rowSpan >= maxRows ? '跨行' : '增加行跨度')}
             style={edgeStyle(bottomMid)}
             onPointerDown={(e) => startGridSpanDrag(e, 'row')}
-            onClick={() => { if (!shouldSuppressClick()) adjustChildGridSpan('row', 1) }}
+            onClick={() => { if (rowSpan < maxRows && !shouldSuppressClick()) adjustChildGridSpan('row', 1) }}
             onKeyDown={(e) => {
               if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') { e.preventDefault(); adjustChildGridSpan('row', -1) }
               else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); adjustChildGridSpan('row', 1) }
