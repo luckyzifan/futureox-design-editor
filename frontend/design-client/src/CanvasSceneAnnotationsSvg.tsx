@@ -14,7 +14,7 @@ import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN, isDarkCanvasBackground } from
 import { COMPONENT_PURPLE } from './selection-blue'
 import { componentChromeNode } from './component-chrome'
 import { PEN_BLUE } from './pen-geometry'
-import { HOVER_BLUE, HOVER_STROKE_PX } from './selection-blue'
+import { HOVER_BLUE, HOVER_STROKE_PX, SKETCH_SELECTION } from './selection-blue'
 import { selectionMemberCorners } from './selection-outline'
 import { SketchCanvasGuides } from './SketchCanvasGuides'
 import { sketchGridFor, sketchGridMap } from './sketch-canvas-grids'
@@ -594,7 +594,8 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
             const e = hoverEntry
             const node = hoverNode
             if (!e || !node) return null
-            const color = node.mask ? MASK_OUTLINE_GREEN : uiMode === 'sketch' ? selectionColor : componentChromeNode(node) ? COMPONENT_PURPLE : HOVER_BLUE
+            const color = node.mask ? MASK_OUTLINE_GREEN : componentChromeNode(node) ? COMPONENT_PURPLE
+              : uiMode === 'sketch' ? SKETCH_SELECTION : HOVER_BLUE
             const points = selectionMemberCorners(state.doc, hover, e.matrix)
             if (!points) return null
             // Text hover is Figma's bottom underline; masks keep their green
@@ -669,8 +670,8 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
           if (!e || !node) return null
           const points = selectionMemberCorners(state.doc, hover, e.matrix)
           if (!points) return null
-          const color = node.mask ? MASK_OUTLINE_GREEN : uiMode === 'sketch' ? selectionColor
-            : componentChromeNode(node) ? COMPONENT_PURPLE : HOVER_BLUE
+          const color = node.mask ? MASK_OUTLINE_GREEN : componentChromeNode(node) ? COMPONENT_PURPLE
+            : uiMode === 'sketch' ? SKETCH_SELECTION : HOVER_BLUE
           const hoverContainerKind = !node.mask
             ? node.kind === 'group'
               ? 'group'

@@ -148,8 +148,8 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   const exportPresets = useExportPresets()
   const [jpegQuality, setJpegQuality] = useState(100)
   const [jpegMatteColor, setJpegMatteColor] = useState(DEFAULT_JPEG_MATTE)
-  const [webpLossless, setWebpLossless] = useState(true)
-  const [webpQuality, setWebpQuality] = useState(90)
+  const [figmaWebpLossless, setFigmaWebpLossless] = useState(true)
+  const [figmaWebpQuality, setFigmaWebpQuality] = useState(90)
   const [revealToken, setRevealToken] = useState<string | null>(null)
   const [openOptionsId, setOpenOptionsId] = useState<string | null>(null)
   const [showLivePreview, setShowLivePreview] = useState(false)
@@ -160,7 +160,16 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   const hasNativeSave = Boolean(desktop?.saveExportFile)
   const hasNativeFolder = Boolean(desktop?.saveExportFolder)
   const hasJpegSetting = !!node.exportSettings?.some(s => s.format === 'jpeg' || s.format === 'jpg')
-  const hasWebpSetting = !!node.exportSettings?.some(s => s.format === 'webp')
+  const webpNode = editor.state.doc.nodes[node.id] ?? node
+  const webpSettingIndices = (webpNode.exportSettings ?? []).flatMap((setting, index) => setting.format === 'webp' ? [index] : [])
+  const hasWebpSetting = webpSettingIndices.length > 0
+  const sketchWebpOptions = !figmaMode
+    ? webpSettingIndices.map(index => readLayerExportOptions(editor.state.doc, webpNode, index))
+    : []
+  const webpLossless = figmaMode
+    ? figmaWebpLossless
+    : sketchWebpOptions.length === 0 || sketchWebpOptions.every(option => option.webpLossless)
+  const webpQuality = figmaMode ? figmaWebpQuality : (sketchWebpOptions[0]?.webpQuality ?? 90)
   const sliceGroupParent = node.kind === 'slice' ? sliceParentContainerId(editor.state.doc, node.id) : undefined
   const sliceGroupOnly = node.kind === 'slice' ? readSliceExportGroupContentsOnly(editor.state.doc, node) : false
   const sliceBgColor = node.kind === 'slice' ? readSliceBackgroundColor(editor.state.doc, node) : undefined
@@ -280,8 +289,8 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           const rasterOpts = {
             jpegQuality: effectiveJpegQuality,
             jpegMatteColor,
-            webpLossless,
-            webpQuality,
+            webpLossless: figmaMode ? figmaWebpLossless : row.webpLossless,
+            webpQuality: figmaMode ? figmaWebpQuality : row.webpQuality,
             saveForWeb: row.saveForWeb,
             interlacePng: row.interlacePng,
             progressiveJpeg: row.progressiveJpeg,
@@ -326,7 +335,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       controller?.abort()
       if (!mounted.current) revokeLive()
     }
-  }, [showLivePreview, hasSettings, node, editor.state.doc, editor.state.page, selected, figmaMode, jpegQuality, jpegMatteColor, webpLossless, webpQuality])
+  }, [showLivePreview, hasSettings, node, editor.state.doc, editor.state.page, selected, figmaMode, jpegQuality, jpegMatteColor, figmaWebpLossless, figmaWebpQuality])
   const exportLocked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())
   const update=(fn:(settings:ExportSetting[], target:DesignNode, doc:import('./model').DesignDocument)=>void)=>
     editor.updateProperties([node.id],(n,doc)=>{n.exportSettings??=[];fn(n.exportSettings,n,doc)},'修改图层导出设置')
@@ -372,6 +381,14 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       finishJpegQualityScrubRef.current(true, false)
     }
   }, [])
+  const patchSketchWebp = (patch: { webpLossless?: boolean; webpQuality?: number }) => {
+    if (!commitPendingEdits(editor)) return
+    update((settings, target, doc) => {
+      settings.forEach((setting, index) => {
+        if (setting.format === 'webp') setLayerExportOptions(doc, target, index, patch)
+      })
+    })
+  }
   const indexed = (zh: string, enLabel: string, index: number) => en ? `${enLabel} ${index + 1}` : `${zh} ${index + 1}`
   const present = (value: string) => {
     const shown = presentExportError(value, (zh, enText) => en ? enText : zh)
@@ -459,8 +476,8 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         const rasterOpts = {
           jpegQuality: effectiveJpegQuality,
           jpegMatteColor,
-          webpLossless,
-          webpQuality,
+          webpLossless: figmaMode ? figmaWebpLossless : rowOpts.webpLossless,
+          webpQuality: figmaMode ? figmaWebpQuality : rowOpts.webpQuality,
           saveForWeb: rowOpts.saveForWeb,
           interlacePng: rowOpts.interlacePng,
           progressiveJpeg: rowOpts.progressiveJpeg,
@@ -1162,8 +1179,12 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             type="checkbox"
             aria-label={en ? 'Lossless WebP' : 'WebP 无损编码'}
             checked={webpLossless}
-            disabled={busy}
-            onChange={event => setWebpLossless(event.currentTarget.checked)}
+            disabled={busy || (!figmaMode && exportLocked)}
+            onChange={event => {
+              const next = event.currentTarget.checked
+              if (figmaMode) setFigmaWebpLossless(next)
+              else patchSketchWebp({ webpLossless: next })
+            }}
           />
           {en ? 'Lossless WebP' : 'WebP 无损编码'}
         </label>
@@ -1177,9 +1198,13 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
               max={99}
               step={1}
               value={webpQuality}
-              disabled={busy}
+              disabled={busy || (!figmaMode && exportLocked)}
               style={{ flex: 1 }}
-              onChange={event => setWebpQuality(Math.max(1, Math.min(99, Number(event.target.value) || 90)))}
+              onChange={event => {
+                const next = Math.max(1, Math.min(99, Number(event.target.value) || 90))
+                if (figmaMode) setFigmaWebpQuality(next)
+                else patchSketchWebp({ webpQuality: next })
+              }}
             />
             <span style={{ minWidth: 32, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{webpQuality}%</span>
           </label>

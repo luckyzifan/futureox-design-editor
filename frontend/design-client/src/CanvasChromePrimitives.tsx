@@ -110,7 +110,7 @@ export function SelectionScaleHandles({ handles, figma, zoom, opacity, onResize,
         fill={hollow ? selectionStroke('sketch') : '#ffffff'} stroke="none" pointerEvents="all" style={{ cursor }}
         onPointerDown={event => onResize(event, index)} />
       {inner > 0 && <circle data-selection-resize-inset={index} cx={at.x} cy={at.y} r={inner}
-        fill={hollow ? '#ffffff' : selectionStroke('sketch')} pointerEvents="none" />}
+        fill={hollow ? '#ffffff' : (accent ?? selectionStroke('sketch'))} pointerEvents="none" />}
     </g>
   }
   return handles.map(handle => {

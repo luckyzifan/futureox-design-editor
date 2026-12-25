@@ -1114,8 +1114,9 @@ function svgSourceFromAuthored(
   if (targetRequiresSpatialRaster(authored, exportSpatialScope(authored, pageId, target)))
     throw new Error('3D 混色、挤出和投影描边请用 PNG 或保留视觉效果的 SVG 导出')
   // Slices always keep their explicit viewport in a Sketch SVG.
-  const trim = target.kind === 'selection' && target.nodeIds.length === 1 &&
-    !!authored.nodes[target.nodeIds[0]] && sketchTrimsExport(authored, authored.nodes[target.nodeIds[0]])
+  const trim = target.kind === 'selection' && (
+    target.trimTransparentPixels === true || (target.nodeIds.length === 1 &&
+      !!authored.nodes[target.nodeIds[0]] && sketchTrimsExport(authored, authored.nodes[target.nodeIds[0]])))
   let doc: DesignDocument
   ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
   doc = expandConnectorLabelsForSvg(doc)
@@ -1559,7 +1560,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     // Read the authored policy before repeat or material projection can
     // remove the selected ID. Composite selections keep their full bounds.
     const layer = target.kind === 'selection' && target.nodeIds.length === 1 ? authored.nodes[target.nodeIds[0]] : undefined
-    const trim = target.kind === 'slice' ? target.trimTransparentPixels : layer && sketchTrimsExport(authored, layer)
+    const trim = target.kind === 'slice' ? target.trimTransparentPixels
+      : target.kind === 'selection' ? target.trimTransparentPixels === true || !!(layer && sketchTrimsExport(authored, layer))
+        : false
     // Sketch calculates absolute size from the full frame when its visible
     // background is explicitly omitted. Trim that raster after scaling.
     const omittedFrameFill = layer?.kind === 'frame' && !isSketchFrameFillIncludedInExport(authored, layer)
