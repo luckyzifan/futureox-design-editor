@@ -213,3 +213,55 @@ fn r5_4575_indexed_image_and_separation_devicen_colors_import_accurately() {
             .starts_with("data:image/png;base64,")
     );
 }
+
+#[test]
+fn form_xobject_zero_area_bbox_clips_hidden_graphics_6180() {
+    let import_with_bbox = |bbox: &str| {
+        let content = b"/Fm0 Do\n";
+        let form = b"1 0 0 rg 10 10 80 80 re f";
+        let pdf = assemble_pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Fm0 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream",
+                content.len(),
+                std::str::from_utf8(content).unwrap()
+            )
+            .into_bytes(),
+            format!(
+                "<< /Type /XObject /Subtype /Form /BBox {bbox} /Resources << >> /Length {} >>\nstream\n{}\nendstream",
+                form.len(),
+                std::str::from_utf8(form).unwrap()
+            )
+            .into_bytes(),
+        ]);
+        import_pdf_report(&pdf).unwrap()
+    };
+
+    for bbox in ["[0 0 0 100]", "[0 0 100 0]", "[50 50 50 50]"] {
+        let report = import_with_bbox(bbox);
+        report.document.validate().unwrap();
+        let page = &report.document.nodes[&report.document.pages[0].children[0]];
+        assert_eq!(page.kind, "frame");
+        assert!(
+            page.children.is_empty(),
+            "zero-area Form /BBox {bbox} must clip all content, got {:?}",
+            page.children
+        );
+        assert!(
+            report.warnings.is_empty(),
+            "zero-area Form /BBox {bbox} is valid clipping, got {:?}",
+            report.warnings
+        );
+    }
+
+    // Non-degenerate BBox keeps the control case visible.
+    let control = import_with_bbox("[0 0 100 100]");
+    let page = &control.document.nodes[&control.document.pages[0].children[0]];
+    assert_eq!(page.children.len(), 1);
+    assert_eq!(
+        control.document.nodes[&page.children[0]].fills[0].color,
+        "#ff0000"
+    );
+}
