@@ -24,7 +24,7 @@ use variant_bindings::{
 
 pub type Overrides = BTreeMap<String, BTreeMap<String, Value>>;
 pub(crate) const SKETCH_FADE_OVERRIDE_KEY: &str = "sketchFade";
-pub(crate) const SKETCH_LAYER_STYLE_OVERRIDDEN_OVERRIDE_KEY: &str = "sketchLayerStyleOverridden";
+pub const SKETCH_LAYER_STYLE_OVERRIDDEN_OVERRIDE_KEY: &str = "sketchLayerStyleOverridden";
 #[cfg(test)]
 thread_local! { static COMPONENT_BYTE_MEASUREMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(test)]

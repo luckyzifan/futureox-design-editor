@@ -42,6 +42,7 @@ export type ImportVariableModeOptions = {
 }
 const unsafe = new Set(['__proto__', 'constructor', 'prototype'])
 const DTCG_TOKEN_METADATA_KEY = 'com.futureox.dtcgTokens'
+const DTCG_COLLECTION_TOKEN_METADATA_KEY = 'com.futureox.dtcgCollectionTokens'
 const supportedDtcgTypes = new Set([
   'color', 'number', 'boolean', 'string', 'duration', 'cubicBezier', 'dimension',
   'fontFamily', 'fontWeight', 'strokeStyle', 'transition', 'gradient',
@@ -49,22 +50,133 @@ const supportedDtcgTypes = new Set([
 ])
 
 type StoredDtcgTable = Record<string, Record<string, StoredDtcgToken>>
+type StoredDtcgCollectionTable = Record<string, StoredDtcgTable>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value)
 const cloneJson = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
+const sameStoredDtcgToken = (a: StoredDtcgToken | undefined, b: StoredDtcgToken | undefined): boolean =>
+  a === b || (!!a && !!b && a.type === b.type && Object.is(a.stored, b.stored) && JSON.stringify(a.value) === JSON.stringify(b.value))
 
-export function readDtcgTokenMetadata(system: DesignSystem | undefined, variableId: string, mode: string): StoredDtcgToken | undefined {
-  const rawTable = system?.sketchContainers?.[DTCG_TOKEN_METADATA_KEY]
-  if (!isRecord(rawTable) || !Object.hasOwn(rawTable, variableId)) return
-  const byVariable = rawTable[variableId]
-  if (!isRecord(byVariable) || !Object.hasOwn(byVariable, mode)) return
-  const entry = byVariable[mode]
+function parseStoredDtcgEntry(entry: unknown): StoredDtcgToken | undefined {
   if (!isRecord(entry)) return
   if (typeof entry.type !== 'string' || !entry.type || !Object.hasOwn(entry, 'value') || !Object.hasOwn(entry, 'stored')) return
   return { type: entry.type, value: entry.value, stored: entry.stored }
 }
 
-export function writeDtcgTokenMetadata(system: DesignSystem, variableId: string, mode: string, entry: StoredDtcgToken | undefined) {
+function readBaseDtcgTokenMetadata(system: DesignSystem | undefined, variableId: string, mode: string): StoredDtcgToken | undefined {
+  const rawTable = system?.sketchContainers?.[DTCG_TOKEN_METADATA_KEY]
+  if (!isRecord(rawTable) || !Object.hasOwn(rawTable, variableId)) return
+  const byVariable = rawTable[variableId]
+  if (!isRecord(byVariable) || !Object.hasOwn(byVariable, mode)) return
+  return parseStoredDtcgEntry(byVariable[mode])
+}
+
+function readCollectionDtcgTokenMetadata(
+  system: DesignSystem | undefined,
+  collectionId: string,
+  variableId: string,
+  mode: string,
+): StoredDtcgToken | undefined {
+  const rawTable = system?.sketchContainers?.[DTCG_COLLECTION_TOKEN_METADATA_KEY]
+  if (!isRecord(rawTable) || !Object.hasOwn(rawTable, collectionId)) return
+  const byCollection = rawTable[collectionId]
+  if (!isRecord(byCollection) || !Object.hasOwn(byCollection, variableId)) return
+  const byVariable = byCollection[variableId]
+  if (!isRecord(byVariable) || !Object.hasOwn(byVariable, mode)) return
+  return parseStoredDtcgEntry(byVariable[mode])
+}
+
+export function readDtcgTokenMetadata(
+  system: DesignSystem | undefined,
+  variableId: string,
+  mode: string,
+  collectionId?: string,
+): StoredDtcgToken | undefined {
+  if (!system) return
+  if (collectionId === undefined) return readBaseDtcgTokenMetadata(system, variableId, mode)
+  const variable = Object.hasOwn(system.variables, variableId) ? system.variables[variableId] : undefined
+  if (!variable || variable.collection === collectionId || !Object.hasOwn(system.collections, collectionId)) {
+    return readBaseDtcgTokenMetadata(system, variableId, mode)
+  }
+  let chain: string[]
+  try {
+    chain = collectionInheritanceChain(system, collectionId)
+  } catch {
+    return readBaseDtcgTokenMetadata(system, variableId, mode)
+  }
+  for (let step = 0; step < chain.length; step++) {
+    const cid = chain[step]
+    const col = system.collections[cid]
+    if (!col) continue
+    const lookupMode = step === 0
+      ? mode
+      : col.modes.includes(mode) ? mode : col.defaultMode
+    if (variable.collection === cid) {
+      return readBaseDtcgTokenMetadata(system, variableId, lookupMode)
+    }
+    const colMeta = readCollectionDtcgTokenMetadata(system, cid, variableId, lookupMode)
+    if (colMeta !== undefined) return colMeta
+    const overrides = col.overrides
+    if (overrides && Object.hasOwn(overrides, variableId) && Object.hasOwn(overrides[variableId], lookupMode)) {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+export function writeDtcgTokenMetadata(
+  system: DesignSystem,
+  variableId: string,
+  mode: string,
+  entry: StoredDtcgToken | undefined,
+  collectionId?: string,
+) {
+  const assign = (target: Record<string, unknown>, key: string, value: unknown) => {
+    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
+  }
+  const variable = Object.hasOwn(system.variables, variableId) ? system.variables[variableId] : undefined
+  if (collectionId !== undefined && variable && variable.collection !== collectionId) {
+    const rawTable = system.sketchContainers?.[DTCG_COLLECTION_TOKEN_METADATA_KEY]
+    if (rawTable !== undefined && !isRecord(rawTable)) throw new Error('令牌元数据无效')
+    if (entry === undefined) {
+      if (!isRecord(rawTable) || !Object.hasOwn(rawTable, collectionId)) return
+      const byCollection = rawTable[collectionId]
+      if (!isRecord(byCollection)) throw new Error('令牌元数据无效')
+      if (!Object.hasOwn(byCollection, variableId)) return
+      const byVariable = byCollection[variableId]
+      if (!isRecord(byVariable)) throw new Error('令牌元数据无效')
+      if (!Object.hasOwn(byVariable, mode)) return
+      delete byVariable[mode]
+      if (!Object.keys(byVariable).length) delete byCollection[variableId]
+      if (!Object.keys(byCollection).length) delete rawTable[collectionId]
+      if (!Object.keys(rawTable).length) {
+        const containers = system.sketchContainers
+        if (!containers) return
+        delete containers[DTCG_COLLECTION_TOKEN_METADATA_KEY]
+        if (!Object.keys(containers).length) delete system.sketchContainers
+      }
+      return
+    }
+    const existing = readCollectionDtcgTokenMetadata(system, collectionId, variableId, mode)
+    if (sameStoredDtcgToken(existing, entry)) return
+    const containers = system.sketchContainers ??= {}
+    const table: StoredDtcgCollectionTable = isRecord(rawTable) ? rawTable as StoredDtcgCollectionTable : {}
+    let byCollection: StoredDtcgTable | undefined = Object.hasOwn(table, collectionId) ? table[collectionId] : undefined
+    if (byCollection !== undefined && !isRecord(byCollection)) throw new Error('令牌元数据无效')
+    if (!byCollection) {
+      byCollection = Object.create(null) as StoredDtcgTable
+      assign(table, collectionId, byCollection)
+    }
+    let byVariable: Record<string, StoredDtcgToken> | undefined = Object.hasOwn(byCollection, variableId) ? byCollection[variableId] : undefined
+    if (byVariable !== undefined && !isRecord(byVariable)) throw new Error('令牌元数据无效')
+    if (!byVariable) {
+      byVariable = Object.create(null) as Record<string, StoredDtcgToken>
+      assign(byCollection, variableId, byVariable)
+    }
+    assign(byVariable, mode, entry)
+    containers[DTCG_COLLECTION_TOKEN_METADATA_KEY] = table
+    return
+  }
   const rawTable = system.sketchContainers?.[DTCG_TOKEN_METADATA_KEY]
   if (rawTable !== undefined && !isRecord(rawTable)) throw new Error('令牌元数据无效')
   if (entry === undefined) {
@@ -82,11 +194,10 @@ export function writeDtcgTokenMetadata(system: DesignSystem, variableId: string,
     }
     return
   }
+  const existing = readBaseDtcgTokenMetadata(system, variableId, mode)
+  if (sameStoredDtcgToken(existing, entry)) return
   const containers = system.sketchContainers ??= {}
   const table: StoredDtcgTable = isRecord(rawTable) ? rawTable as StoredDtcgTable : {}
-  const assign = (target: Record<string, unknown>, key: string, value: unknown) => {
-    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
-  }
   let byVariable: Record<string, StoredDtcgToken> | undefined = Object.hasOwn(table, variableId) ? table[variableId] : undefined
   if (byVariable !== undefined && !isRecord(byVariable)) throw new Error('令牌元数据无效')
   if (!byVariable) {
@@ -123,7 +234,7 @@ export function exportVariableModeTokens(doc: DesignDocument, collectionId: stri
       ? referenceFor(system, raw.alias, collectionId, chainSet)
       : raw
     const metadata = !(raw && typeof raw === 'object')
-      ? readDtcgTokenMetadata(system, id, mode)
+      ? readDtcgTokenMetadata(system, id, mode, collectionId)
       : undefined
     const metadataApplied = metadata && Object.is(metadata.stored, raw) && supportedDtcgTypes.has(metadata.type)
       ? metadata
@@ -306,12 +417,33 @@ export function importVariableModeTokens(
           throw new Error(`变量「${item.token.name}」的类型与模式文件不一致`)
         const nextValue = tokenValue(doc, system, collectionId, item.token, options, index)
         const parentValue = inheritedParentValue(system, ancestorChain, item.id, variable, mode)
+        const nextMeta: StoredDtcgToken | undefined =
+          item.token.metadata && !(nextValue && typeof nextValue === 'object')
+            ? {
+                type: item.token.metadata.type,
+                value: cloneJson(item.token.metadata.value),
+                stored: nextValue,
+              }
+            : undefined
         if (sameVariableValue(nextValue, parentValue)) {
           if (collection.overrides?.[item.id] && Object.hasOwn(collection.overrides[item.id], mode)) {
             delete collection.overrides[item.id][mode]
             if (!Object.keys(collection.overrides[item.id]).length) delete collection.overrides[item.id]
             if (!Object.keys(collection.overrides).length) delete collection.overrides
             updatedOverrides = true
+          }
+          const parentId = ancestorChain[0]
+          const parentCol = parentId ? system.collections[parentId] : undefined
+          const parentLookupMode = parentCol && parentCol.modes.includes(mode)
+            ? mode
+            : (parentCol?.defaultMode ?? mode)
+          const parentMeta = parentId
+            ? readDtcgTokenMetadata(system, item.id, parentLookupMode, parentId)
+            : undefined
+          if (nextMeta && !sameStoredDtcgToken(nextMeta, parentMeta)) {
+            writeDtcgTokenMetadata(system, item.id, mode, nextMeta, collectionId)
+          } else {
+            writeDtcgTokenMetadata(system, item.id, mode, undefined, collectionId)
           }
         } else {
           if (typeof nextValue === 'object' && nextValue.alias === item.id) {
@@ -322,6 +454,7 @@ export function importVariableModeTokens(
             ...(collection.overrides[item.id] ?? {}),
             [mode]: typeof nextValue === 'object' ? { alias: nextValue.alias } : nextValue,
           }
+          writeDtcgTokenMetadata(system, item.id, mode, nextMeta, collectionId)
           updatedOverrides = true
         }
         continue
@@ -614,7 +747,12 @@ function walkTokens(
       // Preserve an authored easing string verbatim.
     }
     const token: ModeToken = { name, kind: kind as ModeToken['kind'], value }
-    if (effective.mapped.metadata && !aliasBody(value))
+    const needsDurationMetadata = effective.rawType === 'duration' && !aliasBody(value) && (
+      kind !== 'timing' ||
+      !(isRecord(record.$value) && record.$value.unit === 'ms' && Object.is(record.$value.value, value) && Object.keys(record.$value).length === 2)
+    )
+    const needsCubicBezierMetadata = effective.rawType === 'cubicBezier' && !aliasBody(value) && kind !== 'easing'
+    if ((effective.mapped.metadata && !aliasBody(value)) || needsDurationMetadata || needsCubicBezierMetadata)
       token.metadata = { type: effective.rawType, value: cloneJson(record.$value) }
     if ('$description' in record) {
       if (typeof record.$description !== 'string' || !validVariableDescription(record.$description.replace(/\r\n/g, '\n')))
@@ -652,7 +790,7 @@ function walkTokens(
     const rawType = String(record.type)
     const value = normalizeDtcgValue(rawType, record.value, name)
     const token: ModeToken = { name, kind: mapped.kind, value }
-    if (mapped.metadata && !aliasBody(value))
+    if ((mapped.metadata || rawType === 'duration' || rawType === 'cubicBezier') && !aliasBody(value))
       token.metadata = { type: rawType, value: cloneJson(record.value) }
     if (typeof record.description === 'string') token.description = record.description.replace(/\r\n/g, '\n')
     out.push(token)

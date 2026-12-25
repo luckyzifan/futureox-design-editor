@@ -637,6 +637,28 @@ fn resolved_variable<'a>(
 ) -> Option<&'a crate::design_system::Variable> {
     doc.design_system.as_ref()?.variables.get(id)
 }
+fn valid_variable_mode_for_collection(
+    system: &crate::design_system::DesignSystem,
+    variable_collection: &str,
+    requested_collection: Option<&str>,
+    mode: &str,
+    strict_collection: bool,
+) -> bool {
+    if let Some(target_col) = requested_collection {
+        if let Some(col) = system.collections.get(target_col) {
+            return crate::design_system::collection_inheritance_chain(system, target_col)
+                .is_ok_and(|chain| chain.contains(&variable_collection))
+                && col.modes.iter().any(|m| m == mode);
+        }
+        if strict_collection {
+            return false;
+        }
+    }
+    system
+        .collections
+        .get(variable_collection)
+        .is_some_and(|c| c.modes.iter().any(|m| m == mode))
+}
 fn validate_schema_extras(doc: &Document, a: &Action) -> Result<(), String> {
     if !a.has_schema_extras() {
         return Ok(());
@@ -677,14 +699,21 @@ fn validate_schema_extras(doc: &Document, a: &Action) -> Result<(), String> {
         return Err("Missing prototype easing variable".into());
     }
     // Mode may only be cross-checked when the variable it qualifies is
-    // present and resolvable (Figma modes live on the collection).
+    // present and resolvable (Figma modes live on the collection or an
+    // extended collection inheriting from it).
     if let (Some(var), Some(mode)) = (&a.target_variable, &a.target_variable_mode_id)
         && let Some(v) = resolved_variable(doc, var)
-        && !doc
-            .design_system
-            .as_ref()
-            .and_then(|s| s.collections.get(&v.collection))
-            .is_some_and(|c| c.modes.iter().any(|m| m == mode))
+        && !doc.design_system.as_ref().is_some_and(|s| {
+            valid_variable_mode_for_collection(
+                s,
+                &v.collection,
+                a.target_variable_set_id
+                    .as_deref()
+                    .or(a.target_variable_set_key.as_deref()),
+                mode,
+                a.kind == "set-variable",
+            )
+        })
     {
         return Err("Unknown prototype variable mode".into());
     }
@@ -1046,9 +1075,26 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                             }
                             continue;
                         }
-                        let v = var_id
-                            .and_then(|id| doc.design_system.as_ref()?.variables.get(id))
+                        let system = doc
+                            .design_system
+                            .as_ref()
                             .ok_or("Missing prototype variable")?;
+                        let v = var_id
+                            .and_then(|id| system.variables.get(id))
+                            .ok_or("Missing prototype variable")?;
+                        if let Some(mode) = a.target_variable_mode_id.as_deref().or_else(|| {
+                            a.target_variable_data.as_ref()?.get("modeId")?.as_str()
+                        }) && !valid_variable_mode_for_collection(
+                            system,
+                            &v.collection,
+                            a.target_variable_set_id
+                                .as_deref()
+                                .or(a.target_variable_set_key.as_deref()),
+                            mode,
+                            true,
+                        ) {
+                            return Err("Unknown prototype variable mode".into());
+                        }
                         if a.expression.is_some() {
                             continue;
                         }
@@ -1695,5 +1741,194 @@ mod tests {
             .actions[0]
             .value = Some(json!("custom-cubic"));
         assert!(validate(&d).is_err());
+    }
+
+    #[test]
+    fn extended_collection_set_variable_modes_validate_and_reject_fail_closed_7270() {
+        let base_doc = |actions: Value| -> Document {
+            serde_json::from_value(json!({
+                "schemaVersion": 39,
+                "id": "d",
+                "name": "ExtendedModes",
+                "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["a"]}],
+                "nodes": {
+                    "a": {"id": "a", "kind": "frame", "width": 100., "height": 100.}
+                },
+                "designSystem": {
+                    "collections": {
+                        "base": {
+                            "name": "Base",
+                            "modes": ["Value", "Dark"],
+                            "defaultMode": "Value"
+                        },
+                        "brand": {
+                            "name": "Brand",
+                            "modes": ["Value", "Dark", "BrandHighContrast"],
+                            "defaultMode": "Value",
+                            "extendsCollectionId": "base"
+                        },
+                        "sub": {
+                            "name": "SubBrand",
+                            "modes": ["Value", "SubOnly"],
+                            "defaultMode": "Value",
+                            "extendsCollectionId": "brand"
+                        },
+                        "other": {
+                            "name": "Other",
+                            "modes": ["Value", "OtherOnly"],
+                            "defaultMode": "Value"
+                        }
+                    },
+                    "variables": {
+                        "accent": {
+                            "name": "Accent",
+                            "collection": "base",
+                            "kind": "color",
+                            "values": {"Value": "#112233", "Dark": "#223344"}
+                        },
+                        "count": {
+                            "name": "Count",
+                            "collection": "base",
+                            "kind": "number",
+                            "values": {"Value": 1, "Dark": 2}
+                        },
+                        "brandOnly": {
+                            "name": "BrandOnly",
+                            "collection": "brand",
+                            "kind": "color",
+                            "values": {"Value": "#abcdef", "Dark": "#123456", "BrandHighContrast": "#ffffff"}
+                        }
+                    },
+                    "activeModes": {
+                        "base": "Value",
+                        "brand": "Value",
+                        "sub": "Value",
+                        "other": "Value"
+                    },
+                    "styles": {},
+                    "libraries": {}
+                },
+                "prototype": {
+                    "startNode": "a",
+                    "interactions": {
+                        "a": [{"trigger": "click", "actions": actions}]
+                    }
+                }
+            }))
+            .unwrap()
+        };
+
+        // Valid: extended-collection-exclusive modes via targetVariableSetId,
+        // targetVariableSetKey, target + targetVariableData.modeId, multi-level
+        // inheritance, and expression assignment.
+        let valid = base_doc(json!([
+            {
+                "kind": "set-variable",
+                "targetVariable": "accent",
+                "targetVariableSetId": "brand",
+                "targetVariableModeId": "BrandHighContrast",
+                "value": "#ff0000"
+            },
+            {
+                "kind": "set-variable",
+                "target": "accent",
+                "targetVariableSetKey": "brand",
+                "targetVariableData": {"modeId": "BrandHighContrast"},
+                "value": "#00ff00"
+            },
+            {
+                "kind": "set-variable",
+                "targetVariable": "count",
+                "targetVariableSetId": "sub",
+                "targetVariableModeId": "SubOnly",
+                "expression": {"kind": "literal", "value": 42}
+            },
+            {
+                "kind": "set-variable",
+                "targetVariableSetId": "brand",
+                "targetVariableModeId": "BrandHighContrast"
+            }
+        ]));
+        assert!(valid.validate().is_ok(), "{:?}", valid.validate());
+        let encoded =
+            crate::binfmt::encode_authored_json(&serde_json::to_string(&valid).unwrap()).unwrap();
+        let reopened = crate::binfmt::decode(&encoded).unwrap();
+        assert_eq!(reopened.prototype, valid.prototype);
+        assert!(reopened.validate().is_ok(), "{:?}", reopened.validate());
+
+        // Invalid fail-closed cases must all be rejected with Unknown prototype variable mode.
+        let invalid_cases = [
+            // Extended-only mode without targetVariableSetId
+            json!({
+                "kind": "set-variable",
+                "targetVariable": "accent",
+                "targetVariableModeId": "BrandHighContrast",
+                "value": "#ff0000"
+            }),
+            // Nonexistent mode on valid extended collection
+            json!({
+                "kind": "set-variable",
+                "targetVariable": "accent",
+                "targetVariableSetId": "brand",
+                "targetVariableModeId": "NonExistent",
+                "value": "#ff0000"
+            }),
+            // Mode present on base but absent from extended collection `sub`
+            json!({
+                "kind": "set-variable",
+                "targetVariable": "accent",
+                "targetVariableSetId": "sub",
+                "targetVariableModeId": "Dark",
+                "value": "#ff0000"
+            }),
+            // Unrelated collection with its own exclusive mode
+            json!({
+                "kind": "set-variable",
+                "targetVariable": "accent",
+                "targetVariableSetId": "other",
+                "targetVariableModeId": "OtherOnly",
+                "value": "#ff0000"
+            }),
+            // Unrelated collection sharing the mode name "Value"
+            json!({
+                "kind": "set-variable",
+                "targetVariable": "accent",
+                "targetVariableSetId": "other",
+                "targetVariableModeId": "Value",
+                "value": "#ff0000"
+            }),
+            // Nonexistent targetVariableSetId
+            json!({
+                "kind": "set-variable",
+                "targetVariable": "accent",
+                "targetVariableSetId": "missing-col",
+                "targetVariableModeId": "Value",
+                "value": "#ff0000"
+            }),
+            // Parent collection targeted for a child-owned variable
+            json!({
+                "kind": "set-variable",
+                "targetVariable": "brandOnly",
+                "targetVariableSetId": "base",
+                "targetVariableModeId": "Value",
+                "value": "#ff0000"
+            }),
+            // Expression assignment targeting an unrelated collection via `target`
+            json!({
+                "kind": "set-variable",
+                "target": "count",
+                "targetVariableSetId": "other",
+                "targetVariableModeId": "Value",
+                "expression": {"kind": "literal", "value": 7}
+            }),
+        ];
+        for (idx, action) in invalid_cases.into_iter().enumerate() {
+            let doc = base_doc(json!([action]));
+            assert_eq!(
+                validate(&doc).unwrap_err(),
+                "Unknown prototype variable mode",
+                "case {idx} should fail closed"
+            );
+        }
     }
 }

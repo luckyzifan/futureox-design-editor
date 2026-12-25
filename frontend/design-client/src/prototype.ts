@@ -11,7 +11,7 @@ import { kernelLayout } from './kernel/picking'
 import { resolvePrototypeMotion } from './prototype-motion'
 import type { Bounds, ComponentInstance, DesignDocument, DesignNode } from './model'
 import { activeVariableCollection, effectiveVariableModesForNode, variableValue, type DesignSystem } from './design-system'
-import { evaluate, prototypeScalarsEqual, tick, validateLogicActions, allActions, type Expr } from './prototype-logic'
+import { evaluate, prototypeScalarsEqual, resolvesVariableCollection, tick, validateLogicActions, allActions, type Expr } from './prototype-logic'
 import { isEffectivelyLocked } from './layer-lock'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
 import { interactionMatches, normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
@@ -2563,9 +2563,10 @@ export function prototypeEvent(
             (v.kind === 'string' && typeof a.value !== 'string') ||
             (v.kind === 'color' && (typeof a.value !== 'string' || !validColor(a.value, !!doc.colorManagement)))) throw new Error('原型变量值类型不匹配')
           if (mode) {
-            const targetCol = collectionId && system.collections[collectionId]?.modes.includes(mode)
-              ? collectionId
-              : v.collection
+            if (collectionId && !resolvesVariableCollection(system.collections, collectionId, v.collection)) {
+              throw new Error('原型变量模式不存在')
+            }
+            const targetCol = collectionId ?? v.collection
             if (!system.collections[targetCol]?.modes.includes(mode)) throw new Error('原型变量模式不存在')
             if (targetCol === v.collection) {
               const modes = (next.modeValues ??= {})

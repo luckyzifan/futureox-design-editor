@@ -4207,3 +4207,219 @@ fn issue_6775_text_layer_default_png_and_export_settings_autosave_roundtrip_pres
     assert_eq!(undone_formats[0]["fileFormat"], "png");
     assert_eq!(undone_formats[0]["scale"], 1.0);
 }
+
+#[test]
+fn issue_7274_undo_last_export_preset_saves_cleanly_and_fails_closed_on_invalid_types() {
+    const ARTBOARD: &str = "10000000-0000-4000-8000-000000000080";
+    const TEXT_ID: &str = "10000000-0000-4000-8000-000000000081";
+    const SECOND_PAGE: &str = "20000000-0000-4000-8000-000000000082";
+    const SECOND_RECT: &str = "20000000-0000-4000-8000-000000000083";
+
+    let page_one = json!({
+        "_class": "page",
+        "do_objectID": PAGE,
+        "name": "S7 Dual Plus",
+        "layers": [{
+            "_class": "artboard",
+            "do_objectID": ARTBOARD,
+            "name": "S7 Dual Plus",
+            "frame": {"_class": "rect", "x": 0, "y": 0, "width": 320, "height": 240},
+            "exportOptions": {"_class": "exportOptions", "exportFormats": [], "includedLayerIds": [], "layerOptions": 0, "shouldTrim": false},
+            "layers": [{
+                "_class": "text",
+                "do_objectID": TEXT_ID,
+                "name": "室外安装",
+                "frame": {"_class": "rect", "x": 20, "y": 30, "width": 120, "height": 28},
+                "exportOptions": {"_class": "exportOptions", "exportFormats": [], "includedLayerIds": [], "layerOptions": 0, "shouldTrim": false},
+                "attributedString": {
+                    "_class": "attributedString",
+                    "string": "室外安装",
+                    "attributes": [{
+                        "_class": "stringAttribute",
+                        "location": 0,
+                        "length": 4,
+                        "attributes": {
+                            "MSAttributedStringFontAttribute": {
+                                "_class": "fontDescriptor",
+                                "attributes": {"name": "Helvetica", "size": 16.0}
+                            }
+                        }
+                    }]
+                }
+            }]
+        }]
+    });
+    let page_two = json!({
+        "_class": "page",
+        "do_objectID": SECOND_PAGE,
+        "name": "Untouched Page",
+        "layers": [{
+            "_class": "rectangle",
+            "do_objectID": SECOND_RECT,
+            "name": "Keep Me",
+            "frame": {"_class": "rect", "x": 12, "y": 14, "width": 80, "height": 40}
+        }]
+    });
+    let page_two_bytes = serde_json::to_vec(&page_two).unwrap();
+    let doc_json = json!({
+        "colorSpace": 1,
+        "pages": [
+            {"_ref": format!("pages/{PAGE}")},
+            {"_ref": format!("pages/{SECOND_PAGE}")}
+        ]
+    });
+    let (fixture, status) = Fixture::with_assets(
+        &page_one.to_string(),
+        br#"{"version":136}"#,
+        BTreeMap::from([
+            ("document.json".into(), serde_json::to_vec(&doc_json).unwrap()),
+            (format!("pages/{SECOND_PAGE}.json"), page_two_bytes.clone()),
+        ]),
+    );
+    let key = fixture.key(ARTBOARD);
+    fixture.call(&status, "large.scene", json!({"key": key})).unwrap();
+
+    // Step 1: Nudge text layer right once (x: 20 -> 21), autosave succeeds.
+    let nudged = fixture
+        .call(
+            &status,
+            "large.sceneCommit",
+            json!({
+                "key": key,
+                "requestId": "nudge-7274",
+                "json": json!({ TEXT_ID: { "patch": { "transform": [1, 0, 0, 1, 21, 30] } } }).to_string()
+            }),
+        )
+        .unwrap();
+
+    // Step 2: Add default PNG 1x export preset -> autosave succeeds.
+    let with_png = fixture
+        .call(
+            &nudged,
+            "large.sceneCommit",
+            json!({
+                "key": nudged["key"],
+                "requestId": "add-png-7274",
+                "json": json!({
+                    TEXT_ID: {
+                        "patch": {
+                            "exportSettings": [{"id": "exp-1", "format": "png", "scale": 1.0, "suffix": ""}]
+                        }
+                    }
+                }).to_string()
+            }),
+        )
+        .unwrap();
+
+    // Step 3: Undo sole export preset using typed empty sequence `[]` (fixed producer).
+    let cleared_vec = fixture
+        .call(
+            &with_png,
+            "large.sceneCommit",
+            json!({
+                "key": with_png["key"],
+                "requestId": "undo-to-empty-vec-7274",
+                "json": json!({
+                    TEXT_ID: { "patch": { "exportSettings": [] } }
+                }).to_string()
+            }),
+        )
+        .unwrap();
+
+    // Step 4: Redo PNG 1x with export binding metadata, then undo via defensive `null`
+    // patch to guarantee Rust backend never fails with `invalid type: null, expected a sequence`.
+    let redone_with_binding = fixture
+        .call(
+            &cleared_vec,
+            "large.sceneCommit",
+            json!({
+                "key": cleared_vec["key"],
+                "requestId": "redo-png-with-binding-7274",
+                "json": json!({
+                    TEXT_ID: {
+                        "patch": {
+                            "exportSettings": [{"id": "exp-1", "format": "png", "scale": 1.0, "suffix": ""}]
+                        },
+                        "exportBindings": {
+                            "sketchTrimTransparentPixels": "true"
+                        }
+                    }
+                }).to_string()
+            }),
+        )
+        .unwrap();
+    let cleared_null = fixture
+        .call(
+            &redone_with_binding,
+            "large.sceneCommit",
+            json!({
+                "key": redone_with_binding["key"],
+                "requestId": "undo-to-null-7274",
+                "json": json!({
+                    TEXT_ID: {
+                        "patch": { "exportSettings": null },
+                        "exportBindings": { "sketchTrimTransparentPixels": null }
+                    }
+                }).to_string()
+            }),
+        )
+        .unwrap();
+
+    // Step 5: Fail-closed checks for genuine invalid types & required non-nullable fields.
+    let snapshot_before_bad = fixture.snapshot();
+    for (req_id, bad_patch) in [
+        ("bad-export-str", json!({ "exportSettings": "not-a-sequence" })),
+        ("bad-export-num", json!({ "exportSettings": 123 })),
+        ("bad-width-null", json!({ "width": null })),
+        ("bad-fills-null", json!({ "fills": null })),
+        ("bad-opacity-null", json!({ "opacity": null })),
+    ] {
+        let err = fixture
+            .call(
+                &cleared_null,
+                "large.sceneCommit",
+                json!({
+                    "key": cleared_null["key"],
+                    "requestId": req_id,
+                    "json": json!({ TEXT_ID: { "patch": bad_patch } }).to_string()
+                }),
+            )
+            .unwrap_err();
+        assert!(
+            err.message.contains("invalid type"),
+            "{req_id} unexpected error: {}",
+            err.message
+        );
+        assert_eq!(fixture.snapshot(), snapshot_before_bad, "{req_id} mutated state");
+    }
+
+    // Step 6: Export full .sketch, verify sibling page untouched and reopened document
+    // preserves the prior nudge (x: 21) AND empty export_settings list.
+    let members = fixture.export_members(&cleared_null, "saved-7274.sketch");
+    assert_eq!(
+        members[&format!("pages/{SECOND_PAGE}.json")],
+        page_two_bytes,
+        "Sibling page must remain byte-for-byte untouched"
+    );
+    let exported_page: Value =
+        serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    let text_layer = &exported_page["layers"][0]["layers"][0];
+    assert_eq!(text_layer["frame"]["x"], 21.0);
+    assert_eq!(text_layer["exportOptions"]["shouldTrim"], false);
+    assert_eq!(
+        text_layer["exportOptions"]["exportFormats"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let reopened = futureox_design_kernel::interop::import_sketch_report(
+        &fs::read(fixture.root.join("saved-7274.sketch")).unwrap(),
+    )
+    .unwrap()
+    .document;
+    let reopened_text = &reopened.nodes[TEXT_ID];
+    assert_eq!(reopened_text.transform.0[4], 21.0);
+    assert!(reopened_text.export_settings.is_empty());
+}
