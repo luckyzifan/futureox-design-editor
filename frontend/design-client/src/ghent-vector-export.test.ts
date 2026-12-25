@@ -1,7 +1,8 @@
 import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { defaultColorSettings } from './color'
-import { blank, effect, node, paint } from './model'
+import { blank, effect, node, paint, type DesignDocument } from './model'
+import { VectorEngine } from './generated/design-kernel/design_kernel'
 import { setSketchExportTrim, setSketchFrameFillIncludedInExport } from './export-metadata'
 import { exportImage, exportPdfVector, pdfVectorIssues, rasterExportBounds, svgExportIssues, svgSource } from './export'
 
@@ -106,7 +107,7 @@ test('a faded shape mask preserves the clipped sibling viewport in PNG, SVG and 
   mask.mask = true
   mask.maskType = 'shape'
   mask.maskChain = 'start'
-  mask.opacity = 0 // The inactive uniform opacity does not disable a progressive ramp.
+  mask.opacity = 1 // Uniform opacity multiplies the shared progressive ramp, so test a visible mask.
   mask.sketchFade = { enabled: true, radial: false, from: [0,.5], to: [1,.5], ellipse: 0,
     stops: [{position: 0, alpha: 1}, {position: 1, alpha: 0}] }
   doc.nodes[mask.id] = mask
@@ -121,6 +122,35 @@ test('a faded shape mask preserves the clipped sibling viewport in PNG, SVG and 
   expect(pdfVectorIssues(doc,page.id,target)).toEqual([])
   const combined = await exportPdfVector(doc,page.id,target)
   expect(combined.fallback).toBeFalsy()
+  const alphaAt = (document: DesignDocument) => {
+    const engine = new VectorEngine()
+    try {
+      engine.load_document(JSON.stringify(document))
+      const rgba = engine.render_rgba(JSON.stringify({
+        pageId: page.id, width: 96, height: 96, view: { x: 0, y: 0, zoom: 1 },
+        rasterProfile: 'analytic', transparent: true, grid: false,
+      }))
+      return rgba[(32 * 96 + 30) * 4 + 3]
+    } finally { engine.free() }
+  }
+  const full = alphaAt(doc)
+  expect(full).toBeGreaterThan(100)
+  const halfOpacity = structuredClone(doc)
+  halfOpacity.nodes[mask.id].opacity = .5
+  expect(Math.abs(alphaAt(halfOpacity) - full / 2)).toBeLessThanOrEqual(2)
+  const zeroOpacity = structuredClone(doc)
+  zeroOpacity.nodes[mask.id].opacity = 0
+  expect(alphaAt(zeroOpacity)).toBe(0)
+  const halfPdf = await exportPdfVector(halfOpacity,page.id,target)
+  expect(halfPdf.fallback).toBeFalsy()
+  const halfText = await halfPdf.blob.text()
+  expect(halfText).toContain('/SMask << /S /Alpha')
+  expect(halfText).toContain('/SMask << /S /Luminosity')
+  expect(halfText).not.toContain('/Subtype /Image')
+  const emptyPdf = await exportPdfVector(zeroOpacity,page.id,target)
+  expect(emptyPdf.fallback).toBeFalsy()
+  expect(await emptyPdf.blob.text()).not.toContain('/SMask')
+
   const source = await combined.blob.text()
   expect(source).toContain('/SMask << /S /Alpha')
   expect(source).toContain('/SMask << /S /Luminosity')
