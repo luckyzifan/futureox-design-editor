@@ -1358,6 +1358,27 @@ export function CanvasTextEditor({
   const [fontWeightDraft, setFontWeightDraft] = useState<string | null>(null)
   const [letterSpacingDraft, setLetterSpacingDraft] = useState<string | null>(null)
   const [baselineOffsetDraft, setBaselineOffsetDraft] = useState<string | null>(null)
+  // Weight is live-previewed. Keep the field's own draft boundary so Escape
+  // can undo that preview without cancelling the whole canvas edit.
+  const weightEdit = useRef<{
+    before: DesignNode
+    beforeTyping: typeof typingStyle.current
+    beforeSource: typeof editedSource.current
+    last: DesignNode
+    lastTyping: typeof typingStyle.current
+  } | null>(null)
+  const cancelWeightEdit = () => {
+    const edit = weightEdit.current
+    weightEdit.current = null
+    setFontWeightDraft(null)
+    if (!edit || latest.current !== edit.last || typingStyle.current !== edit.lastTyping) return
+    latest.current = edit.before
+    editedSource.current = edit.beforeSource
+    typingStyle.current = edit.beforeTyping
+    setDraft(edit.before)
+    setTypingStyleRevision(v => v + 1)
+    pendingEditsChanged(editor)
+  }
   const [linkDraft, setLinkDraft] = useState<string | null>(null)
   useEffect(() => {
     if (!linkPromptOpen || !linkInput.current) return
@@ -1664,7 +1685,12 @@ export function CanvasTextEditor({
           onChange={(e) => setFontSizeInputDraft(e.target.value)}
           onBlur={(e) => commitFontSizeDraft(e.currentTarget.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+            if (e.key === 'Escape' && !e.nativeEvent.isComposing && !composing.current) {
+              e.preventDefault()
+              e.stopPropagation()
+              setFontSizeInputDraft(null)
+              select(...selection)
+            } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
               e.preventDefault()
               commitFontSizeDraft(e.currentTarget.value)
               select(...selection)
@@ -1732,12 +1758,26 @@ export function CanvasTextEditor({
             setFontWeightDraft(raw)
             const parsed = Number(raw)
             if (raw.trim() !== '' && Number.isFinite(parsed) && parsed >= 1) {
+              if (!weightEdit.current || weightEdit.current.last !== latest.current || weightEdit.current.lastTyping !== typingStyle.current) {
+                weightEdit.current = {
+                  before: latest.current, beforeTyping: typingStyle.current, beforeSource: editedSource.current,
+                  last: latest.current, lastTyping: typingStyle.current,
+                }
+              }
               patchStyle({ weight: Math.min(1000, Math.max(1, parsed)) }, selection, undefined, false)
+              weightEdit.current.last = latest.current
+              weightEdit.current.lastTyping = typingStyle.current
             }
           }}
-          onBlur={() => setFontWeightDraft(null)}
+          onBlur={() => { weightEdit.current = null; setFontWeightDraft(null) }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+            if (e.key === 'Escape' && !e.nativeEvent.isComposing && !composing.current) {
+              e.preventDefault()
+              e.stopPropagation()
+              cancelWeightEdit()
+              select(...selection)
+            } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              weightEdit.current = null
               e.preventDefault()
               setFontWeightDraft(null)
               select(...selection)
