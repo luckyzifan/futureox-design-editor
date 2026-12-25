@@ -13,7 +13,7 @@
 .code-preview-panel.is-embedded { margin-top: 8px; }
 .code-preview-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .code-preview-header-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.code-preview-badge { padding: 2px 6px; border-radius: 999px; background: rgba(37, 99, 235, 0.12); color: #1d4ed8; font-weight: 600; }
+.code-preview-badge { padding: 2px 6px; border-radius: 999px; background: var(--badge-info-bg, #e7f3ff); color: var(--badge-info-fg, #0b5cab); font-weight: 600; }
 .code-preview-error { color: var(--workspace-danger, #b91c1c); margin: 0; }
 .code-preview-status { color: var(--workspace-muted, #4b5563); margin: 0; overflow-wrap: anywhere; }
 .code-preview-hint { color: var(--workspace-muted, #4b5563); margin: 0; }
@@ -23,7 +23,8 @@
 .code-preview-toolbar-title code { font-size: 11px; color: var(--workspace-muted, #4b5563); }
 .code-preview-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; }
 .code-preview-fields label, .code-preview-prompt label, .code-preview-source label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.code-preview-fields input, .code-preview-fields select, .code-preview-prompt input, .code-preview-source textarea { min-width: 0; font: inherit; padding: 4px 6px; border: 1px solid var(--workspace-border, #cbd5e1); border-radius: 4px; background: #fff; color: inherit; }
+.code-preview-fields input, .code-preview-fields .app-select-trigger, .code-preview-prompt input, .code-preview-source textarea { min-width: 0; font: inherit; padding: 4px 6px; border: 1px solid var(--workspace-border, #cbd5e1); border-radius: 4px; background: var(--workspace-field, #f5f5f5); color: var(--workspace-text, #1f2937); }
+.code-preview-fields .app-select, .code-preview-fields .app-select-trigger { width: 100%; min-width: 0; }
 .code-preview-prompt { display: flex; align-items: flex-end; gap: 6px; }
 .code-preview-prompt label { flex: 1; }
 .code-preview-source { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }

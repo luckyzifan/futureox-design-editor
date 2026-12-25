@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { AppSelect } from './AppSelect'
 import type { Editor } from './engine'
-import type { InterfaceLocale } from './interface-preference'
+import { useFigmaDevMode } from './figma-dev-mode'
+import { useInterfacePreferences, type InterfaceLocale } from './interface-preference'
 import {
   applyPreviewLayoutEdit,
   applyPreviewPromptEdit,
@@ -64,6 +66,7 @@ const TEXT = {
     editFailed: (message: string) => `无法应用修改：${message}`,
     sourceError: (message: string) => `预览源码无效：${message}`,
     noEditor: '当前没有可粘贴的设计文档',
+    readOnly: '只读模式下无法复制为设计图层',
     componentUnavailable: '当前源码没有可替换的组件模板',
   },
   en: {
@@ -101,6 +104,7 @@ const TEXT = {
     editFailed: (message: string) => `Could not apply edit: ${message}`,
     sourceError: (message: string) => `Invalid preview source: ${message}`,
     noEditor: 'No editable design document is available for pasting',
+    readOnly: 'Read-only mode cannot copy as design layers',
     componentUnavailable: 'The current source has no component template to swap',
   },
 } as const
@@ -158,12 +162,18 @@ export function InteractiveCodePreview({
   embedded = false,
 }: InteractiveCodePreviewProps) {
   const text = TEXT[locale]
+  const devMode = useFigmaDevMode()
+  const { uiMode } = useInterfacePreferences()
+  const readOnly = Boolean(editor?.readOnly || (uiMode === 'figma' && devMode))
   const [source, setSource] = useState<CodePreviewSource>(initialSource)
   const sourceRef = useRef<CodePreviewSource>(initialSource)
   const versionRef = useRef(0)
   const [selected, setSelected] = useState<PreviewElementSelection | null>(null)
   const selectedRef = useRef<PreviewElementSelection | null>(null)
   const [textDraft, setTextDraft] = useState('')
+  const [displayValue, setDisplayValue] = useState('block')
+  const [directionValue, setDirectionValue] = useState<'row' | 'column'>('row')
+  const [componentValue, setComponentValue] = useState('')
   const [prompt, setPrompt] = useState('')
   const [status, setStatus] = useState('')
   const [busy, setBusy] = useState(false)
@@ -265,6 +275,9 @@ export function InteractiveCodePreview({
         selectedRef.current = message.selection
         setSelected(message.selection)
         setTextDraft(message.selection.text)
+        setDisplayValue(styleDefault(message.selection, 'display') || 'block')
+        setDirectionValue(styleDefault(message.selection, 'flex-direction') === 'column' ? 'column' : 'row')
+        setComponentValue(message.selection.component || '')
         setStatus('')
         return
       }
@@ -284,6 +297,10 @@ export function InteractiveCodePreview({
   const copyDesignLayers = useCallback(async (): Promise<PastePreviewDesignLayersReport | null> => {
     if (!editor) {
       setStatus(text.noEditor)
+      return null
+    }
+    if (readOnly || editor.readOnly) {
+      setStatus(text.readOnly)
       return null
     }
     if (busy) return null
@@ -314,7 +331,7 @@ export function InteractiveCodePreview({
     } finally {
       if (mountedRef.current) setBusy(false)
     }
-  }, [busy, editor, initialName, locale, onCopyDesignLayers, resolveSnapshotForCopy, text])
+  }, [busy, editor, initialName, locale, onCopyDesignLayers, readOnly, resolveSnapshotForCopy, text])
 
   useEffect(() => {
     if (!editor) return
@@ -323,6 +340,7 @@ export function InteractiveCodePreview({
       getSource: () => sourceRef.current,
       getSnapshot: () => resolveSnapshotForCopy(),
       copyAsDesignLayers: () => {
+        if (readOnly || editor.readOnly) return Promise.reject(new Error(text.copyFailed(text.readOnly)))
         const result = copyDesignLayers()
         if (!result) throw new Error(text.copyFailed(text.noEditor))
         return result.then((report) => {
@@ -331,7 +349,7 @@ export function InteractiveCodePreview({
         })
       },
     })
-  }, [copyDesignLayers, editor, initialName, resolveSnapshotForCopy, text])
+  }, [copyDesignLayers, editor, initialName, readOnly, resolveSnapshotForCopy, text])
 
   const applySelectionEdit = useCallback((edit: () => CodePreviewSource, message = '') => {
     const selection = selectedRef.current
@@ -395,7 +413,7 @@ export function InteractiveCodePreview({
         <strong>{text.title}</strong>
         <div className="code-preview-header-actions">
           <span className="code-preview-badge">{text.pointEdit}</span>
-          <button type="button" data-testid="copy-as-design-layers" aria-label={text.copyLayers} disabled={busy || !editor} onClick={() => void copyDesignLayers()}>
+          <button type="button" data-testid="copy-as-design-layers" aria-label={text.copyLayers} disabled={busy || !editor || readOnly} onClick={() => void copyDesignLayers()}>
             {text.copyLayers}
           </button>
           {onClose && <button type="button" className="dialog-close-btn" aria-label={text.close} onClick={onClose}>{text.close}</button>}
@@ -448,24 +466,42 @@ export function InteractiveCodePreview({
             </label>
             <label>
               <span>{text.display}</span>
-              <select aria-label={text.display} defaultValue={styleDefault(selected, 'display') || 'block'} onChange={(event) => applyStyle('display', event.target.value)}>
-                {['block', 'flex', 'grid', 'inline-block', 'inline-flex', 'none'].map((value) => <option key={value} value={value}>{value}</option>)}
-              </select>
+              <AppSelect
+                ariaLabel={text.display}
+                value={displayValue}
+                placeholder={displayValue}
+                minMenuWidth={120}
+                options={['block', 'flex', 'grid', 'inline-block', 'inline-flex', 'none'].map((value) => ({ value, label: value }))}
+                onChange={(value) => { setDisplayValue(value); applyStyle('display', value) }}
+              />
             </label>
             <label>
               <span>{text.direction}</span>
-              <select aria-label={text.direction} defaultValue={styleDefault(selected, 'flex-direction') === 'column' ? 'column' : 'row'} onChange={(event) => applyLayout({ display: 'flex', direction: event.target.value as 'row' | 'column' })}>
-                <option value="row">{text.row}</option>
-                <option value="column">{text.column}</option>
-              </select>
+              <AppSelect<'row' | 'column'>
+                ariaLabel={text.direction}
+                value={directionValue}
+                minMenuWidth={120}
+                options={[
+                  { value: 'row', label: text.row },
+                  { value: 'column', label: text.column },
+                ]}
+                onChange={(value) => { setDirectionValue(value); applyLayout({ display: 'flex', direction: value }) }}
+              />
             </label>
             {components.length > 0 && (
               <label>
                 <span>{text.component}</span>
-                <select aria-label={text.component} defaultValue={selected.component || ''} onChange={(event) => swapComponent(event.target.value)}>
-                  <option value="">{text.componentPlaceholder}</option>
-                  {components.map((name) => <option key={name} value={name}>{name}</option>)}
-                </select>
+                <AppSelect
+                  ariaLabel={text.component}
+                  value={componentValue}
+                  placeholder={text.componentPlaceholder}
+                  minMenuWidth={120}
+                  options={[
+                    { value: '', label: text.componentPlaceholder },
+                    ...components.map((name) => ({ value: name, label: name })),
+                  ]}
+                  onChange={(value) => { setComponentValue(value); swapComponent(value) }}
+                />
               </label>
             )}
           </div>

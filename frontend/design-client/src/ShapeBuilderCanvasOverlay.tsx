@@ -24,6 +24,10 @@ interface LiveTargetState {
   ids: string[]
 }
 
+function eventPointerId(event: { pointerId?: number }): number {
+  return typeof event.pointerId === 'number' ? event.pointerId : 0
+}
+
 function ownsTextInput(target: EventTarget | null): boolean {
   return (
     target instanceof Element &&
@@ -102,7 +106,13 @@ export function ShapeBuilderCanvasOverlay({
   previewRef.current = preview
 
   const [computing, setComputing] = useState(false)
-  const [error, setError] = useState<string>(() => initialPreviewRef.current!.error)
+  const computingRef = useRef(false)
+  const computeSeqRef = useRef(0)
+  const setComputingState = useCallback((next: boolean) => {
+    computingRef.current = next
+    setComputing(next)
+  }, [])
+  const [error, setError] = useState<string>(() => initialPreviewRef.current?.error ?? '')
 
   const [hoverId, setHoverId] = useState<string | null>(null)
   const [sweptIds, setSweptIds] = useState<string[]>([])
@@ -114,20 +124,34 @@ export function ShapeBuilderCanvasOverlay({
   const [gestureMode, setGestureMode] = useState<ShapeBuilderMode | null>(null)
   const gestureModeRef = useRef<ShapeBuilderMode | null>(null)
   const draggingRef = useRef(false)
+  const activePointerIdRef = useRef<number | null>(null)
+  const rawPointerIdRef = useRef<number | null>(null)
   const lastWorldPointRef = useRef<Point | null>(null)
 
   const activeMode: ShapeBuilderMode = gestureMode ?? (altHeld ? 'erase' : 'merge')
   const zoom = Number.isFinite(view.zoom) && view.zoom > 0 ? view.zoom : 1
 
   const cancelActiveSweep = useCallback(() => {
+    const pointerId = rawPointerIdRef.current
     draggingRef.current = false
+    activePointerIdRef.current = null
+    rawPointerIdRef.current = null
     lastWorldPointRef.current = null
     gestureModeRef.current = null
     setGestureMode(null)
     sweptRef.current = []
     setSweptIds([])
     setTrail([])
+    if (pointerId !== null && svgRef.current?.hasPointerCapture?.(pointerId)) {
+      svgRef.current.releasePointerCapture(pointerId)
+    }
   }, [])
+
+  useEffect(() => {
+    if (!spaceHeld) return
+    cancelActiveSweep()
+    setHoverId(null)
+  }, [spaceHeld, cancelActiveSweep])
 
   // Keep live target synced with editor doc/selection; external document/page/session changes reset session undo depth.
   useEffect(() => {
@@ -159,10 +183,12 @@ export function ShapeBuilderCanvasOverlay({
 
   // Cancellable region decomposition whenever live doc/selection changes.
   useEffect(() => {
-    const session = sessionRef.current!
+    const session = sessionRef.current
+    if (!session) return
+    const seq = ++computeSeqRef.current
     if (!target.ids.length) {
       session.cancel()
-      setComputing(false)
+      setComputingState(false)
       setPreview(null)
       setHoverId(null)
       setSweptIds([])
@@ -170,25 +196,29 @@ export function ShapeBuilderCanvasOverlay({
       return
     }
     let active = true
-    setComputing(true)
+    setComputingState(true)
     session
       .preview(target.doc, target.ids)
       .then((next) => {
         if (!active) return
         setPreview(next)
         setError('')
-        setComputing(false)
+        if (computeSeqRef.current === seq) setComputingState(false)
       })
       .catch((err) => {
-        if (!active || err instanceof ShapeBuilderCancelledError) return
+        if (!active) return
+        if (err instanceof ShapeBuilderCancelledError) {
+          if (computeSeqRef.current === seq) setComputingState(false)
+          return
+        }
         setPreview(null)
         setError(err instanceof Error ? err.message : String(err))
-        setComputing(false)
+        if (computeSeqRef.current === seq) setComputingState(false)
       })
     return () => {
       active = false
     }
-  }, [target.doc, target.ids])
+  }, [target.doc, target.ids, setComputingState])
 
   useEffect(() => {
     aliveRef.current = true
@@ -281,6 +311,13 @@ export function ShapeBuilderCanvasOverlay({
         }
         return
       }
+      if (e.code === 'Space' && !e.metaKey && !e.ctrlKey && !e.altKey && !ownsTextInput(e.target)) {
+        if (draggingRef.current) {
+          cancelActiveSweep()
+          setHoverId(null)
+        }
+        return
+      }
       if (e.key === 'Escape') {
         if (e.defaultPrevented || ownsTextInput(e.target)) return
         const upperModal = document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], .command-search, .feature-backdrop, .canvas-context-menu')
@@ -327,7 +364,11 @@ export function ShapeBuilderCanvasOverlay({
         }
       }
     }
-    const onBlur = () => setAltHeld(false)
+    const onBlur = () => {
+      setAltHeld(false)
+      cancelActiveSweep()
+      setHoverId(null)
+    }
     window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('keyup', onKeyUp, true)
     window.addEventListener('blur', onBlur)
@@ -368,7 +409,7 @@ export function ShapeBuilderCanvasOverlay({
   }
 
   const finishGesture = async (finalAltKey: boolean) => {
-    if (!draggingRef.current) return
+    if (!draggingRef.current || computingRef.current) return
     const chosen = sweptRef.current
     const mode: ShapeBuilderMode = finalAltKey ? 'erase' : (gestureModeRef.current ?? 'merge')
     const curPreview = previewRef.current
@@ -384,22 +425,29 @@ export function ShapeBuilderCanvasOverlay({
       setError('请先结束当前编辑再应用形状构建')
       return
     }
+    const session = sessionRef.current
+    if (!session) return
+
+    const seq = ++computeSeqRef.current
+    const clearComputing = () => {
+      if (computeSeqRef.current === seq) setComputingState(false)
+    }
 
     try {
-      setComputing(true)
-      const applied = await sessionRef.current!.apply(beforeDoc, curPreview, chosen, mode)
+      setComputingState(true)
+      const applied = await session.apply(beforeDoc, curPreview, chosen, mode)
       if (!aliveRef.current) return
       if (
         editor.state.doc !== beforeDoc ||
         editor.state.page !== beforePage ||
         editor.sessionGeneration !== beforeSession
       ) {
-        setComputing(false)
+        clearComputing()
         setError('文档已变化，请关闭后重新打开')
         return
       }
       if (editor.interactionActive || editor.state.busy) {
-        setComputing(false)
+        clearComputing()
         setError('请先结束当前编辑再应用形状构建')
         return
       }
@@ -410,7 +458,7 @@ export function ShapeBuilderCanvasOverlay({
             beforeDoc.pages.find((p) => p.id === parent)?.children)
         : undefined
       if (!parent || !originSiblings) {
-        setComputing(false)
+        clearComputing()
         setError('形状构建需要同一容器中的图层')
         return
       }
@@ -433,7 +481,8 @@ export function ShapeBuilderCanvasOverlay({
             }
             const siblings =
               draft.nodes[parent]?.children ||
-              draft.pages.find((p) => p.id === parent)!.children
+              draft.pages.find((p) => p.id === parent)?.children
+            if (!siblings) return
             const keep = siblings.filter((id) => !orderedOriginIds.includes(id))
             keep.splice(
               Math.max(0, Math.min(insertAt, keep.length)),
@@ -451,7 +500,7 @@ export function ShapeBuilderCanvasOverlay({
       }
 
       if (result.status !== 'committed') {
-        setComputing(false)
+        clearComputing()
         setError(result.status === 'rejected' ? result.message : '请先结束当前编辑')
         return
       }
@@ -464,8 +513,11 @@ export function ShapeBuilderCanvasOverlay({
       setTarget(nextTarget)
       setError('')
     } catch (err) {
-      if (err instanceof ShapeBuilderCancelledError) return
-      setComputing(false)
+      if (err instanceof ShapeBuilderCancelledError) {
+        clearComputing()
+        return
+      }
+      clearComputing()
       setError(err instanceof Error ? err.message : String(err))
     }
   }
@@ -485,7 +537,7 @@ export function ShapeBuilderCanvasOverlay({
         height={size.height > 0 ? size.height : '100%'}
         aria-label={tr('可选择的形状区域')}
         onPointerDown={(e) => {
-          if (spaceHeld || e.button !== 0 || !previewRef.current) return
+          if (spaceHeld || computingRef.current || draggingRef.current || e.button !== 0 || !previewRef.current) return
           e.stopPropagation()
           e.preventDefault()
           const mode: ShapeBuilderMode = e.altKey ? 'erase' : 'merge'
@@ -494,16 +546,24 @@ export function ShapeBuilderCanvasOverlay({
           setGestureMode(mode)
           setError('')
           draggingRef.current = true
+          activePointerIdRef.current = eventPointerId(e)
+          rawPointerIdRef.current = typeof e.pointerId === 'number' ? e.pointerId : null
           lastWorldPointRef.current = null
           sweptRef.current = []
           setSweptIds([])
           setTrail([])
-          svgRef.current?.setPointerCapture?.(e.pointerId)
+          if (typeof e.pointerId === 'number') svgRef.current?.setPointerCapture?.(e.pointerId)
           sweepSample(e)
         }}
         onPointerMove={(e) => {
           setAltHeld(e.altKey)
           if (draggingRef.current) {
+            if (activePointerIdRef.current !== eventPointerId(e)) return
+            if (spaceHeld || computingRef.current) {
+              cancelActiveSweep()
+              setHoverId(null)
+              return
+            }
             e.stopPropagation()
             const nextMode: ShapeBuilderMode = e.altKey ? 'erase' : 'merge'
             gestureModeRef.current = nextMode
@@ -511,6 +571,10 @@ export function ShapeBuilderCanvasOverlay({
             const coalesced = e.nativeEvent.getCoalescedEvents?.() ?? []
             for (const sample of coalesced) sweepSample(sample)
             if (draggingRef.current) sweepSample(e)
+            return
+          }
+          if (computingRef.current) {
+            setHoverId(null)
             return
           }
           const curPreview = previewRef.current
@@ -527,15 +591,17 @@ export function ShapeBuilderCanvasOverlay({
           }
         }}
         onPointerUp={(e) => {
-          if (!draggingRef.current) return
+          if (!draggingRef.current || activePointerIdRef.current !== eventPointerId(e) || e.button !== 0) return
           e.stopPropagation()
           sweepSample(e)
-          if (svgRef.current?.hasPointerCapture?.(e.pointerId)) {
-            svgRef.current.releasePointerCapture(e.pointerId)
-          }
           void finishGesture(e.altKey)
         }}
-        onPointerCancel={() => {
+        onPointerCancel={(e) => {
+          if (!draggingRef.current || activePointerIdRef.current !== eventPointerId(e)) return
+          cancelActiveSweep()
+        }}
+        onLostPointerCapture={(e) => {
+          if (!draggingRef.current || activePointerIdRef.current !== eventPointerId(e)) return
           cancelActiveSweep()
         }}
         onPointerLeave={() => {
