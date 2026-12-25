@@ -745,3 +745,53 @@ fn open_reports_mode_readonly_without_waiting_for_save() {
         "READ_ONLY"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn symlinked_sibling_locks_are_refused_without_creating_or_locking_targets() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let f = Fixture::new();
+    let docs = f.root.join("docs");
+    fs::create_dir(&docs).unwrap();
+    let path = docs.join("sym-test.fd");
+    fs::write(&path, serde_json::to_vec(&document()).unwrap()).unwrap();
+    let lock = docs.join(".sym-test.fd.futureox-lock");
+    let victim = f.root.join("victim-lock-target");
+    symlink(&victim, &lock).unwrap();
+
+    let error = f.backend.open(&path).unwrap_err();
+    assert_eq!(error.code, "INVALID_PATH");
+    assert!(!victim.exists(), "open must not create a symlink target");
+
+    // A rejected save to a new path also leaves both lock target and file absent.
+    let save_path = docs.join("save-target.fd");
+    let save_lock = docs.join(".save-target.fd.futureox-lock");
+    let save_victim = f.root.join("victim-save-target");
+    symlink(&save_victim, &save_lock).unwrap();
+    assert_eq!(
+        f.backend
+            .save(&save_path, &document(), None)
+            .unwrap_err()
+            .code,
+        "INVALID_PATH"
+    );
+    assert!(!save_path.exists());
+    assert!(!save_victim.exists());
+
+    // An existing target is neither truncated nor given a lock mode change.
+    let existing_victim = f.root.join("victim-existing");
+    fs::write(&existing_victim, b"keep-me").unwrap();
+    fs::set_permissions(&existing_victim, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::remove_file(&lock).unwrap();
+    symlink(&existing_victim, &lock).unwrap();
+    assert_eq!(f.backend.open(&path).unwrap_err().code, "INVALID_PATH");
+    assert_eq!(fs::read(&existing_victim).unwrap(), b"keep-me");
+    assert_eq!(
+        fs::symlink_metadata(&existing_victim)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o644
+    );
+}
