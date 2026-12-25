@@ -8,6 +8,7 @@ import { booleanOperationLabel as localizedBooleanOperationLabel } from '../prop
 import { indexSelection, assertUnlocked, assertStructuralParent, lowestCommonParent, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, SelectionCommandError, type SelectionGeometryState, type SelectionWrap } from './selection-command'
 import { bakePaintsForTarget, bakeStrokesForTarget } from './paint-bake'
+import { isCompatibleVectorBinding } from './flatten-command'
 import { readSketchNodeBinding } from '../sketch-node-bindings'
 
 export type LiveBooleanOperation = 'union' | 'subtract' | 'intersect' | 'exclude'
@@ -136,18 +137,34 @@ export function prepareBooleanCreate(doc: DesignDocument, ids: readonly string[]
   const parents = allParents(doc)
   const visibleFill = (n: DesignNode | undefined) => !!n?.fills.some(p => p.visible && p.opacity > 0)
   const strokeOnlyOperands = wrap.ids.every(id => !visibleFill(doc.nodes[id]))
-  const inheritedStroke = source.strokes.find(s => s.visible && s.width > 0) ?? source.strokes.find(s => s.visible)
-    ?? wrap.ids.map(id => doc.nodes[id]?.strokes.find(s => s.visible && s.width > 0) ?? doc.nodes[id]?.strokes.find(s => s.visible)).find(Boolean)
+  let strokeDonor: DesignNode = source
+  let promotedStrokeIndex = source.strokes.findIndex(s => s.visible && s.width > 0)
+  if (promotedStrokeIndex < 0) promotedStrokeIndex = source.strokes.findIndex(s => s.visible)
+  if (promotedStrokeIndex < 0) {
+    for (const id of wrap.ids) {
+      const candidate = doc.nodes[id]
+      if (!candidate) continue
+      const idx = candidate.strokes.findIndex(s => s.visible && s.width > 0)
+      const fallback = idx >= 0 ? idx : candidate.strokes.findIndex(s => s.visible)
+      if (fallback >= 0) {
+        strokeDonor = candidate
+        promotedStrokeIndex = fallback
+        break
+      }
+    }
+  }
+  const inheritedStroke = promotedStrokeIndex >= 0 ? strokeDonor.strokes[promotedStrokeIndex] : undefined
   const hasOpenStrokeOperand = wrap.ids.some(id => {
     const operand = doc.nodes[id]
     return operand.kind === 'line' || readSketchNodeBinding(doc, operand, 'sketchOpenPath') === 'true'
   })
-  if (strokeOnlyOperands && inheritedStroke && !hasOpenStrokeOperand) {
+  const promotedStroke = strokeOnlyOperands && !!inheritedStroke && !hasOpenStrokeOperand
+  if (promotedStroke && inheritedStroke) {
     // Sketch/Combined Shape: combining border-only shapes promotes the border
     // paint to the result's fill instead of leaving the combined shape hollow.
     // Open Sketch contours/lines must keep centerline strokes for the solver.
     const promoted = cloneValue(inheritedStroke.paint)
-    wrapper.fills = bakePaintsForTarget(doc, wrap.parent, parents, source, [promoted], wrapper)
+    wrapper.fills = bakePaintsForTarget(doc, wrap.parent, parents, strokeDonor, [promoted], wrapper)
     wrapper.strokes = []
   } else {
     wrapper.fills = bakePaintsForTarget(doc, wrap.parent, parents, source, source.fills, wrapper)
@@ -157,17 +174,64 @@ export function prepareBooleanCreate(doc: DesignDocument, ids: readonly string[]
   wrapper.opacity = source.opacity
   wrapper.blend = source.blend
   if (source.sketchFade !== undefined) wrapper.sketchFade = cloneValue(source.sketchFade)
-  if (source.bindings && Object.keys(source.bindings).length) {
-    const copied: Record<string, string> = {}
-    for (const [field, varId] of Object.entries(source.bindings)) {
-      if (field === 'width' || field === 'height' || field.startsWith('strokeWeights.')) continue
-      copied[field] = varId
+  const copiedStyleRefs: Record<string, string> = {}
+  if (source.styleRefs?.effects) copiedStyleRefs.effects = source.styleRefs.effects
+  const strokeStyleId = promotedStroke ? strokeDonor.styleRefs?.strokes : undefined
+  const strokeStyle = strokeStyleId ? doc.designSystem?.styles[strokeStyleId] : undefined
+  if (promotedStroke) {
+    if (
+      strokeStyleId &&
+      promotedStrokeIndex === 0 &&
+      strokeStyle?.kind === 'paint' &&
+      !strokeStyle.strokes?.length &&
+      !strokeStyle.effects?.length &&
+      Array.isArray(strokeStyle.value) &&
+      strokeStyle.value.length === 1
+    ) {
+      copiedStyleRefs.fills = strokeStyleId
     }
-    if (Object.keys(copied).length) wrapper.bindings = copied
+  } else {
+    if (source.styleRefs?.fills) copiedStyleRefs.fills = source.styleRefs.fills
+    if (source.styleRefs?.strokes) copiedStyleRefs.strokes = source.styleRefs.strokes
   }
-  if (source.styleRefs && Object.keys(source.styleRefs).length) wrapper.styleRefs = cloneValue(source.styleRefs)
-  if (source.variableModes && Object.keys(source.variableModes).length) wrapper.variableModes = cloneValue(source.variableModes)
-  if (source.sketchLayerStyleOverridden) wrapper.sketchLayerStyleOverridden = true
+  if (Object.keys(copiedStyleRefs).length) wrapper.styleRefs = copiedStyleRefs
+
+  const copiedBindings: Record<string, string> = {}
+  if (promotedStroke) {
+    if (source.bindings) {
+      for (const [field, varId] of Object.entries(source.bindings)) {
+        if ((field === 'opacity' || field === 'visible' || field.startsWith('effects.')) &&
+            isCompatibleVectorBinding(wrapper, field)) {
+          copiedBindings[field] = varId
+        }
+      }
+    }
+    const prefix = `strokes.${promotedStrokeIndex}.paint.`
+    const promotePaintBindings = (entries: Record<string, string> | undefined) => {
+      if (!entries) return
+      for (const [field, varId] of Object.entries(entries)) {
+        if (!field.startsWith(prefix)) continue
+        const targetField = `fills.0.${field.slice(prefix.length)}`
+        if (!copiedBindings[targetField] && isCompatibleVectorBinding(wrapper, targetField)) {
+          copiedBindings[targetField] = varId
+        }
+      }
+    }
+    promotePaintBindings(strokeDonor.bindings)
+    if (!copiedStyleRefs.fills) promotePaintBindings(strokeStyle?.bindings)
+  } else if (source.bindings) {
+    for (const [field, varId] of Object.entries(source.bindings)) {
+      if (isCompatibleVectorBinding(wrapper, field)) copiedBindings[field] = varId
+    }
+  }
+  if (Object.keys(copiedBindings).length) wrapper.bindings = copiedBindings
+
+  const variableModes = {
+    ...(promotedStroke && strokeDonor !== source && strokeDonor.variableModes ? cloneValue(strokeDonor.variableModes) : {}),
+    ...(source.variableModes ? cloneValue(source.variableModes) : {}),
+  }
+  if (Object.keys(variableModes).length) wrapper.variableModes = variableModes
+  if (source.sketchLayerStyleOverridden && !promotedStroke && wrapper.styleRefs?.fills) wrapper.sketchLayerStyleOverridden = true
   return { wrap, wrapper, policy, styleSourceId }
 }
 export function applyBooleanCreate(doc: DesignDocument, plan: BooleanCreatePlan): void {

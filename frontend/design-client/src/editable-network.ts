@@ -111,4 +111,19 @@ export function applyEditableNetwork(node: DesignNode, edited: Network) {
   delete node.arc
   delete node.vectorGeometry
   delete node.cornerRadius
+  delete node.strokeWeights
+  delete node.autoCorners
+  delete node.cornerStyle
+  delete node.cornerStyles
+  for (const stroke of node.strokes) {
+    if (stroke.sideWeights === undefined) delete stroke.strokeSide
+  }
+  if (node.bindings) {
+    for (const key of Object.keys(node.bindings)) {
+      if (key === 'cornerRadius' || key.startsWith('strokeWeights.') || key.startsWith('radii.')) {
+        delete node.bindings[key]
+      }
+    }
+    if (!Object.keys(node.bindings).length) delete node.bindings
+  }
 }

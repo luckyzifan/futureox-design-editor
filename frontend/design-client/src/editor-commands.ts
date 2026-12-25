@@ -651,6 +651,16 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
       delete n.prototypeOverflow
       delete n.sketchTemplate
       delete n.spatial
+      if (n.bindings) {
+        for (const key of Object.keys(n.bindings)) {
+          if (key === 'layout' || key.startsWith('layout.') || key.startsWith('layoutGrids.')) delete n.bindings[key]
+        }
+        if (!Object.keys(n.bindings).length) delete n.bindings
+      }
+      if (n.styleRefs) {
+        delete n.styleRefs.layoutGrids
+        if (!Object.keys(n.styleRefs).length) delete n.styleRefs
+      }
     }
     if (targetKind === 'group') {
       n.clip = false
@@ -659,6 +669,18 @@ export function convertFigmaContainerType(editor: Editor, targetKind: 'frame' | 
       delete n.strokeWeights
       n.fills = []
       n.strokes = []
+      delete n.sketchLayerStyleOverridden
+      if (n.bindings) {
+        for (const key of Object.keys(n.bindings)) {
+          if (key.startsWith('strokeWeights.') || key.startsWith('fills.') || key.startsWith('strokes.')) delete n.bindings[key]
+        }
+        if (!Object.keys(n.bindings).length) delete n.bindings
+      }
+      if (n.styleRefs) {
+        delete n.styleRefs.fills
+        delete n.styleRefs.strokes
+        if (!Object.keys(n.styleRefs).length) delete n.styleRefs
+      }
     }
   }, label)
 }
@@ -2242,7 +2264,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
               const maskChildren = target.children.filter(id => before.nodes[id]?.mask)
               if (maskChildren.length === 1) {
                 const plan = prepareSelectionUnwrap(before, [target.id], { fresh: true })
-                editor.change('移除蒙版', draft => { applySelectionUnwrap(draft, plan) })
+                editor.change('移除蒙版', draft => { applySelectionUnwrap(draft, plan) },
+                  plan.entries.flatMap(entry => entry.children))
                 break
               }
               if (maskChildren.length > 1) {

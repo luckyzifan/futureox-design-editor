@@ -11,6 +11,7 @@ import {
   validateDocument,
   type AutoLayout,
   type Constraints,
+  type CurveCommand,
   type DesignDocument,
   type DesignNode,
   type Effect,
@@ -18,6 +19,7 @@ import {
   type Paint,
   type Sizing,
   type Stroke,
+  type VectorGeometry,
 } from './model'
 import { utf8ByteLength } from './shared/encoding'
 import { cloneValue } from './draft'
@@ -29,7 +31,15 @@ import { isEmbeddedRasterUri } from './embedded-raster'
 import { isRasterReference } from './raster-assets'
 import { hasExtendedPrototypeTriggers, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
-import { prototypeInteractionNeedsSchema38 } from './schema-features'
+import {
+  hasSchema43Features,
+  hasSchema44Features,
+  prototypeInteractionNeedsSchema38,
+  SHADER_CODE_LAYER_SCHEMA,
+  supportsIndividualStrokes,
+  TEXT_BASELINE_OFFSET_SCHEMA,
+} from './schema-features'
+import { kernelLayoutReady, kernelScaleGeometry } from './kernel/picking'
 import { hasLogic, validateLogicActions } from './prototype-logic'
 import { isSafePrototypeUrl, prototypeNeedsSchema12, type PrototypeAction } from './prototype'
 type PrototypeEvent = NonNullable<DesignDocument['prototype']>['interactions'][string][number]
@@ -500,7 +510,7 @@ function promoteSchemaForNode(target: DesignDocument, n: DesignNode, keys: reado
     n.cornerStyle !== undefined ||
     n.cornerStyles !== undefined ||
     n.strokeWeights !== undefined ||
-    n.strokes.some(s => s.sideWeights !== undefined) ||
+    n.strokes.some(s => s.sideWeights !== undefined || s.strokeSide !== undefined) ||
     (keys.includes('fills') && n.fills.some(p => p.colorInterpolation !== undefined || p.mesh !== undefined || p.kind === 'mesh')) ||
     (keys.includes('strokes') && n.strokes.some(s => s.paint.colorInterpolation !== undefined || s.paint.mesh !== undefined || s.paint.kind === 'mesh')) ||
     Object.keys(n.bindings || {}).some(k => k.startsWith('strokeWeights.'))
@@ -512,6 +522,12 @@ function promoteSchemaForNode(target: DesignDocument, n: DesignNode, keys: reado
     (keys.includes('strokes') && n.strokes.some(s => s.paint.spreadMethod !== undefined))
   )) {
     target.schemaVersion = 42
+  }
+  if (target.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(target, [n])) {
+    target.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA
+  }
+  if (target.schemaVersion < SHADER_CODE_LAYER_SCHEMA && hasSchema44Features(target, [n])) {
+    target.schemaVersion = SHADER_CODE_LAYER_SCHEMA
   }
 }
 
@@ -587,6 +603,53 @@ function scaleNetworkGeometry(network: Network, sx: number, sy: number): Network
       ...(edge.c1 ? { c1: point(edge.c1) } : {}),
       ...(edge.c2 ? { c2: point(edge.c2) } : {}),
     })),
+  }
+}
+
+function scaleVectorGeometry(geometry: VectorGeometry, sx: number, sy: number): VectorGeometry {
+  if (kernelLayoutReady()) return kernelScaleGeometry(geometry, sx, sy)
+  const clampCoord = (value: number, factor: number) => {
+    const scaled = value * factor
+    if (Number.isFinite(scaled) && Math.abs(scaled) <= COORDINATE_LIMIT) return scaled
+    return Math.max(-COORDINATE_LIMIT, Math.min(COORDINATE_LIMIT, scaled))
+  }
+  const scaleCmd = (command: CurveCommand): CurveCommand => {
+    if (command === 'close') return 'close'
+    if ('move' in command) return { move: [clampCoord(command.move[0], sx), clampCoord(command.move[1], sy)] }
+    if ('line' in command) return { line: [clampCoord(command.line[0], sx), clampCoord(command.line[1], sy)] }
+    if ('quad' in command) {
+      const [x1, y1, x2, y2] = command.quad
+      return { quad: [clampCoord(x1, sx), clampCoord(y1, sy), clampCoord(x2, sx), clampCoord(y2, sy)] }
+    }
+    const [x1, y1, x2, y2, x3, y3] = command.cubic
+    return {
+      cubic: [
+        clampCoord(x1, sx), clampCoord(y1, sy),
+        clampCoord(x2, sx), clampCoord(y2, sy),
+        clampCoord(x3, sx), clampCoord(y3, sy),
+      ],
+    }
+  }
+  const scaleFactor = (value: number, factor: number) => {
+    const scaled = value * factor
+    if (Number.isFinite(scaled) && scaled > 0) return scaled
+    return scaled === 0 || Number.isNaN(scaled) ? Number.MIN_VALUE : Number.MAX_VALUE
+  }
+  return {
+    ...geometry,
+    fill: geometry.fill.map(scaleCmd),
+    ...(geometry.stroke ? { stroke: geometry.stroke.map(scaleCmd) } : {}),
+    ...(geometry.cornerSource
+      ? {
+          cornerSource: {
+            ...cloneValue(geometry.cornerSource),
+            scale: [
+              scaleFactor(geometry.cornerSource.scale[0], sx),
+              scaleFactor(geometry.cornerSource.scale[1], sy),
+            ],
+          },
+        }
+      : {}),
   }
 }
 
@@ -708,7 +771,12 @@ export function pasteProperties(
       else (n as any)[key] = cloneValue((source as any)[key])
     }
     if (keys.includes('layoutGrids') && n.layoutGrids?.length) delete n.layoutGrid
-    if (keys.includes('strokes')) sanitizePastedStrokeProfiles(n)
+    if (keys.includes('strokes')) {
+      if (n.strokeWeights === undefined) {
+        for (const stroke of n.strokes) if (stroke.sideWeights === undefined) delete stroke.strokeSide
+      }
+      sanitizePastedStrokeProfiles(n)
+    }
     // Bridge single-radius primitives (polygon/star) <-> 4-corner boxes (rectangle/frame/section).
     if (copyCorners && sourceIsPrimitive && targetIsBox) {
       const r = source.cornerRadius ?? 0
@@ -831,11 +899,10 @@ export function pasteSelectiveProperties(
     for (const id of ids) {
       const n = target.nodes[id]
       if (!n) throw Error('粘贴目标已移除')
-      if (n.network) {
-        const sx = n.width > 0 && Number.isFinite(n.width) ? size.width / n.width : 1
-        const sy = n.height > 0 && Number.isFinite(n.height) ? size.height / n.height : 1
-        n.network = scaleNetworkGeometry(n.network, sx, sy)
-      }
+      const sx = n.width > 0 && Number.isFinite(n.width) ? size.width / n.width : 1
+      const sy = n.height > 0 && Number.isFinite(n.height) ? size.height / n.height : 1
+      if (n.network) n.network = scaleNetworkGeometry(n.network, sx, sy)
+      if (n.vectorGeometry) n.vectorGeometry = scaleVectorGeometry(n.vectorGeometry, sx, sy)
       n.width = size.width
       n.height = size.height
     }
@@ -1030,7 +1097,8 @@ export function pasteSelectiveProperties(
           id: uid(),
           paint: { ...cloneValue(item.paint), id: uid() },
         }))
-        if (['rectangle', 'frame', 'section'].includes(n.kind) && !n.network) {
+        const canUseIndividualStrokes = supportsIndividualStrokes(n)
+        if (canUseIndividualStrokes) {
           if (source.strokeWeights) n.strokeWeights = [...source.strokeWeights]
           else delete n.strokeWeights
         }
@@ -1039,7 +1107,8 @@ export function pasteSelectiveProperties(
         }
         const nextBorderBindings = {
           ...Object.fromEntries(Object.entries(n.bindings || {}).filter(([k]) => !k.startsWith('strokes.') && !k.startsWith('strokeWeights.'))),
-          ...Object.fromEntries(Object.entries(source.bindings || {}).filter(([k]) => k.startsWith('strokes.') || k.startsWith('strokeWeights.'))),
+          ...Object.fromEntries(Object.entries(source.bindings || {}).filter(([k]) =>
+            k.startsWith('strokes.') || (canUseIndividualStrokes && k.startsWith('strokeWeights.')))),
         }
         if (Object.keys(nextBorderBindings).length) n.bindings = nextBorderBindings
         else delete n.bindings
