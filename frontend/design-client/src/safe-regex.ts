@@ -1,0 +1,580 @@
+/**
+ * Linear-time structural ReDoS gate for user-authored regular expressions
+ * shared by Batch Rename (⌘R) and Layer Find/Replace (⌘F).
+ *
+ * Accepts standard O(n) patterns — including single-match optional groups
+ * (`(card|btn)?`, `(?:px|rem)?`, `(foo|bar){0,1}`, `((icon)_)?16`) and
+ * adjacent disjoint quantified character sets (`^([a-z]+)(\d+)$`,
+ * `(\D+)(\d+)`, `([A-Z]+)([a-z]+)`, `(\S+)(\s+)`) — while failing closed on
+ * backreferences, lookbehinds, nested repeating quantifiers, alternations
+ * under repeating quantifiers, and adjacent overlapping repeating atoms.
+ */
+
+type CharSet = {
+  /** 128-bit ASCII mask (four unsigned 32-bit words covering 0..127). */
+  w0: number
+  w1: number
+  w2: number
+  w3: number
+  nonAsciiSpace: boolean
+  nonAsciiOther: boolean
+}
+
+const ALL_BITS = 0xffffffff >>> 0
+const MAX_OPTIONAL_QUANTIFIERS = 12
+
+function emptyCharSet(): CharSet {
+  return { w0: 0, w1: 0, w2: 0, w3: 0, nonAsciiSpace: false, nonAsciiOther: false }
+}
+
+function anyCharSet(): CharSet {
+  return { w0: ALL_BITS, w1: ALL_BITS, w2: ALL_BITS, w3: ALL_BITS, nonAsciiSpace: true, nonAsciiOther: true }
+}
+
+function addCodePoint(set: CharSet, code: number): void {
+  if (code < 0) return
+  if (code < 32) set.w0 = (set.w0 | (1 << code)) >>> 0
+  else if (code < 64) set.w1 = (set.w1 | (1 << (code - 32))) >>> 0
+  else if (code < 96) set.w2 = (set.w2 | (1 << (code - 64))) >>> 0
+  else if (code < 128) set.w3 = (set.w3 | (1 << (code - 96))) >>> 0
+  else if (/\s/.test(String.fromCodePoint(code))) set.nonAsciiSpace = true
+  else set.nonAsciiOther = true
+}
+
+function addRange(set: CharSet, from: number, to: number): void {
+  const asciiEnd = Math.min(to, 127)
+  for (let code = Math.max(from, 0); code <= asciiEnd; code++) addCodePoint(set, code)
+  if (to >= 128) {
+    if (to - Math.max(from, 128) <= 256) {
+      for (let code = Math.max(from, 128); code <= to; code++) addCodePoint(set, code)
+    } else {
+      set.nonAsciiSpace = true
+      set.nonAsciiOther = true
+    }
+  }
+}
+
+function unionCharSets(a: CharSet | null, b: CharSet | null): CharSet | null {
+  if (!a) return b
+  if (!b) return a
+  return {
+    w0: (a.w0 | b.w0) >>> 0,
+    w1: (a.w1 | b.w1) >>> 0,
+    w2: (a.w2 | b.w2) >>> 0,
+    w3: (a.w3 | b.w3) >>> 0,
+    nonAsciiSpace: a.nonAsciiSpace || b.nonAsciiSpace,
+    nonAsciiOther: a.nonAsciiOther || b.nonAsciiOther,
+  }
+}
+
+function invertCharSet(set: CharSet): CharSet {
+  return {
+    w0: (~set.w0) >>> 0,
+    w1: (~set.w1) >>> 0,
+    w2: (~set.w2) >>> 0,
+    w3: (~set.w3) >>> 0,
+    nonAsciiSpace: !set.nonAsciiSpace,
+    nonAsciiOther: !set.nonAsciiOther,
+  }
+}
+
+function charSetsOverlap(a: CharSet, b: CharSet): boolean {
+  return (
+    ((a.w0 & b.w0) !== 0) ||
+    ((a.w1 & b.w1) !== 0) ||
+    ((a.w2 & b.w2) !== 0) ||
+    ((a.w3 & b.w3) !== 0) ||
+    (a.nonAsciiSpace && b.nonAsciiSpace) ||
+    (a.nonAsciiOther && b.nonAsciiOther)
+  )
+}
+
+function singleCharSet(char: string): CharSet {
+  const set = emptyCharSet()
+  const code = char.codePointAt(0)
+  if (code !== undefined) addCodePoint(set, code)
+  return set
+}
+
+function buildDigitSet(): CharSet {
+  const set = emptyCharSet()
+  addRange(set, 48, 57) // 0-9
+  return set
+}
+
+function buildWordSet(): CharSet {
+  const set = emptyCharSet()
+  addRange(set, 48, 57) // 0-9
+  addRange(set, 65, 90) // A-Z
+  addCodePoint(set, 95) // _
+  addRange(set, 97, 122) // a-z
+  return set
+}
+
+function buildSpaceSet(): CharSet {
+  const set = emptyCharSet()
+  for (const code of [9, 10, 11, 12, 13, 32]) addCodePoint(set, code)
+  set.nonAsciiSpace = true
+  return set
+}
+
+const DIGIT_SET = buildDigitSet()
+const NON_DIGIT_SET = invertCharSet(DIGIT_SET)
+const WORD_SET = buildWordSet()
+const NON_WORD_SET = invertCharSet(WORD_SET)
+const SPACE_SET = buildSpaceSet()
+const NON_SPACE_SET = invertCharSet(SPACE_SET)
+const ANY_SET = anyCharSet()
+
+function shorthandCharSet(escaped: string): CharSet | null {
+  if (escaped === 'd') return DIGIT_SET
+  if (escaped === 'D') return NON_DIGIT_SET
+  if (escaped === 'w') return WORD_SET
+  if (escaped === 'W') return NON_WORD_SET
+  if (escaped === 's') return SPACE_SET
+  if (escaped === 'S') return NON_SPACE_SET
+  return null
+}
+
+type QuantifierInfo = {
+  quantified: boolean
+  repeating: boolean
+  nullable: boolean
+  optional: boolean
+  next: number
+  invalid?: boolean
+}
+
+function readQuantifier(pattern: string, at: number): QuantifierInfo {
+  const char = pattern[at]
+  let end: number | null = null
+  let min = 1
+  let max = 1
+  if (char === '*') {
+    end = at + 1
+    min = 0
+    max = Infinity
+  } else if (char === '+') {
+    end = at + 1
+    min = 1
+    max = Infinity
+  } else if (char === '?') {
+    end = at + 1
+    min = 0
+    max = 1
+  } else if (char === '{') {
+    const match = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(at))
+    if (match) {
+      end = at + match[0].length
+      min = Number(match[1])
+      max = match[2] === undefined ? min : match[2] === '' ? Infinity : Number(match[2])
+      if (!Number.isFinite(min) || (Number.isFinite(max) && max < min)) {
+        return { quantified: true, repeating: true, nullable: false, optional: false, next: end, invalid: true }
+      }
+    }
+  }
+  if (end === null) {
+    return { quantified: false, repeating: false, nullable: false, optional: false, next: at }
+  }
+  // `a+?`, `a*?`, `a??` and `a{1,2}?` use the trailing `?` as a laziness modifier.
+  const next = pattern[end] === '?' ? end + 1 : end
+  const repeating = max > 1
+  const nullable = min === 0
+  const optional = nullable && !repeating
+  return { quantified: true, repeating, nullable, optional, next }
+}
+
+type ParsedClassAtom = {
+  charset: CharSet
+  singleCodePoint: number | null
+  unknown: boolean
+  next: number
+}
+
+function readClassAtom(pattern: string, at: number): ParsedClassAtom | null {
+  if (at >= pattern.length) return null
+  const char = pattern[at]
+  if (char !== '\\') {
+    const code = pattern.codePointAt(at)
+    if (code === undefined) return null
+    const step = code > 0xffff ? 2 : 1
+    const set = emptyCharSet()
+    addCodePoint(set, code)
+    return { charset: set, singleCodePoint: code, unknown: false, next: at + step }
+  }
+  const next = at + 1
+  if (next >= pattern.length) return null
+  const escaped = pattern[next]
+  const shorthand = shorthandCharSet(escaped)
+  if (shorthand) {
+    return { charset: shorthand, singleCodePoint: null, unknown: false, next: next + 1 }
+  }
+  if ((escaped === 'p' || escaped === 'P') && pattern[next + 1] === '{') {
+    const close = pattern.indexOf('}', next + 2)
+    if (close < 0) return null
+    return { charset: ANY_SET, singleCodePoint: null, unknown: true, next: close + 1 }
+  }
+  if (escaped === 'x' && /^[0-9a-fA-F]{2}$/.test(pattern.slice(next + 1, next + 3))) {
+    const code = Number.parseInt(pattern.slice(next + 1, next + 3), 16)
+    const set = emptyCharSet()
+    addCodePoint(set, code)
+    return { charset: set, singleCodePoint: code, unknown: false, next: next + 3 }
+  }
+  if (escaped === 'u' && pattern[next + 1] === '{') {
+    const close = pattern.indexOf('}', next + 2)
+    if (close < 0) return null
+    const raw = pattern.slice(next + 2, close)
+    if (!/^[0-9a-fA-F]+$/.test(raw)) return null
+    const code = Number.parseInt(raw, 16)
+    if (code > 0x10ffff) return null
+    const set = emptyCharSet()
+    addCodePoint(set, code)
+    return { charset: set, singleCodePoint: code, unknown: false, next: close + 1 }
+  }
+  if (escaped === 'u' && /^[0-9a-fA-F]{4}$/.test(pattern.slice(next + 1, next + 5))) {
+    const code = Number.parseInt(pattern.slice(next + 1, next + 5), 16)
+    const set = emptyCharSet()
+    addCodePoint(set, code)
+    return { charset: set, singleCodePoint: code, unknown: false, next: next + 5 }
+  }
+  if (escaped === 'c' && next + 1 < pattern.length) {
+    const code = pattern.charCodeAt(next + 1) % 32
+    const set = emptyCharSet()
+    addCodePoint(set, code)
+    return { charset: set, singleCodePoint: code, unknown: false, next: next + 2 }
+  }
+  const literal =
+    escaped === 'n' ? '\n'
+      : escaped === 'r' ? '\r'
+        : escaped === 't' ? '\t'
+          : escaped === 'f' ? '\f'
+            : escaped === 'v' ? '\v'
+              : escaped === 'b' ? '\b'
+                : escaped === '0' ? '\0'
+                  : escaped
+  const code = literal.codePointAt(0)
+  if (code === undefined) return null
+  const set = emptyCharSet()
+  addCodePoint(set, code)
+  return { charset: set, singleCodePoint: code, unknown: false, next: next + 1 }
+}
+
+function parseCharacterClass(pattern: string, openIndex: number): { charset: CharSet; next: number } | null {
+  let cursor = openIndex + 1
+  const negated = pattern[cursor] === '^'
+  if (negated) cursor++
+  const set = emptyCharSet()
+  let hasUnknown = false
+  let first = true
+  while (cursor < pattern.length) {
+    if (pattern[cursor] === ']' && !first) {
+      // Fail closed on negated classes containing opaque Unicode properties so
+      // we never falsely claim disjointness.
+      const finalSet = negated ? (hasUnknown ? ANY_SET : invertCharSet(set)) : (hasUnknown ? ANY_SET : set)
+      return { charset: finalSet, next: cursor + 1 }
+    }
+    first = false
+    const startAtom = readClassAtom(pattern, cursor)
+    if (!startAtom) return null
+    cursor = startAtom.next
+    if (
+      startAtom.singleCodePoint !== null &&
+      pattern[cursor] === '-' &&
+      cursor + 1 < pattern.length &&
+      pattern[cursor + 1] !== ']'
+    ) {
+      const endAtom = readClassAtom(pattern, cursor + 1)
+      if (!endAtom || endAtom.singleCodePoint === null || endAtom.singleCodePoint < startAtom.singleCodePoint) {
+        return null
+      }
+      addRange(set, startAtom.singleCodePoint, endAtom.singleCodePoint)
+      cursor = endAtom.next
+    } else {
+      if (startAtom.unknown) hasUnknown = true
+      set.w0 = (set.w0 | startAtom.charset.w0) >>> 0
+      set.w1 = (set.w1 | startAtom.charset.w1) >>> 0
+      set.w2 = (set.w2 | startAtom.charset.w2) >>> 0
+      set.w3 = (set.w3 | startAtom.charset.w3) >>> 0
+      set.nonAsciiSpace = set.nonAsciiSpace || startAtom.charset.nonAsciiSpace
+      set.nonAsciiOther = set.nonAsciiOther || startAtom.charset.nonAsciiOther
+    }
+  }
+  return null
+}
+
+type RegexFrame = {
+  hasQuantifier: boolean
+  alternation: boolean
+  hasAtom: boolean
+  zeroWidth: boolean
+  /** Current branch state. */
+  branchNullable: boolean
+  branchLeadingRepeating: CharSet | null
+  lastRepeating: CharSet | null
+  /** Aggregate across completed alternation branches in this group. */
+  groupNullable: boolean
+  groupLeading: CharSet | null
+  groupTrailing: CharSet | null
+  allAtoms: CharSet | null
+}
+
+function createFrame(zeroWidth = false): RegexFrame {
+  return {
+    hasQuantifier: false,
+    alternation: false,
+    hasAtom: false,
+    zeroWidth,
+    branchNullable: true,
+    branchLeadingRepeating: null,
+    lastRepeating: null,
+    groupNullable: false,
+    groupLeading: null,
+    groupTrailing: null,
+    allAtoms: null,
+  }
+}
+
+function commitBranch(frame: RegexFrame): void {
+  frame.groupLeading = unionCharSets(frame.groupLeading, frame.branchLeadingRepeating)
+  frame.groupTrailing = unionCharSets(frame.groupTrailing, frame.lastRepeating)
+  frame.groupNullable = frame.groupNullable || frame.branchNullable
+}
+
+type PushedElement = {
+  leadingRepeating: CharSet | null
+  trailingRepeating: CharSet | null
+  nullable: boolean
+  atoms: CharSet
+  quantified: boolean
+}
+
+function pushElement(frame: RegexFrame, el: PushedElement): boolean {
+  if (frame.lastRepeating && el.leadingRepeating && charSetsOverlap(frame.lastRepeating, el.leadingRepeating)) {
+    return false
+  }
+  frame.hasAtom = true
+  if (el.quantified) frame.hasQuantifier = true
+  frame.allAtoms = unionCharSets(frame.allAtoms, el.atoms)
+  if (frame.branchNullable) {
+    if (el.leadingRepeating) {
+      frame.branchLeadingRepeating = unionCharSets(frame.branchLeadingRepeating, el.leadingRepeating)
+    }
+    if (!el.nullable) frame.branchNullable = false
+  }
+  if (el.nullable) {
+    frame.lastRepeating = unionCharSets(frame.lastRepeating, el.trailingRepeating)
+  } else {
+    frame.lastRepeating = el.trailingRepeating
+  }
+  return true
+}
+
+/** Fail closed on patterns that could backtrack catastrophically or that the
+ * replacement syntax cannot express safely. The message never echoes the
+ * pattern or the engine error text. */
+export function safeRegex(pattern: string): boolean {
+  if (/\\[1-9]/.test(pattern) || /\(\?<[=!]/.test(pattern)) return false
+  const root = createFrame(false)
+  const frames: RegexFrame[] = [root]
+  const current = () => frames[frames.length - 1]
+  let optionalCount = 0
+  let at = 0
+
+  while (at < pattern.length) {
+    const char = pattern[at]
+    if (char === '\\') {
+      let next = at + 1
+      if (next >= pattern.length) return false
+      const escaped = pattern[next]
+      if (escaped === 'b' || escaped === 'B') {
+        current().lastRepeating = null
+        at = next + 1
+        continue
+      }
+      if (escaped === 'k' && pattern[next + 1] === '<') return false
+      let charset: CharSet
+      const shorthand = shorthandCharSet(escaped)
+      if (shorthand) {
+        next += 1
+        charset = shorthand
+      } else if ((escaped === 'p' || escaped === 'P') && pattern[next + 1] === '{') {
+        const close = pattern.indexOf('}', next + 2)
+        if (close < 0) return false
+        next = close + 1
+        charset = ANY_SET
+      } else if (escaped === 'x' && /^[0-9a-fA-F]{2}$/.test(pattern.slice(next + 1, next + 3))) {
+        const code = Number.parseInt(pattern.slice(next + 1, next + 3), 16)
+        next += 3
+        charset = emptyCharSet()
+        addCodePoint(charset, code)
+      } else if (escaped === 'u' && pattern[next + 1] === '{') {
+        const close = pattern.indexOf('}', next + 2)
+        if (close < 0) return false
+        const raw = pattern.slice(next + 2, close)
+        if (!/^[0-9a-fA-F]+$/.test(raw)) return false
+        const code = Number.parseInt(raw, 16)
+        if (code > 0x10ffff) return false
+        next = close + 1
+        charset = emptyCharSet()
+        addCodePoint(charset, code)
+      } else if (escaped === 'u' && /^[0-9a-fA-F]{4}$/.test(pattern.slice(next + 1, next + 5))) {
+        const code = Number.parseInt(pattern.slice(next + 1, next + 5), 16)
+        next += 5
+        charset = emptyCharSet()
+        addCodePoint(charset, code)
+      } else if (escaped === 'c' && next + 1 < pattern.length) {
+        const code = pattern.charCodeAt(next + 1) % 32
+        next += 2
+        charset = emptyCharSet()
+        addCodePoint(charset, code)
+      } else {
+        const literal =
+          escaped === 'n' ? '\n'
+            : escaped === 'r' ? '\r'
+              : escaped === 't' ? '\t'
+                : escaped === 'f' ? '\f'
+                  : escaped === 'v' ? '\v'
+                    : escaped === '0' ? '\0'
+                      : escaped
+        next += 1
+        charset = singleCharSet(literal)
+      }
+      const q = readQuantifier(pattern, next)
+      if (q.invalid) return false
+      if (q.optional && ++optionalCount > MAX_OPTIONAL_QUANTIFIERS) return false
+      const ok = pushElement(current(), {
+        leadingRepeating: q.repeating ? charset : null,
+        trailingRepeating: q.repeating ? charset : null,
+        nullable: q.nullable,
+        atoms: charset,
+        quantified: q.quantified,
+      })
+      if (!ok) return false
+      at = q.next
+      continue
+    }
+
+    if (char === '[') {
+      const parsed = parseCharacterClass(pattern, at)
+      if (!parsed) return false
+      const q = readQuantifier(pattern, parsed.next)
+      if (q.invalid) return false
+      if (q.optional && ++optionalCount > MAX_OPTIONAL_QUANTIFIERS) return false
+      const ok = pushElement(current(), {
+        leadingRepeating: q.repeating ? parsed.charset : null,
+        trailingRepeating: q.repeating ? parsed.charset : null,
+        nullable: q.nullable,
+        atoms: parsed.charset,
+        quantified: q.quantified,
+      })
+      if (!ok) return false
+      at = q.next
+      continue
+    }
+
+    if (char === '(') {
+      let next = at + 1
+      let zeroWidth = false
+      if (pattern[next] === '?') {
+        if (pattern[next + 1] === '<') {
+          const close = pattern.indexOf('>', next + 2)
+          if (close < 0) return false
+          next = close + 1
+        } else {
+          if (pattern[next + 1] === '=' || pattern[next + 1] === '!') zeroWidth = true
+          next += 2
+        }
+      }
+      if (next > pattern.length) return false
+      frames.push(createFrame(zeroWidth))
+      at = next
+      continue
+    }
+
+    if (char === ')') {
+      if (frames.length === 1) return false
+      const frame = frames.pop()
+      if (!frame) return false
+      commitBranch(frame)
+      const q = readQuantifier(pattern, at + 1)
+      if (q.invalid) return false
+      if (q.optional && ++optionalCount > MAX_OPTIONAL_QUANTIFIERS) return false
+      if (q.repeating && (frame.hasQuantifier || frame.alternation || frame.zeroWidth || !frame.hasAtom)) {
+        return false
+      }
+      if (q.quantified && !q.repeating && (frame.zeroWidth || !frame.hasAtom)) {
+        return false
+      }
+      const parent = frames[frames.length - 1]
+      if (frame.zeroWidth) {
+        // Zero-width lookaheads never wipe out `parent.lastRepeating` (so
+        // `a+(?=a)a+` remains rejected), but propagate inner complexity upward.
+        if (frame.hasQuantifier) parent.hasQuantifier = true
+        if (frame.alternation) parent.alternation = true
+        at = q.next
+        continue
+      }
+      if (!frame.hasAtom) {
+        // Empty groups like `(?:)` must not reset `parent.lastRepeating`.
+        at = q.next
+        continue
+      }
+      const groupAtoms = frame.allAtoms ?? ANY_SET
+      const leadingRepeating = q.repeating ? groupAtoms : frame.groupLeading
+      const trailingRepeating = q.repeating ? groupAtoms : frame.groupTrailing
+      const ok = pushElement(parent, {
+        leadingRepeating,
+        trailingRepeating,
+        nullable: q.nullable || frame.groupNullable,
+        atoms: groupAtoms,
+        quantified: q.quantified || frame.hasQuantifier,
+      })
+      if (!ok) return false
+      if (frame.alternation) parent.alternation = true
+      at = q.next
+      continue
+    }
+
+    if (char === '|') {
+      const frame = current()
+      commitBranch(frame)
+      frame.alternation = true
+      frame.branchNullable = true
+      frame.branchLeadingRepeating = null
+      frame.lastRepeating = null
+      at += 1
+      continue
+    }
+
+    if (char === '^' || char === '$') {
+      current().lastRepeating = null
+      at += 1
+      continue
+    }
+
+    if (char === '*' || char === '+' || char === '?') return false
+    if (char === '{') {
+      const bare = readQuantifier(pattern, at)
+      if (bare.quantified) return false
+    }
+
+    const code = pattern.codePointAt(at)
+    if (code === undefined) return false
+    const step = code > 0xffff ? 2 : 1
+    const charset = char === '.' ? ANY_SET : singleCharSet(pattern.slice(at, at + step))
+    const q = readQuantifier(pattern, at + step)
+    if (q.invalid) return false
+    if (q.optional && ++optionalCount > MAX_OPTIONAL_QUANTIFIERS) return false
+    const ok = pushElement(current(), {
+      leadingRepeating: q.repeating ? charset : null,
+      trailingRepeating: q.repeating ? charset : null,
+      nullable: q.nullable,
+      atoms: charset,
+      quantified: q.quantified,
+    })
+    if (!ok) return false
+    at = q.next
+  }
+
+  return frames.length === 1
+}

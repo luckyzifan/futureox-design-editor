@@ -10,6 +10,7 @@ import { commitPendingEdits } from './pending-edits'
 import { adler32, crc32 } from './shared/checksums'
 import { convertEncoded, parseCssColorEntry, parsePickerColor } from './color-field'
 import { readSketchNodeBinding } from './sketch-node-bindings'
+import { unbindNodeBindings } from './node-binding-unbind'
 
 export const MAX_BITMAP_EDIT_PIXELS = 16_777_216 // 16 MP hard bound
 
@@ -862,6 +863,7 @@ export function commitEditedBitmapToLayer(
           layer.height = Math.max(1, Number((crop.rect.height * sy).toFixed(4)))
         }
         fill.fit = nextFit
+        unbindNodeBindings(layer, ['width', 'height'])
       }
     },
     undefined,

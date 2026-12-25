@@ -4,6 +4,7 @@ import type { Editor } from './engine'
 import { allParents, multiply } from './geometry'
 import { container, defaultSizing, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { resizedNode } from './selection-properties'
+import { unbindNodeBindings } from './node-binding-unbind'
 import { applyWholeTextStyle } from './text'
 
 export const sketchSizingCommandIds = [
@@ -56,6 +57,12 @@ function resizeGroupWithoutShear(
   const [scaleX, scaleY] = projectLocalScales(group.transform, candidateTransform)
   const localBox = selectionLocalBounds(draft, group.id)
   const localScale: Matrix = [scaleX, 0, 0, scaleY, localBox.x * (1 - scaleX), localBox.y * (1 - scaleY)]
+  const scaledAxes = (sx: number, sy: number): ('width' | 'height')[] => {
+    const paths: ('width' | 'height')[] = [...axes]
+    if (Math.abs(sx - 1) > 1e-6 && !paths.includes('width')) paths.push('width')
+    if (Math.abs(sy - 1) > 1e-6 && !paths.includes('height')) paths.push('height')
+    return paths
+  }
   const scaleChildren = (parent: DesignNode, matrix: Matrix) => {
     for (const childId of parent.children) {
       const child = draft.nodes[childId]
@@ -68,18 +75,21 @@ function resizeGroupWithoutShear(
         scaleChildren(child, nestedScale)
         child.width = Math.max(0.01, child.width * csx)
         child.height = Math.max(0.01, child.height * csy)
+        unbindNodeBindings(child, scaledAxes(csx, csy))
         child.transform = [
           child.transform[0], child.transform[1], child.transform[2], child.transform[3],
           childCandidate[4], childCandidate[5],
         ]
       } else {
-        Object.assign(child, resizedNode(child, childCandidate, axes))
+        const [csx, csy] = projectLocalScales(child.transform, childCandidate)
+        Object.assign(child, resizedNode(child, childCandidate, scaledAxes(csx, csy)))
       }
     }
   }
   if (!group.instance) scaleChildren(group, localScale)
   group.width = Math.max(0.01, group.width * scaleX)
   group.height = Math.max(0.01, group.height * scaleY)
+  unbindNodeBindings(group, scaledAxes(scaleX, scaleY))
   group.transform = [
     group.transform[0], group.transform[1], group.transform[2], group.transform[3],
     candidateTransform[4], candidateTransform[5],

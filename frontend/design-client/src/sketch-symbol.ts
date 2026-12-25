@@ -5,6 +5,7 @@ import { cloneValue } from './draft'
 import type { Editor } from './engine'
 import { framePlacementRight } from './frame-presets'
 import { allParents, apply, bounds, boxPoints, multiply, translate, worldMatrix } from './geometry'
+import { clearNonLayoutSizing } from './layout-sizing'
 import { uid, type DesignDocument } from './model'
 import { findComponentPage } from './component-pages'
 
@@ -42,11 +43,21 @@ export function createSketchSymbol(doc: DesignDocument, ids: string[], pageId: s
     }
   }
   visit(siblings)
+  const singleOriginal = ordered.length === 1 ? doc.nodes[ordered[0]] : undefined
+  const preservedSizing = singleOriginal?.sizing ? cloneValue(singleOriginal.sizing) : undefined
   const sourceId = createMain(doc, ordered, pageId)
   const source = doc.nodes[sourceId]
   source.name = name
 
   if (inPlace) return sourceId
+  if (sourceId !== ordered[0] && (!source.layout || source.layout.mode === 'none')) {
+    for (const childId of source.children) {
+      const child = doc.nodes[childId]
+      if (!child?.sizing) continue
+      const cleaned = clearNonLayoutSizing(child.sizing)
+      if (cleaned) child.sizing = cleaned
+    }
+  }
   let sourcePage = destination ? userPages(doc).find(item => item.id === destination) : componentsPage(doc)
   if (destination && !sourcePage) throw new Error('组件源页面已不存在')
   if (!sourcePage) {
@@ -63,6 +74,22 @@ export function createSketchSymbol(doc: DesignDocument, ids: string[], pageId: s
   const instance = doc.nodes[instanceId]
   instance.transform = [...source.transform]
   if (source.constraints) instance.constraints = cloneValue(source.constraints)
+  const nextSizing = source.sizing ? cloneValue(source.sizing) : preservedSizing
+  if (nextSizing) {
+    instance.sizing = cloneValue(nextSizing)
+    if (instance.instance) {
+      instance.instance = {
+        ...instance.instance,
+        overrides: {
+          ...instance.instance.overrides,
+          $root: {
+            ...(instance.instance.overrides.$root || {}),
+            sizing: cloneValue(nextSizing),
+          },
+        },
+      }
+    }
+  }
   if (source.variableModes) instance.variableModes = cloneValue(source.variableModes)
   delete instance.sketchTemplate
   siblings.pop()
@@ -70,6 +97,7 @@ export function createSketchSymbol(doc: DesignDocument, ids: string[], pageId: s
 
   source.transform = multiply(translate(x - box.x, y - box.y), matrix)
   delete source.constraints
+  delete source.sizing
   sourcePage.children.push(sourceId)
   return instanceId
 }
