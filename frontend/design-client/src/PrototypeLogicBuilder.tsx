@@ -161,7 +161,7 @@ function Expression({ value, onChange, variables, depth = 0 }: {
   const { tr, locale } = useProfessionalDialogText()
   if (depth > 16) return <span role="alert">{tr('表达式深度超过限制')}</span>
   const changeKind = (kind: string) => {
-    if (kind === 'variable') onChange({ kind: 'variable', id: variables[0]?.[0] || '' })
+    if (kind === 'variable') { if (variables[0]) onChange({ kind: 'variable', id: variables[0][0] }) }
     else if (kind === 'unary') onChange({ kind: 'unary', op: 'not', arg: literal() })
     else if (kind === 'binary') onChange({ kind: 'binary', op: 'eq', left: literal(), right: literal() })
     else if (kind === 'ternary') onChange({ kind: 'ternary', cond: literal(), thenExpr: literal(), elseExpr: literal() })
@@ -172,7 +172,7 @@ function Expression({ value, onChange, variables, depth = 0 }: {
     value={value.kind}
     options={[
       { value: 'literal', label: tr('常量') },
-      { value: 'variable', label: tr('变量') },
+      { value: 'variable', label: tr('变量'), disabled: variables.length === 0 },
       { value: 'unary', label: tr('一元运算') },
       { value: 'binary', label: tr('二元运算') },
       { value: 'ternary', label: tr('三元运算') },
@@ -220,7 +220,18 @@ function Expression({ value, onChange, variables, depth = 0 }: {
           value: op,
           label: BINARY_OP_LABELS[op][locale === 'en' ? 1 : 0],
         }))}
-        onChange={op => onChange({ ...value, op: op as typeof value.op })}
+        onChange={nextOp => {
+          const op = nextOp as typeof value.op
+          const numeric = ['lt', 'lte', 'gt', 'gte', 'add', 'subtract', 'multiply', 'divide'].includes(op)
+          // Only replace incompatible boolean defaults. Authored references and
+          // other expressions remain intact for explicit user editing.
+          const adjust = (expr: Expr, right = false): Expr =>
+            expr.kind === 'literal' && typeof expr.value === 'boolean'
+              ? numeric ? { kind: 'literal', value: op === 'divide' && right ? 1 : 0 }
+                : op === 'concat' ? { kind: 'literal', value: '' } : expr
+              : expr
+          onChange({ ...value, op, left: adjust(value.left), right: adjust(value.right, true) })
+        }}
       />
       <Expression variables={variables} depth={depth + 1} value={value.left} onChange={left => onChange({ ...value, left })} />
       <Expression variables={variables} depth={depth + 1} value={value.right} onChange={right => onChange({ ...value, right })} />
@@ -254,7 +265,7 @@ function Actions({ actions, onChange, doc, variables, pageNodeIds, depth = 0 }: 
     return <fieldset key={i}><legend>{logicActionLegend(i + 1, locale)}</legend><SketchSelect aria-label={tr('逻辑动作类型')} value={actionKind} onChange={e => {
       const nextKind = e.target.value as PrototypeAction['kind'] | 'set-variable-mode'
       if (nextKind === 'if') update(i, { kind: 'if', expression: literal(), thenActions: [], elseActions: [] })
-      else if (nextKind === 'set-variable') update(i, { kind: 'set-variable', target: variables[0]?.[0], expression: literalFor(variables[0]?.[1].kind) })
+      else if (nextKind === 'set-variable') { if (variables[0]) update(i, { kind: 'set-variable', target: variables[0][0], expression: literalFor(variables[0][1].kind) }) }
       else if (nextKind === 'set-variable-mode') {
         const first = Object.entries(collections)[0]
         if (!first) return
@@ -266,7 +277,7 @@ function Actions({ actions, onChange, doc, variables, pageNodeIds, depth = 0 }: 
         const nextTargets = logicTargetsForAction(doc, pageNodeIds, nextKind)
         update(i, { kind: nextKind, target: nextTargets[0]?.id })
       }
-    }}>{(['if', 'set-variable', 'set-variable-mode', 'navigate', 'overlay', 'swap-overlay', 'change-to', 'open-link', 'back', 'close-overlay', 'scroll-to'] as const).map(k => <option key={k} value={k} disabled={k === 'set-variable-mode' && !Object.keys(collections).length}>{LOGIC_ACTION_LABELS[k][locale === 'en' ? 1 : 0]}</option>)}</SketchSelect>
+    }}>{(['if', 'set-variable', 'set-variable-mode', 'navigate', 'overlay', 'swap-overlay', 'change-to', 'open-link', 'back', 'close-overlay', 'scroll-to'] as const).map(k => <option key={k} value={k} disabled={(k === 'set-variable-mode' && !Object.keys(collections).length) || (k === 'set-variable' && !variables.length)}>{LOGIC_ACTION_LABELS[k][locale === 'en' ? 1 : 0]}</option>)}</SketchSelect>
     {a.kind === 'if' && <><Expression variables={variables} value={a.expression ?? literal()} onChange={expression => update(i, { ...a, expression })} /><h5>{tr('如果成立')}</h5><Actions doc={doc} variables={variables} pageNodeIds={pageNodeIds} depth={depth + 1} actions={a.thenActions || []} onChange={thenActions => update(i, { ...a, thenActions })} /><h5>{tr('否则')}</h5><Actions doc={doc} variables={variables} pageNodeIds={pageNodeIds} depth={depth + 1} actions={a.elseActions || []} onChange={elseActions => update(i, { ...a, elseActions })} /></>}
     {a.kind === 'set-variable' && !modeAction && <><SketchSelect aria-label={tr('赋值变量')} value={variableTarget} onChange={e => {
       const nextTarget = e.target.value
@@ -292,7 +303,7 @@ function Actions({ actions, onChange, doc, variables, pageNodeIds, depth = 0 }: 
   </fieldset>})}<button type="button" disabled={actions.length >= 32 || depth >= 16} onClick={() => onChange([...actions, { kind: 'if', expression: literal(), thenActions: [], elseActions: [] }])}>{tr('添加条件分支')}</button><button type="button" disabled={actions.length >= 32} onClick={() => onChange([...actions, { kind: 'back' }])}>{tr('添加顺序动作')}</button></div>
 }
 export function PrototypeLogicBuilder({ doc, event, pageId, ownerId: ownerIdProp, onChange }: { doc: DesignDocument; event: Interaction; pageId?: string; ownerId?: string; onChange: (a: PrototypeAction[]) => void }) {
-  const { tr } = useProfessionalDialogText()
+  const { tr, locale } = useProfessionalDialogText()
   const [draft, setDraft] = useState(event.actions), [error, setError] = useState('')
   useEffect(() => setDraft(event.actions), [event.actions])
   const ownerId = useMemo(() => {
@@ -329,7 +340,18 @@ export function PrototypeLogicBuilder({ doc, event, pageId, ownerId: ownerIdProp
       validatePrototype(doc, { interactions: { [ownerId]: [{ ...event, actions: draft }] } })
       onChange(draft)
       setError('')
-    } catch (e) { setError(String(e)) }
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e)
+      const localized: Record<string, string> = {
+        'Prototype binary type mismatch': '二元运算的操作数类型不匹配',
+        'Prototype unary type mismatch': '一元运算的操作数类型不匹配',
+        'Prototype ternary condition requires boolean': '三元运算的条件必须为布尔值',
+        'Prototype if requires boolean expression and branches': '条件分支需要布尔表达式及有效的分支',
+        'Prototype expression variable missing or unsupported': '表达式变量不存在或不受支持',
+        'Interaction owner missing': '交互所属图层不存在',
+      }
+      setError(locale === 'zh-CN' ? localized[reason] ?? reason : reason)
+    }
   }
   return <details><summary>{tr('高级逻辑构建器')}</summary><p>{tr('按顺序执行；数字 ±10¹²、文本 4096 字节、深度 16、单事件 256 节点。媒体与异步动作不支持。')}</p><Actions doc={doc} variables={variables} pageNodeIds={pageNodeIds} actions={draft} onChange={setDraft} /><button type="button" onClick={apply}>{tr('应用逻辑')}</button><button type="button" onClick={() => { setDraft(event.actions); setError('') }}>{tr('放弃逻辑编辑')}</button>{error && <p role="alert">{tr(error)}</p>}</details>
 }
