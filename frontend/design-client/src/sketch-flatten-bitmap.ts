@@ -9,12 +9,14 @@ import { interfacePreference } from './interface-preference'
 import { activateDocumentFonts, kernelTextLayout } from './kernel/picking'
 import { container, node, paint, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from './model'
 import { pathNetwork } from './path-network'
+import { repeatAfterLocalTransform } from './repeat-transforms'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { isSketchHotspot } from './sketch-hotspot'
 import { setSketchNodeBinding } from './sketch-node-bindings'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import { strokeHasInk } from './stroke-ink'
 import { deleteStyleRefFields, unbindNodePropertiesWhere } from './node-bindings'
+import { TEXT_PATH_SOURCE_BINDING } from './text-path-link'
 import { clearPrimitiveVectorProperties } from './vector-geometry-bindings'
 
 function hasLockedAncestorOrSelf(editor: Editor): boolean {
@@ -450,11 +452,161 @@ function clearOutlineSource(target: DesignNode) {
     field === 'fontSize' ||
     field === 'width' ||
     field === 'height' ||
+    field === TEXT_PATH_SOURCE_BINDING ||
     field.startsWith('textStyle.') ||
     field.startsWith('textRuns.') ||
     field.startsWith('sizing.'))
   delete target.vectorGeometry
   clearPrimitiveVectorProperties(target)
+}
+
+function scaledOutlineNetwork(network: Network, sx: number, sy: number): Network {
+  if (Math.abs(sx - 1) <= 1e-9 && Math.abs(sy - 1) <= 1e-9) return cloneValue(network)
+  const scalePoint = (point: Point): Point | null => {
+    const x = point.x * sx, y = point.y * sy
+    return Number.isFinite(x) && Number.isFinite(y) && Math.abs(x) <= 1e7 && Math.abs(y) <= 1e7 ? { x, y } : null
+  }
+  const vertices: Network['vertices'] = []
+  for (const vertex of network.vertices) {
+    const scaled = scalePoint(vertex)
+    if (!scaled) return cloneValue(network)
+    vertices.push({ ...vertex, x: scaled.x, y: scaled.y })
+  }
+  const edges: Network['edges'] = []
+  for (const edge of network.edges) {
+    const c1 = edge.c1 ? scalePoint(edge.c1) : undefined
+    const c2 = edge.c2 ? scalePoint(edge.c2) : undefined
+    if ((edge.c1 && !c1) || (edge.c2 && !c2)) return cloneValue(network)
+    edges.push({ ...edge, ...(c1 ? { c1 } : {}), ...(c2 ? { c2 } : {}) })
+  }
+  return { ...cloneValue(network), vertices, edges }
+}
+
+function adaptOutlinedKeyframe(
+  kf: NonNullable<DesignDocument['animations']>[number]['tracks'][number]['keyframes'][number],
+  beforeWidth: number,
+  beforeHeight: number,
+  localOffset: Matrix,
+  target: DesignNode,
+  overrideFills: boolean,
+) {
+  kf.value.kind = target.kind
+  delete kf.value.arc
+  delete kf.value.cornerRadius
+  delete kf.value.vectorGeometry
+  delete kf.value.layoutGap
+  delete (kf.value as Record<string, unknown>).innerRadius
+  kf.value.radii = [0, 0, 0, 0]
+  kf.value.smoothing = 0
+  const sx = beforeWidth > 0 && Number.isFinite(kf.value.width) ? kf.value.width / beforeWidth : 1
+  const sy = beforeHeight > 0 && Number.isFinite(kf.value.height) ? kf.value.height / beforeHeight : 1
+  if (target.kind === 'vector') {
+    if (target.network) {
+      kf.value.network = scaledOutlineNetwork(target.network, sx > 0 ? sx : 1, sy > 0 ? sy : 1)
+    } else {
+      delete kf.value.network
+    }
+    if (overrideFills) kf.value.fills = cloneValue(target.fills)
+  } else {
+    delete kf.value.network
+    if (target.kind === 'group') {
+      kf.value.fills = []
+      kf.value.strokes = []
+    }
+  }
+  const nextTransform = multiply(kf.value.transform, localOffset)
+  if (
+    nextTransform.every(v => Number.isFinite(v) && Math.abs(v) <= 1e7) &&
+    Math.abs(nextTransform[0] * nextTransform[3] - nextTransform[1] * nextTransform[2]) >= 1e-12
+  ) {
+    kf.value.transform = nextTransform
+  }
+  if (beforeWidth > 0 && target.width !== beforeWidth) {
+    kf.value.width = Math.max(0.01, Math.min(1e7, kf.value.width * (target.width / beforeWidth)))
+  }
+  if (beforeHeight > 0 && target.height !== beforeHeight) {
+    kf.value.height = Math.max(0.01, Math.min(1e7, kf.value.height * (target.height / beforeHeight)))
+  }
+}
+
+function migrateOutlinedNodeAnimations(
+  draft: DesignDocument,
+  nodeId: string,
+  beforeTransform: Matrix,
+  beforeWidth: number,
+  beforeHeight: number,
+  target: DesignNode,
+  overrideFills: boolean,
+) {
+  if (!draft.animations?.length) return
+  let localOffset: Matrix
+  try {
+    localOffset = multiply(inverse(beforeTransform), target.transform)
+  } catch (error) {
+    void error
+    localOffset = [1, 0, 0, 1, target.transform[4] - beforeTransform[4], target.transform[5] - beforeTransform[5]]
+  }
+  const parentDx = target.transform[4] - beforeTransform[4]
+  const parentDy = target.transform[5] - beforeTransform[5]
+  const hasShift = Math.abs(parentDx) > 1e-12 || Math.abs(parentDy) > 1e-12
+  const shiftCoord = (value: number, delta: number) => {
+    const next = value + delta
+    return Number.isFinite(next) && Math.abs(next) <= 1e7 ? next : value
+  }
+  for (const clip of draft.animations) {
+    for (const track of clip.tracks) {
+      if (track.nodeId !== nodeId) continue
+      for (const kf of track.keyframes) {
+        adaptOutlinedKeyframe(kf, beforeWidth, beforeHeight, localOffset, target, overrideFills)
+      }
+      for (const kf of track.authoredKeyframes ?? []) {
+        adaptOutlinedKeyframe(kf, beforeWidth, beforeHeight, localOffset, target, overrideFills)
+      }
+      if (track.properties) {
+        delete track.properties.radii
+        if (target.kind === 'group') {
+          delete track.properties.fills
+          delete track.properties.strokes
+        } else if (overrideFills) {
+          delete track.properties.fills
+        }
+        if (hasShift && track.properties.position?.length) {
+          for (const kf of track.properties.position) {
+            kf.value = {
+              x: shiftCoord(kf.value.x, parentDx),
+              y: shiftCoord(kf.value.y, parentDy),
+            }
+          }
+        }
+        if (track.properties.size?.length && beforeWidth > 0 && beforeHeight > 0 &&
+            (target.width !== beforeWidth || target.height !== beforeHeight)) {
+          const rx = target.width / beforeWidth
+          const ry = target.height / beforeHeight
+          for (const kf of track.properties.size) {
+            kf.value = {
+              width: Math.max(0.01, Math.min(1e7, kf.value.width * rx)),
+              height: Math.max(0.01, Math.min(1e7, kf.value.height * ry)),
+            }
+          }
+        }
+        if (!Object.keys(track.properties).length) delete track.properties
+      }
+      if (hasShift && track.motionPath) {
+        track.motionPath = {
+          ...track.motionPath,
+          points: track.motionPath.points.map(pt => ({
+            ...pt,
+            x: shiftCoord(pt.x, parentDx),
+            y: shiftCoord(pt.y, parentDy),
+            ...(pt.inX !== undefined ? { inX: shiftCoord(pt.inX, parentDx) } : {}),
+            ...(pt.inY !== undefined ? { inY: shiftCoord(pt.inY, parentDy) } : {}),
+            ...(pt.outX !== undefined ? { outX: shiftCoord(pt.outX, parentDx) } : {}),
+            ...(pt.outY !== undefined ? { outY: shiftCoord(pt.outY, parentDy) } : {}),
+          })),
+        }
+      }
+    }
+  }
 }
 
 function applyOutlinePlan(target: DesignNode, plan: OutlinePlan) {
@@ -553,24 +705,37 @@ export function applyTextOutlines(draft: DesignDocument, plansById: ReadonlyMap<
   for (const [id, plans] of plansById) {
     const target = draft.nodes[id]
     if (!target) continue
+    const beforeTransform: Matrix = [...target.transform]
+    const beforeWidth = target.width
+    const beforeHeight = target.height
     const children = groups.get(id)
     if (!children) {
       applyOutlinePlan(target, plans[0])
+      if (target.repeat) {
+        target.repeat = repeatAfterLocalTransform(beforeTransform, target.transform, target.repeat)
+      }
+      migrateOutlinedNodeAnimations(draft, id, beforeTransform, beforeWidth, beforeHeight, target, plans[0].fillColor !== undefined)
       continue
     }
+    const box = groupBounds.get(id)
+    if (!box) continue
     clearOutlineSource(target)
     target.kind = 'group'
     target.fills = []
     target.strokes = []
-    const box = groupBounds.get(id)!
+    if (target.blend === 'normal') target.blend = 'pass-through'
     target.width = box.width
     target.height = box.height
     target.transform = multiply(target.transform, [1, 0, 0, 1, box.minX, box.minY])
+    if (target.repeat) {
+      target.repeat = repeatAfterLocalTransform(beforeTransform, target.transform, target.repeat)
+    }
     deleteStyleRefFields(target, ['fills', 'strokes'])
     unbindNodePropertiesWhere(target, field =>
       field.startsWith('fills.') || field.startsWith('strokes.') || field.startsWith('strokeWeights.'))
     target.children = children.map(child => child.id)
     for (const child of children) draft.nodes[child.id] = child
+    migrateOutlinedNodeAnimations(draft, id, beforeTransform, beforeWidth, beforeHeight, target, false)
   }
 }
 

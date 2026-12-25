@@ -132,7 +132,21 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
   // flow, while retaining every imported interaction and its local targets.
   if (target.prototype?.startNode && semantics.prototype) delete semantics.prototype.startNode
   const ids = new Map(nodes.map(n => [n.id, uid()]))
-  const dependencies = importClipboardDependencies(target, source, clipboardDependencyNodes(nodes, semantics), ids)
+  const pageModeScopes: DesignNode[] = []
+  for (const sourcePage of sourcePages) {
+    if (sourcePage.variableModes && Object.keys(sourcePage.variableModes).length) {
+      const scope = node('group')
+      scope.fills = []
+      scope.variableModes = cloneValue(sourcePage.variableModes)
+      pageModeScopes.push(scope)
+    }
+  }
+  const dependencies = importClipboardDependencies(
+    target,
+    source,
+    [...clipboardDependencyNodes(nodes, semantics), ...pageModeScopes],
+    ids,
+  )
   if (localCatalogs.categories !== undefined || localCatalogs.motion !== undefined) {
     const system = target.designSystem ??= emptySystem()
     if (localCatalogs.categories !== undefined) system.annotationCategories = localCatalogs.categories
@@ -192,16 +206,30 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
     const group = node('group', offset.x, offset.y, width, height)
     group.name = (sourcePages.length === 1 ? source.name : `${source.name} · ${sourcePage.name}`).slice(0, 200)
     group.fills = []; group.strokes = []; group.effects = []; group.blend = 'pass-through'
+    if (sourcePage.variableModes && Object.keys(sourcePage.variableModes).length) {
+      group.variableModes = Object.fromEntries(
+        Object.entries(sourcePage.variableModes).map(([colId, mode]) => [
+          dependencies.designSystem.collections.get(colId) || colId,
+          mode,
+        ]),
+      )
+      if (target.schemaVersion < 6) target.schemaVersion = 6
+    }
     group.children = sourcePage.children.map(id => ids.get(id)!)
     page.children.push(group.id); target.nodes[group.id] = group; groups.push(group.id)
     if (source.reviews?.length) {
       target.reviews ??= []
-      target.reviews.push(...source.reviews.filter(r => r.pageId === sourcePage.id).map(r => ({
-        ...cloneValue(r), id: uid(), pageId, nodeId: r.nodeId ? ids.get(r.nodeId) : undefined,
-        ...(r.category !== undefined ? { category: localCatalogs.reviewCategory(r.category) } : {}),
-        position: { x: r.position.x + group.transform[4], y: r.position.y + group.transform[5] },
-        messages: r.messages.map(message => ({ ...message, id: uid() })),
-      })))
+      target.reviews.push(...source.reviews.filter(r => r.pageId === sourcePage.id).map(r => {
+        const mappedNodeId = r.nodeId ? ids.get(r.nodeId) : undefined
+        return {
+          ...cloneValue(r), id: uid(), pageId, nodeId: mappedNodeId,
+          ...(r.category !== undefined ? { category: localCatalogs.reviewCategory(r.category) } : {}),
+          position: mappedNodeId
+            ? { x: r.position.x, y: r.position.y }
+            : { x: r.position.x + group.transform[4], y: r.position.y + group.transform[5] },
+          messages: r.messages.map(message => ({ ...message, id: uid() })),
+        }
+      }))
     }
   }
   return groups

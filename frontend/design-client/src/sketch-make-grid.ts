@@ -1,13 +1,15 @@
+import { rebaseNodeAnimations } from './animation-rebase'
 import { selectionParentBounds } from './canvas-view'
 import { prepareDuplication } from './commands/duplication-command'
 import { assertStructuralParent, indexSelection, SelectionCommandError } from './commands/selection-command'
 import { duplicateGraph } from './duplicate-graph'
 import { createEditorPreviewChannel, sketchTargetIsCurrent } from './editor-preview-channel'
-import { allParents, apply, boxPoints, unionBounds, worldMatrix } from './geometry'
+import { allParents, apply, boxPoints, clampConnectorPoint, unionBounds, worldMatrix } from './geometry'
 import type { Editor } from './engine'
 import type { DesignDocument, Matrix } from './model'
 import { repeatAfterLocalTransform } from './repeat-transforms'
 import { interactivePath } from './selection-hierarchy'
+import { isSketchHotspot } from './sketch-hotspot'
 import { growSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 
 import { resourceLimits } from './resource-budget'
@@ -53,7 +55,7 @@ function gridSource(editor: Editor): GridSource | null {
         !interactivePath(doc, page, id, false, parents).length ||
         (owner?.layout && owner.layout.mode !== 'none' && !doc.nodes[id].sizing?.absolute))) return null
     assertStructuralParent(doc, parent, parents)
-    if (ids.some(id => doc.nodes[id].instanceOrigin || doc.nodes[id].kind === 'slice')) return null
+    if (ids.some(id => doc.nodes[id].instanceOrigin || doc.nodes[id].kind === 'slice' || isSketchHotspot(doc, doc.nodes[id]))) return null
     const boxes = ids.map(id => selectionParentBounds(doc, id))
     if (boxes.some(box => ![box.x, box.y, box.width, box.height].every(Number.isFinite))) return null
     const cellWidth = Math.max(...boxes.map(box => box.width))
@@ -129,6 +131,31 @@ function expandGridSections(draft: DesignDocument, before: DesignDocument, paren
   }
 }
 
+function shiftSubtreeFreeConnectors(draft: DesignDocument, rootId: string, worldDx: number, worldDy: number) {
+  if (Math.abs(worldDx) <= 1e-12 && Math.abs(worldDy) <= 1e-12) return
+  const stack = [rootId]
+  const seen = new Set<string>()
+  while (stack.length) {
+    const id = stack.pop()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const current = draft.nodes[id]
+    if (!current) continue
+    if (current.connector) {
+      for (const endpoint of [current.connector.from, current.connector.to]) {
+        if (!endpoint.nodeId) {
+          const point = clampConnectorPoint({
+            x: endpoint.point.x + worldDx,
+            y: endpoint.point.y + worldDy,
+          })
+          if (point) endpoint.point = point
+        }
+      }
+    }
+    for (const childId of current.children) stack.push(childId)
+  }
+}
+
 export function applySketchGrid(editor: Editor, target: MakeGridTarget, options: MakeGridOptions) {
   if (editor.readOnly || !makeGridTargetIsCurrent(editor, target) || !validMakeGridOptions(target, options)) return
   const { cells, template, originX, originY, cellWidth, cellHeight } = target.source
@@ -136,19 +163,34 @@ export function applySketchGrid(editor: Editor, target: MakeGridTarget, options:
   const copies = options.rows * options.columns - cells.length
   const copyPlan = copies ? prepareDuplication(target.document, [template.id], { kind: 'world-offset', x: 0, y: 0 },
     { fresh: true, singleStep: true, mutable: false }) : null
+  const parentMatrix = makeGridPreviewMatrix(target)
   const selection: string[] = []
   return editor.change('制作网格', draft => {
     for (let row = 0; row < options.rows; row++) {
       for (let column = 0; column < options.columns; column++) {
         const existing = bySlot.get(row * options.columns + column)
         const source = existing ?? template
-        const id = existing?.id ?? duplicateGraph(draft, copyPlan!.content, { wrapAnimated: true }).roots[0]
-        const node = draft.nodes[id]
-        const beforeTransform: Matrix = [...node.transform]
-        node.transform[4] += originX + column * (cellWidth + options.gapX) - source.x
-        node.transform[5] += originY + row * (cellHeight + options.gapY) - source.y
-        if (node.repeat) node.repeat = repeatAfterLocalTransform(beforeTransform, node.transform, node.repeat)
-        selection.push(id)
+        const dx = originX + column * (cellWidth + options.gapX) - source.x
+        const dy = originY + row * (cellHeight + options.gapY) - source.y
+        const worldDx = parentMatrix[0] * dx + parentMatrix[2] * dy
+        const worldDy = parentMatrix[1] * dx + parentMatrix[3] * dy
+        if (existing) {
+          const node = draft.nodes[existing.id]
+          if (node && (Math.abs(dx) > 1e-12 || Math.abs(dy) > 1e-12)) {
+            const beforeTransform: Matrix = [...node.transform]
+            node.transform[4] += dx
+            node.transform[5] += dy
+            if (node.repeat) node.repeat = repeatAfterLocalTransform(beforeTransform, node.transform, node.repeat)
+            shiftSubtreeFreeConnectors(draft, existing.id, worldDx, worldDy)
+            rebaseNodeAnimations(draft, [existing.id], [1, 0, 0, 1, dx, dy])
+          }
+          selection.push(existing.id)
+        } else if (copyPlan) {
+          const worldDelta: Matrix = [1, 0, 0, 1, worldDx, worldDy]
+          const transforms = new Map<string, Matrix>([[template.id, worldDelta]])
+          const id = duplicateGraph(draft, copyPlan.content, { transforms, wrapAnimated: true }).roots[0]
+          selection.push(id)
+        }
       }
     }
     expandGridSections(draft, target.document, target.source.parentId)

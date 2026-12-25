@@ -1,4 +1,5 @@
 import { defaultSizing, defaultTextStyle, type Constraints, type DesignDocument, type DesignNode, type Matrix } from './model'
+import { rebaseNodeAnimations } from './animation-rebase'
 import { repeatAfterLocalTransform, transformRepeatPivot, translateRepeatPivot } from './repeat-transforms'
 import { localBounds, parentBounds, selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import { figmaRotationDegrees } from './rotation-field'
@@ -165,12 +166,18 @@ export function editableFrameCrop(editor: Editor): string | undefined {
   return id
 }
 
-export function instanceHasLayout(doc: DesignDocument, frame: DesignNode): boolean {
+export function instanceUsesAutoLayout(doc: DesignDocument, frame: DesignNode): boolean {
   if (!frame.instance) return false
   if (frame.layout && frame.layout.mode !== 'none') return true
   const source = doc.nodes[frame.instance.componentId]
+  return Boolean(source?.layout && source.layout.mode !== 'none')
+}
+
+export function instanceHasLayout(doc: DesignDocument, frame: DesignNode): boolean {
+  if (!frame.instance) return false
+  if (instanceUsesAutoLayout(doc, frame)) return true
+  const source = doc.nodes[frame.instance.componentId]
   if (!source) return false
-  if (source.layout && source.layout.mode !== 'none') return true
   return readSketchNodeBinding(doc, source, 'sketchSmartLayout') !== undefined ||
     readSketchNodeBinding(doc, source, 'sketchInferredGroupLayout') !== undefined
 }
@@ -179,9 +186,10 @@ export function canFitFrameContents(doc: DesignDocument, frame: DesignNode, sket
   if (frame.locked || frame.instanceOrigin || frame.layout?.mode === 'grid') return false
   if (frame.instance) {
     if (!instanceHasLayout(doc, frame)) return false
+    const autoLayout = instanceUsesAutoLayout(doc, frame)
     return frame.children.some(id => {
       const child = doc.nodes[id]
-      return !!child?.visible
+      return !!child?.visible && (!autoLayout || !child.sizing?.absolute)
     })
   }
   // Text hug is a Figma text property too, not a Sketch-only fit.
@@ -209,7 +217,11 @@ export function frameCropPatches(doc: DesignDocument, id: string, patch: Partial
   const offset = transform.every((value, index) => value === frame.transform[index])
     ? undefined : multiply(inverse(transform), frame.transform)
   const resized = width !== frame.width || height !== frame.height
-  const patches: Record<string, Partial<DesignNode>> = { [id]: patch }
+  const patches: Record<string, Partial<DesignNode>> = {
+    [id]: offset && frame.repeat && patch.repeat === undefined
+      ? { ...patch, repeat: repeatAfterLocalTransform(frame.transform, transform, frame.repeat) }
+      : patch,
+  }
   const visitedGroups = new Set<string>()
   const rebaseGroupMembers = (groupId: string) => {
     if (visitedGroups.has(groupId)) return
@@ -275,6 +287,22 @@ export function frameCropPatches(doc: DesignDocument, id: string, patch: Partial
     }
   }
   return patches
+}
+
+/** Rebase direct-child animation tracks when a frame or section crop moves
+ * its local origin from `before.nodes[id].transform` to `nextTransform`. */
+export function rebaseFrameCropAnimations(
+  draft: DesignDocument,
+  before: DesignDocument,
+  id: string,
+  nextTransform: Matrix | undefined,
+): void {
+  if (!draft.animations?.length || !nextTransform) return
+  const frame = before.nodes[id]
+  if (!frame?.children.length) return
+  if (nextTransform.every((value, index) => value === frame.transform[index])) return
+  const offset = multiply(inverse(nextTransform), frame.transform)
+  rebaseNodeAnimations(draft, frame.children, offset)
 }
 
 /** One resize contract for canvas handles and Inspector dimensions. Groups
