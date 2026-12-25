@@ -11,6 +11,7 @@ import {smartSelection,smartSelectionForLayer,smartSpacing,smartReorder,type Sma
 import { canTidySelection, tidySelection } from './alignment-availability'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { SKETCH_SELECTION } from './selection-blue'
+import { useFigmaDevMode } from './figma-dev-mode'
 
 const gapHandleSize = 12
 
@@ -40,6 +41,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
       selection: state.selection,
       tool: state.tool,
       busy: state.busy,
+      readOnly: editor.readOnly,
       session: editor.sessionGeneration,
     }),
   )
@@ -138,7 +140,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
       bottom: (areaBox.y + areaBox.height) * view.zoom + view.y + pad + extra,
     }
   } else hoverBox.current = null
-  if(devInspect||(!model&&!tidyOffer)||panel.tool!=='select')return null
+  if(panel.readOnly||editor.readOnly||devInspect||(!model&&!tidyOffer)||panel.tool!=='select')return null
   if (uiMode === 'sketch' && model && !active.current && areaBox) {
     if (Math.max(areaBox.width, areaBox.height) * view.zoom < gapHandleSize) return null
   }
@@ -151,10 +153,12 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   const point=(e:{clientX:number;clientY:number},camera=view)=>{const b=host.current!.getBoundingClientRect();return screenToWorld(camera,{x:e.clientX-b.left,y:e.clientY-b.top})}
   const begin=(e:React.PointerEvent,axis?:'x'|'y',id?:string,gapIndex?:number)=>{
     if(!model||e.button!==0)return
-    const action=utilityAction(editor,CanvasAction.smartSelection);if(editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
-    e.stopPropagation();e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId)
+    const action=utilityAction(editor,CanvasAction.smartSelection);if(editor.readOnly||editor.interactionActive||editor.state.busy){action.block(ActionReason.busy);return}
+    e.stopPropagation();e.preventDefault()
+    if(!editor.begin(axis?'调整智能选区间距':'重排智能选区')){action.block(ActionReason.locked);return}
+    e.currentTarget.setPointerCapture(e.pointerId)
     const next=id?(e.shiftKey&&model.x.length*model.y.length===Math.max(model.x.length,model.y.length)?marked.includes(id)?marked.filter(k=>k!==id):[...marked,id]:marked.includes(id)?marked:[id]):marked
-    setMarked(next);editor.begin(axis?'调整智能选区间距':'重排智能选区')
+    setMarked(next)
     active.current={action,pointer:e.pointerId,session,page,doc:editor.state.doc,model,view:{...view},start:point(e),axis,gapIndex,marked:next,moved:false}
   }
   const move=(e:React.PointerEvent)=>{

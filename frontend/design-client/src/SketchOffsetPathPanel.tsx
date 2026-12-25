@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import { NumberField } from './fields'
+import { useFigmaDevMode } from './figma-dev-mode'
 import { useInterfacePreferences } from './interface-preference'
 import { kernelSvgPaths } from './kernel/picking'
+import { isEffectivelyLocked } from './layer-lock'
 import type { DesignNode } from './model'
 import { isOffsetPathSupportedNode } from './offset-path-support'
 import { offsetBakeCreatesLayerPreferred, setOffsetBakeCreatesLayerPreferred } from './offset-path-copy-preference'
@@ -18,7 +20,8 @@ export function SketchOffsetPathPanel({ editor, node, activeTool = false }: {
   node: DesignNode
   activeTool?: boolean
 }) {
-  const { locale } = useInterfacePreferences()
+  const { locale, uiMode } = useInterfacePreferences()
+  const devMode = useFigmaDevMode()
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
   const panelRef = useRef<HTMLFieldSetElement>(null)
   const [original] = useState<number | undefined>(() => node.pathOffset)
@@ -49,16 +52,27 @@ export function SketchOffsetPathPanel({ editor, node, activeTool = false }: {
       editor.cancel()
     }
   }, [editor])
-  const disabled = editor.state.busy || (editor.interactionActive && !previewing.current)
+  const readOnly = editor.readOnly || (uiMode === 'figma' && devMode)
+  const locked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap(editor.state.doc))
+  const disabled = readOnly || locked || editor.state.busy || (editor.interactionActive && !previewing.current)
   const apply = (value: number) => {
     setFailure('')
+    if (readOnly || editor.readOnly || isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap(editor.state.doc))) {
+      setFailure(readOnly || editor.readOnly
+        ? label('当前文档为只读，无法偏移路径。', 'This document is read-only.')
+        : label('图层已锁定，无法偏移路径。', 'This layer is locked and cannot be offset.'))
+      return
+    }
     if (isOpenPath && value < 0) {
       setFailure(label('开放路径仅支持正偏移距离。', 'Open paths require a positive offset.'))
       return
     }
     const beganHere = !previewing.current
     if (beganHere) {
-      editor.begin('路径偏移距离')
+      if (!editor.begin('路径偏移距离')) {
+        setFailure(label('无法预览当前偏移距离。', 'Could not preview this offset amount.'))
+        return
+      }
       previewing.current = true
     }
     const patch: Partial<DesignNode> = { pathOffset: value }
@@ -74,6 +88,16 @@ export function SketchOffsetPathPanel({ editor, node, activeTool = false }: {
   }
   const finish = async () => {
     setFailure('')
+    if (readOnly || editor.readOnly || isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap(editor.state.doc))) {
+      if (previewing.current) {
+        previewing.current = false
+        editor.cancel()
+      }
+      setFailure(readOnly || editor.readOnly
+        ? label('当前文档为只读，无法偏移路径。', 'This document is read-only.')
+        : label('图层已锁定，无法偏移路径。', 'This layer is locked and cannot be offset.'))
+      return
+    }
     const hadPreview = previewing.current
     if (hadPreview) {
       previewing.current = false
@@ -82,9 +106,10 @@ export function SketchOffsetPathPanel({ editor, node, activeTool = false }: {
     const baked = await editor.bakePathOffset(node.id, offset, createCopy)
     if (!baked) {
       if (hadPreview) {
-        editor.begin('路径偏移距离')
-        if (editor.preview({ [node.id]: { pathOffset: offset } })) previewing.current = true
-        else editor.cancel()
+        if (editor.begin('路径偏移距离')) {
+          if (editor.preview({ [node.id]: { pathOffset: offset } })) previewing.current = true
+          else editor.cancel()
+        }
       }
       setFailure(label('无法烘焙路径偏移，原图层已保留。', 'Could not bake the offset. The layer is unchanged.'))
     }
@@ -94,7 +119,7 @@ export function SketchOffsetPathPanel({ editor, node, activeTool = false }: {
     if (previewing.current) {
       previewing.current = false
       editor.cancel()
-    } else if (node.pathOffset !== original) {
+    } else if (!readOnly && !editor.readOnly && !isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap(editor.state.doc)) && node.pathOffset !== original) {
       editor.update([node.id], target => {
         if (original === undefined) delete target.pathOffset
         else target.pathOffset = original

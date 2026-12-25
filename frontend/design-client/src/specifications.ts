@@ -26,6 +26,7 @@ export const specificationText = {
     discardPrompt: 'You have unsaved changes. Discard them and close?',
     keepEditing: 'Keep editing',
     discard: 'Discard changes',
+    readOnly: 'This document is read-only. You can review or export this specification, but changes cannot be saved.',
   },
   'zh-CN': {
     untitled: '未命名规格文档', create: '新建规格文档', insert: '插入规格文档',
@@ -39,6 +40,7 @@ export const specificationText = {
     discardPrompt: '当前有未保存的 Markdown 内容，确定放弃更改并关闭吗？',
     keepEditing: '继续编辑',
     discard: '放弃更改',
+    readOnly: '当前文档为只读，仅可查看或导出规格文档，无法修改或保存。',
   },
 } as const
 

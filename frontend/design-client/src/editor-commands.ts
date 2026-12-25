@@ -2088,14 +2088,17 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'text-case-none':
       case 'text-case-upper':
       case 'text-case-lower': {
-        const textIds = editor.state.selection.filter(id => editor.state.doc.nodes[id]?.kind === 'text')
+        const parents = editor.parentMap(editor.state.doc)
+        const textIds = editor.state.selection.filter(id =>
+          editor.state.doc.nodes[id]?.kind === 'text' && !isEffectivelyLocked(editor.state.doc, id, parents))
         if (!textIds.length) break
         const textCase = command === 'text-case-upper' ? 'upper' : command === 'text-case-lower' ? 'lower' : 'original'
         editor.change('修改文字大小写', draft => {
+          const draftParents = allParents(draft)
           if (textCase !== 'original' && draft.schemaVersion < 15) draft.schemaVersion = 15
           for (const id of textIds) {
             const n = draft.nodes[id]
-            if (n?.kind === 'text' && !n.locked) applyWholeTextStyle(n, { textCase })
+            if (n?.kind === 'text' && !isEffectivelyLocked(draft, id, draftParents)) applyWholeTextStyle(n, { textCase })
           }
         })
         break
@@ -2140,7 +2143,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       }
       case 'text-create-link': {
-        const textIds = editor.state.selection.filter(id => editor.state.doc.nodes[id]?.kind === 'text' && !editor.state.doc.nodes[id]?.locked)
+        if (editor.readOnly) break
+        const parents = editor.parentMap(editor.state.doc)
+        const textIds = editor.state.selection.filter(id =>
+          editor.state.doc.nodes[id]?.kind === 'text' && !isEffectivelyLocked(editor.state.doc, id, parents))
         if (!textIds.length) break
         const first = editor.state.doc.nodes[textIds[0]]
         const currentLink = first.textRuns?.find(r => r.link)?.link ?? ''

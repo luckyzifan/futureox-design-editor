@@ -6451,9 +6451,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         enabled={frameHoverActive() && !hidePanChrome && !keyboardMark && exactOverlayMatches && !ownedDrag && !editor.interactionActive}
         onFocusCanvas={focusCanvasHost} />
       {cameraLeaf((camera, display) => <>
-      {!devInspect && <CanvasLayoutHandles editor={editor} view={display} size={size} visible={exactOverlayMatches && !hidePanChrome && !hideSelection} uiMode={uiMode} stackDrop={stackDrop}/>}
+      {!devInspect && <CanvasLayoutHandles editor={editor} view={display} size={size} visible={exactOverlayMatches && !hidePanChrome && !hideSelection && !editor.readOnly} uiMode={uiMode} stackDrop={stackDrop}/>}
       <CanvasQuadTransform editor={editor} view={display} paused={renderPaused}/>
-      {!devInspect && <CanvasSmartSelection editor={editor} view={display} size={size} entries={entries} visible={exactOverlayMatches && !hidePanChrome && !hideSelection}/>}
+      {!devInspect && <CanvasSmartSelection editor={editor} view={display} size={size} entries={entries} visible={exactOverlayMatches && !hidePanChrome && !hideSelection && !editor.readOnly}/>}
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="measurement-announcement">
         <span key={announceNonce}>{measureAnnounce}</span>
       </div>

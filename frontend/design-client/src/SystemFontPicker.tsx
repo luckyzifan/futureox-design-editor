@@ -3,6 +3,8 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { desktopBridge, type DesktopFontData } from './desktop'
 import { resourceLimits } from './resource-budget'
 import type { Editor } from './engine'
+import { useFigmaDevMode } from './figma-dev-mode'
+import { useInterfacePreferences } from './interface-preference'
 import type { DesignDocument } from './model'
 import { ImportOwner, importStep } from './import-ownership'
 import { applySelectionFont, FONT_PAGE_SIZE, searchFontChoices, matchSourceFontsInDocument, unmatchedEditableSourceFontRequests } from './font-management'
@@ -57,6 +59,9 @@ export function nativeFontResource(read: DesktopFontData): NonNullable<DesignDoc
 }
 export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { editor: Editor; ids: string[]; detachSharedStyle?: boolean }) {
   const { locale, tr } = usePropertyText()
+  const { uiMode } = useInterfacePreferences()
+  const devMode = useFigmaDevMode()
+  const readOnly = editor.readOnly || (uiMode === 'figma' && devMode)
   const native = desktopBridge()?.fonts
   const [open, setOpen] = useState(false), [fonts, setFonts] = useState<SystemFont[]>([])
   const [query, setQuery] = useState(''), [busy, setBusy] = useState(false), [message, setMessage] = useState<PropertyStatus>(''), [pageIndex, setPageIndex] = useState(0)
@@ -122,7 +127,7 @@ export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { e
     return nativeFontResource(result)
   }
   const load = async (fresh = false) => {
-    if (!commitPendingEdits(editor)) return
+    if (readOnly || editor.readOnly || !commitPendingEdits(editor)) return
     setOpen(true); setBusy(true); setMessage('正在读取本机字体…')
     if (fresh && native) invalidateDesktopHostFontCache(native)
     const request = owner.begin(editor)
@@ -134,7 +139,7 @@ export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { e
     finally { if (request.isCurrent()) setBusy(false); request.finish() }
   }
   const choose = async (font: SystemFont) => {
-    if (!commitPendingEdits(editor)) return
+    if (readOnly || editor.readOnly || !commitPendingEdits(editor)) return
     const request = owner.begin(editor); setBusy(true)
     try {
       const resource = await importStep(request, () => read(font))
@@ -151,7 +156,7 @@ export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { e
     finally { if (request.isCurrent()) setBusy(false); request.finish() }
   }
   const matchDocument = async () => {
-    if (!commitPendingEdits(editor)) return
+    if (readOnly || editor.readOnly || !commitPendingEdits(editor)) return
     const request = owner.begin(editor); setBusy(true); setMessage('正在匹配原字体…')
     try {
       const { fonts } = await importStep(request, () => list(request))
@@ -200,14 +205,14 @@ export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { e
   }
   if (!available) return null
   return <>
-    <button disabled={busy} onClick={() => void load()}>{tr("选择本机字体")}</button>
-    <button disabled={busy} onClick={() => void matchDocument()}>{tr("匹配文档原字体")}</button>
+    <button disabled={readOnly || busy} onClick={() => void load()}>{tr("选择本机字体")}</button>
+    <button disabled={readOnly || busy} onClick={() => void matchDocument()}>{tr("匹配文档原字体")}</button>
     {!open && message && <p role="status">{propertyStatusText(message, locale)}</p>}
     {open && <section className="system-font-picker" aria-label={tr("本机字体选择")}>
       <div className="remote-actions"><input aria-label={tr("搜索本机字体")} placeholder={tr("字体名称或样式")} value={query} onChange={e => { setQuery(e.target.value); setPageIndex(0) }} /><button onClick={() => { owner.invalidate(); setBusy(false); setOpen(false) }}>{tr("关闭")}</button></div>
       <p role="status">{propertyStatusText(message, locale)}</p>
       <div style={{maxHeight:240,overflowY:'auto'}}>{visible.map(f =>
-        <button style={{display:'flex',width:'100%',justifyContent:'space-between'}} disabled={busy || !ids.length} key={f.id} onClick={() => void choose(f)}><span>{f.family}</span><small>{f.style}{f.variable ? ` · ${tr('可变')}` : ''}</small></button>)}</div>
+        <button style={{display:'flex',width:'100%',justifyContent:'space-between'}} disabled={readOnly || busy || !ids.length} key={f.id} onClick={() => void choose(f)}><span>{f.family}</span><small>{f.style}{f.variable ? ` · ${tr('可变')}` : ''}</small></button>)}</div>
       <div className="selection-actions"><button type="button" disabled={page === 0} onClick={() => setPageIndex(page - 1)}>{tr("上一页字体")}</button><span>{matches.length ? page * FONT_PAGE_SIZE + 1 : 0}–{Math.min((page + 1) * FONT_PAGE_SIZE, matches.length)} / {matches.length}</span><button type="button" disabled={(page + 1) * FONT_PAGE_SIZE >= matches.length} onClick={() => setPageIndex(page + 1)}>{tr("下一页字体")}</button></div>
     </section>}
   </>

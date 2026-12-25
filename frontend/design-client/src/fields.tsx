@@ -371,12 +371,12 @@ export function NumberField({ label, value, onChange, resolveInput, variables, l
     if (!range.current) releaseGestureListeners()
   }
   const startScrub = (event: { button: number; isPrimary: boolean; pointerId: number; clientX: number; altKey: boolean; shiftKey: boolean; currentTarget: HTMLElement; preventDefault(): void; stopPropagation(): void }) => {
-    if (disabled || event.button !== 0 || !event.isPrimary || composing.current || !finish() || editor?.interactionActive) return false
+    if (disabled || event.button !== 0 || !event.isPrimary || composing.current || !finish() || editor?.interactionActive || editor?.readOnly) return false
     event.preventDefault(); event.stopPropagation()
+    if (editor && !editor.begin(`调整 ${historyLabel}`)) return false
     trackScrubModifiers(event)
     scrub.current = { pointer: event.pointerId, x: event.clientX, lastX: event.clientX, base: original.current, accumulated: 0, session: editor?.sessionGeneration }
     ensureGestureListeners()
-    editor?.begin(`调整 ${historyLabel}`)
     diagnostic.event(InputPhase.scrub)
     const target = event.currentTarget
     target.setPointerCapture?.(event.pointerId)
@@ -643,12 +643,12 @@ export function NumberField({ label, value, onChange, resolveInput, variables, l
   return <div className="number-field-with-slider">
     <input ref={rangeInput} type="range" disabled={disabled} aria-label={tr(sliderLabel)} min={sliderValue(min)} max={sliderValue(max)} step={sliderStepValue} value={sliderValue(value)} list={marksId}
       onPointerDown={event => {
-        if (disabled || event.button !== 0 || !event.isPrimary || editor?.interactionActive || editor?.state.busy || !finish()) { event.preventDefault(); return }
+        if (disabled || event.button !== 0 || !event.isPrimary || editor?.interactionActive || editor?.state.busy || editor?.readOnly || !finish()) { event.preventDefault(); return }
         event.stopPropagation()
         cancelledRange.current = null
+        if (editor && !editor.begin(`调整 ${historyLabel}`)) { event.preventDefault(); return }
         range.current = { pointer: event.pointerId, base: value, session: editor?.sessionGeneration, last: value }
         ensureGestureListeners()
-        editor?.begin(`调整 ${historyLabel}`)
         event.currentTarget.setPointerCapture?.(event.pointerId)
       }}
       onChange={event => {

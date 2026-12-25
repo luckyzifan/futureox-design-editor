@@ -1876,7 +1876,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       openSpecification(selection[0])
       return
     }
-    const view = editor.effectiveView()
+    if (editor.readOnly || figmaDev) return; const view = editor.effectiveView()
     const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')
     if (!canvas?.clientWidth || !canvas.clientHeight) return
     const position = keyboardPlacementPoint(view, { width: canvas.clientWidth, height: canvas.clientHeight })
@@ -3681,7 +3681,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             {uiCollapseButton}
             {workspaceStatus}
           </>}
-          <button type="button" role="menuitem" aria-pressed={showColor} disabled={!!source} onClick={() => { if (source) return; setColorPanelTab('color'); setShowColor((v) => !v) }}>
+          <button type="button" role="menuitem" aria-pressed={showColor} disabled={!!source || figmaDev || editor.readOnly} onClick={() => { if (source || figmaDev || editor.readOnly) return; setColorPanelTab('color'); setShowColor((v) => !v) }}>
             {menuText.colorHdr}
           </button>
           <button

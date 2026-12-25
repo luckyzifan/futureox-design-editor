@@ -1,5 +1,7 @@
 import { reconcilePaintRowBindings } from './paint-row-clipboard'
 import type { Editor } from './engine'
+import { isEffectivelyLocked } from './layer-lock'
+import type { DesignDocument } from './model'
 
 /** Canvas gradient handles follow an explicit fill-edit session.
  * Selecting a layer does not open the session. */
@@ -70,21 +72,31 @@ export function gradientCanvasEditing(
 
 /** Consume Backspace/Delete while a canvas gradient stop is selected.
  * Deletes the active stop only when >= 3 stops remain; at the 2-stop minimum
- * (or for a stale/locked target) it owns the key as a safe no-op so the event
+ * on an unlocked writable target it owns the key as a safe no-op so the event
  * can never fall through to deleting the whole layer. */
 export function tryDeleteActiveGradientStop(editor: {
   sessionGeneration: number
-  state: { page: string; doc: { nodes: Record<string, { locked?: boolean; fills: { id: string; stops?: unknown[] }[]; strokes: { paint: { id: string; stops?: unknown[] } }[] }> } }
+  readOnly?: boolean
+  parentMap?: (doc?: DesignDocument) => ReturnType<Editor['parentMap']>
+  state: { page: string; version?: number; doc: { pages?: unknown; nodes: Record<string, { locked?: boolean; fills: { id: string; stops?: unknown[] }[]; strokes: { paint: { id: string; stops?: unknown[] } }[] }> } }
+  update?: (ids: string[], mutate: (n: any, document: any) => void, label?: string) => void
   updateProperties: (ids: string[], mutate: (n: any, document: any) => void, label?: string) => void
 }): boolean {
   const gEdit = gradientCanvasEdit()
   if (!gEdit || gEdit.session !== editor.sessionGeneration || gEdit.page !== editor.state.page || gEdit.selectedStop === undefined) return false
+  if (editor.readOnly) return false
   const target = editor.state.doc.nodes[gEdit.nodeId]
-  if (!target || target.locked) return true
+  if (!target) return false
+  const locked = editor.state.doc.pages
+    ? isEffectivelyLocked(editor.state.doc as DesignDocument, gEdit.nodeId, editor.parentMap?.(editor.state.doc as DesignDocument))
+    : !!target.locked
+  if (locked) return false
   const paint = target.fills.find(f => f.id === gEdit.paintId) ?? target.strokes.find(s => s.paint.id === gEdit.paintId)?.paint
   if (!paint || !paint.stops || paint.stops.length <= 2 || gEdit.selectedStop >= paint.stops.length) return true
   const dropIndex = gEdit.selectedStop
-  editor.updateProperties([gEdit.nodeId], (draftNode: any, document: any) => {
+  const versionBefore = editor.state.version
+  const apply = editor.update ?? editor.updateProperties
+  apply.call(editor, [gEdit.nodeId], (draftNode: any, document: any) => {
     const fillIndex = draftNode.fills.findIndex((f: { id: string }) => f.id === gEdit.paintId)
     const field = fillIndex >= 0 ? 'fills' : 'strokes'
     const index = fillIndex >= 0 ? fillIndex : draftNode.strokes.findIndex((s: { paint: { id: string } }) => s.paint.id === gEdit.paintId)
@@ -96,6 +108,7 @@ export function tryDeleteActiveGradientStop(editor: {
       reconcilePaintRowBindings(draftNode, field, index, previousStops, document)
     }
   }, '删除渐变色标')
+  if (versionBefore !== undefined && editor.state.version === versionBefore) return false
   selectGradientCanvasStop(Math.max(0, dropIndex - 1))
   return true
 }
@@ -108,7 +121,7 @@ export function handleGradientCanvasKey(editor: Editor, event: { key: string; sh
   if (!edit || edit.session !== editor.sessionGeneration || edit.page !== editor.state.page) return false
   if (editor.state.selection.length !== 1 || editor.state.selection[0] !== edit.nodeId) return false
   const node = editor.state.doc.nodes[edit.nodeId]
-  if (!node || node.locked) return false
+  if (!node || isEffectivelyLocked(editor.state.doc, edit.nodeId, editor.parentMap(editor.state.doc))) return false
   const isStroke = node.strokes.some(stroke => stroke.paint.id === edit.paintId)
   const field = isStroke ? 'strokes' : 'fills'
   const paintIndex = isStroke
@@ -123,10 +136,12 @@ export function handleGradientCanvasKey(editor: Editor, event: { key: string; sh
     selectGradientCanvasStop(next)
     return true
   }
+  if (editor.readOnly) return false
   if (event.key === 'Backspace' || event.key === 'Delete') {
     if (count <= 2) return true
     const dropIndex = selected
-    editor.updateProperties([edit.nodeId], (draftNode, document) => {
+    const versionBefore = editor.state.version
+    editor.update([edit.nodeId], (draftNode, document) => {
       const fieldIndex = field === 'strokes'
         ? draftNode.strokes.findIndex(stroke => stroke.paint.id === edit.paintId)
         : draftNode.fills.findIndex(fill => fill.id === edit.paintId)
@@ -136,6 +151,7 @@ export function handleGradientCanvasKey(editor: Editor, event: { key: string; sh
       paint.stops = paint.stops.filter((_, index) => index !== dropIndex)
       reconcilePaintRowBindings(draftNode, field, fieldIndex, previous, document)
     }, '删除渐变色标')
+    if (editor.state.version === versionBefore) return false
     selectGradientCanvasStop(Math.max(0, dropIndex - 1))
     return true
   }
@@ -150,7 +166,8 @@ export function handleGradientCanvasKey(editor: Editor, event: { key: string; sh
   const offset = Math.max(lower, Math.min(upper, Math.round((current.offset + delta) * 10000) / 10000))
   if (offset === current.offset) return true
   let nextIndex = selected
-  editor.updateProperties([edit.nodeId], (draftNode, document) => {
+  const versionBefore = editor.state.version
+  editor.update([edit.nodeId], (draftNode, document) => {
     const fieldIndex = field === 'strokes'
       ? draftNode.strokes.findIndex(stroke => stroke.paint.id === edit.paintId)
       : draftNode.fills.findIndex(fill => fill.id === edit.paintId)
@@ -163,6 +180,7 @@ export function handleGradientCanvasKey(editor: Editor, event: { key: string; sh
     nextIndex = Math.max(0, paint.stops.indexOf(stop))
     reconcilePaintRowBindings(draftNode, field, fieldIndex, previous, document)
   }, '调整渐变色标位置')
+  if (editor.state.version === versionBefore) return false
   selectGradientCanvasStop(nextIndex)
   return true
 }

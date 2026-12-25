@@ -1,6 +1,7 @@
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import type { CommittedEditReceipt, Editor } from './engine'
+import { isEffectivelyLocked } from './layer-lock'
 import { commitPendingEdits, pendingEditsChanged, registerPendingEdit } from './pending-edits'
 
 const owners = new WeakMap<Editor, { active: boolean }>()
@@ -55,16 +56,20 @@ export function createKeyboardNudgeGesture(editor: Editor) {
   return {
     get active() { return !!active },
     step(event: Pick<KeyboardEvent, 'key' | 'repeat' | 'shiftKey' | 'metaKey' | 'ctrlKey' | 'altKey'>, label: string, mutate: () => void) {
+      if (editor.readOnly) { finish(true); return }
       const id = identity(event, label)
       if (active && (event.repeat ? active.key !== event.key : active.identity !== id)) finish()
       if (active) active.key = event.key
       if (!active) {
         if (event.repeat) return
-        if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+        if (editor.readOnly || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+        const parents = editor.parentMap(editor.state.doc)
+        if (editor.state.selection.length > 0 && editor.state.selection.every(nodeId => isEffectivelyLocked(editor.state.doc, nodeId, parents))) return
+        if (!editor.begin(label)) return
         const amend = tail && tail.identity === id && Date.now() - tail.at <= NUDGE_UNDO_COALESCE_MS ? tail.receipt : false
         active = { key: event.key, identity: id, amend, session: editor.sessionGeneration, document: editor.state.doc.id, context: context(), trace: beginEditorAction(editor, CanvasAction.move, ActionSource.keyboard, 320) }
         owner.active = true
-        editor.begin(label); pendingEditsChanged(editor)
+        pendingEditsChanged(editor)
       }
       mutate()
     },
