@@ -26,9 +26,11 @@ function presetFormatLabel(format: ExportPresetFormat): string {
 
 export function ExportPresetsManager({
   onApply,
+  applyDisabled = false,
   compact = false,
 }: {
-  onApply?: (preset: ExportPreset) => void
+  onApply?: (preset: ExportPreset) => boolean | void
+  applyDisabled?: boolean
   compact?: boolean
 }) {
   const { locale } = useInterfacePreferences()
@@ -117,18 +119,26 @@ export function ExportPresetsManager({
     setDraftItems(prev => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)))
   }
 
+  const parseValidScale = (raw: string): number | null => {
+    const trimmed = raw.trim()
+    if (trimmed === '') return null
+    const value = Number(trimmed)
+    if (!Number.isFinite(value) || value < 0.001 || value > 128) return null
+    return Number(value.toFixed(4))
+  }
+
   const commitScale = (index: number, raw: string) => {
     const item = draftItems[index]
     if (!item) return
-    const trimmed = raw.trim()
-    const value = trimmed === '' ? NaN : Number(trimmed)
-    if (!Number.isFinite(value) || value < 0.001 || value > 128) {
-      setScaleDrafts(prev => prev.map((draft, i) => (i === index ? String(item.scale) : draft)))
+    const scale = parseValidScale(raw)
+    if (scale === null) {
+      setScaleDrafts(prev => prev.map((draft, i) => (i === index ? raw : draft)))
+      setStatus(tx('导出倍率须在 0.001–128 之间', 'Preset scale must be between 0.001 and 128'))
       return
     }
-    const scale = Number(value.toFixed(4))
     updateRow(index, { scale })
     setScaleDrafts(prev => prev.map((draft, i) => (i === index ? String(scale) : draft)))
+    setStatus('')
   }
 
   const removeRow = (index: number) => {
@@ -197,10 +207,9 @@ export function ExportPresetsManager({
               <div key={index} data-testid="export-preset-item-row" style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                 <input
                   aria-label={tx(`规则倍率 ${index + 1}`, `Item scale ${index + 1}`)}
-                  type="number"
-                  min={0.001}
-                  max={128}
-                  step="any"
+                  aria-invalid={parseValidScale(scaleDrafts[index] ?? String(item.scale)) === null || undefined}
+                  type="text"
+                  inputMode="decimal"
                   style={{ width: 64 }}
                   value={scaleDrafts[index] ?? String(item.scale)}
                   onChange={event => {
@@ -318,10 +327,13 @@ export function ExportPresetsManager({
                   <button
                     type="button"
                     className="dialog-btn"
+                    disabled={applyDisabled}
                     style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
                     onClick={() => {
-                      onApply(preset)
-                      setStatus(tx(`已应用预设「${preset.name}」`, `Applied preset "${preset.name}".`))
+                      if (applyDisabled) return
+                      if (onApply(preset) !== false) {
+                        setStatus(tx(`已应用预设「${preset.name}」`, `Applied preset "${preset.name}".`))
+                      }
                     }}
                   >
                     {tx('应用', 'Apply')}

@@ -60,11 +60,17 @@ fn unsupported_authored_fields_are_rejected_even_beside_a_supported_change() {
         (
             RECT,
             "exportSettings",
-            json!([{"id":"sketch-export-0","format":"png","scale":2.,"suffix":"@2x"}]),
+            json!([{"id":"sketch-export-0","format":"avif","scale":1.,"suffix":""}]),
+        ),
+        (
+            RECT,
+            "exportSettings",
+            json!([{"id":"sketch-export-0","format":"png","scale":1.,"suffix":"","includeBoundingBox":true}]),
         ),
     ] {
         for mixed in [false, true] {
             let mut edited = baseline.clone();
+            edited.schema_version = edited.schema_version.max(10);
             let mut node = serde_json::to_value(&edited.nodes[id]).unwrap();
             node[field] = value.clone();
             if mixed {
@@ -204,12 +210,12 @@ fn new_source_layer_rejects_each_proven_omission_with_a_fixed_error() {
         (
             "rectangle",
             "exportSettings",
-            json!([{"id":"export","format":"png","scale":2.,"suffix":"@2x"}]),
+            json!([{"id":"export","format":"avif","scale":2.,"suffix":"@2x"}]),
         ),
         (
             "slice",
             "exportSettings",
-            json!([{"id":"export","format":"pdf","scale":1.,"suffix":""}]),
+            json!([{"id":"export","format":"png","scale":1.,"suffix":"","includeBoundingBox":true}]),
         ),
     ] {
         for visible in [true, false] {
@@ -291,7 +297,7 @@ fn new_source_guard_retains_fixed_field_precedence() {
     section.clip = true;
     section.radii = [8.; 4];
     section.export_settings =
-        serde_json::from_value(json!([{"id":"export","format":"png","scale":1.,"suffix":""}]))
+        serde_json::from_value(json!([{"id":"export","format":"avif","scale":1.,"suffix":""}]))
             .unwrap();
     for expected in ["smoothing", "clip", "exportSettings"] {
         let error = validate_sketch_new_layer_for_source_save(&section).unwrap_err();
@@ -383,4 +389,44 @@ fn export_sketch_layer_edit_with_source_links_preserves_file_backed_image_fills_
         Some("data:image/png;base64,iVBORw0KGgo=".into());
     let err = export_sketch_layer_fields_with_links(&before, RECT, Some(&links)).unwrap_err();
     assert!(err.to_string().contains("source asset transaction"));
+}
+
+#[test]
+fn native_sketch_export_settings_save_and_roundtrip_on_existing_and_new_layers() {
+    let baseline = modeled_sketch();
+    let mut edited = baseline.clone();
+    edited.schema_version = edited.schema_version.max(10);
+    edited.nodes.get_mut(RECT).unwrap().export_settings = serde_json::from_value(json!([
+        {"id": "e1", "format": "png", "scale": 1., "suffix": ""},
+        {"id": "e2", "format": "svg", "scale": 1., "suffix": "-vec"},
+        {"id": "e3", "format": "jpeg", "scale": 2., "suffix": "@2x"}
+    ]))
+    .unwrap();
+    edited.validate().unwrap();
+    let (before_fields, after_fields) = export_sketch_layer_edit(&baseline, &edited, RECT).unwrap();
+    assert_eq!(before_fields["exportOptions"]["exportFormats"], json!([]));
+    let formats = after_fields["exportOptions"]["exportFormats"].as_array().unwrap();
+    assert_eq!(formats.len(), 3);
+    assert_eq!(formats[0]["fileFormat"], "png");
+    assert_eq!(formats[0]["scale"], 1.0);
+    assert_eq!(formats[1]["fileFormat"], "svg");
+    assert_eq!(formats[1]["name"], "-vec");
+    assert_eq!(formats[2]["fileFormat"], "jpg");
+    assert_eq!(formats[2]["scale"], 2.0);
+    let reopened = import_sketch_report(&export_sketch(&edited).unwrap())
+        .unwrap()
+        .document;
+    let settings = &reopened.nodes[RECT].export_settings;
+    assert_eq!(settings.len(), 3);
+    assert_eq!((settings[0].format.as_str(), settings[0].scale, settings[0].suffix.as_str()), ("png", 1.0, ""));
+    assert_eq!((settings[1].format.as_str(), settings[1].scale, settings[1].suffix.as_str()), ("svg", 1.0, "-vec"));
+    assert_eq!((settings[2].format.as_str(), settings[2].scale, settings[2].suffix.as_str()), ("jpg", 2.0, "@2x"));
+
+    // New layers with standard Sketch formats also pass source admission.
+    let mut fresh = crate::facet::sample_node("new-text", "text");
+    fresh.export_settings = serde_json::from_value(json!([
+        {"id": "e0", "format": "png", "scale": 1., "suffix": ""}
+    ]))
+    .unwrap();
+    validate_sketch_new_layer_for_source_save(&fresh).unwrap();
 }

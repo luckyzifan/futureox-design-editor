@@ -224,7 +224,7 @@ function colorControlValues(controls: NonNullable<Effect['colorControls']>) {
 }
 /** Effects rendered by the backdrop path rather than the `<Filter>` chain. */
 const BACKDROP_EFFECT_KINDS: ReadonlySet<string> = new Set(['background-blur', 'glass'])
-function Filter({ id, effects, x = 0, y = 0, width, height, matrix }: { id: string; effects: Effect[]; x?: number; y?: number; width: number; height: number; matrix: Matrix }) {
+function Filter({ id, effects, x = 0, y = 0, width, height, matrix, shaderUrls }: { id: string; effects: Effect[]; x?: number; y?: number; width: number; height: number; matrix: Matrix; shaderUrls?: ReadonlyMap<Effect, string> }) {
   let input = 'SourceGraphic'
   let shadowBasis = 'SourceGraphic'
   const children: React.ReactNode[] = []
@@ -233,6 +233,7 @@ function Filter({ id, effects, x = 0, y = 0, width, height, matrix }: { id: stri
     .entries()) {
     const out = `fx${i}`,
       alpha = `a${i}`
+    const beforeCount = children.length
     if (e.kind === 'color-controls' && e.colorControls)
       children.push(<feColorMatrix key={i} in={input} type="matrix" colorInterpolationFilters="sRGB" values={colorControlValues(e.colorControls)} result={out} />)
     else if (e.kind === 'blur' || e.kind === 'gaussian-blur') {
@@ -362,7 +363,7 @@ function Filter({ id, effects, x = 0, y = 0, width, height, matrix }: { id: stri
         <feBlend key={i} in={`${out}masked`} in2={input} mode="soft-light" result={out} />,
       )
     else if (e.kind === 'shader' && e.shader) {
-      const href = shaderPreviewDataUrl(e.shader, width, height)
+      const href = shaderUrls?.has(e) ? shaderUrls.get(e) : shaderPreviewDataUrl(e.shader, width, height)
       if (href) {
         children.push(
           <feImage key={`${i}sh`} href={href} x={x} y={y} width={width} height={height} preserveAspectRatio="none" result={`${out}shader`} />,
@@ -397,11 +398,14 @@ function Filter({ id, effects, x = 0, y = 0, width, height, matrix }: { id: stri
           result={out}
         />,
       )
-    input = out
-    if (e.kind !== 'shadow' && e.kind !== 'inner-shadow') {
-      shadowBasis = out
+    if (children.length > beforeCount) {
+      input = out
+      if (e.kind !== 'shadow' && e.kind !== 'inner-shadow') {
+        shadowBasis = out
+      }
     }
   }
+  if (!children.length) return null
   // A percentage filter region is relative to the bounding box: on a 1px line
   // `-100% .. 300%` is only 3px tall and clips ordinary offset shadows. Use an
   // explicit user-space box padded by the largest offset/blur/spread.
@@ -700,9 +704,9 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
           // the entire clipped layer outside that rectangle.
           const maskBox = mask && !expanded.nodes[id] && exportViewport
             ? bounds(boxPoints(exportViewport).map(p => apply(inverse(matrix), p))) : undefined
-          const hasFilterEffect = n.effects.some(e => e.visible && !BACKDROP_EFFECT_KINDS.has(e.kind))
+          const candidateFilterEffects = n.effects.filter(e => e.visible && !BACKDROP_EFFECT_KINDS.has(e.kind))
           const filterBox = (() => {
-            if (!hasFilterEffect) return undefined
+            if (!candidateFilterEffects.length) return undefined
             const strokePad = n.strokes.filter(s => s.visible && s.paint.visible).reduce((max, s) => {
               const weights = individualStrokeWeights(n, s)
               const w = weights ? Math.max(...weights) : s.width
@@ -727,6 +731,21 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
             }
             return merged.x < 0 || merged.y < 0 || merged.width > n.width || merged.height > n.height ? merged : undefined
           })()
+          const filterWidth = filterBox?.width ?? n.width
+          const filterHeight = filterBox?.height ?? n.height
+          const shaderFilterUrls = new Map<Effect, string>()
+          let hasFilterEffect = false
+          for (const e of candidateFilterEffects) {
+            if (e.kind === 'shader') {
+              const href = e.shader ? shaderPreviewDataUrl(e.shader, filterWidth, filterHeight) : null
+              if (href) {
+                shaderFilterUrls.set(e, href)
+                hasFilterEffect = true
+              }
+            } else if (e.kind !== 'color-controls' || e.colorControls) {
+              hasFilterEffect = true
+            }
+          }
           const fillPath = shapeD(n, true)
           const clipFillRule = n.kind === 'text' || n.vectorBrush ? 'nonzero' : (n.vectorGeometry?.fillRule || n.network?.fillRule || 'evenodd')
           const openPath = isOpenStrokePath(n, fillPath)
@@ -734,7 +753,8 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
           const outsidePad = outsideStrokes.length
             ? Math.max(32, n.width, n.height, ...outsideStrokes.map(s => Math.max(0, s.width) * Math.max(4, s.miterLimit ?? 4) + 32))
             : 0
-          const splitContainerStrokes = !n.booleanOperation && n.children.length > 0 && n.strokes.some(s => s.visible)
+          const splitContainerStrokes = !n.booleanOperation && n.children.length > 0 && n.strokes.some(s => s.visible) &&
+            !n.children.every(childId => childId.startsWith('connector-label-svg:'))
           if (!background && !fadeBox && !maskBox && !filterBox && !nativeRect && !nativeCircle && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode && old.simplifyStroke === simplifyStroke) return old.element
           const element = (
             <React.Fragment key={id}>
@@ -778,7 +798,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                   <use href={`#visual-${mask.id}`} />
                 </mask>
               )}
-              {hasFilterEffect && <Filter id={`effects-${id}`} effects={n.effects} x={filterBox?.x ?? 0} y={filterBox?.y ?? 0} width={filterBox?.width ?? n.width} height={filterBox?.height ?? n.height} matrix={matrix} />}
+              {hasFilterEffect && <Filter id={`effects-${id}`} effects={n.effects} x={filterBox?.x ?? 0} y={filterBox?.y ?? 0} width={filterWidth} height={filterHeight} matrix={matrix} shaderUrls={shaderFilterUrls} />}
               {background && (
                 <>
                   <filter

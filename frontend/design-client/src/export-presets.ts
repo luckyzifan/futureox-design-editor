@@ -197,9 +197,11 @@ export function normalizePresetList(raw: unknown): ExportPreset[] {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
     const obj = entry as Record<string, unknown>
     try {
+      const rawId = typeof obj.id === 'string' ? obj.id : ''
+      const trimmedId = rawId.trim()
       const id =
-        typeof obj.id === 'string' && obj.id.trim().length > 0 && obj.id.length <= 64 && !seen.has(obj.id)
-          ? obj.id.trim()
+        trimmedId.length > 0 && rawId.length <= 64 && !seen.has(trimmedId)
+          ? trimmedId
           : uid()
       const name = normalizePresetName(obj.name)
       if (!Array.isArray(obj.items) || obj.items.length === 0 || obj.items.length > MAX_ITEMS_PER_PRESET) continue

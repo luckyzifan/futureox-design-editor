@@ -1,9 +1,9 @@
 import { exportRasterBatch, filename, visualExportDocument } from './export'
 import { resourceLimits } from './resource-budget'
 import { bytesToDataUrl } from './shared/encoding'
-import { isSketchFrameFillIncludedInExport, pdfVectorIssues, rotatedFrameViewport } from './export-metadata'
+import { isSketchFrameFillIncludedInExport, pageShowsBackgroundInExports, pdfVectorIssues, rotatedFrameViewport } from './export-metadata'
 import { realPages } from './fig-document'
-import { inverse, scene } from './geometry'
+import { apply, inverse, scene } from './geometry'
 import { immutableDocument } from './immutable-document'
 import {
   kernelExportPlan,
@@ -44,9 +44,10 @@ export interface ExportablePdfFrame {
   maxRasterScale?: number
 }
 
-export type FramePdfBlock = 'bounds' | 'extended-srgb' | 'linear-hdr' | 'inspection' | 'raster-scale'
+export type FramePdfBlock = 'bounds' | 'title-bounds' | 'extended-srgb' | 'linear-hdr' | 'inspection' | 'raster-scale'
 export type FramePdfQuality = 'high' | 'medium' | 'low'
 export const FRAME_PDF_SCALES: Readonly<Record<FramePdfQuality, number>> = { high: 2, medium: 1.5, low: 1 }
+export const FRAME_PDF_TITLE_BAND = 28
 const pdfBookLimits = resourceLimits()
 export const MAX_PDF_BOOK_FRAMES = pdfBookLimits.maxPdfBookFrames
 export const MAX_PDF_BOOK_BYTES = pdfBookLimits.maxPdfBookBytes
@@ -82,8 +83,10 @@ function frameBlock(
   issues: readonly string[],
   rasterFallback: boolean,
   rasterScale: number,
+  includeFrameTitles = false,
 ): FramePdfBlock | undefined {
   if (![width, height].every(size => Number.isFinite(size) && size >= 1 && size <= MAX_PDF_SIDE_POINTS)) return 'bounds'
+  if (includeFrameTitles && height + FRAME_PDF_TITLE_BAND > MAX_PDF_SIDE_POINTS) return 'title-bounds'
   if (issues.includes('扩展 sRGB 预览')) return 'extended-srgb'
   if (issues.includes('线性光广色域/HDR 合成')) return 'linear-hdr'
   if (rasterFallback && !frameRasterPlan(width, height, rasterScale).fits) return 'raster-scale'
@@ -93,6 +96,7 @@ function frameBlock(
 function frameExportError(frame: ExportablePdfFrame, rasterScale = FRAME_PDF_SCALES.high) {
   switch (frame.blocked) {
     case 'bounds': return `Frame “${frame.name}” (${frame.width}×${frame.height} pt) exceeds PDF 1–14400 pt page bounds`
+    case 'title-bounds': return `Frame “${frame.name}” (${frame.width}×${frame.height} pt) with its ${FRAME_PDF_TITLE_BAND} pt frame title exceeds the 14400 pt PDF height limit`
     case 'extended-srgb': return `Frame “${frame.name}” uses extended sRGB values that PDF cannot preserve losslessly`
     case 'linear-hdr': return `Frame “${frame.name}” uses linear wide-gamut/HDR mask compositing; export PNG instead`
     case 'inspection': return `Frame “${frame.name}” could not be checked for PDF export`
@@ -183,10 +187,17 @@ export function sortExportablePdfFrames(
 
 export function collectExportablePdfFrames(
   doc: DesignDocument,
-  options: { pageId?: string; order?: FramePdfOrder; rasterScale?: number; renderAsBitmaps?: boolean } = {},
+  options: {
+    pageId?: string
+    order?: FramePdfOrder
+    rasterScale?: number
+    renderAsBitmaps?: boolean
+    includeFrameTitles?: boolean
+  } = {},
 ): ExportablePdfFrame[] {
   doc = visualExportDocument(doc)
   const rasterScale = options.rasterScale ?? FRAME_PDF_SCALES.high
+  const includeFrameTitles = options.includeFrameTitles === true
   const pages = options.pageId
     ? realPages(doc).filter(page => page.id === options.pageId)
     : realPages(doc)
@@ -225,7 +236,7 @@ export function collectExportablePdfFrames(
           issues = pdfVectorIssues(doc, page.id, { kind: 'selection', nodeIds: [id] })
           rasterFallback = options.renderAsBitmaps === true || issues.length > 0 || requiresSpatialRaster(doc, [id])
           const plan = rasterFallback ? frameRasterPlan(width, height, rasterScale) : undefined
-          blocked = frameBlock(width, height, issues, rasterFallback, rasterScale)
+          blocked = frameBlock(width, height, issues, rasterFallback, rasterScale, includeFrameTitles)
           if (blocked === 'raster-scale' && plan) maxRasterScale = plan.maxScale
         } catch {
           blocked = 'inspection'
@@ -282,9 +293,19 @@ function frameCommentAnnotations(doc: DesignDocument, frame: ExportablePdfFrame)
   for (const review of doc.reviews ?? []) {
     if (review.kind !== 'comment' || review.pageId !== frame.pageId) continue
     const onNode = review.nodeId !== undefined && subtree.has(review.nodeId)
-    const onFrame = review.nodeId === undefined &&
-      review.position.x >= frame.x && review.position.x <= frame.x + frame.width &&
-      review.position.y >= frame.y && review.position.y <= frame.y + frame.height
+    let onFrame = false
+    if (review.nodeId === undefined) {
+      if (frame.worldToPage) {
+        const local = apply(frame.worldToPage, review.position)
+        onFrame =
+          local.x >= -1e-9 && local.x <= frame.width + 1e-9 &&
+          local.y >= -1e-9 && local.y <= frame.height + 1e-9
+      } else {
+        onFrame =
+          review.position.x >= frame.x && review.position.x <= frame.x + frame.width &&
+          review.position.y >= frame.y && review.position.y <= frame.y + frame.height
+      }
+    }
     if (!onNode && !onFrame) continue
     for (const message of review.messages) {
       const text = message.text.trim()
@@ -317,6 +338,7 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
     order: options.order ?? 'reading-row',
     rasterScale,
     renderAsBitmaps: options.renderAsBitmaps,
+    includeFrameTitles: options.includeFrameTitles,
   })
   const byId = new Map(available.map(frame => [frame.id, frame]))
   const selectedFrames: ExportablePdfFrame[] = []
@@ -391,7 +413,9 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
       originY: frame.worldToPage ? 0 : frame.y,
       width: frame.width,
       height: frame.height,
-      background: options.includePageBackground ? frame.pageBackground : null,
+      background: options.includePageBackground && pageShowsBackgroundInExports(inputDoc, frame.pageId)
+        ? frame.pageBackground
+        : null,
       ...(rasterPngDataUri ? { rasterPngDataUri } : {}),
       ...(!rasterPngDataUri && frame.worldToPage ? { worldToPage: frame.worldToPage } : {}),
       ...(options.includeFrameTitles ? { title: frame.name || 'Frame' } : {}),

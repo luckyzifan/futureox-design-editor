@@ -5851,8 +5851,9 @@ pub(super) fn sketch_layer_edit(
         Some("variants")
     } else if old.mask_type != next.mask_type && next.mask_type.as_deref() == Some("luminance") {
         Some("maskType")
-    } else if old.export_settings != next.export_settings {
-        // Full archive round trips retain settings; source-edit admission is stricter.
+    } else if old.export_settings != next.export_settings
+        && !sketch_export_settings_supported(&next.export_settings)
+    {
         Some("exportSettings")
     } else {
         None
@@ -5869,13 +5870,22 @@ pub(super) fn sketch_layer_edit(
     ))
 }
 
-/// Admit the six source-proven omissions for a newly authored source layer.
+#[cfg(not(target_arch = "wasm32"))]
+fn sketch_export_settings_supported(settings: &[crate::scene::ExportSetting]) -> bool {
+    settings.iter().all(|s| {
+        s.include_bounding_box.is_none()
+            && matches!(
+                s.format.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "svg" | "pdf" | "pdf-vector" | "webp" | "tiff" | "eps" | "heic"
+            )
+    })
+}
+
+/// Admit the source-proven omissions for a newly authored source layer.
 /// The caller must first validate the document and check that this ID is new.
-/// This is not a whole-model roundtrip oracle: transient paint identities and
-/// unrelated dormant UI defaults remain on the existing compatibility path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
-    validate_sketch_new_source_layer(node, !node.export_settings.is_empty())
+    validate_sketch_new_source_layer(node, !sketch_export_settings_supported(&node.export_settings))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -5898,16 +5908,10 @@ pub struct SketchExportPreset {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn same_export_settings(
-    a: &[crate::scene::ExportSetting],
-    b: &[crate::scene::ExportSetting],
-) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b.iter()).all(|(old, new)| {
-            old.format == new.format
-                && old.scale.to_bits() == new.scale.to_bits()
-                && old.suffix == new.suffix
-        })
+fn same_export_settings(a: &[crate::scene::ExportSetting], b: &[crate::scene::ExportSetting]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(old, new)| {
+        old.format == new.format && old.scale.to_bits() == new.scale.to_bits() && old.suffix == new.suffix
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -5920,13 +5924,9 @@ pub fn sketch_export_presets(doc: &Document) -> Vec<SketchExportPreset> {
             continue;
         }
         if !out.iter().any(|existing: &SketchExportPreset| {
-            same_export_settings(&existing.settings, &node.export_settings)
-                && existing.bindings == bindings
+            same_export_settings(&existing.settings, &node.export_settings) && existing.bindings == bindings
         }) {
-            out.push(SketchExportPreset {
-                settings: node.export_settings.to_vec(),
-                bindings,
-            });
+            out.push(SketchExportPreset { settings: node.export_settings.to_vec(), bindings });
         }
     }
     out
@@ -5935,11 +5935,7 @@ pub fn sketch_export_presets(doc: &Document) -> Vec<SketchExportPreset> {
 /// A duplication can carry an existing export preset, including its retained
 /// native format fields. The baseline is the host's selected source graph.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn validate_sketch_new_layer_in_source(
-    node: &Node,
-    baseline: &Document,
-    edited: &Document,
-) -> Result<()> {
+pub fn validate_sketch_new_layer_in_source(node: &Node, baseline: &Document, edited: &Document) -> Result<()> {
     validate_sketch_new_layer_in_source_with_presets(node, baseline, edited, &[])
 }
 
@@ -5951,18 +5947,17 @@ pub fn validate_sketch_new_layer_in_source_with_presets(
     retained: &[SketchExportPreset],
 ) -> Result<()> {
     let metadata = SKETCH_EXPORT_PRESET_BINDINGS.map(|key| sketch_binding(edited, node, key));
-    let has_preset = !node.export_settings.is_empty() || metadata.iter().any(Option::is_some);
+    let needs_provenance =
+        !sketch_export_settings_supported(&node.export_settings) || metadata.iter().any(Option::is_some);
     let matches_baseline = baseline.nodes.values().any(|old| {
         same_export_settings(&old.export_settings, &node.export_settings)
-            && SKETCH_EXPORT_PRESET_BINDINGS.map(|key| sketch_binding(baseline, old, key))
-                == metadata
+            && SKETCH_EXPORT_PRESET_BINDINGS.map(|key| sketch_binding(baseline, old, key)) == metadata
     });
     let matches_retained = retained.iter().any(|preset| {
         same_export_settings(&preset.settings, &node.export_settings)
             && [preset.bindings[0].as_deref(), preset.bindings[1].as_deref()] == metadata
     });
-    let unsupported_preset = has_preset && !matches_baseline && !matches_retained;
-    validate_sketch_new_source_layer(node, unsupported_preset)
+    validate_sketch_new_source_layer(node, needs_provenance && !matches_baseline && !matches_retained)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

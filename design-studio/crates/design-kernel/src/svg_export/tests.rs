@@ -738,3 +738,133 @@ fn outline_with_miter_limit_honors_authored_limit_above_100() {
     assert!(capped > -10., "limit 100 should bevel the sharp apex: {capped}");
     assert!(authored < -50., "limit 500 keeps the long miter tip: {authored}");
 }
+
+#[test]
+fn functional_display_p3_and_srgb_colors_are_preserved_in_fills_strokes_text_and_gradients() {
+    let rect = node(
+        "rectangle",
+        "P3Rect",
+        json!({
+            "width": 80., "height": 40.,
+            "fills": [{"kind": "solid", "color": "color(display-p3 1 0.25 0 / 0.5)"}],
+            "strokes": [{"paint": {"kind": "solid", "color": "color(srgb 0.2 0.4 0.8 / 0.75)"}, "width": 2.}]
+        }),
+    );
+    let grad = node(
+        "rectangle",
+        "P3Grad",
+        json!({
+            "width": 60., "height": 30.,
+            "transform": [1., 0., 0., 1., 100., 0.],
+            "fills": [{
+                "kind": "linear", "color": "#000000", "angle": 0.,
+                "stops": [
+                    {"offset": 0., "color": "color(display-p3 0 1 0)"},
+                    {"offset": 1., "color": "color(srgb 0 0 1 / 0.5)"}
+                ]
+            }]
+        }),
+    );
+    let label = node(
+        "text",
+        "P3Text",
+        json!({
+            "width": 120., "height": 24., "fontSize": 18.,
+            "transform": [1., 0., 0., 1., 0., 60.],
+            "text": "Wide Gamut",
+            "fills": [{"kind": "solid", "color": "color(display-p3 0.9 0.1 0.2)"}]
+        }),
+    );
+    let svg = export_svg(&doc_with_page(vec![rect, grad, label]), "page").unwrap();
+    let rect_line = svg.lines().find(|l| l.contains("P3Rect")).unwrap();
+    assert!(
+        rect_line.contains("fill=\"color(display-p3 1 0.25 0)\""),
+        "{rect_line}"
+    );
+    assert!(rect_line.contains("fill-opacity=\"0.5\""), "{rect_line}");
+    assert!(
+        rect_line.contains("stroke=\"color(srgb 0.2 0.4 0.8)\""),
+        "{rect_line}"
+    );
+    assert!(rect_line.contains("stroke-opacity=\"0.75\""), "{rect_line}");
+    assert!(
+        svg.contains("stop-color=\"color(display-p3 0 1 0)\""),
+        "{svg}"
+    );
+    assert!(
+        svg.contains("stop-color=\"color(srgb 0 0 1)\" stop-opacity=\"0.5\""),
+        "{svg}"
+    );
+    let text_line = svg.lines().find(|l| l.contains("P3Text")).unwrap();
+    assert!(
+        text_line.contains("fill=\"color(display-p3 0.9 0.1 0.2)\""),
+        "{text_line}"
+    );
+    assert!(!text_line.contains("fill=\"#000000\""), "{text_line}");
+}
+
+#[test]
+fn group_and_text_roots_produce_non_zero_viewbox() {
+    let child = node(
+        "rectangle",
+        "Inside",
+        json!({
+            "width": 50., "height": 30.,
+            "transform": [1., 0., 0., 1., 10., 20.],
+            "fills": [{"kind": "solid", "color": "#336699"}]
+        }),
+    );
+    let child_id = child.id.clone();
+    let group = node(
+        "group",
+        "RootGroup",
+        json!({
+            "transform": [1., 0., 0., 1., 40., 60.],
+            "children": [child_id]
+        }),
+    );
+    let page = crate::scene::Page {
+        id: "page".into(),
+        name: "Page 1".into(),
+        children: vec![group.id.clone()],
+        background: "#ffffff".into(),
+        guides: Vec::new(),
+        variable_modes: Default::default(),
+    };
+    let group_doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 20,
+        "id": "doc-group",
+        "name": "Doc Group",
+        "pages": [page],
+        "nodes": {
+            group.id.clone(): serde_json::to_value(&group).unwrap(),
+            child.id.clone(): serde_json::to_value(&child).unwrap(),
+        }
+    }))
+    .unwrap();
+    let group_svg = export_svg(&group_doc, "page").unwrap();
+    assert!(
+        group_svg.starts_with(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"50\" height=\"30\" viewBox=\"50 80 50 30\">"
+        ),
+        "{group_svg}"
+    );
+
+    let text = node(
+        "text",
+        "RootText",
+        json!({
+            "width": 120., "height": 28., "fontSize": 20.,
+            "transform": [1., 0., 0., 1., 15., 25.],
+            "text": "Headline",
+            "fills": [{"kind": "solid", "color": "#111111"}]
+        }),
+    );
+    let text_svg = export_svg(&doc_with_page(vec![text]), "page").unwrap();
+    assert!(
+        text_svg.starts_with(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"28\" viewBox=\"15 25 120 28\">"
+        ),
+        "{text_svg}"
+    );
+}

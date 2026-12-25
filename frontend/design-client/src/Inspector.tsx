@@ -22,7 +22,7 @@ import { SketchFrameTemplates } from './SketchTemplateBrowser'
 import { GraphicTemplatePanel } from './GraphicTemplatePanel'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { ActionContextMenu } from './ActionContextMenu'
-import { removeSketchExportFormatIndex } from './export-metadata'
+import { pageShowsBackgroundInExports, removeSketchExportFormatIndex, setPageShowsBackgroundInExports } from './export-metadata'
 import { propertyUnits, styleUnitDescription } from './property-units'
 import { UnitNumberField } from './UnitNumberField'
 import { ScaleInspector } from './ScaleInspector'
@@ -440,10 +440,23 @@ const InspectorContent = memo(function InspectorContent({ editor, blurEffectInde
             })()}
             {!sketchColor && uiMode !== 'figma' && <span className="page-background-label">{tr("画布背景")}</span>}
           </PageColorRow>
-          {uiMode === 'figma' && <label className="check-row" data-testid="page-show-in-exports">
-            <input type="checkbox" defaultChecked aria-label={{ en: 'Show in exports', 'zh-CN': '在导出中显示' }[locale]} />
-            <span>{{ en: 'Show in exports', 'zh-CN': '在导出中显示' }[locale]}</span>
-          </label>}
+          {uiMode === 'figma' && (() => {
+            const label = { en: 'Show in exports', 'zh-CN': '在导出中显示' }[locale]
+            return <label className="check-row" data-testid="page-show-in-exports">
+              <input
+                type="checkbox"
+                checked={pageShowsBackgroundInExports(s.doc, s.page)}
+                aria-label={label}
+                onChange={event => {
+                  const checked = event.currentTarget.checked
+                  editor.change('导出中显示页面背景', d => {
+                    setPageShowsBackgroundInExports(d, s.page, checked)
+                  })
+                }}
+              />
+              <span>{label}</span>
+            </label>
+          })()}
           {uiMode === 'figma' && page.children.length > 0 && <div className="selection-actions">
             <button type="button" data-testid="page-check-designs" disabled={s.busy || editor.interactionActive}
               onClick={() => requestCheckDesigns(editor, [])}>

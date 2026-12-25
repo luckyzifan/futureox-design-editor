@@ -5,7 +5,8 @@ import { sketchPageColor } from './sketch-page-color'
 import { remapInstance } from './components'
 import { sketchInheritedCopyBindings } from './sketch-node-bindings'
 
-export type SourceNodeEdit={patch:Record<string,unknown>;geometryScale?:[number,number];variantCatalog?:{properties:string;inactive?:string}}
+export type SourceNodeEdit={patch:Record<string,unknown>;geometryScale?:[number,number];variantCatalog?:{properties:string;inactive?:string};exportBindings?:Record<string,string|null>}
+const SOURCE_EXPORT_BINDING_KEYS=['sketchExportFormatFields','sketchTrimTransparentPixels','exportGroupContentsOnly'] as const
 // This is a transport proof, not a second mutation implementation. The native
 // source owner applies and validates the actual f64 geometry operation.
 function scaled(a:VectorGeometry,b:VectorGeometry,sx:number,sy:number):boolean{
@@ -152,20 +153,59 @@ export function sourceSceneEdits(before: DesignDocument, after: DesignDocument) 
   }
   const oldNodes = old.designSystem?.sketchContainers?.nodeMetadata as Metadata | undefined
   const newNodes = next.designSystem?.sketchContainers?.nodeMetadata as Metadata | undefined
-  if (oldNodes && newNodes && oldNodes !== newNodes) {
-    const checked = {...newNodes}
-    for (const [id,entry] of Object.entries(newNodes)) {
-      const a=oldNodes[id]?.bindings, b=entry?.bindings
-      if (!a?.sketchVariantProperties || !b?.sketchVariantProperties || a===b) continue
-      if (a.sketchVariantProperties===b.sketchVariantProperties && a.sketchInactiveVariantSpecs===b.sketchInactiveVariantSpecs) continue
-      const fields:Record<string,string> = {...b,sketchVariantProperties:a.sketchVariantProperties}
-      if (a.sketchInactiveVariantSpecs !== undefined) fields.sketchInactiveVariantSpecs = a.sketchInactiveVariantSpecs
-      else delete fields.sketchInactiveVariantSpecs
-      checked[id] = {...entry,bindings:fields}
-      const change = changes[id] ??= {patch:{}}
-      change.variantCatalog = {properties:b.sketchVariantProperties,inactive:b.sketchInactiveVariantSpecs}
+  if (oldNodes !== newNodes && (oldNodes || newNodes)) {
+    const checked: Metadata = { ...(newNodes ?? {}) }
+    const ids = new Set([...Object.keys(oldNodes ?? {}), ...Object.keys(newNodes ?? {})])
+    for (const id of ids) {
+      const a = oldNodes?.[id]?.bindings, b = newNodes?.[id]?.bindings
+      if (a === b) continue
+      let fields: Record<string, string> | undefined = b ? { ...b } : undefined
+      let mutated = false
+      if (a?.sketchVariantProperties && b?.sketchVariantProperties &&
+          (a.sketchVariantProperties !== b.sketchVariantProperties || a.sketchInactiveVariantSpecs !== b.sketchInactiveVariantSpecs)) {
+        fields ??= {}
+        fields.sketchVariantProperties = a.sketchVariantProperties
+        if (a.sketchInactiveVariantSpecs !== undefined) fields.sketchInactiveVariantSpecs = a.sketchInactiveVariantSpecs
+        else delete fields.sketchInactiveVariantSpecs
+        const change = changes[id] ??= { patch: {} }
+        change.variantCatalog = { properties: b.sketchVariantProperties, inactive: b.sketchInactiveVariantSpecs }
+        mutated = true
+      }
+      if (before.nodes[id] && after.nodes[id]) {
+        for (const key of SOURCE_EXPORT_BINDING_KEYS) {
+          const oldVal = a?.[key], newVal = b?.[key]
+          if (oldVal === newVal) continue
+          const change = changes[id] ??= { patch: {} }
+          change.exportBindings ??= {}
+          change.exportBindings[key] = newVal ?? null
+          fields ??= {}
+          if (oldVal !== undefined) fields[key] = oldVal
+          else delete fields[key]
+          mutated = true
+        }
+      }
+      if (!mutated) continue
+      const nextEntry: NodeMetadataEntry = { ...(newNodes?.[id] ?? {}) }
+      if (fields && Object.keys(fields).length) nextEntry.bindings = fields
+      else delete nextEntry.bindings
+      if (Object.keys(nextEntry).length) checked[id] = nextEntry
+      else delete checked[id]
     }
-    next.designSystem = {...next.designSystem!, sketchContainers:{...next.designSystem!.sketchContainers,nodeMetadata:checked}}
+    if (next.designSystem) {
+      const nextContainers = { ...next.designSystem.sketchContainers }
+      if (Object.keys(checked).length) nextContainers.nodeMetadata = checked
+      else delete nextContainers.nodeMetadata
+      const nextSystem = { ...next.designSystem }
+      if (Object.keys(nextContainers).length) nextSystem.sketchContainers = nextContainers
+      else delete nextSystem.sketchContainers
+      if (!old.designSystem && equalValue(nextSystem, emptySystem())) {
+        delete next.designSystem
+      } else {
+        next.designSystem = nextSystem
+      }
+    } else if (old.designSystem && Object.keys(checked).length) {
+      next.designSystem = { ...emptySystem(), sketchContainers: { nodeMetadata: checked } }
+    }
   }
   const page = after.pages[0], a=colors(old)?.[page.id]?.canvasColor, b=colors(next)?.[page.id]?.canvasColor
   if (before.pages[0].background !== page.background || !equalValue(a,b)) {

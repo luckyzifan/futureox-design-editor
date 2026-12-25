@@ -24,6 +24,7 @@ import './export-frames-pdf.css'
 
 const BLOCK_LABELS: Record<FramePdfBlock, readonly [string, string]> = {
   bounds: ['页尺寸须在 1–14400 pt 之间', 'Page size must be between 1 and 14,400 pt'],
+  'title-bounds': ['加上 28 pt 标题栏后页高超过 14400 pt，请取消勾选「包含画框标题」或缩小画框高度', 'Page height with the 28 pt frame title exceeds 14,400 pt; uncheck "Include frame titles" or reduce frame height'],
   'extended-srgb': ['PDF 无法保留扩展 sRGB，请导出 PNG', 'PDF cannot preserve extended sRGB. Export PNG instead.'],
   'linear-hdr': ['PDF 无法保留线性 HDR 合成，请导出 PNG', 'PDF cannot preserve linear HDR compositing. Export PNG instead.'],
   inspection: ['无法确认此画框可导出 PDF', 'Could not verify that this frame can be exported to PDF'],
@@ -66,8 +67,8 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
   const pageId = scope === 'current-page' ? s.page : undefined
   const qualityScale = FRAME_PDF_SCALES[quality]
   const candidates = useMemo(
-    () => collectExportablePdfFrames(s.doc, { pageId, rasterScale: qualityScale, renderAsBitmaps }),
-    [s.doc, pageId, qualityScale, renderAsBitmaps],
+    () => collectExportablePdfFrames(s.doc, { pageId, rasterScale: qualityScale, renderAsBitmaps, includeFrameTitles }),
+    [s.doc, pageId, qualityScale, renderAsBitmaps, includeFrameTitles],
   )
   const frames = useMemo(() => {
     const sorted = automaticOrder === 'reading-row' ? candidates : sortExportablePdfFrames(candidates, automaticOrder)
