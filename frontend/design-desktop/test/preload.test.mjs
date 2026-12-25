@@ -809,12 +809,29 @@ test('memory pressure listener only forwards validated bounded host payloads and
 test('native render API is frozen, maps the fixed native-render channels, and stats fail safe to null', async () => {
   const { api, calls } = load()
   assert.equal(Object.isFrozen(api.nativeRender), true)
-  assert.deepEqual(Object.keys(api.nativeRender).sort(), ['frame', 'load', 'onSharedTextureFrame', 'stats', 'stop'])
+  assert.deepEqual(Object.keys(api.nativeRender).sort(), [
+    'applyInteractionTransforms',
+    'frame',
+    'load',
+    'onSharedTextureFrame',
+    'patch',
+    'stats',
+    'stop',
+  ])
   await api.nativeRender.load('{"schemaVersion":1}')
+  await api.nativeRender.patch('{"nodes":{}}')
+  await api.nativeRender.applyInteractionTransforms({ a: [1, 0, 0, 1, 4, 2] })
   await api.nativeRender.frame({ pageId: 'p', width: 8, height: 8, view: { x: 0, y: 0, zoom: 1 } }, 2)
   await api.nativeRender.stats()
   await api.nativeRender.stop()
-  assert.deepEqual(calls.map((c) => c[0]), ['native-render:load', 'native-render:frame', 'native-render:stats', 'native-render:stop'])
+  assert.deepEqual(calls.map((c) => c[0]), [
+    'native-render:load',
+    'native-render:patch',
+    'native-render:interaction-transforms',
+    'native-render:frame',
+    'native-render:stats',
+    'native-render:stop',
+  ])
   // Absent electron.sharedTexture gracefully returns a no-op unsubscribe.
   assert.throws(() => api.nativeRender.onSharedTextureFrame(null), /Expected a callback/)
   const unsub = api.nativeRender.onSharedTextureFrame(() => {})

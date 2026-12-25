@@ -36,7 +36,16 @@ export function nativeAddonEnabled(env = process.env) {
 }
 
 export function sharedTextureTransportEnabled(env = process.env, platform = process.platform) {
-  return nativeAddonEnabled(env) && env?.CORE_FRAME_TRANSPORT === 'shared-texture' && platform === 'darwin'
+  if (!nativeAddonEnabled(env) || env?.CORE_FRAME_TRANSPORT !== 'shared-texture') return false
+  if (platform === 'darwin') return true
+  return (platform === 'win32' || platform === 'linux') && env?.DESIGN_GPU_DIRECT_SURFACE === '1'
+}
+
+function buildSharedTextureHandle(platform, rendered) {
+  if (platform === 'darwin') return { ioSurface: rendered.ioSurface }
+  if (platform === 'win32') return { ntHandle: rendered.ntHandle ?? rendered.ioSurface }
+  if (platform === 'linux' && rendered.nativePixmap) return { nativePixmap: rendered.nativePixmap }
+  throw new NativeRenderBridgeError('SHARED_TEXTURE_UNSUPPORTED', `Unsupported shared texture platform: ${platform}`)
 }
 
 function isRegularAddonFile(candidate) {
@@ -219,6 +228,76 @@ export class NativeAddonRenderBridge {
     }
   }
 
+  async patch(patchJson) {
+    if (this.closed) throw new Error('Native render bridge closed')
+    if (typeof patchJson !== 'string' || !patchJson) throw new Error('Invalid document patch')
+    if (typeof this.addon.applyDocumentPatch !== 'function') {
+      throw new NativeRenderBridgeError('PATCH_UNSUPPORTED', 'Native render addon does not export applyDocumentPatch')
+    }
+    const totalBytes = Buffer.byteLength(patchJson, 'utf8')
+    if (totalBytes > this.maxDocumentBytes) {
+      throw new NativeRenderBridgeError(
+        'NATIVE_RENDER_TOO_LARGE',
+        `NATIVE_RENDER_TOO_LARGE: patch (${totalBytes} bytes) exceeds ${this.maxDocumentBytes} byte limit`,
+      )
+    }
+    return this.enqueue(async () => {
+      const id = await this.ensureSession()
+      return this.addon.applyDocumentPatch(id, patchJson)
+    })
+  }
+
+  async applyInteractionTransforms(transforms) {
+    if (this.closed) throw new Error('Native render bridge closed')
+    if (!transforms || typeof transforms !== 'object' || Array.isArray(transforms)) {
+      throw new Error('Invalid interaction transforms')
+    }
+    const entries = Object.entries(transforms)
+    if (entries.length === 0 || entries.length > 4096) {
+      throw new Error('Invalid interaction transform count')
+    }
+    const hasBinary = typeof this.addon.applyInteractionTransformsBinary === 'function'
+    const hasJson = typeof this.addon.applyInteractionTransforms === 'function'
+    if (!hasBinary && !hasJson) {
+      throw new NativeRenderBridgeError('INTERACTION_TRANSFORMS_UNSUPPORTED', 'Native render addon does not export applyInteractionTransforms')
+    }
+    const ids = new Array(entries.length)
+    const matrices = new Float64Array(entries.length * 6)
+    for (let i = 0; i < entries.length; i += 1) {
+      const [nodeId, mat] = entries[i]
+      if (typeof nodeId !== 'string' || !nodeId || nodeId.length > 256 || nodeId.includes('\n')) {
+        throw new Error('Invalid interaction node id')
+      }
+      if (!Array.isArray(mat) || mat.length !== 6 || !mat.every(v => typeof v === 'number' && Number.isFinite(v))) {
+        throw new Error('Invalid interaction transform matrix')
+      }
+      ids[i] = nodeId
+      const base = i * 6
+      for (let j = 0; j < 6; j += 1) matrices[base + j] = mat[j]
+    }
+    return this.enqueue(async () => {
+      const id = await this.ensureSession()
+      if (hasBinary) {
+        return this.addon.applyInteractionTransformsBinary(id, ids.join('\n'), matrices)
+      }
+      return this.addon.applyInteractionTransforms(id, JSON.stringify(transforms))
+    })
+  }
+
+  async compileGpuPacket(options) {
+    if (this.closed) throw new Error('Native render bridge closed')
+    if (typeof this.addon.compileGpuPacket !== 'function') {
+      throw new NativeRenderBridgeError('GPU_PACKET_UNSUPPORTED', 'Native render addon does not export compileGpuPacket')
+    }
+    const optionsJson = JSON.stringify(options)
+    if (typeof optionsJson !== 'string') throw new Error('Invalid native render options')
+    return this.enqueue(async () => {
+      const id = await this.ensureSession()
+      const buf = await this.addon.compileGpuPacket(id, optionsJson)
+      return buf instanceof Uint8Array ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : new Uint8Array(0)
+    })
+  }
+
   async frame(options, pan = 0, intent = 'exact') {
     if (intent !== 'preview' && intent !== 'exact') throw new Error('Invalid native render frame intent')
     const optionsJson = JSON.stringify(options)
@@ -278,7 +357,7 @@ export class NativeAddonRenderBridge {
               pixelFormat: rendered.pixelFormat,
               codedSize: { width: rendered.width, height: rendered.height },
               visibleRect: { x: 0, y: 0, width: rendered.width, height: rendered.height },
-              handle: { ioSurface: rendered.ioSurface },
+              handle: buildSharedTextureHandle(this.platform, rendered),
             },
             allReferencesReleased: releaseHandle,
           })

@@ -34,6 +34,21 @@ function createFakeAddon({ delayMs = 0 } = {}) {
       await wait()
       return { ok: true }
     },
+    applyDocumentPatch: async (sessionId, patchJson) => {
+      calls.push(['applyDocumentPatch', sessionId, patchJson.length])
+      await wait()
+      return { ok: true, full: false, bounds: [0, 0, 10, 10] }
+    },
+    applyInteractionTransformsBinary: async (sessionId, idsNewline, matrices) => {
+      calls.push(['applyInteractionTransformsBinary', sessionId, idsNewline, matrices instanceof Float64Array, matrices.length])
+      await wait()
+      return { ok: true, retained: true }
+    },
+    compileGpuPacket: async (sessionId, optionsJson) => {
+      calls.push(['compileGpuPacket', sessionId, JSON.parse(optionsJson)])
+      await wait()
+      return Buffer.from([1, 2, 3, 4])
+    },
     renderFrame: async (sessionId, optionsJson, pan) => {
       calls.push(['renderFrame', sessionId, JSON.parse(optionsJson), pan])
       await wait()
@@ -84,6 +99,8 @@ test('native addon and shared-texture switches are strictly host opt-in and defa
   assert.equal(sharedTextureTransportEnabled({ CORE_FRAME_TRANSPORT: 'shared-texture' }, 'darwin'), false)
   assert.equal(sharedTextureTransportEnabled({ CORE_NATIVE_ADDON: '1', CORE_FRAME_TRANSPORT: 'shared-texture' }, 'linux'), false)
   assert.equal(sharedTextureTransportEnabled({ CORE_NATIVE_ADDON: '1', CORE_FRAME_TRANSPORT: 'shared-texture' }, 'win32'), false)
+  assert.equal(sharedTextureTransportEnabled({ CORE_NATIVE_ADDON: '1', CORE_FRAME_TRANSPORT: 'shared-texture', DESIGN_GPU_DIRECT_SURFACE: '1' }, 'linux'), true)
+  assert.equal(sharedTextureTransportEnabled({ CORE_NATIVE_ADDON: '1', CORE_FRAME_TRANSPORT: 'shared-texture', DESIGN_GPU_DIRECT_SURFACE: '1' }, 'win32'), true)
   assert.equal(sharedTextureTransportEnabled({ CORE_NATIVE_ADDON: '1', CORE_FRAME_TRANSPORT: 'shared-texture' }, 'darwin'), true)
 })
 
@@ -218,6 +235,21 @@ test('registerNativeRender keeps default-off subprocess fallback and enforces ho
     assert.equal(okRgba.ok, true)
     assert.equal(okRgba.encoding, 'rgba8')
     assert.equal(okRgba.rgba.length, 16)
+
+    // Incremental patch & binary Float64Array interaction transforms stay in-process without reloading the document!
+    const patched = await handlersAddonOnly.get('native-render:patch')(
+      { sender },
+      '{"nodes":{"a":{"id":"a","kind":"rectangle","width":10,"height":10}}}',
+    )
+    assert.equal(patched.ok, true)
+    assert.equal(patched.full, false)
+    const moved = await handlersAddonOnly.get('native-render:interaction-transforms')(
+      { sender },
+      { a: [1, 0, 0, 1, 24, 12] },
+    )
+    assert.equal(moved.ok, true)
+    assert.equal(moved.retained, true)
+    assert.ok(addon.calls.some(c => c[0] === 'applyInteractionTransformsBinary' && c[2] === 'a' && c[3] === true && c[4] === 6))
     await stopAddonOnly()
   } finally {
     await rm(root, { recursive: true, force: true })

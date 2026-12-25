@@ -338,6 +338,106 @@ pub unsafe fn get_optional_bytes(
     Ok(Some(unsafe { get_bytes(env, value) }?))
 }
 
+pub unsafe fn get_string_array(
+    env: napi_env,
+    value: napi_value,
+    max_len: usize,
+) -> Result<Vec<String>, NapiError> {
+    let mut is_arr = false;
+    check(
+        unsafe { napi_is_array(env, value, &mut is_arr) },
+        "napi_is_array",
+    )?;
+    if !is_arr {
+        return Err(NapiError::with_code(
+            "INVALID_ARGUMENT",
+            "Expected an array of strings",
+        ));
+    }
+    let mut len = 0u32;
+    check(
+        unsafe { napi_get_array_length(env, value, &mut len) },
+        "napi_get_array_length",
+    )?;
+    if (len as usize) > max_len {
+        return Err(NapiError::with_code(
+            "INVALID_ARGUMENT",
+            "String array exceeds budget",
+        ));
+    }
+    let mut out = Vec::with_capacity(len as usize);
+    for i in 0..len {
+        let mut elem = ptr::null_mut();
+        check(
+            unsafe { napi_get_element(env, value, i, &mut elem) },
+            "napi_get_element",
+        )?;
+        out.push(unsafe { get_string(env, elem) }?);
+    }
+    Ok(out)
+}
+
+pub unsafe fn get_f64_typedarray(
+    env: napi_env,
+    value: napi_value,
+    max_elements: usize,
+) -> Result<Vec<f64>, NapiError> {
+    let mut is_ta = false;
+    check(
+        unsafe { napi_is_typedarray(env, value, &mut is_ta) },
+        "napi_is_typedarray",
+    )?;
+    if !is_ta {
+        return Err(NapiError::with_code(
+            "INVALID_ARGUMENT",
+            "Expected Float64Array",
+        ));
+    }
+    let mut ty = 0;
+    let mut len = 0usize;
+    let mut ptr_data = ptr::null_mut();
+    let mut ab = ptr::null_mut();
+    let mut offset = 0usize;
+    check(
+        unsafe {
+            napi_get_typedarray_info(
+                env,
+                value,
+                &mut ty,
+                &mut len,
+                &mut ptr_data,
+                &mut ab,
+                &mut offset,
+            )
+        },
+        "napi_get_typedarray_info",
+    )?;
+    // napi_float64_array == 8 in Node-API v8.
+    if ty != 8 {
+        return Err(NapiError::with_code(
+            "INVALID_ARGUMENT",
+            "Expected Float64Array",
+        ));
+    }
+    if len > max_elements {
+        return Err(NapiError::with_code(
+            "INVALID_ARGUMENT",
+            "Float64Array exceeds budget",
+        ));
+    }
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let slice = unsafe { std::slice::from_raw_parts(ptr_data.cast::<f64>(), len) };
+    if slice.iter().any(|v| !v.is_finite()) {
+        return Err(NapiError::with_code(
+            "INVALID_ARGUMENT",
+            "Float64Array contains non-finite values",
+        ));
+    }
+    Ok(slice.to_vec())
+}
+
 pub unsafe fn create_buffer_copy(env: napi_env, bytes: &[u8]) -> Result<napi_value, NapiError> {
     let mut out = ptr::null_mut();
     let mut out_data = ptr::null_mut();
