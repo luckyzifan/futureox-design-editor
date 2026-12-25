@@ -80,7 +80,7 @@ import { reportEditingHistoryWarmFailure, reportStartupPreviewSaveError } from '
 import { CanvasEditPreview, type RetainedMoveControl } from './CanvasEditPreview'
 import { CanvasOverview } from './CanvasOverview'
 import { CanvasScrollbars } from './CanvasScrollbars'
-import { supportsEditPreview } from './edit-preview'
+import { canDeferRetainedMoveReparent, supportsEditPreview } from './edit-preview'
 import { editableFrameCrop, frameCropPatches } from './selection-properties'
 import { sketchFrameAdjustsContent, sketchFrameContentPatches } from './sketch-frame-resize'
 import { handleCanvasHandleDoubleClick, preservesHandleTapOnStart, recordCanvasHandleTap } from './canvas-handle-double-click'
@@ -4526,7 +4526,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           const mounted = mountGestureFollow(host.current, {
             box: visible, view: d.view, corners: selectionChromeCorners, hole: 'border',
             fixedCovers: plan.covers, clip: plan.clip, leaf: true, holdMs: followHoldMs,
-            drawSelection: !(uiMode === 'sketch' && d.kind === 'move'), selectionColor, ids: d.ids,
+            drawSelection: !(uiMode === 'sketch' && d.kind === 'move'), frameTitleMode: 'move', selectionColor, ids: d.ids,
             onDestroy: () => {
               if (gestureFollow.current === mounted) gestureFollow.current = null
               noteSourceRotation(false); restoreGpuOverlays()
@@ -4544,8 +4544,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!layer) {
       const mounted = mountGestureFollow(host.current, {
         box: fitted, view:d.view, corners:selectionChromeCorners,
-        hole:d.followPlan.source.pages.find(page=>page.id===state.page)!.background,
-        drawSelection: !(uiMode === 'sketch' && d.kind === 'move'), selectionColor, ids: d.ids,
+        hole: paperDocument(d.followPlan.source, state.page, paper).pages.find(page=>page.id===state.page)?.background || '#ffffff',
+        drawSelection: !(uiMode === 'sketch' && d.kind === 'move'), frameTitleMode: 'live', selectionColor, ids: d.ids,
         onDestroy: () => {
           if (gestureFollow.current === mounted) gestureFollow.current = null
           noteSourceRotation(false); restoreGpuOverlays()
@@ -4617,7 +4617,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // that draw a pointer-position overlay need a React coordinate update.
     // Rotation used to republish the whole canvas on every sample so the degree
     // label could move. The follow layer writes that label directly.
-    if (!gestureFollow.current && (penRef.current || resume.draft || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || drag.current?.kind === 'rotate' || (uiMode === 'sketch' && !drag.current && isSketchCreationHoverTool(editor.state.tool)) || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
+    if (!gestureFollow.current && (penRef.current || resume.draft || editor.state.tool === 'pen' || editor.state.tool === 'eraser' || (drag.current?.kind === 'rotate' && !rotationHintRef.current) || (uiMode === 'sketch' && !drag.current && isSketchCreationHoverTool(editor.state.tool)) || e.altKey && (editor.state.tool === 'select' || editor.state.tool === 'vector')))
       setCursor(previous => previous?.x === p.x && previous.y === p.y ? previous : p)
     if (editor.state.tool === 'pen' || penRef.current || resume.draft) rememberPenKeys(e.shiftKey, e.altKey)
     const d = drag.current
@@ -5128,14 +5128,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (d.actionToken && gpuMove.current?.previewFailure?.())
         actionTrace.sample(d.actionToken, { poseFallbackReason: gpuMove.current.previewFailure() })
     }
-    if (!outlines && !residentWebgpuEditSync && !d.cropFrame && d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove && d.ids.length === 1 &&
-      retainedMove.current?.apply(editor.state.doc, d.ids[0], (movePreview?.patches||patches)[d.ids[0]].transform!)) {
-      if (gestureFollow.current?.holding) dropGestureFollow()
-      endGpuMove(); restoreGpuOverlays()
-      guidePoses.current.clear(); showMoveGuides(moveGuides)
+    const retainedTransform = (retainsParents && movePreview?.patches ? movePreview.patches : patches)[d.ids[0]]?.transform
+    if (!outlines && !residentWebgpuEditSync && !d.cropFrame && !d.duplicating && !duplicateMove && d.ids.length === 1 && retainedTransform &&
+      (d.kind === 'move' && (retainsParents || canDeferRetainedMoveReparent(editor.state.doc, editor.state.page, d.ids[0], movePreview?.moveTarget, parents, placement?.force)) || d.kind === 'rotate' && !gestureFollow.current && !exactRotation) &&
+      retainedMove.current?.apply(editor.state.doc, d.ids[0], retainedTransform, d.kind === 'rotate' ? transform : undefined)) {
+      if (gestureFollow.current) { d.followPlan = null; d.leafFollow = null; dropGestureFollow() }; endGpuMove(); restoreGpuOverlays(); guidePoses.current.clear(); showMoveGuides(moveGuides)
+      if (d.kind === 'rotate' && d.rotationDegrees !== undefined) updateRotationHint(pointerScreen, d.rotationDegrees)
       if(d.actionToken)actionTrace.sample(d.actionToken,{renderRouteCode:4})
-      pendingBoardMove.current = [patches, placement]
-      return
+      pendingBoardMove.current = [patches, placement]; return
     }
     // A document preview is still the same gesture. Its renderer adopts the
     // new topology while holding the last complete picture. Ending here would

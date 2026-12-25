@@ -2,7 +2,7 @@ import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import { intersectBounds, intersects, unionBounds } from './geometry'
 import { apply, multiply } from './commands/affine'
 import { retainedCaptureGeometry } from './retained-board-capture'
-import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
+import { concealCanvasFeedback, moveFrameTitleFeedback, restoreCanvasFeedbackTransforms, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import {
   followCamera, gestureFollowCoversIds, gestureFollowMatchesView, visibleFollowBox,
   type FollowCamera, type GestureFollowLayer,
@@ -386,7 +386,8 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
   })
   root.append(...erases, ...layers)
   const hidden = new Map<SVGElement, string>()
-  concealCanvasFeedback(host, options.ids, hidden)
+  const movedTitles = new Map<SVGElement, string>()
+  concealCanvasFeedback(host, options.ids, hidden, { preserveFrameTitles: true })
   let polygon: SVGPolygonElement | undefined
   if (options.drawSelection && options.corners.length >= 3) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
@@ -417,7 +418,7 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
     view: capturedView,
     get holding() { return holding },
     get waiting() { return waiting },
-    reconceal(next) { if (!destroyed && !holding) concealCanvasFeedback(next, options.ids, hidden) },
+    reconceal(next) { if (!destroyed && !holding) concealCanvasFeedback(next, options.ids, hidden, { preserveFrameTitles: true }) },
     canPlace(worldDelta, margin = 0) {
       const effective = effectiveDelta(worldDelta)
       return !destroyed && !!groupDragDeviceOffset(effective, capturedView.zoom, pixelRatio) &&
@@ -431,6 +432,7 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
       if (!offset) return
       lastDelta = effective
       for (const sprite of placed) sprite.style.transform = `translate(${offset.x}px, ${offset.y}px)`
+      moveFrameTitleFeedback(host, options.ids, { x: worldDelta[4], y: worldDelta[5] }, movedTitles)
       if (polygon) {
         const camera = followCamera(capturedView)
         polygon.setAttribute('points', options.corners.map(corner => {
@@ -449,6 +451,7 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
       baseDelta = lastDelta
       if (polygon) polygon.style.display = 'none'
       restoreCanvasFeedbackVisibility(hidden)
+      restoreCanvasFeedbackTransforms(movedTitles)
     },
     reclaim() {
       clearTimeout(timer)
@@ -456,13 +459,14 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
       waiting = undefined
       holding = false
       if (polygon) polygon.style.display = ''
-      if (!destroyed) concealCanvasFeedback(host, options.ids, hidden)
+      if (!destroyed) concealCanvasFeedback(host, options.ids, hidden, { preserveFrameTitles: true })
     },
     waitFor(next) {
       holding = true
       waiting = next
       if (polygon) polygon.style.display = 'none'
       restoreCanvasFeedbackVisibility(hidden)
+      restoreCanvasFeedbackTransforms(movedTitles)
       clearTimeout(timer)
       timer = setTimeout(() => layer.destroy(), 4000)
     },
@@ -476,6 +480,7 @@ export function mountGroupDragPreview(host: HTMLElement, options: {
       waiting = undefined
       clearTimeout(timer)
       restoreCanvasFeedbackVisibility(hidden)
+      restoreCanvasFeedbackTransforms(movedTitles)
       root.remove()
       options.onDestroy?.()
     },

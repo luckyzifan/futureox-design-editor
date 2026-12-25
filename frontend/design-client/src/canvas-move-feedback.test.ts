@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { moveCanvasFeedback, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
+import { moveCanvasFeedback, moveFrameTitleFeedback, restoreCanvasFeedbackTransforms, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 
 test('cached board movement translates its title and selection together without touching other titles', () => {
   const element = (owner: string | null, transform = '') => ({ style: { transform },
@@ -74,4 +74,43 @@ test('#5406 a pre-projected screenMatrix is not conjugated a second time at high
   expect(a * 500 + c * 450 + e).toBeCloseTo(500, 6)
   expect(b * 500 + d * 450 + f).toBeCloseTo(450, 6)
   expect(m).toEqual(screenMatrix)
+})
+
+test('#7138 frame/section feedback translates both moving section and nested child section outlines without touching siblings', () => {
+  const titleEl = (owner: string, ancestors?: string) => ({
+    style: { transform: '', visibility: '' },
+    getAttribute: (name: string) =>
+      name === 'data-frame-title-owner' ? owner : name === 'data-frame-title-ancestors' ? (ancestors ?? null) : null,
+  }) as unknown as SVGElement
+  const outer = titleEl('outer-section')
+  const inner = titleEl('inner-section', 'outer-section')
+  const sibling = titleEl('other-section')
+  const host = { querySelectorAll: () => [outer, inner, sibling] } as unknown as ParentNode
+  const originals = new Map<SVGElement, string>()
+
+  moveFrameTitleFeedback(host, ['outer-section'], { x: 120, y: 12 }, originals)
+  expect(outer.style.transform).toBe('translate(120px,12px)')
+  expect(inner.style.transform).toBe('translate(120px,12px)')
+  expect(sibling.style.transform).toBe('')
+
+  restoreCanvasFeedbackTransforms(originals)
+  expect(outer.style.transform).toBe('')
+  expect(inner.style.transform).toBe('')
+  expect(originals.size).toBe(0)
+
+  // Preserving frame titles keeps section outlines visible while concealing selection chrome.
+  const hidden = new Map<SVGElement, string>()
+  const outlineEl = {
+    style: { transform: '', visibility: '' },
+    getAttribute: (name: string) => name === 'data-testid' ? 'canvas-selection-outline' : null,
+  } as unknown as SVGElement
+  const mixedHost = {
+    querySelectorAll: (selector: string) => selector.includes('data-frame-title-owner') ? [outlineEl, outer, inner, sibling] : [outlineEl],
+  } as unknown as ParentNode
+  concealCanvasFeedback(mixedHost, ['outer-section'], hidden, { preserveFrameTitles: true })
+  expect(outlineEl.style.visibility).toBe('hidden')
+  expect(outer.style.visibility).toBe('')
+  expect(inner.style.visibility).toBe('')
+  restoreCanvasFeedbackVisibility(hidden)
+  expect(outlineEl.style.visibility).toBe('')
 })

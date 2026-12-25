@@ -1,7 +1,8 @@
 import { expect, test } from 'vitest'
-import { blank, node, paint, effect, defaultImageAdjust, defaultPatternTile } from './model'
-import { supportsEditPreview, retainedSvgMove } from './edit-preview'
+import { blank, defaultLayout, node, paint, effect, defaultImageAdjust, defaultPatternTile } from './model'
+import { supportsEditPreview, retainedSvgMove, canDeferRetainedMoveReparent } from './edit-preview'
 import { defaultColorSettings } from './color'
+import { allParents } from './geometry'
 
 test('SVG preview rejects image semantics it cannot render, including stroke paints', () => {
   const d = blank(), n = node('rectangle', 0, 0, 100, 100)
@@ -64,8 +65,50 @@ test('SVG support is reused only for its exact immutable document and page', () 
   Object.defineProperty(other, 'fills', { get() { reads++; return fills } })
   expect(retainedSvgMove(d, d.pages[0].id, [moving.id], support)?.id).toBe(moving.id)
   expect(reads).toBe(0)
-  const changed = { ...d, colorManagement: defaultColorSettings() }
-  expect(retainedSvgMove(changed, d.pages[0].id, [moving.id], support)).toBeNull()
+  // SDR sRGB color-managed documents stay eligible for retained direct-DOM SVG drag (#7121, #7142, #7154, #7155).
+  const srgbManaged = { ...d, colorManagement: defaultColorSettings() }
+  expect(retainedSvgMove(srgbManaged, d.pages[0].id, [moving.id], support)?.id).toBe(moving.id)
+  // Wide-gamut / HDR spaces still fail closed and never reuse a stale support receipt.
+  const wideGamut = { ...d, colorManagement: { ...defaultColorSettings(), documentSpace: 'display-p3' as const } }
+  expect(retainedSvgMove(wideGamut, d.pages[0].id, [moving.id], support)).toBeNull()
   expect(retainedSvgMove(d, d.pages[0].id, [moving.id], { ...support, pageId: 'other' })?.id).toBe(moving.id)
   expect(reads).toBeGreaterThan(0)
+})
+
+test('retainedSvgMove marks direct-DOM rotation eligibility and rejects inverse-matrix filters/fades', () => {
+  const d = blank(), rect = node('rectangle', 10, 20, 120, 60)
+  d.nodes = { [rect.id]: rect }
+  d.pages[0].children = [rect.id]
+  expect(retainedSvgMove(d, d.pages[0].id, [rect.id])?.rotatable).toBe(true)
+
+  // Centered shadow (x=0, y=0) is rotation-invariant; directional shadow fails closed.
+  rect.effects = [{ ...effect('shadow'), x: 0, y: 0, radius: 6, visible: true }]
+  expect(retainedSvgMove(d, d.pages[0].id, [rect.id])?.rotatable).toBe(true)
+  rect.effects = [{ ...effect('shadow'), x: 0, y: 6, radius: 6, visible: true }]
+  expect(retainedSvgMove(d, d.pages[0].id, [rect.id])?.rotatable).toBe(false)
+
+  // Sketch fade masks compute fadeBox via inverse(matrix) and stay off direct-DOM rotate.
+  rect.effects = []
+  rect.sketchFade = { enabled: true, radial: false, from: [0, 0], to: [0, 1], ellipse: 1, stops: [{ position: 0, alpha: 1 }, { position: 1, alpha: 0 }] }
+  expect(retainedSvgMove(d, d.pages[0].id, [rect.id])?.rotatable).toBe(false)
+})
+
+test('canDeferRetainedMoveReparent admits unclipped transparent sections and fails closed on clip/layout/force (#7154)', () => {
+  const d = blank()
+  const section = node('section', 200, -80, 392, 611)
+  section.fills = []
+  section.strokes = []
+  const rect = node('rectangle', 173, 21, 238, 118)
+  const clippedFrame = node('frame', 600, 0, 200, 200)
+  clippedFrame.clip = true
+  const stackFrame = node('frame', 900, 0, 200, 200)
+  stackFrame.layout = { ...defaultLayout(), mode: 'vertical' }
+  d.nodes = { [section.id]: section, [rect.id]: rect, [clippedFrame.id]: clippedFrame, [stackFrame.id]: stackFrame }
+  d.pages[0].children = [section.id, rect.id, clippedFrame.id, stackFrame.id]
+  const parents = allParents(d)
+
+  expect(canDeferRetainedMoveReparent(d, d.pages[0].id, rect.id, { target: section.id, moving: [rect.id] }, parents, false)).toBe(true)
+  expect(canDeferRetainedMoveReparent(d, d.pages[0].id, rect.id, { target: section.id, moving: [rect.id] }, parents, true)).toBe(false)
+  expect(canDeferRetainedMoveReparent(d, d.pages[0].id, rect.id, { target: clippedFrame.id, moving: [rect.id] }, parents, false)).toBe(false)
+  expect(canDeferRetainedMoveReparent(d, d.pages[0].id, rect.id, { target: stackFrame.id, moving: [rect.id] }, parents, false)).toBe(false)
 })

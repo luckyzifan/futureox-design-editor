@@ -2,7 +2,7 @@ import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import { apply, inverse, multiply, boxPoints, bounds } from './commands/affine'
 import { intersectBounds } from './geometry'
 import { captureBoardFrame, retainedCaptureGeometry } from './retained-board-capture'
-import { concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
+import { concealCanvasFeedback, moveFrameTitleFeedback, restoreCanvasFeedbackTransforms, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
 import { formatAngleDegrees } from './selection-handles'
 import { SELECTION_BLUE, SELECTION_UNION_STROKE_PX } from './selection-blue'
 
@@ -373,6 +373,7 @@ export function mountGestureFollow(host: HTMLElement, options: {
   leaf?: boolean
   holdMs?: number
   drawSelection: boolean
+  frameTitleMode?: 'conceal' | 'move' | 'live'
   selectionColor?: string
   ids: readonly string[]
   onDestroy?: () => void
@@ -441,7 +442,10 @@ export function mountGestureFollow(host: HTMLElement, options: {
     root.append(background, sprite, ...covers)
   } else root.append(background, foreground, ...covers)
   const hidden = new Map<SVGElement, string>()
-  concealCanvasFeedback(host, options.ids, hidden)
+  const movedTitles = new Map<SVGElement, string>()
+  const frameTitleMode = options.frameTitleMode ?? 'conceal'
+  const concealOptions = frameTitleMode === 'conceal' ? undefined : { preserveFrameTitles: true }
+  concealCanvasFeedback(host, options.ids, hidden, concealOptions)
   let polygon: SVGPolygonElement | undefined
   let hint: HTMLDivElement | undefined
   if (options.drawSelection && options.corners.length >= 3) {
@@ -481,7 +485,7 @@ export function mountGestureFollow(host: HTMLElement, options: {
     get holding() { return holding },
     get waiting() { return waiting },
     reconceal(target) {
-      if (!destroyed && !holding && (!reclaimed || Boolean(polygon))) concealCanvasFeedback(target, options.ids, hidden)
+      if (!destroyed && !holding && (!reclaimed || Boolean(polygon))) concealCanvasFeedback(target, options.ids, hidden, concealOptions)
     },
     place(worldDelta, screen, degrees) {
       if (destroyed) return
@@ -492,6 +496,15 @@ export function mountGestureFollow(host: HTMLElement, options: {
       lastDelta = effective
       const matrix = elementMatrix(warp, crop)
       foreground.style.transform = `matrix(${matrix.join(',')})`
+      if (frameTitleMode === 'move') {
+        const isPureTranslation = worldDelta[0] === 1 && worldDelta[1] === 0 && worldDelta[2] === 0 && worldDelta[3] === 1
+        moveFrameTitleFeedback(
+          host,
+          options.ids,
+          isPureTranslation ? { x: worldDelta[4], y: worldDelta[5] } : { x: 0, y: 0, matrix: worldDelta },
+          movedTitles,
+        )
+      }
       if (polygon) {
         const camera = followCamera(capturedView)
         polygon.setAttribute('points', options.corners.map(corner => {
@@ -519,6 +532,7 @@ export function mountGestureFollow(host: HTMLElement, options: {
       baseDelta = lastDelta
       if (polygon) polygon.style.display = 'none'
       restoreCanvasFeedbackVisibility(hidden)
+      restoreCanvasFeedbackTransforms(movedTitles)
     },
     reclaim() {
       clearTimeout(timer)
@@ -528,7 +542,7 @@ export function mountGestureFollow(host: HTMLElement, options: {
       reclaimed = true
       if (polygon) {
         polygon.style.display = ''
-        if (!destroyed) concealCanvasFeedback(host, options.ids, hidden)
+        if (!destroyed) concealCanvasFeedback(host, options.ids, hidden, concealOptions)
       }
     },
     waitFor(document) {
@@ -536,6 +550,7 @@ export function mountGestureFollow(host: HTMLElement, options: {
       waiting = document
       if (polygon) polygon.style.display = 'none'
       restoreCanvasFeedbackVisibility(hidden)
+      restoreCanvasFeedbackTransforms(movedTitles)
       clearTimeout(timer)
       // Exact pixels replace this preview. If they never arrive, uncover the
       // canvas anyway so a commit cannot stay hidden behind the snapshot.
@@ -551,6 +566,7 @@ export function mountGestureFollow(host: HTMLElement, options: {
       waiting = undefined
       clearTimeout(timer)
       restoreCanvasFeedbackVisibility(hidden)
+      restoreCanvasFeedbackTransforms(movedTitles)
       root.remove()
       options.onDestroy?.()
     },

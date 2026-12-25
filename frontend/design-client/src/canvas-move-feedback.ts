@@ -50,6 +50,24 @@ export function feedbackTransformForElement(
   return matrix ? `matrix(${matrix.join(',')})` : `translate(${offset.x}px,${offset.y}px)`
 }
 
+const SELECTION_FEEDBACK_SELECTOR =
+  '[data-testid="canvas-selection-outline"],[data-testid="canvas-selection-member"],[data-testid="canvas-selection-size"],[data-testid="canvas-selection-name"],[data-testid^="resize-"],[data-selection-resize-inset],[data-testid^="rotate-"],[data-testid="rotation-origin"],[data-testid^="corner-radius-"],[data-testid^="shape-"],[data-testid="material-handles"]'
+const ALL_FEEDBACK_SELECTOR = `${SELECTION_FEEDBACK_SELECTOR},[data-frame-title-owner]`
+
+/** Matches both a moving frame/section itself and any nested frame/section
+ * descendant whose title or dashed outline lives inside the moving subtree. */
+export function frameTitleOwnerMatches(element: Element, moving: ReadonlySet<string>): boolean {
+  const owner = element.getAttribute('data-frame-title-owner')
+  if (!owner) return false
+  if (moving.has(owner)) return true
+  const ancestors = element.getAttribute('data-frame-title-ancestors')
+  if (!ancestors) return false
+  for (const id of ancestors.split(' ')) {
+    if (id && moving.has(id)) return true
+  }
+  return false
+}
+
 /** Feedback lives in world-coordinate SVG groups (or `.selection-screen-chrome`
  * at `zoom > 16`). Titles get a translation wrapper so moving them never
  * overwrites their authored matrix transform. */
@@ -58,11 +76,9 @@ export function moveCanvasFeedback(host: ParentNode, ids: readonly string[], off
   const moving = new Set(ids)
   const rotation = offset.rotationFromStart && host.querySelector('[data-selection-held="texture"]')
     ? offset.rotationFromStart : undefined
-  for (const element of host.querySelectorAll<SVGElement>(
-    '[data-testid="canvas-selection-outline"],[data-testid="canvas-selection-member"],[data-testid="canvas-selection-size"],[data-testid="canvas-selection-name"],[data-testid^="resize-"],[data-selection-resize-inset],[data-testid^="rotate-"],[data-testid="rotation-origin"],[data-testid^="corner-radius-"],[data-testid^="shape-"],[data-testid="material-handles"],[data-frame-title-owner]',
-  )) {
+  for (const element of host.querySelectorAll<SVGElement>(ALL_FEEDBACK_SELECTOR)) {
     const owner = element.getAttribute('data-frame-title-owner')
-    if (owner && !moving.has(owner)) continue
+    if (owner && !frameTitleOwnerMatches(element, moving)) continue
     const testId = rotation ? element.getAttribute('data-testid') : null
     const isInset = rotation && element.getAttribute('data-selection-resize-inset') !== null
     // Held outlines and handles still use the pointer-down geometry. Labels
@@ -77,13 +93,39 @@ export function moveCanvasFeedback(host: ParentNode, ids: readonly string[], off
   }
 }
 
-export function concealCanvasFeedback(host: ParentNode, ids: readonly string[], originals: Map<SVGElement, string>) {
+/** Translate or transform frame/section title wrappers (including Sketch
+ * dashed section outlines and nested child sections) in lockstep with bitmap
+ * drag previews that skip live document updates. */
+export function moveFrameTitleFeedback(
+  host: ParentNode,
+  ids: readonly string[],
+  offset: InteractionPoseFeedback,
+  originals: Map<SVGElement, string>,
+) {
   const moving = new Set(ids)
-  for (const element of host.querySelectorAll<SVGElement>(
-    '[data-testid="canvas-selection-outline"],[data-testid="canvas-selection-member"],[data-testid="canvas-selection-size"],[data-testid="canvas-selection-name"],[data-testid^="resize-"],[data-selection-resize-inset],[data-testid^="rotate-"],[data-testid="rotation-origin"],[data-testid^="corner-radius-"],[data-testid^="shape-"],[data-testid="material-handles"],[data-frame-title-owner]',
-  )) {
+  for (const element of host.querySelectorAll<SVGElement>('[data-frame-title-owner]')) {
+    if (!frameTitleOwnerMatches(element, moving)) continue
+    if (!originals.has(element)) originals.set(element, element.style.transform)
+    element.style.transform = feedbackTransformForElement(element, offset, offset.matrix)
+  }
+}
+
+export function restoreCanvasFeedbackTransforms(originals: Map<SVGElement, string>) {
+  for (const [element, transform] of originals) element.style.transform = transform
+  originals.clear()
+}
+
+export function concealCanvasFeedback(
+  host: ParentNode,
+  ids: readonly string[],
+  originals: Map<SVGElement, string>,
+  options?: { preserveFrameTitles?: boolean },
+) {
+  const moving = new Set(ids)
+  const selector = options?.preserveFrameTitles ? SELECTION_FEEDBACK_SELECTOR : ALL_FEEDBACK_SELECTOR
+  for (const element of host.querySelectorAll<SVGElement>(selector)) {
     const owner = element.getAttribute('data-frame-title-owner')
-    if (owner && !moving.has(owner)) continue
+    if (owner && !frameTitleOwnerMatches(element, moving)) continue
     if (!originals.has(element)) originals.set(element, element.style.visibility)
     element.style.visibility = 'hidden'
   }
