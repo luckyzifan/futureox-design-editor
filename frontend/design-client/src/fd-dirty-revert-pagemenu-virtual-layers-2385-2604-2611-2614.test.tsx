@@ -472,9 +472,11 @@ describe('#2385: dual-layout Page context & ... menu parity, local futureox-desi
     })
     let menu = document.querySelector<HTMLElement>('.page-menu')!
     expect([...menu.querySelectorAll('[role="menuitem"]')].map(i => i.textContent)).toEqual([
-      'Copy link to page', 'Rename page', 'Duplicate page', 'Delete page',
+      'Copy link to page', 'Rename page', 'Duplicate page', 'Add divider', 'Export page…', 'Delete page',
     ])
     expect(menu.querySelector<HTMLButtonElement>('[data-page-menu-action="delete"]')!.disabled).toBe(true)
+    expect(menu.querySelector<HTMLButtonElement>('[data-page-menu-action="export-page"]')?.disabled).toBe(true)
+    expect(menu.querySelector<HTMLButtonElement>('[data-page-menu-action="add-divider"]')?.disabled).toBe(false)
     await act(async () => {
       menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
       menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
@@ -496,7 +498,7 @@ describe('#2385: dual-layout Page context & ... menu parity, local futureox-desi
     await act(async () => { row1.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })) })
     menu = document.querySelector<HTMLElement>('.page-menu')!
     expect([...menu.querySelectorAll('[role="menuitem"]')].map(i => i.textContent)).toEqual([
-      'Copy link to page', 'Rename page', 'Duplicate page', 'Move down', 'Delete page',
+      'Copy link to page', 'Rename page', 'Duplicate page', 'Add divider', 'Export page…', 'Move down', 'Delete page',
     ])
 
     // Copy link to page -> strictly local futureox-design:// URL, NEVER https://
@@ -514,7 +516,7 @@ describe('#2385: dual-layout Page context & ... menu parity, local futureox-desi
     await act(async () => { row2Dots.click() })
     menu = document.querySelector<HTMLElement>('.page-menu')!
     expect([...menu.querySelectorAll('[role="menuitem"]')].map(i => i.textContent)).toEqual([
-      'Copy link to page', 'Rename page', 'Duplicate page', 'Move up', 'Move down', 'Delete page',
+      'Copy link to page', 'Rename page', 'Duplicate page', 'Add divider', 'Export page…', 'Move up', 'Move down', 'Delete page',
     ])
     await act(async () => {
       menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
@@ -532,7 +534,7 @@ describe('#2385: dual-layout Page context & ... menu parity, local futureox-desi
     await act(async () => { row3.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })) })
     menu = document.querySelector<HTMLElement>('.page-menu')!
     expect([...menu.querySelectorAll('[role="menuitem"]')].map(i => i.textContent)).toEqual([
-      'Copy link to page', 'Rename page', 'Duplicate page', 'Move up', 'Move to top', 'Delete page',
+      'Copy link to page', 'Rename page', 'Duplicate page', 'Add divider', 'Export page…', 'Move up', 'Move to top', 'Delete page',
     ])
     await act(async () => {
       menu.querySelector<HTMLButtonElement>('[data-page-menu-action="move-to-top"]')!.click()
@@ -543,7 +545,7 @@ describe('#2385: dual-layout Page context & ... menu parity, local futureox-desi
     expect(userPages(editor.state.doc).map(p => p.id)).toEqual(beforeOrder)
   })
 
-  it('shows ONLY Duplicate then Rename on Sketch single-page documents across both right-click and ... button, and restores focus on End + Esc', async () => {
+  it('shows Duplicate, Rename, Add divider and Export on Sketch single-page documents across both right-click and ... button, and restores focus on End + Esc', async () => {
     setupDom()
     interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
     const editor = new Editor(blank('SketchPages'))
@@ -561,7 +563,7 @@ describe('#2385: dual-layout Page context & ... menu parity, local futureox-desi
       pageBtn.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))
     })
     let menu = document.querySelector<HTMLElement>('.page-menu')!
-    expect([...menu.querySelectorAll('[role="menuitem"]')].map(i => i.textContent)).toEqual(['复制页面', '重命名页面'])
+    expect([...menu.querySelectorAll('[role="menuitem"]')].map(i => i.textContent)).toEqual(['复制页面', '重命名页面', '添加分隔线', '导出页面…'])
     await act(async () => {
       menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
       menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
@@ -571,7 +573,7 @@ describe('#2385: dual-layout Page context & ... menu parity, local futureox-desi
     // ... options button on single-page Sketch document
     await act(async () => { dotsBtn.click() })
     menu = document.querySelector<HTMLElement>('.page-menu')!
-    expect([...menu.querySelectorAll('[role="menuitem"]')].map(i => i.textContent)).toEqual(['复制页面', '重命名页面'])
+    expect([...menu.querySelectorAll('[role="menuitem"]')].map(i => i.textContent)).toEqual(['复制页面', '重命名页面', '添加分隔线', '导出页面…'])
     await act(async () => {
       menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
       menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
