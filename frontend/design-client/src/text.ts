@@ -177,10 +177,33 @@ export function applyTextStyleToRange(
     const stylePatch: Record<string, unknown> = { ...(patch as Record<string, unknown>) }
     for (const key of runOnly) delete stylePatch[key]
     if (Object.keys(stylePatch).length) applyWholeTextStyle(node, stylePatch as Partial<TextStyle>)
-    if (Object.hasOwn(patch, 'baselineOffset') && node.text.length > 0) {
-      return applyTextBaselineOffsetToRange(node, 0, node.text.length, patch.baselineOffset, source)
+    if (Object.hasOwn(patch, 'fontSize') && typeof patch.fontSize === 'number' && Number.isFinite(patch.fontSize)) {
+      setWholeTextFontSize(node, patch.fontSize)
     }
-    return undefined
+    let fonts: FontSourceRecord | undefined
+    if (node.text.length > 0) {
+      const hasColor = Object.hasOwn(patch, 'color')
+      const hasUnderline = Object.hasOwn(patch, 'underline')
+      const hasStrikethrough = Object.hasOwn(patch, 'strikethrough')
+      if (hasColor && patch.color === undefined) clearWholeTextRunColor(node)
+      const runPatch: Partial<Omit<TextRun, 'start' | 'end'>> = {}
+      if (hasColor && patch.color !== undefined) runPatch.color = patch.color
+      if (hasUnderline && patch.underline !== undefined) runPatch.underline = patch.underline
+      if (hasStrikethrough && patch.strikethrough !== undefined) runPatch.strikethrough = patch.strikethrough
+      if (Object.keys(runPatch).length) {
+        fonts = styleTextRange(node, 0, node.text.length, runPatch, source)
+      }
+      if ((hasUnderline && patch.underline === undefined) || (hasStrikethrough && patch.strikethrough === undefined)) {
+        for (const run of node.textRuns || []) {
+          if (hasUnderline && patch.underline === undefined) delete run.underline
+          if (hasStrikethrough && patch.strikethrough === undefined) delete run.strikethrough
+        }
+      }
+      if (Object.hasOwn(patch, 'baselineOffset')) {
+        fonts = applyTextBaselineOffsetToRange(node, 0, node.text.length, patch.baselineOffset, fonts ?? source) ?? fonts
+      }
+    }
+    return fonts
   }
   const from = Math.max(0, Math.min(node.text.length, start))
   const to = Math.max(0, Math.min(node.text.length, end))

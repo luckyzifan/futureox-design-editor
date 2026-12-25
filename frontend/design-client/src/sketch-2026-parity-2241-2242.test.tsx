@@ -538,12 +538,12 @@ describe('#2242 — Sketch 2026.4.1 Layer > Image Suite & File > Reduce File Siz
       expect(afterReplace.constraints).toEqual({ horizontal: 'center', vertical: 'stretch' })
       editor.undo()
 
-      // Replace Image with Fill converts fit to cover & clears sketchBitmap binding
+      // Replace Image with Fill preserves authored fit & clears sketchBitmap binding (#6983)
       expect(replaceImageWithFill(editor)).toBe(true)
       const afterFill = editor.state.doc.nodes[img.id]
       expect(afterFill.kind).toBe('rectangle')
       expect(afterFill.fills[0].kind).toBe('image')
-      expect(afterFill.fills[0].fit).toBe('cover')
+      expect(afterFill.fills[0].fit).toBe('stretch')
       expect(afterFill.radii).toEqual([8, 8, 8, 8])
       expect(afterFill.strokes).toHaveLength(1)
       expect(readSketchNodeBinding(editor.state.doc, afterFill, 'sketchBitmap')).toBeUndefined()

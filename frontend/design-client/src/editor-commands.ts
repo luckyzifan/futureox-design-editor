@@ -2782,10 +2782,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (!commitPendingEdits(editor)) break
         const ids = editor.state.selection.filter(id => before.nodes[id])
         if (!ids.length || lockedSelectionIds(editor).length) break
-        editor.update(ids, target => {
+        editor.update(ids, (target, draft) => {
           for (const field of ['fills', 'strokes'] as const) {
             for (let index = target[field].length - 1; index >= 0; index--) {
-              if (target[field][index].visible === false) removePaintRow(target, field, index)
+              if (target[field][index].visible === false) removePaintRow(target, field, index, draft)
             }
           }
           filterEffectRows(target, entry => entry.visible !== false)

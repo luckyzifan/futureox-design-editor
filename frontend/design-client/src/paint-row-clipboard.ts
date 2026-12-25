@@ -1,30 +1,112 @@
 import { cloneValue } from './draft'
-import { uid, type DesignDocument, type DesignNode, type Paint, type Stroke } from './model'
+import { uid, type DesignDocument, type DesignNode, type Effect, type Paint, type Stroke } from './model'
 import { isValidPatternSourceInDoc } from './pattern-source-picker'
 import { resourceLimits } from './resource-budget'
 import { clearWholeTextRunColor } from './text'
-import { sanitizePaintValueForUnmanaged, sanitizeStrokeValueForUnmanaged } from './unmanaged-colors'
+import {
+  sanitizeEffectValueForUnmanaged,
+  sanitizePaintValueForUnmanaged,
+  sanitizeStrokeValueForUnmanaged,
+} from './unmanaged-colors'
 
-/** Single-paint row editing for the inspector Fill/Stroke stacks. The clipboard
- * is app-local and only ever carries one authored paint (including gradients
- * and image/video payloads), so pasting cannot replace a whole layer stack. */
+/** Single-row editing for the inspector Fill/Stroke/Effect stacks. The clipboard
+ * is app-local and only ever carries one authored row (including gradients,
+ * image/video payloads, variable bindings, and Sketch color receipts), so
+ * pasting cannot replace a whole layer stack. */
 export type PaintRowField = 'fills' | 'strokes'
+export type StyleRowField = PaintRowField | 'effects'
+export type CopyPaintRowContext = { node?: DesignNode; index?: number; document?: DesignDocument }
 const styleLimits = resourceLimits()
 const MAX_PAINT_ROWS = styleLimits.maxFillsPerLayer
+const MAX_STROKE_ROWS = styleLimits.maxStrokesPerLayer
 const MAX_EFFECT_ROWS = styleLimits.maxEffectsPerLayer
-type CopiedRow = { field: PaintRowField; value: Paint | Stroke }
+const metadataReceiptPrefixes = ['sketchSwatchID.', 'sketchAdaptableColor.', 'sketchColorModel.'] as const
+type ReceiptPrefix = (typeof metadataReceiptPrefixes)[number]
+type CapturedReceipt = { receipt: ReceiptPrefix; suffix: string; value: string }
+type CopiedRow = {
+  field: StyleRowField
+  value: Paint | Stroke | Effect
+  sourceDocumentId?: string
+  bindings?: Array<[string, string]>
+  nodeReceipts?: CapturedReceipt[]
+  metadataReceipts?: CapturedReceipt[]
+}
 
 let copied: CopiedRow | null = null
 
-export function copyPaintRow(field: PaintRowField, source: Paint | Stroke) {
-  copied = { field, value: cloneValue(source) }
+function nodeMetadataEntry(
+  document: DesignDocument | undefined,
+  nodeId: string,
+): { bindings?: Record<string, string> } | undefined {
+  const metadata = document?.designSystem?.sketchContainers?.nodeMetadata as
+    | Record<string, { bindings?: Record<string, string> }>
+    | undefined
+  return metadata?.[nodeId]
 }
 
-export function hasCopiedPaintRow(field: PaintRowField) {
+function captureRowReceipts(
+  bindings: Record<string, string> | undefined,
+  field: StyleRowField,
+  index: number,
+): CapturedReceipt[] {
+  if (!bindings || (field !== 'fills' && field !== 'strokes')) return []
+  const slotPrefix = field === 'fills' ? 'fill.' : 'border.'
+  const captured: CapturedReceipt[] = []
+  for (const [path, value] of Object.entries(bindings)) {
+    for (const receipt of metadataReceiptPrefixes) {
+      if (!path.startsWith(receipt + slotPrefix)) continue
+      const rest = path.slice((receipt + slotPrefix).length)
+      const dot = rest.indexOf('.')
+      const raw = dot < 0 ? rest : rest.slice(0, dot)
+      if (!/^\d+$/.test(raw) || Number(raw) !== index) continue
+      captured.push({ receipt, suffix: dot < 0 ? '' : rest.slice(dot), value })
+      break
+    }
+  }
+  return captured
+}
+
+export function copyPaintRow(
+  field: StyleRowField,
+  source: Paint | Stroke | Effect,
+  context?: CopyPaintRowContext,
+) {
+  const index = context?.index
+  const node = context?.node
+  const prefix = `${field}.`
+  const bindings: Array<[string, string]> = []
+  if (node?.bindings && typeof index === 'number' && Number.isInteger(index) && index >= 0) {
+    for (const [path, varId] of Object.entries(node.bindings)) {
+      const parsed = indexedBinding(path, prefix)
+      if (parsed && parsed.index === index) bindings.push([parsed.suffix, varId])
+    }
+  }
+  const nodeReceipts = node?.bindings && typeof index === 'number' && index >= 0
+    ? captureRowReceipts(node.bindings, field, index)
+    : []
+  const metaEntry = node ? nodeMetadataEntry(context?.document, node.id) : undefined
+  const metadataReceipts = metaEntry?.bindings && typeof index === 'number' && index >= 0
+    ? captureRowReceipts(metaEntry.bindings, field, index)
+    : []
+  copied = {
+    field,
+    value: cloneValue(source),
+    ...(context?.document?.id ? { sourceDocumentId: context.document.id } : {}),
+    ...(bindings.length ? { bindings } : {}),
+    ...(nodeReceipts.length ? { nodeReceipts } : {}),
+    ...(metadataReceipts.length ? { metadataReceipts } : {}),
+  }
+}
+
+export function hasCopiedPaintRow(field: StyleRowField) {
   return copied?.field === field
 }
 
-export function readCopiedPaintRow(field: PaintRowField): Paint | Stroke | undefined {
+export function readCopiedPaintRow(field: 'fills'): Paint | undefined
+export function readCopiedPaintRow(field: 'strokes'): Stroke | undefined
+export function readCopiedPaintRow(field: 'effects'): Effect | undefined
+export function readCopiedPaintRow(field: StyleRowField): Paint | Stroke | Effect | undefined
+export function readCopiedPaintRow(field: StyleRowField): Paint | Stroke | Effect | undefined {
   return copied?.field === field ? cloneValue(copied.value) : undefined
 }
 
@@ -47,6 +129,12 @@ function freshStroke(source: Stroke, managed: ManagedContext = true): Stroke {
   const copiedStroke = cloneValue(source)
   const next = { ...copiedStroke, id: uid(), paint: { ...copiedStroke.paint, id: uid() } }
   sanitizeStrokeValueForUnmanaged(next, managedDocument(managed))
+  return next
+}
+
+function freshEffect(source: Effect, managed: ManagedContext = true): Effect {
+  const next = { ...cloneValue(source), id: uid() }
+  sanitizeEffectValueForUnmanaged(next, managedDocument(managed))
   return next
 }
 
@@ -73,8 +161,6 @@ function indexedBinding(path: string, prefix: string) {
   if (!Number.isSafeInteger(index)) return undefined
   return { index, suffix: dot < 0 ? '' : rest.slice(dot) }
 }
-
-const metadataReceiptPrefixes = ['sketchSwatchID.', 'sketchAdaptableColor.', 'sketchColorModel.'] as const
 
 /** Native color receipts address paints by row slot (`fill.N` / `border.N`) and
  * optional gradient stop (`stop.M`). They must follow their paint row when it
@@ -144,6 +230,70 @@ function remapIndexedBindings(
   if (!changed && Object.keys(next).length === Object.keys(node.bindings).length) return
   if (Object.keys(next).length) node.bindings = next
   else delete node.bindings
+}
+
+function remapMetadataReceiptBindings(
+  document: DesignDocument | undefined,
+  nodeId: string,
+  field: StyleRowField,
+  index: (at: number) => number | undefined,
+) {
+  const owner = nodeMetadataEntry(document, nodeId)
+  const bindings = owner?.bindings
+  if (!owner || !bindings) return
+  const next: Record<string, string> = {}
+  let changed = false
+  for (const [path, value] of Object.entries(bindings)) {
+    const receipt = indexedReceiptBinding(path, field)
+    if (receipt) {
+      const target = index(receipt.index)
+      if (target === undefined) {
+        changed = true
+        continue
+      }
+      const mapped = `${receipt.prefix}${target}${receipt.suffix}`
+      if (mapped !== path || target !== receipt.index) changed = true
+      next[mapped] = value
+      continue
+    }
+    next[path] = value
+  }
+  if (!changed && Object.keys(next).length === Object.keys(bindings).length) return
+  if (Object.keys(next).length) owner.bindings = next
+  else delete owner.bindings
+}
+
+function duplicateMetadataReceiptBindings(
+  document: DesignDocument | undefined,
+  nodeId: string,
+  field: StyleRowField,
+  index: number,
+) {
+  const owner = nodeMetadataEntry(document, nodeId)
+  const bindings = owner?.bindings
+  if (!owner || !bindings) return
+  const next: Record<string, string> = {}
+  const duplicated: Array<[string, string]> = []
+  let changed = false
+  for (const [path, value] of Object.entries(bindings)) {
+    const receipt = indexedReceiptBinding(path, field)
+    if (receipt) {
+      if (receipt.index === index) {
+        next[path] = value
+        duplicated.push([`${receipt.prefix}${index + 1}${receipt.suffix}`, value])
+      } else if (receipt.index > index) {
+        next[`${receipt.prefix}${receipt.index + 1}${receipt.suffix}`] = value
+        changed = true
+      } else next[path] = value
+      continue
+    }
+    next[path] = value
+  }
+  if (duplicated.length) changed = true
+  for (const [path, value] of duplicated) next[path] = value
+  if (!changed) return
+  if (Object.keys(next).length) owner.bindings = next
+  else delete owner.bindings
 }
 
 function rangeMove(from: number, to: number) {
@@ -426,10 +576,54 @@ function sanitizePastedPattern(paint: Paint, ownerNodeId: string, doc?: DesignDo
   }
 }
 
-/** Append the copied paint/stroke as one authored change. Returns the new index. */
+function restoreCopiedRowBindings(
+  node: DesignNode,
+  field: StyleRowField,
+  targetIndex: number,
+  source: CopiedRow,
+  doc?: DesignDocument,
+) {
+  const sameDoc = !source.sourceDocumentId || (doc ? doc.id === source.sourceDocumentId : false)
+  if (source.bindings?.length) {
+    const variables = doc?.designSystem?.variables
+    for (const [suffix, varId] of source.bindings) {
+      if (doc) {
+        if (!sameDoc || !variables || !Object.hasOwn(variables, varId)) continue
+      } else if (source.sourceDocumentId) {
+        continue
+      }
+      node.bindings ??= {}
+      node.bindings[`${field}.${targetIndex}${suffix}`] = varId
+    }
+  }
+  if ((field === 'fills' || field === 'strokes') && (!doc || sameDoc)) {
+    const slotPrefix = field === 'fills' ? 'fill.' : 'border.'
+    if (source.nodeReceipts?.length && (!source.sourceDocumentId || sameDoc)) {
+      for (const item of source.nodeReceipts) {
+        node.bindings ??= {}
+        node.bindings[`${item.receipt}${slotPrefix}${targetIndex}${item.suffix}`] = item.value
+      }
+    }
+    if (source.metadataReceipts?.length && doc && sameDoc) {
+      const containers = doc.designSystem?.sketchContainers as
+        | { nodeMetadata?: Record<string, { bindings?: Record<string, string> }> }
+        | undefined
+      if (containers) {
+        const metaMap = (containers.nodeMetadata ??= {})
+        const owner = (metaMap[node.id] ??= {})
+        const targetBindings = (owner.bindings ??= {})
+        for (const item of source.metadataReceipts) {
+          targetBindings[`${item.receipt}${slotPrefix}${targetIndex}${item.suffix}`] = item.value
+        }
+      }
+    }
+  }
+}
+
+/** Append the copied paint/stroke/effect as one authored change. Returns the new index. */
 export function appendCopiedPaintRow(
   node: DesignNode,
-  field: PaintRowField,
+  field: StyleRowField,
   managed: ManagedContext = true,
   doc?: DesignDocument,
 ): number | null {
@@ -439,65 +633,102 @@ export function appendCopiedPaintRow(
     const next = freshPaint(copied.value as Paint, managed)
     sanitizePastedPattern(next, node.id, doc)
     node.fills.push(next)
-    clearWholeTextRunColor(node)
-    return node.fills.length - 1
+    const index = node.fills.length - 1
+    restoreCopiedRowBindings(node, field, index, copied, doc)
+    return index
   }
-  if (node.strokes.length >= MAX_PAINT_ROWS) return null
-  const next = freshStroke(copied.value as Stroke, managed)
-  sanitizePastedPattern(next.paint, node.id, doc)
-  node.strokes.push(next)
-  return node.strokes.length - 1
+  if (field === 'strokes') {
+    if (node.strokes.length >= MAX_STROKE_ROWS) return null
+    const next = freshStroke(copied.value as Stroke, managed)
+    sanitizePastedPattern(next.paint, node.id, doc)
+    node.strokes.push(next)
+    const index = node.strokes.length - 1
+    restoreCopiedRowBindings(node, field, index, copied, doc)
+    return index
+  }
+  if (node.effects.length >= MAX_EFFECT_ROWS) return null
+  const next = freshEffect(copied.value as Effect, managed)
+  node.effects.push(next)
+  const index = node.effects.length - 1
+  restoreCopiedRowBindings(node, field, index, copied, doc)
+  return index
 }
 
 /** ⌘D: duplicate the focused row in place, keeping a unique identity. */
-export function duplicatePaintRow(node: DesignNode, field: PaintRowField, index: number): number | null {
+export function duplicatePaintRow(
+  node: DesignNode,
+  field: PaintRowField,
+  index: number,
+  document?: DesignDocument,
+): number | null {
   if (field === 'fills') {
     const source = node.fills[index]
     if (!source || node.fills.length >= MAX_PAINT_ROWS) return null
     node.fills.splice(index + 1, 0, freshPaint(source))
     duplicateIndexedBindings(node, field, index)
-    clearWholeTextRunColor(node)
+    duplicateMetadataReceiptBindings(document, node.id, field, index)
     return index + 1
   }
   const source = node.strokes[index]
-  if (!source || node.strokes.length >= MAX_PAINT_ROWS) return null
+  if (!source || node.strokes.length >= MAX_STROKE_ROWS) return null
   node.strokes.splice(index + 1, 0, freshStroke(source))
   duplicateIndexedBindings(node, field, index)
+  duplicateMetadataReceiptBindings(document, node.id, field, index)
   return index + 1
 }
 
-export function movePaintRow(node: DesignNode, field: PaintRowField, from: number, to: number): boolean {
+export function movePaintRow(
+  node: DesignNode,
+  field: PaintRowField,
+  from: number,
+  to: number,
+  document?: DesignDocument,
+): boolean {
   if (from === to) return false
+  const mapIndex = rangeMove(from, to)
   if (field === 'fills') {
     const list = node.fills
     if (from < 0 || from >= list.length || to < 0 || to >= list.length) return false
     const [item] = list.splice(from, 1)
     list.splice(to, 0, item)
-    remapIndexedBindings(node, field, rangeMove(from, to))
-    clearWholeTextRunColor(node)
+    remapIndexedBindings(node, field, mapIndex)
+    remapMetadataReceiptBindings(document, node.id, field, mapIndex)
     return true
   }
   const list = node.strokes
   if (from < 0 || from >= list.length || to < 0 || to >= list.length) return false
   const [item] = list.splice(from, 1)
   list.splice(to, 0, item)
-  remapIndexedBindings(node, field, rangeMove(from, to))
+  remapIndexedBindings(node, field, mapIndex)
+  remapMetadataReceiptBindings(document, node.id, field, mapIndex)
   return true
 }
 
 /** Delete one indexed paint row, including any bindings that addressed it. */
-export function removePaintRow(node: DesignNode, field: PaintRowField, index: number): boolean {
+export function removePaintRow(
+  node: DesignNode,
+  field: PaintRowField,
+  index: number,
+  document?: DesignDocument,
+): boolean {
   const list = node[field]
   if (index < 0 || index >= list.length) return false
   list.splice(index, 1)
-  remapIndexedBindings(node, field, at => at === index ? undefined : at > index ? at - 1 : at)
-  if (field === 'fills') clearWholeTextRunColor(node)
+  const mapIndex = (at: number) => (at === index ? undefined : at > index ? at - 1 : at)
+  remapIndexedBindings(node, field, mapIndex)
+  remapMetadataReceiptBindings(document, node.id, field, mapIndex)
+  if (field === 'fills' && !node.fills.length) clearWholeTextRunColor(node)
   return true
 }
 
-export function removePaintRowById(node: DesignNode, field: PaintRowField, id: string): boolean {
+export function removePaintRowById(
+  node: DesignNode,
+  field: PaintRowField,
+  id: string,
+  document?: DesignDocument,
+): boolean {
   const index = node[field].findIndex(item => item.id === id)
-  return index >= 0 ? removePaintRow(node, field, index) : false
+  return index >= 0 ? removePaintRow(node, field, index, document) : false
 }
 
 export function duplicateEffectRow(node: DesignNode, index: number): number | null {

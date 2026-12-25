@@ -295,7 +295,17 @@ export function removeVariantAxisInDoc(doc: DesignDocument, setId: string, axis:
   if (!set?.componentSet) throw new Error('请选择组件集')
   const members = variantMembers(doc, set)
   const first = members.length ? doc.nodes[members[0]]?.component?.variants : undefined
-  const order = first ? variantAxisOrder(doc, set, first).filter(name => name !== axis) : []
+  if (!first || !Object.hasOwn(first, axis)) return
+  const order = variantAxisOrder(doc, set, first).filter(name => name !== axis)
+  if (!order.length) throw new Error('组件集至少需要保留一个变体属性')
+  const seen = new Set<string>()
+  for (const id of members) {
+    const comp = doc.nodes[id]?.component
+    if (!comp) continue
+    const combination = JSON.stringify(order.map(key => comp.variants[key]))
+    if (seen.has(combination)) throw new Error('删除该变体属性会导致多个变体组合冲突')
+    seen.add(combination)
+  }
   if (sketch) removeVariantPropertyInDoc(doc, setId, axis)
   for (const id of members) {
     const comp = doc.nodes[id]?.component
@@ -310,7 +320,21 @@ export function removeVariantAxisInDoc(doc: DesignDocument, setId: string, axis:
 export function reorderVariantAxisInDoc(doc: DesignDocument, setId: string, axis: string, delta: -1 | 1, sketch: boolean) {
   const set = doc.nodes[setId]
   if (!set?.componentSet) throw new Error('请选择组件集')
-  if (sketch) { reorderVariantPropertyInDoc(doc, setId, axis, delta); return }
+  if (sketch) {
+    if (!reorderVariantPropertyInDoc(doc, setId, axis, delta)) return
+    const members = variantMembers(doc, set)
+    const first = members.length ? doc.nodes[members[0]]?.component?.variants : undefined
+    const order = first ? variantAxisOrder(doc, set, first) : []
+    for (const id of members) {
+      const member = doc.nodes[id]
+      const comp = member?.component
+      if (!comp) continue
+      const orderedKeys = order.filter(key => Object.hasOwn(comp.variants, key))
+      comp.variants = Object.fromEntries(orderedKeys.map(key => [key, comp.variants[key]]))
+      member.name = orderedKeys.map(key => comp.variants[key]).join('/')
+    }
+    return
+  }
   const members = variantMembers(doc, set)
   const first = members.length ? doc.nodes[members[0]]?.component?.variants : undefined
   const order = first ? variantAxisOrder(doc, set, first) : []

@@ -42,8 +42,17 @@ function stepFontSize(size: number, delta: 1 | -1) {
   const next = size + delta
   return next >= 1 && next <= 4096 ? next : undefined
 }
+const MIN_WEIGHT_STEP = 100
+const MAX_WEIGHT_STEP = 900
 function stepWeight(weight: number, delta: 1 | -1) {
-  const next = Math.min(1000, Math.max(1, weight + delta * 100))
+  if (!Number.isFinite(weight)) return undefined
+  if (delta < 0) {
+    if (weight <= MIN_WEIGHT_STEP) return undefined
+    const next = Math.max(MIN_WEIGHT_STEP, (Math.ceil(weight / 100) - 1) * 100)
+    return next === weight ? undefined : next
+  }
+  if (weight >= MAX_WEIGHT_STEP) return undefined
+  const next = Math.min(MAX_WEIGHT_STEP, (Math.floor(weight / 100) + 1) * 100)
   return next === weight ? undefined : next
 }
 function stepTracking(current: number, fontSize: number, delta: 1 | -1, mode: UiMode) {
@@ -371,6 +380,7 @@ function adjustTracking(node: DesignNode, delta: 1 | -1, range: 'all' | readonly
 function adjustLine(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [number, number], mode: UiMode = 'figma') {
   if (range === 'all' || coversWholeText(node, range)) {
     let changed = false
+    const savedRunLines = (node.textRuns ?? []).map(run => run.lineHeight)
     const style = node.textStyle
     const pixels = style?.lineHeightPixels
     if (pixels === undefined) {
@@ -388,9 +398,20 @@ function adjustLine(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [nu
         changed = true
       }
     }
-    for (const run of node.textRuns ?? []) if (run.lineHeight !== undefined) {
-      const runNext = stepLine(run.lineHeight, run.fontSize ?? node.fontSize, delta)
-      if (runNext !== undefined) { run.lineHeight = runNext; changed = true }
+    const runs = node.textRuns ?? []
+    for (let i = 0; i < runs.length; i++) {
+      const prevLine = savedRunLines[i]
+      if (prevLine === undefined) continue
+      const run = runs[i]
+      const runFontSize = run.fontSize ?? node.fontSize
+      const runNext = stepLine(prevLine, runFontSize, delta)
+      const effectiveLine = runNext ?? prevLine
+      run.lineHeight = effectiveLine
+      if (runNext !== undefined) changed = true
+      if (run.paragraph) {
+        run.paragraph.minimumLineHeight = run.paragraph.maximumLineHeight =
+          Math.min(10000, Math.max(0, effectiveLine * runFontSize))
+      }
     }
     if (changed) unbindNodeProperties(node, ['textStyle.lineHeight'])
     return changed

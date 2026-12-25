@@ -369,7 +369,7 @@ describe('#6841 image trim, original-size restore, and replace-image-with-fill b
     expect(() => validateDocument(editor.authoredDocument)).not.toThrow()
   })
 
-  test('replaceImageWithFill remaps indexed fills.N.* bindings when moving the image fill to index 0', () => {
+  test('replaceImageWithFill preserves image z-order above opaque fills and keeps indexed fills.N.* bindings aligned (#6841, #6983)', () => {
     const doc = blank('Replace Image Fill Bindings')
     doc.schemaVersion = 12
     const system = (doc.designSystem = emptySystem())
@@ -400,26 +400,26 @@ describe('#6841 image trim, original-size restore, and replace-image-with-fill b
     expect(replaceImageWithFill(editor)).toBe(true)
 
     const after = editor.state.doc.nodes[rect.id]
-    expect(after.fills.map(f => f.kind)).toEqual(['image', 'solid', 'solid'])
+    expect(after.fills.map(f => f.kind)).toEqual(['solid', 'solid', 'image'])
     expect(after.bindings).toEqual({
-      'fills.0.opacity': 'imgOp',
-      'fills.1.color': 'runRed',
-      'fills.2.color': 'runBlue',
+      'fills.0.color': 'runRed',
+      'fills.1.color': 'runBlue',
+      'fills.2.opacity': 'imgOp',
     })
-    expect(after.fills[0].opacity).toBeCloseTo(0.8)
-    expect(after.fills[1].opacity).toBe(1)
-    expect(after.fills[1].color).toBe('#ef4444')
-    expect(after.fills[2].color).toBe('#3b82f6')
+    expect(after.fills[0].color).toBe('#ef4444')
+    expect(after.fills[0].opacity).toBe(1)
+    expect(after.fills[1].color).toBe('#3b82f6')
+    expect(after.fills[2].opacity).toBeCloseTo(0.8)
 
-    // Updating variables drives the exact remapped rows without cross-layer bleeding.
+    // Updating variables drives the exact rows without cross-layer bleeding.
     editor.change('update vars', draft => {
       draft.designSystem!.variables.runRed.values.Default = '#22c55e'
       draft.designSystem!.variables.imgOp.values.Default = 0.4
     })
     const updated = editor.state.doc.nodes[rect.id]
-    expect(updated.fills[0].opacity).toBeCloseTo(0.4)
-    expect(updated.fills[1].opacity).toBe(1)
-    expect(updated.fills[1].color).toBe('#22c55e')
+    expect(updated.fills[0].color).toBe('#22c55e')
+    expect(updated.fills[0].opacity).toBe(1)
+    expect(updated.fills[2].opacity).toBeCloseTo(0.4)
     expect(() => validateDocument(editor.authoredDocument)).not.toThrow()
   })
 })

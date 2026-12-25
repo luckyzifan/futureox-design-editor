@@ -12,6 +12,8 @@ import { adler32, crc32 } from './shared/checksums'
 import { disabledOverrideFields } from './disabled-override-fields'
 import { isEffectivelyLocked } from './layer-lock'
 import { sketchSourceDisabledFields } from './sketch-source-overrides'
+import { unbindNodeProperties } from './node-bindings'
+import { remapTextRunBindings } from './text'
 
 export type SketchDataKind = 'text' | 'json' | 'images'
 export type SketchDataOrder = 'sequential' | 'random'
@@ -962,17 +964,37 @@ function isImageDataUri(value: string | undefined): value is string {
 }
 
 function clampTextRuns(node: DesignNode) {
-  if (!node.textRuns?.length) return
+  if (!node.textRuns?.length) {
+    remapTextRunBindings(node, [])
+    return
+  }
   const text = node.text
   const snapDown = graphemeBoundarySnapDown(text)
-  node.textRuns = node.textRuns
-    .map(r => ({ ...r, start: snapDown(r.start), end: snapDown(r.end) }))
-    .filter(r => r.start < r.end)
-  if (!node.textRuns.length) delete node.textRuns
+  const kept: NonNullable<DesignNode['textRuns']> = []
+  const origins: number[] = []
+  for (let i = 0; i < node.textRuns.length; i++) {
+    const r = node.textRuns[i]
+    const start = snapDown(r.start)
+    const end = snapDown(r.end)
+    if (start < end) {
+      kept.push({ ...r, start, end })
+      origins.push(i)
+    }
+  }
+  if (kept.length) node.textRuns = kept
+  else delete node.textRuns
+  remapTextRunBindings(node, origins)
 }
 
-function applyImageFillToNode(node: DesignNode, dataUrl: string) {
-  const existingIdx = node.fills.findIndex(f => f.kind === 'image')
+function applyTextDataToNode(node: DesignNode, value: string) {
+  node.text = value
+  unbindNodeProperties(node, ['text'])
+  clampTextRuns(node)
+}
+
+function applyImageFillToNode(doc: DesignDocument, node: DesignNode, dataUrl: string) {
+  const visibleIdx = node.fills.findIndex(f => f.kind === 'image' && f.visible !== false)
+  const existingIdx = visibleIdx >= 0 ? visibleIdx : node.fills.findIndex(f => f.kind === 'image')
   if (existingIdx >= 0) {
     // A dataset image must not keep a previous video fill or the old image
     // crop matrix; both make the kernel reject the paint.
@@ -983,6 +1005,10 @@ function applyImageFillToNode(node: DesignNode, dataUrl: string) {
     imgPaint.image = dataUrl
     imgPaint.fit = 'cover'
     node.fills = [...node.fills, imgPaint]
+  }
+  if (node.styleRefs?.fills) {
+    node.sketchLayerStyleOverridden = true
+    if (doc.schemaVersion < 26) doc.schemaVersion = 26 as typeof doc.schemaVersion
   }
 }
 
@@ -1205,8 +1231,7 @@ function applyDatasetItemToNode(
       ? (matchRecordFieldForLayer(record, target.name) ?? rawItem)
       : rawItem
     if (value === undefined) return false
-    target.text = value
-    clampTextRuns(target)
+    applyTextDataToNode(target, value)
     return true
   }
 
@@ -1226,7 +1251,7 @@ function applyDatasetItemToNode(
         ?? slots.find(layer => /avatar|photo|image|cover|thumb|头像|封面|图片/i.test(layer.name))
         ?? (slots.length === 1 ? slots[0] : undefined)
       if (!slot) return false
-      applyImageFillToNode(slot, rawItem)
+      applyImageFillToNode(doc, slot, rawItem)
       return true
     }
     if (record && target.children.length > 0) {
@@ -1250,8 +1275,7 @@ function applyDatasetItemToNode(
           ?? textChildren.find(ch => fieldContainsLayer(explicitField, ch.name))
           ?? textChildren[0]
         if (primary) {
-          primary.text = explicitValue
-          clampTextRuns(primary)
+          applyTextDataToNode(primary, explicitValue)
           assigned.add(primary.id)
           childChanged = true
         }
@@ -1260,8 +1284,7 @@ function applyDatasetItemToNode(
         if (assigned.has(ch.id)) continue
         const val = matchRecordFieldForLayer(record, ch.name, explicitField)
         if (val !== undefined && !isImageDataUri(val)) {
-          ch.text = val
-          clampTextRuns(ch)
+          applyTextDataToNode(ch, val)
           childChanged = true
         }
       }
@@ -1270,7 +1293,7 @@ function applyDatasetItemToNode(
         const viaExplicit = explicitField && fieldMatchesLayer(explicitField, ch.name) ? record[explicitField] : undefined
         const imgVal = isImageDataUri(viaName) ? viaName : viaExplicit
         if (isImageDataUri(imgVal)) {
-          applyImageFillToNode(ch, imgVal)
+          applyImageFillToNode(doc, ch, imgVal)
           childChanged = true
         }
       }
@@ -1285,7 +1308,7 @@ function applyDatasetItemToNode(
         ? Object.values(record).find(isImageDataUri)
         : undefined
     if (imgCandidate) {
-      applyImageFillToNode(target, imgCandidate)
+      applyImageFillToNode(doc, target, imgCandidate)
       return true
     }
   }
@@ -1568,12 +1591,20 @@ export function populateSketchDataOverride(
     : record ? matchRecordFieldForLayer(record, child.name) : rawItem
   if (!isImageDataUri(image)) throw new Error(sketchDataMessage('noImageItems', options.locale))
   const result = fillIndex >= 0
-    ? editor.updateProperties([childId], node => {
+    ? editor.updateProperties([childId], (node, draft) => {
         const fill = node.fills[fillIndex]
         if (fill) fill.image = image
+        if (node.styleRefs?.fills) {
+          node.sketchLayerStyleOverridden = true
+          if (draft.schemaVersion < 26) draft.schemaVersion = 26 as typeof draft.schemaVersion
+        }
       }, '覆盖实例图片数据')
-    : editor.updateProperties([childId], node => {
+    : editor.updateProperties([childId], (node, draft) => {
         node.fills = [...node.fills, { ...paint('#ffffff', 'image'), image, fit: 'cover', visible: true }]
+        if (node.styleRefs?.fills) {
+          node.sketchLayerStyleOverridden = true
+          if (draft.schemaVersion < 26) draft.schemaVersion = 26 as typeof draft.schemaVersion
+        }
       }, '覆盖实例图片数据')
   if (result?.status === 'rejected') {
     throw new Error(result.message || sketchDataMessage('overrideNotApplied', options.locale))
@@ -1701,11 +1732,8 @@ export function prepareSketchDataSupplier(editor: Editor, kind: SketchSupplierKi
         for (let i = 0; i < ids.length; i++) {
           const target = draft.nodes[ids[i]]
           if (!target || !supported(target)) throw new Error('The supplier target changed')
-          if (kind === 'image') applyImageFillToNode(target, materialized[i])
-          else {
-            target.text = materialized[i]
-            clampTextRuns(target)
-          }
+          if (kind === 'image') applyImageFillToNode(draft, target, materialized[i])
+          else applyTextDataToNode(target, materialized[i])
         }
       })
     },

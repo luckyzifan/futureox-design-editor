@@ -1,6 +1,7 @@
 import { variantOwner } from './sketch-variants'
 import type { UiMode } from './interface-preference'
 import { readSketchNodeBinding } from './sketch-node-bindings'
+import { isPlainSketchGroupTintHost, isSketchInstanceTintPaint } from './sketch-tint-fills'
 import type {DesignDocument,DesignNode} from './model'
 import {allParents,type ParentMap} from './geometry'
 import {kernelSpatialDocument} from './kernel/picking'
@@ -17,16 +18,117 @@ function normalized(value:unknown):unknown {
 function visibleEntries<T extends {visible?: boolean}>(items:readonly T[]):T[] {
   return items.filter(item=>item.visible!==false)
 }
+function hasBinding(bindings: Record<string, string> | undefined, path: string): boolean {
+  return !!bindings && Object.hasOwn(bindings, path)
+}
 function normalizeColorValue(value: string | undefined): string | undefined {
   return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : value
 }
-function normalizePaintValue(p: DesignNode['fills'][number]) {
+function normalizePaintValue(p: DesignNode['fills'][number], bindings?: Record<string, string>, prefix?: string) {
+  const colorBound = !!prefix && hasBinding(bindings, `${prefix}.color`)
+  const opacityBound = !!prefix && hasBinding(bindings, `${prefix}.opacity`)
   return {
     ...p,
-    color: normalizeColorValue(p.color),
-    ...(p.stops ? { stops: p.stops.map(stop => ({ ...stop, color: normalizeColorValue(stop.color)! })) } : {}),
-    ...(p.mesh ? { mesh: { ...p.mesh, points: p.mesh.points.map(pt => ({ ...pt, color: normalizeColorValue(pt.color)! })) } } : {}),
+    color: colorBound ? undefined : normalizeColorValue(p.color),
+    ...(opacityBound ? { opacity: undefined } : {}),
+    ...(p.stops
+      ? {
+          stops: p.stops.map((stop, index) => ({
+            ...stop,
+            color: prefix && hasBinding(bindings, `${prefix}.stops.${index}.color`)
+              ? undefined
+              : normalizeColorValue(stop.color),
+          })),
+        }
+      : {}),
+    ...(p.mesh ? { mesh: { ...p.mesh, points: p.mesh.points.map(pt => ({ ...pt, color: normalizeColorValue(pt.color) })) } } : {}),
   }
+}
+function normalizeStrokeValue(s: DesignNode['strokes'][number], bindings?: Record<string, string>, prefix?: string) {
+  const widthBound = !!prefix && hasBinding(bindings, `${prefix}.width`)
+  return {
+    ...s,
+    ...(widthBound ? { width: undefined } : {}),
+    paint: normalizePaintValue(s.paint, bindings, prefix ? `${prefix}.paint` : undefined),
+  }
+}
+function normalizeEffectValue(e: DesignNode['effects'][number], bindings?: Record<string, string>, prefix?: string) {
+  const copy: Record<string, unknown> = { ...e, color: normalizeColorValue(e.color) }
+  if (prefix && bindings) {
+    for (const key of Object.keys(copy)) {
+      if (hasBinding(bindings, `${prefix}.${key}`)) copy[key] = undefined
+    }
+  }
+  return copy
+}
+function normalizeRadii(n: DesignNode) {
+  if (!n.radii) return undefined
+  if (hasBinding(n.bindings, 'cornerRadius')) return [null, null, null, null]
+  if (!n.bindings) return n.radii
+  const hasSide = [0, 1, 2, 3].some(i => hasBinding(n.bindings, `radii.${i}`))
+  return hasSide ? n.radii.map((r, i) => (hasBinding(n.bindings, `radii.${i}`) ? null : r)) : n.radii
+}
+function normalizeCornerRadius(n: DesignNode) {
+  if (hasBinding(n.bindings, 'cornerRadius')) return undefined
+  return n.cornerRadius ?? 0
+}
+function normalizeStrokeWeights(n: DesignNode) {
+  if (!n.strokeWeights) return undefined
+  if (!n.bindings) return n.strokeWeights
+  const hasSide = [0, 1, 2, 3].some(i => hasBinding(n.bindings, `strokeWeights.${i}`))
+  return hasSide ? n.strokeWeights.map((w, i) => (hasBinding(n.bindings, `strokeWeights.${i}`) ? null : w)) : n.strokeWeights
+}
+function normalizeTextStyleForProperties(n: DesignNode) {
+  if (!n.textStyle) return undefined
+  if (!n.bindings) return n.textStyle
+  const keys = Object.keys(n.bindings).filter(key => key.startsWith('textStyle.'))
+  if (!keys.length) return n.textStyle
+  const copy: Record<string, unknown> = { ...n.textStyle }
+  for (const key of keys) {
+    const field = key.slice('textStyle.'.length)
+    copy[field] = undefined
+    if (field === 'lineHeight') {
+      copy.lineHeightPixels = undefined
+      copy.lineHeightAuto = undefined
+    }
+  }
+  return copy
+}
+function normalizedFontSet(n: DesignNode): [string, number, boolean][] {
+  const baseFont = n.textStyle?.fontId || 'default'
+  const baseWeight = n.textStyle?.weight || 400
+  const baseItalic = !!n.textStyle?.italic
+  const seen = new Set<string>()
+  const tuples: [string, number, boolean][] = []
+  const add = (font: string, weight: number, italic: boolean) => {
+    const key = `${font}\0${weight}\0${italic ? 1 : 0}`
+    if (seen.has(key)) return
+    seen.add(key)
+    tuples.push([font, weight, italic])
+  }
+  const runs = n.textRuns
+  if (!runs || !runs.length) {
+    add(baseFont, baseWeight, baseItalic)
+    return tuples
+  }
+  const sorted = [...runs].sort((a, b) => a.start - b.start)
+  let covered = 0
+  let hasUncovered = n.text.length === 0
+  let validRuns = 0
+  for (const r of sorted) {
+    if (typeof r.start === 'number' && typeof r.end === 'number' && r.start < r.end) {
+      validRuns++
+      if (r.start > covered) hasUncovered = true
+      covered = Math.max(covered, r.end)
+    } else {
+      hasUncovered = true
+    }
+    add(r.fontId || baseFont, r.weight ?? baseWeight, r.italic ?? baseItalic)
+  }
+  if (!validRuns || covered < n.text.length) hasUncovered = true
+  if (hasUncovered) add(baseFont, baseWeight, baseItalic)
+  tuples.sort((a, b) => a[0].localeCompare(b[0]) || a[1] - b[1] || Number(a[2]) - Number(b[2]))
+  return tuples
 }
 function entryBindings(bindings: Record<string, string> | undefined, prefix: string) {
   if (!bindings) return undefined
@@ -42,8 +144,9 @@ function nonEmptyRecord<T extends Record<string, unknown>>(value: T | undefined)
 function signature(n:DesignNode,kind:SelectionQuery,variantSetId?:string|null){
   switch(kind){
     case 'fill':{
+      if(isPlainSketchGroupTintHost(n))return undefined
       const fills=n.fills
-        .map((p,index)=>p.visible===false?null:[normalizePaintValue(p),entryBindings(n.bindings,`fills.${index}`)] as const)
+        .map((p,index)=>p.visible===false||isSketchInstanceTintPaint(p)?null:[normalizePaintValue(p,n.bindings,`fills.${index}`),entryBindings(n.bindings,`fills.${index}`)] as const)
         .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
       // An absent appearance is no shared trait: matching it page-wide would
       // select every container, group and text that simply has no fill.
@@ -51,32 +154,43 @@ function signature(n:DesignNode,kind:SelectionQuery,variantSetId?:string|null){
     }
     case 'stroke':{
       const strokes=n.strokes
-        .map((s,index)=>s.visible===false?null:[{...s,paint:normalizePaintValue(s.paint)},entryBindings(n.bindings,`strokes.${index}`)] as const)
+        .map((s,index)=>s.visible===false?null:[normalizeStrokeValue(s,n.bindings,`strokes.${index}`),entryBindings(n.bindings,`strokes.${index}`)] as const)
         .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
-      return strokes.length||n.styleRefs?.strokes?[strokes,n.styleRefs?.strokes]:undefined
+      return strokes.length||n.styleRefs?.strokes?[strokes,n.styleRefs?.strokes,normalizeStrokeWeights(n),entryBindings(n.bindings,'strokeWeights')]:undefined
     }
     case 'effect':{
       const effects=n.effects
-        .map((e,index)=>e.visible===false?null:[{...e,color:normalizeColorValue(e.color)},entryBindings(n.bindings,`effects.${index}`)] as const)
+        .map((e,index)=>e.visible===false?null:[normalizeEffectValue(e,n.bindings,`effects.${index}`),entryBindings(n.bindings,`effects.${index}`)] as const)
         .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
       return effects.length||n.styleRefs?.effects?[effects,n.styleRefs?.effects]:undefined
     }
     case 'font':{
       if(n.kind!=='text')return undefined
-      const baseFont=n.textStyle?.fontId||'default'
-      const baseWeight=n.textStyle?.weight||400
-      const baseItalic=!!n.textStyle?.italic
-      const runFonts=(n.textRuns??[])
-        .map(r=>[r.fontId||baseFont,r.weight??baseWeight,r.italic??baseItalic] as const)
-        .filter(([font,weight,italic])=>font!==baseFont||weight!==baseWeight||italic!==baseItalic)
-      return [baseFont,baseWeight,baseItalic,runFonts.length?runFonts:undefined]
+      return normalizedFontSet(n)
     }
-    case 'text':return n.kind==='text'?[n.fontSize,n.textStyle,n.textRuns?.map(r=>({...r,start:undefined,end:undefined}))]:undefined
+    case 'text':{
+      if(n.kind!=='text')return undefined
+      const runs=n.textRuns?.map(r=>({...r,start:undefined,end:undefined}))
+      return [n.fontSize,n.textStyle,runs?.length?runs:undefined]
+    }
     case 'instance':return n.instance?.componentId
     case 'variant':return n.instance ? ['instance-variant', n.instance.componentId] : n.component?.variants && Object.keys(n.component.variants).length ? ['component-variant', variantSetId ?? null, n.component.variants] : undefined
     // Appearance only: two equal-looking layers match regardless of size.
-    default:return [n.kind,n.opacity,n.blend,visibleEntries(n.fills).map(normalizePaintValue),visibleEntries(n.strokes).map(s=>({...s,paint:normalizePaintValue(s.paint)})),visibleEntries(n.effects).map(e=>({...e,color:normalizeColorValue(e.color)})),
-      n.radii,n.smoothing,n.fontSize,n.textStyle,nonEmptyRecord(n.bindings),nonEmptyRecord(n.styleRefs)]
+    default:{
+      const fills=n.fills
+        .map((p,index)=>p.visible===false?null:normalizePaintValue(p,n.bindings,`fills.${index}`))
+        .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+      const strokes=n.strokes
+        .map((s,index)=>s.visible===false?null:normalizeStrokeValue(s,n.bindings,`strokes.${index}`))
+        .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+      const effects=n.effects
+        .map((e,index)=>e.visible===false?null:normalizeEffectValue(e,n.bindings,`effects.${index}`))
+        .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+      return [n.kind,hasBinding(n.bindings,'opacity')?undefined:n.opacity,n.blend,fills,strokes,effects,
+        normalizeRadii(n),normalizeCornerRadius(n),normalizeStrokeWeights(n),n.smoothing,
+        hasBinding(n.bindings,'fontSize')?undefined:n.fontSize,normalizeTextStyleForProperties(n),
+        nonEmptyRecord(n.bindings),nonEmptyRecord(n.styleRefs)]
+    }
   }
 }
 function legacySelectionKey(n:DesignNode,kind:SelectionQuery,variantSetId?:string|null){
@@ -160,13 +274,14 @@ function writeCanonical(value:unknown,out:string[]):boolean {
   out.push('}')
   return true
 }
-function writePaint(p:Record<string,unknown>,out:string[]):void {
+function writePaint(p:Record<string,unknown>,out:string[],bindings?:Record<string,string>,prefix?:string):void {
   if(!isPlainRecord(p))throw LEGACY_KEY
   out.push('{')
   let first=true
   for(const key of sortedKeys(p)){
     let value=p[key]
-    if(key==='color')value=normalizeColorValue(value as string|undefined)
+    if(key==='color')value=prefix&&hasBinding(bindings,`${prefix}.color`)?undefined:normalizeColorValue(value as string|undefined)
+    else if(key==='opacity'&&prefix&&hasBinding(bindings,`${prefix}.opacity`))value=undefined
     if(key==='toJSON'&&typeof value==='function')throw LEGACY_KEY
     if(value===undefined||typeof value==='function'||typeof value==='symbol')continue
     if(!first)out.push(',')
@@ -183,7 +298,9 @@ function writePaint(p:Record<string,unknown>,out:string[]):void {
         out.push('{')
         let sfirst=true
         for(const skey of sortedKeys(stop)){
-          let svalue=skey==='color'?normalizeColorValue(stop[skey] as string|undefined):stop[skey]
+          const svalue=skey==='color'
+            ?(prefix&&hasBinding(bindings,`${prefix}.stops.${i}.color`)?undefined:normalizeColorValue(stop[skey] as string|undefined))
+            :stop[skey]
           if(skey==='toJSON'&&typeof svalue==='function')throw LEGACY_KEY
           if(svalue===undefined||typeof svalue==='function'||typeof svalue==='symbol')continue
           if(!sfirst)out.push(',')
@@ -252,20 +369,21 @@ function writeBindings(bindings:Record<string,string>|undefined,prefix:string,ou
   }
   out.push(']')
 }
-function writeStroke(s:Record<string,unknown>,out:string[]):void {
+function writeStroke(s:Record<string,unknown>,out:string[],bindings?:Record<string,string>,prefix?:string):void {
   if(!isPlainRecord(s)||!Object.hasOwn(s,'paint'))throw LEGACY_KEY
   out.push('{')
   let first=true
   for(const key of sortedKeys(s)){
-    const value=key==='paint'?s.paint:s[key]
     if(key==='paint'){
       if(!first)out.push(',')
       first=false
       writeJsonString(key,out);out.push(':')
+      const value=s.paint
       if(value===undefined||typeof value==='function'||typeof value==='symbol')throw LEGACY_KEY
-      writePaint(value as Record<string,unknown>,out)
+      writePaint(value as Record<string,unknown>,out,bindings,prefix?`${prefix}.paint`:undefined)
       continue
     }
+    const value=key==='width'&&prefix&&hasBinding(bindings,`${prefix}.width`)?undefined:s[key]
     if(key==='toJSON'&&typeof value==='function')throw LEGACY_KEY
     if(value===undefined||typeof value==='function'||typeof value==='symbol')continue
     if(!first)out.push(',')
@@ -275,12 +393,12 @@ function writeStroke(s:Record<string,unknown>,out:string[]):void {
   }
   out.push('}')
 }
-function writeEffect(e:Record<string,unknown>,out:string[]):void {
+function writeEffect(e:Record<string,unknown>,out:string[],bindings?:Record<string,string>,prefix?:string):void {
   if(!isPlainRecord(e))throw LEGACY_KEY
   out.push('{')
   let first=true
   for(const key of sortedKeys(e)){
-    const value=key==='color'?normalizeColorValue(e.color as string|undefined):e[key]
+    const value=prefix&&hasBinding(bindings,`${prefix}.${key}`)?undefined:key==='color'?normalizeColorValue(e.color as string|undefined):e[key]
     if(key==='toJSON'&&typeof value==='function')throw LEGACY_KEY
     if(value===undefined||typeof value==='function'||typeof value==='symbol')continue
     if(!first)out.push(',')
@@ -310,14 +428,15 @@ function fastSelectionKey(n:DesignNode,kind:SelectionQuery,variantSetId?:string|
     const out:string[]=[]
     switch(kind){
       case 'fill':{
+        if(isPlainSketchGroupTintHost(n))return undefined
         const paints=n.fills
         out.push('[')
         let count=0
         for(let i=0;i<paints.length;i++){
-          if(paints[i].visible===false)continue
+          if(paints[i].visible===false||isSketchInstanceTintPaint(paints[i]))continue
           if(count++)out.push(',')
           out.push('[')
-          writePaint(paints[i] as unknown as Record<string,unknown>,out)
+          writePaint(paints[i] as unknown as Record<string,unknown>,out,n.bindings,`fills.${i}`)
           out.push(',')
           writeBindings(n.bindings,`fills.${i}`,out)
           out.push(']')
@@ -337,7 +456,7 @@ function fastSelectionKey(n:DesignNode,kind:SelectionQuery,variantSetId?:string|
           if(strokes[i].visible===false)continue
           if(count++)out.push(',')
           out.push('[')
-          writeStroke(strokes[i] as unknown as Record<string,unknown>,out)
+          writeStroke(strokes[i] as unknown as Record<string,unknown>,out,n.bindings,`strokes.${i}`)
           out.push(',')
           writeBindings(n.bindings,`strokes.${i}`,out)
           out.push(']')
@@ -347,6 +466,10 @@ function fastSelectionKey(n:DesignNode,kind:SelectionQuery,variantSetId?:string|
         if(!count&&!style)return undefined
         out.push(',')
         if(!writeCanonical(style,out))out.push('null')
+        out.push(',')
+        if(!writeCanonical(normalizeStrokeWeights(n),out))out.push('null')
+        out.push(',')
+        writeBindings(n.bindings,'strokeWeights',out)
         return '['+out.join('')+']'
       }
       case 'effect':{
@@ -357,7 +480,7 @@ function fastSelectionKey(n:DesignNode,kind:SelectionQuery,variantSetId?:string|
           if(effects[i].visible===false)continue
           if(count++)out.push(',')
           out.push('[')
-          writeEffect(effects[i] as unknown as Record<string,unknown>,out)
+          writeEffect(effects[i] as unknown as Record<string,unknown>,out,n.bindings,`effects.${i}`)
           out.push(',')
           writeBindings(n.bindings,`effects.${i}`,out)
           out.push(']')
@@ -371,36 +494,16 @@ function fastSelectionKey(n:DesignNode,kind:SelectionQuery,variantSetId?:string|
       }
       case 'font':{
         if(n.kind!=='text')return undefined
-        const baseFont=n.textStyle?.fontId||'default'
-        const baseWeight=n.textStyle?.weight||400
-        const baseItalic=!!n.textStyle?.italic
+        if(n.textRuns!==undefined&&!Array.isArray(n.textRuns))throw LEGACY_KEY
+        const fontSet=normalizedFontSet(n)
         out.push('[')
-        if(!writeCanonical(baseFont,out))throw LEGACY_KEY
-        out.push(',');if(!writeCanonical(baseWeight,out))throw LEGACY_KEY
-        out.push(',');out.push(baseItalic?'true':'false')
-        out.push(',')
-        const runs=n.textRuns
-        if(!runs){out.push('null')}
-        else{
-          const changed:unknown[][]=[]
-          for(const r of runs){
-            const font=r.fontId||baseFont,weight=r.weight??baseWeight,italic=r.italic??baseItalic
-            if(font!==baseFont||weight!==baseWeight||italic!==baseItalic)changed.push([font,weight,italic])
-          }
-          if(!changed.length)out.push('null')
-          else{
-            out.push('[')
-            for(let i=0;i<changed.length;i++){
-              if(i)out.push(',')
-              out.push('[')
-              for(let j=0;j<3;j++){
-                if(j)out.push(',')
-                if(!writeCanonical(changed[i][j],out))throw LEGACY_KEY
-              }
-              out.push(']')
-            }
-            out.push(']')
-          }
+        for(let i=0;i<fontSet.length;i++){
+          if(i)out.push(',')
+          out.push('[')
+          if(!writeCanonical(fontSet[i][0],out))throw LEGACY_KEY
+          out.push(',');if(!writeCanonical(fontSet[i][1],out))throw LEGACY_KEY
+          out.push(',');out.push(fontSet[i][2]?'true':'false')
+          out.push(']')
         }
         out.push(']')
         return out.join('')
@@ -414,6 +517,7 @@ function fastSelectionKey(n:DesignNode,kind:SelectionQuery,variantSetId?:string|
         out.push(',')
         if(!n.textRuns)out.push('null')
         else if(!Array.isArray(n.textRuns))throw LEGACY_KEY
+        else if(!n.textRuns.length)out.push('null')
         else{
           out.push('[')
           for(let i=0;i<n.textRuns.length;i++){
@@ -453,22 +557,34 @@ function fastSelectionKey(n:DesignNode,kind:SelectionQuery,variantSetId?:string|
       default:{
         out.push('[')
         if(!writeCanonical(n.kind,out))throw LEGACY_KEY
-        out.push(',');if(!writeCanonical(n.opacity,out))throw LEGACY_KEY
+        out.push(',');if(!writeCanonical(hasBinding(n.bindings,'opacity')?undefined:n.opacity,out))out.push('null')
         out.push(',');if(!writeCanonical(n.blend,out))throw LEGACY_KEY
         for(const [label,items] of [['fills',n.fills],['strokes',n.strokes],['effects',n.effects]] as const){
           out.push(',[')
           let first=true
-          for(const item of items as readonly Record<string,unknown>[]){
+          const list=items as readonly Record<string,unknown>[]
+          for(let i=0;i<list.length;i++){
+            const item=list[i]
             if(item.visible===false)continue
             if(!first)out.push(',')
             first=false
-            if(label==='fills')writePaint(item,out)
-            else if(label==='strokes')writeStroke(item,out)
-            else writeEffect(item,out)
+            const prefix=`${label}.${i}`
+            if(label==='fills')writePaint(item,out,n.bindings,prefix)
+            else if(label==='strokes')writeStroke(item,out,n.bindings,prefix)
+            else writeEffect(item,out,n.bindings,prefix)
           }
           out.push(']')
         }
-        for(const value of [n.radii,n.smoothing,n.fontSize,n.textStyle,nonEmptyRecord(n.bindings),nonEmptyRecord(n.styleRefs)]){
+        for(const value of [
+          normalizeRadii(n),
+          normalizeCornerRadius(n),
+          normalizeStrokeWeights(n),
+          n.smoothing,
+          hasBinding(n.bindings,'fontSize')?undefined:n.fontSize,
+          normalizeTextStyleForProperties(n),
+          nonEmptyRecord(n.bindings),
+          nonEmptyRecord(n.styleRefs),
+        ]){
           out.push(',')
           if(!writeCanonical(value,out))out.push('null')
         }

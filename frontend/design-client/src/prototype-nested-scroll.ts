@@ -22,6 +22,7 @@ type NestedSticky = {
   maxX: number
   maxY: number
   descendantIds: Set<string>
+  ancestors: string[]
 }
 type NestedFixed = {
   id: string
@@ -77,7 +78,7 @@ function collectNestedStickies(doc: DesignDocument, root: DesignNode): NestedSti
       if (child) collectDescendants(child, target)
     }
   }
-  const visit = (id: string, parentMatrix: Matrix, parentBounds: ReturnType<typeof bounds> | undefined, direct: boolean) => {
+  const visit = (id: string, parentMatrix: Matrix, parentBounds: ReturnType<typeof bounds> | undefined, direct: boolean, ancestors: string[]) => {
     const node = doc.nodes[id]
     if (!node || node.visible === false || node.fixedToViewport === true) return
     const matrix = multiply(parentMatrix, node.transform)
@@ -93,14 +94,16 @@ function collectNestedStickies(doc: DesignDocument, root: DesignNode): NestedSti
         maxX: parentBounds && !direct ? Math.max(box.x, parentBounds.x + parentBounds.width - box.width) : Number.POSITIVE_INFINITY,
         maxY: parentBounds && !direct ? Math.max(box.y, parentBounds.y + parentBounds.height - box.height) : Number.POSITIVE_INFINITY,
         descendantIds,
+        ancestors,
       })
       return
     }
     if (node.kind === 'frame' && node.prototypeOverflow && node.prototypeOverflow !== 'none') return
     const box = localBounds(node, matrix)
-    for (const childId of node.children) visit(childId, matrix, box, false)
+    const nextAncestors = [...ancestors, id]
+    for (const childId of node.children) visit(childId, matrix, box, false, nextAncestors)
   }
-  for (const childId of root.children) visit(childId, [1, 0, 0, 1, 0, 0], undefined, true)
+  for (const childId of root.children) visit(childId, [1, 0, 0, 1, 0, 0], undefined, true, [])
   return stickies
 }
 
@@ -206,6 +209,7 @@ export function nestedPrototypeView(
         })
       }
       const stickies = collectNestedStickies(doc, frame)
+      const freezeAncestors = new Set<string>()
       const stickyDeltas = stickies.flatMap(sticky => {
         const dx = horizontal ? stickyCameraDelta(sticky.naturalX, sticky.maxX, offset.x) + offset.x : 0
         const dy = vertical ? stickyCameraDelta(sticky.naturalY, sticky.maxY, offset.y) + offset.y : 0
@@ -221,10 +225,11 @@ export function nestedPrototypeView(
           localDx = 0
           localDy = 0
         }
-        return localDx || localDy ? [{ id: sticky.id, localDx, localDy }] : []
+        if (!localDx && !localDy) return []
+        for (const ancId of sticky.ancestors) freezeAncestors.add(ancId)
+        return [{ id: sticky.id, localDx, localDy }]
       })
       const nestedFixed = collectNestedFixed(doc, frame)
-      const freezeAncestors = new Set<string>()
       const nestedFixedDeltas = nestedFixed.flatMap(item => {
         const layer = doc.nodes[item.id]
         if (!layer) return []

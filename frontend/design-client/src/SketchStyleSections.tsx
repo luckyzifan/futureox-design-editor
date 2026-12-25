@@ -452,12 +452,12 @@ export function SketchStyleSections({
                   : plainGroupTintHost
                     ? n.fills.length >= resourceLimits().maxFillsPerLayer
                     : tintEntries.length >= 1 || n.fills.length >= resourceLimits().maxFillsPerLayer}
-                onClick={() => update(target => {
+                onClick={() => update((target, doc) => {
                   const plainGroup = target.kind === 'group' && !target.booleanOperation && !target.instance
                   const tintHost = plainGroup || target.kind === 'frame' || !!target.instance
                   if (removeStacks) {
                     for (let index = target.fills.length - 1; index >= 0; index--) {
-                      if (plainGroup || target.fills[index].id === 'sketch-instance-tint') removePaintRow(target, 'fills', index)
+                      if (plainGroup || target.fills[index].id === 'sketch-instance-tint') removePaintRow(target, 'fills', index, doc)
                     }
                   } else if (tintHost && !plainGroup) {
                     if (target.fills.length < resourceLimits().maxFillsPerLayer &&
@@ -494,9 +494,9 @@ export function SketchStyleSections({
                     onClick={event => {
                       if (!event.altKey) return
                       event.preventDefault()
-                      update(target => {
+                      update((target, doc) => {
                         const idx = target.fills.findIndex(entry => entry.id === tint.id)
-                        if (idx >= 0) removePaintRow(target, 'fills', idx)
+                        if (idx >= 0) removePaintRow(target, 'fills', idx, doc)
                       }, '删除色调')
                     }}
                     onChange={event => {
@@ -514,9 +514,9 @@ export function SketchStyleSections({
                       type="button"
                       aria-label={`${tr('删除')} ${en ? 'Tint' : '色调'} ${i + 1}`}
                       title={tr('删除')}
-                      onClick={() => update(target => {
+                      onClick={() => update((target, doc) => {
                         const idx = target.fills.findIndex(entry => entry.id === tint.id)
-                        if (idx >= 0) removePaintRow(target, 'fills', idx)
+                        if (idx >= 0) removePaintRow(target, 'fills', idx, doc)
                       }, '删除色调')}
                     >
                       <Trash2 size={13} />
