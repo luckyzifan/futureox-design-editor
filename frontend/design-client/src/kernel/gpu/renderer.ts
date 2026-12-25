@@ -73,7 +73,7 @@ import { clippedTextureField, localPoseDemand, backdropOverlap, exactBlendLattic
 import { straight_srgb8_table } from '../../generated/design-kernel/design_kernel'
 import { inverse } from '../../geometry'
 import { EncodeYield } from './encode-yield'
-import { BYTE_RASTER_SLICE_PIXELS, OVERVIEW_SLICE_DRAWS, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
+import { BYTE_RASTER_SLICE_PIXELS, OVERVIEW_SLICE_DRAWS, RASTER_SLICE_COMMANDS, MIN_ADAPTIVE_SLICE_COMMANDS } from './raster-queue-pacer'
 import { sceneIndex, selectionHas, opaqueSolidGroup, opaqueSolidRuns, boundedPaintGroup, hasOpaqueSolidGroups, sceneScale as scale, type SceneIndex } from './scene-index'
 import { sceneEffectScan } from './scene-effect-scan'
 import type { Driver, GpuAdmissionDiagnostic, Texture, Rect, GpuNode, GpuScene, PathMesh, GpuPaint, TextureReplayPlan, TextureSourcePlan } from './types'
@@ -138,22 +138,22 @@ export class GpuRenderer {
     if (this.frameCurrent && !this.frameCurrent()) throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
   }
   private byteRasterSliceFull() {
-    // At ordinary densities the extra fences cost more than they save.
-    // Match the eight-device-pixels-per-unit filter threshold below.
+    // Below eight device pixels per unit the extra fences cost more than they save.
     return this.displayBackpressure && this.driver.rasterPacing === true && this.driver.captureDisplay === true &&
       !this.driver.managed && this.scene.view.zoom >= 8 && this.passPixels - this.slicePixels >= BYTE_RASTER_SLICE_PIXELS
   }
   private yieldEncoding() {
     this.checkFrameCurrent()
     const pendingDraws = this.driver.pendingDrawCalls ?? this.driver.drawCalls - this.sliceDraws
-    const limit = this.outputFrame?.coverage ? OVERVIEW_SLICE_DRAWS : RASTER_SLICE_COMMANDS
+    const hz = this.timing.hz
+    const limit = this.outputFrame?.coverage ? OVERVIEW_SLICE_DRAWS :
+      this.displayBackpressure && this.driver.rasterPacing && this.driver.captureDisplay && hz && hz > 60 && pendingDraws >= MIN_ADAPTIVE_SLICE_COMMANDS
+        ? this.driver.rasterCommandLimit?.(1000 / hz) ?? RASTER_SLICE_COMMANDS : RASTER_SLICE_COMMANDS
     const force = this.driver.rasterPacing === true &&
       (pendingDraws >= limit || this.driver.rasterUniformSliceReady === true || this.byteRasterSliceFull())
     const pause = this.encodeYield.checkpoint(this.driver.captureDisplay === true || !!this.frameCurrent, force)
     return pause?.then(async () => {
-      // Let control messages invalidate this frame before its next GPU submit.
-      // Cancellation abandons this unsubmitted encoder through the existing
-      // abort/fence path; already submitted resources keep that same lifetime.
+      // Recheck after the task yield. Only unsubmitted work may be abandoned.
       this.checkFrameCurrent()
       this.sliceDraws = this.driver.drawCalls
       // A deadline-only yield may leave the encoder pending. Only start
