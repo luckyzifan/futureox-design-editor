@@ -1,5 +1,6 @@
 import React, { memo } from 'react'
 import type { CanvasCamera } from './canvas-camera'
+import { PAN_RERENDER_MARGIN_PX } from './canvas-camera-free'
 import type { canvasText } from './canvas-interface-messages'
 import type { canvasLayerFeedback } from './canvas-layer-feedback'
 import type { Drag } from './canvas-types'
@@ -85,6 +86,7 @@ export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelecti
   const toScreen = (p: Point): Point => ({ x: p.x * zoom + displayView.x, y: p.y * zoom + displayView.y })
   const outlineCorners = spatialOutline ?? drawnCorners
   const dashedOutline = selectionDash ?? (cropFrame ? '5 3' : undefined)
+  const panPad = cameraFreeFlag ? PAN_RERENDER_MARGIN_PX : 0
   return (
     <g
       data-canvas-camera-pan={cameraFreeFlag ? 'screen' : undefined}
@@ -105,7 +107,7 @@ export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelecti
           if (!geometric?.length) return null
           const reference = uiMode === 'sketch' && state.alignmentReference === entry.id
           const strokePx = reference ? 2 * SELECTION_MEMBER_STROKE_PX : SELECTION_MEMBER_STROKE_PX
-          const d = crispScreenOutlinePath(geometric, displayView, size.width, size.height, strokePx)
+          const d = crispScreenOutlinePath(geometric, displayView, size.width, size.height, strokePx, panPad)
           return (
             <path
               key={entry.id}
@@ -129,7 +131,7 @@ export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelecti
             data-selection-chrome={selectionChromeKind}
             data-selection-held={heldRotationMembers ? 'texture' : undefined}
             opacity={cropFrame ? 1 : documentChromeOpacity}
-            d={clippedScreenEdgesPath(outlineCorners, displayView, size.width, size.height)}
+            d={clippedScreenEdgesPath(outlineCorners, displayView, size.width, size.height, 32 + panPad)}
             fill="none"
             stroke={selectionAccent}
             strokeWidth={SELECTION_UNION_STROKE_PX}
@@ -145,7 +147,7 @@ export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelecti
             data-selection-chrome={selectionChromeKind}
             data-selection-held={heldRotationMembers ? 'texture' : undefined}
             opacity={cropFrame ? 1 : documentChromeOpacity}
-            d={crispScreenOutlinePath(outlineCorners, displayView, size.width, size.height, SELECTION_UNION_STROKE_PX)}
+            d={crispScreenOutlinePath(outlineCorners, displayView, size.width, size.height, SELECTION_UNION_STROKE_PX, panPad)}
             fill={selectionAccent}
             stroke="none"
             shapeRendering="crispEdges"
@@ -169,7 +171,7 @@ export const CanvasHighZoomSelectionChrome = memo(function CanvasHighZoomSelecti
         drawnHandles.map((h) => {
           const a = toScreen(h.point),
             b = toScreen(h.next)
-          const clipped = clipSegmentToViewport(a, b, size.width, size.height, 24)
+          const clipped = clipSegmentToViewport(a, b, size.width, size.height, 24 + panPad)
           if (!clipped) return null
           return (
             <line

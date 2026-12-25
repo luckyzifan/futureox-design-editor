@@ -117,8 +117,8 @@ import { chooseSmartLayout, editSmartLayout, isSmartLayoutCommand, smartLayoutCo
 import { editSketchPrototype, isSketchPrototypeEdit, sketchPrototypeEditIds, type SketchPrototypeEdit } from './sketch-prototype-menu'
 import { editSketchStack, isSketchStackCommand, sketchStackCommandIds, type SketchStackCommand } from './sketch-stack-commands'
 import { fitBounds, fitSelectedBounds, fitSelectionWithHandles, fitSketchTopLevelFrameBounds, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
-import { animateCanvasCamera } from './canvas-camera-animation'
-export { cancelCanvasCameraAnimation } from './canvas-camera-animation'
+import { activeCanvasCameraTarget, animateCanvasCamera } from './canvas-camera-animation'
+export { cancelCanvasCameraAnimation, commitCanvasZoomToolGesture } from './canvas-camera-animation'
 import { recordSketchCanvasPosition, takeSketchCanvasPosition } from './sketch-zoom-back'
 import { jumpFrame, stepSketchFrame, jumpPage, jumpToNode, selectedTopLevelFrameBounds } from './canvas-navigation'
 import { togglePrototypeTab } from './prototype-chrome'
@@ -1735,9 +1735,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     if (command.startsWith('zoom-')) {
       if (editor.interactionActive) return
       const host = document.querySelector('[data-testid=canvas]'), width = host?.clientWidth || 800, height = host?.clientHeight || 600
-      // Land any parked wheel camera first: computing from the committed view
-      // would let the next rAF commit roll this command's zoom back.
-      const view = editor.flushPendingView()
+      // Land any parked wheel camera first, or chain directly from an in-flight
+      // command zoom animation target so rapid ⌘+/⌘- stays on exact steps (#6565).
+      const view = activeCanvasCameraTarget(editor) ?? editor.flushPendingView()
       const prefs = interfacePreference.getSnapshot()
       const uiMode = prefs.uiMode
       const sketch = uiMode === 'sketch'

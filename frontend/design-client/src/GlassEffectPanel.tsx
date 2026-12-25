@@ -13,6 +13,7 @@ import type { UiMode } from './interface-preference'
 import type { Editor } from './engine'
 import { usePropertyText } from './property-interface-messages'
 import { inspectorDockLeft } from './ColorPickerPopover'
+import { inspectorPopoverScale, shouldYieldInspectorPopoverEscape } from './inspector-popover-placement'
 
 const sketchDepthScale = 16
 const sketchDepthMax = 100
@@ -154,19 +155,22 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
       return
     }
     const margin = 8
-    const width = panel.offsetWidth
+    const { scale, toCss, toSizeCss } = inspectorPopoverScale(panel)
+    const visualWidth = panel.offsetWidth * scale
     const dockLeft = inspectorDockLeft(anchor.left, window.innerWidth)
-    const preferredLeft = (dockLeft === undefined ? anchor.left : dockLeft) - width - margin
-    panel.style.left = `${Math.max(margin, Math.min(preferredLeft, window.innerWidth - width - margin))}px`
+    const preferredLeft = (dockLeft === undefined ? anchor.left : dockLeft) - visualWidth - margin
+    const visualLeft = Math.max(margin, Math.min(preferredLeft, window.innerWidth - visualWidth - margin))
+    panel.style.left = `${toCss(visualLeft)}px`
     const help = document.querySelector<HTMLElement>('.canvas-workspace > .figma-help-trigger, .canvas-workspace > .sketch-help-trigger')
     const helpBox = help?.getBoundingClientRect()
     const bottomLimit = helpBox && helpBox.width > 0 && helpBox.height > 0 && Number.isFinite(helpBox.top)
       ? Math.max(margin, Math.min(window.innerHeight - margin, helpBox.top - margin))
       : Math.max(margin, window.innerHeight - margin)
-    const maxHeight = Math.max(0, bottomLimit - margin)
-    panel.style.maxHeight = `${maxHeight}px`
-    const height = Math.min(Math.max(panel.scrollHeight, panel.offsetHeight), maxHeight)
-    panel.style.top = `${Math.max(margin, Math.min(anchor.top, bottomLimit - height))}px`
+    const visualMaxHeight = Math.max(0, bottomLimit - margin)
+    panel.style.maxHeight = `${toSizeCss(visualMaxHeight)}px`
+    const visualHeight = Math.min(Math.max(panel.scrollHeight, panel.offsetHeight) * scale, visualMaxHeight)
+    const visualTop = Math.max(margin, Math.min(anchor.top, bottomLimit - visualHeight))
+    panel.style.top = `${toCss(visualTop)}px`
   }, [])
   useLayoutEffect(() => {
     const panel = popup.current, trigger = button.current
@@ -189,8 +193,7 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
       close()
     }
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
-      if (document.querySelector('[aria-modal="true"]') || document.querySelector('.property-color-popover, .editable-context-menu, .canvas-context-menu')) return
+      if (shouldYieldInspectorPopoverEscape(event, { editor, panel })) return
       event.preventDefault()
       event.stopPropagation()
       close(panel.contains(document.activeElement))
@@ -209,7 +212,7 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
         if (typeof panel.matches === 'function' && panel.matches(':popover-open')) panel.hidePopover?.()
       } catch (error) { void error }
     }
-  }, [expanded, place, close])
+  }, [expanded, place, close, editor])
   useEffect(() => {
     if (openOnCreate) { setExpanded(true); onOpened() }
   }, [openOnCreate])
@@ -294,6 +297,7 @@ export function GlassEffectPanel({ effect: fx, editor: editorProp, nodeId, effec
           if (!angle) return <Fragment key={key}>{field}</Fragment>
           return <div key={key} className="angle-field-row">
             <AngleDial value={glass.lightAngle} zeroOffsetDeg={90} label={tr('光线角度旋钮')}
+              editor={editor} historyLabel="光线角度"
               onChange={value => changeGlass('lightAngle', value)} />
             {field}
           </div>

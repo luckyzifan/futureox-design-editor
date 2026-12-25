@@ -3036,6 +3036,7 @@ footer button {
 .constraint-box .edge-center-vertical { top: 50%; left: 18px; right: 18px; height: 3px; margin-top: -1.5px; }
 .constraint-box.sketch-constraint-box .constraint-edge { background: transparent; --pin-color: #c8cdd4; }
 .constraint-box.sketch-constraint-box .constraint-edge[aria-pressed=true] { --pin-color: var(--workspace-accent); }
+.constraint-box.sketch-constraint-box .constraint-edge[aria-pressed=mixed] { --pin-color: color-mix(in srgb, var(--workspace-accent) 45%, #c8cdd4); }
 .sketch-constraint-box .constraint-edge::after { position: absolute; border-radius: 1px; background: var(--pin-color); pointer-events: none; }
 .sketch-constraint-box .edge-top, .sketch-constraint-box .edge-bottom { height: 16px; }
 .sketch-constraint-box .edge-top { top: 0; }
@@ -5019,11 +5020,13 @@ html[data-reduced-motion=true] .animation-modal * {
   background: var(--workspace-field);
 }
 
-/* Spatial angles and percentages have a third inline unit; the ordinary
-   two-column blur field must not force it into a clipped second row. */
+/* Angles and percentages have a third inline unit; the ordinary two-column
+   blur/spatial field must not force it into a clipped second row (#6520). */
+.editor-shell[data-ui-mode=figma] .blur-settings-body > .number-field:has(> .number-unit),
 .editor-shell[data-ui-mode=figma] .spatial-effect-fields > .number-field:has(> .number-unit) {
   grid-template-columns: minmax(58px, .6fr) minmax(0, 1fr) auto;
 }
+.editor-shell[data-ui-mode=figma] .blur-settings-body > .number-field > .number-unit,
 .editor-shell[data-ui-mode=figma] .spatial-effect-fields > .number-field > .number-unit {
   grid-column: 3;
   grid-row: 1;

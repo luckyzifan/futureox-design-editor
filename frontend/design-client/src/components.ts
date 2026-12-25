@@ -2919,21 +2919,47 @@ export function importDefinitions(d: DesignDocument, source: DesignDocument, com
   return nodeIds.get(componentId) || componentId
 }
 
-/** Find the deepest unlocked frame/section on `pageId` containing world point `p`. */
+/** Find the deepest unlocked frame/section on `pageId` containing world point `p`.
+ * Uses exact local inverse hit-testing for rotated frames, traverses groups so
+ * frames inside groups can receive drops, and blocks drop penetration through
+ * any hit locked container (#6523). */
 export function findComponentDropHost(d: DesignDocument, pageId: string, p: Point): string | undefined {
   const page = d.pages.find(pg => pg.id === pageId)
   if (!page) return undefined
-  const findHost = (ids: readonly string[]): string | undefined => {
+  const parents = allParents(d)
+  type DropHit = { kind: 'host'; id: string } | { kind: 'blocked' }
+  const hitContainer = (node: DesignNode): boolean => {
+    const world = worldMatrix(d, node.id, parents)
+    const det = world[0] * world[3] - world[1] * world[2]
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return false
+    const local = apply(inverse(world), p)
+    return Number.isFinite(local.x) && Number.isFinite(local.y) &&
+      local.x >= 0 && local.x <= node.width && local.y >= 0 && local.y <= node.height
+  }
+  const findHost = (ids: readonly string[], parentLocked: boolean): DropHit | undefined => {
     for (let i = ids.length - 1; i >= 0; i--) {
       const child = d.nodes[ids[i]]
-      if (!child || !child.visible || child.locked || child.instance || child.component || child.componentSet) continue
+      if (!child || !child.visible) continue
+      const locked = parentLocked || !!child.locked
+      if (child.kind === 'group' && !child.instance && !child.component && !child.componentSet && !child.booleanOperation) {
+        const nested = findHost(child.children, locked)
+        if (nested) return nested
+        continue
+      }
       if (child.kind !== 'frame' && child.kind !== 'section') continue
-      const box = bounds(boxPoints({ x: 0, y: 0, width: child.width, height: child.height }).map(pt => apply(worldMatrix(d, child.id), pt)))
-      if (p.x >= box.x && p.x <= box.x + box.width && p.y >= box.y && p.y <= box.y + box.height) {
-        return findHost(child.children) ?? child.id
+      const inside = hitContainer(child)
+      if (inside) {
+        if (locked) return { kind: 'blocked' }
+        if (child.instance || child.component || child.componentSet) continue
+        return findHost(child.children, false) ?? { kind: 'host', id: child.id }
+      }
+      if (!child.clip && !child.instance && !child.component && !child.componentSet) {
+        const nested = findHost(child.children, locked)
+        if (nested) return nested
       }
     }
     return undefined
   }
-  return findHost(page.children)
+  const result = findHost(page.children, false)
+  return result?.kind === 'host' ? result.id : undefined
 }

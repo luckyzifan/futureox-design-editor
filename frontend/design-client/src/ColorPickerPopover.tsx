@@ -1578,10 +1578,10 @@ export function MacColorDialog({ trigger, focusOpacity, preview, portalContainer
     onPointerDownCapture={event => {
       if (!event.isPrimary || event.button !== 0) return
       const target = event.target as Element | null
-      if (target?.closest('.gradient-stop-thumb, [data-color-area], input[type="range"]')) {
+      if (target?.closest('.gradient-stop-thumb, [data-color-area], input[type="range"], .angle-dial')) {
         // Picker gestures own the keyboard so ⌘Z is a document undo rather than
         // native undo of the Hex field left focused before the drag.
-        if (target.closest('[data-color-area], input[type="range"]')) panel.current?.focus({ preventScroll: true })
+        if (target.closest('[data-color-area], input[type="range"], .angle-dial')) panel.current?.focus({ preventScroll: true })
         if (onGestureStartRef.current?.() === false) {
           event.stopPropagation()
           return
@@ -2700,6 +2700,9 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
         <AngleDial
           value={source.angle}
           label={tr('渐变角度旋钮')}
+          editor={editor}
+          historyLabel="渐变角度"
+          onGestureEnd={editor ? outcome => finishGesture(outcome) : undefined}
           onChange={angle => write(setGradientAngle(paintRef.current, angle, nodeSize))}
         />
         <span className="popover-gradient-angle-field">

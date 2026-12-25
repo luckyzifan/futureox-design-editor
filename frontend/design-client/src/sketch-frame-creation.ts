@@ -2,6 +2,7 @@ import { selectionLocalBounds } from './canvas-view'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, worldMatrix } from './geometry'
 import { isActiveSiblingMask } from './mask-crop'
 import type { Bounds, DesignDocument, Matrix } from './model'
+import { transformRepeatPivot } from './repeat-transforms'
 
 function boundsOverlap(a: Bounds, b: Bounds): boolean {
   return a.x < b.x + b.width + 1e-9 && a.x + a.width > b.x - 1e-9 &&
@@ -69,4 +70,45 @@ export function enclosedSketchFrameLayers(doc: DesignDocument, parentId: string,
     const transform = enclosed.get(id)
     return transform && !excluded.has(id) ? [{ id, transform }] : []
   })
+}
+
+const IDENTITY_MATRIX: Matrix = [1, 0, 0, 1, 0, 0]
+
+/** Reparent every enclosed sibling into a freshly drawn Section or Sketch
+ * Frame, translating both node transforms and any parent-space `repeat.pivot`
+ * into the new container's coordinate system (#6523). */
+export function adoptEnclosedFrameLayers(
+  document: DesignDocument,
+  source: DesignDocument,
+  containerId: string | undefined,
+  pageId: string,
+  frameId: string,
+) {
+  const frame = document.nodes[frameId]
+  const page = document.pages.find(item => item.id === pageId)
+  if (!frame || !page) return
+  const frameWorld = worldMatrix(document, frameId)
+  const adopted = enclosedSketchFrameLayers(
+    source,
+    containerId ?? pageId,
+    frameWorld,
+    frame.width,
+    frame.height,
+    frame.kind === 'section',
+  )
+  if (!adopted.length) return
+  const siblings = containerId ? document.nodes[containerId]?.children : page.children
+  if (!siblings) return
+  const oldParentWorld = containerId ? worldMatrix(source, containerId) : IDENTITY_MATRIX
+  const toFrame = multiply(inverse(frameWorld), oldParentWorld)
+  for (const { id, transform } of adopted) {
+    const at = siblings.indexOf(id)
+    if (at >= 0) siblings.splice(at, 1)
+    frame.children.push(id)
+    const child = document.nodes[id]
+    if (!child) continue
+    child.transform = transform
+    if (child.repeat) child.repeat = transformRepeatPivot(child.repeat, toFrame)
+    if (child.constraints) child.constraints = { ...child.constraints, referenceWidth: null, referenceHeight: null }
+  }
 }

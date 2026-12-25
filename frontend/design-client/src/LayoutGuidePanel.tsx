@@ -14,17 +14,18 @@ import { usePropertyText } from './property-interface-messages'
 import { propertyUnits } from './property-units'
 import { UnitNumberField } from './UnitNumberField'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
+import { inspectorPopoverScale, shouldYieldInspectorPopoverEscape } from './inspector-popover-placement'
 
-function GridFields({ grid, update, unitScale, editor, nodeId, index }: {
+function GridFields({ grid, update, unitScale, editor, nodeId, nodeIds, index }: {
   grid: LayoutGrid; update: (patch: Partial<LayoutGrid>) => void; unitScale: number
-  editor: Editor; nodeId: string; index: number
+  editor: Editor; nodeId: string; nodeIds?: readonly string[]; index: number
 }) {
   const { tr } = usePropertyText()
   const alignmentValue: NonNullable<LayoutGrid['alignment']> = grid.axis === 'uniform' && (grid.alignment === undefined || grid.alignment === 'stretch')
     ? 'start' : (grid.alignment ?? 'stretch')
   const path = (field: 'count' | 'sectionSize' | 'gutterSize' | 'offset' | 'color') => `layoutGrids.${index}.${field}`
   const numberSlot = (field: 'count' | 'sectionSize' | 'gutterSize' | 'offset', label: string, child: ReactNode) => (
-    <PropertyVariableSlot editor={editor} nodeId={nodeId} path={path(field)} kinds={['number']}
+    <PropertyVariableSlot editor={editor} nodeId={nodeId} nodeIds={nodeIds} path={path(field)} kinds={['number']}
       applyLabel={`应用${label}变量`} boundPrefix={{ zh: `${label}变量`, en: `${field} variable` }}
       unbindLabel={`解除${label}变量`} searchLabel="搜索布局网格变量" filterLabel="布局网格变量集合"
       listLabel="布局网格变量" emptyLabel="没有匹配的数值变量">{child}</PropertyVariableSlot>
@@ -82,7 +83,7 @@ function GridFields({ grid, update, unitScale, editor, nodeId, index }: {
         caption="不透明度"
         value={grid.opacity * 100} min={0} max={100} onChange={v => update({ opacity: v / 100 })} />
     </div>
-    <PropertyVariableSlot editor={editor} nodeId={nodeId} path={path('color')} kinds={['color']}
+    <PropertyVariableSlot editor={editor} nodeId={nodeId} nodeIds={nodeIds} path={path('color')} kinds={['color']}
       applyLabel="应用网格颜色变量" boundPrefix={{ zh: '网格颜色变量', en: 'Grid color variable' }}
       unbindLabel="解除网格颜色变量" searchLabel="搜索布局网格颜色变量" filterLabel="布局网格变量集合"
       listLabel="布局网格颜色变量" emptyLabel="没有匹配的颜色变量">
@@ -131,10 +132,11 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
     const place = () => {
       const rect = trigger.getBoundingClientRect()
       const host = trigger.closest('.properties-workspace')?.getBoundingClientRect()
+      const { scale, toCss, toSizeCss } = inspectorPopoverScale(panel)
       const gap = 8
       const rightLimit = Math.min(rect.left, host?.left ?? rect.left) - gap
       const available = Math.max(120, rightLimit - gap)
-      panel.style.maxWidth = `${available}px`
+      panel.style.maxWidth = `${toSizeCss(available)}px`
       // The popover reaches across the canvas bottom, so it must end above the
       // floating toolbar and the zoom pill there, and above the window edge,
       // instead of running flush into them (#4719). Longer content scrolls.
@@ -142,11 +144,12 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
         .flatMap(selector => [...document.querySelectorAll<HTMLElement>(selector)])
         .filter(element => element.getClientRects().length)
         .map(element => element.getBoundingClientRect().top)
-      const bottomLimit = Math.min(innerHeight - gap, ...(chrome.length ? [Math.min(...chrome) - gap] : []))
-      panel.style.maxHeight = `${Math.max(160, bottomLimit - gap)}px`
-      const width = panel.offsetWidth
-      panel.style.left = `${Math.max(gap, rightLimit - width)}px`
-      panel.style.top = `${Math.max(gap, Math.min(rect.top, bottomLimit - panel.offsetHeight))}px`
+      const bottomLimit = Math.min(window.innerHeight - gap, ...(chrome.length ? [Math.min(...chrome) - gap] : []))
+      panel.style.maxHeight = `${toSizeCss(Math.max(160, bottomLimit - gap))}px`
+      const visualWidth = panel.offsetWidth * scale
+      const visualHeight = panel.offsetHeight * scale
+      panel.style.left = `${toCss(Math.max(gap, rightLimit - visualWidth))}px`
+      panel.style.top = `${toCss(Math.max(gap, Math.min(rect.top, bottomLimit - visualHeight)))}px`
     }
     const outside = (event: PointerEvent) => {
       const target = event.target
@@ -158,8 +161,7 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
       if (commitPendingEdits(editor)) setActive(null)
     }
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
-      if (document.querySelector('[aria-modal="true"], .property-color-popover, .editable-context-menu, .canvas-context-menu')) return
+      if (shouldYieldInspectorPopoverEscape(event, { editor, panel })) return
       event.preventDefault()
       event.stopPropagation()
       close(true)
@@ -197,9 +199,10 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
   const addLabel = tr(compact ? '添加布局辅助线' : '添加布局网格')
   const add = <button type="button" aria-label={addLabel} title={addLabel} disabled={allLocked || targetFrames.every(item => frameGrids(item).length >= MAX_LAYOUT_GRIDS)}
     onClick={() => edit(current => current.length < MAX_LAYOUT_GRIDS ? [...current, defaultLayoutGrid()] : current, '添加布局网格')}><Plus size={16} /></button>
+  const targetIds = targetFrames.map(item => item.id)
   const fields = (value: LayoutGrid, index: number) => <GridFields grid={value}
     update={patch => update(index, patch)} unitScale={value.axis === 'row' ? units.y : units.x}
-    editor={editor} nodeId={frame.id} index={index} />
+    editor={editor} nodeId={frame.id} nodeIds={targetIds} index={index} />
   if (!compact) return <div className="layout-grid-list">
     <h4 id="layout-grid-settings" tabIndex={-1}>{tr('布局网格')} {add}</h4>
     {grids.map((value, index) => <fieldset key={index} className="layout-grid-editor" data-testid="layout-grid-editor" disabled={allLocked}>
@@ -238,7 +241,8 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
     {active && grid && <div ref={popover} id={popoverId} role="dialog" tabIndex={-1}
       aria-label={settings} className="layout-guide-popover"
       onKeyDown={event => {
-        if (event.key === 'Escape' && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); close(true) }
+        if (shouldYieldInspectorPopoverEscape(event.nativeEvent, { editor, panel: popover.current })) return
+        event.preventDefault(); event.stopPropagation(); close(true)
       }}>
       <div className="layout-guide-popover-heading">
         <strong>{settings}</strong>

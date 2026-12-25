@@ -116,7 +116,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
 import { gridOverlayCells, gridOverlayPlan } from './grid-overlay'
 import { canvasDropFrame, insideParentFrame, moveStructureChanged } from './canvas-drop'; import { autoLayoutDropPreview } from './auto-layout-drop'
-import { cancelCanvasCameraAnimation, clearSketchRoundedRectangleMode, clearSketchTriangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode, isSketchTriangleMode } from './editor-commands'
+import { cancelCanvasCameraAnimation, clearSketchRoundedRectangleMode, clearSketchTriangleMode, commitCanvasZoomToolGesture, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode, isSketchTriangleMode } from './editor-commands'
 import { opensDirectLayerPicker } from './layer-lock'
 import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pendingEditsChanged } from './pending-edits'
 import { MemoizedViewControls } from './ViewControls'
@@ -158,7 +158,7 @@ import { createShapeSeed, resolveShapeCreation, creationPointCount, creationTool
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
-import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCenterPoint, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientEndpoints, gradientHandleTransform, gradientOffsetAtLocal, gradientSupportsCrossAxis, lockVectorAngle, dragBlurEffectParameter, maxCornerRadius as maxRectCornerRadius, rectangleCornerTarget, setGradientAngle, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
+import { applyGradientHandleDrag, sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientOffsetAtLocal, gradientSupportsCrossAxis, dragBlurEffectParameter, maxCornerRadius as maxRectCornerRadius, rectangleCornerTarget, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { endGradientCanvasEdit, gradientCanvasEdit, handleGradientCanvasKey, selectGradientCanvasStop, subscribeGradientCanvasEdit, tryDeleteActiveGradientStop } from './gradient-canvas-edit'
 import { applyRememberedColorVariableToNewText } from './last-color-variable'
 import { tryDeleteActiveMaterialStop } from './canvas-material-stop-delete'
@@ -174,7 +174,7 @@ import { applySketchAnchorMode, applyVectorMarqueeRelease, enterVectorEditForSel
 import { useVectorEditState } from './vector-edit-state'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
-import { enclosedSketchFrameLayers } from './sketch-frame-creation'
+import { adoptEnclosedFrameLayers } from './sketch-frame-creation'
 import { isAlignmentCommand } from './alignment-availability'
 import { editablePointNetwork } from './editable-network'
 import { selectAllVectorAnchors, vectorEditChrome } from './figma-vector-edit'
@@ -609,6 +609,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!hold.used || editor.sessionGeneration !== hold.session || editor.state.tool !== 'zoom') return
     if (drag.current?.kind === 'zoom') drag.current.restoreToolAfterZoom = hold.previousTool
     else editor.set({ tool: hold.previousTool })
+  }
+  const restoreCancelledZoomTool = (draft: Drag | null) => {
+    const restore = draft?.kind === 'zoom' ? draft.restoreToolAfterZoom : undefined
+    if (restore && draft && editor.sessionGeneration === draft.session && editor.state.tool === 'zoom') {
+      editor.set({ tool: restore })
+    }
   }
   useEffect(() => () => releaseTemporaryZoom(), [editor])
   useLayoutEffect(() => {
@@ -1887,10 +1893,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const looseSelectionBox = useMemo(() => unionBounds(selected.map(e => e.bounds)), [selected])
   const zoom = displayView.zoom
   const resizeNode = selected.length === 1 ? state.doc.nodes[selected[0].id] : null
-  const hasSpatialSelection = useMemo(() => selected.some(entry => {
+  const hasSpatialSelection = useMemo(() => uiMode === 'figma' && selected.some(entry => {
     const doc = state.doc
     return [entry.id, ...entry.ancestors].some(id => doc.nodes[id]?.spatial?.pose?.visible || doc.nodes[id]?.spatial?.preserve3d)
-  }), [state.doc, selected])
+  }), [uiMode, state.doc, selected])
   const canOrient = !!resizeNode && !hasSpatialSelection
   const localSelection = useMemo(() => canOrient ? selectionLocalBounds(state.doc, resizeNode!.id) : null,
     [state.doc, resizeNode?.id, canOrient, geometryReady])
@@ -2173,7 +2179,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const canRotateSelection = !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
   const spatialId = state.selection.length === 1 ? state.selection[0] : undefined
   const shownSpatialDocument = displayedSnapshot?.document
-  const spatialControlsVisible = state.tool === 'select' && !selectionFeedback.readOnly &&
+  const spatialControlsVisible = uiMode === 'figma' && state.tool === 'select' && !selectionFeedback.readOnly &&
     !hideSelection && !hidePanChrome && !spaceHeld &&
     canTransform && !editingBlur && !nativeSource && !openingSource &&
     (!ownedDrag || !!(ownedDrag.spatial || ownedDrag.perspective))
@@ -2961,7 +2967,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const cancelOnly = !!drag.current || !!pencil.current || !!penRef.current || editor.state.tool !== 'select'
           || blurEditActive.current
         const cancelledDraft = drag.current, cancelledPencilPointerId = pencil.current?.input.pointerId
-        const cancellingBlurHandle = cancelledDraft?.kind === 'parameter' && (cancelledDraft.parameter === 'blurEndpoint' || cancelledDraft.parameter === 'blurStop' || cancelledDraft.parameter === 'zoomBlurCenter')
+        const cancellingBlurHandle = cancelledDraft?.kind === 'parameter' && (cancelledDraft.parameter === 'blurEndpoint' || cancelledDraft.parameter === 'blurStop' || cancelledDraft.parameter === 'blurAspect' || cancelledDraft.parameter === 'zoomBlurCenter')
+        zoomToolHold.current = null
         edgeAutoScroll.current.stop(); flushView()
         cancelPencil(true, ActionReason.escape)
         if (cancelledPencilPointerId !== undefined && host.current?.hasPointerCapture(cancelledPencilPointerId)) host.current.releasePointerCapture(cancelledPencilPointerId)
@@ -3280,7 +3287,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         releaseTemporaryZoom()
         return
       }
-      if (zoomToolHold.current && zoomToolHold.current.code === (e.code || e.key)) {
+      if (zoomToolHold.current && zoomToolHold.current.code === (e.code || e.key) && !shortcutTargetOwnsKeyboard(e.target)) {
         releaseZoomToolHold()
       }
       nudge.release(e.key)
@@ -3338,6 +3345,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       finishDragTrace(cancelledDraft, ActionOutcome.cancelled, ActionReason.sessionEnd)
       if (cancelledDraft?.gestureCursor && host.current?.style) host.current.style.cursor = ''
       drag.current = null
+      restoreCancelledZoomTool(cancelledDraft)
       setRubber(null); clearMoveGuides()
       hoverPoint.current = null
       setGradientKeyboardTarget(null)
@@ -3357,11 +3365,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // next touch draws instead of pairing with a phantom.
       touchContacts.current?.clear(); pinch.current = null; penContact.current = null
       if (recoveringMouseCapture.current && drag.current) cancelCapturedDrag(drag.current, ActionReason.sessionEnd)
-      closeKeyboardBox(); releaseTemporaryZoom(); releaseMarquee(); nudge.finish()
+      closeKeyboardBox(); releaseTemporaryZoom(); releaseZoomToolHold(); releaseMarquee(); nudge.finish()
     }
     const focus = (e: FocusEvent) => {
       if (e.target !== host.current) { closeKeyboardBox(); nudge.finish(); setGradientKeyboardTarget(null) }
-      if (shortcutTargetOwnsKeyboard(e.target)) { releaseTemporaryZoom(); releaseMarquee() }
+      if (shortcutTargetOwnsKeyboard(e.target)) { releaseTemporaryZoom(); releaseZoomToolHold(); releaseMarquee() }
     }
     const pointer = () => { nudge.finish() }
     const unsubscribeNudge = nudgePreference.subscribe(() => { nudge.finish() })
@@ -4104,6 +4112,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       ...(['rotate','pivot'].includes(dragKind)?{rotationCenter:originWorld(),originalPivot:{...origin.point}}:{}),
       ...(dragKind === 'rotate' && ids.length > 1 && dragBasis ? { initialRotation: figmaRotationDegrees(dragBasis) } : {}),
       node: nodeId ? { ...structuredClone(s.doc.nodes[nodeId]), ...(['vertex', 'handle', 'insert'].includes(dragKind) ? { network: editablePointNetwork(s.doc.nodes[nodeId], uiMode === 'sketch') } : {}) } : undefined,
+      ...(dragKind === 'handle' && (uiMode === 'sketch' ? e.metaKey : e.altKey) ? { penAltBreak: true } : {}),
       ...(insertSetup ? { insertSplit: insertSetup.network, insertNetwork: insertSetup.network, insertVertex: insertSetup.vertexId } : {}),
       vertex,
       vertices:vertex?(s.editingVertices?.includes(vertex)?[...s.editingVertices]:e.shiftKey?[...new Set([...(s.editingVertices||[]),vertex])]:[vertex]):undefined,
@@ -4855,33 +4864,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const fills = isStroke ? undefined : structuredClone(d.node.fills)
         const strokes = isStroke ? structuredClone(d.node.strokes) : undefined
         const fill = isStroke ? strokes?.[d.materialFill]?.paint : fills?.[d.materialFill]
-        if (fill && (d.parameter === 'gradientStart' || d.parameter === 'gradientCenter' || d.parameter === 'gradientEnd')) {
-          const localStart = apply(inverse(d.matrices[d.node.id]), d.start)
-          const delta = { x: local.x - localStart.x, y: local.y - localStart.y }
-          const handle = d.parameter === 'gradientStart' ? 'start' : d.parameter === 'gradientCenter' ? 'center' : 'end'
-          if (e.shiftKey && fill.kind === 'linear' && handle !== 'center') {
-            const ends = gradientEndpoints(d.node.width, d.node.height, fill.angle, fill.kind, fill.transform)
-            const originalPoint = handle === 'end' ? ends.end : ends.start
-            const anchor = handle === 'end' ? ends.start : ends.end
-            const locked = lockVectorAngle(anchor, { x: originalPoint.x + delta.x, y: originalPoint.y + delta.y }, 15)
-            delta.x = locked.x - originalPoint.x
-            delta.y = locked.y - originalPoint.y
-          }
-          const transform = gradientHandleTransform(fill, d.node.width, d.node.height, handle, delta)
-          if (transform) fill.transform = transform
-          else delete fill.transform
-        }
-        if (fill && d.parameter === 'gradientAngle') {
-          const center = gradientCenterPoint(d.node.width, d.node.height, fill.transform)
-          const relative = {
-            x: d.node.width / 2 + (local.x - center.x),
-            y: d.node.height / 2 + (local.y - center.y),
-          }
-          const nextAngle = gradientAngleFromLocal(d.node.width, d.node.height, relative, e.shiftKey, fill.angle, fill.kind)
-          const next = setGradientAngle(fill, nextAngle, { width: d.node.width, height: d.node.height })
-          fill.angle = next.angle
-          if (next.transform) fill.transform = next.transform
-          else delete fill.transform
+        if (fill && (d.parameter === 'gradientStart' || d.parameter === 'gradientCenter' || d.parameter === 'gradientEnd' || d.parameter === 'gradientAngle')) {
+          applyGradientHandleDrag(fill, d.node.width, d.node.height, d.parameter, local, apply(inverse(d.matrices[d.node.id]), d.start), e.shiftKey)
         }
         if (fill && d.parameter === 'gradientCross' && gradientSupportsCrossAxis(fill.kind)) {
           const transform = gradientEllipseTransform(d.node.width, d.node.height, fill.angle,
@@ -5012,7 +4996,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (d.kind === 'create' || d.kind === 'marquee' || d.kind==='zoom') {
       if (d.kind === 'create') {
         creationPointer(d, p)
-        d.screenDistance = Math.max(d.screenDistance || 0, distance(pointerScreen, d.screen))
+        d.screenDistance = Math.max(d.screenDistance || 0, distance(pointerScreen, worldToScreen(d.view, d.start)))
         updateCreation(d, { shift: e.shiftKey, alt: e.altKey })
       } else {
         if (d.kind === 'marquee' && space.current && d.spaceAnchor && d.spacePointer)
@@ -5292,6 +5276,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     finishDragTrace(draft, ActionOutcome.cancelled, reason)
     if (draft.gestureCursor && host.current?.style) host.current.style.cursor = ''
     drag.current = null
+    restoreCancelledZoomTool(draft)
     dropGestureFollow()
     restoreGpuOverlays()
     setActiveTransformKind(null)
@@ -5485,7 +5470,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     if (d.kind === 'create') {
       creationPointer(d, screenToWorld(d.view, release))
-      d.screenDistance = Math.max(d.screenDistance || 0, distance(release, d.screen))
+      d.screenDistance = Math.max(d.screenDistance || 0, distance(release, worldToScreen(d.view, d.start)))
       const n = updateCreation(d, { shift: e.shiftKey, alt: e.altKey }, true)!
       if (d.creationTool === 'graphic') n.name = locale === 'en' ? 'Graphic' : '图形'
       // A preset tool may name its layer before the drag (Triangle, Rounded
@@ -5549,19 +5534,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             }
           }
         }
-        if (wrapEnclosed) {
-          const frame = document.nodes[n.id]
-          const frameWorld = worldMatrix(document, n.id)
-          const adopted = enclosedSketchFrameLayers(source, containerId ?? page.id, frameWorld, frame.width, frame.height, frame.kind === 'section')
-          const siblings = containerId ? document.nodes[containerId].children : page.children
-          for (const { id, transform } of adopted) {
-            siblings.splice(siblings.indexOf(id), 1)
-            frame.children.push(id)
-            const child = document.nodes[id]
-            child.transform = transform
-            if (child.constraints) child.constraints = { ...child.constraints, referenceWidth: null, referenceHeight: null }
-          }
-        }
+        if (wrapEnclosed) adoptEnclosedFrameLayers(document, source, containerId, page.id, n.id)
         if (!containerId) breakOpenPageMaskChain(document, page.children, document.nodes[n.id])
       }, [n.id])
       if (created.status === 'committed') {
@@ -5591,8 +5564,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const nextView = !e.altKey && area.width*d.view.zoom>=3 && area.height*d.view.zoom>=3
         ? fitBounds(area,{width:size.width,height:size.height},{padding:0})
         : zoomAt(d.view,zoomStep(d.view.zoom,e.altKey?-1:1,uiMode),release)
-      const restoreTool = d.restoreToolAfterZoom
-      editor.set(restoreTool && editor.state.tool === 'zoom' ? { view: nextView, tool: restoreTool } : { view: nextView })
+      const prefs = interfacePreference.getSnapshot()
+      commitCanvasZoomToolGesture(editor, d.view, nextView, uiMode, d.restoreToolAfterZoom,
+        uiMode === 'sketch' && prefs.sketchAnimateZoom && !prefs.reducedMotion, prefs.sketchZoomBack)
     } else if (d.kind === 'marquee') {
       if (d.vectorMarquee) {
         const area = createBox(d.start, screenToWorld(d.view, release), false)
@@ -6173,6 +6147,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         editor.pointerScreen = null
         editor.hoverLayer(null, 'canvas', true)
         drag.current = null
+        restoreCancelledZoomTool(cancelledDraft)
         setActiveTransformKind(null); dropGestureFollow(); restoreGpuOverlays()
         setPanning(false)
         setRubber(null); clearMoveGuides()

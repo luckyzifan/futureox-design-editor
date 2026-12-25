@@ -179,7 +179,12 @@ export function previewVectorVertexDrag(
         handle = apply(localFromWorld, constrainToAngles(apply(matrix, anchor), pointerWorld))
       }
     }
-    const independent = uiMode === 'sketch' ? modifiers.metaKey : modifiers.altKey
+    const modifierIndependent = uiMode === 'sketch' ? modifiers.metaKey : modifiers.altKey
+    // Latch Alt/Cmd handle break for the remainder of the drag, matching the
+    // pen tool (`penAltBreak`), so releasing the modifier before pointerup does
+    // not snap the opposite handle back to mirrored symmetry (#6498).
+    if (modifierIndependent) drag.penAltBreak = true
+    const independent = modifierIndependent || !!drag.penAltBreak
     if (!drag.edge || !drag.control) return true
     const edited = dragBezierHandle(node.network, drag.edge, drag.control, handle, independent)
     const previous = node.network.edges.find(edge => edge.id === drag.edge)?.[drag.control]

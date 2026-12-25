@@ -204,12 +204,14 @@ export function crispScreenOutlinePath(
   width: number,
   height: number,
   stroke: number,
+  pad = 0,
 ): string {
   if (!(view.zoom > 0) || !Number.isFinite(view.x) || !Number.isFinite(view.y)) return ''
   const screen = points.map(point => ({ x: point.x * view.zoom + view.x, y: point.y * view.zoom + view.y }))
+  const clipPad = Math.max(8, stroke * 4, Number.isFinite(pad) && pad > 0 ? pad : 0)
   let path = ''
   for (let i = 0; i < screen.length; i++) {
-    const clipped = clipSegmentToViewport(screen[i], screen[(i + 1) % screen.length], width, height, Math.max(8, stroke * 4))
+    const clipped = clipSegmentToViewport(screen[i], screen[(i + 1) % screen.length], width, height, clipPad)
     if (!clipped) continue
     const quad = crispStrokeQuad(clipped.a, clipped.b, stroke)
     if (!quad) continue

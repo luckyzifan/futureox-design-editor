@@ -1,4 +1,5 @@
-import type { Editor, View } from './engine'
+import type { Editor, Tool, View } from './engine'
+import { recordSketchCanvasPosition } from './sketch-zoom-back'
 
 /** Eight display frames at 60 Hz, about 133 ms: enough context, never a wait. */
 export const CAMERA_ANIMATION_FRAMES = 8
@@ -7,7 +8,7 @@ export const CAMERA_ANIMATION_FRAMES = 8
  * 8 raw frames (half the duration on a 120 Hz panel) or stretching it on 30 Hz. */
 export const CAMERA_ANIMATION_DURATION_MS = (CAMERA_ANIMATION_FRAMES * 1000) / 60
 type Run = {
-  last: View; session: number; docId: string; page: string
+  last: View; target: View; session: number; docId: string; page: string
   startedAt: number; cancelled: boolean; scheduled: number | null; unsubscribe: () => void
 }
 const nowMs = () =>
@@ -41,6 +42,24 @@ export function cancelCanvasCameraAnimation(editor: Editor) {
   run.unsubscribe()
 }
 
+/** In-flight command animation destination for this editor's active session and
+ * page. Chaining rapid zoom commands from the target instead of the transient
+ * eased frame avoids swallowed presses, non-round zooms, and fractional zoom-back
+ * stack entries (#6565). */
+export function activeCanvasCameraTarget(editor: Editor): View | undefined {
+  const run = runs.get(editor)
+  if (!run || run.cancelled) return undefined
+  if (editor.sessionGeneration !== run.session || editor.state.doc.id !== run.docId || editor.state.page !== run.page) {
+    cancelCanvasCameraAnimation(editor)
+    return undefined
+  }
+  if (!same(editor.effectiveView(), run.last)) {
+    cancelCanvasCameraAnimation(editor)
+    return undefined
+  }
+  return { ...run.target }
+}
+
 /** Display-only transition toward a command camera. A wheel, pan, another
  * command, or a document/page switch takes the camera back without a fight.
  * Returns false when no frame scheduler exists so the caller can commit now. */
@@ -50,7 +69,7 @@ export function animateCanvasCamera(editor: Editor, target: View): boolean {
   cancelCanvasCameraAnimation(editor)
   if (same(from, target)) { editor.setViewFromCommand(target); return true }
   const run: Run = {
-    last: from, session: editor.sessionGeneration, docId: editor.state.doc.id, page: editor.state.page,
+    last: from, target: { ...target }, session: editor.sessionGeneration, docId: editor.state.doc.id, page: editor.state.page,
     startedAt: nowMs(), cancelled: false, scheduled: null, unsubscribe: () => {},
   }
   const ownsCamera = () =>
@@ -82,4 +101,24 @@ export function animateCanvasCamera(editor: Editor, target: View): boolean {
   run.unsubscribe = editor.subscribe(() => { if (!ownsCamera()) cancelCanvasCameraAnimation(editor) })
   run.scheduled = requestAnimationFrame(step)
   return true
+}
+
+/** Commit a Z-tool click or marquee zoom through the command camera pipeline
+ * (`setViewFromCommand` / Sketch zoom animation) and record Sketch Zoom Back
+ * when zooming in (#6565). */
+export function commitCanvasZoomToolGesture(
+  editor: Editor,
+  startView: View,
+  nextView: View,
+  uiMode: 'figma' | 'sketch',
+  restoreTool?: Tool,
+  animated = false,
+  recordZoomBack = false,
+) {
+  if (restoreTool && editor.state.tool === 'zoom') editor.set({ tool: restoreTool })
+  if (uiMode === 'sketch' && recordZoomBack && nextView.zoom > startView.zoom) {
+    recordSketchCanvasPosition(editor, startView)
+  }
+  if (animated && animateCanvasCamera(editor, nextView)) return
+  editor.setViewFromCommand(nextView)
 }
