@@ -93,8 +93,14 @@ test('Sketch glass hides the ineffective light angle control and keeps Specular 
   vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({ left: 100, top: 100, right: 124, bottom: 124, width: 24, height: 24, x: 100, y: 100, toJSON() {} } as DOMRect)
   await act(async () => { trigger.click() })
 
-  const material = document.querySelector<HTMLSelectElement>('select[aria-label="Glass material"]')!
-  expect(material.value).toBe('clear')
+  const material = document.querySelector<HTMLButtonElement>('button[role="combobox"][aria-label="Glass material"]')
+  expect(material).not.toBeNull()
+  expect(material!.dataset.value).toBe('clear')
+  await act(async () => { material!.click() })
+  const clear = document.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="Glass material"] [role="option"][data-value="clear"]')
+  expect(clear).not.toBeNull()
+  await act(async () => { clear!.click() })
+  expect(latest.glass?.material).toBe('clear')
   expect(document.querySelector('[aria-label="Light angle"]')).toBeNull()
   expect(document.querySelector('[aria-label="Light angle dial"]')).toBeNull()
   const specular = document.querySelector<HTMLInputElement>('input[aria-label="Specular %"]')!
