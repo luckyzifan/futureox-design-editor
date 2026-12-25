@@ -216,6 +216,16 @@ test('sketch color row selects referenced layers without rewriting color or hist
   expect(JSON.stringify(colorFacts(editor.state.doc))).toBe(beforeColors)
   expect(new Set(treeSelected())).toEqual(new Set(expected))
   expect(mount.querySelector(`[data-layer-id="${layers.frame.id}"]`)?.getAttribute('aria-selected')).toBe('false')
+  // Sketch starts in Focus Mode, which omits unrelated roots entirely once
+  // the color action selects children of one frame. Reveal all layers using
+  // the real control before asserting their explicit unselected state.
+  expect(mount.querySelector(`[data-layer-id="${layers.outside.id}"]`)).toBeNull()
+  const closeFocus = mount.querySelector<HTMLButtonElement>('button[aria-label="关闭聚焦模式"]')
+  expect(closeFocus).not.toBeNull()
+  await click(closeFocus!)
+  expect(editor.state.selection).toEqual(expected)
+  expect(editor.state.doc).toBe(authored)
+  expect(editor.state.version).toBe(version)
   expect(mount.querySelector(`[data-layer-id="${layers.outside.id}"]`)?.getAttribute('aria-selected')).toBe('false')
   expect(mount.querySelector(`[data-layer-id="${layers.other.id}"]`)?.getAttribute('aria-selected')).toBe('false')
   expect(mount.querySelector(`[data-layer-id="${layers.hidden.id}"]`)?.className).toContain('hidden-layer')
