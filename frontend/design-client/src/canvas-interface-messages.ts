@@ -127,6 +127,7 @@ export const canvasCommandEnglish: Readonly<Record<string, string>> = {
 const figmaCommandEnglish: Readonly<Record<string, string>> = {
   'flatten-to-bitmap': 'Rasterize Selection',
   'select-matching': 'Select all with…',
+  'toggle-multi-edit-variants': 'Multi-edit variants',
   'select-properties': 'Select all with same properties',
   'select-fill': 'Select all with same fill',
   'select-stroke': 'Select all with same stroke',

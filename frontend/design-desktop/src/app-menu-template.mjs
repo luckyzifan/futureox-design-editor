@@ -333,6 +333,8 @@ export function buildApplicationMenuTemplate({
         { type: 'separator' },
         { label: 'Create Component', accelerator: 'CmdOrCtrl+Alt+K', registerAccelerator: false, click: () => sendCommand('create-component') },
         { label: 'Create Component Set', click: () => sendCommand('combine-variants') },
+        { label: 'Multi-edit variants', accelerator: 'Q', registerAccelerator: false, click: () => sendCommand('toggle-multi-edit-variants') },
+        { label: 'Check designs', click: () => sendCommand('check-designs') },
         { id: 'editor-detach-instance', label: 'Detach Instance', accelerator: 'CmdOrCtrl+Alt+B', registerAccelerator: false, click: () => sendCommand('detach-instance') },
         { label: 'Go to Main Component', click: () => sendCommand('go-to-main-component') },
         { label: 'Reset All Changes', click: () => sendCommand('reset-instance') },

@@ -143,6 +143,7 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'duplicate-behind': ['在后方复制', 'Duplicate behind'],
   'paste-properties-no-corners': ['粘贴样式而不保留角', 'Paste Style without Corners'],
   'go-to-main-component': ['跳转到主组件', 'Go to main component'],
+  'toggle-multi-edit-variants': ['同步编辑变体', 'Multi-edit variants'],
   'auto-pin-selection': ['自动固定选区约束', 'Auto-pin selection'],
   'auto-pin-contents': ['自动固定内容约束', 'Auto-pin contents'],
   'decrease-font-size': ['减小字号', 'Decrease font size'],

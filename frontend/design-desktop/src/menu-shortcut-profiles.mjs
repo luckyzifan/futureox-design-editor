@@ -84,6 +84,7 @@ const PATH_COMMANDS = {
   "Object > Detach Instance": "detach-instance",
   "Object > Collapse Layers": "sketch-collapse-layers",
   "Object > Create Component": "create-component",
+  "Object > Multi-edit variants": "toggle-multi-edit-variants",
   "Object > Flatten": "flatten",
   "Object > Frame Selection": "frame-selection",
   "Object > Outline Stroke": "outline-stroke",
@@ -245,6 +246,7 @@ const DECOUPLED_COMBOS = {
     "figma-run-last-plugin": null,
     "toggle-layout-guides": "Ctrl+L",
     "create-component": "Mod+Y",
+    "toggle-multi-edit-variants": null,
     "select-matching": "Mod+Shift+M",
     "select-inverse": null,
     "sketch-collapse-layers": null
@@ -353,6 +355,7 @@ const DECOUPLED_COMBOS = {
     "figma-run-last-plugin": null,
     "toggle-layout-guides": "Alt+L",
     "create-component": "Mod+Alt+K",
+    "toggle-multi-edit-variants": null,
     "select-matching": "Mod+Shift+M",
     "select-inverse": null,
     "sketch-collapse-layers": null

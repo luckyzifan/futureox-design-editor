@@ -484,6 +484,7 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
     tools.delete('set-tool-brush')
     tools.delete('set-tool-code-block')
     tools.set('set-tool-paint-bucket', 'B')
+    tools.set('set-tool-vector-lasso', 'Q')
   } else if (figmaMode && !figmaDraw) {
     tools.delete('set-tool-brush')
     tools.set('set-tool-code-block', 'B')
@@ -496,6 +497,10 @@ export function shortcutBindings(context: ShortcutContext, overridesOverride?: S
     // the canvas. It stays out of the Design layout, which has no such tool.
     tools.set('set-tool-width', 'Shift+W')
   }
+  // Standard Figma Design reserves Q for the contextual Multi-edit variants
+  // toggle; Draw and vector editing keep Q on the vector lasso.
+  if (figmaMode && layout.uiMode !== 'sketch' && !figmaDraw && !figmaDev && !layout.vectorEdit)
+    bindings.push({ command: 'toggle-multi-edit-variants', combo: 'Q', physicalCode: 'KeyQ' })
   if (figmaMode && figmaDev) {
     tools.set('set-tool-annotate', 'Y')
     for (const command of [...tools.keys()]) {
@@ -1057,6 +1062,7 @@ function matchesResolved(event: ShortcutKey, { binding, key, meta, ctrl, alt, sh
   if (/^\d$/.test(key) && shift && event.code === `Digit${key}`) return true
   // Shift+/ produces "?" on US keyboards. Match the Slash key, not every "?".
   if (key === '/' && shift && event.code === 'Slash') return true
+  if (command === 'toggle-multi-edit-variants' && physicalCode && event.code && event.code !== physicalCode) return false
   if (event.key.toLowerCase() === key.toLowerCase()) return true
   // The Mac desktop used KeyA for Figma's Option+Command+A even when
   // the keyboard layout supplies a different Option character.

@@ -532,6 +532,8 @@ const figmaMenus: AppMenu[] = [
       cmd('auto-layout', '添加自动布局', 'Add Auto Layout', 'auto-layout'),
       cmd('create-component', '创建组件', 'Create Component', 'create-component'),
       cmd('combine-variants', '创建组件集', 'Create Component Set', 'combine-variants'),
+      cmd('toggle-multi-edit-variants', '同步编辑变体', 'Multi-edit variants', 'toggle-multi-edit-variants'),
+      cmd('check-designs', '检查设计', 'Check designs', 'check-designs'),
       cmd('detach-instance', '分离实例', 'Detach Instance', 'detach-instance'),
       cmd('go-to-main-component', '转到主组件', 'Go to Main Component', 'go-to-main-component'),
       cmd('reset-instance', '重置所有更改', 'Reset All Changes', 'reset-instance'),
