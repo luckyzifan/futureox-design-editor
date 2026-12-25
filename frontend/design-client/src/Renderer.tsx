@@ -812,7 +812,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                 data-edit-node={id}
                 mask={fadeBox ? `url(#fade-${id})` : undefined}
                 transform={matrixString(n.transform)}
-                opacity={fadeBox ? 1 : n.opacity}
+                opacity={n.opacity}
                 style={{
                   mixBlendMode: cssBlend(n.blend),
                   isolation: n.blend === 'pass-through' ? 'auto' : 'isolate',

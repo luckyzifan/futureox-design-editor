@@ -2927,6 +2927,14 @@ footer button {
   color: inherit; font-size: 14px; line-height: 1;
 }
 .editor-shell > footer .footer-notice-dismiss:hover { background: var(--workspace-hover); }
+.editor-shell > footer .footer-notice-action { pointer-events: auto; color: var(--workspace-accent); white-space: nowrap; }
+.editor-shell > footer .footer-notice-countdown {
+  display: block; position: absolute; left: 8px; right: 8px; bottom: 1px; height: 2px;
+  overflow: hidden; border-radius: 1px; pointer-events: none;
+}
+.editor-shell > footer .footer-notice-countdown i {
+  display: block; height: 100%; background: var(--workspace-accent, #0d99ff); border-radius: inherit;
+}
 .editor-shell > footer[data-dismiss="true"] { pointer-events: auto; }
 .editor-shell > footer[data-dismiss="true"]:hover { animation-play-state: paused; }
 .editor-shell > footer[hidden] { display: none !important; }

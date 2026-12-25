@@ -774,7 +774,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         trace.result(editor.state.version !== revision ? ActionOutcome.committed : ActionOutcome.unchanged)
         const actionable = actionableImportWarnings(imported.warnings)
         setImportReport(actionable.length ? { documentId: editor.state.doc.id, warnings: actionable, ...(imported.droppedOccurrences !== undefined ? { droppedOccurrences: imported.droppedOccurrences } : {}) } : null)
-        editor.notify(`已追加 ${roots.length} 组内容，可整体拖动；撤销可移除此轮导入`, { key: 'importedGroupsAppended', count: roots.length })
+        editor.notify(`已追加 ${roots.length} 组内容，可整体拖动；撤销可移除此轮导入`, { key: 'importedGroupsAppended', count: roots.length, nodeIds: roots })
         return true
       }
       return await open(document, imported.warnings, imported.droppedOccurrences)
