@@ -1,6 +1,17 @@
 import type { Bounds, DesignDocument, Matrix, Point } from './model'
 import { apply, type SceneEntry } from './geometry'
-import { DISTANCE_PILL_FONT_SIZE, DISTANCE_PILL_TEXT, spacingDiagram, type Measurement, type SpacingPill } from './canvas-measurements'
+import {
+  DISTANCE_PILL_BASELINE_LEAD,
+  DISTANCE_PILL_EXTRA_HEIGHT,
+  DISTANCE_PILL_FONT_SIZE,
+  DISTANCE_PILL_GAP,
+  DISTANCE_PILL_PAD_X,
+  DISTANCE_PILL_TEXT,
+  selectionChromeChipWidth,
+  spacingDiagram,
+  type Measurement,
+  type SpacingPill,
+} from './canvas-measurements'
 import { avoidSelectionSizePillText, selectionSizeLabel, selectionSizePillLayout, selectionSizePillTextBounds } from './selection-size-label'
 import { selectionOutlineMembers } from './selection-outline'
 import { SELECTION_BLUE, SIZE_PILL_TEXT, SKETCH_SELECTION } from './selection-blue'
@@ -60,17 +71,70 @@ export type CanvasOverlayInputs = {
  * Never infer that two targets are equivalent from their endpoints alone. */
 export { selectionChromeChipWidth } from './canvas-measurements'
 
-/** Map local redline points into world space. The distance label stays in the
- * owner's design units, matching Figma's measurement inside a rotated frame. */
+/** Map local redline points, orientations, and pill offsets into world space.
+ * The distance label stays in the owner's design units, matching Figma's
+ * measurement inside a rotated frame while keeping endcap ticks perpendicular
+ * and pills clear of the rotated line. */
 function transformDiagram(
   diagram: { lines: Measurement[]; pills: SpacingPill[] },
   transform: Matrix | undefined,
 ) {
   if (!transform) return diagram
-  return {
-    lines: diagram.lines.map(line => ({ ...line, from: apply(transform, line.from), to: apply(transform, line.to) })),
-    pills: diagram.pills.map(pill => ({ ...pill, anchor: apply(transform, pill.anchor) })),
+  const [a, b, c, d] = transform
+  const axisAlignedPositive = Math.abs(b) <= 1e-6 && Math.abs(c) <= 1e-6 && a > 0 && d > 0
+  const lines = diagram.lines.map(line => {
+    const from = apply(transform, line.from)
+    const to = apply(transform, line.to)
+    if (axisAlignedPositive) return { ...line, from, to }
+    let dx = to.x - from.x
+    let dy = to.y - from.y
+    let len = Math.hypot(dx, dy)
+    if (!(len > 1e-9)) {
+      dx = line.axis === 'horizontal' ? a : c
+      dy = line.axis === 'horizontal' ? b : d
+      len = Math.hypot(dx, dy)
+    }
+    const axis: Measurement['axis'] = Math.abs(dx) >= Math.abs(dy) ? 'horizontal' : 'vertical'
+    const normal = len > 1e-9 ? { x: (-dy / len) || 0, y: (dx / len) || 0 } : undefined
+    return { ...line, from, to, axis, ...(normal ? { normal } : {}) }
+  })
+  if (axisAlignedPositive) {
+    return {
+      lines,
+      pills: diagram.pills.map(pill => ({ ...pill, anchor: apply(transform, pill.anchor) })),
+    }
   }
+  const det = a * d - b * c
+  const normalSign = det < 0 ? -1 : 1
+  const baselineFromTop = DISTANCE_PILL_FONT_SIZE + DISTANCE_PILL_BASELINE_LEAD
+  const boxH = DISTANCE_PILL_FONT_SIZE + DISTANCE_PILL_EXTRA_HEIGHT
+  const baselineShift = baselineFromTop - boxH / 2
+  const pills = diagram.pills.map(pill => {
+    const anchor = apply(transform, pill.anchor)
+    const localOffset = pill.offset
+    const localCenterY = Math.abs(localOffset.x) > 1e-6 && Math.abs(localOffset.y - baselineShift) < 1e-3
+      ? 0
+      : localOffset.y
+    // Transform the local perpendicular direction via the signed cofactor matrix
+    // so rotated, flipped, or sheared frames keep pills perpendicular to the line.
+    let vx = normalSign * (d * localOffset.x - b * localCenterY)
+    let vy = normalSign * (-c * localOffset.x + a * localCenterY)
+    const vLen = Math.hypot(vx, vy)
+    if (!(vLen > 1e-9)) return { ...pill, anchor }
+    vx /= vLen
+    vy /= vLen
+    const boxW = selectionChromeChipWidth(pill.text, DISTANCE_PILL_FONT_SIZE) + DISTANCE_PILL_PAD_X * 2
+    const clearance = Math.abs(vx) * (boxW / 2) + Math.abs(vy) * (boxH / 2) + DISTANCE_PILL_GAP
+    return {
+      ...pill,
+      anchor,
+      offset: {
+        x: (vx * clearance) || 0,
+        y: (vy * clearance + baselineShift) || 0,
+      },
+    }
+  })
+  return { lines, pills }
 }
 
 export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMembers?: ReturnType<typeof selectionOutlineMembers>): CanvasOverlayContext {

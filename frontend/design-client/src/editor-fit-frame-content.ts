@@ -59,7 +59,10 @@ export function executeFitFrameContent(
       const target = draft.nodes[frame.id]
       target.width = width
       target.height = height
-      if (dx || dy) target.transform = [target.transform[0], target.transform[1], target.transform[2], target.transform[3], target.transform[4] + dx, target.transform[5] + dy]
+      if (dx || dy) {
+        const origin = apply(target.transform, { x: dx, y: dy })
+        target.transform = [target.transform[0], target.transform[1], target.transform[2], target.transform[3], origin.x, origin.y]
+      }
       const instance = target.instance
       const root = instance?.overrides.$root
       if (instance && root) {

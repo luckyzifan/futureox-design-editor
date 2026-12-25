@@ -15,7 +15,7 @@ export type CanvasGuide = { axis:'x'|'y'; position:number; start:number; end:num
 export type SelectionMemberOverlay = { corners: Point[]; reference?: boolean }
 export type CanvasOverlay = { selection?: { corners: Point[]; handles: boolean; owners?: string[]; uiMode?: UiMode; chrome?: 'component-set' | 'mask'; accent?: 'component'; graphic?: boolean; members?: SelectionMemberOverlay[] }; pixelGrid: boolean
   guides?: readonly CanvasGuide[]; crispMeasurements?: boolean; measureColor?: string
-  labels?: CanvasLabel[]; measurements?: {from:Point;to:Point;axis?:MeasurementAxis;tick?:boolean;dash?:boolean}[]; transforms?:Record<string,Matrix> }
+  labels?: CanvasLabel[]; measurements?: {from:Point;to:Point;axis?:MeasurementAxis;tick?:boolean;dash?:boolean;normal?:Point}[]; transforms?:Record<string,Matrix> }
 const blue = srgbUnit(SELECTION_BLUE), sketchAccent = srgbUnit(SKETCH_SELECTION), handleBorder = srgbUnit(SKETCH_HANDLE_BORDER), white = [1, 1, 1, 1], spacingRed = srgbUnit(SPACING_RED),
   alignmentGuide = srgbUnit(ALIGNMENT_GUIDE), componentPurple = srgbUnit(COMPONENT_PURPLE), maskGreen = srgbUnit(MASK_OUTLINE_GREEN)
 const parsedOverlayColors = new Map<string, readonly [number, number, number, number] | null>()
@@ -440,7 +440,7 @@ function writeOverlayVertices(sink: VertexSink, overlay: CanvasOverlay, view: Ca
       dashedSegment(a, b, 7, 4, 1, measurementColor, false)
     } else {
       measurementLine(a, b, 1, measurementColor)
-      if (measurement.axis && measurement.tick !== false) for (const [start, end] of measurementTicks({ from: measurement.from, to: measurement.to, axis: measurement.axis }, view.zoom))
+      if (measurement.tick !== false && (measurement.axis || measurement.normal)) for (const [start, end] of measurementTicks({ from: measurement.from, to: measurement.to, axis: measurement.axis ?? 'horizontal', normal: measurement.normal }, view.zoom))
         measurementLine(project(start), project(end), 1, measurementColor)
     }
   }

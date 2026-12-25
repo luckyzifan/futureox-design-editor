@@ -1,22 +1,48 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
 import type { AutoLayout } from './model'
 
-export type SketchPaddingState = { individual: boolean; link: boolean }
+export type SketchPaddingState = { readonly individual: boolean; readonly link: boolean }
 
-const stores = new WeakMap<Editor, Map<string, SketchPaddingState>>()
+const UNPAIRED: SketchPaddingState = Object.freeze({ individual: false, link: false })
+const INDIVIDUAL: SketchPaddingState = Object.freeze({ individual: true, link: false })
+const LINKED: SketchPaddingState = Object.freeze({ individual: false, link: true })
+
+type EditorPaddingStore = { session: number; map: Map<string, SketchPaddingState> }
+
+const stores = new WeakMap<Editor, EditorPaddingStore>()
 const listeners = new WeakMap<Editor, Set<() => void>>()
 
-export function deriveSketchPaddingState(layout: AutoLayout | undefined): SketchPaddingState {
-  if (!layout) return { individual: false, link: false }
-  const [top, right, bottom, left] = layout.padding
-  return { individual: top !== bottom || right !== left, link: false }
+function canonicalState(state: SketchPaddingState): SketchPaddingState {
+  if (state.individual) return INDIVIDUAL
+  return state.link ? LINKED : UNPAIRED
 }
 
-function storeFor(editor: Editor) {
-  let store = stores.get(editor)
-  if (!store) { store = new Map(); stores.set(editor, store) }
-  return store
+export function deriveSketchPaddingState(layout: AutoLayout | undefined): SketchPaddingState {
+  if (!layout || layout.mode === 'none') return UNPAIRED
+  const [top, right, bottom, left] = layout.padding
+  return top !== bottom || right !== left ? INDIVIDUAL : UNPAIRED
+}
+
+export function reconcileSketchPaddingState(
+  state: SketchPaddingState,
+  layout: AutoLayout | undefined,
+): SketchPaddingState {
+  if (!layout || layout.mode === 'none') return UNPAIRED
+  const [top, right, bottom, left] = layout.padding
+  if (top !== bottom || right !== left) return INDIVIDUAL
+  if (state.link && top !== right) return UNPAIRED
+  return canonicalState(state)
+}
+
+function storeFor(editor: Editor): Map<string, SketchPaddingState> {
+  const session = editor.sessionGeneration
+  let entry = stores.get(editor)
+  if (!entry || entry.session !== session) {
+    entry = { session, map: new Map() }
+    stores.set(editor, entry)
+  }
+  return entry.map
 }
 
 export function getSketchPaddingState(
@@ -25,12 +51,17 @@ export function getSketchPaddingState(
   layout: AutoLayout | undefined,
 ): SketchPaddingState {
   const store = storeFor(editor)
-  let state = store.get(nodeId)
-  if (!state) {
-    state = deriveSketchPaddingState(layout)
-    store.set(nodeId, state)
+  const liveLayout = editor.state?.doc?.nodes?.[nodeId]?.layout ?? layout
+  if (!liveLayout || liveLayout.mode === 'none') {
+    store.delete(nodeId)
+    return UNPAIRED
   }
-  return state
+  const current = store.get(nodeId)
+  const resolved = current
+    ? reconcileSketchPaddingState(current, liveLayout)
+    : deriveSketchPaddingState(liveLayout)
+  if (resolved !== current) store.set(nodeId, resolved)
+  return resolved
 }
 
 export function setSketchPaddingState(
@@ -39,9 +70,10 @@ export function setSketchPaddingState(
   state: SketchPaddingState,
 ): void {
   const store = storeFor(editor)
+  const normalized = canonicalState(state)
   const current = store.get(nodeId)
-  if (current && current.individual === state.individual && current.link === state.link) return
-  store.set(nodeId, state)
+  if (current === normalized) return
+  store.set(nodeId, normalized)
   for (const listener of [...(listeners.get(editor) ?? [])]) listener()
 }
 
@@ -61,16 +93,17 @@ export function useSketchPaddingState(
   nodeId: string | undefined,
   layout: AutoLayout | undefined,
 ): SketchPaddingState {
-  // Standalone callers (without an Editor) still need a cached snapshot.
-  const fallback = useMemo(
-    () => deriveSketchPaddingState(layout),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [layout?.padding[0], layout?.padding[1], layout?.padding[2], layout?.padding[3]],
-  )
-  const subscribe = useCallback((listener: () => void) =>
-    editor && nodeId ? subscribeSketchPaddingState(editor, listener) : () => {}, [editor, nodeId])
+  const subscribe = useCallback((listener: () => void) => {
+    if (!editor || !nodeId) return () => {}
+    const unsubMode = subscribeSketchPaddingState(editor, listener)
+    const unsubEditor = typeof editor.subscribe === 'function' ? editor.subscribe(listener) : undefined
+    return () => {
+      unsubMode()
+      unsubEditor?.()
+    }
+  }, [editor, nodeId])
   const snapshot = () => editor && nodeId
     ? getSketchPaddingState(editor, nodeId, layout)
-    : fallback
+    : deriveSketchPaddingState(layout)
   return useSyncExternalStore(subscribe, snapshot, snapshot)
 }

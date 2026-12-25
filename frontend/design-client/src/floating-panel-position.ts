@@ -187,10 +187,15 @@ type ActiveDrag = {
  * to the current viewport during drags, reads and resizes so the panel header
  * never becomes unreachable.
  */
-export function useFloatingPanelOffset(key: string, autoDocked = false) {
+export function useFloatingPanelOffset(key: string, anchorOrAutoDocked?: boolean | { left: number; top: number }) {
+  const autoDocked = anchorOrAutoDocked === true
+  const anchor = typeof anchorOrAutoDocked === 'object' && anchorOrAutoDocked !== null ? anchorOrAutoDocked : undefined
   const [offset, setOffset] = useState<FloatingPanelOffset>(() => readFloatingPanelOffset(key))
+  const [resizeGeneration, setResizeGeneration] = useState(0)
   const offsetRef = useRef(offset)
   offsetRef.current = offset
+  const hasAnchorRef = useRef(anchor !== undefined)
+  hasAnchorRef.current = anchor !== undefined
   const [panelElement, setPanelElement] = useState<HTMLElement | null>(null)
   const panelRef = useRef<HTMLElement | null>(null)
   panelRef.current = panelElement
@@ -216,7 +221,7 @@ export function useFloatingPanelOffset(key: string, autoDocked = false) {
     const current = offsetRef.current
     // The dock computes its own viewport-safe base. Never pin a zero/manual-free
     // offset to the previous base when resize and dock placement race.
-    if (autoDocked && !drag.current && sameOffset(current, { x: 0, y: 0 })) return
+    if ((autoDocked || !geometry) && !drag.current && sameOffset(current, { x: 0, y: 0 })) return
     const next = geometry ? clampGeometry(geometry, current) : clampPanelOffset(panel, current)
     if (sameOffset(next, current)) return
     offsetRef.current = next
@@ -226,11 +231,16 @@ export function useFloatingPanelOffset(key: string, autoDocked = false) {
 
   // Keep the initial persisted offset inside the viewport once the panel DOM
   // (and its real size) is available, and re-verify after layout changes such
-  // as a resize or a consumer repositioning its own base anchor.
+  // as a resize or a consumer repositioning its own base anchor. An undragged
+  // ({0, 0}) docked panel stays owned by its consumer anchor and never invents
+  // a synthetic drag offset during viewport resizes.
   useLayoutEffect(() => {
     if (!panelElement || drag.current) return
     const current = offsetRef.current
-    if (autoDocked && sameOffset(current, { x: 0, y: 0 })) return
+    if (sameOffset(current, { x: 0, y: 0 })) {
+      if (!autoDocked && !persistedOffsetMatches(key, current)) saveFloatingPanelOffset(key, current)
+      return
+    }
     const geometry = panelGeometry(panelElement, current)
     if (!geometry) {
       if (!persistedOffsetMatches(key, current)) saveFloatingPanelOffset(key, current)
@@ -258,12 +268,18 @@ export function useFloatingPanelOffset(key: string, autoDocked = false) {
     } else if (!persistedOffsetMatches(key, next)) {
       saveFloatingPanelOffset(key, next)
     }
-  }, [panelElement, key, offset.x, offset.y, autoDocked])
+  }, [panelElement, key, offset.x, offset.y, autoDocked, anchor?.left, anchor?.top, resizeGeneration])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
     const onResize = () => {
       const active = drag.current
+      if (!active && sameOffset(offsetRef.current, { x: 0, y: 0 })) return
+      if (!active && hasAnchorRef.current) {
+        // Defer clamping until React commits the consumer's updated dock anchor.
+        setResizeGeneration(generation => generation + 1)
+        return
+      }
       const panel = panelRef.current ?? resolvePanel(handleRef.current)
       if (!panel) return
       commitClamped(panel, active?.geometry ?? null, true)
