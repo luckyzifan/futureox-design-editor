@@ -3480,6 +3480,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     pinch.current = { ids, from: pair, base: pendingBase() }
     capturePointerIds(host.current, ids)
   }
+  function replayDragMove() {
+    const i = drag.current?.lastInput
+    if (i) moveCallback.current({ pointerId: i.pointerId, clientX: i.clientX, clientY: i.clientY, button: i.button, buttons: i.buttons, pointerType: i.pointerType, shiftKey: i.shiftKey, altKey: i.altKey, ctrlKey: i.ctrlKey, metaKey: i.metaKey } as React.PointerEvent)
+  }
   /** Returns true when this finger move drove the pinch camera. */
   function gesturePointerMove(e: React.PointerEvent): boolean {
     const contacts = touchContacts.current
@@ -3489,13 +3493,22 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!gesture || !gesture.ids.includes(e.pointerId)) return false
     const pair = contacts.pair()
     if (!pair) return false
-    const next = pinchCamera(gesture.base, gesture.from, pair)
-    if (next.zoom !== editor.effectiveView().zoom) {
+    const previous = editor.effectiveView(), next = pinchCamera(gesture.base, gesture.from, pair)
+    if (next.zoom !== previous.zoom) {
       const anchor = pairCentroid(pair)
       overviewAnchor.current = { x: (anchor.x - next.x) / next.zoom, y: (anchor.y - next.y) / next.zoom }
     }
+    const active = drag.current, cameraMoved = next.x !== previous.x || next.y !== previous.y || next.zoom !== previous.zoom
+    if (active && cameraMoved) {
+      if (active.kind === 'pan') active.view = { ...next, x: active.view.x + (next.x - previous.x), y: active.view.y + (next.y - previous.y) }
+      else if (active.kind !== 'zoom') {
+        active.view = next; if (gestureFollow.current) keepGpuGesture(active)
+        if (next.zoom !== previous.zoom) { retainedMove.current?.restore(); restoreGpuOverlays() }
+      }
+    }
     recordNavigationInput(editor, { deltaX: -(next.x - gesture.base.x), deltaY: -(next.y - gesture.base.y), deltaMode: 0 }, size, next, true)
     scheduleView(next)
+    if (active && cameraMoved && active.kind !== 'pan' && active.kind !== 'zoom' && (active.moved || (active.kind !== 'move' && active.sampledMovement))) replayDragMove()
     return true
   }
   /** Remove a finger contact. A pinch that loses one of its pair continues with
@@ -5163,9 +5176,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const edgeAutoScroll = useRef(createCanvasEdgeAutoScroll(() => {
     const active = drag.current, delta = active && EDGE_SCROLL_DRAG_KINDS.has(active.kind) && active.lastScreen && active.lastInput ? edgeAutoScrollDelta(active.lastScreen, sizeRef.current) : null
     if (!active || !delta || !active.lastInput) return false
-    const nextView = panCameraByDelta(displayViewRef.current, delta), i = active.lastInput
+    const nextView = panCameraByDelta(pendingBase(), delta)
     active.view = nextView; displayViewRef.current = nextView; if (gestureFollow.current) keepGpuGesture(active); scheduleView(nextView)
-    moveCallback.current({ pointerId: i.pointerId, clientX: i.clientX, clientY: i.clientY, button: i.button, buttons: i.buttons, pointerType: i.pointerType, shiftKey: i.shiftKey, altKey: i.altKey, ctrlKey: i.ctrlKey, metaKey: i.metaKey } as React.PointerEvent); return true
+    replayDragMove(); return true
   }))
   useEffect(() => () => edgeAutoScroll.current.stop(), [])
   function cancelCapturedDrag(draft: Drag, reason: ActionReasonCode) {

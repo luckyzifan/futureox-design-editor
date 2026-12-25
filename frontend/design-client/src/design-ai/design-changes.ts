@@ -9,9 +9,12 @@
  * back unrelated layers.
  */
 import type { Editor } from '../engine'
+import { allParents, type ParentMap } from '../geometry'
 import { immutableDocument } from '../immutable-document'
+import { isEffectivelyLocked } from '../layer-lock'
 import type { DesignNode, DesignDocument } from '../model'
 import type { Interaction } from '../prototype'
+import { decomposeLayerMatrix } from '../rotation-field'
 
 export interface LayerSnapshot {
   id: string
@@ -31,6 +34,13 @@ export interface LayerSnapshot {
   text: string
   fontSize: number
   visible: boolean
+  locked?: boolean
+  transformLinear?: string
+  transformSummary?: string
+  fillsJson?: string
+  strokesJson?: string
+  textStyleJson?: string
+  textRunsJson?: string
   rawNode?: DesignNode
   /** Child node ids in z-order, used to restore single-parent tree moves safely. */
   childIds: string[]
@@ -102,6 +112,22 @@ function formatRadius(radii: DesignNode['radii']): string {
   return rounded.map(r => `${r}px`).join(' / ')
 }
 
+function formatTransformSummary(transform: DesignNode['transform']): string {
+  const { rotation, flipH, flipV } = decomposeLayerMatrix(transform)
+  const sx = Math.round(Math.hypot(transform[0], transform[1]) * 100) / 100
+  const sy = Math.round(Math.hypot(transform[2], transform[3]) * 100) / 100
+  const parts: string[] = []
+  if (Math.abs(rotation) > 0.01) parts.push(`${Math.round(rotation * 100) / 100}°`)
+  if (flipH) parts.push('水平翻转')
+  if (flipV) parts.push('垂直翻转')
+  if (Math.abs(sx - 1) > 0.01 || Math.abs(sy - 1) > 0.01) parts.push(`缩放 ${sx}×${sy}`)
+  return parts.length ? parts.join(' / ') : '默认'
+}
+
+function formatLinearMatrix(transform: DesignNode['transform']): string {
+  return transform.slice(0, 4).map(v => Math.round(v * 1e4) / 1e4).join(',')
+}
+
 export function findNodePageId(editor: Editor, nodeId: string): string | undefined {
   const doc = editor.state.doc
   const visit = (id: string, pageId: string): boolean => {
@@ -164,12 +190,27 @@ export function captureCanvasSnapshot(editor: Editor, includeUndoState = true): 
       text: n.kind === 'text' ? String(n.text || '').slice(0, 120) : '',
       fontSize: n.kind === 'text' ? Math.round(n.fontSize || 0) : 0,
       visible: n.visible,
+      locked: n.locked,
+      transformLinear: formatLinearMatrix(n.transform),
+      transformSummary: formatTransformSummary(n.transform),
+      fillsJson: JSON.stringify(n.fills),
+      strokesJson: JSON.stringify({ strokes: n.strokes, strokeWeights: n.strokeWeights ?? null }),
+      textStyleJson: n.kind === 'text' ? JSON.stringify(n.textStyle ?? null) : '',
+      textRunsJson: n.kind === 'text' ? JSON.stringify(n.textRuns ?? null) : '',
       childIds: [...n.children],
       // Private frozen nodes remain valid across later editor commits.
       rawNode: includeUndoState ? (immutableDocument(n) ? n : cloneNode(n)) : undefined,
       advanced: JSON.stringify({
         layout: n.layout ?? null, sizing: n.sizing ?? null, constraints: n.constraints ?? null,
         effects: n.effects, blend: n.blend, clip: n.clip, bindings: n.bindings ?? null, children: n.children,
+        mask: n.mask, maskType: n.maskType ?? null, maskChain: n.maskChain ?? null,
+        vectorBrush: n.vectorBrush ?? null, dynamicStroke: n.dynamicStroke ?? null,
+        spatial: n.spatial ?? null, codeLayer: n.codeLayer ?? null,
+        smoothing: n.smoothing, cornerStyle: n.cornerStyle ?? null, cornerStyles: n.cornerStyles ?? null,
+        autoCorners: n.autoCorners ?? null, cornerRadius: n.cornerRadius ?? null,
+        textPath: n.textPath ?? null, sketchFade: n.sketchFade ?? null,
+        styleRefs: n.styleRefs ?? null, variableModes: n.variableModes ?? null,
+        textTail: n.kind === 'text' && String(n.text || '').length > 120 ? String(n.text).slice(120) : '',
       }),
       interactionsJson: JSON.stringify(doc.prototype?.interactions?.[id] ?? []),
     })
@@ -258,12 +299,24 @@ export function diffCanvasSnapshots(
         after: next.fill || '无',
         isColor: prev.fill.startsWith('#') || next.fill.startsWith('#'),
       })
+    } else if (prev.fillsJson !== next.fillsJson) {
+      props.push({ field: 'fills', label: '填充样式', before: '修改前填充', after: 'AI 修改后填充' })
     }
     if (prev.stroke !== next.stroke) {
       props.push({ field: 'stroke', label: '描边', before: prev.stroke || '无', after: next.stroke || '无' })
+    } else if (prev.strokesJson !== next.strokesJson) {
+      props.push({ field: 'strokes', label: '描边样式', before: '修改前描边', after: 'AI 修改后描边' })
     }
     if (prev.x !== next.x || prev.y !== next.y) {
       props.push({ field: 'pos', label: '位置', before: `(${prev.x}, ${prev.y})`, after: `(${next.x}, ${next.y})` })
+    }
+    if (prev.transformLinear !== next.transformLinear) {
+      props.push({
+        field: 'transform',
+        label: '旋转/变换',
+        before: prev.transformSummary ?? '默认',
+        after: next.transformSummary ?? '默认',
+      })
     }
     if (prev.width !== next.width || prev.height !== next.height) {
       props.push({ field: 'size', label: '尺寸', before: `${prev.width}×${prev.height}`, after: `${next.width}×${next.height}` })
@@ -277,8 +330,17 @@ export function diffCanvasSnapshots(
     if (prev.fontSize !== next.fontSize) {
       props.push({ field: 'fontSize', label: '字号', before: `${prev.fontSize}px`, after: `${next.fontSize}px` })
     }
+    if (prev.textStyleJson !== next.textStyleJson) {
+      props.push({ field: 'textStyle', label: '字体样式', before: '修改前样式', after: 'AI 修改后样式' })
+    }
+    if (prev.textRunsJson !== next.textRunsJson) {
+      props.push({ field: 'textRuns', label: '富文本样式', before: '修改前富文本', after: 'AI 修改后富文本' })
+    }
     if (prev.visible !== next.visible) {
       props.push({ field: 'visible', label: '可见性', before: prev.visible ? '显示' : '隐藏', after: next.visible ? '显示' : '隐藏' })
+    }
+    if (prev.locked !== next.locked) {
+      props.push({ field: 'locked', label: '锁定状态', before: prev.locked ? '已锁定' : '未锁定', after: next.locked ? '已锁定' : '未锁定' })
     }
     if (prev.advanced !== next.advanced) {
       props.push({ field: 'attributes', label: '布局/效果/约束等属性', before: '修改前属性', after: 'AI 修改后属性' })
@@ -355,6 +417,7 @@ export function revertDesignChange(editor: Editor, item: DesignChangeItem): bool
 /** One atomic transaction reverts every change of a single AI turn, so the whole
  * batch behaves like one ⌘Z step. Returns the ids that were actually restored. */
 export function revertDesignChanges(editor: Editor, items: readonly DesignChangeItem[]): string[] {
+  if (editor.readOnly) return []
   const list = items.filter(item => !item.reverted)
   if (!list.length) return []
   const reverted: string[] = []
@@ -365,7 +428,7 @@ export function revertDesignChanges(editor: Editor, items: readonly DesignChange
   // container that captured them is being removed.
   const preserveIds = new Set(list.filter(item => item.changeType !== 'added').map(item => item.nodeId))
   const pendingRestoreIds = new Set(deleted.map(item => item.nodeId))
-  editor.change(`撤销本轮 AI 修改（${list.length} 项）`, draft => {
+  const result = editor.change(`撤销本轮 AI 修改（${list.length} 项）`, draft => {
     for (const item of added) {
       if (restoreAddedNode(draft, item, editor.state.page, preserveIds)) reverted.push(item.id)
     }
@@ -377,7 +440,7 @@ export function revertDesignChanges(editor: Editor, items: readonly DesignChange
     }
   })
   sanitizeSelection(editor)
-  return reverted
+  return result.status === 'committed' ? reverted : []
 }
 
 function sanitizeSelection(editor: Editor) {
@@ -385,26 +448,55 @@ function sanitizeSelection(editor: Editor) {
   if (alive.length !== editor.state.selection.length) editor.select(alive)
 }
 
-function applyRevert(editor: Editor, item: DesignChangeItem): boolean {
+function isRevertTargetLocked(
+  doc: DesignDocument,
+  item: DesignChangeItem,
+  parents: ParentMap = allParents(doc),
+  preserveIds: ReadonlySet<string> = new Set(),
+): boolean {
   if (item.changeType === 'modified') {
-    if (!item.beforeNode || !editor.state.doc.nodes[item.nodeId]) return false
+    if (isEffectivelyLocked(doc, item.nodeId, parents)) return true
+    if (item.parentId && doc.nodes[item.parentId] && isEffectivelyLocked(doc, item.parentId, parents)) return true
+    return false
+  }
+  if (item.changeType === 'added') {
+    if (isEffectivelyLocked(doc, item.nodeId, parents)) return true
+    for (const id of subtreeIds(doc, item.nodeId)) {
+      if (id === item.nodeId || preserveIds.has(id) || item.originalLocations?.[id]) continue
+      if (doc.nodes[id]?.locked) return true
+    }
+    return false
+  }
+  if (item.changeType === 'deleted') {
+    if (item.parentId && doc.nodes[item.parentId] && isEffectivelyLocked(doc, item.parentId, parents)) return true
+    return false
+  }
+  return false
+}
+
+function applyRevert(editor: Editor, item: DesignChangeItem): boolean {
+  if (editor.readOnly) return false
+  const doc = editor.state.doc
+  const parents = editor.parentMap(doc)
+  if (item.changeType === 'modified') {
+    if (!item.beforeNode || !doc.nodes[item.nodeId] || isRevertTargetLocked(doc, item, parents)) return false
     let ok = false
-    editor.change(`撤销图层修改：${item.name}`, draft => { ok = restoreModifiedNode(draft, item, editor.state.page) })
-    return ok
+    const result = editor.change(`撤销图层修改：${item.name}`, draft => { ok = restoreModifiedNode(draft, item, editor.state.page) })
+    return result.status === 'committed' && ok
   }
 
   if (item.changeType === 'added') {
-    if (!editor.state.doc.nodes[item.nodeId]) return false
+    if (!doc.nodes[item.nodeId] || isRevertTargetLocked(doc, item, parents)) return false
     let ok = false
-    editor.change(`撤销新增图层：${item.name}`, draft => { ok = restoreAddedNode(draft, item, editor.state.page) })
-    return ok
+    const result = editor.change(`撤销新增图层：${item.name}`, draft => { ok = restoreAddedNode(draft, item, editor.state.page) })
+    return result.status === 'committed' && ok
   }
 
   if (item.changeType === 'deleted') {
-    if (!item.beforeNode || editor.state.doc.nodes[item.nodeId]) return false
+    if (!item.beforeNode || doc.nodes[item.nodeId] || isRevertTargetLocked(doc, item, parents)) return false
     let ok = false
-    editor.change(`恢复被删图层：${item.name}`, draft => { ok = restoreDeletedNode(draft, item, editor.state.page) })
-    return ok
+    const result = editor.change(`恢复被删图层：${item.name}`, draft => { ok = restoreDeletedNode(draft, item, editor.state.page) })
+    return result.status === 'committed' && ok
   }
 
   return false
@@ -494,7 +586,7 @@ function restoreModifiedNode(
   preserveIds: ReadonlySet<string> = new Set(),
   pendingRestoreIds: ReadonlySet<string> = new Set(),
 ): boolean {
-  if (!item.beforeNode || !draft.nodes[item.nodeId]) return false
+  if (!item.beforeNode || !draft.nodes[item.nodeId] || isRevertTargetLocked(draft, item, allParents(draft), preserveIds)) return false
   restoreOriginalLocations(draft, item, fallbackPageId)
   const beforeChildren = item.beforeNode.children.filter(id => id !== item.nodeId)
   const beforeSet = new Set(beforeChildren)
@@ -533,7 +625,7 @@ function restoreAddedNode(
   fallbackPageId: string,
   preserveIds: ReadonlySet<string> = new Set(),
 ): boolean {
-  if (!draft.nodes[item.nodeId]) return false
+  if (!draft.nodes[item.nodeId] || isRevertTargetLocked(draft, item, allParents(draft), preserveIds)) return false
   // Pre-existing layers moved into the AI container go back to their original
   // parent/page before the container itself is removed.
   restoreOriginalLocations(draft, item, fallbackPageId)
@@ -570,7 +662,7 @@ function restoreDeletedNode(
   fallbackPageId: string,
   pendingRestoreIds: ReadonlySet<string> = new Set(),
 ): boolean {
-  if (!item.beforeNode || draft.nodes[item.nodeId]) return false
+  if (!item.beforeNode || draft.nodes[item.nodeId] || isRevertTargetLocked(draft, item, allParents(draft))) return false
   const restored = cloneNode(item.beforeNode)
   const children = restored.children.filter(id => id !== item.nodeId && (!!draft.nodes[id] || pendingRestoreIds.has(id)))
   // Existing children may have been reparented by the AI; reclaim them so the

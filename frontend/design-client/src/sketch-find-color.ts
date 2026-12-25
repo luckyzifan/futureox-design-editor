@@ -112,7 +112,7 @@ export function bindFindColor(editor:Editor, open:()=>void) {
   return () => { if (handlers.get(editor)===open) handlers.delete(editor) }
 }
 export function requestFindColor(editor:Editor) {
-  if (interfacePreference.getSnapshot().uiMode==='sketch' && !editor.state.busy &&
+  if (!editor.readOnly && interfacePreference.getSnapshot().uiMode==='sketch' && !editor.state.busy &&
       !editor.interactionActive && commitPendingEdits(editor)) handlers.get(editor)?.()
 }
 
@@ -316,7 +316,7 @@ export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
 }
 
 export function replaceDocumentColors(editor:Editor, snapshot:DesignDocument, options:FindColorOptions):boolean {
-  if(interfacePreference.getSnapshot().uiMode!=='sketch' || editor.interactionActive || editor.state.busy ||
+  if(editor.readOnly || interfacePreference.getSnapshot().uiMode!=='sketch' || editor.interactionActive || editor.state.busy ||
     !commitPendingEdits(editor) || editor.state.doc!==snapshot) return false
   const rows=colorPlan(snapshot,options).changes
   if (!rows.length) return false

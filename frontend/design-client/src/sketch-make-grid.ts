@@ -44,7 +44,7 @@ function gridAxis(points: number[], size: number) {
  * order supplies the template, while position determines occupied cells. */
 function gridSource(editor: Editor): GridSource | null {
   const { doc, page, selection, busy } = editor.state
-  if (busy || editor.interactionActive || !selection.length || selection.length > MAX_GRID_CELLS) return null
+  if (editor.readOnly || busy || editor.interactionActive || !selection.length || selection.length > MAX_GRID_CELLS) return null
   try {
     const { ids, parents, pageId } = indexSelection(doc, selection, false, editor.parentMap(doc))
     const parent = parents.get(ids[0])!, owner = doc.nodes[parent]
@@ -129,7 +129,7 @@ function expandGridSections(draft: DesignDocument, before: DesignDocument, paren
 }
 
 export function applySketchGrid(editor: Editor, target: MakeGridTarget, options: MakeGridOptions) {
-  if (!makeGridTargetIsCurrent(editor, target) || !validMakeGridOptions(target, options)) return
+  if (editor.readOnly || !makeGridTargetIsCurrent(editor, target) || !validMakeGridOptions(target, options)) return
   const { cells, template, originX, originY, cellWidth, cellHeight } = target.source
   const bySlot = new Map(cells.map(cell => [cell.row * options.columns + cell.column, cell]))
   const copies = options.rows * options.columns - cells.length

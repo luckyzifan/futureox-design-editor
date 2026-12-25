@@ -366,9 +366,25 @@ export function validateVisualTokenValue(value: string): boolean {
   if (typeof value !== 'string') return false
   const trimmed = value.trim()
   if (!trimmed || trimmed.length > LOCAL_CODEBASE_LIMITS.editValueChars) return false
-  if (/[\r\n;{}<>]/.test(trimmed)) return false
+  if (/[\u0000-\u001f\u007f;{}<>\\]/.test(trimmed)) return false
+  if (/\/\*|\*\/|<!--|-->/.test(trimmed)) return false
   if (/expression\s*\(|javascript:|@import|url\s*\(/i.test(trimmed)) return false
-  return true
+  let quote = ''
+  let parens = 0
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]
+    if (quote) {
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") quote = ch
+    else if (ch === '(') parens += 1
+    else if (ch === ')') {
+      parens -= 1
+      if (parens < 0) return false
+    }
+  }
+  return quote === '' && parens === 0
 }
 
 export type VisualCodeEdit = { kind: 'token'; tokenName: string; value: string }
@@ -376,6 +392,108 @@ export type VisualCodeEdit = { kind: 'token'; tokenName: string; value: string }
 export type VisualCodeEditResult =
   | { ok: true; files: LocalCodeFile[]; changedFiles: string[]; applied: number }
   | { ok: false; code: 'invalid_edit' | 'token_not_found' | 'content_too_large'; message: string }
+
+function isCssIdentChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[A-Za-z0-9_-]/.test(ch)
+}
+
+/** Replace only real CSS custom-property declarations at identifier boundaries,
+ * skipping block comments, line comments, and quoted string literals so
+ * comments, JS strings, and prefixed tokens (`---bg`, `--card--bg`) are never mutated. */
+function replaceCssCustomProperty(
+  content: string,
+  tokenName: string,
+  nextValue: string,
+): { content: string; count: number } {
+  const len = content.length
+  const tokenLen = tokenName.length
+  let out = ''
+  let lastEmit = 0
+  let i = 0
+  let count = 0
+  while (i < len) {
+    const ch = content[i]
+    if (ch === '/' && content[i + 1] === '*') {
+      const end = content.indexOf('*/', i + 2)
+      i = end < 0 ? len : end + 2
+      continue
+    }
+    if (ch === '/' && content[i + 1] === '/' && (i === 0 || content[i - 1] !== ':')) {
+      const end = content.indexOf('\n', i + 2)
+      i = end < 0 ? len : end + 1
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch
+      i += 1
+      while (i < len) {
+        if (content[i] === '\\') {
+          i += 2
+          continue
+        }
+        if (content[i] === quote) {
+          i += 1
+          break
+        }
+        if (quote !== '`' && (content[i] === '\n' || content[i] === '\r')) break
+        i += 1
+      }
+      continue
+    }
+    if (
+      ch === '-' &&
+      content.startsWith(tokenName, i) &&
+      !isCssIdentChar(i > 0 ? content[i - 1] : undefined) &&
+      !isCssIdentChar(content[i + tokenLen])
+    ) {
+      let cursor = i + tokenLen
+      while (cursor < len && (content[cursor] === ' ' || content[cursor] === '\t')) cursor += 1
+      if (content[cursor] === ':') {
+        cursor += 1
+        while (cursor < len && (content[cursor] === ' ' || content[cursor] === '\t')) cursor += 1
+        const valueStart = cursor
+        let valueEnd = -1
+        let quote = ''
+        let parens = 0
+        while (cursor < len) {
+          const vc = content[cursor]
+          if (quote) {
+            if (vc === '\\') { cursor += 2; continue }
+            if (vc === quote) quote = ''
+            else if (vc === '\r' || vc === '\n') break
+            cursor += 1
+            continue
+          }
+          if (vc === '/' && content[cursor + 1] === '*') {
+            const cEnd = content.indexOf('*/', cursor + 2)
+            if (cEnd < 0) break
+            cursor = cEnd + 2
+            continue
+          }
+          if (vc === '"' || vc === "'") { quote = vc; cursor += 1; continue }
+          if (vc === '(') { parens += 1; cursor += 1; continue }
+          if (vc === ')') { parens = Math.max(0, parens - 1); cursor += 1; continue }
+          if (vc === ';' && parens === 0) {
+            valueEnd = cursor
+            break
+          }
+          if (vc === '{' || vc === '}' || vc === '\r' || vc === '\n') break
+          cursor += 1
+        }
+        if (valueEnd > valueStart) {
+          out += content.slice(lastEmit, valueStart) + nextValue
+          lastEmit = valueEnd
+          count += 1
+          i = valueEnd + 1
+          continue
+        }
+      }
+    }
+    i += 1
+  }
+  if (count === 0) return { content, count: 0 }
+  return { content: out + content.slice(lastEmit), count }
+}
 
 /** Apply deterministic CSS custom-property edits across the bounded files.
  * Only the declaration value changes; styles, comments, and source layout stay
@@ -402,18 +520,17 @@ export function applyVisualTokenEdits(
   const changedFiles: string[] = []
   const next = files.map(file => {
     let content = file.content
+    let fileChanged = false
     for (const edit of normalized) {
-      const escaped = edit.tokenName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      const pattern = new RegExp(`(?<![A-Za-z0-9_-])(${escaped}\\s*:\\s*)([^;{}\\r\\n]+)(;)`, 'g')
-      let changed = false
-      content = content.replace(pattern, (_match, prefix: string, _old: string, suffix: string) => {
-        changed = true
-        applied += 1
-        return `${prefix}${edit.value}${suffix}`
-      })
-      if (changed && !changedFiles.includes(file.path)) changedFiles.push(file.path)
+      const replaced = replaceCssCustomProperty(content, edit.tokenName, edit.value)
+      if (replaced.count > 0) {
+        content = replaced.content
+        applied += replaced.count
+        fileChanged = true
+      }
     }
-    if (content !== file.content && byteLength(content) > LOCAL_CODEBASE_LIMITS.maxFileBytes) {
+    if (fileChanged && !changedFiles.includes(file.path)) changedFiles.push(file.path)
+    if (fileChanged && byteLength(content) > LOCAL_CODEBASE_LIMITS.maxFileBytes) {
       tooLarge = true
       return file
     }

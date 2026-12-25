@@ -996,7 +996,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   }
   const cssGridTrack = (track: GridTrack) => {
     if (track.min !== undefined || track.max !== undefined) {
-      if (track.mode === 'flex') return `minmax(${track.min === undefined ? '0px' : px(track.min)},${number(track.value)}fr)`
+      if (track.mode === 'flex') return `minmax(${track.min === undefined ? '0px' : px(track.min)},${track.max === undefined ? `${number(track.value)}fr` : px(track.max)})`
       if (track.mode === 'hug') return `minmax(${track.min === undefined ? 'max-content' : px(track.min)},${track.max === undefined ? 'max-content' : px(track.max)})`
       return `minmax(${px(track.min ?? track.value)},${px(track.max ?? track.value)})`
     }

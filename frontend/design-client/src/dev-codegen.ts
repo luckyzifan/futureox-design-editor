@@ -451,9 +451,23 @@ function renderTailwindTextRuns(document: DesignDocument, segments: CodegenTextS
 }
 
 function formatTrackCss(track: GridTrack, unit: DevCodeUnit, scale: number, remBase: number): string {
+  const fmt = (px: number) => formatUnitValue(px, unit, scale, remBase)
+  if (track.min !== undefined || track.max !== undefined) {
+    if (track.mode === 'flex') {
+      const min = track.min === undefined ? fmt(0) : fmt(track.min)
+      const max = track.max === undefined ? `${round(track.value, 2)}fr` : fmt(track.max)
+      return `minmax(${min},${max})`
+    }
+    if (track.mode === 'hug') {
+      const min = track.min === undefined ? 'auto' : fmt(track.min)
+      const max = track.max === undefined ? 'auto' : fmt(track.max)
+      return `minmax(${min},${max})`
+    }
+    return `minmax(${fmt(track.min ?? track.value)},${fmt(track.max ?? track.value)})`
+  }
   if (track.mode === 'hug') return 'auto'
   if (track.mode === 'flex') return `${round(track.value, 2)}fr`
-  return formatUnitValue(track.value, unit, scale, remBase)
+  return fmt(track.value)
 }
 
 function tailwindGradientClass(paint: Paint, width: number, height: number): string | undefined {
@@ -710,11 +724,21 @@ function tailwindImageClasses(paint: Paint): string[] {
 }
 
 function tailwindTransformClasses(node: DesignNode): string[] {
+  const [a = 1, b = 0, c = 0, d = 1] = node.transform
   const { rotation, flipH, flipV } = decomposeLayerMatrix(node.transform)
   const classes: string[] = []
   if (Number.isFinite(rotation) && Math.abs(rotation) > 1e-4) classes.push(`rotate-[${round(rotation, 2)}deg]`)
-  if (flipH) classes.push('-scale-x-100')
-  if (flipV) classes.push('-scale-y-100')
+  const sx = (flipH ? -1 : 1) * Math.hypot(a, b)
+  const sy = (flipV ? -1 : 1) * Math.hypot(c, d)
+  const near = (v: number, target: number) => Math.abs(v - target) <= 1e-4
+  if (near(sx, sy) && !near(sx, 1) && !near(sx, -1)) {
+    classes.push(`scale-[${round(sx, 2)}]`)
+  } else {
+    if (near(sx, -1)) classes.push('-scale-x-100')
+    else if (!near(sx, 1)) classes.push(`scale-x-[${round(sx, 2)}]`)
+    if (near(sy, -1)) classes.push('-scale-y-100')
+    else if (!near(sy, 1)) classes.push(`scale-y-[${round(sy, 2)}]`)
+  }
   return classes
 }
 
@@ -855,8 +879,8 @@ function renderTailwindNode(
     const justifySelf = node.sizing.justifySelf ? TAILWIND_SELF_ALIGN[node.sizing.justifySelf] : undefined
     if (justifySelf) classes.push(`justify-self-${justifySelf}`)
     if (parent?.layout?.mode === 'grid') {
-      if (node.sizing.columnSpan > 1) classes.push(`col-span-${Math.min(12, Math.round(node.sizing.columnSpan))}`)
-      if (node.sizing.rowSpan > 1) classes.push(`row-span-${Math.min(12, Math.round(node.sizing.rowSpan))}`)
+      if (Number.isFinite(node.sizing.columnSpan) && Math.round(node.sizing.columnSpan) > 1) classes.push(`col-span-${Math.round(node.sizing.columnSpan)}`)
+      if (Number.isFinite(node.sizing.rowSpan) && Math.round(node.sizing.rowSpan) > 1) classes.push(`row-span-${Math.round(node.sizing.rowSpan)}`)
       if (node.sizing.columnStart && node.sizing.columnStart > 0) classes.push(`col-start-${Math.round(node.sizing.columnStart)}`)
       if (node.sizing.rowStart && node.sizing.rowStart > 0) classes.push(`row-start-${Math.round(node.sizing.rowStart)}`)
     }
@@ -1051,6 +1075,8 @@ function renderTailwindNode(
     if (ts?.textCase === 'upper') classes.push('uppercase')
     else if (ts?.textCase === 'lower') classes.push('lowercase')
     else if (ts?.textCase === 'title') classes.push('capitalize')
+    else if (ts?.textCase === 'smallCaps') classes.push('[font-variant-caps:small-caps]')
+    else if (ts?.textCase === 'smallCapsForced') classes.push('[font-variant-caps:all-small-caps]')
     if (ts?.truncation === 'ending') {
       classes.push(ts.maxLines && ts.maxLines > 1 ? `line-clamp-${ts.maxLines}` : 'truncate')
     }
@@ -1808,12 +1834,12 @@ function composeHorizontalArrangement(layout: AutoLayout, scale: number): string
     case 'space-evenly': return 'Arrangement.SpaceEvenly'
     case 'center':
     case 'unsafe-center':
-      return gap > 0 ? `Arrangement.spacedBy(${gap}.dp, Alignment.CenterHorizontally)` : 'Arrangement.Center'
+      return gap !== 0 ? `Arrangement.spacedBy(${gap}.dp, Alignment.CenterHorizontally)` : 'Arrangement.Center'
     case 'end':
     case 'unsafe-end':
-      return gap > 0 ? `Arrangement.spacedBy(${gap}.dp, Alignment.End)` : 'Arrangement.End'
+      return gap !== 0 ? `Arrangement.spacedBy(${gap}.dp, Alignment.End)` : 'Arrangement.End'
     default:
-      return gap > 0 ? `Arrangement.spacedBy(${gap}.dp)` : 'Arrangement.Start'
+      return gap !== 0 ? `Arrangement.spacedBy(${gap}.dp)` : 'Arrangement.Start'
   }
 }
 
@@ -1836,14 +1862,17 @@ function composeVerticalArrangement(layout: AutoLayout, scale: number): string {
 
 function composeTextLiteral(text: string, textCase: TextCase | undefined, comments: string[]): string {
   const literal = escapeStringLiteral(text, true)
+  const addComment = (note: string) => {
+    if (!comments.includes(note)) comments.push(note)
+  }
   if (textCase === 'upper') return `${literal}.uppercase()`
   if (textCase === 'lower') return `${literal}.lowercase()`
   if (textCase === 'title') {
-    comments.push('// textCase: title approximated by capitalizing the generated literal')
+    addComment('// textCase: title approximated by capitalizing the generated literal')
     return escapeStringLiteral(applyTextCaseLiteral(text, 'title'), true)
   }
   if (textCase === 'smallCaps' || textCase === 'smallCapsForced') {
-    comments.push(`// textCase: ${textCase} is not directly supported by Compose Text`)
+    addComment(`// textCase: ${textCase} is not directly supported by Compose Text`)
   }
   return literal
 }

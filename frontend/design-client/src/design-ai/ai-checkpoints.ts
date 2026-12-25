@@ -8,7 +8,8 @@
  * one click. Favorites are persisted locally; nothing leaves this machine.
  */
 import type { Editor } from '../engine'
-import type { DesignDocument } from '../model'
+import { validateDocument, type DesignDocument } from '../model'
+import { commitPendingEdits } from '../pending-edits'
 import {
   revertDesignChanges,
   type DesignChangeItem,
@@ -336,20 +337,44 @@ export function clearAiCheckpoints(documentId?: string): number {
 
 /**
  * One-click rollback to a historical AI iteration. Prefers the exact post-turn
- * snapshot (which safely discards later edits to the same layers); falls back
- * to the atomic per-layer revert only when no snapshot was retained.
+ * snapshot applied as a single undoable transaction (preserving prior undo
+ * history and respecting all read-only restrictions); falls back to the atomic
+ * per-layer revert only when no snapshot was retained.
  */
 export function restoreAiCheckpoint(editor: Editor, checkpoint: AiCheckpoint): AiCheckpointRestoreResult {
   if (checkpoint.documentId !== editor.state.doc.id) {
     return { ok: false, error: '检查点不属于当前文档' }
   }
-  if (editor.state.busy || editor.interactionActive) {
+  if (editor.readOnly) {
+    return { ok: false, error: editor.readOnlyMessage || '当前文档处于只读模式，无法回滚检查点' }
+  }
+  if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) {
     return { ok: false, error: '请先完成当前输入或操作再回滚' }
   }
   let ok = false
   if (checkpoint.snapshot) {
-    ok = editor.load(cloneJson(checkpoint.snapshot), true)
-    if (!ok) return { ok: false, error: '当前编辑无法安全回滚，请先完成编辑后重试' }
+    let target: DesignDocument
+    try {
+      target = validateDocument(cloneJson(checkpoint.snapshot))
+    } catch {
+      return { ok: false, error: '检查点快照数据无效，无法安全回滚' }
+    }
+    if (target.id !== editor.state.doc.id) {
+      return { ok: false, error: '检查点不属于当前文档' }
+    }
+    const nextSelection = editor.state.selection.filter(id => Boolean(target.nodes[id]))
+    const result = editor.change('回滚 AI 检查点', draft => {
+      const record = draft as unknown as Record<string, unknown>
+      for (const key of Object.keys(record)) {
+        if (!(key in target)) delete record[key]
+      }
+      Object.assign(record, target)
+    }, nextSelection)
+    ok = result.status === 'committed' || result.status === 'unchanged'
+    if (!ok) return { ok: false, error: (result.status === 'rejected' && result.message) || '当前编辑无法安全回滚，请先完成编辑后重试' }
+    if (!editor.state.doc.pages.some(page => page.id === editor.state.page) && editor.state.doc.pages[0]) {
+      editor.set({ page: editor.state.doc.pages[0].id })
+    }
   } else {
     const ids = revertDesignChanges(editor, checkpoint.changes.filter(item => !item.reverted))
     ok = ids.length > 0

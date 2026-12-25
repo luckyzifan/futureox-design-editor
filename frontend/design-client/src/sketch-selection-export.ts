@@ -13,6 +13,7 @@ const layerBindings = [
   'sketchOmitFrameFillInExport', 'sketchSourceBitmap', 'sketchSourceRoundedFill', 'sketchSourceRoundedFillImplicit', 'sketchTrimTransparentPixels',
   'sketchInferredGroupLayout', 'sketchSmartLayout', 'sketchLayerFlags', 'sketchLayerFromLibraryObjectID',
   'sketchVariantProperties', 'sketchInactiveVariantSpecs', 'sketchSourceFade',
+  'sketchPointCornerRadii', 'sketchOpenPath', 'sketchSourceRoundedPath', 'sketchFixedUnpinnedAxes',
 ] as const
 const textBindings = [...layerBindings, 'sketchSourceFonts', 'sketchSourceStyleFontDescriptor', 'sketchSourceOpenTypeRanges', 'sourceWeightAxes'] as const
 const symbolBindings = [...layerBindings, 'sketchIncludeBackgroundInInstance', 'sketchOverrideProperties'] as const
