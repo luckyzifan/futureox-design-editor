@@ -317,14 +317,18 @@ export function releasePrototypeDragScrub(options: PrototypeDragReleaseOptions) 
     options.commitState(committed, scroll)
     const startP = scrub.progress
     if (startP >= 0.99 || !options.canAnimate) {
+      options.setCancel(null)
+      options.setClockActive(false)
       options.setProgress(1)
       return
     }
     const remainingMs = Math.max(80, Math.round((committed.transitionMs || scrub.targetState.transitionMs || 280) * (1 - startP)))
+    const easing = committed.transitionEasing ?? scrub.targetState.transitionEasing ?? 'ease-out'
+    const springParams = committed.transitionSpringParams ?? scrub.targetState.transitionSpringParams
     let cancelCommit: () => void = () => {}
     cancelCommit = startTransitionClock(remainingMs, (t) => {
       if (!options.isCurrentCancel(cancelCommit)) return
-      const eased = prototypeEase('ease-out', t)
+      const eased = prototypeEase(easing, t, springParams, remainingMs)
       options.setProgress(startP + (1 - startP) * eased)
       if (t >= 1) {
         options.setCancel(null)
@@ -345,6 +349,8 @@ export function releasePrototypeDragScrub(options: PrototypeDragReleaseOptions) 
   if (restored !== base) options.restoreState(restored)
   const startP = scrub.progress
   if (startP <= 0.01 || !options.canAnimate) {
+    options.setCancel(null)
+    options.setClockActive(false)
     restoreScroll(options, scrub.departingScroll)
     options.setDragPreview(null)
     options.setProgress(1)

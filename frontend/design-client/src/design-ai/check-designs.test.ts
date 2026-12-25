@@ -15,7 +15,8 @@ it('offers the closest admissible variable for every supported numeric field', (
   const card = node('frame', 0, 0, 80, 40)
   const label = node('text')
   const polygon = node('polygon')
-  card.layout = { ...defaultLayout(), gap: 12, lineGap: 20, padding: [12, 12, 12, 12] }
+  card.layout = { ...defaultLayout(), wrap: true, gap: 12, lineGap: 20, padding: [12, 12, 12, 12] }
+  card.radii = [10, 10, 10, 10]
   card.sizing = { ...defaultSizing(), minWidth: 60, maxWidth: 240, minHeight: 40, maxHeight: 180 }
   polygon.cornerRadius = 10
   card.opacity = .8

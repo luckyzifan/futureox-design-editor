@@ -29,7 +29,7 @@ export const OPENTYPE_GROUPS: readonly OpenTypeGroup[] = [
     items: [
       { tag: 'liga', zh: '标准连字', en: 'Standard', sample: 'fi', defaultOn: true },
       { tag: 'dlig', zh: '自由连字', en: 'Discretionary', sample: 'st' },
-      { tag: 'clig', zh: '上下文连字', en: 'Contextual', sample: 'ct' },
+      { tag: 'clig', zh: '上下文连字', en: 'Contextual', sample: 'ct', defaultOn: true },
     ],
   },
   {
@@ -148,7 +148,7 @@ export function listLevelPreviewMarker(kind: 'bullet' | 'ordered' | 'checklist',
 
 const STATIC_SPECS = new Map(ALL_OPENTYPE_SPECS.map(spec => [spec.tag, spec]))
 const ADDITIONAL_SPECS: readonly OpenTypeFeatureSpec[] = [
-  { tag: 'calt', zh: '上下文替代', en: 'Contextual alternates', sample: '->' },
+  { tag: 'calt', zh: '上下文替代', en: 'Contextual alternates', sample: '->', defaultOn: true },
   { tag: 'ordn', zh: '序数', en: 'Ordinals', sample: '1º' },
   { tag: 'hlig', zh: '历史连字', en: 'Historical ligatures', sample: 'ſt' },
   { tag: 'salt', zh: '风格替代', en: 'Stylistic alternates', sample: 'a' },

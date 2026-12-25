@@ -51,6 +51,12 @@ function fieldText(field: string, language: 0 | 1) {
   if (field.startsWith('fills.')) return field.endsWith('color')
     ? (english ? `Fill ${index}` : `填充 ${index}`)
     : (english ? `Fill ${index} opacity` : `填充 ${index} 不透明度`)
+  if (field.startsWith('strokeWeights.')) {
+    const sides = english
+      ? ['Top stroke', 'Right stroke', 'Bottom stroke', 'Left stroke']
+      : ['上描边宽度', '右描边宽度', '下描边宽度', '左描边宽度']
+    return sides[index - 1] ?? (english ? `Stroke weight ${index}` : `描边宽度 ${index}`)
+  }
   return field.endsWith('color') ? (english ? `Stroke ${index}` : `描边 ${index}`)
     : (english ? `Stroke ${index} width` : `描边 ${index} 宽度`)
 }

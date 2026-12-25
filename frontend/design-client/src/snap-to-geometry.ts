@@ -1,5 +1,6 @@
-import { inverse, multiply } from './geometry'
+import { inverse, multiply, regularShapePoints } from './geometry'
 import type { CurveCommand, DesignDocument, DesignNode, Matrix, Point } from './model'
+import { isSketchHotspot } from './sketch-hotspot'
 
 export type GeometrySnapKind = 'vertex' | 'corner' | 'center'
 export type GeometrySnap = { point: Point; kind: GeometrySnapKind }
@@ -16,6 +17,22 @@ export type GeometrySnapOptions = {
 }
 
 const KIND_RANK: Record<GeometrySnapKind, number> = { vertex: 0, corner: 1, center: 2 }
+
+function isNonSnapHelperNode(doc: DesignDocument, node: DesignNode): boolean {
+  return node.kind === 'slice' || isSketchHotspot(doc, node)
+}
+
+function primitiveShapeVertices(node: DesignNode): Point[] | null {
+  if (node.network || node.vectorGeometry) return null
+  if (node.kind !== 'polygon' && node.kind !== 'star') return null
+  const count = Number.isInteger(node.points) ? node.points : Math.round(node.points)
+  if (!Number.isFinite(count) || count < 3 || count > 256) return null
+  if (node.kind === 'star') {
+    const inner = Number.isFinite(node.innerRadius) ? Math.max(0, Math.min(1, node.innerRadius)) : 0.45
+    return regularShapePoints(node.width, node.height, count, inner)
+  }
+  return regularShapePoints(node.width, node.height, count)
+}
 
 function commandEndpoint(command: CurveCommand): [number, number] | null {
   if (command === 'close') return null
@@ -165,7 +182,7 @@ export function geometrySnapCandidates(
     const id = entry.id
     if (id === excludeId) continue
     const node = doc.nodes[id]
-    if (!node || !node.visible) continue
+    if (!node || !node.visible || isNonSnapHelperNode(doc, node)) continue
     const resolved = lookup(id, entry)
     if (!resolved) continue
     const matrix = resolved.matrix
@@ -175,6 +192,8 @@ export function geometrySnapCandidates(
     push(matrix, clips, node.width, node.height, 'corner')
     push(matrix, clips, 0, node.height, 'corner')
     push(matrix, clips, node.width / 2, node.height / 2, 'center')
+    const shapeVertices = primitiveShapeVertices(node)
+    if (shapeVertices) for (const vertex of shapeVertices) push(matrix, clips, vertex.x, vertex.y, 'vertex')
     if (node.network) for (const vertex of node.network.vertices) push(matrix, clips, vertex.x, vertex.y, 'vertex')
     if (node.vectorGeometry) {
       forEachCommandPoint(node.vectorGeometry.fill, (x, y) => push(matrix, clips, x, y, 'vertex'))
@@ -184,6 +203,7 @@ export function geometrySnapCandidates(
     }
     // Once the public candidate limit is reached, no later node can contribute.
     if (out.length >= limit) break
+    if (node.booleanOperation) continue
     const childClipState = nextDescendantClips(node, matrix, clips)
     if (childClipState.clippedAll) continue
     for (const child of node.children) stack.push({
@@ -203,8 +223,11 @@ type NodeSnapGeometry = {
   bounds: [number, number, number, number] | null
 }
 type CachedNodeSnapGeometry = NodeSnapGeometry & {
+  kind: DesignNode['kind']
   width: number
   height: number
+  shapePoints: number
+  innerRadius: number
   network: DesignNode['network']
   vectorGeometry: DesignNode['vectorGeometry']
 }
@@ -216,7 +239,8 @@ const nodeSnapGeometryCache = new WeakMap<DesignNode, CachedNodeSnapGeometry>()
  * record in place between snaps. */
 function nodeSnapGeometry(node: DesignNode): NodeSnapGeometry {
   const cached = nodeSnapGeometryCache.get(node)
-  if (cached && cached.width === node.width && cached.height === node.height &&
+  if (cached && cached.kind === node.kind && cached.width === node.width && cached.height === node.height &&
+      cached.shapePoints === node.points && cached.innerRadius === node.innerRadius &&
       cached.network === node.network && cached.vectorGeometry === node.vectorGeometry) return cached
   const points: LocalSnapPoint[] = []
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
@@ -234,6 +258,11 @@ function nodeSnapGeometry(node: DesignNode): NodeSnapGeometry {
   add(0, node.height, 'corner')
   add(node.width / 2, node.height / 2, 'center')
   let potential = 5
+  const shapeVertices = primitiveShapeVertices(node)
+  if (shapeVertices) {
+    potential += shapeVertices.length
+    for (const vertex of shapeVertices) add(vertex.x, vertex.y, 'vertex')
+  }
   if (node.network) {
     potential += node.network.vertices.length
     for (const vertex of node.network.vertices) add(vertex.x, vertex.y, 'vertex')
@@ -251,8 +280,11 @@ function nodeSnapGeometry(node: DesignNode): NodeSnapGeometry {
     points,
     potential,
     bounds: points.length ? [minX, minY, maxX, maxY] : null,
+    kind: node.kind,
     width: node.width,
     height: node.height,
+    shapePoints: node.points,
+    innerRadius: node.innerRadius,
     network: node.network,
     vectorGeometry: node.vectorGeometry,
   }
@@ -329,21 +361,25 @@ export function nearestGeometrySnap(options: GeometrySnapOptions): GeometrySnap 
     const id = entry.id
     if (id === excludeId) continue
     const node = doc.nodes[id]
-    if (!node || !node.visible) continue
+    if (!node || !node.visible || isNonSnapHelperNode(doc, node)) continue
     const geometry = nodeSnapGeometry(node)
     potential += geometry.potential
     if (potential > limit) return cappedNearest()
     if (entry.countOnly) {
-      for (const child of node.children) stack.push({
-        id: child, parentId: id, parentMatrix: undefined, parentHops: undefined, clips: EMPTY_CLIPS, countOnly: true,
-      })
+      if (!node.booleanOperation) {
+        for (const child of node.children) stack.push({
+          id: child, parentId: id, parentMatrix: undefined, parentHops: undefined, clips: EMPTY_CLIPS, countOnly: true,
+        })
+      }
       continue
     }
     const resolved = lookup(id, entry)
     if (!resolved) {
-      for (const child of node.children) stack.push({
-        id: child, parentId: id, parentMatrix: undefined, parentHops: undefined, clips: EMPTY_CLIPS, countOnly: true,
-      })
+      if (!node.booleanOperation) {
+        for (const child of node.children) stack.push({
+          id: child, parentId: id, parentMatrix: undefined, parentHops: undefined, clips: EMPTY_CLIPS, countOnly: true,
+        })
+      }
       continue
     }
     const matrix = resolved.matrix
@@ -378,6 +414,7 @@ export function nearestGeometrySnap(options: GeometrySnapOptions): GeometrySnap 
     if (!culled) {
       for (const candidate of geometry.points) push(matrix, entry.clips, candidate.x, candidate.y, candidate.kind)
     }
+    if (node.booleanOperation) continue
     const childClipState = nextDescendantClips(node, matrix, entry.clips)
     if (childClipState.clippedAll) continue
     for (const child of node.children) stack.push({

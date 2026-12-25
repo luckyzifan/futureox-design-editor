@@ -116,6 +116,7 @@ import { isInstanceSublayer } from './variant-names'
 import { figmaDefaultStyle, sketchDefaultStyle } from './sketch-default-style'
 import { canChangeSketchContainer, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { arrangePatches, type ArrangeCommand } from './align-engine'
+import { setNodeTransformWithRepeat } from './repeat-transforms'
 import { applyNodeSizing, sketchRelativeRatio } from './layout-sizing'
 import { changeSketchContainerType, convertPageGroupsToFrames } from './sketch-container-commands'
 import { isMultiFrameSelection, multiFrameLocalTransform } from './multi-edit'
@@ -1146,7 +1147,8 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         : '分布图层'
       editor.change(label, draft => {
         for (const [id, patch] of Object.entries(patches)) {
-          if (draft.nodes[id]) draft.nodes[id].transform = patch.transform
+          const target = draft.nodes[id]
+          if (target) setNodeTransformWithRepeat(target, patch.transform)
         }
       })
       return

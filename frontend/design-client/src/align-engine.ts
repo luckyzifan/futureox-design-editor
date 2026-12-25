@@ -3,9 +3,10 @@ import { planArrangement } from './commands/arrangement-plan'
 import { CORE_SELECTION_PROFILE } from './commands/profiles'
 import type { Bounds, DesignDocument, Matrix, Point } from './model'
 import { identity } from './model'
-import { allParents, inverse, multiply, scene, translate, unionBounds, worldMatrix } from './geometry'
+import { allParents, inverse, multiply, scene, translate, unionBounds, worldMatrix, type SceneEntry } from './geometry'
 import { smartGuidesSnapWorld, type SmartGuideSegment, type SmartSnapResult } from './canvas-smart-guides'
 import { isMultiFrameSelection, multiFrameAlignPatches } from './multi-edit'
+import { expandRepeats, hasRepeats, repeatSourceId } from './repeat-transforms'
 
 export type AlignCommand =
   | 'align-left'
@@ -216,18 +217,32 @@ function spacingSnapAxis(
   const list = siblings
     .map((s) => axisInterval(s, axis))
     .filter((s) => near(s, m))
-    .sort((a, b) => a.start - b.start)
-  // Spacing values come from adjacent sibling pairs (Sketch SpacingSnapTargetProvider).
-  // Keep the first-seen order for deterministic tie breaks while deduplicating and
-  // sorting once, so the pointer-move hot path stays O(N log N).
+    .sort((a, b) => a.start - b.start || a.end - b.end)
+  // Spacing values come from nearest non-overlapping same-band sibling pairs.
+  // Binary-search past main-axis overlaps so cross-row/cross-column siblings
+  // never mask a real same-row gap, while keeping the pointer-move hot path fast.
   const rawGaps: number[] = []
   const firstGapOrder = new Map<number, number>()
-  for (let i = 1; i < list.length; i++) {
-    if (!near(list[i - 1], list[i])) continue
-    const g = list[i].start - list[i - 1].end
-    if (g < 0) continue
-    if (!firstGapOrder.has(g)) firstGapOrder.set(g, rawGaps.length)
-    rawGaps.push(g)
+  const lowerBoundStart = (target: number, startLo: number) => {
+    let lo = startLo, hi = list.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (list[mid].start < target) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+  for (let i = 0; i < list.length; i++) {
+    const current = list[i]
+    for (let j = lowerBoundStart(current.end, i + 1); j < list.length; j++) {
+      if (!near(current, list[j])) continue
+      const g = list[j].start - current.end
+      if (g >= 0) {
+        if (!firstGapOrder.has(g)) firstGapOrder.set(g, rawGaps.length)
+        rawGaps.push(g)
+      }
+      break
+    }
   }
   const gaps = [...firstGapOrder.keys()].sort((a, b) => a - b).filter((g, index, sorted) =>
     index === 0 || g - sorted[index - 1] >= 1e-6)
@@ -256,10 +271,11 @@ function spacingSnapAxis(
   // analysis; a captured nullable local is otherwise narrowed to `never` here.
   const candidate: { best?: { delta: number; position: number; start: number; end: number } } = {}
   const consider = (delta: number, position: number, others: AxisInterval[]) => {
-    if (!Number.isFinite(delta) || Math.abs(delta) < EPS || Math.abs(delta) >= threshold) return
-    if (candidate.best && Math.abs(delta) >= Math.abs(candidate.best.delta)) return
+    if (!Number.isFinite(delta) || Math.abs(delta) >= threshold) return
+    const normalized = Math.abs(delta) < EPS ? 0 : delta
+    if (candidate.best && Math.abs(normalized) >= Math.abs(candidate.best.delta)) return
     candidate.best = {
-      delta,
+      delta: normalized,
       position,
       start: Math.min(m.crossStart, ...others.map((o) => o.crossStart)),
       end: Math.max(m.crossEnd, ...others.map((o) => o.crossEnd)),
@@ -359,6 +375,37 @@ export function alignSnapWorld(
   return dragSnap(moving, parent, siblings, threshold)
 }
 
+function expandedEntryBounds(doc: DesignDocument, page: string, movable: readonly SceneEntry[]): Bounds[] {
+  if (!hasRepeats(doc)) return movable.map((e) => e.bounds)
+  const movableSet = new Set(movable.map((e) => e.id))
+  const needsExpand = movable.some((e) => {
+    const stack = [e.id]
+    while (stack.length) {
+      const id = stack.pop()
+      if (!id) continue
+      const n = doc.nodes[id]
+      if (!n) continue
+      if (n.repeat && n.repeat.count > 1) return true
+      for (const cid of n.children) stack.push(cid)
+    }
+    return false
+  })
+  if (!needsExpand) return movable.map((e) => e.bounds)
+  const expanded = expandRepeats(doc)
+  const bySource = new Map<string, Bounds[]>()
+  for (const entry of scene(expanded, page)) {
+    const src = repeatSourceId(expanded, entry.id)
+    if (!movableSet.has(src)) continue
+    let list = bySource.get(src)
+    if (!list) { list = []; bySource.set(src, list) }
+    list.push(entry.bounds)
+  }
+  return movable.map((e) => {
+    const parts = bySource.get(e.id)
+    return parts?.length ? unionBounds(parts) : e.bounds
+  })
+}
+
 /** World-space transform patches for one arrange command over live selection
  * ids. Returns null when the command does not apply (too few layers, no
  * parent container for a single-layer align, nothing movable). */
@@ -392,7 +439,8 @@ export function arrangePatches(
   if (topSelected.some((e) => e.locked)) return null
   const movable = topSelected.filter((e) => {
     const n = doc.nodes[e.id],
-      parent = doc.nodes[parents.get(e.id)!]
+      parentId = parents.get(e.id),
+      parent = parentId ? doc.nodes[parentId] : undefined
     if (n.instanceOrigin) return false
     // Auto-layout children are positioned by the container, not by transforms.
     return !(parent?.layout && parent.layout.mode !== 'none' && !n.sizing?.absolute)
@@ -405,7 +453,7 @@ export function arrangePatches(
     container = entries.find((e) => e.id === parentId)?.bounds
     if (!container) return null
   }
-  const offsets = arrangeOffsets(movable.map((e) => e.bounds), command, container)
+  const offsets = arrangeOffsets(expandedEntryBounds(doc, page, movable), command, container)
   if (!offsets) return null
   const patches: Record<string, { transform: Matrix }> = {}
   movable.forEach((e, i) => {

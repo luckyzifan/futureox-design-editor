@@ -35,8 +35,8 @@ export function expressionType(expr:Expr,doc:DesignDocument,budget={nodes:0},dep
   if(expr.kind==='literal')result=typeof scalar(expr.value)
   else if(expr.kind==='variable'){
     const variable=doc.designSystem?.variables[expr.id]
-    if(!variable||!['number','string','boolean','color'].includes(variable.kind))throw new Error('Prototype expression variable missing or unsupported')
-    result=variable.kind
+    if(!variable||!['number','timing','string','boolean','color'].includes(variable.kind))throw new Error('Prototype expression variable missing or unsupported')
+    result=variable.kind==='timing'?'number':variable.kind
   }else if(expr.kind==='unary'){
     const type=child(expr.arg)
     if(expr.op==='stringify'){
@@ -64,35 +64,65 @@ export function expressionType(expr:Expr,doc:DesignDocument,budget={nodes:0},dep
 }
 type ComparableColor = { space: string; r: number; g: number; b: number; a: number }
 
+const COLOR_NUM = '[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:e[+-]?\\d+)?'
+const COLOR_CHAN = `${COLOR_NUM}%?`
+const RGB_COMMA_RE = new RegExp(`^rgba?\\(\\s*(${COLOR_CHAN})\\s*,\\s*(${COLOR_CHAN})\\s*,\\s*(${COLOR_CHAN})(?:\\s*,\\s*(${COLOR_CHAN}))?\\s*\\)$`, 'i')
+const RGB_SPACE_RE = new RegExp(`^rgba?\\(\\s*(${COLOR_CHAN})\\s+(${COLOR_CHAN})\\s+(${COLOR_CHAN})(?:\\s*\\/\\s*(${COLOR_CHAN}))?\\s*\\)$`, 'i')
+const COLOR_FN_RE = new RegExp(`^color\\(\\s*([a-z0-9-]+)\\s+(${COLOR_CHAN})\\s+(${COLOR_CHAN})\\s+(${COLOR_CHAN})(?:\\s*\\/\\s*(${COLOR_CHAN}))?\\s*\\)$`, 'i')
+
+function parseColor4Component(token: string): number {
+  return token.endsWith('%') ? Number(token.slice(0, -1)) / 100 : Number(token)
+}
+
+function parseRgbComponent(token: string): number {
+  return token.endsWith('%') ? Number(token.slice(0, -1)) / 100 : Number(token) / 255
+}
+
+function clampUnit(value: number): number {
+  return Math.max(0, Math.min(1, value))
+}
+
 function parseComparableColor(value: string): ComparableColor | null {
   const trimmed = value.trim()
-  const hex6 = /^#([0-9a-f]{6})$/i.exec(trimmed)
-  if (hex6) {
-    const h = hex6[1]
+  const hexShort = /^#([0-9a-f]{3}|[0-9a-f]{4})$/i.exec(trimmed)
+  if (hexShort) {
+    const h = hexShort[1]
+    return {
+      space: 'srgb',
+      r: parseInt(h[0] + h[0], 16) / 255,
+      g: parseInt(h[1] + h[1], 16) / 255,
+      b: parseInt(h[2] + h[2], 16) / 255,
+      a: h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1,
+    }
+  }
+  const hexLong = /^#([0-9a-f]{6}|[0-9a-f]{8})$/i.exec(trimmed)
+  if (hexLong) {
+    const h = hexLong[1]
     return {
       space: 'srgb',
       r: parseInt(h.slice(0, 2), 16) / 255,
       g: parseInt(h.slice(2, 4), 16) / 255,
       b: parseInt(h.slice(4, 6), 16) / 255,
-      a: 1,
+      a: h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
     }
   }
-  const hex8 = /^#([0-9a-f]{8})$/i.exec(trimmed)
-  if (hex8) {
-    const h = hex8[1]
-    return {
-      space: 'srgb',
-      r: parseInt(h.slice(0, 2), 16) / 255,
-      g: parseInt(h.slice(2, 4), 16) / 255,
-      b: parseInt(h.slice(4, 6), 16) / 255,
-      a: parseInt(h.slice(6, 8), 16) / 255,
-    }
-  }
-  const fn = /^color\(\s*([a-z0-9-]+)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(?:\s*\/\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?))?\s*\)$/i.exec(trimmed)
-  if (fn) {
-    const r = Number(fn[2]), g = Number(fn[3]), b = Number(fn[4]), a = fn[5] === undefined ? 1 : Number(fn[5])
+  const rgb = RGB_COMMA_RE.exec(trimmed) ?? RGB_SPACE_RE.exec(trimmed)
+  if (rgb) {
+    const r = parseRgbComponent(rgb[1])
+    const g = parseRgbComponent(rgb[2])
+    const b = parseRgbComponent(rgb[3])
+    const a = rgb[4] === undefined ? 1 : parseColor4Component(rgb[4])
     if (![r, g, b, a].every(Number.isFinite)) return null
-    return { space: fn[1].toLowerCase(), r, g, b, a }
+    return { space: 'srgb', r: clampUnit(r), g: clampUnit(g), b: clampUnit(b), a: clampUnit(a) }
+  }
+  const fn = COLOR_FN_RE.exec(trimmed)
+  if (fn) {
+    const r = parseColor4Component(fn[2])
+    const g = parseColor4Component(fn[3])
+    const b = parseColor4Component(fn[4])
+    const a = fn[5] === undefined ? 1 : parseColor4Component(fn[5])
+    if (![r, g, b, a].every(Number.isFinite)) return null
+    return { space: fn[1].toLowerCase(), r, g, b, a: clampUnit(a) }
   }
   return null
 }
@@ -209,8 +239,9 @@ function validateSetVariableAction(doc:DesignDocument,a:PrototypeAction,budget:{
   }
   if(a.expression!==undefined){
     const exprKind=expressionType(a.expression,doc,budget)
-    if(exprKind!==variable.kind&&!(variable.kind==='color'&&exprKind==='string'))throw new Error('Prototype assignment expression type mismatch')
+    if(exprKind!==variable.kind&&!(variable.kind==='color'&&exprKind==='string')&&!(variable.kind==='timing'&&exprKind==='number'))throw new Error('Prototype assignment expression type mismatch')
     if(variable.kind==='color'&&a.expression.kind==='literal'&&!validSetVariableLiteral(doc,'color',a.expression.value))throw new Error('Prototype value type mismatch')
+    if(variable.kind==='timing'&&a.expression.kind==='literal'&&!validSetVariableLiteral(doc,'timing',a.expression.value))throw new Error('Prototype value type mismatch')
     return
   }
   if(a.value===undefined)throw new Error('Missing prototype value')
