@@ -481,6 +481,7 @@ test('#4629/#4633/#4634/#4651/#4665: plugin-ui saves user-confirmed export downl
     assert.equal(win.destroyed, true, 'window is destroyed once staged download finishes')
     assert.equal(await readFile(exportTarget, 'utf8'), 'PK\x03\x04zipdata')
     assert.equal(saveCalls.length, 1)
+    assert.equal(saveCalls[0][0].id, 'main-win', 'closed plugin windows fall back to the visible app parent')
     assert.equal(saveCalls[0][1].title, '保存插件导出文件')
     assert.deepEqual(sent.at(-1), ['design-desktop:plugin-ui-notice', { kind: 'download-saved', filename: 'exported.zip' }])
 
