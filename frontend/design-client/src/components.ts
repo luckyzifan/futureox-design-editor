@@ -2442,11 +2442,17 @@ export function remapReferences(
         overrideComponents.set(path, overrideComponent(source, n, path, fields))
     }
     remapValues(n.instance.propertyValues, componentId)
+    const remapOverrideKey = (path: string) =>
+      templateKeyPolicy === 'source' ? path : path.split('/').map(mapped).join('/')
     const remappedOverrides: typeof n.instance.overrides = {}
     for (const [path, fields] of Object.entries(n.instance.overrides)) {
       if (fields && typeof fields === 'object' && !Array.isArray(fields)) {
         remapPaints((fields as { fills?: unknown }).fills)
         remapStrokes((fields as { strokes?: unknown }).strokes)
+        const overrideBindings = (fields as { bindings?: Record<string, unknown> }).bindings
+        if (overrideBindings && typeof overrideBindings[TEXT_PATH_SOURCE_BINDING] === 'string') {
+          overrideBindings[TEXT_PATH_SOURCE_BINDING] = mapped(overrideBindings[TEXT_PATH_SOURCE_BINDING])
+        }
       }
       if (fields.propertyValues && typeof fields.propertyValues === 'object') {
         const targetComponent = overrideComponents.get(path)
@@ -2454,13 +2460,13 @@ export function remapReferences(
       }
       if (typeof fields.swapComponent === 'string')
         fields.swapComponent = mapped(fields.swapComponent)
-      remappedOverrides[path.split('/').map(mapped).join('/')] = fields
+      remappedOverrides[remapOverrideKey(path)] = fields
     }
     n.instance.overrides = remappedOverrides
     if (n.instance.slotContents) {
       const remappedSlots: Record<string, string[]> = {}
       for (const [slot, roots] of Object.entries(n.instance.slotContents)) {
-        remappedSlots[slot.split('/').map(mapped).join('/')] = roots.map(mapped)
+        remappedSlots[remapOverrideKey(slot)] = roots.map(mapped)
       }
       n.instance.slotContents = remappedSlots
     }
@@ -2471,9 +2477,11 @@ export function remapReferences(
     n.instanceOrigin.source = ids.get(n.instanceOrigin.source) || n.instanceOrigin.source
   }
   if (n.component)
-    for (const p of Object.values(n.component.properties))
+    for (const p of Object.values(n.component.properties)) {
       if (p.kind === 'instance-swap' && typeof p.defaultValue === 'string')
         p.defaultValue = ids.get(p.defaultValue) || p.defaultValue
+      if (p.preferredValues) p.preferredValues = p.preferredValues.map(mapped)
+    }
   if (n.componentSetProperties) {
     for (const p of Object.values(n.componentSetProperties)) {
       if (p.kind === 'instance-swap' && typeof p.defaultValue === 'string')
@@ -2489,7 +2497,8 @@ export function remapReferences(
       if (p.variantValues) {
         const remappedValues: Record<string, string | boolean> = {}
         for (const [vid, value] of Object.entries(p.variantValues)) {
-          remappedValues[mapped(vid)] = value
+          remappedValues[mapped(vid)] =
+            p.kind === 'instance-swap' && typeof value === 'string' ? mapped(value) : value
         }
         p.variantValues = remappedValues
       }
@@ -2871,7 +2880,7 @@ function importDependencies(
   }
   const nodeIds = new Map([...copiedIds, ...definitionIds]),
     importedNodes = [...needed].map((id) => source.nodes[id]),
-    designSystem = importDesignDependencies(d, source, [...nodes, ...importedNodes])
+    designSystem = importDesignDependencies(d, source, [...nodes, ...importedNodes], nodeIds)
   const fontNodes = [...nodes, ...importedNodes].flatMap((n) => [
     n,
     ...Object.values(n.instance?.overrides || {}).map((fields) => ({
