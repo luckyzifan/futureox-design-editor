@@ -1,9 +1,105 @@
 import { cloneValue } from './draft'
+import { validColor } from './color'
 import type { DesignSystem } from './design-system'
-import { defaultTextStyle, stroke, type DesignDocument, type DesignNode } from './model'
+import { defaultTextStyle, paint, stroke, type DesignDocument, type DesignNode } from './model'
 
 export type SharedStyleField = 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'
 export type SharedStyleRecord = DesignSystem['styles'][string]
+
+/** Legal authored TextStyle keys that a shared text style may materialize.
+ * `wrap` is intentionally excluded (box wrapping is layer-owned, matching
+ * Rust `design_system.rs`), and Sketch wrapper metadata (`fontSize`, `color`,
+ * `includeColor`, `includeAlignment`, `underline`, `strikethrough`) is never
+ * copied into `node.textStyle`. */
+const SHARED_TEXT_STYLE_FIELDS: ReadonlySet<string> = new Set([
+  'verticalAlign',
+  'textCase',
+  'paragraphSpacing',
+  'paragraphIndent',
+  'list',
+  'listLevel',
+  'listStartOffset',
+  'isFirstLineOfList',
+  'checklistChecked',
+  'listSpacing',
+  'listStart',
+  'listPrefix',
+  'listSuffix',
+  'listBullet',
+  'listNumberStyle',
+  'fontId',
+  'fallbacks',
+  'weight',
+  'italic',
+  'lineHeight',
+  'lineHeightPixels',
+  'lineBoxBaseline',
+  'lineHeightAuto',
+  'letterSpacing',
+  'wrapStyle',
+  'truncation',
+  'maxLines',
+  'align',
+  'direction',
+  'features',
+  'variations',
+  'writingMode',
+  'leadingTrim',
+  'hangingPunctuation',
+  'hangingList',
+])
+
+const SKETCH_LOCAL_BASELINES: ReadonlySet<string> = new Set([
+  'nearest-point',
+  'sketch-font-leading',
+  'sketch-fixed-advance',
+])
+
+function extractSharedTextStylePatch(
+  styleValue: Record<string, unknown>,
+  existingStyle: Partial<NonNullable<DesignNode['textStyle']>> | undefined,
+  styleId?: string,
+  doc?: DesignDocument,
+): {
+  textStyle: Record<string, unknown>
+  fontSize?: number
+  color?: string
+  clearLineHeightPixels: boolean
+} {
+  const raw = cloneValue(styleValue)
+  const includeAlignment = raw.includeAlignment !== false
+  const includeColor = raw.includeColor !== false
+  const fontSize =
+    typeof raw.fontSize === 'number' && Number.isFinite(raw.fontSize) && raw.fontSize > 0 && raw.fontSize <= 1e7
+      ? raw.fontSize
+      : undefined
+  const color = includeColor && typeof raw.color === 'string' && raw.color && validColor(raw.color, true)
+    ? raw.color
+    : undefined
+  const hasSketchFidelity = Boolean(
+    styleId &&
+    (doc?.designSystem?.sketchContainers?.sharedStyleFidelity as Record<string, unknown> | undefined)?.[styleId],
+  )
+  const sketchLocalBaseline =
+    typeof existingStyle?.lineBoxBaseline === 'string' &&
+    SKETCH_LOCAL_BASELINES.has(existingStyle.lineBoxBaseline)
+  const textStyle: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined || !SHARED_TEXT_STYLE_FIELDS.has(key)) continue
+    if (!includeAlignment && (key === 'align' || key === 'verticalAlign')) continue
+    if ((key === 'wrapStyle' || key === 'truncation' || key === 'lineBoxBaseline') && value === '') continue
+    if (key === 'lineBoxBaseline' && (hasSketchFidelity || sketchLocalBaseline)) continue
+    if (
+      key === 'lineHeightAuto' &&
+      (hasSketchFidelity || sketchLocalBaseline) &&
+      value !== false &&
+      raw.lineHeightPixels === undefined
+    ) continue
+    textStyle[key] = value
+  }
+  const clearLineHeightPixels = raw.lineHeightPixels === undefined && raw.lineHeight !== undefined
+  return { textStyle, fontSize, color, clearLineHeightPixels }
+}
 
 /** Layout grids are authored only on frames, components and instances. */
 export function supportsLayoutGridStyle(node: DesignNode) {
@@ -82,9 +178,12 @@ export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedS
   const styleId = target.styleRefs?.[field]
   if (!styleId) return false
   const style = doc?.designSystem?.styles[styleId]
+  const locallyOverridden =
+    (field === 'fills' && target.sketchLayerStyleOverridden === true) ||
+    (field === 'textStyle' && target.sketchTextStyleOverridden === true)
   const materialized: Record<string, unknown> = {}
   let appliedStyleBindings: Record<string, string> = {}
-  if (style) {
+  if (style && !locallyOverridden) {
     if (field === 'fills' && style.kind === 'paint' && Array.isArray(style.value)) {
       target.fills = cloneValue(style.value)
       materialized.fills = cloneValue(target.fills)
@@ -103,14 +202,19 @@ export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedS
       target.effects = cloneValue(style.value)
       materialized.effects = cloneValue(target.effects)
     } else if (field === 'textStyle' && style.kind === 'text' && style.value && typeof style.value === 'object') {
-      const { fontSize, includeAlignment, ...rest } = cloneValue(style.value) as Record<string, unknown>
-      if (includeAlignment === false) {
-        delete rest.align
-        delete rest.verticalAlign
-      }
-      if (typeof fontSize === 'number') target.fontSize = fontSize
       const existingStyle = target.textStyle ? cloneValue(target.textStyle) : defaultTextStyle()
-      target.textStyle = { ...existingStyle, ...(rest as NonNullable<DesignNode['textStyle']>) }
+      const patch = extractSharedTextStylePatch(style.value as Record<string, unknown>, existingStyle, styleId, doc)
+      if (patch.fontSize !== undefined) target.fontSize = patch.fontSize
+      const merged = {
+        ...existingStyle,
+        ...(patch.textStyle as Partial<NonNullable<DesignNode['textStyle']>>),
+      } as NonNullable<DesignNode['textStyle']>
+      if (patch.clearLineHeightPixels) delete merged.lineHeightPixels
+      target.textStyle = merged
+      if (patch.color && !target.styleRefs?.fills) {
+        target.fills = [paint(patch.color)]
+        materialized.fills = cloneValue(target.fills)
+      }
       if (target.textStyle) materialized.textStyle = cloneValue(target.textStyle)
       if (typeof target.fontSize === 'number') materialized.fontSize = target.fontSize
     } else if (field === 'layoutGrids' && style.kind === 'grid' && Array.isArray(style.value)) {
@@ -122,6 +226,26 @@ export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedS
     if (Object.keys(appliedStyleBindings).length) {
       target.bindings = { ...appliedStyleBindings, ...(target.bindings || {}) }
       materialized.bindings = cloneValue(target.bindings)
+    }
+  } else if (doc && locallyOverridden) {
+    // Sketch overridden layers already hold their effective visual state
+    // locally; never overwrite them with the shared style definition, and
+    // preserve them as literal instance overrides when detaching an instance.
+    const ownerId = target.instanceOrigin?.owner ?? (target.instance && !target.instanceOrigin ? target.id : undefined)
+    if (ownerId && doc.nodes[ownerId]?.instance) {
+      if (field === 'fills') {
+        materialized.fills = target.fills.map(item => cloneValue(item))
+        if (style?.strokes?.length) materialized.strokes = target.strokes.map(item => cloneValue(item))
+        if (style?.effects?.length) materialized.effects = target.effects.map(item => cloneValue(item))
+      } else if (field === 'textStyle') {
+        if (target.textStyle) {
+          materialized.textStyle = Object.fromEntries(
+            Object.entries(target.textStyle).map(([k, v]) => [k, cloneValue(v)]),
+          )
+        }
+        if (typeof target.fontSize === 'number') materialized.fontSize = target.fontSize
+        if (!target.styleRefs?.fills) materialized.fills = target.fills.map(item => cloneValue(item))
+      }
     }
   }
   delete target.styleRefs![field]
@@ -136,6 +260,8 @@ export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedS
       const overrides = { ...owner.instance.overrides }
       const nextFields: Record<string, unknown> = overrides[key] ? { ...overrides[key] } : {}
       for (const [name, value] of Object.entries(materialized)) nextFields[name] = value
+      if (field === 'fills') delete nextFields.sketchLayerStyleOverridden
+      if (field === 'textStyle') delete nextFields.sketchTextStyleOverridden
       if (target.styleRefs && Object.keys(target.styleRefs).length) nextFields.styleRefs = { ...target.styleRefs }
       else nextFields.styleRefs = {}
       overrides[key] = nextFields as (typeof overrides)[string]
@@ -189,6 +315,7 @@ function materializeStyleOverrideField(
   fields: Record<string, unknown>,
   field: SharedStyleField,
   style: SharedStyleRecord,
+  styleId?: string,
 ) {
   const base = resolveOverrideBase(doc, owner, key)
   const put = (name: string, value: unknown) => {
@@ -211,15 +338,18 @@ function materializeStyleOverrideField(
   } else if (field === 'effects' && style.kind === 'effect' && Array.isArray(style.value)) {
     put('effects', cloneValue(style.value))
   } else if (field === 'textStyle' && style.kind === 'text' && style.value && typeof style.value === 'object') {
-    const { fontSize, includeAlignment, ...rest } = cloneValue(style.value) as Record<string, unknown>
-    if (includeAlignment === false) {
-      delete rest.align
-      delete rest.verticalAlign
-    }
+    const baseStyle = base?.textStyle ? cloneValue(base.textStyle) : undefined
+    const patch = extractSharedTextStylePatch(style.value as Record<string, unknown>, baseStyle, styleId, doc)
     if (!Object.hasOwn(fields, 'textStyle')) {
-      fields.textStyle = { ...(base?.textStyle ? cloneValue(base.textStyle) : {}), ...rest }
+      const merged: Record<string, unknown> = { ...(baseStyle ?? {}), ...patch.textStyle }
+      if (patch.clearLineHeightPixels) delete merged.lineHeightPixels
+      fields.textStyle = merged
     }
-    if (typeof fontSize === 'number') put('fontSize', fontSize)
+    if (patch.fontSize !== undefined) put('fontSize', patch.fontSize)
+    const overrideRefs = fields.styleRefs && typeof fields.styleRefs === 'object' && !Array.isArray(fields.styleRefs)
+      ? fields.styleRefs as Record<string, string>
+      : undefined
+    if (patch.color && !overrideRefs?.fills) put('fills', [paint(patch.color)])
   } else if (field === 'layoutGrids' && style.kind === 'grid' && Array.isArray(style.value)) {
     put('layoutGrids', cloneValue(style.value))
   }
@@ -267,7 +397,12 @@ export function deleteSharedStyleInDraft(doc: DesignDocument, styleId: string): 
       let removed = false
       for (const field of fields) {
         if ((refs as Record<string, string>)[field] === styleId) {
-          materializeStyleOverrideField(doc, candidate, key, overrideFields, field, style)
+          const overrideLocallyOverridden =
+            (field === 'fills' && overrideFields.sketchLayerStyleOverridden === true) ||
+            (field === 'textStyle' && overrideFields.sketchTextStyleOverridden === true)
+          if (!overrideLocallyOverridden) {
+            materializeStyleOverrideField(doc, candidate, key, overrideFields, field, style, styleId)
+          }
           delete (refs as Record<string, string>)[field]
           if (field === 'fills') delete overrideFields.sketchLayerStyleOverridden
           if (field === 'textStyle') delete overrideFields.sketchTextStyleOverridden

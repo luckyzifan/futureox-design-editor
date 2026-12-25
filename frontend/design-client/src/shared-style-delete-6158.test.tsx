@@ -68,17 +68,29 @@ function fixture() {
   heading.text = 'Title'
   heading.textStyle = defaultTextStyle()
   heading.styleRefs = { textStyle: 'heading' }
-  heading.sketchTextStyleOverridden = true
-  doc.nodes = { [main.id]: main, [child.id]: child, [linked.id]: linked, [heading.id]: heading }
-  doc.pages[0].children = [main.id, linked.id, heading.id]
+  const overriddenHeading = node('text', 200, 120, 120, 24)
+  overriddenHeading.name = 'Overridden Heading'
+  overriddenHeading.text = 'Custom'
+  overriddenHeading.fontSize = 36
+  overriddenHeading.textStyle = { ...defaultTextStyle(), weight: 600 }
+  overriddenHeading.styleRefs = { textStyle: 'heading' }
+  overriddenHeading.sketchTextStyleOverridden = true
+  doc.nodes = {
+    [main.id]: main,
+    [child.id]: child,
+    [linked.id]: linked,
+    [heading.id]: heading,
+    [overriddenHeading.id]: overriddenHeading,
+  }
+  doc.pages[0].children = [main.id, linked.id, heading.id, overriddenHeading.id]
   stampKeys(doc, main.id)
   const instanceId = insertInstance(doc, main.id, doc.pages[0].id, { x: 0, y: 140 })
   doc.nodes[instanceId].instance!.overrides[child.componentKey!] = { styleRefs: { fills: 'fillStyle' } }
-  return { doc, main, child, linked, heading, instanceId }
+  return { doc, main, child, linked, heading, overriddenHeading, instanceId }
 }
 
 test('#6158 deleteSharedStyleInDraft materializes direct and override appearances, bindings, and override flags', () => {
-  const { doc, linked, heading, instanceId, child } = fixture()
+  const { doc, linked, heading, overriddenHeading, instanceId, child } = fixture()
   deleteSharedStyleInDraft(doc, 'fillStyle')
   expect(doc.designSystem!.styles.fillStyle).toBeUndefined()
   expect(linked.styleRefs?.fills).toBeUndefined()
@@ -95,6 +107,12 @@ test('#6158 deleteSharedStyleInDraft materializes direct and override appearance
   expect(heading.fontSize).toBe(22)
   expect(heading.textStyle?.weight).toBe(700)
   expect(heading.bindings?.['textStyle.weight']).toBe('weight')
+  // Sketch-overridden layers keep their local overrides when the style is deleted (#7252).
+  expect(overriddenHeading.styleRefs?.textStyle).toBeUndefined()
+  expect(overriddenHeading.sketchTextStyleOverridden).toBeUndefined()
+  expect(overriddenHeading.fontSize).toBe(36)
+  expect(overriddenHeading.textStyle?.weight).toBe(600)
+  expect(overriddenHeading.bindings?.['textStyle.weight']).toBeUndefined()
   expect(() => validateDocument(doc)).not.toThrow()
 })
 
