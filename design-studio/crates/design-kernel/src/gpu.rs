@@ -15,6 +15,7 @@ mod fragments;
 #[cfg(test)]
 mod page_dependency_tests;
 mod paint_bound;
+pub mod scene_bridge;
 pub mod scene_plan;
 mod scratch;
 mod source_filter;
@@ -30,16 +31,12 @@ use std::{
 };
 
 /// Camera-scoped cache of the geometry-prepare phase shared by every tile of
-/// one render request. The retained guard may be the union of the request's
-/// crops. `flatten_for_fill` replaces curves outside that guard with chords, so
-/// a wider guard is not a superset of a tile guard: on a real FIG the published
-/// rect of `fig-0-8200` moved from y=131,h=195 to y=90,h=236. Scene emission
-/// therefore prepares again against the tile's own guard. The retained map
-/// stays on the requested window for incremental edits. Programs are dropped
-/// when that emission guard changes so a neighbouring tile cannot reuse a
-/// crop compiled from different contours.
-/// One active entry plus bounded inactive camera variants are retained. All
-/// variants remain keyed by exact document/font geometry lineage.
+/// one render request (retained guard may be the union of request crops).
+/// `flatten_for_fill` replaces curves outside that guard with chords, so a wider
+/// guard is not a superset of a tile guard: scene emission prepares again against
+/// the tile's own guard, while the retained map serves incremental edits and
+/// programs drop on guard change. Keeps one active entry plus bounded inactive
+/// camera variants keyed by exact document/font geometry lineage.
 type CameraPrepareKey = (
     u64,
     String,
