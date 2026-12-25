@@ -74,7 +74,10 @@ test('#6232 JSON datasets keep embedded image records larger than 100 KB', () =>
   expect(dataset.records?.[0].avatar).toBe(avatar)
 })
 
-test('#6232 a JSON record that matches no child leaves a group unpainted', () => {
+test.each([
+  ['en', /Selected layers are not compatible with this dataset/],
+  ['zh-CN', /所选图层类型与当前数据集不匹配/],
+] as const)('#6232 a JSON record that matches no child leaves a group unpainted (%s)', (locale, message) => {
   const doc = blank('Group data')
   doc.schemaVersion = 38
   const group = node('group', 0, 0, 200, 100)
@@ -88,10 +91,11 @@ test('#6232 a JSON record that matches no child leaves a group unpainted', () =>
   const before = editor.authoredDocument
   expect(() => populateSketchData(editor, {
     datasetId: 'builtin-team-json',
-    locale: 'en',
+    locale,
     targetIds: [group.id],
-  })).toThrow(/所选图层类型/)
+  })).toThrow(message)
   expect(editor.authoredDocument).toBe(before)
+  expect(editor.canUndo).toBe(false)
   expect(editor.authoredDocument.nodes[group.id].fills).toEqual(group.fills)
   expect(editor.authoredDocument.nodes[title.id].text).toBe('Keep')
 })
