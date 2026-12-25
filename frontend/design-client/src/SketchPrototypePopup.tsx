@@ -3,7 +3,7 @@ import { Check, ChevronLeft, Play, RotateCcw } from 'lucide-react'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import type { Editor } from './engine'
 import { commitPendingEdits } from './pending-edits'
-import { hasSketchFlowOverlayOverrides, promoteSketchFlowOverlayOverrides, resetSketchFlowOverlayOverrides, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
+import { canEditSketchOverlayFrame, hasSketchFlowOverlayOverrides, promoteSketchFlowOverlayOverrides, resetSketchFlowOverlayOverrides, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { sketchNavigationIndex, sketchPrimaryInteraction, sketchWireSources } from './sketch-prototype-actions'
 import { SketchInteractionPanel } from './SketchInteractionPanel'
 import { SketchOverlayOptions } from './SketchOverlayOptions'
@@ -21,9 +21,13 @@ export function SketchPrototypePopup({ editor, armed, english, preview, playStar
   const panelDrag = useFloatingPanelOffset('futureox.sketch.floating.prototype-panel')
   const frame = options && doc.nodes[options.frame]
   const source = options?.source ? doc.nodes[options.source] : undefined
-  const interaction = source && sketchPrimaryInteraction(doc.prototype?.interactions[source.id], source.id)
+  const hasOwnSourceEvents = !!source && !!doc.prototype?.interactions[source.id]?.length
+  const sourceEventOwner = source && (hasOwnSourceEvents ? source.id : source.instance?.componentId ?? source.id)
+  const sourceEvents = sourceEventOwner ? doc.prototype?.interactions[sourceEventOwner] : undefined
+  const interaction = sourceEventOwner ? sketchPrimaryInteraction(sourceEvents, sourceEventOwner) : undefined
   const flowOverrides = source && hasSketchFlowOverlayOverrides(sketchFlowOverlay(doc, source))
   const sourceEditable = !!source && sketchWireSources(editor).includes(source.id)
+  const frameEditable = canEditSketchOverlayFrame(doc, frame, editor.parentMap())
   const visible = frame && sketchOverlay(doc, frame) &&
     (!source || interaction?.actions[sketchNavigationIndex(interaction)]?.target === frame.id)
   const selectedNodes = selection.flatMap(id => doc.nodes[id] ? [doc.nodes[id]] : [])
@@ -48,10 +52,10 @@ export function SketchPrototypePopup({ editor, armed, english, preview, playStar
               if (link) resetSketchFlowOverlayOverrides(draft, link)
             })
           }}><RotateCcw size={15} /></button>
-        <button type="button" data-testid="overlay-set-default" disabled={!sourceEditable}
+        <button type="button" data-testid="overlay-set-default" disabled={!sourceEditable || !frameEditable}
           title={english ? 'Set as Default' : '设为默认'} aria-label={english ? 'Set as Default' : '设为默认'}
           onClick={() => {
-            if (!frame || !source || !sourceEditable || !commitPendingEdits(editor)) return
+            if (!frame || !source || !sourceEditable || !frameEditable || !commitPendingEdits(editor)) return
             editor.change('设为默认覆盖层设置', draft => {
               const target = draft.nodes[frame.id], link = draft.nodes[source.id]
               if (target && link) promoteSketchFlowOverlayOverrides(draft, target, link)

@@ -388,3 +388,16 @@ test('batch: effective JPEG matte color tracks slice background while isolating 
     await pending
   } finally { unregister(); api.owner.dispose() }
 })
+
+test('document-scoped export survives page and selection navigation while still aborting on document edit or session change', () => {
+  const api = harness()
+  const request = api.owner.begin(api.editor, 'menu:fig', { scope: 'document' })
+  assert.ok(request)
+  api.change(editor => { editor.state.page = 'page-2'; editor.state.selection = ['other'] })
+  assert.equal(request.signal.aborted, false)
+  assert.equal(request.isCurrent(), true)
+  api.change(editor => { editor.state.version += 1 })
+  assert.equal(request.signal.aborted, true)
+  assert.equal(request.isCurrent(), false)
+  api.owner.dispose()
+})

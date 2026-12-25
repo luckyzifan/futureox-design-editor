@@ -1,13 +1,13 @@
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, Paint } from './model'
-import { paint } from './model'
+import { paint, stroke } from './model'
 import { apply, inverse, worldMatrix } from './geometry'
 import { gradientOffsetAtLocal } from './canvas-material-handles'
 import { effectiveVariableModesForNode, variableValue } from './design-system'
 import { clearBindingOverride } from './components'
 import { clearWholeTextRunColor } from './text'
 import { screenToWorld } from './canvas-camera'
-import { SKETCH_INSTANCE_TINT_ID } from './sketch-tint-fills'
+import { isSketchInstanceTintPaint, SKETCH_INSTANCE_TINT_ID } from './sketch-tint-fills'
 import type { GradientStopContext, PaintChannel } from './eyedropper-target'
 
 export type SampledVariable = {
@@ -112,13 +112,20 @@ function nearStroke(node: DesignNode, strokeWidth: number, local: { x: number; y
 }
 
 /** Collapse selected paint targets onto one concrete paint path, mirroring raw sampling. */
-function targetPaintPath(node: DesignNode, channel: PaintChannel, stopContext: GradientStopContext | null): { prefix: string; fillIndex?: number } | undefined {
-  if (channel === 'stroke') {
+function targetPaintPath(
+  node: DesignNode,
+  channel: PaintChannel,
+): { prefix: string; channel: PaintChannel; index: number } | undefined {
+  const strokeOnly = node.kind === 'line'
+  if (channel === 'stroke' || strokeOnly) {
     const at = node.strokes.map((s, index) => s.visible && s.paint.visible ? index : -1).filter(index => index >= 0).at(-1) ?? -1
-    if (at >= 0) return { prefix: `strokes.${at}.paint` }
+    if (at >= 0) return { prefix: `strokes.${at}.paint`, channel: 'stroke', index: at }
+    if (strokeOnly) return undefined
   }
-  const fillIndex = node.fills.map((p, index) => p.visible ? index : -1).filter(index => index >= 0).at(-1) ?? -1
-  if (fillIndex >= 0) return { prefix: `fills.${fillIndex}`, fillIndex }
+  const fillIndex = node.fills
+    .map((p, index) => p.visible && !isSketchInstanceTintPaint(p) ? index : -1)
+    .filter(index => index >= 0).at(-1) ?? -1
+  if (fillIndex >= 0) return { prefix: `fills.${fillIndex}`, channel: 'fill', index: fillIndex }
   return undefined
 }
 
@@ -131,58 +138,81 @@ export function applySampledVariableToNode(
   doc: DesignDocument,
 ) {
   if (node.kind === 'slice' || node.locked) return false
-  const target = targetPaintPath(node, channel, stopContext)
+  const target = targetPaintPath(node, channel)
+  let resolvedChannel: PaintChannel = target?.channel ?? (node.kind === 'line' ? 'stroke' : 'fill')
+  let index = target?.index ?? -1
   let prefix = target?.prefix
   let paintValue: Paint | undefined
-  if (prefix) {
-    paintValue = channel === 'stroke'
-      ? node.strokes.find((s, i) => prefix === `strokes.${i}.paint`)?.paint
-      : node.fills.find((_, i) => prefix === `fills.${i}`)
+  if (target) {
+    paintValue = target.channel === 'stroke'
+      ? node.strokes[target.index]?.paint
+      : node.fills[target.index]
   }
   if (!prefix || !paintValue) {
-    // No visible paint row exists: add a solid fill and bind it.
-    if (node.fills.length >= 16) return false
-    const added = paint(sampledColor)
-    node.fills.push(added)
-    prefix = `fills.${node.fills.length - 1}`
-    paintValue = added
+    // No visible paint row exists: add a solid stroke for lines or a solid fill otherwise.
+    if (node.kind === 'line') {
+      if (node.strokes.length >= 16) return false
+      const added = stroke(sampledColor)
+      node.strokes.push(added)
+      resolvedChannel = 'stroke'
+      index = node.strokes.length - 1
+      prefix = `strokes.${index}.paint`
+      paintValue = added.paint
+    } else {
+      if (node.fills.length >= 16) return false
+      const added = paint(sampledColor)
+      node.fills.push(added)
+      resolvedChannel = 'fill'
+      index = node.fills.length - 1
+      prefix = `fills.${index}`
+      paintValue = added
+    }
   }
   let path = `${prefix}.color`
   if (GRADIENT_KINDS.has(paintValue.kind) && paintValue.stops.length && stopContext &&
-      ((channel === 'stroke' && stopContext.channel === 'stroke') || (channel === 'fill' && stopContext.channel === 'fill'))) {
-    const index = Math.max(0, Math.min(paintValue.stops.length - 1, stopContext.stopIndex))
-    paintValue.stops[index] = { ...paintValue.stops[index], color: sampledColor }
-    if (index === 0) paintValue.color = sampledColor
-    path = `${prefix}.stops.${index}.color`
+      stopContext.channel === resolvedChannel) {
+    const stopIndex = Math.max(0, Math.min(paintValue.stops.length - 1, stopContext.stopIndex))
+    paintValue.stops[stopIndex] = { ...paintValue.stops[stopIndex], color: sampledColor }
+    if (stopIndex === 0) paintValue.color = sampledColor
+    path = `${prefix}.stops.${stopIndex}.color`
   } else {
     if (paintValue.kind !== 'solid') {
       const next: Paint = {
         id: paintValue.id, kind: 'solid', color: sampledColor, opacity: paintValue.opacity,
         visible: paintValue.visible, blend: paintValue.blend, angle: 0, stops: [], fit: 'cover',
       }
-      if (channel === 'stroke') {
-        const strokeIndex = node.strokes.findIndex(s => `strokes.${node.strokes.indexOf(s)}.paint` === prefix)
-        const index = node.strokes.findIndex((_, i) => `strokes.${i}.paint` === prefix)
-        if (index >= 0) node.strokes[index].paint = next
-        void strokeIndex
+      if (resolvedChannel === 'stroke') {
+        if (node.strokes[index]) node.strokes[index].paint = next
       } else {
-        const index = Number(prefix.slice('fills.'.length))
         if (node.fills[index]) node.fills[index] = next
+      }
+      // Replacing a gradient/non-solid paint with solid clears stops, so any
+      // stop-level variable bindings under this paint must be removed while
+      // keeping valid solid-paint bindings such as `${prefix}.opacity`.
+      if (node.bindings) {
+        const opacityKey = `${prefix}.opacity`
+        const colorKey = `${prefix}.color`
+        for (const key of Object.keys(node.bindings)) {
+          if (key.startsWith(`${prefix}.`) && key !== opacityKey && key !== colorKey) {
+            delete node.bindings[key]
+            clearBindingOverride(doc, node.id, key)
+          }
+        }
       }
     } else {
       paintValue.color = sampledColor
     }
     path = `${prefix}.color`
   }
-  const stack = channel === 'stroke' ? 'strokes' : 'fills'
+  const stack = resolvedChannel === 'stroke' ? 'strokes' : 'fills'
   if (node.styleRefs) {
     delete node.styleRefs[stack]
     if (!Object.keys(node.styleRefs).length) delete node.styleRefs
-    if (channel === 'fill') node.sketchLayerStyleOverridden = true
+    if (resolvedChannel === 'fill') node.sketchLayerStyleOverridden = true
   }
   node.bindings = { ...(node.bindings ?? {}), [path]: variableId }
   clearBindingOverride(doc, node.id, path)
-  if (channel === 'fill') clearWholeTextRunColor(node)
+  if (resolvedChannel === 'fill') clearWholeTextRunColor(node)
   return true
 }
 
