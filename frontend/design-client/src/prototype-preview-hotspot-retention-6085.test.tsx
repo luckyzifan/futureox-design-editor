@@ -30,6 +30,7 @@ type Rect = { left: number; top: number; right: number; bottom: number; width: n
 const pixels: CapturedFrame[] = []
 const canvasPixels = new WeakMap<HTMLCanvasElement, CapturedFrame>()
 const sharedScope: any = { postMessage: () => {} }
+const requestOwners = new Map<number, BridgeWorker>()
 let activeWorker: any
 let booted: Promise<any> | undefined
 let prepPort: MessagePort | undefined
@@ -42,7 +43,17 @@ function rect(left: number, top: number, right: number, bottom: number): Rect {
 
 function bootWorker() {
   if (booted) return booted
-  sharedScope.postMessage = (data: unknown) => activeWorker?.onmessage?.({ data })
+  // The worker module is shared only by this in-process test bridge. A second
+  // client (such as transparent overlay warm-up) can send while an initial frame
+  // is in flight; route each reply to its requesting worker instead of the most
+  // recent sender.
+  sharedScope.postMessage = (data: unknown) => {
+    const message = data as { id?: number; buffer?: unknown; error?: unknown }
+    const owner = message.id === undefined ? activeWorker : requestOwners.get(message.id)
+    if (message.id !== undefined && (message.buffer !== undefined || message.error !== undefined))
+      requestOwners.delete(message.id)
+    if (owner && !owner.terminated) owner.onmessage?.({ data })
+  }
   booted = (async () => {
     const preparationScope: any = {}
     installTestGlobals({ self: preparationScope })
@@ -76,6 +87,8 @@ class BridgeWorker {
   postMessage(data: unknown) {
     if (this.terminated) return
     activeWorker = this
+    const requestId = (data as { id?: number } | null)?.id
+    if (requestId !== undefined) requestOwners.set(requestId, this)
     const command = (data as { command?: string } | null)?.command
     void bootWorker().then(() => {
       sharedScope.onmessage?.({ data })
@@ -90,7 +103,10 @@ class BridgeWorker {
       }
     }).catch(error => { this.onerror?.({ message: String(error) }) })
   }
-  terminate() { this.terminated = true }
+  terminate() {
+    this.terminated = true
+    for (const [id, owner] of requestOwners) if (owner === this) requestOwners.delete(id)
+  }
 }
 
 let root: Root | undefined
@@ -260,6 +276,7 @@ afterEach(async () => {
   heldRender = undefined
   holdNextRender = false
   pixels.length = 0
+  requestOwners.clear()
   activeWorker = undefined
   interfacePreference.reset()
   vi.unstubAllGlobals()

@@ -643,12 +643,22 @@ test('leaving Figma Draw explicitly retires its active eraser before the first D
   await act(async()=>editor.undo())
   expect(editor.state.doc).toEqual(before)
 })
-test.each(['hand','rectangle','pencil'] as const)('shared tool %s remains active across layout switch',async tool=>{
+test.each(['hand','rectangle'] as const)('shared tool %s remains active across layout switch',async tool=>{
   const editor=await renderApp();await switchMode('Sketch');await loadShape(editor)
   await act(async()=>{await dispatchEditorCommand(editor,('set-tool-'+tool) as import('./editor-commands').EditorCommand)})
   expect(editor.state.tool).toBe(tool)
   const before=editor.state.doc
   await switchMode('Figma')
   expect(editor.state.tool).toBe(tool)
+  expect(editor.state.doc).toEqual(before)
+})
+test('Sketch pencil resets to select when switching into Figma Design (#6705)',async()=>{
+  const editor=await renderApp();await switchMode('Sketch');await loadShape(editor)
+  await act(async()=>{await dispatchEditorCommand(editor,'set-tool-pencil')})
+  expect(editor.state.tool).toBe('pencil')
+  const before=editor.state.doc
+  await switchMode('Figma')
+  expect(figmaDrawMode()).toBe(false)
+  expect(editor.state.tool).toBe('select')
   expect(editor.state.doc).toEqual(before)
 })

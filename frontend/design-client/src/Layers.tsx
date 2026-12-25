@@ -674,7 +674,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     const position = layerDropPosition(insideContainer, fraction, expanded)
     const parents = editor.parentMap()
     const unionCrossParentBlocked = activeTypeFilters && draggedIds.some(id => parents.get(id) !== parents.get(target))
-    if (uiMode === 'sketch' && !insideContainer && !unionCrossParentBlocked && fraction >= 0.25 && fraction <= 0.75 &&
+    if (uiMode === 'sketch' && !insideContainer && !unionCrossParentBlocked && fraction >= 0.3 && fraction <= 0.7 &&
         sketchUnionDropOperands(editor.state.doc, editor.state.page, draggedIds, target, parents)) return 'union'
     return position
   }

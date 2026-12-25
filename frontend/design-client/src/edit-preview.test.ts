@@ -64,8 +64,12 @@ test('SVG support is reused only for its exact immutable document and page', () 
   Object.defineProperty(other, 'fills', { get() { reads++; return fills } })
   expect(retainedSvgMove(d, d.pages[0].id, [moving.id], support)?.id).toBe(moving.id)
   expect(reads).toBe(0)
-  const changed = { ...d, colorManagement: defaultColorSettings() }
-  expect(retainedSvgMove(changed, d.pages[0].id, [moving.id], support)).toBeNull()
+  // SDR sRGB color-managed documents stay eligible for retained direct-DOM SVG drag (#7121).
+  const srgbManaged = { ...d, colorManagement: defaultColorSettings() }
+  expect(retainedSvgMove(srgbManaged, d.pages[0].id, [moving.id], support)?.id).toBe(moving.id)
+  // Wide-gamut / HDR spaces still fail closed and never reuse a stale support receipt.
+  const wideGamut = { ...d, colorManagement: { ...defaultColorSettings(), documentSpace: 'display-p3' as const } }
+  expect(retainedSvgMove(wideGamut, d.pages[0].id, [moving.id], support)).toBeNull()
   expect(retainedSvgMove(d, d.pages[0].id, [moving.id], { ...support, pageId: 'other' })?.id).toBe(moving.id)
   expect(reads).toBeGreaterThan(0)
 })

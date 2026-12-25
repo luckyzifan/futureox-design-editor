@@ -217,15 +217,20 @@ test('local rotation keeps its outline through the exact frame handoff', async (
   await act(async () => pointer('pointerdown', 76, 76, {}, rotate))
   await act(async () => pointer('pointermove', 111, 61))
 
-  const local = mount.querySelector('[data-testid="rotation-source-preview"] svg polygon')
+  const local = mount.querySelector<SVGPolygonElement>('[data-testid="rotation-source-preview"] svg polygon')
   const outline = () => mount.querySelector<SVGElement>('[data-testid="canvas-selection-outline"]')!
   expect(local).not.toBeNull()
+  expect(local!.style.display).toBe('')
   expect(outline().style.visibility).toBe('hidden')
   await act(async () => pointer('pointerup', 111, 61))
   expect(editor.interactionActive).toBe(false)
   expect(editor.canUndo).toBe(true)
+  // On commit hold, preview pixels stay connected until the exact frame arrives,
+  // while the preview drag polygon hides and authored selection chrome restores
+  // immediately so there are neither double outlines nor missing handles (#6707).
   expect(local?.isConnected).toBe(true)
-  expect(outline().style.visibility).toBe('hidden')
+  expect(local!.style.display).toBe('none')
+  expect(outline().style.visibility).toBe('')
 
   const p = boundary.props
   await act(async () => p.onPresentation({
